@@ -154,10 +154,10 @@ def install(cfg, progress=lambda d, t: None, cancelled=lambda: False) -> Path:
         if sys.platform != "win32":
             os.chmod(staging / _program_name(), 0o755)
         (staging / MANIFEST).write_text(json.dumps({
-            "archive": pins.DOWNLOADS[key][1], "url": pins.DOWNLOADS[key][0], "files": files}, indent=1),
+            "archive": pins.DOWNLOADS[key][1], "url": pins.urls(key)[0], "files": files}, indent=1),
             encoding="utf-8")
         (staging / "SOURCE.txt").write_text(
-            f"Real-ESRGAN ncnn-Vulkan {VERSION}, from {pins.DOWNLOADS[key][0]}\n"
+            f"Real-ESRGAN ncnn-Vulkan {VERSION}, from {pins.urls(key)[0]}\n"
             f"(release {RELEASE_URL}), SHA-256 {pins.DOWNLOADS[key][1]}.\n"
             "The program: MIT License, Copyright (c) 2021 Xintao Wang, and (c) 2019 nihui "
             "(https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan).\n"

@@ -8,8 +8,15 @@ XWIN_VERSION = "0.10.0"
 SDK_TAG = "nightly-20261002-bd833a2a"
 SDK_VERSION = "0.10.0.24"
 _GH = "https://github.com"
+# This project's own copies of pinned files that their publisher no longer serves: assets of a
+# release in the game's repository (#981).
+_OWN = f"{_GH}/FH1-ReImagined/ForzaHorizon1-ReImagined/releases/download"
+SDK_MIRROR_TAG = f"sdk-base-{SDK_VERSION}"
+_SDK_ZIP = f"rexglue-sdk-{SDK_VERSION}-dev.gbd833a2-linux-amd64.zip"
 
 # name -> (url, sha256, kind). The portable toolchains are official release archives.
+# url can also be a tuple of addresses of the same file, tried in that order (urls()): each one's
+# download must match the sha256, and all of them end in the same file name (the cache's name).
 DOWNLOADS = {
     "llvm-linux": (
         f"{_GH}/llvm/llvm-project/releases/download/llvmorg-{LLVM_VERSION}/LLVM-{LLVM_VERSION}-Linux-X64.tar.xz",
@@ -32,9 +39,12 @@ DOWNLOADS = {
     "xwin-windows": (
         f"{_GH}/Jake-Shadle/xwin/releases/download/{XWIN_VERSION}/xwin-{XWIN_VERSION}-x86_64-pc-windows-msvc.tar.gz",
         "96e83665ef5c1406aabd0be603a8d08e67e604f36fda630b6807ee948a614e26", "tar"),
-    # The ReXGlue SDK nightly the project's patches are made for (BSD-3-Clause).
+    # The ReXGlue SDK nightly the project's patches are made for (BSD-3-Clause). Upstream deleted
+    # that nightly release (#981): the project's copy of the same file (release SDK_MIRROR_TAG,
+    # with the SDK's LICENSE) comes first; upstream's address stays as the second.
     "sdk-linux": (
-        f"{_GH}/rexglue/rexglue-sdk/releases/download/{SDK_TAG}/rexglue-sdk-{SDK_VERSION}-dev.gbd833a2-linux-amd64.zip",
+        (f"{_OWN}/{SDK_MIRROR_TAG}/{_SDK_ZIP}",
+         f"{_GH}/rexglue/rexglue-sdk/releases/download/{SDK_TAG}/{_SDK_ZIP}"),
         "0a56565221a4e75f91fc71f787d9299a0d0298127b970c8a88a292f8d3a3befe", "zip"),
     # The OpenXR loader for the VR setting on Windows (docs/vr.md, "Packaging"): Khronos'
     # OpenXR-SDK-Source release 1.1.62 (Apache-2.0); x64/bin/openxr_loader.dll goes into the
@@ -71,5 +81,12 @@ DOWNLOADS = {
 SIZES_MB = {"llvm-linux": 2016, "llvm-windows": 901, "cmake-linux": 65, "cmake-windows": 54,
             "ninja-linux": 1, "ninja-windows": 1, "xwin-windows": 3, "sdk-linux": 122,
             "realesrgan-linux": 45, "realesrgan-windows": 44, "realesrgan-macos": 50}
+
+
+def urls(name: str) -> tuple:
+    """The addresses of a pinned download, in the order they are tried."""
+    url = DOWNLOADS[name][0]
+    return (url,) if isinstance(url, str) else tuple(url)
+
 
 MS_LICENSE_URL = "https://go.microsoft.com/fwlink/?LinkId=2086102"
