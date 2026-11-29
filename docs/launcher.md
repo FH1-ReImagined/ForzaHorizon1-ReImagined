@@ -833,6 +833,9 @@ second address in `pins.py` (`_with_copy`).
   so the launcher downloads the same file from this repository's release `sdk-base-0.10.0.24`, with
   upstream's address as the second, #981) plus ReIGlue's plugin, runtime and codegen tool (the project's fork, built at its pinned commit) from
   `sdk-overlay/rexglue-overlay-<os>-amd64.tar.gz`, which CI builds and the installer carries.
+  ReIGlue's own FFmpeg submodule (the XMA decoder) is cloned from this organisation's fork,
+  FH1-ReImagined/FFmpeg, not from the personal repository it started as (#985); `tools/build_rexglue_sdk.sh`
+  runs `git submodule sync` first, so a source clone made earlier moves to the new address too.
   Redistribution: the SDK is BSD-3-Clause (copyright Tom Clay, portions Xenia); the binary
   form must reproduce the notice, which `licenses/rexglue-sdk.txt` in every package does.
   The project's own license is GPL-3.0-or-later (`licenses/ForzaHorizon1-ReImagined.txt`), with the
