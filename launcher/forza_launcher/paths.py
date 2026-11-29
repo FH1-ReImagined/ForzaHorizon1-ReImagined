@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 IS_WINDOWS = sys.platform == "win32"
+IS_MACOS = sys.platform == "darwin"
 # Running inside the Flatpak sandbox (flatpak/): the runtime is org.freedesktop.Sdk, so the C++
 # headers, cmake, ninja and python are in /usr, and the LLVM extension is mounted below.
 FLATPAK_APP_ID = "io.github.dyotson.ForzaHorizon1ReImagined"   # flatpak/'s manifest

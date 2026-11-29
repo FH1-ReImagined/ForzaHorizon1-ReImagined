@@ -19,6 +19,7 @@
   --data DIR (with the window, --dry-run, --extract, --build and --prepare): keep everything of this copy in DIR
   (settings, saves, DLC, game files, tools, the build) instead of the usual folders (paths.portable_root).
 """
+import os
 import runpy
 import sys
 
@@ -196,7 +197,12 @@ def headless_build(argv):
                                                 else cfg["tu_package"].strip()),
                            prefer_downloaded=a.download_toolchain, holder=builder.HOLDER_BUILD)
     try:
-        rt = builder.run_build(opts, ProgressConsole(), root / "game")
+        game_path = root / "game"
+        if not a.root:
+            from . import paths
+            if paths.IS_MACOS:
+                game_path = cfg.game_files()
+        rt = builder.run_build(opts, ProgressConsole(), game_path)
     except builder.BuildError as e:
         print(f"build failed: {e}", file=sys.stderr)
         return 1
@@ -292,5 +298,9 @@ def main(argv=None):
         return _guarded(headless_build, argv[1:])
     if argv[:1] == ["--dry-run"]:
         return _guarded(dry_run)
+    if sys.platform == "darwin" and not getattr(sys, "frozen", False):
+        if os.environ.pop("FH1_NATIVE_LAUNCHER_STARTED", None) != "1":
+            from .macos_app import start_source_launcher
+            start_source_launcher(argv)
     from .ui.window import run         # the window reports its own errors (as before)
     return run(argv)

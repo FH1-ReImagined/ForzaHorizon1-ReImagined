@@ -715,6 +715,10 @@ class HeaderName(unittest.TestCase):
         data = bytearray(h.read_bytes())
         data[264:306] = RECARO.encode()
         h.write_bytes(bytes(data))
+        if sys.platform == "darwin":
+            pkg, _ = fan_dlc.dlc_dirs(self.home)
+            same_folder = (pkg / RECARO).is_dir()
+            self.assertEqual(bool(fan_dlc.header_mismatches(self.home)), not same_folder)
         with patch.object(fan_dlc, "CASE_BLIND", True):   # Windows does not tell the two apart
             self.assertEqual(fan_dlc.header_mismatches(self.home), [])
         with patch.object(fan_dlc, "CASE_BLIND", False):   # the game looks for the exact name
@@ -743,6 +747,8 @@ class HeaderName(unittest.TestCase):
         other = h.with_name(RECARO_SHORT.lower() + ".HEADER")
         h.unlink()
         other.write_bytes(bytes(data))
+        if h.is_file():
+            self.skipTest("requires independent filenames for upper and lower case")
         with patch.object(fan_dlc, "CASE_BLIND", False):
             self.assertEqual(fan_dlc.header_mismatches(self.home), [])
 

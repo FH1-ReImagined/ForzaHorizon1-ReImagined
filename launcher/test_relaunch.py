@@ -94,7 +94,7 @@ class RelaunchTests(unittest.TestCase):
         self.assertIsNone(server.poll(), "the local server must keep running")
         self.assertEqual(self.wait(s), 0)
         first, second = self.starts()
-        cwd = str(self.dir / "cwd")
+        cwd = str((self.dir / "cwd").resolve())  # getcwd resolves macOS /var to /private/var
         self.assertEqual(first, [cwd, "", "1", "x"])      # the first start is not a restart
         self.assertEqual(second, [cwd, "1", "1", "x"])    # the restart is told so, same cwd and env
         self.assertIn("The game restarts itself", self.messages)
@@ -114,6 +114,14 @@ class RelaunchTests(unittest.TestCase):
         self.assertEqual(restarts, game.RELAUNCH_LIMIT)
         self.assertEqual(len(self.starts()), game.RELAUNCH_LIMIT + 1)
         self.assertIn("The game keeps restarting itself; not starting it again", self.messages)
+
+    def test_player_stop_wins_over_a_pending_restart(self):
+        s = self.session("75")
+        s.start()
+        self.assertEqual(self.wait(s), game.RELAUNCH_EXIT_CODE)
+        s.stop_requested = True
+        self.assertFalse(s.relaunch())
+        self.assertEqual(len(self.starts()), 1)
 
     def test_restarts_spaced_over_the_window_are_not_limited(self):
         s = self.session("0")

@@ -82,10 +82,12 @@ class StartupMovieTools(unittest.TestCase):
 
     def test_invalid_value_stops_before_launch(self):
         for tool in ("live_session.sh", "run_forza.sh"):
-            result, argv = self.launch(tool, "true", ["--skip_startup_movies=invalid"])
-            self.assertEqual(result.returncode, 2)
-            self.assertIn("invalid skip_startup_movies", result.stderr)
-            self.assertEqual(argv, [])
+            for value in ("invalid", "true\n"):
+                with self.subTest(tool=tool, value=value):
+                    result, argv = self.launch(tool, "true", ["--skip_startup_movies=" + value])
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("invalid skip_startup_movies", result.stderr)
+                    self.assertEqual(argv, [])
 
     def test_actual_boot_input_block_uses_the_same_effective_value(self):
         text = (ROOT / "tools/perf_scenario.sh").read_text()

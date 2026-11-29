@@ -85,7 +85,9 @@ class DiscordSettingsTests(unittest.TestCase):
                     (output / name).write_bytes(b"fixture")
                 for name in ("librexruntime.so", "librexgpu-xenos.so"):
                     (sdk / "lib" / name).write_bytes(b"fixture")
-                with patch.object(builder, "IS_WIN", windows), patch.object(builder.subprocess, "run"):
+                with (patch.object(builder, "IS_WIN", windows),
+                      patch.object(builder.paths, "IS_MACOS", False),
+                      patch.object(builder.subprocess, "run")):
                     runtime = builder.stage_runtime(SimpleNamespace(root=root), builder.Reporter(), output, sdk)
                 import shutil
                 shutil.rmtree(output)

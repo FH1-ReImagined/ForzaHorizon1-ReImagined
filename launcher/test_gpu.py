@@ -141,6 +141,7 @@ class Presets(unittest.TestCase):
 class ConfigFlow(unittest.TestCase):
     def cfg(self, tmp, content=None):
         path = Path(tmp) / "launcher.json"
+        self.enterContext(mock.patch.object(gpu.paths, "data_home", return_value=Path(tmp) / "data"))
         if content is not None:
             path.write_text(json.dumps(content))
         return Config(path)
@@ -209,6 +210,7 @@ class GameVendorArgument(unittest.TestCase):
     """The game is told which card to use (#89): --gpu_vendor from the Settings choice."""
 
     def setUp(self):
+        self.enterContext(mock.patch.object(gpu.paths, "IS_MACOS", False))
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         t = Path(self.tmp.name)
@@ -226,6 +228,11 @@ class GameVendorArgument(unittest.TestCase):
         for vendor, want in [(gpu.NVIDIA, "nvidia"), (gpu.AMD, "amd"), (gpu.INTEL, "intel")]:
             self.cfg.gpu["vendor"] = vendor
             self.assertIn(f"--gpu_vendor={want}", self.plan_args())
+
+    def test_macos_ignores_saved_pc_vendor(self):
+        with mock.patch.object(gpu.paths, "IS_MACOS", True):
+            self.cfg.gpu["vendor"] = gpu.NVIDIA
+            self.assertFalse(any(arg.startswith("--gpu_vendor=") for arg in self.plan_args()))
 
     def test_other_deck_and_unknown_pass_nothing(self):
         for vendor in ("", gpu.DECK, "voodoo"):

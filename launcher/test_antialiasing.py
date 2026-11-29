@@ -45,7 +45,7 @@ class AntiAliasingTests(unittest.TestCase):
         self.assertIn("--fh1_upscaler=fsr3_native", args)
         self.assertFalse(dlss.enabled(self.cfg))
 
-    @unittest.skipUnless("fh1_upscaler" in schema.BY_KEY, "Windows NVIDIA setting")
+    @unittest.skipUnless(schema.IS_WINDOWS, "Windows NVIDIA setting")
     def test_legacy_dlaa_migrates_to_separate_aa_selector(self):
         self.cfg.settings.update(fh1_upscaler="dlaa")
         self.cfg.save()
