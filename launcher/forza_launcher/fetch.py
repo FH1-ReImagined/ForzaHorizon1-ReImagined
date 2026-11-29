@@ -157,8 +157,8 @@ def download(name: str, cache: Path, progress=lambda d, t: None, cancelled=lambd
     """Download a pinned archive into cache (kept: a second run needs no download); returns its
     path after checking the sha256. Resumes a partial file. A file with several addresses
     (pins.urls) is fetched from the first one that gives the pinned bytes; a connection error, an
-    HTTP error or a wrong checksum moves on to the next. When none works, the last error is raised
-    with resource_name, resource_host, resource_path and a detail that lists every address."""
+    HTTP error or a wrong checksum moves on to the next. When none works, the first address's error
+    is raised with resource_name, resource_host, resource_path and a detail that lists every address."""
     urls = pins.urls(name)
     digest = pins.DOWNLOADS[name][1]
     cache.mkdir(parents=True, exist_ok=True)
@@ -170,17 +170,41 @@ def download(name: str, cache: Path, progress=lambda d, t: None, cancelled=lambd
         if i and cancelled():
             raise Cancelled()
         try:
-            return _download_from(url, final, digest, progress, cancelled)
+            path = _download_from(url, final, digest, progress, cancelled)
         except _NETWORK_ERRORS as e:
             failures.append((url, e))
-            if i + 1 < len(urls) and isinstance(e, urllib.error.HTTPError):
+            if i and isinstance(e, urllib.error.HTTPError):
                 e.close()  # its code and reason stay readable for the message
-    last = failures[-1][1]
-    last.resource_name, last.resource_host, last.resource_path = final.name, _host(failures[-1][0]), str(final)
-    last.detail = (f"Could not download {final.name} from "
-                   + (f"any of its {len(urls)} addresses:" if len(urls) > 1 else "its address:")
-                   + "".join(f"\n  {u}: {_reason(e)}" for u, e in failures))
-    raise last
+            continue
+        if failures and isinstance(failures[0][1], urllib.error.HTTPError):
+            failures[0][1].close()
+        return path
+    # The first address's error is raised: it is the main one, and its kind picks the advice (a
+    # timeout there is "retry", not the 404 of a later address that is known to be gone).
+    first = failures[0][1]
+    first.resource_name, first.resource_host, first.resource_path = final.name, _host(urls[0]), str(final)
+    first.detail = (f"Could not download {final.name} from "
+                    + (f"any of its {len(urls)} addresses:" if len(urls) > 1 else "its address:")
+                    + "".join(f"\n  {u}: {_reason(e)}" for u, e in failures))
+    raise first
+
+
+def _content_length(resp) -> int:
+    try:
+        return max(0, int(resp.headers.get("Content-Length") or 0))
+    except (TypeError, ValueError):
+        return 0  # only the progress bar uses it
+
+
+def _read(resp):
+    """The next chunk of the body. An OSError while reading the socket is a connection error,
+    whatever its errno (EHOSTUNREACH, ENETDOWN: not ConnectionError subclasses)."""
+    try:
+        return resp.read(1 << 20)
+    except _NETWORK_ERRORS:
+        raise
+    except OSError as e:
+        raise ConnectionError(e.errno, f"the connection failed during the download: {e}") from e
 
 
 def _download_from(url: str, final: Path, digest: str, progress, cancelled, resume=True) -> Path:
@@ -195,19 +219,20 @@ def _download_from(url: str, final: Path, digest: str, progress, cancelled, resu
     try:
         resp = urlopen(req, timeout=60)
     except urllib.error.HTTPError as e:
-        if e.code == 416:  # the partial file is already complete
-            resp, have = None, have
+        if e.code == 416 and have:  # the partial file is already complete
+            e.close()
+            resp = None
         else:
             raise
     if resp is not None:
         with resp:
             if resp.status == 200 and have:  # the server ignored Range: start over
                 have, resumed = 0, False
-            total = have + int(resp.headers.get("Content-Length") or 0)
+            total = have + _content_length(resp)
             mode = "ab" if have else "wb"
             with open(part, mode) as f:
                 done = have
-                while chunk := resp.read(1 << 20):
+                while chunk := _read(resp):
                     if cancelled():
                         raise Cancelled()
                     f.write(chunk)
@@ -217,6 +242,8 @@ def _download_from(url: str, final: Path, digest: str, progress, cancelled, resu
     if actual_digest != digest and resumed:
         # The kept part (from an earlier attempt, maybe another address) may be what is wrong:
         # this address gets one whole download.
+        if cancelled():
+            raise Cancelled()
         return _download_from(url, final, digest, progress, cancelled, resume=False)
     if actual_digest != digest:
         part.unlink(missing_ok=True)

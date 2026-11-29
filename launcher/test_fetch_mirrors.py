@@ -2,8 +2,10 @@
 cache, and the message when none works. No network."""
 import errno
 import hashlib
+import http.client
 import io
 from pathlib import Path
+import ssl
 import sys
 import tempfile
 import unittest
@@ -91,13 +93,19 @@ class MirrorTests(unittest.TestCase):
         self.assertEqual(fetch.sha256_of(path), DIGEST)
 
     def test_wrong_bytes_from_every_address_are_refused(self):
-        for first, second in ((b"tampered", b"also tampered"), (not_found(FIRST), b"tampered")):
-            with self.assertRaises(fetch.ChecksumError) as caught:
-                self.fetch_with({FIRST: first, SECOND: second})
-            self.assertIsInstance(caught.exception, RuntimeError)  # what callers caught before
-            self.assertIn("Expected SHA-256 " + DIGEST, str(caught.exception))
-            self.assertFalse((self.cache / "sdk.zip").exists())
-            self.assertFalse((self.cache / "sdk.zip.part").exists())
+        with self.assertRaises(fetch.ChecksumError) as caught:
+            self.fetch_with({FIRST: b"tampered", SECOND: b"also tampered"})
+        self.assertIsInstance(caught.exception, RuntimeError)  # what callers caught before
+        self.assertIn("Expected SHA-256 " + DIGEST, str(caught.exception))
+        self.assertFalse((self.cache / "sdk.zip").exists())
+        self.assertFalse((self.cache / "sdk.zip.part").exists())
+
+    def test_wrong_bytes_after_a_404_are_refused(self):
+        with self.assertRaises(HTTPError) as caught:  # the first address's error
+            self.fetch_with({FIRST: not_found(FIRST), SECOND: b"tampered"})
+        self.assertIn(f"{SECOND}: not the pinned file (SHA-256 differs)", caught.exception.detail)
+        self.assertFalse((self.cache / "sdk.zip").exists())
+        self.assertFalse((self.cache / "sdk.zip.part").exists())
 
     def test_wrong_part_kept_from_an_earlier_address_gets_a_whole_download(self):
         # The first address breaks off after a wrong first half; the second resumes from it,
@@ -143,17 +151,107 @@ class MirrorTests(unittest.TestCase):
         first, last = not_found(FIRST), not_found(SECOND)
         with self.assertRaises(HTTPError) as caught:
             self.fetch_with({FIRST: first, SECOND: last})
-        self.assertIs(caught.exception, last)  # the original error: its kind still picks the advice
+        self.assertIs(caught.exception, first)  # the original error: its kind still picks the advice
         self.assertEqual(caught.exception.server.asked, [FIRST, SECOND])
         log = Path(self.cache, "logs", "launcher.log")
         text = errors.message(caught.exception, "build", log, "Downloading the ReXGlue SDK (122 MB)")
-        self.assertIn("Download: sdk.zip (host: upstream.invalid)", text)
+        self.assertIn("Download: sdk.zip (host: mirror.invalid)", text)
         self.assertIn(f"Could not download sdk.zip from any of its 2 addresses:\n  {FIRST}: HTTP 404 Not Found\n"
                       f"  {SECOND}: HTTP 404 Not Found", text)
         self.assertIn("This is a download problem, not a problem with your game files", text)
         self.assertIn(str(self.cache / "sdk.zip"), text)
         self.assertIn(f"Launcher log: {log}\nLog folder: {log.parent}", text)
         self.assertIn("Check for a launcher update", text)
+
+    def test_the_advice_follows_the_first_address(self):
+        # The first address times out, the second (known to be gone) is a 404: the advice is
+        # about the connection, not "unavailable at that address".
+        timeout = URLError(TimeoutError("timed out"))
+        with self.assertRaises(URLError) as caught:
+            self.fetch_with({FIRST: timeout, SECOND: not_found(SECOND)})
+        self.assertIs(caught.exception, timeout)
+        text = errors.message(caught.exception, "build", "/logs/launcher.log")
+        self.assertIn("Check your connection", text)
+        self.assertNotIn("unavailable at that address", text)
+        self.assertIn(f"{SECOND}: HTTP 404 Not Found", text)
+
+    def test_more_network_errors_fall_back(self):
+        def read_fails(error):
+            class Broken(Response):
+                def read(self, n=-1):
+                    raise error
+            return Broken(b"")
+        for answer in (ssl.SSLError("bad record mac"), fetch.CertificateError("not verified"),
+                       read_fails(http.client.IncompleteRead(b"abc", 10)),
+                       read_fails(OSError(errno.EHOSTUNREACH, "No route to host")),
+                       read_fails(OSError(errno.ENETDOWN, "Network is down"))):
+            for f in self.cache.iterdir():
+                f.unlink()
+            path, server = self.fetch_with({FIRST: answer, SECOND: GOOD})
+            self.assertEqual(server.asked, [FIRST, SECOND], answer)
+            self.assertEqual(path.read_bytes(), GOOD)
+
+    def test_a_malformed_content_length_is_only_a_progress_problem(self):
+        response = Response(GOOD)
+        response.headers = {"Content-Length": "12, 12"}
+        path, server = self.fetch_with({FIRST: response})
+        self.assertEqual(path.read_bytes(), GOOD)
+
+    def test_416_with_a_complete_part_is_checked_and_with_no_part_is_an_error(self):
+        (self.cache / "sdk.zip.part").write_bytes(GOOD)
+        path, server = self.fetch_with({FIRST: HTTPError(FIRST, 416, "Range Not Satisfiable", {}, None)})
+        self.assertEqual(path.read_bytes(), GOOD)
+        path.unlink()
+        # No part: a 416 is just an HTTP error, and the next address is asked.
+        path, server = self.fetch_with({FIRST: HTTPError(FIRST, 416, "Range Not Satisfiable", {}, None),
+                                        SECOND: GOOD})
+        self.assertEqual(server.asked, [FIRST, SECOND])
+        self.assertEqual(path.read_bytes(), GOOD)
+
+    def test_416_with_a_wrong_part_gets_a_whole_download(self):
+        (self.cache / "sdk.zip.part").write_bytes(b"wrong but long enough")
+
+        def first(req):
+            if req.get_header("Range"):
+                raise HTTPError(FIRST, 416, "Range Not Satisfiable", {}, None)
+            return Response(GOOD)
+        path, server = self.fetch_with({FIRST: first})
+        self.assertEqual(server.asked, [FIRST, FIRST])
+        self.assertEqual(path.read_bytes(), GOOD)
+
+    def test_an_address_that_ignores_range_starts_over(self):
+        (self.cache / "sdk.zip.part").write_bytes(b"XXXX")
+        path, server = self.fetch_with({FIRST: GOOD})  # status 200 to the Range request
+        self.assertEqual(server.asked, [FIRST])
+        self.assertEqual(path.read_bytes(), GOOD)
+
+    def test_cancel_between_addresses(self):
+        with self.assertRaises(fetch.Cancelled) as caught:
+            self.fetch_with({FIRST: not_found(FIRST), SECOND: AssertionError("not asked")},
+                            cancelled=lambda: True)
+        self.assertEqual(caught.exception.server.asked, [FIRST])
+
+    def test_cancel_before_a_whole_download_again(self):
+        (self.cache / "sdk.zip.part").write_bytes(b"XXXXXXXX")
+        calls = iter((False, True))  # the chunk of the resumed download, then before starting over
+        with self.assertRaises(fetch.Cancelled) as caught:
+            self.fetch_with({FIRST: lambda req: Response(GOOD[8:], status=206)}, cancelled=lambda: next(calls))
+        self.assertEqual(caught.exception.server.asked, [FIRST])
+
+
+class SingleAddressMessageTests(unittest.TestCase):
+    def test_a_wrong_checksum_names_the_file_and_says_it_is_a_download_problem(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict(fetch.pins.DOWNLOADS, {"test-one": (FIRST, DIGEST, "zip")}), \
+                patch.object(fetch, "urlopen", return_value=Response(b"tampered")):
+            with self.assertRaises(fetch.ChecksumError) as caught:
+                fetch.download("test-one", Path(directory))
+        text = errors.message(caught.exception, "build", "/logs/launcher.log")
+        self.assertIn("Expected SHA-256 " + DIGEST, text)
+        self.assertIn(f"Could not download sdk.zip from its address:\n  {FIRST}: not the pinned file", text)
+        self.assertIn("This is a download problem, not a problem with your game files", text)
+        self.assertIn("Log folder: /logs", text)
+        self.assertNotIn("Log folder: .", errors.message(caught.exception, "build", "launcher.log"))
 
 
 class PinTests(unittest.TestCase):
@@ -163,6 +261,7 @@ class PinTests(unittest.TestCase):
             self.assertTrue(urls, name)
             self.assertEqual(len(set(urls)), len(urls), name)
             for url in urls:
+                self.assertIsInstance(url, str, name)
                 self.assertTrue(url.startswith("https://"), url)
                 self.assertEqual(url.rsplit("/", 1)[1], urls[0].rsplit("/", 1)[1], name)
 

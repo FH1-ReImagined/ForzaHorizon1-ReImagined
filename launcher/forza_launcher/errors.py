@@ -112,5 +112,6 @@ def message(error, operation, log, stage=""):
     if len(detail) > 4000:
         detail = detail[:4000] + "\n[Full details are in the launcher/build log.]"
     step = f"\nStep: {stage}" if stage else ""
-    where = f"\nLog folder: {PurePath(str(log)).parent}" if download else ""
+    folder = PurePath(str(log)).parent
+    where = f"\nLog folder: {folder}" if download and str(folder) != "." else ""
     return f"{title(operation)}{step}\n{detail}\n\nNext: {next_step(error, operation)}\nLauncher log: {log}{where}"
