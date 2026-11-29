@@ -577,7 +577,10 @@ bool CommitSettings() {
     rex::cvar::SetFlagByName("resolution", settings[0].value);
   bool saved = Save();
 #ifdef __APPLE__
-  saved = saved && SaveNativeConfig();
+  // The launcher imports the pending JSON and regenerates its TOML, including custom tables.
+  // Standalone preset bundles own their flat native profile and can update it directly.
+  const char* launcher_config = std::getenv("FORZA_GAME_CONFIG");
+  if (!launcher_config || !*launcher_config) saved = saved && SaveNativeConfig();
 #endif
   saved_settings = settings;
   RememberPreview();

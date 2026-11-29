@@ -132,6 +132,11 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
 REIGLUE_COMMIT=a3d8a64a2df4e68e1749c48d8caf7f4ccb26ad27  # ReIGlue main at #99's merge: 5820a16 (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680) + 1230, 0681, 0690, 0691, 1201, 1210-1220, 1290, 1300
+# Apple Silicon uses MoltenVK/SDL changes already in the shared pin (1210-1220).
+# REXSDK_MACOS still selects MoltenVK patch application below.
+if [ "${REXSDK_MACOS:-0}" = 1 ]; then
+    REIGLUE_TAG=
+fi
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
@@ -265,6 +270,10 @@ apply_series() {
 if [ "${REIGLUE_DEV:-0}" != 1 ]; then
     apply_series "$SRC/thirdparty/sdl3" "$(git -C "$SRC" rev-parse "HEAD:thirdparty/sdl3")" SDL \
         "$SRC"/patches/sdl3/*.patch
+    if [ "${REXSDK_MACOS:-0}" = 1 ]; then
+        apply_series "$SRC/thirdparty/moltenvk" "$(git -C "$SRC" rev-parse "HEAD:thirdparty/moltenvk")" MoltenVK \
+            "$SRC"/patches/moltenvk/*.patch
+    fi
     if ffmpeg_commit="$(git -C "$SRC" rev-parse --verify --quiet "HEAD:thirdparty/FFmpeg")"; then
         apply_series "$SRC/thirdparty/FFmpeg" "$ffmpeg_commit" FFmpeg "$SRC"/patches/ffmpeg/*.patch
     fi

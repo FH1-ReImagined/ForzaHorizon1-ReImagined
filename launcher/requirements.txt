@@ -1,4 +1,8 @@
-PySide6-Essentials>=6.8,<7
+# Mac Cocoa accessibility crashes in both 6.8.3 and 6.12.0 (QTBUG-149612).
+# Pin Qt's fixed 6.12.1 snapshot until the release wheels reach PyPI.
+PySide6-Essentials @ https://download.qt.io/snapshots/ci/pyside/6.12.1/64a6b68ee0c82fe10e73235113f6362593c33a9a/pyside6/pyside6_essentials-6.12.1-cp310-abi3-macosx_14_0_universal2.whl#sha256=57145211a3d42fef0e03053e2e95558e9f46e719a7144533b04d50820666c66c ; sys_platform == 'darwin'
+shiboken6 @ https://download.qt.io/snapshots/ci/pyside/6.12.1/64a6b68ee0c82fe10e73235113f6362593c33a9a/pyside6/shiboken6-6.12.1-cp310-abi3-macosx_14_0_universal2.whl#sha256=65674daaf4722d392c7d01859bf26a38e878a7a7d9d49ae2a8eba49ff70df084 ; sys_platform == 'darwin'
+PySide6-Essentials>=6.8,<7; sys_platform != 'darwin'
 PySDL2>=0.9.17,<1
 pysdl2-dll>=2.32.10,<3
 hidapi>=0.15,<1; sys_platform != 'linux'

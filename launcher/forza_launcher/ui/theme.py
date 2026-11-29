@@ -76,6 +76,12 @@ def apply_palette(app):
     app.setPalette(palette)
 
 
+def fixed_font_style(pixels):
+    from PySide6.QtGui import QFontDatabase
+    family = QFontDatabase.systemFont(QFontDatabase.FixedFont).family()
+    return f'font-family: "{family}"; font-size: {pixels}px;'
+
+
 def stylesheet(headline=None, ui=None):
     h = f'"{headline or HEADLINE}"'
     u = f'"{ui or UI}"'

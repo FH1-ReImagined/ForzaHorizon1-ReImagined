@@ -33,6 +33,9 @@ class FileDialogsCase(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        platform = mock.patch.object(paths, "IS_MACOS", False)
+        platform.start()
+        self.addCleanup(platform.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.cfg = Config(Path(self.temp.name) / "launcher.json")
@@ -48,6 +51,16 @@ class FileDialogsCase(unittest.TestCase):
 
 
 class Setting(FileDialogsCase):
+    def test_macos_defaults_to_system_dialogs_and_keeps_an_explicit_choice(self):
+        from forza_launcher.ui import file_dialogs
+        self.flatpak(False)
+        with mock.patch.object(paths, "IS_MACOS", True):
+            cfg = Config(self.cfg.path)
+            self.assertTrue(file_dialogs.system(cfg))
+            cfg.advanced[file_dialogs.KEY] = False
+            cfg.save()
+            self.assertFalse(file_dialogs.system(Config(cfg.path)))
+
     def test_off_by_default_and_saved_in_the_launchers_own_file(self):
         from forza_launcher.config import render_toml
         from forza_launcher.ui import file_dialogs
@@ -248,8 +261,8 @@ class Start(unittest.TestCase):
         self.assertEqual(len(lines), 1, out.stdout + out.stderr)
         return lines[0]
 
-    def test_a_first_start_uses_the_launchers_own(self):
-        self.assertEqual(self.start(), "START 0 own")
+    def test_a_first_start_uses_the_platform_default(self):
+        self.assertEqual(self.start(), "START 0 system" if paths.IS_MACOS else "START 0 own")
 
     def test_off_uses_the_launchers_own(self):
         self.assertEqual(self.start(saved=False), "START 0 own")

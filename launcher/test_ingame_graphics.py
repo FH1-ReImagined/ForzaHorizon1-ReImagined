@@ -61,6 +61,42 @@ class InGameGraphicsTests(unittest.TestCase):
         # Reconstruction selectors have separate, higher-output schemas.
         self.assertIn(saved.settings["fsr3_output_resolution"], ("1080p", "1440p", "4k"))
 
+    @unittest.skipUnless(schema.IS_MACOS, "macOS MetalFX settings")
+    def test_metalfx_and_native_output_survive_a_menu_save(self):
+        self.cfg.settings["present_effect"] = "fsr3"
+        for mode in schema.METALFX_MODES:
+            for output in schema.METALFX_OUTPUTS:
+                with self.subTest(mode=mode, output=output):
+                    self.request(output=output, upscaler=mode, anti_aliasing="integrated")
+                    self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+                    saved = Config(self.cfg.path)
+                    self.assertEqual(saved.settings["fh1_upscaler"], mode)
+                    self.assertEqual(saved.settings["fh1_output_resolution"], output)
+                    self.assertEqual(saved.settings["forza_antialiasing"], "game")
+                    self.assertNotEqual(saved.settings["present_effect"], "fsr3")
+        self.request(upscaler="off", output="1080p", anti_aliasing="smaa")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        self.assertEqual(self.cfg.settings["fh1_upscaler"], "off")
+        self.assertEqual(self.cfg.settings["resolution"], "1080p")
+        self.assertEqual(self.cfg.settings["fh1_output_resolution"], "4k")
+
+    @unittest.skipUnless(schema.IS_MACOS, "macOS MetalFX settings")
+    def test_unsupported_mac_reconstruction_rejects_the_entire_menu_save(self):
+        previous = self.cfg.settings.copy()
+        for mode, output, aa in (("metalfx_spatial", "1080p", "integrated"),
+                                 ("metalfx_temporal", "720p", "integrated"),
+                                 ("metalfx_spatial", "1440p", "smaa"),
+                                 ("quality", "1440p", "integrated"), ("off", "1440p", "dlaa")):
+            with self.subTest(mode=mode, output=output, aa=aa):
+                self.request(upscaler=mode, output=output, anti_aliasing=aa, frame_rate="120")
+                self.assertFalse(ingame.import_pending(self.cfg, lambda _: None))
+                self.assertEqual(self.cfg.settings, previous)
+
+    @unittest.skipIf(schema.IS_MACOS, "MetalFX requires macOS")
+    def test_non_mac_rejects_metalfx_menu_save(self):
+        self.request(upscaler="metalfx_temporal", output="1440p", anti_aliasing="integrated")
+        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None))
+
     def test_current_720p_does_not_reset_reconstruction_output(self):
         previous = self.cfg.settings["fsr3_output_resolution"]
         self.request(output="720p", upscaler="off", anti_aliasing="game", frame_rate="120")
@@ -121,7 +157,7 @@ class InGameGraphicsTests(unittest.TestCase):
         self.assertTrue(saved.settings["forza_hud_edges"])
         self.assertEqual(saved.settings["frame_rate"], 120)
 
-    @unittest.skipUnless("fh1_upscaler" in schema.BY_KEY, "Windows NVIDIA setting")
+    @unittest.skipUnless(schema.IS_WINDOWS, "Windows NVIDIA setting")
     def test_dlss_choice_preserves_native_output_setting(self):
         self.request(output="1440p", upscaler="quality")
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
