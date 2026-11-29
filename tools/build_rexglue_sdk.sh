@@ -196,8 +196,10 @@ else
 fi
 if [ "${REIGLUE_DEV:-0}" != 1 ]; then
     # A submodule initialised before the SDK changed its address keeps the old one in this clone's
-    # .git/config (and in the submodule's own remote): git submodule init copied it once and never
-    # looks at .gitmodules again. The pinned revision is checked out above, so its .gitmodules is the
+    # .git/config (and, once its work tree exists, in the submodule's own remote: sync fixes that
+    # remote only for a populated submodule, an unpopulated one gets it on the next run): git
+    # submodule init copied it once and never looks at .gitmodules again. This also resets any
+    # per-clone submodule address to the one in .gitmodules; a mirror belongs in url.<base>.insteadOf. The pinned revision is checked out above, so its .gitmodules is the
     # one on disk: copy its addresses over before the update, or a repository that moved or went away
     # (thirdparty/FFmpeg, now FH1-ReImagined/FFmpeg) is still fetched from where it was. For the same
     # reason the fetches of the pinned revision above skip the submodules: they would use the stored
