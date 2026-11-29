@@ -20,7 +20,7 @@ try:
     archive = fetch.download(a.name, cache, lambda d, t: None)
 except Exception as e:
     sys.exit(f"{a.name}: the pinned download failed: {e}\n"
-             f"URL: {pins.DOWNLOADS[a.name][0]}\n"
+             f"{getattr(e, 'detail', '') or 'URL: ' + ', '.join(pins.urls(a.name))}\n"
              "If the publisher moved or replaced the file, update its URL and SHA-256 in "
              "launcher/forza_launcher/pins.py (the comment above the entry says how).")
 if pins.DOWNLOADS[a.name][2] == "file":

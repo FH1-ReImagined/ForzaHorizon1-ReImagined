@@ -1,6 +1,7 @@
 """Actionable summaries without replacing the original exception or guessing its cause."""
 import errno
 import html
+import os
 import socket
 import ssl
 from urllib.error import HTTPError, URLError
@@ -101,7 +102,17 @@ def message(error, operation, log, stage=""):
     extra = getattr(error, "detail", "")
     if isinstance(extra, str) and extra and extra not in detail:
         detail += "\n" + extra
+    download = isinstance(resource, str) and bool(resource)
+    if download:
+        detail += ("\nThis is a download problem, not a problem with your game files: they need no change, "
+                   "and other downloads already made are kept.")
+        saved = getattr(error, "resource_path", "")
+        if isinstance(saved, str) and saved:
+            detail += f"\nThe launcher looks for this file at {saved} and uses it there without downloading."
     if len(detail) > 4000:
         detail = detail[:4000] + "\n[Full details are in the launcher/build log.]"
     step = f"\nStep: {stage}" if stage else ""
-    return f"{title(operation)}{step}\n{detail}\n\nNext: {next_step(error, operation)}\nLauncher log: {log}"
+    # The folder as the "Launcher log" line spells it (the same separators and drive on every OS).
+    folder = os.path.dirname(str(log))
+    where = f"\nLog folder: {folder}" if download and folder else ""
+    return f"{title(operation)}{step}\n{detail}\n\nNext: {next_step(error, operation)}\nLauncher log: {log}{where}"

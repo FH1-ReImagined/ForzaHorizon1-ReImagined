@@ -964,8 +964,11 @@ jobs:
       - name: Stage the files the Flatpak installs
         run: |
           v="${GITHUB_REF_NAME#v}"; [ "$GITHUB_REF_TYPE" = tag ] || v="0.0.0-dev.$(echo "$GITHUB_SHA" | cut -c1-7)"
-          # the SDK's license (BSD-3-Clause), reproduced with its patched pieces; the pinned commit of pins.SDK_TAG
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o rexglue-sdk-LICENSE https://raw.githubusercontent.com/rexglue/rexglue-sdk/bd833a2ab69d305f99ddf57418fc38ffec8af93d/LICENSE
+          # the SDK's license (BSD-3-Clause), reproduced with its patched pieces; the pinned commit of pins.SDK_TAG,
+          # else the project's copy next to the SDK archive (release sdk-base-0.10.0.24, #981); either must be that text
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o rexglue-sdk-LICENSE https://raw.githubusercontent.com/rexglue/rexglue-sdk/bd833a2ab69d305f99ddf57418fc38ffec8af93d/LICENSE ||
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o rexglue-sdk-LICENSE https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/releases/download/sdk-base-0.10.0.24/LICENSE-rexglue-sdk.txt
+          echo "8e065be1da2ff9a16b1f063d4636d8b67e6a654bb90583ea4332e66ac421bb18  rexglue-sdk-LICENSE" | sha256sum -c -
           python3 flatpak/stage.py --overlay overlay/rexglue-overlay-linux-amd64.tar.gz \
             --sdk-license rexglue-sdk-LICENSE --version "$v"
       - uses: flatpak/flatpak-github-actions/flatpak-builder@aa777012a985fe1b1fd3e66ea2173609cf0c9a70 # v6.8
