@@ -132,7 +132,7 @@ class Labeler {
     if (predict_) {
       frame_.emplace_back(last_, label);
       last_ = label;
-      predicted_ = Successor(label);
+      predicted_ = Successor(label, frame_.size());
     }
     return label;
   }
@@ -154,7 +154,7 @@ class Labeler {
       }
       frame_.clear();
       last_ = kFrameStart;
-      predicted_ = Successor(kFrameStart);
+      predicted_ = Successor(kFrameStart, 0);
     }
   }
 
@@ -183,7 +183,10 @@ class Labeler {
 
  private:
   static constexpr uint32_t kFrameStart = 0;  // not a label (kinds start at 1)
-  uint32_t Successor(uint32_t label) const {
+  // The label after `label` in the previous frame: first at the same place in it (`at`), else
+  // anywhere (the first match).
+  uint32_t Successor(uint32_t label, size_t at) const {
+    if (at < previous_.size() && previous_[at].first == label) return previous_[at].second;
     for (const auto& p : previous_) {
       if (p.first == label) return p.second;
     }

@@ -1678,9 +1678,10 @@ The render thread and the decoder still do all their work, so the change is the 
 unsplit, the command processor's per-draw part) and the GPU's draws. Without `copies` a skipped
 draw still binds its render targets as the draw would (the EDRAM ownership transfers into and out
 of the pass's surfaces stay) and the pass's resolves run; with `copies` neither does: the pass's
-EDRAM share on the GPU goes too, except that a skipped resolve still clears what it clears and
-marks its destination resolved (the passes that remain draw on the same cleared surfaces and load
-the same textures again, with old contents). The kinds, by the ledger's labels on the track:
+EDRAM share on the GPU goes too, except that a skipped resolve still ends the render pass, clears
+what it clears and marks its destination resolved (the passes that remain draw on the same
+cleared surfaces and load the same textures again, with old contents; the render targets' layout
+change a copy makes, and the HUD layer's mirror of the resolve, are not done). The kinds, by the ledger's labels on the track:
 
 | kind | labels | what |
 | --- | --- | --- |
@@ -1711,8 +1712,12 @@ compare the other passes' zones between runs before reading a pass's number, aga
 with `FORZA_TEST_SKIP_PASS=none` (the pass ids cost the marks a little). Also lost with a skipped
 draw: its occlusion query samples (the game may cull other things the next frame), its memexport
 writes, and its texture and memory uploads (they move into the next pass that uses the same
-textures). D3D12 binds nothing for a skipped draw; in VR the right eye's replay reads the marks
-again, so `tiles` skips its scene; the native renderer's own shadow mask draws are not skipped.
+textures), and the window offset and viewport that a fractional raster's resolves read from the
+last draw (#785, #879). D3D12 binds nothing for a skipped draw, and off the host render target
+path a skipped resolve does not clear (both are logged once); in VR the right eye's replay reads
+the marks again, so `tiles` skips its scene; the native renderer's own shadow mask draws are not
+skipped. A draw between the game's last segment end and the swap (none in the benchmark) is
+decided with the next frame's first pass id.
 
 `FORZA_TEST_SKIP_LIST_GROUPS=18,19,20` (the game): the RunCommandBuffer hook (`sub_824469B0`)
 does not run the track's and procedural models' command lists of those list groups (pass x 3 +

@@ -43,8 +43,13 @@ struct Scope {
   bool skip = false;
 };
 Scope& CurrentScope();
-// Whether FORZA_TEST_SKIP_LIST_GROUPS names the group of a track or procedural scope.
-bool SkipsGroup(uint32_t cls, uint32_t pass, uint32_t layer);
+// Whether FORZA_TEST_SKIP_LIST_GROUPS names the group of a track or procedural scope (its
+// groups, bit g: group g; written once in ReadSwitch, before anything reads it).
+extern uint32_t g_skip_groups;
+bool SkipsGroupOf(uint32_t cls, uint32_t pass, uint32_t layer);
+inline bool SkipsGroup(uint32_t cls, uint32_t pass, uint32_t layer) {
+  return g_skip_groups && SkipsGroupOf(cls, pass, layer);
+}
 // The RunCommandBuffer hook's own flag (cockpit_gauges.cpp): it returns before the original.
 void SetListSkip(bool skip);
 class ClassScope {

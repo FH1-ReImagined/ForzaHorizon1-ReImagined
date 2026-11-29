@@ -56,15 +56,14 @@ namespace {
 thread_local Scope t_scope;
 thread_local bool t_render_thread = false;
 thread_local bool t_mask = false;
-// FORZA_TEST_SKIP_LIST_GROUPS's groups (bit g: group g); written once in ReadSwitch, before the
-// hooks' bit that makes anything read it.
-uint32_t g_skip_groups = 0;
 }  // namespace
+
+uint32_t g_skip_groups = 0;
 
 Scope& CurrentScope() { return t_scope; }
 
-bool SkipsGroup(uint32_t cls, uint32_t pass, uint32_t layer) {
-  if (!g_skip_groups || (cls != kClassTrack && cls != kClassProcedural)) return false;
+bool SkipsGroupOf(uint32_t cls, uint32_t pass, uint32_t layer) {
+  if (cls != kClassTrack && cls != kClassProcedural) return false;
   const uint32_t group = native_lists::GroupScope::GroupOf(pass, layer);
   return group < 21 && ((g_skip_groups >> group) & 1);
 }

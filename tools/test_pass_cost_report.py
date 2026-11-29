@@ -145,14 +145,14 @@ class ReportTest(unittest.TestCase):
 
     def test_deletion(self):
         """FORZA_TEST_SKIP_PASS=shadow: the shadow maps' draws skipped, none of another pass."""
-        def ledger_skip(wrong=0):
+        def ledger_skip(wrong=0, skipped=9360):
             h = SKIP_HEADER
             lines = [",".join(h)]
             for w in (0, 1):
                 lines.append(row(w, 60, "02060000", "p6 #0", "segment", h, segments=60, order=0,
                                  rdr_cpu_ms=30.0))
                 lines.append(row(w, 60, "02060000", "p6 #0", "track", h, submitted=7800,
-                                 dec_ms=6.0, dec_draws=9360, rec_ms=1.2, rec_skipped=9360,
+                                 dec_ms=6.0, dec_draws=9360, rec_ms=1.2, rec_skipped=skipped,
                                  rec_skip_ms=0.9, rec_copies=60, rec_copy_ms=0.3))
                 lines.append(row(w, 60, "02040000", "p4 #0", "segment", h, segments=180, order=1,
                                  rdr_cpu_ms=60.0))
@@ -174,6 +174,10 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(code, 0, text)
         # The fixture that must fail: 2% of the shadow maps' draws issued.
         code, text = run([self.write("pass3.csv", ledger_skip(wrong=200)), "--check"])
+        self.assertEqual(code, 1)
+        self.assertIn("deletion switch skipped only its passes: FAILED", text)
+        # A switch that never fired: nothing skipped, a named pass's draws kept.
+        code, text = run([self.write("pass4.csv", ledger_skip(wrong=50, skipped=0)), "--check"])
         self.assertEqual(code, 1)
         self.assertIn("deletion switch skipped only its passes: FAILED", text)
 

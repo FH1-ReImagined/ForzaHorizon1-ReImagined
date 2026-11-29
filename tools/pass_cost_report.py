@@ -196,15 +196,17 @@ def checks(labels, frame, per_window, proc=None, render="g11", split=True):
                             "ledger %.3f ms a frame, /proc %.3f" % (mine, theirs)))
     deleted = sum(e["sums"]["rec_skipped"] + e["sums"]["rec_skipped_copies"]
                   for e in labels.values())
-    if deleted:
+    wrong = frame["skip_wrong_skipped"] + frame["skip_wrong_kept"]
+    if deleted or wrong:
         # The game's prediction of a segment's pass misses when the frame's structure changes
-        # (a shadow cascade resolved apart): up to 1% of the decisions.
-        wrong = frame["skip_wrong_skipped"] + frame["skip_wrong_kept"]
-        out.append(("deletion switch skipped only its passes", wrong <= SKIP_TOLERANCE * deleted,
+        # (a shadow cascade resolved apart): up to 1% of the decisions. Nothing skipped but
+        # draws of a named pass kept: the switch never fired (fails too).
+        out.append(("deletion switch skipped only its passes",
+                    deleted > 0 and wrong <= SKIP_TOLERANCE * deleted,
                     "%.0f draws and resolves skipped, %.0f skipped whose segment is another pass, "
                     "%.0f kept whose segment is one it names (%.2f%%, at most %.0f%%)" % (
                         deleted, frame["skip_wrong_skipped"], frame["skip_wrong_kept"],
-                        100 * wrong / deleted, 100 * SKIP_TOLERANCE)))
+                        100 * wrong / max(deleted, 1), 100 * SKIP_TOLERANCE)))
     if split and frame["rec_thread_ms"]:
         busy = sum(e["sums"]["rec_ms"] for e in labels.values())
         out.append(("recorder busy within its clock", busy <= frame["rec_thread_ms"] * (1 + TOLERANCE),
