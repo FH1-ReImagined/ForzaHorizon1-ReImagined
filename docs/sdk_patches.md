@@ -1309,15 +1309,17 @@ gaps. Only messages and one new info line change; loads and fallbacks are as bef
    [info] [sys] GPU plugin 'xenos' loaded: <path>/rexgpu-xenos.dll
    ```
 
-2. **A failure is logged once, in player words.** A game that loads the plugin in `OnPreSetup` and
+2. **An identical failure line is not logged twice, and a missing file is in player words.** A game that loads the plugin in `OnPreSetup` and
    then lets `ReXApp` try again wrote every failure twice, and the first line of a missing file
-   was developer wording. An identical repeat of a loader failure line is dropped (every failure
-   of the loader, on every platform), and the missing file reads:
+   was developer wording. An identical line right after the previous one is dropped (every failure
+   of the loader, on every platform; a successful load forgets it; on Windows the game's own
+   attempt and `ReXApp`'s pass different backends, so a factory failure can still log two
+   different lines), and the missing file reads:
 
    | | Text |
    | --- | --- |
    | Before | `GPU plugin 'xenos' not found at <path>. Stage it next to the executable (GPU_PLUGINS xenos in rexglue_configure_target).` (twice) |
-   | After | `GPU plugin 'xenos' not found at <path>: rexgpu-xenos.dll is missing next to the executable. Rebuild the game; if it goes missing again, look in your security software's quarantine.` (once; the developer hint is a debug line) |
+   | After | `GPU plugin 'xenos' not found at <path>. Rebuild the game; if it goes missing again, look in your security software's quarantine.` (once; the developer hint is a debug line) |
 
 3. **Windows error 126** says that Windows does not report which file is missing, and that the file
    named is not the missing one if it exists:
@@ -1333,9 +1335,10 @@ gaps. Only messages and one new info line change; loads and fallbacks are as bef
    | | Advice after the system's text |
    | --- | --- |
    | Before | `Security software may be blocking the file: look in its quarantine or protection history, allow the file, then rebuild the game.` |
-   | After | `Security software may be blocking the file, or the file's or folder's permissions do not allow reading it: check the security software's quarantine or protection history and allow the file, check the permissions, then rebuild the game.` |
+   | After | `Security software may be blocking the file, or the file's or folder's permissions do not allow reading or running it. Look in the security software's quarantine or protection history and allow the file, check the permissions, then rebuild the game.` |
 
 The crash report's fault line carries the same text (the launcher takes the last error line), so
 nothing in the launcher quotes the old sentences. Tests in ReIGlue: `tests/dynlib_error_test.cpp`
-pins the new 5 and 126 texts and the 225 text. The load line sits in the loader, which needs the
+pins the new 5 and 126 texts and the 225 text, and `tests/log_repeat_filter_test.cpp` the repeat filter
+(repeat, other line, Reset, 8 threads). The load line sits in the loader, which needs the
 runtime and a GPU plugin, so it has no unit test.
