@@ -1188,3 +1188,108 @@ Test: `tests/unit/input/input_assignment_test.cpp` in ReIGlue, with both deadzon
 ranges 0x7FFF, 0xFFC0 and 0xFFFF: every 45 degrees at 0.6 and 1.5 times the radius, small drifts
 off both axes with a negative one, and the ends of the range (-32768 among them), on both sticks.
 Without 1160, 72 of its 435 checks fail, every one inside the radius with a negative axis.
+
+## ReIGlue 1170: why the GPU plugin did not load, and the host's memory when Vulkan allocations fail (#980, #983)
+
+Refs #980, Refs #983. Two diagnostics; nothing else changes (the same loads, allocations and
+fallbacks).
+
+**A library that does not load says why (#980).** A Windows 11 player's crash report said only
+`Failed to load GPU plugin 'xenos'. See log for details.`, and the log only
+`GPU plugin 'xenos' failed to load: <path>\rexgpu-xenos.dll`: the file was there (a missing file
+logs `not found at`), but `LoadLibraryW` refused it and its reason was thrown away.
+`DynamicLibrary::Load` now takes an optional error string. On Windows it reads `GetLastError`
+right after `LoadLibraryW`, gets the system's text for it (`FormatMessageW`, in English when
+Windows has it, else in the player's language, with the file's name for its `%1`) and adds one
+sentence of what to do for the common codes:
+
+| Code | Meaning | What the message tells the player |
+| --- | --- | --- |
+| 5, 225, 226 | access denied, a virus verdict | security software may be blocking the file: check its quarantine or protection history, allow the file, rebuild |
+| 126, 127 | a dependency is missing or too old | rebuild (security software may have removed it), install the latest Visual C++ Redistributable (x64) |
+| 193, 216 | not a valid (64-bit) image | the file is damaged: rebuild |
+| 577 | the signature was refused | allow the file in the security software, rebuild |
+| 1114 | the DLL's start-up failed | rebuild; security software that hooks into programs can cause it |
+| 1260, 4550-4555 | blocked by a policy set on the PC | the policy (the PC's administrator) has to allow it |
+| 4556-4558, 4580, 4582 | Smart App Control's verdict | Smart App Control cannot allow one file, only be turned off (Windows Security > App & browser control) |
+| 4559, 4581 | the reputation service out of reach | connect to the internet and try again |
+| 8, 14, 1455 | out of memory | close other programs (or enlarge the page file) |
+
+On Linux `dlerror()`'s text is used (it names the file and the reason). The loader logs it and
+hands it on, so the error line, the message box and the crash report's fault (the launcher takes
+the last error line) carry it:
+
+```text
+[error] [sys] GPU plugin 'xenos' failed to load: <private>\rexgpu-xenos.dll: Windows error 5: Access is denied. Security software may be blocking the file: look in its quarantine or protection history, allow the file, then rebuild the game.
+[error] [core] Failed to load GPU plugin 'xenos': rexgpu-xenos.dll did not load. Windows error 5: Access is denied. Security software may be blocking the file: look in its quarantine or protection history, allow the file, then rebuild the game. See log for details.
+```
+
+The other ways the plugin can fail (the file missing, its exports missing, an ABI mismatch, its
+factory returning nothing) put their reason in that message the same way; a missing file also
+says to rebuild and, if it goes missing again, to look in the security software's quarantine.
+
+**The host's memory in the allocation failure line, and two lines that flooded the log (#983).**
+A Vega iGPU player's log had `could not allocate 6 MB ... in any memory type it accepts (types
+0(device-local) 1 2(device-local) 3): VK_ERROR_OUT_OF_DEVICE_MEMORY (-2); device-local memory 241
+of 486 MB used, system memory 345 of 3334 MB`: every memory type refused while the budgets the
+driver reported still had room, and the log could not tell a PC short of RAM or commit (on
+Windows RAM plus the page file) from a driver limit. The line now ends with the host's own
+numbers: on Windows the available and total physical memory (`GlobalMemoryStatusEx`) and the
+system's commit charge and limit (`GetPerformanceInfo`), on Linux `/proc/meminfo` (MemAvailable,
+MemTotal, Committed_AS, CommitLimit; `(limit not enforced)` is added unless
+`vm.overcommit_memory` is 2, since with the default Committed_AS is often above the limit and
+nothing is short). With made-up host numbers:
+
+```text
+[error] [gpu] Vulkan memory: could not allocate 6 MB (6554000 bytes) for render targets (...) in any memory type it accepts (types 0(device-local) 1 2(device-local) 3): VK_ERROR_OUT_OF_DEVICE_MEMORY (-2); device-local memory 241 of 486 MB used, system memory 345 of 3334 MB; host RAM 812 of 7104 MB available, commit 9876 of 10240 MB. It is left out (a texture reads black). Later failures are counted in the memory summary
+```
+
+The same log had 4,946 `Shared memory: Failed to allocate sparse buffer memory` and 1,417
+`Failed to allocate 2097152 bytes of Vulkan upload buffer memory` lines in ten seconds, which
+pushed everything else out of the crash report's 200-line tail. Both are now written the first
+3 times, then once every 5 seconds with the number of failures the line stands for (the count
+here made up):
+
+```text
+[error] [gpu] Shared memory: Failed to allocate sparse buffer memory
+[error] [gpu] Shared memory: Failed to allocate sparse buffer memory
+[error] [gpu] Shared memory: Failed to allocate sparse buffer memory (later ones are counted every 5 s)
+[error] [gpu] Shared memory: Failed to allocate sparse buffer memory (2473 times in 5.0 s)
+```
+
+A count is written by the next failure once the 5 seconds have passed, so the failures after the
+last line are not counted when they stop. The other lines that repeat in such a log (the draws
+that fail in the backend after it) are left as they are.
+
+Tests in ReIGlue: `tests/dynlib_error_test.cpp` (the text for each code, the system's text made
+one line, the file's name for `%1` in any language, `dlerror`'s text), `tests/log_rate_limit_test.cpp` (the burst,
+the counts and intervals, 8 threads losing no event), `tests/fh1_host_memory_test.cpp`
+(`/proc/meminfo` parsing, the line, and the real query on Linux), and `tests/dynlib-loaded-only`,
+which CI runs on Windows, Linux and macOS: a text file and a missing file fail with Windows
+errors 193 and 126, and with `dlerror`'s text naming the file elsewhere.
+
+## ReIGlue 1180: the FFmpeg submodule comes from our own fork (#985)
+
+Refs #985. Nothing the game does changes; only where the SDK's source is fetched from.
+
+ReIGlue's `thirdparty/FFmpeg` submodule (the XMA decoder, with `patches/ffmpeg/0413`) was fetched
+from a personal repository, `wmarti/FFmpeg`, branch `xenia-ffmpeg-canary-full`. If that repository
+went away, `tools/build_rexglue_sdk.sh` could not clone it and no SDK build, CI or local, would
+work: the kind of outage #981 was, when upstream deleted a release. 1180 points `.gitmodules` at
+[FH1-ReImagined/FFmpeg](https://github.com/FH1-ReImagined/FFmpeg), a fork of it with all its
+branches. The branch and the recorded commit (`0604b464c7cb4ebc94940cf1f324a3b26b87717c`) are the
+same, and the fork has both, so the same source is built.
+
+**Clones that already have the submodule.** `git submodule init` copies a submodule's address into
+the clone's own `.git/config` once and never reads `.gitmodules` for it again, so such a clone
+would go on using the old address. `tools/build_rexglue_sdk.sh` now runs `git submodule sync
+--recursive` after it checks out the pinned revision (whose `.gitmodules` is then the one on disk)
+and before `git submodule update`; `REIGLUE_DEV=1` runs neither, as before. The two fetches of
+the pinned revision also skip the submodules (`--recurse-submodules=no`): they would otherwise
+try the old address before the new one is known.
+
+Test: `launcher/test_reiglue_checkout.py` makes small local repositories for the SDK and for two
+FFmpeg addresses, initialises a clone with the old one, deletes it, and runs the script's source
+step: the submodule arrives from the new address, which also holds one commit the old one never
+had. The same steps without the `sync` line fail on the old address, and `REIGLUE_DEV=1` leaves
+the stored address as it is. No network is used.

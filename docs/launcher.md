@@ -807,6 +807,22 @@ is used without a download. When no address works, the message names the file, l
 address's result, says that it is a download problem and not one of the game files, and gives the
 log folder.
 
+The project keeps its own copy of the pinned files whose licenses allow one, as assets of
+pre-releases of this repository (never the latest release, so the updater and the Discord post
+ignore them), each next to its license text: `toolchain-mirror-1` (CMake, ninja, xwin, the OpenXR
+loader), `llvm-mirror-23.1.3` (the two LLVM archives) and `sdk-base-0.10.0.24` (the SDK). For
+these the publisher's own address is tried first and the copy is the second one, so a file the
+publisher deletes or moves (the SDK nightly in #981) still downloads; the SDK's copy comes first
+only because upstream's file is already gone. A copy is the publisher's unmodified file: it has the
+same name and the same SHA-256 (`launcher/test_fetch_mirrors.py` checks the addresses; no test
+touches the network). Not copied, because their licenses do not clearly allow it or their archives
+carry other parties' files: the Microsoft Visual C++ redistributable (terms allow redistribution
+with an application, not as a stand-alone download), NVIDIA's DLSS runtime and its license
+(NVIDIA RTX SDKs license section 4b: no distribution of the SDK except incorporated in an
+application), and the Real-ESRGAN archives (demo video and images, and a Microsoft OpenMP DLL, are
+inside the zips). To add a file to a mirror release, upload it with its license text, then add the
+second address in `pins.py` (`_with_copy`).
+
 * Linux: the system `clang` (>= 21; the project is tested with 23), `cmake` (>= 3.25) and
   `ninja` are used when present, else official LLVM 23.1.3, CMake 4.4.4 and ninja 1.13.2 are
   downloaded into `toolchain/` (LLVM is a 2 GB download; only the compiler, linker and archiver
@@ -817,6 +833,9 @@ log folder.
   so the launcher downloads the same file from this repository's release `sdk-base-0.10.0.24`, with
   upstream's address as the second, #981) plus ReIGlue's plugin, runtime and codegen tool (the project's fork, built at its pinned commit) from
   `sdk-overlay/rexglue-overlay-<os>-amd64.tar.gz`, which CI builds and the installer carries.
+  ReIGlue's own FFmpeg submodule (the XMA decoder) is cloned from this organisation's fork,
+  FH1-ReImagined/FFmpeg, not from the personal repository it started as (#985); `tools/build_rexglue_sdk.sh`
+  runs `git submodule sync` first, so a source clone made earlier moves to the new address too.
   Redistribution: the SDK is BSD-3-Clause (copyright Tom Clay, portions Xenia); the binary
   form must reproduce the notice, which `licenses/rexglue-sdk.txt` in every package does.
   The project's own license is GPL-3.0-or-later (`licenses/ForzaHorizon1-ReImagined.txt`), with the

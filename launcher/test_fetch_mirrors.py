@@ -291,8 +291,59 @@ class PinTests(unittest.TestCase):
         self.assertEqual(pins.DOWNLOADS["sdk-linux"][1],
                          "0a56565221a4e75f91fc71f787d9299a0d0298127b970c8a88a292f8d3a3befe")
 
-    def test_single_address_pins_are_unchanged(self):
-        self.assertEqual(pins.urls("cmake-linux"), (pins.DOWNLOADS["cmake-linux"][0],))
+    OWN = "https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/releases/download/"
+    COPIES = {  # name -> (release holding our copy, publisher's address)
+        "llvm-linux": ("llvm-mirror-23.1.3", "https://github.com/llvm/llvm-project/releases/download/"
+                       "llvmorg-23.1.3/LLVM-23.1.3-Linux-X64.tar.xz"),
+        "llvm-windows": ("llvm-mirror-23.1.3", "https://github.com/llvm/llvm-project/releases/download/"
+                         "llvmorg-23.1.3/clang+llvm-23.1.3-x86_64-pc-windows-msvc.tar.xz"),
+        "cmake-linux": ("toolchain-mirror-1", "https://github.com/Kitware/CMake/releases/download/"
+                        "v4.4.4/cmake-4.4.4-linux-x86_64.tar.gz"),
+        "cmake-windows": ("toolchain-mirror-1", "https://github.com/Kitware/CMake/releases/download/"
+                          "v4.4.4/cmake-4.4.4-windows-x86_64.zip"),
+        "ninja-linux": ("toolchain-mirror-1", "https://github.com/ninja-build/ninja/releases/download/"
+                        "v1.13.2/ninja-linux.zip"),
+        "ninja-windows": ("toolchain-mirror-1", "https://github.com/ninja-build/ninja/releases/download/"
+                          "v1.13.2/ninja-win.zip"),
+        "xwin-windows": ("toolchain-mirror-1", "https://github.com/Jake-Shadle/xwin/releases/download/"
+                         "0.10.0/xwin-0.10.0-x86_64-pc-windows-msvc.tar.gz"),
+        "openxr-loader-windows": ("toolchain-mirror-1", "https://github.com/KhronosGroup/OpenXR-SDK-Source/"
+                                  "releases/download/release-1.1.62/openxr_loader_windows-1.1.62.zip"),
+    }
+
+    def test_the_toolchain_files_have_the_publishers_address_first_and_our_copy_second(self):
+        for name, (tag, upstream) in self.COPIES.items():
+            self.assertEqual(pins.urls(name), (upstream, self.OWN + tag + "/" + upstream.rsplit("/", 1)[1]), name)
+
+    def test_the_mirror_releases_are_prereleases_named_for_what_they_hold(self):
+        self.assertEqual({tag for tag, _ in self.COPIES.values()},
+                         {pins.TOOLCHAIN_MIRROR_TAG, pins.LLVM_MIRROR_TAG})
+        self.assertEqual(pins.LLVM_MIRROR_TAG, "llvm-mirror-" + pins.LLVM_VERSION)
+        for tag in (pins.TOOLCHAIN_MIRROR_TAG, pins.LLVM_MIRROR_TAG):
+            self.assertFalse(tag.startswith("v"), tag)  # discord-release.yml and the updater only see v* tags
+
+    def test_files_whose_license_does_not_allow_a_copy_keep_one_address(self):
+        # Microsoft's Visual C++ redistributable, NVIDIA's DLSS runtime and license (dlss.py) and
+        # Real-ESRGAN (demo media and a Microsoft DLL in the zips) are not hosted by the project.
+        from forza_launcher import dlss  # noqa: F401  (adds the dlss-* pins)
+        for name in ("vc-redist-x64", "dlss-runtime-windows", "dlss-license",
+                     "realesrgan-linux", "realesrgan-windows", "realesrgan-macos"):
+            self.assertEqual(len(pins.urls(name)), 1, name)
+            self.assertNotIn("FH1-ReImagined", pins.urls(name)[0], name)
+
+    def test_a_copy_is_fetched_when_the_publishers_file_is_gone(self):
+        # Through fetch.download with the real pin of ninja-linux and an urlopen that answers per
+        # address: no network. Another pin's bytes are not needed: the digest is patched in.
+        upstream, copy = pins.urls("ninja-linux")
+        entry = pins.DOWNLOADS["ninja-linux"]
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(pins.DOWNLOADS, {"ninja-linux": (entry[0], DIGEST, entry[2])}):
+            server = Server({upstream: not_found(upstream), copy: GOOD})
+            with patch.object(fetch, "urlopen", side_effect=server):
+                path = fetch.download("ninja-linux", Path(tmp))
+            self.assertEqual(server.asked, [upstream, copy])
+            self.assertEqual(path.name, "ninja-linux.zip")
+            self.assertEqual(path.read_bytes(), GOOD)
 
 
 if __name__ == "__main__":
