@@ -748,7 +748,7 @@ def ensure_toolchain(opts: Options, rep: Reporter, lo, hi):
         a, b = lo + (hi - lo) * i / n, lo + (hi - lo) * (i + 1) / n
         mb = pins.SIZES_MB.get(name, 0)
         rep.status(f"Downloading {name} ({mb} MB)")
-        rep.log(f"download {pins.DOWNLOADS[name][0]}")
+        rep.log("download " + ", else ".join(pins.urls(name)))
         arc = fetch.download(name, cache, _dl_progress(rep, a, a + (b - a) * 0.6, name), rep.cancelled)
         rep.status(f"Unpacking {name}")
         if name.startswith("llvm"):
@@ -805,6 +805,7 @@ def ensure_sdk(opts: Options, rep: Reporter, lo, hi) -> Path:
         fetch.extract_tar(overlay, stage, cancelled=rep.cancelled)
     else:
         rep.status("Downloading the ReXGlue SDK (122 MB)")
+        rep.log("download " + ", else ".join(pins.urls("sdk-linux")))
         arc = fetch.download("sdk-linux", opts.root / "downloads", _dl_progress(rep, lo, lo + (hi - lo) * 0.6, "SDK"),
                              rep.cancelled)
         rep.status("Unpacking the SDK")
