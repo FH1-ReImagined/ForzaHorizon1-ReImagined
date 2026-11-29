@@ -109,7 +109,7 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=080f61e8ec85ee5549db236684e4ab073271fd7b  # ReIGlue feat/fh1-r0-pass-deletion: 0680 on main 528dc7bd (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670)
+REIGLUE_COMMIT=fbd03b3e17018568886af27fa95934c1db2f6d21  # ReIGlue feat/fh1-r0-pass-deletion: 0680 on main f80eeb8 (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170)
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
