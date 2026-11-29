@@ -1700,9 +1700,10 @@ A segment's label is only known at its end (it is the first pass whose lists it 
 the switch set the game's class marks carry each draw's pass id so far, and before the segment
 has drawn a list the label the segment after the same one had in the previous frame stands for it
 (the frame's first draws, a clear or a car before a pass's lists). The recorder counts the draws
-whose pass id was not their segment's final label; `tools/pass_cost_report.py --check` fails on
-any (`deletion switch skipped only its passes`), and its table has the skipped draws and resolves
-per label (`del`). `tiles` and `post` assume the default three-tile scene (`scene_msaa=game`); the
+whose pass id was not their segment's final label (in the benchmark about 1% of a kind's draws,
+in the frames where the structure changes); `tools/pass_cost_report.py --check` fails above 1%
+(`deletion switch skipped only its passes`), and its table has the skipped draws and resolves per
+label (`del`). `tiles` and `post` assume the default three-tile scene (`scene_msaa=game`); the
 skipped draws do not follow the HUD layer's switch, so `post` is for runs without an upscaler or
 an independent scene size. A skipped draw can change what other passes cost (deleting the depth
 pre-pass makes the scene shade more; a skipped resolve leaves its texture and its clear undone):

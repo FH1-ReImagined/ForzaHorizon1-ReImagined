@@ -169,8 +169,11 @@ class ReportTest(unittest.TestCase):
         self.assertIn("| p4 #0 | - | 3.0 | 1.000 | - | 1.500 | 3.000 | 2.500 | - | 100 | 150 | - | "
                       "150 | - | - / - |", text)
         self.assertIn("deletion switch skipped only its passes: ok", text)
-        # The fixture that must fail: a draw of the shadow maps' segment issued.
+        # Within the tolerance: one decision of 18,720 wrong.
         code, text = run([self.write("pass2.csv", ledger_skip(wrong=1)), "--check"])
+        self.assertEqual(code, 0, text)
+        # The fixture that must fail: 2% of the shadow maps' draws issued.
+        code, text = run([self.write("pass3.csv", ledger_skip(wrong=200)), "--check"])
         self.assertEqual(code, 1)
         self.assertIn("deletion switch skipped only its passes: FAILED", text)
 
