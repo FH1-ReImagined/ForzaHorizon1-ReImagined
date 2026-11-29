@@ -6,9 +6,11 @@ TU=0
 SCALE=1
 FSR=0
 PRESET=responsive
+LAUNCHER=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --tu4) TU=4 ;;
+        --launcher) LAUNCHER=1 ;;
         --1440p) SCALE=2; FSR=0; PRESET=1440p ;;
         --fsr-1440p) SCALE=2; FSR=1; PRESET=fsr-1440p ;;
         --metalfx) SCALE=2; FSR=0; PRESET=metalfx ;;
@@ -21,7 +23,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 [ "$(uname -s)" = Darwin ] || { echo "This helper requires macOS." >&2; exit 1; }
-BUILD="$ROOT/forza-recomp/out/build/macos-$TU"
+BUILD="${FORZA_MACOS_BUILD:-$ROOT/forza-recomp/out/build/macos-$TU}"
 APP="${FORZA_MACOS_APP:-$ROOT/forza-recomp/out/app/Forza Horizon TU$TU $PRESET.app}"
 DATA="${FORZA_DATA:-$ROOT/extracted/macos-test-game}"
 [ -d "$DATA" ] || DATA="$ROOT/extracted/game"
@@ -34,9 +36,9 @@ mkdir -p "$(dirname "$APP")" "$PROFILE"
 STAGING="${APP%.app}.tmp.$$.app"
 trap 'rm -rf "$STAGING"' EXIT
 mkdir -p "$STAGING/Contents/MacOS" "$STAGING/Contents/Resources"
+cp "$ROOT/forza-recomp/resources/forza.icns" "$STAGING/Contents/Resources/"
 for file in forza librexruntime.dylib librexgpu-xenos.dylib libTracyClient.dylib \
-    forza_SpeechFacade_default forza_XMediaFacade_default \
-    libforza_SpeechFacade_default.dylib libforza_XMediaFacade_default.dylib; do
+    forza_SpeechFacade_default forza_XMediaFacade_default; do
     [ -f "$BUILD/$file" ] || { echo "Required app file missing: $BUILD/$file" >&2; exit 1; }
     cp -c "$BUILD/$file" "$STAGING/Contents/MacOS/$file"
 done
@@ -46,20 +48,16 @@ for dir in vulkan upscalers fonts; do
         ln -s "../Resources/$dir" "$STAGING/Contents/MacOS/$dir"
     fi
 done
-python3 - "$STAGING" "$TU" "$DATA" "$PROFILE" "$UPDATE" "$SCALE" "$FSR" "$PRESET" <<'PY'
+python3 - "$STAGING" "$TU" "$DATA" "$PROFILE" "$UPDATE" "$SCALE" "$FSR" "$PRESET" "$ROOT/forza-recomp/resources/macos-info.plist" "$LAUNCHER" "$BUILD" <<'PY'
 import json, pathlib, plistlib, re, subprocess, sys
-app, tu, data, profile, update, scale, fsr, preset = sys.argv[1:]
+app, tu, data, profile, update, scale, fsr, preset, template, launcher, runtime = sys.argv[1:]
 app = pathlib.Path(app)
 build = subprocess.check_output(['xcrun', 'vtool', '-show-build', str(app/'Contents/MacOS/forza')], text=True)
 minimum = re.search(r'\bminos\s+(\S+)', build).group(1)
 info = {
-    'CFBundleExecutable': 'forza',
+    **plistlib.loads(pathlib.Path(template).read_bytes()),
     'CFBundleIdentifier': 'org.forzahorizon.reimagined.local.tu'+tu+'.'+preset,
-    'CFBundleName': 'Forza Horizon Local',
-    'CFBundleDisplayName': 'Forza Horizon Local',
-    'CFBundlePackageType': 'APPL',
-    'CFBundleShortVersionString': '0.0.1',
-    'CFBundleVersion': '1',
+    'CFBundleIconFile': 'forza.icns',
     'LSMinimumSystemVersion': minimum,
     'LSApplicationCategoryType': 'public.app-category.games',
     'LSSupportsGameMode': True,
@@ -110,7 +108,11 @@ if preset.startswith('metalfx'):
     lines += ['fh1_upscaler = '+json.dumps(backend), 'fh1_output_width = 2560',
               'fh1_output_height = 1440']
 config = pathlib.Path(profile)/'forza.toml'
-if not config.exists():
+if launcher == '1':
+    # Finder can start the installed game without command-line arguments.
+    info['CFBundleIdentifier'] = 'org.forzahorizon.reimagined.local.game'
+    info['LSEnvironment']['FORZA_GAME_CONFIG'] = str(pathlib.Path(runtime) / 'forza.toml')
+elif not config.exists():
     config.write_text('\n'.join(lines)+'\n')
 else:
     print('Keeping existing settings: '+str(config))

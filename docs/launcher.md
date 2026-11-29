@@ -428,13 +428,13 @@ Shoulders follow the sidebar's visible section order (each section opens on its 
 Left/right switches a section's page tabs (Library, Mods) and the Settings and Setup category
 tabs; search results support up/down, A to select and B to dismiss.
 Dropdowns use up/down and A to select, B to close.
-File pickers use Qt dialogs so controller focus works there too. Text entry still needs a
+Qt file pickers support controller focus. Text entry still needs a
 keyboard or the system's on-screen keyboard. Steam Input users should select a gamepad
 layout; a mouse/keyboard layout continues to work through normal Qt input.
 Settings > Advanced > Launcher > **Use the system's file dialogs**
-(`advanced.system_file_dialogs` in `launcher.json`, off by default, #884) opens the system's file
-dialog instead: Windows' own, and on Linux the desktop's where Qt has one for it (where it has
-none, Qt's own stays). A controller cannot move in those. It applies to the next dialog opened.
+(`advanced.system_file_dialogs` in `launcher.json`, #884) opens the operating system's file
+dialog when one is available. It defaults to on for macOS and off for Windows and Linux.
+System dialogs use the mouse or keyboard. The setting applies to the next dialog opened.
 The Flatpak keeps the launcher's own whatever the setting says, because the portal's dialog gives
 the sandbox only the file picked and a Games on Demand package needs its `.data` folder
 (`ui/file_dialogs.py`).
@@ -1113,7 +1113,13 @@ missing-content message after the intro is in that language).
 
 ### GPU choice (#52)
 
-Many glitches depend on the graphics card, so Settings > Graphics starts with **Graphics card**: NVIDIA, AMD, Intel,
+On macOS, **Settings > Graphics > Graphics device** shows the chip, CPU core count, unified
+memory and GPUs visible to MoltenVK. **Apple Silicon** controls MetalFX, Retina resolution,
+queued GPU frames and split GPU command processing. New Apple Silicon profiles start with
+the responsive driving preset. The same preset can be applied to an existing profile.
+See the [Mac graphics and driving measurements](macos.md#graphics-settings).
+
+On Windows and Linux, Settings > Graphics starts with **Graphics card**: NVIDIA, AMD, Intel,
 Steam Deck, or "Other / not sure". The launcher detects the card once (first start; the answer is kept in
 `launcher.json` under `gpu`) and preselects it; the player can change it at any time.
 
@@ -1347,6 +1353,9 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   and `tools/preview_site.sh`. Screenshots it shows from `docs/images` are copied there.
 
 ## Developing
+
+On Apple Silicon, follow [macOS setup](macos.md) for Xcode, Python and the source launcher.
+Its Build step compiles the pinned SDK locally and uses the system's CMake and Ninja.
 
 ```sh
 python3 -m venv launcher/.venv && launcher/.venv/bin/pip install -r launcher/requirements.txt -r launcher/requirements-build.txt

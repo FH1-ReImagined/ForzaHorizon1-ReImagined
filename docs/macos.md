@@ -1,31 +1,280 @@
-# macOS experiment
+# Apple Silicon macOS
 
-This is the first experimental macOS version, for Apple Silicon. Both base and TU4 opening
-drives render and respond to driving input. Patch 0080 fixes the black world;
-patch 0082 fixes the tested Viper material crosshatch with normal mip filtering.
-The Python launcher still targets Linux and Windows; use the scripts below.
-Full races, save reloads and physical controllers still need validation.
-
-The macOS work is based on the performance-overlay branch (#133), including its
-renderer, anti-aliasing and in-game graphics-menu parents. The seven macOS SDK
-patches are numbered 0079–0085 after that shared series. Both game variants must
-be rebuilt against the combined SDK; do not mix an older app executable with
-the new runtime libraries.
+The launcher runs from source on Apple Silicon and builds the game from your own Xbox 360
+files. The macOS port is experimental. Both base and Title Update 4 (TU4) opening drives
+have rendered and responded to driving input. On an M4 Pro, a physical Xbox controller
+reached both steering extremes and applied full brake pressure in the TU4 opening drive.
 
 ## Prerequisites
 
-- Apple Silicon Mac running macOS, with Xcode and its command-line tools.
-- CMake 3.25+, Ninja, Git, and Python 3 (`brew install cmake ninja`).
-- Your own base-game files, including `default.xex`, `XMediaFacade_default.xex`,
-  `SpeechFacade_default.xex`, and the media files. See [disc extraction](disc.md).
+- An Apple Silicon Mac with Xcode selected and its command-line tools installed.
+  The launcher's Qt build requires macOS 14 or later.
+- Native arm64 Python 3.12, CMake 3.25+, Ninja 1.10+, and Git. Homebrew can install
+  the first three with `brew install python@3.12 cmake ninja`.
+- Your own Games on Demand package, disc ISO or extracted game folder. See [disc extraction](disc.md).
+  For Horizon Rally and the 1000 Club, also provide TU4 and the corresponding DLC.
 
-All commands run from the repository root. Game data, SDK source, compiled output,
-and the test profiles are ignored by Git.
+## Build and play with the launcher
 
-## Build
+From the repository root, run the following.
 
 ```sh
-# Build the pinned SDK and apply this repository's complete patch series.
+git submodule update --init --recursive
+python3.12 -m venv launcher/.venv
+launcher/.venv/bin/python -m pip install -r launcher/requirements.txt
+launcher/.venv/bin/python launcher/main.py
+```
+
+The first GUI launch creates **Forza Horizon 1 ReImagined Launcher.app** in
+`forza-recomp/out/app/`. You can open it in Finder or keep it in the Dock. The app uses
+the launcher code and Python environment in this checkout. If you move the checkout,
+run the setup commands from its new location to reconnect the app.
+
+If the launcher closes while browsing and the macOS crash report mentions `libqcocoa.dylib`
+with `NSAccessibilityAttributeAccessorInfo` or `objc_release`, quit any remaining launcher
+window, rerun the pip install command above and reopen the app. The Mac requirements pin a
+checksummed Qt 6.12.1 snapshot from Qt's build server. It includes the Cocoa accessibility
+fixes missing from the earlier launcher dependencies. [Qt accessibility fix](https://github.com/qt/qtbase/commit/b74d6cb3c5e8418602494ae549b60839d88ef858)
+
+1. In **Setup > Game files**, choose your package or game folder. Use **Extract game files**
+   for a package or ISO, or **Use this folder** for extracted files.
+2. In **Updates & DLC**, select your TU4 package and, if you have DLC, choose its folder and
+   press **Install DLC**.
+3. In **Setup > Build**, press **Build**. The first build fetches and compiles the pinned ReIGlue
+   SDK, including MoltenVK. The launcher reuses the SDK on later builds. It applies TU4 if
+   selected, recompiles the game and stages a native arm64 executable and its libraries.
+   If you quit during a build and confirm, the launcher stays responsive while the build
+   stops. Reopen the launcher and choose **Resume build** to continue.
+4. Press **Play**. The game opens as **Forza Horizon 1: ReImagined**, with its own Dock entry
+   and the project icon. The launcher puts its signed game app in the data folder under
+   `runtime/Forza Horizon 1 ReImagined.app`. Start from **Play** to use your selected server,
+   controller options and mods. Use **Online > Servers > Offline** for a local smoke test.
+
+The launcher keeps its settings and diagnostic log in `~/.config/forza-reimagined/` by default.
+Its data folder defaults to `~/.local/share/forza/` and contains the game files, DLC, saves, build
+and runtime. The game's log is `forza.log` in that data folder. The SDK stays in
+`forza-recomp/out/macos-sdk` in the source checkout.
+
+The launcher built signed arm64 base and TU4 apps from retail files on an M4 Pro on
+November 29, 2026. The base app opened a focused game window. For TU4, Play launched the signed
+game, created an automatic save backup and Stop returned to the launcher with exit code 0.
+Both tests used private profiles. The game inherits the save lock, so a second launcher
+cannot replace an active save if the first launcher quits unexpectedly.
+
+On a clean build, CMake and the launcher use the same code-generation manifest. In the
+base and TU4 tests, CMake verified the already generated modules in at most 0.1 seconds.
+A prior clean build spent another 53 seconds translating them. Missing generated files and
+changed code-generation inputs still trigger regeneration.
+
+macOS file pickers are enabled by default on new installations. If an existing configuration
+crashes when browsing for a folder, enable **Use the system's file dialogs** in
+**Settings > Advanced > Launcher**. If Build asks for `rexglue-overlay-linux-amd64.tar.gz`,
+close the earlier launcher and open it again from this checkout.
+
+### Graphics settings
+
+**Settings > Graphics > Graphics device** lists the GPUs exposed by MoltenVK. **Automatic**
+uses the runtime's device selection. This screen also shows the Mac's chip, physical CPU core
+count and unified memory. The launcher checks for devices in the background on startup
+and refreshes the list after a build or a change to the game program folder. Use
+**Detect GPUs** to check again after a hardware change. Restart the game to apply a device change.
+
+**Settings > Graphics > Apple Silicon** lets you select MetalFX Spatial or Temporal and set
+its output to 1440p or 4K. The same section controls queued GPU frames and split GPU command
+processing. Leave those on **Automatic** to use the runtime defaults. The settings apply on
+the next game launch. **Use Retina resolution** controls the final display surface. On the
+tested MacBook Pro, turning it off changed that surface from 3024×1898 to 1512×949. The
+3D scene resolution is a separate setting. MetalFX uses 16:9 output while active. A launcher smoke test on the M4 Pro
+confirmed explicit GPU selection and MetalFX Spatial from a 720p scene to a 1440p HUD and output.
+
+### 1440p at a 120 FPS target
+
+Under **Settings > Graphics > Apple Silicon**, choose a preset and restart the
+game. Both render the world at 960×540 with scene MSAA off. On the M4 Pro
+MacBook Pro’s 2× Retina display, the 1280×720-point window gives Metal a
+2560×1440 drawable. External displays can use a different backing scale.
+
+- **Use native 1440p HUD** draws gauges, text, the minimap and menus into a
+  2560×1440 target. The renderer scales the finished world image before drawing
+  the HUD. Rebuild the game after updating from an earlier Mac build so the
+  540p world can run with the native HUD.
+- **Use 1440p high-refresh preset** draws the HUD at 1280×720 and scales the
+  whole image with FSR 1.
+
+Both presets keep the game’s VSync on, set the guest target to 120 FPS, and
+queue three GPU frames with presentation on the submission thread. They disable
+**Immediate presentation** to synchronize delivery with the display. On the
+built-in 120 Hz ProMotion panel, a 52-second TU4 drive with the 720p HUD recorded **117.93 guest FPS**
+and **117.94 distinct Metal presentations per second**. The median and
+95th-percentile presentation intervals were 8.33 ms. The 99th percentile was
+16.67 ms. Steering in both directions and braking registered during the drive.
+
+The installed game also completed **Recaro Rush** on the original retail media.
+With eight cars and the 720p HUD, its 60-second benchmark averaged **105.35 FPS**, with a **54.0 FPS
+1% low**. Metal reported 105.34 distinct presentations per second, a 16.67 ms
+95th-percentile interval and a longest gap of 83.33 ms. The visible race clock
+advanced 30.033 seconds between captures taken 30.064 seconds apart. An earlier
+pass using two queued frames and the default presentation thread averaged 91.83
+FPS in the race and 115.46 FPS in free driving. The second race reused a copy of
+the first run’s shader cache.
+
+| TU4 rendering option on the M4 Pro | World | HUD | Average guest FPS while driving |
+| --- | --- | --- | ---: |
+| Native 1440p, game MSAA | 2560×1440 | 2560×1440 | 31.3 |
+| Native 1440p, scene MSAA off | 2560×1440 | 2560×1440 | 44.4 |
+| MetalFX Spatial, game MSAA, updated renderer | 1280×720 | 2560×1440 | 58.1 |
+| 720p scene with bilinear scaling, scene MSAA off | 1280×720 | 2560×1440 | 79.8 |
+| Native 1440p HUD high-refresh preset | 960×540 | 2560×1440 | 99.4 |
+| FSR 1 high-refresh preset, synchronized presentation | 960×540 | 1280×720 | 117.9 |
+
+These drives used private copies of the same career. The native-MSAA and MetalFX
+runs used fullscreen Retina presentation. The other rows used an exact 2560×1440 Metal
+surface. All used the 120 FPS target. For the responsive 720p configuration,
+choose **Use responsive driving preset**.
+
+With the native HUD and a 540p world, **Recaro Rush averaged 89.94 FPS** on
+the original retail media. Metal recorded 89.88 presentations per second during
+the timed minute. Both race captures had a 2560×1440 HUD before final presentation.
+In the separate 55-second free drive, all five steering and brake checks passed.
+
+For MetalFX and native-HUD rendering, the Mac renderer now uses direct word
+addressing when copying eligible 32-bit pixels from a 1× scene to a 2× HUD
+surface. Across eight alternating stationary measurements in one MetalFX Spatial
+session, this raised throughput from 51.24 to 56.16 FPS. In separate
+player-controlled drives the earlier and updated renderers averaged 52.89 and
+58.08 FPS. Set `--fh1_macos_2x_resolve_copy=false` to compare the previous path.
+
+### Steering and braking delay
+
+New Apple Silicon profiles start with the responsive driving preset. For an existing profile,
+choose **Settings > Graphics > Apple Silicon > Use responsive driving preset**, then restart
+the game. It targets 60 FPS with a 720p scene, the game’s MSAA, FSR 1 and Retina output.
+Two queued GPU frames let the CPU and GPU overlap during a race. **Immediate presentation**
+shows a completed frame sooner on displays that offer it. The picture can look softer, and a moving frame can tear.
+You can switch off **Immediate presentation** independently or change the other settings after
+applying the preset.
+
+In TU4’s **Benchmark > Run Benchmark**, the native race AI drove Recaro Rush with eight
+cars. Each run used a fresh copy of the same save and warm shader cache. The game allowed
+15 seconds to settle after the car moved, then timed 60 seconds of racing. The two passes
+reversed the order of the queue settings. Both used a 60 FPS target, a 720p scene, the
+game’s anti-aliasing, FSR 1 and a 3024×1898 Retina display surface.
+
+| Queued GPU frames | Presented FPS, runs 1 / 2 | P95 frame, ms | P99 frame, ms |
+| --- | ---: | ---: | ---: |
+| 1 | 35.4 / 33.4 | 34.1 / 34.2 | 40.0 / 39.4 |
+| 2 | 60.0 / 56.9 | 18.1 / 24.2 | 19.4 / 33.3 |
+
+One final offline run used the installed retail game files, the player's warmed shader
+cache and a copy of the career save. The two-frame setting averaged 59.7 presented FPS.
+The 99th-percentile frame took 19.9 ms, with zero presented intervals over 100 ms during the timed minute.
+
+Two frames allow more work in flight. In these races the higher presentation rate shortened
+the wait between displayed frames. A camera or equivalent hardware is needed to measure
+the complete delay from a physical button press to a visible change. To compare on your Mac,
+change **Queued GPU frames**, restart the game and repeat the same benchmark with a warm cache.
+
+On an M4 Pro, two offline TU4 runs used the same opening sequence, a copy of the same shader
+cache and a 60 FPS target. A 30-second capture began four seconds after car telemetry became
+active. Both runs received the same scripted throttle, steering and brake commands.
+
+| Settings | Presented FPS | Median frame | 95th percentile | 99th percentile |
+| --- | ---: | ---: | ---: | ---: |
+| Native 1440p, automatic queue, FIFO | 33.2 | 29.2 ms | 41.8 ms | 55.9 ms |
+| 720p with one queued frame, IMMEDIATE | 58.0 | 16.8 ms | 21.5 ms | 25.6 ms |
+
+These figures measure frame delivery during the scripted opening. A separate run of the
+signed game app recorded the scripted steering input and positive brake pressure in the
+vehicle simulation.
+
+In a physical Xbox controller capture, the first two full brake pulls occurred during the
+scripted Viper sequence. The car held about 99 mph and the simulation applied zero brake.
+After control passed to the player, two more pulls registered brake pressure in the first
+sample showing the pull. One slowed the car from 98 to 13 mph over 2.9 seconds. Software
+sampling cannot measure the time between moving the trigger and seeing the result on the panel.
+
+Mac builds refresh SDL gamepad state before a guest controller read, up to once every 4 ms.
+This lets a new stick or trigger value reach the game while the Cocoa thread is waiting to
+present a frame. A virtual controller test against the installed SDK checks both axes with
+the window event loop paused. In a separate scripted TU4 drive with two queued frames,
+three right and three left stick movements registered full steering in the corresponding
+direction on the first telemetry packet showing each movement. The brake pull also
+registered pressure on its first observed packet. The car was moving for all six turns.
+In the 30-second player-controlled part of that sequence, two queued frames delivered 59.7 FPS
+with a 21.3 ms P99. One queued frame delivered 53.7 FPS with a 25.3 ms P99. For an A/B test, set `FORZA_MACOS_PAD_REFRESH=0` for one launch.
+
+### Gameplay stutter
+
+First-time pipeline compilation can withhold presented frames while you drive. Keep the Vulkan
+driver pipeline cache enabled and compare the same route at the same resolution on a second pass.
+Setup also offers **Prebuild shaders** for the pipelines in the shipped list. Newly encountered
+materials can still add pipelines. The **Performance overlay** shows frame pacing, and
+`FORZA_STALL` and `Pipelines:` in `forza.log` record long frames and presentations withheld
+during compilation.
+
+The shared pipeline list can come from a GPU that compiles pixel shaders with different
+floating-point settings. At startup, the Mac runtime applies the active device's shader
+contraction setting to the list so it warms the pipeline the game will actually request.
+When a draw still needs a new asynchronous pipeline, MoltenVK starts building it on a
+worker immediately. Frames that need an unfinished screen or HUD pass are still held.
+
+The Mac also prebuilds the way its renderer actually draws points, rectangles and
+quads. A pipeline recorded on another GPU may use a geometry shader. On the M4 Pro,
+the renderer expands points and rectangles into triangle strips and converts quads
+to triangle lists. Preparing those variants can reduce first-visit stalls even with a
+fresh shader cache.
+
+Play and **Prebuild shaders** both reuse shader sources learned during earlier drives.
+An older Mac build could reset the learned `.xsh` file on startup. The corrected
+runtime preserves existing valid records and can learn missing shaders during play.
+
+On an M4 Pro, a fresh shader prebuild covered all 119 geometry pipelines that the
+previous build had first encountered on a test route. The number of frames held for
+pipeline creation fell from 37 to one before player control and from seven to zero
+during the two-minute drive. The median prebuild time across four trials per build
+was 1.87 seconds before and 1.86 seconds after. The worst displayed frame was 51.3 ms
+before and 80.3 ms after. The latter gap coincided with a slowdown in the game
+simulation and no pipeline creation. A separate warm-cache drive averaged 59.57 FPS,
+had a 43.6 ms worst frame and passed all five steering and braking checks.
+
+On the tested M4 Pro, previous builds classified all 2,347 seeded shader-library entries
+as stale during startup and created the pipelines again. The Mac runtime now distinguishes a
+MoltenVK shader-library cache from a complete Vulkan pipeline cache. With each build’s own
+warm cache, the median time from frame-statistics initialization to the first present was
+1.91 seconds before and 0.77 seconds after the fix (three launches each, alternating order).
+The updated build reported zero stale entries. A driver update or first launch still needs
+to populate its cache. The first run after installing this version also rebuilds the cache
+once, because its identity now tracks the MoltenVK source revision.
+
+During one controller drive, the longest recorded stall was 858 ms while the renderer
+waited for game commands. Several later slow stretches spent about 50 ms per frame waiting
+for command submission or the GPU to finish. The updated runtime reports these separately in
+`Vulkan slow-frame waits`. One slow frame approaching the Recaro Rush start spent 3.2 ms
+waiting for CPU-side submission and 38.4 ms waiting for device fences.
+
+On an M4 Pro, an isolated TU4 opening drive at 720p and a 60 FPS target was run once per cache and
+split-command-processor setting. These are presented-frame measurements over the same 30-second
+window. A hitch is a frame longer than 100 ms.
+
+| Pipeline cache | Split command processor | FPS | P99 frame time | Hitches |
+| --- | --- | ---: | ---: | ---: |
+| Empty | On | 30.6 | 123.4 ms | 15 |
+| Empty | Off | 32.4 | 83.1 ms | 6 |
+| Warm | On | 57.8 | 33.3 ms | 1 |
+| Warm | Off | 54.9 | 33.9 ms | 1 |
+
+The runtime enables split command processing automatically when the host has enough CPU cores.
+To compare on your Mac, set **Split GPU command processing** to **Off** and restart the game.
+Set `RECOMP_PERF=1` and `RECOMP_PERF_CSV=/path/to/frames.csv` for the detailed
+capture described in [Frame statistics](perf.md#frame-statistics).
+
+## Manual build and isolated smoke tests
+
+The scripts below build inside the source checkout and use isolated profiles for testing.
+Game data, SDK source, compiled output and the test profiles are ignored by Git.
+
+```sh
+# Build the pinned ReIGlue SDK.
 # First run downloads the SDK source and dependencies and compiles MoltenVK too.
 tools/build_macos.sh --sdk-only
 
@@ -44,13 +293,19 @@ tools/play_macos.sh
 
 `tools/build_macos.sh` without a mode builds both SDK and base game. The SDK is
 installed at `forza-recomp/out/macos-sdk`; `FORZA_MACOS_SDK` overrides that prefix.
+`FORZA_MACOS_CMAKE` and `FORZA_MACOS_NINJA` can point to particular tool binaries.
 `REXSDK_SRC` overrides the SDK source directory (default
-`forza-recomp/out/macos-sdk-src`); use a dedicated checkout, since the canonical
-patch script checks out the pinned commit and replaces the patched files.
-`REXSDK_JOBS` sets build concurrency (default 6).
+`forza-recomp/out/macos-sdk-src`). Use a dedicated checkout. The build verifies
+the Apple Silicon ReIGlue commit pinned in `tools/build_rexglue_sdk.sh`.
+Its hash appears in the SDK version. MoltenVK uses its own source
+revision for driver-cache compatibility. To build an existing developer
+checkout as-is, set `REIGLUE_DEV=1` and point `REXSDK_SRC` at that checkout with
+its submodules already initialized and prepared. `REXSDK_JOBS` sets build concurrency
+(default 6).
 
-For Title Update 4, first follow [the update instructions](dlc.md) to create
-`extracted/tu4`, then use `--game-only --tu4` and `tools/play_macos.sh --tu4`.
+For Title Update 4, run
+`python3 tools/apply_title_update.py extracted/game/default.xex /path/to/tu00000001_00000000 extracted/tu4/default.xex`,
+then use `tools/build_macos.sh --game-only --tu4` and `tools/play_macos.sh --tu4`.
 Base and TU4 builds have separate build directories and test profiles.
 
 The macOS play script defaults to offline, 30 fps and the console's 1280×720
@@ -63,14 +318,16 @@ Normal mipmaps and anisotropic filtering are enabled. Following Pinyon Shift's
 macOS tuning, the script defaults `MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS` to `0`;
 an explicitly supplied environment value takes precedence.
 
-For the tested lower-latency configuration:
+Use `--balanced` to try the launcher's two-frame driving configuration in the standalone
+play script. The older `--low-latency` option provides a one-frame comparison.
 
 ```sh
+tools/play_macos.sh --tu4 --skip-intro --balanced
 tools/play_macos.sh --tu4 --skip-intro --low-latency
 ```
 
-This requests 60 fps, limits the GPU to one queued frame and allows IMMEDIATE
-presentation (which can tear). The opening drive measured roughly 45–50 fps at
+Both request 60 fps and allow IMMEDIATE presentation (which can tear). The
+one-frame opening drive measured roughly 45–50 fps at
 720p on this M4 Pro; this is frame throughput, not a measured input-to-display
 latency. Caller-supplied flags override
 the preset. The script avoids duplicate frame-rate arguments: CLI11 rejected
@@ -87,13 +344,14 @@ unsupported by this renderer's vertical resolve path.
 
 ## Continuous integration
 
-The `macOS` GitHub Actions workflow checks relevant pull requests (including
-drafts and stacked PRs), pushes to `main`, and manual runs on a native Apple
-Silicon `macos-15` runner. It builds the complete pinned SDK with this repository's
-patches, runs the graphics preset, timing and config-preservation tests, compiles
+The `macOS` GitHub Actions workflow runs on demand on an Apple Silicon `macos-15` runner.
+It opens the signed launcher with Cocoa to test sidebar navigation, the GPU picker's
+accessibility label and quitting while a setup worker is finishing. It also runs
+the offscreen launcher tests, builds the pinned ReIGlue SDK, runs the graphics preset,
+timing and config-preservation tests, compiles
 both base and TU4 host sources, and links the native GPU probe. It also checks
 shell syntax, SDK binary architecture and codegen startup. The installed SDK is
-cached against the patch series, build scripts and runner toolchain.
+cached against the SDK pin, build scripts and runner toolchain.
 
 These checks need no game files and do not generate, link or launch the game.
 The workflow uploads diagnostic logs only. GPU rendering, MetalFX quality,
@@ -105,7 +363,7 @@ the hosted job does not run `--gpu-check`. Game app packaging remains local.
 ```sh
 tools/package_macos.sh --tu4
 open "forza-recomp/out/app/Forza Horizon TU4 responsive.app"
-# More throughput with two queued GPU frames:
+# Match the launcher's two-frame driving preset:
 tools/package_macos.sh --tu4 --balanced
 # Higher ceiling and cheaper Retina presentation:
 tools/package_macos.sh --tu4 --max-fps
@@ -121,7 +379,7 @@ paused between later observations; sustained activation is not established for
 every performance sample. See [Apple's Game Mode requirements](https://support.apple.com/en-us/105118).
 The app's minimum macOS version is taken from the compiled executable.
 
-The responsive preset requests 60 fps, one queued GPU frame, IMMEDIATE
+The standalone packager's `responsive` profile requests 60 fps, one queued GPU frame, IMMEDIATE
 presentation, 720p rendering and FSR 1 spatial presentation sharpening. The
 `--balanced` preset keeps those settings with two queued frames. A settled
 25-second TU4 opening-scene window measured 59.97 guest fps (59.87 presented),
@@ -307,8 +565,9 @@ The MetalFX preset requests a 120 fps ceiling, IMMEDIATE presentation and two
 queued GPU frames. The higher guest vblank rate gives finer pacing when the
 renderer cannot keep up; it does not imply that 120 fps is achievable here.
 One queued frame was slower; two permit more overlap but can add input latency.
-Use `--vulkan_max_frames_in_flight=1` to compare. The default responsive preset
-retains 720p rendering and one queued frame. Existing app bundles and profiles
+Use `--vulkan_max_frames_in_flight=1` to compare. The standalone packager's
+`responsive` profile uses 720p and one queued frame. Its `--balanced` option
+matches the launcher's two-frame setting. Existing app bundles and profiles
 are preserved, so rebuild into a new `FORZA_MACOS_APP` path when necessary.
 
 Vulkan and Metal share the upscaler textures through `VK_EXT_metal_objects`.

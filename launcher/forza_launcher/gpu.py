@@ -17,13 +17,35 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 
-from . import cleanenv
+from . import cleanenv, macos_hardware, paths
 from .paths import IS_WINDOWS
 
 NVIDIA, AMD, INTEL, DECK = "nvidia", "amd", "intel", "deck"
 VENDORS = [NVIDIA, AMD, INTEL, DECK]
 LABELS = {NVIDIA: "NVIDIA", AMD: "AMD", INTEL: "Intel", DECK: "Steam Deck"}
+# Two frames let the M4 Pro overlap guest command processing and rendering in races.
+# Keep the guest's vblank clock paced even when the host presents immediately.
+MAC_RESPONSIVE_SETTINGS = {
+    "frame_rate": 60, "vsync": True, "resolution": "720p", "resolution_scale": 1,
+    "scene_resolution": "720", "scene_msaa": "game", "macos_high_pixel_density": True,
+    "forza_ultrawide": False, "fh1_upscaler": "off",
+    "forza_antialiasing": "game", "present_effect": "fsr",
+    "vulkan_max_frames_in_flight": 2, "vulkan_allow_present_mode_immediate": True,
+}
+# On a 2x Retina display this 1280x720-point window has a 2560x1440 drawable.
+MAC_HIGH_REFRESH_SETTINGS = {
+    **MAC_RESPONSIVE_SETTINGS,
+    "frame_rate": 120, "fullscreen": False, "fullscreen_exclusive": False,
+    "window_width": 1280, "window_height": 720, "scene_resolution": "540", "scene_msaa": "off",
+    "vulkan_max_frames_in_flight": 3, "vulkan_present_on_submission_thread": True,
+    "vulkan_allow_present_mode_immediate": False, "vulkan_allow_present_mode_mailbox": False,
+    "vulkan_allow_present_mode_fifo_relaxed": False,
+}
+MAC_NATIVE_HUD_SETTINGS = {
+    **MAC_HIGH_REFRESH_SETTINGS, "resolution": "1440p", "present_effect": "bilinear",
+}
 PCI_VENDOR = {0x10DE: NVIDIA, 0x1002: AMD, 0x1022: AMD, 0x8086: INTEL}
 # the value of the game's gpu_vendor setting (rexglue SDK patch 0054) for each vendor the game can be told
 SDK_VENDORS = {NVIDIA: "nvidia", AMD: "amd", INTEL: "intel"}
@@ -240,7 +262,11 @@ def detect() -> Detected:
     if forced in VENDORS:
         return Detected(forced, LABELS[forced], "FORZA_GPU")
     try:
-        return detect_windows() if IS_WINDOWS else detect_linux()
+        if IS_WINDOWS:
+            return detect_windows()
+        if paths.IS_MACOS:
+            return Detected(name=macos_hardware.apple_chip(macos_hardware.sysctl_values()), source="macos")
+        return detect_linux()
     except Exception:  # detection must never stop the launcher
         return Detected()
 
@@ -253,15 +279,28 @@ def detect() -> Detected:
 VK_INTEGRATED, VK_DISCRETE = 1, 2
 PCI_INTEL = 0x8086
 INTEL_VULKAN_MIN = (1, 3)
-_vk_devices = []
+_vk_devices = {}
 
 
-def vulkan_probe_command(out_file) -> list:
-    from . import paths
+def vulkan_probe_command(out_file, vulkan_root=None) -> list:
     if paths.FROZEN:
-        return [sys.executable, "--vulkan-devices", str(out_file)]
-    return [sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "vulkan_probe.py"),
-            str(out_file)]
+        cmd = [sys.executable, "--vulkan-devices"]
+    else:
+        cmd = [sys.executable, "-I", str(Path(__file__).with_name("vulkan_probe.py").resolve())]
+    cmd.append(str(out_file))
+    if vulkan_root is not None:
+        cmd.append(str(vulkan_root))
+    return cmd
+
+
+def _macos_vulkan_root(runtime_dir):
+    runtime = Path(runtime_dir) if runtime_dir is not None else paths.data_home() / "runtime"
+    sdk = Path(os.environ.get("FORZA_MACOS_SDK") or paths.REPO_ROOT / "forza-recomp/out/macos-sdk")
+    for root in (runtime / "vulkan", sdk.expanduser()):
+        if all((root / part).is_file() for part in ("lib/libvulkan.1.dylib", "lib/libMoltenVK.dylib",
+                                                    "share/vulkan/icd.d/MoltenVK_icd.json")):
+            return root.resolve()
+    return None
 
 
 def parse_vulkan_devices(text: str):
@@ -284,23 +323,29 @@ def parse_vulkan_devices(text: str):
     return out or None
 
 
-def vulkan_devices(timeout=15):
-    """This PC's Vulkan devices (parse_vulkan_devices), or None when unknown. Asked once per launcher
-    session, in a process of its own. FORZA_VULKAN_DEVICES='{"devices": [...]}' overrides (testing)."""
+def vulkan_devices(timeout=15, *, runtime_dir=None, refresh=False):
+    """Vulkan devices in the game's enumeration order, or None when unknown. On macOS use the staged
+    runtime or the build SDK; refresh=True rechecks hardware with the same loader. Elsewhere the
+    system loader is probed once per session. FORZA_VULKAN_DEVICES overrides the result in tests."""
     forced = os.environ.get("FORZA_VULKAN_DEVICES", "").strip()
     if forced:
         return parse_vulkan_devices(forced)
-    if not _vk_devices:
+    root = None
+    if paths.IS_MACOS:
+        root = _macos_vulkan_root(runtime_dir)
+        if root is None:  # A later SDK install or game build may supply it.
+            return None
+    if root not in _vk_devices or paths.IS_MACOS and (refresh or _vk_devices[root] is None):
         found = None
         try:
             with tempfile.TemporaryDirectory(prefix="forza-vk-") as tmp:
                 out = os.path.join(tmp, "devices.json")
-                _run(vulkan_probe_command(out), timeout=timeout)
+                _run(vulkan_probe_command(out, root), timeout=timeout)
                 found = parse_vulkan_devices(_read(out))
         except Exception:  # detection must never stop the launcher
             found = None
-        _vk_devices.append(found)
-    return _vk_devices[0]
+        _vk_devices[root] = found
+    return _vk_devices[root]
 
 
 def api_tuple(text):

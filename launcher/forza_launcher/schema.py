@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import math
 
 from . import gamertag, languages, power
-from .paths import IS_WINDOWS
+from .paths import IS_MACOS, IS_WINDOWS
 
 GROUPS = ["Display", "VR", "Controls", "Gameplay", "Audio", "Online", "Profile", "Advanced"]
 # The frame rates under 60 the game runs (forza-recomp/src/main.cpp): 20 and 40 divide 60 and
@@ -19,6 +19,9 @@ LOW_FRAME_RATES = (20, 30, 40)
 # The rates the launcher's Frame rate list and the in-game Graphics menu offer (#783; the game's
 # copy is forza-recomp/src/platform/frame_rate_choices.h, test_frame_rate_presets.py keeps them equal).
 FRAME_RATE_PRESETS = (*LOW_FRAME_RATES, 60, 75, 90, 100, 120, 144, 165, 180, 200, 240)
+METALFX_MODES = ("metalfx_temporal", "metalfx_spatial")
+# Width, height and the integer render scale required for the native HUD.
+METALFX_OUTPUTS = {"1440p": (2560, 1440, 2), "4k": (3840, 2160, 3)}
 
 
 @dataclass
@@ -34,13 +37,14 @@ class Setting:
     lo: float | None = None
     hi: float | None = None
     step: float = 1
-    platform: str = ""  # "linux" or "windows": shown only there
+    platform: str = ""  # linux, windows or macos: shown only there
     restart: bool = False
     max_length: int | None = None  # optional string input limit
     legacy: dict = field(default_factory=dict)  # value an older version offered -> the one it became
 
     def applies(self) -> bool:
-        return not self.platform or (self.platform == "windows") == IS_WINDOWS
+        host = "windows" if IS_WINDOWS else "macos" if IS_MACOS else "linux"
+        return not self.platform or self.platform == host
 
 
 def _c(*values):
@@ -88,7 +92,9 @@ add("battery_saver", "Battery saver", "Display", "choice", "off",
     "when a Steam Deck runs on its battery as the game starts.",
     "Frame rate", choices=list(power.MODES), platform="linux", restart=True)
 add("vsync", "Vertical sync", "Display", "bool", True,
-    "Wait for the display's refresh. Turn off only for testing.", "Frame rate")
+    ("Pace the emulated console at the selected frame rate. Turning this off runs its vertical "
+     "blank timer at 1,000 Hz. Immediate presentation controls display synchronization separately."
+     if IS_MACOS else "Wait for the display's refresh. Turn off only for testing."), "Frame rate")
 add("video_mode_refresh_rate", "Guest refresh rate (Hz)", "Display", "float", 0.0,
     "0 picks it from the frame rate. Used only at 30 FPS: other frame rates set their own.",
     "Frame rate", lo=0, hi=480, step=1)
@@ -150,8 +156,10 @@ add("resolution_scale", "Render scale", "Display", "int", 1,
 add("scene_resolution", "3D scene resolution", "Display", "choice", "720",
     "For integrated graphics and entry cards (GTX 1650 class) that can't hold the frame rate: 540p "
     "draws the 3D scene at 960x540 "
-    "(about half the pixels) and scales it to 720p; the HUD, text and menus stay at 720p, and the "
-    "upscaling filter (AMD FSR 1 is the sharpest) takes the picture to the window. It saves GPU time "
+    "(about half the pixels) and scales it to 720p. " +
+    ("The native 1440p HUD preset draws gauges, text and menus at 1440p. Otherwise they stay at 720p. "
+     if IS_MACOS else "The HUD, text and menus stay at 720p. ") +
+    "The upscaling filter (AMD FSR 1 is the sharpest) takes the picture to the window. It saves GPU time "
     "only: a PC limited by its CPU (Steam Deck) gets nothing. The scene is drawn in one pass with 2x "
     "MSAA (Scene anti-aliasing Off removes it). Not with AMD FSR 3, NVIDIA DLSS, a separate "
     "anti-aliasing method or Ultrawide gameplay, which keep 720p.", "Picture",
@@ -191,6 +199,35 @@ if IS_WINDOWS:
         "The reconstructed picture and native UI resolution. Restart the game after changing it.",
         "NVIDIA DLSS", choices=[("1080p", "1920 x 1080"), ("1440p", "2560 x 1440"),
                                 ("4k", "3840 x 2160 (4K)")], platform="windows", restart=True)
+elif IS_MACOS:
+    add("fh1_upscaler", "MetalFX upscaling", "Display", "choice", "off",
+        "Temporal reconstruction combines frames to smooth edges. Spatial scales each frame "
+        "with the game's MSAA. Both draw the HUD at the selected output resolution.",
+        "Apple Silicon", choices=[("off", "Off"), (METALFX_MODES[0], "Temporal"),
+                                  (METALFX_MODES[1], "Spatial")], platform="macos", restart=True)
+    add("fh1_output_resolution", "MetalFX output resolution", "Display", "choice", "1440p",
+        "Resolution of the reconstructed scene and native HUD when MetalFX is on.",
+        "Apple Silicon", choices=[(key, f"{width} × {height}") for key, (width, height, _) in
+                                  METALFX_OUTPUTS.items()], platform="macos", restart=True)
+    add("macos_high_pixel_density", "Use Retina resolution", "Display", "bool", True,
+        "Draw the final image at the display’s backing resolution. Turn this off to use logical "
+        "pixels and reduce the cost of presentation on a Retina screen. Text and edges may look softer.",
+        "Apple Silicon", platform="macos", restart=True)
+    add("vulkan_max_frames_in_flight", "Queued GPU frames", "Display", "choice", 0,
+        "Fewer queued frames can reduce input latency. More frames let the CPU and GPU overlap "
+        "their work. Automatic lets Vulkan choose the queue depth.",
+        "Apple Silicon", choices=[(0, "Automatic"), (1, "1"), (2, "2"), (3, "3")],
+        platform="macos", restart=True)
+    add("vulkan_present_on_submission_thread", "Present on the submission thread", "Display", "choice", "auto",
+        "With threaded Vulkan submission, the same thread submits the frame and then presents it. "
+        "This lets the command processor start work on the next frame sooner. Automatic uses the runtime default.",
+        "Apple Silicon", choices=[("auto", "Automatic"), (True, "On"), (False, "Off")],
+        platform="macos", restart=True)
+    add("gpu_split_command_processor", "Split GPU command processing", "Display", "choice", "auto",
+        "Decode and submit GPU commands on separate CPU threads. Automatic follows the game's "
+        "core-count and VR settings.",
+        "Apple Silicon", choices=[("auto", "Automatic"), (True, "On"), (False, "Off")],
+        platform="macos", restart=True)
 
 add("forza_antialiasing", "Anti-aliasing", "Display", "choice", "game",
     "Game default preserves guest MSAA. SMAA 1x is spatial and needs no NVIDIA runtime. "
@@ -717,11 +754,20 @@ add("gpu_device_lost_setup_breadcrumbs", "Detailed GPU reset report", "Advanced"
     "next reset also says whether the graphics card stopped in a draw or in the work before it. "
     "AMD graphics cards with Vulkan only. Costs a little GPU time, so leave it off unless a bug "
     "report asks for it. Applies on the next game launch.", "Log", restart=True)
-add("vulkan_device", "Vulkan device", "Advanced", "int", -1,
-    "-1 picks the best GPU. Use another index on multi-GPU systems.", "GPU", lo=-1, hi=16,
-    restart=True)
-add("vulkan_allow_present_mode_immediate", "Allow tearing present mode", "Advanced", "bool",
-    False, "No vsync wait. Spins the GPU; leave off.", "GPU")
+if IS_MACOS:
+    add("vulkan_device", "GPU", "Display", "int", -1,
+        "Forza uses Vulkan through MoltenVK. Restart the game to apply a device change.",
+        "Graphics device", lo=-1, hi=16, restart=True)
+    add("vulkan_allow_present_mode_immediate", "Immediate presentation", "Display", "bool", False,
+        "Show a finished frame as soon as the display allows. This can reduce steering delay "
+        "and may cause tearing. The guest frame-rate limit still applies with Vertical sync on.",
+        "Apple Silicon", restart=True)
+else:
+    add("vulkan_device", "Vulkan device", "Advanced", "int", -1,
+        "-1 picks the best GPU. Use another index on multi-GPU systems.", "GPU", lo=-1, hi=16,
+        restart=True)
+    add("vulkan_allow_present_mode_immediate", "Allow tearing present mode", "Advanced", "bool",
+        False, "No vsync wait. Spins the GPU; leave off.", "GPU")
 add("d3d12_allow_variable_refresh_rate_and_tearing", "Allow tearing (Direct3D 12)", "Advanced", "bool",
     False, "Variable refresh rate (G-Sync / FreeSync) on Direct3D 12. Tears on a fixed-refresh "
     "display; leave off unless yours has VRR.", "GPU", platform="windows")

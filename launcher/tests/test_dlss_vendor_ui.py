@@ -29,7 +29,7 @@ class WindowStub:
 
 
 @unittest.skipIf(QApplication is None, "PySide6 is not installed")
-@unittest.skipUnless("fh1_upscaler" in schema.BY_KEY, "DLSS controls are Windows-only")
+@unittest.skipUnless(schema.IS_WINDOWS, "DLSS controls are Windows-only")
 class VendorControls(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

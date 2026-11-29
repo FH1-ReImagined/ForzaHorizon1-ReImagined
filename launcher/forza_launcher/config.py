@@ -42,7 +42,8 @@ def _default():
         "profile": {"mode": "own", "xenia_content": "", "xenia_xuid": ""},
         "advanced": {"game_dir": "", "data_root": "", "extra_args": "", "extra_env": "",
                      "extras_toml": "", "pad_per_user": False,
-                     "system_file_dialogs": False,   # the system's file dialogs, not the launcher's own (#884)
+                     "before_mac_high_refresh": None, "mac_native_1440p_hud": False,
+                     "system_file_dialogs": paths.IS_MACOS,   # the system's file dialogs (#884)
                      "accept_ms_license": False, "build_jobs": 0,
                      "blocked_root": "",       # a data folder the last build could not use (access denied, #38)
                      "data_root_asked": False},  # the player answered the offer to leave Documents\\forza
@@ -286,6 +287,27 @@ class Config:
                                 "crash after the Race Central cutscene. To use 2x again: Settings > Graphics > "
                                 "World detail > Paint job detail.")
 
+    def apply_mac_driving_preset(self, high_refresh, *, native_hud=False):
+        # The responsive preset leaves window mode, size and optional presentation settings
+        # to the player. Restore those choices when returning from the high-refresh preset.
+        high = gpu.MAC_NATIVE_HUD_SETTINGS if native_hud else gpu.MAC_HIGH_REFRESH_SETTINGS
+        self.advanced["mac_native_1440p_hud"] = high_refresh and native_hud
+        restore_keys = high.keys() - gpu.MAC_RESPONSIVE_SETTINGS.keys()
+        saved = self.advanced.get("before_mac_high_refresh")
+        previous = saved if isinstance(saved, dict) else {}
+        if high_refresh:
+            self.advanced["before_mac_high_refresh"] = {
+                key: previous[key] if key in previous and self.settings[key] == high[key] else self.settings[key]
+                for key in restore_keys
+            }
+            self.settings.update(high)
+        else:
+            for key in restore_keys:
+                if key in previous and self.settings[key] == high[key]:
+                    self.settings[key] = schema.coerce(schema.BY_KEY[key], previous[key])
+            self.advanced["before_mac_high_refresh"] = None
+            self.settings.update(gpu.MAC_RESPONSIVE_SETTINGS)
+
     def effective_settings(self, log=None) -> dict:
         """The settings as the game will get them: "Match display" (frame_rate 0) as a number (#215)."""
         return display.effective(self.settings, self.pc_specs() if self.d["specs"].get("values") else None, log=log)
@@ -421,10 +443,89 @@ def flatten(table: dict, prefix="") -> dict:
     return out
 
 
+def _extra_literal(value):
+    """Write an imported TOML value without changing its type or float precision."""
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+    if isinstance(value, list):
+        return "[" + ", ".join(_extra_literal(item) for item in value) + "]"
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{_extra_literal(k)} = {_extra_literal(v)}" for k, v in value.items()) + "}"
+    if isinstance(value, bool):
+        return toml_value(value)
+    if isinstance(value, (int, float)):
+        return repr(value)
+    return value.isoformat()  # TOML dates and times
+
+
+def _without_extra_cvars(text, managed):
+    """Keep the player's Other settings, suppressing only cvars owned by the selected mode."""
+    try:
+        table = parse_toml(text)
+    except ValueError:
+        return text  # Preserve invalid user input for the existing validation/error path.
+    if managed.isdisjoint(flatten(table)):
+        return text
+
+    def keep(table, prefix=""):
+        kept = {}
+        for key, value in table.items():
+            name = prefix + key
+            if isinstance(value, dict):
+                kept[key] = keep(value, name + "_")
+            elif name not in managed:
+                kept[key] = value
+        return kept
+
+    return "\n".join(f"{_extra_literal(k)} = {_extra_literal(v)}" for k, v in keep(table).items())
+
+
 def render_toml(cfg: Config) -> str:
     lines = ["# Written by the Forza Horizon 1: ReImagined launcher. Change settings there;",
              "# keys added under 'Other settings' (Advanced) are kept."]
     settings = cfg.effective_settings()
+    extras = cfg.advanced.get("extras_toml", "").strip()
+    managed_mac_cvars = set()
+    if paths.IS_MACOS:
+        native_hud = cfg.advanced.get("mac_native_1440p_hud", False)
+        preset = gpu.MAC_NATIVE_HUD_SETTINGS if native_hud else gpu.MAC_HIGH_REFRESH_SETTINGS
+        split_controls = {
+            "fh1_scene_720p_native_hud", "fh1_native_scene_scale", "fh1_output_width", "fh1_output_height",
+            "draw_resolution_scale_x", "draw_resolution_scale_y", "forza_native_width", "forza_native_height",
+        }
+        exact_preset = (isinstance(cfg.advanced.get("before_mac_high_refresh"), dict) and
+                        all(settings.get(key) == value for key, value in preset.items()))
+        if exact_preset:
+            # Imported low-level flags can otherwise re-enable separate scene AA or
+            # change the draw scale after the 540p windowed preset has been selected.
+            managed_mac_cvars.update(preset)
+        if exact_preset or native_hud:
+            managed_mac_cvars.update(split_controls)
+        if (native_hud and settings.get("resolution") == "1440p" and settings.get("resolution_scale") == 1
+                and settings.get("forza_antialiasing") == "game" and settings.get("fh1_upscaler") == "off"
+                and settings.get("present_effect") != "fsr3" and not settings.get("forza_ultrawide")):
+            # The native pause menu stores the scene scale (1). The SDK needs the HUD scale (2)
+            # to create the full-resolution target and a separate 1x raster for the world.
+            settings["resolution_scale"] = 2
+            lines.extend(("fh1_scene_720p_native_hud = true", "fh1_native_scene_scale = 1",
+                          "fh1_output_width = 2560", "fh1_output_height = 1440"))
+            managed_mac_cvars.update(("resolution", "resolution_scale", "fh1_upscaler", "forza_ultrawide"))
+        for key in ("vulkan_max_frames_in_flight", "gpu_split_command_processor", "macos_high_pixel_density",
+                    "vulkan_allow_present_mode_immediate", "vulkan_present_on_submission_thread"):
+            if key in schema.BY_KEY and settings.get(key) != schema.BY_KEY[key].default:
+                managed_mac_cvars.add(key)
+    if paths.IS_MACOS and settings.get("fh1_upscaler") in schema.METALFX_MODES:
+        output = schema.coerce(schema.BY_KEY["fh1_output_resolution"], settings.get("fh1_output_resolution"))
+        width, height, scale = schema.METALFX_OUTPUTS[output]
+        settings.update(resolution=output, resolution_scale=scale, forza_ultrawide=False)
+        if settings.get("present_effect") == "fsr3":
+            settings["present_effect"] = "fsr"
+        lines.extend((f"fh1_output_width = {width}", f"fh1_output_height = {height}"))
+        managed_mac_cvars.update((
+            "fh1_upscaler", "fh1_output_width", "fh1_output_height", "resolution", "resolution_scale",
+            "forza_ultrawide", "forza_native_width", "forza_native_height",
+            "draw_resolution_scale_x", "draw_resolution_scale_y", "present_effect",
+        ))
     for s in schema.S:
         if not s.applies() or s.key in ("fh1_output_resolution", "fsr3_mode", "fsr3_output_resolution", "forza_antialiasing") \
                 or s.key in LAUNCHER_ONLY:
@@ -443,7 +544,8 @@ def render_toml(cfg: Config) -> str:
     server = cfg.server_spec()
     if server:
         lines.append(f"live_server = {toml_value(server)}")
-    extras = cfg.advanced.get("extras_toml", "").strip()
+    if extras and managed_mac_cvars:
+        extras = _without_extra_cvars(extras, managed_mac_cvars)
     if extras:
         lines += ["", "# Other settings", extras]
     return "\n".join(lines) + "\n"
@@ -468,6 +570,14 @@ def import_toml(cfg: Config, text: str) -> None:
         return
     if flat.get("fh1_upscaler") == "dlaa":
         flat.update(fh1_upscaler="off", forza_antialiasing="dlaa")
+    if paths.IS_MACOS and flat.get("fh1_upscaler") in schema.METALFX_MODES:
+        # The game and the Mac app store a pixel extent; the launcher stores one selector.
+        width = flat.pop("fh1_output_width", None)
+        height = flat.pop("fh1_output_height", None)
+        for output, size in schema.METALFX_OUTPUTS.items():
+            if (width, height) == size[:2]:
+                flat["fh1_output_resolution"] = output
+                break
     if flat.get("present_effect") == "fsr3" and flat.get("fsr3_mode") == "native":
         flat.update(present_effect="bilinear", fsr3_mode="quality", forza_antialiasing="fsr3_native")
     backend = regpu.backend_from_toml(flat)

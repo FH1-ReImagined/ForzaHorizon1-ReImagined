@@ -30,8 +30,8 @@
 //   and blur and quad offsets for 1280x720 written in its code; while it runs they are the scene
 //   size, or the mask came out of a 1280x720 drawing over the scene's depth and was resolved
 //   cropped (#682: the car's shadow a long streak up and to the left).
-// Not with the SDK's scene reconstruction (fh1_upscaler: FSR 3, DLSS, SMAA), its separate scene
-// AA or native ultrawide, which find the scene by its 720p targets: the scene stays 720p.
+// Reconstructions that observe 720p scene inputs and native ultrawide keep their original
+// scene size. The plain macOS split can take the unchanged composite to a native 1440p HUD.
 // tu_address_map: TU4 addresses
 
 #include "../debug/d3d_trace.h"
@@ -171,9 +171,16 @@ void PatchSceneResolution() {
   // The SDK's scene reconstruction (FSR 3, DLSS, SMAA) and native ultrawide find the game's scene
   // by its 720p (or wider) targets.
   const std::string upscaler = rex::cvar::GetFlagByName("fh1_upscaler");
+  const bool split_hud = rex::cvar::GetFlagByName("fh1_scene_720p_native_hud") == "true";
+  bool plain_native_hud = false;
+#ifdef __APPLE__
+  plain_native_hud = split_hud && sr::PlainNative1440Hud(
+      upscaler, rex::cvar::GetFlagByName("fh1_native_scene_scale"),
+      rex::cvar::GetFlagByName("fh1_output_width"), rex::cvar::GetFlagByName("fh1_output_height"));
+#endif
   const char* other = nullptr;
-  if (!upscaler.empty() && upscaler != "off") other = "fh1_upscaler (FSR 3, DLSS, SMAA)";
-  if (rex::cvar::GetFlagByName("fh1_scene_720p_native_hud") == "true") other = "separate scene AA";
+  if (!upscaler.empty() && upscaler != "off") other = "scene reconstruction";
+  else if (split_hud && !plain_native_hud) other = "separate scene AA";
   if (REXCVAR_GET(forza_ultrawide)) other = "ultrawide gameplay";
   if (other) {
     REXLOG_WARN("scene_resolution: {} is on, the scene stays at 720p", other);
@@ -237,7 +244,8 @@ void PatchSceneResolution() {
   g_width.store(scene.width);
   g_height.store(scene.height);
   REXLOG_INFO("scene_resolution: 3D scene at {}x{} in one pass with {}x MSAA, {} screen textures "
-              "with it; HUD and menus at 1280x720", scene.width, scene.height, 1u << msaa, scaled);
+              "with it; HUD and menus at 1280x720{}", scene.width, scene.height, 1u << msaa,
+              scaled, plain_native_hud ? " (native 2560x1440 HUD requested)" : "");
 }
 
 }  // namespace forza

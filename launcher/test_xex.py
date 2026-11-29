@@ -81,7 +81,8 @@ class Acceptance(unittest.TestCase):
         return d
 
     def test_supported(self):
-        ok, msg = installer.check_game_folder(GAME)
+        d = self.folder("supported", *installer.SUPPORTED)
+        ok, msg = installer.check_game_folder(d)
         self.assertTrue(ok, msg)
         self.assertNotIn("different printing", msg)
 

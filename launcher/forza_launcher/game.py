@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import TITLE_ID, cleanenv, gpu, paths, dlss, fsr3, power, tuning_status
+from . import TITLE_ID, cleanenv, gpu, paths, dlss, fsr3, power, schema, tuning_status
 from .config import Config, parse_toml, render_toml, write_toml
 
 EXE = "forza.exe" if paths.IS_WINDOWS else "forza"
@@ -26,7 +26,7 @@ LOCAL_HTTP_PORT = 21201
 class GameInstall:
     dir: Path
     exe: Path
-    lib_dirs: list = field(default_factory=list)  # added to LD_LIBRARY_PATH (Linux)
+    lib_dirs: list = field(default_factory=list)  # added to the POSIX library search path
     source: str = ""
 
 
@@ -58,7 +58,7 @@ def candidate_dirs(cfg: Config):
         yield Path(override), SET_IN_ADVANCED, False
     from . import builder
     yield builder.runtime_dir(cfg.data_home()), "built by the launcher", False
-    if paths.in_checkout() and not paths.IS_WINDOWS:  # development: this checkout's own build
+    if paths.in_checkout() and not (paths.IS_WINDOWS or paths.IS_MACOS):  # Linux's tools/play.sh
         yield paths.REPO_ROOT / "forza-recomp/out/build" / checkout_build_name(), CHECKOUT_BUILD, True
 
 
@@ -202,6 +202,7 @@ def _link_dir(link: Path, target: Path):
 
 def prepare_xenia(cfg: Config, refresh=False, log=print):
     """Copies the Xenia save (once; again with refresh) and returns (root, xuid)."""
+    from . import saves
     content = Path(cfg.profile.get("xenia_content") or default_xenia_content())
     xuid = cfg.profile.get("xenia_xuid", "").strip().upper()
     if not xuid:
@@ -213,16 +214,12 @@ def prepare_xenia(cfg: Config, refresh=False, log=print):
     if not re.fullmatch(r"[0-9A-F]{16}", xuid):
         raise RuntimeError("The Xenia XUID must be 16 hex digits.")
     src = content / xuid / TITLE_ID
-    if not src.is_dir():
-        raise RuntimeError(f"No Forza Horizon save at {src}")
     home = cfg.data_home()
     root = home / f"xenia-{xuid}"
-    dest = root / LOCAL_PROFILE / TITLE_ID
-    if refresh or not dest.is_dir():
-        shutil.rmtree(dest, ignore_errors=True)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(src, dest)
-        log(f"Copied the Xenia save of {xuid} to {dest}")
+    resolved_home = home.resolve()
+    profile = saves.Profile(resolved_home, resolved_home / root.name, root.name, "Xenia copy")
+    if saves.prepare_xenia_copy(profile, src, refresh):
+        log(f"Copied the Xenia save of {xuid} to {root / LOCAL_PROFILE / TITLE_ID}")
     # Installed DLC lives with the normal profile; share it.
     share_dlc(home, root, log)
     return root, xuid
@@ -402,6 +399,8 @@ def gpu_vendor_arg(cfg: Config, extra_args=()) -> str:
     Nothing when the choice is "Other" or the Steam Deck (one GPU) or the player set it themselves
     (extra flags, other settings, or a device index, which wins in the game anyway); the game then
     prefers a discrete GPU over an integrated one."""
+    if paths.IS_MACOS:
+        return ""
     vendor = cfg.gpu_vendor()
     if vendor not in gpu.SDK_VENDORS:
         return ""
@@ -435,7 +434,10 @@ def build_plan(cfg: Config, game: GameInstall, write=True, refresh_xenia=False, 
             except OSError as e:
                 log(f"could not save launcher.json: {e}")
     real = cfg.d["settings"]
-    cfg.d["settings"] = {**real, **saver.settings}  # this start only; launcher.json keeps the player's
+    settings = {**real, **saver.settings}
+    if paths.IS_MACOS and settings.get("fh1_upscaler") in schema.METALFX_MODES:
+        settings.update(forza_antialiasing="game", forza_ultrawide=False)
+    cfg.d["settings"] = settings  # This start only. launcher.json keeps the player's settings.
     try:
         return _build_plan(cfg, game, write, refresh_xenia, log, saver, vr)
     finally:
@@ -600,7 +602,7 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
             root = home / f"xenia-{xuid}"
         args += [f"--user_data_root={root}", f"--cache_root={home / 'cache'}",
                  f"--profile_xuid={xuid}"]
-    elif cfg.advanced.get("data_root", "").strip() or paths.IS_WINDOWS:
+    elif cfg.advanced.get("data_root", "").strip() or paths.IS_WINDOWS or paths.IS_MACOS:
         # Windows: the game's own default is Documents\forza, not the launcher's folder
         # (%LOCALAPPDATA%\ForzaReImagined): name it, or saves, DLC and the shader cache go there.
         root = home
@@ -699,16 +701,20 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     if track is not None:
         server_argv = None
     args += extra
+    if paths.IS_MACOS:
+        name = "MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS"
+        env[name] = os.environ.get(name, "0")
     env.update(parse_env(cfg.advanced.get("extra_env", "")))
 
     if not paths.IS_WINDOWS:
-        # play.sh: LD_LIBRARY_PATH="$SDK/lib:$BUILD" for a source build, "$DIR" for a package.
+        # The staged game and guest modules must be in the loader's search path.
+        var = "DYLD_LIBRARY_PATH" if paths.IS_MACOS else "LD_LIBRARY_PATH"
         libs = [str(p) for p in game.lib_dirs] + [str(game.dir)]
         # the player's own path, not the frozen launcher's _internal (#87)
-        user_libs = cleanenv.clean_environment().get("LD_LIBRARY_PATH")
+        user_libs = cleanenv.clean_environment().get(var)
         if user_libs:
             libs.append(user_libs)
-        env["LD_LIBRARY_PATH"] = ":".join(libs)
+        env[var] = ":".join(libs)
     save_profile = None
     if write:
         from . import saves
@@ -716,7 +722,17 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
         if not root.is_absolute():
             root = game.dir / root
         save_profile = saves.profile_for(cfg, root=root)
-    return LaunchPlan(game, game.dir, [str(game.exe)] + args, env, unset, toml_path,
+    executable = game.exe
+    if paths.IS_MACOS:
+        from . import macos_game
+        bundled = macos_game.executable(game.dir)
+        if game.exe == game.dir / "forza" and bundled.is_file() and macos_game.managed(game.dir / macos_game.APP_NAME):
+            executable = bundled
+            env["FORZA_GAME_CONFIG"] = str(toml_path)
+            # The flat runtime can already contain the next build if its new bundle is still being
+            # packaged. Resolve every module against the executable's own installed build first.
+            env["DYLD_LIBRARY_PATH"] = str(bundled.parent) + os.pathsep + env["DYLD_LIBRARY_PATH"]
+    return LaunchPlan(game, game.dir, [str(executable)] + args, env, unset, toml_path,
                       toml_text, server_argv, notes, home, dlss_status_file, dict(cfg.d['haptics']),
                       save_profile=save_profile, fm4_track=track["key"] if track else "")
 
@@ -1004,6 +1020,7 @@ class Session:
         self.stop_deadline = None
         self.haptics = None
         self._save_lock = None
+        self._save_lock_fd = None
         self._catalog_recovered = False
         self._save_lease = None
 
@@ -1016,7 +1033,7 @@ class Session:
         from . import saves
         if self.plan.save_profile is not None:
             guard = saves.locked(self.plan.save_profile)
-            guard.__enter__()
+            self._save_lock_fd = guard.__enter__()
             self._save_lock = guard
         try:
             if self.plan.save_profile is not None:
@@ -1113,7 +1130,8 @@ class Session:
         elif wanted:
             self.log('Controller haptics need a game build with the FH1 telemetry bridge.')
         try:
-            self.proc = subprocess.Popen(plan.argv, cwd=plan.cwd, env=env, stdin=subprocess.DEVNULL)
+            inherited = {"pass_fds": (self._save_lock_fd,)} if paths.IS_MACOS and self._save_lock_fd is not None else {}
+            self.proc = subprocess.Popen(plan.argv, cwd=plan.cwd, env=env, stdin=subprocess.DEVNULL, **inherited)
         except BaseException:
             self.cleanup()
             raise
@@ -1127,6 +1145,8 @@ class Session:
     def relaunch(self):
         """The game asked to be started again (RELAUNCH_EXIT_CODE); the server keeps running.
         Returns False, starting nothing, when it asked too often."""
+        if self.stop_requested:
+            return False
         now = time.monotonic()
         self.relaunches = [t for t in self.relaunches if now - t < RELAUNCH_WINDOW]
         if len(self.relaunches) >= RELAUNCH_LIMIT:
@@ -1144,13 +1164,18 @@ class Session:
         if code is None and self.stop_deadline is not None and time.monotonic() > self.stop_deadline:
             self.stop_deadline = None
             self.log("The game did not close by itself; ending it")
-            self.proc.terminate()
+            if paths.IS_MACOS and not paths.IS_WINDOWS:
+                self.proc.kill()  # SDL already had the grace period to handle SIGTERM on its event loop.
+            else:
+                self.proc.terminate()
         return code
 
     def stop(self):
         if self.haptics:
             self.haptics.stop()
         if self.proc and self.proc.poll() is None:
+            if self.stop_deadline is not None:
+                return
             self.stop_requested = True
             if paths.IS_WINDOWS:
                 try:
@@ -1159,6 +1184,8 @@ class Session:
                         return
                 except (OSError, AttributeError, ValueError) as e:
                     paths.log_error("ask the game to close", e)
+            elif paths.IS_MACOS:
+                self.stop_deadline = time.monotonic() + STOP_GRACE_SECONDS
             self.proc.terminate()
 
     def cleanup(self):
@@ -1172,6 +1199,7 @@ class Session:
         self._catalog_recovered = False
         if self._save_lock is not None:
             guard, self._save_lock = self._save_lock, None
+            self._save_lock_fd = None
             guard.__exit__(None, None, None)
         if not paths.IS_WINDOWS:
             clean_shm()

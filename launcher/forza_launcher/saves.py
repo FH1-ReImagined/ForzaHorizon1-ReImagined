@@ -177,16 +177,14 @@ def locked(profile):
             acquired = True
         except OSError as exc:
             raise SaveError('Close the game or wait for the other save operation to finish.') from exc
-        yield
+        yield lock.fileno()
     finally:
-        if acquired:
+        if acquired and os.name == 'nt':
             lock.seek(0)
-            if os.name == 'nt':
-                import msvcrt
-                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        # flock is released on last close. On macOS the running game shares
+        # this open file description so a launcher crash cannot unlock its saves.
         lock.close()
 
 
@@ -312,9 +310,10 @@ def snapshots(profile):
     return sorted(found, key=lambda snap: snap.created, reverse=True), errors
 
 
-def _recover(profile):
+def _recover(profile, *, folder=None):
     """Finish or roll back an interrupted directory replacement before using saves."""
-    parent = profile.folder.parent
+    target = profile.folder if folder is None else folder
+    parent = target.parent
     journal = _inside(parent / '.save-manager-restore.json', profile.root)
     if not journal.exists():
         return
@@ -328,7 +327,7 @@ def _recover(profile):
         raise SaveError('Invalid restore recovery record.')
     old = _inside(parent / old_name, profile.root)
     stage = _inside(parent / stage_name, profile.root)
-    target = _inside(profile.folder, profile.root)
+    target = _inside(target, profile.root)
     if not target.exists() and old.exists():
         os.replace(old, target)
     elif not target.exists() and data.get('had_save') is not False:
@@ -343,14 +342,15 @@ def recover(profile):
         _recover(profile)
 
 
-def _replace_directory(profile, stage, cancelled=lambda: False):
+def _replace_directory(profile, stage, cancelled=lambda: False, *, folder=None):
     """Publish a complete staged save under the caller's save lock.
 
     The existing restore journal rolls back an interrupted first rename, or keeps
     the complete new directory after the second. Never discard an outstanding
     journal when rollback itself fails.
     """
-    parent = _inside(profile.folder.parent, profile.root)
+    target = _inside(profile.folder if folder is None else folder, profile.root)
+    parent = target.parent
     stage = _inside(stage, parent)
     if stage.parent != parent or not re.fullmatch(r'\.save-restore-[a-f0-9]{32}', stage.name):
         raise SaveError('Invalid staged save directory.')
@@ -358,15 +358,39 @@ def _replace_directory(profile, stage, cancelled=lambda: False):
     journal = parent / '.save-manager-restore.json'
     _check(cancelled)
     _atomic_write(journal, json.dumps(dict(old=old.name, stage=stage.name,
-                                         had_save=profile.folder.exists())))
+                                         had_save=target.exists())))
     try:
-        if profile.folder.exists():
-            os.replace(profile.folder, old)
-        os.replace(stage, profile.folder)
+        if target.exists():
+            os.replace(target, old)
+        os.replace(stage, target)
     except OSError:
-        _recover(profile)
+        _recover(profile, folder=target)
         raise
-    _recover(profile)
+    _recover(profile, folder=target)
+
+
+def prepare_xenia_copy(profile, source, refresh):
+    """Copy the whole Xenia title into the local profile, including all of its save containers."""
+    from .game import LOCAL_PROFILE
+    dest = _inside(profile.root / LOCAL_PROFILE / TITLE_ID, profile.home)
+    source = source.resolve()
+    if source.is_relative_to(dest) or dest.is_relative_to(source):
+        raise SaveError('Choose a launcher data folder separate from the original Xenia save.')
+    with locked(profile):
+        _recover(profile, folder=dest)
+        if dest.is_dir() and not refresh:
+            return False
+        if not source.is_dir():
+            raise SaveError(f'No Forza Horizon save at {source}')
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        stage = dest.parent / ('.save-restore-' + uuid.uuid4().hex)
+        try:
+            shutil.copytree(source, stage)
+        except BaseException:
+            _remove(stage, dest.parent)
+            raise
+        _replace_directory(profile, stage, folder=dest)
+        return True
 
 
 def _create(profile, label, kind, cancelled, progress, keep):

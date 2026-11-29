@@ -18,6 +18,17 @@ namespace r = forza::scene_resolution;
   } while (false)
 
 int main() {
+  // Only the plain split transfers the game's existing 720p composite to a 2x HUD.
+  CHECK(r::PlainNative1440Hud("off", "1", "2560", "1440"));
+  for (const char* mode : {"metalfx_spatial", "metalfx_temporal", "fsr3_performance",
+                           "dlss", "smaa", ""}) {
+    CHECK(!r::PlainNative1440Hud(mode, "1", "2560", "1440"));
+  }
+  CHECK(!r::PlainNative1440Hud("off", "2", "2560", "1440"));
+  CHECK(!r::PlainNative1440Hud("off", "1", "1920", "1080"));
+  CHECK(!r::PlainNative1440Hud("off", "1", "3840", "2160"));
+  CHECK(!r::PlainNative1440Hud("off", "1", "1920", "1440"));
+
   // The setting.
   CHECK(r::ParseHeight("540") == 540);
   CHECK(r::ParseHeight("360") == 720);  // not offered (docs/perf.md)

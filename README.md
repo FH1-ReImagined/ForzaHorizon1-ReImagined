@@ -153,7 +153,7 @@ Likes and uploads work right after. Your likes are added to the public totals on
 - A controller, a keyboard and mouse, or a wheel.
 
 > [!IMPORTANT]
-> **macOS is a source-build experiment.** The launcher does not support macOS, and there is no Mac download.
+> **Apple Silicon macOS is experimental.** Run the launcher from source to build and play on your Mac.
 > Opening drives render on Apple Silicon. Full races, save reloads and physical controllers still need validation.
 > [macOS setup and limits](docs/macos.md)
 

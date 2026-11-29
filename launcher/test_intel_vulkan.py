@@ -1,9 +1,11 @@
 """Intel integrated graphics on a Vulkan driver below 1.3 (#672): detection, the Direct3D 12 default of a new
 launcher.json on Windows, the warning on Setup and Play and its "Use Direct3D 12". Run:
 python3 -m unittest launcher/test_intel_vulkan.py"""
+import ctypes
 import json
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import struct
 import sys
 import tempfile
 import time
@@ -55,17 +57,89 @@ class Detection(unittest.TestCase):
             calls.append(args)
             return ""
         calls = []
-        with mock.patch.object(gpu, "_vk_devices", []), mock.patch.object(gpu, "_run", side_effect=fake_run), \
+        with mock.patch.object(gpu.paths, "IS_MACOS", False), mock.patch.object(gpu, "_vk_devices", {}), \
+                mock.patch.object(gpu, "_run", side_effect=fake_run), \
                 mock.patch.dict(os.environ, {"FORZA_VULKAN_DEVICES": ""}):
             self.assertEqual(gpu.vulkan_devices(), [HD520])
-            self.assertEqual(gpu.vulkan_devices(), [HD520])
+            self.assertEqual(gpu.vulkan_devices(refresh=True), [HD520])
         self.assertEqual(len(calls), 1)
         self.assertTrue(calls[0][-2].endswith("vulkan_probe.py") or calls[0][1] == "--vulkan-devices")
 
     def test_probe_failure_is_unknown(self):
-        with mock.patch.object(gpu, "_vk_devices", []), mock.patch.object(gpu, "_run", side_effect=OSError), \
+        with mock.patch.object(gpu.paths, "IS_MACOS", False), mock.patch.object(gpu, "_vk_devices", {}), \
+                mock.patch.object(gpu, "_run", side_effect=OSError), \
                 mock.patch.dict(os.environ, {"FORZA_VULKAN_DEVICES": ""}):
             self.assertIsNone(gpu.vulkan_devices())
+
+    def test_macos_retries_after_install_and_prefers_the_games_runtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk = Path(tmp) / "custom sdk"
+            runtime = Path(tmp) / "custom runtime"
+
+            def install(root):
+                for name in ("lib/libvulkan.1.dylib", "lib/libMoltenVK.dylib", "share/vulkan/icd.d/MoltenVK_icd.json"):
+                    file = root / name
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.touch()
+
+            def probe(cmd, timeout):
+                roots.append(Path(cmd[-1]))
+                Path(cmd[-2]).write_text(json.dumps({"devices": [HD520, GTX1650TI]}))
+
+            roots = []
+            with (mock.patch.object(gpu.paths, "IS_MACOS", True), mock.patch.object(gpu, "_vk_devices", {}),
+                  mock.patch.dict(os.environ, {"FORZA_MACOS_SDK": str(sdk), "FORZA_VULKAN_DEVICES": ""}),
+                  mock.patch.object(gpu, "_run", side_effect=probe)):
+                self.assertIsNone(gpu.vulkan_devices(runtime_dir=runtime))
+                install(sdk)
+                self.assertEqual(gpu.vulkan_devices(runtime_dir=runtime), [HD520, GTX1650TI])
+                install(runtime / "vulkan")
+                self.assertEqual(gpu.vulkan_devices(runtime_dir=runtime), [HD520, GTX1650TI])
+                self.assertEqual(gpu.vulkan_devices(runtime_dir=runtime), [HD520, GTX1650TI])
+                self.assertEqual(gpu.vulkan_devices(runtime_dir=runtime, refresh=True), [HD520, GTX1650TI])
+            self.assertEqual(roots, [sdk.resolve(), (runtime / "vulkan").resolve(), (runtime / "vulkan").resolve()])
+
+    def test_portability_instance_and_physical_device_indices(self):
+        def enumerate_devices(_instance, count, items):
+            if items is None:
+                count._obj.value = 2
+            else:
+                items[0], items[1] = 9, 3
+            return 0
+
+        def enumerate_extensions(_layer, count, items):
+            if items is None:
+                count._obj.value = 1
+            else:
+                items[0].extensionName = vulkan_probe.PORTABILITY_EXTENSION
+            return 0
+
+        def properties(handle, buffer):
+            struct.pack_into("<5I", buffer, 0, vulkan_probe.VK_API_1_3, 1, 0x106b, handle, 1)
+
+        for platform in ("darwin", "linux"):
+            with self.subTest(platform=platform):
+                vk = mock.Mock()
+                vk.vkEnumerateInstanceExtensionProperties.side_effect = enumerate_extensions
+                vk.vkEnumeratePhysicalDevices.side_effect = enumerate_devices
+                vk.vkGetPhysicalDeviceProperties.side_effect = properties
+
+                def create(raw_info, _allocator, _instance):
+                    info = ctypes.cast(raw_info, ctypes.POINTER(vulkan_probe._InstanceInfo)).contents
+                    if platform == "darwin":
+                        self.assertEqual(info.flags, vulkan_probe.VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR)
+                        self.assertEqual(info.enabledExtensionCount, 1)
+                        self.assertEqual(info.ppEnabledExtensionNames[0], vulkan_probe.PORTABILITY_EXTENSION)
+                        self.assertEqual(info.pApplicationInfo.contents.apiVersion, vulkan_probe.VK_API_1_3)
+                    else:
+                        self.assertEqual((info.flags, info.enabledExtensionCount), (0, 0))
+                    return 0
+
+                vk.vkCreateInstance.side_effect = create
+                with mock.patch.object(vulkan_probe, "_loader", return_value=vk), mock.patch.object(sys, "platform", platform):
+                    devices = vulkan_probe.devices()
+                self.assertEqual([d["device_id"] for d in devices], [9, 3])
+                vk.vkDestroyInstance.assert_called_once()
 
     def test_the_probe_script_reports_an_error_without_a_driver(self):
         with tempfile.TemporaryDirectory() as t, mock.patch.object(vulkan_probe, "_loader", side_effect=OSError("none")):

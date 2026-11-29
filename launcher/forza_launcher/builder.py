@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -29,8 +30,21 @@ from . import build_env, cleanenv, datafolder, fetch, specs
 from .fetch import Cancelled
 
 IS_WIN = sys.platform == "win32"
-PLAT = "windows" if IS_WIN else "linux"
+PLAT = "macos-arm64" if paths.IS_MACOS else "windows" if IS_WIN else "linux"
 EXE = ".exe" if IS_WIN else ""
+MACOS_DYLIBS = ("librexruntime.dylib", "librexgpu-xenos.dylib", "libTracyClient.dylib")
+MACOS_VULKAN_FILES = (
+    "lib/libvulkan.1.dylib", "lib/libMoltenVK.dylib", "share/vulkan/icd.d/MoltenVK_icd.json",
+)
+MACOS_SDK_FILES = (
+    "bin/rexglue",
+    *(f"lib/cmake/rexglue/{name}" for name in (
+        "rexglueConfig.cmake", "rexglueConfigVersion.cmake", "rexglue_helpers.cmake",
+        "rexglueTargets.cmake", "rexglueTargets-release.cmake",
+    )),
+    *(f"lib/{name}" for name in MACOS_DYLIBS),
+    *MACOS_VULKAN_FILES,
+)
 
 
 class BuildError(Exception):
@@ -243,6 +257,8 @@ def sources_hash(proj: Path) -> str:
     only when one changed (size or modification time), not every time (#124)."""
     base = proj / "forza-recomp"
     extras = [proj / "tools" / "cmake" / "windows-native-clang-cl.cmake"]
+    if paths.IS_MACOS:
+        extras.append(proj / "tools" / "package_macos.sh")
     extras += [proj / "tools" / name for name in (*NATIVE_TUNING_FILES, *NATIVE_MENU_FILES)]
     rels, sig = sorted(source_files(proj)), []
     for rel in rels:
@@ -300,6 +316,8 @@ def cpu_target() -> str:
     """The CPU the game's generated code is compiled for (FORZA_CPU_TARGET, #220, docs/perf.md): x86-64-v3 when
     this PC's CPU and OS have all of it (the game's code then needs 8-11% less CPU time), else baseline (SSE4.1,
     any x86-64 CPU). FORZA_CPU_TARGET=baseline|x86-64-v3 in the environment overrides."""
+    if paths.IS_MACOS:
+        return CPU_BASELINE
     forced = os.environ.get("FORZA_CPU_TARGET", "").strip().lower()
     if forced in (CPU_BASELINE, CPU_V3):
         return forced
@@ -313,7 +331,8 @@ def current_build_id(root: Path, title_update: str = "") -> str | None:
     proj = project_dir()
     if proj is None:
         return None
-    return hashlib.sha1(f"{__version__}|{sources_hash(proj)}|{pins.SDK_TAG}|{PLAT}|{tu_id(title_update)}|"
+    sdk = macos_sdk_identity(proj) if paths.IS_MACOS else pins.SDK_TAG
+    return hashlib.sha1(f"{__version__}|{sources_hash(proj)}|{sdk}|{PLAT}|{tu_id(title_update)}|"
                         f"{cpu_target()}".encode()).hexdigest()[:16]
 
 
@@ -458,13 +477,27 @@ def _windows_tree_memory(root_pid):
 
 class ResourceMonitor(threading.Thread):
     """Samples the summed resident memory of the build's process tree: the session on Linux
-    (/proc), the process and its descendants on Windows (Win32 through ctypes)."""
+    (/proc), the process group on macOS, and the process and its descendants on Windows."""
 
     def __init__(self, sid):
         super().__init__(daemon=True)
         self.sid, self.peak, self.stop_flag = sid, 0, threading.Event()
 
     def run(self):
+        if paths.IS_MACOS:
+            start = time.monotonic()
+            while not self.stop_flag.is_set():
+                try:
+                    output = subprocess.check_output(
+                        ["/bin/ps", "-axo", "pgid=,rss="], text=True, timeout=2)
+                    group = str(self.sid)
+                    total = sum(int(fields[1]) * 1024 for line in output.splitlines()
+                                if len(fields := line.split()) == 2 and fields[0] == group and fields[1].isdigit())
+                    self.peak = max(self.peak, total)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    pass
+                self.stop_flag.wait(0.1 if time.monotonic() - start < 1 else 2.0)
+            return
         if IS_WIN:
             while not self.stop_flag.wait(2.0):
                 try:
@@ -556,12 +589,23 @@ def run(cmd, cwd, env, rep: Reporter, on_line=None, low_priority=False, monitor=
             if on_line:
                 on_line(line)
             rep.log(line)
+        if monitor is not None and sys.platform == "darwin":
+            # Darwin wait4 reports the command's maximum RSS in bytes, including children it
+            # waited for. It also covers short-lived compiler/linker peaks between group samples.
+            try:
+                _, status, usage = os.wait4(proc.pid, 0)
+                proc.returncode = os.waitstatus_to_exitcode(status)
+                monitor["peak"] = max(monitor.get("peak", 0), usage.ru_maxrss)
+            except ChildProcessError:
+                pass  # Cancellation may have already reaped this process via kill_tree's poll.
         code = proc.wait()
     finally:
         stop.set()
         proc.stdout.close()
         if mon:
             mon.stop_flag.set()
+            if paths.IS_MACOS:
+                mon.join(timeout=2.5)  # Include a process-group sample already in flight.
             monitor["peak"] = max(monitor.get("peak", 0), mon.peak)
     if rep.cancelled():
         raise Cancelled()
@@ -781,6 +825,70 @@ def sdk_identity(overlay: Path | None, dev: Path | None) -> str:
         if helper.is_file():
             ident += "|cmake=" + hashlib.sha256(helper.read_bytes()).hexdigest()
     return ident
+
+
+def macos_sdk_identity(project: Path) -> str:
+    digest = hashlib.sha256()
+    inputs = [project / "tools" / name for name in ("build_macos.sh", "build_rexglue_sdk.sh")]
+    for path in inputs:
+        if path.is_file():
+            digest.update(path.relative_to(project).as_posix().encode() + b"\0")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+@contextmanager
+def macos_build_locks(files, rep: Reporter):
+    import fcntl
+
+    with ExitStack() as locks:
+        for file in sorted(set(files)):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            lock = locks.enter_context(file.open("a"))
+            while True:
+                if rep.cancelled():
+                    raise Cancelled()
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(0.2)
+        yield
+
+
+def ensure_macos_sdk(opts: Options, rep: Reporter, tools, monitor=None) -> Path:
+    project = project_dir()
+    script = project / "tools" / "build_macos.sh" if project else None
+    if script is None or not script.is_file():
+        raise BuildError("The Apple Silicon launcher needs a source checkout with tools/build_macos.sh.")
+    env = build_env.tool_env(tools)
+    env["PATH"] = os.pathsep.join([str(Path(tools.cxx).parent), env.get("PATH", "")])
+    prefix = Path(env.get("FORZA_MACOS_SDK") or project / "forza-recomp/out/macos-sdk").expanduser().resolve()
+    env.update(FORZA_MACOS_SDK=str(prefix), REXSDK_JOBS=str(opts.jobs),
+               FORZA_MACOS_CMAKE=tools.cmake, FORZA_MACOS_NINJA=tools.ninja)
+    identity = macos_sdk_identity(project)
+    # A developer checkout may have uncommitted source edits. Let CMake check
+    # it on each build, and reserve the ready receipt for the managed overlay.
+    dev = env.get("REIGLUE_DEV") == "1"
+    marker = prefix / ".launcher-sdk-ready"
+    source = Path(env.get("REXSDK_SRC") or project / "forza-recomp/out/macos-sdk-src").expanduser().resolve()
+    env["REXSDK_SRC"] = str(source)
+    # Serialize builds sharing either the source tree or the installation prefix.
+    files = [p.with_name(p.name + ".lock") for p in (source, prefix)]
+    with macos_build_locks(files, rep):
+        complete = all((prefix / name).is_file() for name in MACOS_SDK_FILES)
+        if not dev and complete and marker.is_file() and marker.read_text().strip() == identity:
+            rep.log(f"Apple Silicon SDK ready: {prefix}")
+            return prefix
+        rep.status("Building the Apple Silicon SDK")
+        marker.unlink(missing_ok=True)
+        run([script, "--sdk-only"], project, env, rep, low_priority=opts.low_priority, monitor=monitor)
+        missing = [name for name in MACOS_SDK_FILES if not (prefix / name).is_file()]
+        if missing:
+            raise BuildError(f"The Apple Silicon SDK at {prefix} is missing " + ", ".join(missing))
+        if not dev:
+            marker.write_text(identity + "\n")
+    return prefix
 
 
 def ensure_sdk(opts: Options, rep: Reporter, lo, hi) -> Path:
@@ -1059,7 +1167,8 @@ def stage_native_menu_update(opts: Options, rep: Reporter, tu: Path | None) -> b
     return True
 
 
-def sync_sources(opts: Options, rep: Reporter, game_files: Path, tu: Path | None = None) -> Path:
+def sync_sources(opts: Options, rep: Reporter, game_files: Path, tu: Path | None = None,
+                 codegen_tool: Path | None = None) -> Path:
     """Copies the project sources into the build folder, pointing the manifests at the player's
     files: forza_manifest.toml at the extracted game, forza_manifest_tu4.toml (used with a title
     update) at the folder apply_title_update.py wrote."""
@@ -1070,6 +1179,9 @@ def sync_sources(opts: Options, rep: Reporter, game_files: Path, tu: Path | None
     dest.mkdir(parents=True, exist_ok=True)
     changed = 0
     wanted = set()
+    # The SDK fingerprints manifest bytes but does not include the generator executable
+    # itself. A locally rebuilt Mac SDK can change codegen without changing its version.
+    tool_hash = fetch.sha256_of(codegen_tool) if codegen_tool is not None else None
     for rel in source_files(proj):
         src, dst = proj / "forza-recomp" / rel, dest / rel
         wanted.add(rel)
@@ -1078,6 +1190,8 @@ def sync_sources(opts: Options, rep: Reporter, game_files: Path, tu: Path | None
             if tu is not None:   # file_path x3 and game_root of the TU4 manifest
                 data = data.replace(b"../extracted/tu4", tu.resolve().as_posix().encode())
             data = data.replace(b"../extracted/game", game_files.resolve().as_posix().encode())
+            if tool_hash:
+                data += f"\n# Launcher code generator SHA-256: {tool_hash}\n".encode("ascii")
         if not dst.is_file() or dst.read_bytes() != data:
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_bytes(data)  # unchanged files keep their time, so ninja rebuilds only changes
@@ -1212,9 +1326,12 @@ def run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
         # A folder CMake cannot build under (#691) is built through a link to it; messages that name
         # the folder (CURRENT_ROOT) keep its own path.
         root = build_root(opts.root, rep)
-        if root == opts.root:
-            return _run_build(opts, rep, game_files)
-        return opts.root / _run_build(dataclasses.replace(opts, root=root), rep, game_files).relative_to(root)
+        guard = (macos_build_locks([root.resolve() / ".launcher-build.lock"], rep)
+                 if paths.IS_MACOS else nullcontext())
+        with guard:
+            if root == opts.root:
+                return _run_build(opts, rep, game_files)
+            return opts.root / _run_build(dataclasses.replace(opts, root=root), rep, game_files).relative_to(root)
     except OSError as e:
         if IS_WIN and datafolder.is_access_denied_error(e) or \
                 not IS_WIN and datafolder.is_read_only_error(e) and _inside(e.filename, opts.root):
@@ -1256,10 +1373,11 @@ def _run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
     rep.status("Checking the toolchain")
     tools = ensure_toolchain(opts, rep, 0.0, 0.14)
     rep.status("Preparing the SDK")
-    sdk = ensure_sdk(opts, rep, 0.14, 0.17)
+    sdk = ensure_macos_sdk(opts, rep, tools, monitor) if paths.IS_MACOS else ensure_sdk(opts, rep, 0.14, 0.17)
+    rexglue = sdk / "bin" / ("rexglue" + EXE)
     tu = apply_title_update(opts, rep, game_files)
     rep.status("Preparing the project sources")
-    src = sync_sources(opts, rep, game_files, tu)
+    src = sync_sources(opts, rep, game_files, tu, codegen_tool=rexglue if paths.IS_MACOS else None)
     env = build_env.tool_env(tools)
     cmake_extra = []
     if IS_WIN:
@@ -1274,7 +1392,8 @@ def _run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
         cmake_extra += ["-DCMAKE_TOOLCHAIN_FILE=" + sync_toolchain_file(root).as_posix()]
     else:
         cmake_extra += ["-DCMAKE_CXX_COMPILER=" + tools.cxx]
-    rexglue = sdk / "bin" / ("rexglue" + EXE)
+        if paths.IS_MACOS:
+            cmake_extra.append("-DCMAKE_OSX_ARCHITECTURES=arm64")
     # With a title update the project builds from its TU4 manifest (the patched executables, own
     # hints_tu4/ and generated_tu4/), not the base manifest: the base hints are at base addresses.
     # Always passed, so a build folder used for the other version is reconfigured.
@@ -1288,19 +1407,27 @@ def _run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
     rep.log("building " + ("with Title Update 4 (" + manifest + ")" if tu is not None else "the base game"))
     target = cpu_target()
     cmake_extra.append("-DFORZA_CPU_TARGET=" + target)
-    rep.log("CPU target: " + ("x86-64-v3 (this CPU has AVX2, FMA, BMI2 and MOVBE)" if target == CPU_V3 else
-                              "baseline (SSE4.1, any x86-64 CPU)"))
+    if paths.IS_MACOS:
+        rep.log("CPU target: Apple Silicon (arm64)")
+    else:
+        rep.log("CPU target: " + ("x86-64-v3 (this CPU has AVX2, FMA, BMI2 and MOVBE)" if target == CPU_V3 else
+                                  "baseline (SSE4.1, any x86-64 CPU)"))
 
     # Codegen: recompile the player's default.xex (and its two DLLs) to C++.
     rep.status("Generating code from your default.xex (a minute or two)")
     rep.progress(0.18, "codegen")
-    run([rexglue, "codegen", manifest], src, env, rep, low_priority=opts.low_priority)
+    # Match CMake's absolute manifest spelling. ReXGlue sorts input paths before
+    # hashing them, so a relative manifest can invalidate all three module stamps.
+    codegen_manifest = os.path.abspath(src / manifest) if paths.IS_MACOS else manifest
+    run([rexglue, "codegen", codegen_manifest], src, env, rep, low_priority=opts.low_priority,
+        monitor=monitor if paths.IS_MACOS else None)
     rep.progress(0.22)
 
     bdir = src / "out" / "build" / PLAT
-    overlay = sdk_overlay_archive()
-    dev = dev_sdk_overlay()
-    sdk_ident = sdk_identity(overlay, dev)
+    if paths.IS_MACOS:
+        sdk_ident = sdk_identity(None, sdk) + "|" + macos_sdk_identity(project_dir())
+    else:
+        sdk_ident = sdk_identity(sdk_overlay_archive(), dev_sdk_overlay())
     stamp = configure_stamp(tools, sdk_ident, tu is not None, root)
 
     # ReGPU, the experimental Direct3D 12 renderer (Settings > Graphics API, regpu.py), is built with
@@ -1319,11 +1446,12 @@ def _run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
             rep.log(f"{fixed} files had a modification time in the future (the clock of this computer is "
                     "behind, or an installer stamped them): set to now.")
         rep.status("Configuring")
+        xenos_plugin = "librexgpu-xenos.dylib" if paths.IS_MACOS else "librexgpu-xenos.so"
         run([tools.cmake, "-S", src, "-B", bdir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
              f"-DCMAKE_PREFIX_PATH={sdk.as_posix()}", f"-Drexglue_DIR={(sdk / 'lib/cmake/rexglue').as_posix()}",
              f"-DFORZA_REXGLUE={rexglue.as_posix()}",
              f"-DCMAKE_MAKE_PROGRAM={Path(tools.ninja).as_posix()}"] +
-            ([f"-DFORZA_XENOS_PLUGIN={(sdk / 'lib/librexgpu-xenos.so').as_posix()}"] if not IS_WIN else
+            ([f"-DFORZA_XENOS_PLUGIN={(sdk / 'lib' / xenos_plugin).as_posix()}"] if not IS_WIN else
              [f"-DFORZA_REGPU_PLUGIN={'ON' if regpu_plugin else 'OFF'}"]) +
             cmake_extra, src, env, rep, low_priority=opts.low_priority)
         write_configure_stamp(bdir, stamp)
@@ -1360,6 +1488,10 @@ def _run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
     # update's media.zip. A base build has none.
     native_tuning = stage_runtime_update(opts, rep, tu)
     native_menu = stage_native_menu_update(opts, rep, tu)
+    if paths.IS_MACOS:
+        from . import macos_game
+        rep.status("Packaging the macOS game app")
+        macos_game.stage(rt, game_files, tu, project_dir(), env, rep)
     wall = time.time() - t0
     peak = monitor.get("peak", 0)
     write_state(root, {"started": t0, "id": cid, "complete": True,
@@ -1419,6 +1551,25 @@ def stage_runtime(opts: Options, rep: Reporter, bdir: Path, sdk: Path) -> Path:
             (rt / "fh1-native-dlss.json").unlink(missing_ok=True)
         return rt
     modules = ["forza_XMediaFacade_default", "forza_SpeechFacade_default"]
+    if paths.IS_MACOS:
+        # CMake stages these libraries at link time. Use the current SDK even on a no-op rebuild.
+        files = [(bdir / name, name) for name in modules]
+        files += [(sdk / "lib" / name, name) for name in MACOS_DYLIBS]
+        files += [(sdk / name, f"vulkan/{name}") for name in MACOS_VULKAN_FILES]
+        files.append((bdir / "forza", "forza"))
+        missing = [str(src) for src, _ in files if not src.is_file()]
+        if missing:
+            raise BuildError("The Apple Silicon game build is missing " + ", ".join(missing))
+        for directory in ("fonts", "upscalers"):
+            if (bdir / directory).is_dir():
+                shutil.copytree(bdir / directory, rt / directory, dirs_exist_ok=True)
+        for src, name in files:
+            dest = rt / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_name("." + dest.name + ".new")
+            shutil.copy2(src, tmp)
+            os.replace(tmp, dest)
+        return rt
     for name in ["forza"] + modules:
         tmp = rt / ("." + name + ".new")
         shutil.copy2(bdir / name, tmp)

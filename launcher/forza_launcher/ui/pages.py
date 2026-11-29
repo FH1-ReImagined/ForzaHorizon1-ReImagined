@@ -465,6 +465,7 @@ class SetupPage(QWidget):
         super().__init__()
         self.cfg, self.window = cfg, window
         self.task = None
+        self.closing = False
         self._probes = {}   # key -> Probe running off the GUI thread (#124)
         self._probe_done = set()   # keys already probed: an answer that cannot be cached is not asked again
         self._dlc_snapshot = None
@@ -680,7 +681,7 @@ class SetupPage(QWidget):
         self.logview.setReadOnly(True)
         self.logview.setMaximumBlockCount(3000)
         self.logview.setFixedHeight(190)
-        self.logview.setStyleSheet("font-family: monospace; font-size: 11px;")
+        self.logview.setStyleSheet(theme.fixed_font_style(11))
         self.build_details = Disclosure("Build log")
         self.build_details.content.addWidget(self.logview)
         self.c3.lay.addWidget(self.build_details)
@@ -720,8 +721,7 @@ class SetupPage(QWidget):
 
     # ---- state ------------------------------------------------------------------------
     def busy(self):
-        return ((self.task is not None and self.task.isRunning())
-                or getattr(self.window, "radio_busy", lambda: False)())
+        return self.task is not None or getattr(self.window, "radio_busy", lambda: False)()
 
     def refresh_folder(self):
         cfg = self.cfg
@@ -1236,7 +1236,9 @@ class SetupPage(QWidget):
             task.progress.connect(lambda f, d, bar=bar, msg=msg: (bar.setRange(0, 1000), bar.setValue(int(f * 1000)),
                                                                    msg.setText(d[-90:])))
         task.status.connect(lambda s: self._set_status(s))
-        task.done.connect(self._finished)
+        self._task_result = (False, "The setup task stopped before reporting a result.")
+        task.done.connect(self._task_done)
+        task.finished.connect(self._thread_finished)
         for b in (self.go1, self.go2, self.go3, self.go4):
             b.setEnabled(False)
         task.start()
@@ -1255,6 +1257,12 @@ class SetupPage(QWidget):
         label_widget.setTextFormat(Qt.PlainText)
         label_widget.setText(message)
         label_widget.setStyleSheet(f"color: {theme.ERR};")
+
+    def _task_done(self, ok, message):
+        self._task_result = (ok, message)
+
+    def _thread_finished(self):
+        self._finished(*self._task_result)
 
     def _finished(self, ok, message):
         failure_title = errors.title(getattr(self.task, "name", "setup"))
@@ -1283,8 +1291,6 @@ class SetupPage(QWidget):
         else:
             self._msg.setText(message)
             self._msg.setStyleSheet(f"color: {theme.ORANGE if warn else theme.OK if ok else theme.MUTED};")
-        # keep the QThread object alive until its run() has really returned
-        self._zombies = [z for z in getattr(self, "_zombies", []) if z.isRunning()] + [self.task]
         self.task = None
         self.window.set_busy(False)
         build_env.forget_tools()   # a build or download may have changed what is installed
@@ -1292,6 +1298,10 @@ class SetupPage(QWidget):
         self._probe_done.clear()
         self.refresh()
         self.changed.emit()
+        if self.closing:
+            self.closing = False
+            QTimer.singleShot(0, self.window.close)
+            return
         if failed and blocked:
             if QMessageBox.question(self, "The folder is blocked", errors.dialog_text(message + "\n\nChoose another folder now?")) \
                     == QMessageBox.Yes:
