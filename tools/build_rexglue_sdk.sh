@@ -109,10 +109,12 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # and 0670: the pass ledger (off unless the game asks for it).
 # and 1170: a library that does not load says why (the Windows error and what to do), the Vulkan allocation
 # failure line has the host's RAM and commit, and two failure lines that flooded the log are rate-limited (#980, #983).
+# and 1190: the GPU plugin's load messages in plain words: a line when it loads, a failure logged once, and
+# Windows errors 126 and 5 explained better (#980).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=f80eeb8f3933f9fb40fd1fe605fc8544d8cc877b  # ReIGlue main: 0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170
+REIGLUE_COMMIT=d087f258f25e455d935ce5b07e929e23494ec7f4  # ReIGlue PR #86 head (re-pin to its merge): 0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1190
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
