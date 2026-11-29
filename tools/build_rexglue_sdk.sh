@@ -106,10 +106,13 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # and 1150: the stick deadzones apply to gamepads only, so a right stick deadzone no longer turns a wheel's
 # H-pattern gear into neutral whenever the clutch is fully up (#952).
 # and 1160: the stick deadzones zero a stick drifting left or down too (they only worked on positive values).
+# and 0670: the pass ledger (off unless the game asks for it).
+# and 1170: a library that does not load says why (the Windows error and what to do), the Vulkan allocation
+# failure line has the host's RAM and commit, and two failure lines that flooded the log are rate-limited (#980, #983).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=528dc7bdc16d9c2d060b49b157bde5f522537895  # ReIGlue main: 0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670
+REIGLUE_COMMIT=f80eeb8f3933f9fb40fd1fe605fc8544d8cc877b  # ReIGlue main: 0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
