@@ -161,8 +161,9 @@ def tuning_notice(cfg, log=print):
 # An import made before #931 built each car's collision hull mirrored front to back (from vertex
 # positions read per axis): a car hits walls and other cars as if its nose were its tail. The
 # hull is in the car's own files, so only a new import replaces it.
-HULL_NOTICE = ("Imported FM4 cars from an earlier import have their collision shape mirrored front to "
-               "back. Import FM4 cars again (Mods > Forza Motorsport 4 cars) to fix it.")
+HULL_NOTICE = ("Your FM4 cars were imported with an older version. Import them again (Mods > Forza "
+               "Motorsport 4 cars) to update their collision shape. Many of them will handle a little "
+               "differently afterwards.")
 
 
 def mirrored_hull(cfg):

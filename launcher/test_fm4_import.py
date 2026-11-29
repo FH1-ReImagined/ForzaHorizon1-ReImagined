@@ -381,7 +381,7 @@ class Fm4ImportTests(_Setup, unittest.TestCase):
         del info["hull"]  # an import made before #931
         marker.write_text(json.dumps(info))
         self.assertTrue(fm4cars.mirrored_hull(self.cfg))
-        self.assertIn("Import FM4 cars again", fm4cars.hull_notice(self.cfg, log=lambda m: None))
+        self.assertIn("Import them again", fm4cars.hull_notice(self.cfg, log=lambda m: None))
         self.assertIsNone(fm4cars.hull_notice(self.cfg, log=lambda m: None))  # once
         self.assertTrue(fm4cars.mirrored_hull(self.cfg))  # the Mods page still says it
         self.assertEqual(fm4cars.status(self.cfg)["cars"], ["BUG_Veyron_09"])

@@ -348,7 +348,13 @@ u32 NumCollisionShapes, each: u32 ShapeType and
   the import left such a car out.
 - An import made before #931 has its hulls mirrored front to back. The launcher's marker records
   `"hull": 2` for an import with forward hulls; for an older one it says once at Play, and on
-  the Mods page until the next import, to import FM4 cars again.
+  the Mods page until the next import, to import FM4 cars again. The notice says what a new import
+  changes: many cars get another rigid-body donor and handle a little differently. It doesn't promise
+  a different wall contact. In the game, contact with a wall comes from the car's collision spheres
+  (MAXData.xml, the same in both imports), not from the hull. Driven into a guardrail nose and tail
+  first, the Veyron, the 1970 Camaro and FH1's own Aventador touched within 3 cm of their spheres'
+  reach and 13-26 cm short of the hull's, and the old and new imports stopped within 6 mm of each
+  other (the review of #932). Car against car, where the hull may count, is not checked yet.
 
 ## FH1's handling retune
 
