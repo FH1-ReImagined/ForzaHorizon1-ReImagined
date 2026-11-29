@@ -1293,6 +1293,3 @@ FFmpeg addresses, initialises a clone with the old one, deletes it, and runs the
 step: the submodule arrives from the new address, which also holds one commit the old one never
 had. The same steps without the `sync` line fail on the old address, and `REIGLUE_DEV=1` leaves
 the stored address as it is. No network is used.
-
-The other submodule addresses in ReIGlue that belong to personal accounts (not changed here) are
-listed in FH1-ReImagined/ReIGlue#85.
