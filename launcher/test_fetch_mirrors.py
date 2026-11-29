@@ -170,7 +170,7 @@ class MirrorTests(unittest.TestCase):
         with self.assertRaises(URLError) as caught:
             self.fetch_with({FIRST: timeout, SECOND: not_found(SECOND)})
         self.assertIs(caught.exception, timeout)
-        text = errors.message(caught.exception, "build", "/logs/launcher.log")
+        text = errors.message(caught.exception, "build", self.cache / "logs" / "launcher.log")
         self.assertIn("Check your connection", text)
         self.assertNotIn("unavailable at that address", text)
         self.assertIn(f"{SECOND}: HTTP 404 Not Found", text)
@@ -246,12 +246,29 @@ class SingleAddressMessageTests(unittest.TestCase):
                 patch.object(fetch, "urlopen", return_value=Response(b"tampered")):
             with self.assertRaises(fetch.ChecksumError) as caught:
                 fetch.download("test-one", Path(directory))
-        text = errors.message(caught.exception, "build", "/logs/launcher.log")
-        self.assertIn("Expected SHA-256 " + DIGEST, text)
-        self.assertIn(f"Could not download sdk.zip from its address:\n  {FIRST}: not the pinned file", text)
-        self.assertIn("This is a download problem, not a problem with your game files", text)
-        self.assertIn("Log folder: /logs", text)
-        self.assertNotIn("Log folder: .", errors.message(caught.exception, "build", "launcher.log"))
+            log = Path(directory).resolve() / "logs" / "launcher.log"  # absolute, this OS's form
+            text = errors.message(caught.exception, "build", log)
+            self.assertIn("Expected SHA-256 " + DIGEST, text)
+            self.assertIn(f"Could not download sdk.zip from its address:\n  {FIRST}: not the pinned file", text)
+            self.assertIn("This is a download problem, not a problem with your game files", text)
+            self.assertIn(str(Path(directory) / "sdk.zip"), text)
+            self.assertTrue(text.endswith(f"Launcher log: {log}\nLog folder: {log.parent}"), text)
+        self.assertNotIn("Log folder:", errors.message(caught.exception, "build", "launcher.log"))
+
+    def test_the_log_folder_keeps_the_log_lines_spelling(self):
+        # Windows paths as the launcher passes them (paths.launcher_log() on Windows), checked
+        # with ntpath on any OS: the folder is absolute, with one separator between parts.
+        import ntpath
+        from types import SimpleNamespace
+        error = fetch.ChecksumError("sdk.zip: wrong")
+        error.resource_name, error.resource_host = "sdk.zip", "github.com"
+        for log, folder in ((r"C:\Users\Player\AppData\Roaming\ForzaReImagined\launcher.log",
+                             r"C:\Users\Player\AppData\Roaming\ForzaReImagined"),
+                            (r"D:\launcher.log", "D:\\")):
+            with patch.object(errors, "os", SimpleNamespace(path=ntpath)):
+                text = errors.message(error, "build", log)
+            self.assertTrue(text.endswith(f"Launcher log: {log}\nLog folder: {folder}"), text)
+            self.assertNotIn("\\\\", text.rsplit("Log folder: ", 1)[1])
 
 
 class PinTests(unittest.TestCase):

@@ -1,9 +1,9 @@
 """Actionable summaries without replacing the original exception or guessing its cause."""
 import errno
 import html
+import os
 import socket
 import ssl
-from pathlib import PurePath
 from urllib.error import HTTPError, URLError
 
 
@@ -112,6 +112,7 @@ def message(error, operation, log, stage=""):
     if len(detail) > 4000:
         detail = detail[:4000] + "\n[Full details are in the launcher/build log.]"
     step = f"\nStep: {stage}" if stage else ""
-    folder = PurePath(str(log)).parent
-    where = f"\nLog folder: {folder}" if download and str(folder) != "." else ""
+    # The folder as the "Launcher log" line spells it (the same separators and drive on every OS).
+    folder = os.path.dirname(str(log))
+    where = f"\nLog folder: {folder}" if download and folder else ""
     return f"{title(operation)}{step}\n{detail}\n\nNext: {next_step(error, operation)}\nLauncher log: {log}{where}"
