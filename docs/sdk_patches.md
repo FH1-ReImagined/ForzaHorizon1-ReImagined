@@ -1267,3 +1267,32 @@ the counts and intervals, 8 threads losing no event), `tests/fh1_host_memory_tes
 (`/proc/meminfo` parsing, the line, and the real query on Linux), and `tests/dynlib-loaded-only`,
 which CI runs on Windows, Linux and macOS: a text file and a missing file fail with Windows
 errors 193 and 126, and with `dlerror`'s text naming the file elsewhere.
+
+## ReIGlue 1180: the FFmpeg submodule comes from our own fork (#985)
+
+Refs #985. Nothing the game does changes; only where the SDK's source is fetched from.
+
+ReIGlue's `thirdparty/FFmpeg` submodule (the XMA decoder, with `patches/ffmpeg/0413`) was fetched
+from a personal repository, `wmarti/FFmpeg`, branch `xenia-ffmpeg-canary-full`. If that repository
+went away, `tools/build_rexglue_sdk.sh` could not clone it and no SDK build, CI or local, would
+work: the kind of outage #981 was, when upstream deleted a release. 1180 points `.gitmodules` at
+[FH1-ReImagined/FFmpeg](https://github.com/FH1-ReImagined/FFmpeg), a fork of it with all its
+branches. The branch and the recorded commit (`0604b464c7cb4ebc94940cf1f324a3b26b87717c`) are the
+same, and the fork has both, so the same source is built.
+
+**Clones that already have the submodule.** `git submodule init` copies a submodule's address into
+the clone's own `.git/config` once and never reads `.gitmodules` for it again, so such a clone
+would go on using the old address. `tools/build_rexglue_sdk.sh` now runs `git submodule sync
+--recursive` after it checks out the pinned revision (whose `.gitmodules` is then the one on disk)
+and before `git submodule update`; `REIGLUE_DEV=1` runs neither, as before. The two fetches of
+the pinned revision also skip the submodules (`--recurse-submodules=no`): they would otherwise
+try the old address before the new one is known.
+
+Test: `launcher/test_reiglue_checkout.py` makes small local repositories for the SDK and for two
+FFmpeg addresses, initialises a clone with the old one, deletes it, and runs the script's source
+step: the submodule arrives from the new address, which also holds one commit the old one never
+had. The same steps without the `sync` line fail on the old address, and `REIGLUE_DEV=1` leaves
+the stored address as it is. No network is used.
+
+The other submodule addresses in ReIGlue that belong to personal accounts (not changed here) are
+listed in FH1-ReImagined/ReIGlue#85.
