@@ -111,10 +111,12 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # failure line has the host's RAM and commit, and two failure lines that flooded the log are rate-limited (#980, #983).
 # and 1180: the FFmpeg submodule is cloned from FH1-ReImagined/FFmpeg, our fork, not from a personal repository (#985);
 # an older clone gets the new address from the sync below.
+# and 1200: in a tiled frame (scene_msaa game or 2x) each tile's end report ends that tile's occlusion
+# query, so the game's sum counts every tile: the night light glows show with the default 4x (#995).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=2913c7bb5f90dcbe17dd8a09b1dbaf1591aec9ae  # ReIGlue main: 0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180
+REIGLUE_COMMIT=6719f5153495f4039cbf32d47b0090d73e754f4c  # ReIGlue PR #88 head (re-pin to its merge): 0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1200
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"

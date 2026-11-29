@@ -1293,3 +1293,51 @@ FFmpeg addresses, initialises a clone with the old one, deletes it, and runs the
 step: the submodule arrives from the new address, which also holds one commit the old one never
 had. The same steps without the `sync` line fail on the old address, and `REIGLUE_DEV=1` leaves
 the stored address as it is. No network is used.
+
+## ReIGlue 1200: night light glows with 4x scene anti-aliasing (#995)
+
+At night with the default **Scene anti-aliasing** (`scene_msaa = game`, 4x MSAA in three EDRAM
+tiles) the glow of light sources was missing: the player car's tail lights and the other cars'
+lights. The game decides whether a light's glow shows with an occlusion query around a small
+rectangle at the light (32 a frame at night at the festival spawn, none by day there). In a tiled
+frame its D3D gives each query one begin/end report pair per tile and adds the pairs' counts
+(GetData `sub_824961F8`), but writes its finished marker (`0xFFFFFEED`) only into the last pair's
+end report. The SDK knew an end only by that marker, so the first two tiles' ends were taken as new
+begins and only the last tile's draw was counted: every query of the measured frame came back 0.
+
+1200 also ends a query at an unmarked report when that report is the lower half of the 64-byte
+block whose upper half is the open query's begin report. The game's D3D allocates each pair as one
+such block (`sub_82AAF608`; end report low, begin report high), and its only occlusion event code
+(`sub_82488170`) addresses a begin at block + 0x20 and an end at block + 0, so no begin can be
+there. Every use of queries in the game goes through that code: the light glows, photo mode's single
+query, the sun's query, `2x` (two pairs), `off` (one pair, always marked: unchanged), the car
+menus, replays and VR (the right eye's pass skips the query events). It applies to Vulkan, to
+Direct3D 12 and to the SDK's fixed answer when host queries are off (`occlusion_query_enable =
+false`; every tile's pair gets it now).
+
+Measured (free roam at the festival spawn, 23:00, chase camera; one game build with the plugin
+built from ReIGlue `528dc7b` with and without 1200, each in its own run; pixels of the tail-light box
+x 440-900, y 480-620 whose largest channel changed by more than 24/255 and 64/255):
+
+| Compared | > 24/255 | > 64/255 |
+| --- | ---: | ---: |
+| 4x before, frames 3 and 60 apart in one run (noise) | 98 to 309 | 0 to 7 |
+| 4x with 1200, the same (noise) | 50 to 139 | 0 to 2 |
+| **4x before against 4x with 1200** (three moments) | **10,694 to 10,799** | **4,712 to 4,791** |
+| 4x with 1200 against `off` (two moments, two `off` runs) | 115 to 191 | 0 to 2 |
+| 4x before against `off` | 10,903 to 10,991 | 4,757 to 4,799 |
+| 2x before against 2x with 1200 (two moments) | 10,340 to 10,806 | 4,467 to 4,746 |
+| 2x with 1200 against `off` | 233 to 238 | 1 to 3 |
+| `off` before against `off` with 1200 (three moments; noise 389 to 989) | 56 to 249 | 0 to 2 |
+| 4x by day (12:00) before against with 1200 (noise 121) | 8 | 0 |
+
+Per night frame (a test build of the same change that counts the events; 4x): 96 begins and 96
+ends (32 ends marked, 64 per tile) and 96 host queries, 95 counts read back, about 21 of them not
+zero, up to 4,268 samples; before, 160 begins (128 of them tiles' ends) and 160 host queries, 32
+ends, 32 counts read back, all 0. 2x: 63 begins and 63 ends a frame (32 per tile). `off`: 15 to
+20 queries a frame, no per-tile end in 2,149 frames, with or without the new rule.
+
+Cost: the command processor's CPU time a frame at the night spot, alternating the two rules every
+600 frames in one run (4 windows each): 4.901 ms with 1200 and 4.971 ms before (3,531 and 3,537
+draws a frame); separate runs of the plugin with and without 1200: 4.472 against 4.278 ms (4x),
+3.712 against 3.914 ms (2x), 3.107 against 3.246 ms (`off`), within the noise of separate runs.
