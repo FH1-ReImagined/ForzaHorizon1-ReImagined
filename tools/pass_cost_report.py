@@ -77,6 +77,8 @@ def read_ledger(path, windows=None, epochs=None):
             if cls == "frame":
                 for k in FRAME:
                     frame[k] += num(r.get(k))
+                # FORZA_TEST_SKIP_PASS as the plugin read it: 1 none, 2 on, 3 not readable.
+                frame["skip_switch"] = max(frame["skip_switch"], num(r.get("skip_switch")))
                 per_window[w]["frame_draws"] += num(r["frame_draws"])
                 per_window[w]["dec_thread_ms"] += num(r["dec_thread_ms"])
                 continue
@@ -197,7 +199,13 @@ def checks(labels, frame, per_window, proc=None, render="g11", split=True):
     deleted = sum(e["sums"]["rec_skipped"] + e["sums"]["rec_skipped_copies"]
                   for e in labels.values())
     wrong = frame["skip_wrong_skipped"] + frame["skip_wrong_kept"]
-    if deleted or wrong:
+    switch = frame["skip_switch"]
+    if switch == 3 or (switch == 2 and not deleted):
+        out.append(("deletion switch skipped only its passes", False,
+                    "FORZA_TEST_SKIP_PASS was set but %s" % (
+                        "the plugin could not read it (see its log)" if switch == 3
+                        else "nothing was skipped")))
+    elif deleted or wrong:
         # The game's prediction of a segment's pass misses when the frame's structure changes
         # (a shadow cascade resolved apart): up to 1% of the decisions. Nothing skipped but
         # draws of a named pass kept: the switch never fired (fails too).

@@ -416,7 +416,7 @@ FlushScope::FlushScope(Point point, PPCContext& ctx, uint8_t* base)
     // RunCommandBuffer hook returns), so nothing of it is marked, recorded or counted.
     if (point == kPointRunCommandBuffer && pass_ledger::CurrentScope().skip) {
       skip_ = true;
-      pass_ledger::SkippedList();
+      pass_ledger::SkippedList(ctx, base);
       return;
     }
     if (point == kPointSwap) pass_ledger::TestSwitchSwap();

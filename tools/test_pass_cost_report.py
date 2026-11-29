@@ -23,7 +23,7 @@ HEADER = ("window,epoch,frames,split,label,name,class,layer,segments,order,rdr_c
           ",".join("same_" + g for g in GROUPS) + ",stage_draws," +
           ",".join("stage_same_" + s for s in STAGES)).split(",")
 SKIP_HEADER = HEADER + ["rec_skipped", "rec_skipped_copies", "rec_skip_ms", "skip_wrong_skipped",
-                        "skip_wrong_kept"]
+                        "skip_wrong_kept", "skip_switch"]
 
 
 def row(window, frames, label, name, cls, header=HEADER, **values):
@@ -145,7 +145,7 @@ class ReportTest(unittest.TestCase):
 
     def test_deletion(self):
         """FORZA_TEST_SKIP_PASS=shadow: the shadow maps' draws skipped, none of another pass."""
-        def ledger_skip(wrong=0, skipped=9360):
+        def ledger_skip(wrong=0, skipped=9360, switch=2):
             h = SKIP_HEADER
             lines = [",".join(h)]
             for w in (0, 1):
@@ -160,7 +160,8 @@ class ReportTest(unittest.TestCase):
                                  dec_ms=90.0, dec_draws=9000, rec_ms=180.0, rec_draws=9000,
                                  rec_issue_ms=150.0))
                 lines.append(row(w, 60, "00000000", "frame", "frame", h, frame_draws=9060,
-                                 dec_thread_ms=96.0, rec_thread_ms=200.0, skip_wrong_kept=wrong))
+                                 dec_thread_ms=96.0, rec_thread_ms=200.0, skip_wrong_kept=wrong,
+                                 skip_switch=switch))
             return "\n".join(lines) + "\n"
         code, text = run([self.write("pass.csv", ledger_skip()), "--check"])
         self.assertEqual(code, 0, text)
@@ -180,6 +181,14 @@ class ReportTest(unittest.TestCase):
         code, text = run([self.write("pass4.csv", ledger_skip(wrong=50, skipped=0)), "--check"])
         self.assertEqual(code, 1)
         self.assertIn("deletion switch skipped only its passes: FAILED", text)
+        # A switch set but not readable (a typo), or one that skipped nothing.
+        for name, kw in (("pass5.csv", dict(skipped=0, switch=3)), ("pass6.csv", dict(skipped=0))):
+            code, text = run([self.write(name, ledger_skip(**kw)), "--check"])
+            self.assertEqual(code, 1, name)
+            self.assertIn("deletion switch skipped only its passes: FAILED", text)
+        # The baseline (none): no check, nothing fails.
+        code, text = run([self.write("pass7.csv", ledger_skip(skipped=0, switch=1)), "--check"])
+        self.assertEqual(code, 0, text)
 
 
 if __name__ == "__main__":

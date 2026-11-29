@@ -58,14 +58,14 @@ thread_local bool t_render_thread = false;
 thread_local bool t_mask = false;
 }  // namespace
 
-uint32_t g_skip_groups = 0;
+std::atomic<uint32_t> g_skip_groups{0};
 
 Scope& CurrentScope() { return t_scope; }
 
 bool SkipsGroupOf(uint32_t cls, uint32_t pass, uint32_t layer) {
   if (cls != kClassTrack && cls != kClassProcedural) return false;
   const uint32_t group = native_lists::GroupScope::GroupOf(pass, layer);
-  return group < 21 && ((g_skip_groups >> group) & 1);
+  return group < 21 && ((g_skip_groups.load(std::memory_order_relaxed) >> group) & 1);
 }
 
 void SetMask(bool running) {
@@ -259,10 +259,12 @@ int CountListDraws(uint8_t* base, uint32_t cb) {
   return draws;
 }
 
-void Emit(PPCContext& ctx, uint8_t* base, const uint32_t* words, uint32_t n) {
+bool Emit(PPCContext& ctx, uint8_t* base, const uint32_t* words, uint32_t n) {
   Render& r = R();
   ++r.marks;
-  if (!nd::EmitHostPacket(ctx, base, r.dev, words, n)) ++r.lost;
+  if (nd::EmitHostPacket(ctx, base, r.dev, words, n)) return true;
+  ++r.lost;
+  return false;
 }
 
 void ClassChange(PPCContext& ctx, uint8_t* base, uint32_t cls, uint32_t pass_id) {
@@ -270,8 +272,15 @@ void ClassChange(PPCContext& ctx, uint8_t* base, uint32_t cls, uint32_t pass_id)
   uint32_t w[kClassWordsWithPass];
   if (r.pass_ids) {
     ClassMarkWithPass(++r.seq, cls, r.current, r.interval, pass_id, w);
-    Emit(ctx, base, w, kClassWordsWithPass);
-    r.pass_id_sent = pass_id;
+    // A mark without room is sent again at the next flush that draws.
+    if (Emit(ctx, base, w, kClassWordsWithPass)) {
+      r.pass_id_sent = pass_id;
+    } else {
+      r.force = true;
+      r.interval = Interval();
+      r.current = cls;
+      return;
+    }
   } else {
     ClassMark(++r.seq, cls, r.current, r.interval, w);
     Emit(ctx, base, w, kClassWords);
@@ -405,11 +414,11 @@ namespace {
 void ReadTestSwitches() {
   if (const char* groups = std::getenv("FORZA_TEST_SKIP_LIST_GROUPS"); groups && *groups) {
     uint32_t bad = 0;
-    g_skip_groups = ParseSkipGroups(groups, &bad);
+    g_skip_groups.store(ParseSkipGroups(groups, &bad), std::memory_order_relaxed);
     if (bad)
       REXLOG_WARN("FORZA_TEST_SKIP_LIST_GROUPS={}: {} part(s) not a list group 0-20, ignored",
                   groups, bad);
-    if (g_skip_groups) {
+    if (g_skip_groups.load(std::memory_order_relaxed)) {
       native_device::g_hooks.fetch_or(native_device::kHookSkipLists, std::memory_order_relaxed);
       R().warned_ns = SteadyNs();
       REXLOG_WARN(
@@ -431,11 +440,14 @@ void ReadTestSwitches() {
 
 }  // namespace
 
-void SkippedList() {
+void SkippedList(PPCContext& ctx, uint8_t* base) {
   Render& r = R();
   r.skipped_lists.fetch_add(1, std::memory_order_relaxed);
-  // The segment's label still sees the pass (the ledger's other rows keep their names).
-  if (t_render_thread && r.depth == 0) {
+  // The segment's label still sees the pass (the ledger's other rows keep their names), on the
+  // calls FlushBegin would have counted: the game's own device, not while it records a command
+  // buffer, not inside another flush call.
+  if (t_render_thread && r.depth == 0 && r.dev && ctx.r3.u32 == r.dev &&
+      !(forza::GuestPtr(base, r.dev)[kDeviceMode] & 0x80)) {
     const Scope& scope = t_scope;
     r.labeler.Saw(int(scope.pass), false, t_mask);
   }

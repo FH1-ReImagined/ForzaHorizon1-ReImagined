@@ -45,10 +45,10 @@ struct Scope {
 Scope& CurrentScope();
 // Whether FORZA_TEST_SKIP_LIST_GROUPS names the group of a track or procedural scope (its
 // groups, bit g: group g; written once in ReadSwitch, before anything reads it).
-extern uint32_t g_skip_groups;
+extern std::atomic<uint32_t> g_skip_groups;
 bool SkipsGroupOf(uint32_t cls, uint32_t pass, uint32_t layer);
 inline bool SkipsGroup(uint32_t cls, uint32_t pass, uint32_t layer) {
-  return g_skip_groups && SkipsGroupOf(cls, pass, layer);
+  return g_skip_groups.load(std::memory_order_relaxed) && SkipsGroupOf(cls, pass, layer);
 }
 // The RunCommandBuffer hook's own flag (cockpit_gauges.cpp): it returns before the original.
 void SetListSkip(bool skip);
@@ -78,7 +78,7 @@ class ClassScope {
 // FORZA_TEST_SKIP_LIST_GROUPS: a RunCommandBuffer call the switch skips (native_device.cpp
 // FlushScope, instead of the ledger's FlushBegin; the label still sees its pass), and once a
 // frame at the swap (the warning every 10 s).
-void SkippedList();
+void SkippedList(PPCContext& ctx, uint8_t* base);
 void TestSwitchSwap();
 
 // The shadow mask function runs (from its start to the world pass's resolve of the mask).
