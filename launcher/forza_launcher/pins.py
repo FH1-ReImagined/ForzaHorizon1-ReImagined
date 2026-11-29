@@ -13,31 +13,44 @@ _GH = "https://github.com"
 _OWN = f"{_GH}/FH1-ReImagined/ForzaHorizon1-ReImagined/releases/download"
 SDK_MIRROR_TAG = f"sdk-base-{SDK_VERSION}"
 _SDK_ZIP = f"rexglue-sdk-{SDK_VERSION}-dev.gbd833a2-linux-amd64.zip"
+# Copies of the other pinned files whose licenses allow it (#985): the publisher's address stays
+# first (the official file, and no load on this repository), the project's copy is the second one.
+# The pre-releases hold the unmodified files and their license texts. Not copied: the Visual C++
+# redistributable and the NVIDIA DLSS runtime (their licenses do not allow a copy here) and
+# Real-ESRGAN (its archives carry third-party demo media and a Microsoft runtime DLL).
+TOOLCHAIN_MIRROR_TAG = "toolchain-mirror-1"
+LLVM_MIRROR_TAG = f"llvm-mirror-{LLVM_VERSION}"
+
+
+def _with_copy(url: str, tag: str) -> tuple:
+    """(the publisher's address, the project's copy of the same file under release tag)."""
+    return (url, f"{_OWN}/{tag}/{url.rsplit('/', 1)[1]}")
+
 
 # name -> (url, sha256, kind). The portable toolchains are official release archives.
 # url can also be a tuple of addresses of the same file, tried in that order (urls()): each one's
 # download must match the sha256, and all of them end in the same file name (the cache's name).
 DOWNLOADS = {
     "llvm-linux": (
-        f"{_GH}/llvm/llvm-project/releases/download/llvmorg-{LLVM_VERSION}/LLVM-{LLVM_VERSION}-Linux-X64.tar.xz",
+        _with_copy(f"{_GH}/llvm/llvm-project/releases/download/llvmorg-{LLVM_VERSION}/LLVM-{LLVM_VERSION}-Linux-X64.tar.xz", LLVM_MIRROR_TAG),
         "ca9fe385a5d9e2d88132dc0e23a00e9f87f38fa75f67207b5e457d208e71d013", "tar"),
     "llvm-windows": (
-        f"{_GH}/llvm/llvm-project/releases/download/llvmorg-{LLVM_VERSION}/clang+llvm-{LLVM_VERSION}-x86_64-pc-windows-msvc.tar.xz",
+        _with_copy(f"{_GH}/llvm/llvm-project/releases/download/llvmorg-{LLVM_VERSION}/clang+llvm-{LLVM_VERSION}-x86_64-pc-windows-msvc.tar.xz", LLVM_MIRROR_TAG),
         "9ee6a2192fbb30c776415af529927f76ca6b5d1d55699bb1315f9878e610b5b8", "tar"),
     "cmake-linux": (
-        f"{_GH}/Kitware/CMake/releases/download/v{CMAKE_VERSION}/cmake-{CMAKE_VERSION}-linux-x86_64.tar.gz",
+        _with_copy(f"{_GH}/Kitware/CMake/releases/download/v{CMAKE_VERSION}/cmake-{CMAKE_VERSION}-linux-x86_64.tar.gz", TOOLCHAIN_MIRROR_TAG),
         "e5bb807f7728cb60cd8b27ebc97a2edb469b68655f21e844a600c3575b76f5bb", "tar"),
     "cmake-windows": (
-        f"{_GH}/Kitware/CMake/releases/download/v{CMAKE_VERSION}/cmake-{CMAKE_VERSION}-windows-x86_64.zip",
+        _with_copy(f"{_GH}/Kitware/CMake/releases/download/v{CMAKE_VERSION}/cmake-{CMAKE_VERSION}-windows-x86_64.zip", TOOLCHAIN_MIRROR_TAG),
         "bace36e94b31c68ab6fa295f26dfa11219e0701cf7c94b0284a7d1cb13dac536", "zip"),
     "ninja-linux": (
-        f"{_GH}/ninja-build/ninja/releases/download/v{NINJA_VERSION}/ninja-linux.zip",
+        _with_copy(f"{_GH}/ninja-build/ninja/releases/download/v{NINJA_VERSION}/ninja-linux.zip", TOOLCHAIN_MIRROR_TAG),
         "5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6", "zip"),
     "ninja-windows": (
-        f"{_GH}/ninja-build/ninja/releases/download/v{NINJA_VERSION}/ninja-win.zip",
+        _with_copy(f"{_GH}/ninja-build/ninja/releases/download/v{NINJA_VERSION}/ninja-win.zip", TOOLCHAIN_MIRROR_TAG),
         "07fc8261b42b20e71d1720b39068c2e14ffcee6396b76fb7a795fb460b78dc65", "zip"),
     "xwin-windows": (
-        f"{_GH}/Jake-Shadle/xwin/releases/download/{XWIN_VERSION}/xwin-{XWIN_VERSION}-x86_64-pc-windows-msvc.tar.gz",
+        _with_copy(f"{_GH}/Jake-Shadle/xwin/releases/download/{XWIN_VERSION}/xwin-{XWIN_VERSION}-x86_64-pc-windows-msvc.tar.gz", TOOLCHAIN_MIRROR_TAG),
         "96e83665ef5c1406aabd0be603a8d08e67e604f36fda630b6807ee948a614e26", "tar"),
     # The ReXGlue SDK nightly the project's patches are made for (BSD-3-Clause). Upstream deleted
     # that nightly release (#981): the project's copy of the same file (release SDK_MIRROR_TAG,
@@ -50,7 +63,7 @@ DOWNLOADS = {
     # OpenXR-SDK-Source release 1.1.62 (Apache-2.0); x64/bin/openxr_loader.dll goes into the
     # Windows SDK overlay's bin/, which the launcher copies next to forza.exe. CI only.
     "openxr-loader-windows": (
-        f"{_GH}/KhronosGroup/OpenXR-SDK-Source/releases/download/release-1.1.62/openxr_loader_windows-1.1.62.zip",
+        _with_copy(f"{_GH}/KhronosGroup/OpenXR-SDK-Source/releases/download/release-1.1.62/openxr_loader_windows-1.1.62.zip", TOOLCHAIN_MIRROR_TAG),
         "800ec772e2f9448a26ab9f579f4914d984346dd9d0d7c007841abe21d2c8ff2f", "zip"),
     # The Microsoft Visual C++ 2015-2022 x64 redistributable 14.44.35211.0 that the Windows installer
     # bundles (installer.iss). CI only (release.yml, through ci_fetch.py), which also checks Microsoft's
