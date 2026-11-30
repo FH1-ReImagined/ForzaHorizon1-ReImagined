@@ -189,6 +189,130 @@ void PassIds() {
   CHECK(c[1] == pl::kOpPassClass && c[2] == 9 && c[3] == pl::kClassD3D && c[9] == p4);
 }
 
+// The shadow maps at 30-50 fps: their segments change from one frame to the next. Frame A: the
+// frame's start with the track's first shadow map, the cars' shadow map of car pass 2 (other
+// lists first), one of car pass 3, the pre-pass (cars first). Frame B: a second track shadow map
+// after the first (D3D's draws first), and the track draws lists into the car pass 3 map after
+// its cars. A and B alternate. Each call is checked against its segment's final label.
+void PassIdsInterleave() {
+  struct Step {
+    int pass;
+    bool car;
+    uint32_t cls;
+  };
+  using Segment = std::vector<Step>;
+  const uint32_t d3d = pl::kClassD3D, clear = pl::kClassClear, other = pl::kClassOtherList;
+  const uint32_t car = pl::kClassCar, track = pl::ClassWord(pl::kClassTrack, 0);
+  const uint32_t procedural = pl::ClassWord(pl::kClassProcedural, 0);
+  const Segment first = {{-1, false, d3d}, {-1, false, d3d}, {6, false, track}};
+  const Segment second = {{-1, false, clear}, {-1, false, d3d}, {6, false, track}};
+  const Segment cars2 = {{-1, false, clear}, {-1, false, other}, {2, true, car}, {-1, false, other}};
+  const Segment cars3 = {{-1, false, clear}, {3, true, car}};
+  const Segment cars3_track = {{-1, false, clear}, {3, true, car}, {6, false, track}};
+  const Segment prepass = {{-1, false, clear}, {-1, false, other}, {1, true, car}, {0, false, procedural}};
+  const std::vector<Segment> a = {first, cars2, cars3, prepass};
+  const std::vector<Segment> b = {first, second, cars2, cars3_track, prepass};
+  const uint32_t p6_0 = pl::Label(pl::kKindPresentation, 6, 0, 0);
+  const uint32_t p6_1 = pl::Label(pl::kKindPresentation, 6, 1, 0);
+  const uint32_t p6_2 = pl::Label(pl::kKindPresentation, 6, 2, 0);
+  const uint32_t c2 = pl::Label(pl::kKindCars, 2, 0, 0), c3 = pl::Label(pl::kKindCars, 3, 0, 0);
+  const uint32_t p0 = pl::Label(pl::kKindPresentation, 0, 0, 0);
+  pl::Labeler l;
+  l.SetPrediction(true);
+  l.Saw(4, false, false, track);  // the partial frame the switch is read in
+  l.End();
+  l.Frame();
+  // One frame: the calls whose pass id was not their segment's label, and the pass ids (in order).
+  const auto frame = [&](const std::vector<Segment>& segments, std::vector<uint32_t>* ids) {
+    int wrong = 0;
+    ids->clear();
+    for (const Segment& segment : segments) {
+      std::vector<uint32_t> seen;
+      for (const Step& step : segment) {
+        l.Saw(step.pass, step.car, false, step.cls);
+        seen.push_back(l.Provisional());
+      }
+      const uint32_t label = l.End();
+      for (uint32_t id : seen) wrong += id != label;
+      ids->insert(ids->end(), seen.begin(), seen.end());
+    }
+    l.Frame();
+    return wrong;
+  };
+  std::vector<uint32_t> ids;
+  frame(a, &ids);
+  frame(b, &ids);
+  for (int i = 0; i < 3; ++i) {
+    // A after B: only the cars' map's clear (nothing drawn yet) takes the label the segment
+    // after the first map had last time, B's second track map. The other lists before its
+    // cars and its cars are the cars' map already; the car pass 3 map, which in B was a track
+    // map after the same label, is told apart by its place in the frame.
+    CHECK(frame(a, &ids) == 1);
+    CHECK(ids[3] == p6_1 && ids[4] == c2 && ids[5] == c2 && ids[6] == c2);
+    CHECK(ids[7] == c3 && ids[8] == c3);
+    CHECK(ids[9] == p0 && ids[10] == p0 && ids[11] == p0 && ids[12] == p0);  // cars first
+    // B after A: the second map's clear takes c2 (wrong); its D3D draws are the second map.
+    CHECK(frame(b, &ids) == 1);
+    CHECK(ids[3] == c2 && ids[4] == p6_1 && ids[5] == p6_1);
+    CHECK(ids[6] == c2 && ids[7] == c2 && ids[8] == c2);
+    CHECK(ids[10] == p6_2 && ids[11] == p6_2 && ids[12] == p6_2);
+    CHECK(ids[0] == p6_0 && ids[1] == p6_0);  // the frame's start: always the first map
+  }
+}
+
+// The same label and start seen at two places of the frame: the place it is at now decides, and
+// at a place never seen the last one does.
+void PassIdsSamePlace() {
+  const uint32_t track = pl::ClassWord(pl::kClassTrack, 0);
+  const uint32_t clear = pl::kClassClear;
+  const uint32_t p6 = pl::Label(pl::kKindPresentation, 6, 0, 0);
+  const uint32_t p1 = pl::Label(pl::kKindPresentation, 1, 0, 0);
+  const uint32_t p0 = pl::Label(pl::kKindPresentation, 0, 0, 0);
+  const uint32_t start1 = pl::Label(pl::kKindStart, 0, 0, 1);
+  pl::Labeler l;
+  l.SetPrediction(true, false);
+  // Frame 1: p6 at place 0, then p0. Frame 2: a segment with nothing named first, p6 at place 1,
+  // then p1.
+  l.Saw(6, false, false, track);
+  l.End();
+  l.Saw(0, false, false, track);
+  l.End();
+  l.Frame();
+  l.Saw(-1, false, false, clear);
+  CHECK(l.End() == start1);
+  l.Saw(6, false, false, track);
+  l.End();
+  l.Saw(1, false, false, track);
+  l.End();
+  l.Frame();
+  // p6 at place 0 again: the segment after it is predicted as at that place (p0), not as the
+  // last one after p6 (p1).
+  l.Saw(6, false, false, track);
+  l.End();
+  CHECK(l.Provisional() == p0);
+  l.Saw(0, false, false, track);
+  l.End();
+  l.Frame();
+  // p6 at place 1: p1, as at that place.
+  l.Saw(-1, false, false, clear);
+  l.End();
+  l.Saw(6, false, false, track);
+  l.End();
+  CHECK(l.Provisional() == p1);
+  l.Saw(1, false, false, track);
+  l.End();
+  l.Frame();
+  // p6 at place 2, never seen there: the last one after p6 (p1).
+  l.Saw(-1, false, false, clear);
+  l.End();
+  l.Saw(-1, false, false, clear);
+  l.End();
+  l.Saw(6, false, false, track);
+  l.End();
+  CHECK(l.Provisional() == p1);
+  CHECK(p6 != p1);
+}
+
 void SkipGroups() {
   uint32_t bad = 99;
   CHECK(pl::ParseSkipGroups("18,19,20", &bad) == (7u << 18) && bad == 0);
@@ -207,6 +331,8 @@ int main() {
   Labels();
   Marks();
   PassIds();
+  PassIdsInterleave();
+  PassIdsSamePlace();
   SkipGroups();
   std::printf("pass ledger: all checks passed\n");
   return 0;

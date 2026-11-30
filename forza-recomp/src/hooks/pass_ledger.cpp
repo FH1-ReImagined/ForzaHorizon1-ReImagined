@@ -362,8 +362,8 @@ void FlushBegin(nd::Point point, PPCContext& ctx, uint8_t* base, nd::LedgerFlush
     return;
   }
   const Scope& scope = t_scope;
-  r.labeler.Saw(scope.cls != 0xFF ? int(scope.pass) : -1, scope.cls == kClassCar, t_mask);
   const uint32_t cls = ClassOf(kind, scope.cls, scope.layer);
+  r.labeler.Saw(scope.cls != 0xFF ? int(scope.pass) : -1, scope.cls == kClassCar, t_mask, cls);
   if (cls != kNoClass) {
     // With FORZA_TEST_SKIP_PASS a draw's pass id changes the class mark too.
     const uint32_t pass_id = r.pass_ids ? r.labeler.Provisional() : 0;

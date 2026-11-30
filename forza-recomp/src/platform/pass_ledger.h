@@ -20,8 +20,7 @@
 
 #include <cstdint>
 #include <cstring>
-#include <utility>
-#include <vector>
+#include <unordered_map>
 
 namespace forza::pass_ledger {
 
@@ -105,9 +104,11 @@ inline int CountDraws(const uint32_t* words, uint32_t count) {
 class Labeler {
  public:
   // At a flush in the segment: the presentation pass of the scope it is in (-1 none), whether
-  // that scope is a car's, and whether the sun's shadow mask function is running.
-  void Saw(int pass, bool car, bool mask) {
+  // that scope is a car's, whether the sun's shadow mask function is running, and (for the
+  // deletion switch's prediction) the call's draw class (ClassOf; kNoClass: it draws nothing).
+  void Saw(int pass, bool car, bool mask, uint32_t cls = kNoClass) {
     if (mask) mask_ = true;
+    if (predict_ && cls != kNoClass) Started(pass, car, cls);
     if (pass < 0 || pass >= 8) return;
     int& first = car ? car_pass_ : pass_;
     if (first < 0) first = pass;
@@ -130,9 +131,15 @@ class Labeler {
     mask_ = false;
     pass_ = car_pass_ = -1;
     if (predict_) {
-      frame_.emplace_back(last_, label);
+      // What this segment drew first, at each step, predicts its label from now on.
+      if (!partial_) {
+        for (uint32_t i = 0; i < starts_count_; ++i) Learn(last_, starts_[i], at_, label);
+      }
       last_ = label;
-      predicted_ = Successor(label, frame_.size());
+      ++at_;
+      start_ = starts_[0] = kStartNone;
+      starts_count_ = 1;
+      predicted_ = Predict();
     }
     return label;
   }
@@ -145,27 +152,33 @@ class Labeler {
     std::memset(car_count_, 0, sizeof(car_count_));
     if (predict_) {
       // The frame the switch was read in is a part of one (the game reads it at the shadow
-      // mask): no prediction from it.
-      if (partial_) {
-        partial_ = false;
-        previous_.clear();
-      } else {
-        previous_.swap(frame_);
-      }
-      frame_.clear();
+      // mask): nothing was learnt from it.
+      partial_ = false;
       last_ = kFrameStart;
-      predicted_ = Successor(kFrameStart, 0);
+      at_ = 0;
+      start_ = starts_[0] = kStartNone;
+      starts_count_ = 1;
+      predicted_ = Predict();
     }
   }
 
   // The deletion switch: the label the segment in progress has so far, for the draws the plugin
-  // records before the segment ends. What the segment has drawn decides it as End() would, except
-  // that before a shadow mask or a presentation pass has been seen (the frame's first draws, a
-  // clear before a pass's lists, a car drawn before the track's lists), the label the segment
-  // after the same label had in the previous frame stands for it. End() can still differ (the
-  // frame's structure changed): the plugin counts the draws whose pass id was not their
-  // segment's. Off (without SetPrediction), only End() is used.
-  // `mid_frame`: switched on inside a frame, whose labels predict nothing.
+  // records before the segment ends. What the segment has drawn decides it as End() would once
+  // a shadow mask or a presentation pass has been seen. Before that (a clear, D3D's own draws,
+  // other lists, a car drawn before the track's lists), the label is predicted from what the
+  // segment drew first and the label of the segment before it: the label that segments after
+  // the same label which started the same way had, at the same place in an earlier frame first,
+  // else the last one. What a segment drew first: nothing yet (a clear only), D3D's own or UP
+  // draws, a list outside the track's, the procedural models' and the cars' scopes, or a car of
+  // pass N (a car overrides the others). The frame's structure can change from one frame to the
+  // next without changing that (the shadow maps' segments at 30 fps: a second shadow map that
+  // starts with D3D draws, or the cars' segment that starts with other lists, after the first
+  // one), so a segment's first draws of its own kind already name it; what cannot be told apart
+  // is the same start ending as different labels (its clear before any other draw; a car's
+  // segment the track draws lists into after the cars, or not). End() can then differ: the
+  // plugin counts the draws whose pass id was not their segment's. Off (without SetPrediction),
+  // only End() is used.
+  // `mid_frame`: switched on inside a frame, which teaches nothing.
   void SetPrediction(bool on, bool mid_frame = true) {
     predict_ = on;
     partial_ = mid_frame;
@@ -173,24 +186,70 @@ class Labeler {
   uint32_t Provisional() const {
     if (mask_) return Label(kKindShadowMask, 0, mask_count_, 0);
     if (pass_ >= 0) return Label(kKindPresentation, uint32_t(pass_), pass_count_[pass_], 0);
-    if (car_pass_ >= 0) {
-      if (predicted_ && (predicted_ >> 24) == kKindPresentation) return predicted_;
-      return Label(kKindCars, uint32_t(car_pass_), car_count_[car_pass_], 0);
-    }
     if (predicted_) return predicted_;
+    if (car_pass_ >= 0) return Label(kKindCars, uint32_t(car_pass_), car_count_[car_pass_], 0);
     return base_ | (after_ + 1 < 0xFF ? after_ + 1 : 0xFF);
   }
 
  private:
   static constexpr uint32_t kFrameStart = 0;  // not a label (kinds start at 1)
-  // The label after `label` in the previous frame: first at the same place in it (`at`), else
-  // anywhere (the first match).
-  uint32_t Successor(uint32_t label, size_t at) const {
-    if (at < previous_.size() && previous_[at].first == label) return previous_[at].second;
-    for (const auto& p : previous_) {
-      if (p.first == label) return p.second;
+  // What a segment drew first (`start_`): nothing yet, D3D's own or UP draws, another list, or
+  // kStartCar | a car's pass.
+  static constexpr uint32_t kStartNone = 0, kStartD3D = 1, kStartList = 2, kStartCar = 0x100;
+  static constexpr size_t kSeenMax = 4096;
+  void Started(int pass, bool car, uint32_t cls) {
+    uint32_t start = start_;
+    if (car && pass >= 0 && pass < 8) {
+      if (!(start_ & kStartCar)) start = kStartCar | uint32_t(pass);
+    } else if (start_ == kStartNone) {
+      const uint32_t c = cls & 0xF;
+      if (c == kClassD3D || c == kClassUp) {
+        start = kStartD3D;
+      } else if (c == kClassOtherList) {
+        start = kStartList;
+      }
     }
-    return 0;
+    if (start == start_) return;
+    start_ = start;
+    if (starts_count_ < 3) starts_[starts_count_++] = start;
+    predicted_ = Predict();
+  }
+  // The segments after the label `after` that started with `start` (the key): the label the last
+  // one ended as, and the label at each place in the frame it was seen at (up to four places).
+  struct Seen {
+    uint32_t label = 0;
+    uint32_t place[4] = {}, place_label[4] = {};  // place + 1 (0: free)
+    uint32_t next = 0;                            // the slot replaced next when all are used
+  };
+  static uint64_t Key(uint32_t after, uint32_t start) { return uint64_t(after) << 32 | start; }
+  // A segment `at` of its frame, after `after`, that started with `start`, ended as `label`.
+  void Learn(uint32_t after, uint32_t start, uint32_t at, uint32_t label) {
+    if (seen_.size() >= kSeenMax) seen_.clear();
+    Seen& e = seen_[Key(after, start)];
+    e.label = label;
+    uint32_t slot = 4;
+    for (uint32_t i = 0; i < 4 && slot == 4; ++i) {
+      if (e.place[i] == at + 1 || !e.place[i]) slot = i;
+    }
+    if (slot == 4) slot = e.next++ % 4;
+    e.place[slot] = at + 1;
+    e.place_label[slot] = label;
+  }
+  // The label learnt for (after, start): at the same place first, else the last one; 0: none.
+  uint32_t Find(uint32_t after, uint32_t start) const {
+    const auto it = seen_.find(Key(after, start));
+    if (it == seen_.end()) return 0;
+    for (uint32_t i = 0; i < 4; ++i) {
+      if (it->second.place[i] == at_ + 1) return it->second.place_label[i];
+    }
+    return it->second.label;
+  }
+  // The segment in progress's label as predicted (0: none). A car's segment no earlier segment
+  // started like is the car's own label.
+  uint32_t Predict() const {
+    if (const uint32_t label = Find(last_, start_)) return label;
+    if (start_ & kStartCar) return 0;
+    return start_ != kStartNone ? Find(last_, kStartNone) : 0;
   }
   bool mask_ = false;
   int pass_ = -1, car_pass_ = -1;
@@ -198,11 +257,13 @@ class Labeler {
   uint32_t after_ = 0;
   uint32_t mask_count_ = 0;
   uint32_t pass_count_[8] = {}, car_count_[8] = {};
-  // The prediction: this frame's (label, the next label) pairs so far, the previous frame's, the
-  // last label ended and the label predicted for the segment in progress (0: none).
+  // The prediction: the segments seen since the first full frame, the last label ended in this
+  // frame and how many segments ended in it, the segment in progress's start (and the starts it
+  // went through), and its label as predicted (0: none).
   bool predict_ = false, partial_ = false;
-  std::vector<std::pair<uint32_t, uint32_t>> frame_, previous_;
-  uint32_t last_ = kFrameStart, predicted_ = 0;
+  std::unordered_map<uint64_t, Seen> seen_;
+  uint32_t last_ = kFrameStart, at_ = 0, predicted_ = 0;
+  uint32_t start_ = kStartNone, starts_[3] = {kStartNone, 0, 0}, starts_count_ = 1;
 };
 
 // The numbers of the flush calls of one class since the previous mark.

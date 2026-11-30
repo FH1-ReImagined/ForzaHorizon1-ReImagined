@@ -1686,7 +1686,7 @@ change a copy makes, and the HUD layer's mirror of the resolve, are not done). T
 
 | kind | labels | what |
 | --- | --- | --- |
-| `shadow` | `p6 #k` | the sun's shadow maps (list groups 18-20), with the frame's start before them |
+| `shadow` | `p6 #k`, `c2 #k`, `c3 #k`, each with `+j` | every segment of the sun's shadow maps: the track's (list groups 18-20) and the cars' (car passes 2 and 3, whose segments start in the same 1040-wide render target as the track's second one), with the frame's start before them |
 | `prepass` | `p0 #k` | the depth pre-pass |
 | `cube` | `p1 #k` | the reflection cube's six faces |
 | `scene` | `p4 #k`, `+1` to `+3` | the 3D scene: its tiles and the tiles' resolves |
@@ -1696,21 +1696,25 @@ change a copy makes, and the HUD layer's mirror of the resolve, are not done). T
 | `cars` | `c<pass> #k` | the cars-only segments |
 | `start` | `start`, `+j` | the frame's segments before its first named one |
 | `none` | | nothing: the baseline run (the game marks the pass ids as in the others) |
-| `pN`, `pN+A`, `pN+A-B`, `cN` | | a presentation (cars-only) pass N: its named segments, or those A to B after them |
+| `pN`, `pN+A`, `pN+A-B`, `cN` | | a presentation (cars-only) pass N: its named segments, or those A to B after them (`p6`: the track's shadow map segments only, what `shadow` was before) |
 
 A segment's label is only known at its end (it is the first pass whose lists it draws), so with
-the switch set the game's class marks carry each draw's pass id so far, and before the segment
-has drawn a list the label the segment after the same one had in the previous frame stands for it
-(the frame's first draws, a clear or a car before a pass's lists). The recorder counts the draws
-whose pass id was not their segment's final label, and `tools/pass_cost_report.py --check` fails
-when they are above 1% of the skipped draws and resolves (`deletion switch skipped only its
-passes`); its table has the skipped draws and resolves per label (`del`). The check is meant for
-the measured windows (`--windows`): in the benchmark's measured window they were 0 to 0.8% of the
-skipped draws (shadow maps up to 0.8%, the depth pre-pass up to 0.13%, the others 0). Over a whole
-run, with the loading and the race start, the check fails: in the windows where the frame's
-structure changes they reach several % and up to 25% of a window's decisions, and those windows
-also skip other passes' draws (at the race start, draws of the depth pre-pass and of the car
-segments with `shadow`). `tiles` and `post` assume the default three-tile scene (`scene_msaa=game`); the
+the switch set the game's class marks carry each draw's pass id so far. Until the segment has
+drawn a pass's lists (a clear, D3D's own draws, other lists, a car drawn before the track's
+lists), the label is predicted from what the segment drew first (nothing yet, D3D or UP draws,
+another list, or a car of pass N) and the label of the segment before it: the label such a segment
+had at the same place in an earlier frame, else the last one. So a frame whose structure changes
+from one frame to the next is followed as long as its segments start differently: at 30-50 fps the
+shadow maps do (a second track shadow map, which starts with D3D's draws, comes and goes before the
+cars' one, which starts with other lists). What no rule can tell before the segment ends is the
+same start ending as different labels: a segment's clear before anything else, and a cars' shadow
+map that the track draws lists into after the cars (it is then `p6 #k`, else `c3 #k`), which at
+30-50 fps changes from frame to frame. That is why `shadow` takes all of the shadow maps'
+segments: the pattern `p6` alone keeps that error. The recorder counts the draws whose pass id was
+not their segment's final label, and `tools/pass_cost_report.py --check` fails when they are above
+1% of the skipped draws and resolves (`deletion switch skipped only its passes`); its table has the
+skipped draws and resolves per label (`del`). The check is meant for the measured windows
+(`--windows`); over a whole run the loading fails it. `tiles` and `post` assume the default three-tile scene (`scene_msaa=game`); the
 skipped draws do not follow the HUD layer's switch, so `post` is for runs without an upscaler or
 an independent scene size. A skipped draw can change what other passes cost (deleting the depth
 pre-pass makes the scene shade more; a skipped resolve leaves its texture and its clear undone):
