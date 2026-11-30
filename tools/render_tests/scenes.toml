@@ -149,8 +149,8 @@ max_bad = 0.012
 [scenes.night_sky_off]
 description = "Photo mode at the spawn point at 23:00, camera turned up at the night sky, scene_msaa = off (one pass)."
 # The stars are faint single pixels (#994): compared at full size, with the readouts and the
-# focus circle left out. Without the stars the scene scored 0.0048 and 0.57 % against runs with
-# them; runs with them scored 0.0019 and 0.39 % against each other.
+# focus circle left out. Recorded with them (three runs): noise 0.0012 and 0 %; a check of the
+# same build scored 0.0018 and 0 %, one without them (main before #994) 0.0071 and 1.25 %.
 scale = 1
 masks = [[0, 0, 260, 250], [60, 640, 500, 60], [560, 280, 160, 160]]
 max_dssim = 0.0035
