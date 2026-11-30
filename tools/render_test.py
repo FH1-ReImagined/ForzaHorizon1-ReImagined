@@ -374,8 +374,9 @@ def default_sdk():
 
 
 class Session:
-    def __init__(self, cfg, args, run_dir, save_dir, xuid):
+    def __init__(self, cfg, args, run_dir, save_dir, xuid, session_args=()):
         self.cfg, self.args, self.dir = cfg, args, run_dir
+        self.session_args = list(session_args)  # the session's own game flags ("args")
         self.save_dir, self.xuid = save_dir, xuid
         self.proc = None
         self.clock = None
@@ -446,7 +447,7 @@ class Session:
                f"--game_data_root={self.args.game_data}", f"--update_data_root={self.args.update_data}",
                f"--user_data_root={ud}", f"--cache_root={d / 'cache'}",
                f"--log_file={d / 'forza.log'}", "--log_level=info",
-               *self.cfg["game"]["args"], *self.args.extra]
+               *self.cfg["game"]["args"], *self.session_args, *self.args.extra]
         self.fps = frame_rate(self.cfg, self.args)
         (d / "command.txt").write_text(" ".join(cmd) + "\n")
         with open(d / "run.out", "wb") as out:
@@ -863,7 +864,7 @@ def play(cfg, args, wanted, label, save_dir, xuid, spawns=None, replays=None):
         for attempt in range(1, args.retries + 2):
             bench_lock_wait(args.lock_wait)
             run_dir = args.work / "runs" / f"{label}-{sess['name']}-{attempt}-{uuid.uuid4().hex}"
-            s = Session(cfg, args, run_dir, save_dir, xuid)
+            s = Session(cfg, args, run_dir, save_dir, xuid, session_args=sess.get("args", []))
             s.last_attempt = attempt == args.retries + 1
             t0 = time.monotonic()
             failure = None
