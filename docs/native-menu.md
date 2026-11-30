@@ -42,6 +42,11 @@ changing the stock pause flow. The full pause menu uses `runtime/update-menu`,
 which contains its donors, tuning aliases and offline reload flow. Both prepared
 outputs are built independently from the pristine update.
 
+Both preparation tools accept the patched executable of either printing of the game:
+version 0.0.4.12 (the 0.0.0.12 printing, media id `4000D145`) and 0.0.4.7 (the 0.0.0.7
+printing, media id `2B7A1346`). The update's `media.zip` is still checked against one
+pinned SHA-256; a different file is refused and its SHA-256 is printed in the build log.
+
 Launch selects the full overlay only when effective `forza_native_pause` is on;
 otherwise tuning selects its independent overlay, or both options off select
 stock. Environment and command-line overrides retain runtime precedence, and an
