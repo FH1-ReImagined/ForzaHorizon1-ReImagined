@@ -1342,3 +1342,57 @@ nothing in the launcher quotes the old sentences. Tests in ReIGlue: `tests/dynli
 pins the new 5 and 126 texts and the 225 text, and `tests/log_repeat_filter_test.cpp` the repeat filter
 (repeat, other line, Reset, 8 threads). The load line sits in the loader, which needs the
 runtime and a GPU plugin, so it has no unit test.
+
+## ReIGlue 1200: night light glows with 4x scene anti-aliasing (#995)
+
+At night with the default **Scene anti-aliasing** (`scene_msaa = game`, 4x MSAA in three EDRAM
+tiles) the glow of light sources was missing: the player car's tail lights and the other cars'
+lights. The game decides whether a light's glow shows with an occlusion query around a small
+rectangle at the light (32 a frame at night at the festival spawn, none by day there). In a tiled
+frame its D3D gives each query one begin/end report pair per tile and adds the pairs' counts
+(GetData `sub_824961F8`), but writes its finished marker (`0xFFFFFEED`) only into the last pair's
+end report. The SDK knew an end only by that marker, so the first two tiles' ends were taken as new
+begins and only the last tile's draw was counted: every query of the measured frame came back 0.
+
+1200 also ends a query at an unmarked report when that report is the lower half of the 64-byte
+block whose upper half is the open query's begin report. The game's D3D allocates each pair as one
+such block (`sub_82AAF608`; end report low, begin report high), and its only occlusion event code
+(`sub_82488170`) addresses a begin at block + 0x20 and an end at block + 0, so no begin can be
+there. Every use of queries in the game goes through that code: the light glows, photo mode's single
+query, the sun's query, `2x` (two pairs), `off` (one pair, always marked: unchanged), the car
+menus, replays and VR (the right eye's pass skips the query events). It applies to Vulkan, to
+Direct3D 12 and to the SDK's fixed answer when host queries are off (`occlusion_query_enable =
+false`; every tile's pair gets it now).
+
+Measured (Vulkan, RX 9060 XT, Linux, 1280x720; free roam at the festival spawn, 23:00, chase camera; the
+game build with this pin, and "before" the same binary with the GPU plugin of the previous pin `284dbfd`, each
+cell its own run; pixels of the tail-light box x 440-900, y 480-620 whose largest channel changed by more than
+24/255 and 64/255):
+
+| Compared | > 24/255 | > 64/255 |
+| --- | ---: | ---: |
+| 4x, one run, 60 and 600 frames apart (noise) | 161 to 470 | 0 to 12 |
+| **4x before against 4x with 1200** (two pairs of runs) | **8,802 to 10,772** | **3,662 to 4,764** |
+| 4x with 1200 against `off` | 147 to 379 | 0 to 1 |
+| 4x before against `off` | 9,398 to 11,042 | 3,994 to 4,792 |
+| 2x before against 2x with 1200 | 10,835 | 4,777 |
+| 2x with 1200 against `off` | 135 to 199 | 3 to 5 |
+| `off` before against `off` with 1200 | 126 to 435 | 0 to 6 |
+| `off` before against `off` before, two runs (noise) | 122 to 375 | 0 to 5 |
+| 4x by day (12:00) before against with 1200 (noise 125 to 168) | 0 and 10 | 0 |
+
+Per night frame (a test build of the same change that counts the events; 4x): 96 begins and 96
+ends (32 ends marked, 64 per tile) and 96 host queries, 95 counts read back, about 21 of them not
+zero, up to 4,268 samples; before, 160 begins (128 of them tiles' ends) and 160 host queries, 32
+ends, 32 counts read back, all 0. 2x: 63 begins and 63 ends a frame (32 per tile). `off`: 15 to
+20 queries a frame, no per-tile end in 2,149 frames, with or without the new rule.
+
+Cost: the command processor's CPU time a frame at the night spot (540 frames): 4x 3.94 and 3.71 ms
+before, 4.14 and 4.08 ms with 1200, for 3,071 and 2,976 draws against 3,192 and 3,299 (the glows are
+drawn now; 1.24 to 1.30 us a draw either way); 2x 4.44 against 4.23 ms; `off` 2.62 and 2.64 against
+2.60 ms. Frame time 16.67 ms in every run (60 fps cap).
+
+Render tests: `freeroam_dawn` (07:47) changes, by the tail-light glow (the lights' queries run until
+about 08:30); its baseline needs recording again. The other five default scenes are unchanged. The
+sun's glare was not measured: the sun's query (`sub_82469B18`, x 0.5 at 4x) was not issued at the
+spawn at any hour nor on the grid of the race there.
