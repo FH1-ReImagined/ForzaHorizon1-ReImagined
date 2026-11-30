@@ -1,6 +1,7 @@
 # Scenes of tools/render_test.py (docs/render-tests.md).
 #
-# One session plays the steps below in one game run; each "capture" step saves a scene.
+# One session plays the steps below in one game run; each "capture" step saves a scene. A
+# session's "args" are game flags of its own, after [game] args (a setting only its scenes use).
 # Steps: first_frame S (the first frame, then S seconds), wait S, press INPUT[:hold]... (FIFO
 # input, 0.1 s presses 0.8 s apart), world [timeout] (free roam has loaded and its clock has
 # started), land [timeout] (the car dropped at the spawn has come to rest where a recorded run's
@@ -78,6 +79,27 @@ steps = [
   "capture race_start",
 ]
 
+[[session]]
+name = "night_off"
+args = ["--scene_msaa=off"]   # the scene in one pass: the stars need the fix of #994
+steps = [
+  "first_frame 0",
+  "press START",
+  "wait 5",
+  "press A",          # the save's MISSING CONTENT (DLC) notice
+  "wait 3",
+  "press A",          # SINGLE PLAYER
+  "world 120",
+  "land",
+  "clock 23:00",
+  "at 20",            # exposure settles at night
+  "press START DOWN DOWN DOWN A A",   # pause, PHOTO MODE, TAKE PHOTO
+  "at 32",
+  "press RSUP:3",     # the camera up at the sky, held to its limit so every run looks the same way
+  "at 38",            # (the paused picture is the last frame the camera moved in)
+  "capture night_sky_off",
+]
+
 [scenes.title]
 description = "PRESS START over the first shot of the attract sequence, half a game second after the boot."
 # The attract camera moves from the first frame; the shots are timed in main loop frames from the
@@ -123,3 +145,12 @@ masks = [[60, 105, 170, 35], [1010, 105, 210, 120], [90, 380, 140, 90],
          [0, 95, 340, 215], [830, 230, 450, 230], [860, 135, 90, 165]]
 max_dssim = 0.008
 max_bad = 0.012
+
+[scenes.night_sky_off]
+description = "Photo mode at the spawn point at 23:00, camera turned up at the night sky, scene_msaa = off (one pass)."
+# The stars are faint single pixels (#994): compared at full size, with the readouts and the
+# focus circle left out. Without the stars the scene scored 0.0048 and 0.57 % against runs with
+# them; runs with them scored 0.0019 and 0.39 % against each other.
+scale = 1
+masks = [[0, 0, 260, 250], [60, 640, 500, 60], [560, 280, 160, 160]]
+max_dssim = 0.0035
