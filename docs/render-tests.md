@@ -6,15 +6,18 @@ rendering (the SDK overlay, shaders, graphics settings and their defaults). It i
 and needs the game build, a GPU, Pillow and a profile save. CI runs only the synthetic image,
 filesystem and fake clock-worker tests; it never starts the game or opens guest memory.
 
-A check is one game session: 2 min 36 s on the test machine, comparison included, plus about
-36 s for each #512 hang it recovers from. Recording baselines plays the session three times
-(about 8 minutes).
+A check is two game sessions: the festival session, 2 min 36 s on the test machine, comparison
+included, and the night sky session, about 1 minute, plus about 36 s for each #512 hang it
+recovers from. Recording baselines plays the sessions three times (about 11 minutes).
 
 ## Scenes
 
-All scenes come from one session (`tools/render_tests/scenes.toml`): the title screen right
-after the boot, SINGLE PLAYER, free roam at the spawn point of the career save (the GoPro
-Millennia Masters sign-up), the cockpit camera, photo mode, then that race.
+The scenes come from two sessions (`tools/render_tests/scenes.toml`). The festival session: the
+title screen right after the boot, SINGLE PLAYER, free roam at the spawn point of the career save
+(the GoPro Millennia Masters sign-up), the cockpit camera, photo mode, then that race. The
+night_off session runs the game with `--scene_msaa=off` (a session's `args`): photo mode at the
+same spawn at 23:00, the camera turned up at the stars, which the one-pass scene lost before
+#994.
 
 | Scene | What it shows | Tolerance (dssim, changed) | Noise, October (dssim, changed) | Noise, November |
 |---|---|---|---|---|
@@ -24,6 +27,7 @@ Millennia Masters sign-up), the cockpit camera, photo mode, then that race.
 | `cockpit` | cockpit camera, 12:00 | 0.003, 0.5 % | 0.0004, 0.10 % | 0.0014, 0.10 % |
 | `photo_mode` | photo mode's default camera, 12:00 | 0.016, 2.5 % | 0.0123, 1.89 % | 0.0138, 1.81 % |
 | `race_start` | the race 14 s after the start, the player's car on the grid | 0.008, 1.2 % | 0.0043, 0.69 % | 0.0041, 0.51 % |
+| `night_sky_off` | photo mode, 23:00, camera up at the night sky, `scene_msaa=off` (compared at full size) | 0.0035, 0.5 % | | 0.0012, 0 % (recorded runs only) |
 
 Noise is the worst score of an unchanged build (October 2026, one Linux machine): each of six
 recorded runs against the other runs of its recording, and seven checks against three recorded
@@ -64,7 +68,9 @@ roam at the GoPro Millennia Masters sign-up, in the Lamborghini Aventador, and t
 cars: the runs install no DLC, so the game shows its MISSING CONTENT notice after START. The
 scenes' inputs assume all of this (X at the spawn point signs up for the race); the user's
 Xenia career save after the TU4 introduction is such a save. `--xuid` is the profile's XUID. Later recordings
-reuse the stored save: `tools/render_test.py record`.
+reuse the stored save: `tools/render_test.py record`. A scene added later is recorded on its own, the other
+scenes' baselines stay: `tools/render_test.py record --scenes night_sky_off`. Until it is, a
+check of all scenes stops with "no baseline for night_sky_off".
 
 `record` plays the session three times (`--runs N`) and keeps every frame of every run as a
 baseline (18 to 30 a scene, about 140 MB in all). Each run is also compared with the other
@@ -233,8 +239,10 @@ steps like `capture probe_x shots=10 interval=1` to look at a stretch of the gam
 moment, add the scene to `scenes.toml`, then record. `trace on` logs the clock every 20 ms to
 the run folder. Steps and scene keys are described at the top of `scenes.toml`.
 `tools/render_test.py compare A.png B.png --scene NAME --out /tmp/render-diff.png` compares two images with
-a scene's masks. Keep the scenes in the one session: every boot is another chance of the #512
-hang. Menu presses are 0.1 s long: the default 0.3 s of the input FIFO moves two menu rows.
+a scene's masks. Keep the scenes in the festival session: every boot is another chance of the #512
+hang. A scene that needs a setting of its own goes in a session with `args` (game flags after
+`[game] args`, used only by that session's game), like `night_off`. Menu presses are 0.1 s long:
+the default 0.3 s of the input FIFO moves two menu rows.
 
 ## Limits
 

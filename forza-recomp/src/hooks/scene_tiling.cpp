@@ -29,6 +29,10 @@
 //   while they run for pass 3 or 5 and put back before they run for another pass (D3D's
 //   RunCommandBuffer caller, sub_824167F8, TU4 sub_824467A8; src/platform/scene_tiling.h
 //   TileBoundPackets). Pass 4, the game's 4x scenario, is unchanged.
+// - The sky's star function (sub_823FA680, TU4 sub_8242A618: sky + 1408, device, view, pass;
+//   its only caller is the sky's renderer, sub_82D756A8, TU4 sub_82E37A18) draws the stars only
+//   for pass 4 (cmpwi r6,4 at +0x1C, its only use of the pass). For the pass of the scenario our
+//   settings chose it is given pass 4 (#994; src/platform/scene_tiling.h StarPass).
 // tu_address_map: TU4 addresses
 
 #include "../debug/list_trace.h"
@@ -71,6 +75,8 @@ REXCVAR_DEFINE_STRING(scene_msaa, "game", "Display",
 #define OriginalResetPassFixups __imp__sub_82EADC80
 #define RunRecordedList sub_824467A8
 #define OriginalRunRecordedList __imp__sub_824467A8
+#define DrawStars sub_8242A618
+#define OriginalDrawStars __imp__sub_8242A618
 constexpr uint32_t kTilingScenarioName = 0x82E42F98;
 #else
 #define ReadIntSetting sub_82D7DD68
@@ -86,6 +92,8 @@ constexpr uint32_t kTilingScenarioName = 0x82E42F98;
 #define OriginalResetPassFixups __imp__sub_82DEBA08
 #define RunRecordedList sub_824167F8
 #define OriginalRunRecordedList __imp__sub_824167F8
+#define DrawStars sub_823FA680
+#define OriginalDrawStars __imp__sub_823FA680
 constexpr uint32_t kTilingScenarioName = 0x82D80DD8;
 #endif
 extern "C" REX_FUNC(OriginalReadIntSetting);
@@ -95,6 +103,7 @@ extern "C" REX_FUNC(OriginalHasRecordedList);
 extern "C" REX_FUNC(OriginalProceduralDrawPass);
 extern "C" REX_FUNC(OriginalResetPassFixups);
 extern "C" REX_FUNC(OriginalRunRecordedList);
+extern "C" REX_FUNC(OriginalDrawStars);
 
 namespace forza::scene_resolution {
 bool Active();  // src/hooks/scene_resolution.cpp: the scene is drawn below 720p
@@ -397,4 +406,14 @@ extern "C" REX_FUNC(RunRecordedList) {
     RetileList(base, ctx.r4.u32);
   }
   OriginalRunRecordedList(ctx, base);
+}
+
+// The sky's stars (r3: the sky + 1408, r4 device, r5 view, r6 the scene pass): drawn only for
+// pass 4. The pass of the scenario our settings chose is given pass 4 (StarPass).
+extern "C" REX_FUNC(DrawStars) {
+  const uint32_t pass = ctx.r6.u32;
+  const uint32_t star_pass = tiling::StarPass(tiling::ParseMode(REXCVAR_GET(scene_msaa)),
+                                              forza::scene_resolution::Active(), pass);
+  if (star_pass != pass) ctx.r6.u64 = star_pass;
+  OriginalDrawStars(ctx, base);
 }
