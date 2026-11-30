@@ -1678,8 +1678,9 @@ The render thread and the decoder still do all their work, so the change is the 
 unsplit, the command processor's per-draw part) and the GPU's draws. Without `copies` a skipped
 draw still binds its render targets as the draw would (the EDRAM ownership transfers into and out
 of the pass's surfaces stay) and the pass's resolves run; with `copies` neither does: the pass's
-EDRAM share on the GPU goes too, except that a skipped resolve still ends the render pass, clears
-what it clears and marks its destination resolved (the passes that remain draw on the same
+EDRAM share on the GPU goes too, except that a skipped resolve still clears what it clears and,
+where a copy would run (a known copy shader), ends the render pass and marks its destination
+resolved (the passes that remain draw on the same
 cleared surfaces and load the same textures again, with old contents; the render targets' layout
 change a copy makes, and the HUD layer's mirror of the resolve, are not done). The kinds, by the ledger's labels on the track:
 
@@ -1701,10 +1702,15 @@ A segment's label is only known at its end (it is the first pass whose lists it 
 the switch set the game's class marks carry each draw's pass id so far, and before the segment
 has drawn a list the label the segment after the same one had in the previous frame stands for it
 (the frame's first draws, a clear or a car before a pass's lists). The recorder counts the draws
-whose pass id was not their segment's final label (in the benchmark about 1% of a kind's draws,
-in the frames where the structure changes); `tools/pass_cost_report.py --check` fails above 1%
-(`deletion switch skipped only its passes`), and its table has the skipped draws and resolves per
-label (`del`). `tiles` and `post` assume the default three-tile scene (`scene_msaa=game`); the
+whose pass id was not their segment's final label, and `tools/pass_cost_report.py --check` fails
+when they are above 1% of the skipped draws and resolves (`deletion switch skipped only its
+passes`); its table has the skipped draws and resolves per label (`del`). The check is meant for
+the measured windows (`--windows`): in the benchmark's measured window they were 0 to 0.8% of the
+skipped draws (shadow maps up to 0.8%, the depth pre-pass up to 0.13%, the others 0). Over a whole
+run, with the loading and the race start, the check fails: in the windows where the frame's
+structure changes they reach several % and up to 25% of a window's decisions, and those windows
+also skip other passes' draws (at the race start, draws of the depth pre-pass and of the car
+segments with `shadow`). `tiles` and `post` assume the default three-tile scene (`scene_msaa=game`); the
 skipped draws do not follow the HUD layer's switch, so `post` is for runs without an upscaler or
 an independent scene size. A skipped draw can change what other passes cost (deleting the depth
 pre-pass makes the scene shade more; a skipped resolve leaves its texture and its clear undone):

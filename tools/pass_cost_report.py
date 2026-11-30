@@ -207,8 +207,10 @@ def checks(labels, frame, per_window, proc=None, render="g11", split=True):
                         else "nothing was skipped")))
     elif deleted or wrong:
         # The game's prediction of a segment's pass misses when the frame's structure changes
-        # (a shadow cascade resolved apart): up to 1% of the decisions. Nothing skipped but
-        # draws of a named pass kept: the switch never fired (fails too).
+        # (a shadow cascade resolved apart): under 1% of the decisions in the benchmark's measured
+        # window, but several % and up to 25% of a window's at the loading and the race start, so
+        # the check is meant for the measured windows (--windows). Nothing skipped but draws of a
+        # named pass kept: the switch never fired (fails too).
         out.append(("deletion switch skipped only its passes",
                     deleted > 0 and wrong <= SKIP_TOLERANCE * deleted,
                     "%.0f draws and resolves skipped, %.0f skipped whose segment is another pass, "
