@@ -310,7 +310,7 @@ class ArchiveContracts(Fixture):
             archive.writestr("modified", b"unexpected")
         before = self.source_snapshot()
         with patch.object(menu, "ORIGINAL_ARCHIVE_SHA256", expected):
-            with self.assertRaisesRegex(ValueError, "Unsupported or modified"):
+            with self.assertRaisesRegex(ValueError, "is not the one the native menu supports"):
                 menu.stage(self.update, self.output, self.manifest)
         self.assertEqual(self.source_snapshot(), before)
         self.assertFalse(self.output.exists())

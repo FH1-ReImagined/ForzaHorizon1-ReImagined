@@ -313,9 +313,10 @@ def stage(update, output, manifest=DEFAULT_MANIFEST):
     source_digest = digest(source)
     if source_digest != ORIGINAL_ARCHIVE_SHA256:
         raise ValueError(
-            "Unsupported or modified FH1 TU4 media.zip. Use the original extracted "
-            "FH1 title-update 4 directory, not a previously staged menu overlay. "
-            f"Expected SHA256 {ORIGINAL_ARCHIVE_SHA256}; found {source_digest}.")
+            "This FH1 Title Update 4 media.zip is not the one the native menu "
+            f"supports (expected SHA-256 {ORIGINAL_ARCHIVE_SHA256}; found "
+            f"{source_digest}). If your update is unmodified, send this build log. "
+            "A previously prepared menu folder cannot be used as the source.")
 
     replacements = []
     with zipfile.ZipFile(source) as archive:
