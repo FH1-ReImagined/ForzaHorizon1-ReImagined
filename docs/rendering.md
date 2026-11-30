@@ -1698,35 +1698,41 @@ change a copy makes, and the HUD layer's mirror of the resolve, are not done). T
 | `none` | | nothing: the baseline run (the game marks the pass ids as in the others) |
 | `pN`, `pN+A`, `pN+A-B`, `cN` | | a presentation (cars-only) pass N: its named segments, or those A to B after them (`p6`: the track's shadow map segments only, what `shadow` was before) |
 
-A segment's label is only known at its end (it is the first pass whose lists it draws), so with
-the switch set the game's class marks carry each draw's pass id so far. Until the segment has
-drawn a pass's lists (a clear, D3D's own draws, other lists, a car drawn before the track's
-lists), the label is predicted from what the segment drew first (nothing yet, D3D or UP draws,
-another list, or a car of pass N) and the label of the segment before it: the label such a segment
-had at the same place in an earlier frame, else the last one. So a frame whose structure changes
-from one frame to the next is followed as long as its segments start differently: at 30-50 fps the
-shadow maps do (a second track shadow map, which starts with D3D's draws, comes and goes before the
-cars' one, which starts with other lists). What no rule can tell before the segment ends is the
-same start ending as different labels: a segment's clear before anything else, and a cars' shadow
-map that the track draws lists into after the cars (it is then `p6 #k`, else `c3 #k`), which at
-30-50 fps changes from frame to frame. That is why `shadow` takes all of the shadow maps'
-segments: the pattern `p6` alone keeps that error. The recorder counts the draws whose pass id was
-not their segment's final label, and `tools/pass_cost_report.py --check` fails when they are above
-1% of the skipped draws and resolves (`deletion switch skipped only its passes`); its table has the
-skipped draws and resolves per label (`del`). The check is meant for the measured windows
-(`--windows`); over a whole run the loading fails it. Measured: in the benchmark at 240 fps on a Ryzen 7 7800X3D (class A, the previous prediction, `shadow` then `p6`) 0 to 0.8% in the measured window; at 30-50 fps the previous prediction missed far more (the class B laptop's shadow runs 4.3-5%, 20% at 30 fps on class A); with this rule and `shadow`, a 30 fps run on class A had 0.02% in the measured window and at most 0.20% in every window from the first one in the race, and a run on the class B laptop (GTX 1650 Ti, about 50 fps) 0.00% in the measured minute and at most 0.21% in those windows (the window with the race's first frames and the loading before it fail it). `tiles` and `post` assume the default three-tile scene (`scene_msaa=game`); the
-skipped draws do not follow the HUD layer's switch, so `post` is for runs without an upscaler or
-an independent scene size. A skipped draw can change what other passes cost (deleting the depth
-pre-pass makes the scene shade more; a skipped resolve leaves its texture and its clear undone):
-compare the other passes' zones between runs before reading a pass's number, against a baseline
-with `FORZA_TEST_SKIP_PASS=none` (the pass ids cost the marks a little). Also lost with a skipped
-draw: its occlusion query samples (the game may cull other things the next frame), its memexport
-writes, and its texture and memory uploads (they move into the next pass that uses the same
-textures), and the window offset and viewport that a fractional raster's resolves read from the
-last draw (#785, #879). D3D12 binds nothing for a skipped draw, and off the host render target
-path a skipped resolve does not clear (both are logged once); in VR the right eye's replay reads
-the marks again, so `tiles` skips its scene; the native renderer's own shadow mask draws are not
-skipped. A draw between the game's last segment end and the swap (none in the benchmark) is
+A segment's label is only known at its end (it is the first pass whose lists it draws), so with the
+switch set the game's class marks carry each draw's pass id so far. Until the segment has drawn a
+pass's lists (a clear, D3D's own draws, other lists, a car drawn before the track's lists), the
+label is predicted from what the segment drew first (nothing yet, D3D or UP draws, another list, or
+a car of pass N) and the label of the segment before it: the label such a segment had at the same
+place in an earlier frame, else the last one. So a frame whose structure changes from one frame to
+the next is followed as long as its segments start differently: at 30-50 fps the shadow maps do (a
+second track shadow map, which starts with D3D's draws, comes and goes before the cars' one, which
+starts with other lists). What no rule can tell before the segment ends is the same start ending as
+different labels: a segment's clear before anything else, and a cars' shadow map that the track
+draws lists into after the cars (it is then `p6 #k`, else `c3 #k`), which at 30-50 fps changes from
+frame to frame. That is why `shadow` takes all of the shadow maps' segments: the pattern `p6` alone
+keeps that error. The recorder counts the draws whose pass id was not their segment's final label,
+and `tools/pass_cost_report.py --check` fails when they are above 1% of the skipped draws and
+resolves (`deletion switch skipped only its passes`); its table has the skipped draws and resolves
+per label (`del`). The check is meant for the measured windows (`--windows`); over a whole run the
+loading fails it. Measured: in the benchmark at 240 fps on a Ryzen 7 7800X3D (class A, the previous
+prediction, `shadow` then `p6`) 0 to 0.8% in the measured window; at 30-50 fps the previous
+prediction missed far more (the class B laptop's shadow runs 4.3-5%, 20% at 30 fps on class A); with
+this rule and `shadow`, a 30 fps run on class A had 0.02% in the measured window and at most 0.20%
+in every window from the first one in the race, and a run on the class B laptop (GTX 1650 Ti, about
+50 fps) 0.00% in the measured minute and at most 0.21% in those windows (the window with the race's
+first frames and the loading before it fail it). `tiles` and `post` assume the default three-tile
+scene (`scene_msaa=game`); the skipped draws do not follow the HUD layer's switch, so `post` is for
+runs without an upscaler or an independent scene size. A skipped draw can change what other passes
+cost (deleting the depth pre-pass makes the scene shade more; a skipped resolve leaves its texture
+and its clear undone): compare the other passes' zones between runs before reading a pass's number,
+against a baseline with `FORZA_TEST_SKIP_PASS=none` (the pass ids cost the marks a little). Also
+lost with a skipped draw: its occlusion query samples (the game may cull other things the next
+frame), its memexport writes, and its texture and memory uploads (they move into the next pass that
+uses the same textures), and the window offset and viewport that a fractional raster's resolves read
+from the last draw (#785, #879). D3D12 binds nothing for a skipped draw, and off the host render
+target path a skipped resolve does not clear (both are logged once); in VR the right eye's replay
+reads the marks again, so `tiles` skips its scene; the native renderer's own shadow mask draws are
+not skipped. A draw between the game's last segment end and the swap (none in the benchmark) is
 decided with the next frame's first pass id.
 
 `FORZA_TEST_SKIP_LIST_GROUPS=18,19,20` (the game): the RunCommandBuffer hook (`sub_824469B0`)
