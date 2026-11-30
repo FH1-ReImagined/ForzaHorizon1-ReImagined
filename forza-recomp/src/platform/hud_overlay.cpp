@@ -386,7 +386,10 @@ void InstallHud(rex::ui::ImGuiDrawer* drawer, rex::ui::WindowedAppContext& app_c
 }
 
 void HudShow(const std::string& title, const std::string& body, double seconds, bool log) {
-  HudShow(SocialHudFrame{.title = title, .body = body}, seconds, log);
+  SocialHudFrame frame;
+  frame.title = title;
+  frame.body = body;
+  HudShow(std::move(frame), seconds, log);
 }
 
 void HudShow(SocialHudFrame frame, double seconds, bool log, SocialHudOwner owner) {
