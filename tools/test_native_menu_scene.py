@@ -302,7 +302,7 @@ class ArchiveContracts(Fixture):
         self.assertEqual(self.source_snapshot(), before)
 
     def test_modified_or_unknown_archive_rejected_before_output(self):
-        with self.assertRaisesRegex(ValueError, "original extracted FH1 title-update 4"):
+        with self.assertRaisesRegex(ValueError, "is not the one the native menu supports"):
             menu.stage(self.update, self.output, self.manifest)
         self.assertFalse(self.output.exists())
         expected = menu.digest(self.archive)
