@@ -487,6 +487,29 @@ class ExecutableContracts(Fixture):
                     self.stage()
                 self.assertFalse(self.output.exists())
 
+    def test_both_printings_of_title_update_4_are_accepted(self):
+        for version in (0x40C, 0x407):
+            with self.subTest(version=version):
+                (self.update / "default.xex").write_bytes(xex(menu.TITLE_ID, version))
+                menu.verify_executable(self.update / "default.xex")
+                self.stage(self.root / f"out-{version:x}")
+
+    def test_refusal_names_the_found_title_and_version(self):
+        for title, version in ((menu.TITLE_ID, 0x406), (menu.TITLE_ID, 0x40D), (0x12345678, 0x407)):
+            with self.subTest(title=title, version=version):
+                (self.update / "default.xex").write_bytes(xex(title, version))
+                with self.assertRaises(ValueError) as caught:
+                    menu.verify_executable(self.update / "default.xex")
+                self.assertIn(f"found {title:08X}/{version:08X}", str(caught.exception))
+
+    def test_media_zip_mismatch_names_the_found_hash(self):
+        found = menu.digest(self.archive)
+        with self.assertRaises(ValueError) as caught:
+            menu.stage(self.update, self.output, self.manifest)
+        self.assertIn(found, str(caught.exception))
+        self.assertIn(menu.ORIGINAL_ARCHIVE_SHA256, str(caught.exception))
+        self.assertFalse(self.output.exists())
+
     def test_truncated_ambiguous_and_unbounded_xex_headers_rejected(self):
         cases = [b"XEX2", b"OTHER" + bytes(123)]
         for offset, value in ((20, 0), (20, 1025), (8, 129), (28, 120), (28, 4)):

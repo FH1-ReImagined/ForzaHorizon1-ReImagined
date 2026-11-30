@@ -38,6 +38,9 @@ import offline_cars_flow
 
 TITLE_ID = 0x4D5309C9
 TU4_VERSION = 0x0000040C
+# Title Update 4 patches to the version of the printing it was made for: 0.0.4.12 for the
+# 0.0.0.12 printing (media id 4000D145), 0.0.4.7 for the 0.0.0.7 printing (media id 2B7A1346).
+TU4_VERSIONS = (0x0000040C, 0x00000407)
 ORIGINAL_ARCHIVE_SHA256 = "dfb31d11bf00153cfc5f3634681a41ea7e2a877d470230a148721ba3ccd5bab3"
 DEFAULT_MANIFEST = Path(__file__).parent / "native_menu" / "fh1_donors.json"
 ACTION_ICONS = ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection")
@@ -161,8 +164,9 @@ def verify_executable(path):
             raise ValueError("Truncated XEX execution-info header")
         version = struct.unpack_from(">I", information, 4)[0]
         title = struct.unpack_from(">I", information, 12)[0]
-        if title != TITLE_ID or version != TU4_VERSION:
-            raise ValueError("Expected original Forza Horizon 1 TU4 default.xex (title 4D5309C9, version 0x40C)")
+        if title != TITLE_ID or version not in TU4_VERSIONS:
+            raise ValueError("Expected original Forza Horizon 1 TU4 default.xex (title 4D5309C9 with version "
+                             f"0000040C or 00000407); found {title:08X}/{version:08X}.")
 
 
 def compressed_payload(archive, info):
