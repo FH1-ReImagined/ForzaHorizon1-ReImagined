@@ -111,12 +111,14 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # failure line has the host's RAM and commit, and two failure lines that flooded the log are rate-limited (#980, #983).
 # and 1180: the FFmpeg submodule is cloned from FH1-ReImagined/FFmpeg, our fork, not from a personal repository (#985);
 # an older clone gets the new address from the sync below.
+# and 1190: the GPU plugin's load messages in plain words: a line when it loads, a failure logged once, and
+# Windows errors 126 and 5 explained better (#980).
 # and 0680 (while R0 PR 2 is a draft, on its branch; re-pinned to ReIGlue main once ReIGlue #83 merges):
 # the pass ledger's deletion switch, FORZA_TEST_SKIP_PASS (test only, nothing without it).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=0a71cd48b01b565ec57d070aa7e00f12a32cc94f  # ReIGlue feat/fh1-r0-pass-deletion: 0680 on main 2913c7bb (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180)
+REIGLUE_COMMIT=e6d98450d9fba9a7f0b3f8d33413234176cd5268  # ReIGlue feat/fh1-r0-pass-deletion: 0680 on main 284dbfd8 (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190)
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
