@@ -1718,22 +1718,22 @@ loading fails it. Measured: in the benchmark at 240 fps on a Ryzen 7 7800X3D (cl
 prediction, `shadow` then `p6`) 0 to 0.8% in the measured window; at 30-50 fps the previous
 prediction missed far more (the class B laptop's shadow runs 4.3-5%, 20% at 30 fps on class A); with
 this rule and `shadow`, a 30 fps run on class A had 0.02% in the measured window and at most 0.20%
-in every window from the first one in the race, and a run on the class B laptop (GTX 1650 Ti, about
-50 fps) 0.00% in the measured minute and at most 0.21% in those windows (the window with the race's
-first frames and the loading before it fail it). `tiles` and `post` assume the default three-tile
-scene (`scene_msaa=game`); the skipped draws do not follow the HUD layer's switch, so `post` is for
-runs without an upscaler or an independent scene size. A skipped draw can change what other passes
-cost (deleting the depth pre-pass makes the scene shade more; a skipped resolve leaves its texture
-and its clear undone): compare the other passes' zones between runs before reading a pass's number,
-against a baseline with `FORZA_TEST_SKIP_PASS=none` (the pass ids cost the marks a little). Also
-lost with a skipped draw: its occlusion query samples (the game may cull other things the next
-frame), its memexport writes, and its texture and memory uploads (they move into the next pass that
-uses the same textures), and the window offset and viewport that a fractional raster's resolves read
-from the last draw (#785, #879). D3D12 binds nothing for a skipped draw, and off the host render
-target path a skipped resolve does not clear (both are logged once); in VR the right eye's replay
-reads the marks again, so `tiles` skips its scene; the native renderer's own shadow mask draws are
-not skipped. A draw between the game's last segment end and the swap (none in the benchmark) is
-decided with the next frame's first pass id.
+in every window from the first one with whole race frames, and five runs on the class B laptop (GTX
+1650 Ti, about 50 fps) 0.00-0.01% in the measured minute and at most 0.35% in those windows (the
+loading and the window in which the race's first frames appear fail it). `tiles` and `post` assume
+the default three-tile scene (`scene_msaa=game`); the skipped draws do not follow the HUD layer's
+switch, so `post` is for runs without an upscaler or an independent scene size. A skipped draw can
+change what other passes cost (deleting the depth pre-pass makes the scene shade more; a skipped
+resolve leaves its texture and its clear undone): compare the other passes' zones between runs
+before reading a pass's number, against a baseline with `FORZA_TEST_SKIP_PASS=none` (the pass ids
+cost the marks a little). Also lost with a skipped draw: its occlusion query samples (the game may
+cull other things the next frame), its memexport writes, and its texture and memory uploads (they
+move into the next pass that uses the same textures), and the window offset and viewport that a
+fractional raster's resolves read from the last draw (#785, #879). D3D12 binds nothing for a skipped
+draw, and off the host render target path a skipped resolve does not clear (both are logged once);
+in VR the right eye's replay reads the marks again, so `tiles` skips its scene; the native
+renderer's own shadow mask draws are not skipped. A draw between the game's last segment end and the
+swap (none in the benchmark) is decided with the next frame's first pass id.
 
 `FORZA_TEST_SKIP_LIST_GROUPS=18,19,20` (the game): the RunCommandBuffer hook (`sub_824469B0`)
 does not run the track's and procedural models' command lists of those list groups (pass x 3 +
