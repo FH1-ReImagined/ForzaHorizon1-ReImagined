@@ -354,7 +354,8 @@ def cpp_header(m, src_dir, out_h):
         for f in files:
             if f.endswith((".cpp", ".h")) and f != os.path.basename(out_h):
                 raw = open(os.path.join(root, f), encoding="utf-8").read()
-                if "tu_address_map: TU4 addresses" in raw:  # written for TU4 already
+                if ("tu_address_map: TU4 addresses" in raw or
+                        "tu_address_map: disc only" in raw):
                     continue
                 code = strip_comments(raw)
                 names |= {int(x, 16) for x in re.findall(r"sub_(8[0-9A-F]{7})\b", code)}

@@ -55,6 +55,14 @@
     },
     {
       "source": "ui/scenes/ui4/108_c_buy_carselect",
+      "alias": "ui/scenes/ui4/native_menu_tab_4"
+    },
+    {
+      "source": "ui/scenes/ui4/108_c_buy_carselect",
+      "alias": "ui/scenes/ui4/native_menu_tab_5"
+    },
+    {
+      "source": "ui/scenes/ui4/108_c_buy_carselect",
       "alias": "ui/scenes/ui4/native_menu_tuning_0"
     },
     {

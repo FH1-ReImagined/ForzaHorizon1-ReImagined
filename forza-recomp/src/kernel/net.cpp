@@ -101,7 +101,7 @@ bool PacketTrace() {
 
 bool NetOn() {
   static const bool enabled = EnvFlag("FORZA_NET") || forza::LiveMode();
-  return enabled;
+  return enabled || forza::LiveStartedByPlayer();
 }
 
 bool ShouldLog(std::atomic<uint64_t>& calls) {
@@ -363,11 +363,89 @@ void SignalEvent(uint32_t handle) {
 class VNet {
  public:
   static VNet& Get() {
-    static VNet net;
-    return net;
+    // SDK network hooks and host workers remain callable until process exit.
+    static VNet* const net = new VNet;
+    return *net;
   }
 
-  bool Ready() const { return fd_ != forza::sock::kInvalid; }
+  bool Ready() const { return fd_ != forza::sock::kInvalid && forza::NetworkOn(); }
+
+  void Reconnect(uint64_t attempt) {
+    std::thread([this, attempt] {
+      std::lock_guard workers(workers_mutex_);
+      if (!forza::LiveReconnectPending(attempt)) return;
+      // An interrupted lookup or a receiver still leaving poll may finish after Cancel.
+      // Reap both before reusing protocol state. The render thread never waits for DNS.
+      if (receiver_.joinable()) receiver_.join();
+      if (keepalive_.joinable()) keepalive_.join();
+      bool opened;
+      {
+        std::lock_guard starting(start_mutex_);
+        if (!forza::LiveReconnectPending(attempt)) return;
+        opened = OpenTransport(attempt);
+      }
+      if (!opened) forza::LiveReconnectFailed(attempt);
+    }).detach();
+    std::thread([this, attempt] {
+      std::unique_lock lock(mutex_);
+      if (cv_.wait_for(lock, std::chrono::seconds(12),
+                       [&] { return !forza::LiveReconnectPending(attempt); })) return;
+      lock.unlock();
+      forza::LiveReconnectFailed(attempt);
+    }).detach();
+  }
+
+  void Disconnect() {
+    std::lock_guard starting(start_mutex_);
+    // Drain a datagram already in its receive callback before retiring its derived state.
+    std::lock_guard<std::mutex> receiving(receive_mutex_);
+    std::vector<uint32_t> events;
+    Endpoint server;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      server = server_;
+      live_id_ = http_port_ = live_epoch_ = 0;
+      public_ep_ = {};
+      last_welcome_ = {};
+      signin_held_ = false;
+      resign_ = {};
+      server_errors_ = {};
+      std::fill(std::begin(noticed_), std::end(noticed_), false);
+      resumed_ = 0;
+      rejoining_ = server_heard_ = false;
+      roster_parts_seen_ = 0;
+      roster_changed_ = 0;
+      last_welcome_received_ = {};
+      live_peers_.clear();
+      live_id_by_vip_.clear();
+      vrelay_ = {};
+      probes_.clear();
+      roster_.clear();
+      roster_parts_.clear();
+      presence_.clear();
+      match_record_.clear();
+      standby_record_.clear();
+      for (auto& [handle, socket] : sockets_) {
+        socket.queue.clear();
+        socket.connected_vip = 0;
+        socket.connected_port = 0;
+        auto cancelled = CancelRecvsLocked(socket);
+        events.insert(events.end(), cancelled.begin(), cancelled.end());
+        if (socket.select_event) events.push_back(socket.select_event);
+      }
+    }
+    {
+      // BYE follows any in-flight send, including a worker's last HELLO.
+      std::lock_guard<std::mutex> sending(send_mutex_);
+      if (!stopped_.load() && fd_ != forza::sock::kInvalid) {
+        used_ports_[host_port_.load()] = Clock::now() + std::chrono::minutes(2);
+        if (server.ip) SendHostUnchecked(server, {'R', 'L', 'V', '1', kBye});
+      }
+      stopped_.store(true);
+    }
+    cv_.notify_all();
+    for (uint32_t event : events) SignalEvent(event);
+  }
 
   uint32_t CreateSocket() {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -433,6 +511,7 @@ class VNet {
       auto it = sockets_.find(handle);
       if (it == sockets_.end()) return kWsaENotSock;
       GuestSocket& s = it->second;
+      if (!forza::NetworkOn()) return kWsaENetUnreach;
       if (s.pending.empty() && !s.queue.empty()) {
         Datagram d = std::move(s.queue.front());
         s.queue.pop_front();
@@ -533,10 +612,15 @@ class VNet {
   // Sends one guest datagram; returns 0 or a Winsock error.
   uint32_t SendTo(uint32_t handle, uint32_t vip, uint16_t port, const uint8_t* data, size_t size) {
     uint16_t source_port;
+    uint32_t source_id;
+    Endpoint server;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       auto it = sockets_.find(handle);
       if (it == sockets_.end()) return kWsaENotSock;
+      if (!forza::NetworkOn()) return kWsaENetUnreach;
+      source_id = live_id_;
+      server = server_;
       if (!it->second.port) it->second.port = next_ephemeral_++;
       source_port = it->second.port;
     }
@@ -553,18 +637,18 @@ class VNet {
           if (lan_) SendHost({INADDR_BROADCAST, p}, packet);
         }
       }
-      if (live_ && live_id_) {
+      if (live_ && source_id) {
         std::vector<uint8_t> body(4 + size);
         Store16(body.data(), source_port);
         Store16(body.data() + 2, port);
         std::memcpy(body.data() + 4, data, size);
-        SendLive(server_, kBroadcastMsg, body);
+        SendLive(server, kBroadcastMsg, body);
       }
       return 0;
     }
     if (live_) {
       uint32_t id = 0;
-      Endpoint direct, relay = server_;
+      Endpoint direct, relay = server;
       {
         std::lock_guard<std::mutex> lock(mutex_);
         auto it = live_id_by_vip_.find(vip);
@@ -578,7 +662,7 @@ class VNet {
       if (id) {
         if (direct.ip && !relay_only_) {
           std::vector<uint8_t> body(8 + size);
-          Store32(body.data(), live_id_);
+          Store32(body.data(), source_id);
           Store16(body.data() + 4, source_port);
           Store16(body.data() + 6, port);
           std::memcpy(body.data() + 8, data, size);
@@ -605,6 +689,7 @@ class VNet {
   uint32_t ReceiveFrom(uint32_t handle, Datagram& out) {
     std::unique_lock<std::mutex> lock(mutex_);
     for (;;) {
+      if (!forza::NetworkOn()) return kWsaENetUnreach;
       auto it = sockets_.find(handle);
       if (it == sockets_.end()) return kWsaENotSock;
       if (!it->second.queue.empty()) {
@@ -623,6 +708,7 @@ class VNet {
     std::unique_lock<std::mutex> lock(mutex_);
     auto deadline = Clock::now() + std::chrono::microseconds(timeout_us);
     for (;;) {
+      if (!forza::NetworkOn()) return {};
       std::vector<uint32_t> ready;
       for (uint32_t h : handles) {
         auto it = sockets_.find(h);
@@ -655,7 +741,7 @@ class VNet {
   // false without a server or before it told us the port.
   bool LiveServerHttp(uint32_t& ip, uint16_t& port) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!live_ || !server_.ip || !http_port_) return false;
+    if (!forza::NetworkOn() || !live_ || !server_.ip || !http_port_) return false;
     ip = server_.ip;
     port = http_port_;
     return true;
@@ -663,6 +749,7 @@ class VNet {
 
   bool LiveConnected() {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!forza::NetworkOn()) return false;
     return forza::live_connection::IsFresh(
         live_, live_id_, last_welcome_received_, Clock::now());
   }
@@ -676,6 +763,7 @@ class VNet {
                    const std::vector<uint8_t>& extra) {
     {
       std::lock_guard<std::mutex> lock(mutex_);
+      if (!forza::NetworkOn()) return;
       presence_.assign(4 + 0x3C, 0);
       Store32(presence_.data(), state);
       if (session_info) std::memcpy(presence_.data() + 4, session_info, 0x3C);
@@ -699,6 +787,7 @@ class VNet {
     std::vector<uint8_t> record;
     {
       std::lock_guard<std::mutex> lock(mutex_);
+      if (!forza::NetworkOn()) return false;
       if (type == kMatchPublish && !body.empty()) {
         // op 1 publishes our session, 0 withdraws it; 2 and 4 our standby record, 3
         // withdraws that (a withdrawal is repeated too: it can be lost as well)
@@ -780,9 +869,19 @@ class VNet {
  private:
   VNet() {
     lan_ = EnvFlag("FORZA_NET_LAN");
-    live_ = forza::LiveMode();
+    live_ = !forza::LiveJoinServerSpec().empty();
     relay_only_ = EnvFlag("FORZA_SERVER_RELAY");
     room_ = forza::LiveRoom();
+    if (!forza::LiveConnectionEnabled()) return;
+    if (!OpenTransport(0) || !live_) return;
+    WaitForInitialWelcome();
+  }
+
+  bool OpenTransport(uint64_t attempt) {
+    {
+      std::lock_guard lock(mutex_);
+      server_ = {};
+    }
     forza::sock::Startup();  // Windows: before the first socket (LanAddress)
     self_ip_ = INADDR_LOOPBACK;
     if (const char* ip = std::getenv("FORZA_NET_IP"); ip && *ip) {
@@ -791,52 +890,75 @@ class VNet {
     } else if (lan_ || live_) {
       self_ip_ = LanAddress();
     }
-    fd_ = socket(AF_INET, SOCK_DGRAM, 0);
-    int one = 1;
-    setsockopt(fd_, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&one), sizeof(one));
+    if (!OpenHostSocket()) return false;
     const bool any = lan_ || live_;  // reachable from other machines
     uint16_t first = kHostPortFirst, count = kHostPortCount;
+    host_port_ = 0;
     if (const char* port = std::getenv("FORZA_NET_PORT"); port && *port) {
       first = uint16_t(std::atoi(port));
       count = 1;
     }
-    for (uint16_t p = first; p < first + count; ++p) {
+    for (uint32_t p = first; !attempt && p < uint32_t(first) + count && p <= UINT16_MAX; ++p) {
       if (BindHost(any, p)) {
         host_port_ = p;
         break;
       }
     }
-    if (!host_port_ && live_ && BindHost(any, 0)) {
-      sockaddr_in a{};
-      socklen_t len = sizeof(a);
-      getsockname(fd_, reinterpret_cast<sockaddr*>(&a), &len);
-      host_port_ = ntohs(a.sin_port);
+    // WELCOME contains no request ID. Give each attempt a fresh source port so delayed
+    // replies addressed to a cancelled attempt cannot sign another attempt in.
+    std::erase_if(used_ports_, [](const auto& entry) { return Clock::now() >= entry.second; });
+    for (int retry = 0; live_ && !host_port_ && retry < 16; ++retry) {
+      if (!BindHost(any, 0)) break;
+      sockaddr_in address{};
+      socklen_t length = sizeof(address);
+      if (getsockname(fd_, reinterpret_cast<sockaddr*>(&address), &length) != 0) break;
+      const auto port = ntohs(address.sin_port);
+      if (!used_ports_.count(port)) {
+        host_port_ = port;
+        break;
+      }
+      forza::sock::Close(fd_.exchange(forza::sock::kInvalid));
+      if (!OpenHostSocket()) return false;
     }
     if (!host_port_) {
       REXLOG_ERROR("FORZA_NET: no free host UDP port in {}-{}", first, first + count - 1);
       forza::sock::Close(fd_);
       fd_ = forza::sock::kInvalid;
-      return;
+      return false;
     }
-    REXLOG_INFO("FORZA_NET: virtual network on {} UDP {}{}", IpString(self_ip_), host_port_,
+    REXLOG_INFO("FORZA_NET: virtual network on {} UDP {}{}", IpString(self_ip_), host_port_.load(),
                 lan_ ? " (LAN broadcast on)" : "");
-    std::thread([this] { ReceiveLoop(); }).detach();
+    attempt_ = attempt;
+    stopped_ = false;
     if (live_) {
       std::random_device rd;
       live_token_ = uint64_t(rd()) << 32 | rd();
       ParseServerSpec();
-      std::thread([this] { LiveLoop(); }).detach();
-      // Give the server a moment, so the game sees its Live address from the start.
-      std::unique_lock<std::mutex> lock(mutex_);
-      cv_.wait_for(lock, std::chrono::seconds(3), [this] { return live_id_ != 0; });
-      if (!live_id_ && server_heard_) {
-        // It answered, with an error (logged above): not a firewall.
-        REXLOG_WARN("FORZA_LIVE: {} has not let this game in yet (the server error above says "
-                    "why); still trying", ServerName());
-      } else if (!live_id_) {
-        REXLOG_WARN("FORZA_LIVE: no answer from {} yet; still trying", ServerName());
-      }
     }
+    receiver_ = std::thread([this] { ReceiveLoop(); });
+    if (live_) keepalive_ = std::thread([this] { LiveLoop(); });
+    return true;
+  }
+
+  void WaitForInitialWelcome() {
+    // Give the server a moment, so the game sees its Live address from the start.
+    std::unique_lock<std::mutex> lock(mutex_);
+    cv_.wait_for(lock, std::chrono::seconds(3), [this] { return live_id_ != 0; });
+    if (!live_id_ && server_heard_) {
+      // It answered, with an error (logged above): not a firewall.
+      REXLOG_WARN("FORZA_LIVE: {} has not let this game in yet (the server error above says "
+                  "why); still trying", ServerName());
+    } else if (!live_id_) {
+      REXLOG_WARN("FORZA_LIVE: no answer from {} yet; still trying", ServerName());
+    }
+  }
+
+  bool OpenHostSocket() {
+    fd_ = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd_ == forza::sock::kInvalid) return false;
+    int one = 1;
+    setsockopt(fd_, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&one), sizeof(one));
+    return true;
   }
 
   bool BindHost(bool any, uint16_t port) {
@@ -844,7 +966,7 @@ class VNet {
     a.sin_family = AF_INET;
     a.sin_port = htons(port);
     a.sin_addr.s_addr = htonl(any ? INADDR_ANY : INADDR_LOOPBACK);
-    return bind(fd_, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0;
+    return ::bind(fd_.load(), reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0;
   }
 
   static uint32_t LanAddress() {
@@ -1036,7 +1158,7 @@ class VNet {
 
   // Host and port of FORZA_SERVER / live_server; set once, before LiveLoop starts.
   void ParseServerSpec() {
-    std::string spec = forza::LiveServerSpec();
+    std::string spec = forza::LiveJoinServerSpec();
     server_port_ = kLiveDefaultPort;
     if (auto colon = spec.rfind(':'); colon != std::string::npos) {
       server_port_ = uint16_t(std::atoi(spec.c_str() + colon + 1));
@@ -1058,6 +1180,7 @@ class VNet {
     uint32_t ip = ntohl(reinterpret_cast<sockaddr_in*>(result->ai_addr)->sin_addr.s_addr);
     freeaddrinfo(result);
     std::lock_guard<std::mutex> lock(mutex_);
+    if (stopped_.load() || forza::LiveDisconnectedByPlayer()) return false;
     if (ip != server_.ip) {
       // The address the game sends to, and the profile's country and language (the launcher's
       // Country ID and Language ID), for reports where the server never answers (#392).
@@ -1126,7 +1249,7 @@ class VNet {
     Clock::time_point first_hello{}, next_reresolve{};
     bool told_silent = false;
     Clock::time_point last_pass = Clock::now();
-    for (;;) {
+    while (!stopped_.load()) {
       const auto now = Clock::now();
       double away = resumed_.exchange(0);  // the machine slept (LiveResumed)
       if (now - last_pass >= std::chrono::seconds(2)) {
@@ -1325,6 +1448,7 @@ class VNet {
       case kWelcome: {
         if (!from_server || n < 14) return;
         const uint32_t id = Load32(p), public_ip = Load32(p + 6);
+        if (!id) return;
         const uint16_t epoch = Load16(p + 4), public_port = Load16(p + 10);
         const size_t motd_size = std::min<size_t>(Load16(p + 12), n - 14);
         // After the title server port (and no events byte: our HELLO has no feature 0x20): the
@@ -1344,6 +1468,10 @@ class VNet {
           last_welcome_received_ = last_welcome_;
           signin_held_ = hello_now;  // a WELCOME with a new challenge waits for its answered HELLO
           resign_.Welcomed();
+          cv_.notify_all();
+        }
+        if (!hello_now && attempt_) {
+          forza::LiveReconnectWelcomed(attempt_);
           cv_.notify_all();
         }
         if (rejoining_.exchange(false) || changed) {
@@ -1531,6 +1659,11 @@ class VNet {
   }
 
   void SendHost(Endpoint endpoint, const std::vector<uint8_t>& packet) {
+    std::lock_guard<std::mutex> lock(send_mutex_);
+    if (!stopped_.load() && !forza::LiveDisconnectedByPlayer()) SendHostUnchecked(endpoint, packet);
+  }
+
+  void SendHostUnchecked(Endpoint endpoint, const std::vector<uint8_t>& packet) {
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_port = htons(endpoint.port);
@@ -1544,6 +1677,7 @@ class VNet {
     uint32_t events[2] = {0, 0};  // a completed receive's, WSAEventSelect's
     {
       std::lock_guard<std::mutex> lock(mutex_);
+      if (!forza::NetworkOn()) return;
       for (auto& [handle, s] : sockets_) {
         if (s.port != port) continue;
         Datagram d{vip, source_port, std::vector<uint8_t>(data, data + size)};
@@ -1598,12 +1732,20 @@ class VNet {
 
   void ReceiveLoop() {
     std::vector<uint8_t> buffer(65536);
-    for (;;) {
+    while (!stopped_.load()) {
+      if (live_) {
+        forza::sock::PollFd poll{fd_, POLLIN, 0};
+        if (forza::sock::Poll(&poll, 1, 250) <= 0) continue;
+      }
       sockaddr_in from{};
       const int64_t n = forza::sock::RecvFrom(fd_, buffer.data(), buffer.size(), from);
       if (n < 5) continue;
+      std::lock_guard<std::mutex> receiving(receive_mutex_);
+      if (stopped_.load() || forza::LiveDisconnectedByPlayer()) continue;
       Endpoint endpoint{ntohl(from.sin_addr.s_addr), ntohs(from.sin_port)};
       const uint32_t magic = Load32(buffer.data());
+      if (forza::LiveReconnecting() &&
+          (magic != kLiveMagic || (buffer[4] != kWelcome && buffer[4] != kError))) continue;
       if (magic == kLiveMagic) {
         OnLive(endpoint, buffer[4], buffer.data() + 5, size_t(n) - 5);
         continue;
@@ -1616,12 +1758,20 @@ class VNet {
       Deliver(vip, Load16(buffer.data() + 4), Load16(buffer.data() + 6),
               buffer.data() + kHeaderSize, size_t(n) - kHeaderSize);
     }
+    std::lock_guard sending(send_mutex_);
+    forza::sock::Close(fd_.exchange(forza::sock::kInvalid));
   }
 
-  forza::sock::Handle fd_ = forza::sock::kInvalid;
+  std::mutex workers_mutex_, start_mutex_;
+  std::thread receiver_, keepalive_;
+  std::unordered_map<uint16_t, Clock::time_point> used_ports_;  // under start_mutex_
+  uint64_t attempt_ = 0;
+  std::mutex receive_mutex_, send_mutex_;
+  std::atomic<bool> stopped_{true};
+  std::atomic<forza::sock::Handle> fd_{forza::sock::kInvalid};
   bool lan_ = false;
-  uint32_t self_ip_ = 0;
-  uint16_t host_port_ = 0;
+  std::atomic<uint32_t> self_ip_{0};
+  std::atomic<uint16_t> host_port_{0};
   std::mutex mutex_;
   std::condition_variable cv_;
   std::atomic<uint8_t*> base_{nullptr};
@@ -1696,53 +1846,60 @@ void SetError(uint32_t error) { rex::system::XThread::SetLastError(error); }
 }  // namespace
 
 namespace forza {
-bool NetworkOn() { return NetOn(); }
+bool NetworkOn() { return NetOn() && LiveConnectionEnabled(); }
 
-bool LiveConnected() { return NetOn() && VNet::Get().LiveConnected(); }
+void LiveStartTransport(uint64_t attempt) { VNet::Get().Reconnect(attempt); }
+
+void LiveStopTransport() {
+  tcp::Disconnect();
+  VNet::Get().Disconnect();
+}
+
+bool LiveConnected() { return NetworkOn() && VNet::Get().LiveConnected(); }
 
 bool LiveServerHttp(uint32_t& ip, uint16_t& port) {
-  return NetOn() && VNet::Get().LiveServerHttp(ip, port);
+  return NetworkOn() && VNet::Get().LiveServerHttp(ip, port);
 }
 
 std::vector<LiveFriend> LiveRoster() {
-  if (!NetOn()) return {};
+  if (!NetworkOn()) return {};
   return VNet::Get().Roster();
 }
 
 void LiveSetPresence(uint32_t state, const uint8_t* session_info, const std::string& status,
                      const std::vector<uint8_t>& extra) {
-  if (NetOn()) VNet::Get().SetPresence(state, session_info, status, extra);
+  if (NetworkOn()) VNet::Get().SetPresence(state, session_info, status, extra);
 }
 
 void LiveSelfXnAddr(uint8_t* xnaddr) { VNet::Get().WriteSelfXnAddr(xnaddr); }
 
 void LiveResumed(double seconds) {
-  if (NetOn() && LiveMode()) VNet::Get().Resumed(seconds);
+  if (NetworkOn() && !LiveJoinServerSpec().empty()) VNet::Get().Resumed(seconds);
 }
 
 void LiveSendInvite(uint64_t xuid, const uint8_t* session_info) {
-  if (NetOn()) VNet::Get().SendInvite(xuid, session_info);
+  if (NetworkOn()) VNet::Get().SendInvite(xuid, session_info);
 }
 
 
 bool LiveSendMatch(bool search, const std::vector<uint8_t>& body) {
-  return NetOn() && VNet::Get().SendMatch(search ? kMatchSearch : kMatchPublish, body);
+  return NetworkOn() && VNet::Get().SendMatch(search ? kMatchSearch : kMatchPublish, body);
 }
 
 void LiveSendChallenge(const std::vector<uint8_t>& body) {
-  if (NetOn()) VNet::Get().SendMatch(kChallenge, body);
+  if (NetworkOn()) VNet::Get().SendMatch(kChallenge, body);
 }
 
 void LiveSendStats(const std::vector<uint8_t>& body) {
-  if (NetOn()) VNet::Get().SendMatch(kStats, body);
+  if (NetworkOn()) VNet::Get().SendMatch(kStats, body);
 }
 
 bool LiveSendFriend(const std::vector<uint8_t>& body) {
-  return NetOn() && VNet::Get().SendMatch(kFriend, body);
+  return NetworkOn() && VNet::Get().SendMatch(kFriend, body);
 }
 
 bool LiveSendChat(const std::vector<uint8_t>& body) {
-  return NetOn() && VNet::Get().SendMatch(kChat, body);
+  return NetworkOn() && VNet::Get().SendMatch(kChat, body);
 }
 }  // namespace forza
 
@@ -1783,7 +1940,7 @@ bool LiveSendChat(const std::vector<uint8_t>& body) {
 // DWORD XNetGetEthernetLinkStatus()
 FORZA_NET_FUNC(NetDll_XNetGetEthernetLinkStatus, NetOn(), {
   // XNET_ETHERNET_LINK_ACTIVE | XNET_ETHERNET_LINK_100MBPS | XNET_ETHERNET_LINK_FULL_DUPLEX
-  ctx.r3.u64 = 0x0B;
+  ctx.r3.u64 = forza::NetworkOn() ? 0x0B : 0;
 })
 
 // DWORD XNetGetTitleXnAddr(XNADDR* pxna)
@@ -1826,9 +1983,9 @@ FORZA_NET_FUNC(NetDll_XNetCreateKey, NetOn(), {
 FORZA_NET_FUNC(NetDll_XNetRegisterKey, NetOn(), ctx.r3.u64 = 0)
 FORZA_NET_FUNC(NetDll_XNetUnregisterKey, NetOn(), ctx.r3.u64 = 0)
 FORZA_NET_FUNC(NetDll_XNetUnregisterInAddr, NetOn(), ctx.r3.u64 = 0)
-FORZA_NET_FUNC(NetDll_XNetConnect, NetOn(), ctx.r3.u64 = 0)
-// XNET_CONNECT_STATUS_CONNECTED
-FORZA_NET_FUNC(NetDll_XNetGetConnectStatus, NetOn(), ctx.r3.u64 = 2)
+FORZA_NET_FUNC(NetDll_XNetConnect, NetOn(), ctx.r3.u64 = forza::NetworkOn() ? 0 : kWsaENetUnreach)
+// XNET_CONNECT_STATUS_CONNECTED (2) or XNET_CONNECT_STATUS_LOST (3).
+FORZA_NET_FUNC(NetDll_XNetGetConnectStatus, NetOn(), ctx.r3.u64 = forza::NetworkOn() ? 2 : 3)
 // XNetQosListen / XNetQosLookup: src/kernel/live_xmsg.cpp.
 
 namespace {
@@ -1895,8 +2052,13 @@ uint64_t TcpResult(int32_t result) { return uint64_t(int64_t(result)); }
 
 // SOCKET socket(int af, int type, int protocol): UDP and VDP datagram sockets are ours;
 // stream sockets go to live_tcp.cpp.
-FORZA_NET_FUNC(NetDll_socket, NetOn() && ((ctx.r5.u32 == 2 && VNet::Get().Ready()) || ctx.r5.u32 == 1), {
-  ctx.r3.u64 = ctx.r5.u32 == 1 ? forza::tcp::Socket() : VNet::Get().CreateSocket();
+FORZA_NET_FUNC(NetDll_socket, NetOn() && (!forza::NetworkOn() || (ctx.r5.u32 == 2 && VNet::Get().Ready()) || ctx.r5.u32 == 1), {
+  if (!forza::NetworkOn()) {
+    SetError(kWsaENetUnreach);
+    ctx.r3.u64 = uint64_t(-1);
+  } else {
+    ctx.r3.u64 = ctx.r5.u32 == 1 ? forza::tcp::Socket() : VNet::Get().CreateSocket();
+  }
 })
 
 // int bind(SOCKET s, const sockaddr* name, int namelen)
@@ -1915,6 +2077,11 @@ extern "C" REX_FUNC(__imp__NetDll_connect) {
   static std::atomic<uint64_t> calls{0};
   const uint32_t in[6] = {ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r8.u32};
   const uint32_t lr = uint32_t(ctx.lr);
+  if (NetOn() && !forza::NetworkOn()) {
+    SetError(kWsaENetUnreach);
+    ctx.r3.u64 = uint64_t(-1);
+    return;
+  }
   uint8_t* a = GuestPtr(base, ctx.r5.u32);
   if (Tcp(ctx.r4.u32)) {
     ctx.r3.u64 = TcpResult(forza::tcp::Connect(ctx.r4.u32, Load32(a + 4), Load16(a + 2)));

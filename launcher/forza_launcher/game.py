@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import TITLE_ID, cleanenv, gpu, paths, dlss, fsr3, power, tuning_status
+from . import PUBLIC_SERVER, TITLE_ID, cleanenv, gpu, paths, dlss, fsr3, power, tuning_status
 from .config import Config, parse_toml, render_toml, write_toml
 
 EXE = "forza.exe" if paths.IS_WINDOWS else "forza"
@@ -620,6 +620,12 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     # outranks it); local starts a Forza Live server on this PC; offline uses none.
     server_argv = None
     mode = cfg.online["mode"]
+    # The native Join Horizon World button can opt into the public server from
+    # an offline start. The game opens the connection only when selected.
+    if mode == "offline" and native_update_requested(cfg, toml_text, ("forza_native_pause",)):
+        env["FORZA_JOIN_SERVER"] = PUBLIC_SERVER
+    else:
+        unset.append("FORZA_JOIN_SERVER")
     if mode in ("public", "custom") and cfg.server_spec():
         env["FORZA_SERVER"] = cfg.server_spec()
     elif mode == "local":

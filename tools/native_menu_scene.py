@@ -4,7 +4,7 @@
 This is resource preparation, not a BGF/BSG/FBF scene compiler. The
 runtime owns layout, text, input and controller isolation. Whole scene triplets
 are copied without decoding or changing geometry, fonts, textures or animation.
-Ten attributed monochrome action textures are staged separately.
+Ten attributed action textures and an opaque panel surface are staged separately.
 The existing FH1 pause flow is patched to support native offline car changes.
 Only a recognized original FH1 TU4 archive is accepted; an old modified overlay
 is not an input. No other game's files or preparation modules are required.
@@ -43,13 +43,23 @@ DEFAULT_MANIFEST = Path(__file__).parent / "native_menu" / "fh1_donors.json"
 ACTION_ICONS = ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection")
 
 
-def append_action_icons(archive):
-    """Stage attributed SVG-derived art, not borrowed game textures."""
-    records = []
+def menu_textures():
     for name in ACTION_ICONS:
         data = (DEFAULT_MANIFEST.parent / "icons" / (name + ".xds")).read_bytes()
         if len(data) != 52 + 256 * 256 * 4 or data[:8] != struct.pack(">II", 3, 1):
             raise ValueError(f"Invalid menu artwork: {name}")
+        yield name, data
+    # One 32x32 Xbox texture tile. Every channel is opaque white regardless of
+    # which UVs or mask channel the original garage and header materials use.
+    side = 32
+    header = struct.pack(">13I", 3, 1, 0, 0, 0, 0xFFFF0000, 0xFFFF0000,
+                         0x804000FE, 0xB2, (side - 1) << 13 | (side - 1), 0xC14, 0, 0xA00)
+    yield "panel_solid", header + b"\xff" * (side * side * 4)
+
+
+def append_action_icons(archive):
+    records = []
+    for name, data in menu_textures():
         entry = f"ui/textures/ui4/native_menu/{name}.xds"
         if entry in archive.namelist():
             raise ValueError(f"Menu artwork already exists: {entry}")

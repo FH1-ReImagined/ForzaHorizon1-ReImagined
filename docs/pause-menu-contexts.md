@@ -8,9 +8,19 @@ not publish is not added by the custom menu. Disabled rows remain disabled.
 Activation reads the model again; cached tile availability cannot authorize an
 action after the context changes.
 
-Home, Cars, Social and Settings retain their IDs and order. Activity and Horizon
-pages reuse the existing six tile donors and scrolling tab strip; additional
-Horizon rows use a second page. Opening pause with an available Quit Race,
+The first Festival tab sits beside Home. The action model supplies the availability
+and localized labels for the Home shortcuts to 1000 Club, Message Center and Rally.
+Home also uses TU4's mounted-content checks for both expansions. The native
+row can be present when the stock action opens a marketplace dialog.
+Festival includes Career Stats and shows the race record when FH1 enables its
+profile row. The Sponsor Challenges tile previews native tier progress and opens
+the original challenge list. The Home Festival shortcut lands on Career Stats.
+Activities without a profile or sponsor entry retain direct Statistics access
+from Home or, with both tickets occupied, Festival.
+Photo Mode and
+Message Center follow their own availability and
+share Home's lower strip. Additional actions use the scrolling tab strip and a second
+Festival page if necessary. Opening pause with an available Quit Race,
 Quit PR Stunt or Finish action selects Activity. Returning from a child retains
 the originating page and tile. Native labels preserve distinctions such as
 Quit Race versus Retire rather than interpreting both as Leave Session.
@@ -26,22 +36,22 @@ The dispatcher takes the action in **r6**, with event **r4=2**; r5 is not the ID
 | 1 | Restart PR Stunt, when that mission supports restart | Activity; original confirmation 1 and result handler |
 | 2 | Map, when allowed by the current activity | Existing Home map |
 | 3 | Resume; also present in the special Rally model | Existing Back/Start resume callback |
-| 4 | Co-op Challenges in the applicable multiplayer modes | Horizon; original child route |
-| 5 | Message Center when the native gate permits it | Horizon; original message/profile checks and child route |
-| 6 | Horizon Rally when offered by the current event/DLC state | Horizon; original Rally eligibility checks and flow |
-| 7 | Multiplayer in supported contexts | Horizon; original entry/confirmation, alongside the custom Social entry points |
-| 8 | Sponsor Challenges when unlocked | Horizon; original child route |
+| 4 | Co-op Challenges in the applicable multiplayer modes | Festival; original child route |
+| 5 | Message Center when the native gate permits it | Home and Festival; original message/profile checks and child route |
+| 6 | Horizon Rally when offered by the current event/DLC state | Home and Festival; original Rally eligibility checks and flow |
+| 7 | Multiplayer in supported contexts | Festival; original entry/confirmation, alongside the custom Social entry points |
+| 8 | Sponsor Challenges when unlocked | Festival uses the original child route |
 | 9 | Dispatcher branch exists, but neither pause model builder emits it | Not synthesized or exposed |
 | 10 | Restart; native confirmation varies for race, Rivals and Rally | Activity; original confirmation 5, including its native difficulty choice |
 | 11 | Photo Mode when allowed | Existing Home tile |
-| 12 | My Profile | Existing Home tile and general Settings difficulty availability |
-| 13 | Head Tracking when the native hardware/state gate offers it | Horizon; original child route |
+| 12 | My Profile | Driver record on Progress and general Settings difficulty availability |
+| 13 | Head Tracking when the native hardware/state gate offers it | Festival; original child route |
 | 14 | Quit Race or Retire, according to the current native event/party state | Activity; original label, confirmation 17 and result handler |
 | 15 | End Free Roam for an eligible host | Activity and existing Social session page; original confirmation 18 |
 | 16 | Finish current event/challenge when offered | Activity; original confirmation 19 and result handler |
 | 17 | Quit, with the stock single-player/party context | Y footer; original confirmation 2 outside the desktop-exit context below |
 | 18 | Difficulty in the special Rally pause model | Settings; original dispatcher allocates context **22**, preserving its apply/return behavior |
-| 19 | 1000 Club when the native expansion gate offers it | Horizon; original content/license checks and challenge flow |
+| 19 | 1000 Club when the native expansion gate offers it | Home and Festival; original content/license checks and challenge flow |
 
 The special Rally builder emits only 3, 18 and 10. The custom menu does not add
 a race quit/retire action to that model unless the original builder supplies
@@ -224,6 +234,42 @@ evidence, assets and runtime stayed unchanged; the native copied profile and
 player database authenticated, checked progression remained unchanged, and
 career event-result rows remained empty. This qualifies confirmed Restart and
 subsequent menu/navigation/resume in the observed introductory event only.
+
+### macOS Colorado free roam
+
+Home was exercised on Apple Silicon with four TU4 installations. Three offline
+runs used separate copies of the same progressed career, keeping the other
+20 DLC packages constant. With neither expansion, Home showed Festival
+Progress and My Profile. Club alone replaced Progress and Rally alone replaced
+My Profile. Each run also opened Festival and showed Message Center and Photo
+Mode on Home. The two-expansion run used the player's normal launcher, joined
+the same career in Colorado and showed both expansion tickets. The earlier
+four-tab build could leave its map dark on entry. The six-tab build draws
+the map above its panel. We saw it on the first pause and after returning
+from both My Profile and Message Center.
+
+In the six-tab Mac build, LB and RB reached Home, Festival, Cars, Progress,
+Social and Settings. Selecting My Profile on Progress opened FH1’s original
+profile list. Back returned to Progress with My Profile highlighted.
+
+An eight-page TU4 test configuration exercised the same Mac renderer with a
+copy of the career. Home showed the right bumper badge. Moving to the seventh
+page showed both badges, and moving to the last page left only the left badge.
+LB scrolled back to Home. The extra destinations were supplied by the test.
+
+The installed 2560 × 1440 Mac build showed all six free-roam tabs at once.
+At Finley Dam the live terrain filled the same picture frame as the Club and
+Rally photos. On the copied save, the camera tile opened FH1’s Take Photo,
+View Photo and Photo Share menu. Back restored focus to Photo Mode. The full
+tile outline was checked on Map, 1000 Club and Photo Mode. Back from the stock
+photo menu brought back both the outline and the original pause player bar.
+
+On an Apple Silicon TU4 build with a progressed career and both expansions
+available, 1000 Club opened its native car challenge cards and Message Center
+opened the community inbox. Horizon Rally reached the game's confirmation to
+leave single player. Cancelling it kept the player in Colorado. Back from each
+destination restored the Festival tab and the tile that opened it. Driving a
+Rally stage and sending or claiming inbox items were outside this check.
 
 ### Remaining runtime coverage
 

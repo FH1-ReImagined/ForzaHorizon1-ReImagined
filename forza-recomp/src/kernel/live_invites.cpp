@@ -31,6 +31,9 @@
 // keyboard key down meanwhile (typing "sw" must not move the cursor).
 
 #include "../platform/hud_overlay.h"
+#include "../platform/native_social_hud.h"
+#include "../platform/social_menu_text.h"
+#include "live_osk.h"
 #include "identity.h"
 #include "live.h"
 
@@ -62,8 +65,7 @@ constexpr int64_t kMuteMs = 120000;    // an ignored player's invites are hidden
 constexpr int64_t kAcceptedMs = 30000; // the game takes an accepted invite within this
 constexpr int64_t kPickerIdleMs = 90000;
 constexpr size_t kMaxPicks = 4;        // the server's INVITE_LIMIT
-constexpr size_t kRows = 8;            // players shown at once
-constexpr int kStickThreshold = 16000;
+constexpr size_t kRows = 4;            // section/player rows between search and send
 
 int64_t NowMs() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -127,6 +129,7 @@ bool prompt = false;
 bool presence_join = false;
 LiveInvite prompt_invite;
 int64_t prompt_deadline = 0, both_since = 0, last_prompt_hud = 0;
+unsigned prompt_key_frames = 0;
 std::unordered_map<uint64_t, int64_t> muted;  // inviter XUID -> until
 LiveInvite accepted;
 int64_t accepted_at = 0;
@@ -145,30 +148,30 @@ size_t cursor = 0;      // into the selectable rows (players, then "Send")
 uint8_t picker_session[0x3C] = {};
 int64_t picker_idle = 0, last_picker_hud = 0;
 bool picker_dirty = true;
-uint16_t picker_prev = 0;          // pad buttons at the last poll
-uint16_t pad_down = 0;             // buttons pressed since they were last all released
-unsigned pad_key_frames = 0;       // HudKeys::key_frames when they were pressed
-int stick_dir = 0;                 // left stick: -1 up, 1 down, 0 centred
-unsigned stick_key_frames = 0;
-unsigned key_frames = 0;
+PadReader picker_pad;
+Osk picker_keyboard;
 
 void ShowPrompt(int64_t now, bool log = false) {
   last_prompt_hud = now;
-  const int64_t left = (prompt_deadline - now + 999) / 1000;
-  HudShow(presence_join ? "Join game" : "Game invite",
-          (presence_join ? "Join " + prompt_invite.inviter + "'s game?\n" :
-                           prompt_invite.inviter + " invited you to their game\n") +
-              "Hold Back + A to join (keyboard: Tab + Space, or Enter)\n" +
-              "Back + B or Escape: ignore   (" + std::to_string(left) + ")",
-          1.5, log);
+  const auto seconds = std::max<int64_t>(0, (prompt_deadline - now + 999) / 1000);
+  SocialHudFrame frame;
+  frame.title = presence_join ? "Join game" : "Game invite";
+  social_menu::AddRow(frame.body, presence_join ? "Join " + prompt_invite.inviter + "'s game?"
+                                              : prompt_invite.inviter + " invited you to their game");
+  social_menu::AddRow(frame.body, "Expires in " + std::to_string(seconds) + "s");
+  using Button = SocialHudButton;
+  frame.hints = {{{Button::Back, Button::A}, "Join", "Enter", SocialHudGesture::Hold},
+                 {{Button::Back, Button::B}, presence_join ? "Cancel" : "Ignore", "Esc"}};
+  HudShow(std::move(frame), 1.5, log, SocialHudOwner::Invite);
 }
 
 void ClosePrompt(uint16_t buttons, const char* why, const std::string& hud) {
   prompt = false;
   latched |= buttons & (kBack | kStart | kA | kB);
   REXLOG_INFO("FORZA_LIVE: {} from {}: {}", presence_join ? "join request" : "invite", prompt_invite.inviter, why);
-  HudShow(presence_join ? "Join game" : "Game invite", hud, 3, false);
-  HudWantKeys(false);
+  HudWantKeys(SocialHudOwner::Invite, false);
+  HudClear(SocialHudOwner::Invite);
+  HudShow(presence_join ? "Join game" : "Game invite", social_menu::SingleLine(hud), 3, false);
 }
 
 std::vector<size_t> Selectable() {
@@ -198,49 +201,63 @@ void Filter() {
 bool Picked(uint64_t xuid) { return std::find(picked.begin(), picked.end(), xuid) != picked.end(); }
 
 void ShowPicker(int64_t now) {
+  using Button = SocialHudButton;
   last_picker_hud = now;
   const bool changed = picker_dirty;  // logged when it changed
   picker_dirty = false;
-  const auto selectable = Selectable();
-  std::string body = "Search: " + search + "_\n";
-  if (rows.empty()) {
-    body += search.empty() ? "  (no other players online)\n" : "  (no gamertag matches)\n";
-  }
-  // The rows around the cursor.
-  const size_t at = cursor < selectable.size() ? selectable[cursor] : rows.size();
-  size_t first = at > kRows / 2 ? at - kRows / 2 : 0;
-  if (first + kRows > rows.size()) first = rows.size() > kRows ? rows.size() - kRows : 0;
-  if (first > 0) body += "  ...\n";
-  for (size_t i = first; i < rows.size() && i < first + kRows; ++i) {
-    const Row& r = rows[i];
-    if (r.section < 0) {
-      body += r.player.gamertag + "\n";
-      continue;
+  SocialHudFrame frame;
+  if (picker_keyboard.open) {
+    frame.title = "Find a driver";
+    frame.keyboard = picker_keyboard.View(search);
+    frame.hints = social_hints::Editor(!search.empty(), false);
+  } else {
+    frame.title = "Invite drivers";
+    if (!search.empty()) social_menu::AddRow(frame.body, "Search   " + search);
+    const auto selectable = Selectable();
+    const size_t at = cursor < selectable.size() ? selectable[cursor] : rows.size();
+    const size_t first = social_menu::WindowStart(rows.size(), at, kRows);
+    for (size_t i = first; i < rows.size() && i < first + kRows; ++i) {
+      const auto& row = rows[i];
+      std::string label = row.player.gamertag;
+      if (row.section >= 0) {
+        if (Picked(row.player.xuid)) label += "   Selected";
+        else if (!row.player.note.empty()) label += "   " + row.player.note;
+      }
+      social_menu::AddRow(frame.body, label, i == at);
     }
-    std::string line = std::string(Picked(r.player.xuid) ? "[x] " : "[ ] ") + r.player.gamertag;
-    if (!r.player.note.empty()) line += "   " + r.player.note.substr(0, 40);
-    body += (i == at ? std::string(1, kHudHighlight) + "> " : std::string("  ")) + line + "\n";
+    if (rows.empty()) social_menu::AddRow(frame.body, search.empty() ? "No other drivers online" : "No matching drivers");
+    const std::string send = picked.empty() ? "Send invites" :
+        "Send " + std::to_string(picked.size()) + (picked.size() == 1 ? " invite" : " invites");
+    social_menu::AddRow(frame.body, send + "   " + std::to_string(picked.size()) + " / " + std::to_string(kMaxPicks), at == rows.size());
+    if (!selectable.empty()) frame.hints.push_back(social_hints::Browse());
+    if (at < rows.size()) {
+      const bool selected = Picked(rows[at].player.xuid);
+      if (selected || picked.size() < kMaxPicks)
+        frame.hints.push_back({{Button::A}, selected ? "Deselect" : "Select", "Enter"});
+    } else if (!picked.empty()) {
+      frame.hints.push_back({{Button::A}, "Send", "Enter"});
+    }
+    frame.hints.push_back({{Button::Y}, "Find", "A-Z"});
+    if (!picked.empty() && at < rows.size()) frame.hints.push_back({{Button::Start}, "Send", ""});
+    if (selectable.size() > 1) {
+      const char initial = Lower(rows[selectable.front()].player.gamertag).front();
+      if (std::any_of(selectable.begin() + 1, selectable.end(), [&](size_t i) {
+            return Lower(rows[i].player.gamertag).front() != initial;
+          }))
+        frame.hints.push_back({{Button::LB, Button::RB}, "Jump letter", "", SocialHudGesture::Either});
+    }
+    frame.hints.push_back(social_hints::Back());
   }
-  if (first + kRows < rows.size()) body += "  ...\n";
-  const std::string send = "Send invite" + std::string(picked.size() == 1 ? "" : "s") + " (" +
-                           std::to_string(picked.size()) + " of up to " +
-                           std::to_string(kMaxPicks) + ")";
-  body += (at == rows.size() ? std::string(1, kHudHighlight) + "> " : std::string("  ")) + send +
-          "\n";
-  body += "Type to search   Up/Down: move   A or Enter: pick   Start: send   B or Escape: "
-          "cancel";
-  HudShow("Invite to your game", body, 2.5, changed);
+  HudShow(std::move(frame), 2.5, changed, SocialHudOwner::Invite);
 }
 
 void ClosePicker(uint16_t buttons, const std::string& hud) {
   picker = false;
   latched |= buttons;
-  HudWantKeys(false);
-  if (hud.empty()) {
-    HudClear();
-  } else {
-    HudShow("Invite to your game", hud, 3, false);
-  }
+  picker_keyboard.open = false;
+  HudWantKeys(SocialHudOwner::Invite, false);
+  HudClear(SocialHudOwner::Invite);
+  if (!hud.empty()) HudShow("Invite drivers", social_menu::SingleLine(hud), 3, false);
 }
 
 void Move(int delta) {
@@ -291,6 +308,9 @@ bool Activate() {
 // Sends the picked invites (mutex held); returns the HUD line.
 std::string SendPicked() {
   if (picked.empty()) return "No one invited";
+  const auto session = LiveCurrentSession();
+  if (!session || !session->can_invite || !std::equal(picker_session, picker_session + 8, session->info.begin()))
+    return "This lobby is no longer accepting invites";
   std::string names;
   for (uint64_t xuid : picked) {
     std::string tag;
@@ -299,7 +319,7 @@ std::string SendPicked() {
         if (p.xuid == xuid) tag = p.gamertag;
       }
     }
-    LiveSendInvite(xuid, picker_session);
+    LiveSendInvite(xuid, session->info.data());
     REXLOG_INFO("FORZA_LIVE: invite sent to {} ({:016X})", tag, xuid);
     names += (names.empty() ? "" : ", ") + tag;
   }
@@ -307,56 +327,49 @@ std::string SendPicked() {
 }
 
 // The picker's pad and keyboard (mutex held).
-void PickerInput(uint16_t buttons, int left_y, int64_t now) {
-  HudKeys keys = HudTakeKeys();
-  key_frames = keys.key_frames;
+void PickerInput(uint16_t buttons, int left_x, int left_y, int64_t now, bool drawn) {
+  HudKeys keys = HudTakeKeys(SocialHudOwner::Invite);
+  uint16_t pressed = 0;
+  if (drawn) {
+    pressed = picker_pad.Poll(buttons, left_x, left_y, keys.key_frames);
+  } else {
+    picker_pad.Reset();
+    keys = {.typed = std::move(keys.typed), .backspace = keys.backspace};
+  }
   bool send = false, cancel = false;
-  if (!keys.typed.empty() || keys.backspace) {
-    search += keys.typed;
-    for (int i = 0; i < keys.backspace && !search.empty(); ++i) {
-      // Drop one UTF-8 character.
-      size_t end = search.size() - 1;
-      while (end > 0 && (uint8_t(search[end]) & 0xC0) == 0x80) --end;
-      search.erase(end);
-    }
-    if (search.size() > 15 * 3) search.resize(15 * 3);
+  const auto old_search = search;
+  search += keys.typed;
+  for (int i = 0; i < keys.backspace; ++i) PopUtf8(search);
+  social_menu::LimitBytes(search, 15 * 3);
+  if (keys.up) pressed |= pad::kUp;
+  if (keys.down) pressed |= pad::kDown;
+  if (keys.left) pressed |= pad::kLeft;
+  if (keys.right) pressed |= pad::kRight;
+  if (pressed || keys.enter || keys.escape || !keys.typed.empty() || keys.backspace) {
+    picker_idle = now + kPickerIdleMs;
+    picker_dirty = true;
+  }
+  const bool choosing = !picker_keyboard.open && !(pressed & pad::kY);
+  if (picker_keyboard.open) {
+    if (keys.enter) pressed |= pad::kStart;
+    if (keys.escape) pressed |= pad::kB;
+    picker_keyboard.Press(pressed, search, 15 * 3);
+  } else if (pressed & pad::kY) {
+    picker_keyboard.Open();
+  }
+  if (old_search != search) {
     cursor = 0;
     Filter();
   }
-  if (keys.up) Move(-1);
-  if (keys.down) Move(1);
-  if (keys.enter) send = Activate();
-  if (keys.escape) cancel = true;
-  if (keys.typed.size() || keys.backspace || keys.up || keys.down || keys.enter || keys.escape) {
-    picker_idle = now + kPickerIdleMs;
+  if (choosing && old_search == search) {
+    if (pressed & kUp) Move(-1);
+    if (pressed & kDown) Move(1);
+    if (pressed & kLB) Jump(-1);
+    if (pressed & kRB) Jump(1);
+    cancel = (pressed & kB) || keys.escape;
+    if (!cancel && ((pressed & kA) || keys.enter)) send = Activate();
+    if (!cancel && (pressed & kStart)) send = true;
   }
-
-  // The pad: a button counts when released with no keyboard key down since it was pressed.
-  const uint16_t pressed = buttons & ~picker_prev;
-  if (pressed && !pad_down) pad_key_frames = key_frames;
-  pad_down |= pressed;
-  picker_prev = buttons;
-  if (!buttons && pad_down) {
-    const uint16_t done = pad_down;
-    pad_down = 0;
-    if (key_frames == pad_key_frames) {
-      picker_idle = now + kPickerIdleMs;
-      if (done & kUp) Move(-1);
-      if (done & kDown) Move(1);
-      if (done & kLB) Jump(-1);
-      if (done & kRB) Jump(1);
-      if (done & kA) send |= Activate();
-      if (done & kStart) send = true;
-      if (done & kB) cancel = true;
-    }
-  }
-  const int dir = left_y > kStickThreshold ? -1 : left_y < -kStickThreshold ? 1 : 0;
-  if (dir && !stick_dir) stick_key_frames = key_frames;
-  if (!dir && stick_dir && key_frames == stick_key_frames) {
-    Move(stick_dir);
-    picker_idle = now + kPickerIdleMs;
-  }
-  stick_dir = dir;
 
   if (send) {
     const std::string hud = SendPicked();
@@ -375,6 +388,7 @@ void PickerInput(uint16_t buttons, int left_y, int64_t now) {
 }  // namespace
 
 void LiveOpenInvitePicker(const uint8_t* session_info, const char* from) {
+  if (!HudReady()) return;
   std::vector<Section> found;
   if (Section f = FriendSection(); !f.players.empty()) found.push_back(std::move(f));
   found.push_back(OnlineSection());
@@ -383,7 +397,7 @@ void LiveOpenInvitePicker(const uint8_t* session_info, const char* from) {
     return;
   }
   std::lock_guard<std::mutex> lock(mutex);
-  if (picker) return;
+  if (picker || !LiveConnectionEnabled()) return;
   if (prompt) {
     REXLOG_INFO("FORZA_LIVE: {}: answer the invite first", from);
     return;
@@ -397,18 +411,18 @@ void LiveOpenInvitePicker(const uint8_t* session_info, const char* from) {
   search.clear();
   picked.clear();
   cursor = 0;
-  picker_prev = 0xFFFF;  // what is held now (the press that opened it) is not a press
-  pad_down = 0;
-  stick_dir = 0;
+  picker_pad.Reset();
+  picker_keyboard.open = false;
   picker_idle = NowMs() + kPickerIdleMs;
   Filter();
-  HudWantKeys(true);
-  HudTakeKeys();
+  HudWantKeys(SocialHudOwner::Invite, true);
+  HudTakeKeys(SocialHudOwner::Invite);
   ShowPicker(NowMs());
 }
 
 // The network thread: an invite arrived (net.cpp).
 void LiveInviteReceived(const LiveInvite& invite) {
+  if (!HudReady()) return;
   if (!LiveSignin() || !REXCVAR_GET(live_accept_invites)) {
     REXLOG_INFO("FORZA_LIVE: {} invited you (ignored: live_accept_invites is off)", invite.inviter);
     return;
@@ -435,8 +449,8 @@ void LiveInviteReceived(const LiveInvite& invite) {
   prompt_deadline = now + kPromptMs;
   if (fresh) {
     both_since = 0;
-    HudWantKeys(true);
-    HudTakeKeys();
+    HudWantKeys(SocialHudOwner::Invite, true);
+    prompt_key_frames = HudTakeKeys(SocialHudOwner::Invite).key_frames;
   }
   ShowPrompt(now, true);
 }
@@ -461,10 +475,11 @@ static std::optional<LiveFriend> JoinTarget(uint64_t xuid) {
 }
 
 bool LiveRequestJoin(uint64_t xuid) {
+  if (!HudReady()) return false;
   const auto player = JoinTarget(xuid);
   if (!player) return false;
   std::lock_guard lock(mutex);
-  if (picker || prompt) return false;
+  if (picker || prompt || !LiveConnectionEnabled()) return false;
   prompt_invite = {};
   prompt_invite.inviter_xuid = xuid;
   prompt_invite.inviter = player->gamertag;
@@ -472,11 +487,21 @@ bool LiveRequestJoin(uint64_t xuid) {
   presence_join = prompt = true;
   both_since = 0;
   prompt_deadline = NowMs() + kPromptMs;
-  HudWantKeys(true);
-  HudTakeKeys();
+  HudWantKeys(SocialHudOwner::Invite, true);
+  prompt_key_frames = HudTakeKeys(SocialHudOwner::Invite).key_frames;
   ShowPrompt(NowMs(), true);
   REXLOG_INFO("FORZA_LIVE: explicit join request for {}", player->gamertag);
   return true;
+}
+
+void LiveResetInviteConnection() {
+  std::lock_guard lock(mutex);
+  if (picker || prompt) {
+    picker = prompt = picker_keyboard.open = false;
+    HudWantKeys(SocialHudOwner::Invite, false);
+    HudClear(SocialHudOwner::Invite);
+  }
+  accepted = {};
 }
 
 bool LiveInviteBusy() {
@@ -486,7 +511,7 @@ bool LiveInviteBusy() {
 
 bool LiveTakeInvite(LiveInvite& out) {
   std::lock_guard<std::mutex> lock(mutex);
-  if (!accepted.inviter_xuid || NowMs() - accepted_at > kAcceptedMs) return false;
+  if (!LiveConnectionEnabled() || !accepted.inviter_xuid || NowMs() - accepted_at > kAcceptedMs) return false;
   out = accepted;
   accepted = {};
   return true;
@@ -494,7 +519,7 @@ bool LiveTakeInvite(LiveInvite& out) {
 
 // Player 1's pad, every XamInputGetState (input_autopress.cpp): returns the buttons to hide
 // from the game; `block_all`: hide everything (sticks and triggers too).
-uint16_t LiveInvitePad(uint16_t buttons, int left_y, bool& block_all) {
+uint16_t LiveInvitePad(uint16_t buttons, int left_x, int left_y, bool& block_all) {
   block_all = false;
   bool notify = false;
   uint16_t hide;
@@ -505,9 +530,28 @@ uint16_t LiveInvitePad(uint16_t buttons, int left_y, bool& block_all) {
   {
     std::lock_guard<std::mutex> lock(mutex);
     latched &= buttons;
+    if (!LiveConnectionEnabled()) {
+      if (prompt) ClosePrompt(buttons, "offline", "Disconnected");
+      if (picker) ClosePicker(buttons, {});
+      accepted = {};
+      return latched;
+    }
+    if ((picker || prompt) && !HudReady()) {
+      if (picker) ClosePicker(buttons, {});
+      if (prompt) ClosePrompt(buttons, "screen unavailable", "Invite closed");
+      return latched;
+    }
     const int64_t now = NowMs();
+    const auto display = (picker || prompt) ? NativeSocialHudDisplayState(SocialHudOwner::Invite)
+                                             : SocialHudDisplay::Waiting;
+    if (display == SocialHudDisplay::Failed) {
+      if (picker) ClosePicker(buttons, {});
+      if (prompt) ClosePrompt(buttons, "render failed", "Invite closed");
+      return latched;
+    }
+    const bool drawn = display == SocialHudDisplay::Drawn;
     if (picker) {
-      PickerInput(buttons, left_y, now);
+      PickerInput(buttons, left_x, left_y, now, drawn);
       block_all = true;
       return 0xFFFF;
     }
@@ -517,16 +561,20 @@ uint16_t LiveInvitePad(uint16_t buttons, int left_y, bool& block_all) {
       else std::copy_n(target->session, sizeof(prompt_invite.session), prompt_invite.session);
     }
     if (prompt) {
-      const HudKeys keys = HudTakeKeys();
-      const bool both = (buttons & (kBack | kA)) == (kBack | kA);
+      const HudKeys keys = HudTakeKeys(SocialHudOwner::Invite);
+      const bool pad_only = prompt_key_frames == keys.key_frames && !keys.enter && !keys.escape;
+      prompt_key_frames = keys.key_frames;
+      const bool both = drawn && (buttons & (kBack | kA)) == (kBack | kA);
       if (!both) both_since = 0;
       if (both && !both_since) both_since = now;
-      if (keys.enter || (both_since && now - both_since >= kHoldMs)) {
+      if (drawn && (keys.enter || (both_since && now - both_since >= kHoldMs))) {
+        if (pad_only) RecordSocialGamepadInput();
         accepted = prompt_invite;
         accepted_at = now;
         notify = true;
         ClosePrompt(buttons, "joining", "Joining " + prompt_invite.inviter + "'s game...");
-      } else if (keys.escape || (buttons & (kBack | kB)) == (kBack | kB)) {
+      } else if (drawn && (keys.escape || (buttons & (kBack | kB)) == (kBack | kB))) {
+        if (pad_only) RecordSocialGamepadInput();
         if (!presence_join) muted[prompt_invite.inviter_xuid] = now + kMuteMs;
         ClosePrompt(buttons, "ignored", presence_join ? "Join cancelled" : "Invite from " + prompt_invite.inviter + " ignored");
       } else if (now >= prompt_deadline) {

@@ -49,6 +49,7 @@
 #include "gamertag_text.h"
 #include "identity.h"
 #include "live.h"
+#include "live_connection.h"
 #include "../platform/discord_presence.h"
 
 #include <rex/cvar.h>
@@ -277,6 +278,7 @@ struct HostedSession {
   uint32_t flags;
   uint32_t max_public, max_private;     // slots
   uint32_t filled_public, filled_private;
+  bool started = false;
   uint64_t order;                       // creation order: the newest presence session wins
   uint32_t playlist = 0;                // a joined matchmaking session's (what we searched,
                                         // then the game type the game sets)
@@ -284,6 +286,12 @@ struct HostedSession {
                                         // game's own once it made us the host)
   std::vector<uint64_t> members;
 };
+std::mutex connection_commands;
+forza::live_connection::PlayerConnection& PlayerConnection() {
+  static forza::live_connection::PlayerConnection connection(
+      !forza::LiveMode() && !forza::LiveJoinServerSpec().empty());
+  return connection;
+}
 std::mutex sessions_mutex;
 std::unordered_map<uint32_t, HostedSession> hosted_sessions;  // by session object
 std::unordered_map<uint64_t, std::vector<uint8_t>> qos_data;  // XNetQosListen data by key id
@@ -306,6 +314,7 @@ uint64_t CurrentInteractiveSessionIdLocked() {
   return best?SessionId(best->info):0;
 }
 
+void ResetConnectionQueries();
 void PublishMatchLocked();    // Matchmaking, below
 void PublishStandbyLocked();  // the same, for a session we joined
 uint32_t SearchedPlaylistLocked();
@@ -380,6 +389,7 @@ void XSessionCreate(uint8_t* base, uint32_t buffer) {
                 SessionId(g.info), flags, g.max_public, g.max_private);
     g.qos = FoundQos(SessionId(g.info));
     std::lock_guard<std::mutex> lock(sessions_mutex);
+    if (!PlayerConnection().Enabled()) return;
     std::memcpy(joined_session, g.info, kSessionInfoSize);
     g.order = ++session_order;
     g.playlist = SearchedPlaylistLocked();
@@ -402,6 +412,7 @@ void XSessionCreate(uint8_t* base, uint32_t buffer) {
   REXLOG_INFO("FORZA_LIVE: hosting session {:016X} (flags {:08X}, {} public + {} private slots)",
               SessionId(s.info), flags, s.max_public, s.max_private);
   std::lock_guard<std::mutex> lock(sessions_mutex);
+  if (!PlayerConnection().Enabled()) return;
   s.order = ++session_order;
   hosted_sessions[object] = s;
   PublishPresenceLocked();
@@ -430,16 +441,30 @@ void XSessionDelete(uint8_t* base, uint32_t buffer) {
 void XSessionModify(uint8_t* base, uint32_t buffer) {
   constexpr uint32_t kModifiers = 0xF00;
   std::lock_guard<std::mutex> lock(sessions_mutex);
-  auto it = hosted_sessions.find(Load32(GuestPtr(base, buffer)));
-  if (it == hosted_sessions.end()) return;
-  it->second.flags = (it->second.flags & ~kModifiers) | (Load32(GuestPtr(base, buffer + 4)) & kModifiers);
-  it->second.max_public = Load32(GuestPtr(base, buffer + 8));
-  it->second.max_private = Load32(GuestPtr(base, buffer + 12));
+  const uint32_t object = Load32(GuestPtr(base, buffer));
+  const auto host = hosted_sessions.find(object);
+  const auto guest = guest_sessions.find(object);
+  if (host == hosted_sessions.end() && guest == guest_sessions.end()) return;
+  const bool hosted = host != hosted_sessions.end();
+  auto& session = hosted ? host->second : guest->second;
+  session.flags = (session.flags & ~kModifiers) | (Load32(GuestPtr(base, buffer + 4)) & kModifiers);
+  session.max_public = Load32(GuestPtr(base, buffer + 8));
+  session.max_private = Load32(GuestPtr(base, buffer + 12));
   REXLOG_INFO("FORZA_LIVE: session {:016X} modified: flags {:08X}, {} public + {} private slots",
-              SessionId(it->second.info), it->second.flags, it->second.max_public,
-              it->second.max_private);
+              SessionId(session.info), session.flags, session.max_public, session.max_private);
+  if (!hosted) {
+    PublishStandbyLocked();
+    return;
+  }
   PublishPresenceLocked();
   PublishMatchLocked();
+}
+
+void SetSessionStarted(uint32_t object, bool started) {
+  std::lock_guard lock(sessions_mutex);
+  for (auto* sessions : {&hosted_sessions, &guest_sessions}) {
+    if (const auto it = sessions->find(object); it != sessions->end()) it->second.started = started;
+  }
 }
 
 // XSessionJoin{Local,Remote} (0xB0012) / Leave (0xB0013) {session object, user count,
@@ -590,6 +615,64 @@ std::vector<uint64_t> forza::LiveSessionIds() {
   return ids;
 }
 
+bool forza::LiveDisconnectedByPlayer() { return PlayerConnection().Disconnected(); }
+
+bool forza::LiveCanDisconnect() { return PlayerConnection().CanDisconnect(!LiveJoinServerSpec().empty()); }
+bool forza::LiveCanReconnect() { return PlayerConnection().CanReconnect(!LiveJoinServerSpec().empty()); }
+bool forza::LiveReconnecting() { return PlayerConnection().Connecting(); }
+bool forza::LiveStartedByPlayer() { return PlayerConnection().Started(); }
+bool forza::LiveConnectionEnabled() { return PlayerConnection().Enabled(); }
+bool forza::LiveReconnectPending(uint64_t attempt) { return PlayerConnection().Pending(attempt); }
+
+bool forza::LiveReconnect() {
+  std::lock_guard lock(connection_commands);
+  const auto attempt = PlayerConnection().Reconnect(!LiveJoinServerSpec().empty());
+  if (!attempt) return false;
+  LiveStartTransport(attempt);
+  return true;
+}
+
+void forza::LiveReconnectWelcomed(uint64_t attempt) {
+  if (!PlayerConnection().Complete(attempt, true)) return;
+  if (LiveSignin()) {
+    if (auto* kernel = REX_KERNEL_STATE()) kernel->BroadcastNotification(0x0000000A, 1);
+  }
+  REXLOG_INFO("FORZA_LIVE: in-game connection established");
+}
+
+void forza::LiveReconnectFailed(uint64_t attempt) {
+  std::lock_guard lock(connection_commands);
+  if (!PlayerConnection().Complete(attempt, false)) return;
+  LiveStopTransport();
+  REXLOG_WARN("FORZA_LIVE: in-game connection attempt ended; staying in solo");
+}
+
+bool forza::LiveDisconnect() {
+  std::lock_guard command(connection_commands);
+  const bool signed_in = LiveSignin();
+  {
+    std::lock_guard<std::mutex> lock(sessions_mutex);
+    if (!PlayerConnection().Disconnect(!LiveJoinServerSpec().empty(), CurrentInteractiveSessionIdLocked() != 0))
+      return false;
+    hosted_sessions.clear();
+    guest_sessions.clear();
+    qos_data.clear();
+    std::memset(joined_session, 0, sizeof(joined_session));
+    local_car_session = 0;
+    UpdateDiscordPartyLocked();
+  }
+  LiveStopTransport();
+  ResetConnectionQueries();
+  LiveResetFriendsConnection();
+  LiveResetInviteConnection();
+  if (signed_in) {
+    if (auto* kernel = REX_KERNEL_STATE())
+      kernel->BroadcastNotification(0x0000000A, 1);  // XN_SYS_SIGNINCHANGED, player one
+  }
+  REXLOG_INFO("FORZA_LIVE: player disconnected; now in solo");
+  return true;
+}
+
 std::optional<forza::LiveSessionView> forza::LiveCurrentSession() {
   std::lock_guard<std::mutex> lock(sessions_mutex);
   const HostedSession* best = nullptr;
@@ -607,6 +690,8 @@ std::optional<forza::LiveSessionView> forza::LiveCurrentSession() {
   view.id = SessionId(best->info);
   view.flags = best->flags;
   view.hosted = host;
+  view.can_invite = social_presence::CanInvite(best->flags, view.id, best->started,
+      best->max_public, best->max_private, best->filled_public, best->filled_private);
   view.players = best->members.empty() ? best->filled_public + best->filled_private
                                       : uint32_t(best->members.size());
   view.capacity = best->max_public + best->max_private;
@@ -626,23 +711,12 @@ void forza::LiveSetCarDetails(const social_presence::Car& car) {
 
 namespace {
 
-// The session a friend we invite should join: the newest joinable session we host, else
-// the one we joined. False when there is none.
+// Both stock Guide entries and native Social target the current interactive XSession.
 bool InviteSession(uint8_t* out) {
-  std::lock_guard<std::mutex> lock(sessions_mutex);
-  const HostedSession* best = nullptr;
-  for (const auto& [object, s] : hosted_sessions) {
-    if ((s.flags & kSessionUsesPresence) && (!best || s.order > best->order)) best = &s;
-  }
-  if (best) {
-    std::memcpy(out, best->info, kSessionInfoSize);
-    return true;
-  }
-  std::memcpy(out, joined_session, kSessionInfoSize);
-  for (size_t i = 0; i < 8; ++i) {
-    if (out[i]) return true;
-  }
-  return false;
+  const auto session = forza::LiveCurrentSession();
+  if (!session || !session->can_invite) return false;
+  std::copy(session->info.begin(), session->info.end(), out);
+  return true;
 }
 
 // XInviteSend (0xFC/0x50002): an XLIVEBASE_ASYNC_MESSAGE whose marshalled request is
@@ -1048,6 +1122,30 @@ std::condition_variable stats_answered;
 uint32_t stats_request = 0, stats_answer = 0;
 std::vector<StatsView> stats_views;  // of the last answer
 
+void ResetConnectionQueries() {
+  {
+    std::lock_guard lock(sessions_mutex);
+    match_published = standby_published = standby_game_host = false;
+    match_playlist = 0;
+    match_playlist_now = 0;
+  }
+  {
+    std::lock_guard lock(match_mutex);
+    match_results.clear();
+    match_partial.clear();
+    found_qos.clear();
+    match_partial_request = 0;
+    match_answer = match_request;
+    match_answered.notify_all();
+  }
+  {
+    std::lock_guard lock(stats_mutex);
+    stats_views.clear();
+    stats_answer = stats_request;
+    stats_answered.notify_all();
+  }
+}
+
 uint64_t Load64(const uint8_t* p) { return uint64_t(Load32(p)) << 32 | Load32(p + 4); }
 void Put32(std::vector<uint8_t>& out, uint32_t v) {
   for (int i = 3; i >= 0; --i) out.push_back(uint8_t(v >> (8 * i)));
@@ -1292,6 +1390,10 @@ uint32_t Handle(uint8_t* base, uint32_t app, uint32_t message, uint32_t arg1, ui
         break;
       case 0x000B0011:
         XSessionDelete(base, arg1);
+        break;
+      case 0x000B0014:  // XSessionStart
+      case 0x000B0015:  // XSessionEnd
+        SetSessionStarted(Load32(GuestPtr(base, arg1)), message == 0x000B0014);
         break;
       case 0x000B0018:
         XSessionModify(base, arg1);

@@ -35,9 +35,10 @@ std::vector<Entry> RequiredEntries() {
   add("native_menu_header");
   add("native_menu_map");
   for (unsigned i = 0; i < 6; ++i) add("native_menu_tile_" + std::to_string(i));
-  for (unsigned i = 0; i < 4; ++i) add("native_menu_tab_" + std::to_string(i));
+  for (unsigned i = 0; i < 6; ++i) add("native_menu_tab_" + std::to_string(i));
   for (const char* name : {"change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection"})
     entries.push_back({std::string("ui/textures/ui4/native_menu/")+name+".xds"});
+  entries.push_back({"ui/textures/ui4/native_menu/panel_solid.xds"});
   return entries;
 }
 
@@ -133,7 +134,8 @@ class Fixture {
 void Run(std::string_view name) {
   Fixture fixture;
   auto entries = RequiredEntries();
-  if (entries.size() != 46) throw std::runtime_error("Expected twelve complete triplets and ten attributed icons");
+  if (entries.size() != 14 * 3 + 10 + 1)
+    throw std::runtime_error("Expected fourteen scene triplets, ten attributed icons and one solid panel texture");
   if (name == "complete") {
     fixture.Check(Zip(entries).bytes, true, name);
   } else if (name == "missing_each") {

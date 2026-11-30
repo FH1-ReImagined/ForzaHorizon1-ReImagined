@@ -32,9 +32,13 @@
 // Before the server sends a list (an older server), everyone in the room stays a friend.
 
 #include "../platform/hud_overlay.h"
+#include "../platform/native_social_hud.h"
+#include "../platform/social_menu_text.h"
 #include "gamertag_text.h"
 #include "identity.h"
 #include "live.h"
+#include "live_friend_directory.h"
+#include "../platform/auto_pause.h"
 #include "live_osk.h"
 
 #include <rex/cvar.h>
@@ -70,12 +74,11 @@ constexpr uint8_t kList = 1, kSearch = 2, kRequest = 3, kAccept = 4, kDecline = 
                   kBlock = 7, kUnblock = 8;
 constexpr uint8_t kRList = 16, kRSame = 17, kRResults = 18, kRNotice = 19;
 constexpr uint32_t kOnline = 0x1, kPlaying = 0x2;
-constexpr int64_t kHoldMs = 500;        // the left stick press held this long opens the screen
 constexpr int64_t kIdleMs = 120000;     // the screen closes after this without input
 constexpr int64_t kNoticeMs = 6000;     // a notification shows this long
 constexpr int64_t kStatusMs = 5000;     // a server message on the screen
 constexpr int64_t kSearchDelayMs = 300; // typing pauses this long before a server search
-constexpr size_t kRows = 8;
+constexpr size_t kRows = 5;
 constexpr size_t kMaxSearch = 15 * 3;
 // Chat (server/forza_live/social/chat.py).
 constexpr uint8_t kChatSessions = 1, kChatSay = 2, kChatMute = 3, kChatClub = 4, kChatContent = 5;
@@ -85,7 +88,7 @@ constexpr uint8_t kToSession = 1, kToWorld = 2, kToDirect = 3, kToClub = 4;
 constexpr int64_t kClubSyncMs = 10000;  // the club tag is asked for this often
 constexpr size_t kMaxMessage = 200;
 constexpr size_t kChatLog = 50;
-constexpr size_t kChatRowsShown = 7;
+constexpr size_t kChatRowsShown = 3;
 constexpr int64_t kChatToastMs = 6000;
 
 int64_t NowMs() {
@@ -121,11 +124,11 @@ bool ReadText(const uint8_t* p, size_t n, size_t& pos, std::string& out) {
   return true;
 }
 
-void SendOp(uint8_t op, uint64_t xuid, const std::string& name = {}, bool with_name = false) {
+bool SendOp(uint8_t op, uint64_t xuid, const std::string& name = {}, bool with_name = false) {
   std::vector<uint8_t> body{op};
   Put64(body, xuid);
   if (with_name) PutText(body, name);
-  LiveSendFriend(body);
+  return LiveSendFriend(body);
 }
 
 struct Result {
@@ -143,10 +146,19 @@ uint16_t parts_seen = 0;
 uint32_t parts_version = 0;
 std::atomic<int64_t> next_list{0};
 // --- search results ---
-uint16_t search_request = 0;
+// The HUD and native pause may both search. Even and odd IDs keep their
+// responses independent, including after either 16-bit sequence wraps.
+uint16_t search_request = 1, directory_request = 0;
+native_friends::Search directory_search;
+int64_t directory_search_deadline = 0;
+std::vector<Result> directory_results;
 std::vector<Result> results;
 // --- notifications ---
-std::deque<std::string> notices;
+struct Notice {
+  std::string text;
+  bool friend_request = false;
+};
+std::deque<Notice> notices;
 int64_t notice_until = 0;
 std::deque<std::string> online_notices;  // LiveOnlineNotice: the server refused us
 // --- chat ---
@@ -156,6 +168,7 @@ struct ChatLine {
   bool mine = false;
 };
 std::deque<ChatLine> chat_log;
+social_menu::Inbox inbox;
 size_t unread = 0;
 bool chat_toast = false;  // a message to pop up
 std::unordered_set<uint64_t> muted;
@@ -167,8 +180,8 @@ int64_t next_content = 0;  // the content manifest (op 5, #567): at sign-in and 
 
 // --- the screen (game thread) ---
 enum Tab { kFriends, kRequests, kAdd, kBlocked, kChat, kTabs };
-enum Action { kDoAccept, kDoDecline, kDoRemove, kDoBlock, kDoUnblock, kDoRequest, kDoCancel,
-              kDoMute, kDoUnmute, kDoMessage, kDoBack, kDoJoin };
+using Action = native_friends::Command;
+using enum native_friends::Command;
 struct Row {
   int kind = 1;  // 0 the search line, 1 a player, 2 "send a request to <search>"
   uint64_t xuid = 0;
@@ -201,6 +214,8 @@ bool dirty = true;
 PadReader reader;
 uint16_t latched = 0;  // buttons hidden from the game until released
 int64_t ls_since = 0;
+std::optional<LiveFriendsPage> pause_shortcut;
+int64_t pause_deadline = 0, start_until = 0;
 
 const LiveRelation* FindLocked(uint64_t xuid) {
   for (const auto& r : relations) {
@@ -225,7 +240,7 @@ std::string RelNote(LiveRelationKind kind) {
 }
 
 // The rows of the current tab (mutex held).
-std::vector<Row> RowsLocked() {
+std::vector<Row> RowsLocked(Tab list, bool directory = false) {
   std::vector<Row> rows;
   const auto roster = LiveRoster();
   auto in_room = [&](uint64_t xuid) {
@@ -234,7 +249,7 @@ std::vector<Row> RowsLocked() {
     }
     return static_cast<const LiveFriend*>(nullptr);
   };
-  switch (tab) {
+  switch (list) {
     case kFriends:
       for (const auto& r : relations) {
         if (r.kind != LiveRelationKind::kFriend) continue;
@@ -244,6 +259,13 @@ std::vector<Row> RowsLocked() {
         if (r.state && !line.empty()) note += ": " + line.substr(0, 40);
         rows.push_back({1, r.xuid, r.gamertag, note, r.kind, true});
       }
+      if (directory && !active) {
+        for (const auto& f : roster)
+          rows.push_back({1, f.xuid, f.gamertag, f.status.empty() ? "online" : "online: " + f.status, {}, false});
+      }
+      if (directory) std::stable_partition(rows.begin(), rows.end(), [](const auto& row) {
+        return row.note != "offline";
+      });
       break;
     case kRequests:
       for (const auto& r : relations) {
@@ -264,7 +286,7 @@ std::vector<Row> RowsLocked() {
       break;
     default: {
       rows.push_back({0, 0, "", "", {}, false});
-      const std::string needle = Lower(search);
+      const std::string needle = Lower(directory ? directory_search.query : search);
       std::unordered_set<uint64_t> seen{IdentityXuid()};
       bool exact = false;
       auto add = [&](uint64_t xuid, const std::string& tag, bool online) {
@@ -286,8 +308,8 @@ std::vector<Row> RowsLocked() {
       });
       for (const LiveFriend* f : online) add(f->xuid, f->gamertag, true);
       if (!needle.empty()) {
-        for (const auto& r : results) add(r.xuid, r.gamertag, r.online);
-        if (!exact) rows.push_back({2, 0, search, "", {}, false});
+        for (const auto& r : (directory ? directory_results : results)) add(r.xuid, r.gamertag, r.online);
+        if (!directory && !exact) rows.push_back({2, 0, search, "", {}, false});
       }
       break;
     }
@@ -328,30 +350,47 @@ std::vector<ChatTarget> ChatTargetsLocked() {
   return out;
 }
 
-// Where the Chat tab sends, after the list of online friends or our club changed (mutex held).
-void FixChatTargetLocked() {
-  if (chat_to == kToClub && club_tag.empty()) chat_to = kToSession;
-  if (chat_to != kToDirect) return;
-  for (const auto* r : ChatFriendsLocked()) {
-    if (r->xuid == chat_friend) return;
-  }
-  chat_to = kToSession;
+bool ChatTargetAvailableLocked() {
+  if (chat_to == kToClub) return !club_tag.empty();
+  if (chat_to != kToDirect) return true;
+  for (const auto* r : ChatFriendsLocked()) if (r->xuid == chat_friend) return true;
+  return false;
 }
 
 std::string ChatTargetLocked() {
   if (chat_to == kToSession) return "Session";
   if (chat_to == kToWorld) return "Horizon World";
-  if (chat_to == kToClub) return "Club " + club_tag;
+  if (chat_to == kToClub) return club_tag.empty() ? "Car club" : "Club " + club_tag;
   return chat_friend_name + " (direct)";
 }
 
-std::string ChatLineText(const ChatLine& l) {
-  if (l.channel == kToDirect) {
-    return l.mine ? "[to " + l.to + "] You: " + l.text : "[direct] " + l.from + ": " + l.text;
+std::string ChatAuthor(const ChatLine& line) {
+  if (line.channel == 0) return "Forza Live";
+  if (line.channel == kToDirect) return (line.mine ? "To " + line.to : "From " + line.from);
+  return line.mine ? "You" : line.from;
+}
+
+const char* ChatChannelLabel(uint8_t channel) {
+  switch (channel) {
+    case kToSession: return "Session";
+    case kToWorld: return "World";
+    case kToClub: return "Club";
+    default: return "";
   }
-  if (l.channel == 0) return "* " + l.text;
-  const char* where = l.channel == kToSession ? "Session" : l.channel == kToWorld ? "World" : "Club";
-  return std::string("[") + where + "] " + (l.mine ? "You" : l.from) + ": " + l.text;
+}
+
+std::string ChatLineText(const ChatLine& line) {
+  std::string prefix = ChatChannelLabel(line.channel);
+  if (!prefix.empty()) prefix += "  ";
+  return social_menu::SingleLine(prefix + ChatAuthor(line) + "  " + line.text);
+}
+
+void AppendChatLine(ChatLine line) {
+  chat_log.push_back(std::move(line));
+  if (chat_log.size() > kChatLog) {
+    chat_log.pop_front();
+    inbox.ExpireOldest();
+  }
 }
 
 void ChatMoveLocked(int delta) {
@@ -378,6 +417,12 @@ void ChatSendLocked() {
     chat_text.clear();
     return;
   }
+  if (!ChatTargetAvailableLocked()) {
+    status = "Choose an available recipient";
+    status_until = NowMs() + kStatusMs;
+    dirty = true;
+    return;
+  }
   const uint8_t channel = chat_to;
   std::vector<uint8_t> body{kChatSay, channel};
   Put64(body, channel == kToDirect ? chat_friend : 0);
@@ -385,133 +430,188 @@ void ChatSendLocked() {
   body.push_back(uint8_t(n >> 8));
   body.push_back(uint8_t(n));
   body.insert(body.end(), chat_text.begin(), chat_text.begin() + n);
-  LiveSendChat(body);
+  if (!LiveSendChat(body)) {
+    status = "Message could not be sent";
+    status_until = NowMs() + kStatusMs;
+    dirty = true;
+    return;
+  }
   REXLOG_INFO("FORZA_LIVE: chat: to {}: {}", ChatTargetLocked(), chat_text);
   ChatLine line{channel, "", channel == kToDirect ? chat_friend_name : "", chat_text, true};
-  chat_log.push_back(std::move(line));
-  if (chat_log.size() > kChatLog) chat_log.pop_front();
+  AppendChatLine(std::move(line));
   chat_text.clear();
   dirty = true;
 }
 
+void ShowChatLocked(SocialHudFrame& frame) {
+  using social_menu::AddRow;
+  using Button = SocialHudButton;
+  using View = social_menu::Inbox::View;
+  unread = 0;
+  if (inbox.view == View::Message && inbox.selected < chat_log.size()) {
+    const auto& line = chat_log[inbox.selected];
+    frame.title = social_menu::SingleLine(ChatAuthor(line));
+    const auto lines = social_menu::MessageLines(line.text);
+    const size_t start = std::min(inbox.message_line, lines.size());
+    for (size_t i = start; i < lines.size() && i < start + kRows; ++i) AddRow(frame.body, lines[i]);
+    if (lines.size() > kRows) frame.hints.push_back({{Button::DPadUpDown}, "Scroll", "Up/Down"});
+    frame.hints.push_back({{Button::B}, "Inbox", "Esc"});
+    return;
+  }
+  if (inbox.view == View::History) {
+    frame.title = "Chat inbox";
+    if (chat_log.empty()) AddRow(frame.body, "No messages yet");
+    else {
+      const size_t first = social_menu::WindowStart(chat_log.size(), inbox.selected, kRows);
+      for (size_t i = first; i < chat_log.size() && i < first + kRows; ++i) {
+        const auto& line = chat_log[i];
+        AddRow(frame.body, ChatLineText(line), inbox.selected == i);
+        frame.rows.push_back({i - first, social_menu::SingleLine(ChatAuthor(line)),
+                              social_menu::SingleLine(line.text), SocialHudRowKind::Message,
+                              ChatChannelLabel(line.channel)});
+      }
+    }
+    if (chat_log.size() > 1) frame.hints.push_back(social_hints::Browse());
+    if (!chat_log.empty()) frame.hints.push_back({{Button::A}, "Read", "Enter"});
+    frame.hints.push_back(social_hints::Back());
+    return;
+  }
+  frame.title = "Horizon Chat";
+  const bool can_send = chat_text.find_first_not_of(' ') != std::string::npos && ChatTargetAvailableLocked();
+  AddRow(frame.body, "To " + ChatTargetLocked() + (ChatTargetAvailableLocked() ? "" : "   Unavailable"));
+  if (osk.open) {
+    frame.keyboard = osk.View(chat_text);
+    frame.hints = social_hints::Editor(!chat_text.empty(), can_send);
+    return;
+  }
+  if (social_pause_host.load()) {
+    auto& composer=frame.composer.emplace();
+    composer.recipient=ChatTargetLocked()+(ChatTargetAvailableLocked() ? "" : " · Unavailable");
+    composer.draft=social_menu::SingleLine(chat_text);
+    const size_t first=chat_log.size()>kChatRowsShown ? chat_log.size()-kChatRowsShown : 0;
+    for (size_t i=first;i<chat_log.size();++i) {
+      const auto& line=chat_log[i];
+      composer.recent.push_back({i-first,social_menu::SingleLine(ChatAuthor(line)),
+          social_menu::SingleLine(line.text),SocialHudRowKind::Message,ChatChannelLabel(line.channel)});
+    }
+  }
+  if (chat_log.empty()) AddRow(frame.body, "No messages yet");
+  const size_t first = chat_log.size() > kChatRowsShown ? chat_log.size() - kChatRowsShown : 0;
+  for (size_t i = first; i < chat_log.size(); ++i) AddRow(frame.body, ChatLineText(chat_log[i]));
+  AddRow(frame.body, chat_text.empty() ? "Write a message" : chat_text, true);
+  frame.hints = {{{Button::DPadUpDown}, "Recipient", "Up/Down"},
+                 {{Button::A}, "Write", "A-Z"},
+                 {{Button::X}, "Inbox", chat_text.empty() ? "Enter" : ""}};
+  if (can_send) frame.hints.push_back({{Button::Start}, "Send", "Enter"});
+  if (!social_pause_host.load()) frame.hints.push_back(social_hints::Pages());
+  frame.hints.push_back(social_hints::Back());
+}
+
 void ShowScreenLocked(int64_t now) {
+  using social_menu::AddRow;
+  using Button = SocialHudButton;
   last_hud = now;
   const bool log = dirty;
   dirty = false;
-  std::string body;
-  for (int t = 0; t < kTabs; ++t) {
-    std::string name = TabName(Tab(t));
-    size_t n = 0;
-    if (t == kFriends) n = CountLocked(LiveRelationKind::kFriend);
-    if (t == kRequests) n = CountLocked(LiveRelationKind::kAsksUs);
-    if (t == kBlocked) n = CountLocked(LiveRelationKind::kBlocked);
-    if (t == kChat) n = unread;
-    if (n) name += " " + std::to_string(n);
-    body += t == tab ? "[" + name + "]   " : " " + name + "    ";
-  }
-  body += "\n";
-  if (!active) body += "(waiting for the server's friends list)\n";
-  std::string hint;
+  SocialHudFrame frame;
   if (menu) {
-    body += menu_row.gamertag + ":\n";
-    for (size_t i = 0; i < menu_items.size(); ++i) {
-      body += (i == menu_cursor ? std::string(1, kHudHighlight) + "> " : std::string("  ")) +
-              menu_items[i].first + "\n";
-    }
-    hint = "Up/Down: move   A or Enter: choose   B or Escape: back";
+    frame.title = social_menu::SingleLine(menu_row.gamertag);
+    const size_t first = social_menu::WindowStart(menu_items.size(), menu_cursor, kRows);
+    for (size_t i = first; i < menu_items.size() && i < first + kRows; ++i)
+      AddRow(frame.body, menu_items[i].first, menu_cursor == i);
+    if (menu_items.size() > 1) frame.hints.push_back(social_hints::Browse());
+    frame.hints.push_back({{Button::A}, "Select", "Enter"});
+    frame.hints.push_back(social_hints::Back());
   } else if (tab == kChat) {
-    FixChatTargetLocked();
-    unread = 0;
-    body += "To: " + ChatTargetLocked() + "   (Up/Down: Session, World" +
-            (club_tag.empty() ? " or a friend online)\n" : ", Club or a friend online)\n");
-    const size_t first = chat_log.size() > kChatRowsShown ? chat_log.size() - kChatRowsShown : 0;
-    if (chat_log.empty()) {
-      body += club_tag.empty() ? "  No messages yet\n"
-                               : "  No messages yet   (/club lists your clubmates)\n";
-    }
-    for (size_t i = first; i < chat_log.size(); ++i) body += "  " + ChatLineText(chat_log[i]) + "\n";
-    body += std::string(1, kHudHighlight) + "> " + chat_text + "_\n";
-    if (osk.open) {
-      body += osk.Render();
-      hint = Osk::kSendHint;
-    } else {
-      hint = "Type, Enter: send   A or Y: on-screen keyboard   LB/RB: tabs   B or Escape: close";
-    }
+    ShowChatLocked(frame);
   } else if (osk.open) {
-    body += "Search: " + search + "_\n" + osk.Render();
-    hint = Osk::kHint;
+    frame.title = "Find a driver";
+    frame.keyboard = osk.View(search);
+    frame.hints = social_hints::Editor(!search.empty(), false);
   } else {
-    const auto rows = RowsLocked();
+    frame.title = TabName(tab);
+    const auto rows = RowsLocked(tab);
     size_t& at = cursor[tab];
-    if (at >= rows.size()) at = rows.empty() ? 0 : rows.size() - 1;
+    at = rows.empty() ? 0 : std::min(at, rows.size() - 1);
     if (rows.empty()) {
-      body += tab == kFriends    ? "  No friends yet: add some on Add friend\n"
-              : tab == kRequests ? "  No friend requests\n"
-                                 : "  No one blocked\n";
+      AddRow(frame.body, !active ? "Getting your friends list" : tab == kFriends ? "No friends yet" :
+             tab == kRequests ? "No pending requests" : "No blocked drivers");
     }
-    size_t first = at > kRows / 2 ? at - kRows / 2 : 0;
-    if (first + kRows > rows.size()) first = rows.size() > kRows ? rows.size() - kRows : 0;
-    if (first > 0) body += "  ...\n";
+    const size_t first = social_menu::WindowStart(rows.size(), at, kRows);
     for (size_t i = first; i < rows.size() && i < first + kRows; ++i) {
-      const Row& r = rows[i];
-      std::string line;
-      if (r.kind == 0) {
-        line = "Search: " + search + "_";
-      } else if (r.kind == 2) {
-        line = "Send a friend request to \"" + r.gamertag + "\"";
-      } else {
-        line = r.gamertag + (r.note.empty() ? "" : "   " + r.note);
-      }
-      body += (i == at ? std::string(1, kHudHighlight) + "> " : std::string("  ")) + line + "\n";
+      const auto& row = rows[i];
+      std::string label = row.gamertag;
+      if (row.kind == 0) label = search.empty() ? "Search by gamertag" : "Search   " + search;
+      else if (row.kind == 2) label = "Send request to " + row.gamertag;
+      else if (!row.note.empty()) label += "   " + row.note;
+      AddRow(frame.body, label, i == at);
+      if (tab == kFriends && row.kind == 1)
+        frame.rows.push_back({i - first, social_menu::SingleLine(row.gamertag),
+                              social_menu::SingleLine(row.note), SocialHudRowKind::Driver, {}});
     }
-    if (first + kRows < rows.size()) body += "  ...\n";
-    hint = tab == kAdd ? "Type a gamertag (Y: keyboard)   A or Enter: pick   LB/RB: tabs   "
-                         "B or Escape: close"
-                       : "Up/Down: move   A or Enter: pick   LB/RB or Left/Right: tabs   "
-                         "B or Escape: close";
+    if (rows.size() > 1) frame.hints.push_back(social_hints::Browse());
+    if (!rows.empty() && rows[at].kind == 0) {
+      frame.hints.push_back({{Button::A, Button::Y}, "Find", "A-Z", SocialHudGesture::Either});
+    } else {
+      if (!rows.empty()) frame.hints.push_back({{Button::A}, "Select", "Enter"});
+      frame.hints.push_back({{Button::Y}, "Find", "A-Z"});
+    }
+    frame.hints.push_back(social_hints::Pages());
+    frame.hints.push_back(social_hints::Back());
   }
-  if (now < status_until) body += status + "\n";
-  body += hint;
-  HudShow("Friends", body, 2.5, log);
+  if (!menu && !osk.open && (tab != kChat || (!social_pause_host.load() && inbox.view == social_menu::Inbox::View::Compose))) {
+    for (int i = 0; i < kTabs; ++i) frame.tabs.emplace_back(TabName(static_cast<Tab>(i)));
+    frame.active_tab = tab;
+  }
+  if (!osk.open && now < status_until && inbox.view != social_menu::Inbox::View::Message) {
+    AddRow(frame.body, status);
+    if (frame.composer) frame.composer->status=status;
+  }
+  HudShow(std::move(frame), 2.5, log, SocialHudOwner::Friends);
 }
 
-void OpenMenuLocked(const Row& row) {
-  menu_items.clear();
+std::vector<native_friends::Choice> ChoicesLocked(const Row& row) {
+  std::vector<native_friends::Choice> items;
   if (row.has_rel) {
     switch (row.rel) {
       case LiveRelationKind::kFriend:
-        menu_items = {{"Send a message", kDoMessage}};
+        items = {{"Send a message", kDoMessage}};
         break;
       case LiveRelationKind::kAsksUs:
-        menu_items = {{"Accept", kDoAccept}, {"Decline", kDoDecline}, {"Block", kDoBlock}};
+        items = {{"Accept", kDoAccept}, {"Decline", kDoDecline}, {"Block", kDoBlock}};
         break;
       case LiveRelationKind::kWeAsked:
-        menu_items = {{"Take back the request", kDoCancel}, {"Block", kDoBlock}};
+        items = {{"Take back the request", kDoCancel}, {"Block", kDoBlock}};
         break;
       default:
-        menu_items = {{"Unblock", kDoUnblock}};
+        items = {{"Unblock", kDoUnblock}};
     }
   } else {
-    menu_items = {{"Send a friend request", kDoRequest}, {"Block", kDoBlock}};
+    items = {{"Send a friend request", kDoRequest}, {"Block", kDoBlock}};
   }
   if (!row.has_rel || row.rel == LiveRelationKind::kFriend) {
     for (const auto& player : LiveRoster()) {
       if (player.xuid == row.xuid && (player.state & 0x13) == 0x13 &&
           (!(player.state & 0x100) || (row.has_rel && row.rel == LiveRelationKind::kFriend))) {
-        menu_items.insert(menu_items.begin(), {"Join game", kDoJoin});
+        items.insert(items.begin(), {"Join game", kDoJoin});
         break;
       }
     }
     if (muted.count(row.xuid)) {
-      menu_items.push_back({"Unmute in chat", kDoUnmute});
+      items.push_back({"Unmute in chat", kDoUnmute});
     } else {
-      menu_items.push_back({"Mute in chat", kDoMute});
+      items.push_back({"Mute in chat", kDoMute});
     }
   }
   if (row.has_rel && row.rel == LiveRelationKind::kFriend) {
-    menu_items.push_back({"Block", kDoBlock});
-    menu_items.push_back({"Remove friend", kDoRemove});
+    items.push_back({"Block", kDoBlock});
+    items.push_back({"Remove friend", kDoRemove});
   }
+  return items;
+}
+
+void OpenMenuLocked(const Row& row) {
+  menu_items = ChoicesLocked(row);
   menu_items.push_back({"Back", kDoBack});
   menu_row = row;
   menu_cursor = 0;
@@ -519,43 +619,48 @@ void OpenMenuLocked(const Row& row) {
   dirty = true;
 }
 
-void DoLocked(Action a, const Row& row) {
+bool DoLocked(Action a, const Row& row) {
+  bool sent = true;
   const char* what = "";
   switch (a) {
     case kDoJoin:
       join_request = row.xuid;
-      return;
+      return true;
     case kDoMessage:  // the Chat tab, to this friend
       tab = kChat;
-      chat_to = kToDirect;  // FixChatTargetLocked finds the friend among those online
+      inbox = {};
+      chat_to = kToDirect;
       chat_friend = row.xuid;
       chat_friend_name = row.gamertag;
       dirty = true;
-      return;
-    case kDoAccept: SendOp(kAccept, row.xuid); what = "accept"; break;
-    case kDoDecline: SendOp(kDecline, row.xuid); what = "decline"; break;
-    case kDoCancel: SendOp(kDecline, row.xuid); what = "take back the request to"; break;
-    case kDoRemove: SendOp(kRemove, row.xuid); what = "remove"; break;
-    case kDoBlock: SendOp(kBlock, row.xuid, row.gamertag, true); what = "block"; break;
-    case kDoUnblock: SendOp(kUnblock, row.xuid); what = "unblock"; break;
-    case kDoRequest: SendOp(kRequest, row.xuid, row.gamertag, true); what = "ask"; break;
+      return true;
+    case kDoAccept: sent = SendOp(kAccept, row.xuid); what = "accept"; break;
+    case kDoDecline: sent = SendOp(kDecline, row.xuid); what = "decline"; break;
+    case kDoCancel: sent = SendOp(kDecline, row.xuid); what = "take back the request to"; break;
+    case kDoRemove: sent = SendOp(kRemove, row.xuid); what = "remove"; break;
+    case kDoBlock: sent = SendOp(kBlock, row.xuid, row.gamertag, true); what = "block"; break;
+    case kDoUnblock: sent = SendOp(kUnblock, row.xuid); what = "unblock"; break;
+    case kDoRequest: sent = SendOp(kRequest, row.xuid, row.gamertag, true); what = "ask"; break;
     case kDoMute:
     case kDoUnmute: {
       std::vector<uint8_t> body{kChatMute};
       Put64(body, row.xuid);
       body.push_back(a == kDoMute);
-      LiveSendChat(body);
+      sent = LiveSendChat(body);
       what = a == kDoMute ? "mute" : "unmute";
       break;
     }
-    default: return;
+    default: return false;
   }
+  if (!sent) return false;
   REXLOG_INFO("FORZA_LIVE: friends: {} {} ({:016X})", what, row.gamertag, row.xuid);
   next_list = 0;  // the server sends the new list too; ask anyway
+  return true;
 }
 
 void OpenScreenLocked(int64_t now, bool for_chat) {
   screen = true;
+  inbox = {};
   tab = for_chat || unread                        ? kChat
         : CountLocked(LiveRelationKind::kAsksUs) ? kRequests
                                                   : kFriends;
@@ -565,8 +670,8 @@ void OpenScreenLocked(int64_t now, bool for_chat) {
   idle_until = now + kIdleMs;
   dirty = true;
   next_list = 0;
-  HudWantKeys(true);
-  HudTakeKeys();
+  HudWantKeys(SocialHudOwner::Friends, true);
+  HudTakeKeys(SocialHudOwner::Friends);
   REXLOG_INFO("FORZA_LIVE: friends screen opened ({} friends, {} requests)",
               CountLocked(LiveRelationKind::kFriend), CountLocked(LiveRelationKind::kAsksUs));
 }
@@ -576,8 +681,8 @@ void CloseScreenLocked(uint16_t buttons, const char* why) {
   latched |= buttons;
   menu = false;
   osk.open = false;
-  HudWantKeys(false);
-  HudClear();
+  HudWantKeys(SocialHudOwner::Friends, false);
+  HudClear(SocialHudOwner::Friends);
   REXLOG_INFO("FORZA_LIVE: friends screen closed ({})", why);
 }
 
@@ -592,10 +697,18 @@ void SetSearchLocked(const std::string& s, int64_t now) {
 }
 
 // The screen's input (mutex held).
-void ScreenInputLocked(uint16_t buttons, int left_x, int left_y, int64_t now) {
+void ScreenInputLocked(uint16_t buttons, int left_x, int left_y, int64_t now, bool drawn) {
   using namespace pad;
-  const HudKeys keys = HudTakeKeys();
-  uint16_t p = reader.Poll(buttons, left_x, left_y, keys.key_frames);
+  HudKeys keys = HudTakeKeys(SocialHudOwner::Friends);
+  uint16_t p = 0;
+  if (drawn) {
+    p = reader.Poll(buttons, left_x, left_y, keys.key_frames);
+  } else {
+    // Retain fast typing across two game frames, but discard confirmation edges for
+    // a page or recipient which the guest has not shown yet.
+    reader.Reset();
+    keys = {.typed = std::move(keys.typed), .backspace = keys.backspace};
+  }
   if (keys.up) p |= kUp;
   if (keys.down) p |= kDown;
   const bool any_key = !keys.typed.empty() || keys.backspace || keys.enter || keys.escape ||
@@ -605,10 +718,23 @@ void ScreenInputLocked(uint16_t buttons, int left_x, int left_y, int64_t now) {
     dirty = true;
   }
   if (tab == kChat && !menu) {  // the Chat tab: typing writes the message
+    using View = social_menu::Inbox::View;
+    if (inbox.view != View::Compose) {
+      if ((p & kB) || keys.escape || (p & kX)) inbox.Back();
+      else if (inbox.view == View::Message && inbox.selected < chat_log.size()) {
+        const auto lines = social_menu::MessageLines(chat_log[inbox.selected].text);
+        if (p & (kUp | kDown)) social_menu::Inbox::Move(inbox.message_line, p & kDown,
+                                             lines.size() > kRows ? lines.size() - kRows : 0);
+      } else if (!chat_log.empty()) {
+        if (p & (kUp | kDown)) social_menu::Inbox::Move(inbox.selected, p & kDown, chat_log.size() - 1);
+        if ((p & kA) || keys.enter) inbox.Read();
+      }
+      return;
+    }
     if (!keys.typed.empty() || keys.backspace) {
       chat_text += keys.typed;
       for (int i = 0; i < keys.backspace; ++i) PopUtf8(chat_text);
-      if (chat_text.size() > kMaxMessage) chat_text.resize(kMaxMessage);
+      social_menu::LimitBytes(chat_text, kMaxMessage);
     }
     if (osk.open) {
       if (keys.enter) p |= kStart;
@@ -616,7 +742,11 @@ void ScreenInputLocked(uint16_t buttons, int left_x, int left_y, int64_t now) {
       if (osk.Press(p, chat_text, kMaxMessage) == Osk::kDone) ChatSendLocked();
       return;
     }
-    if (keys.enter) ChatSendLocked();
+    if ((p & kX) || (keys.enter && chat_text.empty())) {
+      inbox.Open(chat_log.size());
+      return;
+    }
+    if (keys.enter || (p & kStart)) ChatSendLocked();
     if ((p & kB) || keys.escape) {
       CloseScreenLocked(buttons, "closed");
       return;
@@ -624,6 +754,7 @@ void ScreenInputLocked(uint16_t buttons, int left_x, int left_y, int64_t now) {
     if (p & kUp) ChatMoveLocked(-1);
     if (p & kDown) ChatMoveLocked(1);
     if (p & (kA | kY)) osk.Open();
+    if (social_pause_host.load()) return;
     if ((p & (kRB | kRight)) || keys.right) tab = Tab((tab + 1) % kTabs);
     if ((p & (kLB | kLeft)) || keys.left) tab = Tab((tab + kTabs - 1) % kTabs);
     return;
@@ -635,7 +766,7 @@ void ScreenInputLocked(uint16_t buttons, int left_x, int left_y, int64_t now) {
       if (tab != kAdd) tab = kAdd;
       s += keys.typed;
       for (int i = 0; i < keys.backspace; ++i) PopUtf8(s);
-      if (s.size() > kMaxSearch) s.resize(kMaxSearch);
+      social_menu::LimitBytes(s, kMaxSearch);
       SetSearchLocked(s, now);
     }
   }
@@ -664,7 +795,7 @@ void ScreenInputLocked(uint16_t buttons, int left_x, int left_y, int64_t now) {
   }
   if ((p & (kRB | kRight)) || keys.right) tab = Tab((tab + 1) % kTabs);
   if ((p & (kLB | kLeft)) || keys.left) tab = Tab((tab + kTabs - 1) % kTabs);
-  const auto rows = RowsLocked();
+  const auto rows = RowsLocked(tab);
   size_t& at = cursor[tab];
   if (!rows.empty()) {
     if (p & kUp) at = (at + rows.size() - 1) % rows.size();
@@ -779,6 +910,26 @@ void LiveOnlineNotice(const std::string& text) {
   if (online_notices.size() < 5) online_notices.push_back(text);
 }
 
+void LiveResetFriendsConnection() {
+  std::lock_guard lock(mutex);
+  if (screen) CloseScreenLocked(0, "offline");
+  chat_request = toggle_request = false;
+  page_request = -1;
+  active = false;
+  version = parts_version = 0;
+  parts_seen = 0;
+  parts.clear();
+  relations.clear();
+  results.clear();
+  directory_results.clear();
+  directory_search = {};
+  directory_search_deadline = 0;
+  sessions_sent.clear();
+  next_list = 0;
+  next_sessions = next_club = next_content = 0;
+  join_request = 0;
+}
+
 void LiveFriendsTick() {
   if (!LiveSignin()) return;
   const int64_t now = NowMs();
@@ -887,18 +1038,27 @@ void LiveFriendMessage(const uint8_t* p, size_t n) {
         active = true;
         break;
       case kRResults: {
-        if (n < 4 || Load16(p + 1) != search_request) return;
-        results.clear();
+        if (n < 4) return;
+        const auto id = Load16(p + 1);
+        const bool directory = id == directory_request && directory_search.phase == native_friends::SearchPhase::Waiting;
+        if (!directory && id != search_request) return;
+        std::vector<Result> received;
         size_t pos = 4;
         for (uint8_t i = 0; i < p[3]; ++i) {
-          if (pos + 10 > n) break;
+          if (pos + 10 > n) return;
           Result r;
           r.xuid = Load64(p + pos);
           r.online = p[pos + 8] != 0;
           pos += 10;
-          if (!ReadText(p, n, pos, r.gamertag)) break;
+          if (!ReadText(p, n, pos, r.gamertag)) return;
           r.gamertag = SanitizeGamertag(r.gamertag);
-          results.push_back(std::move(r));
+          received.push_back(std::move(r));
+        }
+        if (directory) {
+          directory_results = std::move(received);
+          directory_search.phase = native_friends::SearchPhase::Ready;
+        } else {
+          results = std::move(received);
         }
         dirty = true;
         break;
@@ -919,10 +1079,7 @@ void LiveFriendMessage(const uint8_t* p, size_t n) {
           status_until = NowMs() + kStatusMs;
           dirty = true;
         } else if (notices.size() < 5) {
-          if (event == 1) line += "\nAnswer it on the friends screen: " +
-                                  REXCVAR_GET(live_friends_key) +
-                                  (REXCVAR_GET(live_friends_pad_shortcut) ? " or hold the left stick" : "");
-          notices.push_back(line);
+          notices.push_back({std::move(line), event == 1});
         }
         next_list = 0;
         break;
@@ -948,8 +1105,7 @@ void LiveChatMessage(const uint8_t* p, size_t n) {
       const size_t size = std::min<size_t>(Load16(p + pos), n - pos - 2);
       line.text.assign(reinterpret_cast<const char*>(p + pos + 2), size);
       REXLOG_INFO("FORZA_LIVE: chat: {}", ChatLineText(line));
-      chat_log.push_back(std::move(line));
-      if (chat_log.size() > kChatLog) chat_log.pop_front();
+      AppendChatLine(std::move(line));
       if (!screen || tab != kChat) {
         ++unread;
         chat_toast = true;
@@ -962,14 +1118,13 @@ void LiveChatMessage(const uint8_t* p, size_t n) {
       const std::string text(reinterpret_cast<const char*>(p + 3),
                              std::min<size_t>(Load16(p + 1), n - 3));
       REXLOG_INFO("FORZA_LIVE: chat: {}", text);
-      chat_log.push_back(ChatLine{0, "", "", text, false});  // all of a reply stay in the log
-      if (chat_log.size() > kChatLog) chat_log.pop_front();
+      AppendChatLine({0, "", "", text, false});
       if (screen) {
         status = text;
         status_until = NowMs() + kStatusMs;
         dirty = true;
       } else if (notices.size() < 5) {
-        notices.push_back(text);
+        notices.push_back({text});
       }
       return;
     }
@@ -996,7 +1151,111 @@ void LiveChatMessage(const uint8_t* p, size_t n) {
   }
 }
 
+namespace {
+Tab DirectoryTab(native_friends::List list) {
+  using enum native_friends::List;
+  switch (list) {
+    case Friends: return kFriends;
+    case Requests: return kRequests;
+    case Nearby: return kAdd;
+    case Blocked: return kBlocked;
+  }
+  return kFriends;
+}
+std::optional<Row> DirectoryPlayerLocked(native_friends::List list, uint64_t xuid) {
+  if (xuid) for (auto& row : RowsLocked(DirectoryTab(list), true))
+    if (row.kind == 1 && row.xuid == xuid) return std::move(row);
+  return {};
+}
+std::vector<native_friends::Choice> DirectoryChoicesLocked(const Row& row) {
+  auto choices = ChoicesLocked(row);
+  // Only online, accepted friends can receive a direct message.
+  const auto* relation = FindLocked(row.xuid);
+  if (!relation || relation->kind != LiveRelationKind::kFriend || !(relation->state & kOnline))
+    std::erase_if(choices, [](const auto& item) { return item.second == kDoMessage; });
+  return choices;
+}
+} // namespace
+
+void LiveDirectorySearch(std::string text) {
+  using native_friends::SearchPhase;
+  const bool connected = LiveConnected();
+  std::lock_guard lock(mutex);
+  directory_search = {SanitizeGamertag(text)};
+  directory_results.clear();
+  if (directory_search.query.empty()) return;
+  directory_request += 2;
+  std::vector<uint8_t> body{kSearch,uint8_t(directory_request >> 8),uint8_t(directory_request)};
+  PutText(body,directory_search.query);
+  directory_search.phase = connected && LiveSendFriend(body) ? SearchPhase::Waiting : SearchPhase::Failed;
+  directory_search_deadline = NowMs() + 8000;
+}
+bool DirectoryNameRequestLocked() {
+  if (directory_search.phase != native_friends::SearchPhase::Ready || directory_search.query.empty() ||
+      Lower(directory_search.query) == Lower(IdentityGamertag())) return false;
+  const auto needle = Lower(directory_search.query);
+  for (const auto& row : RowsLocked(kAdd,true))
+    if (row.kind == 1 && Lower(row.gamertag) == needle) return false;
+  // RowsLocked filters out our own XUID. Also guard against another casing of a known name.
+  return std::none_of(relations.begin(),relations.end(),[&](const auto& row){return Lower(row.gamertag)==needle;});
+}
+native_friends::Search LiveDirectorySearchState() {
+  std::lock_guard lock(mutex);
+  if (directory_search.phase == native_friends::SearchPhase::Waiting && NowMs() >= directory_search_deadline)
+    directory_search.phase = native_friends::SearchPhase::Failed;
+  auto result = directory_search;
+  result.offer_name_request = DirectoryNameRequestLocked();
+  return result;
+}
+bool LiveDirectoryRequestByName(const std::string& query) {
+  if (!LiveConnected()) return false;
+  std::lock_guard lock(mutex);
+  if (query != directory_search.query || !DirectoryNameRequestLocked()) return false;
+  const bool sent=SendOp(kRequest,0,query,true);
+  if (sent) next_list = 0;
+  return sent;
+}
+std::vector<native_friends::Player> LiveDirectoryPlayers(native_friends::List list) {
+  std::vector<native_friends::Player> result;
+  if (!LiveConnected()) return result;
+  std::lock_guard lock(mutex);
+  for (auto& row : RowsLocked(DirectoryTab(list), true)) {
+    if (row.kind != 1 || !row.xuid) continue;
+    // Keep remote presence in a single line in the native caption.
+    for (char& c : row.note) if (static_cast<unsigned char>(c) < 32) c = ' ';
+    result.push_back({row.xuid, std::move(row.gamertag), std::move(row.note)});
+  }
+  return result;
+}
+std::vector<native_friends::Choice> LiveDirectoryChoices(native_friends::List list, uint64_t xuid) {
+  if (!LiveConnected()) return {};
+  std::lock_guard lock(mutex);
+  const auto row = DirectoryPlayerLocked(list, xuid);
+  return row ? DirectoryChoicesLocked(*row) : std::vector<native_friends::Choice>{};
+}
+bool LiveDirectoryAct(native_friends::List list, uint64_t xuid, native_friends::Command command) {
+  if (!LiveConnected()) return false;
+  std::unique_lock lock(mutex);
+  const auto row = DirectoryPlayerLocked(list, xuid);
+  if (!row) return false;
+  const auto choices = DirectoryChoicesLocked(*row);
+  if (std::none_of(choices.begin(), choices.end(), [&](const auto& c) { return c.second == command; }))
+    return false;
+  if (command == kDoJoin) {
+    lock.unlock(); // The invite confirmation reads the roster and friends.
+    return LiveRequestJoin(xuid);
+  }
+  if (!DoLocked(command, *row)) return false;
+  if (command == kDoMessage) page_request = kChat;
+  return true;
+}
+
 bool LiveFriendsScreenOpen() { return screen; }
+std::optional<LiveFriendsPage> LiveTakePauseShortcut() {
+  std::lock_guard lock(mutex);
+  if (!pause_shortcut || NowMs() >= pause_deadline) return std::nullopt;
+  return std::exchange(pause_shortcut, std::nullopt);
+}
 void LiveOpenFriends(bool chat) {
   if (chat) chat_request = true;
   else toggle_request = true;
@@ -1013,28 +1272,75 @@ LiveChatPreview LiveGetChatPreview() {
 void InstallFriendsKey() {
   if (const std::string key = REXCVAR_GET(live_friends_key); !key.empty()) {
     rex::ui::RegisterBind("bind_friends", key, "Open the Forza Live friends screen",
-                          [] { toggle_request = true; });
+                          [] { RecordSocialKeyboardInput(); toggle_request = true; });
   }
   if (const std::string key = REXCVAR_GET(live_chat_key); !key.empty()) {
     rex::ui::RegisterBind("bind_chat", key, "Open the Forza Live chat",
-                          [] { chat_request = true; });
+                          [] { RecordSocialKeyboardInput(); chat_request = true; });
   }
 }
 
-uint16_t LiveFriendsPad(uint16_t buttons, int left_x, int left_y, bool& block_all) {
+static void AddFriendsShortcut(SocialHudFrame& frame) {
+  const auto key = REXCVAR_GET(live_friends_key);
+  if (REXCVAR_GET(live_friends_pad_shortcut))
+    frame.hints.push_back({{SocialHudButton::LeftStick}, "Social", key, SocialHudGesture::Hold});
+  else if (!key.empty())
+    frame.hints.push_back({{}, "Social", key});
+}
+
+uint16_t LiveFriendsPad(uint16_t buttons, int left_x, int left_y, bool& block_all,
+                        uint8_t* guest, bool* open_pause) {
   using namespace pad;
   block_all = false;
   const bool busy = LiveInviteBusy();  // before our lock: that one takes the invites' lock
   std::unique_lock<std::mutex> lock(mutex);
   latched &= buttons;
-  if (!LiveSignin()) return latched;
   const int64_t now = NowMs();
   const bool toggle = toggle_request.exchange(false);
   const bool chat_key = chat_request.exchange(false);
-  const int requested=busy?-1:page_request.exchange(-1);
+  int requested = busy ? -1 : page_request.exchange(-1);
+  if (!screen && (buttons & kLS) && REXCVAR_GET(live_friends_pad_shortcut)) {
+    if (!ls_since) ls_since = now;
+  } else {
+    ls_since = 0;
+  }
+  const bool stick_shortcut = ls_since && now - ls_since >= kSocialShortcutHold.count() && !(latched & kLS);
+  if (open_pause) *open_pause = false;
+#ifdef FORZA_NATIVE_PAUSE
+  if (!screen && !busy && requested < 0 && (toggle || chat_key || stick_shortcut) &&
+      guest && open_pause && rex::cvar::GetFlagByName("forza_native_pause") == "true") {
+    const bool hosted = social_pause_host.load() != 0;
+    if (hosted || auto_pause::CanPause(guest)) {
+      pause_shortcut = chat_key || unread ? LiveFriendsPage::Chat :
+          CountLocked(LiveRelationKind::kAsksUs) ? LiveFriendsPage::Requests : LiveFriendsPage::Friends;
+      start_until = hosted ? 0 : now + 150;
+      pause_deadline = now + 3500;
+      ls_since = 0;
+      latched |= buttons;
+      if (stick_shortcut) RecordSocialGamepadInput();
+    }
+  }
+#endif
+  if (pause_shortcut) {
+    if (now < pause_deadline && !busy) {
+      if (open_pause && now < start_until && !social_pause_host.load()) {
+        *open_pause = true;
+      }
+      return latched;
+    }
+    // A stock pause, loading transition, or missing donors can decline the
+    // handoff. Use the existing native picker instead of losing the shortcut.
+    if (!busy) requested = static_cast<int>(*pause_shortcut);
+    pause_shortcut.reset();
+  }
+  if (!LiveSignin() || !HudReady()) {
+    if (screen) CloseScreenLocked(buttons, "screen unavailable");
+    page_request = -1;
+    return latched;
+  }
   if (screen) {
     if(requested>=0){
-      tab=static_cast<Tab>(requested);menu=false;osk.open=false;dirty=true;
+      tab=static_cast<Tab>(requested);inbox={};menu=false;osk.open=false;dirty=true;
       idle_until=now+kIdleMs;
       REXLOG_INFO("FORZA_LIVE: requested friends page {}",TabName(tab));
     }
@@ -1044,11 +1350,22 @@ uint16_t LiveFriendsPad(uint16_t buttons, int left_x, int left_y, bool& block_al
     }
     if (chat_key) {
       tab = kChat;
+      inbox = {};
       menu = false;
       osk.open = false;
       dirty = true;
     }
-    ScreenInputLocked(buttons, left_x, left_y, now);
+    if (requested >= 0 || chat_key) {
+      ShowScreenLocked(now);
+      block_all = true;
+      return 0xFFFF;
+    }
+    const auto display = NativeSocialHudDisplayState(SocialHudOwner::Friends);
+    if (display == SocialHudDisplay::Failed) {
+      CloseScreenLocked(buttons, "screen unavailable");
+      return latched;
+    }
+    ScreenInputLocked(buttons, left_x, left_y, now, display == SocialHudDisplay::Drawn);
     if (join_request) {
       const auto xuid = std::exchange(join_request, 0);
       CloseScreenLocked(buttons, "join game");
@@ -1065,7 +1382,8 @@ uint16_t LiveFriendsPad(uint16_t buttons, int left_x, int left_y, bool& block_al
     // A server search once the typing pauses.
     if (!search_sent && now - search_changed >= kSearchDelayMs) {
       search_sent = true;
-      std::vector<uint8_t> body{kSearch, uint8_t(++search_request >> 8), uint8_t(search_request)};
+      search_request += 2;
+      std::vector<uint8_t> body{kSearch, uint8_t(search_request >> 8), uint8_t(search_request)};
       PutText(body, search);
       LiveSendFriend(body);
     }
@@ -1073,15 +1391,8 @@ uint16_t LiveFriendsPad(uint16_t buttons, int left_x, int left_y, bool& block_al
     block_all = true;
     return 0xFFFF;
   }
-  // Closed: the left stick press held (or the key) opens it. Players who hold the left stick
-  // while driving turn that off (live_friends_pad_shortcut, #194); the keys still work.
-  if ((buttons & kLS) && REXCVAR_GET(live_friends_pad_shortcut)) {
-    if (!ls_since) ls_since = now;
-  } else {
-    ls_since = 0;
-  }
-  if (!busy && (toggle || chat_key || requested>=0 ||
-                (ls_since && now - ls_since >= kHoldMs && !(latched & kLS)))) {
+  if (!busy && (toggle || chat_key || requested>=0 || stick_shortcut)) {
+    if (stick_shortcut) RecordSocialGamepadInput();
     ls_since = 0;
     OpenScreenLocked(now, chat_key);
     if(requested>=0){
@@ -1095,19 +1406,25 @@ uint16_t LiveFriendsPad(uint16_t buttons, int left_x, int left_y, bool& block_al
   }
   if (!busy && chat_toast) {  // the last messages, for a few seconds
     chat_toast = false;
-    std::string body;
+    SocialHudFrame frame;
+    frame.title = "Horizon Chat";
     const size_t first = chat_log.size() > 3 ? chat_log.size() - 3 : 0;
-    for (size_t i = first; i < chat_log.size(); ++i) body += ChatLineText(chat_log[i]) + "\n";
-    body += "Reply: " + REXCVAR_GET(live_chat_key);
-    if (REXCVAR_GET(live_friends_pad_shortcut)) body += ", or hold the left stick (Chat tab)";
-    HudShow("Chat", body, kChatToastMs / 1000.0);
+    for (size_t i = first; i < chat_log.size(); ++i) social_menu::AddRow(frame.body, ChatLineText(chat_log[i]));
+    const auto key = REXCVAR_GET(live_chat_key);
+    if (!key.empty()) frame.hints.push_back({{}, "Open chat", key});
+    AddFriendsShortcut(frame);
+    HudShow(std::move(frame), kChatToastMs / 1000.0);
     notice_until = now + kChatToastMs;
   } else if (!busy && !online_notices.empty() && now >= notice_until) {
     HudShow("Online", online_notices.front(), kNoticeMs / 1000.0);
     online_notices.pop_front();
     notice_until = now + kNoticeMs;
   } else if (!busy && !notices.empty() && now >= notice_until) {
-    HudShow("Friends", notices.front(), kNoticeMs / 1000.0);
+    SocialHudFrame frame;
+    frame.title = "Friends";
+    frame.body = social_menu::SingleLine(notices.front().text);
+    if (notices.front().friend_request) AddFriendsShortcut(frame);
+    HudShow(std::move(frame), kNoticeMs / 1000.0);
     notices.pop_front();
     notice_until = now + kNoticeMs;
   }

@@ -113,7 +113,7 @@ class ManifestTests(unittest.TestCase):
             ("ui/scenes/ui4/925_pause_menu", "ui/scenes/ui4/native_menu_pause"),
         ]
         expected += [("ui/scenes/ui4/108_c_buy_carselect", f"ui/scenes/ui4/native_menu_tab_{i}")
-                     for i in range(4)]
+                     for i in range(6)]
         expected += [("ui/scenes/ui4/108_c_buy_carselect", f"ui/scenes/ui4/native_menu_tile_{i}")
                      for i in range(6)]
         expected += [("ui/scenes/ui4/108_c_buy_carselect", f"ui/scenes/ui4/native_menu_tuning_{i}")
@@ -217,6 +217,10 @@ class ArchiveContracts(Fixture):
     def test_attributed_action_art_is_staged_with_native_offsets(self):
         report = self.stage()
         with zipfile.ZipFile(self.output / "media.zip") as archive:
+            panel = archive.read("ui/textures/ui4/native_menu/panel_solid.xds")
+            _, _, dimensions = struct.unpack_from(">3I", panel, 28)
+            self.assertEqual((dimensions & 8191, dimensions >> 13), (31, 31))
+            self.assertEqual(panel[52:], b"\xff" * (32 * 32 * 4))
             for name, record in zip(menu.ACTION_ICONS, report["action_icons"]):
                 info = archive.getinfo(record["entry"])
                 expected = (menu.DEFAULT_MANIFEST.parent / "icons" / (name + ".xds")).read_bytes()
@@ -280,7 +284,7 @@ class ArchiveContracts(Fixture):
         two_output = self.root / "output-two"
         two = self.stage(two_output)
         self.assertEqual(one, two)
-        self.assertEqual(len(one["entries"]), 105)
+        self.assertEqual(len(one["entries"]), 3 * len(aliases))
         with zipfile.ZipFile(self.output / "media.zip") as archive:
             for scene in aliases:
                 for suffix in menu.SUFFIXES:
@@ -370,7 +374,7 @@ class ArchiveContracts(Fixture):
 
         def changed_copy(source, destination):
             result = original_copy(source, destination)
-            if Path(source) == self.archive:
+            if Path(source).samefile(self.archive):
                 with Path(destination).open("ab") as stream:
                     stream.write(b"changed during copy")
             return result

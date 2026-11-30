@@ -12,6 +12,14 @@ patches are numbered 0079–0085 after that shared series. Both game variants mu
 be rebuilt against the combined SDK; do not mix an older app executable with
 the new runtime libraries.
 
+## Friends and Chat
+
+With the native pause menu enabled in TU4, hold the left stick or press F8 in
+free roam to open Friends. F9 opens Horizon Chat. The Social tab also contains
+Requests and the session controls. Use your controller or Mac keyboard to type.
+On the original disc, select Social from the free-roam pause list.
+See the [native menu guide](native-menu.md#structure) for search, invites and chat.
+
 ## Prerequisites
 
 - Apple Silicon Mac running macOS, with Xcode and its command-line tools.

@@ -28,7 +28,19 @@ class LocalServer(unittest.TestCase):
         with mock.patch.object(game, "server_listening", return_value=listening):
             plan = game.build_plan(self.cfg, self.install, write=False, log=lambda _t: None)
         self.assertEqual(plan.env.get("FORZA_SERVER"), game.LOCAL_SERVER)
+        self.assertIn("FORZA_JOIN_SERVER", plan.unset)
         return plan.server_argv
+
+    def test_offline_native_menu_can_request_the_public_server_in_game(self):
+        self.cfg.online["mode"] = "offline"
+        self.cfg.d["settings"]["forza_native_pause"] = True
+        plan = game.build_plan(self.cfg, self.install, write=False)
+        self.assertEqual(plan.env.get("FORZA_JOIN_SERVER"), game.PUBLIC_SERVER)
+        self.assertIn("FORZA_SERVER", plan.unset)
+        self.assertIsNone(plan.server_argv)
+        self.cfg.d["settings"]["forza_native_pause"] = False
+        plan = game.build_plan(self.cfg, self.install, write=False)
+        self.assertIn("FORZA_JOIN_SERVER", plan.unset)
 
     def test_the_server_gets_the_game_database(self):
         self.db.parent.mkdir(parents=True)
