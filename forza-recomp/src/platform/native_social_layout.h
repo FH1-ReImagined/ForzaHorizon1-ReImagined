@@ -240,7 +240,7 @@ inline Sheet ComposeEditor(const SocialHudFrame& frame,const Panel& panel,bool h
   const bool hints=!frame.hints.empty() || !frame.footer.empty();
   const float total=header_h+48+14+keys_h+(hints?48:12);
   const float top=hosted ? 166+(452-total)/2 : (720-total)/2;
-  if(!hosted) sheet.Face({0,0,1280,720},colors::ink,40,50);
+  sheet.Face({0,0,1280,720},colors::ink,40,hosted?36:50);
   sheet.Face({x,top,width,total},kKeyboardTray,20);
   const Rect header{inner,top+7,usable,40};
   sheet.Text({inner,header.y,beside?usable*.55f:usable,header.height},

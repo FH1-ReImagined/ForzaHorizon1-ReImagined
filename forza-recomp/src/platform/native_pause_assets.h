@@ -54,7 +54,7 @@ inline bool DonorsAvailable(const std::filesystem::path& archive) {
   required.insert("ui/textures/ui4/native_menu/panel_solid.xds");
   for (unsigned i = 0; i < 6; ++i) require("native_menu_tile_" + std::to_string(i));
   for (unsigned i = 0; i < native_pause_layout::kTabCapacity; ++i) require("native_menu_tab_" + std::to_string(i));
-  for (const char* name : {"change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection"})
+  for (const char* name : {"change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection", "social_search", "social_block"})
     required.insert(std::string("ui/textures/ui4/native_menu/")+name+".xds");
   size_t position = 0;
   for (uint32_t i = 0; i < count; ++i) {

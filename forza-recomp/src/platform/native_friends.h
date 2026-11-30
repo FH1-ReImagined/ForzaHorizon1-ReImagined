@@ -45,7 +45,7 @@ struct Directory {
   }
 
   menu::Page Build(bool online) {
-    menu::Page out{"social", Name(list), {}};
+    menu::Page out{"social", "SOCIAL", {}};
     captions.clear();
     auto tile = [&](std::string id, std::string title, std::string note, menu::Rect box, bool action=true) {
       captions.emplace(id, std::move(note));
@@ -98,11 +98,14 @@ struct Directory {
     const auto per_page=EntriesPerPage(), pages=PageCount();
     page=std::min(page,pages-1);
     const size_t first=page*per_page;
-    auto row_box=[&](size_t i) { return menu::Rect{64,166.+(i+(find?1:0))*136,744,122}; };
+    // Keep the directory controls together. Player names and presence share
+    // one baseline in the roster, including when the room has a single driver.
+    constexpr menu::Rect cover{64,166,376,270};
+    auto row_box=[](size_t i) { return menu::Rect{452,166.+i*76,764,68}; };
     if (find) {
       const std::string caption=search.query.empty() ? "Type a name to search Forza Live" :
           search.query+"  ·  Select to edit or clear";
-      tile("friend_search","SEARCH GAMERTAGS",caption,{64,166,744,122});
+      tile("friend_search","SEARCH GAMERTAGS",caption,row_box(0));
     }
     if(players.empty() && !(find && search.offer_name_request)) {
       const char* empty[]={"No friends on your list","No pending requests",
@@ -113,17 +116,23 @@ struct Directory {
                 search.phase==SearchPhase::Failed?"Search unavailable. Select Search Gamertags to retry.":
                                                   "No matching gamertags";
       }
-      tile("friend_empty",online?list_title:"OFFLINE",message,find?row_box(0):menu::Rect{64,166,744,394},false);
+      tile("friend_empty",online?list_title:"OFFLINE",message,row_box(find ? 1 : 0),false);
     }
     for(size_t i=first;i<std::min(first+per_page,players.size());++i) {
       const auto& p=players[i];
-      tile(PlayerId(p.xuid),p.name,p.status,row_box(i-first));
+      auto status=p.status;
+      if (!status.empty() && status.front()>='a' && status.front()<='z') status.front()-='a'-'A';
+      tile(PlayerId(p.xuid),p.name,std::move(status),row_box(i-first+size_t(find)));
     }
     if(find && search.offer_name_request && players.size()>=first && players.size()<first+per_page)
-      tile("friend_request_name","REQUEST BY GAMERTAG",search.query,row_box(players.size()-first));
-    tile("friend_lists","PLAYER LISTS",list_title,{824,166,392,122});
-    if(pages>1)tile("friend_more","NEXT PAGE",std::to_string(page+1)+" / "+std::to_string(pages),{824,302,392,122});
-    tile("friend_back",origin=="session_join"?"BACK TO SESSION":"BACK TO SOCIAL",notice,{824,438,392,122});
+      tile("friend_request_name","REQUEST BY GAMERTAG",search.query,row_box(players.size()-first+1));
+    const auto count=players.size();
+    const std::string summary=std::to_string(count)+(count==1 ? " driver" : " drivers");
+    tile("friend_lists",list_title,online ? summary+"   ·   Change list" : "Change list",cover);
+    if(pages>1)tile("friend_more","NEXT PAGE",std::to_string(page+1)+" / "+std::to_string(pages),row_box(per_page+size_t(find)));
+    if (online && list!=List::Nearby && origin!="session_join")
+      tile("friend_find","FIND A DRIVER",notice.empty()?"Search by gamertag":notice,{64,446,376,72});
+    else tile("friend_back",origin=="session_join"?"BACK TO SESSION":"BACK TO SOCIAL",notice,{64,446,376,64});
     return out;
   }
 };

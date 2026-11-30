@@ -288,19 +288,31 @@ namespace forza {
 
 namespace {
 
+std::atomic<bool> social_canvas_available{false};
+
+bool ReadDirectory(rex::filesystem::HostPathEntry& archive, mods::ZipDirectory& directory,
+                   std::string& error) {
+  auto handle = rex::filesystem::FileHandle::OpenExisting(
+      archive.host_path(), rex::filesystem::FileAccess::kGenericRead);
+  if (!handle) {
+    error = "cannot open archive";
+    return false;
+  }
+  return mods::ReadZipDirectory([&](uint64_t offset, void* buffer, size_t size) {
+    size_t done = 0;
+    return handle->Read(size_t(offset), buffer, size, &done) && done == size;
+  }, archive.size(), &directory, &error);
+}
+
 void InstallModsUnguarded(rex::filesystem::VirtualFileSystem* vfs, const fs::path& user_data_root,
                           const fs::path& cache_root) {
   const std::string dir_setting = REXCVAR_GET(forza_mods_dir);
   const fs::path dir = dir_setting.empty() ? user_data_root / "mods" : mods::PathOf(dir_setting);
-  std::error_code ec;
   const std::vector<std::string> wanted = ModsToLoad(dir);
-  if (wanted.empty()) {
-    if (fs::is_directory(dir, ec)) REXLOG_INFO("Mods: none enabled ({})", mods::Utf8(dir));
-    return;
-  }
+
   std::string order;
   for (const auto& name : wanted) order += (order.empty() ? "" : ", ") + name;
-  REXLOG_INFO("Mods: {} in load order (a later mod wins): {}", mods::Utf8(dir), order);
+  if (!order.empty()) REXLOG_INFO("Mods: {} in load order (a later mod wins): {}", mods::Utf8(dir), order);
 
   std::vector<mods::ScannedMod> scanned;
   for (const auto& name : wanted) {
@@ -335,10 +347,13 @@ void InstallModsUnguarded(rex::filesystem::VirtualFileSystem* vfs, const fs::pat
     REXLOG_WARN("Mods: media/{} is in {} and {}: {}'s is used (later in the load order)", c.name,
                 scanned[c.loser].folder, scanned[c.winner].folder, scanned[c.winner].folder);
   }
-  if (files.empty()) {
-    REXLOG_WARN("Mods: nothing to load");
-    return;
-  }
+  auto* ui_archive = dynamic_cast<rex::filesystem::HostPathEntry*>(vfs->ResolvePath("game:\\media\\UI.zip"));
+  mods::ZipDirectory ui_directory;
+  std::string error;
+  std::vector<mods::AddedFile> canvas;
+  if (ui_archive && ReadDirectory(*ui_archive, ui_directory, error))
+    canvas = mods::SocialCanvasFiles(ui_directory, 0);
+  if (files.empty() && canvas.empty()) return;
 
   // The archive: the title update's media.zip with the mods' files. A game without the title
   // update looks for update:\\media.zip all the same: it gets an empty one to add them to.
@@ -366,19 +381,9 @@ void InstallModsUnguarded(rex::filesystem::VirtualFileSystem* vfs, const fs::pat
   };
   const int32_t base = add_source(archive->host_path(), "update:\\media.zip", false);
   mods::ZipDirectory directory;
-  std::string error;
-  {
-    auto handle = rex::filesystem::FileHandle::OpenExisting(
-        archive->host_path(), rex::filesystem::FileAccess::kGenericRead);
-    const mods::ReadAt read = [&](uint64_t offset, void* buffer, size_t size) {
-      size_t got = 0;
-      return handle && handle->Read(size_t(offset), buffer, size, &got) && got == size;
-    };
-    if (!handle || !mods::ReadZipDirectory(read, archive->size(), &directory, &error)) {
-      REXLOG_ERROR("Mods: not loaded: cannot read update:\\media.zip ({}): {}",
-                   mods::Utf8(archive->host_path()), handle ? error : "cannot open it");
-      return;
-    }
+  if (!ReadDirectory(*archive, directory, error)) {
+    REXLOG_ERROR("Mods: cannot read {} ({})", mods::Utf8(archive->host_path()), error);
+    return;
   }
   std::vector<mods::AddedFile> added;
   std::vector<int32_t> file_source;
@@ -388,6 +393,17 @@ void InstallModsUnguarded(rex::filesystem::VirtualFileSystem* vfs, const fs::pat
         "media/" + f.file.name + " (" + (mod.manifest.name.empty() ? mod.folder : mod.manifest.name) + ")";
     file_source.push_back(add_source(f.file.path, label, true));
     if (!f.file.loose_only) added.push_back({f.file.name, f.file.size, f.file.crc, file_source.back()});
+  }
+  // A mod's explicit override of the alias takes precedence.
+  const bool use_canvas = !canvas.empty() && std::none_of(added.begin(), added.end(), [&](const auto& file) {
+    return std::any_of(canvas.begin(), canvas.end(), [&](const auto& alias) { return alias.name == file.name; });
+  });
+  if (use_canvas) {
+    const auto source = add_source(ui_archive->host_path(), "Social keyboard canvas", false);
+    for (auto& member : canvas) {
+      member.source = source;
+      added.push_back(std::move(member));
+    }
   }
   sources->Finish();
   mods::Layout layout;
@@ -409,6 +425,7 @@ void InstallModsUnguarded(rex::filesystem::VirtualFileSystem* vfs, const fs::pat
     return;
   }
 
+  social_canvas_available.store(use_canvas);
   // Loose files of the game with the same paths (opened by path, not through the archives).
   size_t loose = 0;
   for (size_t i = 0; i < files.size(); ++i) {
@@ -429,13 +446,15 @@ void InstallModsUnguarded(rex::filesystem::VirtualFileSystem* vfs, const fs::pat
                                                          : "added (over any copy in the game's other archives)";
     REXLOG_INFO("Mods: media/{} from {}: {}{}", f.file.name, scanned[f.mod].folder, what, also);
   }
-  REXLOG_INFO("Mods: update:\\media.zip holds {} files ({} replaced, {} added by mods; {} loose "
+  REXLOG_INFO("Mods: update:\\media.zip holds {} files ({} replaced, {} added; {} loose "
               "file(s) replaced), {:.1f} MB",
               entries_before - replacing + added.size(), replacing, added.size() - replacing,
               loose, archive_size / 1048576.0);
 }
 
 }  // namespace
+
+bool NativeSocialCanvasAvailable() { return social_canvas_available.load(); }
 
 // Mods are optional: whatever goes wrong here (a filesystem error the checks above did not
 // catch, a name the platform cannot convert) skips them and the game starts as it is.

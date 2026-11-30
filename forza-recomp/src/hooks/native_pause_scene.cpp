@@ -67,7 +67,7 @@ struct Card {
   uint32_t progress_fill=0, progress_track=0, fill_material=0, track_material=0;
   uint32_t focus_frame=0, frame_material=0;
   uint32_t stamp=0, stamp_material=0;
-  bool stamp_bound=false;
+  const native_pause_art::Art* stamp_art=nullptr;
   uint32_t icon=0,icon_material=0;std::string icon_action;
   menu::Rect icon_bounds;
 };
@@ -416,23 +416,21 @@ std::string Description(std::string_view id, bool enabled) {
   if (id == "video") return "Brightness and subtitles";
   return "";
 }
-void ClubStamp(Native& ui,Card& card,const menu::Rect& photo,bool show) {
+void TileSymbol(Native& ui,Card& card,const native_pause_art::Art* art,const menu::Rect& r) {
   if(!card.stamp_material)return;
   const auto& d=card.donor;
-  ui.Show(d.presentation,card.stamp,show);
-  if(!show)return;
-  if(!card.stamp_bound){
-    const auto& medal=native_pause_art::kClubMedal;
-    BindTexture(ui,d,card.stamp_material,std::string(R"(GAME:\Media\UI\Textures\)")+medal.path);
-    ui.CropImage(card.stamp_material,medal.u,medal.v,medal.du,medal.dv);
-    card.stamp_bound=true;
+  ui.Show(d.presentation,card.stamp,art!=nullptr);
+  if(!art)return;
+  if(card.stamp_art!=art){
+    BindTexture(ui,d,card.stamp_material,std::string(R"(GAME:\Media\UI\Textures\)")+art->path);
+    ui.CropImage(card.stamp_material,art->u,art->v,art->du,art->dv);
+    card.stamp_art=art;
   }
-  const auto r=layout::ClubStamp(photo);
   Normalize(ui,d,card.stamp);Point(ui,d,card.stamp,r.x+r.width/2,r.y+r.height/2);
   ui.RotationZ(d.presentation,card.stamp,0);
   ui.Scale(d.presentation,card.stamp,r.width/100,r.height/100);
   // The HelpButton pill defaults to black. Neutralize its tint so the small
-  // stamp takes its color from FH1's medal texture.
+  // symbol takes its color from the texture.
   ui.Color(d.presentation,card.stamp_material,0xBFBFBF);
   Depth(ui,d,card.stamp,0);ui.Opacity(d.presentation,card.stamp,100);
 }
@@ -440,18 +438,33 @@ bool IsFestivalPreview(std::string_view page, std::string_view tile) {
   return page == "horizon" && (tile == "driver_stats" || tile == "sponsor_challenges");
 }
 layout::ActionContent ActionArtwork(Native& ui,Card& card,const menu::Tile& tile,std::string_view page) {
-  const auto* image=native_pause_art::Find(tile.id);
+  const auto* image=native_pause_art::Find(tile.id=="friend_lists" ? "friends" : tile.id);
   const bool available=image && card.icon && card.icon_material;
   const double aspect=available?image->aspect:0;
   const bool photo=available&&image->photo;
   const bool social_home = page == "social" && !state.directory && !state.social_session && !state.social_help;
-  const auto content = social_home && available ? layout::Social(tile,aspect) :
+  auto content = tile.id=="friend_lists" ? layout::DirectoryCover(tile.bounds) :
+      tile.id.starts_with("person_") ? layout::DirectoryRow(tile.bounds) :
+      social_home && available ? layout::Social(tile,aspect) :
       IsFestivalPreview(page,tile.id) ? layout::CareerCard(tile.bounds) :
       page == "horizon" && tile.bounds.height <= 140 ? layout::FestivalTicket(tile.bounds,aspect,photo) :
       page == "settings" ? layout::SettingsRow(tile.bounds,aspect) :
       page == "home" ? layout::Home(tile,aspect,photo) : layout::Action(tile.bounds,aspect,photo,tile.label);
   const auto& d=card.donor;
-  ClubStamp(ui,card,content.artwork,available && tile.id=="thousand_club");
+  const auto* symbol=native_pause_art::SocialSymbol(tile.id);
+  menu::Rect symbol_bounds;
+  if (symbol && available && card.stamp_material) {
+    const double size=tile.id=="free_roam" || tile.id=="create_game" ? 42 : 48;
+    symbol_bounds={content.title.x,content.title.y+(content.title.height+content.caption.height-size)/2,size,size};
+    for(auto* text:{&content.title,&content.caption}) {
+      text->x+=size+10;
+      text->width-=size+10;
+    }
+  } else if (available && tile.id=="thousand_club") {
+    symbol=&native_pause_art::kClubMedal;
+    symbol_bounds=layout::ClubStamp(content.artwork);
+  } else symbol=nullptr;
+  TileSymbol(ui,card,symbol,symbol_bounds);
   if(card.icon)ui.Show(d.presentation,card.icon,available);
   if(!available)return content;
   const bool changed=card.icon_action!=tile.id;
@@ -1116,6 +1129,9 @@ void DirectorySelect(Native& ui, const std::string& id) {
   } else if (id == "friend_confirm_name" && directory.screen==Screen::ConfirmName) {
     directory.notice=LiveDirectoryRequestByName(directory.search.query) ? "Friend request sent" : "Request unavailable";
     directory.screen=Screen::List;
+    focus="friend_search";
+  } else if (id == "friend_find") {
+    directory.Open(List::Nearby);
     focus="friend_search";
   } else if (id == "friend_lists") {
     directory.screen = Screen::Index;
@@ -1853,8 +1869,11 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t screen) {
   for (const auto& candidate : state.controller.pages())
     if (page_id && candidate.id == *page_id) page = &candidate;
   if (!page) { Release(ui, true); return; }
+  // A title keyboard over the directory keeps the actual cards in place.
+  // Social editors with their own parent page render that page in the HUD.
+  const bool draw_page = !hosted || (child->keyboard && !child->underlay);
   bool map_visible = false, map_selected = false;
-  if (!state.social_child && page->id == "home") {
+  if (draw_page && page->id == "home") {
     const auto map = std::find_if(page->tiles.begin(), page->tiles.end(),
         [](const auto& tile) { return tile.id == "world_map"; });
     if (map != page->tiles.end() && map->visible && map->enabled &&
@@ -1882,7 +1901,7 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t screen) {
   state.car.visible=show_car;
   for (size_t i = 0; i < state.cards.size(); ++i) {
     auto& card = state.cards[i];
-    const bool visible = !state.social_child && i < page->tiles.size() && page->tiles[i].visible;
+    const bool visible = draw_page && i < page->tiles.size() && page->tiles[i].visible;
     card.donor.SetVisible(ui, visible);
     if (!visible) continue;
     const auto& tile = page->tiles[i];
@@ -1910,13 +1929,14 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t screen) {
       else if(progress)Progress(ui,card,content.caption);
       else if(has_caption){
         const auto text=Description(tile.id,tile.enabled);
-        const float size = state.social_help || tile.id == "session_players" ? 14 : 16;
+        const bool roster_row=tile.id.starts_with("person_");
+        const float size = roster_row ? 20 : state.social_help || tile.id == "session_players" ? 14 : 16;
         auto box=content.caption;
         const auto lines=1+std::count(text.begin(),text.end(),'\n');
         const double line_height = size + 4.;
-        box.height=std::min(box.height,lines*line_height);
+        if (!roster_row) box.height=std::min(box.height,lines*line_height);
         Label(ui,card.donor,card.caption,box,size,text,tile.enabled?kSecondaryTextColor:kDisabledTextColor,
-              0,box.height+8);
+              roster_row ? 2 : 0,box.height+8);
       }
       const bool car = tile.id == "current_car";
       if (i == 0) {

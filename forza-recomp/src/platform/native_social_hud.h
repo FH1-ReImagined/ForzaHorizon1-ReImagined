@@ -46,6 +46,8 @@ struct SocialHudFrame {
   bool keyboard_hints = false;
   std::vector<SocialHudRow> rows;
   std::optional<SocialChatComposer> composer;
+  // Immutable last visible Social page underneath a modal editor.
+  std::shared_ptr<const SocialHudFrame> underlay;
   bool operator==(const SocialHudFrame&) const = default;
 };
 
@@ -65,6 +67,17 @@ class SocialHudMailbox {
     std::lock_guard lock(mutex_);
     auto& slot = slots_[static_cast<size_t>(owner)];
     frame.owner = owner;
+    if (frame.keyboard) {
+      // A directory or invite picker edits in its own slot. Title keyboards can
+      // also cover an existing picker. Never resurrect an expired screen.
+      for (size_t i = static_cast<size_t>(owner); i > 0; --i) {
+        if (i != static_cast<size_t>(owner) && owner != SocialHudOwner::Keyboard) break;
+        const auto& below = slots_[i];
+        if (!below.frame || now >= below.until) continue;
+        frame.underlay = below.frame->keyboard ? below.frame->underlay : below.frame;
+        if (frame.underlay) break;
+      }
+    }
     frame.revision = slot.frame ? slot.frame->revision : 0;
     if (!slot.frame || now >= slot.until || frame != *slot.frame) {
       frame.revision = ++revision_;
@@ -96,6 +109,7 @@ class SocialHudMailbox {
 
 std::shared_ptr<const SocialHudFrame> NativeSocialHudSnapshot();
 bool NativeSocialRendererReady();
+bool NativeSocialCanvasAvailable();
 SocialHudDisplay NativeSocialHudDisplayState(SocialHudOwner owner);
 void HudShow(SocialHudFrame frame, double seconds, bool log = true, SocialHudOwner owner = SocialHudOwner::Notice);
 } // namespace forza

@@ -238,8 +238,10 @@ to the PR, outside the repo.
 Festival appears immediately after Home when career or festival actions are available.
 Six tab slots keep the current selection visible as event pages change. On
 **Social**, select **Friends** to browse the native directory or **Requests** to
-go directly to incoming and sent requests. **Player Lists** switches among
-friends, requests, players in the current server room and blocked players.
+go directly to incoming and sent requests. Each Social action has its own icon.
+The Friends directory puts the list photograph and **Find a Driver** on the left
+and gamertags with their current status on the right. Select the photograph to
+switch among Friends, Requests, Find Players and Blocked.
 In **Find Players**, choose **Search Gamertags** to search the server using
 an FH1 keyboard. Type on your Mac or select keys with the controller, then
 press Enter or Start to search. Clear the field to return to the room list.
@@ -268,7 +270,9 @@ Friends and Chat use the pause menu’s tab colors and focus outline. Friends
 shows each driver’s gamertag and status. Chat shows who sent each message and
 a preview. Select the message to read the full text. The controller keyboard
 opens on **Q**. The draft appears in white on a dark field above the QWERTY
-keys. The game uses the pause menu’s background blur while you type. The background
+keys. The editor dims the page where you started typing, keeping the roster
+or chat visible behind the keys. The game uses the pause menu’s background
+blur while you type. The background
 stays blurred as you return to Social and clears when you resume driving.
 The keys use white lettering on charcoal, with the pause
 menu’s pink outline around the selection. The bottom row has a wide spacebar.

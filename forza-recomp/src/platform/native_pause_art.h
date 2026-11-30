@@ -53,6 +53,13 @@ inline constexpr Entry kArt[] = {
     {"friends", {R"(Horizon\Loading\BGLoadingImages\Image4.tga)", 16.f / 9, true}},
     {"free_roam", Postcard(R"(Horizon\Location\Colorado.tga)")},
     {"create_game", Postcard(R"(Horizon\EventHubs\hub_02.tga)")},
+    {"friend_list_0", {R"(UI4\Native_Menu\social_friends.tga)", 1, false}},
+    {"friend_list_1", {R"(UI4\Native_Menu\social_requests.tga)", 1, false}},
+    {"friend_list_2", {R"(UI4\Native_Menu\social_search.tga)", 1, false}},
+    {"friend_list_3", {R"(UI4\Native_Menu\social_block.tga)", 1, false}},
+    {"friend_search", {R"(UI4\Native_Menu\social_search.tga)", 1, false}},
+    {"friend_find", {R"(UI4\Native_Menu\social_search.tga)", 1, false}},
+    {"session_leave", {R"(UI4\Common\BUTTON_ICON_QUIT.tga)", 1, false}},
     {"friend_requests", {R"(UI4\Native_Menu\social_requests.tga)", 1, false}},
     {"chat", {R"(UI4\Native_Menu\social_chat.tga)", 1, false}},
     {"social_connection", {R"(UI4\Native_Menu\social_connection.tga)", 1, false}},
@@ -67,6 +74,16 @@ constexpr const Art* Find(std::string_view tile) {
   for (const auto& entry : kArt) {
     if (entry.tile == tile) return &entry.art;
   }
+  return nullptr;
+}
+
+// A caption symbol sits beside the title when a photo already owns the art slot.
+inline const Art* SocialSymbol(std::string_view id) {
+  constexpr static Art world{R"(UI4\Native_Menu\social_world.tga)",1,false};
+  constexpr static Art game{R"(UI4\Native_Menu\social_game.tga)",1,false};
+  if (id=="friends" || id=="friend_lists") return Find("friend_list_0");
+  if (id=="free_roam") return &world;
+  if (id=="create_game") return &game;
   return nullptr;
 }
 

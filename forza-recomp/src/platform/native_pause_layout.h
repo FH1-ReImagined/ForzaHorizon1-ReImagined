@@ -61,6 +61,18 @@ inline menu::Rect Fit(const menu::Rect& region,double aspect) {
   const double width=std::min(region.width,region.height*aspect),height=width/aspect;
   return {region.x+(region.width-width)/2,region.y+(region.height-height)/2,width,height};
 }
+// The list cover uses the same picture inset as other pause artwork.
+inline ActionContent DirectoryCover(const menu::Rect& b) {
+  const menu::Rect photo{b.x+7,b.y+7,b.width-14,b.height-82};
+  auto content=TextStack({b.x+18,photo.y+photo.height+7,b.width-36,29},b.y+b.height-8);
+  content.artwork=photo;
+  return content;
+}
+inline ActionContent DirectoryRow(const menu::Rect& b) {
+  const double half=b.width*.50;
+  return {{b.x+20,b.y+(b.height-38)/2,half-24,38},
+          {b.x+half,b.y+(b.height-32)/2,half-20,32},{},46};
+}
 // All three featured tiles share the same picture rails and title baseline.
 inline constexpr double kMediaInset = 7;
 inline menu::Rect HomeMedia(const menu::Rect& panel) {
@@ -165,6 +177,10 @@ inline ActionContent Action(const menu::Rect& panel, double aspect, bool photo, 
     const double height=h-85;
     region={x,y,w,height};
     result=TextStack({x,y+height+9,w,kTitleLineHeight},y+h);
+  } else if (panel.height<=80) {
+    const double side=std::min(42.,h);
+    region={x+w-side,panel.y+(panel.height-side)/2,side,side};
+    result=TextStack({x,panel.y+(panel.height-54)/2,w-side-14,28},panel.y+panel.height-6);
   } else if (panel.height<=140 && panel.width<410) {
     const double art_width=std::min(w*.26,58.);
     region={x+w-art_width,y+38,art_width,h-38};

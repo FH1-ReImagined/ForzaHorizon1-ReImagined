@@ -30,6 +30,7 @@ void CheckMailbox() {
   mailbox.Show(Owner::Keyboard, compose, now + 4s, 1s);
   assert(mailbox.Read(now + 4s)->keyboard);
   assert(mailbox.Read(now + 4s)->owner == Owner::Keyboard);
+  assert(mailbox.Read(now + 4s)->underlay->title == "Invite");
   assert(mailbox.Read(now + 5s)->title == "Invite");
   mailbox.Clear(Owner::Invite);
   assert(mailbox.Read(now + 5s) == first);
@@ -37,6 +38,19 @@ void CheckMailbox() {
   mailbox.Show(Owner::Friends, friends, now + 5s, 1s);
   assert(mailbox.Read(now + 5s)->revision != first->revision);
   assert(!mailbox.Read(now + 6s));
+
+  // Typing in the same Social owner keeps the original page while draft/key
+  // updates arrive. A fresh keyboard after dismissal cannot revive that page.
+  mailbox.Show(Owner::Friends, friends, now + 6s, 1s);
+  const auto parent=mailbox.Read(now + 6s);
+  mailbox.Show(Owner::Friends, compose, now + 6s, 2s);
+  assert(mailbox.Read(now + 6s)->underlay==parent);
+  compose.title="Edit draft";
+  mailbox.Show(Owner::Friends, compose, now + 7s, 2s);
+  assert(mailbox.Read(now + 7s)->underlay==parent);
+  mailbox.Clear(Owner::Friends);
+  mailbox.Show(Owner::Friends, compose, now + 7s, 1s);
+  assert(!mailbox.Read(now + 7s)->underlay);
 
   // Closing an editor only restores a notice if it is still current.
   mailbox.Show(Owner::Notice, friends, now + 8s, 1s);

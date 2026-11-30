@@ -313,18 +313,24 @@ void NativeFriendsDirectory() {
   };
   for(const auto& [kind,title]:lists) {
     view.Open(kind);
-    assert(build().label==title);
+    const auto page=build();
+    assert(page.label=="SOCIAL");
+    const auto cover=std::find_if(page.tiles.begin(),page.tiles.end(),
+        [](const auto& tile){return tile.id=="friend_lists";});
+    assert(cover!=page.tiles.end() && cover->label==title);
     const auto offline=build(false);
     assert(offline.tiles.front().label=="OFFLINE" && !Focusable(offline.tiles.front()));
     assert(has(offline,"friend_back"));
   }
+  view.Open(List::Friends);
+  assert(has(build(),"friend_find"));
   view.origin="session_join";
   view.Open(List::Friends);
   view.players={{21,"Same name","online: In free roam"},{57,"Same name","offline"},
                 {38,"Third player","online"},{98,"Fourth player","offline"}};
   const auto first=build();
   assert(first.tiles.size()==6 && has(first,"person_21") && has(first,"person_57"));
-  assert(view.captions.at("person_57")=="offline");
+  assert(view.captions.at("person_57")=="Offline");
   assert(first.tiles.back().label=="BACK TO SESSION");
   view.page=1;
   assert(has(build(),"person_98"));
