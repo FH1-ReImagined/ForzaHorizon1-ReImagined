@@ -1364,21 +1364,22 @@ menus, replays and VR (the right eye's pass skips the query events). It applies 
 Direct3D 12 and to the SDK's fixed answer when host queries are off (`occlusion_query_enable =
 false`; every tile's pair gets it now).
 
-Measured (free roam at the festival spawn, 23:00, chase camera; one game build with the plugin
-built from ReIGlue `528dc7b` with and without 1200, each in its own run; pixels of the tail-light box
-x 440-900, y 480-620 whose largest channel changed by more than 24/255 and 64/255):
+Measured (Vulkan, RX 9060 XT, Linux, 1280x720; free roam at the festival spawn, 23:00, chase camera; the
+game build with this pin, and "before" the same binary with the GPU plugin of the previous pin `284dbfd`, each
+cell its own run; pixels of the tail-light box x 440-900, y 480-620 whose largest channel changed by more than
+24/255 and 64/255):
 
 | Compared | > 24/255 | > 64/255 |
 | --- | ---: | ---: |
-| 4x before, frames 3 and 60 apart in one run (noise) | 98 to 309 | 0 to 7 |
-| 4x with 1200, the same (noise) | 50 to 139 | 0 to 2 |
-| **4x before against 4x with 1200** (three moments) | **10,694 to 10,799** | **4,712 to 4,791** |
-| 4x with 1200 against `off` (two moments, two `off` runs) | 115 to 191 | 0 to 2 |
-| 4x before against `off` | 10,903 to 10,991 | 4,757 to 4,799 |
-| 2x before against 2x with 1200 (two moments) | 10,340 to 10,806 | 4,467 to 4,746 |
-| 2x with 1200 against `off` | 233 to 238 | 1 to 3 |
-| `off` before against `off` with 1200 (three moments; noise 389 to 989) | 56 to 249 | 0 to 2 |
-| 4x by day (12:00) before against with 1200 (noise 121) | 8 | 0 |
+| 4x, one run, 60 and 600 frames apart (noise) | 161 to 470 | 0 to 12 |
+| **4x before against 4x with 1200** (two pairs of runs) | **8,802 to 10,772** | **3,662 to 4,764** |
+| 4x with 1200 against `off` | 147 to 379 | 0 to 1 |
+| 4x before against `off` | 9,398 to 11,042 | 3,994 to 4,792 |
+| 2x before against 2x with 1200 | 10,835 | 4,777 |
+| 2x with 1200 against `off` | 135 to 199 | 3 to 5 |
+| `off` before against `off` with 1200 | 126 to 435 | 0 to 6 |
+| `off` before against `off` before, two runs (noise) | 122 to 375 | 0 to 5 |
+| 4x by day (12:00) before against with 1200 (noise 125 to 168) | 0 and 10 | 0 |
 
 Per night frame (a test build of the same change that counts the events; 4x): 96 begins and 96
 ends (32 ends marked, 64 per tile) and 96 host queries, 95 counts read back, about 21 of them not
@@ -1386,7 +1387,12 @@ zero, up to 4,268 samples; before, 160 begins (128 of them tiles' ends) and 160 
 ends, 32 counts read back, all 0. 2x: 63 begins and 63 ends a frame (32 per tile). `off`: 15 to
 20 queries a frame, no per-tile end in 2,149 frames, with or without the new rule.
 
-Cost: the command processor's CPU time a frame at the night spot, alternating the two rules every
-600 frames in one run (4 windows each): 4.901 ms with 1200 and 4.971 ms before (3,531 and 3,537
-draws a frame); separate runs of the plugin with and without 1200: 4.472 against 4.278 ms (4x),
-3.712 against 3.914 ms (2x), 3.107 against 3.246 ms (`off`), within the noise of separate runs.
+Cost: the command processor's CPU time a frame at the night spot (540 frames): 4x 3.94 and 3.71 ms
+before, 4.14 and 4.08 ms with 1200, for 3,071 and 2,976 draws against 3,192 and 3,299 (the glows are
+drawn now; 1.24 to 1.30 us a draw either way); 2x 4.44 against 4.23 ms; `off` 2.62 and 2.64 against
+2.60 ms. Frame time 16.67 ms in every run (60 fps cap).
+
+Render tests: `freeroam_dawn` (07:47) changes, by the tail-light glow (the lights' queries run until
+about 08:30); its baseline needs recording again. The other five default scenes are unchanged. The
+sun's glare was not measured: the sun's query (`sub_82469B18`, x 0.5 at 4x) was not issued at the
+spawn at any hour nor on the grid of the race there.
