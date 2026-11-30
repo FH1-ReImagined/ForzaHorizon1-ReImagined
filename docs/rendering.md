@@ -1714,7 +1714,7 @@ segments: the pattern `p6` alone keeps that error. The recorder counts the draws
 not their segment's final label, and `tools/pass_cost_report.py --check` fails when they are above
 1% of the skipped draws and resolves (`deletion switch skipped only its passes`); its table has the
 skipped draws and resolves per label (`del`). The check is meant for the measured windows
-(`--windows`); over a whole run the loading fails it. `tiles` and `post` assume the default three-tile scene (`scene_msaa=game`); the
+(`--windows`); over a whole run the loading fails it. Measured: in the benchmark at 240 fps on a Ryzen 7 7800X3D (class A, the previous prediction, `shadow` then `p6`) 0 to 0.8% in the measured window; at 30-50 fps the previous prediction missed far more (the class B laptop's shadow runs 4.3-5%, 20% at 30 fps on class A); with this rule and `shadow`, a 30 fps run on class A had 0.02% in the measured window and at most 0.20% in every window from the first one in the race, and a run on the class B laptop (GTX 1650 Ti, about 50 fps) 0.00% in the measured minute and at most 0.21% in those windows (the window with the race's first frames and the loading before it fail it). `tiles` and `post` assume the default three-tile scene (`scene_msaa=game`); the
 skipped draws do not follow the HUD layer's switch, so `post` is for runs without an upscaler or
 an independent scene size. A skipped draw can change what other passes cost (deleting the depth
 pre-pass makes the scene shade more; a skipped resolve leaves its texture and its clear undone):

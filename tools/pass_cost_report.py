@@ -206,11 +206,12 @@ def checks(labels, frame, per_window, proc=None, render="g11", split=True):
                         "the plugin could not read it (see its log)" if switch == 3
                         else "nothing was skipped")))
     elif deleted or wrong:
-        # The game's prediction of a segment's pass misses when the frame's structure changes
-        # (a shadow cascade resolved apart): under 1% of the decisions in the benchmark's measured
-        # window, but several % and up to 25% of a window's at the loading and the race start, so
-        # the check is meant for the measured windows (--windows). Nothing skipped but draws of a
-        # named pass kept: the switch never fired (fails too).
+        # The game predicts a segment's pass id until the segment names itself (from what it drew
+        # first and its place in the frame); it misses where the same start ends as different
+        # labels (a segment's clear) and where the frame changes while loading, so the check is
+        # meant for the measured windows (--windows): there 0-0.8% at 240 fps (class A, the
+        # previous prediction), 0.02% at 30 fps with `shadow` (every shadow map segment). Nothing
+        # skipped but draws of a named pass kept: the switch never fired (fails too).
         out.append(("deletion switch skipped only its passes",
                     deleted > 0 and wrong <= SKIP_TOLERANCE * deleted,
                     "%.0f draws and resolves skipped, %.0f skipped whose segment is another pass, "
