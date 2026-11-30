@@ -313,6 +313,67 @@ void PassIdsSamePlace() {
   CHECK(p6 != p1);
 }
 
+// A car's first draw overrides a start of D3D's own draws or of another list: two segments after
+// the same label at the same place that start alike (other lists, or D3D's draws) and then draw a
+// car of pass 2 or of pass 3 are told apart by the car, frames alternating.
+void PassIdsCarOverrides() {
+  const uint32_t track = pl::ClassWord(pl::kClassTrack, 0), car = pl::kClassCar;
+  const uint32_t c2 = pl::Label(pl::kKindCars, 2, 0, 0), c3 = pl::Label(pl::kKindCars, 3, 0, 0);
+  for (const uint32_t start : {pl::kClassOtherList, pl::kClassD3D}) {
+    pl::Labeler l;
+    l.SetPrediction(true, false);
+    // Frame X: the track's shadow map, then (start) a car of pass 2 (start). Frame Y: the same
+    // map, then (start) a car of pass 3. The provisional pass id after the car's first draw.
+    const auto frame = [&](int car_pass) {
+      l.Saw(6, false, false, track);
+      l.End();
+      l.Saw(-1, false, false, start);
+      l.Saw(car_pass, true, false, car);
+      const uint32_t id = l.Provisional();
+      if (car_pass == 2) l.Saw(-1, false, false, start);
+      CHECK(l.End() == (car_pass == 2 ? c2 : c3));
+      l.Frame();
+      return id;
+    };
+    frame(2);
+    frame(3);
+    for (int i = 0; i < 3; ++i) {
+      CHECK(frame(2) == c2);
+      CHECK(frame(3) == c3);
+    }
+  }
+}
+
+// A start never seen after the label before it: the label any segment after that label ended as
+// at this place (the key with nothing drawn yet); a car's start never seen: the car's own label.
+void PassIdsNewStart() {
+  const uint32_t track = pl::ClassWord(pl::kClassTrack, 0);
+  const uint32_t p0 = pl::Label(pl::kKindPresentation, 0, 0, 0);
+  const uint32_t c3 = pl::Label(pl::kKindCars, 3, 0, 0);
+  pl::Labeler l;
+  l.SetPrediction(true, false);
+  // Frame 1: the shadow map, then a pre-pass that starts with D3D's draws.
+  l.Saw(6, false, false, track);
+  l.End();
+  l.Saw(-1, false, false, pl::kClassD3D);
+  l.Saw(0, false, false, track);
+  CHECK(l.End() == p0);
+  l.Frame();
+  // Frame 2: the segment after the map starts with another list, never seen after it.
+  l.Saw(6, false, false, track);
+  l.End();
+  l.Saw(-1, false, false, pl::kClassOtherList);
+  CHECK(l.Provisional() == p0);
+  l.Saw(0, false, false, track);
+  CHECK(l.End() == p0);
+  l.Frame();
+  // Frame 3: it starts with a car of pass 3, never seen after the map: the car's label.
+  l.Saw(6, false, false, track);
+  l.End();
+  l.Saw(3, true, false, pl::kClassCar);
+  CHECK(l.Provisional() == c3);
+}
+
 void SkipGroups() {
   uint32_t bad = 99;
   CHECK(pl::ParseSkipGroups("18,19,20", &bad) == (7u << 18) && bad == 0);
@@ -333,6 +394,8 @@ int main() {
   PassIds();
   PassIdsInterleave();
   PassIdsSamePlace();
+  PassIdsCarOverrides();
+  PassIdsNewStart();
   SkipGroups();
   std::printf("pass ledger: all checks passed\n");
   return 0;
