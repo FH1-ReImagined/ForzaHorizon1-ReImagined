@@ -466,7 +466,7 @@ class MainWindow(QMainWindow):
         self._vulkan_probe.start()
 
     def _vulkan_result(self, devices):
-        if self._vulkan_probe is not None:
+        if paths.IS_MACOS and self._vulkan_probe is not None:
             self._vulkan_probe.deleteLater()
             self._vulkan_probe = None
         if self._vulkan_refresh_pending:
@@ -573,11 +573,15 @@ class MainWindow(QMainWindow):
                 return
             # The task may have finished while the confirmation dialog was open.
             if self.setup.task is not None:
-                self.setup.closing = True
-                self.setup.task.cancel()
-                self.status("Stopping the setup task before closing…")
-                e.ignore()
-                return
+                task = self.setup.task
+                if paths.IS_MACOS:
+                    self.setup.closing = True
+                    task.cancel()
+                    self.status("Stopping the setup task before closing…")
+                    e.ignore()
+                    return
+                task.cancel()
+                task.wait(15000)
         if self.texture_packs.busy():
             what = ("Make HD pack is still running. Stop it and quit? It continues where it stopped next time."
                     if self.texture_packs.hd_busy() else

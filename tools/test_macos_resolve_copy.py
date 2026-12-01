@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the actual 1x-to-2x mirror's address shader against an arm64 host pixel oracle."""
 import argparse
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -14,7 +15,18 @@ def main():
 
     source = (args.sdk / "src/graphics/vulkan/command_processor.cpp").read_text()
     mirror = source.split("bool VulkanCommandProcessor::Fh1SynchronizeResolve(", 1)[1]
-    shader = mirror.split('R"glsl(', 1)[1].split(')glsl"', 1)[0]
+    # This kernel uses adjacent C++ raw strings so the Mac specialization is absent
+    # from the shader submitted on other platforms. Let the C++ preprocessor select it.
+    declaration = mirror.split("static constexpr char shader[] =", 1)[1].split(')glsl";', 1)[0] + ')glsl"'
+    def shader_for_platform(mac):
+        selected = subprocess.check_output(
+            ["xcrun", "clang++", "-E", "-P", "-x", "c++", f"-DREX_PLATFORM_MAC={int(mac)}", "-"],
+            input=declaration, text=True)
+        return "".join(re.findall(r'R"glsl\((.*?)\)glsl"', selected, re.DOTALL))
+
+    shader = shader_for_platform(True)
+    if "fastCopy == 2u" in shader_for_platform(False):
+        raise AssertionError("Mac-only resolve path is present in the stock shader")
     scalar = shader[shader.index("uint sourceByteOffset"):]
     # The scalar GLSL operations in this kernel are also valid C++ unsigned operations.
     scalar = scalar.replace("void main()", "void Dispatch()")

@@ -22,7 +22,8 @@ from .. import paths
 KEY = "system_file_dialogs"
 LABEL = "Use the system's file dialogs"
 HELP = ("Browse, Add and Save open your system's file dialog in place of the launcher's own. "
-        "Off uses the launcher's own, which a controller can move in and which is the same "
+        + ("Off uses " if paths.IS_MACOS else "Off (recommended): ")
+        + "the launcher's own, which a controller can move in and which is the same "
         "on every system. The system's needs the mouse or the keyboard. On a Linux desktop that "
         "gives the launcher none, the launcher's own stays.")
 FLATPAK_REASON = ("Not available in the Flatpak: the system's dialog gives the sandbox only the file you "

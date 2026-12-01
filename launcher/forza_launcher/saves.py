@@ -183,6 +183,9 @@ def locked(profile):
             lock.seek(0)
             import msvcrt
             msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        elif acquired and not paths.IS_MACOS:
+            import fcntl
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
         # flock is released on last close. On macOS the running game shares
         # this open file description so a launcher crash cannot unlock its saves.
         lock.close()

@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import TITLE_ID, cleanenv, gpu, paths, dlss, fsr3, power, schema, tuning_status
+from . import TITLE_ID, cleanenv, gpu, paths, dlss, fsr3, power, tuning_status
 from .config import Config, parse_toml, render_toml, write_toml
 
 EXE = "forza.exe" if paths.IS_WINDOWS else "forza"
@@ -202,7 +202,6 @@ def _link_dir(link: Path, target: Path):
 
 def prepare_xenia(cfg: Config, refresh=False, log=print):
     """Copies the Xenia save (once; again with refresh) and returns (root, xuid)."""
-    from . import saves
     content = Path(cfg.profile.get("xenia_content") or default_xenia_content())
     xuid = cfg.profile.get("xenia_xuid", "").strip().upper()
     if not xuid:
@@ -216,10 +215,22 @@ def prepare_xenia(cfg: Config, refresh=False, log=print):
     src = content / xuid / TITLE_ID
     home = cfg.data_home()
     root = home / f"xenia-{xuid}"
-    resolved_home = home.resolve()
-    profile = saves.Profile(resolved_home, resolved_home / root.name, root.name, "Xenia copy")
-    if saves.prepare_xenia_copy(profile, src, refresh):
-        log(f"Copied the Xenia save of {xuid} to {root / LOCAL_PROFILE / TITLE_ID}")
+    dest = root / LOCAL_PROFILE / TITLE_ID
+    if paths.IS_MACOS:
+        from . import saves
+        resolved_home = home.resolve()
+        profile = saves.Profile(resolved_home, resolved_home / root.name, root.name, "Xenia copy")
+        copied = saves.prepare_xenia_copy(profile, src, refresh)
+    else:
+        if not src.is_dir():
+            raise RuntimeError(f"No Forza Horizon save at {src}")
+        copied = refresh or not dest.is_dir()
+        if copied:
+            shutil.rmtree(dest, ignore_errors=True)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(src, dest)
+    if copied:
+        log(f"Copied the Xenia save of {xuid} to {dest}")
     # Installed DLC lives with the normal profile; share it.
     share_dlc(home, root, log)
     return root, xuid
@@ -435,8 +446,10 @@ def build_plan(cfg: Config, game: GameInstall, write=True, refresh_xenia=False, 
                 log(f"could not save launcher.json: {e}")
     real = cfg.d["settings"]
     settings = {**real, **saver.settings}
-    if paths.IS_MACOS and settings.get("fh1_upscaler") in schema.METALFX_MODES:
-        settings.update(forza_antialiasing="game", forza_ultrawide=False)
+    if paths.IS_MACOS:
+        from . import schema
+        if settings.get("fh1_upscaler") in schema.METALFX_MODES:
+            settings.update(forza_antialiasing="game", forza_ultrawide=False)
     cfg.d["settings"] = settings  # This start only. launcher.json keeps the player's settings.
     try:
         return _build_plan(cfg, game, write, refresh_xenia, log, saver, vr)
@@ -1145,7 +1158,7 @@ class Session:
     def relaunch(self):
         """The game asked to be started again (RELAUNCH_EXIT_CODE); the server keeps running.
         Returns False, starting nothing, when it asked too often."""
-        if self.stop_requested:
+        if paths.IS_MACOS and self.stop_requested:
             return False
         now = time.monotonic()
         self.relaunches = [t for t in self.relaunches if now - t < RELAUNCH_WINDOW]
@@ -1174,7 +1187,7 @@ class Session:
         if self.haptics:
             self.haptics.stop()
         if self.proc and self.proc.poll() is None:
-            if self.stop_deadline is not None:
+            if paths.IS_MACOS and not paths.IS_WINDOWS and self.stop_deadline is not None:
                 return
             self.stop_requested = True
             if paths.IS_WINDOWS:

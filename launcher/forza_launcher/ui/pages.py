@@ -721,7 +721,8 @@ class SetupPage(QWidget):
 
     # ---- state ------------------------------------------------------------------------
     def busy(self):
-        return self.task is not None or getattr(self.window, "radio_busy", lambda: False)()
+        task_busy = self.task is not None and (paths.IS_MACOS or self.task.isRunning())
+        return task_busy or getattr(self.window, "radio_busy", lambda: False)()
 
     def refresh_folder(self):
         cfg = self.cfg
@@ -1236,9 +1237,12 @@ class SetupPage(QWidget):
             task.progress.connect(lambda f, d, bar=bar, msg=msg: (bar.setRange(0, 1000), bar.setValue(int(f * 1000)),
                                                                    msg.setText(d[-90:])))
         task.status.connect(lambda s: self._set_status(s))
-        self._task_result = (False, "The setup task stopped before reporting a result.")
-        task.done.connect(self._task_done)
-        task.finished.connect(self._thread_finished)
+        if paths.IS_MACOS:
+            self._task_result = (False, "The setup task stopped before reporting a result.")
+            task.done.connect(self._task_done)
+            task.finished.connect(self._thread_finished)
+        else:
+            task.done.connect(self._finished)
         for b in (self.go1, self.go2, self.go3, self.go4):
             b.setEnabled(False)
         task.start()
@@ -1291,6 +1295,9 @@ class SetupPage(QWidget):
         else:
             self._msg.setText(message)
             self._msg.setStyleSheet(f"color: {theme.ORANGE if warn else theme.OK if ok else theme.MUTED};")
+        if not paths.IS_MACOS:
+            # done can arrive before QThread.run() returns. Keep the thread alive until then.
+            self._zombies = [z for z in getattr(self, "_zombies", []) if z.isRunning()] + [self.task]
         self.task = None
         self.window.set_busy(False)
         build_env.forget_tools()   # a build or download may have changed what is installed

@@ -156,10 +156,10 @@ add("resolution_scale", "Render scale", "Display", "int", 1,
 add("scene_resolution", "3D scene resolution", "Display", "choice", "720",
     "For integrated graphics and entry cards (GTX 1650 class) that can't hold the frame rate: 540p "
     "draws the 3D scene at 960x540 "
-    "(about half the pixels) and scales it to 720p. " +
-    ("The native 1440p HUD preset draws gauges, text and menus at 1440p. Otherwise they stay at 720p. "
-     if IS_MACOS else "The HUD, text and menus stay at 720p. ") +
-    "The upscaling filter (AMD FSR 1 is the sharpest) takes the picture to the window. It saves GPU time "
+    "(about half the pixels) and scales it to 720p" +
+    (". The native 1440p HUD preset draws gauges, text and menus at 1440p. Otherwise they stay at 720p. The "
+     if IS_MACOS else "; the HUD, text and menus stay at 720p, and the ") +
+    "upscaling filter (AMD FSR 1 is the sharpest) takes the picture to the window. It saves GPU time "
     "only: a PC limited by its CPU (Steam Deck) gets nothing. The scene is drawn in one pass with 2x "
     "MSAA (Scene anti-aliasing Off removes it). Not with AMD FSR 3, NVIDIA DLSS, a separate "
     "anti-aliasing method or Ultrawide gameplay, which keep 720p.", "Picture",
