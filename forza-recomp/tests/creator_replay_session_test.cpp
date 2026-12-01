@@ -1,0 +1,79 @@
+#include "../src/platform/creator_replay.h"
+
+#include <cassert>
+#include <cmath>
+
+int main() {
+  using namespace forza::replay;
+  JumpMarker jumped;
+  jumped.Observe(false, 9, 0);       // The player entered the world in the air.
+  jumped.Observe(false, 10, .2);
+  jumped.Observe(true, 0, .3);
+  assert(!jumped.Latest());
+  jumped.Observe(false, 2, .4);
+  jumped.Observe(false, 3, .43);
+  jumped.Observe(true, 0, .5);       // Contact flicker.
+  assert(!jumped.Latest());
+  jumped.Observe(false, 2, .6);
+  jumped.Observe(false, 8, .8);
+  jumped.Observe(false, 4, 1);
+  assert(!jumped.Latest());
+  jumped.Observe(true, 0, 1.1);
+  assert(jumped.Latest() == .8);
+  jumped.Observe(false, 3, 1.2);
+  jumped.Observe(false, 8, 1.4);
+  jumped.Observe(true, 0, 3);        // Missing physics feed across landing.
+  assert(jumped.Latest() == .8);
+
+  const double now = std::chrono::duration<double>(
+      std::chrono::steady_clock::now().time_since_epoch()).count() - .1;
+  float pose[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+  float shown[16]{};
+  SetReplayWorld(10);
+  auto& r = Capture();
+  {
+    std::lock_guard lock(r.mutex);
+    r.player = 42;
+    for (int i = 0; i <= 10; ++i) {
+      const double t = now - 1 + i * .1;
+      pose[12] = float(i);
+      assert(r.timeline.Record(t, pose));
+      for (int wheel = 0; wheel < 3; ++wheel) {
+        pose[13] = float(wheel + 1);
+        assert(r.wheels[wheel].Record(t + .002, pose));
+      }
+    }
+  }
+  RecordJumpContact(true, 0, now - .9);
+  RecordJumpContact(false, 7, now - .8);
+  RecordJumpContact(false, 10, now - .7);
+  RecordJumpContact(false, 3, now - .6);
+  RecordJumpContact(true, 0, now - .5);
+  auto frame = UpdatePlayback(true, false, 0, 0);
+  assert(frame.active && frame.paused && frame.age == 0);
+  RecordJumpContact(false, 1, now - .4);
+  RecordJumpContact(false, 7, now - .2);
+  RecordJumpContact(true, 0, now - .1);
+  frame = UpdatePlayback(false, false, 0, .1, true);
+  assert(frame.at_jump && frame.paused && std::abs(frame.age - .7) < .00001);
+  assert(std::abs(frame.pose[12] - 3.f) < .0001f);
+  for (unsigned i = 0; i < 3; ++i) {
+    assert(PlayerWheelPose(42, i, pose, shown));
+    assert(std::abs(shown[12] - 2.98f) < .0001f);
+    assert(shown[13] == float(i+1));
+  }
+  assert(!PlayerWheelPose(42, 3, pose, shown)); // no frozen observations
+  assert(!PlayerWheelPose(42, 4, pose, shown));
+  assert(!PlayerWheelPose(43, 0, pose, shown));
+  assert(!r.wheels[0].SampleAt(now-3, shown));
+  assert(!r.wheels[0].SampleAt(now+3, shown));
+  assert(!UpdatePlayback(true, false, 0, 0).active);
+  // The newer landed jump belongs to the next clip.
+  frame = UpdatePlayback(true, false, 0, 0, true);
+  assert(frame.at_jump && std::abs(frame.age - .2) < .00001);
+  // Discontinuity in the body discards wheel clips and jump markers together.
+  pose[12] = 3500;
+  assert(!PlayerRenderPose(42, pose, shown));
+  assert(!r.timeline.Active() && !r.wheels[0].Active() && !r.jumps.Latest() && !r.clip_jump);
+  SetReplayWorld(0);
+}
