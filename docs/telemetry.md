@@ -93,6 +93,24 @@ receiver retains pressure-based effects. Older launchers still receive v1, and
 updated launchers accept v1 from older games. The session nonce, sequence,
 endpoint checks, output acknowledgements and expiry rules still apply.
 
+For steering diagnostics, set `FORZA_TELEMETRY_PHYSICS=2` on the game process and use the
+launcher decoder. This selects FH1T v3 (144 bytes), which appends a little-endian float at
+byte 140. `Frame.steer` is the mapped signed 8-bit stick input. `Frame.processed_steer`
+is the vehicle simulation's steering control from −1 to +1. The decoder reports `None`
+for older packets or when valid vehicle physics are unavailable. The normal launcher uses
+v2 for trigger effects.
+
+Offline driving tests can set `FORZA_TELEMETRY_PHYSICS=3` to request FH1T v4.
+It uses the same 144-byte layout as v3. Bit 32 of the flags at byte 20 reports
+`Frame.simulation_driving`. It requires a local car with valid vehicle physics,
+a connected player-one input sample less than 250 ms old, and the confirmed
+driving state from the wheel's world-state gate. Quiet driving can keep this bit
+set after the three-second rumble hold expires. The gate clears it for confirmed
+pause, rewind, loading, menu, stopped physics, or unknown state. Online menus
+can leave the simulation running. The `active` field continues to govern haptics,
+including motor-command eligibility. Earlier packet versions decode
+`simulation_driving` as `None`.
+
 The brake trigger pulses at about 12 Hz while the game's ABS is active and the
 car moves; tire lock beyond peak grip also produces feedback. The throttle
 trigger combines RPM and tire spin beyond peak grip. Both are multiplied by
@@ -248,14 +266,13 @@ Controls UI. `launcher/packaging/smoke_gui.py PATH/forza-launcher.exe` checks th
 frozen backend import, artwork, page rendering and settings persistence without
 opening a HID device.
 
-`forza-recomp/tests/telemetry_probe.cpp` is a Windows-only native producer probe.
-Build it with `src/platform/telemetry.cpp`, C++23, the SDK include paths and
-`rexruntime.lib` / `ws2_32.lib`, using the same `FORZA_TITLE_UPDATE` definition
-for both sources. Put the SDK runtime DLLs beside the probe. Run
-`python tools/test_telemetry_bridge.py PATH/telemetry_probe.exe` for each build.
-It creates sparse synthetic guest memory and verifies the actual native UDP
-wire format, raw input mapping, derivatives, teleport invalidation, remote-car
-exclusion and unreadable pointers, without game data or a controller.
+`forza-recomp/tests/telemetry_probe.cpp` exercises the native producer with synthetic
+guest memory. Build it once per title with `-DFORZA_TITLE_UPDATE=4` for TU4 or without it for disc,
+`-DSPDLOG_FMT_EXTERNAL=1`, the game's `src` and SDK include directories,
+`platform/telemetry.cpp`, `platform/data_out.cpp` and rexruntime. On Windows also link ws2_32.
+Run `python tools/test_physics_bridge.py PATH/telemetry_probe` for FH1T v2–v4 and
+`python tools/test_data_out_bridge.py PATH/telemetry_probe` for Horizon/FM7 Data Out and
+coexistence with FH1T v1.
 
 Local Windows validation: native touched sources compiled for base and TU4;
 both native probes passed; TU4 hook linked against existing local generated
