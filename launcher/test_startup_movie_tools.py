@@ -1,6 +1,7 @@
 """Startup-only argument handling and actual launch/boot blocks, with no game or sleeps."""
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -49,7 +50,9 @@ class StartupMovieTools(unittest.TestCase):
             end = text.index('echo "EXIT=', start)
         # Run the production argument initialization and launch block only. No lock, cleanup,
         # shared-memory operations or real process wrapper is invoked.
-        code = ('set -u\nROOT="$TOOL_REPO"; DIR="$CASE_DIR"; RUN="$CASE_DIR"; SECS=1; '
+        # Construct the shell arguments inside bash: Windows' native process command
+        # line may lose an unquoted trailing newline on the way into Git Bash.
+        code = ("set -- " + shlex.join(args) + "\n" + 'set -u\nROOT="$TOOL_REPO"; DIR="$CASE_DIR"; RUN="$CASE_DIR"; SECS=1; '
                 'DEFAULT_SDK="$CASE_DIR"\n' + initialization(text) +
                 'timeout() { shift 3; "$@"; }; nohup() { "$@"; }\n' + text[start:end] + '\nwait\n')
         with tempfile.TemporaryDirectory() as tmp:
@@ -57,7 +60,7 @@ class StartupMovieTools(unittest.TestCase):
             fake = folder / "forza"
             fake.write_bytes(b'#!/bin/sh\nprintf "%s\\0" "$@" > "$ARGV_TRACE"\n')
             fake.chmod(0o755)
-            result = subprocess.run([BASH, "-c", code, "probe", *args], cwd=folder,
+            result = subprocess.run([BASH, "-c", code, "probe"], cwd=folder,
                                     env=self.environment(folder, value), capture_output=True,
                                     text=True, timeout=10)
             argv = (folder / "argv").read_bytes().split(b'\0')[:-1] if (folder / "argv").is_file() else []

@@ -94,9 +94,10 @@ class RelaunchTests(unittest.TestCase):
         self.assertIsNone(server.poll(), "the local server must keep running")
         self.assertEqual(self.wait(s), 0)
         first, second = self.starts()
-        cwd = str((self.dir / "cwd").resolve())  # getcwd resolves macOS /var to /private/var
-        self.assertEqual(first, [cwd, "", "1", "x"])      # the first start is not a restart
-        self.assertEqual(second, [cwd, "1", "1", "x"])    # the restart is told so, same cwd and env
+        for cwd, *_ in (first, second):
+            self.assertTrue((self.dir / "cwd").samefile(cwd))
+        self.assertEqual(first[1:], ["", "1", "x"])
+        self.assertEqual(second[1:], ["1", "1", "x"])
         self.assertIn("The game restarts itself", self.messages)
         s.cleanup()
         server.wait(timeout=10)
