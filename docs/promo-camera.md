@@ -3,9 +3,9 @@
 In the Windows launcher, enable **Settings → Display → Camera → Creator Camera**,
 then start the game. Both the launcher and game must include the feature.
 For a direct launch, the environment variable `FORZA_PROMO_CAMERA=1` also enables it.
-Use a normal single-player view with VR cockpit and
-`vr_head_pose_test` off. Press **F8** in the game window to detach at the
-current camera position. Press **F8** again to resume the game camera.
+Select Offline in the launcher, disable keyboard/mouse controller emulation, and enter Colorado free roam. Use a normal view with VR cockpit and
+`vr_head_pose_test` off. Press **numpad divide** in the game window to detach at the
+current camera position. Press **numpad divide** again to resume the game camera.
 
 | Input | Movement |
 | --- | --- |
@@ -31,7 +31,7 @@ replay a shorter clip after starting.
 | --- | --- |
 | F6 | Freeze the current clip at its last pose, or leave replay |
 | Hold [ / ] | Scrub backward / forward at five seconds per second; release to hold |
-| F7 | Play / pause from the selected point |
+| Numpad multiply | Play / pause from the selected point |
 | Home | Pause at the highest recorded airborne pose of the last completed jump in the clip |
 | Alt + arrow keys | Orbit around the recorded car |
 | I/K, J/L, O/U and arrows | Fly and look around the recorded car |

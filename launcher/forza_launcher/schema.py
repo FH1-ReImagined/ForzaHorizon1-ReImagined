@@ -64,9 +64,9 @@ CAMERA_FOVS = (
 )
 CAMERA_FOV_KEYS = {key for key, _, _ in CAMERA_FOVS}
 add("creator_camera", "Creator Camera", "Display", "bool", False,
-    "Press F8 to detach the camera or resume following the car. Move with I/K, J/L and O/U, "
+    "In offline Colorado free roam with keyboard/mouse controller emulation off, press numpad divide to detach the camera or resume following the car. Move with I/K, J/L and O/U, "
     "look with the arrow keys, and hold Shift to fly faster. In offline TU4 free roam, "
-    "F6 opens the last 30 seconds of the player car. Hold [ or ] to scrub, F7 to play or pause, "
+    "F6 opens the last 30 seconds of the player car. Hold [ or ] to scrub, numpad multiply to play or pause, "
     "Home to find the last jump, and Alt + arrows to orbit. F6 returns to live driving. Works outside VR cockpit mode.",
     "Camera", platform="windows", restart=True)
 for key, label, stock in CAMERA_FOVS:
@@ -653,7 +653,7 @@ add("live_room", "Room", "Online", "str", "",
 add("live_accept_invites", "Show game invites", "Online", "bool", True,
     "Another player's invite asks you: hold Back + A (or Enter) to join. Off ignores them.",
     "Forza Live")
-add("live_friends_key", "Friends screen key", "Online", "str", "F8",
+add("live_friends_key", "Friends screen key", "Online", "str", "numpad /",
     "Opens the friends screen (a controller: hold the left stick press, unless the "
     "controller shortcut below is off).", "Forza Live")
 add("live_friends_pad_shortcut", "Controller friends shortcut", "Online", "bool", True,

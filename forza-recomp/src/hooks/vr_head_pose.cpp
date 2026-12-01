@@ -82,13 +82,15 @@ REXCVAR_DECLARE(bool, forza_minimap_camera);
 #include <chrono>
 #include <cstdio>
 #include "../platform/creator_replay_camera.h"
+#include "../kernel/live.h"
+#include "../platform/pause_car_access.h"
 #else
 #include <fcntl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #endif
 
-REXCVAR_DEFINE_BOOL(creator_camera, false, "Camera", "Enable the Windows F8 free camera for filming");
+REXCVAR_DEFINE_BOOL(creator_camera, false, "Camera", "Enable the Windows offline free camera for filming");
 REXCVAR_DEFINE_BOOL(vr_head_pose_test, false, "VR",
                     "Experimental: apply a test head pose (FORZA_VR_POSE / FORZA_VR_POSE_FIFO) "
                     "to the in-car camera");
@@ -358,13 +360,25 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
   static thread_local bool home_down = false;
   static thread_local float previous_target[3]{};
   if (!Valid(director) || director != FirstViewDirector(base)) return false;
+  uint32_t presence = 0, region = 0;
+  const bool known = forza::LiveLocalActivity(presence, region);
+  if (REXCVAR_QUERY(bool, mnk_mode) ||
+      !forza::pause_car_access::Allowed(known, presence, region, forza::NetworkOn(),
+                                        forza::LiveCurrentSession().has_value())) {
+    if (replaying) forza::replay::SetReplayWorld(0);
+    active = replaying = seeking = orbiting = false;
+    // Require a fresh key press after returning to eligible free roam.
+    was_down = replay_down = pause_down = home_down = true;
+    previous = {};
+    return false;
+  }
   if (advance) {
     DWORD pid = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &pid);
     const unsigned test_keys = ReplayTestKeys();
     auto key = [pid, test_keys](int vk) {
       if (test_keys) {
-        constexpr int keys[] = {VK_F6, VK_F7, VK_OEM_4, VK_OEM_6, VK_HOME, VK_MENU, VK_LEFT, VK_RIGHT};
+        constexpr int keys[] = {VK_F6, VK_MULTIPLY, VK_OEM_4, VK_OEM_6, VK_HOME, VK_MENU, VK_LEFT, VK_RIGHT};
         for (unsigned i = 0; i < 8; ++i)
           if (vk == keys[i] && (test_keys & (1u << i))) return true;
       }
@@ -377,8 +391,8 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
     previous = now;
     if (owner != director) active = false;
     owner = director;
-    const bool down = key(VK_F8);
-    const bool replay_key = key(VK_F6), pause_key = key(VK_F7);
+    const bool down = key(VK_DIVIDE);
+    const bool replay_key = key(VK_F6), pause_key = key(VK_MULTIPLY);
     const double seek = 5 * std::min(elapsed, 0.5) * (key(VK_OEM_6) - key(VK_OEM_4));
     const bool pause_pressed = pause_key && !pause_down;
     const bool home_key = key(VK_HOME);
