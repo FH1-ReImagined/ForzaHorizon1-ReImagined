@@ -1421,7 +1421,9 @@ the first draw after its clearing colour resolve. In between:
   scene's clear view writes every pixel, depth and stencil bit);
 - at the clearing colour resolve the scene's 1x EDRAM ranges get their owners without a transfer
   and the stock code clears them with the resolve's values: the EDRAM is as the one-pass frame
-  leaves it, for the post chain that binds the same layout next;
+  leaves it, for the post chain that binds the same layout next. Only then does the scene end; if
+  a 1x target cannot be made the resolve fails, a fault is counted and the scene stays open (its
+  next clearing colour resolve, or the frame's end, hands off again);
 - occlusion queries are not changed (a query over the image counts its samples; the lights only
   test for more than 0).
 
@@ -1433,7 +1435,10 @@ switch set). Test switches beside it: `FORZA_TEST_SCENE_SURFACE_DEBUG=1` (the im
 magenta before each scene: what the clear leaves uncovered shows), `FORZA_TEST_SCENE_EDRAM_POISON=1`
 (the handed-off EDRAM cleared with a loud colour and depth: anything that moves reads it before
 writing it), `FH1_NATIVE_PASS_PERTURB=drop|shift|zbias[:N]` (the N-th routed draw of each scene
-dropped, moved a pixel, or its depth moved by two units: the picture test must fail under each).
+dropped, moved a pixel, or its depth moved by two units: the picture test must fail under each),
+`FORZA_TEST_SCENE_SURFACE_FAIL_HAND_OFF=<n>` (every n-th hand-off at a clearing colour resolve fails
+as a 1x target that cannot be made would: the failure path's test). The scene/HUD split (upscalers,
+native HUD) gets no scene surface.
 
 `tools/test_scene_surface_resolve.py` checks the banded resolve against the tiles' resolves bit for
 bit on random and edge samples with the stock shaders (any Vulkan device, lavapipe included).

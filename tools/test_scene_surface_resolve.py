@@ -14,8 +14,20 @@ ways on any Vulkan device (lavapipe will do) on the same random and edge samples
 
 colour (R16G16B16A16_SFLOAT samples: random float16 bits, NaN, infinities, denormals, negative and
 values past 7e3's range) to the 7e3 scene's 2:10:10:10 destination with exp bias -2, and depth
-(D32_SFLOAT_S8_UINT: random and edge depths, random stencil) to its 24:8 float destination, at 4x
-and 2x. Both destinations must be equal byte for byte.
+(D32_SFLOAT_S8_UINT: random and edge depths, random stencil) to its 24:8 float destination. Both
+destinations must be equal byte for byte, every pixel of the 1280x720 destination must have been
+written by each path, and neither may be close to constant.
+
+4x is the real comparison: the tiled frame's three tiles (colour at EDRAM 0, depth at 1024, each
+resolved from its own 1280x256 target) against the three bands of one image. At 2x there is no
+tiled frame of this scene to reproduce (R1 resolves 2x in one band): the reference is a stock 2x
+1280x720 render target at the one-pass scene's own bases, colour 0 and depth 720 (which wraps past
+tile 2047), against the band at base 0. So 2x depth checks the band's placement and the wrap; 2x
+colour has the same placement in both paths and is a smoke run of the 2x shaders only.
+
+The band table is the plugin's; the band's resolve registers (destination base, rows, range, EDRAM
+layout) are not rebuilt from the plugin here but by this script (pack_*): the SDK's unit test
+fh1.scene_band checks the plugin's own against the game's recorded tile resolves.
 
 The copy shaders are the SDK's own SPIR-V (src/graphics/shaders/vulkan_spirv). The dump shaders
 are built by the plugin at run time (VulkanRenderTargetCache::GetDumpPipeline): --dump-spirv is a
@@ -24,7 +36,12 @@ cache; the ones named xe_edram_dump_* are picked out by what they read (multisam
 depth and stencil) and the samples they decode.
 
 --control wrap (the band's first tile wrapped into the EDRAM, as a dump that wrapped the source
-too would need) and --control select (the colour average of sample 0 only) must make it fail.
+too would need) and --control select (the colour average of sample 0 only) must make it fail. Each
+control knows which outputs it must change: wrap both colour and depth wherever a band's first tile
+lies past the EDRAM (4x: the third band), select the colour wherever the table's colour select is
+not sample 0 (4x and 2x); every other output must stay equal. A control run passes ("CONTROL
+SEEN") only when every output it must change differs, every other is equal, and at least one
+output it must change was run: `--control wrap` with only 2x has nothing to observe and fails.
 
 Needs the Python vulkan package and glslc (the fill shader).
 """
@@ -481,11 +498,12 @@ def run(samples, control):
                 if path == "tiles":
                     # The tiled frame: this band's samples in its own tile render target, at the
                     # tiled frame's bases, resolved from there.
-                    img = make_image(W, 512 if samples == 4 else 720 * 2 // 2, samples, is_depth)
+                    img = make_image(W, 512 if samples == 4 else H, samples, is_depth)
                     fill(img, samples, data[0], row0)
-                    base = 1024 if is_depth and samples == 4 else 0
-                    if is_depth and samples == 2:
-                        base = 0
+                    if samples == 4:
+                        base = 1024 if is_depth else 0  # the tiled frame's bases
+                    else:
+                        base = 720 if is_depth else 0  # the one-pass scene's bases
                     dump_and_copy(img, dump_shader(is_depth, samples), base, base, rows_tiles, pitch, base, msaa, select, row0, rows, dest)
                 else:
                     if b_index == 0:
@@ -502,13 +520,24 @@ def run(samples, control):
                     dump_and_copy(img, dump_shader(is_depth, samples), tile, 0, rows_tiles, pitch, edram_base, msaa, band_select, row0, rows, dest)
             outputs[path] = bytes(dest[2][:])
         same = outputs["tiles"] == outputs["bands"]
-        written = sum(1 for i in range(0, DEST_BYTES, 4096) if outputs["tiles"][i : i + 4096] != b"\xcd" * 4096)
         diff = 0 if same else sum(1 for a, b in zip(outputs["tiles"][::4], outputs["bands"][::4]) if a != b)
-        results["depth" if is_depth else "colour"] = (same, written, diff)
-        print("%dx %s: %s (%d of %d destination pages written, %d words differ)" % (samples, "depth" if is_depth else "colour", "equal" if same else "DIFFERENT", written, DEST_BYTES // 4096, diff), flush=True)
+        # Neither path may pass by writing nothing (both left at 0xCD) or a constant.
+        unwritten = {path: sum(1 for offset in PIXEL_OFFSETS if out[offset : offset + 4] == b"\xcd" * 4) for path, out in outputs.items()}
+        distinct = {path: len(set(struct.unpack("<%dI" % (len(out) // 4), out))) for path, out in outputs.items()}
+        sound = all(n == 0 for n in unwritten.values()) and all(n >= MIN_DISTINCT_WORDS for n in distinct.values())
+        results["depth" if is_depth else "colour"] = (same and sound, sound, diff)
+        print(
+            "%dx %s: %s (pixels not written: tiles %d, bands %d; distinct words: tiles %d, bands %d; %d words differ)%s"
+            % (samples, "depth" if is_depth else "colour", "equal" if same else "DIFFERENT", unwritten["tiles"], unwritten["bands"], distinct["tiles"], distinct["bands"], diff, "" if sound else " NOT WRITTEN"),
+            flush=True,
+        )
     return results
 
 
+# The destination offset of every pixel of the 1280x720 resolve (32 bits a pixel, tiled, pitch 1280).
+PIXEL_OFFSETS = [tiled_offset_2d(x, y, W, 2) for y in range(H) for x in range(W)]
+assert max(PIXEL_OFFSETS) + 4 <= DEST_BYTES
+MIN_DISTINCT_WORDS = 10000  # random samples give hundreds of thousands
 dump_view = "uint"
 dump_choice = {}
 
@@ -517,23 +546,47 @@ def dump_shader(is_depth, samples):
     return dump_choice[(is_depth, samples)]
 
 
+def control_changes(control, samples, kind):
+    """Whether the control must change this output (else it must leave it equal)."""
+    table = TABLE[str(samples)]
+    if control == "wrap":
+        return any(first_tile != edram_base for _, _, first_tile, edram_base, _ in table["bands"])
+    if control == "select":
+        return kind == "colour" and table["select"] != 0
+    return False
+
+
 failures = 0
+observed = 0  # outputs the control must change, run
 for samples in sample_counts:
     folder = args.dump_spirv_4x if samples == 4 else args.dump_spirv_2x
     for is_depth, code in find_dump_shaders(folder).items():
         dump_choice[(is_depth, samples)] = compute(code, dump_layout_depth if is_depth else dump_layout_color)
     results = run(samples, args.control)
-    equal = all(same for same, written, diff in results.values())
-    if args.control:
-        # select only changes colour; wrap changes both (at 4x; at 2x there is one band, nothing wraps).
-        caught = not equal
-        print("control %s at %dx: %s" % (args.control, samples, "the test fails, as it must" if caught else "NOT SEEN"), flush=True)
-        if args.control == "wrap" and samples == 2:
+    if not all(sound for same, sound, diff in results.values()):
+        # Coverage first: an output left at its initial value (or a constant) proves nothing, in
+        # a plain run or a control run.
+        print("%dx: a path left destination pixels unwritten or wrote a constant: the test proves nothing" % samples, flush=True)
+        failures += 1
+        continue
+    for kind, (same, sound, diff) in results.items():
+        if not args.control:
+            failures += not same
             continue
-        failures += not caught
-    else:
-        failures += not equal
+        must_change = control_changes(args.control, samples, kind)
+        observed += must_change
+        ok = (not same) if must_change else same
+        print(
+            "control %s at %dx %s: %s, %s"
+            % (args.control, samples, kind, "must differ" if must_change else "must stay equal", "DIFFERENT" if not same else "equal")
+            + ("" if ok else " (WRONG)"),
+            flush=True,
+        )
+        failures += not ok
 if args.control:
+    if not observed:
+        print("control %s: no output it must change was run (sample counts %s)" % (args.control, sample_counts), flush=True)
+        failures += 1
     print("CONTROL SEEN" if not failures else "CONTROL NOT SEEN")
 else:
     print("ALL EQUAL" if not failures else "FAILED")
