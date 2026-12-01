@@ -291,6 +291,7 @@ class OfferAgainTests(unittest.TestCase):
             driver.write_bytes(b"new mac driver")
             self.assertIn("driver", shader_prebuild.status(plan)[1])
 
+    @mock.patch.object(paths, "IS_MACOS", True)
     def test_metalfx_store_settings_from_toml_and_command_line(self):
         plan = plan_in(self.tmp)
         self.stamp(plan)
@@ -313,6 +314,7 @@ class OfferAgainTests(unittest.TestCase):
         plan.argv.append("--vulkan_device=-1")
         self.assertEqual(shader_prebuild.status(plan)[0], "done")
 
+    @mock.patch.object(paths, "IS_MACOS", True)
     def test_old_store_key_matches_explicit_defaults(self):
         plan = plan_in(self.tmp, "--fh1_scene_720p_native_hud=true")
         self.stamp(plan)
@@ -323,6 +325,16 @@ class OfferAgainTests(unittest.TestCase):
         plan.toml_text = ("resolution_scale = 1\nfh1_scene_720p_native_hud = true\n"
                           "[vulkan]\ndevice = -1\n")
         self.assertEqual(shader_prebuild.status(plan)[0], "done")
+
+    @mock.patch.object(paths, "IS_MACOS", False)
+    def test_non_mac_store_stamp_stays_command_line_only(self):
+        plan = plan_in(self.tmp, "--resolution_scale=2", "--vulkan_device=1")
+        self.stamp(plan)
+        self.assertEqual(shader_prebuild.read_stamp(plan)["stores"], {"resolution_scale": "2"})
+        plan.toml_text = 'fh1_upscaler = "dlss"\nresolution_scale = 3\n'
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        plan.argv.remove("--resolution_scale=2")
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
 
     def test_shader_pack(self):
         """The pack the prebuild wrote (ReIGlue 0600): gone, or the setting turned on since, offers it again."""

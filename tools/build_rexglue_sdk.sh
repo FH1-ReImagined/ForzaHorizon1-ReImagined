@@ -115,16 +115,17 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
 REIGLUE_COMMIT=2913c7bb5f90dcbe17dd8a09b1dbaf1591aec9ae  # ReIGlue main: 0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180
-# Apple Silicon uses the corresponding MoltenVK and SDL changes in ReIGlue.
-if [ "${REXSDK_MACOS:-0}" = 1 ]; then
-    REIGLUE_TAG=
-    REIGLUE_COMMIT=480567bac490a62c35dbc2333d3199b98e3a7894
-fi
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
 OVERLAY="${REXSDK_PATCHED:-$HOME/rexglue-sdk-patched-forza/0.10.0.24/linux-amd64}"
 BREW=/home/linuxbrew/.linuxbrew
+
+# Apple Silicon uses the corresponding MoltenVK and SDL changes in ReIGlue.
+if [ "${REXSDK_MACOS:-0}" = 1 ]; then
+    REIGLUE_TAG=
+    REIGLUE_COMMIT=d66e2bf870c66bfa5e10b9e8fe07c25330c1d16c
+fi
 
 SOURCE_ONLY=0
 [ "${1:-}" = --source-only ] && SOURCE_ONLY=1

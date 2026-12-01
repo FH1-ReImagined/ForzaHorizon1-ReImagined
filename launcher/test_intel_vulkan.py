@@ -57,7 +57,7 @@ class Detection(unittest.TestCase):
             calls.append(args)
             return ""
         calls = []
-        with mock.patch.object(gpu.paths, "IS_MACOS", False), mock.patch.object(gpu, "_vk_devices", {}), \
+        with mock.patch.object(gpu.paths, "IS_MACOS", False), mock.patch.object(gpu, "_vk_devices", []), \
                 mock.patch.object(gpu, "_run", side_effect=fake_run), \
                 mock.patch.dict(os.environ, {"FORZA_VULKAN_DEVICES": ""}):
             self.assertEqual(gpu.vulkan_devices(), [HD520])
@@ -66,7 +66,7 @@ class Detection(unittest.TestCase):
         self.assertTrue(calls[0][-2].endswith("vulkan_probe.py") or calls[0][1] == "--vulkan-devices")
 
     def test_probe_failure_is_unknown(self):
-        with mock.patch.object(gpu.paths, "IS_MACOS", False), mock.patch.object(gpu, "_vk_devices", {}), \
+        with mock.patch.object(gpu.paths, "IS_MACOS", False), mock.patch.object(gpu, "_vk_devices", []), \
                 mock.patch.object(gpu, "_run", side_effect=OSError), \
                 mock.patch.dict(os.environ, {"FORZA_VULKAN_DEVICES": ""}):
             self.assertIsNone(gpu.vulkan_devices())
@@ -87,7 +87,7 @@ class Detection(unittest.TestCase):
                 Path(cmd[-2]).write_text(json.dumps({"devices": [HD520, GTX1650TI]}))
 
             roots = []
-            with (mock.patch.object(gpu.paths, "IS_MACOS", True), mock.patch.object(gpu, "_vk_devices", {}),
+            with (mock.patch.object(gpu.paths, "IS_MACOS", True), mock.patch.object(gpu, "_mac_vk_devices", {}),
                   mock.patch.dict(os.environ, {"FORZA_MACOS_SDK": str(sdk), "FORZA_VULKAN_DEVICES": ""}),
                   mock.patch.object(gpu, "_run", side_effect=probe)):
                 self.assertIsNone(gpu.vulkan_devices(runtime_dir=runtime))
@@ -101,10 +101,14 @@ class Detection(unittest.TestCase):
 
     def test_portability_instance_and_physical_device_indices(self):
         def enumerate_devices(_instance, count, items):
+            nonlocal fills
             if items is None:
                 count._obj.value = 2
             else:
+                fills += 1
                 items[0], items[1] = 9, 3
+                if fills == 1:
+                    return vulkan_probe.VK_INCOMPLETE
             return 0
 
         def enumerate_extensions(_layer, count, items):
@@ -117,8 +121,9 @@ class Detection(unittest.TestCase):
         def properties(handle, buffer):
             struct.pack_into("<5I", buffer, 0, vulkan_probe.VK_API_1_3, 1, 0x106b, handle, 1)
 
-        for platform in ("darwin", "linux"):
+        for platform in ("darwin", "linux", "win32"):
             with self.subTest(platform=platform):
+                fills = 0
                 vk = mock.Mock()
                 vk.vkEnumerateInstanceExtensionProperties.side_effect = enumerate_extensions
                 vk.vkEnumeratePhysicalDevices.side_effect = enumerate_devices
@@ -139,6 +144,7 @@ class Detection(unittest.TestCase):
                 with mock.patch.object(vulkan_probe, "_loader", return_value=vk), mock.patch.object(sys, "platform", platform):
                     devices = vulkan_probe.devices()
                 self.assertEqual([d["device_id"] for d in devices], [9, 3])
+                self.assertEqual(fills, 2 if platform == "darwin" else 1)
                 vk.vkDestroyInstance.assert_called_once()
 
     def test_the_probe_script_reports_an_error_without_a_driver(self):

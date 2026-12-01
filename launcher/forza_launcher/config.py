@@ -20,7 +20,7 @@ FIRST_RUN = {"frame_rate": 60, "present_effect": "fsr"}
 
 
 def _default():
-    return {
+    defaults = {
         "version": 1,
         "haptics": dict(HAPTICS_DEFAULTS),
         "save_manager": {"automatic": True, "keep_automatic": 10},
@@ -42,7 +42,6 @@ def _default():
         "profile": {"mode": "own", "xenia_content": "", "xenia_xuid": ""},
         "advanced": {"game_dir": "", "data_root": "", "extra_args": "", "extra_env": "",
                      "extras_toml": "", "pad_per_user": False,
-                     "before_mac_high_refresh": None, "mac_native_1440p_hud": False,
                      "system_file_dialogs": paths.IS_MACOS,   # the system's file dialogs (#884)
                      "accept_ms_license": False, "build_jobs": 0,
                      "blocked_root": "",       # a data folder the last build could not use (access denied, #38)
@@ -69,6 +68,9 @@ def _default():
                      "nvidia_pipeline_cache": False, "scene_540": False,
                      "paint_job_2x": False},
     }
+    if paths.IS_MACOS:
+        defaults["advanced"].update(before_mac_high_refresh=None, mac_native_1440p_hud=False)
+    return defaults
 
 
 def _merge(base, over):

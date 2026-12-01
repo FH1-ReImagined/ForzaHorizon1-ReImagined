@@ -77,6 +77,9 @@ def apply_palette(app):
 
 
 def fixed_font_style(pixels):
+    from .. import paths
+    if not paths.IS_MACOS:
+        return f"font-family: monospace; font-size: {pixels}px;"
     from PySide6.QtGui import QFontDatabase
     family = QFontDatabase.systemFont(QFontDatabase.FixedFont).family()
     return f'font-family: "{family}"; font-size: {pixels}px;'

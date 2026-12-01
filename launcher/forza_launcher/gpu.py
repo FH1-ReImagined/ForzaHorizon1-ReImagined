@@ -279,7 +279,8 @@ def detect() -> Detected:
 VK_INTEGRATED, VK_DISCRETE = 1, 2
 PCI_INTEL = 0x8086
 INTEL_VULKAN_MIN = (1, 3)
-_vk_devices = {}
+_vk_devices = []
+_mac_vk_devices = {}
 
 
 def vulkan_probe_command(out_file, vulkan_root=None) -> list:
@@ -330,22 +331,26 @@ def vulkan_devices(timeout=15, *, runtime_dir=None, refresh=False):
     forced = os.environ.get("FORZA_VULKAN_DEVICES", "").strip()
     if forced:
         return parse_vulkan_devices(forced)
-    root = None
-    if paths.IS_MACOS:
-        root = _macos_vulkan_root(runtime_dir)
-        if root is None:  # A later SDK install or game build may supply it.
-            return None
-    if root not in _vk_devices or paths.IS_MACOS and (refresh or _vk_devices[root] is None):
-        found = None
-        try:
-            with tempfile.TemporaryDirectory(prefix="forza-vk-") as tmp:
-                out = os.path.join(tmp, "devices.json")
-                _run(vulkan_probe_command(out, root), timeout=timeout)
-                found = parse_vulkan_devices(_read(out))
-        except Exception:  # detection must never stop the launcher
-            found = None
-        _vk_devices[root] = found
-    return _vk_devices[root]
+    if not paths.IS_MACOS:
+        if not _vk_devices:
+            _vk_devices.append(_probe_vulkan_devices(timeout))
+        return _vk_devices[0]
+    root = _macos_vulkan_root(runtime_dir)
+    if root is None:  # A later SDK install or game build may supply it.
+        return None
+    if refresh or _mac_vk_devices.get(root) is None:
+        _mac_vk_devices[root] = _probe_vulkan_devices(timeout, root)
+    return _mac_vk_devices[root]
+
+
+def _probe_vulkan_devices(timeout, root=None):
+    try:
+        with tempfile.TemporaryDirectory(prefix="forza-vk-") as tmp:
+            out = os.path.join(tmp, "devices.json")
+            _run(vulkan_probe_command(out, root), timeout=timeout)
+            return parse_vulkan_devices(_read(out))
+    except Exception:  # detection must never stop the launcher
+        return None
 
 
 def api_tuple(text):

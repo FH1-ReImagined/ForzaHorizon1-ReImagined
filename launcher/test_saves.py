@@ -234,6 +234,7 @@ os._exit(0)
         self.assertTrue(custom.key.startswith('custom-'))
         self.assertEqual(custom.root, (self.root/'custom saves').resolve())
 
+    @patch.object(game.paths, 'IS_MACOS', True)
     def test_xenia_copy_retry_refresh_and_disconnected_source(self):
         content = self.root / 'external drive'
         xuid = '0000000000000001'
@@ -264,6 +265,21 @@ os._exit(0)
         local_root, selected = game.prepare_xenia(self.cfg)
         self.assertEqual((local_root.resolve(), selected), (profile.root, xuid))
         self.assertFalse(list(dest.parent.glob('.save-restore-*')))
+
+    @patch.object(game.paths, 'IS_MACOS', False)
+    def test_non_mac_xenia_launch_requires_the_source_even_after_first_copy(self):
+        xuid = '0000000000000001'
+        content = self.root / 'content'
+        source = content / xuid / TITLE_ID
+        source.mkdir(parents=True)
+        self.cfg.profile.update(mode='xenia', xenia_xuid=xuid, xenia_content=str(content))
+        with patch.object(saves, 'prepare_xenia_copy', side_effect=AssertionError):
+            root, _ = game.prepare_xenia(self.cfg, log=lambda text: None)
+        source.rmdir()
+        with self.assertRaisesRegex(RuntimeError, 'No Forza Horizon save') as err:
+            game.prepare_xenia(self.cfg)
+        self.assertIs(type(err.exception), RuntimeError)
+        self.assertTrue((root / game.LOCAL_PROFILE / TITLE_ID).is_dir())
 
     def test_explicit_root_does_not_fall_back_to_the_legacy_save(self):
         legacy = self.root/'unused-legacy'/game.LOCAL_PROFILE/TITLE_ID/'00000001'

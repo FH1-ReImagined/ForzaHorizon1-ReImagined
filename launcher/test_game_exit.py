@@ -182,6 +182,8 @@ class StopTests(unittest.TestCase):
                 patch.object(game, "request_window_close", return_value=1) as ask:
             s.stop()
             ask.assert_called_once_with(s.proc.pid)
+            s.stop()
+            self.assertEqual(ask.call_count, 2)
             self.assertIsNone(s.poll())          # asked, still running
             s.stop_deadline = time.monotonic() - 1
             s.poll()                             # grace over: ended

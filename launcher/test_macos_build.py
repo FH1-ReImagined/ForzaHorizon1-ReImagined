@@ -48,6 +48,21 @@ class MacBuild(unittest.TestCase):
                         builder.Reporter(), monitor=stats)
         self.assertGreater(stats["peak"], 64 * 2**20)
 
+    def test_build_root_selection_and_profile_keys_by_host(self):
+        from forza_launcher import cli
+        for mac in (True, False):
+            with self.subTest(mac=mac), patch.object(paths, "IS_MACOS", mac):
+                cfg = Config(self.root / "launcher.json")
+                cfg.advanced["data_root"] = str(self.root)
+                cfg.d["game_root"] = str(self.root / "external")
+                for key in ("before_mac_high_refresh", "mac_native_1440p_hud"):
+                    self.assertEqual(key in cfg.advanced, mac)
+                with patch("forza_launcher.config.Config", return_value=cfg), patch.object(builder, "run_build") as build:
+                    self.assertEqual(cli.headless_build([]), 0)
+                    self.assertEqual(build.call_args.args[2], self.root / ("external" if mac else "game"))
+                    self.assertEqual(cli.headless_build(["--root", str(self.root / "explicit")]), 0)
+                    self.assertEqual(build.call_args.args[2], self.root / "explicit/game")
+
     def test_macos_job_limit_accounts_for_available_memory(self):
         with patch.object(os, "cpu_count", return_value=14), patch.object(build_env, "ram_bytes") as ram:
             ram.return_value = (16 * build_env.GB, int(1.5 * build_env.GB))

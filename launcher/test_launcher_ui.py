@@ -330,6 +330,7 @@ class LauncherUITests(unittest.TestCase):
         self.assertEqual(page.dlc.text(), "my dlc")
         self.window.set_busy(False)
 
+    @unittest.skipUnless(sys.platform == "darwin", "Mac asynchronous shutdown")
     def test_quit_waits_for_setup_cleanup_and_keeps_processing_events(self):
         from forza_launcher.ui.workers import Task
         window = self.window

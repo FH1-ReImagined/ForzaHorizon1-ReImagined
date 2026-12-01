@@ -309,7 +309,7 @@ class SettingRow(QWidget):
         tip = f"{s.key}" + (f" (default {s.default!r})" if s.default != "" else "")
         self.control.setToolTip(tip)
         self.control.setAccessibleName(s.label)
-        if isinstance(self.control, QComboBox):
+        if paths.IS_MACOS and isinstance(self.control, QComboBox):
             # Cocoa exposes the selected item as the popup's name. Supply its label separately.
             title.setBuddy(self.control)
         title.setToolTip(tip)
@@ -649,8 +649,10 @@ class SettingsPage(QWidget):
         if scene_aa:
             states["resolution_scale"] = (False, scene_reason)
         if active or metal or temporal or ultrawide or scene_aa:
-            states["scene_resolution"] = (False, "The current upscaling, anti-aliasing or ultrawide setting "
-                                                 "keeps the 3D scene at 720p or more.")
+            reason = ("The current upscaling, anti-aliasing or ultrawide setting keeps the 3D scene at 720p or more."
+                      if paths.IS_MACOS else "NVIDIA DLSS, AMD FSR 3, a separate anti-aliasing method and "
+                                             "Ultrawide gameplay keep the 3D scene at 720p or more.")
+            states["scene_resolution"] = (False, reason)
         if "resolution_scale" in self.rows:
             self.rows["resolution_scale"].control.setToolTip(
                 scene_reason if scene_aa else schema.BY_KEY["resolution_scale"].help)

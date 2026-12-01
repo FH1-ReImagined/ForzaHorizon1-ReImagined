@@ -113,6 +113,15 @@ def prebuild_dir(plan) -> Path:
 
 
 def store_key(plan) -> dict:
+    if not paths.IS_MACOS:
+        # Windows/Linux stamps record only explicit pipeline-store arguments.
+        key = {}
+        for name in STORE_DEFAULTS:
+            if name != "vulkan_device":
+                value = _arg(plan.argv, "--" + name)
+                if value is not None:
+                    key[name] = value
+        return key
     settings = _toml_settings(plan)
     key = {}
     for name, default in STORE_DEFAULTS.items():
@@ -126,7 +135,8 @@ def store_key(plan) -> dict:
 def _toml_settings(plan):
     from .config import flatten, parse_toml
     try:
-        return flatten(parse_toml(getattr(plan, "toml_text", "") or ""))
+        settings = parse_toml(getattr(plan, "toml_text", "") or "")
+        return flatten(settings) if paths.IS_MACOS else settings
     except ValueError:
         return {}
 
@@ -243,14 +253,16 @@ def status(plan, build_problem_text="") -> tuple:
     now = identity(plan, lst)
     # Older stamps stored only explicit command-line values.
     saved_stores = stamp.get("stores")
-    if not isinstance(saved_stores, dict) or {**STORE_DEFAULTS, **saved_stores} != now["stores"]:
+    if paths.IS_MACOS and isinstance(saved_stores, dict):
+        saved_stores = {**STORE_DEFAULTS, **saved_stores}
+    if saved_stores != now["stores"]:
         return "stale", "Your graphics settings changed since the last prebuild."
     if stamp.get("list") != now["list"] or stamp.get("launcher") != now["launcher"] \
             or stamp.get("plugin") != now["plugin"]:
         return "stale", "The launcher or the game was updated since the last prebuild."
     files = stamp.get("driver") or []
     root = cache_root(plan)
-    if stamp.get("moltenvk", "") != now.get("moltenvk", "") or (
+    if (paths.IS_MACOS and stamp.get("moltenvk", "") != now["moltenvk"]) or (
             files and not any((root / f).is_file() for f in files)):
         return "stale", "Your graphics driver changed since the last prebuild."
     packs = [f for f in stamp.get("packs") or [] if (root / f).is_file()]

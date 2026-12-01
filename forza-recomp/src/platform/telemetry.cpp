@@ -33,7 +33,7 @@ uint64_t Now() {
 }
 struct Bridge {
   bool enabled = false;
-  uint16_t version = 1;
+  bool physics = false;
 #ifdef _WIN32
   SOCKET socket = INVALID_SOCKET;
 #else
@@ -82,9 +82,7 @@ struct Bridge {
     destination.sin_port = htons(uint16_t(n));
     enabled = true;
     const char* physics_env = std::getenv("FORZA_TELEMETRY_PHYSICS");
-    if (physics_env && std::strcmp(physics_env, "1") == 0) version = 2;
-    if (physics_env && std::strcmp(physics_env, "2") == 0) version = 3;
-    if (physics_env && std::strcmp(physics_env, "3") == 0) version = 4;
+    physics = physics_env && std::strcmp(physics_env, "1") == 0;
     const char* per_user = std::getenv("FORZA_PAD_PER_USER");
     if (per_user && std::strcmp(per_user, "1") == 0) user_mask = 1;
   }
@@ -257,7 +255,7 @@ void Physics(uint8_t* base) {
   uint32_t car = 0, flags = 0;
   std::array<float, 3> position{}, forward{}, velocity{}, acceleration{};
   const bool valid = LocalCar(base, car, position, forward);
-  const CarPhysics physics = valid && s.version >= 2
+  const CarPhysics physics = valid && s.physics
       ? ReadCarPhysics(car, FORZA_TU4 != 0,
                        [base](uint32_t a, void* p, size_t n) { return Read(base, a, p, n); })
       : CarPhysics{};
@@ -284,22 +282,20 @@ void Physics(uint8_t* base) {
   }
   s.car = car; s.position = position; s.velocity = velocity;
   s.have_velocity = (flags & 4) != 0; s.last_time = now;
-  std::array<uint8_t, 144> packet{};
-  const uint16_t packet_size = s.version >= 3 ? 144 : s.version == 2 ? 140 : 96;
+  std::array<uint8_t, 140> packet{};
+  const uint16_t packet_size = s.physics ? 140 : 96;
   std::memcpy(packet.data(), "FH1T", 4);
   size_t offset = 4;
-  Put(packet, offset, s.version); Put(packet, offset, packet_size);
+  Put(packet, offset, uint16_t(s.physics ? 2 : 1)); Put(packet, offset, packet_size);
   const uint32_t sequence = s.sequence++;
   s.sent[sequence % s.sent.size()] = {sequence, now};
-  const Drive drive = Player().State();
   if (physics.valid) flags |= 16;
-  // A diagnostic can follow quiet driving after the haptics rumble hold expires.
-  if (s.version == 4 && valid && physics.valid && (flags & 2) && drive == Drive::kDriving) flags |= 32;
   Put(packet, offset, s.token); Put(packet, offset, sequence); Put(packet, offset, flags);
   Put(packet, offset, now); Put(packet, offset, car);
   // Driving: a local car, fresh input, the game's simulation running and its rumble too; not in
   // menus, also not in the online pause menu, where the world keeps running (#692).
-  const Triggers gate = s.version >= 2 ? TriggerGate(drive, Gate(), now)
+  const Drive drive = Player().State();
+  const Triggers gate = s.physics ? TriggerGate(drive, Gate(), now)
                                   : (Gate().Driving(now) ? Triggers::kOn : Triggers::kNoRumble);
   const bool driving = valid && (flags & 2) && gate == Triggers::kOn;
   if (int(driving) != s.logged_active) {
@@ -318,13 +314,12 @@ void Physics(uint8_t* base) {
   Put(packet, offset, s.left); Put(packet, offset, s.right);
   Put(packet, offset, uint8_t(0)); Put(packet, offset, int8_t(s.steer / 256));
   Put(packet, offset, s.buttons); Put(packet, offset, uint16_t(0));
-  if (s.version >= 2) {
+  if (s.physics) {
     for (float value : {physics.rpm, physics.redline, physics.speed, physics.controls[1],
                         physics.controls[0], physics.controls[4]}) Put(packet, offset, value);
     const float direction = physics.gear == 0 ? -1.0f : 1.0f;
     for (float slip : physics.slip) Put(packet, offset, direction * slip);
     Put(packet, offset, uint32_t(physics.abs));
-    if (s.version >= 3) Put(packet, offset, physics.controls[2]);
   }
   sendto(s.socket, reinterpret_cast<const char*>(packet.data()), packet_size, 0,
          reinterpret_cast<sockaddr*>(&s.destination), sizeof(s.destination));
