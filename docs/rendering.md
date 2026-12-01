@@ -1665,3 +1665,83 @@ What to keep in mind:
 - Not measured: the EDRAM surfaces a pass reads before writing them, who reads each resolve, and
   per-class GPU time (the GPU profile's rows are per label and class, the report shows them per
   label).
+
+### Pass deletion: what the frame costs without a pass (test only)
+
+Two environment variables, for measuring only (like `FORZA_TEST_NO_STENCIL_EXPORT`: no setting,
+no launcher option; the frame is wrong by design while either is set, and the log says so every
+10 seconds). They answer how much of each thread and of the GPU a pass takes, by taking it out.
+
+`FORZA_TEST_SKIP_PASS=<kinds>[,copies]` (ReIGlue 0680; needs the pass ledger on, since its marks
+name the passes): the GPU recorder returns at the top of IssueDraw for the draws of those passes.
+The render thread and the decoder still do all their work, so the change is the recorder's (or,
+unsplit, the command processor's per-draw part) and the GPU's draws. Without `copies` a skipped
+draw still binds its render targets as the draw would (the EDRAM ownership transfers into and out
+of the pass's surfaces stay) and the pass's resolves run; with `copies` neither does: the pass's
+EDRAM share on the GPU goes too, except that a skipped resolve still clears what it clears and,
+where a copy would run (a known copy shader), ends the render pass and marks its destination
+resolved (the passes that remain draw on the same
+cleared surfaces and load the same textures again, with old contents; the render targets' layout
+change a copy makes, and the HUD layer's mirror of the resolve, are not done). The kinds, by the ledger's labels on the track:
+
+| kind | labels | what |
+| --- | --- | --- |
+| `shadow` | `p6 #k`, `c2 #k`, `c3 #k`, each with `+j` | every segment of the sun's shadow maps: the track's (list groups 18-20) and the cars' (car passes 2 and 3, whose segments start in the same 1040-wide render target as the track's second one), with the frame's start before them |
+| `prepass` | `p0 #k` | the depth pre-pass |
+| `cube` | `p1 #k` | the reflection cube's six faces |
+| `scene` | `p4 #k`, `+1` to `+3` | the 3D scene: its tiles and the tiles' resolves |
+| `tiles` | the same, read again | the scene's second and third EDRAM tiles only |
+| `post` | `p4 #k +4` on | post-processing, bloom, the minimap, the HUD |
+| `mask` | `mask #k`, `+j` | the sun's shadow mask |
+| `cars` | `c<pass> #k` | the cars-only segments |
+| `start` | `start`, `+j` | the frame's segments before its first named one |
+| `none` | | nothing: the baseline run (the game marks the pass ids as in the others) |
+| `pN`, `pN+A`, `pN+A-B`, `cN` | | a presentation (cars-only) pass N: its named segments, or those A to B after them (`p6`: the track's shadow map segments only, what `shadow` was before) |
+
+A segment's label is only known at its end (it is the first pass whose lists it draws), so with the
+switch set the game's class marks carry each draw's pass id so far. Until the segment has drawn a
+pass's lists (a clear, D3D's own draws, other lists, a car drawn before the track's lists), the
+label is predicted from what the segment drew first (nothing yet, D3D or UP draws, another list, or
+a car of pass N) and the label of the segment before it: the label such a segment had at the same
+place in an earlier frame, else the last one. So a frame whose structure changes from one frame to
+the next is followed as long as its segments start differently: at 30-50 fps the shadow maps do (a
+second track shadow map, which starts with D3D's draws, comes and goes before the cars' one, which
+starts with other lists). What no rule can tell before the segment ends is the same start ending as
+different labels: a segment's clear before anything else, and a cars' shadow map that the track
+draws lists into after the cars (it is then `p6 #k`, else `c3 #k`), which at 30-50 fps changes from
+frame to frame. That is why `shadow` takes all of the shadow maps' segments: the pattern `p6` alone
+keeps that error. The recorder counts the draws whose pass id was not their segment's final label,
+and `tools/pass_cost_report.py --check` fails when they are above 1% of the skipped draws and
+resolves (`deletion switch skipped only its passes`); its table has the skipped draws and resolves
+per label (`del`). The check is meant for the measured windows (`--windows`); over a whole run the
+loading fails it. Measured: in the benchmark at 240 fps on a Ryzen 7 7800X3D (class A, the previous
+prediction, `shadow` then `p6`) 0 to 0.8% in the measured window; at 30-50 fps the previous
+prediction missed far more (the class B laptop's shadow runs 4.3-5%, 20% at 30 fps on class A); with
+this rule and `shadow`, a 30 fps run on class A had 0.02% in the measured window and at most 0.20%
+in every window from the first one with whole race frames, and five runs on the class B laptop (GTX
+1650 Ti, about 50 fps) 0.00-0.01% in the measured minute and at most 0.35% in those windows (the
+loading and the window in which the race's first frames appear fail it). `tiles` and `post` assume
+the default three-tile scene (`scene_msaa=game`); the skipped draws do not follow the HUD layer's
+switch, so `post` is for runs without an upscaler or an independent scene size. A skipped draw can
+change what other passes cost (deleting the depth pre-pass makes the scene shade more; a skipped
+resolve leaves its texture and its clear undone): compare the other passes' zones between runs
+before reading a pass's number, against a baseline with `FORZA_TEST_SKIP_PASS=none` (the pass ids
+cost the marks a little). Also lost with a skipped draw: its occlusion query samples (the game may
+cull other things the next frame), its memexport writes, and its texture and memory uploads (they
+move into the next pass that uses the same textures), and the window offset and viewport that a
+fractional raster's resolves read from the last draw (#785, #879). D3D12 binds nothing for a skipped
+draw, and off the host render target path a skipped resolve does not clear (both are logged once);
+in VR the right eye's replay reads the marks again, so `tiles` skips its scene; the native
+renderer's own shadow mask draws are not skipped. A draw between the game's last segment end and the
+swap (none in the benchmark) is decided with the next frame's first pass id.
+
+`FORZA_TEST_SKIP_LIST_GROUPS=18,19,20` (the game): the RunCommandBuffer hook (`sub_824469B0`)
+does not run the track's and procedural models' command lists of those list groups (pass x 3 +
+layer; 18-20 are the shadow maps' three layers): nothing of them is made on the render thread, so
+the decoder, the recorder and the GPU never see them either. With the ledger on, the segments keep
+their labels. The difference between this and `FORZA_TEST_SKIP_PASS` for the same lists is the
+render thread's and the decoder's part. With `native_lists=shadow` the skipped lists are still
+registered with the plugin before the hook returns.
+
+    FORZA_TEST_SKIP_PASS=shadow,copies forza ... --fh1_pass_cost_csv=pass.csv
+    FORZA_TEST_SKIP_LIST_GROUPS=18,19,20 forza ... --fh1_pass_cost_csv=pass.csv

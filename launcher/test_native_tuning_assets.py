@@ -108,6 +108,40 @@ class TuningAssets(unittest.TestCase):
         self.assertIn("00000100", status["detail"])
         self.assertIn("Setup", status["action"])
 
+    def set_version(self, version, title=None):
+        path = self.update / "default.xex"
+        header = bytearray(path.read_bytes())
+        struct.pack_into(">I", header, 36, version)
+        if title is not None:
+            struct.pack_into(">I", header, 44, title)
+        path.write_bytes(header)
+
+    def test_both_printings_of_title_update_4_are_accepted(self):
+        for version in (0x40C, 0x407):
+            with self.subTest(version=version):
+                self.set_version(version)
+                output = self.root / f"prepared-{version:x}"
+                assets.stage(self.update, output)
+                self.assertTrue((output / "native-tuning-provenance.json").is_file())
+
+    def test_other_versions_and_titles_are_refused_with_the_found_values(self):
+        for title, version in ((assets.TITLE_ID, 0x406), (assets.TITLE_ID, 0x40D), (0x12345678, 0x407)):
+            with self.subTest(title=title, version=version):
+                self.set_version(version, title)
+                with self.assertRaises(assets.PreparationError) as caught:
+                    assets.stage(self.update, self.root / "prepared")
+                self.assertEqual(assets.error_diagnostic(caught.exception)["code"], "wrong_title_update")
+                self.assertIn(f"found {title:08X}/{version:08X}", caught.exception.diagnostic["detail"])
+
+    def test_media_zip_mismatch_names_the_found_hash(self):
+        found = assets.digest(self.update / "media.zip")
+        with mock.patch.object(assets, "ORIGINAL_ARCHIVE_SHA256", "0" * 64):
+            with self.assertRaises(assets.PreparationError) as caught:
+                assets.stage(self.update, self.root / "prepared")
+        detail = caught.exception.diagnostic["detail"]
+        self.assertIn(found, detail)
+        self.assertIn("0" * 64, detail)
+
     def test_missing_and_access_errors_have_distinct_actions(self):
         for error, code in ((FileNotFoundError("missing media.zip"), "missing_file"),
                             (PermissionError("output denied"), "access_denied")):

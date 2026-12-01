@@ -12,6 +12,8 @@ Status of the downloadable content (issues #5, #9, #16, #17, #18) and of Title U
 Files: `default.xexp` (2.8 MB), `XMediaFacade_default.xexp`, `SpeechFacade_default.xexp`
 (delta patches, module flags `0x50`, compression type 3) and `media.zip` (10.9 MB).
 
+The update for the other printing (media id `2B7A1346`, package `tu00000007_00000000`) patches `0.0.0.7` -> `0.0.4.7`; the native menu and tuning tools accept both results.
+
 The executable it updates (`0.0.0.12` -> `0.0.4.12`) is not byte-for-byte the one in this
 project (`0.0.0.7`, media id `2B7A1346`): the patch's source signature hash does not match,
 and the header delta copies bytes from a header laid out differently (security info right

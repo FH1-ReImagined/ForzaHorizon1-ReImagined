@@ -113,10 +113,14 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # an older clone gets the new address from the sync below.
 # and 1190: the GPU plugin's load messages in plain words: a line when it loads, a failure logged once, and
 # Windows errors 126 and 5 explained better (#980).
+# and 1200: in a tiled frame (scene_msaa game or 2x) each tile's end report ends that tile's occlusion
+# query, so the game's sum counts every tile: the night light glows show with the default 4x (#995).
+# and 0680 (while R0 PR 2 is a draft, on its branch; re-pinned to ReIGlue main once ReIGlue #83 merges):
+# the pass ledger's deletion switch, FORZA_TEST_SKIP_PASS (test only, nothing without it).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=284dbfd8f1c3e7656f5492b3c82da2b2ce88ab2b  # ReIGlue main: 0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190
+REIGLUE_COMMIT=5820a16a553403d7c2725b30ffdffedfc5907c24  # ReIGlue main: 0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
