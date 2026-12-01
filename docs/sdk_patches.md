@@ -1188,3 +1188,211 @@ Test: `tests/unit/input/input_assignment_test.cpp` in ReIGlue, with both deadzon
 ranges 0x7FFF, 0xFFC0 and 0xFFFF: every 45 degrees at 0.6 and 1.5 times the radius, small drifts
 off both axes with a negative one, and the ends of the range (-32768 among them), on both sticks.
 Without 1160, 72 of its 435 checks fail, every one inside the radius with a negative axis.
+
+## ReIGlue 1170: why the GPU plugin did not load, and the host's memory when Vulkan allocations fail (#980, #983)
+
+Refs #980, Refs #983. Two diagnostics; nothing else changes (the same loads, allocations and
+fallbacks).
+
+**A library that does not load says why (#980).** A Windows 11 player's crash report said only
+`Failed to load GPU plugin 'xenos'. See log for details.`, and the log only
+`GPU plugin 'xenos' failed to load: <path>\rexgpu-xenos.dll`: the file was there (a missing file
+logs `not found at`), but `LoadLibraryW` refused it and its reason was thrown away.
+`DynamicLibrary::Load` now takes an optional error string. On Windows it reads `GetLastError`
+right after `LoadLibraryW`, gets the system's text for it (`FormatMessageW`, in English when
+Windows has it, else in the player's language, with the file's name for its `%1`) and adds one
+sentence of what to do for the common codes:
+
+| Code | Meaning | What the message tells the player |
+| --- | --- | --- |
+| 5, 225, 226 | access denied, a virus verdict | security software may be blocking the file: check its quarantine or protection history, allow the file, rebuild |
+| 126, 127 | a dependency is missing or too old | rebuild (security software may have removed it), install the latest Visual C++ Redistributable (x64) |
+| 193, 216 | not a valid (64-bit) image | the file is damaged: rebuild |
+| 577 | the signature was refused | allow the file in the security software, rebuild |
+| 1114 | the DLL's start-up failed | rebuild; security software that hooks into programs can cause it |
+| 1260, 4550-4555 | blocked by a policy set on the PC | the policy (the PC's administrator) has to allow it |
+| 4556-4558, 4580, 4582 | Smart App Control's verdict | Smart App Control cannot allow one file, only be turned off (Windows Security > App & browser control) |
+| 4559, 4581 | the reputation service out of reach | connect to the internet and try again |
+| 8, 14, 1455 | out of memory | close other programs (or enlarge the page file) |
+
+On Linux `dlerror()`'s text is used (it names the file and the reason). The loader logs it and
+hands it on, so the error line, the message box and the crash report's fault (the launcher takes
+the last error line) carry it:
+
+```text
+[error] [sys] GPU plugin 'xenos' failed to load: <private>\rexgpu-xenos.dll: Windows error 5: Access is denied. Security software may be blocking the file: look in its quarantine or protection history, allow the file, then rebuild the game.
+[error] [core] Failed to load GPU plugin 'xenos': rexgpu-xenos.dll did not load. Windows error 5: Access is denied. Security software may be blocking the file: look in its quarantine or protection history, allow the file, then rebuild the game. See log for details.
+```
+
+(1190 below rewords the 5 and 126 advice and the missing-file line shown in this section.)
+
+The other ways the plugin can fail (the file missing, its exports missing, an ABI mismatch, its
+factory returning nothing) put their reason in that message the same way; a missing file also
+says to rebuild and, if it goes missing again, to look in the security software's quarantine.
+
+**The host's memory in the allocation failure line, and two lines that flooded the log (#983).**
+A Vega iGPU player's log had `could not allocate 6 MB ... in any memory type it accepts (types
+0(device-local) 1 2(device-local) 3): VK_ERROR_OUT_OF_DEVICE_MEMORY (-2); device-local memory 241
+of 486 MB used, system memory 345 of 3334 MB`: every memory type refused while the budgets the
+driver reported still had room, and the log could not tell a PC short of RAM or commit (on
+Windows RAM plus the page file) from a driver limit. The line now ends with the host's own
+numbers: on Windows the available and total physical memory (`GlobalMemoryStatusEx`) and the
+system's commit charge and limit (`GetPerformanceInfo`), on Linux `/proc/meminfo` (MemAvailable,
+MemTotal, Committed_AS, CommitLimit; `(limit not enforced)` is added unless
+`vm.overcommit_memory` is 2, since with the default Committed_AS is often above the limit and
+nothing is short). With made-up host numbers:
+
+```text
+[error] [gpu] Vulkan memory: could not allocate 6 MB (6554000 bytes) for render targets (...) in any memory type it accepts (types 0(device-local) 1 2(device-local) 3): VK_ERROR_OUT_OF_DEVICE_MEMORY (-2); device-local memory 241 of 486 MB used, system memory 345 of 3334 MB; host RAM 812 of 7104 MB available, commit 9876 of 10240 MB. It is left out (a texture reads black). Later failures are counted in the memory summary
+```
+
+The same log had 4,946 `Shared memory: Failed to allocate sparse buffer memory` and 1,417
+`Failed to allocate 2097152 bytes of Vulkan upload buffer memory` lines in ten seconds, which
+pushed everything else out of the crash report's 200-line tail. Both are now written the first
+3 times, then once every 5 seconds with the number of failures the line stands for (the count
+here made up):
+
+```text
+[error] [gpu] Shared memory: Failed to allocate sparse buffer memory
+[error] [gpu] Shared memory: Failed to allocate sparse buffer memory
+[error] [gpu] Shared memory: Failed to allocate sparse buffer memory (later ones are counted every 5 s)
+[error] [gpu] Shared memory: Failed to allocate sparse buffer memory (2473 times in 5.0 s)
+```
+
+A count is written by the next failure once the 5 seconds have passed, so the failures after the
+last line are not counted when they stop. The other lines that repeat in such a log (the draws
+that fail in the backend after it) are left as they are.
+
+Tests in ReIGlue: `tests/dynlib_error_test.cpp` (the text for each code, the system's text made
+one line, the file's name for `%1` in any language, `dlerror`'s text), `tests/log_rate_limit_test.cpp` (the burst,
+the counts and intervals, 8 threads losing no event), `tests/fh1_host_memory_test.cpp`
+(`/proc/meminfo` parsing, the line, and the real query on Linux), and `tests/dynlib-loaded-only`,
+which CI runs on Windows, Linux and macOS: a text file and a missing file fail with Windows
+errors 193 and 126, and with `dlerror`'s text naming the file elsewhere.
+
+## ReIGlue 1180: the FFmpeg submodule comes from our own fork (#985)
+
+Refs #985. Nothing the game does changes; only where the SDK's source is fetched from.
+
+ReIGlue's `thirdparty/FFmpeg` submodule (the XMA decoder, with `patches/ffmpeg/0413`) was fetched
+from a personal repository, `wmarti/FFmpeg`, branch `xenia-ffmpeg-canary-full`. If that repository
+went away, `tools/build_rexglue_sdk.sh` could not clone it and no SDK build, CI or local, would
+work: the kind of outage #981 was, when upstream deleted a release. 1180 points `.gitmodules` at
+[FH1-ReImagined/FFmpeg](https://github.com/FH1-ReImagined/FFmpeg), a fork of it with all its
+branches. The branch and the recorded commit (`0604b464c7cb4ebc94940cf1f324a3b26b87717c`) are the
+same, and the fork has both, so the same source is built.
+
+**Clones that already have the submodule.** `git submodule init` copies a submodule's address into
+the clone's own `.git/config` once and never reads `.gitmodules` for it again, so such a clone
+would go on using the old address. `tools/build_rexglue_sdk.sh` now runs `git submodule sync
+--recursive` after it checks out the pinned revision (whose `.gitmodules` is then the one on disk)
+and before `git submodule update`; `REIGLUE_DEV=1` runs neither, as before. The two fetches of
+the pinned revision also skip the submodules (`--recurse-submodules=no`): they would otherwise
+try the old address before the new one is known.
+
+Test: `launcher/test_reiglue_checkout.py` makes small local repositories for the SDK and for two
+FFmpeg addresses, initialises a clone with the old one, deletes it, and runs the script's source
+step: the submodule arrives from the new address, which also holds one commit the old one never
+had. The same steps without the `sync` line fail on the old address, and `REIGLUE_DEV=1` leaves
+the stored address as it is. No network is used.
+
+## ReIGlue 1190: the GPU plugin's load messages in plain words (#980)
+
+Refs #980. A check of 1170 on a real Windows 11 PC (the plugin missing, a dependency missing, not a
+library, and a file whose permissions deny reading it) found the messages work and four wording
+gaps. Only messages and one new info line change; loads and fallbacks are as before.
+
+1. **A line when the plugin loads.** Nothing in `forza.log` said it did (only the later Vulkan
+   lines), so a support reader could not tell "loaded" from "not reached". Now, on every platform:
+
+   ```text
+   [info] [sys] GPU plugin 'xenos' loaded: <path>/rexgpu-xenos.dll
+   ```
+
+2. **An identical failure line is not logged twice, and a missing file is in player words.** A game that loads the plugin in `OnPreSetup` and
+   then lets `ReXApp` try again wrote every failure twice, and the first line of a missing file
+   was developer wording. An identical line right after the previous one is dropped (every failure
+   of the loader, on every platform; a successful load forgets it; on Windows the game's own
+   attempt and `ReXApp`'s pass different backends, so a factory failure can still log two
+   different lines), and the missing file reads:
+
+   | | Text |
+   | --- | --- |
+   | Before | `GPU plugin 'xenos' not found at <path>. Stage it next to the executable (GPU_PLUGINS xenos in rexglue_configure_target).` (twice) |
+   | After | `GPU plugin 'xenos' not found at <path>. Rebuild the game; if it goes missing again, look in your security software's quarantine.` (once; the developer hint is a debug line) |
+
+3. **Windows error 126** says that Windows does not report which file is missing, and that the file
+   named is not the missing one if it exists:
+
+   | | Advice after the system's text |
+   | --- | --- |
+   | Before | `A file it needs is missing (security software may have removed it): rebuild the game, and install the latest Microsoft Visual C++ Redistributable (x64).` |
+   | After | `Windows does not say which file is missing: if the file named here exists, a file it needs is missing, not that one (security software may have removed it). Rebuild the game, and install the current Microsoft Visual C++ Redistributable (x64).` |
+
+4. **Windows error 5** also names permissions (an ACL gives the same code); 225 and 226 keep the
+   security software text:
+
+   | | Advice after the system's text |
+   | --- | --- |
+   | Before | `Security software may be blocking the file: look in its quarantine or protection history, allow the file, then rebuild the game.` |
+   | After | `Security software may be blocking the file, or the file's or folder's permissions do not allow reading or running it. Look in the security software's quarantine or protection history and allow the file, check the permissions, then rebuild the game.` |
+
+The crash report's fault line carries the same text (the launcher takes the last error line), so
+nothing in the launcher quotes the old sentences. Tests in ReIGlue: `tests/dynlib_error_test.cpp`
+pins the new 5 and 126 texts and the 225 text, and `tests/log_repeat_filter_test.cpp` the repeat filter
+(repeat, other line, Reset, 8 threads). The load line sits in the loader, which needs the
+runtime and a GPU plugin, so it has no unit test.
+
+## ReIGlue 1200: night light glows with 4x scene anti-aliasing (#995)
+
+At night with the default **Scene anti-aliasing** (`scene_msaa = game`, 4x MSAA in three EDRAM
+tiles) the glow of light sources was missing: the player car's tail lights and the other cars'
+lights. The game decides whether a light's glow shows with an occlusion query around a small
+rectangle at the light (32 a frame at night at the festival spawn, none by day there). In a tiled
+frame its D3D gives each query one begin/end report pair per tile and adds the pairs' counts
+(GetData `sub_824961F8`), but writes its finished marker (`0xFFFFFEED`) only into the last pair's
+end report. The SDK knew an end only by that marker, so the first two tiles' ends were taken as new
+begins and only the last tile's draw was counted: every query of the measured frame came back 0.
+
+1200 also ends a query at an unmarked report when that report is the lower half of the 64-byte
+block whose upper half is the open query's begin report. The game's D3D allocates each pair as one
+such block (`sub_82AAF608`; end report low, begin report high), and its only occlusion event code
+(`sub_82488170`) addresses a begin at block + 0x20 and an end at block + 0, so no begin can be
+there. Every use of queries in the game goes through that code: the light glows, photo mode's single
+query, the sun's query, `2x` (two pairs), `off` (one pair, always marked: unchanged), the car
+menus, replays and VR (the right eye's pass skips the query events). It applies to Vulkan, to
+Direct3D 12 and to the SDK's fixed answer when host queries are off (`occlusion_query_enable =
+false`; every tile's pair gets it now).
+
+Measured (Vulkan, RX 9060 XT, Linux, 1280x720; free roam at the festival spawn, 23:00, chase camera; the
+game build with this pin, and "before" the same binary with the GPU plugin of the previous pin `284dbfd`, each
+cell its own run; pixels of the tail-light box x 440-900, y 480-620 whose largest channel changed by more than
+24/255 and 64/255):
+
+| Compared | > 24/255 | > 64/255 |
+| --- | ---: | ---: |
+| 4x, one run, 60 and 600 frames apart (noise) | 161 to 470 | 0 to 12 |
+| **4x before against 4x with 1200** (two pairs of runs) | **8,802 to 10,772** | **3,662 to 4,764** |
+| 4x with 1200 against `off` | 147 to 379 | 0 to 1 |
+| 4x before against `off` | 9,398 to 11,042 | 3,994 to 4,792 |
+| 2x before against 2x with 1200 | 10,835 | 4,777 |
+| 2x with 1200 against `off` | 135 to 199 | 3 to 5 |
+| `off` before against `off` with 1200 | 126 to 435 | 0 to 6 |
+| `off` before against `off` before, two runs (noise) | 122 to 375 | 0 to 5 |
+| 4x by day (12:00) before against with 1200 (noise 125 to 168) | 0 and 10 | 0 |
+
+Per night frame (a test build of the same change that counts the events; 4x): 96 begins and 96
+ends (32 ends marked, 64 per tile) and 96 host queries, 95 counts read back, about 21 of them not
+zero, up to 4,268 samples; before, 160 begins (128 of them tiles' ends) and 160 host queries, 32
+ends, 32 counts read back, all 0. 2x: 63 begins and 63 ends a frame (32 per tile). `off`: 15 to
+20 queries a frame, no per-tile end in 2,149 frames, with or without the new rule.
+
+Cost: the command processor's CPU time a frame at the night spot (540 frames): 4x 3.94 and 3.71 ms
+before, 4.14 and 4.08 ms with 1200, for 3,071 and 2,976 draws against 3,192 and 3,299 (the glows are
+drawn now; 1.24 to 1.30 us a draw either way); 2x 4.44 against 4.23 ms; `off` 2.62 and 2.64 against
+2.60 ms. Frame time 16.67 ms in every run (60 fps cap).
+
+Render tests: `freeroam_dawn` (07:47) changes, by the tail-light glow (the lights' queries run until
+about 08:30); its baseline needs recording again. The other five default scenes are unchanged. The
+sun's glare was not measured: the sun's query (`sub_82469B18`, x 0.5 at 4x) was not issued at the
+spawn at any hour nor on the grid of the race there.

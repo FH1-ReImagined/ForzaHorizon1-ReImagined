@@ -270,6 +270,16 @@ class SafetyTests(unittest.TestCase):
         self.assertEqual(b.parent, a.parent)
         self.assertNotEqual(a, b)
 
+    def test_session_args_reach_only_their_session(self):
+        cfg = {"session": [{"name": "plain", "steps": ["capture a"]},
+                           {"name": "off", "args": ["--scene_msaa=off"], "steps": ["capture b"]}]}
+        s = Mock(shots={})
+        with patch.object(rt, "Session", return_value=s) as constructor, \
+                patch.object(rt, "bench_lock_wait"):
+            rt.play(cfg, self.args(), {"a", "b"}, "label", self.source, "1234")
+        self.assertEqual([c.kwargs["session_args"] for c in constructor.call_args_list],
+                         [[], ["--scene_msaa=off"]])
+
     def test_probe_returns_exit_two_for_failed_session(self):
         cfg = {"session": [{"name": "fixture", "steps": ["capture fixture"]}]}
         with patch.object(rt, "play", return_value=({}, {"fixture": "clock worker failed"})):

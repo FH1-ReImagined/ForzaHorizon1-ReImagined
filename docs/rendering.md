@@ -1596,3 +1596,152 @@ modification (#164). The last finished draws use other car shaders in the same s
 losses, both on car paint among the 2,000-4,000 draws of a race's frame, point at the car's
 draws; they do not show whether the GPU hung in the paint draw or in the work recorded for it
 first, which 1100's line says once the player turns on Detailed GPU reset report.
+
+## Pass ledger: what each pass costs on each thread (native renderer R0)
+
+A measurement tool for the native renderer roadmap's first milestone (R0): per pass of the frame,
+the time of the three threads that limit it (the game's render thread, the GPU command decoder
+"GPU Commands" and the GPU recorder "GPU Recorder"; with the command processor not split, the
+decoder's column is the whole command processor), the GPU's time with `fh1_gpu_profile`, the
+draws the game submits per pass (counted where the game makes them, so the count does not change
+with the EDRAM tiles), and with the change-mask counter, per draw, which render state groups and
+recorder stages are unchanged since the previous draw. It ships off: without
+`fh1_pass_cost_csv` the game writes no marks and the GPU plugin's hooks are a null test and a
+branch never taken (ReIGlue 0670; the off path's instructions and timing are in the PR).
+
+How it works: at its D3D flush points (`src/hooks/native_device.cpp`, `src/hooks/pass_ledger.cpp`)
+the render thread writes small host packets into its command stream (ReIGlue 0610's "FH1N"
+NOPs): a class mark when the draws change class (D3D draws, UP draws, clears, the track's model
+lists, the procedural models' lists, a car's lists, other lists) and a segment end after each
+Resolve and before the swap. A segment is labelled by the first presentation pass whose track or
+procedural lists it draws (`p4 #0`: the scene's first segment; the number after `#` counts the
+segments of that pass in the frame), `c<pass> #k` when it only draws cars (cars number their
+passes their own way), `mask #k` inside the sun's shadow mask function, otherwise by the last
+named segment and how many segments after it (`p4 #0 +3`). The plugin reads the marks in stream
+order on both its threads. A list's draws are counted from its packets once per command buffer.
+
+Running it (the benchmark, with the frame cost CSV for the checks):
+
+    forza ... --fh1_pass_cost_csv=pass.csv --fh1_frame_cost_csv=cost.csv
+              [--fh1_pass_cost_every=60] [--fh1_gpu_profile=5 --fh1_gpu_profile_csv=gpu.csv]
+              [--fh1_pass_delta_stats=true]   # the change-mask counter; or FORZA_VK_DELTA_STATS=1
+    tools/pass_cost_report.py pass.csv [--gpu gpu.csv] [--run RUN_DIR] [--windows A-B] [--delta] --check
+
+Reading it: the report prints a table per label in frame order (the render targets of the label's
+first draw as pitch, MSAA and the color and depth formats; segments a frame; the render thread's
+CPU and its time inside the flush points; the decoder's and the recorder's time; IssueDraw's time
+for draws and for resolves; draws submitted, decoded, skipped by a predicate and issued; GPU ms),
+the same per draw class, and with `--delta` the unchanged shares. Its checks: the issued draws and
+resolves of all labels equal the frame cost CSV's draws in every window (exact), the decoder's
+labels add up to its thread clock (5%), and with `--run` (a `scratchpad/cpu-profile/run.sh` run
+folder) each thread against `/proc` (5%; the recorder's busy time plus its time between batches is
+an upper bound, since that time is spinning or asleep). `tools/test_pass_cost_report.py` has
+fixtures that must fail each check.
+
+What to keep in mind:
+- The marks cost the render thread and both GPU threads some time (about 575 marks a frame in the
+  benchmark, three times that read by the decoder in the scene's tiles): compare passes with each
+  other in one run, and per-draw frame times only between runs with the ledger off.
+- The decoder's time per segment is its thread CPU clock, less its CPU outside the ring (polling
+  for the game's next commands: the report's "outside the ring", and in the clock check); spinning
+  inside WAIT_REG_MEM or while it waits for the recorder stays in the segment's total. Its split
+  among draw classes inside a segment follows the time stamp counter while it runs the ring, with
+  those waits left out, so a class's share is an estimate and the segment's total the measured one.
+  The recorder's time is its busy time inside batches. Unsplit, GPU waits inside IssueDraw (the
+  frames in flight) are in the class of the draw that waited.
+- The swap's own work after its call (the present) is the label `swap`, at the start of the next
+  frame on every thread and on the GPU. The frame the ledger starts in is dropped (the game turns
+  its marks on in the middle of a frame). GPU time whose segment had not ended when the profile
+  read it (a resolve read back in the middle of a segment) is named at the next reading, or shown
+  as unlabelled.
+- A command list's draw count is kept per command buffer, its first buffer and size: a list
+  recorded again in place with the same size keeps its old count; nested indirect buffers inside a
+  list are not followed. With `native_render=hybrid` the calls the plugin draws natively are still
+  counted as submitted.
+- A tiled segment's commands run once per tile: its decoder and recorder time and its decoded
+  draws are all the tiles', its submitted draws the game's once.
+- The change-mask counter compares about 3,300 registers at every draw on the decoder and hashes
+  the recorder's stage outputs: do not time with it on.
+- Not measured: the EDRAM surfaces a pass reads before writing them, who reads each resolve, and
+  per-class GPU time (the GPU profile's rows are per label and class, the report shows them per
+  label).
+
+### Pass deletion: what the frame costs without a pass (test only)
+
+Two environment variables, for measuring only (like `FORZA_TEST_NO_STENCIL_EXPORT`: no setting,
+no launcher option; the frame is wrong by design while either is set, and the log says so every
+10 seconds). They answer how much of each thread and of the GPU a pass takes, by taking it out.
+
+`FORZA_TEST_SKIP_PASS=<kinds>[,copies]` (ReIGlue 0680; needs the pass ledger on, since its marks
+name the passes): the GPU recorder returns at the top of IssueDraw for the draws of those passes.
+The render thread and the decoder still do all their work, so the change is the recorder's (or,
+unsplit, the command processor's per-draw part) and the GPU's draws. Without `copies` a skipped
+draw still binds its render targets as the draw would (the EDRAM ownership transfers into and out
+of the pass's surfaces stay) and the pass's resolves run; with `copies` neither does: the pass's
+EDRAM share on the GPU goes too, except that a skipped resolve still clears what it clears and,
+where a copy would run (a known copy shader), ends the render pass and marks its destination
+resolved (the passes that remain draw on the same
+cleared surfaces and load the same textures again, with old contents; the render targets' layout
+change a copy makes, and the HUD layer's mirror of the resolve, are not done). The kinds, by the ledger's labels on the track:
+
+| kind | labels | what |
+| --- | --- | --- |
+| `shadow` | `p6 #k`, `c2 #k`, `c3 #k`, each with `+j` | every segment of the sun's shadow maps: the track's (list groups 18-20) and the cars' (car passes 2 and 3, whose segments start in the same 1040-wide render target as the track's second one), with the frame's start before them |
+| `prepass` | `p0 #k` | the depth pre-pass |
+| `cube` | `p1 #k` | the reflection cube's six faces |
+| `scene` | `p4 #k`, `+1` to `+3` | the 3D scene: its tiles and the tiles' resolves |
+| `tiles` | the same, read again | the scene's second and third EDRAM tiles only |
+| `post` | `p4 #k +4` on | post-processing, bloom, the minimap, the HUD |
+| `mask` | `mask #k`, `+j` | the sun's shadow mask |
+| `cars` | `c<pass> #k` | the cars-only segments |
+| `start` | `start`, `+j` | the frame's segments before its first named one |
+| `none` | | nothing: the baseline run (the game marks the pass ids as in the others) |
+| `pN`, `pN+A`, `pN+A-B`, `cN` | | a presentation (cars-only) pass N: its named segments, or those A to B after them (`p6`: the track's shadow map segments only, what `shadow` was before) |
+
+A segment's label is only known at its end (it is the first pass whose lists it draws), so with the
+switch set the game's class marks carry each draw's pass id so far. Until the segment has drawn a
+pass's lists (a clear, D3D's own draws, other lists, a car drawn before the track's lists), the
+label is predicted from what the segment drew first (nothing yet, D3D or UP draws, another list, or
+a car of pass N) and the label of the segment before it: the label such a segment had at the same
+place in an earlier frame, else the last one. So a frame whose structure changes from one frame to
+the next is followed as long as its segments start differently: at 30-50 fps the shadow maps do (a
+second track shadow map, which starts with D3D's draws, comes and goes before the cars' one, which
+starts with other lists). What no rule can tell before the segment ends is the same start ending as
+different labels: a segment's clear before anything else, and a cars' shadow map that the track
+draws lists into after the cars (it is then `p6 #k`, else `c3 #k`), which at 30-50 fps changes from
+frame to frame. That is why `shadow` takes all of the shadow maps' segments: the pattern `p6` alone
+keeps that error. The recorder counts the draws whose pass id was not their segment's final label,
+and `tools/pass_cost_report.py --check` fails when they are above 1% of the skipped draws and
+resolves (`deletion switch skipped only its passes`); its table has the skipped draws and resolves
+per label (`del`). The check is meant for the measured windows (`--windows`); over a whole run the
+loading fails it. Measured: in the benchmark at 240 fps on a Ryzen 7 7800X3D (class A, the previous
+prediction, `shadow` then `p6`) 0 to 0.8% in the measured window; at 30-50 fps the previous
+prediction missed far more (the class B laptop's shadow runs 4.3-5%, 20% at 30 fps on class A); with
+this rule and `shadow`, a 30 fps run on class A had 0.02% in the measured window and at most 0.20%
+in every window from the first one with whole race frames, and five runs on the class B laptop (GTX
+1650 Ti, about 50 fps) 0.00-0.01% in the measured minute and at most 0.35% in those windows (the
+loading and the window in which the race's first frames appear fail it). `tiles` and `post` assume
+the default three-tile scene (`scene_msaa=game`); the skipped draws do not follow the HUD layer's
+switch, so `post` is for runs without an upscaler or an independent scene size. A skipped draw can
+change what other passes cost (deleting the depth pre-pass makes the scene shade more; a skipped
+resolve leaves its texture and its clear undone): compare the other passes' zones between runs
+before reading a pass's number, against a baseline with `FORZA_TEST_SKIP_PASS=none` (the pass ids
+cost the marks a little). Also lost with a skipped draw: its occlusion query samples (the game may
+cull other things the next frame), its memexport writes, and its texture and memory uploads (they
+move into the next pass that uses the same textures), and the window offset and viewport that a
+fractional raster's resolves read from the last draw (#785, #879). D3D12 binds nothing for a skipped
+draw, and off the host render target path a skipped resolve does not clear (both are logged once);
+in VR the right eye's replay reads the marks again, so `tiles` skips its scene; the native
+renderer's own shadow mask draws are not skipped. A draw between the game's last segment end and the
+swap (none in the benchmark) is decided with the next frame's first pass id.
+
+`FORZA_TEST_SKIP_LIST_GROUPS=18,19,20` (the game): the RunCommandBuffer hook (`sub_824469B0`)
+does not run the track's and procedural models' command lists of those list groups (pass x 3 +
+layer; 18-20 are the shadow maps' three layers): nothing of them is made on the render thread, so
+the decoder, the recorder and the GPU never see them either. With the ledger on, the segments keep
+their labels. The difference between this and `FORZA_TEST_SKIP_PASS` for the same lists is the
+render thread's and the decoder's part. With `native_lists=shadow` the skipped lists are still
+registered with the plugin before the hook returns.
+
+    FORZA_TEST_SKIP_PASS=shadow,copies forza ... --fh1_pass_cost_csv=pass.csv
+    FORZA_TEST_SKIP_LIST_GROUPS=18,19,20 forza ... --fh1_pass_cost_csv=pass.csv

@@ -101,6 +101,22 @@ class NativeMenuInstall(unittest.TestCase):
         self.assertTrue(any("Native menu unavailable" in line and "stock FH1" in line
                             for line in self.rep.lines))
 
+    def test_real_tool_refusal_reaches_the_build_log_with_found_values(self):
+        import struct
+        header = bytearray(128)
+        struct.pack_into(">4sIIIII", header, 0, b"XEX2", 0, len(header), 0, 0, 1)
+        struct.pack_into(">II", header, 24, 0x40006, 40)
+        struct.pack_into(">IIII", header, 40, 0, 0x406, 0, 0x4D5309C9)
+        (self.tu / "default.xex").write_bytes(header)
+        original = snapshot(self.tu)
+        script = HERE.parent / "tools/native_menu_scene.py"
+        with mock.patch.object(builder, "native_menu_script", return_value=script):
+            self.assertFalse(builder.stage_native_menu_update(self.opts, self.rep, self.tu))
+        text = "\n".join(self.rep.lines)
+        self.assertIn("found 4D5309C9/00000406", text)
+        self.assertIn("Native menu unavailable", text)
+        self.assertEqual(snapshot(self.tu), original)
+
     def test_incomplete_success_is_not_published(self):
         def incomplete(*args, **kwargs):
             output = self.prepare(*args, **kwargs)

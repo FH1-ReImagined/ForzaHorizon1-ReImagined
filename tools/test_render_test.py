@@ -145,6 +145,8 @@ class HelperTests(unittest.TestCase):
         ops = {"first_frame", "wait", "press", "world", "land", "start", "at", "clock", "capture",
                "trace", "log"}
         for sess in cfg["session"]:
+            self.assertEqual(set(sess) - {"name", "steps", "args"}, set(), sess["name"])
+            self.assertTrue(all(a.startswith("--") for a in sess.get("args", [])), sess["name"])
             for step in sess["steps"]:
                 self.assertIn(step.split()[0], ops, step)
 

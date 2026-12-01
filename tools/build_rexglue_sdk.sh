@@ -106,10 +106,21 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # and 1150: the stick deadzones apply to gamepads only, so a right stick deadzone no longer turns a wheel's
 # H-pattern gear into neutral whenever the clutch is fully up (#952).
 # and 1160: the stick deadzones zero a stick drifting left or down too (they only worked on positive values).
+# and 0670: the pass ledger (off unless the game asks for it).
+# and 1170: a library that does not load says why (the Windows error and what to do), the Vulkan allocation
+# failure line has the host's RAM and commit, and two failure lines that flooded the log are rate-limited (#980, #983).
+# and 1180: the FFmpeg submodule is cloned from FH1-ReImagined/FFmpeg, our fork, not from a personal repository (#985);
+# an older clone gets the new address from the sync below.
+# and 1190: the GPU plugin's load messages in plain words: a line when it loads, a failure logged once, and
+# Windows errors 126 and 5 explained better (#980).
+# and 1200: in a tiled frame (scene_msaa game or 2x) each tile's end report ends that tile's occlusion
+# query, so the game's sum counts every tile: the night light glows show with the default 4x (#995).
+# and 0680 (while R0 PR 2 is a draft, on its branch; re-pinned to ReIGlue main once ReIGlue #83 merges):
+# the pass ledger's deletion switch, FORZA_TEST_SKIP_PASS (test only, nothing without it).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=8f09c08e3c6d9753de42c14eb999011b00277082  # ReIGlue main: 0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160
+REIGLUE_COMMIT=5820a16a553403d7c2725b30ffdffedfc5907c24  # ReIGlue main: 0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
@@ -159,7 +170,7 @@ else
     fi
     if [ -n "$REIGLUE_TAG" ]; then
         git -C "$SRC" rev-parse --quiet --verify "refs/tags/$REIGLUE_TAG" > /dev/null ||
-            git -C "$SRC" fetch --quiet "$REIGLUE_URL" "+refs/tags/$REIGLUE_TAG:refs/tags/$REIGLUE_TAG"
+            git -C "$SRC" fetch --quiet --recurse-submodules=no "$REIGLUE_URL" "+refs/tags/$REIGLUE_TAG:refs/tags/$REIGLUE_TAG"
         target="$(git -C "$SRC" rev-parse "$REIGLUE_TAG^{commit}")"
         [ "$target" = "$REIGLUE_COMMIT" ] ||
             { echo "$REIGLUE_TAG resolves to $target, expected $REIGLUE_COMMIT" >&2; exit 1; }
@@ -167,7 +178,7 @@ else
         [[ "$REIGLUE_COMMIT" =~ ^[0-9a-f]{40}$ ]] ||
             { echo "REIGLUE_COMMIT must be a full immutable commit" >&2; exit 1; }
         git -C "$SRC" cat-file -e "$REIGLUE_COMMIT^{commit}" 2>/dev/null ||
-            git -C "$SRC" fetch --quiet "$REIGLUE_URL" "$REIGLUE_COMMIT"
+            git -C "$SRC" fetch --quiet --recurse-submodules=no "$REIGLUE_URL" "$REIGLUE_COMMIT"
         target="$(git -C "$SRC" rev-parse "$REIGLUE_COMMIT^{commit}")"
     fi
     git -C "$SRC" merge-base --is-ancestor "$SDK_COMMIT" "$target" ||
@@ -189,7 +200,19 @@ else
     fi
     echo "SDK source at ${REIGLUE_TAG:-$target} ($changed file(s) updated)"
 fi
-[ "${REIGLUE_DEV:-0}" = 1 ] || git -C "$SRC" submodule update --init --recursive --depth 1 --quiet
+if [ "${REIGLUE_DEV:-0}" != 1 ]; then
+    # A submodule initialised before the SDK changed its address keeps the old one in this clone's
+    # .git/config (and, once its work tree exists, in the submodule's own remote: sync fixes that
+    # remote only for a populated submodule, an unpopulated one gets it on the next run): git
+    # submodule init copied it once and never looks at .gitmodules again. This also resets any
+    # per-clone submodule address to the one in .gitmodules; a mirror belongs in url.<base>.insteadOf. The pinned revision is checked out above, so its .gitmodules is the
+    # one on disk: copy its addresses over before the update, or a repository that moved or went away
+    # (thirdparty/FFmpeg, now FH1-ReImagined/FFmpeg) is still fetched from where it was. For the same
+    # reason the fetches of the pinned revision above skip the submodules: they would use the stored
+    # addresses, before the new ones are known, and fail on one that is gone.
+    git -C "$SRC" submodule sync --recursive --quiet
+    git -C "$SRC" submodule update --init --recursive --depth 1 --quiet
+fi
 
 # SDL (the SDK's thirdparty/sdl3 submodule, built into the runtime): ReIGlue keeps its changes
 # as patches in patches/sdl3/, against the commit the SDK records for the submodule. Applied

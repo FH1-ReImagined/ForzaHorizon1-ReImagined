@@ -1,6 +1,6 @@
 // scene_msaa (src/hooks/scene_tiling.cpp): which render scenario replaces the game's, whose
-// recorded lists a scene pass draws, and which packets of a list recorded for the three
-// tiles are skipped (src/platform/scene_tiling.h).
+// recorded lists a scene pass draws, which pass the stars see, and which packets of a list
+// recorded for the three tiles are skipped (src/platform/scene_tiling.h).
 //   g++ -std=c++20 -I forza-recomp/src forza-recomp/tests/scene_tiling_test.cpp
 #include "platform/scene_tiling.h"
 
@@ -45,6 +45,23 @@ int main() {
     const bool fewer_tiles = pass == 3 || pass == 5;
     CHECK(t::RecordedListPass(pass) == (fewer_tiles ? 4u : pass));
   }
+  // Stars (#994): the pass our setting's scenario gives is drawn as pass 4; nothing else moves.
+  for (uint32_t pass = 0; pass < 8; ++pass) {
+    for (bool smaller : {false, true}) {
+      // game at full size: the game's own pass, also its 2x and one-pass scenes.
+      if (!smaller) CHECK(t::StarPass(t::Mode::kGame, false, pass) == pass);
+      // off, and the smaller scene with any scene_msaa: one pass (5).
+      for (auto m : {t::Mode::kGame, t::Mode::k2x, t::Mode::kOff}) {
+        if (m == t::Mode::kOff || smaller) {
+          CHECK(t::StarPass(m, smaller, pass) == (pass == 5 ? 4u : pass));
+        }
+      }
+    }
+    // 2x at full size: two tiles (3); the game's one-pass scenes (5) keep their pass.
+    CHECK(t::StarPass(t::Mode::k2x, false, pass) == (pass == 3 ? 4u : pass));
+  }
+  CHECK(t::StarPass(t::Mode::k2x, false, 5) == 5);
+  CHECK(t::StarPass(t::Mode::kOff, false, 3) == 3);
 
   // A list recorded for the three tiles, as the game's start (the tile writes are repeated
   // before the first draw): per tile a bin mask and a predicated SET_CONSTANT of
