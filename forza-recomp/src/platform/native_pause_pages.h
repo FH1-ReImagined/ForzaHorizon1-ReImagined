@@ -214,11 +214,10 @@ inline std::vector<Page> MakePausePages(const PauseCapabilities& caps = {}, bool
 
   };
   if (caps.instant_replay) {
-    auto& home = pages.front().tiles;
-    home[2].bounds = {936, 166, 280, 83};
-    home[3].bounds = {936, 365, 280, 83};
-    home.insert(home.begin() + 3, {"instant_replay", "INSTANT REPLAY",
-        {936, 265, 280, 84}, "instant_replay"});
+    // Settings is also a tab. Reuse its Home shortcut to stay within the
+    // six native tile donors while keeping Photo Mode and My Profile reachable.
+    pages.front().tiles.back() = {"instant_replay", "INSTANT REPLAY",
+        {640, 464, 576, 106}, "instant_replay"};
   }
   if(social_help)pages[2].tiles={
       {"social_account","CONNECTION",{64,166,560,282},""},
