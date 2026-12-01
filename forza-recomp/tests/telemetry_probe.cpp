@@ -49,17 +49,27 @@ int main(int argc, char** argv) {
   };
   for (int step = 0; step < 6; ++step) {
     std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    position(step < 3 ? step*.1f : 10000.f); // Teleport resets derivatives.
     // Exercise both directions and center independently of the raw stick.
     constexpr float steering[] = {-.25f, .75f, 0.f};
     number(3912, steering[step % 3]);
-    position(step < 3 ? step*.1f : 10000.f); // Teleport resets derivatives.
     if (step == 4) word(vehicle+0x2DD0, 2); // Remote car must not be sampled.
     if (step == 5) word(FORZA_ADDR(0x832DF024), 0x70000000); // Unmapped pointer.
     forza::telemetry::Rumble(0, 1000);  // driving: the game's rumble is running
     forza::telemetry::Input(step != 3, 255, 128, 0x1000, -32768);
     forza::telemetry::Physics(base);
   }
-  if (argc > 1 && std::strcmp(argv[1], "--world-gate") == 0) {
+  if (argc > 1 && std::strcmp(argv[1], "--xbox") == 0) {
+    word(FORZA_ADDR(0x832DF024), root);
+    word(vehicle+0x2DD0, 0);
+    for (int step = 0; step < 20; ++step) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(step == 10 ? 220 : 25)); // Queued commands must expire across a pause.
+      position(0);
+      forza::telemetry::Rumble(0, 1000);
+      forza::telemetry::Input(true, 255, 128, 0, 0);
+      forza::telemetry::Physics(base);
+    }
+  } else if (argc > 1 && std::strcmp(argv[1], "--world-gate") == 0) {
     using namespace forza::telemetry;
     word(FORZA_ADDR(0x832DF024), root);
     word(vehicle+0x2DD0, 0);
@@ -84,17 +94,6 @@ int main(int argc, char** argv) {
     Rumble(0, 1000);
     Input(true, 0, 128, 0, 0);
     Physics(base);
-  }
-  if (argc > 1 && std::strcmp(argv[1], "--xbox") == 0) {
-    word(FORZA_ADDR(0x832DF024), root);
-    word(vehicle+0x2DD0, 0);
-    for (int step = 0; step < 20; ++step) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(step == 10 ? 220 : 25)); // Queued commands must expire across a pause.
-      position(0);
-      forza::telemetry::Rumble(0, 1000);
-      forza::telemetry::Input(true, 255, 128, 0, 0);
-      forza::telemetry::Physics(base);
-    }
   }
   DeallocFixed(base, guest_size, DeallocationType::kRelease);
 }
