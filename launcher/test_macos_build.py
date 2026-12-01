@@ -134,7 +134,13 @@ class MacBuild(unittest.TestCase):
         (tools / "build_rexglue_sdk.sh").write_text("REIGLUE_COMMIT=second")
         second = builder.macos_sdk_identity(self.root)
         (tools / "build_macos.sh").write_text("build")
-        self.assertEqual(len({initial, first, second, builder.macos_sdk_identity(self.root)}), 4)
+        script = builder.macos_sdk_identity(self.root)
+        driver = self.root / "patches/macos-sdk/moltenvk/pacing.patch"
+        driver.parent.mkdir(parents=True)
+        driver.write_text("old")
+        old = builder.macos_sdk_identity(self.root)
+        driver.write_text("new")
+        self.assertEqual(len({initial, first, second, script, old, builder.macos_sdk_identity(self.root)}), 6)
 
     def test_tool_discovery_continues_after_an_outdated_cmake(self):
         def find(name, path):
@@ -481,6 +487,14 @@ class MacBuild(unittest.TestCase):
                 for key in ("fh1_scene_720p_native_hud", "fh1_native_scene_scale", "fh1_output_height"):
                     self.assertNotIn(key, parsed)
                 self.assertEqual((parsed["resolution"], parsed["present_effect"]), ("720p", "fsr"))
+        next(t.focus for t in page.search.targets if t.label == "Use 1440p race preset").click()
+        race = game.build_plan(Config(cfg.path), install, write=False)
+        parsed = flatten(parse_toml(race.toml_text))
+        self.assertEqual((parsed["frame_rate"], parsed["scene_msaa"], parsed["fh1_upscaler"]),
+                         (60, "2x", "metalfx_spatial"))
+        self.assertEqual((parsed["fh1_output_width"], parsed["fh1_output_height"]), (2560, 1440))
+        self.assertTrue(parsed["macos_pace_60"])
+        self.assertIs(parsed["vulkan_present_on_submission_thread"], False)
         app.processEvents()
 
 

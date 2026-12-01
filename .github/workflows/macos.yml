@@ -105,7 +105,7 @@ jobs:
         with:
           path: forza-recomp/out/macos-sdk
           # No partial restore: headers, codegen, runtime and plugin must be from one SDK build.
-          key: macos-sdk-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('tools/build_rexglue_sdk.sh', 'tools/build_macos.sh', 'tools/test_frame_cost.cpp', 'tools/test_pipeline_lookahead.cpp', 'tools/test_macos_geometry_prebuild.cpp', 'tools/test_macos_resolve_copy.*', '.github/workflows/macos.yml') }}
+          key: macos-sdk-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('patches/macos-sdk/moltenvk/*.patch', 'tools/build_rexglue_sdk.sh', 'tools/build_macos.sh', 'tools/test_frame_cost.cpp', 'tools/test_pipeline_lookahead.cpp', 'tools/test_macos_geometry_prebuild.cpp', 'tools/test_macos_resolve_copy.*', '.github/workflows/macos.yml') }}
 
       - name: Build and install the pinned SDK (ReIGlue)
         if: steps.sdk-cache.outputs.cache-hit != 'true'

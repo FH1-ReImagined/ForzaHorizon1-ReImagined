@@ -18,6 +18,10 @@
 #include <string>
 #include <string_view>
 
+#ifdef __APPLE__
+#include <atomic>
+#endif
+
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -50,6 +54,29 @@ REXCVAR_DEFINE_INT32(frame_rate, 30, "Display",
       return fps == 20 || fps == 30 || fps == 40 || (fps >= 60 && fps <= 240);
     })
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+#ifdef __APPLE__
+REXCVAR_DEFINE_BOOL(macos_pace_60, false, "Display",
+                    "Space 60 FPS Metal presentations evenly on a 120 Hz display with VSync");
+
+namespace {
+std::atomic<bool> pace_metal_at_60{false};
+
+void UpdateMetalPacing() {
+  const bool enabled = REXCVAR_GET(macos_pace_60) && REXCVAR_GET(frame_rate) == 60 &&
+                       REXCVAR_QUERY(bool, vsync);
+  if (pace_metal_at_60.exchange(enabled, std::memory_order_relaxed) != enabled) {
+    REXLOG_INFO("60 FPS Metal presentation pacing {}", enabled ? "requested" : "disabled");
+  }
+}
+}  // namespace
+
+// The bundled MoltenVK driver queries this on its presentation path. Keep the
+// Metal thread independent of the settings registry and its lock.
+extern "C" __attribute__((used, visibility("default"))) double FH1MetalMinimumPresentDuration() {
+  return pace_metal_at_60.load(std::memory_order_relaxed) ? 1.0 / 60.0 : 0.0;
+}
+#endif
 
 #ifdef _WIN32
 namespace {
@@ -120,6 +147,15 @@ void ApplyForzaCvarDefaults() {
 }
 
 void ApplyForzaGpuCvarDefaults() {
+#ifdef __APPLE__
+  // VSync belongs to the dynamically loaded GPU plugin.
+  UpdateMetalPacing();
+  for (const char* setting : {"macos_pace_60", "frame_rate", "vsync"}) {
+    rex::cvar::RegisterChangeCallback(setting, [](std::string_view, std::string_view) {
+      UpdateMetalPacing();
+    });
+  }
+#endif
   // The game renders each car's thumbnail (Car Select, garage, the car panel), reads the
   // resolved image back on the CPU, compresses it and saves it in the profile
   // (ForzaProfile/Thumbnails). Without resolve readback the CPU reads stale guest memory and

@@ -200,6 +200,10 @@ if IS_WINDOWS:
         "NVIDIA DLSS", choices=[("1080p", "1920 x 1080"), ("1440p", "2560 x 1440"),
                                 ("4k", "3840 x 2160 (4K)")], platform="windows", restart=True)
 elif IS_MACOS:
+    add("macos_pace_60", "Pace 60 FPS on a 120 Hz display", "Display", "bool", False,
+        "With VSync on and the game set to 60 FPS, ask Metal to show each frame for at "
+        "least 1/60 second. Intended for a 120 Hz display such as ProMotion.",
+        "Apple Silicon", platform="macos")
     add("fh1_upscaler", "MetalFX upscaling", "Display", "choice", "off",
         "Temporal reconstruction combines frames to smooth edges. Spatial scales each frame "
         "with the game's MSAA. Both draw the HUD at the selected output resolution.",

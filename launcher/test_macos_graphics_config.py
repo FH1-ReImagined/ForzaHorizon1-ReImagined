@@ -49,6 +49,24 @@ class MacGraphicsConfig(unittest.TestCase):
             self.cfg.settings[key] = default
             self.assertNotIn(key, self.toml())
 
+    def test_race_preset_native_output_and_return_to_previous_preferences(self):
+        self.cfg.settings.update(window_width=1600, fh1_output_resolution="4k", macos_pace_60=False)
+        self.cfg.advanced["extras_toml"] = "fh1_scene_720p_native_hud = true\nmacos_pace_60 = false"
+        self.cfg.apply_mac_preset("race")
+        self.cfg.save()
+        restored = config.Config(self.cfg.path)
+        self.assertEqual(restored.mac_preset_name(), "race")
+        settings = config.flatten(config.parse_toml(config.render_toml(restored)))
+        self.assertEqual((settings["fh1_output_width"], settings["fh1_output_height"]), (2560, 1440))
+        self.assertEqual((settings["fh1_upscaler"], settings["scene_msaa"], settings["frame_rate"]),
+                         ("metalfx_spatial", "2x", 60))
+        self.assertTrue(settings["macos_pace_60"])
+        self.assertNotIn("fh1_scene_720p_native_hud", settings)
+        restored.apply_mac_driving_preset(True, native_hud=True)
+        restored.apply_mac_driving_preset(False)
+        self.assertEqual((restored.settings["window_width"], restored.settings["fh1_output_resolution"],
+                          restored.settings["macos_pace_60"]), (1600, "4k", False))
+
     def test_high_refresh_restores_automatic_and_previous_advanced_submission_choice(self):
         key = "vulkan_present_on_submission_thread"
         for extras in ("", f"{key} = false"):

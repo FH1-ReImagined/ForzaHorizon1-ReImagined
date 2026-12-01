@@ -256,7 +256,7 @@ if [ "${REIGLUE_DEV:-0}" != 1 ]; then
         "$SRC"/patches/sdl3/*.patch
     if [ "${REXSDK_MACOS:-0}" = 1 ]; then
         apply_series "$SRC/thirdparty/moltenvk" "$(git -C "$SRC" rev-parse "HEAD:thirdparty/moltenvk")" MoltenVK \
-            "$SRC"/patches/moltenvk/*.patch
+            "$SRC"/patches/moltenvk/*.patch "$ROOT"/patches/macos-sdk/moltenvk/*.patch
     fi
     if ffmpeg_commit="$(git -C "$SRC" rev-parse --verify --quiet "HEAD:thirdparty/FFmpeg")"; then
         apply_series "$SRC/thirdparty/FFmpeg" "$ffmpeg_commit" FFmpeg "$SRC"/patches/ffmpeg/*.patch

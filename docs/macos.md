@@ -89,6 +89,34 @@ tested MacBook Pro, turning it off changed that surface from 3024×1898 to 1512�
 3D scene resolution is a separate setting. MetalFX uses 16:9 output while active. A launcher smoke test on the M4 Pro
 confirmed explicit GPU selection and MetalFX Spatial from a 720p scene to a 1440p HUD and output.
 
+### 1440p racing at 60 FPS
+
+On a 120 Hz ProMotion display, select **Settings > Graphics > Apple Silicon >
+Use 1440p race preset**, then restart the game. MetalFX Spatial scales the 1280×720
+world with 2× scene MSAA before the game draws the HUD at 2560×1440. The preset
+uses two queued GPU frames, VSync and a 60 FPS cap. **Present on the submission
+thread** is off for this preset. Rebuild older Mac installations
+to include the game's pacing callback and the corresponding MoltenVK driver.
+
+**Pace 60 FPS on a 120 Hz display** asks Metal to keep each synchronized frame
+on screen for at least 1/60 second. Changing the frame cap or disabling VSync
+disengages it. The driver follows its standard presentation path with other
+executables. On a screen running at another refresh rate, turn the option off
+to compare pacing on that display.
+
+On an M4 Pro with the built-in ProMotion display, two warm 60-second Recaro
+Rush runs at these settings measured 59.87 and 59.95 displayed FPS. In both,
+the 99th-percentile display interval was 16.67 ms. The longest gaps were 25
+and 33.33 ms. Keeping presentation on the submission thread gave 57.83 and
+59.84 FPS in the same race. An additional run with the minimum duration turned
+off averaged 59.99 FPS, but its 95th-percentile interval rose to 25 ms.
+All runs used the same copied TU4 career, track and eight-car grid.
+
+Five scripted steering and brake inputs in a separate free drive reached
+vehicle physics within 10.75–16.88 ms with the race preset. This measures
+virtual controller injection to game telemetry. Bluetooth and panel scan-out
+add time outside that interval.
+
 ### 1440p at a 120 FPS target
 
 Under **Settings > Graphics > Apple Silicon**, choose a preset and restart the
