@@ -1,5 +1,7 @@
 # Apple Silicon macOS
 
+For Mac build, launcher, or gameplay issues, mention [@soconnor0919](https://github.com/soconnor0919) in the [project issue tracker](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues).
+
 The launcher runs from source on Apple Silicon and builds the game from your own Xbox 360
 files. The macOS port is experimental. Both base and Title Update 4 (TU4) opening drives
 have rendered and responded to driving input. On an M4 Pro, a physical Xbox controller

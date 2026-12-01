@@ -115,6 +115,7 @@ class RelaunchTests(unittest.TestCase):
         self.assertEqual(len(self.starts()), game.RELAUNCH_LIMIT + 1)
         self.assertIn("The game keeps restarting itself; not starting it again", self.messages)
 
+    @mock.patch.object(game.paths, "IS_MACOS", True)
     def test_player_stop_wins_over_a_pending_restart(self):
         s = self.session("75")
         s.start()

@@ -108,7 +108,17 @@ def devices(vulkan_root=None) -> list:
         raise OSError(f"vkCreateInstance returned {result}")
     try:
         out = []
-        for handle in _enumerate(vk.vkEnumeratePhysicalDevices, instance, ctypes.c_void_p):
+        if sys.platform == "darwin":
+            handles = _enumerate(vk.vkEnumeratePhysicalDevices, instance, ctypes.c_void_p)
+        else:
+            count = ctypes.c_uint32(0)
+            if vk.vkEnumeratePhysicalDevices(instance, ctypes.byref(count), None) < 0:
+                raise OSError("vkEnumeratePhysicalDevices failed")
+            handles = (ctypes.c_void_p * max(count.value, 1))()
+            if vk.vkEnumeratePhysicalDevices(instance, ctypes.byref(count), handles) < 0:
+                raise OSError("vkEnumeratePhysicalDevices failed")
+            handles = handles[:count.value]
+        for handle in handles:
             props = ctypes.create_string_buffer(PROPERTIES_SIZE)
             vk.vkGetPhysicalDeviceProperties(handle, props)
             api, driver, vendor, device, kind = (int.from_bytes(props.raw[o:o + 4], "little") for o in range(0, 20, 4))
