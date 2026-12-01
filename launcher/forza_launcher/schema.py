@@ -67,6 +67,12 @@ CAMERA_FOVS = (
     ("forza_bumper_fov", "Bumper", 53),
 )
 CAMERA_FOV_KEYS = {key for key, _, _ in CAMERA_FOVS}
+add("creator_camera", "Creator Camera", "Display", "bool", False,
+    "Press F8 to detach the camera or resume following the car. Move with I/K, J/L and O/U, "
+    "look with the arrow keys, and hold Shift to fly faster. In offline TU4 free roam, "
+    "F6 opens the last 30 seconds of the player car. Hold [ or ] to scrub, F7 to play or pause, "
+    "Home to find the last jump, and Alt + arrows to orbit. F6 returns to live driving. Works outside VR cockpit mode.",
+    "Camera", platform="windows", restart=True)
 for key, label, stock in CAMERA_FOVS:
     add(key, f"{label} base FOV (vertical degrees)", "Display", "choice", 0,
         f"Stock preserves the game's camera behavior (normally {stock} vertical degrees). "
