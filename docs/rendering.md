@@ -343,7 +343,7 @@ original assessment.
 
 ## Temporal upscaling with AMD FSR 3 (#51, 2026-10-16)
 
-Settings > Display > Upscaling filter > **AMD FSR 3 (temporal)**, with **FSR 3 quality**
+Settings > Graphics > Upscaling filter > **AMD FSR 3 (temporal)**, with **FSR 3 quality**
 (Quality, Balanced, Performance, Native AA) and **FSR 3 output resolution** (1080p, 1440p, 4K).
 Any GPU with Vulkan; on NVIDIA with DLSS on, DLSS wins. It is the FidelityFX FSR 3.1 upscaler
 only (no frame generation), as a second backend behind the plumbing DLSS added (#60,
@@ -514,6 +514,31 @@ artifact detector. Screenshots and the RenderDoc capture are retained locally.
 This correction is independent of DLSS and does not establish that every moving-scene
 artifact is resolved.
 
+### Grey bands in the street race intro at a 1080p output (#785)
+
+Two light-grey bands, each about 128 pixels tall, crossed the screen during the street race
+intro (the crowd shot before the pre-race menu) and the picture below them was moved down.
+Only with the scene/HUD split at a 1080p output and render scale 2: FSR 3 in every mode, or
+the split without an upscaler. 1440p and 4K were clean, so the earlier attempts at a 1440p
+output did not see it. Reproduced on an RX 9060 XT (RADV) with the reporter's settings
+(1080p output, FSR 3 Balanced, render scale 2, 144 fps, fullscreen) in Beaumont Limits from
+the Gladstone Cell Tower hub; turning ambient occlusion off or changing the scene scale live
+did not change it, switching the output to 1440p live removed it.
+
+A RenderDoc capture showed the cause. The intro is drawn on the HUD target, whose raster at a
+1080p output is 1920x1080 of the 2560x1440 that render scale 2 gives (0.75), and the HUD's
+shaders read every screen texture at 0.75 of its coordinates. That shot is drawn with
+predicated tiling: three 1280x256 EDRAM tiles with 4x MSAA, each moved into place by a window
+offset of 0, -256 or -512 and resolved to its own rows of the 1280x720 scene texture. Each
+tile's pixels fill only its first 192 rows, but the resolves kept the tiles at rows 256 and
+512, so the 2560x1440 scaled texture held unrendered rows at 384-512 and 896-1024: the two
+bands. ReIGlue 0490 resolves such a tile (its draws on the fractional raster, a nonzero window
+offset) to 0.75 of its screen position, rows 192 and 384, copying 0.75 of its size; the EDRAM
+clear keeps the tile's rectangle. The log names the first moves (`FH1 fractional raster: tile
+resolve at screen (0, 256) placed at (0, 192), 960x192`). After it, the intro, the pre-race
+car camera and the race start were clean in Beaumont Limits (30 and 144 fps), Valley Sprint,
+Canyon Run and Reservoir Drag (30 fps); 1440p and 4K take no new path.
+
 ## The car's picture with an empty pipeline cache (#74, 2026-10-16)
 
 Buying a car saved its picture (`ForzaProfile/Thumbnails/Thumbnail_N.xdc`, 768x288) nearly
@@ -546,6 +571,27 @@ their pipeline as with `async_shader_compilation=false` (a stutter only while pi
 new); a warm cache waits for nothing. `FORZA_THUMB_SYNC=0` switches the hook off. Direct3D 12
 (`--gpu_backend=d3d12`) is not covered.
 
+
+**The paint job preview (#632, 2026-11-03).** With an empty pipeline cache, the first paint job
+saved in the Paint Shop got a black preview: the 288x160 picture of its design (`thumb.xdc`,
+the preview the storefront shows, 248 bytes instead of about 21 KB), shown empty in Load
+Design's list. The livery save popup (`CPopupLoadSaveLivery`, `sub_826D6A38`) asks the car
+thumbnail manager for that picture through `sub_824DDCE8` (TU4 `sub_8254C450`), the same
+request the purchase's `sub_82546460` makes, but not through `sub_82546460`, so nothing held
+`sync_pipeline_creation`: the car was drawn into the 1280x720 target with about 70 pipelines
+still being built, its draws skipped, and the 288x160 copy read back without them. The log
+counted it among the resolves copied back for the CPU without draws. Fix:
+`src/hooks/thumbnail_sync.cpp` holds the same 8 s window from each `sub_824DDCE8` call (one per
+picture request; `FORZA_THUMB_SYNC=0` switches it off with the purchase hook).
+
+| Run (TU4, scale 2, RADV, test save, Paint Shop flow) | Paint job preview |
+| --- | --- |
+| cold cache, before | 248 bytes, mean 0: black, empty tile in Load Design |
+| cold cache, with the fix | 21,667 bytes, the blue Aventador |
+| warm cache (the same caches again), with the fix | the same 21,667 bytes, byte for byte |
+
+The vinyl group preview (256x128, its own `LivGroupThumb` target), the livery texture the
+storefront gets and two saved photos are unchanged in the same runs.
 
 ## Photo mode lights gone at render scale 2 (#77, 2026-10-16)
 
@@ -730,6 +776,396 @@ render scale 2 (1080p output) gives a correct Big Shot too; its capture takes 21
 benchmark at render scale 1 (1280x720, 240 fps cap, four runs each, alternating) stays within its
 run-to-run spread: median 141.2 fps (120.2 to 148.1) against 143.3 (136.6 to 146.7) on main, 1% low
 93.9 against 92.8, p99 9.71 against 9.60 ms. The D3D12 path was not run.
+
+## Photo mode's FOCUS picked the wrong object (#665)
+
+Report: RTX 3080 Ti, Windows 11, render scale 2. With SHUTTER SPEED above 0, FOCUS (X in photo
+mode's camera) did not keep the car sharp: focused on the car, the car smeared and the scenery
+stayed sharp, and after focusing elsewhere the car could not be picked again. Not NVIDIA's:
+reproduced on Linux/RADV (RX 9060 XT, TU4, render scale 1, free roam, the car moving towards the
+camera, SHUTTER SPEED 50). FOCUS on the car kept the scenery sharp and smeared the car; on the
+guard rail it worked by chance; back on the car the scenery stayed sharp. With
+`readback_resolve = full` all three were right.
+
+Cause: FOCUS reads the world depth target on the CPU when X is pressed. It is "WorldDepth" in
+the renderer's render target table (TU4 0x833D4728: entries of a name, a size and an address;
+the target is 1280x720, 3,768,320 bytes at physical 0x1DAC5000), and the game resolves it every
+frame. `readback_resolve = some` copied it back to guest memory once, when its key was new, so
+FOCUS read the depth of an old frame. Found by halving `readback_resolve_wait_range` while
+pressing FOCUS in one session: 0x1DAC4000 + 16 KB (the first page of the target) was the
+smallest range that fixed it. Turning the range on 50 ms, 0.3 s or 1 s after X did not help,
+turning it on just before X did: the depth is read as X is handled, from what is already in
+guest memory.
+
+Fix: `src/hooks/photo_focus.cpp` puts the world depth target (from the table, by its name) in
+`readback_resolve_wait_range` while photo mode's camera screen is up (`sub_827DBE70`, state 0),
+and takes it out in Effects Mode (state 1), at the shutter (state 3 while the photo is shown, so a
+Big Shot keeps the front buffers to itself) and 250 ms after the screen's last frame (leaving
+photo mode). The setting holds one range, so the Big Shot, the online photo and FOCUS now ask
+for theirs through `src/platform/readback_wait.h`, which sets the range that covers all of them
+(`tests/readback_wait_test.cpp`). `FORZA_PHOTO_FOCUS_READBACK=0` switches it off.
+
+Cost: the depth's resolves wait for the GPU while the camera is up, and only there. In the
+camera, holding still (the preview accumulates), RX 9060 XT at render scale 1: at the default 60 fps
+cap 60.0 fps with and without the range (30 s each, twice); at a 144 cap 92.6 to 102.6 fps with it
+against 143.6 to 144.0 without. Outside the camera the range is not held.
+
+Checked (TU4, RADV, render scale 1, `some`): FOCUS on the car, then on the guard rail, then back on
+the car gives the car sharp, the rail sharp, the car sharp, as with `full`. A photo taken at
+SHUTTER SPEED 100 focused on the car is the car sharp on a smeared background. The FOCUS slider
+(with APERTURE 68) at 0, 50 and 100 and SHUTTER SPEED 50 and 0 moves the depth of field as before
+(it is a shader input, not a CPU read). Entering and leaving Effects Mode, the shutter and leaving
+photo mode release the range (log lines `Photo focus:`). The same FOCUS sequence at render
+scale 2 (the reporter's) is right too.
+
+## A replay movie was four black frames (#880)
+
+Report: 0.3.6, Vulkan, a Radeon. A movie made from a replay (the film button of the replay
+controls, MAKE MOVIE, signed in) and uploaded arrived whole, with its title and tags and with its
+sound, but without a picture: a 15.3 s ASF file whose VC-1 stream (640x360) held four key frames of
+1,045 bytes, all black. Reproduced on main (TU4, RADV on an RX 9060 XT, render scale 1, 30 fps, a
+private server on the same PC): the same four packets of 1,045 bytes at 0, 4.066, 8.133 and
+12.2 s.
+
+How the game makes a movie (TU4 addresses; the disc build's are in
+`src/hooks/replay_movie.cpp`). CREATE MOVIE takes a QUALITY (WEB 640x360, LARGE 1280x720), a
+LENGTH in steps of 5 s and a GAME SPEED, asks for a file name, and `CExportWMVComponent`
+(`sub_826C3AF8`) starts `CWMVVideoCodec` (`sub_82696900`: `cache:\Forza<digits>.wmv` and
+`cache:\video.tmp`, 30 frames a second, 4,096 kbit/s for WEB and 15,360 for LARGE). From then
+on:
+
+- The game steps the replay by 1/30 s a frame, however long the frame takes, and waits for the
+  render thread every frame (`sub_825F35C0`), so the movie has every frame at any `frame_rate`:
+  450 for 15 s. The main loop (`sub_8241D948`) draws each frame twice: the replay with the Forza
+  Horizon logo for the movie, then the black PLEASE WAIT screen that is shown.
+- After the first of the two the render thread copies the picture (`sub_82600710`): it sets a
+  temporary render target, draws the frame's front buffer into it with one quad, and resolves that
+  into an X8R8G8B8 texture whose memory is the renderer's scratch block (the address at
+  0x833D4728 + 28; physical 0x1CA95000 here, 640x384 tiled for WEB: 983,040 bytes). Then it locks
+  the texture (the lock waits for the GPU's fence), untiles it into the capture's CPU buffer
+  (`sub_82B010D8`) and tells the game thread, whose callback (`sub_826CEC80`) hands the buffer to
+  the encoder with the frame's time (`sub_82F40310`).
+- The encoder writes a frame to `video.tmp` only when it encodes to more than one byte. A frame
+  equal to the one before is a one-byte skipped frame and is left out; a key frame comes at least
+  every 4 s (every 122 frames).
+- The sound is not recorded as it plays: the audio engine logs its commands during those frames
+  (`cache:\audiodeferred.bin`), renders them afterwards (`cache:\wmvaudio.bin`), and the encoder
+  joins both into the file. UPLOAD sends it with `LargeFileUpload.Create` and `Content.UploadContent`
+  (the file without its last 32 bytes), and both files are deleted.
+
+Two things made the picture black, each of them enough to spoil it:
+
+1. `readback_resolve = some` copies a resolve back to guest memory only when its key is new. The
+   capture texture is the same memory every frame, so it was copied back once, for the first
+   frame (`Readback miss (some): frame 10791, 1CA95000 +983040 bytes, color0 format 6 640x360
+   endian 0, first seen`), and never again. `FORZA_MOVIE_TRACE=1` logs what the capture reads:
+   450 frames, the same bytes 450 times. So the encoder got one picture, and the file its four
+   key frames (frames 0, 122, 244 and 366) and none of the 446 skipped frames.
+2. That one picture was black. The quad that draws the front buffer into the capture's target
+   uses a pipeline nothing else uses; with `async_shader_compilation` it was still being built
+   and the first frame's draw was skipped (the log's pipeline line went from 439 built and 2,486
+   draws skipped to 440 and 2,487 on that frame). With the readback alone fixed, the movie's
+   first frame stayed black and the other 449 were the replay.
+
+Fix: `src/hooks/replay_movie.cpp` hooks the capture's start, frame and end on the render thread
+(`sub_82606930`, `sub_82600710`, `sub_826006E0`). While a capture runs, the capture texture (from
+the scratch block's address and the movie's size) is in `readback_resolve_wait_range`, as the
+front buffers are for a Big Shot: its resolve waits for the GPU and is copied back every frame.
+It is one more owner in `src/platform/readback_wait.h`. And the movie's frames hold
+`sync_pipeline_creation` (`thumbnail_sync.cpp`, as photo mode's do): a draw waits for its real
+pipeline instead of being skipped, the capture's quad and whatever the replay shows for the first
+time. Nothing changes outside a capture. `FORZA_MOVIE_READBACK=0` and `FORZA_MOVIE_SYNC=0` switch
+the two off.
+
+Checked (TU4, RADV on an RX 9060 XT, `readback_resolve = some`, a private server on the same PC).
+Each movie was made from the replay of a one-lap race. The frames are counted in the file, and
+`FORZA_MOVIE_TRACE=1` counts the different pictures the capture read:
+
+| Settings | Movie | Video frames | Pictures read | Picture | Sound |
+|---|---|---|---|---|---|
+| render scale 1, `frame_rate` 30 | WEB, 15 s | 450 | 450 different | the replay, from the first frame | 15.4 s |
+| render scale 1, `frame_rate` 60 | WEB, 15 s | 450 | 450 different | the same | 15.4 s |
+| 1080p, render scale 2 | WEB, 15 s | 450 | 450 different | the same | 15.4 s |
+| 1080p, FSR 1 | WEB, 15 s | 450 | 450 different | the same | 15.2 s |
+| FSR 3 Quality at a 1440p output | WEB, 15 s | 450 | 450 different | the same | 15.4 s |
+| render scale 1, `frame_rate` 144 | LARGE, 10 s | 300 (1280x720) | 300 different | the same | 10.2 s |
+| FSR 3 Quality at a 1080p output | WEB, 15 s | 450 | 450 different | **in the top-left 480x270 from the second frame on** (#879, fixed since: the next section) | 15.4 s |
+
+Every file has its frames 33 or 34 ms apart (30.00 a second) and no black frame (the darkest
+frame's mean luma is 78 or more in the first six rows and 50 in the last, where black is 16); the
+sound's mean level is -23 dB. The upload of the `frame_rate` 60 movie equals the file without its
+last 32 bytes. The 450 frames of a WEB movie took 9 to 15 s to capture and the 300 of a LARGE one
+27 s.
+
+Sound against picture: in one race the car was driven into a guard rail at the start, and the
+movie was made from the beginning of the replay. The background's movement from frame to frame
+(phase correlation) is toward the rail up to frame 238, turns in frame 239 (7.967 to 8.000 s) and
+is away from it from frame 240 on; the bang in the sound starts at 8.048 s. So the sound is 0.05
+to 0.08 s behind the picture, about two frames. A movie's sound begins with a short silence,
+0.059 s in that clip and 0.043 to 0.107 s over the clips made here (0.044 s in the black one made
+on main), which is about that lag. One clip was measured, and the silence was not looked into.
+
+Outside a capture: the three hooks run only while a movie is made. In the 4 min 55 s before the
+capture of the `frame_rate` 60 run (the boot, the menus, free roam, the race and the replay) the
+log has no `Replay movie:` and no `Pipeline sync: a replay movie` line, and
+`vulkan_readback_log_misses` lists 170 readbacks up to the capture (177 at `frame_rate` 30)
+against 172 on main; after `capture ended` the texture is not read back again in the rest of the
+run. The render test
+session (60 fps cap, the same scripted boot, free roam, photo mode and race, warm caches) has
+guest frames of 16.74 ms on average, 19.2 ms at the 95th percentile and 22.6 ms at the 99th,
+against 16.82, 20.7 and 24.3 ms on main. The render tests pass 6 of 6 (their first run in an
+empty work folder does not, on main either: 3 of 6 here, 2 of 6 on main, while pipelines are
+built). Photo mode holds its pipelines as before (`Pipeline sync: photo mode`), a photo saved
+with SAVE has the right thumbnail, and a Big Shot is 3840x2160 with nine different tiles that
+join, captured in 14.7 s. Not run: NVIDIA, D3D12, ReGPU, and the benchmark without a frame cap.
+
+The movie at three quarters of its size with FSR 3 at a 1080p output (the last row) was left
+open by this change. It was not the movie's own: a saved photo and its thumbnail came out the
+same way, and it was fixed in ReIGlue (our ReXGlue fork) as #879, the next section.
+
+## Pictures at three quarters of their size at a 1080p output (#879)
+
+Report: 0.3.6, Vulkan, a Radeon, 1080p output with FSR 3 Balanced (render scale 2, 144 fps,
+ambient occlusion on). A Big Shot taken in a paused stage of the Rally expansion (photo mode
+from the pause menu) came out as a 3x3 grid with black bands: each of its nine tiles at three
+quarters of its size in the top left of its place (480x270 in every 640x360 place of the
+1920x1080 copy). The replay movies of #880 showed the same from their second frame on.
+
+What reproduces on ReIGlue main (TU4, RADV on an RX 9060 XT, a private server on the same PC; a
+picture's box is the smallest rectangle that holds every pixel that is not black):
+
+| Picture | Settings | Result |
+|---|---|---|
+| Replay movie, WEB 15 s | FSR 3 Quality, 1080p output | frame 1 fills 640x360, frames 2 to 450 sit in (0,0)-(480,270) |
+| Photo saved with SAVE, and its upload | FSR 3 Balanced, 1080p output | 1280x720 with the picture in (0,0)-(960,540) |
+| The saved photo's thumbnail | the same | 416x240 with the picture in (0,0)-(312,180) |
+| The same photo and thumbnail | SMAA at a 1080p output | the same: (0,0)-(960,540) and (0,0)-(312,180) |
+| Replay movie, WEB 15 s | SMAA at a 1080p output | all 450 frames sit in (0,0)-(480,270), the first too |
+| Big Shot in a paused rally stage (Beaumont stage 1, photo mode from the pause menu) | FSR 3 Balanced, 1080p output, 144 fps, the report's other settings | every tile in (0,0)-(960,540) of its 1280x720, with the report's log lines; the first tile is a double image as well |
+| Big Shot in free roam, in a paused road race, from a paused and from a playing replay | the same, at 60 and 144 fps | whole: nine 1280x720 tiles that join |
+
+So a saved photo and its thumbnail are part of it too, which the report did not have, and the
+Big Shot needs a rally stage.
+
+The cause, from a trace of every resolve, its layer and the viewport of the draw before it. With
+the split, the HUD's render targets at a 1080p output are 2560x1440 and their raster is the
+output's 1920x1080 (#539, #330): a display-scale draw there has its viewport and scissor
+multiplied by 0.75 (`UpdateDynamicState` in ReIGlue's Vulkan `command_processor.cpp`, for what
+`UsesFractionalRaster` in `render_target_cache.h` takes for a display view on a target of screen
+pitch), and the HUD's shaders read every screen texture at 0.75 of its coordinates, so inside that
+layer everything agrees. A frame starts in the scene layer and changes to the HUD layer at its
+first draw to the front buffer in the HUD's format (`IssueDraw`). Whatever is drawn after that
+goes through the fractional raster, also a picture the game then reads on the CPU. And the copy
+of a resolve to guest memory (`IssueCopy_ReadbackResolvePath`, the `resolve_downscale` compute
+shader) takes its pixels from the whole scaled surface. The traced cases:
+
+- **The movie** (traced with FSR 3). Frame 0: the capture's quad is drawn before the frame's first HUD draw, on a
+  640-pixel-pitch target in the scene layer (render scale 1, viewport 640x360), and its resolve is
+  copied back from guest-sized memory: whole. From frame 1 on the HUD draw comes first and the
+  quad follows in the HUD layer: `resolve to 1CA95000 +983040 (640x360) ... layer HUD, cache scale
+  2x2, raster 0.750x0.750 ... guest viewport (0, 0, 1280, 720), host viewport (0, 0, 960, 540)`,
+  then `copied back ... downscaled from the scaled resolve buffer`: 960x540 of 1280x720 host
+  pixels, which is 480x270 of the 640x360 frame.
+- **The photo and its thumbnail.** At SAVE the game draws the photo (1280x720) and the thumbnail
+  (416x240) in the HUD layer: host viewports 1920x1080 and 624x360 of 2560x1440 and 832x480.
+- **The Big Shot.** Every frame of it resolves the front buffer twice: the scene, then, after the
+  camera's HUD is drawn over it, the HUD layer's (2560x1440 with the picture in 1920x1080; its
+  copy to guest memory was the three quarters). In free roam, a road race and a replay the scene
+  and its resolve are in the scene layer and the tiles are whole, so the game reads a tile between
+  the two. In a rally stage every frame starts with one draw to the front buffer, which the other
+  modes' frames do not have (what it draws was not identified; the rally has its own HUD). In
+  photo mode's camera and for the Big Shot's first frames that draw is in the scene's format and
+  only marks the scene as composited. From the Big Shot's 69th frame on it is in the HUD's format
+  with nothing composited yet, and the frame changes to the HUD layer at once: the whole scene (about
+  3,760 draws) and its own resolve of the front buffer are then on the fractional raster
+  (`resolve to 1C149000 +3768320 (1280x720) ... layer HUD ... raster 0.750x0.750 ... guest viewport
+  (0, 720, 2560, 720), host viewport (0, 540, 1920, 540)`), in 798 of the Big Shot's 864 frames,
+  and the log's `FH1 world AO: 2560x1440 scene` during the Big Shot is that. A tile is read on its
+  96th frame, so all nine are the three quarters. The first tile is a double image besides, the
+  whole view under the tile's own: a tile is accumulated over its 96 frames in a render target,
+  the two layers have their own, and the layer changed on the way (2 frames in the HUD layer, 66
+  in the scene layer, 28 in the HUD layer).
+
+Fix, in two ReIGlue patches ([sdk_patches.md](sdk_patches.md#reiglue-1000-a-picture-drawn-on-the-hud-target-is-copied-back-at-its-full-size-879))
+and the Big Shot's hook:
+
+- **1000.** The copy to guest memory of a whole picture drawn on the fractional raster takes the
+  raster's part, every guest pixel of the picture the average of the host pixels it covers there.
+  A whole picture is the color target the last draw rendered to on the fractional raster, copied
+  from its origin to the texture's first tile and reaching the texture's last column of tiles,
+  where the copy holds all of that draw's viewport. A predicated tiling tile, a corner of a larger view, a copy
+  narrower than its texture (a car picture's views), depth and every resolve on an integer raster
+  keep the copy they had. Only bytes that reach guest memory change, not what the HUD samples.
+  `--vulkan_fractional_raster_readback=false` gives the old copy.
+- **1010 and `src/hooks/bigshot_readback.cpp`.** While a Big Shot runs the hook sets the SDK's
+  `fh1_hold_scene_layer`, next to the front buffers' readback range: a draw to the front buffer
+  in the HUD's format then changes the layer only once the frame has composited its scene, as
+  every frame outside a rally stage does anyway. All of a Big Shot's frames have their scene in
+  the scene layer, so a tile is the scene layer's own resolve and its accumulation stays in one
+  render target. `FORZA_BIGSHOT_LAYER=0` leaves the layers as they come. Nothing changes outside
+  a Big Shot.
+
+Checked (the game of main; TU4, RADV on an RX 9060 XT). "Fills" is the picture's box; whether a
+copy at render scale 2 or a 1440p output picks the right host pixels is not judged here.
+
+| Picture | Settings | ReIGlue main | With 1000 | With 1000 and 1010 |
+|---|---|---|---|---|
+| Big Shot in a paused rally stage | FSR 3 Balanced, 1080p output, 144 fps, the report's other settings | every tile in (0,0)-(960,540) of its 1280x720 | nine tiles fill 1280x720; the first is a double image (brightness steps of 21.0 and 23.6 at its two seams, at most 6.4 at the other ten) | nine tiles fill 1280x720 and join, the first one clean (largest step 5.2, and 5.4 in a second run) |
+| Replay movie, WEB 15 s | FSR 3 Quality, 1080p output | frame 1 whole, frames 2 to 450 in (0,0)-(480,270) | 450 of 450 frames fill 640x360 | the same |
+| Replay movie, WEB 15 s | SMAA at a 1080p output | all 450 frames in (0,0)-(480,270), the first too (the box is one to three rows taller in 109 of them) | not made | 450 of 450 frames fill 640x360 |
+| Photo (SAVE and upload) and its thumbnail | FSR 3 Balanced, 1080p output, the report's other settings, 144 fps | (0,0)-(960,540) of 1280x720 and (0,0)-(312,180) of 416x240 | fill 1280x720 and 416x240 | the same |
+| Photo and thumbnail | SMAA at a 1080p output | the same three quarters | fill 1280x720 and 416x240 | not made again |
+| Big Shot in free roam | FSR 3 Balanced, 1080p output, the report's other settings, 144 fps | nine tiles that fill 1280x720 and join | the same | the same (largest step 6.4) |
+| Photo, thumbnail and Big Shot | default settings | fill their sizes (#552) | the same | the same (largest step 4.4) |
+| Replay movie, WEB 15 s | default settings; render scale 2 at 1080p; FSR 1 at 1080p; FSR 3 Quality at a 1440p output | every frame fills 640x360 (the table of #880) | the same in all four | not made again |
+| Photo, thumbnail and Big Shot | FSR 3 Quality at a 1440p output | not made | fill their sizes | not made again |
+
+A brightness step is the difference in mean brightness between the four pixel columns (or rows)
+on either side of a seam between two tiles, over the tile's side; the Big Shot in free roam has
+steps up to 6.5 on main as well. In the rally Big Shot with both patches the two pixel columns
+that touch at a seam differ by 8.2 and 7.2 on average and the rows by 8.6 and 12.0, where
+neighbouring columns inside the tiles differ by 4.5 (up to 7.4) and rows by 6.4 (up to 11.3); no
+seam shows at full size. Its log has `Big Shot: ... its frames keep to the scene layer` and
+`FH1 world AO: 1280x720 scene` from the capture's start to its end.
+
+A movie takes as long as before (27 to 33 s from CREATE MOVIE to the upload question, 29 s on
+main), and a Big Shot's time varies from run to run by more than the builds differ (10 to 22 s).
+The log names what was copied the new way (`FH1 fractional raster: 640x360 resolve to 1CA95000
+copied back from its 960x540 picture (#879)`, the first four, and a count once a minute): the
+movie's texture, the photo, its thumbnail and the HUD layer's front buffer during a Big Shot, and
+nothing at default settings, at render scale 2, with FSR 1 or at a 1440p output. In the render
+scale 2 movie the encoder wrote 449 frames (one came out as a skipped frame; the capture read 450
+different pictures). One frame of an FSR 3 Balanced movie has the near ground dark at its bottom
+edge, behind an intact logo: that is the scene, not the copy (it looks like #823's dark ground,
+with ambient occlusion High).
+
+The copy's shader was also run on a made-up scaled resolve buffer with the CPU Vulkan driver,
+next to the ordinary one (a 640x360 and a 416x240 picture as wide as their textures; a 608x288
+copy in a 768x288 texture and a 640x360 corner of a 1280-pixel pitch through the shader alone,
+which 1000 refuses): it writes no pixel outside the copy, and every pixel inside is within 0.33
+of 255 of the area average. Car pictures, which share a 768x288 texture, were not made in the
+game at these settings.
+
+Outside a capture: `tools/render_test.py check` passes 6 of 6 in two runs with both patches, and
+in one run of the same game with ReIGlue main's plugin. Two of its scenes score differently from
+run to run, on main too: the title (0.0148 and 0.0031 of a limit of 0.015 with both patches;
+0.0000 to 0.0057 in three runs on main: another frame of the title's video) and photo mode's
+camera (0.0073 and 0.0131 of 0.016; 0.0040 to 0.0082 on main: the edge of the road's line). The
+logs of both runs have no copy made the new way and no Big Shot, so neither patch's path ran in
+them. The session (default settings, 60 fps cap) has guest frames of 16.67 and 16.66 ms on average
+with both patches (95th percentile 17.6 and 17.6 ms, 99th 19.9 and 19.8 ms) against 16.67 ms with
+main's plugin (17.5 and 19.9 ms). Standing in free roam for 50 s with FSR 3 Balanced at a 1080p
+output (60 fps cap, 1000 alone against the main of its day), where the HUD layer's draws pass the
+new note: 16.69 and 16.68 ms (95th percentile 18.7 and 18.5 ms) against 16.68 and 16.90 ms
+(18.4 and 19.1 ms).
+
+Not run: NVIDIA, DLSS and DLAA (the same split; not available on this GPU), Windows, a LARGE
+movie with the split, the Bunker stage itself (the Big Shot was made in Beaumont stage 1 of the
+same expansion), a Big Shot in the game's other modes with 1010 beyond free roam and the rally
+stage, and the benchmark without a frame cap. ReIGlue's Direct3D 12 backend has no scene/HUD
+split (no fractional raster in its code), so it has no such copy; it was not run, and neither
+was ReGPU (its own renderer, which offers FSR 1 only).
+
+## Comb edges at render scale 2 (#905)
+
+A picture the game reads on the CPU at render scale 2 or a 1440p output had comb edges: fine
+vertical detail and the logo's edges jagged in pairs of columns. That covers a saved photo and its
+thumbnail, a Big Shot's tiles and a replay movie's frames. At a 1080p output with SMAA or FSR 3, the
+pictures drawn in the scene layer had it too (a Big Shot); the ones 1000 copies from the HUD layer's
+fractional raster did not (#879). The copy to guest memory downscales the scaled resolve with
+`resolve_downscale.cs.glsl`, whose point sample took guest pixel i's host pixels as one contiguous
+block. The scaled resolve stores each 16-byte guest quad as scale_x * scale_y host quads, a column
+of scale_y after the other ([Scaled storage layout correction](#scaled-storage-layout-correction-336)),
+so at render scale 2 guest columns 4k and 4k+1 got host column 8k (rows 2y and 2y+1), and 4k+2 and
+4k+3 host column 8k+4. ReIGlue 1120 ([sdk_patches.md](sdk_patches.md#reiglue-1120-pictures-at-render-scale-2-without-comb-edges-905))
+addresses the quads at every pixel size, and gives unsigned 8:8:8:8 and 2:10:10:10 color copies
+the box filter (the average of each guest pixel's host pixels, as 1000 does). The photo and its
+thumbnail are 8:8:8:8; a Big Shot's front buffers and the movie's frames are 2:10:10:10.
+
+The measure is the mean step between pixel columns x and x+1 at odd x divided by the step at even
+x (RGB, over the whole picture). A clean picture is about 1.00; a copy that takes one host column
+for two guest columns is about 2. For the movies it is taken on luma only, leaving out the steps
+across VC-1's 8-pixel block edges (4:2:0 chroma changes every second column), as the median of
+every 15th frame. TU4, Linux, RX 9060 XT (RADV), the same game build with ReIGlue main's plugin
+(44c896c, before 1110) and with 1120 on it (since rebased onto 1110, which changes none of its
+lines), free roam on a copied save, the photo saved and uploaded to a local server:
+
+| Picture | Settings | ReIGlue main | With 1120 |
+|---|---|---|---|
+| Photo (1280x720 JPEG) | render scale 2, 1080p output | 1.94 | 1.04 |
+| Thumbnail (416x240) | render scale 2, 1080p output | 1.81 | 1.00 |
+| Big Shot (3840x2160) | render scale 2, 1080p output | 1.86 | 1.00 |
+| Photo | FSR 3 Quality, 1440p output | 2.20 | 1.05 |
+| Thumbnail | FSR 3 Quality, 1440p output | 1.85 | 1.00 |
+| Big Shot | FSR 3 Quality, 1440p output | 2.07 | 1.00 |
+| Big Shot | SMAA, 1080p output | 1.87 | 1.00 |
+| Photo and thumbnail | SMAA, 1080p output (copied by 1000) | 1.16, 1.15 | 1.16, 1.14 |
+| Replay movie, LARGE 15 s (1280x720) | render scale 2, 1080p output | 1.63 (1.38 to 2.17) | 1.03 (1.01 to 1.16) |
+| Replay movie, LARGE 15 s | FSR 3 Quality, 1440p output | 1.58 (1.38 to 2.32) | 1.03 (1.01 to 1.08) |
+| Replay movie, LARGE 15 s | default settings | 1.03 (1.00 to 1.11) | 1.03 (1.01 to 1.06) |
+| Photo, thumbnail, Big Shot | default settings (720p); 1080p output, render scale 1 | 1.03, 0.99, 1.00; 1.03, 1.00, 1.00 | 1.03, 1.00, 1.00; 1.03, 1.00, 1.00 |
+
+With `vulkan_readback_box_filter=false` at render scale 2 the comb is gone as well (photo 1.03,
+thumbnail 0.99, Big Shot 1.00), and the pictures are sharper than with the average: the mean step
+between columns is 5.00 against 4.53 in the photo, 8.28 against 6.83 in the thumbnail and 3.50
+against 3.00 in the Big Shot.
+
+At render scale 1 the copy never reaches the downscale: it is a buffer copy from shared memory, the
+same commands as before, so its pictures and its cost cannot change. The pictures of two runs
+differ anyway, as the time of day and the traffic move on: two runs of main at default settings
+differ by 2.18 of 255 on average in the photo, main and 1120 by 1.91.
+
+The shader alone, on a scaled resolve buffer packed in that layout with the CPU Vulkan driver and
+on the RX 9060 XT (scales 1 to 3 on each axis, source offsets 0, 16 and 256 bytes, one and two
+tiles): 32-bit point, centre and box sampling (8:8:8:8, and 2:10:10:10 at each endianness up to
+16in32) 189 of 189 cases right, 8-, 16- and 64-bit point and centre 162 of 162. The old shader got
+45 of its 81 32-bit cases and 66 of the 162 others right, and every copy at scale 1 is byte for
+byte the old shader's (27 cases). Against 1000's copy run at an integer raster with real tiling,
+the centre sample and both box filters match it, but for at most 1 in the last bit at 6 host
+pixels a guest pixel (1000 rounds in floats). `tools/test_vulkan_thumbnail_readback.py`, which
+packs its data on its own, gives 81 of 81 and 45 of 81 (27 of 27 box filter cases with both).
+
+Cost, measured with the PC to itself (benchmark lock, no other game), standing 100 s in free roam
+at a 60 fps cap with `fh1_gpu_profile` and the frame cost CSV. At render scale 1 the readbacks'
+GPU time rounds to 0.00 ms a frame in every 20 s report with both plugins (all of the command
+processor's GPU work 5.57 to 5.72 ms a frame on main, 5.58 to 5.82 with 1120). The readback
+path's CPU time is 0.0058 against 0.0041 ms a frame over the session (7.6 KB a frame copied back),
+which is noise: the scale 1 copy runs the same commands. At render scale 2 it is 0.0085 against
+0.0073 ms, and the GPU work 13.8 to 14.7 against 13.7 to 14.0 ms. The shader alone, a 1280x720
+copy between host-visible buffers on the RX 9060 XT (200 dispatches, three rounds), takes 210 to
+212 us at scale 1 and 593 to 594 us at scale 2 for each of main's point sample, the new one, the
+RGBA8 box filter and the 2:10:10:10 one: the copy is bound by memory, not by the four reads.
+
+`tools/render_test.py check` (render scale 1, the same game build): 6 of 6 scenes with 1120, and
+4 of 6 with main's plugin right before it (free roam at dawn and photo mode's camera failed, two of
+the scenes #960 has failing at random on main).
+
+Not run: NVIDIA, Windows, DLSS and DLAA, render scale 3, a WEB (640x360) movie at these settings, car
+pictures. Direct3D 12 (ReIGlue's backend) had the same addressing in its own copy of the shader;
+ReIGlue 1140 fixes it (below).
+
+### Direct3D 12 (#962)
+
+ReIGlue 1140 ([sdk_patches.md](sdk_patches.md#reiglue-1140-the-same-on-direct3d-12-962)) ports
+1120 to Direct3D 12's `resolve_downscale.cs.hlsl` and its DXBC. Measured on Windows 11 with a GTX
+1650 Ti, TU4, `gpu_backend = "d3d12"`, a 1080p output, one game build with the plugin swapped
+(ReIGlue main b838685 against 1140 on it, both cross-built for Windows), free roam on a copied save,
+the photo saved and uploaded to a local server, with the same measure as above:
+
+| Picture | Settings | ReIGlue main | With 1140 |
+|---|---|---|---|
+| Photo (1280x720 JPEG) | render scale 2 | 1.86 | 1.03 |
+| Thumbnail (416x240) | render scale 2 | 1.73 | 1.01 |
+| Big Shot (3840x2160) | render scale 2 | 1.83 (1.83 in a second run) | 1.00 |
+| Photo, thumbnail, Big Shot | render scale 1 | 1.03, 1.00, 1.00 | 1.02, 1.00, 1.00 |
+
+With `d3d12_readback_box_filter=false` at render scale 2 the comb is gone as well (photo 1.02,
+thumbnail 1.00, Big Shot 1.00), and the pictures are sharper: the mean step between columns is
+5.03 against 4.51 in the photo, 8.26 against 6.87 in the thumbnail and 3.58 against 3.02 in the
+Big Shot. At render scale 1 the pictures of the two plugins differ by 1.4 of 255 on average in the
+photo and 0.5 in the Big Shot, which is what two runs differ by as the scene moves on. In the first
+run with main's plugin the photo and its thumbnail came out black (the Big Shot did not); a second
+run with the same plugin, the one in the table, and every run with 1140 had them right.
 
 ## Festival video flashes purple (#91, open)
 
@@ -938,3 +1374,374 @@ and time): Mercedes 300SL Gullwing, Aston Martin DB5 and Plymouth Cuda 426 HEMI 
 the setting on and dark without; the Cuda's tail lights and the rest of the picture unchanged;
 at dusk with the headlights on the gauges look as the game draws them. The Lamborghini
 Aventador's digital display (drawn from a UI texture) is lit either way.
+
+## ReGPU (Direct3D 12, experimental, Windows)
+
+ReGPU is a second Direct3D 12 renderer (FH1-ReImagined/ReGPU, `forza-recomp/thirdparty/ReGPU`), built as
+the GPU plugin `rexgpu-regpu.dll` (`forza-recomp/regpu-plugin`). The launcher's Windows build always
+compiles it (`-DFORZA_REGPU_PLUGIN=ON`). When only the plugin fails to compile, the build warns and
+builds the game without it. Players turn it on in Settings > Graphics > Picture > Graphics API >
+ReGPU (experimental) (`launcher/forza_launcher/regpu.py`). forza.toml then gets
+`gpu_backend = "d3d12"` and `gpu_plugin = "regpu"`. A build without the plugin plays with Vulkan
+and shows a note. The Vulkan-only features (DLSS, FSR 3, SMAA, HDR, VR, ultrawide, shader prebuild)
+are off with it, as on the SDK's own Direct3D 12 backend.
+
+- **GPU:** ReGPU uses the first adapter in DXGI's high-performance order. Laptops with an integrated
+  GPU and a GeForce (Optimus) otherwise drew on the integrated one: `forza.exe` exports no
+  `NvOptimusEnablement`, and a plugin DLL can't export it for the exe. `REGPU_ADAPTER=<n>` picks
+  another adapter. regpu.log (`<cache_root>/regpu/`) names the one in use.
+- **Resolution:** the output size, upscaler and MSAA scene size come from the in-game Graphics
+  screen's saved choices (`graphics-settings.json`), and otherwise from the launcher's settings.
+- **First start:** ReGPU compiles every shader in the game files (1,688) behind a boot screen, then
+  builds the 1,183 pipelines from its recorded seed. Both are stored, and later starts load them in
+  about 20 s. The first drives also compile the shaders the game makes in play (about 125). Until
+  they are ready, the ground they draw is plain white.
+
+Measured on 2026-11-04 on a GTX 1650 Ti laptop (Core i5-10300H, 8 GB, Windows 11, driver 555.97):
+- **First start:** shaders 488 s for 1,341 of them, plus seed pipelines 70 s, so about 10 minutes
+  on this 4-core CPU.
+- **Test drive:** a scripted free-roam drive from the 1000 Club save (full throttle for 90 s,
+  measured from 5 s to 80 s after the car moves, `FORZA_FRAMETIME_CSV`).
+- **Settings:** 1080p borderless, frame cap 240, vsync off, warm caches.
+
+| Renderer | fps | 1% low | p99 frame time |
+| --- | --- | --- | --- |
+| Vulkan (scene 1280x720, bilinear to 1080p), 2 runs | 54.9, 58.4 | 29.5, 41.6 | 28.8, 21.8 ms |
+| ReGPU, native 1920x1080 scene, 2 runs | 40.7, 39.8 | 19.7, 21.0 | 45.8, 42.3 ms |
+| ReGPU, FSR 1 Quality (1280x720 scene), 2 runs | 39.7, 39.2 | 21.3, 21.2 | 42.1, 41.7 ms |
+
+The GPU was 95-100% busy with ReGPU and 90-98% with Vulkan. ReGPU's frame rate didn't change when
+FSR 1 cut the scene to 1280x720, so on this card its cost is per frame or per draw, not per pixel.
+At the main menu the main loop's frame time was 18.8 ms on ReGPU and 7.3 ms on Vulkan. The Graphics
+screen applies changes live on ReGPU (a preset change to a 2560x1440 scene was saved). On the SDK's
+own Direct3D 12 backend it answers "Live graphics requires the updated Vulkan renderer." without
+hanging (#611's review).
+
+**Checked again for 0.2.8 (2026-11-05)**, same laptop, with main's ReGPU 65502dd (#663) and its larger
+seed (#653), built by the launcher like a player's build, at the launcher's settings for this PC (60 fps,
+vsync, the 540p scene since #640, fullscreen; each run a fresh start of the golden TU4 save, offline):
+
+- **First start:** 1,722 shaders compiled in 552 s and 1,490 seed pipelines built in 36 s, so about
+  10 minutes again. Later starts show the boot screen at 100% while the stored shaders load: the
+  benchmark's event loaded 39 s after the start, against 25 s on Vulkan.
+- **Benchmark and free roam** (the built-in benchmark; the #640 free-roam drive, measured while the car
+  moves; runs alternating):
+
+| | Benchmark fps | 1% low | p99 | Free roam fps | 1% low | p99 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Vulkan, 3 runs | 51.3, 53.7, 51.5 | 33.0, 33.8, 31.5 | 27.3, 26.8, 28.1 ms | 60.0, 59.3, 59.0 | 59.2, 36.8, 35.6 | 16.7, 24.6, 25.1 ms |
+| ReGPU, 3 runs | 26.5, 35.0, 37.6 | 13.6, 20.2, 20.4 | 57.1, 46.4, 45.1 ms | 50.7, 54.1, 55.3 | 24.2, 28.0, 29.2 | 35.0, 32.9, 31.7 ms |
+
+  ReGPU's first benchmark built the race's shaders as it ran. In the benchmark the GPU was 63-82% busy
+  at 35-41 W with ReGPU and 64-86% at 47-50 W with Vulkan: ReGPU's limit there is its CPU side.
+- **Night** (#660): free roam held at 01:00 at the spawn, standing: mean brightness 46.9 (ReGPU)
+  against 46.0 (Vulkan) of 255, the headlights lighting the road on both.
+- **Photo mode** opens and its camera works. FOCUS read stale depth on ReGPU (below, fixed). The in-game
+  Graphics screen opens from the pause menu and saves.
+- **Photo mode's FOCUS (#665):** ReIGlue's `readback_resolve_wait_range` belongs to its command processor,
+  which isn't loaded with the plugin, so FOCUS logged "the SDK has no readback_resolve_wait_range" and
+  the world depth target in guest memory kept one picture from free roam to the end. The plugin now
+  defines the setting and writes resolves in that range back every time (depth deferred, colour at
+  once). With it the target changed every 0.5 s while the camera moved, as on Vulkan (61 changes
+  there, 60 on ReGPU). The Big Shot and the online photo take the same path; they were not run.
+- **Vsync and texture filtering:** the plugin's own `vsync` and `anisotropic_override` defaulted to off
+  and the game's filtering, where ReIGlue's are on and 4x. The launcher leaves both out of forza.toml at
+  those defaults, so ReGPU ran without vsync and with the game's filtering whatever Settings showed, and
+  the Graphics screen saved those into graphics-settings.json. The plugin's defaults are now ReIGlue's.
+- **Old Intel drivers (#672):** with ReGPU chosen there is no Vulkan driver warning, as with Direct3D 12.
+  The notice still offers only Direct3D 12: ReGPU was never tested on Intel graphics, which the Intel
+  preset says next to the choice.
+- **Open, for ReGPU:** in the main menu's car scenes the cars are much darker than on Vulkan, as if in
+  shadow (the Pagani, the Reventon and the roadster at the dam), at both the 540p and 720p scene and with
+  the plugin's shadow-pass changes off (`GLUE2GPU_STALE_SHADOW_MASK=1`, `GLUE2GPU_GAME_DEPTH_TAP=1`,
+  `GLUE2GPU_GUEST_DITHER=1`). Free roam at noon and at 17:30, standing, from behind and from the side, and
+  photo mode's default camera match Vulkan at the same scene size.
+- **Not ReGPU's:** at 17:30 in free roam the car's shadow is out of place with the 540p scene on both
+  renderers, and in place at 720p on both (#682, #551): from behind, the shadow left of the car at 720p
+  is gone at 540p and a long streak runs from the car's roof across the road to the upper left instead,
+  about 470 pixels away at 1920x1080; from the side, a large dark patch lies behind the car.
+- **Paint job detail 2x** ran with ReGPU without a problem, but the test save's car has no paint job,
+  so nothing was drawn at 2048.
+- **ReGPU at the 720p scene:** benchmark 31.9 fps (one run), so the 540p scene helps it too. With the
+  plugin's old defaults (vsync off, the game's filtering) one benchmark gave 39.8 fps.
+
+## Device lost: which draw the GPU was on (#551)
+
+When the driver resets the GPU ("device lost", Windows' TDR or a GPU fault), the game cannot go
+on. The log used to name only the submission the GPU never finished. Since ReIGlue 0438 it
+names the draw (cvar `gpu_device_lost_breadcrumbs`, on by default; `false` in Advanced >
+Other settings turns it off):
+
+- **Vulkan**: every guest draw and resolve gets a number, kept with its submission, frame and
+  shaders for the last 16384. After each, the GPU writes the number once it has finished it
+  (`VK_AMD_buffer_marker`: AMD's Windows drivers, RADV, and NVIDIA's driver too) or, where
+  that is missing, passes a checkpoint holding it (`VK_NV_device_diagnostic_checkpoints`). On a
+  loss, before the game stops:
+
+  ```
+  GPU breadcrumbs (VK_AMD_buffer_marker): last finished #6125407 (draw 1 of 669 in submission
+  13681, frame 2999, VS D974E56F5F5EE662, PS E550CDDE3EED31DA, 3 vertices); unfinished: #6125408
+  (draw 2 of 669 in submission 13681, frame 2999, VS 12BA4E86B158D049, PS CAE25D74AD7B16CB, 9300
+  vertices); submission 13681 holds #6125407-#6126075; 6126075 recorded in all
+  ```
+
+  The unfinished draw is the oldest the GPU still had: the one it hung on, or one stuck behind
+  it. Its VS/PS are the hashes the `Creating graphics pipeline state with VS ..., PS ...` lines
+  use. The marker after a draw is written once the draw and everything recorded before it has
+  finished, so "unfinished" also covers the work the emulator recorded since the draw before (a
+  new render pass, render target transfers, texture loads, barriers). ReIGlue 1100 (#913) can
+  tell the two apart, with `gpu_device_lost_setup_breadcrumbs` on (Advanced > Log > Detailed GPU
+  reset report in the launcher; off by default, for a player whose GPU resets). It then counts
+  the commands recorded between two guest draws, keeps them with the draw's shader modifications
+  and render pass, and gives a draw that had such work a second marker right before its draw
+  command. A loss then logs a second line:
+
+  ```
+  GPU breadcrumbs, unfinished #40970478 (draw): VS modification 000000400000003F, PS modification
+  000400000016003F, render pass 0x0000038C (1x, depth D24FS8, color 0 2_10_10_10_FLOAT); recorded
+  since #40970477, before the draw command: 1 render pass, 1 render pass end, 3 draws, 2
+  barriers; the GPU finished that work: it hung in the draw itself
+  ```
+
+  or `the GPU did not finish that work: it hung in it (or in the draw, if the draw ran alongside
+  it)`. A draw with nothing recorded between it and the draw before needs no marker: the one
+  after the draw before already says that everything before it finished, and the line ends
+  `nothing else was recorded since #N: it hung in the draw itself`. When the draw before is in
+  another submission, the presenter's work on the queue between the two is not counted: the line
+  names both submissions and only says "it hung in the draw itself" when the marker proves it.
+  NVIDIA's checkpoints get no verdict (they say where they got, not what finished). What counts
+  as work: render pass begins and ends, draws,
+  dispatches, barriers, copies, attachment clears, query commands, conditional rendering, hoist
+  points (where the uploads moved before the render pass run) and upscaling passes. The draw
+  command itself does not count. With the setting off nothing of this is recorded, and the second
+  line only names the setting.
+
+  Checked on an RX 9060 XT (RADV, 2026-11-23) with local debug builds that are not in the SDK:
+  in a stream dump of one free roam frame, 121 of its 2,778 guest draws had work of their own and
+  got the marker, each right before its draw command, with no mismatches. 77,538 reads of the two
+  markers while the game ran never found the marker before a draw ahead of the unfinished one, nor
+  at a draw without work. Two real stalls of the GPU, released from the host after about 50 ms
+  (no reset), checked the verdicts: with the GPU stopped in the work before a draw, the marker
+  before the draw still held an older number ("did not finish that work"); stopped right after a
+  marked draw's draw command, it held the draw's own number ("it hung in the draw itself").
+  `FORZA_TEST_GPU_LOSS_AT_FRAME` logged the line with the setting on (the GPU was only between
+  two submissions, so no verdict) and the short line with it off.
+
+  Cost. Off, the hot paths keep main's shape (checked in the disassembly): the command buffer
+  tests its two flags with one 16-bit compare and a branch (2 instructions, where main's own test
+  took 7), `Trail::Record` is the same, and each draw tests the setting twice. In the benchmark
+  race (1280x720, three rounds in turn, each run alone) the frame rate followed the other load on
+  the PC (ReIGlue main alone ranged from 116 to 182 fps), so it cannot tell the three apart. The
+  CPU time per frame can: the command processor's thread took 2.48 ms with ReIGlue main, 2.54 ms
+  with the setting off and 2.57 ms with it on (run-to-run spread 0.11-0.21 ms), its recorder
+  thread 4.83, 4.56 and 4.77 ms, the whole game 17.9, 17.4 and 17.9 ms: no difference beyond the
+  spread. On, the extra GPU work is one marker per draw that had work of its own (about 4% of the
+  draws); an earlier version that marked the same draws measured +0.04 ms of GPU time per frame
+  (standard error 0.07 ms).
+- **Direct3D 12**: DRED (auto-breadcrumbs, page faults) is on without the debug layer. The log
+  names the operation each unfinished command list was on (`DrawIndexedInstanced (draw 412 of
+  the list's 980)`), the four before it, and the allocations at a page fault's address.
+
+Cost (RX 9060 XT, RADV, `tools/perf_scenario.sh race` at up to 240 fps, 2026-11-05): the frame
+rate did not change (CPU-bound, 133.9 fps with the breadcrumbs, 132.7 without, two runs each);
+the GPU was busy 2% longer (770 against 754 ms a second). A second marker per draw, when the
+draw was issued, cost 5%, so there is none. DRED's cost was not measured here (Windows only).
+
+Test hooks: `FORZA_TEST_GPU_LOSS_AT_FRAME=<n>` reports a loss at frame n without one (Vulkan:
+the fence check; Direct3D 12: `ID3D12Device5::RemoveDevice`), `FORZA_TEST_GPU_HANG_AT_FRAME=<n>`
+makes the GPU wait for an event that is never set (Vulkan, from the 50th draw of a submission:
+a real reset, on test machines only; with another game on the same GPU, Windows may run that one
+instead and never reset), `FORZA_TEST_GPU_BREADCRUMBS=nv` takes NVIDIA's checkpoints where
+AMD's markers exist too.
+
+Checked 2026-11-05: on a GTX 1650 Ti (Windows) the hang hook made Windows reset the GPU about 6 s
+later, and both `VK_AMD_buffer_marker` and the checkpoints named the resolve right before the
+hang point as the last finished and the draw after it as unfinished; on Direct3D 12 the removal
+hook showed DRED on without the debug layer (no command list in flight, no page fault). RADV was
+checked with the simulated loss only: a real reset there would reset the desktop's GPU too.
+
+### The Vega APU of #551 and #913
+
+One player's Ryzen 7 7730U (Radeon Vega iGPU, device 0x15E7, AMD's last driver for it, 256 MB
+device-local heaps) lost the device 16 times in the logs attached to #551 and #913 (2026-10-22
+to 11-15): 15 on Vulkan, 1 on Direct3D 12 (`DEVICE_HUNG`), at the 720p and the 540p scene, at
+30, 40 and 60 fps: in races (8), in free roam (3, one of them online), in an online Infected
+round (1) and in the early builds that did not log the scene (4). It came 4 to 36 minutes into
+a session, after about 32 minutes of play on average on Vulkan from 0.2.0 to 0.2.9; the only
+session of 0.3.1 ran 58 minutes without one, which that average gives about one chance in six.
+The frames before were as in the rest of the session (typically 33-40 ms, with single frames of
+50-530 ms), and device-local memory stayed at 240 of 486 MB from 0.2.2 on: the GPU stops at
+once, it does not slow down or run out of memory. A `TdrDelay` of 8 s was tried, but it did not
+apply: the device was still lost about 2 s after the last frame, Windows' default limit.
+
+Two of the losses had breadcrumbs, and both unfinished draws were the paint of a car's body:
+
+| Build | Where | Last finished | Unfinished |
+| --- | --- | --- | --- |
+| 0.2.9 | street race, as it ended | draw 451 of 1001: VS `CC571B5698969835`, PS `CEFA92734D5B6995`, 920 vertices | draw 452: VS `3805429FBEA641F6`, PS `7D37972741B4D1C2`, 373 vertices |
+| 0.3.7 | festival race, 64% | draw 25 of 992: VS `29DFC07ED7DD16F3`, PS `147BBECA1BB6232E`, 14 vertices | draw 26: VS `82281A5FB565D5C3`, PS `66A4BC137EAE22CB`, 5065 vertices |
+
+All eight shaders are in the title update's `shaders/cars/shaders_v16.fxobj` (the vertex shaders
+as bound from blobs `CFBC0F65BAF98834`, `3C64D4EE3AE816F5`, `CCB32790906E4B15` and
+`FF8C7B9534042F4B`). The two unfinished pixel shaders are paint shaders (`PaintColor`,
+`TwoTone*`, `Stripe*`, `Metal*`, `Fresnel*`): 8 and 6 texture fetches (base, damage, dirt mask,
+the shadow mask at fetch constant 13, the environment and static environment maps; in `66A4...`
+also the dirt and background maps) and one `SetTextureLod` each, no loop, no kill, no depth
+export, and 3 and 1 forward jumps (on bool constants, one unconditional), so the translator's
+main loop has its switch. The prebuild list has their pipelines in one state only: the scene's
+render pass with depth D24FS8 and color 0 2_10_10_10_FLOAT, depth test greater-or-equal with
+writes, stencil always replace, blending by source alpha, no sample-rate shading, in 1x, 2x and
+4x variants (the 540p scene is 1x); some of `82281A5F...`'s variants have the dirt seam
+modification (#164). The last finished draws use other car shaders in the same state. Two named
+losses, both on car paint among the 2,000-4,000 draws of a race's frame, point at the car's
+draws; they do not show whether the GPU hung in the paint draw or in the work recorded for it
+first, which 1100's line says once the player turns on Detailed GPU reset report.
+
+## Pass ledger: what each pass costs on each thread (native renderer R0)
+
+A measurement tool for the native renderer roadmap's first milestone (R0): per pass of the frame,
+the time of the three threads that limit it (the game's render thread, the GPU command decoder
+"GPU Commands" and the GPU recorder "GPU Recorder"; with the command processor not split, the
+decoder's column is the whole command processor), the GPU's time with `fh1_gpu_profile`, the
+draws the game submits per pass (counted where the game makes them, so the count does not change
+with the EDRAM tiles), and with the change-mask counter, per draw, which render state groups and
+recorder stages are unchanged since the previous draw. It ships off: without
+`fh1_pass_cost_csv` the game writes no marks and the GPU plugin's hooks are a null test and a
+branch never taken (ReIGlue 0670; the off path's instructions and timing are in the PR).
+
+How it works: at its D3D flush points (`src/hooks/native_device.cpp`, `src/hooks/pass_ledger.cpp`)
+the render thread writes small host packets into its command stream (ReIGlue 0610's "FH1N"
+NOPs): a class mark when the draws change class (D3D draws, UP draws, clears, the track's model
+lists, the procedural models' lists, a car's lists, other lists) and a segment end after each
+Resolve and before the swap. A segment is labelled by the first presentation pass whose track or
+procedural lists it draws (`p4 #0`: the scene's first segment; the number after `#` counts the
+segments of that pass in the frame), `c<pass> #k` when it only draws cars (cars number their
+passes their own way), `mask #k` inside the sun's shadow mask function, otherwise by the last
+named segment and how many segments after it (`p4 #0 +3`). The plugin reads the marks in stream
+order on both its threads. A list's draws are counted from its packets once per command buffer.
+
+Running it (the benchmark, with the frame cost CSV for the checks):
+
+    forza ... --fh1_pass_cost_csv=pass.csv --fh1_frame_cost_csv=cost.csv
+              [--fh1_pass_cost_every=60] [--fh1_gpu_profile=5 --fh1_gpu_profile_csv=gpu.csv]
+              [--fh1_pass_delta_stats=true]   # the change-mask counter; or FORZA_VK_DELTA_STATS=1
+    tools/pass_cost_report.py pass.csv [--gpu gpu.csv] [--run RUN_DIR] [--windows A-B] [--delta] --check
+
+Reading it: the report prints a table per label in frame order (the render targets of the label's
+first draw as pitch, MSAA and the color and depth formats; segments a frame; the render thread's
+CPU and its time inside the flush points; the decoder's and the recorder's time; IssueDraw's time
+for draws and for resolves; draws submitted, decoded, skipped by a predicate and issued; GPU ms),
+the same per draw class, and with `--delta` the unchanged shares. Its checks: the issued draws and
+resolves of all labels equal the frame cost CSV's draws in every window (exact), the decoder's
+labels add up to its thread clock (5%), and with `--run` (a `scratchpad/cpu-profile/run.sh` run
+folder) each thread against `/proc` (5%; the recorder's busy time plus its time between batches is
+an upper bound, since that time is spinning or asleep). `tools/test_pass_cost_report.py` has
+fixtures that must fail each check.
+
+What to keep in mind:
+- The marks cost the render thread and both GPU threads some time (about 575 marks a frame in the
+  benchmark, three times that read by the decoder in the scene's tiles): compare passes with each
+  other in one run, and per-draw frame times only between runs with the ledger off.
+- The decoder's time per segment is its thread CPU clock, less its CPU outside the ring (polling
+  for the game's next commands: the report's "outside the ring", and in the clock check); spinning
+  inside WAIT_REG_MEM or while it waits for the recorder stays in the segment's total. Its split
+  among draw classes inside a segment follows the time stamp counter while it runs the ring, with
+  those waits left out, so a class's share is an estimate and the segment's total the measured one.
+  The recorder's time is its busy time inside batches. Unsplit, GPU waits inside IssueDraw (the
+  frames in flight) are in the class of the draw that waited.
+- The swap's own work after its call (the present) is the label `swap`, at the start of the next
+  frame on every thread and on the GPU. The frame the ledger starts in is dropped (the game turns
+  its marks on in the middle of a frame). GPU time whose segment had not ended when the profile
+  read it (a resolve read back in the middle of a segment) is named at the next reading, or shown
+  as unlabelled.
+- A command list's draw count is kept per command buffer, its first buffer and size: a list
+  recorded again in place with the same size keeps its old count; nested indirect buffers inside a
+  list are not followed. With `native_render=hybrid` the calls the plugin draws natively are still
+  counted as submitted.
+- A tiled segment's commands run once per tile: its decoder and recorder time and its decoded
+  draws are all the tiles', its submitted draws the game's once.
+- The change-mask counter compares about 3,300 registers at every draw on the decoder and hashes
+  the recorder's stage outputs: do not time with it on.
+- Not measured: the EDRAM surfaces a pass reads before writing them, who reads each resolve, and
+  per-class GPU time (the GPU profile's rows are per label and class, the report shows them per
+  label).
+
+### Pass deletion: what the frame costs without a pass (test only)
+
+Two environment variables, for measuring only (like `FORZA_TEST_NO_STENCIL_EXPORT`: no setting,
+no launcher option; the frame is wrong by design while either is set, and the log says so every
+10 seconds). They answer how much of each thread and of the GPU a pass takes, by taking it out.
+
+`FORZA_TEST_SKIP_PASS=<kinds>[,copies]` (ReIGlue 0680; needs the pass ledger on, since its marks
+name the passes): the GPU recorder returns at the top of IssueDraw for the draws of those passes.
+The render thread and the decoder still do all their work, so the change is the recorder's (or,
+unsplit, the command processor's per-draw part) and the GPU's draws. Without `copies` a skipped
+draw still binds its render targets as the draw would (the EDRAM ownership transfers into and out
+of the pass's surfaces stay) and the pass's resolves run; with `copies` neither does: the pass's
+EDRAM share on the GPU goes too, except that a skipped resolve still clears what it clears and,
+where a copy would run (a known copy shader), ends the render pass and marks its destination
+resolved (the passes that remain draw on the same
+cleared surfaces and load the same textures again, with old contents; the render targets' layout
+change a copy makes, and the HUD layer's mirror of the resolve, are not done). The kinds, by the ledger's labels on the track:
+
+| kind | labels | what |
+| --- | --- | --- |
+| `shadow` | `p6 #k`, `c2 #k`, `c3 #k`, each with `+j` | every segment of the sun's shadow maps: the track's (list groups 18-20) and the cars' (car passes 2 and 3, whose segments start in the same 1040-wide render target as the track's second one), with the frame's start before them |
+| `prepass` | `p0 #k` | the depth pre-pass |
+| `cube` | `p1 #k` | the reflection cube's six faces |
+| `scene` | `p4 #k`, `+1` to `+3` | the 3D scene: its tiles and the tiles' resolves |
+| `tiles` | the same, read again | the scene's second and third EDRAM tiles only |
+| `post` | `p4 #k +4` on | post-processing, bloom, the minimap, the HUD |
+| `mask` | `mask #k`, `+j` | the sun's shadow mask |
+| `cars` | `c<pass> #k` | the cars-only segments |
+| `start` | `start`, `+j` | the frame's segments before its first named one |
+| `none` | | nothing: the baseline run (the game marks the pass ids as in the others) |
+| `pN`, `pN+A`, `pN+A-B`, `cN` | | a presentation (cars-only) pass N: its named segments, or those A to B after them (`p6`: the track's shadow map segments only, what `shadow` was before) |
+
+A segment's label is only known at its end (it is the first pass whose lists it draws), so with the
+switch set the game's class marks carry each draw's pass id so far. Until the segment has drawn a
+pass's lists (a clear, D3D's own draws, other lists, a car drawn before the track's lists), the
+label is predicted from what the segment drew first (nothing yet, D3D or UP draws, another list, or
+a car of pass N) and the label of the segment before it: the label such a segment had at the same
+place in an earlier frame, else the last one. So a frame whose structure changes from one frame to
+the next is followed as long as its segments start differently: at 30-50 fps the shadow maps do (a
+second track shadow map, which starts with D3D's draws, comes and goes before the cars' one, which
+starts with other lists). What no rule can tell before the segment ends is the same start ending as
+different labels: a segment's clear before anything else, and a cars' shadow map that the track
+draws lists into after the cars (it is then `p6 #k`, else `c3 #k`), which at 30-50 fps changes from
+frame to frame. That is why `shadow` takes all of the shadow maps' segments: the pattern `p6` alone
+keeps that error. The recorder counts the draws whose pass id was not their segment's final label,
+and `tools/pass_cost_report.py --check` fails when they are above 1% of the skipped draws and
+resolves (`deletion switch skipped only its passes`); its table has the skipped draws and resolves
+per label (`del`). The check is meant for the measured windows (`--windows`); over a whole run the
+loading fails it. Measured: in the benchmark at 240 fps on a Ryzen 7 7800X3D (class A, the previous
+prediction, `shadow` then `p6`) 0 to 0.8% in the measured window; at 30-50 fps the previous
+prediction missed far more (the class B laptop's shadow runs 4.3-5%, 20% at 30 fps on class A); with
+this rule and `shadow`, a 30 fps run on class A had 0.02% in the measured window and at most 0.20%
+in every window from the first one with whole race frames, and five runs on the class B laptop (GTX
+1650 Ti, about 50 fps) 0.00-0.01% in the measured minute and at most 0.35% in those windows (the
+loading and the window in which the race's first frames appear fail it). `tiles` and `post` assume
+the default three-tile scene (`scene_msaa=game`); the skipped draws do not follow the HUD layer's
+switch, so `post` is for runs without an upscaler or an independent scene size. A skipped draw can
+change what other passes cost (deleting the depth pre-pass makes the scene shade more; a skipped
+resolve leaves its texture and its clear undone): compare the other passes' zones between runs
+before reading a pass's number, against a baseline with `FORZA_TEST_SKIP_PASS=none` (the pass ids
+cost the marks a little). Also lost with a skipped draw: its occlusion query samples (the game may
+cull other things the next frame), its memexport writes, and its texture and memory uploads (they
+move into the next pass that uses the same textures), and the window offset and viewport that a
+fractional raster's resolves read from the last draw (#785, #879). D3D12 binds nothing for a skipped
+draw, and off the host render target path a skipped resolve does not clear (both are logged once);
+in VR the right eye's replay reads the marks again, so `tiles` skips its scene; the native
+renderer's own shadow mask draws are not skipped. A draw between the game's last segment end and the
+swap (none in the benchmark) is decided with the next frame's first pass id.
+
+`FORZA_TEST_SKIP_LIST_GROUPS=18,19,20` (the game): the RunCommandBuffer hook (`sub_824469B0`)
+does not run the track's and procedural models' command lists of those list groups (pass x 3 +
+layer; 18-20 are the shadow maps' three layers): nothing of them is made on the render thread, so
+the decoder, the recorder and the GPU never see them either. With the ledger on, the segments keep
+their labels. The difference between this and `FORZA_TEST_SKIP_PASS` for the same lists is the
+render thread's and the decoder's part. With `native_lists=shadow` the skipped lists are still
+registered with the plugin before the hook returns.
+
+    FORZA_TEST_SKIP_PASS=shadow,copies forza ... --fh1_pass_cost_csv=pass.csv
+    FORZA_TEST_SKIP_LIST_GROUPS=18,19,20 forza ... --fh1_pass_cost_csv=pass.csv

@@ -2,7 +2,10 @@
 
 Run: python3 -m unittest discover -s tools -p test_render_test.py
 """
+import os
 import random
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -95,13 +98,55 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(m.getpixel((319, 179)), 0)
         self.assertEqual(m.getpixel((320, 180)), 255)
 
+    @unittest.skipIf(os.name == "nt", "the render tests run on Linux; Windows takes the home folder from USERPROFILE")
+    def test_default_folders_work_when_home_is_a_symlink(self):
+        # /home is a symlink to var/home on some systems; plain_path refuses paths through one.
+        with tempfile.TemporaryDirectory() as t:
+            real = Path(t).resolve() / "real"
+            real.mkdir()
+            (Path(t).resolve() / "link").symlink_to(real)
+            code = ("import render_test as rt; "
+                    "print(rt.plain_path(rt.DEFAULT_BASELINES)); print(rt.plain_path(rt.DEFAULT_WORK)); "
+                    "print(rt.plain_path(rt.default_sdk()))")
+            env = {**os.environ, "HOME": str(Path(t).resolve() / "link"), "XDG_CACHE_HOME": "",
+                   "FORZA_RENDER_BASELINES": "", "FORZA_RENDER_WORK": "",
+                   "PYTHONPATH": str(Path(rt.__file__).resolve().parent)}
+            r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            for line in r.stdout.split():
+                self.assertTrue(Path(line).is_relative_to(real), line)
+
+    def test_stage_build_leaves_the_players_settings_out(self):
+        # The launcher writes the player's forza.toml next to the executable, where the SDK reads it.
+        with tempfile.TemporaryDirectory() as t:
+            build = Path(t) / "build"
+            (build / "texcompress").mkdir(parents=True)
+            for name in ("forza", "librexgpu-xenos.so", "forza.toml"):
+                (build / name).write_text(name)
+            if os.name != "nt":
+                (build / "update").symlink_to(build / "texcompress")
+            game = rt.stage_build(build, Path(t) / "game")
+            self.assertEqual(sorted(p.name for p in game.iterdir()),
+                             ["forza", "forza.toml", "librexgpu-xenos.so"])
+            self.assertEqual((game / "forza").read_text(), "forza")
+            # The release checks' own settings in its place, a file of its own (#846)
+            self.assertEqual((game / "forza.toml").read_bytes(), rt.CHECK_TOML.read_bytes())
+            self.assertEqual((build / "forza.toml").read_text(), "forza.toml")
+            self.assertEqual((build / "forza.toml").stat().st_nlink, 1)
+            (build / "forza").unlink()
+            with self.assertRaises(ValueError):
+                rt.stage_build(build, Path(t) / "game2")
+
     def test_scenes_file(self):
         cfg = rt.load_cfg()
         captured = {s.split()[1] for sess in cfg["session"] for s in sess["steps"]
                     if s.split()[0] == "capture"}
         self.assertEqual(set(cfg["scenes"]) - captured, set())
-        ops = {"first_frame", "wait", "press", "world", "at", "clock", "capture", "trace", "log"}
+        ops = {"first_frame", "wait", "press", "world", "land", "start", "at", "clock", "capture",
+               "trace", "log"}
         for sess in cfg["session"]:
+            self.assertEqual(set(sess) - {"name", "steps", "args"}, set(), sess["name"])
+            self.assertTrue(all(a.startswith("--") for a in sess.get("args", [])), sess["name"])
             for step in sess["steps"]:
                 self.assertIn(step.split()[0], ops, step)
 

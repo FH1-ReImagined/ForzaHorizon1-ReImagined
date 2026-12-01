@@ -42,6 +42,11 @@ changing the stock pause flow. The full pause menu uses `runtime/update-menu`,
 which contains its donors, tuning aliases and offline reload flow. Both prepared
 outputs are built independently from the pristine update.
 
+Both preparation tools accept the patched executable of either printing of the game:
+version 0.0.4.12 (the 0.0.0.12 printing, media id `4000D145`) and 0.0.4.7 (the 0.0.0.7
+printing, media id `2B7A1346`). The update's `media.zip` is still checked against one
+pinned SHA-256; a different file is refused and its SHA-256 is printed in the build log.
+
 Launch selects the full overlay only when effective `forza_native_pause` is on;
 otherwise tuning selects its independent overlay, or both options off select
 stock. Environment and command-line overrides retain runtime precedence, and an
@@ -353,6 +358,12 @@ its terrain, labels and player heading remain undistorted. The 720p composition 
 existing safe area. FH1's layer nodes are render boundaries, so the shared
 matrix is composed onto their drawable children rather than the layer itself;
 camera and light nodes retain their authored transforms.
+
+The map preview takes FH1's compressed UI heap only while the pause has its done
+callback (+0x1DC). Back from Photo Mode the game releases that heap and gives the
+pause its callbacks again once the release is done; a preview taking the heap in
+between left Resume without its callback, so B and START did nothing on Home until
+another page released the heap (#646).
 
 The four tab donors now form a scrolling window over up to 64 logical pages.
 Shoulder navigation keeps the current window until selection crosses its edge,

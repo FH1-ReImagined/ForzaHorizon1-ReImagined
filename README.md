@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/releases/latest"><img alt="Download the launcher" src="https://img.shields.io/badge/Download-the%20launcher-ff5470?style=for-the-badge"></a>
+  <a href="https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/releases/latest"><img alt="Download the launcher" src="https://img.shields.io/badge/Download-the%20launcher-e8964f?style=for-the-badge"></a>
 </p>
 
 <p align="center">
@@ -73,6 +73,7 @@ C++ is generated from that copy on your machine. No game binaries are published 
 ## Contents
 
 - [Playing online](#playing-online)
+- [Can't get online?](#cant-get-online)
 - [Requirements](#requirements)
 - [Install with the launcher](#install-with-the-launcher)
 - [Known issues](#known-issues)
@@ -100,18 +101,49 @@ The official online services for Forza Horizon closed in 2023. Forza Live, the p
 - **Community photos and designs.** A Big Shot you upload from photo mode is published on the [photo gallery](https://forza.dyotson.dev/gallery.html) with your gamertag. Paint jobs and vinyl groups you share on the storefront can be found, downloaded and rated in the game, and the newest are listed on the [designs page](https://forza.dyotson.dev/designs.html) with their share codes. What is public and for how long: [`PRIVACY.md`](PRIVACY.md).
 - **Your own server.** The same server software, with a [hosting guide](https://github.com/FH1-ReImagined/forza-live/blob/main/docs/hosting.md).
 
-In **Settings > Online**, pick one:
+In **Online > Servers**, pick one:
 
 - **Public server.** Horizon World, leaderboards and rivals. The address filled in is `forza-reimagined.playit.plus:56677`. You forward no ports.
 - **This PC.** A private server for this session.
-- **My own server.** [Hosting guide](https://github.com/FH1-ReImagined/forza-live/blob/main/docs/hosting.md) in [forza-live](https://github.com/FH1-ReImagined/forza-live), the server's repository. Python 3 from the standard library, or Docker.
+- **Your own server**, added by its address. [Hosting guide](https://github.com/FH1-ReImagined/forza-live/blob/main/docs/hosting.md) in [forza-live](https://github.com/FH1-ReImagined/forza-live), the server's repository. Python 3 from the standard library, or Docker.
 - **Offline.** No Xbox LIVE.
+
+Community servers are run by volunteers in other regions, for a lower ping. Pick one in the launcher's **Online > Servers**, or add it by its address there. Each keeps its own friends list and leaderboards: only the public server's are the official ones on the website.
+
+Can't get online? Select the server in **Online > Servers** and click **Test connection**: it says whether the server is reachable, the game's UDP traffic is blocked (firewall, VPN or ISP), its name doesn't resolve (a DNS filter) or the server is down, with the fix. If the launcher shows "You are offline", "Online features" was turned off when the game was installed or first started: click **Go online**. No account or registration is needed.
+
+| Region | Address |
+| --- | --- |
+| US East | `reimagined-us-east.playit.plus:1819` |
+
+To get your own server on this list, follow [Getting listed](https://github.com/FH1-ReImagined/forza-live/blob/main/docs/hosting.md#getting-listed) in the hosting guide. The address players type is the UDP port, and the launcher and the listing check read the server's status page on the next port up. Behind a playit.gg tunnel, the TCP tunnel's public port therefore has to be the UDP tunnel's port plus 1, as with 1819 and 1820 above.
 
 Horizon World is the first playlist under Multiplayer, Find Game. The server places you in the fullest open world, up to 8 players (a world with one of your car club's members first, when one has room), or you open one and drive. Someone who joins later gets JUMP IN. When the host leaves, the others keep driving. Each world is its own session. A local test has run with four players. [`docs/online_vision.md`](docs/online_vision.md)
 
 Friends (F8, or hold the left stick on a controller) and chat (F9) use the server's list. Leaderboards cover speed traps, speed zones, events and Rivals (times, ghosts and bounties), and the public server's are on the [website](https://forza.dyotson.dev/leaderboards.html). Car clubs and the Message Center work. The club garage can share a car, and chat has a Club channel for the members online (`/club` lists them). [Title services](https://github.com/FH1-ReImagined/forza-live/blob/main/docs/title_services.md) · [`docs/playing.md`](docs/playing.md)
 
 Title Update 4 players and base-game players do not meet. The Auction House has no screens in this game. The server can store auctions, and there is nowhere in the game to open them.
+
+## Can't get online?
+
+You don't need to register or make an account to play online. There is no sign-up, key or Xbox account. The first time the game starts with a server picked, it makes its own online identity and signs in. The game's log, `forza.log` in the game data folder, shows what happened in its lines that start with `FORZA_LIVE`:
+
+- **`signed in to ... (player #N)`**: you are online.
+- **`server error 1: not registered`**: harmless. It often shows up at the start, just before `signed in to`, because the game asked for the player list before it had signed in. The game then signs in again at once.
+- **`has not answered in 30 s`**: something between your PC and the server drops the game's UDP traffic. That can be a firewall or antivirus, a VPN or proxy, or your network or provider. Allow `forza.exe` in Windows Firewall and in your antivirus, turn off the VPN or proxy, try a phone hotspot, or pick another server.
+- **`cannot resolve server`**: a DNS filter blocks the server's name (Pi-hole, AdGuard, NextDNS, router parental controls, an antivirus). Allow the name, or switch to a public DNS.
+- **No `FORZA_LIVE` lines at all**: Online is off. Unticking "Online features" in the installer, or answering no at the launcher's first start, sets it to Offline. In the launcher, open **Online > Servers**, select **Forza Live (main server)** (the public server) and press **Use this server**.
+- **You came back as a new player, or friends and chat are off**: the game could not find your identity file, `live_identity.txt`. On Windows it is in `Documents\forza\4D5309C9`. On Linux it is in `~/.local/share/forza/4D5309C9`, or `~/.var/app/io.github.dyotson.ForzaHorizon1ReImagined/data/forza/4D5309C9` in the Flatpak. It stays there even when you pick another game data folder. Keep a copy when you reinstall or move to another PC, and put it back before you start the game there. Without it the game makes a new player. If the log says `linked to another installation`, ask on [Discord](#community).
+- **You can't see a friend**: base-game and Title Update 4 players are in separate rooms. Play the same version.
+
+**Signing in on the website** ([forza.dyotson.dev](https://forza.dyotson.dev)):
+
+1. Upload one speed trap to the public server first: drive through a speed trap while the game is signed in to it. Single player is fine.
+2. In the launcher, open **Online > Online**. Under **Website account** (shown while the public server is picked), press **Link to website account**.
+3. Your browser opens forza.dyotson.dev. Sign in with Discord, GitHub or email, and click **Link**. On another device, open forza.dyotson.dev/account.html, sign in and enter the code the launcher shows.
+4. Back in the launcher, check the account it names and confirm.
+
+Likes and uploads work right after. Your likes are added to the public totals once your game is 3 days past its first sign-in and has signed in on 2 different days. A game's website link can change once a day. More: [`docs/playing.md`](docs/playing.md#cant-get-online).
 
 ## Requirements
 
@@ -169,7 +201,7 @@ Open problems: slow frame rates on low-end CPUs, NVIDIA stutter and artifacts, a
 <summary>The full list</summary>
 
 - **Low-end CPUs and the Steam Deck.** Free roam is about 15–20 fps on a Deck and about 15–25 fps on a 4-core laptop or an integrated GPU. Big races are slower. Use 30 fps. Work is in progress ([#45](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/45), [#140](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/140), [#263](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/263), [#268](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/268)).
-- **NVIDIA.** Stutter on Vulkan with a warm shader cache ([#49](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/49), [#158](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/158)), green texture glitches ([#106](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/106)), flicker and coloured artifacts at render scale 3 ([#47](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/47)), and flicker and greenish reflections on Direct3D 12 ([#46](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/46)). On Windows, **Settings > Display > Graphics API** should stay on Vulkan unless you are comparing. Some fast NVIDIA PCs also report the game barely using the machine ([#181](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/181), [#34](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/34)).
+- **NVIDIA.** Stutter on Vulkan with a warm shader cache ([#49](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/49), [#158](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/158)), green texture glitches ([#106](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/106)), flicker and coloured artifacts at render scale 3 ([#47](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/47)), and flicker and greenish reflections on Direct3D 12 ([#46](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/46)). On Windows, **Settings > Graphics > Graphics API** should stay on Vulkan unless you are comparing. Some fast NVIDIA PCs also report the game barely using the machine ([#181](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/181), [#34](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/34)).
 - **Crashes.** A bad guest read during a race is still open ([#83](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/83)). Quitting to the title screen can crash ([#262](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/262)). Alt-tab on some NVIDIA systems aborts the game ([#221](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/221)). A race crash that exited with code 134 ([#182](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/182)) is fixed in 0.1.28; if you still hit it, comment there. Flashing or black video is still open on some AMD and Intel machines ([#91](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/91), [#114](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/114)).
 - **Title Update 4 and the base game do not share rooms.** A TU4 game only meets other TU4 players. A profile that has been saved on TU4 is refused by the base game ("MISSING TITLE UPDATE"). [`docs/dlc.md`](docs/dlc.md#online-20)
 
@@ -180,9 +212,9 @@ Other open reports include a lobby that stops taking joins after time in a club 
 ## What you can play
 
 - **Single player, Title Update 4 and DLC.** TU4 is the default when you give the launcher your update; Horizon Rally and the 1000 Club need it. All 23 DLC packages count as installed. [`docs/dlc.md`](docs/dlc.md)
-- **Co-op Festival** (Multiplayer > Find Game). The host types `/event FR05` in chat and everyone races that event. Start through the launcher: it applies eligible career results after the game closes. A loaner car is lent if you have none that fits. [`docs/coop_campaign.md`](docs/coop_campaign.md)
+- **Co-op Festival** (Multiplayer > Find Game). The host picks an event on the map (Title Update 4: Details, then Select, START CO-OP EVENT) or types `/event FR05` in chat, and everyone races that event. Start through the launcher: it applies eligible career results after the game closes. A loaner car is lent if you have none that fits. [`docs/coop_campaign.md`](docs/coop_campaign.md)
 - **Mods.** The **Mods** page: **Add mod...**, on or off, load order. [`docs/modding.md`](docs/modding.md)
-- **HD texture packs** (Vulkan). Add a community pack, or **Make HD pack** with a local AI upscaler. Packs are compressed. [`docs/texture_packs.md`](docs/texture_packs.md)
+- **HD texture packs** (Vulkan). Add a community pack, or **Make HD pack** with a local AI upscaler; **Make decal pack** sharpens the Paint Shop's decals from your own game files. Packs are compressed. [`docs/texture_packs.md`](docs/texture_packs.md)
 - **Controls.** Keyboard and mouse, gamepad, or a wheel with force feedback (Logitech G29, G920 and G923 tested). DualSense adaptive triggers are optional. [`docs/playing.md`](docs/playing.md)
 - **Picture.** AMD FSR 1 and 3, CAS, SMAA, NVIDIA DLSS and DLAA (Windows, RTX), render scale, HDR, ultrawide. [`docs/rendering.md`](docs/rendering.md) · [`docs/hdr.md`](docs/hdr.md) · [`docs/ultrawide.md`](docs/ultrawide.md) · [`docs/antialiasing.md`](docs/antialiasing.md)
 - **Weak PCs.** A 540p 3D scene (about 44% more fps when the graphics card is the limit), **World detail** (shadows, distant textures) and scene anti-aliasing (MSAA) Off or 2x. Steam Deck: [`docs/steam_deck.md`](docs/steam_deck.md)
@@ -222,7 +254,7 @@ Shader prebuild and the shader-cache fixes shipped in 0.1.28. Further CPU saving
 
 For developers. Players should use the launcher.
 
-Linux configure and the pinned SDK are in [`docs/PROJECT.md`](docs/PROJECT.md). Title Update 4 is in [`docs/dlc.md`](docs/dlc.md). The Windows cross-compile is `tools/build_windows.sh` ([`docs/launcher.md`](docs/launcher.md)). macOS is [`docs/macos.md`](docs/macos.md). A source tree launches with `tools/play.sh` ([`docs/playing.md`](docs/playing.md)).
+Linux configure and the pinned SDK are in [`docs/PROJECT.md`](docs/PROJECT.md). Title Update 4 is in [`docs/dlc.md`](docs/dlc.md). The Windows cross-compile is `tools/build_windows.sh` ([`docs/launcher.md`](docs/launcher.md)). macOS is [`docs/macos.md`](docs/macos.md), ARM64 Linux [`docs/arm64_linux.md`](docs/arm64_linux.md). Android is only a study so far, with no build: [`docs/android-port.md`](docs/android-port.md). A source tree launches with `tools/play.sh` ([`docs/playing.md`](docs/playing.md)).
 
 ## Playing
 
@@ -274,9 +306,9 @@ The launcher and the game have no analytics or telemetry. With the default setti
 
 ## Code signing policy
 
-Windows builds will be signed through [SignPath Foundation](https://signpath.org); until then they are unsigned.
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
-What we sign: the Windows launcher `forza-launcher.exe` and the installer `ForzaHorizon1-ReImagined-Setup-<version>.exe`. They are built by GitHub Actions from this repository ([release workflow](.github/workflows/release.yml)), and a maintainer approves each release by hand before it is signed.
+What we sign: the Windows launcher `forza-launcher.exe`, the installer `ForzaHorizon1-ReImagined-Setup-<version>.exe` and its uninstaller `unins000.exe`. They are built by GitHub Actions from this repository ([release workflow](.github/workflows/release.yml)), and a maintainer approves each release by hand before it is signed.
 
 What we don't sign: third-party files we ship (Python, Qt/PySide6, SDL2, the Microsoft Visual C++ runtime) are included as their publishers released them, with the publishers' own signatures where they have one. `forza.exe`, which the launcher builds on your PC from your own copy of the game, is never signed by us. The Linux packages are not code-signed; check them against `SHA256SUMS` (see [Install with the launcher](#install-with-the-launcher)).
 

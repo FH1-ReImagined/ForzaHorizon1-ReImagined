@@ -3,6 +3,7 @@
 // The scene/model layouts below are validated for Title Update 4 only.
 #include "../platform/graphics_menu.h"
 #include "../platform/native_pause_scene.h"
+#include "../platform/online_photo.h"
 #include "../platform/native_quit.h"
 #include "../platform/native_car_tuning_menu.h"
 #include "../platform/custom_race.h"
@@ -10,6 +11,7 @@
 #include "../platform/hud_overlay.h"
 #include "../platform/graphics_presets.h"
 #include "../platform/graphics_resolution.h"
+#include "../platform/frame_rate_choices.h"
 #include "../platform/ultrawide.h"
 #ifdef __APPLE__
 #include "../platform/macos_graphics_config.h"
@@ -254,6 +256,7 @@ bool IsLive(const Setting &setting) {
   return setting.key == "vsync" || setting.key == "anisotropic_override" ||
          setting.key == "forza_hud_edges" || setting.key == "forza_performance_overlay" ||
          setting.key == "world_shadow_filter" || setting.key == "world_ambient_occlusion" ||
+         setting.key == "world_car_detail" || setting.key == "motion_blur" ||
          setting.key == "forza_cockpit_fov" || setting.key == "forza_chase_near_fov" ||
          setting.key == "forza_chase_far_fov" || setting.key == "forza_hood_fov" ||
          setting.key == "forza_bumper_fov" || setting.key == "forza_minimap_camera";
@@ -298,8 +301,10 @@ constexpr size_t kChaseNearFov = 13, kChaseFarFov = 14, kHoodFov = 15, kBumperFo
 constexpr std::array<size_t, 5> kCameraFovs{kChaseNearFov, kChaseFarFov, kCockpitFov, kHoodFov, kBumperFov};
 // Preset first, then image quality, frame pacing, cameras, HUD and monitoring.
 constexpr size_t kMinimapOrientation = 17;
-constexpr std::array<size_t, 18> kDisplayOrder{8, 0, 1, kAntiAliasing, 2, 5,
-    kShadowSoftness, kAmbientOcclusion, 3, 4,
+constexpr size_t kMotionBlur = 18;
+constexpr size_t kCarDetail = 19;
+constexpr std::array<size_t, 20> kDisplayOrder{8, 0, 1, kAntiAliasing, 2, 5,
+    kShadowSoftness, kAmbientOcclusion, kCarDetail, kMotionBlur, 3, 4,
     kChaseNearFov, kChaseFarFov, kCockpitFov, kHoodFov, kBumperFov, 6, kMinimapOrientation, 7};
 void AntiAliasingChoices() {
   auto &aa = settings[kAntiAliasing];
@@ -323,6 +328,14 @@ std::string BackendMode() {
   return settings[1].value != "off" ? settings[1].value :
       settings[kAntiAliasing].value == "game" ? "off" : settings[kAntiAliasing].value;
 }
+// The launcher's rates (#783), and the one in effect when it is not among them (a typed 72),
+// so opening the menu and saving keeps it.
+void FrameRateMenuChoices(const std::string &current) {
+  auto &rate = settings[3];
+  rate.choices.clear();
+  for (const int fps : FrameRateChoices(current))
+    rate.choices.push_back({std::to_string(fps), FrameRateLabel(fps)});
+}
 void Snapshot() {
   settings = {
       {"output",
@@ -345,16 +358,7 @@ void Snapshot() {
        "frame_rate",
        "Frame rate limit",
        "",
-       {{"20", "20 FPS"},
-        {"30", "30 FPS"},
-        {"40", "40 FPS"},
-        {"60", "60 FPS"},
-        {"90", "90 FPS"},
-        {"120", "120 FPS"},
-        {"144", "144 FPS"},
-        {"165", "165 FPS"},
-        {"180", "180 FPS"},
-        {"240", "240 FPS"}}},
+       {}},  // FrameRateChoices, below
       {"vsync",
        "vsync",
        "Vertical sync",
@@ -393,7 +397,12 @@ void Snapshot() {
       {"forza_bumper_fov", "forza_bumper_fov", "Bumper base FOV", "", {{"0", "Stock (53 degrees)"}}},
       {"forza_minimap_camera", "forza_minimap_camera", "Minimap orientation", "",
        {{"false", "Vehicle (stock)"}, {"true", "Camera"}}},
+      {"motion_blur", "motion_blur", "Motion blur", "",
+       {{"true", "On"}, {"false", "Off"}}},
+      {"world_car_detail", "world_car_detail", "Car detail", "",
+       {{"console", "Console"}, {"high", "High"}, {"ultra", "Ultra"}}},
   };
+  FrameRateMenuChoices(rex::cvar::GetFlagByName("frame_rate"));
   for (const auto index : kCameraFovs)
     for (int degrees = 40; degrees <= 90; ++degrees)
       settings[index].choices.push_back({std::to_string(degrees), std::to_string(degrees) + " degrees"});
@@ -416,6 +425,11 @@ void Snapshot() {
                                {"fsr3_balanced", "FSR 3 Balanced"},
                                {"fsr3_performance", "FSR 3 Performance"}});
   }
+  // The ReGPU plugin's own upscaler (Glue2GPU).
+  if (rex::cvar::GetFlagByName("gpu_plugin") == "regpu")
+    modes.insert(modes.end(), {{"fsr1_quality", "FSR 1 Quality"},
+                               {"fsr1_balanced", "FSR 1 Balanced"},
+                               {"fsr1_performance", "FSR 1 Performance"}});
   for (auto &setting : settings) {
     if (setting.key == "preset" || setting.key == "anti_aliasing") continue;
     setting.value = rex::cvar::GetFlagByName(setting.cvar);
@@ -437,7 +451,7 @@ void Snapshot() {
   }
   // A value the screen does not offer would be saved back as it is; show and keep the
   // game's look (Console, Off).
-  for (const size_t world : {kShadowSoftness, kAmbientOcclusion}) {
+  for (const size_t world : {kShadowSoftness, kAmbientOcclusion, kCarDetail}) {
     auto &setting = settings[world];
     if (std::none_of(setting.choices.begin(), setting.choices.end(),
                      [&](const Choice &choice) { return choice.value == setting.value; }))
@@ -477,6 +491,7 @@ void Snapshot() {
       if (!IsLive(settings[i]) && settings[i].key != "preset")
         settings[i].value = saved_settings[i].value;
   }
+  FrameRateMenuChoices(settings[3].value);
   AntiAliasingChoices();
   RememberPreview();
   saved_settings = settings;
@@ -530,14 +545,14 @@ bool SaveNativeConfig() {
       "draw_resolution_scale_x", "draw_resolution_scale_y", "fh1_scene_720p_native_hud",
       "fh1_native_scene_scale", "swap_post_effect", "anisotropic_override", "vsync",
       "forza_hud_edges", "forza_performance_overlay", "world_shadow_filter", "world_ambient_occlusion",
-      "forza_cockpit_fov", "forza_chase_near_fov", "forza_chase_far_fov", "forza_hood_fov", "forza_bumper_fov",
-      "forza_minimap_camera"}) {
+      "world_car_detail", "forza_cockpit_fov", "forza_chase_near_fov", "forza_chase_far_fov", "forza_hood_fov", "forza_bumper_fov",
+      "forza_minimap_camera", "motion_blur"}) {
     auto value = rex::cvar::GetFlagByName(name);
     if (value.empty()) continue;
     const std::string key(name);
     if (key == "resolution" || key == "fh1_upscaler" || key == "swap_post_effect" ||
         key == "forza_performance_overlay" || key == "world_shadow_filter" ||
-        key == "world_ambient_occlusion")
+        key == "world_ambient_occlusion" || key == "world_car_detail")
       value = "\"" + value + "\"";
     updates.emplace_back(key, value);
   }
@@ -571,10 +586,47 @@ bool CommitSettings() {
 } // namespace
 } // namespace forza::graphics_menu
 
+namespace forza::graphics_menu {
+namespace {
+// Online photo (#576, src/hooks/online_photo.cpp): the builder's Photo Mode row (action 11)
+// in an online session, in the place the builder gives it offline. The stock list and the
+// native pause both read the row; selecting it runs the game's own action 11.
+void AddOnlinePhoto(PPCContext &ctx, uint8_t *base, uint32_t menu) {
+  if (!forza::online_photo::WantsPauseRow(ctx, base, menu)) return;
+  const uint32_t rows = menu + 0x174 + 0x28;
+  auto ids = [&] {
+    std::vector<uint32_t> found;
+    const uint32_t begin = Read(base, rows), end = Read(base, rows + 4);
+    if (!begin || end < begin || end - begin > 1024 || (end - begin) % 4) return found;
+    for (uint32_t address = begin; address < end; address += 4) {
+      const uint32_t row = Read(base, address);
+      found.push_back(row ? Read(base, row + 8) : 0);
+    }
+    return found;
+  };
+  const auto before = ids();
+  if (std::find(before.begin(), before.end(), 11u) != before.end()) return;
+  Native ui(ctx, base);
+  if (!ui) return;
+  ui.Add(menu, 11, "ONLINE PHOTO");
+  const auto after = ids();
+  if (after.size() != before.size() + 1 || after.back() != 11) return;
+  const uint32_t begin = Read(base, rows);
+  const size_t at = forza::online_photo::RowPosition(before);
+  const uint32_t added = Read(base, begin + uint32_t(before.size()) * 4);
+  for (size_t i = before.size(); i > at; --i)
+    Write(base, begin + uint32_t(i) * 4, Read(base, begin + uint32_t(i - 1) * 4));
+  Write(base, begin + uint32_t(at) * 4, added);
+  REXLOG_INFO("Online photo: pause menu entry added (row {} of {})", at + 1, after.size());
+}
+} // namespace
+} // namespace forza::graphics_menu
+
 extern "C" REX_FUNC(MenuBind) {
   using namespace forza::graphics_menu;
   active_menu = ctx.r3.u32;
   from_main_menu = false;
+  AddOnlinePhoto(ctx, base, active_menu);
   if(forza::native_pause_scene::Owns(active_menu))return;
   Native ui(ctx, base);
   if (ui) {
@@ -638,6 +690,10 @@ void PauseRows(Native &ui, uint8_t *base, bool show) {
   }
 }
 std::string Help(size_t i) {
+  if (i == kCarDetail)
+    return "How far other cars keep their detailed models: High twice the game's distance and twice as many detailed cars, Ultra four times. Console is the game's. Save applies this change.";
+  if (i == kMotionBlur)
+    return "Blur moving scenery and wheels while driving fast. Off eliminates speed blur trails while keeping tone mapping, bloom and vignette untouched. Save applies this change.";
   if (i == kMinimapOrientation)
     return "Vehicle keeps the stock minimap. Camera rotates it with where you look. TU4 desktop gameplay only; the full map stays unchanged. Save keeps the choice; Back discards.";
   if (std::find(kCameraFovs.begin(), kCameraFovs.end(), i) != kCameraFovs.end())
@@ -705,8 +761,9 @@ bool Relevant(size_t i) {
 #endif
   if (i == 2) return BackendMode() == "off";
   if (i == kAntiAliasing) return settings[1].value == "off";
-  // The occlusion is a pass of the Vulkan renderer (SDK patch 0350).
-  if (i == kAmbientOcclusion) return rex::cvar::GetFlagByName("gpu_backend") != "d3d12";
+  // The occlusion is a pass of the Vulkan renderer (SDK patch 0350) and of the ReGPU plugin.
+  if (i == kAmbientOcclusion) return rex::cvar::GetFlagByName("gpu_backend") != "d3d12" ||
+                                     rex::cvar::GetFlagByName("gpu_plugin") == "regpu";
   if (i == 6) return rex::cvar::GetFlagByName("forza_ultrawide") == "true" ||
                      rex::cvar::GetFlagByName("forza_hud_layout") == "true";
   return true;
@@ -1175,8 +1232,11 @@ void Tick(PPCContext& ctx, uint8_t* base) {
       success = CommitSettings();
       completed = true;
       message = success ? "Settings saved." : "Applied, but could not save settings.";
-    } else if (rex::cvar::GetFlagByName("gpu_backend") != "vulkan" ||
+    } else if ((rex::cvar::GetFlagByName("gpu_backend") != "vulkan" &&
+                rex::cvar::GetFlagByName("gpu_plugin") != "regpu") ||
                !rex::cvar::GetFlagInfo("fh1_graphics_request")) {
+      // Only Vulkan and the ReGPU plugin answer it: rexgpu-xenos.dll registers the flag on
+      // Direct3D 12 too, where nothing would answer.
       completed = true;
       message = "Live graphics requires the updated Vulkan renderer.";
     } else {
@@ -1188,7 +1248,10 @@ void Tick(PPCContext& ctx, uint8_t* base) {
       applying_settings = settings;
       applying_request = std::to_string(++request_id) + " " + width + " " + height +
           " " + settings[2].value + " " + BackendMode();
+      // A switch to DLSS takes the swap's old wait for the frame's replay first (src/main.cpp).
+      forza::ApplyPresentOnSubmissionDefault(BackendMode());
       if (!rex::cvar::SetFlagByName("fh1_graphics_request", applying_request)) {
+        forza::ApplyPresentOnSubmissionDefault(rex::cvar::GetFlagByName("fh1_upscaler"));
         applying_request.clear();
         completed = true;
         message = "Could not apply graphics settings.";
@@ -1204,6 +1267,8 @@ void Tick(PPCContext& ctx, uint8_t* base) {
     const auto status = result.substr(prefix.size());
     applying_request.clear();
     completed = true;
+    // The upscaler now in use: the new one, or the old one again after a failure.
+    forza::ApplyPresentOnSubmissionDefault(rex::cvar::GetFlagByName("fh1_upscaler"));
     if (status == "ok") {
       settings = applying_settings;
       success = CommitSettings();

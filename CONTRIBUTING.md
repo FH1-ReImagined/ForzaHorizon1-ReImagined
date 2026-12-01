@@ -21,7 +21,9 @@ work gets in. The details live in `docs/` (start with `docs/PROJECT.md`).
 1. **Pick or open an issue.** Issues are the backlog. Labels: `priority: 1` (highest) to
    `priority: 5`, `WIP` + a `[WIP] ` title prefix + an assignee while someone works on it,
    and `nvidia` / `amd` for GPU-specific problems. Comment on an issue before you start so
-   work isn't done twice.
+   work isn't done twice. **Bugs come before features**: before starting a feature, take the
+   open `priority: 1` and `priority: 2` bugs assigned to you, and answer players waiting on a
+   reply on your issues ([AGENTS.md](AGENTS.md) has the order).
 2. **Branch from `main`** (`fix/...`, `feature/...`) and open a pull request to `main`.
    Direct pushes, force pushes and deleting `main` are blocked.
 3. **A PR needs:** one approving review from the code owner, resolved review threads,
@@ -65,8 +67,9 @@ work gets in. The details live in `docs/` (start with `docs/PROJECT.md`).
 - Launcher link-preservation tests require file and directory symlink support in the temporary
   folder. They skip when the filesystem or Windows account lacks it; copy-fallback tests still run.
 - `tools/prerelease.sh` runs the local checks in one go: SDK overlay, both builds, unit
-  tests, booting to the main menu with each upscaling filter, a local Forza Live server and
-  the launcher's disc check (`--only <check>`, `--skip-build`, `docs/PROJECT.md`).
+  tests, booting to the main menu with each upscaling filter, a local Forza Live server,
+  the render scenes against image baselines (`docs/render-tests.md`; skipped until you record
+  baselines) and the launcher's disc check (`--only <check>`, `--skip-build`, `docs/PROJECT.md`).
 - Test with a copy of a save, never your real profile, and against a local server, never the
   public one.
 - For rendering bugs, `docs/rendering.md` has the RenderDoc recipe and the driver checks

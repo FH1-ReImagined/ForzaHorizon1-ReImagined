@@ -2,9 +2,9 @@
 the launcher asks the first time it opens where no installer ran (Linux, Flatpak, a source checkout).
 
 On (the default) changes nothing. Off turns off what sends data over the network by itself: online
-play (Server: Offline), shader-list sharing, the co-op results fetch, the launcher's update check
-and the game's Discord activity. Sharing and co-op results are turned off themselves too, so they
-stay off when the player turns online play back on. Each one can be turned on again in Settings
+play (Server: Offline), shader-list sharing, the co-op results fetch, the Play page's challenges,
+the launcher's update check and the game's Discord activity. Sharing, co-op results and challenges
+are turned off themselves too, so they stay off when the player turns online play back on. Each one can be turned on again in Settings
 or on the About page.
 
 The installer writes its choice to install_options.json next to forza-launcher.exe, with a stamp
@@ -47,6 +47,7 @@ def turn_off(cfg, updates=True):
     cfg.online["mode"] = "offline"
     cfg.settings["share_shader_list"] = False
     cfg.settings["coop_results"] = False
+    cfg.settings["challenges"] = False
     cfg.settings["discord_presence"] = False
     if updates:
         cfg.d["check_updates"] = False
@@ -86,8 +87,24 @@ def answer(cfg, on: bool):
         turn_off(cfg)
 
 
+def offline_by_choice(cfg) -> bool:
+    """Whether Play is Offline because "Online features" was turned off (the installer's option or
+    the first-run question): the game then never signs in, often without the player knowing. The
+    Play and Servers pages show a banner with "Go online" (ui/offline_notice.py). Offline picked on
+    the Servers page with the features on is the player's own choice: no banner."""
+    return cfg.online.get("mode") == "offline" and state(cfg).get("on") is False
+
+
+def go_online(cfg):
+    """The banner's "Go online": online features on and Play on the Public server. Shader sharing,
+    co-op results, challenges and Discord activity keep their own settings (Online > Online)."""
+    st = state(cfg)
+    st["on"], st["ask"] = True, False
+    cfg.online["mode"] = "public"
+
+
 def keep_off_after_reset(cfg):
-    """Reset settings: the defaults put online play, sharing, co-op results and Discord activity
+    """Reset settings: the defaults put online play, sharing, co-op results, challenges and Discord activity
     back on; a player who chose "Online features" off keeps them off."""
     if state(cfg).get("on") is False:
         turn_off(cfg, updates=False)

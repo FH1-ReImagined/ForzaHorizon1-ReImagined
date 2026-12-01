@@ -28,6 +28,9 @@
 // they matter: more than 4 s (a load) still counts as one 60 Hz frame, and dt is at least
 // 0.1 ms. FORZA_FRAME_TIME=game keeps the millisecond frame time (for comparisons);
 // FORZA_FRAMETIME_LOG=1 logs the dt statistics every 10 s, FORZA_FRAMETIME_CSV each frame.
+// FORZA_FRAME_TIME=fixed (tests, tools/render_test.py, #960): away from 30 fps every frame's dt
+// is 1/frame_rate however long it took, and the CSV (whose time column stays real time) is
+// flushed every line.
 
 #include "frame_time.h"
 #include "../debug/stall_watch.h"
@@ -76,6 +79,14 @@ bool PreciseFrameTime() {
   static const bool on = [] {
     const char* v = std::getenv("FORZA_FRAME_TIME");
     return !(v && std::strcmp(v, "game") == 0);
+  }();
+  return on;
+}
+
+bool FixedFrameTime() {
+  static const bool on = [] {
+    const char* v = std::getenv("FORZA_FRAME_TIME");
+    return v && std::strcmp(v, "fixed") == 0;
   }();
   return on;
 }
@@ -301,6 +312,23 @@ bool OwnCarPosition(uint8_t* base, float& x, float& z) {
   return false;
 }
 
+// At the console rate (30 fps) the game keeps its own frame time and FrameTime() does not run:
+// the CSV then gets a row per guest swap (a frame the render thread handed to the GPU, as the
+// benchmark counts them), dt between swaps, game_ms 0 and no position (#640: the launcher's preset
+// for integrated GPUs is 30 fps). The main loop can run ahead of the swaps there, so its frames
+// would hide a render thread that stopped.
+void RecordConsoleSwap() {
+  std::FILE* csv = FrameCsv();
+  if (!csv) return;
+  static uint64_t first = 0, prev = 0;
+  const uint64_t now = rex::chrono::Clock::QueryGuestTickCount();
+  const double freq = double(rex::chrono::Clock::guest_tick_frequency());
+  if (!first) first = prev = now;
+  std::fprintf(csv, "%.3f,%.4f,0,0,0.000,0.000\n", double(now - first) * 1000.0 / freq,
+               double(now - prev) * 1000.0 / freq);
+  prev = now;
+}
+
 // Returns false to leave the game's frame time.
 bool FrameTime(uint8_t* base, uint32_t game_ms, double& dt_out) {
   static uint64_t prev = 0, seen_count = 0;
@@ -323,7 +351,8 @@ bool FrameTime(uint8_t* base, uint32_t game_ms, double& dt_out) {
   }
   const uint64_t min_step = freq / 10000;  // 0.1 ms, the game's minimum dt
   if (stamp < prev + min_step) stamp = prev + min_step;
-  const double dt = double(stamp - prev) / double(freq);
+  const bool fixed = FixedFrameTime();
+  const double dt = fixed ? 1.0 / rate : double(stamp - prev) / double(freq);
   prev = stamp;
   if (FrameTimeLog()) {
     const double ms = dt * 1000.0;
@@ -344,10 +373,16 @@ bool FrameTime(uint8_t* base, uint32_t game_ms, double& dt_out) {
     const bool car = OwnCarPosition(base, x, z);
     std::fprintf(csv, "%.3f,%.4f,%u,%d,%.3f,%.3f\n", double(stamp - first) * 1000.0 / double(freq),
                  dt * 1000.0, game_ms, int(paced), car ? x : 0.0f, car ? z : 0.0f);
+    if (fixed) std::fflush(csv);  // the render test counts the lines as they come
   }
   if (dt > 4.0) return false;  // the game's rule: a long pause counts as one 60 Hz frame
   dt_out = dt;
   return true;
+}
+
+int ForcedDivider() {
+  static const int forced = EnvInt("FORZA_VBLANK_DIVIDER", 0);  // for comparisons
+  return forced;
 }
 
 }  // namespace
@@ -368,8 +403,7 @@ bool EvenRate() {
 }
 
 int VblanksPerFrame() {
-  static const int forced = EnvInt("FORZA_VBLANK_DIVIDER", 0);  // for comparisons
-  return frame_pacing::VblanksPerFrame(REXCVAR_GET(frame_rate), MaxVblankHz(), forced);
+  return frame_pacing::VblanksPerFrame(REXCVAR_GET(frame_rate), MaxVblankHz(), ForcedDivider());
 }
 
 int64_t PresentDelayNs() {
@@ -388,7 +422,10 @@ int64_t PresentDelayNs() {
 }
 
 void OnGuestSwap() {
-  if (ConsoleRate()) return;
+  if (ConsoleRate()) {
+    RecordConsoleSwap();
+    return;
+  }
   guest_swaps.fetch_add(1, std::memory_order_release);
   const uint64_t now = rex::chrono::Clock::QueryGuestTickCount();
   {
@@ -404,7 +441,14 @@ void OnGuestSwap() {
   render.swapped.notify_all();
 }
 
-int VblankHz() { return REXCVAR_GET(frame_rate) * VblanksPerFrame(); }
+int VblankHz() {
+  return frame_pacing::VblankHz(REXCVAR_GET(frame_rate), MaxVblankHz(), ForcedDivider());
+}
+
+double StartVblankHz() {
+  return frame_pacing::StartVblankHz(REXCVAR_GET(frame_rate), REXCVAR_GET(video_mode_refresh_rate),
+                                     MaxVblankHz(), ForcedDivider());
+}
 
 double TargetMs() { return 1000.0 * VblanksPerFrame() / GuestVblankHz(); }
 
@@ -435,11 +479,86 @@ extern "C" REX_FUNC(sub_8247C678) {
 // and draws it, or skips it, or finds none and sleeps 0 ms. A pass that began while a main
 // frame waits (render sync) and took no frame ends that wait.
 extern "C" REX_FUNC(__imp__sub_8259F3E8);
+namespace {
+// #725: the main loop must not run far ahead of a render thread held inside one pass for seconds
+// (an integrated GPU compiling shaders with an empty driver cache: frames of 7-12 s; the test knob
+// FORZA_TEST_SWAP_STALLS). It ran on (1,300 frames in one hold), the HUD's command buffer worker
+// went round its 12-slot ring with it, and the render thread then applied a slot that was being
+// rewritten (`read of guest 0x00000004`, lr 824469B8: #66, #457, #540, #582) or waited for one
+// that was never signalled again. So while the render thread has been in one pass for over 1 s,
+// the main loop waits at its frame start until that pass ends (at most 10 s, then it goes on).
+// Holds of 1-4 s do not break the ring (13 of them in a benchmark, 2 of 2 without a crash); a
+// lower limit only cost WARP more (250 ms: 6.1 fps and frames of over 1 s, against 7.4 without).
+// A render thread that is idle between passes (loads) is not waited for, nor one that waits for
+// the HUD worker: that worker sets the pass's event at render object +0x1A10 once per main frame,
+// so a pass that waits for it waits for the main loop (on WARP, waiting there cost a third of the
+// frame rate and left frames of over 1 s). Only the pass's own work counts.
+// FORZA_MAIN_WAITS_RENDER=0: no wait; FORZA_MAIN_WAITS_RENDER_MS (testing): the limit (1000).
+struct HeldPass {
+  std::mutex mutex;
+  std::condition_variable ended;
+  std::atomic<int64_t> since_ns{0};
+} held_pass;
+thread_local bool in_pass = false;
+int64_t NowNs() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+void EndHeld() {
+  {
+    std::lock_guard lock(held_pass.mutex);
+    held_pass.since_ns.store(0, std::memory_order_release);
+  }
+  held_pass.ended.notify_all();
+}
+bool MainWaitsRender() {
+  static const bool on = EnvInt("FORZA_MAIN_WAITS_RENDER", 1) != 0;
+  return on;
+}
+// How long a pass may work before the main loop waits (FORZA_MAIN_WAITS_RENDER_MS, testing).
+int64_t HeldAfterNs() {
+  static const int64_t ns = int64_t(std::max(1, EnvInt("FORZA_MAIN_WAITS_RENDER_MS", 1000))) * 1000000;
+  return ns;
+}
+void WaitForHeldPass() {
+  if (!MainWaitsRender()) return;
+  const int64_t since = held_pass.since_ns.load(std::memory_order_acquire);
+  if (!since || NowNs() - since < HeldAfterNs()) return;
+  const auto start = std::chrono::steady_clock::now();
+  {
+    std::unique_lock lock(held_pass.mutex);
+    held_pass.ended.wait_for(lock, std::chrono::seconds(10), [&] {
+      return held_pass.since_ns.load(std::memory_order_acquire) != since;
+    });
+  }
+  static std::atomic<uint32_t> logged{0};
+  if (logged.fetch_add(1, std::memory_order_relaxed) < 20)
+    REXLOG_INFO("Frame pacing: the main loop waited {} ms for a render pass held for seconds (#725)",
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - start).count());
+}
+}  // namespace
+
+// ffcb_wake.cpp: the render thread starts and ends a wait for the HUD worker (a slot, or the
+// pass's +0x1A10 event). Inside a pass, the held time stops there and starts again after it.
+namespace forza::render_hold {
+void WorkerWaitBegin() {
+  if (in_pass) EndHeld();
+}
+void WorkerWaitEnd() {
+  if (in_pass) held_pass.since_ns.store(NowNs(), std::memory_order_release);
+}
+}  // namespace forza::render_hold
+
 extern "C" REX_FUNC(sub_8259F3E8) {
   const uint64_t wait = render.waiting.load(std::memory_order_acquire);
   const uint32_t frames = ctx.r3.u32 + kRenderFrameCount;
   const uint32_t before = wait ? Load32(forza::GuestPtr(base, frames)) : 0;
+  held_pass.since_ns.store(NowNs(), std::memory_order_release);
+  in_pass = true;
   __imp__sub_8259F3E8(ctx, base);
+  in_pass = false;
+  EndHeld();
   if (!wait || Load32(forza::GuestPtr(base, frames)) != before) return;
   {
     std::lock_guard<std::mutex> lock(render.mutex);
@@ -457,6 +576,7 @@ extern "C" REX_FUNC(sub_8247C168) {
   __imp__sub_8247C168(ctx, base);
   if (lr != kFrameTimeCallReturn) return;
   forza::stall::OnMainFrame();
+  WaitForHeldPass();
   forza::graphics_menu::Tick(ctx, base);
   forza::benchmark::Tick(ctx, base);
   if (forza::frame_time::ConsoleRate()) return;

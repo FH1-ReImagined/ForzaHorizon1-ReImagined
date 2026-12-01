@@ -94,15 +94,28 @@ of the Corresponding Source.
 
 ## Third-party components
 
+The launcher Steam shortcut and Deck clock-check approaches in
+launcher/forza_launcher/steam_shortcuts.py and deck_clock.py are inspired by Pinyon Shift's
+tools/pinyon_steam.py and tools/pinyon_deck.py (BSD-3-Clause). Its notice is retained in
+forza-recomp/LICENSE-Pinyon-Shift.
+
+The Fast Travel Anywhere unlock in forza-recomp/src/hooks/fast_travel_anywhere.cpp builds on
+Pinyon Shift's src/dlc_token_unlocks.cpp (BSD-3-Clause): the unlock's profile path
+"Main/FastTravelAnywhere", its reader and the purchase completion that stores it. Its notice is
+retained in forza-recomp/LICENSE-Pinyon-Shift.
+
 Files and directories of other holders keep their own licenses and notices; the relicensing of
 this project does not change them.
 
 | Where | What | License |
 | --- | --- | --- |
 | `forza-recomp/thirdparty/` | Discord RPC, RapidJSON, bc7enc_rdo, OpenXR headers (details in its `README.md` and the license files beside each) | MIT; MIT; MIT or public domain; Apache-2.0 or MIT |
+| `forza-recomp/thirdparty/ReGPU/` | ReGPU (zer0ducksgiven), the Direct3D 12 renderer of the optional ReGPU plugin (`forza-recomp/regpu-plugin/`, `rexgpu-regpu.dll`); a git submodule of github.com/FH1-ReImagined/ReGPU | MIT |
+| `forza-recomp/thirdparty/fidelityfx-fsr1/` | FidelityFX SDK FSR 1 shader headers (Advanced Micro Devices) | MIT |
 | `forza-recomp/LICENSE-Pinyon-Shift` | notice for code adapted from Pinyon Shift (the ideas ReIGlue takes from it, such as the present step on the submission thread and the thread placement by name, are credited in ReIGlue's `NOTICE`) | BSD-3-Clause |
 | `launcher/forza_launcher/haptics/vendor/` | HorizonHaptics (Haritha Rathnayake) | MIT |
 | `launcher/forza_launcher/ui/controller_art/` | Gamepad Viewer artwork (Michaël Ferrand) | MIT |
+| `launcher/forza_launcher/ui/fonts/` | Bitter ExtraBold (The Bitter Project Authors; the weight-800 instance of Google Fonts' variable Bitter) and Saira Semi Condensed SemiBold and Bold (The Saira Project Authors), from github.com/google/fonts, with their `OFL-*.txt` | SIL Open Font License 1.1 |
 | `tools/native_menu/icons/` | Font Awesome Free icons (Fonticons, Inc.) | CC BY 4.0 |
 | `patches/rexglue-sdk/` | the old patch series for the ReXGlue SDK (kept for reference, no longer applied) | BSD-3-Clause for the parts derived from the SDK, with its notices |
 

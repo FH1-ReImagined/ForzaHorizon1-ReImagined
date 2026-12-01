@@ -42,15 +42,24 @@ def _sdk_lib_dirs():
     return []
 
 
+SET_IN_ADVANCED = "set in Advanced settings"
+CHECKOUT_BUILD = "the build in this checkout"
+
+
+def checkout_build_name() -> str:
+    """The checkout's build folder under forza-recomp/out/build: FORZA_BUILD, as in play.sh; set
+    but empty counts as unset (it named out/build itself)."""
+    return os.environ.get("FORZA_BUILD", "").strip() or "linux"
+
+
 def candidate_dirs(cfg: Config):
     override = cfg.advanced.get("game_dir", "").strip() or os.environ.get("FORZA_GAME_DIR", "")
     if override:
-        yield Path(override), "set in Advanced settings", False
+        yield Path(override), SET_IN_ADVANCED, False
     from . import builder
     yield builder.runtime_dir(cfg.data_home()), "built by the launcher", False
     if paths.in_checkout() and not paths.IS_WINDOWS:  # development: this checkout's own build
-        build = os.environ.get("FORZA_BUILD", "linux")
-        yield paths.REPO_ROOT / "forza-recomp/out/build" / build, "the build in this checkout", True
+        yield paths.REPO_ROOT / "forza-recomp/out/build" / checkout_build_name(), CHECKOUT_BUILD, True
 
 
 def find_game(cfg: Config):
@@ -62,6 +71,25 @@ def find_game(cfg: Config):
         if exe.is_file():
             return GameInstall(d, exe, _sdk_lib_dirs() if needs_sdk else [], why), looked
     return None, looked
+
+
+def outside_build(cfg: Config) -> GameInstall | None:
+    """The game Play starts when it is not the launcher's own build: the Advanced game_dir (or
+    FORZA_GAME_DIR) override, or this source checkout's build (never seen by a frozen or installed
+    launcher). The launcher's build state (builder.build_status) does not describe it."""
+    install, _looked = find_game(cfg)
+    if install is not None and getattr(install, "source", "") in (SET_IN_ADVANCED, CHECKOUT_BUILD):
+        return install
+    return None
+
+
+def outside_build_text(install: GameInstall) -> str:
+    """The Setup page's Build step for outside_build()."""
+    if install.source == CHECKOUT_BUILD:
+        return (f"Using the build in this checkout ({install.dir}). Build makes the launcher's own build "
+                "in the data folder, which Play uses instead from then on.")
+    return (f"Using the game set in Advanced settings ({install.dir}). Play starts it, not the "
+            "launcher's own build, while that is set.")
 
 
 def missing_message(looked):
@@ -83,16 +111,23 @@ def game_version(game: GameInstall | None) -> str:
         m = re.search(r"Built from commit (\w+)", text)
         if m:
             return "build " + m.group(1)
-    if paths.in_checkout():
-        try:
-            out = subprocess.run(["git", "-C", str(paths.REPO_ROOT), "rev-parse", "--short", "HEAD"],
-                                 capture_output=True, text=True, timeout=5,
-                                 env=cleanenv.clean_environment())
-            if out.returncode == 0 and out.stdout.strip():
-                return "source build " + out.stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            pass
+    commit = source_commit()
+    if commit:
+        return "source build " + commit
     return "unknown build"
+
+
+def source_commit() -> str:
+    """The checkout's short commit when the launcher runs from source, else ""."""
+    if not paths.in_checkout():
+        return ""
+    try:
+        out = subprocess.run(["git", "-C", str(paths.REPO_ROOT), "rev-parse", "--short", "HEAD"],
+                             capture_output=True, text=True, timeout=5,
+                             env=cleanenv.clean_environment())
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out.stdout.strip() if out.returncode == 0 else ""
 
 
 def installed_dlc(cfg: Config) -> int:
@@ -213,7 +248,9 @@ def _remove_link(p: Path):
 
 def _mirror(src: Path, dst: Path) -> int:
     """Makes `dst` hold every file of `src` (hard links where the disk allows, else copies); files
-    already there with the same size are kept. Returns the number of files added."""
+    already there with the same size are kept. Returns the number of files added. On Windows the
+    paths take the long form: a DLC car pack's files nest past MAX_PATH (#586)."""
+    src, dst = paths.long_path(src), paths.long_path(dst)
     n = 0
     for dirpath, _dirs, files in os.walk(src):
         rel = os.path.relpath(dirpath, src)
@@ -289,6 +326,8 @@ class LaunchPlan:
     haptics_settings: dict = field(default_factory=dict)
     save_profile: object = None
     log_before_start: tuple | None = None  # identify a leftover log if this process never writes one
+    roll_before_start: tuple | None = None  # the same for its roll (forza.1.log, session_roll)
+    fm4_track: str = ""  # the FM4 circuit this start drives on (#648), "" for Colorado
 
     def command_line(self) -> str:
         return " ".join(shlex.quote(a) for a in self.argv)
@@ -322,6 +361,7 @@ def content_warnings(cfg: Config, game: GameInstall, home: Path, root: Path, ext
     error, #79), or a known DLC package there that is damaged or incomplete (dlccheck: the Rally pack's
     bad copy crashes Kettle Hills stage 1, #422)."""
     from . import datafolder, dlccheck
+    from .fm4cars import PACKAGE as FM4_CARS  # Import FM4 cars' own package is not DLC (#648)
     out = []
     if cfg["tu_package"].strip() and not extra_update and not (game.dir / "update").is_dir():
         out.append(f"Title Update 4 is chosen in Setup, but this build has none ({game.dir / 'update'} is "
@@ -329,8 +369,8 @@ def content_warnings(cfg: Config, game: GameInstall, home: Path, root: Path, ext
                    "Rebuild.")
     if not check_dlc:
         return out
-    seen = datafolder.dlc_packages(root)
-    installed = datafolder.dlc_packages(home)
+    seen = datafolder.dlc_packages(root) - {FM4_CARS}
+    installed = datafolder.dlc_packages(home) - {FM4_CARS}
     if not seen and (installed or cfg["dlc_dir"].strip()):
         where = f"{root / datafolder.DLC_DIR / '00000002'}"
         out.append(f"No DLC in the game's folder ({where})" +
@@ -404,7 +444,7 @@ def build_plan(cfg: Config, game: GameInstall, write=True, refresh_xenia=False, 
 
 def texture_pack_folder(cfg: Config) -> Path:
     """Texture packs and dumps (#384): <data folder>/textures, also with a Xenia save (whose user
-    data root is a copy elsewhere); Settings > Display > Open textures folder opens it."""
+    data root is a copy elsewhere); Settings > Graphics > Open textures folder opens it."""
     return cfg.data_home() / "textures"
 
 
@@ -527,10 +567,13 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     home = cfg.data_home()
     data = cfg.game_files()
     toml_path = game.dir / "forza.toml"
+    # (cfg.d["settings"] is this start's copy, build_plan: launcher.json keeps the player's choice)
+    from . import regpu
+    regpu_note = regpu.fall_back(cfg.d["settings"], game.dir)
     toml_text = write_toml(cfg, toml_path) if write else render_toml(cfg)
 
     args = [f"--game_data_root={data}"]
-    notes = []
+    notes = [regpu_note] if regpu_note else []
     env, unset = {}, []
     env["FORZA_GRAPHICS_SETTINGS"] = str(home / ingame.FILENAME)
     from . import data_out
@@ -631,8 +674,32 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     # refuses one given twice.
     from . import mods, texture_packs
     named = {a[2:].split("=", 1)[0] for a in extra if a.startswith("--")}
+    if write:
+        # an FM4 cars import made before #776: its cars without their sound bank, once
+        from . import fm4cars
+        note = fm4cars.repair_sound(cfg, log)
+        if note:
+            notes.append(note)
+        # one made before #840: some cars with a traffic car's engine tuning, once
+        note = fm4cars.tuning_notice(cfg, log)
+        if note:
+            notes.append(note)
+        # one made before #931: the cars' collision hulls mirrored front to back, once
+        note = fm4cars.hull_notice(cfg, log)
+        if note:
+            notes.append(note)
     args += mods.launch_args(cfg, named)
+    from . import loading_tips  # ReImagined loading-screen tips (Settings > Gameplay), first in the order
+    loading_tips.launch_args(cfg, args, write, log)
+    from . import upload_site  # the photo and movie upload texts name forza.dyotson.dev when Play goes online (#875)
+    upload_site.launch_args(cfg, args, write, log)
     args += texture_packs.launch_args(cfg, named)  # the packs turned on, in order (#384)
+    # An imported FM4 circuit chosen on the Play page (#648, experimental): its game folder, mods
+    # and switches, offline. Colorado (the default) changes nothing here.
+    from . import fm4tracks
+    track = fm4tracks.configure(cfg, env, args, unset, notes, write)
+    if track is not None:
+        server_argv = None
     args += extra
     env.update(parse_env(cfg.advanced.get("extra_env", "")))
 
@@ -653,7 +720,7 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
         save_profile = saves.profile_for(cfg, root=root)
     return LaunchPlan(game, game.dir, [str(game.exe)] + args, env, unset, toml_path,
                       toml_text, server_argv, notes, home, dlss_status_file, dict(cfg.d['haptics']),
-                      save_profile=save_profile)
+                      save_profile=save_profile, fm4_track=track["key"] if track else "")
 
 
 def log_path_of(plan: "LaunchPlan"):
@@ -666,6 +733,77 @@ def log_path_of(plan: "LaunchPlan"):
             log = Path(args[i + 1])
             return log if log.is_absolute() else plan.cwd / log
     return None
+
+
+def rolled_log_path(log: Path) -> Path:
+    """Where the game moves its log when it reaches its size limit (the SDK's log_file_max_mb,
+    50 MB): forza.log rolls over to forza.1.log and a new forza.log starts; one roll is kept."""
+    return log.with_name(f"{log.stem}.1{log.suffix}")
+
+
+def previous_log_path(log: Path) -> Path:
+    """The last session's log, kept while the next session writes forza.log (#609)."""
+    return log.with_name(f"{log.stem}.previous{log.suffix}")
+
+
+def rotate_log(log, note=print) -> bool:
+    """Before the game starts: one session per file (#609). forza.log becomes forza.previous.log
+    and its roll forza.1.log forza.previous.1.log, replacing the copies of the session before, so
+    the new session starts an empty forza.log. On Windows a log that an older game still has open
+    cannot be moved: it stays, the new session appends to it as before, and `note` says so.
+    True when there is no old log in the way."""
+    if log is None:
+        return True
+    log = Path(log)
+    previous, roll = previous_log_path(log), rolled_log_path(log)
+    previous_roll = rolled_log_path(previous)
+    if not log.exists():
+        return True
+    try:
+        os.replace(log, previous)
+    except OSError as exc:
+        note(f"Kept {log.name} ({exc.strerror or exc}): another game may still be writing it; "
+             f"this session is added to its end.")
+        return False
+    try:
+        if roll.exists():
+            os.replace(roll, previous_roll)
+        elif previous_roll.exists():
+            previous_roll.unlink()  # from an older session: it does not belong to the new copy
+    except OSError as exc:
+        note(f"Could not move {roll.name} aside: {exc.strerror or exc}")
+    return True
+
+
+def _file_signature(path):
+    try:
+        st = path.stat() if path is not None else None
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) if st else None
+    except OSError:
+        return None
+
+
+def _roll_signature(plan):
+    log = log_path_of(plan)
+    return _file_signature(rolled_log_path(log)) if log is not None else None
+
+
+def session_roll(plan):
+    """This session's forza.1.log (it reached the size limit) or None: one left by an older session
+    is not this one's."""
+    log = log_path_of(plan)
+    if log is None:
+        return None
+    now = _roll_signature(plan)
+    return rolled_log_path(log) if now is not None and now != getattr(plan, "roll_before_start", None) else None
+
+
+def prepare_log(plan, note=print):
+    """Before a game process starts: move the last session's log aside, then remember what is left
+    (log_is_current, session_roll)."""
+    rotate_log(log_path_of(plan), note)
+    plan.log_before_start = log_signature(plan)
+    plan.roll_before_start = _roll_signature(plan)
 
 
 # Log lines at error level that the game writes in normal play (missing sound banks, audio frames the
@@ -696,12 +834,7 @@ def _log_tail(plan: "LaunchPlan", lines=200):
 
 
 def log_signature(plan):
-    log = log_path_of(plan)
-    try:
-        st = log.stat() if log is not None else None
-        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) if st else None
-    except OSError:
-        return None
+    return _file_signature(log_path_of(plan))
 
 
 def log_is_current(plan):
@@ -953,7 +1086,7 @@ class Session:
     def _start_game(self, extra):
         plan = self.plan
         self._acquire_save_lease()
-        plan.log_before_start = log_signature(plan)
+        prepare_log(plan, lambda text: (self.log(text), paths.log_error(text)))
         from .shader_warmup import Monitor
         self.shader_warmup = Monitor(log_path_of(plan))
         env = cleanenv.clean_environment()

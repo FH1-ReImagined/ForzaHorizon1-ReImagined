@@ -167,7 +167,8 @@ class UpdateUITests(unittest.TestCase):
     def test_flatpak_download_has_manual_instructions_without_host_execution(self):
         import shlex
         from forza_launcher import paths, updater
-        from forza_launcher.ui.updates import QDesktopServices, QStandardPaths
+        from forza_launcher.browser import QDesktopServices
+        from forza_launcher.ui.updates import QStandardPaths
         downloads = Path(self.temp.name) / "Player's Downloads"
         asset = updater.Asset("ForzaHorizon1-ReImagined-x86_64.flatpak", "https://example.test", "0" * 64, 6)
         dest = downloads / "ForzaHorizon1-ReImagined" / self.release.tag / asset.name
@@ -200,7 +201,11 @@ class UpdateUITests(unittest.TestCase):
 
     def test_flatpak_download_failure_never_offers_installation(self):
         from forza_launcher import paths, updater
+        from forza_launcher import game
+        # game_version asks git for the build when a game is built in this checkout (a developer's PC,
+        # not CI): keep that call out of the subprocess.run this test watches.
         with patch.object(paths, "IN_FLATPAK", True), \
+                patch.object(game, "game_version", return_value="unknown build"), \
                 patch.object(updater, "download", side_effect=updater.UpdateError("Integrity check failed")), \
                 patch("subprocess.run") as run:
             self.card._checked(self.release)
@@ -243,7 +248,7 @@ class UpdateUITests(unittest.TestCase):
 
     def test_source_checkout_opens_download_without_replacing_code(self):
         from forza_launcher import paths, linux_update
-        from forza_launcher.ui.updates import QDesktopServices
+        from forza_launcher.browser import QDesktopServices
         self.card.downloaded = Path(self.temp.name) / self.asset.name
         with patch("forza_launcher.ui.updates.sys.platform", "linux"), \
                 patch.object(paths, "FROZEN", False), \
@@ -263,6 +268,21 @@ class UpdateUITests(unittest.TestCase):
                 patch("subprocess.Popen") as spawn:
             self.card.install()
             spawn.assert_called_once_with([str(self.card.downloaded), "/DIR=" + str(Path("C:/Custom/Launcher"))])
+
+    def test_setup_downloads_are_cleaned_at_start_and_exit(self):
+        # #865: the Setup the installer ran is removed by the launcher it installed; the second
+        # pass at exit catches a Setup that was still open when the launcher started.
+        from forza_launcher import updater
+        from forza_launcher.ui.window import MainWindow
+        with patch.object(updater, "cleanup_downloads") as cleanup:
+            win = MainWindow(self.win.cfg)
+            cleanup.assert_called_once_with()
+            win.close()
+            self.assertEqual(cleanup.call_count, 2)
+        with patch.object(updater, "cleanup_downloads", side_effect=RuntimeError("boom")), \
+                patch("forza_launcher.paths.log_error") as log:
+            self.win.cleanup_update_downloads()
+            log.assert_called_once()
 
 
 if __name__ == "__main__":

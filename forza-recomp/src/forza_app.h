@@ -6,11 +6,14 @@
 
 #include "debug/frame_stats.h"
 #include "debug/stall_watch.h"
+#include "hooks/fm4_track_mount.h"
+#include "hooks/wide_world.h"
 #include "kernel/live.h"
 #include "platform/achievement_toast.h"
 #include "platform/discord_presence.h"
 #include "platform/data_out.h"
 #include "platform/cursor_idle.h"
+#include "platform/auto_pause.h"
 #include "platform/hud_overlay.h"
 #include "platform/resume.h"
 #include "platform/native_quit.h"
@@ -117,6 +120,7 @@ class ForzaApp : public rex::ReXApp {
     });
     forza::InstallFriendsKey();
     cursor_idle_ = std::make_unique<forza::CursorIdle>(window(), drawer);
+    auto_pause_ = std::make_unique<forza::auto_pause::WindowObserver>(window());
   }
 
   void OnPostSetup() override { forza::InstallVulkanHooks(runtime()->graphics_system()); }
@@ -135,6 +139,7 @@ class ForzaApp : public rex::ReXApp {
 
   void OnShutdown() override {
     forza::data_out::Stop();
+    auto_pause_.reset();
     forza::xr::Shutdown();
     if(quit_lifetime_)quit_lifetime_->store(false);
     forza::native_quit::InstallHost({});
@@ -153,6 +158,9 @@ class ForzaApp : public rex::ReXApp {
   // loads forever is closed this way, #76).
   bool OnWindowCloseRequested() override {
     forza::data_out::Stop();
+    // Detach, do not destroy: the window is still notifying a snapshot of its listeners
+    // and would call the destroyed observer next (#598).
+    if (auto_pause_) auto_pause_->Detach();
     forza::native_quit::Cancel();
     // The SDK terminates guest threads immediately after accepting this request.
     // A retained XThread handle does not keep its guest stack alive.
@@ -215,6 +223,11 @@ class ForzaApp : public rex::ReXApp {
       rex::cvar::SetFlagByName("texture_pack_root", (user_data_root() / "textures").string());
     }
     auto* vfs = runtime()->file_system();
+    // An imported FM4 circuit (#648, experimental: the fm4_track_dir setting), mounted before the
+    // mods so their loose-file checks see its files.
+    forza::fm4_mount::Install(vfs);
+    // A world past 8,192 m (src/hooks/wide_world.cpp): after the mounted world's defaults.
+    forza::wide_world::Configure();
     // Before the game opens its first archive.
     forza::InstallMods(vfs, user_data_root(), cache_root());
     const std::filesystem::path host = cache_root() / "cache";
@@ -268,6 +281,7 @@ class ForzaApp : public rex::ReXApp {
  private:
   std::shared_ptr<std::atomic_bool> quit_lifetime_;
   std::unique_ptr<forza::CursorIdle> cursor_idle_;
+  std::unique_ptr<forza::auto_pause::WindowObserver> auto_pause_;
   forza::stall::Watchdog stall_watchdog_;
   forza::resume::Watcher resume_watcher_;
   uint64_t achievement_listener_ = 0;

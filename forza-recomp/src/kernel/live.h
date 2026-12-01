@@ -157,6 +157,9 @@ bool LiveIsBlocked(uint64_t xuid);
 bool LiveSendFriend(const std::vector<uint8_t>& body);
 void LiveFriendMessage(const uint8_t* body, size_t size);
 void LiveFriendsTick();
+// A notice about online (the server refused us, net.cpp), shown over the game as the
+// friends notices are, when nothing else shows. Any thread.
+void LiveOnlineNotice(const std::string& text);
 
 // The friends screen over the game: F8 (live_friends_key) or holding the left stick press;
 // F9 (live_chat_key) opens it on the Chat tab.
@@ -187,6 +190,10 @@ bool LiveSendChat(const std::vector<uint8_t>& body);
 // the tab: scripted tests (FORZA_AUTOPRESS_FIFO "SAY:<text>" says it in World chat, "SAYC:" in
 // Club chat).
 void LiveChatSay(uint8_t channel, const std::string& text);
+// Sends a server command in World chat ("/event 4": the Co-op Festival's start from an event's
+// map card, hooks/coop_map_event.cpp), not shown in the Chat tab: the server answers with
+// notices. False when the game is not signed in to a Forza Live server with chat.
+bool LiveChatCommand(const std::string& text);
 void LiveChatMessage(const uint8_t* body, size_t size);
 // The ids of the sessions we host or joined (live_xmsg.cpp): the "session" chat channel
 // reaches the players in one of them.

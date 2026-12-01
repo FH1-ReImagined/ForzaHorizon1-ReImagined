@@ -33,16 +33,97 @@ copies, and imports selected FH1 package designs into an existing local profile 
 backing up its catalog. Apply the imported design to a matching car in-game. See
 [UGC preservation](ugc-preservation.md) for the workflow and recovery findings.
 
-Discord status sharing is available under **Settings > Online > Discord** (off by
+**Website account (website #4):** Online > Online > Website account, shown with the public
+server only, links the game to an optional account on forza.dyotson.dev (Discord, GitHub or an
+emailed code), the second factor the website's player features need. **Sign in or create an
+account** signs `POST https://forza.dyotson.dev/api/game/link/start` with the game's key (`live_auth.py`,
+the `signing_seed` of `live_identity.txt`; the address is built in, never the server setting, and
+no friends key or key made from it is sent) and shows the answer's `account.html#link=<token>` in
+the launcher's own window (`ui/web_view.py`, a Qt WebEngine view; see "Website sign-in window"
+below): the player signs in there, or makes their account by signing in the first time, with
+Discord, GitHub or an emailed code, and clicks the page's Link. **Use my browser instead**, a
+launcher without Qt WebEngine, `FORZA_NO_WEB_VIEW=1` or a window whose page process stops open the
+same address in the browser instead (`QDesktopServices.openUrl`, the OpenURI portal on Flatpak).
+An 8-character code for another device (`forza.dyotson.dev/account.html`) is always shown. It
+polls the request every 3 seconds in a `ui/workers.Task` thread. Once the browser's account claims it, the launcher asks "Link this game
+to website account K7Q2-XM4P (Discord, created 2 Nov 2026)?": **Link** confirms that account by
+its id, **Not me** (or closing the dialog) declines it. After a link the card shows the account
+and offers **Unlink** and **Sign out everywhere** (every browser of the linked account), which
+work even if someone else took over the web account. The launcher remembers that it made a link
+(`web_account.linked` in `launcher.json`) and only then asks the service for the link's state,
+once a session when the card is shown. The calls are in `web_account.py` (HTTPS through
+`fetch.urlopen`, the operating system's certificates on Windows), the card and the dialog in
+`ui/web_account.py`; `test_web_account.py` runs them against a fake service that checks every
+signature. The service is forza-live's `accounts/` (its README has the API and the rules).
+
+**Website sign-in window (`ui/web_view.py`).** The dialog shows the page in a Qt WebEngine view
+with a read-only address line, Back and Reload, and the launcher's status and its Link / Not me
+under it. There are still two approvals: the page's Link (the account claims the request) and the
+launcher's Link (the key confirms the account id it was shown). The page cannot skip its click in
+the launcher: anything it could check to know it runs there, an attacker could send along with
+their own token. The view:
+- main frame: only the site's origin and `https://discord.com` and `https://github.com` (the
+  providers' sign-in, `web_view.decide`). A link on the site to Discord or GitHub, every other
+  address and every new window (`target=_blank`, `window.open`) open in the browser; `file:`,
+  `data:` and plain `http` are refused. Frames (the providers' captchas) may be any `https` page;
+- no scripts, no QWebChannel and no cookie access from the launcher; certificate errors are
+  rejected; downloads are cancelled; every page permission is denied; the menu has only editing
+  and Back/Forward/Reload. Passkeys and security keys get the account choice, the PIN and "Touch
+  your security key";
+- its own persistent profile in `<data folder>/web-account` (cookies, site storage, cache), shared
+  with nothing. The website's sign-in stays there like in a browser. **Sign out of the website in
+  the launcher** on the card deletes the folder (if a file is still open, a `web-account.forget`
+  marker deletes it at the next open);
+- an emailed code is typed into the view: the mail's link opens the browser, where the code does
+  not work (it belongs to the browser that asked for it).
+Qt WebEngine is imported only when the window opens (`AA_ShareOpenGLContexts` is set before the
+`QApplication`), the page and then the profile are deleted when the dialog closes so its processes
+end, and the packages carry `PySide6_WebEngine` (`launcher/requirements-build.txt`): the spec keeps
+only the en-US locale and drops the devtools and `.debug.pak` files, PyInstaller's hook adds
+QtWebEngineProcess and the NSS modules, and the Flatpak builds MIT krb5 (the pip Qt6Network needs
+`libgssapi_krb5.so.2`, which the runtime lacks) and runs `flatpak/trim_pyside6.py`, which deletes
+the 217 MB of Addons and WebEngine the launcher never loads. Measured on Linux (2026-11-11): the
+PyInstaller folder grows from 216 to 454 MB, 87 to 191 MB gzipped. On NVIDIA with Wayland a
+blank view is a known Qt WebEngine problem: `QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu` or **Use my
+browser instead**.
+
+**The sign-in window on Linux (#852).** Chromium's GPU code runs inside the launcher's own process,
+and where the system's EGL and Vulkan cannot start it aborts the whole launcher ("GLOzone not found
+for unknown", then `Aborted (core dumped)`). Up to v0.3.4 the .tar.gz carried Ubuntu 22.04's
+`libstdc++.so.6` (`GLIBCXX_3.4.30`) in `_internal`; newer Mesa (Arch, CachyOS, Fedora 44: Mesa 26)
+needs `GLIBCXX_3.4.32` or newer through `libSPIRV-Tools.so`, so EGL, the Vulkan drivers and VA-API
+failed to load and **Sign in or create an account** closed the launcher. Two changes:
+- `launcher/forza-launcher.spec` leaves `libstdc++.so.6`, `libgcc_s.so.1` and `libgbm.so.1` out of
+  the Linux build, so the system's own are used (22.04's `libgbm` also looks for the drivers in
+  Debian's folder only, and failed on Fedora). The bundle needs `GLIBCXX_3.4.29` and `GCC_4.0.0` at
+  most (`objdump -p` over `_internal`), which Ubuntu 22.04 has; the 0.3.4 bundle without the three
+  files was checked in an `ubuntu:22.04` container (the window, and a Qt WebEngine page drawn with
+  and without the GPU). The release job fails if one of them is bundled again. A system without
+  `libgbm.so.1` gets no Qt WebEngine, and the dialog opens the browser. The Flatpak is not
+  affected: it uses the runtime's libraries.
+- the first window of a session is tried in a launcher process of its own first (`web_view.start_mode`,
+  `forza-launcher --web-view-probe`): one off-the-record view, never on screen, must draw a red
+  page within 15 seconds (the launcher waits 20). If it fails, it is tried again with `QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu`
+  and `QT_QUICK_BACKEND=software` (with `--disable-gpu` alone the view stays black), and the launcher's
+  window then starts that way. If that fails too, the dialog opens the player's browser as with **Use
+  my browser instead**. Each failed try goes to `launcher.log` ("website account window check", with
+  the end of its output). The check takes about 1.5 seconds and runs once a session, on Linux only.
+  Tests: `launcher/test_web_account.py` (`StartCheck`, with fake probes; `RealWindow` runs the real one).
+
+Troubleshooting, Linux: on a .tar.gz from v0.3.4 or older whose sign-in window closes the launcher,
+rename `_internal/libstdc++.so.6` to `libstdc++.so.6.bak` in the extracted folder. On any version,
+`FORZA_NO_WEB_VIEW=1` skips the window and uses the browser.
+
+Discord status sharing is available under **Online > Online > Discord** (off by
 default). See [Discord Rich Presence](discord.md) for the one-time public application
 ID setup, supported activities, privacy and local IPC tests.
 
-**HDR output (#33):** Settings > Display > HDR provides the Vulkan scRGB toggle,
+**HDR output (#33):** Settings > Graphics > HDR provides the Vulkan scRGB toggle,
 paper white, display peak, highlight strength, source gamma, comparison and
 calibration controls. It defaults off and falls back to SDR on unsupported
 surfaces. See [HDR setup, Windows online steps and validation](hdr.md).
 
-**Texture packs (#384):** Settings > Display > Texture packs has **Dump textures**
+**Texture packs (#384):** Settings > Graphics > Texture packs has **Dump textures**
 (`texture_dump`), **Use texture packs** (`texture_replace`, Vulkan only), **Open textures
 folder** (`textures` in the data folder, passed to the game as `texture_pack_root` while
 either option is on) and **Texture packs page…** (below). Both default off. See
@@ -92,6 +173,35 @@ machine from their own copy:
    verify the contents or authenticity of a recognized package. Installation also emits the
    warning through its log callback. `launcher/test_dlc_warnings.py` covers recognition,
    synthetic STFS/extracted-folder installs, and the offscreen Setup UI on Windows and Linux.
+   A package with offer 1975 (`Media/1975.puboffer`, in an STFS file's file list or an extracted
+   folder) is the fan-made "Forza Horizon - Unicorn cars unlock (by Madmatoster)" pack: the
+   warning names it first and says that with it the first Single Player load never finishes
+   (#66, #76, #115, #771; [dlc.md](dlc.md)), that it is not one of the game's DLC, and where the
+   save editor adds the unicorn cars without it. The install is not refused.
+   The DLC that is already installed (the data folder's `0000000000000000/4D5309C9/00000002`,
+   where the game finds it) is read too, with the same name table
+   (`launcher/forza_launcher/fan_dlc.py`); the packages the launcher makes itself (Import FM4
+   cars, offer 64800) are left out. Setup's DLC card lists installed packages that are not the
+   game's in amber. When the offer 1975 pack is installed, an amber notice on the DLC card and on
+   Play says the same plain sentence, with **Move the pack out**: it renames the package folder
+   and its header into `DLC moved out/00000002` and `DLC moved out/Headers/00000002` next to the
+   installed DLC (`DLC moved out (2)`, `(3)`... when a package of that name is there already;
+   nothing is overwritten or deleted), and says where it went. Moving the folder back restores it;
+   so does picking that folder in Setup's DLC field and pressing **Install DLC** when the package
+   folder has a hex name (the installer names a folder after the file it came from, and Install
+   DLC skips other names, so the message only offers it then). When a Xenia save's
+   `xenia-<XUID>/0000000000000000` is a copy of the installed DLC (it could not be linked), the
+   package is moved out of that copy first, the same way; and `datafolder.carry_dlc` (the Xenia
+   copy and, on Windows, `Documents\forza` copied into the launcher's folder) leaves out a
+   package that sits in a `DLC moved out` folder, so the next Play does not bring it back. If a
+   rename fails, what moved is put back, the folders made for it are removed when empty, and a
+   dialog says nothing was moved (for an installed DLC folder that is a link to another drive it
+   says to move it by hand). Not while the game runs or while a Setup task (Install DLC, a build,
+   a data folder move) is changing the data folder. Play's DLC status row turns amber too.
+   `launcher/test_fan_dlc.py` covers detection (official only, the pack, the launcher's own
+   package, an empty or missing folder, an unreadable header, offer names read as the game's log
+   reads them), the move (moved out and installed back, a name clash, failed renames, another
+   drive, a header in another case, a Xenia copy), `carry_dlc` leaving it out, and both notices.
    With a TU4 package the build runs `tools/apply_title_update.py BASE_XEX TU_PACKAGE
    <data>/build/tu/default.xex` (patched `default.xex`, both facade DLLs and `media.zip`, about
    2 s), copies `forza_manifest_tu4.toml` with its three `file_path`s and `game_root` pointed at
@@ -117,9 +227,10 @@ machine from their own copy:
    gone), a launcher, list or GPU plugin update, or a graphics setting that selects other pipeline
    stores (split scene/HUD rendering, output size, render scale, render target path, API). Every later
    start also warms the listed pipelines. The step refuses to start the game while the Build step says "Rebuild needed" or "Not built" (a game built by an older launcher does not know `--shader_prebuild_only`): it shows "Rebuild first" and asks for Setup > Build. Before it builds, the step also fetches the server's list (below) and merges it with the shipped one; offline or on any failure it uses the shipped list alone. [Shader prebuild](shader_prebuild.md).
-   **Share shader list (#276, Settings > Online, on by default):** after a game session the launcher uploads the pipeline descriptions of your own pipeline cache that it has not sent before to the server you play on: shader hashes and render settings, plus how to rebuild each shader from game files (no shader code, no game data, nothing personal). The server publishes entries that at least 3 different players reported. Only the public server and your own server are used, never offline or "This PC"; the upload runs in the background with short timeouts, failures only go to the launcher log, and the launcher keeps a record of what was sent (`shader_share.json` in the data folder). The setting is launcher-only and is not written to `forza.toml`.
+   **Share shader list (#276, Online > Online, on by default):** after a game session the launcher uploads the pipeline descriptions of your own pipeline cache that it has not sent before to the server you play on: shader hashes and render settings, plus how to rebuild each shader from game files (no shader code, no game data, nothing personal). The server publishes entries that at least 3 different players reported. Only the public server and your own server are used, never offline or "This PC"; the upload runs in the background with short timeouts, failures only go to the launcher log, and the launcher keeps a record of what was sent (`shader_share.json` in the data folder). The setting is launcher-only and is not written to `forza.toml`.
    **Co-op campaign results (#309):** after a game session the launcher asks the server you play on (the public one or your own, never offline or "This PC") for your results of the Co-op Festival events you raced, as the world's host or as a guest (a guest's place counts when the host's game saw the same place), and applies each to the save of the session it was earned in (the launcher keeps which save each session used; another save's results wait for that save's next session, and a game started outside the launcher gets none), when that save has the event unlocked and the result beats its place for the event: the event's and race's result, the wristband XP of the improvement, the event's prize at that place less the online winnings that race already paid (you get the larger of the two once; no prize when that amount is not known, for example after races in another save), and the event's own unlock rewards, with a backup ("Before co-op results") and the save editor's checks. The wristband level and the unlocks by XP are left to the game (Race Central and your next race). The Play page lists what was added and each result that waits for an event your career has not unlocked yet (a guest behind the host's wristband): it is added at the first session after you unlock the event. Results it settled are confirmed to the server; results of a game it did not start can never go to a save and are dropped with a note; the others, and failures, wait on the server (30 days, at most 20 a player; results earned as a guest go first, then the oldest) for a later session, and failures only go to the launcher log (`coop_grant.py`, `docs/coop_campaign.md`).
-5. **Play**, **Settings**, log folders, versions. On Play, **Open log folder** opens the game data folder containing `forza.log`; **Open launcher log folder** opens the separate configuration folder containing `launcher.log` (launcher errors and tracebacks). Start failures also show the full launcher log path.
+   **Daily and weekly challenges (forza-live #1, Online > Online, on by default):** the Play page's Challenges card shows the main Forza Live server's three objectives of the day (00:00 to 00:00 UTC) and three of the week (from Monday 00:00 UTC), the same for every player, with your progress and the time left. The server counts progress from the results your game sends it while you play signed in: races won, on the podium or finished (in a class, or against other players), speed traps and zones at a speed (different ones count), 1000 Club medals and Big Shots (server `forza_live/competition/objectives.py`, `docs/website-data.md` there). The main server may also send a weekly credits gift through the game's Message Center for finished challenges (server `--daily-challenges-gifts`); the card then says how many of the week's challenges you finished toward it, or that this week's gift was sent. A community server may run challenges of its own, but the card shows only the main server's. The card asks `GET /challenges/progress` of the main server, signed like the co-op results, two seconds after it shows, then at most every 5 minutes while the launcher is open, and after each game session; only with Server set to Public server and a Forza Live identity on this PC (the game makes it at its first online start). With "My own server" it says challenges count on the main server only, with "This PC" and "Offline" it is hidden, and with the setting off (the "Online features" choice turns it off) it sends nothing and says how to turn it on (`challenges.py`, `ui/challenges_card.py`).
+5. **Play**, **Settings**, log folders, versions. On Play, **Open log folder** opens the game data folder containing `forza.log` (the current or last session; each start moves the one before to `forza.previous.log`, #609); **Open launcher log folder** opens the separate configuration folder containing `launcher.log` (launcher errors and tracebacks). Start failures also show the full launcher log path.
 
 Data lives in the game's user folder (`~/.local/share/forza`; on Windows `%LOCALAPPDATA%\ForzaReImagined`, or
 `Documents\forza` for an install that already lives there; changeable under Setup > "Where the game is built", see "Round 5"): `game/` (extracted files), `toolchain/`, `downloads/`,
@@ -131,10 +242,13 @@ The launcher's own config is `~/.config/forza-reimagined/launcher.json`
 
 Use the search field above the Settings categories, or press **Ctrl+F** while in
 Settings. Search matches setting names, help text, option names and configuration
-keys across every category, including the launcher's server, profile and advanced
-options. Select a result or press Enter to open its category and focus the existing
-control. Results overlay the tabs without shifting the page. Down moves into the
-results; Escape clears the search, and clicking outside dismisses the dropdown.
+keys across every category, including the launcher's profile and advanced options, the
+Online settings (shown as **Online** in the results; they open Online > Online) and the Servers
+list and address field (they open Online > Servers). Select a result or press Enter to open its
+category and focus the existing control; a folded card (Racing wheel, Shifter and clutch, Keyboard bindings) or a card's
+**More options** that holds the result opens first. Results overlay the tabs without
+shifting the page. Down moves into the results; Escape clears the search, and clicking
+outside dismisses the dropdown.
 
 Searching does not change configuration. Disabled settings remain disabled with
 their existing explanations, and unsupported graphics options stay hidden. Search
@@ -149,8 +263,13 @@ and driver details are also collected from the first 32 KiB. Collection runs in 
 background; Play waits until collection finishes so another launch cannot replace
 the log being read. Navigation remains available. Normal closes, launcher Stop and
 successful game relaunches do not offer a crash report.
-If startup fails before writing a new log, the previous run's log is excluded from
-both crash classification and the report.
+Before each start (Play and the shader prebuild) the launcher moves `forza.log` to
+`forza.previous.log` and its 50 MB roll `forza.1.log` to `forza.previous.1.log`, replacing the
+older copies (#609), so the report reads this session only; it reads the start of the session
+from `forza.1.log` when the session rolled over. On Windows a `forza.log` that an older game
+still has open stays, `launcher.log` notes it, and the new session is added to its end. If
+startup fails before writing a new log, the previous run's log is excluded from both crash
+classification and the report. The report ends with which files to attach.
 
 Known folders, profile IDs, custom server addresses and common secret fields are
 removed on a best-effort basis. Arbitrary environment variables, command lines,
@@ -171,7 +290,7 @@ remain editable for review before the player chooses to copy, save or open a dra
 
 ## Photo gallery
 
-Open **Photo gallery** in the launcher sidebar to browse locally saved photo-mode
+Open **Library > Photos** in the launcher sidebar to browse locally saved photo-mode
 pictures. The page uses the data folder and profile selected under Settings,
 including the launcher's local copy of an imported Xenia profile. It does not
 copy or modify the original Xenia save. A profile without photos shows instructions
@@ -212,27 +331,70 @@ before saving one).
 
 ## Launcher interface
 
+The sidebar has seven sections and **About** at its foot. A section of several pages shows
+them as tabs under its title; the section button returns to the page shown last.
+
+| Section | Pages (tabs) | What is there |
+| --- | --- | --- |
+| **Play** | | The banner, one big **Play** (with **Play in VR** when a VR app is found, and **Stop**), the game's messages, and four status rows: Game files, Game, DLC, Online. **Open log folder**, **Open launcher log folder**, Challenges and **Installation details** follow. |
+| **Library** | Photos, Designs & vinyls, Saves | What the game saved: photo-mode pictures, designs and vinyl groups, save backups and the profile editor. |
+| **Mods** | Mods, Texture packs, Radio | What changes the game's files or adds to them: mods and the FM4 cars, texture packs (HD pack, decal pack, compression), the custom radio stations. |
+| **Online** | Online, Servers | **Online**: the server Play uses (changed in Servers) and every online option: Website account, Forza Live (Sign in to Xbox LIVE, room, invites, friends and chat keys), Horizon World, Shader prebuild, Co-op campaign, Challenges, Discord. **Servers**: the server list with players and ping, This PC, a server added by address, and Offline. |
+| **Controls** | | The controller guide, bindings and calibration, DualSense and Xbox trigger effects. **Control settings** opens Settings > Controls. |
+| **Settings** | Graphics, Display, Controls, Gameplay, Audio, VR, Profile, Advanced | Every other forza.toml key and the launcher's own options, with search (which finds the Online ones too and opens Online). |
+| **Setup** | Game files, Updates & DLC, Build | Building the game, step by step. |
+| **About** | | The notices, launcher updates, Add to Steam (Linux) and the project links. |
+
+The Online settings were a Settings tab; they are now the first tab of the **Online** section, next
+to Servers. Their keys and schema group ("Online") did not change: the Settings page still builds
+them (`HOSTED` in `ui/settings_page.py`, shown by the window as page 12, `ONLINE_PAGE_ID`), saves
+them and finds them in search, where a result opens Online > Online. The old Server card with four
+radio buttons (Public server, This PC, My own server, Offline) repeated the Servers page: Servers now
+has an **Offline** row as well, and Online > Online shows the server Play uses with a link to
+Servers. Search also finds the Servers list and its address field.
+
+Settings categories, and what moved between them: **Graphics** has the graphics card card,
+Picture (Graphics API, resolution, upscaling, anti-aliasing), NVIDIA DLSS (Windows), AMD FSR 3,
+World detail, HDR and Texture packs, which were the old Display tab's picture sections; **Display** keeps Frame rate,
+Window, Camera and Ultrawide and HUD. **Gameplay** also shows the native pause menu (Menu),
+which was under Advanced. The forza.toml keys, their values in `launcher.json` and their schema
+groups did not change (`ui/settings_page.py`, `TABS` and `TAB_SECTIONS`, maps sections to
+categories; a section no category names stays in its group's category). Racing wheel, Shifter
+and clutch and Keyboard bindings start folded (**Show**) unless they are in use (Racing wheel
+On, a shifter chosen, keyboard and mouse on). Settings few players change, such as the guest
+refresh rate, the input backend, a wheel's raw axis numbers or the event lobby timings, sit
+under **More options** in their card (`MORE_OPTIONS`).
+
 Play keeps the launch action above the readiness checks. **Installation details**
 expands to show game, save and executable paths; normal status rows stay short.
 Setup's **Build log** is collapsed initially, continues recording while hidden,
 and opens automatically on a build failure. Cancelling a build does not force it open.
 
-Setup has top tabs for **Game files**, **Updates & DLC**, and **Build**. Settings
-has top tabs for its eight categories. Each tab switches to a separate page with its
-own scroll position; tabs are not scroll shortcuts. Related settings are grouped
-in padded cards, with space between descriptions and controls. File-location
-controls in Advanced and Profile sit below their descriptions. Setup's **Build
-options** expands to show the parallel-job count and low-priority option. Starting
-a setup task or reporting its failure reveals the corresponding tab.
-Setup checks compiler and build-tool availability in the background, so opening
-it after browsing the gallery does not block navigation while version probes run.
+Each tab switches to a separate page with its own scroll position; tabs are not scroll
+shortcuts. Related settings are grouped in padded cards, with space between descriptions and
+controls. File-location controls in Advanced and Profile sit below their descriptions. Setup's
+**Build options** expands to show the parallel-job count and low-priority option. Starting a
+setup task or reporting its failure reveals the corresponding tab. Setup checks compiler and
+build-tool availability in the background, so opening it after browsing the gallery does not
+block navigation while version probes run.
 
-Display settings explain when DLSS/DLAA, FSR 3, ultrawide or HUD customization
-controls an unavailable option. Buttons, expandable sections and switches have
+Graphics settings explain when DLSS/DLAA, FSR 3, ultrawide or HUD customization
+controls an unavailable option. Buttons, tabs, expandable sections and switches have
 visible keyboard focus. The Controls introduction reflects the existing keyboard
 and mouse support.
 
-Windows uses the existing ReImagined logo for the launcher, installer and game
+**Look (`ui/theme.py`).** The launcher uses the website's look (forza.dyotson.dev,
+`style.css`): an umber window (`#1c140f`, cards `#2a1f17`), sand and cream text
+(`#f4ebdd`, `#f3dfbf`, help text `#c4ae92`), dusty orange (`#e8964f`) and rust (`#d0703f`)
+accents, and the website's orange-to-rust gradient on Play. Headings use Bitter ExtraBold and
+the navigation, tabs and buttons Saira Semi Condensed; body text stays on the system's UI font.
+Both fonts are under the SIL Open Font License and ship in `launcher/forza_launcher/ui/fonts/`
+with their licence texts (from github.com/google/fonts; Bitter is the weight-800 instance of its
+variable font). Every text color passes WCAG AA (4.5:1) on the surface it is drawn on; input,
+switch and check-box edges keep 3:1. The sidebar shows the logo mark (`docs/images/logo-mark.png`,
+the website's); the window icon is `docs/images/logo.png` (Linux) or `forza.ico` (Windows).
+
+Windows uses the ReImagined logo mark for the launcher, installer and game
 executable. The shared `forza-recomp/resources/forza.ico` includes nine sizes from
 16 to 256 pixels. PyInstaller embeds it in the launcher; CMake compiles a Windows
 resource into both base-game and TU4 builds. Existing game executables receive
@@ -254,20 +416,28 @@ Deck's gamepad mode. Connect a controller, release its buttons/stick, and use:
 | Left/right | Change a list, dropdown, number or slider; otherwise move focus |
 | A / cross | Activate the focused button/toggle, or open a dropdown |
 | B / circle | Close a dropdown/dialog; otherwise return to Play |
-| LB/RB / L1/R1 | Previous/next launcher page (wraps) |
+| LB/RB / L1/R1 | Previous/next sidebar section (wraps) |
 
 Play starts focused. An orange outline marks the focused control, skipping page containers
-and descriptive labels. The focused action button carries an A badge; sidebar page tabs
+and descriptive labels. The focused action button carries an A badge; sidebar section buttons
 stay text-only. **Settings > Controls** shows launcher button hints and connected,
 paused, unavailable or disconnected status. When the separate controller-guide
 feature is installed, the same card appears on its **Controls** page alongside
 the diagrams and haptics. Settings resets preserve the status card.
-Shoulders follow the sidebar's visible page order. Left/right switches the Settings
-and Setup category tabs; search results support up/down, A to select and B to dismiss.
+Shoulders follow the sidebar's visible section order (each section opens on its first page).
+Left/right switches a section's page tabs (Library, Mods) and the Settings and Setup category
+tabs; search results support up/down, A to select and B to dismiss.
 Dropdowns use up/down and A to select, B to close.
 File pickers use Qt dialogs so controller focus works there too. Text entry still needs a
 keyboard or the system's on-screen keyboard. Steam Input users should select a gamepad
 layout; a mouse/keyboard layout continues to work through normal Qt input.
+Settings > Advanced > Launcher > **Use the system's file dialogs**
+(`advanced.system_file_dialogs` in `launcher.json`, off by default, #884) opens the system's file
+dialog instead: Windows' own, and on Linux the desktop's where Qt has one for it (where it has
+none, Qt's own stays). A controller cannot move in those. It applies to the next dialog opened.
+The Flatpak keeps the launcher's own whatever the setting says, because the portal's dialog gives
+the sandbox only the file picked and a Games on Demand package needs its `.data` folder
+(`ui/file_dialogs.py`).
 
 Input is ignored while the launcher is inactive or the game is running, and from a device
 that the Controls page is binding or calibrating. Reconnects, returning to the launcher and
@@ -305,14 +475,16 @@ with its MIT license and source revision included in
 `launcher/forza_launcher/ui/controller_art/`. The images and button sprites are
 bundled locally, so the guide works offline.
 
-The **DualSense adaptive triggers** card saves throttle resistance, brake
-resistance and overall intensity. Effects default off. The launcher starts the
+The **DualSense adaptive triggers** card saves throttle strength, brake
+strength and overall intensity. Effects default off. The launcher starts the
 loopback telemetry service only when either haptics option is enabled at game
 launch. If both were off, enabling an effect during play requires a game restart;
 Controls shows a restart hint. Once telemetry is running, effects can be changed
 during play. It requires a rebuilt game with the FH1 telemetry bridge and a DualSense
-or DualSense Edge. This first version uses default-layout LT/RT inputs; RPM,
-tire slip, ABS and surface effects are not mapped yet. Status shows whether the
+or DualSense Edge. It assumes the default layout (LT brake, RT throttle). The
+effects follow the car, not the trigger: the brake stiffens with the deceleration and
+pulses with ABS or a locked wheel, the throttle buzzes on wheelspin and gets a light
+wall at the rev limiter, and both shake on rough ground and in a crash. Status shows whether the
 controller and driving telemetry are ready. See [telemetry.md](telemetry.md) for
 the protocol, hardware limitations and validation.
 
@@ -419,6 +591,12 @@ Installation behavior:
 
 * **Windows:** after downloading, choose **Open installer**, close the launcher and follow
   the installer. Packaged launchers pass their current install directory, including custom locations.
+  The installer is saved as `%APPDATA%\ForzaReImagined\updates\<tag>\ForzaHorizon1-ReImagined-Setup-<version>.exe`.
+  The updated launcher deletes it when it opens (and again when it closes, in case Setup was still
+  open), together with any older Setup it downloaded there, and removes the emptied `<tag>` folder.
+  A Setup for a newer version than the one running is kept, because that update has not been
+  installed yet (it failed, was cancelled or is still running). Nothing else in that folder, and no
+  Setup downloaded by hand, is touched.
 * **Linux archive:** **Update and restart** rechecks the downloaded archive's size and digest,
   extracts it safely into a private sibling of the install folder, and checks the new executable's
   version. A detached helper waits for the current launcher to exit, keeps the old folder as
@@ -435,8 +613,9 @@ Installation behavior:
   command to install it for the current user: `flatpak install --user <bundle>`. Close the
   launcher, run that command in a host terminal, then reopen the launcher. **Open download
   folder** opens the folder through the desktop portal; the command remains visible if that
-  fails. The manifest grants `xdg-download` write access for these bundles, while home and
-  game media remain read-only. It grants no host-command permission, and the launcher never
+  fails. The manifest grants `xdg-download` write access for these bundles, while home
+  remains read-only (removable drives under `/run/media` and `/media` are writable for a game
+  and save folder there, #717). It grants no host-command permission, and the launcher never
   starts the Flatpak installer or restarts the sandbox itself. System installations can be
   managed manually through the host's software tools or terminal.
 
@@ -517,7 +696,8 @@ XP only changes the stored total. An unfamiliar saved wristband value is shown a
 unchanged current value and preserved unless a supported tier is selected.
 The editor authenticates and decrypts `ForzaProfile/ForzaProfile` using the selected
 profile's XUID and key tables read from the player's own `default.xex` in the game-files
-folder. It supports the known disc and TU4 layouts; no game key bytes are bundled or
+folder. It supports the known disc and TU4 layouts, and both a profile the base game wrote and
+a TU4 one (TU4 signs its converted profile with another key); no game key bytes are bundled or
 written to the launcher config. First open may take a few seconds to decode the XEX.
 
 **Back up and apply** verifies the loaded file has not changed, edits only the allowed
@@ -585,7 +765,7 @@ none), except an option that **Extra command-line flags** (**Settings > Advanced
 
 ### Texture packs (#384)
 
-**Texture packs** has the two switches of Settings > Display > Texture packs (the same settings,
+**Texture packs** has the two switches of Settings > Graphics > Texture packs (the same settings,
 through `SettingsPage.apply_external`), the list of packs and **Make HD pack**. The list is the
 Mods page's (`FolderListPage` in `ui/mods_page.py`): the folders in `<data folder>/textures` but
 `dump/` (`texture_packs.py`), ticked to use, **Move up** / **Move down** (a lower pack wins for the
@@ -611,7 +791,37 @@ model's licences with links. Details, the licences and
 the measurements: [texture packs](texture_packs.md). Tests: `launcher/test_texture_packs.py`,
 `launcher/test_hd_pack.py`.
 
+**Make decal pack** (`decal_pack.py`, #659) reads the Paint Shop's decals from the game's own
+`media/Livery.zip` (no dump), names each by the fingerprint the game gives it and upscales them
+with the same upscaler and job (`hd_pack.upscale`) into `textures/decal-pack`, 2x (default) or
+4x, in the same background `Task`. Details: [texture packs](texture_packs.md#make-decal-pack).
+Tests: `launcher/test_decal_pack.py`.
+
 ## Toolchain (pinned in `launcher/forza_launcher/pins.py`, every archive checked by sha256)
+
+A pin can list several addresses of the same file (`pins.urls`): the launcher tries them in order
+and moves to the next one after a connection error, an HTTP error or a download whose SHA-256 is
+not the pinned one; every address is held to the same SHA-256 and ends in the same file name, the
+name it is kept under in `<data folder>/downloads/`. A file already there with the pinned SHA-256
+is used without a download. When no address works, the message names the file, lists each
+address's result, says that it is a download problem and not one of the game files, and gives the
+log folder.
+
+The project keeps its own copy of the pinned files whose licenses allow one, as assets of
+pre-releases of this repository (never the latest release, so the updater and the Discord post
+ignore them), each next to its license text: `toolchain-mirror-1` (CMake, ninja, xwin, the OpenXR
+loader), `llvm-mirror-23.1.3` (the two LLVM archives) and `sdk-base-0.10.0.24` (the SDK). For
+these the publisher's own address is tried first and the copy is the second one, so a file the
+publisher deletes or moves (the SDK nightly in #981) still downloads; the SDK's copy comes first
+only because upstream's file is already gone. A copy is the publisher's unmodified file: it has the
+same name and the same SHA-256 (`launcher/test_fetch_mirrors.py` checks the addresses; no test
+touches the network). Not copied, because their licenses do not clearly allow it or their archives
+carry other parties' files: the Microsoft Visual C++ redistributable (terms allow redistribution
+with an application, not as a stand-alone download), NVIDIA's DLSS runtime and its license
+(NVIDIA RTX SDKs license section 4b: no distribution of the SDK except incorporated in an
+application), and the Real-ESRGAN archives (demo video and images, and a Microsoft OpenMP DLL, are
+inside the zips). To add a file to a mirror release, upload it with its license text, then add the
+second address in `pins.py` (`_with_copy`).
 
 * Linux: the system `clang` (>= 21; the project is tested with 23), `cmake` (>= 3.25) and
   `ninja` are used when present, else official LLVM 23.1.3, CMake 4.4.4 and ninja 1.13.2 are
@@ -619,9 +829,13 @@ the measurements: [texture packs](texture_packs.md). Tests: `launcher/test_textu
   tools are unpacked, 0.8 GB, and the archive is deleted afterwards). The C++ standard library headers
   must come from the system (`g++`/`libstdc++` dev package: Debian `build-essential`, Fedora
   `gcc-c++`); the launcher tests a C++23 compile and says so if that fails.
-* The SDK: the pinned ReXGlue nightly (`nightly-20261002-bd833a2a`, downloaded from the SDK's
-  release) plus ReIGlue's plugin, runtime and codegen tool (the project's fork, built at its pinned commit) from
+* The SDK: the pinned ReXGlue nightly (`nightly-20261002-bd833a2a`; upstream deleted that release,
+  so the launcher downloads the same file from this repository's release `sdk-base-0.10.0.24`, with
+  upstream's address as the second, #981) plus ReIGlue's plugin, runtime and codegen tool (the project's fork, built at its pinned commit) from
   `sdk-overlay/rexglue-overlay-<os>-amd64.tar.gz`, which CI builds and the installer carries.
+  ReIGlue's own FFmpeg submodule (the XMA decoder) is cloned from this organisation's fork,
+  FH1-ReImagined/FFmpeg, not from the personal repository it started as (#985); `tools/build_rexglue_sdk.sh`
+  runs `git submodule sync` first, so a source clone made earlier moves to the new address too.
   Redistribution: the SDK is BSD-3-Clause (copyright Tom Clay, portions Xenia); the binary
   form must reproduce the notice, which `licenses/rexglue-sdk.txt` in every package does.
   The project's own license is GPL-3.0-or-later (`licenses/ForzaHorizon1-ReImagined.txt`), with the
@@ -633,7 +847,11 @@ the measurements: [texture packs](texture_packs.md). Tests: `launcher/test_textu
   way. The MSVC CRT and Windows SDK come from an installed Visual Studio 2022 (17.3+) / Build Tools
   (`vswhere`, `vcvars64.bat`; older ones are skipped, see "Round 5") if there is one, else **xwin** on the player's machine after the
   player ticks "I accept Microsoft's license" (the launcher links the license; nothing of
-  Microsoft's is redistributed). The toolchain file is `tools/cmake/windows-native-clang-cl.cmake`.
+  Microsoft's is redistributed). xwin splats with `--use-winsysroot-style --disable-symlinks`
+  (`VC/Tools/MSVC/<crt>`, `Windows Kits/10/Include/<sdk>`), which makes no link: the plain layout
+  always links `sdk/include/<sdk>` to its parent, which needs Developer Mode or an elevated launcher
+  (os error 1314, #739). A plain splat from 0.2.8 or older is still used when it has both versioned
+  links. The toolchain file is `tools/cmake/windows-native-clang-cl.cmake`.
   The Windows overlay is the whole SDK prefix (the SDK's prebuilt Windows plugin has no
   Vulkan backend), built by CI.
   **MSYS2 and Cygwin tools are never used (#100).** devkitPro and similar put an MSYS2 `usr\bin` on PATH; its
@@ -673,6 +891,8 @@ the GPU queries, `git rev-parse` and the archive update helper all use it, and `
 not affect what is loaded). Tests: `launcher/test_cleanenv.py` (frozen environments with the original set, unset and
 empty, every launch path). `tools/prerelease.sh --only launcher` also runs `git` and a fake game under a library
 path of broken `libz`/`libpcre2`/`libstdc++` and fails if either inherits it.
+Since #852 the Linux .tar.gz no longer carries `libstdc++.so.6` or `libgcc_s.so.1` at all (see "The
+sign-in window on Linux"), but the other libraries in `_internal` still make this necessary.
 
 ### When the game ends (#98)
 
@@ -709,6 +929,11 @@ generated `forza.toml` and command line). Keys that hold their default are not w
 Display > Picture > **Cockpit gauges always lit** (`cockpit_gauges_lit`, off by default, #183)
 keeps the instrument backlight of your own car on by day too; the headlights and other cars
 stay as the game draws them ([how](rendering.md#cockpit-gauges-lit-by-day-183)).
+Audio > Car sounds > **Engine** and **Turbo and supercharger** (`car_engine_volume`,
+`car_turbo_volume`, 0 to 200 %, 100 by default, #730) scale the game's own level of those
+sound buses for every car: the engine voices, and the turbo spool, blow-off valve and
+supercharger whine. Tyres, wind, transmission and the rest keep the game's mix
+([how](playing.md#car-sound-levels-730)).
 Audio > Radio > **Station changes** (`radio_station_switch`, Game by default, #401): Fast
 uses a 0.15 s repeat guard and 0.25 s station fades; Instant uses a 0.075 s guard and
 0.04 s fades. Both retarget to the newest accepted request and work with stock and custom
@@ -724,6 +949,43 @@ loading/finish fades retain their behavior
 Gameplay > CPU drivers > **Rubber banding** (`ai_rubber_banding`, Game by default, #433): Off
 races every CPU driver at its own skill wherever you are, in single-player races and free roam;
 online races keep the game's AI ([playing.md](playing.md#running-the-game)).
+Gameplay > Map > **Fast Travel Anywhere** (`fast_travel_anywhere`, on by default, #424, Title
+Update 4): fast travel from the map to any road for free, as the unlock once bought with Tokens
+did. No Tokens are given and the other Token offers stay; off brings the game's offer back
+([playing.md](playing.md#running-the-game)).
+Gameplay > Map > **Lap guide on circuits** (`fm4_track_guide`, off by default, #877): on an
+imported Forza Motorsport 4 circuit the game's GPS leads round the lap, its green route kept
+about 1.5 km ahead of the car on the minimap and the map. While it is on the map has no Set
+Route on a circuit; Colorado is not changed. Restart after changing it
+([fm4-tracks.md](fm4-tracks.md#a-route-to-follow-optional)).
+Gameplay > Loading screens > **ReImagined loading tips** (`reimagined_loading_tips`, on by default):
+the loading screens' tips are about ReImagined (photos, tuning, texture packs, the radio, co-op)
+in place of the original game's, which point to services and offers that are gone. The text is
+one data file, `launcher/forza_launcher/data/loading_tips.json` (a list of tips, each a title of at
+most 19 characters and a text of at most 194, English in every language for now). A start builds
+the hidden mod `mods/.reimagined-tips`: each language's `stringtables/<lang>/tips.str` is the
+game's own table with each tip slot (a title entry and its tip entry, as the game's
+`ui/loadingdefs.xml` pairs them: 99 slots in Title Update 4) set to one of the tips in turn (the
+ids and order stay, so the game's own picking of a tip per loading screen is unchanged). It loads first, so a
+player's mod with its own `tips.str` wins; off: no mod, the original tips. Applies on the next launch.
+**Upload texts** (#875, no setting): the main server publishes a Photo Mode Big Shot and an
+uploaded movie on forza.dyotson.dev, and the game's texts about those uploads named
+ForzaMotorsport.net. For the Big Shot: the question before the photo is made, its loading screen,
+the question about replacing the one uploaded before, and the result and error dialogs
+(`IDS_Photo_ConfirmExport_Msg`, `IDS_Photo_BigShot_Msg`, `IDS_Photo_Upload_Confirm_Overwrite`,
+`IDS_BigShot_Upload_Success` and `IDS_BigShot_Upload_Failure` of `carflow.str`). For a movie: the
+upload question, the one about replacing, and the result and error dialogs
+(`IDS_Movie_Upload_Confirm`, `IDS_Movie_Upload_Confirm_Overwrite`, `IDS_Movie_Upload_Success` and
+`IDS_Movie_Upload_Failure` of `carflow.str`), and the movie list's upload action and its "how to
+watch movies" message (`IDS_LoadSave_Upload_to_Server` and `IDS_LoadSave_WatchMovie_Msg` of
+`main.str`). A start that goes online (Online > Servers: the main server, a listed one or an
+address) builds the hidden mod `mods/.reimagined-upload-site`: each language's
+`stringtables/<lang>/carflow.str` and `main.str` are the game's own tables with only the site's
+name replaced in those entries (in capitals where the game wrote it so), so every language keeps
+its own wording. It loads first, so a player's mod with its own `carflow.str` or `main.str` wins,
+and it is rebuilt only when the game's tables change. With This PC or Offline nothing reaches the
+site and the game's text stays. The storefront's texts (a photo saved at the normal size) and the
+entries about the forums and news are not changed (`launcher/forza_launcher/upload_site.py`).
 Gameplay > Startup > **Skip startup videos** (`skip_startup_movies`, off by default): the game
 starts straight at the title screen, without the Microsoft Studios, Dolby and Playground Games
 videos (about 45 s). The game boots as after a restart of itself; the festival and 1000 Club
@@ -739,8 +1001,9 @@ in `XR_RUNTIME_JSON`), so the saved flat settings stay as they are; an extra fla
 The first time a checklist asks to start the VR app, connect and put on the headset, then press Play in VR
 (**Don't show again**, `vr.checklist_hidden` in launcher.json). Settings has a **VR** tab: a status line
 (runtime found, or links to WiVRn and SteamVR), **Mode** (Cockpit, recommended / Big screen; `vr_mode`),
-**Sharpness** (Standard / Sharp / Sharpest; `vr_picture`), **Seat height (cm)** (`vr_seat_height_cm`), the
-recentre hint and an **Advanced** expander listing what VR overrides. The three settings are launcher-only
+**Sharpness** (Standard / Sharp / Sharpest; `vr_picture`), **Seat height (cm)** (`vr_seat_height_cm`),
+**Swap eyes** (`vr_swap_eyes`, off; passed only when on), the recentre hint and an **Advanced** expander
+listing what VR overrides. The four settings are launcher-only
 (never written to forza.toml); an older config's `vr_mode` is just the chosen mode ([vr.md](vr.md)).
 On Windows, Display also offers DLSS Quality, Balanced, Performance and DLAA,
 with independent 1080p/1440p/4K output and automatic NVIDIA runtime setup. See [`native_dlss.md`](native_dlss.md).
@@ -751,7 +1014,15 @@ and keeps `--present_effect=fsr` as the presenter filter and fallback (`fsr3.py`
 when it is on). See [Rendering issues](rendering.md#temporal-upscaling-with-amd-fsr-3-51-2026-10-16).
 Online: public (`forza-reimagined.playit.plus:56677`, written as `live_server` and `FORZA_SERVER`),
 local (the launcher starts the Forza Live server inside its own executable, or reuses one
-on port 21201, like `play.sh`), your own, or offline. The Xenia save logic is `play.sh --xenia`
+on port 21201, like `play.sh`), your own, or offline. **Online > Servers** (#587,
+`server_list.py`, `ui/servers_page.py`) picks among them: the main server first, then the servers of
+the main server's signed list (`/servers.json`, taken only when the list key the launcher ships
+signed it and it has not expired), This PC, addresses added by hand, and Offline. It pings each server's
+`/status` (players online, round trip, up or down) in a background thread when the page opens and
+every 30 s while it stays open; a server that does not answer shows as down and stays listed. Using a
+server sets the Online mode (`online.mode`, `online.custom_server` in launcher.json; Offline is mode
+`offline`), and Online > Online shows it in its Server card. With "Online
+features" off, only the page's "Check servers" button checks them. The Xenia save logic is `play.sh --xenia`
 ported (copy once, `--user_data_root/--cache_root/--profile_xuid`, DLC folder shared).
 The DLC is shared into the Xenia copy (`xenia-<XUID>/0000000000000000`) with a link, a junction
 on Windows, checked at every Play (issues #65, #70): a link to another folder is relinked, a real
@@ -788,7 +1059,7 @@ stays, and any other rate chosen in the menu replaces it. Tests: `launcher/test_
 **Battery saver (#140, Linux).** Display > Frame rate > Battery saver: Off (the default), On, or "Auto on battery
 (Steam Deck)". When it applies, Play starts the game at 30 fps and render scale 1 with AMD FSR 1 and Scene
 anti-aliasing Off (FSR 3 becomes FSR 1, SMAA and FSR Native AA the game's own anti-aliasing) and passes
-`--gpu_wait_blocking=true` (already the default on Linux). A frame rate of 20 or 40 stays: the player chose it for a
+`--gpu_wait_blocking=true` (already the default). A frame rate of 20 or 40 stays: the player chose it for a
 screen 30 does not divide (a Deck at 40 Hz). Only this start's `forza.toml` and command line change: `launcher.json`
 keeps the player's own values, which the next start on mains power uses again, and the player's own extra flags
 still come last. Auto applies on a Steam Deck (as the GPU detection finds it) whose battery runs it: no charger in
@@ -842,7 +1113,7 @@ missing-content message after the intro is in that language).
 
 ### GPU choice (#52)
 
-Many glitches depend on the graphics card, so Settings > Display starts with **Graphics card**: NVIDIA, AMD, Intel,
+Many glitches depend on the graphics card, so Settings > Graphics starts with **Graphics card**: NVIDIA, AMD, Intel,
 Steam Deck, or "Other / not sure". The launcher detects the card once (first start; the answer is kept in
 `launcher.json` under `gpu`) and preselects it; the player can change it at any time.
 
@@ -884,9 +1155,26 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   6 cores, high = 6+ cores with AVX2; graphics (limits render scale, FSR 3, anti-aliasing): low = integrated or under
   4 GB, mid = 4 to 7 GB or a GTX / RX 400-500 / Vega-era card, high = 8 GB+ on a newer card. A new launcher gets 30 fps
   (low CPU) or 60 fps, and render scale 2 only with a high-end card, on top of the vendor preset (whose known problems
-  always win). Settings that are heavy for the PC get an orange line with the numbers (render scale 2 renders 2560x1440
+  always win). On an entry card (low graphics, or a GTX / RX 400-500-era card with 4 GB; not a Steam Deck) it also gets
+  the 540p 3D scene (#640: a GTX 1650 Ti laptop is limited by its GPU at the 720p scene, 46.8 -> 54.3 fps in the
+  benchmark, docs/perf.md). An existing launcher.json on an entry card gets it too, once (`migrated.scene_540`),
+  with a notice on the Play page that says where to change it back (Settings > Graphics > 3D scene resolution);
+  a player who sets 720p again keeps it. Only where 540p is drawn: FSR 3, DLSS, a separate anti-aliasing method and
+  Ultrawide gameplay keep 720p. With high-end graphics (not a Steam Deck) a new launcher also starts above the
+  console's World detail (`specs.HIGH_WORLD_DETAIL`): Shadow detail Ultra, Distant texture detail High (Ultra can
+  shimmer on fine patterns), Car detail Ultra, Shadow softness Soft, Ambient occlusion Low (Vulkan only: not with
+  Direct3D 12 or ReGPU) and Anisotropic filtering 16x. Paint job detail stays Console: at 2x the game's own memory heap ran out after the Race Central cutscene (#779). Measured on an RX 9060 XT
+  (docs/graphics-detail.md): shadow, texture and car detail within the noise, Soft nothing measurable, ambient
+  occlusion about 0.5 ms a frame at 2560x1440 (nothing under a 60 fps cap). A value the vendor's known problems reject is left out, as for the rest. Settings that are heavy for the PC get an orange line with the numbers (render scale 2 renders 2560x1440
   ...). A launcher with existing settings is never changed silently: a banner on the Settings page offers "Use
   recommended" (only the settings that warn) or "Keep mine", and comes back only when the hardware changes.
+  On high-end graphics the same banner offers the World detail above once ("This PC can run higher world detail:
+  use it?", after the warnings when there are some), only for the settings still at their default: a value the
+  player chose stays. Either button answers it for this hardware (`specs.world_detail` in `launcher.json`, the
+  hardware signature), and a new launcher counts as answered, so setting Console again later brings no offer.
+  The in-game Graphics screen's Car detail, Shadow softness, Ambient occlusion and Texture filtering start from
+  the launcher's values and its Save writes them back into `launcher.json` (`graphics-settings.json`, imported at
+  the next launcher start or Play), so the two never disagree.
   On a Steam Deck (#140) the banner offers the Deck preset itself (`gpu.DECK_SETTINGS`, below) whenever a setting
   differs from it (a frame rate of 20 or 40 counts as the preset's), "Use recommended" applies all of it, and the
   answer is kept per preset revision (`specs.DECK_OFFER`), so a Deck that answered before the preset had Scene
@@ -897,12 +1185,23 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
 * **Known problems** are never forbidden: the option keeps working, with an orange line under it giving the reason
   and the issue number while it holds the problem value, and the choice is marked ("Direct3D 12 (flickers on
   NVIDIA, #46)"). The explicit choice of the player always wins.
+* **Old Intel graphics drivers (#672):** an Intel integrated GPU whose driver reports a Vulkan API below 1.3 can't run
+  the Vulkan renderer (an HD 520 on Vulkan 1.2.203 closed before the title screen, #669; a UHD on 1.2.131 ran at about
+  1 fps, #640). At each start the launcher asks the Vulkan driver in a process of its own
+  (`forza-launcher --vulkan-devices`, `launcher/forza_launcher/vulkan_probe.py`) and, when the GPU the game would use
+  is such an iGPU, Setup and Play say so: update the Intel driver from intel.com, or use Direct3D 12 ("Use Direct3D
+  12" switches Settings > Graphics > Graphics API). A new launcher.json on Windows starts on Direct3D 12 there; an
+  existing one is never switched by itself. ReGPU (experimental) is a Direct3D 12 renderer too, so with it chosen there
+  is no warning either; it is never the advice, as it was not tested on Intel graphics (the Intel preset marks it
+  untested). On Linux, which has no Direct3D 12, the warning asks to update Mesa. No
+  warning when the version is unknown, and never from the Vulkan version on AMD (Vega iGPUs report 1.3.2xx on
+  current drivers, #268). Tests: `launcher/test_intel_vulkan.py`.
 
 | Card | Preset | Marked as a known problem |
 |---|---|---|
 | NVIDIA | Vulkan, render scale 1, AMD FSR 1, 60 fps, shader cache and background shader compilation on (scale 2 is the most you should need) | Direct3D 12 (Windows): flicker, green reflections on glass and paint (#46). Render scale 3 and above: flicker and coloured artifacts across the map (#47). Background compilation or the shader cache off: Vulkan stutter (#49, open: warm-cache stutter unmeasured). Traffic car glow in the distance (#48): no setting avoids it |
 | AMD (Linux and Windows) | Vulkan, render scale 1, AMD FSR 1, 60 fps | none; render scale 3 and 4 are clean on Radeon (Vulkan/RADV, and Direct3D 12 under vkd3d-proton at 3) |
-| Intel | Vulkan, render scale 1, AMD FSR 1, 30 fps | nothing reported yet; Direct3D 12 (a different render target path on Intel) and render scale 2 and up are marked as untested / slow |
+| Intel | Vulkan, render scale 1, AMD FSR 1, 30 fps (Direct3D 12 on a new Windows install whose iGPU driver is below Vulkan 1.3, above) | a driver below Vulkan 1.3 (#669, #640); Direct3D 12 (a different render target path on Intel), ReGPU and render scale 2 and up are marked as untested / slow |
 | Steam Deck | Vulkan, render scale 1, AMD FSR 1, 30 fps, Scene anti-aliasing Off, Console shadow and texture detail, 3D scene at 720p, Letterbox on, shader cache and background shader compilation on; Battery saver (above) stays off, as on every PC ([steam_deck.md](steam_deck.md)) | render scale above 1 and a frame rate above 40: the Deck ran 17 to 25 fps (#45); 40 suits its screen at 40 Hz (LCD) or 80 Hz (OLED) |
 
 Tests: `python3 -m unittest launcher/test_gpu.py` (detection from a fake sysfs and PowerShell / wmic output, presets
@@ -934,8 +1233,8 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   `ForzaHorizon1-ReImagined-windows-files-<version>.json` is published beside the
   installer and covered by `SHA256SUMS`. This lets maintainers identify an installed
   file even if antivirus has removed it. It covers the staged payload, not Inno's
-  generated uninstaller or the separately bundled Microsoft redistributable. If
-  payload signing is added, generate this manifest after signing. The installer
+  generated uninstaller or the separately bundled Microsoft redistributable. When
+  the release is signed, it is written after the launcher is signed. The installer
   smoke test verifies that the installed launcher matches its recorded hash.
   Against Defender's machine-learning detections of `forza-launcher.exe` (#482, #354), the
   `launcher-windows` job builds PyInstaller's bootloader from source and gives both executables a
@@ -950,10 +1249,31 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   copyright) from `forza_launcher/_version.py` when `forza-launcher.spec` runs, and a job step reads it
   back (`test_installer.ps1` reads both programs' resources from the installed files). `installer.iss` sets the installer's own (`VersionInfoVersion` from `/DVersionNumeric`, company,
   product, description, original file name). Linux is untouched: the spec only passes `version=` on
-  Windows, and the Linux job and the Flatpak build use the stock PyInstaller wheel or none. Marked
-  `TODO(code signing)` in the workflow are the two places a signature goes once a certificate is chosen
-  (SignPath Foundation or Certum): the launcher before the smoke test and packaging, so the manifest hashes
-  the signed file, and the installer before upload.
+  Windows, and the Linux job and the Flatpak build use the stock PyInstaller wheel or none.
+  Code signing (#354) goes through SignPath Foundation and is off until the repository variable
+  `SIGNPATH_ORGANIZATION_ID` and the secret `SIGNPATH_API_TOKEN` exist (`SIGNPATH_PROJECT_SLUG` if the
+  SignPath project is not `ForzaHorizon1-ReImagined`); it never runs on pull requests, so until then
+  releases are built unsigned as before. When it is on, `launcher-windows` makes two signing requests
+  with `signpath/github-action-submit-signing-request`, each on a GitHub artifact named `unsigned-*`
+  that the `publish` job drops:
+  1. after Package: the staged `forza-launcher.exe` and Inno Setup's uninstaller. Inno Setup can only
+     embed a signature in the uninstaller (which Setup's temporary self-copies also run) while
+     compiling, so `launcher/packaging/build_installer.ps1 -PrepareUninstaller` compiles once with
+     `SignedUninstaller=yes` and no SignTool: Inno writes `uninst-<Inno Setup version>-<hash>.e32` to
+     `signed-uninstaller/` and stops. The signed launcher goes back into the stage before the payload
+     manifest is written, and the signed `.e32` into `signed-uninstaller/`;
+  2. after the real compile (which finds the signed `.e32` and puts its signature into `unins000.exe`):
+     the installer.
+  The artifact configurations are `binaries` and `installer` in SignPath; reviewed copies are in
+  `launcher/packaging/signpath/`. Tags use the `release-signing` policy (a maintainer approves each
+  request in SignPath while the job waits, up to two hours) once the repository variable
+  `SIGNPATH_RELEASE_SIGNING` is `true`, which is set when SignPath has imported the production
+  certificate; until then tags build unsigned. A run by hand uses `test-signing`.
+  `launcher/packaging/verify_signature.ps1` checks every signed file (valid, signed by SignPath
+  Foundation and timestamped; for test signing: signed, unchanged and timestamped), the signed launcher
+  must still print its version, and `installer-test` checks the installer, the installed launcher and
+  `unins000.exe` the same way (`test_installer.ps1 -Signature`). `launcher/test_code_signing.py`
+  covers the wiring.
   The VC++ redistributable comes from a versioned Microsoft URL pinned with its SHA-256 in
   `launcher/forza_launcher/pins.py` (`vc-redist-x64`, fetched by `launcher/packaging/ci_fetch.py`), and
   the job fails unless `Get-AuthenticodeSignature` says it is validly signed by Microsoft. When Microsoft
@@ -970,6 +1290,58 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   (`ui/online_features.py`) before the update check runs; it is asked again until answered.
   *Reset settings* keeps those features off for a player who chose off. `test_installer.ps1` installs
   twice (default, then `/ONLINE=no`) and checks the file, and that the uninstaller removes it.
+* The Ubuntu 22.04 toolchain (`sdk-linux` on pushes and tags). The overlay is built on 22.04 so it
+  needs glibc 2.35 only, but 22.04's g++ is 12, without C++23's library. The SDK is compiled by the
+  pinned clang (`pins.py`) against GCC 14's headers and libstdc++, which come from, in order:
+  1. **GCC 14.3.0 built from GNU's sources** for 22.04: `gcc-14.3.0-jammy-x86_64.tar.xz` in the
+     pre-release `ci-toolchain-jammy-gcc14` (never the latest release), pinned by SHA-256 in
+     `launcher/packaging/ci_toolchain_sha256sums.txt`. `ci_linux_sdk_setup.sh` unpacks it to
+     `~/gcc-14` and writes `clang.cfg` and `clang++.cfg` (`--gcc-install-dir=~/gcc-14/lib/gcc/x86_64-linux-gnu/14.3.0`)
+     next to `~/llvm/bin/clang`, so every clang of the job (CMake's, `build_rexglue_sdk.sh`'s and the
+     test compiles in `release.yml`) uses it with no flags of its own. It puts `CI_CXX_HEADERS`,
+     `CI_CLANG_GCC_FLAGS` and `LD_LIBRARY_PATH=~/gcc-14/lib64` in `$GITHUB_ENV`: programs built in the
+     job and run there need GCC 14's libstdc++ (22.04's lacks `GLIBCXX_3.4.31` and newer).
+     `$GITHUB_ENV` only reaches later steps, so the same exports go to `~/gcc-14/.fh1-env` too: a step
+     that runs `--compiler-only` and then its own tests (the SDK cache-hit path) sources it. `g++`, `cc`
+     and `c++` stay Ubuntu's (the OpenXR loader is built with them, as before).
+  2. The PPA's g++-14 packages from the same release (`ci-toolchain-mirror.yml`, `ci_toolchain_debs.txt`).
+  3. The `ubuntu-toolchain-r/test` PPA itself, then Launchpad's file links.
+  Pull requests build on 24.04 with the archive's g++-14 and use none of this.
+
+  What players need does not change: the overlay links libstdc++ dynamically and uses the player's
+  own (the game is built on the player's machine with their g++, which must be new enough for C++23
+  anyway; the launcher doesn't ship a libstdc++ for it, and `cleanenv.py` keeps the frozen launcher's
+  own older one away from it). Built with the PPA's g++-14 (0.3.2) the overlay asks for `GLIBC_2.35`
+  and `GLIBCXX_3.4.32` at most (`libopenxr_loader.so.1`: `GLIBCXX_3.4.29`, Ubuntu's g++ 11). Built
+  with this GCC (2026-11-11: `ci_linux_sdk_setup.sh`, `build_rexglue_sdk.sh`, the overlay tests that
+  link `librexruntime.so` and `package_sdk_overlay.sh` in an `ubuntu:22.04` container) it asks for the
+  same: `GLIBC_2.35` and `GLIBCXX_3.4.32` (same GCC version, same headers). No RUNPATH points at
+  `~/gcc-14`. (That container had no g++, so CMake built the OpenXR loader with clang too and it asked
+  for `GLIBCXX_3.4.32`; the runner has Ubuntu's g++ 11, which builds it as before.)
+
+  **Rebuilding it.** `launcher/packaging/build_gcc14_jammy.sh OUT_DIR` builds it in a podman or docker
+  container of the pinned `ubuntu:22.04` image (by digest): it downloads `gcc-14.3.0.tar.xz` and its
+  `.sig` from GNU's mirrors, checks the pinned SHA-256 and GNU's signature (`gpgv` against
+  `gcc_release_key.asc`, Richard Biener's key exported from `gnu-keyring.gpg`, fingerprint pinned in
+  the script), lets `contrib/download_prerequisites` fetch GMP, MPFR, MPC and isl (it checks their
+  SHA-512 against the signed tarball's list), builds C and C++ only into `/opt/gcc-14` without
+  bootstrap (the reason is in the script) and packs a sorted tarball with fixed times. The compiler
+  programs link GMP, MPFR, MPC, isl and libstdc++ statically: they need only glibc. It takes about
+  6 minutes with `GCC_JOBS=6` (7 with 4) on a desktop PC; two local builds with 6 and 4 jobs gave
+  the same bytes, so the pin in `ci_toolchain_sha256sums.txt` is the hash GitHub's build should
+  give too. The Ubuntu packages it
+  was compiled with are listed in `gcc-14/share/fh1-buildinfo.txt`: a later security update to
+  22.04's GCC 11 or binutils can change the bytes (the publish job then stops, and a new pin is
+  needed).
+  `launcher/packaging/check_gcc14_jammy.sh TARBALL [CLANG++]` checks that every ELF file in it needs
+  glibc 2.35 or older and that a C++23 program (`std::expected`, `std::print`, ranges,
+  `std::generator`) builds and runs with its g++ and with clang. On GitHub, run the
+  `ci-toolchain-gcc` workflow by hand: it does the same in the same image, then adds the tarball
+  and its source (GCC, its `.sig`, the prerequisite tarballs) to the release. It never replaces a
+  release file with other bytes, and stops before uploading when the tarball differs from its pin
+  (run it with `repin` ticked to upload such a build as unpinned instead). A new pin (a new GCC
+  version, or a build that changed) is a pull request changing `ci_toolchain_sha256sums.txt`; the
+  run's summary prints the lines.
 * The website (forza.dyotson.dev) is its own repository,
   [FH1-ReImagined/website](https://github.com/FH1-ReImagined/website), with its Pages workflow
   and `tools/preview_site.sh`. Screenshots it shows from `docs/images` are copied there.
@@ -1090,7 +1462,8 @@ only), the TU4 step on Linux in the frozen app.
 * The Linux overlay is built on Ubuntu 22.04 (CI image `ubuntu-22.04`, glibc 2.35: the binaries
   need `GLIBC_2.35` and `GLIBCXX_3.4.32`, so any distro from 2022 on that has a g++ new enough
   for the game build runs it). 22.04 has neither C++23 headers nor CMake 3.25, so
-  `launcher/packaging/ci_linux_sdk_setup.sh` takes g++-14 from the `ubuntu-toolchain-r/test` PPA
+  `launcher/packaging/ci_linux_sdk_setup.sh` takes GCC 14 from the project's own build of it
+  (falling back to the `ubuntu-toolchain-r/test` PPA; "The Ubuntu 22.04 toolchain" above)
   and CMake, ninja and LLVM from the launcher's pinned downloads (`ci_fetch.py`); the SDK's
   extra `-dev` packages (`libx11-xcb-dev` was the missing one) are listed there. The same script
   was run in an `ubuntu:22.04` container: configure, build and `package_sdk_overlay.sh` pass
@@ -1119,6 +1492,20 @@ Files: `flatpak/` (manifest `io.github.dyotson.ForzaHorizon1ReImagined.yml`, `.d
 `flatpak install --user flathub org.flatpak.Builder org.freedesktop.Sdk//26.08
 org.freedesktop.Sdk.Extension.llvm22//26.08`; big files go to `~/.cache/forza-flatpak/`).
 
+Downloaded sources: MIT Kerberos's tarball (kerberos.org) and the pinned wheels (PySide6
+Essentials/Addons/WebEngine, shiboken6, PySDL2, pysdl2-dll, certifi; files.pythonhosted.org). Each pins
+its sha256 and has one `mirror-urls` entry, its copy in this repository's pre-release
+`ci-flatpak-sources` (never the latest release). flatpak-builder tries the url first and the copy only
+when that fails (a host down or timing out, as kerberos.org did on 2026-11-15), and checks the same sha256
+either way. `flatpak-sources-mirror.yml` keeps the release: on every manifest change on main, weekly
+and by hand (from main only) it downloads each source from its own url, checks it against the manifest's sha256 and adds
+what the release lacks; it never replaces a file with other bytes, and files older manifests named
+stay. **Adding or updating a source:** give it the `mirror-urls` line too;
+`python3 launcher/packaging/flatpak_sources_mirror.py check` (run by the launcher tests,
+`launcher/test_flatpak_sources_mirror.py`) prints the exact line a source lacks, whatever key its list item starts with, and stops on a
+`url:` line it can't read as a source's own. Until the change is on
+main and the workflow has run, that source has no copy yet and its own url is the only one.
+
 Design: the app's runtime is `org.freedesktop.Sdk//26.08` itself (glibc 2.44, g++ 16 headers, cmake 4.4,
 ninja, python 3.14 are there at run time), and `org.freedesktop.Sdk.Extension.llvm22` (clang 22.1.8,
 accepted: the launcher needs >= 21) is declared as the app's extension with `autodownload`. On SteamOS
@@ -1129,7 +1516,7 @@ server, the CI-built SDK overlay, licenses; no game code, data or generated code
 `flatpak/stage/` (git-ignored). `paths.IN_FLATPAK` (FLATPAK_ID) adds the extension's `bin` to PATH and
 switches Qt to its own file dialogs (the portal would hand out the one picked file, losing a Games on
 Demand package's `<name>.data`). Permissions: wayland, fallback-x11, pulseaudio, network, `--device=all`,
-read-only `home`, `/media`, `/run/media`, `/mnt`, plus writable `xdg-download` for verified launcher bundles (other disks: `flatpak override --user --filesystem=PATH:ro`).
+read-only `home` and `/mnt`, writable `/run/media` and `/media` (removable drives such as an SD card, for the game and save folder, #717), plus writable `xdg-download` for verified launcher bundles (other disks: `flatpak override --user --filesystem=PATH:ro`, or without `:ro` for a game and save folder there; the launcher names that command when it cannot write a folder).
 Saves, config, extracted game and build live in `~/.var/app/<id>/`. New CLI: `forza-launcher --extract PACKAGE`.
 
 Tested (this host, Fedora Atomic, user installation): the app builds and installs; `--extract` of the

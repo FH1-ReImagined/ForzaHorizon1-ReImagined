@@ -91,7 +91,12 @@ class SaveUITests(unittest.TestCase):
         self.assertEqual(len(set(indexes)), len(pages))
         with patch.object(self.win.gallery, 'refresh') as gallery, patch.object(self.win.saves, 'refresh') as saved:
             for page, index in zip(pages, indexes):
-                self.win.navs.button(index).click()
+                if not self.win.nav_button(index).isChecked():   # Library holds Photos and Saves: its tabs
+                    self.win.nav_button(index).click()
+                tabs = self.win.subnav
+                for i in range(tabs.count()):
+                    if tabs.tabData(i) == index:
+                        tabs.setCurrentIndex(i)
                 self.assertIs(self.win.stack.currentWidget(), page)
             gallery.assert_called_once_with()
             saved.assert_called_once_with()
@@ -118,6 +123,30 @@ class SaveUITests(unittest.TestCase):
             self.wait_done()
         self.assertEqual(launched, [True])
         self.assertIn('Disk full', self.win.play.warn.text())
+
+    def test_start_takes_fm4_circuit_states_out_and_still_starts_on_a_damaged_save(self):
+        from forza_launcher import save_editor
+        calls, launched = [], []
+        def trim(cfg, profile, keep, cancelled, progress, keep_automatic):
+            calls.append((profile, keep, keep_automatic))
+            return result
+        plan = SimpleNamespace(save_profile=self.profile, fm4_track='suzuka')
+        for result in (save_editor.CircuitTrim((), False, None, save_editor.DAMAGED),
+                       save_editor.CircuitTrim(('Alps',), True, None)):
+            with patch.object(save_editor, 'trim_circuit_states', side_effect=trim):
+                self.page.before_launch(plan, lambda: launched.append(True))
+                self.wait_done()
+            self.assertEqual(self.win.play.warn.text(), result.note())
+        keep = self.page.cfg.d['save_manager']['keep_automatic']
+        self.assertEqual(calls, [(self.profile, 'suzuka', keep)]*2)
+        self.assertEqual(launched, [True, True])
+        # a failure while checking the profile is logged and does not stop the start
+        with patch.object(save_editor, 'trim_circuit_states', side_effect=saves.SaveError('busy')), \
+                patch('forza_launcher.paths.log_error') as logged:
+            self.page.before_launch(SimpleNamespace(save_profile=self.profile), lambda: launched.append(True))
+            self.wait_done()
+        self.assertEqual(launched, [True]*3)
+        logged.assert_called_once()
 
     def test_cancel_and_close_wait_for_worker_and_never_launch(self):
         gate, started = threading.Event(), threading.Event()

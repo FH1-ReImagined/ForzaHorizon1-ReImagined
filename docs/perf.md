@@ -70,8 +70,9 @@ PERF: scene= src=<guest|present> t= fps= p50= p95= p99= max= low1= stutters= hit
   `stutters` = frames longer than 2x the window's p50; `hitches` = frames longer than
   100 ms; `ontarget` = % of frames within +-20% of the target frame time (33.3 ms, or
   16.7 ms with `frame_rate = 60`; two guest vblanks); `pipelines` = graphics pipelines
-  created in the window (the plugin's "Creating graphics pipeline state" log lines,
-  placeholders included).
+  created in the window (the GPU plugin's `vkCreateGraphicsPipelines` and
+  `vkCreateComputePipelines` calls, placeholders included; the plugin's "Creating graphics
+  pipeline state" log lines stop after the first 32 since ReIGlue 0422, #609).
 - `RECOMP_PERF_CSV=<file>` writes every frame; `RECOMP_PERF_SCENE` names the first scene;
   `SCENE:<name>` on the input FIFO starts a new one.
 
@@ -407,6 +408,168 @@ Notes from the first try:
   on the resolve size (thumbnail texture 884,736 bytes).
 - The race scenario needs the pristine Xenia save (`~/xenia_canary_windows/content`), not a
   profile the game has since changed (a garage screen came up instead of the race).
+
+### First-seen resolves without a GPU wait: the ones that repeat every frame (#536, 2026-11-02)
+
+Report (RX 6600, RADV, render scale 2, `scene_msaa = off`, built-in benchmark at 60): a pair of
+40-48 ms frames about once a second, `cause: resolve readbacks` with 16-25 ms GPU waits in
+`forza.log`; `none` removed them (1% low 22.0 to 31.6 fps, p99 39.6 to 26.6 ms) but breaks the
+pictures; `fast` still had the waits.
+
+**What misses.** ReIGlue 0410 logs each `some` cache miss (`Readback miss (some): frame, address
++bytes, color/depth, format, width x height, first seen / last resolved N frames before, misses
+and resolves of the key, waited N ms`: the first 20, then one every 10 s;
+`vulkan_readback_log_misses = true` logs all). After loading, nearly every miss is a car's: each
+car that comes into view gets new 64x64 RGBA8 render targets (with 128x128 to 32x1 mipmap
+levels) at fresh addresses, resolved again every frame. Traffic in free roam brings one every
+0.5-3 s; the race start brings the seven opponents' at once (48 misses in one frame, then one a
+frame for seven frames); a car out of view for over 60 frames (its readback buffer evicted) is
+a miss again, which is what #49 found on NVIDIA (16 KB resolves, 33-35 ms waits). The other
+misses that wait at a race start are keys that come back after a gap: the four 1024x1024 depth
+targets of the shadow cascades (2 MB each, resolved every third frame) and the rear-view
+mirrors' 320x192 targets (resolved every 15-40 frames).
+
+**Why a fence on the copy does not help.** The miss waits with
+`AwaitAllQueueOperationsCompletion`, which already ends the submission holding the copy and
+waits for that submission's fence, no later work. A fence signals only when everything queued
+before it on the queue is done, so a fence for the copy alone would signal at the same time:
+the wait is the GPU's backlog (the frames the command processor is ahead), 9-13 ms here at 60
+fps and 20-21 ms uncapped (GPU-bound, about the reporter's 16-25 ms).
+
+**Holding the game's view of the GPU instead (tried, no gain).** Keeping the copy in flight and
+holding every write the game can poll (fences, scratch register write-back, MEM_WRITE, occlusion
+results) and every interrupt until the data is in guest memory would be correct by construction.
+It gains nothing: the game writes its next fence 0.6 ms of command processor time after the
+resolve and soon waits for it (the command processor reaches a WAIT_REG_MEM for the game with
+that fence held), so the stall only moves (the worst of the three frames around a car's miss,
+uncapped: 30 ms waiting at the miss, 33-34 ms held).
+
+**First version: defer every first-seen copy (0410 as first drafted, withdrawn).** The copy was
+recorded and put in guest memory when the GPU had done it, a frame or two later, with a short
+list of pictures that kept the wait. Fine for the cars, wrong for every one-off resolve the CPU
+reads at once: the game then reads the guest memory before the data lands. On the golden save,
+render scale 2, the same flow with `vulkan_readback_defer_all = true` (that first version) and
+with the old wait:
+
+| One-off resolve the CPU reads | Resolve | First version (`defer_all`) | Wait |
+| --- | --- | --- | --- |
+| Thumbnail of a saved vinyl group (MY VINYL GROUPS, storefront preview) | 256x128 RGBA8, 128 KB | garbage (noise) | the green group |
+| Livery texture sent with UPLOAD TO STOREFRONT (Auction.UploadAuctionTextures) | 1024x1024 | garbage | the livery's UV layout |
+| Photo (SAVE) and its thumbnail | 1280x720, 416x240 | correct (kept on the wait list) | correct |
+| Big Shot (RB) | 1280x720 front buffers | correct (ReIGlue 0411's `readback_resolve_wait_range`) | correct |
+
+**The change (0410, `vulkan_readback_defer`, on).** A first-seen (or evicted) `some` key's copy
+is deferred, put in guest memory when the GPU has done it (checked at every resolve and frame
+start, a frame or two later) and not at all if a later resolve wrote over the range first or
+the game wrote to it meanwhile, only when it is one of the render targets resolved every frame.
+Everything else waits as before. The rules, in this order (`fh1_readback_history.h`,
+`RepeatTracker`, tested by `tools/test_readback_history.cpp`):
+
+1. A mode other than `some`, `vulkan_readback_defer = false`, or a range of
+   `readback_resolve_wait_range` (the Big Shot) or a thumbnail resolve (768x288 and the 1280x720
+   staging surfaces): wait.
+2. The photo (1280x720 RGBA8), its 416x240 thumbnail and the 256x256 car picture target: wait.
+3. While `sync_pipeline_creation` is on (the game's 8 s window around a car's picture, a livery
+   render and photo mode): wait.
+4. A key that was itself resolved at least 4 times in a run with no gap over 60 frames before
+   (a car's target back after its buffer was dropped, a shadow cascade, a mirror), of any size:
+   deferred.
+5. A new key of 128 KB or more: wait.
+6. A new key of a small shape (format, size, byte order: no address) of which 2 other keys were
+   resolved in 4 frames in a row recently, and not mostly one-offs (more than 4 keys that ended
+   within 4 frames for each repeating one): deferred. So a session's first car or two still wait,
+   and any resolve of a shape that never repeated, which is every picture, waits.
+
+`vulkan_readback_log_misses = true` logs the decision of each miss and why (`deferred ... shape
+repeats (N repeating keys, M one-offs)`, `waited ... a picture is being rendered`, ...); the cost
+CSV has a `readbacks_deferred` column. Testing only: `vulkan_readback_defer_all` (the first
+version), `vulkan_readback_defer_skip` (a resolve that would be deferred is not copied back at
+all, to tell the copy's own cost from the wait's).
+
+Checked with this rule (golden save, render scale 2): the vinyl group thumbnail, the storefront
+livery texture, a photo and its thumbnail, the Big Shot and the car preview are all correct.
+
+Built-in benchmark, render scale 2, `scene_msaa = off`, 1920x1080 window, RX 9060 XT, RADV, BENCH
+lock held, no other game; medians of three interleaved runs per mode. "Before" is the 60 s before
+the measuring (the drive to the event through traffic, the grid, the countdown and the start),
+from the frame cost CSV, loading frames over 200 ms left out:
+
+| Frame cap | Mode | avg fps | p99 (ms) | frames > 40 ms | before: readback waits | before: waits > 5 ms | before: frames > 25 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| none (`vsync = false`) | `some`, waiting (`vulkan_readback_defer = false`) | 99.5 | 11.9 | 1 | 736 ms | 45 | 47 |
+| none | `some` (this change) | 99.9 | 11.7 | 2 | 244 ms | 18 | 28 |
+| none | `some`, `defer_skip` | 98.3 | 12.2 | 2 | 238 ms | 17 | 29 |
+| none | `none` | 99.2 | 12.4 | 1 | 0 | 0 | 24 |
+| 60 | `some`, waiting | 60.0 | 18.1 | 0 | 453 ms | | |
+| 60 | `some` (this change) | 59.9 | 18.4 | 0 | 198 ms | | |
+| 60 | `none` | 60.0 | 18.2 | 0 | 0 | | |
+
+The measured race has no miss on this PC in any mode (no readback in its minute), so it is the
+same in all of them, and the reporter's pairs in it do not show here. Before it, the periodic
+waits are gone (the old wait: one of 12.5 ms every half second on the grid, keys back after a
+gap, now deferred); what still waits is the race start's first cars of a shape (one or two
+repeating keys are too few), the 1024x1024 shadow cascades and the larger one-offs, 228-246 ms
+in all. On the
+reporter's RX 6600 the first version, which waited for none of those, still had the pairs, so
+they may not come from the waits at all: their run of this build with `vulkan_readback_log_misses`
+and `defer_skip` is the test.
+
+### The pairs that stayed: readback buffers reused (#536, 2026-11-03)
+
+With 0410 the reporter (RX 6600, 8 GB, RADV, render scale 2, `scene_msaa = off`, 60 fps cap) still
+had the pairs of 40-48 ms frames: 13-19 a minute with `some` (22 before 0410), 10 with
+`vulkan_readback_defer = false`, 4-5 with `none`, from their `frames.csv` files (two frames over
+30 ms within three frames). Their deferred misses do not wait, so the waits are not all of it.
+
+**Not reproduced here.** RX 9060 XT (16 GB), RADV, the same settings in a 1920x1080 window on a
+hidden gamescope (1920x1080 at 60 Hz), BENCH lock held, no other game: no pair in any mode, in the
+benchmark race at render scale 2 and 3 (scale 3 is GPU-bound at 43.6 fps; `some` 1% low 40.5 / p99
+24.2 ms, `none` 40.5 / 24.3) or in free roam (the golden save, `tools/autodrive.py` on a road loop
+for 60 s, 11-20 misses a minute). The race has no miss on this PC at either scale
+(`vulkan_readback_log_misses`), and the frame cost CSV's columns are the same in `some` and `none`
+there: `some` does nothing then that `none` does not. On the reporter's PC the misses do happen in
+the race (`fast` and `vulkan_readback_defer = false` show readback waits there), and on a miss
+`some` still does more than the wait: a dedicated host buffer created and mapped
+(`vkAllocateMemory`, `vkMapMemory`), the copy, the data written into guest memory, and the buffer
+freed again when its key is evicted, 60 frames (a second at 60 fps) after the car's last resolve.
+`none` does none of it.
+
+**The change (ReIGlue 0426, `vulkan_readback_reuse_buffers`, on).** `some` needs a key's buffer only
+until its copy is in guest memory: it goes back to a pool then (and when its key is evicted), and a
+miss takes a buffer of its size class from there. So misses and evictions no longer allocate or free
+memory on the command processor thread, and no buffer is kept for a key after its copy (before: a
+buffer for every key in use, 97 buffers and 62 MB in the long session of #45). Pooled buffers unused
+for 600 frames are freed, the pool keeps at most 64 MB. The frame cost CSV gains `readback_buffers_created`,
+`readback_buffers_freed` and `readback_free_ms`.
+
+| Scene (60 fps cap, scale 2) | Mode | 1% low (fps) | p99 (ms) | pairs a minute | buffers created / freed a minute |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Benchmark race | `some`, before (`reuse_buffers = false`) | 48.2, 50.6 | 18.4, 18.7 | 0, 0 | 0 / 0 |
+| Benchmark race | `some`, 0426 | 50.7, 46.2 | 18.5, 19.7 | 0, 0 | 0 / 0 |
+| Benchmark race | `none` | 50.9, 44.8 | 18.2, 19.0 | 0, 0 | 0 / 0 |
+| Free roam | `some`, before | 51.2, 52.8 | 17.4, 17.4 | 0, 0 | 16-20 / 17-20 |
+| Free roam | `some`, 0426 | 53.7, 55.3 | 17.2, 17.3 | 0, 0 | 2-6 / 2-4 |
+| Free roam | `none` | 57.3, 52.0 | 17.1, 17.5 | 0, 0 | 0 / 0 |
+
+(Two interleaved rounds; benchmark from its `frames.csv`, free roam from the cost CSV's frame times.)
+Here a created buffer costs about 0.04 ms and a free about 0.02 ms, so the difference is in the
+noise; whether these calls are what costs the reporter's GPU is their A/B to make:
+`vulkan_readback_reuse_buffers = false` against the default, and `vulkan_readback_defer_skip = true`
+(a deferred key not copied at all), each with `fh1_frame_cost_csv` (the pairs are under the 50 ms of
+the `GPU slow frames` lines). Checked with 0426 on the golden save at render scale 2 (warm pipeline
+cache): the vinyl group thumbnail (MY VINYL GROUPS and the storefront preview), the paint job preview,
+the storefront livery texture, two saved photos with their thumbnails, and the car's thumbnail after
+an Auto Upgrade at a Horizon Outpost (`Thumbnail_N.xdc`, 768x288, the 3/4 and side views) are correct.
+
+**The reporter's A/B (#536, RX 6600, Linux).** The pairs came from a non-default kernel parameter,
+`amdgpu.vm_update_mode=3` (CPU page-table updates), set to work around another game. With it, each
+readback buffer free took about 25 ms; with the default (`-1`) 0.02-0.03 ms. With the parameter, 0426
+lifted the 1% low from 26.4 to 31.5-32.6 fps (12 of 20 frames over 33 ms held a free without it);
+without the parameter reuse makes no measurable difference. Players with that parameter set should
+keep `vulkan_readback_reuse_buffers` on, or remove the parameter.
+In the first check run, with an empty pipeline cache, the paint job preview came out black; that run
+logged resolves copied back while draws' pipelines were still being built (as in #74). The same flow
+with the cache warm is correct with and without 0426.
 
 ## Shader cache, cold and warm (#34, 2026-10-15)
 
@@ -969,9 +1132,10 @@ its registers, so a write between its check and the block is not missed. With `F
 limit while the command processor waits for a vblank. The other six D3D wait loops (their conditions can depend
 on other words) keep the 50 us sleeps; on Windows those now sleep on a high-resolution waitable timer instead of
 yielding on every poll, which kept the waiting thread on a core for the whole wait (#268: it is the race's render
-thread, most of each frame). None of this has run on Windows yet, so there it is off unless the setting
-`gpu_wait_blocking` is on (Advanced > GPU, "Sleep while waiting for the GPU (testing)"); it is on by default on Linux
-and macOS (`launcher/test_gpu_wait_blocking.py` checks both defaults). Off, the waits are the ones before it.
+thread, most of each frame). The setting `gpu_wait_blocking` (Advanced > GPU on Windows, "Sleep while waiting for
+the GPU") turns it on; it was off on Windows until it ran there and is on everywhere since #640 (measured on a
+4-core Windows laptop, [below](#a-4-core-laptop-with-a-gtx-1650-ti-and-8-gb-640-2026-11-04);
+`launcher/test_gpu_wait_blocking.py` checks the default). Off, the waits are the ones before it.
 `FORZA_GPU_WAIT=block|sleep|spin` overrides the setting (sleep: the old waits; spin: the game's loop).
 
 **Measured** (four cores, 3 runs each, B and C alternating; A = neither fix: the main-branch game, runtime and
@@ -1609,10 +1773,20 @@ the current screen's, so a list can run for pass 4 later in the session (changin
 free roam switched the tiling from the next frame; a race after that drew as in `game`). The
 list's first window write being a NOP marks it as done (one loaded again at the same address
 has its packets back). The direct path is not used any more. Pass 4, the game's 4x scenario, is
-unchanged. Disc build: `sub_82D7DD68`, `sub_82D80DD8`, `sub_82436468`, `sub_824365B0`,
-`sub_82DEA700`, `sub_82417BC0`, `sub_82DEBA08`, `sub_824167F8`.
-`forza-recomp/tests/scene_tiling_test.cpp` checks the scenario choice, the pass rule and which
-packets of a list are skipped.
+unchanged. The night sky's stars (one list of 9,096 points) are drawn by a function of the sky
+(`sub_823FA680`, TU4 `sub_8242A618`; its only caller is the sky's renderer, `sub_82D756A8`, TU4
+`sub_82E37A18`) that tests `cmpwi r6,4` first, so passes 3 and 5 drew no stars at night (#994;
+this also hit `scene_resolution` below 720p, whose scene is always one pass). It is now given
+pass 4 for the pass of the scenario our settings chose (`StarPass`); every other pass, and
+everything with `game` at full size, stays as it was. The scene reads only the lowered copy of
+the scenario, so the game's own two-tile scenes (its 12- and 16-car races and Autocross, no
+stars in the original) show the stars too while `2x`, `off` or the smaller scene is on. The
+sky's renderer hands the pass to seven other parts; they compare it only with 1, so these
+settings drop nothing else of the sky. Disc build:
+`sub_82D7DD68`, `sub_82D80DD8`, `sub_82436468`, `sub_824365B0`, `sub_82DEA700`, `sub_82417BC0`,
+`sub_82DEBA08`, `sub_824167F8`, `sub_823FA680`.
+`forza-recomp/tests/scene_tiling_test.cpp` checks the scenario choice, the pass rule, the stars'
+pass and which packets of a list are skipped.
 
 **Screenshots** (TU4, scratch copy of the Xenia save, kept out of Git): the benchmark race every 2 s
 from its start, and an 18.8 km free-roam loop south of the festival (County Route 203 from the save's
@@ -1737,6 +1911,19 @@ ultrawide path, `docs/ultrawide.md`, gave up on fractional heights for that reas
    (`sub_82C3E310`, from `sub_82586170`) copies the last 720p front buffer this way into the
    `Shared` 2:10:10:10 texture in `WorldDepth`.
 7. The D3D device keeps a 1280x720 back buffer (it is made with the first scenario's size).
+8. The sun's shadow mask (`sub_824532F0`, TU4 `sub_824829D8`; docs/graphics-detail.md "Shadow
+   softness") is drawn at the scene size. Its code sets a 1280x720 viewport
+   (`D3DDevice_SetViewport`, `sub_82410C30`, TU4 `sub_82440BE0`) and passes 1280x720 to the
+   cascades' volume quad (`sub_82DDDEE0`, TU4 `sub_82EA04E8`) and the blur's taps (`sub_823E2C48`,
+   TU4 `sub_82412BD8`). While the mask is drawn, those three get the scene size. Before this
+   (#682, from 0.2.7, when entry GPUs got 540p by default) the mask passes covered 1280x720 of a
+   surface whose depth and stencil came from the 960x540 pre-pass. The mask was then resolved
+   cropped to 960x540, so the car's shadow became a streak running up and to the left of the car,
+   and its real shadow was missing (RenderDoc: the pre-pass at 960x540, the 11 mask passes and the
+   blur at 1280x720). It is the same on Vulkan and ReGPU, on AMD and NVIDIA, because it is in the
+   guest's draws. The same spot in free roam at 540p and 720p: the shadow pixels' centre was
+   (-71, -56) px off at 1280x720 and the shadow overlapped 720p's by 44%. With the fix it is
+   (+1, +2) px off and overlaps by 91%; the remaining difference is the lower resolution.
 
 It stays at 720p with the SDK's scene reconstruction (`fh1_upscaler`: FSR 3, DLSS, SMAA), separate
 scene anti-aliasing or ultrawide gameplay, which find the scene by its 720p targets (logged).
@@ -2474,75 +2661,117 @@ in these runs) and the command processor alone on a CPU (`GPU_Commands=3;*=0-2`)
   not sharing with it) is exactly what this PC cannot show. The mechanism and the layout need one run on a Deck:
   Settings, Advanced, extra arguments `--linux_thread_cores=auto`, then the benchmark, with and without; the log
   lists each pinned thread (`linux_thread_cores:` lines).
-### Decoding and recording on two threads (#474): plan, not built
+### Decoding and recording on two threads (#474, ReIGlue 0420)
 
-Not built: the two changes above and their measurements took the window. What a build needs, from reading ReIGlue `origin/main`
-(`src/graphics/command_processor.cpp`, `src/graphics/vulkan/command_processor.cpp`) and Pinyon Shift's
-`gpu_record_thread` (ShiftGlue `9362a07`, 419 changed lines in the same Xenia-derived processor).
+`--gpu_split_command_processor=true` (restart, default off; Vulkan) splits the GPU command processor in two, after
+Pinyon Shift's `gpu_record_thread` (ShiftGlue `9362a07`, draws as plain records `7440c33`, unchanged register writes
+dropped `9bf779f`). "GPU Commands" (the decoder) parses the PM4 stream against a shadow of the register file and
+records, in order, the register writes (copied from the ring or the game's constant memory) and the backend work;
+"GPU Recorder" applies the writes to the register file and runs the draws, copies, shader loads (memo 0140), swaps
+(with the frame's tag), fence writes (`EVENT_WRITE_SHD`, with SDK 0115's futex wake, so `gpu_wait` and `render_idle`
+wake when the recorder stores the word), interrupts, `EVENT_WRITE_EXT` and the end-of-buffer submission. Everything
+that reads the register file, the caches or the Vulkan state runs on the recorder, so the memos 0140, 0340 and
+0360-0362 stay as they are. The rules for what the CPU sees:
 
-**Shape.** Keep PM4 parsing (`ExecutePrimaryBuffer`, `ExecutePacket*`) on the "GPU Commands" thread, the decoder. It
-reads a *shadow* register file (`decode_regs()` in Pinyon) and appends, in order, to a batch: register runs (copied:
-the ring and the game's constant memory are reused after the packet), and closures or small records for the backend
-work (draw, copy/resolve, shader load, swap, event/fence writes, interrupts). A second thread, the recorder, takes
-batches and applies them to the real `register_file_` and the backend (`VulkanCommandProcessor::WriteRegister`
-bookkeeping, `IssueDraw`, `IssueCopy`, `IssueSwap`...). The decoder publishes a batch when it is full, at a swap,
-and before it waits.
+- `MEM_WRITE`, `COND_WRITE`, `REG_TO_MEM` and the occlusion queries (`EVENT_WRITE_ZPD`) wait for the recorder to run
+  everything before them, then run on the decoder with the register file (the recorder is idle meanwhile).
+- `WAIT_REG_MEM` for memory: while the recorder has work, the decoder polls again each time it finishes a batch (at
+  most 100 us apart) instead of sleeping until a vblank, because the word may be a fence the recorder is still to
+  write; this was the first build's problem (half the frame rate, the decoder sleeping ~8 times a frame).
+- `WAIT_REG_MEM` for `COHER_STATUS_HOST` (Direct3D's coherency wait, about a hundred a frame) is answered on the
+  shadow, as Pinyon Shift does; a wait for another register, and `REG_RMW` of a register below 0x2000 (the CPU and the
+  backend write some of those directly), wait for the recorder and read the register file.
+- Fences are recorded, not waited for. The read pointer is written by the decoder at once (it has copied what it
+  needs from the ring); the work before it is published first. The decoder never asks the Vulkan backend about
+  submissions, so Pinyon's `b3b3cbb` (awaiting a fence before the worker submitted it) cannot happen: the recorder alone
+  ends and awaits submissions, and the threaded submission already waits for a fence only once it is submitted.
+- Off while split: the pipeline lookahead (#378, it walks the decoder's ring position from inside a draw), the
+  stereo replay of VR true stereo (0396) and `FORZA_GPU_FRAME_TRACE`.
+- `--gpu_split_elide_unchanged_registers` (default on, only with the split): the decoder records only the context
+  and constant registers (0x2000 on) whose value changes, except the two initiators: about 30 % of the 360,000-530,000
+  register writes a frame are recorded.
+- A log line once per 1,800 frames: batches a frame, register writes recorded, and how often the decoder waited for
+  the recorder, by reason (`wait_memory` about 8 a frame, `register_read` 1, the rest 0 in free roam).
 
-**What stays on the decoder and what moves.** Today's cost sits in `WriteRegistersFromMem` (per-register
-`WriteRegister` dispatch and the Vulkan constant-block invalidation), `ExecutePacket`, `IM_LOAD`
-(`fh1_shader_load_memo.h`, patch 0140) and the draw's front half. After the split the decoder only compares and copies
-words (Pinyon: drop unchanged register writes `9bf779f`, merge float-constant runs `99f52ca`, compare four registers
-at a time `e00387b`), the recorder owns everything that reads the register file, the caches and the Vulkan state.
-The memos 0140/0340/0360-0362 run on the recorder side (they read the register file and caches); the `IM_LOAD`
-address-to-shader memo needs the recorded dwords, so `IM_LOAD` is recorded whole and memoized on the recorder.
+**Results.** Same machine and Deck preset as above, uncapped (`--frame_rate=240`), the TU4 build of main b9011fa with
+ReIGlue 0420 ([ReIGlue #26](https://github.com/FH1-ReImagined/ReIGlue/pull/26)), one build, the cvar on the command line, runs started alternately (on first, then off first),
+benchmark: its measured minute; free roam: 90 s of full throttle from the spawn. "4 cores" is `taskset -c 0-3`,
+"8 cores" the whole CPU. GPU Commands / GPU Recorder ms/frame: each thread's CPU time per guest frame, sampled from
+`/proc` (unsplit, GPU Commands is the whole command processor). Runs during which another game ran on the machine
+were left out.
 
-**Ordering rules (what the guest can observe).**
-- `MEM_WRITE`, `COND_WRITE`, `REG_TO_MEM`, `EVENT_WRITE_SHD/EXT` that the CPU reads, and occlusion queries
-  (`EVENT_WRITE_ZPD`, `VIZ_QUERY`): the decoder `RecordSync()`s first (the recorder has run everything before),
-  then performs them itself. Rare packets.
-- `WAIT_REG_MEM` (about a frame boundary and the "GPU idle" waits): publish the recorded work, then poll. The register it
-  polls is the *real* file for registers the recorder writes (`COHER_STATUS_HOST`, scratch) and memory otherwise;
-  `MakeCoherent` runs on the recorder.
-- Fence writes (`EVENT_WRITE_SHD`) are recorded, not waited for: the game must see a fence only after the recorder
-  has consumed the draws before it, because it reuses their memory after the fence. Avoid Pinyon's `b3b3cbb`
-  (awaiting a fence before the worker has submitted it): `AwaitSubmissionThread`/`CheckSubmissionFenceAndDeviceLoss`
-  must be asked about submissions the recorder has made, not the decoder's count.
-- `XE_SWAP` is recorded; the swap's `IssueSwap` runs on the recorder (with #476 the presenter step is queued on the
-  submission thread behind it). `rexui_SetNextGuestOutputTag`, `fh1_frame_trace::OnSwap` and `Fh1StereoOnSwap` must
-  be recorded with it (they bracket the swap on the decoder today).
-- SDK 0115's futex wake (`WakeWordWaiters` after scratch/MEM_WRITE stores) and the `gpu_wait` / `render_idle` hooks
-  must fire when the *recorder* publishes the store, not when the decoder parses the packet.
-- The stereo/VR recording (`Fh1StereoOnDraw/Replay`, patch 0396) replays whole draw segments: record the segment
-  markers and keep that state on the recorder, or leave the split off while `vr_mode` is on.
+| Scene | Split | Runs | fps | 1% low fps | p99 ms | GPU Commands ms/frame | GPU Recorder ms/frame | GPU Commands busy % | GPU Recorder busy % | Process CPU ms/frame |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Benchmark, 4 cores | off | 3 | 151.6 [147.7-158.3] | 95.0 [92.5-99.6] | 9.4 [9.0-9.7] | 4.56 [4.20-4.82] | - | 69 [66-71] | - | 14.9 [14.2-15.4] |
+| Benchmark, 4 cores | on | 3 | 154.9 [143.3-163.7] | 87.8 [77.3-94.0] | 9.8 [9.1-11.1] | 2.59 [2.49-2.76] | 4.00 [3.78-4.12] | 40 [36-43] | 62 [59-65] | 16.7 [16.1-17.1] |
+| Benchmark, 4 cores | change | | **+2.2 %** | | | | | | | |
+| Free roam, 4 cores | off | 3 | 221.8 [220.0-223.3] | 117.9 [109.4-124.4] | 6.9 [6.5-7.4] | 2.57 [2.39-2.72] | - | 57 [53-60] | - | 10.5 [10.3-10.7] |
+| Free roam, 4 cores | on | 3 | 196.6 [189.8-203.1] | 100.2 [90.8-108.5] | 8.1 [7.4-8.9] | 1.80 [1.77-1.82] | 2.56 [2.50-2.63] | 35 [35-36] | 50 [50-51] | 12.6 [12.3-12.9] |
+| Free roam, 4 cores | change | | **-11.4 %** | | | | | | | |
+| Benchmark, 8 cores | off | 3 | 155.2 [151.5-158.9] | 98.8 [97.2-102.0] | 9.0 [8.9-9.1] | 4.39 [4.23-4.60] | - | 68 [67-70] | - | 15.2 [14.8-15.6] |
+| Benchmark, 8 cores | on | 3 | 162.8 [157.6-168.2] | 107.9 [105.5-111.2] | 8.1 [7.7-8.4] | 3.05 [2.93-3.21] | 4.14 [3.94-4.38] | 50 [49-50] | 67 [66-69] | 18.0 [17.5-18.6] |
+| Benchmark, 8 cores | change | | **+4.9 %** | | | | | | | |
+| Free roam, 8 cores | off | 3 | 204.5 [202.6-206.9] | 106.7 [103.4-109.0] | 7.4 [7.1-7.7] | 3.06 [2.89-3.15] | - | 63 [60-64] | - | 11.8 [11.3-12.1] |
+| Free roam, 8 cores | on | 3 | 215.4 [209.1-220.6] | 121.5 [113.4-137.5] | 6.5 [6.1-6.8] | 1.92 [1.83-2.00] | 2.58 [2.49-2.67] | 41 [40-42] | 56 [54-58] | 13.3 [13.0-13.5] |
+| Free roam, 8 cores | change | | **+5.3 %** | | | | | | | |
 
-**Register file readers on the decoder** (these need the shadow file or a recorder round trip): the packet loop reads
-`PA_SC_VIZ_QUERY` (draw skip), `VGT_*` (it writes them), `COHER_*`, `SCRATCH_*`, `RB_*` only through `IssueDraw`
-(recorder). `ReadRegisterValue` callers in `WAIT_REG_MEM`, `REG_RMW` (read-modify-write: the decoder can do it on the
-shadow and record the result), `REG_TO_MEM`. The shadow is written by every packet write (cheap) and never by the
-backend; the few registers the backend itself writes (`WriteRegister` from `OnPrimaryBufferEnd`, gamma ramp
-sequence, scratch) need the same write recorded on both files.
+- On four cores without SMT the split is slower in free roam (-11.4 %, every run) and level in the benchmark (+2.2 %,
+  inside the race's run-to-run spread of 143-164 fps; the 1% lows are 7 fps lower). The recorder alone
+  costs about what the whole unsplit command processor did (the recorded writes are applied through the generic
+  `WriteRegistersFromMem` instead of 0360's direct copy from the ring, and elided writes save little on the recorder),
+  and the decoder adds 1.8-3.1 ms of CPU a frame on top: the process uses 2-3 ms more CPU per frame on four cores the
+  game already shares with its own threads. Neither GPU thread is saturated (35-66 % busy) at these frame rates:
+  the frame waits on CPU-GPU round trips (`wait_memory`, about 8 a frame), which the split cannot shorten.
+- With eight cores the decoder has a core of its own: +4.9 % in the benchmark and +5.3 % in free roam, 1% lows 9-14 %
+  higher, p99 about 1 ms shorter; the process uses 1.5-2.8 ms more CPU a frame.
+- A Deck (4 Zen 2 cores, 8 threads) is in between: the decoder could take an SMT sibling, but the recorder is the
+  same length as today's thread, so expect little. One busy loop per core (CPUs 0-3, the slow-CPU stand-in above)
+  gave on/off 81.6/91.2 fps in free roam and 63.6/71.6 in the benchmark (one pair each): slower.
+- Correctness (split on): `tools/render_test.py` (festival session: title, free roam midday and dawn, cockpit, photo
+  mode, race start) against baselines recorded with the split off, 6 of 6 scenes pass, each within the off-against-off
+  noise of the baselines; the paint shop (Montano Plains outpost: Paint Shop, Design Creator, Add Decals) and fast
+  travel work; a 10-minute free-roam session at 60 fps (paint shop, then 10 minutes of driving): 59.98 fps, longest
+  frame 47 ms, no hang; one 760 ms frame entering the paint shop's editor (a loading screen, not compared with off).
 
-**Cvar and rollout.** `gpu_record_thread` (restart), default off, the Vulkan backend opts in
-(`SupportsRecordThread()`); D3D12 and the VR stereo path stay on one thread. Same thread-naming rule as #475
-(`GPU Recorder` next to `GPU Commands`) so `linux_thread_cores` can give each a core.
+#### On by default with 6 or more cores (2026-11-08)
 
-**Measure** with the harness used for #476/#475: Deck-like limits (`taskset -c 0-3`, 30 fps and uncapped, the
-busy-loop slow-CPU variant), benchmark and free roam, in-run toggling is not possible (restart cvar), so ABBA pairs;
-metrics: fps and 1% lows, `fh1_frame_cost_csv` CP ms (now two numbers: decoder and recorder) and the sum, process CPU
-per frame (the split adds copying: expect +3-6 % total CPU, which the Deck pays for on the SMT sibling), hitches
-(`GPU slow frames`, `FORZA_STALL`). Correctness: paused-scene screenshots at the same spots, the `render_tests`
-captures (`tools/render_tests`), a race with 7 AI cars, a photo-mode Big Shot (readback resolve), and a cvar-off run
-that is bit-identical to today's.
+Measured again on main 2e28667 with ReIGlue main a5fd408 and 0420 rebased on it, and with
+`vulkan_present_on_submission_thread=true` in both arms (on by default since #607's #613; the swap's wait for the
+replay was a fixed part of the command processor's frame in the runs above). The PC's default preset (AMD FSR 1, the
+game's 4x MSAA, 1280x720, render scale 1) instead of the Deck preset, uncapped (`--frame_rate=240`), on the hidden
+display (headless gamescope), one build with the cvar on the command line. Benchmark: 3 runs per state, interleaved
+(off first, then on first); free roam: 3 minutes of driving from the spawn, one run per state. "6 cores" is
+`taskset -c 0-5` on this 8-core CPU without SMT, standing in for a Ryzen 5 5600X (6 cores, 12 threads: more than
+this). Command processor ms/frame: unsplit, the frame cost CSV's `cpu_ms` (`fh1_frame_cost_csv`); split, each
+thread's CPU time per guest frame from `/proc` (the CSV then times the recorder only).
 
-**Cost estimate.** Pinyon's first step was 419 changed lines; ours also has per-register Vulkan invalidation, the
-stereo path, readback-resolve `RecordSync` points (`readback_resolve_wait_range`, #552, 0411) and the pipeline
-look-ahead (`fh1_pipeline_lookahead`, run at the frame end), so budget 2-3 days of work plus the measurements, in
-steps that each leave the cvar-off path unchanged: (1) the batch/recorder thread running closures for draws and
-copies only, registers still written by the decoder under a sync at every draw (correct but slow, tests the ordering);
-(2) shadow register file and recorded runs; (3) the sync rules for the CPU-visible packets; (4) the follow-ups
-(unchanged-write drop, constant-run merge). Expected gain: the 25-30 % decode share of the thread's 7-8 ms on this PC
-(2-2.5 times that on a Deck) comes off the thread the frame waits for, minus the batch hand-off; Pinyon measured
-18.1 to 17.0 ms (6 %) from the split alone.
+| Scene | Split | Runs | fps | 1% low fps | p99 ms | Command processor ms/frame | Decoder ms/frame | Recorder ms/frame | Process CPU ms/frame |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Benchmark, 8 cores | off | 3 | 147.0 [146.4-147.9] | 96.0 [93.9-98.5] | 9.37 [9.22-9.48] | 6.00 [5.96-6.07] | - | - | 17.8 |
+| Benchmark, 8 cores | on | 3 | **166.3** [164.5-168.3] | 109.0 [107.1-110.3] | 8.00 [7.76-8.24] | - | 3.83 | 4.84 | 19.7 |
+| Benchmark, 6 cores | off | 3 | 148.9 [146.7-151.4] | 95.6 [93.1-97.8] | 9.36 [9.28-9.47] | 5.86 [5.73-6.09] | - | - | 17.3 |
+| Benchmark, 6 cores | on | 3 | **157.5** [155.2-162.0] | 100.2 [93.6-104.1] | 8.76 [8.58-9.02] | - | 4.12 | 5.26 | 20.5 |
+| Free roam, 8 cores | off | 1 | 174.1 | 109.8 | 7.61 | 4.70 | - | - | 14.6 |
+| Free roam, 8 cores | on | 1 | **232.7** | 131.2 | 6.15 | - | 2.56 | 3.32 | 14.8 |
+| Free roam, 6 cores | off | 1 | 198.4 | 111.3 | 7.27 | 4.14 | - | - | 13.3 |
+| Free roam, 6 cores | on | 1 | **227.5** | 128.3 | 6.41 | - | 2.29 | 3.05 | 14.1 |
+
+- The benchmark: +13.1 % on eight cores, +5.8 % on six; every run with the split was faster than every run without,
+  at both core counts, and the 1% lows and p99 are better. No frame over 50 ms in any of the 12 runs.
+- Free roam: +14.7 % on six cores; on eight the run without the split was the slowest of the four (8 % other load on
+  the machine), so its +34 % overstates it. Frames over 50 ms in the 3 minutes: 0 and 1 (six cores), 0 and 2 (eight).
+- The gain is larger than in the runs above (+5 % on eight cores) because the swap no longer waits for the replay:
+  then the unsplit thread's frame held an idle wait the split could not shorten.
+- Two benchmark runs from empty game and driver shader caches (8 cores, one per state) ran at 30 fps (the fresh
+  cache folder had no frame-rate setting), so they show only the hitches: 1 frame over 50 ms without the split, 0 with
+  it. The split turns off the pipeline lookahead (#378); with the prebuilt pipelines (#276) that did not show.
+- Correctness: `tools/render_test.py` (festival session, 6 scenes) against the stored baselines: with the split, 6 of 6 in the last run; in two earlier runs on the same build each state failed one scene by a little (without the split `freeroam_dawn`, with it `freeroam_midday` at 0.68 % changed against 0.50 %), and a first run with it (the #613 build) failed four, among them `photo_mode` with the camera turned the other way (yaw 100 against 280), the scripted input's timing rather than the picture.
+
+The game turns it on by default (`ApplyForzaGpuCvarDefaults`, `src/main.cpp`) when the process may run on 6 or more
+physical cores (its affinity; SMT siblings count once, `src/platform/cpu_cores.h`) and no VR headset is used: a
+Steam Deck (4 cores, 8 threads) and the four-core runs above stay off. `gpu_split_command_processor` in `forza.toml`
+or on the command line still sets it either way. The log says which: `Physical CPU cores available: N
+(gpu_split_command_processor default true|false)`, and the performance settings line lists it.
 
 ### Where this leaves #559
 
@@ -2552,5 +2781,1601 @@ preset, with identical pictures and no extra hitches; it should be tried on a De
 and, before it becomes the default, on the paths that use the deferred step differently: the VR export (frame tag and
 pose pairing), native upscaling with DLSS (the replay's split submission), and a Windows run. `--linux_thread_cores=auto`
 is the Deck layout of Pinyon Shift; it does nothing on a CPU without SMT because on four cores with one thread each it
-measured slower, so only a Deck can say whether it helps. The command processor split (#474) is the large item and is
-not started.
+measured slower, so only a Deck can say whether it helps. `--gpu_split_command_processor=true` (#474) is built and
+correct here but only pays with a spare core (+5 % on eight cores, -11 % in free roam on four without SMT); a Deck run
+with and without it would say whether its second thread on an SMT sibling helps there (`--linux_thread_cores=auto`
+does not place "GPU Recorder" yet: it falls under `*`).
+
+## Where a frame's CPU time goes (#607, 2026-11-03)
+
+Step 1 of #607: per frame, which thread uses the CPU, what the GPU command processor spends it on, and what each
+thread waits for, on this PC with 8 and 4 cores, with the Steam Deck preset, and in the players' logs. Nothing was
+changed in the game or the SDK.
+
+**Method.** TU4 game of main 9724662 (`-DFORZA_CPU_TARGET=x86-64-v3`) with main's ReIGlue plugin and runtime
+(0.10.0.24 overlay), Ryzen 7 7800X3D (8 cores, no SMT), RX 9060 XT (RADV, Mesa 26.2.1), the golden TU4 save in a
+scratch `--user_data_root`, scratch XDG dirs, offline, audio muted, warm scratch shader cache, BENCH lock held, no
+other game. Scenes: **free roam** (60 s on County Route 203 and Route 28, `tools/autodrive.py` on a
+`tools/nav_route.py` loop), **race** (GoPro Millennia Masters with 7 AI cars, 50 s from the start, autodrive
+following the AI) and the **benchmark** (its measured minute). Configurations: **pc8** = the AMD preset (60 fps,
+render scale 1, AMD FSR 1, the game's 4x MSAA) on all 8 cores; **pc4** = the same on CPUs 0-3 (`taskset`, again at
+the scene); **deck4** = the launcher's Steam Deck preset (30 fps, `scene_msaa=off`, console shadow and texture
+detail, 720p scene) on CPUs 0-3; **u** = the same with `--frame_rate=240`, where the frame rate follows the CPU side.
+One run each. Per thread: CPU time and run-queue wait from `/proc/<pid>/task/*/schedstat` once a second
+(`tools/thread_stats.py sample`) over the scene; roles from an `eu-stack` snapshot after the scene (guest entry
+functions); the command processor's CPU, draws and timed waits from `--fh1_frame_cost_csv`; the render thread's waits
+from `FORZA_GPU_WAIT_LOG=1`; what each thread runs from `PERF_CPUPROF` (1 ms CPU-time samples, self time only),
+symbolized with `llvm-addr2line` (librexruntime, the plugin, `forza`) and `eu-addr2line` (RADV's MiniDebugInfo). perf
+is not installed on this Fedora Atomic host and `perf_event_paranoid` is 2 (no `perf sched`, no kernel samples), so
+time in system calls shows as the libc function that made the call. Other load on the game's CPUs during the scenes
+(the desktop, the samplers, autodrive): 25-130% of a core, 187% in `bench pc8u`.
+
+### Threads, ms of CPU a frame
+
+| Run | fps | Draws | All threads | Command processor | Render thread | Main loop | Audio mixer | Vulkan submission | Other game threads | XMA decoder | Host, other |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| free roam pc8 | 60.0 | 3,417 | 15.9 | 4.86 | 3.30 | 2.13 | 1.52 | 1.33 | 2.39 | 0.07 | 0.27 |
+| race pc8 | 59.9 | 4,561 | 18.9 | 6.27 | 3.40 | 2.47 | 2.06 | 1.55 | 2.72 | 0.14 | 0.24 |
+| benchmark pc8 | 59.9 | 4,196 | 19.2 | 5.90 | 3.39 | 2.45 | 2.31 | 1.42 | 3.26 | 0.19 | 0.33 |
+| free roam pc4 | 59.7 | 3,499 | 16.7 | 5.12 | 3.20 | 2.50 | 1.64 | 1.35 | 2.51 | 0.06 | 0.29 |
+| race pc4 | 59.9 | 4,500 | 17.7 | 6.03 | 3.08 | 2.38 | 1.90 | 1.42 | 2.52 | 0.10 | 0.28 |
+| benchmark pc4 | 59.7 | 4,194 | 19.1 | 6.02 | 3.44 | 2.53 | 2.29 | 1.43 | 2.91 | 0.14 | 0.33 |
+| free roam deck4 | 30.0 | 2,812 | 19.3 | 4.05 | 3.44 | 2.96 | 3.02 | 1.19 | 4.02 | 0.13 | 0.47 |
+| race deck4 | 30.0 | 3,360 | 19.3 | 4.45 | 3.24 | 2.75 | 3.63 | 1.10 | 3.49 | 0.23 | 0.44 |
+| benchmark deck4 | 30.0 | 3,190 | 20.9 | 4.31 | 3.55 | 2.99 | 4.23 | 1.13 | 3.84 | 0.31 | 0.53 |
+| benchmark pc8u | 129.5 | 4,461 | 17.3 | 6.07 | 3.67 | 2.26 | 1.15 | 1.45 | 2.42 | 0.09 | 0.17 |
+| benchmark pc4u | 132.6 | 4,284 | 15.8 | 5.70 | 3.36 | 2.12 | 1.04 | 1.30 | 2.11 | 0.06 | 0.15 |
+| benchmark deck4u | 156.7 | 3,558 | 13.8 | 4.26 | 3.32 | 2.07 | 0.92 | 1.06 | 2.01 | 0.06 | 0.12 |
+| race deck4u | 173.4 | 3,193 | 12.3 | 3.87 | 2.72 | 2.15 | 0.65 | 1.01 | 1.86 | 0.00 | 0.09 |
+
+- **Command processor** (`GPU Commands`): PM4 decoding and everything per draw, 1.2-1.6 us a draw. Per frame it
+  follows the draws: the Deck preset's one-pass scene draws 20-25% less than the 4x MSAA scene (three EDRAM tiles)
+  on the same four cores, and its command processor needs 21-28% less.
+- **Render thread** (`sub_8261E178`, the game's D3D command building): 81-87% guest code, 6-10% `sched_yield` (the
+  yield phase of `gpu_wait.cpp`'s waits), the rest locks, `mprotect` and write-watch faults.
+- **Main loop** (`sub_825CEC88`, simulation, physics and AI): 94-97% guest code. 2.1-3.0 ms a frame, a little more
+  per frame at 30 fps than at 60.
+- **Audio mixer** (`sub_83075D18`): fixed per second (110-127 ms a second, 11-13% of a core), so 3.6-4.2 ms a frame
+  at 30 fps and 0.7-1.2 ms uncapped; 83-89% guest DSP code, 8-13% the WMA decoder in the runtime.
+- **Vulkan submission**: the deferred command buffer's replay, 74-78% inside RADV (`radv_bind_descriptor_sets`,
+  `radv_CmdBindPipeline`, `radv_emit_all_graphics_states`, `radv_CmdDrawIndexed`), 6-7% `ioctl`.
+- **Other game threads**: the game's workers (`sub_82C6BD58` 0.6-1.1 ms, `sub_82EE37A0`, `sub_82CCC368`,
+  `sub_824A2080`, `sub_82F0CF00`, 0.1-0.8 ms each). Host threads (pipeline compilers, vsync, input) cost little with a
+  warm cache.
+
+The game's own threads (render thread, main loop, audio mixer, workers) use more CPU in total than the emulation of the
+GPU (command processor and submission: 26-29% of all CPU with the Deck preset at 30 fps, 39-41% at 60 fps and
+uncapped), but they run in parallel; the frame waits on one chain (below).
+
+### The command processor, % of its CPU
+
+| Area | free roam pc8 | race pc8 | bench pc8 | free roam pc4 | race pc4 | bench pc4 | free roam deck4 | race deck4 | bench deck4 | bench pc8u | bench deck4u | race deck4u |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Bindings, textures, samplers (`UpdateBindings`, `RequestTextures`, texture map, views, sampler lookups) | 22.2 | 20.8 | 20.3 | 20.4 | 20.8 | 20.4 | 21.3 | 21.9 | 20.1 | 20.2 | 20.7 | 21.1 |
+| PM4 packet loop (`ExecutePacket*`, with 0360's inline register stores) | 16.3 | 16.9 | 17.1 | 16.3 | 16.6 | 16.7 | 13.3 | 15.2 | 14.8 | 17.0 | 15.7 | 14.6 |
+| Vulkan driver (RADV: `radv_UpdateDescriptorSets` and its buffer descriptors, 85-90% of it) | 7.2 | 9.9 | 9.7 | 9.4 | 8.9 | 10.0 | 10.2 | 8.2 | 9.3 | 9.4 | 7.9 | 8.2 |
+| Register writes (`WriteRegistersFromMem`, `copy_and_swap`, `WriteRegister`) | 9.3 | 8.6 | 9.1 | 8.8 | 9.0 | 8.9 | 8.0 | 8.3 | 9.1 | 9.1 | 8.8 | 8.6 |
+| Shared memory, memory watches (`RequestRanges`, `mprotect`, `EnableAccessCallbacks`) | 7.6 | 7.2 | 7.8 | 7.0 | 7.4 | 7.7 | 8.4 | 8.9 | 9.7 | 8.4 | 9.3 | 9.1 |
+| Shaders and pipelines (`IM_LOAD`, translations, pipeline map) | 6.8 | 6.6 | 6.6 | 7.0 | 6.8 | 6.4 | 7.4 | 6.4 | 7.0 | 6.3 | 6.5 | 6.9 |
+| System constants, viewport, dynamic state | 6.1 | 6.2 | 6.0 | 5.7 | 5.6 | 5.4 | 5.4 | 5.9 | 5.5 | 5.9 | 6.1 | 6.2 |
+| `memcpy`, `memcmp`, `memset` | 5.8 | 5.3 | 5.3 | 5.4 | 5.3 | 5.4 | 6.3 | 6.2 | 6.7 | 5.4 | 5.7 | 5.6 |
+| System calls (futex, yield, ioctl) | 3.8 | 3.0 | 3.4 | 5.2 | 4.3 | 4.5 | 3.0 | 2.8 | 2.8 | 3.5 | 3.2 | 3.2 |
+| `IssueDraw` itself | 3.4 | 3.5 | 3.4 | 3.0 | 3.4 | 3.3 | 3.2 | 3.6 | 3.3 | 3.3 | 3.6 | 3.7 |
+| Render targets | 2.4 | 2.4 | 2.2 | 2.6 | 2.3 | 2.5 | 3.1 | 3.0 | 2.7 | 2.5 | 3.0 | 2.9 |
+| Command recording, submission, sync | 1.8 | 1.8 | 1.8 | 1.9 | 1.9 | 1.7 | 2.5 | 1.8 | 2.0 | 1.8 | 1.9 | 1.9 |
+| Primitive processing | 1.2 | 1.6 | 1.2 | 1.2 | 1.4 | 1.1 | 1.3 | 1.5 | 1.1 | 1.2 | 1.5 | 1.5 |
+| Other runtime, plugin and libc code | 6.2 | 6.2 | 6.3 | 6.1 | 6.4 | 5.8 | 6.7 | 6.3 | 5.9 | 5.9 | 6.2 | 6.3 |
+| **= ms of CPU a frame** | 4.85 | 6.26 | 5.90 | 5.12 | 6.02 | 6.02 | 4.05 | 4.46 | 4.32 | 6.07 | 4.26 | 3.87 |
+
+The split hardly moves between scenes, presets and core counts: it is a cost per draw. In four groups:
+
+- **Draw setup that touches descriptors** (bindings, textures, samplers and the driver's descriptor writes): 29-31%,
+  1.1-1.9 ms a frame. The command processor's own Vulkan calls are almost only `vkUpdateDescriptorSets`; its
+  command recording goes into the deferred command buffer (1.8-2.5%), which the submission thread replays.
+- **PM4 decode and register writes** (packet loop, register writes, the copies): 28-32%, 1.1-1.9 ms.
+- **The rest of the draw setup** (shaders, system constants, viewport, render targets, primitives, `IssueDraw`,
+  command recording): 20-23%.
+- **System calls and other runtime, plugin and libc code**: 9-11%.
+- **Guest memory** (shared memory ranges, `mprotect`, watches): 7-10%.
+
+The Vulkan driver in all, per frame: 1.1-1.8 ms, two thirds of it on the submission thread (the replay), one third on
+the command processor (descriptor writes).
+
+### Waits, ms a frame
+
+| | free roam pc8 | race pc8 | bench pc8 | free roam pc4 | race pc4 | bench pc4 | free roam deck4 | race deck4 | bench deck4 | bench pc8u | bench pc4u | bench deck4u | race deck4u |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Frame time | 16.68 | 16.70 | 16.69 | 16.74 | 16.69 | 16.75 | 33.33 | 33.34 | 33.34 | 7.72 | 7.54 | 6.38 | 5.77 |
+| Render thread waiting for the GPU emulation (`GPUWAIT`) | 11.89 | 11.93 | 11.64 | 11.47 | 11.83 | 11.07 | 27.20 | 29.39 | 27.40 | 1.97 | 2.01 | 1.75 | 1.75 |
+| Command processor waiting for the game (`WAIT_REG_MEM`) | 11.15 | 9.54 | 9.86 | 9.93 | 9.57 | 9.01 | 27.57 | 27.62 | 27.60 | 0.65 | 0.71 | 0.81 | 0.64 |
+| Command processor waiting for the GPU | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Command processor waiting for readbacks | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Command processor off the CPU otherwise (frame - CPU - timed waits - run queue) | | | | | | | | | | 0.68 | 0.69 | 1.09 | 1.04 |
+| Run-queue wait (runnable, no free CPU): command processor | 0.18 | 0.29 | 0.35 | 1.18 | 0.50 | 1.11 | 0.91 | 0.29 | 0.51 | 0.31 | 0.44 | 0.22 | 0.22 |
+| Run-queue wait: render thread | 0.17 | 0.29 | 0.35 | 1.32 | 0.74 | 1.39 | 1.39 | 0.36 | 0.84 | 0.44 | 0.80 | 0.40 | 0.45 |
+| Run-queue wait: all threads | 1.2 | 2.1 | 6.1 | 9.9 | 6.1 | 10.0 | 10.5 | 4.3 | 7.7 | 2.5 | 4.4 | 2.4 | 2.4 |
+
+- **Capped**, every frame fits: the command processor is busy 29-38% of a 60 fps frame and 12-13% of a 30 fps frame,
+  and the frame cap is spent in two matching waits: the render thread in the D3D library's wait for the swaps
+  (`gpu_wait.cpp`) and the command processor in `WAIT_REG_MEM` for the next frame's commands.
+- **Uncapped**, the command processor is the chain the frame waits for: it runs 67-79% of the frame, waits 0.6-0.8
+  ms for the game's commands and is off the CPU for another 0.7-1.1 ms outside its timed waits, about the submission
+  thread's replay of the frame (1.0-1.45 ms a frame): the swap waits for that replay (`AwaitSubmissionThread`, see
+  #476 above; `vulkan_present_on_submission_thread` is off by default). The render thread waits for it 1.8-2.0 ms a
+  frame.
+- No GPU waits and no readback waits on this PC in any scene (#545's readback changes); the RX 9060 XT is never the limit.
+- Four cores cost run-queue time, not CPU time: at 60 fps the command processor waits for a CPU 0.5-1.2 ms a frame
+  on four cores against 0.2-0.35 on eight, the render thread 0.7-1.4 against 0.2-0.35; the CPU time per frame is the
+  same.
+
+### Players' logs (Windows)
+
+The `GPU minute` lines of the logs attached to recent issues: the median over the minutes with at least 1,000 draws
+and a timed command processor, per GPU and frame cap; CPUs as the reporters named them. "Busy" = command processor CPU
+x fps.
+
+| Issue | CPU | GPU (driver) | Cap, MSAA | Minutes | fps | Command processor ms a frame | us a draw | Busy | GPU waits ms | Game waits ms | Draws |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| #564 | i7-14700K | RX 6750 XT (AMD) | 120, game | 304 | 60.8 | 5.3 | 1.51 | 32% | 0.1 | 1.4 | 3,395 |
+| #534 | Core Ultra 7 255HX | RTX 5070 Laptop | 60, game | 190 | 60.0 | 5.3 | 1.60 | 32% | 0.0 | 10.2 | 3,242 |
+| #550 | | RTX 4090 | 120, game | 6 | 118.8 | 4.5 | 1.58 | 53% | 0.0 | 3.4 | 2,808 |
+| #546 | | RTX 5060 Ti | 240, off | 7 | 162.8 | 3.2 | 1.91 | 52% | 0.1 | 0.3 | 1,597 |
+| #562 | Ryzen 7 5700X3D | RTX 4070 Ti SUPER | 60, game (scale 3) | 16 | 58.7 | 5.7 | 2.25 | 33% | 2.3 | 5.8 | 2,471 |
+| #600 | Ryzen 7 5700X | Arc B580 (Intel) | 60, game | 27 | 59.3 | 6.5 | 2.50 | 39% | 0.0 | 8.9 | 2,669 |
+| #567 | i7-10700 | RTX 2060 SUPER | 60, game | 259 | 59.3 | 7.8 | 2.81 | 46% | 0.5 | 5.7 | 2,781 |
+| #567 | i7-10700 | RTX 2060 SUPER | 240, game | 159 | 76.8 | 9.2 | 2.86 | 71% | 0.6 | 0.8 | 3,070 |
+| #490 | Ryzen 5 5600X | RTX 3060 | 60, game (scale 2) | 59 | 41.4 | 7.0 | 2.22 | 29% | 12.2 | 2.7 | 3,114 |
+| #556 | Ryzen 3 1200 (4 cores) | GTX 1650 | 60, off | 18 | 52.6 | 8.4 | 3.84 | 44% | 0.8 | 3.9 | 2,126 |
+| #543 | Ryzen 3 3100 (4 cores, 8 threads) | GTX 1050 Ti | 60, game | 14 | 39.2 | 10.1 | 3.58 | 40% | 8.4 | 2.7 | 2,764 |
+| #551 | Ryzen 7 7730U | Radeon Vega iGPU (AMD) | 30, off | 114 | 29.1 | 12.9 | 6.21 | 38% | 4.2 | 5.3 | 2,088 |
+| #551 | Ryzen 7 7730U | Radeon Vega iGPU (AMD) | 60, off | 45 | 31.0 | 15.5 | 6.08 | 48% | 11.6 | 0.0 | 2,459 |
+
+- The command processor's cost per draw spans 4x: 1.5-1.6 us on recent desktop and laptop CPUs (this PC: 1.2-1.6), 2.2-2.9
+  on Zen 3 and Comet Lake desktops, 3.6-3.8 on 4-core Zen 1 and Zen 2, 6 on a 15-28 W Zen 3 laptop. The draws per
+  frame are about the same everywhere (1,600-3,400), so the per-draw cost is the frame's cost.
+- Where the frame is below its cap, it is either the GPU (`GPU waits` 8-12 ms: #490 at render scale 2, #543, #551 at 60)
+  or the command processor chain (#567 at 240: busy 71%, game waits 0.8 ms, GPU waits 0.6; the other 2.4 ms of its
+  13 ms frame it is off the CPU, as here, only longer). On the Vega laptop both: 13-16 ms of command processor and 4-12 ms of GPU waits a frame.
+- The logs carry no per-thread numbers for the game's threads; those come only from runs here.
+
+### Ranked: where the frame's critical chain goes
+
+Uncapped on four cores with the Deck preset (race deck4u, 5.77 ms a frame), the closest this PC gets to the Deck's
+bound; the 8-core benchmark (bench pc8u, 7.72 ms, 4x MSAA) in brackets:
+
+1. Command processor, descriptor-related draw setup (bindings, textures, samplers, `vkUpdateDescriptorSets`):
+   1.14 ms, 20% of the frame (1.80 ms, 23%).
+2. Command processor, PM4 decode and register writes with their copies: 1.12 ms, 19% (1.91 ms, 25%).
+3. Command processor off the CPU waiting for the submission thread's replay at the swap: about 1.0 ms, 18% (0.7 ms, 9%).
+4. Command processor, the rest of the draw setup: 0.90 ms, 16% (1.28 ms, 17%).
+5. Command processor waiting for the game's commands: 0.64 ms, 11% (0.65 ms, 8%).
+6. Command processor, system calls and other runtime and libc code: 0.37 ms, 6% (0.57 ms, 7%).
+7. Command processor, guest memory ranges and watches: 0.35 ms, 6% (0.51 ms, 7%).
+8. Command processor waiting for a CPU: 0.22 ms, 4% (0.31 ms, 4%).
+
+Off the chain and in parallel, per frame: the render thread 2.7-3.7 ms (of it 0.2-0.35 ms yielding in its GPU waits),
+the main loop 2.1-3.0 ms, the submission thread 1.0-1.5 ms (three quarters in RADV), the audio mixer 0.65-4.2 ms
+(fixed per second), the workers 1.9-4.0 ms in all. On a Deck these share four cores and eight threads with the chain;
+with each thread 2-2.5 times slower there, the chain above would be 12-14 ms (70-85 fps) if nothing else got in the
+way, so the Deck's 20-30 fps also carries the waits for a CPU and the SMT sharing, which this PC cannot show. A Deck
+log with the Deck preset is what #45 and #559 still need.
+
+### The cuts this points at
+
+1. **Present without waiting for the replay** (`vulkan_present_on_submission_thread`, #476, built and off by default):
+   the 0.7-1.1 ms a frame the command processor sits off the CPU at the swap. Measured before: +15% uncapped with the
+   Deck preset, +10% with 4x MSAA, identical pictures. Estimated saving: 1.0 ms of 5.8 (Deck preset), 0.7 of 7.7 (4x MSAA)
+   on this PC, about 2-2.5 ms on a Deck. Left: a Deck run, VR, DLSS and a Windows run before it becomes the default.
+2. **Reuse unchanged bindings** (#192, texture and sampler bindings; #179, dynamic constant descriptors): 29-31% of the
+   command processor, 1.1-1.9 ms a frame, with `vkUpdateDescriptorSets` 7-8% of the thread. If half of it goes,
+   0.6-0.9 ms a frame here (10-15% of the command processor), 1.3-2 ms on a Deck. Sean's drafts measured +6.5% and +7.7%
+   fps on a CPU-bound PC.
+3. **Decode on one thread, record on another** (#474): PM4 decode and register writes are 28-32% of the command
+   processor (1.1-1.9 ms a frame) and could leave the thread the frame waits for, less the hand-off; estimated 0.8-1.3
+   ms a frame here, 2-3 ms on a Deck, if the decoder gets a core of its own (Pinyon Shift measured 6% from the split
+   alone; the plan is in the #474 section above). It needs free cores, so it helps 6-8-core PCs first; on a Deck it
+   depends on the SMT sibling, which this PC cannot show.
+
+Not worth it first: the guest memory watches (6-10%, rounds 2-3 above already took the walk), the render thread's
+yields (0.2-0.35 ms a frame, not on the chain), the GPU and readback waits (zero here; on players' PCs a GPU limit is
+a setting, render scale or MSAA). The audio mixer is a fixed 11-13% of a core here, 2-2.5 times that on a Deck, where it
+competes for the four cores; worth a look after the three above.
+
+### Step 2: the hottest instruction of the command processor (#607, ReIGlue 0435, 2026-11-04)
+
+After the cuts above (present without the replay wait #613, binding reuse #179/#192, the split #474) and the
+dropped register elision (ReIGlue #32), what is left on the command processor that none of them covers?
+
+**Method.** TU4 game of main f95b52c (`-DFORZA_CPU_TARGET=x86-64-v3`), ReIGlue 641a19c (the pin) built with
+`-gline-tables-only` (same code; samples resolve to inlined functions), the golden TU4 save in a scratch
+`--user_data_root`, scratch XDG dirs, offline, audio muted, the launcher's Steam Deck preset with
+`--frame_rate=240` (uncapped: the frame waits on the command processor), BENCH lock held, no other game running
+(checked every 10 s). Free roam (60 s of `tools/autodrive.py` on the County Route loop) and the race (GoPro
+Millennia Masters, 60 s from the start); 8 cores, or CPUs 0-3 with `taskset`. `PERF_CPUPROF` samples (1 ms of CPU
+time, self time) symbolized with their inline chains (`llvm-symbolizer --inlining`) and attributed to the physical
+function; `eu-stack` call stacks of the command processor (264 in a race) for the waits. perf is still not
+installed.
+
+**Where the command processor's time goes** (free roam, ms of CPU a frame; 4 cores: 3.50 ms, 2,755 draws,
+188 fps; 8 cores: 3.70 ms, 2,808 draws, 181 fps):
+
+| Area | 4 cores | 8 cores | Covered by |
+| --- | --- | --- | --- |
+| Bindings, textures, samplers, `vkUpdateDescriptorSets` | 0.99 (28 %) | 1.04 (28 %) | #179, #192 (Sean's drafts) |
+| PM4 decode, register writes and their copies | 0.86 (25 %) | 0.90 (24 %) | #474 (ReIGlue #26), ReIGlue #32 dropped |
+| Guest memory: `RequestRanges`, `mprotect`, `EnableAccessCallbacks`, watches, lock wakes | 0.34 (10 %) | 0.32 (9 %) | |
+| Shaders and pipelines (`IM_LOAD` memo, translation and pipeline lookups) | 0.21 (6 %) | 0.23 (6 %) | |
+| System constants, viewport, dynamic state | 0.21 (6 %) | 0.22 (6 %) | |
+| `memcmp` | 0.08 (2 %) | 0.07 (2 %) | |
+| Yields in `WAIT_REG_MEM` (waiting for the game) | 0.05 (1 %) | 0.10 (3 %) | |
+| `IssueDraw`, primitives, render targets, uploads, the rest | 0.77 (22 %) | 0.81 (22 %) | |
+
+Wall clock (call stacks, race, 8 cores): 47 % in `IssueDraw`, 16 % waiting for the submission thread at the swap
+(#613), 13 % waiting for the game (`WAIT_REG_MEM`). Off the chain: the render thread 2.8 ms a frame (83 % guest
+code, 7 % `sched_yield`), the main loop 2.2 ms (93 % guest code), the submission thread 1.0 ms (78 % RADV).
+
+Outside the covered areas the profile is flat: no function above 2 % of the thread. But one instruction stands
+out: **3.6-3.9 % of all the command processor's samples land right after the `xchg` in
+`TextureCache::RequestTextures`**, `texture_became_outdated_.exchange(false)` on every draw. A locked instruction
+waits for the store buffer to drain, and at that point it holds the draw's register, constant and command
+stores. The flag is only set by memory watch callbacks. The next was `ExecutePacket`'s division of the packet's
+start offset (for the VR stereo log, 0396), 1.2 % of the thread, about 24 times a draw.
+
+**Change: ReIGlue 0435.** The flag is loaded first and exchanged only when set (a callback that sets it after the
+load is seen by the next draw, as before after the exchange); `ExecutePacket` keeps the read offset and divides
+only when it logs the packet. No setting: the behaviour is the same. In the profiles `RequestTextures` falls from
+4.7 % to 0.9 % of the thread and `ExecutePacket` from 6.3 % to 5.4 %.
+
+**Measured.** One game build, the two plugins (A = the pin, B = 0435; the same runtime), 3 runs each, A and B
+alternating which ran first, 24 runs, no other game. Mean [min-max]; fps, 1 % low and p99 from the command
+processor's frame intervals over the 60 s:
+
+| Scene | Build | fps | 1 % low fps | p99 ms | CP CPU ms a frame | CP us a draw | Draws |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Race, 8 cores | A | 186.5 [185.2-187.7] | 115.2 [114.0-116.9] | 8.45 [8.45-8.45] | 3.70 [3.67-3.73] | 1.258 [1.255-1.263] | 2,942 |
+| Race, 8 cores | B | 191.5 [190.5-192.3] | 116.0 [114.5-116.8] | 8.42 [8.40-8.44] | 3.54 [3.53-3.56] | 1.204 [1.202-1.204] | 2,943 |
+| Race, 8 cores | change | **+2.7 %** | +0.7 % | -0.4 % | -4.3 % | -4.3 % | |
+| Race, 4 cores | A | 183.7 [181.1-185.4] | 108.6 [106.6-110.2] | 8.51 [8.47-8.54] | 3.67 [3.62-3.72] | 1.237 [1.236-1.238] | 2,964 |
+| Race, 4 cores | B | 186.1 [184.1-187.6] | 111.9 [111.2-112.4] | 8.45 [8.44-8.45] | 3.57 [3.53-3.58] | 1.186 [1.176-1.195] | 3,005 |
+| Race, 4 cores | change | **+1.3 %** | +3.0 % | -0.8 % | -2.8 % | -4.1 % | |
+| Free roam, 8 cores | A | 186.5 [181.7-189.6] | 113.6 [107.8-123.6] | 7.35 [6.64-8.02] | 3.60 [3.54-3.67] | 1.311 [1.310-1.312] | 2,742 |
+| Free roam, 8 cores | B | 193.0 [181.7-202.1] | 118.6 [117.6-119.6] | 6.92 [6.50-7.21] | 3.42 [3.28-3.60] | 1.251 [1.236-1.264] | 2,735 |
+| Free roam, 8 cores | change | **+3.5 %** | +4.3 % | -5.8 % | -4.8 % | -4.6 % | |
+| Free roam, 4 cores | A | 190.7 [183.2-195.6] | 103.5 [103.1-104.4] | 8.22 [7.94-8.46] | 3.47 [3.38-3.54] | 1.277 [1.267-1.289] | 2,716 |
+| Free roam, 4 cores | B | 186.0 [182.1-191.9] | 98.7 [87.6-106.4] | 8.40 [7.75-9.11] | 3.46 [3.35-3.61] | 1.235 [1.214-1.256] | 2,804 |
+| Free roam, 4 cores | change | **-2.4 %** | -4.7 % | +2.2 % | -0.2 % | -3.3 % | |
+
+- The command processor's CPU per draw falls 4.3-4.6 % on 8 cores and 3.3-4.1 % on 4, every run of one build
+  outside the other's range: about 0.05-0.06 us a draw, 0.15-0.2 ms of a 3,000-draw frame.
+- The frame rate follows on 8 cores (race +2.7 %, the runs apart; free roam +3.5 %, inside its spread). On 4 cores
+  the race gains 1.3 % (the ranges overlap) and free roam shows no gain: its runs differ by 3 % in draws a frame and
+  by 7 % in fps within a build. With four cores the command processor is not the only thing the frame waits for
+  (run-queue waits, the render thread), so part of the saving becomes waiting.
+- Same output: the change keeps the behaviour. `ExecutePacketType3 overflow` / `INDIRECT RINGBUFFER` errors came
+  in 1 of 12 A runs and 2 of 12 B runs (once with draws failing in the same burst); they are not new, and neither
+  change touches the packet parsing.
+
+**Left** (this round, not built): the guest memory area (9-10 %: three `mprotect` calls per protected range, one
+for each of the physical memory's views, under the global lock the game's write faults take; 88 texture loads
+a frame in free roam), the `IM_LOAD` memo's `memcmp`, `Fh1DirtSeamInterpolator`'s per-draw binary search
+(0.6-0.9 %).
+
+## Stutter in the first part of a drive (#614, 2026-11-03)
+
+**The report.** A side-by-side video of the same replayed drive on one Windows PC: our Vulkan path showed tall
+frame-time spikes over the first ~30 s of a race and a flat graph afterwards (about 108 fps on average), ReGPU (#611)
+far fewer (93 fps), after building its recorded pipeline seed at boot. Players with NVIDIA cards report hitches early
+in a session even after Prebuild shaders (#400, #550).
+
+**Method.** TU4 game of main 77a7c33, ReIGlue 0422 with 0423 (the frame cost CSV also gives the pipelines built on any
+thread and their driver time, the frames held back for pipelines, skipped draws and CPU writes to watched memory),
+Ryzen 7 7800X3D, RX 9060 XT (RADV), Linux; the golden TU4 save in a scratch `--user_data_root`, scratch XDG dirs,
+offline, audio muted, 60 fps, FSR 1, render scale 1, 1920x1080 window. Two drives, each a fresh session from the boot:
+**race**, the GoPro Millennia Masters sign-up at the spawn and 60 s of the race from the start with `tools/autodrive.py`
+following the AI; **free roam**, 70 s on the County Route 203 loop (`tools/nav_route.py`, the #45 loop) from the spawn.
+**Empty**: an empty `--cache_root` and an empty `MESA_SHADER_CACHE_DIR`. **Prebuild**: the launcher's step on an
+empty cache root and Mesa cache (the shipped list merged with the server's, which added nothing, rebuilt from the game
+files, then `--shader_prebuild_only`), then the drive on that cache. Spikes are presented frames over 25 ms: from
+`--fh1_frame_cost_csv`, a held frame adds its time to the next shown one (the same counts as `RECOMP_PERF_CSV`'s
+presents within one or two frames); each is put down to what took its time (held for pipelines, else the largest of
+the command processor's costs, else the game: the command processor waited for its commands). `BENCH_LOCK` held from
+the load; another agent's game ran during the second prebuild batch (load 2-4).
+
+| Drive | Cache | Spikes > 25 ms (> 50 ms), worst | Their cause | Pipelines built in the drive / in the session after the warm-up |
+| --- | --- | --- | --- | --- |
+| race, 60 s | empty | 14 (3), 58 ms | all held for pipelines (9-22 ms each on RADV) | 25 / 433 |
+| race, 60 s | prebuild, list of main | 2 (0), 34 ms; 2 (0), 34 ms | held for pipelines | 2 / 27; 2 / 27 |
+| race, 60 s | prebuild, new list | 0; 0 | - | 0 / 1; 0 / 0 |
+| free roam, 70 s | empty | 42 (3), 83 ms | all held for pipelines | 76 / 367 |
+| free roam, 70 s | prebuild, list of main | 2 (0), 34 ms; 2 (0), 34 ms | held for pipelines | 2 / 26; 2 / 26 |
+| free roam, 70 s | prebuild, new list | 14 (0), 31 ms (load 7.5 at its end); 1 (0), 25 ms | the game | 0 / 0; 0 / 0 |
+
+Ranked, on the first drive:
+1. **Pipelines not built yet** (frames held back until a creation thread has built them): every spike of both drives
+   on an empty cache, about 400 pipelines a session. The prebuild removes nearly all of them.
+2. After the prebuild, still **25-27 pipelines a session** built in play, most of them in the loading and the first
+   seconds of free roam: 18-20 were **in the shipped list but never imported**, because they use two shaders the
+   prebuild could not rebuild from the game files (`missing` recipes, below); the other 5-7 were not listed (two
+   pixel shaders with early depth test, a strip variant, a render target format, one new vertex shader).
+3. **The game's own long frames while loading** (the command processor waiting for its commands): 20-35 a session
+   over 25 ms during the load into free roam and the race sign-up, the same with or without the prebuild. Not
+   something the GPU side waits for.
+4. The rest is small: one resolve readback (4 ms) in a cold run; texture loads, uploads, render targets and GPU waits
+   never reached 4 ms in a spike; 15-20 CPU writes to watched memory a frame, under 0.1 ms in all.
+
+On RADV a pipeline takes 5-30 ms, so even the empty cache stays under 100 ms. NVIDIA's driver takes 40-65 ms for one:
+in the #550 log (RTX 4090, 0.2.1, a fresh install after Prebuild shaders) the warm-up created the same 838 of 1148
+listed pipelines, the session built about 60 more, and every slow frame it reports after the load is `pipelines 1.0
+(40-65 ms)` on the command processor: a draw without a pixel shader has no placeholder, so its pipeline is built there,
+and 11 of the 27 unimported ones above are such draws. Each of them is a 40-65 ms stall on that card in a first session.
+
+**Why the 27 were not imported.** The list's `missing` recipes were a 96-byte vertex shader (`B6C9863F710683EC`) and a
+36-byte pixel shader (`A4A965C189287B99`) that are not blobs: the D3D library keeps them in the executable image without
+a blob header (Title Update 4 image offsets 882440 and 882536, the disc's 810200 and 810296), so `fxobj_shaders.py`,
+which finds blobs by their header, never saw them. 39 of the 42 listed pipelines that could not be built use them, 27
+in the `main` partition. The new `image` recipe (docs/shader_prebuild.md) says where they are, size and offsets, no
+code; the build checks the hash. The other two `missing` shaders are not in the executable verbatim and stay missing.
+The list also gains the 7 pipelines these drives met that it did not have.
+
+**After** (the game PR): the prebuild imports 876 pipelines for this partition (838 before; 1194 of the 1197 listed can
+be built, 1148 of 1190 before), the game's part of the prebuild takes 3.0-3.4 s (3.0-3.1 s before), and the drives build 0-1 pipelines in a session
+instead of 26-27; the race minute and the free-roam drive have no spike from pipelines left. What remains on this PC
+is the game's own frames while it loads. Not changed: on NVIDIA every start still compiles what its driver cache does
+not keep (#406), at the warm-up, before the title screen, not in play.
+
+## Memory: what the game takes in RAM and VRAM, for 8 GB PCs (#640, 2026-11-04)
+
+**Measured** on the RX 9060 XT PC (Linux, RADV, 30 GB): TU4, the golden save, offline, audio muted (the XMA decoder
+still decodes), the launcher's defaults (60 fps, AMD FSR 1, the game's 4x scene MSAA), render scale 1, a 1280x720
+window, a warm shader cache. Two scenes: free roam after a 4-minute drive (throttle and steering on the roads
+around the festival) and the GoPro Millennia Masters race after 2 minutes (`tools/autodrive.py`). Each number is
+the process's own (`tools/memory_snapshot.py`: `/proc/PID/smaps`, the guest memory file's pages, the DRM client's
+VRAM and GTT), so other games on the PC do not change it.
+
+| MB | Free roam, after the drive | Race, 2 minutes in |
+| --- | --- | --- |
+| RSS (PSS) | 1,186 (933) | 1,204 (942) |
+| Guest memory: pages written (of the 4.5 GB file) | 488 | 491 |
+| Guest memory: host commit (Windows: commit charge), in use now | 704, 528 | 704, 529 |
+| Heaps and other private memory (anon) | 343 | 350 |
+| The game's code (forza, file-backed, evictable) | 64 | 63 |
+| SDK, driver and system libraries: RSS (PSS) | 77 (36) | 77 (36) |
+| GTT (system RAM the GPU driver holds for us, not in RSS) | 59 | 79 |
+| VRAM (device-local) | 1,094 | 1,106 |
+
+The guest's pages are mapped twice (virtual and physical views), so RSS counts them twice and PSS once. Over a
+60-minute soak (#45, above) RSS grows another 90 MB, flat after 20-30 minutes, as the texture cache fills.
+
+**The heaps**, by allocation site (an `LD_PRELOAD` heap tracker, allocations of 4 KB and more, free roam after the
+drive; 297 MB tracked):
+
+| MB | What |
+| --- | --- |
+| 143 | XMA decoder: an FFmpeg codec context for each of the 320 contexts, 450 KB each, set up at start (the game uses 48 in free roam, 70 after the drive) |
+| 40 | XMA decoder: a 128 KB packet buffer for each of the 320 contexts, never used |
+| 11 | XMA decoder: the decoders in use (MDCT tables) |
+| 18.6 + 18 | shader translations: our SPIR-V (473 translations) and the driver's copy in the shader modules |
+| 20 | glslang's built-in symbol tables, kept after the startup compiles |
+| 12 | three descriptor set allocators |
+| 9.5 | the guest heaps' page tables |
+| 4.5 | the audio system |
+| 3.4 | the driver pipeline cache's entries (RADV: 10 KB a pipeline) |
+
+**On Windows** the guest memory is a page-file-backed section (`CreateFileMappingW` with `SEC_RESERVE`, 4.5 GB
+reserved, nothing committed). `Memory::Initialize` then commits the whole physical memory (512 MB) at start, and
+every guest allocation commits its pages; guest releases never give them back (a mapped view cannot be decommitted),
+so the guest's commit charge is the high-water mark: 576 MB at the title screen, 642 MB in free roam, 704 MB after a
+drive (ReIGlue 0427 logs it: `Guest memory: N MB committed on the host`). Committed pages the game never wrote cost
+no RAM; the ones it wrote stay in RAM or the page file. On top come the heaps (all committed, also what Linux never
+touched, like the 128 KB packet buffers), the driver's own memory (not measured here) and the driver pipeline cache
+below. An estimate for NVIDIA, from the code and #406's sizes: guest 0.7 GB, heaps 0.35 GB, the driver pipeline
+cache 1-1.6 GB in a long session: 2-2.7 GB of commit plus the driver's; after the fixes here 0.7 + 0.2 + at most 0.5:
+1.4 GB plus the driver's. An 8 GB PC's commit limit is its RAM plus the page file (system-managed: a few GB that
+grows on demand), so the limit is not the risk; the working set is: what the game wrote stays in RAM or goes to the
+page file, next to Windows' own 3-4 GB, and VRAM that overflows a 4 GB card goes to system RAM too.
+
+**What fits in 4 GB of VRAM** (the race, device-local, the GPU minute lines' split):
+
+| | VRAM MB | Render targets | Textures |
+| --- | --- | --- | --- |
+| Render scale 1, scene MSAA 4x (default) | 1,106 | 38, 540 MB | 211 MB |
+| Render scale 1, `scene_msaa = off` | 1,044 | 35, 494 MB | 186 MB |
+| Render scale 2, scene MSAA 4x | 3,129 | 38, 2,020 MB | 372 MB |
+| Render scale 2, `scene_msaa = off` | 2,942 | 35, 1,839 MB | 369 MB |
+
+Every host render target covers the whole EDRAM's worth of rows for its pitch, whatever the MSAA, so MSAA off saves
+little; render scale 2 multiplies them by four. The texture cache then grows to its 384 MB limit in 20 minutes
+(`texture_cache_memory_limit_soft`), and the guest memory's GPU copy holds the 360 MB of physical memory in use.
+At render scale 1 a 4 GB card has room (1.1 GB, 1.4 GB after an hour); at render scale 2 the game alone takes 3.1 GB
+two minutes into the race and more as the texture cache grows toward its hard limit (768 MB), so with the desktop
+on the same card there is little or no room left, and the driver moves memory to system RAM (Windows: "shared GPU
+memory"), which an 8 GB PC does not have to spare either.
+
+**Fixed** (ReIGlue 0428-0430; before and after, the same runs):
+
+| MB | Free roam after the drive | Race |
+| --- | --- | --- |
+| RSS | 1,186 -> 1,035 (0428 only) | 1,204 -> 1,037 (0428-0430) |
+| PSS | 933 -> 785 | 942 -> 781 |
+| Heaps (anon) | 343 -> 205 | 350 -> 194 |
+| Private writable mappings (the closest Linux has to commit) | 1,339 -> 1,163 | 1,378 -> 1,184 |
+
+- 0428, the XMA decoder: FFmpeg's state is made on a context's first decode and freed when the game releases it,
+  and the packet's buffer reference wraps the frame array the data was already in. Decoding is the same: with a hash
+  of every decoded frame (the input frame and the PCM it gave) over a 150 s drive, 39 of the 31,006 input frames
+  both builds decoded gave no output in common, and 30 of 30,662 between two runs of the unchanged build (frames
+  whose output depends on the frame before).
+- 0429, the driver pipeline cache: every pipeline's driver data stayed in memory until exit, to be saved, though a
+  save keeps 512 MB. NVIDIA's data is about 2 MB a pipeline (#406): a session of 800 pipelines held about 1.6 GB.
+  Now new data is kept only while the total fits what a save keeps. Nothing changes on RADV (10 KB a pipeline);
+  with the bound lowered to 2 MB for the test (`vulkan_store_pipeline_cache_memory_mb`), the save stays within it and
+  the next start creates the pipelines it holds from it. Not measured on NVIDIA here (the laptop was offline): on
+  the 8 GB GTX 1650 Ti it should be the largest of the three, up to about 1 GB less in a long session.
+- 0430: a shader translation's SPIR-V is freed once its shader module exists (18.6 MB after the drive, twice that in
+  a long session).
+- The render tests: baselines recorded from the unchanged build (`tools/render_test.py record`, 3 runs; the stored
+  October baselines no longer match main in 4 scenes, fixes or not), then `check` with 0427-0430: 6 of 6 scenes
+  pass, each within its run-to-run noise (dssim title 0.0000, free roam 0.0016 and 0.0007, cockpit 0.0006, photo
+  mode 0.0084, race 0.0035).
+
+**Not done, with estimates:**
+
+- Render targets sized to the rows the game draws instead of the whole EDRAM: each of the 38 is a full EDRAM's rows
+  for its pitch (`GetRenderTargetHeight`), 540 MB at render scale 1 and 2 GB at render scale 2. If a 720p scene
+  uses about half of those rows (not measured), half of that: 250 MB and 1 GB. A change to the EDRAM emulation's
+  aliasing, so a careful one; the biggest VRAM saving for 4 GB cards.
+- A smaller texture cache on 4 GB cards (`texture_cache_memory_limit_soft = 192`): 190 MB of VRAM late in a session,
+  at the cost of reloading textures unused for 30 s. A launcher setting for a Low preset.
+- The driver pipeline cache on NVIDIA still holds up to 512 MB: reading entries from the file when a pipeline needs
+  them (or a smaller bound on 8 GB PCs) would keep it to the entries in use. Windows cannot replace a mapped file,
+  so mapping it needs the save to write elsewhere first.
+- Texture packs: up to 256 MB of decoded textures wait for upload (`kMaxPendingDecodedBytes`), at 32 MB a frame;
+  64 MB would keep two frames' worth queued: up to 190 MB less RAM while a pack streams. Not measured (no pack here).
+- The physical memory committed whole at start (Windows): 512 MB of commit for about 360 MB used, 150 MB of commit
+  but no RAM. Committing it on demand changes what the GPU may read of released memory; little to gain.
+- glslang's built-in tables (20 MB) after the startup compiles; the guest heaps' page tables and descriptor pools
+  (22 MB): small.
+
+**To repeat on Windows** (the 8 GB laptop): start the game from the launcher at its defaults, then in a PowerShell
+window `powershell -ExecutionPolicy Bypass -File tools\memory_snapshot.ps1` (a CSV row every 30 s on the desktop:
+working set, private bytes, the GPU process memory's dedicated and shared usage, the system's commit and its limit,
+free RAM, pages read from the disk a second). Play to free roam, drive 4 minutes, note the time, start the GoPro
+Millennia Masters race and drive 2 minutes, note the time, quit. The `forza.log` adds the guest's commit (`Guest
+memory:`) and a line a minute with the textures, render targets, GPU memory and resident memory (`GPU minute`).
+Then the same at render scale 2. Paging shows as `hard_faults_s` above a few hundred while driving, and as private
+bytes close to the commit limit.
+
+## A 4-core laptop with a GTX 1650 Ti and 8 GB (#640, 2026-11-04)
+
+**The PC.** Core i5-10300H (4 cores, 8 threads, 45 W), GeForce GTX 1650 Ti (4 GB, 50 W, driver 555.97) plus Intel UHD
+Graphics (Optimus, driver 26.20.100.7985 from 2020, Vulkan 1.2.131), 8 GB of RAM (7.8 GB visible, 2.3 GB page file
+that Windows grows), the internal 1920x1080 144 Hz screen, Windows 11 (build 26300), on mains power, Balanced plan.
+Windows and the apps a player has open (here a desktop app of about 1 GB) leave 4 GB of RAM free before the game
+starts.
+
+**Method.** The game of main f21286d built by the launcher (TU4) on that PC; the golden TU4 save in a fresh user
+folder for each run, offline, audio muted, the startup movies skipped; the launcher's settings for this PC (60 fps,
+AMD FSR 1, the 720p scene with the game's 4x MSAA, render scale 1, fullscreen, vsync), each run a fresh start from
+a scheduled task in the signed-in session. **Benchmark**: the built-in one (Recaro Rush, 15 s settling, 60 s
+measured; its fps, 1% low and p99). **Free roam**: from the spawn on County Route 203, full throttle for 150 s with a
+2.5 s brake and turn every 25 s (`FORZA_AUTOPRESS`), measured over the frames while the car moves
+(`FORZA_FRAMETIME_CSV`, 2-5 km a run). Process memory every 10 s (`tools/memory_snapshot.ps1`), thread CPU times
+every 15 s (the game log's thread ids name the command processor, main loop and render thread), `nvidia-smi` every
+5 s. Runs of a comparison alternate, 3 each, at the laptop's steady temperature; mean of the runs, the range in
+brackets where it matters.
+
+**What it does at the launcher's settings** (GTX 1650 Ti, before fixes 1 and 2; the driver pipeline store off, as
+in fix 1's runs: fix 3 has what it adds):
+
+| | Benchmark | Free roam |
+| --- | --- | --- |
+| fps, 1% low, p99 | 42.7 [38.7-46.6], 28.7, 33.2 ms | 54.9 [53.7-55.6], 30.7, 30.1 ms |
+| GPU (`nvidia-smi`), power | 74-92% busy, 49 W of 50 | 95-97%, 49 W |
+| Command processor | 77% of a thread, 17.9 ms CPU a frame, 4.2 us a draw, 4,000-4,500 draws | 70%, 14.6 ms, 4.4 us, 3,100-3,500 draws |
+| Render thread | 86-88% of a thread | 88-90% |
+| Main loop, the busiest other thread (an SDK one) | 30%, 42-49% | 42%, 39-40% |
+| Game process CPU | 3.4 threads (of 8) | 3.7 |
+| Working set, private bytes (commit) | 1.36-1.39 GB, 2.65-2.69 GB | 1.27-1.34 GB, 2.64-2.68 GB |
+| VRAM: dedicated, shared | 1.22-1.24 GB, 0.23 GB | 1.22-1.24 GB, 0.21-0.23 GB |
+| System: commit of its limit, RAM free (least) | 9.5 of 10.3 GB, 2.27-2.28 GB | 9.5 of 10.3 GB, 2.28-2.32 GB |
+
+The lowest settings the launcher has (3D scene 540p, Scene anti-aliasing Off, anisotropic filtering off, motion blur
+off, 60 fps), first start of those settings: benchmark 53.8 fps, 1% low 25.9 (the pipelines of the new settings were
+built in it), p99 29.5 ms.
+
+**Where the frame goes.**
+- **The GPU first.** The GTX 1650 Ti is 91-98% busy at its 50 W limit in free roam and most of the race, at the
+  720p scene: the game's 4x MSAA scene in three passes and the EDRAM emulation's render targets cost far more GPU
+  time than 720p suggests. Lighter scene settings are what helps (fix 2).
+- **Then the four cores.** On Windows the render thread's waits for the GPU yielded on every poll
+  (`gpu_wait_blocking` was off there, untested): `SwitchToThread` returns at once when no other thread waits for
+  that CPU, so the thread spun for its whole wait, 86-90% of a CPU, next to a command processor at 70-77%. With
+  eight threads on four cores that takes a core's share of execution and power from the command processor (fix 1).
+  Once the GPU has room (540p), the benchmark stops at 54-55 fps with the command processor at 12-14 ms CPU a frame
+  and 2-3 ms of game waits: that chain is #607's.
+- **Not RAM.** The game's working set is 1.3-1.4 GB with 2.2 GB of RAM free and few pages read back from the disk;
+  of the 2.7 GB of private bytes, 1.29 GB are write-combined or uncached (GPU-visible) mappings, the same with or
+  without the pipeline file below, and much of the rest is committed but never touched (Windows trims the working set to
+  0.75 GB late in a run without hard faults). The exception is the driver pipeline file (fix 3).
+- **Not VRAM.** 1.2-1.35 GB of the 4 GB at render scale 1, whatever the scene settings (540p adds render targets:
+  677 MB instead of 562 MB).
+
+**Fix 1: the render thread sleeps on Windows too** (`gpu_wait_blocking` on by default everywhere,
+`src/hooks/gpu_wait.cpp`; launchers that saved the old off turn it on once). Both arms with the driver pipeline
+store off (fix 3) so the starts are the same:
+
+| | Benchmark, off | Benchmark, on | Free roam, off | Free roam, on |
+| --- | --- | --- | --- | --- |
+| fps | 42.7 [38.7-46.6] | 46.8 [45.9-47.9] | 54.9 [53.7-55.6] | 54.7 [54.0-55.1] |
+| 1% low, p99 | 28.7, 33.2 ms | 30.3, 30.9 ms | 30.7, 30.1 ms | 29.1, 29.9 ms |
+| Render thread, command processor | 86%, 77% | 45%, 77% | 89%, 70% | 40%, 66% |
+| Command processor a frame, a draw | 17.9 ms, 4.18 us | 16.0 ms, 3.83 us | 14.6 ms, 4.42 us | 13.4 ms, 4.26 us |
+| Game process CPU, CPU clock (of 2.5 GHz) | 3.4 threads, 126-128% | 3.0 threads, 130% | 3.7, 122-125% | 3.05, 129-130% |
+
+The benchmark gains 10% and holds it from run to run; free roam, where the GPU is the limit, keeps its frame rate
+with 0.65 threads less CPU and a higher CPU clock. No freeze in the 24 runs with it on.
+
+**Fix 2: the 540p scene on entry cards** (`launcher/forza_launcher/specs.py`: a new launcher on integrated graphics,
+under 4 GB, or a GTX / RX 400-500-era card with 4 GB gets `scene_resolution = 540`, and an existing launcher.json
+there once, with a notice (`config.py`, `migrated.scene_540`), where 540p is drawn; not on a Steam Deck, whose CPU is
+its limit). Benchmark, render thread
+sleeping, 3 runs each, rotated:
+
+| Scene | fps | 1% low | p99 | Draws | Command processor a frame |
+| --- | --- | --- | --- | --- | --- |
+| 720p, 4x MSAA (the game's) | 46.8 [45.7-48.1] | 30.6 | 30.4 ms | 4,000-4,350 | 15.9 ms |
+| 720p, Scene anti-aliasing Off | 52.5 [51.8-53.3] | 35.0 | 26.7 ms | 3,200-3,600 | 12.2 ms |
+| 540p (one pass, 2x MSAA) | 54.3 [52.7-55.2] | 34.3 | 27.0 ms | 3,400-3,800 | 13.8 ms |
+| 540p, Off, anisotropic off, no motion blur | 54.9 [53.3-56.8] | 35.2 | 26.2 ms | 3,000-3,650 | 11.8 ms |
+
+540p alone gives 16%; the lowest settings add little to it (the CPU chain is next). 540p keeps 2x MSAA and the
+sharp HUD, so it is the one the launcher picks. In free roam (3 drives each, alternating; these drives got farther
+along the road than fix 1's, 4.0-4.5 km against 3.0-3.6 km, so the 720p arm is faster than there) it reaches the
+60 fps cap: 57.7 [56.6-58.3] -> 59.9 [59.7-60.0] fps, 1% low 33.4 -> 48.6, p99 27.0 -> 18.0 ms, the GPU 98% ->
+91-94% busy.
+
+**Fix 3: no driver pipeline file on NVIDIA** (the NVIDIA preset sets `vulkan_store_pipeline_cache = false`;
+NVIDIA launchers turn it off once). The SDK keeps each pipeline's driver data in
+`shaders/local/*.vkpc` and seeds that pipeline's creation with it at the next start. On this driver not one of 404
+to 949 stored pipelines was reused in any of the 9 starts that read the file (`0 pipelines created from stored
+driver data, N compiled (N stale entries rebuilt)`: the creation feedback reports a miss, so each is created
+twice). Each entry also grew from about 60 KB in the first session to about 2 MB once later sessions added
+pipelines (a new pipeline's data held much more than itself), so the file reached the 512 MB a save keeps after
+five sessions: 252 pipelines in 510 MB, all of it held in RAM while playing. Benchmark, 3 starts each, alternating, with that file:
+
+| | File kept (0.2.6) | Off |
+| --- | --- | --- |
+| Shader warm-up, start to the race loading | 17 s, 24 s | 3 s, 10 s |
+| Private bytes, working set (peak) | 3.29 GB, 1.96 GB | 2.72 GB, 1.42 GB |
+| RAM free (least), system commit | 1.69 GB, 10.1 of 10.3 GB | 2.20 GB, 9.5 of 10.3 GB |
+| fps, 1% low, p99 | 45.2, 28.8, 31.8 ms | 46.0, 28.8, 31.5 ms |
+
+One start after the file had dropped out of the file cache spent 78 s reading it and reached the race loading
+after 106 s. Without the file the driver's own shader cache does the work: no pipeline stalls over 50 ms in either
+arm. On RADV the entries are reused (10 KB each), so the setting stays on for AMD and Intel.
+
+**Intel UHD (the same laptop, `--gpu_vendor=intel`): not playable with its driver.** The first start reached the
+benchmark at 1.4 fps: 3,500 `Failed to submit Vulkan sparse binds`, then upload buffers that could not be allocated,
+private bytes up to 6.1 GB, the system commit at its limit (Windows grew the page file from 10.3 to 13.4 GB) and
+314 MB of RAM free. Two more starts never showed a frame (`FORZA_STALL: no frame for 59 s`). With
+`--vulkan_sparse_shared_memory=false` the device was lost after 20 s. The driver is from 2020 (Vulkan
+1.2.131); the game needs a current Intel driver there, and the launcher already
+sends this laptop to the GeForce (#89). Not measured: a current Intel driver.
+
+**For #607.** On this CPU the command processor costs 3.7-4.6 us a draw (12-18 ms a frame at 3,000-4,400 draws)
+and is 65-77% busy; with the GPU relieved it is the next limit at 54-55 fps in the benchmark.
+
+## The GTX 1650 Ti laptop at 0.2.8, and its Intel UHD (#640, 2026-11-06)
+
+**Setup.** The laptop of the section above (i5-10300H, GTX 1650 Ti 4 GB on driver 555.97, Intel UHD on its 2020
+driver, 8 GB), on a "High performance" plan with the fans on Turbo. Main 64ea381 (0.2.8 and #713) built by the
+launcher, with the launch plan the launcher makes for this PC on a first start: the 540p scene (one pass with 2x
+MSAA), AMD FSR 1, 60 fps, vsync, 1920x1080 fullscreen, Vulkan, the driver pipeline file off. The golden TU4 save in a
+fresh user folder for each run, offline, audio muted, a warm shader cache shared by the runs of a setting (one
+warm-up session first). Scripted input through the SDK's keyboard pad from a helper in the signed-in session.
+**Benchmark**: the built-in one (its result.json). **Free roam**: 3 minutes of `tools/autodrive.py` on County Route
+203 at noon. **Race**: Goodyear Mountain Blast, 120 s of autodrive following the AI. Frame times from
+`FORZA_FRAMETIME_CSV`, command processor counters from `--fh1_frame_cost_csv`, CPU time of every thread every 15 s
+and process memory every 5 s (Win32: Toolhelp, GetThreadTimes, GetProcessMemoryInfo), `nvidia-smi` every 0.5 s.
+
+| | Benchmark (6 runs) | Free roam (3) | Race (3) |
+| --- | --- | --- | --- |
+| fps | 54.7 [52.8-56.0] | 59.4 (60 cap) | 59.7 (60 cap) |
+| 1% low, p99 | 37.9, 25.0 ms | 39.3, 22.9 ms | 40.3, 22.5 ms |
+| GPU busy | 95-97% | 97% | 93% |
+| Command processor: share of a thread, CPU a frame, draws | 68-70%, 12.0-13.0 ms, 3,300-3,700 | 59-60%, 10.7-10.8 ms, 2,630 | 57-59%, 10.2-10.5 ms, 2,810 |
+| Command processor waiting for the GPU / for the game, a frame | 1.3-2.1 / 2.2-2.5 ms | 2.1-2.4 / 2.7-2.9 ms | 0-0.1 / 5.0-5.3 ms |
+| Next busiest threads | three game threads 39-48%, Vulkan submission 26% | game threads 31-46%, submission 27% | game threads 34-38%, submission 21-22% |
+| Game process CPU | 3.2 threads (of 8) | 3.15 | 2.8-2.9 |
+| Working set, private bytes | 1.26-1.36 GB, 2.74-2.76 GB | 1.04-1.14 GB, 2.74 GB | 0.82-0.85 GB, 2.74 GB |
+| RAM free (least), system commit | 3.3-3.5 GB, 7.7 of 11.4 GB | 3.5-3.6 GB, 7.7 GB | 3.7 GB, 7.8 GB |
+| VRAM (`nvidia-smi`) | 1.31 GB | 1.31 GB | 1.31 GB |
+
+Against 0.2.7 (the 540p row of fix 2 above: 54.3 fps, 1% low 34.3, p99 27.0 ms) the benchmark holds its frame rate,
+with better lows. Free roam and the race stay at the cap. The GPU is the limit: 95-97% busy at its 50 W in the
+benchmark and free roam, with the command processor at two thirds of a thread and 2-3 ms a frame of waits.
+
+**Cuts tried on the benchmark.** One warm-up and one measured run each, on a copy of the warm cache:
+
+| Change | fps | 1% low |
+| --- | --- | --- |
+| Scene anti-aliasing Off (`scene_msaa=off`) | 51.6 | 35.9 |
+| Motion blur off | 54.7 | 38.0 |
+| Anisotropic filtering off | 54.4 | 38.3 |
+| Bilinear upscaling instead of FSR 1 | 57.1 | 39.3 |
+| `vulkan_present_on_submission_thread=true` (#613) | 56.0 | 40.3 |
+| `render_target_path_vulkan=fsi` | crash at start | |
+
+All within the run-to-run spread of the benchmark (52.8-56.0 at the same settings; its AI race draws 3,150-3,750
+draws a frame from run to run). The upscaler, the most promising, alternated 3 runs each: FSR 1 55.6 [55.0-56.0],
+bilinear 56.4 [55.7-56.8], CAS 55.9 [54.9-56.6], so FSR 1 costs under 1 fps and stays. #613 (the presenter's step on
+the submission thread), 3 runs each alternating on its rebased branch: benchmark 54.5 against 54.7 fps off, free roam
+p99 16.7-21.6 ms against 20.3-21.5 ms and 1% low 46.8 against 42.7 (scratchpad note for #613). Nothing cheap is left on
+the GPU here; what remains is the GPU's own work at 540p, which the SDK cannot split per pass yet (no GPU timestamps; now `fh1_gpu_profile`, below).
+
+`render_target_path_vulkan=fsi` (experimental) stops at once on this NVIDIA card: `Unhandled read fault at host 0x15
+(pc rexgpu-xenos.dll+0x30E00)` on the command processor thread (guest thread F8000018), the host chain
+`rexgpu-xenos.dll+0x30E00`, `+0xC9858`. On an Iris Xe it froze after the first frame (#201).
+
+**The Intel UHD.** With "Intel" chosen as the graphics card the launcher plans Direct3D 12 (#672: its Vulkan driver
+is 1.2.131), the 540p scene and 30 fps. On Vulkan the game still shows no frame (`FORZA_STALL: no frame for 59 s`), now
+without running out of memory.
+- On Direct3D 12 the picture is right (none of #201's Vulkan artifacts in free roam, the cockpit or the race), but
+  slow: 5.5-5.7 fps in free roam (`FORZA_FPSLOG` 7.2-7.4 over the session), 4.9 fps in the benchmark, with frames of
+  0.5-1.2 s. Private bytes 2.1-2.3 GB, working set 1.6-1.7 GB, 2.9 GB of RAM free.
+- `FORZA_FRAMETIME_CSV` wrote nothing at 30 fps: the frame time hook leaves the game's own timing at the console
+  rate before the CSV. It now writes a row per guest swap there (`frame_time.cpp`); rows of the main loop would be
+  wrong there, as the main loop keeps running at 30 when the render thread stops (it did, below).
+- The benchmark did not start in 2 of 3 runs on the first day (`benchmark_start_timeout`), and a race froze at its
+  start: the render thread waited in the HUD command buffer's slot wait (`FORZA_STALL` chain `82419284 8249E108
+  824A1E6C 8247F9E4 82616BFC 8261E1C0`, sub_824A1E40), right after `FFCB: woke the HUD command buffer worker: slot
+  ready, after 41-77 ms` (2 ms on the GeForce): #512's wake (`ffcb_wake.cpp`) wakes the worker every 2 ms while a slot
+  is not ready and falls back to the game's infinite wait after 2 s.
+- Those runs were the first with an empty Direct3D shader cache of the driver (`%LOCALAPPDATA%\D3DSCache`). With it
+  warm, 24 benchmarks alternating (8 each) did not freeze in any arm: the defaults 7 completed (4.8-5.1 fps), with
+  `FORZA_FFCB_WAKE=0` 6, with the first wake after 250 ms (`FORZA_FFCB_WAKE_AFTER_MS`, test only) 7; the 4 others, in
+  all three arms, ended in `Graphics device lost` as the race started (frames of up to 1.2 s; Windows resets a GPU
+  that runs 2 s). 12 more with the game's cache emptied each time (4 each: the defaults, the wake off, the wakes paced
+  to one per 250 ms): 11 completed, 1 device lost.
+- With the driver's cache moved aside before each run, 11 of 12 benchmarks (4 per arm; the 12th: device lost) ended in
+  `benchmark_start_timeout`, the wake off included, with no wake logged: the game kept presenting at about 10 fps
+  after 7-12 s frames of shader compiles, and the event did not load within the benchmark's 5 minutes. Race sign-ups
+  on a cold driver cache (3 per arm): 22 s without a frame after the move; with the wake off 0 of 3 crashed, with the
+  defaults 0 of 3, with the wakes paced (one per 250 ms) 3 of 4 crashed with `Unhandled read fault ... guest
+  0x00000004` on the render thread (chain `8249E118 824A1E6C 8247F9E4 82616BFC 8261E1C0`, lr 824469B8, r4 = 0: the
+  slot's state applied as null, the signature of #66). Pacing the wakes is therefore not the fix; the defaults stay.
+- On the GeForce the benchmark starts at 30 fps (30.0) and on Direct3D 12 (44.8, 45.0 fps).
+- **The benchmark's start limit (#725).** With an empty Direct3D shader cache of the driver the Intel UHD keeps
+  presenting at about 10 fps after 7-12 s frames of shader compiles, but the event does not load: 11 of 12
+  benchmarks timed out at the old 5 minutes in every #512 arm, and 2 of 2 at the new limit (it now waits while
+  frames come, up to 30 minutes; `benchmark_start.h`). That load stalls outright; with a warm driver cache it does
+  not happen.
+- **Device lost on Direct3D 12 (#725).** Vulkan ends a submission after 1000 draws on integrated GPUs
+  (`vulkan_submission_draw_limit`, #268) so that none runs past Windows' 2 s GPU timeout; the Direct3D 12 path had
+  no such limit. ReIGlue 0441 (its own PR; not yet in the pinned SDK) adds `d3d12_submission_draw_limit` (-1 = 1000 on UMA GPUs).
+  Benchmark race starts on the Intel UHD, warm caches, the SDK DLLs of one toolchain with and without it,
+  alternated: without the limit 1 of 10 lost the device, with it 0 of 10 (4.8-5.1 fps either way). With the earlier
+  runs without it (5 of 36) that is 6 of 46 without and 0 of 10 with: a hint, not proof. On the GeForce (not UMA, so
+  no split) the benchmark gives 55.3 fps on Vulkan and 45.5 on Direct3D 12, as before.
+
+## The benchmark's event that never loads after an empty driver shader cache (#725, 2026-11-07)
+
+**The symptom.** On the Intel UHD with its driver caches emptied (Direct3D 12, 540p, 30 fps), the benchmark asks for
+its event (`BENCHMARK: fixed event FR02 requested`) and the game takes the request: the world pauses (`Wheel: not
+driving (pause)`), and then nothing more happens. The world stays paused and keeps updating, the game draws a
+steady 10 fps for 29 minutes, and the load never begins (`benchmark_start_timeout`, 4 of 4 runs). In a warm run the
+world stops updating 4.5 s after the request (`Wheel: still not driving (menu or loading)`) and the race loads.
+After the first minute nothing is held and nothing spins. The busiest guest thread is F80012FC (one of four job
+workers started at 83075D18), at 15% of a core.
+
+**On Linux:** lavapipe (Mesa's CPU Vulkan driver, `VK_DRIVER_FILES=.../lvp_icd.x86_64.json`, about 2 fps) with an
+empty scratch `MESA_SHADER_CACHE_DIR`, the benchmark from a fresh profile. Right after the request it has the long
+frames the Intel UHD has: waits of 1-3.4 s for submissions full of the transition's new pipelines.
+
+| Build | Mesa cache | Runs | Race loads |
+| --- | --- | --- | --- |
+| No main-loop wait (`FORZA_MAIN_WAITS_RENDER=0`, main before #738) | empty | 7 | 0: stuck as on the Intel UHD in 5; the #725 null read 6 s after the request in 1; no frame (`benchmark_stalled`) in 1 |
+| No main-loop wait | warm | 2 | 2 |
+| #738 (the main loop waits for a render pass held over 1 s) | empty | 7 | 6; the 7th hung in the HUD slot wait (lr 8249E108) after the race loaded |
+
+So the event doesn't load when the render thread is held for seconds right after the request while the main loop
+runs on. Compiles alone don't cause it: with a warm cache the same slow renderer loads. Keeping the main loop with
+the render thread lets it load. On the Intel UHD, #738's first version (250 ms, waits for the HUD worker counted as
+held, the waits capped at 10 s, one run hitting the cap) did not help. The current version is untested there.
+
+**Where it stops.** The request is taken: the activity's state machine (activity + 0x164) accepts `load_into_event`.
+Then its current state object (state machine + 0x2C) stays the same for minutes. In a run that loads, the activity
+is freed within 6 s. The state machine is script-driven, so its logic is in the game's data, not the executable:
+- the definition object's vtable is 8209004C, with methods 829B9AD0, 829B9B78, 829B9B80, 829BB2A0 and 829BC990;
+- 829BB2A0 sets the script context (833F6CA0) and runs 82F111F0;
+- 829BC990 drains its event queue.
+
+So this is a waiting state machine: not a dropped request, and not a stuck file load (no reads are pending). What
+the script waits for is the next step.
+
+**The HUD worker, for reference** (render object `ro`):
+- The UI object (`ro + 0x978`, made by sub_82D13BC0 with pointers to `ro + 0x1A0C` and `ro + 0x1A19`) asks for a
+  HUD frame in sub_82D11BA0. If the pending flag `ro + 0x1A19` is clear, it sets it and the worker's event
+  `ro + 0x1A0C`.
+- The worker (sub_824A2080, guest thread F8001204) waits for that event, records with
+  `sub_824A3558(ro, *(ro + 0x1A1C) == 1)`, sets `ro + 0x1A10`, and waits again. `ro + 0x1A18` ends it.
+- The render pass (sub_826164D0) clears the pending flag, builds its command list (sub_8247F818; `ro + 0x1A1C` = 1
+  for the HUD path, 0 without), then, if the pending flag is set again, waits for `ro + 0x1A10` and clears it.
+
+**Diagnostic.** When the event was requested but no race has started 2 and 10 minutes later, and when the benchmark
+gives up, the log lists every guest thread's call chain:
+`BENCHMARK: the race has not started N s after the event's request (...); guest threads below (#725)`. Players' logs
+then show where it waits. Laptop runs ended with `terminate()` never reached the dump at window close.
+## The render thread held for seconds breaks the HUD command buffers (#725, #582, 2026-11-07)
+
+**The repro.** `FORZA_TEST_SWAP_STALLS="s:ms,..."` (testing only, `src/debug/frame_dump.cpp`) holds the render
+thread in its swap for `ms` once, `s` seconds after the first swap, as a slow GPU compiling shaders does (an Intel
+UHD with an empty Direct3D shader cache of the driver: frames of 7-12 s right after free roam appears). On Linux,
+the benchmark from a fresh profile with `12:6000,20:8000,30:10000,42:10000,54:8000` (the first hold lands a few
+seconds after free roam has loaded):
+- #512's wake on (the default): 2 of 2 crashed 6 s later, `Unhandled read fault at host 0x100000004 = guest
+  0x00000004` on the render thread (F80011AC), chain `8249E118 824A1E6C 8247F9E4 82616BFC 8261E1C0`, lr 824469B8,
+  r4 = 0. The signature of #66, #457, #540 and #582 (#582: the same on WARP at about 1 fps), and of the Intel UHD's
+  cold first races.
+- `FORZA_FFCB_WAKE=0`: no crash, but no frame again (`benchmark_stalled` after 60 s).
+- Without the knob the same build starts the benchmark as before (below).
+
+**The HUD's fixed-function command buffers** (TU4): a ring of 12 slots of 60 bytes at render object +0x470.
+- The worker records slot `produce` (+0x760): sub_8249E800 begins recording into the slot's command buffer
+  (+0x14), sub_824198A8 ends it, signals the slot's event (+0x1C) and moves `produce` on (mod 12).
+- The render thread's command list (sub_8247F818) consumes slot `consume` (+0x75C): sub_824A1E40 ->
+  sub_8249E0E0 waits for the slot's event (sub_82419270, infinite) and applies its command buffer
+  (sub_824469B0(device, slot+0x14, 0)), then moves `consume` on. Nothing keeps `produce` within 12 of
+  `consume`: with the render thread held, the worker goes round the ring, and the slot the render thread then
+  applies has no command buffer (the null read).
+- A throttle that made begin wait while all 12 slots were recorded and not consumed (an experiment, not kept)
+  removed the crash (0 of 4) but not the hang: the worker waited for a free slot for 30 s while the render thread
+  waited, after its command list, for the event at render object +0x1A10 (sub_826164D0, when +0x1A19 is set; not
+  the ring).
+
+**Who sets +0x1A10.** The FFCB worker (guest thread F8001204, from 824A2118, called from 82B3A4FC), once per main
+frame, after it has recorded that frame's slots; the render pass waits for it every frame (from 82616B9C and
+82616C28, through sub_82419270). The render thread's waits pair with the worker's signals only while the two stay
+within a frame or two of each other. During a hold of seconds the main loop does not wait for the render thread
+(it free-runs some 1,300 frames in a 10 s hold), the worker records and signals for every one of them, and when the
+render thread comes back its consume index and the worker's produce index no longer point at the same frames: it
+either applies a slot the worker is rewriting (the null read) or waits on an event whose signal was spent on an
+earlier frame (no frame).
+
+**The fix** (`src/hooks/frame_time.cpp`, `src/hooks/ffcb_wake.cpp`): the main loop (sub_8247C168) waits while the
+render thread has been working inside one render pass (sub_8259F3E8) for more than 1 s, until the pass ends, for at
+most 10 s. The render thread's waits for the HUD worker (the slot wait and the +0x1A10 waits) do not count: the
+worker is paced by the main loop, so the main loop must not wait for a pass that is waiting for it. A pass of
+normal length never triggers it; `FORZA_MAIN_WAITS_RENDER=0` turns it off, `FORZA_MAIN_WAITS_RENDER_MS` (testing)
+sets the limit. Linux, the knob above, the benchmark at 30 fps:
+
+| Build | Wake on | Wake off |
+| --- | --- | --- |
+| Before (8b83c6c) | 2 of 2 crashed (null read) | no frame (`benchmark_stalled`) |
+| Fix, `FORZA_MAIN_WAITS_RENDER=0` | crashed (null read) | no frame (`benchmark_stalled`) |
+| First fix (250 ms, worker waits counted) | 3 of 3 complete, 1% low 28.4-28.7 | 3 of 3 complete, 1% low 28.7-28.8 |
+| Fix, 250 ms | 3 of 3 complete, 1% low 23.7-28.1 | 3 of 3 complete, 1% low 26.2-27.8 |
+| Fix, 500 ms | 1 of 1 complete, 1% low 28.1 | 1 of 1 complete, 1% low 26.9 |
+| Fix, 1 s (the default) | 2 of 2 complete, 1% low 28.0-28.3 | 1 of 1 complete, 1% low 27.7 |
+
+All at 30.0 fps (the lower lows with another game on the PC), the main loop waiting 4 times per run. Holds of
+1-4 s instead (13 in one benchmark, `12:1500,16:2500,20:4000,...`) do not crash without the fix either: 2 of 2
+complete (and 2 of 2 with it at 1 s). Without the knob: the benchmark 5 of 5 complete (30.0 fps, 1% low 26.9-28.5),
+3 minutes of free roam 3 of 3 without a crash (30.0 fps, 1% low 25.7-25.9), and the main loop waited 0 times.
+
+**WARP** (`--gpu_backend=d3d12 --d3d12_adapter=-2`, the GTX 1650 Ti laptop's i5-10300H; #582's renderer): the game
+reaches free roam and runs 7 minutes there without a crash in every arm (12 runs). Its frames take 100-500 ms, so a
+low limit or counting the worker waits costs it:
+
+| Build | Free roam fps | Frames over 1 s |
+| --- | --- | --- |
+| No wait (`FORZA_MAIN_WAITS_RENDER=0`) | 7.4, 7.4 | 0, 0 |
+| First fix (250 ms, worker waits counted) | 4.8, 4.8 | 597 in 20 min, 241 in 7 min |
+| 250 ms | 6.2, 6.1 | 115, 113 |
+| 500 ms | 6.2, 6.5 | 39, 45 |
+| 1 s (the default) | 6.8, 7.0 | 12, 11 |
+
+At 1 s WARP still loses 0.4-0.6 fps: some of its passes still take over 1 s once the main loop waits, which a run
+without the wait does not show (its longest frame: 504 ms). Which other wait of the pass depends on the main loop is
+not known yet.
+
+**The Intel UHD with cold driver caches** (D3DSCache, NVIDIA's and Intel's caches moved aside for each run; the
+benchmark from a fresh game cache, 540p, 30 fps, the first fix): on Direct3D 12 the first minute has frames of 7-12 s,
+the main loop waited there 10-13 times, then the game presents a steady 10 fps for the remaining 29 minutes and the
+event (FR02, requested about 3 minutes in) never starts: `benchmark_start_timeout`, 2 of 2 with the fix and 2 of 2
+with `FORZA_MAIN_WAITS_RENDER=0`; no crash, no device lost. That stall is not the ring: after the first minute no
+pass is held and nothing spins (the busiest guest thread, F80012FC, at 15% of a core); it stays open in #725. On
+Vulkan its old driver (1.2.131) shows no frame at all, 4 of 4 in both arms (#672). The GeForce, warm caches, the
+benchmark with the fix: 52.7 and 54.8 fps (52.8-56.0 before), the main loop waiting 0 times.
+
+## Descriptor reuse in the command processor (#192, #179, 2026-11-08)
+
+The biggest cost of the GPU command processor was descriptor setup (20-23 % of its CPU time, #607 above): every
+draw wrote a new constants set and a new texture set for each stage, and acquired its samplers and requested its
+textures again. ReIGlue 0442-0445 reuse what has not changed, on by default; each part has an off switch:
+
+- `vulkan_dynamic_constants` (0442, Sean O'Connor's #179; at startup): the guest constants are bound as dynamic
+  uniform buffers, the draw's slices selected by offsets at bind time, and the frame's sets with the same buffers
+  and ranges are used again.
+- `vulkan_binding_request_reuse` (0443, Sean's #192): within a submission, unchanged samplers are kept and a texture
+  request whose bindings are all in sync is skipped. 0443 also clears the bound flags of the descriptor sets a
+  pipeline layout change makes incompatible (missing upstream).
+- `vulkan_texture_descriptor_reuse` (0444): the texture sets written in a frame are remembered by their exact
+  contents (layout, then every view and sampler handle) and used again, still bound if it is the bound one;
+  forgotten at each frame, when the pools are reset and when any view or sampler is destroyed (a later handle may
+  have the same value). Sean's first version of #192 reused texture sets by comparing a draw with the previous
+  one only, and drew wrong textures; it was removed.
+
+`FORZA_VK_DYNAMIC_CONSTANTS`, `FORZA_VK_BINDING_REUSE` and `FORZA_VK_TEXTURE_SET_REUSE` (0/1) override the cvars
+for A/B runs; `FORZA_VK_BINDING_VERIFY=1` runs the full sampler and texture path on predicted hits and logs a
+mismatch; `FORZA_VK_BINDING_STATS=1` logs the hits every 300 frames.
+
+**Method.** TU4 game of main 2e28667 with the ReIGlue branch's plugin and runtime, Ryzen 7 7800X3D, RX 9060 XT
+(RADV), the built-in benchmark (Recaro Rush, 60 s measured) uncapped (`--frame_rate=240`), 1280x720, the golden
+TU4 save in a scratch `--user_data_root`, scratch XDG dirs and caches (warmed by a run first), audio muted,
+`nice -n 10 ionice -c3`, BENCH lock held, each run started with a 1-minute load under 2 and no compiler running.
+Six cores: `taskset -c 0-5` from the start (a Ryzen 5 5600X stand-in; only Mesa's disk cache threads escaped it).
+The command processor's CPU time from `--fh1_frame_cost_csv` over the measured minute. Each race's AI draws a
+different amount (4,070-5,170 draws a frame), and the frame rate follows that; the command processor's time per
+draw is the steady figure.
+
+**All three off and on**, three interleaved pairs each:
+
+| | fps | 1% low | p99 ms | Command processor, ms a frame | us a draw |
+| --- | --- | --- | --- | --- | --- |
+| 8 cores, off | 133.4 (126.8, 146.2, 127.2) | 89.4 | 10.22 | 6.04 | 1.319 |
+| 8 cores, on | 147.3 (145.0, 150.7, 146.1) | 94.7 | 9.44 | 5.31 | 1.221 |
+| 6 cores, off | 136.8 (135.1, 145.7, 129.8) | 90.7 | 10.15 | 5.88 | 1.317 |
+| 6 cores, on | 142.2 (151.6, 149.4, 125.6) | 95.0 | 9.51 | 5.45 | 1.221 |
+
+- Time per draw: 1.311-1.330 us off and 1.194-1.243 us on in all 12 runs (7.4 % less on both core counts). With
+  the same draws (about 4,130 a frame): 146.2 to 150.7 fps on 8 cores, 145.7 to 149.4 on 6.
+- Hits in the race: about 95 % of the constants sets, 75-82 % of the texture sets (30-40 % still bound), 54 % of
+  the sampler acquisitions and 57 % of the texture requests; the texture set memo was never cleared within a frame.
+
+**Each part**, 8 cores (one off run and two of each, then two pairs of the other two parts without the texture set
+memo against all three, the same session):
+
+| | fps | 1% low | Command processor, us a draw |
+| --- | --- | --- | --- |
+| Off | 138.1 | 90.6 | 1.320 |
+| Dynamic constants only | 132.9, 134.1 | 87.9, 91.3 | 1.264, 1.265 |
+| Sampler and texture-request reuse only | 147.0, 147.8 | 94.0, 96.5 | 1.294, 1.301 |
+| Texture set memo only | 135.6, 133.2 | 89.6, 86.3 | 1.336, 1.314 |
+| Dynamic constants and request reuse | 139.8, 139.8 | 89.5, 90.1 | 1.273, 1.229 |
+| All three | 146.1, 141.1 | 94.4, 91.9 | 1.227, 1.243 |
+
+The dynamic constants save the most (4 % of the time per draw), the request reuse 2 %. The texture set memo alone
+saves nothing measurable (hashing the set costs about what writing it did); with the other two it is about 1 % more,
+within the runs' spread, and it also leaves 30-40 % of the texture sets bound, which the submission thread then does
+not bind again (not measured separately). The frame rates of the single parts follow their races' draws (4,140-4,680
+a frame).
+
+**Free roam**, 3 minutes from the golden save's spawn (throttle with a brake and a turn every 25 s), 45-210 s, 8 cores:
+off 180.8 fps, 1% low 91.3, the command processor 4.18 ms a frame (1.412 us a draw); with the defaults (all three
+on, no overrides) 183.1 fps, 1% low 96.7, 3.97 ms (1.344 us a draw, 4.8 % less).
+
+**Correctness.**
+
+- Benchmark with all three on, `FORZA_VK_BINDING_VERIFY=1` and the Khronos validation layer (1.4.341): complete, no
+  sampler or texture-request mismatch, no validation error (only `ShaderOutputNotConsumed`, as without the change).
+  With the defaults and synchronization validation (`VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true`): no hazard, no error.
+- `tools/render_test.py`: baselines recorded with all three off (three runs), then a check with all three on on
+  the same build: 6/6 scenes pass within their noise (race start dssim 0.0030 of 0.008, photo mode 0.0110 of 0.016).
+- VR true stereo's right eye (which resets every fetch constant and texture binding), the native HUD's texture
+  cache, texture packs and the upscalers' own pipelines were checked in the code, not in a run.
+- Only RADV is measured. The Vulkan path is the same on NVIDIA, Intel and Windows (dynamic uniform buffers are core
+  Vulkan 1.0; the constants need 5 of the 8 every device has); Direct3D 12 does not change.
+
+**With the command processor on two threads (0420, #474).** The ReIGlue branch with 0420 and 0442-0445, the game of
+#762 (the split on by default with 6 or more cores), the same PC and method; all off (`--gpu_split_command_processor=false`,
+the three reuses off) against all on (the split and the three reuses), three interleaved pairs on each core count:
+
+| | fps | 1% low | p99 ms | Draw thread, us a draw | Draws a frame |
+| --- | --- | --- | --- | --- | --- |
+| 8 cores, off | 123.6 (133.2, 117.5, 120.0) | 83.0 | 11.09 | 1.333 | 4,924 |
+| 8 cores, on | 153.5 (155.4, 161.0, 144.1) | 97.6 | 9.08 | 1.046 | 4,558 |
+| 6 cores, off | 131.5 (127.3, 136.1, 131.0) | 87.6 | 10.44 | 1.339 | 4,579 |
+| 6 cores, on | 153.0 (152.4, 157.5, 149.2) | 96.3 | 9.35 | 1.034 | 4,539 |
+
+- With the same draws: 120.0 to 144.1 fps on 8 cores (about 5,030 draws a frame), 136.1 to 157.5 on 6 cores
+  (about 4,400). The draw thread is the recorder when split (the decoder's CPU is on another core); its time per
+  draw drops 22-23 %, the reuses' 7 % and the PM4 decoding that moves to the decoder.
+- The memos are only used on the thread that runs the draws (the recorder when split): the decoder writes only its
+  shadow register file and records the writes, which the recorder applies (and with them the fetch constant
+  writes that the sampler and texture-request reuse follow).
+- Render tests with all on against the all-off baselines above: 6/6 within their noise (race start dssim 0.0027 of
+  0.008, photo mode 0.0087 of 0.016). No crash, no binding mismatch.
+
+**Windows, NVIDIA** (the GTX 1650 Ti laptop: i5-10300H, 4 cores, Windows 11, Vulkan; the split stays off with 4
+cores): the branch built by the launcher from a source checkout, the built-in benchmark uncapped at 1280x720, all three
+reuses off against on with `FORZA_VK_BINDING_VERIFY=1`: 47.8 fps (one off run; the other lost the device, below)
+against 46.7 and 47.2: the GPU is the limit there. The command processor 3.83 against 3.57 us a draw (7 % less, with
+the verification's extra work on), about the same hit rates as on RADV (92 % of the constants sets, 73-83 % of the texture
+sets), no mismatch; screenshots at the same point of the race look the same. One run with the reuses off lost the
+device 57 s into the measured minute (`VK_ERROR_DEVICE_LOST`, draw 431 of 2,381, #551), as players see without the
+change.
+
+## Where the GPU frame goes on a GTX 1650 Ti, and the stencil of render target transfers (#640, 2026-11-08)
+
+**Tool.** `--fh1_gpu_profile=5` (ReIGlue 0460) logs every 5 s the GPU time of a frame's command
+processor submissions, by kind and by render pass, from Vulkan timestamps written where the kind
+of work changes; `--fh1_gpu_profile_csv=FILE` also appends the reports to a CSV,
+`--fh1_gpu_profile_shaders=true` splits render passes by pixel shader. The presenter's own work
+(FSR 1 to the window) is outside those submissions. On, it costs the benchmark about 3% (53.2-53.9
+fps against 55.3-55.8 without it).
+
+**The laptop of the sections above** (GTX 1650 Ti 4 GB, driver 555.97, i5-10300H, Windows 11) at
+the launcher's settings for it (the 540p scene, AMD FSR 1, 60 fps, Vulkan), main 6e891d4 built by
+the launcher, the built-in benchmark, warm caches. The measured minute, ms of GPU time a frame:
+
+| Work | ms a frame | Notes |
+| --- | --- | --- |
+| Guest draws | 7.8 | the scene (960x540, 2x MSAA) 3.9; the reflection cube 0.7; shadow cascades, post-processing, bloom 0.3-0.6 each |
+| Render target ownership transfers | 5.3 | 41 a frame; 4.5 of them depth: the shadow maps and scene depth reinterpreted between 4x MSAA and 1x at the same EDRAM tiles |
+| Texture loads | 2.3 | resolved screen and shadow textures: the 1024x1024 shadow depth (k_24_8, 4 a frame) 0.6 |
+| Resolves | 1.7 | the render target dumped to the EDRAM buffer 0.9, the copy to guest memory 0.8 |
+| Uploads, swap | 0.5 | |
+| **All** | **17.7** | of a 18.8 ms frame (53 fps): the GPU is the limit, as `nvidia-smi` says (97%) |
+
+The transfers were the surprise. Without `VK_EXT_shader_stencil_export`, which NVIDIA's driver
+lacks (AMD's and Intel's have it), the SDK copies a depth render target's stencil in eight
+full-size draws, one per bit, each reading the source and discarding where its bit is clear: 9
+passes over every transferred pixel. The game draws each shadow map as a 4x MSAA depth target and
+reads it as a 1x one twice the size (and the reverse at the next frame), so every frame moves
+about 4 such surfaces each way. Skipping the bit draws altogether (a test, wrong in general) took
+the transfers from 5.3 to 1.9 ms and the frame from 17.4 to 14.5 ms. At a render scale of 2 those
+surfaces have 4 times the pixels, which fits the NVIDIA reports of a 1440p scene costing far more
+than its pixel count (#700, #500) and of ultrawide (#546).
+
+**Fix 1 (ReIGlue 0461, `vulkan_transfer_stencil_bit_mask`, on).** Before such a transfer a compute
+pass ORs the stencil of the rows each depth source is read from into eight words, and each bit's
+draws are conditional on its word (`VK_EXT_conditional_rendering`, which every desktop driver
+has). The stencil is still cleared to 0 before the bit draws, so the result is the same as
+before; a source whose stencil is 0 (FH1's shadow maps) costs the compute pass and no draws.
+Devices with stencil export and transfers from color are unchanged. In the benchmark, 85% of the
+depth transfers had their bit draws made conditional; transfers 5.3 -> 3.5 ms, the frame 17.4 ->
+16.0 ms.
+
+**Fix 2 (ReIGlue 0462, `vulkan_direct_unscaled_texture_upload`, on).** NVIDIA's direct texture
+upload (0071, 0406: the texture written straight into a storage image, without the scratch buffer
+and its buffer-to-image copy) applied only to scaled resolves, so at render scale 1 FH1's resolved
+screen and shadow textures took the copy path. The same shader reads the shared memory at scale 1:
+texture loads 2.2 -> 1.9 ms.
+
+**Measured** (the laptop above, 3 runs each way alternating, warm caches, the benchmark's minute):
+
+| Benchmark | Before | After |
+| --- | --- | --- |
+| 540p scene, 60 fps cap (the launcher's settings), fix 1 alone | 55.5 fps [55.3-55.8], GPU 97% busy | 58.1 fps [57.8-58.6], GPU 94% |
+| 540p scene, uncapped (`frame_rate=120`, vsync off), fix 1 alone | 55.8 fps [54.4-56.5] | 59.7 fps [59.0-60.9] |
+| 540p scene, 60 fps cap, fixes 1 and 2 | 55.1 fps [52.7-57.0], GPU 97% | 58.5 fps [56.3-59.9], GPU 92% |
+| Render scale 2 (the 1440p scene), 60 fps cap, fixes 1 and 2 | 19.0 fps [18.9-19.1], 1% low 16.6 | 23.7 fps [23.4-23.8], 1% low 20.8 |
+
+At render scale 2 the profile shows what the reports describe: of 52.1 ms of GPU time a frame,
+transfers took 19.4 ms (37%), more than the guest's draws (15.7 ms); with the fixes 9.6 ms, the
+frame 41.8 ms. What is left of the transfers there is mostly depth made from color (the stencil
+bits of a color source are not masked) and the depth copies themselves. Pictures (free roam at
+noon, two spots, both settings) show the same shadows and scene; the result is the same by
+construction. AMD and Intel drivers have stencil export, so fix 1 changes nothing there; fix 2 is
+NVIDIA only, like 0071.
+
+## The split command processor: decoding, register writes and the hand-off (#607, 2026-11-08)
+
+Item 2 of #607 (PM4 decode and register writes, 19-25 % of the command processor in the ranking above), with
+the command processor on two threads (0420, on by default with 6 or more cores): which thread is the limit now,
+where the decoder's time goes, and ReIGlue 0450-0452.
+
+**Method.** One build of the game of #764 (its branch before main's #761 was merged in, so the swap setting is
+on the command line) with ReIGlue a4aff83's plugin (#764's pin) against one built from ReIGlue 0450-0452, both with `-gline-tables-only` (the same code); the built-in benchmark uncapped (`--frame_rate=240`),
+`--gpu_split_command_processor=true --vulkan_present_on_submission_thread=true`, 1280x720, the PC's default
+preset, the golden TU4 save in a scratch `--user_data_root`, scratch XDG dirs and warm scratch caches, audio
+muted, the hidden display, `nice -n 10 ionice -c3`, BENCH lock held, no other game; 6 cores is `taskset -c
+0-5`. Per thread: CPU time from `/proc/<pid>/task/*/schedstat` between the measured minute's start and end;
+the recorder's time per draw from `--fh1_frame_cost_csv` (split, the CSV times the recorder); `PERF_CPUPROF`
+over the measured minute in separate runs. The races draw 4,150-4,890 a frame and the frame rate follows that
+(about 0.4-0.7 us a draw), so the frame rates below are also given fitted to the same draws.
+
+**Where the time goes (base, 8 cores, 176.6 fps, 4,145 draws a frame).** Neither thread is saturated: the
+recorder ("GPU Recorder", the draws) 4.35 ms a frame and 77 % busy, the decoder ("GPU Commands") 3.52 ms and
+62 % busy. The recorder is the longer one; most of the rest of its frame it waits for the game.
+
+- Decoder: 24 % of its samples were `RecordWaitProgress`, polling while the recorder worked. About 13
+  `WAIT_REG_MEM` memory waits a frame, about 250 us each, all on three words written by scratch register
+  write-back (Direct3D's fences: `SCRATCH_ADDR` + 4 x register 0, 1 and 5), never on an `EVENT_WRITE_SHD`
+  fence and never with the recorder idle; the decoder polled after every batch the recorder finished and the
+  recorder signalled it after each one. 26-30 % the elision of unchanged registers
+  (`PacketWriteRegistersFromMem`), whose hot lines are the first loads of the game's freshly written command
+  data, 11 % `ExecutePacket` (the same: the first word of each packet), 8 % `sched_yield` (waiting for the
+  game's next commands), 2-3 % growing the record vector (zero-filled, then overwritten).
+- Recorder: the register work (applying the recorded runs: `ExecuteRecordBatch`, the backend's
+  `WriteRegistersFromMem`, `WriteRegister`, the byte swaps) 12.3 % of its samples; the rest is draw setup
+  (#607 item 4, flat), `memcpy` 7.5 %, `mprotect` 4.2 %, the hand-off's signals and lock wakes 3.1 %.
+
+**Changes (ReIGlue 0450-0452, split path only).**
+
+- 0450: the decoder records register runs in host byte order (it swaps them for its shadow anyway) and marks
+  runs whose registers the backend only stores; the recorder copies those into the register file with no
+  call (0360's direct copy, off while split).
+- 0451: the elision builds a 64-register bit mask of the changed values (SSSE3) and reads the runs from it;
+  the record words grow without zeroing; single writes of plain registers (draw initiator, index buffer) are
+  plain runs too.
+- 0452: the decoder notes where the recorder will store a word (scratch write-back from its shadow,
+  `EVENT_WRITE_SHD`) and in which batch; a wait for such a word sleeps until the batch before it, polls only
+  during that batch, and is woken once (at most 100 us at a time, as before for the CPU's writes). The recorder
+  wakes the decoder only at the batch it waits for. While the recorder has run everything published, a batch
+  goes after 4 draws instead of 32.
+
+**Measured**, three interleaved pairs each (mean, per run in brackets for the draw-bound columns):
+
+| | fps | 1% low | p99 ms | Draws a frame | Recorder us a draw | Decoder ms a frame | Decoder busy | Process CPU ms a frame |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 cores, base | 168.5 (164.0, 176.9, 164.6) | 110.5 | 7.89 | 4,614 | 1.018 (1.013, 1.033, 1.009) | 3.76 | 63 % | 19.5 |
+| 8 cores, 0450-0452 | 168.6 (168.2, 166.9, 170.6) | 110.9 | 7.83 | 4,755 | 0.985 (0.985, 0.972, 0.997) | 2.69 | 46 % | 18.5 |
+| 6 cores, base | 176.4 | 109.9 | 7.85 | 4,206 | 1.036 | 3.47 | 61 % | 18.2 |
+| 6 cores, 0450-0452 | 172.7 (171.8, 170.9, 175.3) | 109.2 | 8.05 | 4,482 | 1.000 (0.993, 1.018, 0.989) | 2.56 | 44 % | 17.7 |
+
+- The decoder's CPU time falls 26-28 % a frame (0.82 to 0.57 us a draw, -31 %), almost all of it the polling;
+  in the profile `RecordWaitProgress` (23.5 %) is gone and the targeted wait takes 0.9 %; the recorder's
+  signals to the decoder (1.1 % of it) are gone.
+- The recorder's time per draw falls 3.2 % on 8 cores and 3.5 % on 6, every run of the change below every base
+  run; its register work 12.3 % -> 9.8 % of its samples (0450-0451 alone, one profile run each).
+- The frame rate: fitted to the same draws a frame, 168.2 -> 171.7 fps on 8 cores (+2 %) and 174.2 -> 173.6 on 6
+  (the same). The process uses 0.5-1.0 ms of CPU a frame less.
+- 0451's vectorised compare changes little by itself: the elision is bound by reading the game's command data
+  for the first time, not by the compare.
+
+**Render check** (2026-11-11, rebased on ReIGlue 5408d20 and main: the base is 5408d20, against 0450-0451 and
+0450-0452 on it; same game build, split on). `tools/render_test.py` (festival session, 6 scenes) against the
+stored baselines, interleaved, passes per scene:
+
+| | Runs | All 6 pass | title | free roam midday | free roam dawn | cockpit | photo mode | race start | Scenes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Base | 6 | 4 | 5 | 4 | 5 | 5 | 4 | 5 | 28/36 |
+| 0450-0451 | 3 | 1 | 2 | 2 | 3 | 3 | 3 | 1 | 14/18 |
+| 0450-0452 | 6 | 4 | 5 | 5 | 5 | 5 | 5 | 6 | 31/36 |
+
+The first check's 2 of 6 (on a4aff83) was the run's scene, not the picture: the base fails the same way. In one
+run of the base and one of 0450-0452 the car rests a little differently at the spawn point (photo mode's yaw
+reads 280.0 instead of 280.1, or the trees move against the car), which fails cockpit, both free roam scenes and
+photo mode together; the other failures are traffic and drivatar name tags in view, the race clock up to 2 s apart at
+the start, and the title's attract camera a frame early (0.0150 against 0.015). When the pose matches, 0450-0452
+matches the baselines as closely as the base (free roam midday 0.0009 and dawn 0.0006 against 0.005 and 0.01).
+
+**Benchmark on the rebased stack** (same method as above, 8 cores, base 5408d20 against 0450-0452 on it, base,
+change, change, base):
+
+| | fps | 1% low | p99 ms | Draws a frame | Recorder us a draw | Decoder ms a frame | Decoder busy | Process CPU ms a frame |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Base | 171.8 (173.4, 170.3) | 112.1 | 7.72 | 4,339 | 1.052 | 3.67 | 63 % | 19.1 |
+| 0450-0452 | 172.4 (171.1, 173.7) | 118.3 | 7.44 | 4,345 | 1.027 | 2.65 | 46 % | 18.0 |
+
+At the same draws a frame: the decoder 28 % less CPU a frame, the recorder 2.4 % less a draw, the 1% low +5.5 %
+(Windows on an RTX 5060 Ti: +7 %), the average the same.
+
+**Left.** The recorder still runs 77-79 % of the frame and its time is the draw setup; the draw-setup study
+(#607 item 4) found it flat and points at register-group dirty bits that the decoder could produce (what
+changed since the previous draw) so the recorder skips the unchanged groups' work: the next step here.
+
+## The GTX 1650 Ti's GPU frame after #770, and two transfer cuts that do not pay (#640, 2026-11-11)
+
+**The frame now.** The laptop above (GTX 1650 Ti 4 GB, i5-10300H, 8 GB, Windows 11), main
+7156c95 built by the launcher (ReIGlue pin 5408d20, as #770 left it), the launcher's settings for it
+(the 540p scene, AMD FSR 1, 60 fps, Vulkan), warm caches, `--fh1_gpu_profile=5`. Two benchmark
+runs (the measured minute) and a 3-minute free-roam drive at noon, ms of GPU time a frame:
+
+| Work | Benchmark (2 runs) | Free roam |
+| --- | --- | --- |
+| Guest draws | 8.14, 7.92 | 7.96 |
+| Transfers to depth from depth | 1.98, 2.00 | 1.89 |
+| Texture loads | 1.90, 1.94 | 1.88 |
+| Resolves (to the EDRAM buffer, then to guest memory) | 0.87 + 0.83, 0.87 + 0.84 | 0.87 + 0.83 |
+| Transfers to depth from color | 0.72, 0.72 | 0.73 |
+| Transfers between color targets | 0.46, 0.46 | 0.44 |
+| Uploads | 0.39, 0.41 | 0.27 |
+| Color clears, transfers to color from depth, the swap, depth clears | 0.19, 0.07, 0.07, 0.04 | 0.20, 0.08, 0.07, 0.05 |
+| **All** | **15.68, 15.54** | **15.28** |
+
+The benchmark: 58.4 fps without the profile, 57.4 and 58.6 with it. Transfers are still the largest
+cost after the guest's draws: 3.5 ms a frame, about 25 a frame to depth. The test without any
+stencil bit draws in the section above (wrong in general) puts the bit draws that are left at about
+1.1 ms of the transfers from depth and 0.5 ms of those from color, and 0461 can skip only bits that
+are set nowhere in the source. (This section first said the depth target at EDRAM tile 720 (kD24S8)
+has stencil in it. It does not: see the
+[section below](#the-stencil-of-one-sample-depth-transfers-from-a-buffer-copy-and-the-stencil-values-fh1-has-640-2026-11-11).)
+
+**A test hook (ReIGlue 0480).** `FORZA_TEST_NO_STENCIL_EXPORT=1` leaves
+`VK_EXT_shader_stencil_export` off, so an AMD or Intel GPU takes the NVIDIA transfer path (the
+stencil in one draw per bit) and a change to it can be checked on Linux: the render tests'
+pictures with it match those without it within the run-to-run noise on an RX 9060 XT (RADV).
+
+**Cut 1, not kept: transfers whose result is known.** Counted on that RX 9060 XT with the hook, a
+render-test session (title, free roam, cockpit, photo mode, a race start), about 96 000 transfers
+to depth a minute:
+- 56% copy tiles back to the depth target they were last copied from, which has not been written
+  since. But the target in between had always drawn into them (depth or stencil writes), so none
+  could be skipped.
+- 4.7% come from a source that holds only a resolve clear's value where they read, and could be a
+  clear. They are small ones (about 0.003 ms each): not worth the bookkeeping.
+- None of the transfers to depth from color copy back unchanged data, and the color sources that
+  had been resolve-cleared were cleared elsewhere than the tiles transferred.
+
+**Cut 2, not kept: stencil bit draws only over the tiles with the bit.** A compute pass listed,
+for each bit, the destination's tiles whose source tile has it, and each bit's draw went
+indirect over that list (depth sources, and k_8_8_8_8 color sources, whose stencil is their red
+byte). The pictures were unchanged (Linux, with the hook), but on the GTX 1650 Ti, one profiled
+benchmark run each way: transfers to depth from depth 1.97 -> 2.09 ms, from color 0.72 -> 0.74 ms
+(the GPU frame 15.30 -> 15.90 ms). FH1's stencil, where it is set, is set in most tiles, so the
+lists leave almost every tile in, and their pass and the many small quads cost more than they
+save. At the 60 fps cap, three alternating runs each way: 59.2 fps [58.1-59.8] off against 56.9
+[53.4-59.4] on. (The exact stencil of k_2_10_10_10 and k_2_10_10_10_FLOAT sources gave wrong
+pictures and was left out.) The code is on ReIGlue's branch `exp/640-stencil-tile-lists`.
+
+**Next.** The stencil bit draws (about 1.6 ms) need a way to write the stencil other than one draw
+per bit: for a one-sample destination (about half of these transfers: the scene depth and the
+shadow map going back to 1x) a compute pass could write the stencil bytes to a buffer and copy them
+into the image's stencil aspect, which Vulkan allows for single-sample images. Then the texture
+loads (1.9 ms; the 1024x1024 k_24_8 shadow map loaded 4 times a frame is 0.52 ms of it) and the
+resolves (1.7 ms in 88 a frame, about 10 us each, mostly fixed cost).
+
+## The stencil of one-sample depth transfers from a buffer copy, and the stencil values FH1 has (#640, 2026-11-11)
+
+The next idea of the section above, measured: it does not pay either.
+
+**The cut (ReIGlue experiment 0521, `vulkan_transfer_stencil_copy`).** Without stencil export, a
+transfer to a one-sample depth target wrote its stencil to a buffer instead of the stencil clear
+and the bit draws: one draw over the transfer's rectangles with the transfer shader itself (so the
+source sample of each destination pixel is the same by construction), which ORs the pixel's
+stencil byte into a zeroed buffer of the destination's rows, then `vkCmdCopyBufferToImage` into the
+image's stencil aspect, outside the render pass (the image to `TRANSFER_DST_OPTIMAL` and back). It
+covered every transfer to a 1x depth target, from depth and from color. The render tests on an
+RX 9060 XT with `FORZA_TEST_NO_STENCIL_EXPORT=1` (0480) pass with it, within the run-to-run noise.
+
+**Measured** on the GTX 1650 Ti of the sections above (one build, the cut on or off by its cvar,
+the launcher's settings for the laptop, the built-in benchmark, warm caches):
+
+| | Off | On |
+| --- | --- | --- |
+| Benchmark, 60 fps cap, 6 alternating runs (on, off, off, on, on, off) | 59.7, 59.7, 59.7 fps | 58.1, 58.0, 58.2 fps |
+| GPU frame, `--fh1_gpu_profile=5`, 2 runs each | 13.30, 13.17 ms | 14.16, 14.26 ms |
+| Transfers to depth from depth | 1.63, 1.62 ms | 2.51, 2.53 ms |
+
+By transfer (ms a frame, one profiled run each way):
+
+| Transfer | Off | On |
+| --- | --- | --- |
+| 720t kD24S8 1x from its 4x self (3 a frame) | 0.214 | 0.594 |
+| 0t kD24FS8 1x from its 4x self (the shadow map, stencil 0) | 0.162 | 0.405 |
+| 720t kD24S8 1x from 720t kD24FS8 1x | 0.067 | 0.188 |
+| 408t kD24FS8 1x from color (k_2_10_10_10_FLOAT 2x, 8 bit draws before) | 0.128 | 0.118 |
+
+Splitting the first row (`vulkan_transfer_stencil_copy_test`, wrong pictures): without the copy
+(and its layout transitions) 0.394 ms, without the stencil draw 0.377, without zeroing the buffer
+0.598. The transitions and the copy alone cost about as much as the whole transfer did, and the
+draw with its atomics as much again; only a color source, whose eight bit draws are not masked,
+came out slightly ahead (0.01 ms a frame). The 4x transfers back from these targets, which the cut
+did not change, got slower too (720t 0.232 -> 0.266 ms, 0t 0.220 -> 0.240 ms a frame), likely from
+the depth and stencil image now also being a transfer destination (its depth may be kept
+decompressed). And the off runs sit at the 60 fps cap, so the 1.6 fps between them is the least the
+cut costs. The experiment was not kept, and its code is not in ReIGlue.
+
+**One draw per stencil value instead of one per bit.** `vulkan_transfer_stencil_value_stats`
+(testing, in the same experiment) logs the stencil values each depth source of a transfer holds. In the
+benchmark's measured minute, a transfer:
+
+| Source -> destination | Nonzero values | Bits |
+| --- | --- | --- |
+| 816t kD24FS8 2x (the scene depth) -> its 4x self | 206 | 8 |
+| 0t kD24FS8 1x (the shadow map) -> its 4x self | 1.08 (01, 03, 0F, 12, 15, 18, 81) | 1.66 |
+| 408t kD24FS8 1x -> its 4x self, and -> 720t kD24FS8 1x | 1 (85) | 3 |
+| 128t and 80t (2x and 4x) between themselves and from 0t | 1 (01) | 1 |
+| 720t kD24S8, 816t 2x from 4x, the rest | 0 | 0 |
+
+The scene depth's stencil going to 4x holds 206 different values, so one draw per bit is already
+the fewest draws there; elsewhere a value draw would save two draws of 408t's transfers and about
+half a draw of the shadow map's, about 0.1 ms a frame by the costs above, and it needs the values on
+the CPU (a readback a frame late, with the bit draws as the fallback). Not done. Every transfer from
+a depth source had its bit draws masked (0461); the ones that were not are those from color.
+
+**A correction to the section above.** It put the bit draws left in the transfers from depth on the
+depth target at tile 720 (kD24S8). It has no stencil: every transfer with a 720t kD24S8 source
+(1x from 4x, 4x from 1x, 816t 2x from 720t 1x) holds no nonzero value in the measured minute, with
+the cut off and with it on. When a test filled that buffer with garbage instead of zeroing it, the
+720t 4x-from-1x transfer went from 0.23 to 0.55 ms. The bit draws that are left come from the scene
+depth's 8 bits (816t 2x to 4x), the shadow map, and 408t, 128t and 80t going to 4x. All three 1x
+destinations of the cut (720t from its 4x self, the shadow map from its 4x self, 720t from 720t
+kD24FS8) had sources with no stencil, so 0461 had already skipped all of their bit draws. The cut
+could only save their stencil clear and the conditional draws' overhead, and that is why it could
+not pay.
+
+**What is left.** Without stencil export, the transfers' stencil costs what the bit draws of the
+scene depth's 8 bits and of the color sources cost; the other cuts in reach are the texture loads
+and the resolves of the section above.
+
+## Pipelines the driver was given twice (#607, 2026-11-11)
+
+**The question.** Reviewing ReIGlue #53 (the driver cache file stores a blob shared by several
+descriptions once) found at least 324 pipeline descriptions whose NVIDIA driver blobs were byte for
+byte the same as another's. If those were the same pipeline, the SDK compiled each of them again:
+stutter on first play and a bigger cache.
+
+**What the blobs say.** On this PC (RX 9060 XT, RADV) the same holds: a first built-in benchmark
+stores 405 descriptions with 311 distinct driver blobs. But an identical blob does not mean an
+identical pipeline. RADV (and, by the same numbers, NVIDIA) keeps the compiled shaders in its cache
+data, not the fixed-function state, so descriptions that differ only in depth test, stencil,
+winding or depth format get the same blob. A diagnostic build (not merged) logged, for every
+pipeline created, a key of everything `vkCreateGraphicsPipelines` is given (the SPIR-V by hash,
+every state structure, the layout, the attachment formats). Cold caches, with another game running
+(counts, not timings):
+
+| | First benchmark | First free-roam drive |
+| --- | --- | --- |
+| Descriptions created | 396 | 404 |
+| Distinct creation info as given | 371 | 372 |
+| ... after writing ignored state one way (0520) | 361 | 368 |
+| ... also leaving out cull mode, winding, depth and stencil state | 323 | 332 |
+| Distinct (vertex, pixel) SPIR-V pairs | 272 | 288 |
+
+What differs inside each group of descriptions with the same creation info:
+- **The guest shader hash, nothing else** (18 of the 19 benchmark groups, 23 of 24 in free roam):
+  the microcode is the same except one word of the three after the last instruction
+  (`0x4E4Axxxx`, then `d9f68398 e5d6f0df`, which the translator never reads). The SPIR-V is the
+  same, so the pipeline is.
+- **The depth format** (one group): D24S8 and D24FS8 are both `D32_SFLOAT_S8_UINT` on the host.
+- After canonicalisation, 10 (benchmark) and 4 (free roam) more groups: **the alpha blend factors of
+  attachments whose write mask has no alpha**. The stencil-of-a-culled-face and winding rules
+  merged nothing more in these runs (FH1's winding changes come with the stencil test on).
+
+The next 38 (benchmark) and 36 (free roam) merges would need the depth, stencil, cull and winding
+state to be dynamic (`VK_EXT_extended_dynamic_state`): the same shaders with other fixed-function
+state. They are cheap already: in the diagnostic's driver times, such a pipeline took 0.10 ms
+(median; 0.09 to 0.12 ms over three runs, p90 5 to 7 ms) against 14 to 21 ms for one with new shader
+code, because the driver finds its compiled shaders. 39 of them took 165 ms of a 9.8 s first
+benchmark. Not done: it changes every draw's state setting for about 2% of the driver time.
+
+**ReIGlue 0520.** Descriptions whose creation info is the same, after the ignored state is written
+one way (the blend of channels a write mask leaves out, the factors of min and max blending, the
+stencil operations of a culled face, the winding without culling, stencil test or a shader reading
+`gl_FrontFacing`), share one pipeline. That rewriting is only for the comparison: the pipeline is
+created with the first description's own creation info, so the driver cache entries stored before
+0520 stay valid. A second creation of the same key waits for the first. The
+key compares the SPIR-V (XXH3-128 of each translation's code), so a shader variant or guest shader
+that translates the same is merged without having to prove which modification bits matter.
+Duplicates built one after the other were cheap (median 0.1 ms) but two built at once both compiled:
+38 duplicates took 304 ms of that 9.8 s benchmark.
+
+**Measured** (BENCH_LOCK, 60 fps cap, 1280x720, the golden TU4 save; cold: empty game and Mesa
+caches; warm: the restart on that cache; `driver time` is the frame cost CSV's background pipeline
+time). Clean runs only: the third benchmark round and one free-roam pair ran with another game
+started during the lock and are left out (the second clean A drive started at a load of 11, just
+after another game had ended).
+
+| Run | 46ae834 (A) | 0520 (B) |
+| --- | --- | --- |
+| Benchmark cold: pipelines built | 404, 408 | 367 + 34 shared, 372 + 37 shared |
+| Benchmark cold: driver time | 3.9 s, 3.8 s | 3.7 s, 3.8 s |
+| Benchmark cold: fps, 1% low, p99 | 60.0 / 49.8 / 18.4 ms, 60.0 / 47.1 / 19.0 ms | 60.0 / 48.8 / 18.6 ms, 60.0 / 45.9 / 19.5 ms |
+| Benchmark cold: frames held for pipelines, draws skipped | 92, 2203; 90, 2029 | 89, 2230; 99, 2026 |
+| Benchmark warm: warm-up | 404 in 174 ms, 411 in 180 ms | 403 (36 shared) in 172 ms, 409 (37 shared) in 172 ms |
+| Benchmark warm: fps, 1% low | 60.0 / 51.8, 60.0 / 51.9 | 60.0 / 49.7, 60.0 / 48.9 |
+| Free roam cold, 120 s drive: pipelines built | 385, 389 | 355 + 30 shared, 353 + 33 shared, 358 + 33 shared |
+| Free roam cold: driver time; 1% low | 3.6 s, 4.1 s; 44.0, 38.8 | 3.6 s, 3.6 s, 3.4 s; 46.2, 40.3, 45.6 |
+| Driver cache file after the cold benchmark | 3.09 MB (405 entries), 3.18 MB (418) | 3.17 MB (375 entries for 411), 3.17 MB (374 for 413) |
+
+So on RADV 0520 removes about 9% of the pipelines (and their objects and driver cache entries) and
+nothing measurable in time: the duplicates were already cheap, the cache file was already
+deduplicated by #53, and the 1% low moves within its run-to-run spread (39 to 52 over all the benchmark runs, contended ones included).
+
+**Upgrading.** The first launch after the update, on a cache that 46ae834 made: a warm benchmark
+of 0520 (30 fps cap, another game running, load 9) created 366 pipelines from stored driver data,
+compiled 0 and rebuilt 0 stale entries, gave 39 descriptions another's pipeline, and warmed up in
+186 ms (46ae834 on its own cache, without the other game: 174 and 180 ms). The driver is given
+each description's own creation info, so every entry stored before 0520 still matches it. The
+measurements above ran an earlier build of 0520 that also gave the driver the rewritten state; on
+RADV that made no difference either (the same run with it: 366 from stored data, 0 compiled, 0
+stale, 184 ms), as RADV's entries hold the shaders and not that state.
+
+**The picture.** `tools/render_test.py`: baselines recorded with A (two runs), checked with B: 6 of 6
+scenes pass (title, free roam at noon and dawn, cockpit, photo mode, a race start), each closer to
+the baseline than A's own two runs were to each other (photo mode dssim 0.0100 against A's 0.0560,
+free roam at noon 0.0017 against 0.0457). B's run gave 48 descriptions another's pipeline (461
+built). The final 0520 (the driver given each description's own state) passes 6 of 6 too, photo
+mode at 0.0072 and free roam at noon at 0.0034, with 52 descriptions given another's pipeline.
+
+**On NVIDIA** (GTX 1650 Ti, Windows 11, driver 555.97, the launcher's NVIDIA preset: 60 fps cap,
+540p, no game driver pipeline file). The built-in benchmark with A and B as the only change (the
+SDK DLLs built from 46ae834 and from 0520 for the same game build), the golden TU4 save, in the order
+A, B, B, A. Cold: an empty game cache root and an empty NVIDIA shader cache
+(`__GL_SHADER_DISK_CACHE_PATH`, one folder per run); warm: the restart on both. Driver time is the
+frame cost CSV's pipeline creation time (`bg_pipeline_ms`, real pipelines on any thread); the race
+window runs from the benchmark's wait for race movement (17 to 19 s of race start on a cold run)
+through the 15 s settling and the 60 s measured, 92 to 94 s.
+
+| Run | 46ae834 (A) | 0520 (B) |
+| --- | --- | --- |
+| Cold: pipelines built | 410, 406 | 375 + 33 shared, 376 + 33 shared |
+| Cold: driver time, whole run | 58.3 s, 66.3 s | 59.1 s, 59.6 s |
+| Cold: driver time in the race window (pipelines created there) | 21.4 s (148), 30.9 s (154) | 23.8 s (130), 22.7 s (126) |
+| Cold: fps, 1% low, p99 | 58.6 / 22.8 / 23.6 ms, 58.1 / 20.9 / 24.8 ms | 58.7 / 22.1 / 23.2 ms, 57.7 / 21.9 / 24.9 ms |
+| Cold: frames over 50 ms, measured (race window) | 11 (64), 12 (69) | 12 (65), 12 (59) |
+| Cold: draws skipped for pipelines, whole run (race window) | 47908 (1633), 44793 (1776) | 29901 (1494), 25230 (1948) |
+| Cold: NVIDIA shader cache after the run | 20.7 MB, 20.6 MB | 20.5 MB, 20.8 MB |
+| Warm: warm-up | 405 in 413 ms, 397 in 406 ms | 405 (34 shared) in 419 ms, 404 (33 shared) in 411 ms |
+| Warm: driver time | 0.23 s, 0.97 s | 0.22 s, 0.67 s |
+| Warm: fps / 1% low, frames over 50 ms | 59.1 / 40.8 and 0, 59.8 / 43.1 and 0 | 59.8 / 41.6 and 1, 59.2 / 41.6 and 0 |
+
+The upgrade (B's first start on copies of A's cold caches, both rounds): 414 (38 shared) and 411 (37
+shared) created from storage in 418 and 421 ms, 0.38 and 0.25 s of driver time, 59.4 / 38.7 and
+59.6 / 41.2, no frame over 50 ms: the driver found its stored shaders for every pipeline.
+
+So NVIDIA is like RADV: 0520 builds about 8% fewer pipelines, and nothing it saves shows in time.
+A first benchmark costs about a minute of driver time here (140 to 165 ms a pipeline, the slowest
+0.8 to 1.5 s), and a duplicate costs next to nothing of it, as the driver already has the shaders;
+its shader cache does not grow with them either (20.5 to 20.8 MB both ways). B skipped fewer draws
+over the whole run (the loading screens before the race), not in the race. In this cold benchmark, the
+1% low (21 to 23) and the 11 or 12 measured stalls coincide with first-play compiles of new shader code,
+which 0520 does not touch; the prebuilt shader list (#276) is the change aimed at those. It does not
+remove every first-play stall: the fresh-profile A/B for #400 still had the same four transition hitches
+with 251 and with 575 startup hits, and those frames recorded no foreground pipeline time and no
+background pipeline completions, so pipeline work does not explain them.
+
+**Not merged.** As it saves no time on either GPU, 0520 was not taken into ReIGlue; the code stays on
+ReIGlue's branch `fh1-607-pipeline-share`. The microcode trailer could also be left out of the
+shader hash, which would translate each such shader once, but the hash is the key of every stored
+description.
+
+## The binding path's lookups cached: no gain (#607, 2026-11-12)
+
+**The question.** A CPU profile of main (TU4 game of `aaa20cdf`, ReIGlue `ff03a0f`, RX 9060 XT, 8 cores,
+uncapped) found the frame bound by the GPU Recorder (the split command processor's draw thread): the frame
+time fits `0.58 ms + 1.06 us x draws`, and the recorder is busy 82-83 % of the frame. Its largest area was the
+texture and sampler bindings, 1.29 ms of a 5.5 ms benchmark frame in wall-clock stack samples. Within it, the
+"same as the previous draw" path the profile pointed at is mostly there already: 0443 keeps a draw's samplers and
+skips its texture request while nothing they read has changed, and 0444 finds a texture set with the same
+contents (still bound in 30-40 % of draws). What was left were lookups on the draws where something did change:
+hash map finds were about 7-8 % of the recorder's samples, about 6 % of them on the binding path (texture keys 1.9 %,
+the dynamic constants set 1.8 %, texture views 1.4 %, samplers 0.8 %), and `GetSamplerParameters`, which decodes the whole fetch constant for its
+filterability check, 4.4 %.
+
+**ReIGlue 0540** (Vulkan, the recorder's thread):
+
+- the dynamic constants set: the last four keys found or added, looked at before the map;
+- `VulkanTexture::GetView`: the last arguments and the view they gave (views live as long as their texture);
+- `GetSamplerParameters`: two entries per fetch constant, keyed by its six words, the binding's filters and the
+  settings it reads;
+- `UseSampler`: a 64-entry direct-mapped table of the sampler map's entries, emptied whenever a sampler or view
+  is destroyed;
+- the float constants copied one run of used constants at a time instead of one constant at a time.
+
+`FORZA_VK_BINDING_VERIFY=1` recomputes every hit of the constants set, sampler parameter and sampler caches and logs a
+mismatch (the view cache's hits are not checked: a texture's views are only ever added); `FORZA_VK_BINDING_STATS=1`
+logs the hits. In a benchmark with both: no mismatch; 93 % of the constants set's hits came from the four recent keys, 68 % of
+the sampler parameter calls and 99.8 % of the sampler lookups hit.
+
+**Method.** One game build (TU4, x86-64-v3) with ReIGlue `ff03a0f` (A) or 0540 on it (B), both plugins and
+runtimes built with `-gline-tables-only` (the same code); the built-in benchmark uncapped (`--frame_rate=240`),
+1280x720, the PC's default preset, split command processor and present on the submission thread (the defaults
+with 8 cores), the golden TU4 save in a scratch `--user_data_root`, scratch XDG dirs, warm scratch caches, audio
+muted, a hidden display, `nice -n 10 ionice -c3`, BENCH lock held, no other game. Benchmark A, B, B, A, A, B,
+then free roam (60 s of `tools/autodrive.py` on the County Route loop after 20 s of driving) A, B, B, A. The
+recorder's CPU time from `--fh1_frame_cost_csv` over the measured window, the other threads' from
+`/proc/<pid>/task/*/schedstat`. The races drew 4,100-5,210 a frame, and both the frame time and the recorder's
+time per draw follow that, so each run is also compared with the line fitted through A's runs (time against
+draws): the residual is what the change does at the same draws.
+
+| | fps | 1% low | p99 ms | Draws a frame | Recorder us a draw | Process CPU ms a frame | Recorder vs A's fit | Frame vs A's fit |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Benchmark, A | 188.2 (204.7, 181.3, 178.5) | 121.5 | 7.34 | 4,490 | 0.980 (0.995, 0.978, 0.967) | 17.2 | 0 | 0 |
+| Benchmark, B | 174.9 (177.4, 184.6, 162.8) | 119.5 | 7.54 | 4,842 | 0.972 (0.974, 0.979, 0.963) | 18.0 | +0.021 ms | +0.002 ms |
+| Free roam, A | 222.6 (227.3, 217.8) | | | 3,565 | 1.032 (1.034, 1.030) | 14.6 | 0 | 0 |
+| Free roam, B | 222.7 (228.7, 216.7) | | | 3,555 | 1.036 (1.036, 1.036) | 14.6 | +0.012 ms | +0.014 ms |
+
+(The benchmark's frame rates and 1% lows follow each race's draws: B's third race drew 5,208 a frame. With the profile's
+two earlier timing runs of A (same build, profiler off) added to A's fit, B's residuals are +0.004 ms for the recorder
+and -0.016 ms for the frame.)
+
+**Why nothing.** A CPU profile of B (1 ms samples, the benchmark, 4,760 draws a frame) against A's (4,556): the cached lookups do drop (the
+constants set's map lookup 0.094 -> 0.025 ms a frame, `GetView` out of the top 60, `UseSampler` 0.046 -> 0.031,
+`BindingInfoFromFetchConstant` 0.049 -> 0.034; `GetSamplerParameters` itself 0.067 -> 0.076 with its memo's compares), but in the same run `UpdateBindings` grows 0.42 -> 0.53 ms and
+`memmove` 0.22 -> 0.35 ms. The likely reading (no cache counters were taken): the lookups' time was cache misses on memory the draw then touches anyway (the
+texture, its descriptors, the upload buffer), so the misses move to the next touch; and the float constants'
+copy is bound by the writes into the upload buffer, not by the loop (one `memmove` call per run seems to cost more
+than the inlined 16-byte copies did). The recorder's per-draw time is spread thin: no single lookup on this path is a
+cut on its own.
+
+**The picture.** `tools/render_test.py check` against the stored baselines, A, B, A, B: A 2 and 3 of 6 scenes,
+B 5 and 6 of 6. A's failures are the run's scene, not the picture: in A's first run the car rests at another pose at
+the spawn point with a car in view, which fails cockpit, both free roam scenes and photo mode together (as in the
+0450-0452 render check above); in its second a drivatar and its name tag are in view at noon, and dawn and
+cockpit are just over their thresholds (0.0110 against 0.01, 0.0045 against 0.003). Compared with each other (free roam at noon): A's second run against either B
+run 0.0093 and 0.0129 dssim, A's first 0.056 and 0.063, B against B 0.0048, A against A 0.0534. The differences
+follow what is in view, not the build, and the verify run above found no cache hit that differs.
+
+**Not merged.** 0540 is kept on a ReIGlue branch (`perf/0540-binding-lookups`) as a reference. The recorder's
+next candidates from the same profile are structural, not lookups: skipping the draw-state work for register
+groups the decoder saw unchanged (#607 item 2) and the recorder's idle time at each frame start (item 5).
+
+## Native renderer baselines (M0, 2026-11-12)
+
+The numbers the native renderer's milestones are measured against ([native-renderer.md](native-renderer.md)), on the
+test PC (Ryzen 7 7800X3D, 8 cores, RX 9060 XT, RADV, Mesa 26.2.1): main `8d4831bf` with ReIGlue `ff03a0f`, the build
+folder without its `forza.toml` (the game's defaults), 1280x720 window, render scale 1, no upscaler, world AO off,
+a copy of the TU4 test save, a scratch user data folder, audio muted, no other game running and the benchmark lock
+held for each timed run. CPU is each thread's run time (schedstat) over the measured window, in ms a frame.
+
+**Benchmark** (the built-in race, `--frame_rate=240`, the race's own 60 s window):
+
+| Run | fps | 1% low | p99 ms | All threads | Command processor (decoder) | GPU recorder | Vulkan submission |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 170.7 | 99.3 | 8.38 | 18.2 | 2.61 | 4.59 | 1.76 |
+| 2 | 178.1 | 108.8 | 7.81 | 18.0 | 2.63 | 4.50 | 1.80 |
+| 3 | 182.0 | 127.9 | 7.14 | 17.7 | 2.60 | 4.36 | 1.75 |
+| 4 | 167.8 | 116.6 | 7.59 | 18.8 | 2.75 | 4.80 | 1.88 |
+| Mean | **174.6** (sd 6.5) | 113.2 | 7.73 | 18.2 | 2.65 | 4.56 | 1.80 |
+
+**GPU** (`--fh1_gpu_profile=10`, two more benchmark runs at 170.3 and 161.7 fps, the 10 s windows 2-6, ms a frame):
+busy 4.80 and 4.83; the guest draws (render passes) 2.60 and 2.63; render target transfers 0.80 and 0.80; loads of
+textures (mostly resolved targets) 0.65 and 0.65; resolves 0.64 and 0.64; uploads 0.09. The draws are 54% of the GPU's
+busy time; transfers, resolves and their reloads 44%, the share a renderer without EDRAM aims at.
+
+**Free roam** (the save's spawn point, the car standing, 60 s from 90 s after the start):
+
+| Run | Frame rate | fps | p99 ms | Draws | All threads | Command processor (decoder) | GPU recorder | Vulkan submission |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 30-1 | 30 | 30.0 | 33.9 | 3,289 | 20.3 | 1.90 | 3.53 | 1.57 |
+| 30-2 | 30 | 30.0 | 33.8 | 3,436 | 21.0 | 1.97 | 3.60 | 1.60 |
+| 240-1 | 240 | 233.8 (at the cap) | 6.32 | 3,373 | 14.0 | 1.81 | 3.39 | 1.53 |
+| 240-2 | 240 | 234.2 (at the cap) | 6.30 | 3,396 | 14.2 | 1.79 | 3.44 | 1.52 |
+
+At 30 fps the game's own threads take more per frame (the audio mixer and the workers run per second, not per frame).
+
+**What the command processor reads** (the D3D and PM4 traces, `FORZA_D3D_TRACE` with ReIGlue 0570, 30 fps, 1,800
+frames each; counted, not timed):
+
+| | Dwords a frame | Packets a frame | Draw packets | Written by D3D | Foreign lists with SET_CONSTANT | Other foreign lists |
+| --- | --- | --- | --- | --- | --- | --- |
+| Benchmark race | 1,308,537 | 122,886 | 4,889 | 51.7% dw, 28.3% pk, 37.6% draws | 24.1%, 41.4%, 26.8% | 24.2%, 30.2%, 35.6% |
+| Free roam | 855,324 | 82,984 | 3,514 | 47.4%, 28.0%, 36.5% | 23.5%, 37.2%, 24.3% | 29.0%, 34.7%, 39.2% |
+
+RunCommandBuffer (`sub_824469B0`) launches the foreign lists: 1,258 of 1,273 runs a frame in the race (735 with
+SET_CONSTANT, 523 without), 720 of 735 in free roam; the other 15 a frame are `sub_8249F310`'s game-recorded buffers
+(675 dwords). So every class of foreign list enters through the two functions the native layer replaces.
+
+**Shaders:** the game's own SPIR-V (`--dump_shaders`, the race above: 501 translations) is byte-identical to
+`rexglue-shaders translate` with the configuration line from the same log. The shipped prebuild list's 2,156 pairs
+translate in 0.78 s on one thread, identical twice; the game's 6,359 shader blobs, one modification each, in 1.9 s.
+
+**Render test:** baselines recorded on this build (`tools/render_test.py record`, three sessions, kept on the test PC)
+and a check against them: 6/6 scenes pass (title 0.0091, free roam midday 0.0001, dawn 0.0016, cockpit 0.0001,
+photo mode 0.0059, race start 0.0029 dssim). Sessions 2 and 3 of the recording are the same picture (0.0000 at noon);
+session 1 caught another moment of the free roam scenes (0.0172 at noon), so the recorded noise is over the tolerance
+in four scenes although each check takes the closest frames.
+
+## Native renderer M1: shaders translated at build time (2026-11-12)
+
+ReIGlue 0590 (the start's translations on several threads) and 0600 (the shader pack the Prebuild shaders run
+writes; [native-renderer.md](native-renderer.md#m1-shaders-translated-at-build-time)), against main's plugin, on the
+same PC and setup as the M0 baselines above (main's game build, no `forza.toml`, benchmark lock held, no other game
+running). Every run starts from its own copy of one cache root: the shipped prebuild list's files (launcher step 1-2),
+then one prebuild-only run of the M1 plugin (which wrote the pack) and one start to the title (warm driver and Mesa
+caches). The warm-up then translates 1,496 pairs (the list's 1,489 for this cache and 7 stored ones) and creates
+2,254 pipelines. Times are from the log: "SHADER_WARMUP: Vulkan begin" to the first pipeline (the stores, the list
+import and the translations), and the whole warm-up.
+
+| Warm start, 3 runs each (interleaved) | Translation | Begin to first pipeline | Shader warm-up |
+| --- | --- | --- | --- |
+| A: main (one thread) | | 631, 632, 660 ms | 664, 667, 699 ms (and 660, 671, 680 in the benchmark runs) |
+| D: M1, pack off, one thread (`--vulkan_shader_translation_threads=1`) | 554, 567, 574 ms | 588, 596, 603 ms | 618, 627, 636 ms |
+| B: M1, pack off (`--vulkan_shader_pack=false`), 6 threads | 109, 111, 111 ms | 139, 140, 147 ms | 169, 175, 177 ms |
+| C: M1 with the pack (an earlier 0600: 1,489 from it, 7 translated) | 44, 46, 46 ms | 73, 75, 75 ms | 104, 107, 110 ms (and 105, 106, 107) |
+| Second session, A: main | | 627, 635, 657 ms | 659, 667, 689 ms |
+| Second session, C: M1 as committed (all 1,496 from the pack) | 48, 50, 55 ms | 77, 79, 88 ms | 109, 113, 121 ms |
+
+- The pack: 22.1 MB for 1,496 translations (1,036 distinct modules, 63.9 MB of SPIR-V). The prebuild-only run
+  translated them in 115-126 ms on 6 threads and wrote the pack in 57-59 ms.
+- C's translation step reads the GPU plugin's file for the pack's identity (once a process), reads the 22 MB,
+  checks four random pairs by translating them again (together 10-18 ms), then decodes the modules and makes the
+  shader modules on 6 threads; the 30 ms before it are the stores and the list import, unchanged.
+- `rexglue-shaders check-pack --plugin` over the pack the game wrote, with the configuration line of the same log:
+  all 1,496 translations byte-identical to a fresh translation, bindings included.
+- Fallback, each from a copy of the same cache, to the title: no pack ("none for this configuration", 140 ms of
+  translation); another configuration's pack (render scale 2) under this configuration's name ("written by another
+  build or for another configuration"); a truncated pack ("damaged"); one damaged module ("translating it", the
+  other 1,495 from the pack); a forged pack (this plugin's identity, render scale 2 SPIR-V, 979 of 1,496 modules
+  different): refused at three of three starts ("differs from this build's translation"). With the checked pairs
+  at fixed positions instead of random ones, that forged pack had been used twice.
+
+**Play** (the benchmark race, `--frame_rate=240`, from the same cache copy; C is the earlier 0600 of the first session):
+
+| Run | fps (A main / C M1) | 1% low | p99 ms | Shaders translated in play | Pipelines created in play |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 187.7 / 184.2 | 125.2 / 129.6 | 7.19 / 7.19 | 0 / 0 | 12 / 12 |
+| 2 | 191.2 / 179.8 | 130.1 / 126.1 | 7.02 / 7.34 | 0 / 0 | 12 / 12 |
+| 3 | 166.6 / 198.2 | 106.7 / 127.5 | 8.10 / 7.07 | 0 / 0 | 12 / 12 |
+| Mean | 181.8 / 187.4 | 120.7 / 127.7 | 7.44 / 7.20 | | |
+
+The list covers every shader of the race, so play translated nothing with either plugin, and the gain is at start
+only, as expected: a pair the warm-up does not need is not in the pack either (the pack is the warm-up of the
+prebuild run). Frames over 33 ms (loading): 11, 12, 11 and 13, 12, 16.
+
+
+## The stencil bit draws of transfers to multisampled targets once per pixel (#640, 2026-11-13)
+
+The sections above left about 1.6 ms of GPU time a frame on a GTX 1650 Ti in the stencil bit draws of render
+target transfers, made because NVIDIA's driver has no `VK_EXT_shader_stencil_export`. Copying the stencil into the
+image from a buffer only works for one-sample targets, and those had no bit draws left (0461 skips them). All the
+draws that remain are to 4x targets: the scene depth going from 2x to 4x with all 8 bits, the shadow map, and the
+depth made from color.
+
+**The frame on current main.** The laptop of the sections above (GTX 1650 Ti 4 GB, driver 555.97, i5-10300H,
+8 GB, Windows 11), main 9f80d9b built by the launcher (ReIGlue 1143066), the launcher's settings for it (the 540p
+scene, AMD FSR 1, 60 fps, Vulkan), the built-in benchmark's measured minute, warm caches, `--fh1_gpu_profile=5`,
+two runs: the GPU frame 15.81 and 15.32 ms, guest draws 8.08 and 7.88, transfers to depth from depth 2.05 and
+1.91, texture loads 1.96 and 1.92, resolves 1.72 and 1.69, transfers to depth from color 0.72 and 0.70. These are the
+numbers of the sections above, so the bit draws still cost what they did.
+
+**The change (ReIGlue 0800, `vulkan_transfer_stencil_bit_per_pixel`, on).** To a multisampled target each bit
+draw ran its fragment shader once per sample (sample-rate shading), so a 4x target ran it 4 times a pixel per bit.
+The stencil bit pipelines for 2x and 4x targets now run without sample-rate shading. The shader walks the pixel's
+samples, computes each one's source as the per-sample shader did, and writes the samples whose bit is set through
+the sample mask (none: the pixel is discarded). The same samples get the same bits. Still one draw per bit, and the
+same reads of the source. 1x targets and drivers with stencil export are unchanged.
+
+**Measured** on that laptop, the same build with the switch off and on, 6 runs each alternating (on, off, off,
+on, ...), the benchmark's measured minute, ms of GPU time a frame. Values are means with the range in brackets, and
+t is Welch's t:
+
+| 540p scene, 60 fps cap, `--fh1_gpu_profile=5` | Off | On | t |
+| --- | --- | --- | --- |
+| Transfers | 3.49 [3.36-3.57] | 2.97 [2.90-3.08] | -10.3 |
+| To 4x depth from depth | 1.12 [1.08-1.15] | 0.86 [0.84-0.88] | -20.0 |
+| To 2x depth from depth | 0.21 [0.17-0.23] | 0.19 [0.16-0.22] | -0.9 |
+| To 1x depth from depth (no change expected) | 0.68 [0.66-0.70] | 0.65 [0.64-0.68] | -3.9 |
+| To depth from color (to 1x: 0.16 both) | 0.72 [0.70-0.73] | 0.52 [0.51-0.52] | -35.8 |
+| GPU frame | 15.79 [15.34-16.18] | 15.29 [15.05-15.54] | -3.3 |
+| fps | 57.9 [56.4-59.2] | 58.9 [58.0-59.4] | 2.0 |
+| 1% low | 39.6 [33.7-43.4] | 40.5 [39.2-42.4] | 0.6 |
+
+| Render scale 2 (the 1440p scene) | Off | On | t |
+| --- | --- | --- | --- |
+| Transfers | 9.72 [9.66-9.78] | 7.94 [7.90-8.00] | -65.9 |
+| To 4x depth from color | 3.01 [2.99-3.04] | 1.71 [1.70-1.72] | -147 |
+| To 4x depth from depth | 2.49 [2.46-2.54] | 2.06 [2.05-2.07] | -36.9 |
+| GPU frame | 42.42 [42.11-42.79] | 40.56 [40.16-41.06] | -9.2 |
+| fps, with the profile | 23.09 [22.91-23.27] | 24.14 [23.89-24.37] | 9.6 |
+| fps, without it (6 more runs each; one off run lost the device) | 23.42 [22.66-23.84] | 24.39 [24.10-24.70] | 4.4 |
+| 1% low, without it | 20.24 [19.45-20.71] | 20.90 [20.04-21.34] | 2.3 |
+
+Of the about 1.6 ms of bit draws at the 540p scene this takes 0.5 ms, of which 0.26 ms in the transfers to 4x depth from
+depth and 0.20 ms in those from color (whose bit draws 0461 does not mask; to 4x depth from color 43% less at both
+scales). At the 60 fps cap the frame rate moves less than the GPU time; at render scale 2 it is 1 fps (4%).
+
+**Pictures.** On an RX 9060 XT (RADV) with `FORZA_TEST_NO_STENCIL_EXPORT=1` (0480), which takes the NVIDIA transfer
+path, `tools/render_test.py`'s six scenes, three runs each way interleaved (off, on, on, off, off, on): 16 of 18
+scene checks pass off and 14 of 18 on. The last on run failed cockpit, both free roam scenes and photo mode
+together: the car rested a little differently at the spawn point (the road's yellow line a pixel over), the known
+noise of those scenes; the off runs' two failures were freeroam_midday and title, one run each. In the other two on
+runs every scene passed, with a mean dssim at or below the off runs' in all six scenes. Compared with each other,
+the on runs' shots are about as far from the off runs' as the off runs' are from each other (race start a little
+more: 0.0061 against 0.0048). On the GTX 1650 Ti, screenshots at two free roam spots at noon
+(540p and render scale 2) look the same; the camera's heading differs between sessions there, so they are compared
+by eye.
+
+**The forced path on Windows (RX 9070 XT, RDNA4).** With `FORZA_TEST_NO_STENCIL_EXPORT=1`, Colorado free roam at
+the festival, standing, render scale 2, 110 s a run with `--fh1_gpu_profile=5`, the switch off and on alternated
+three times, plus one run with the driver's stencil export:
+
+| | GPU frame, ms | Transfers, ms a frame |
+| --- | --- | --- |
+| Per sample (`vulkan_transfer_stencil_bit_per_pixel=false`) | 10.04, 9.93, 9.98 | 2.907, 2.905, 2.905 |
+| Per pixel (default) | 9.05, 8.88, 8.92 | 2.103, 2.036, 2.036 |
+| Stencil export (no test hook) | 8.78 | 1.626 |
+
+The per-pixel draws take 0.85 ms (29%) off the transfers and about 1.0 ms off the GPU frame, about two thirds of
+the way to stencil export. The pictures at the same moments are the same in all three (17 shots a run, none with a
+stencil artefact), each forced run logged 16,408 to 20,494 depth transfers without stencil export (68 to 71% with
+conditional bit draws), and none of the 7 runs faulted.
+
+**A device loss at render scale 2.** In 2 of the 24 render scale 2 runs the driver lost the device mid-benchmark,
+one with the switch on and one with it off, both at a draw with the vertex shader `0CBC533419F61E0D` (the GPU
+breadcrumbs, 0438). It comes from neither path. None of the 540p runs lost the device.

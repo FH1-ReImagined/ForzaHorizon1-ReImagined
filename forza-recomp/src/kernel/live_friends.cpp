@@ -148,6 +148,7 @@ std::vector<Result> results;
 // --- notifications ---
 std::deque<std::string> notices;
 int64_t notice_until = 0;
+std::deque<std::string> online_notices;  // LiveOnlineNotice: the server refused us
 // --- chat ---
 struct ChatLine {
   uint8_t channel = 0;  // 1 session, 2 world, 3 direct, 4 club, 0 a line from the server
@@ -705,6 +706,16 @@ void LiveChatSay(uint8_t channel, const std::string& text) {
   chat_to = to;
 }
 
+bool LiveChatCommand(const std::string& text) {
+  const size_t n = std::min(text.size(), kMaxMessage * 4);
+  std::vector<uint8_t> body{kChatSay, kToWorld};
+  Put64(body, 0);
+  body.push_back(uint8_t(n >> 8));
+  body.push_back(uint8_t(n));
+  body.insert(body.end(), text.begin(), text.begin() + n);
+  return LiveSendChat(body);
+}
+
 std::vector<LiveRelation> LiveRelations() {
   std::lock_guard<std::mutex> lock(mutex);
   return relations;
@@ -757,6 +768,15 @@ bool LiveIsBlocked(uint64_t xuid) {
   std::lock_guard<std::mutex> lock(mutex);
   const LiveRelation* r = FindLocked(xuid);
   return r && r->kind == LiveRelationKind::kBlocked;
+}
+
+void LiveOnlineNotice(const std::string& text) {
+  if (!LiveSignin()) {  // LiveFriendsPad shows nothing then
+    HudShow("Online", text, kNoticeMs / 1000.0);
+    return;
+  }
+  std::lock_guard<std::mutex> lock(mutex);
+  if (online_notices.size() < 5) online_notices.push_back(text);
 }
 
 void LiveFriendsTick() {
@@ -1082,6 +1102,10 @@ uint16_t LiveFriendsPad(uint16_t buttons, int left_x, int left_y, bool& block_al
     if (REXCVAR_GET(live_friends_pad_shortcut)) body += ", or hold the left stick (Chat tab)";
     HudShow("Chat", body, kChatToastMs / 1000.0);
     notice_until = now + kChatToastMs;
+  } else if (!busy && !online_notices.empty() && now >= notice_until) {
+    HudShow("Online", online_notices.front(), kNoticeMs / 1000.0);
+    online_notices.pop_front();
+    notice_until = now + kNoticeMs;
   } else if (!busy && !notices.empty() && now >= notice_until) {
     HudShow("Friends", notices.front(), kNoticeMs / 1000.0);
     notices.pop_front();

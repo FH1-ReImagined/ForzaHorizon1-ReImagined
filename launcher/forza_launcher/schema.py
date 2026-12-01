@@ -16,6 +16,9 @@ GROUPS = ["Display", "VR", "Controls", "Gameplay", "Audio", "Online", "Profile",
 # The frame rates under 60 the game runs (forza-recomp/src/main.cpp): 20 and 40 divide 60 and
 # 120 Hz screens, so every frame stays on screen for the same number of refreshes.
 LOW_FRAME_RATES = (20, 30, 40)
+# The rates the launcher's Frame rate list and the in-game Graphics menu offer (#783; the game's
+# copy is forza-recomp/src/platform/frame_rate_choices.h, test_frame_rate_presets.py keeps them equal).
+FRAME_RATE_PRESETS = (*LOW_FRAME_RATES, 60, 75, 90, 100, 120, 144, 165, 180, 200, 240)
 
 
 @dataclass
@@ -103,7 +106,8 @@ add("battery_saver", "Battery saver", "Display", "choice", "off",
 add("vsync", "Vertical sync", "Display", "bool", True,
     "Wait for the display's refresh. Turn off only for testing.", "Frame rate")
 add("video_mode_refresh_rate", "Guest refresh rate (Hz)", "Display", "float", 0.0,
-    "0 picks it from the frame rate. Set it to override.", "Frame rate", lo=0, hi=480, step=1)
+    "0 picks it from the frame rate. Used only at 30 FPS: other frame rates set their own.",
+    "Frame rate", lo=0, hi=480, step=1)
 add("fullscreen", "Borderless fullscreen", "Display", "bool", True,
     "Start in borderless fullscreen (recommended).", "Window")
 add("fullscreen_exclusive", "Exclusive fullscreen", "Display", "bool", False,
@@ -160,7 +164,8 @@ add("resolution_scale", "Render scale", "Display", "int", 1,
     "for about 40% fewer fps; above 2 is experimental (flicker on NVIDIA, issue #47).", "Picture",
     lo=1, hi=8, restart=True)
 add("scene_resolution", "3D scene resolution", "Display", "choice", "720",
-    "For integrated graphics that can't hold the frame rate: 540p draws the 3D scene at 960x540 "
+    "For integrated graphics and entry cards (GTX 1650 class) that can't hold the frame rate: 540p "
+    "draws the 3D scene at 960x540 "
     "(about half the pixels) and scales it to 720p; the HUD, text and menus stay at 720p, and the "
     "upscaling filter (AMD FSR 1 is the sharpest) takes the picture to the window. It saves GPU time "
     "only: a PC limited by its CPU (Steam Deck) gets nothing. The scene is drawn in one pass with 2x "
@@ -231,12 +236,32 @@ add("cockpit_gauges_lit", "Cockpit gauges always lit", "Display", "bool", False,
     "Keep your car's instrument backlight on by day too, as the game shows it at night, so the "
     "gauges are easy to read in cockpit view. The headlights stay as they are, and other "
     "players' cars are not changed.", "Picture")
+add("motion_blur", "Motion blur", "Display", "bool", True,
+    "Blur moving scenery and wheels while driving fast. Off eliminates speed blur trails "
+    "while keeping tone mapping, bloom and vignette untouched. Useful for high refresh rates "
+    "or players prone to motion sickness. Also in the in-game Graphics screen, where it "
+    "applies live.", "Picture")
 if IS_WINDOWS:
     add("gpu_backend", "Graphics API", "Display", "choice", "vulkan",
         "Vulkan includes this project's fixes and is recommended; Direct3D 12 is the SDK's own and "
-        "flickers on some NVIDIA cards (greenish reflections, issue #46).", "Picture",
-        choices=[("vulkan", "Vulkan"), ("d3d12", "Direct3D 12")], platform="windows",
-        restart=True)
+        "flickers on some NVIDIA cards (greenish reflections, issue #46). ReGPU (experimental) is "
+        "another Direct3D 12 renderer, with its own FSR 1 upscaler. Its first start builds every shader "
+        "behind a boot screen (about 10 minutes on a 4-core CPU, once), and the first drives can show "
+        "plain white ground for a while as it builds the shaders the game makes in play. It can be "
+        "slower than Vulkan (on a GTX 1650 Ti laptop, about 53 FPS against 60 in free roam and 36 against 52 "
+        "in the benchmark). Vulkan-only features "
+        "(DLSS, FSR 3, SMAA, HDR, VR, ultrawide) are off with it. Report problems with it in an issue.",
+        "Picture",
+        choices=[("vulkan", "Vulkan"), ("d3d12", "Direct3D 12"), ("regpu", "ReGPU (experimental)")],
+        platform="windows", restart=True)
+
+add("forza_pause_on_focus_loss", "Pause when the window loses focus", "Controls", "bool", False,
+    "Open the game's pause menu when you switch away while driving. Resume manually after returning. "
+    "Multiplayer continues running while its pause menu is open.", "Auto-pause", restart=True)
+add("forza_pause_on_controller_disconnect", "Pause when the controller disconnects", "Controls", "bool", False,
+    "Open the game's pause menu when the physical controller or wheel you were using disconnects. "
+    "Keyboard-only play and unplugging an idle extra controller do not trigger it. Resume manually.",
+    "Auto-pause", restart=True)
 
 add("world_shadow_detail", "Shadow detail", "Display", "choice", "console",
     "How far away small objects (trees on a hillside, posts, rocks, bushes) still cast a shadow. "
@@ -249,6 +274,25 @@ add("world_texture_detail", "Distant texture detail", "Display", "choice", "cons
     "Console 0, High -0.5, Ultra -1). Best with 8x or 16x anisotropic filtering; Ultra can "
     "shimmer slightly on fine patterns.", "World detail",
     choices=[("console", "Console"), ("high", "High"), ("ultra", "Ultra")], restart=True)
+add("world_car_detail", "Car detail", "Display", "choice", "console",
+    "How far other cars (traffic, rivals, drivatars) keep their detailed models before they switch "
+    "to simpler ones, and how many of them may: Console is the game's own (full detail only for "
+    "the two nearest cars, within 15 m); High keeps them twice as far and allows twice as many "
+    "cars, Ultra four times. The model switches then happen farther away (Ultra: none within 50 m "
+    "on a free roam drive); see docs/graphics-detail.md for the measured cost. Also in the "
+    "in-game Graphics screen, where it applies without a restart.",
+    "World detail",
+    choices=[("console", "Console"), ("high", "High"), ("ultra", "Ultra")])
+add("livery_bake_scale", "Paint job detail", "Display", "choice", 1,
+    "Sharper vinyls and decals on cars in free roam and races. The Paint Shop shows your "
+    "design at full detail, but for driving the game draws it into a 1024x1024 texture per car, "
+    "where small decals and text blur. 2x draws it at 2048x2048. It costs about 50 MB more of the "
+    "game's memory and some graphics memory for each car with a paint job (in single player only "
+    "yours); cars without one cost nothing. Photos keep the game's size (photo mode draws the paint "
+    "job uncompressed). Without Title Update 4, 2x can crash the game after the Race Central "
+    "wristband cutscene. See docs/graphics-detail.md.",
+    "World detail",
+    choices=[(1, "Console"), (2, "2x")], restart=True)
 add("world_shadow_filter", "Shadow softness", "Display", "choice", "console",
     "Softer, smoother edges on the shadows of trees, cars and scenery: Soft filters each shadow "
     "over a 1.5 times wider area, Softer twice as wide with a wider blur. Measured on an RX 9060 XT: "
@@ -317,6 +361,9 @@ add("vr_picture", "Sharpness", "VR", "choice", "game",
 add("vr_seat_height_cm", "Seat height (cm)", "VR", "float", -4.0,
     "Raises or lowers your eye in the cockpit. Lower it if your head pokes through the roof.",
     "VR (experimental)", lo=-30, hi=30, step=1)
+add("vr_swap_eyes", "Swap eyes", "VR", "bool", False,
+    "Turn on only if each eye sees the other eye's picture (the depth looks inside out). "
+    "Some headset apps and graphics drivers show the eyes the wrong way round.", "VR (experimental)")
 
 # --- Controls --------------------------------------------------------------------------
 add("mnk_mode", "Keyboard and mouse", "Controls", "bool", False,
@@ -336,9 +383,15 @@ add("mnk_passthrough", "Raw keyboard to the game", "Controls", "bool", False,
 add("vibration", "Controller vibration", "Controls", "bool", True, "", "Controller")
 add("guide_button", "Guide button pass-through", "Controls", "bool", False, "", "Controller")
 add("left_stick_deadzone_percentage", "Left stick deadzone", "Controls", "float", 0.0,
-    "Fraction of the stick's range, 0 to 1.", "Controller", lo=0, hi=1, step=0.01)
+    "The stick reads as centred within this fraction of its full range (edge to edge), in every "
+    "direction: 0.1 is about the first 20 percent of its travel from the centre. Gamepads only: "
+    "a racing wheel is not affected.",
+    "Controller", lo=0, hi=1, step=0.01)
 add("right_stick_deadzone_percentage", "Right stick deadzone", "Controls", "float", 0.0,
-    "Fraction of the stick's range, 0 to 1.", "Controller", lo=0, hi=1, step=0.01)
+    "The stick reads as centred within this fraction of its full range (edge to edge), in every "
+    "direction: 0.1 is about the first 20 percent of its travel from the centre. Gamepads only: "
+    "a racing wheel is not affected.",
+    "Controller", lo=0, hi=1, step=0.01)
 add("input_backend", "Input backend", "Controls", "choice", "sdl",
     "SDL works with any pad; XInput is Windows only.", "Controller",
     choices=[("sdl", "SDL"), ("xinput", "XInput")])
@@ -538,7 +591,7 @@ add("ai_rubber_banding", "Rubber banding", "Gameplay", "choice", "game",
 
 add("forza_car_tuning", "Native car tuning", "Gameplay", "bool", False,
     "Add Car Tuning to the stock pause menu for your owned car in Colorado free roam. "
-    "Requires Settings > Online > Sign in to Xbox LIVE: off, including when playing solo while signed in to Forza Live. "
+    "Requires Online > Online > Sign in to Xbox LIVE: off, including when playing solo while signed in to Forza Live. "
     "Supports named setups "
     "and tune file export/import. Requires FH1 Title Update 4 resources prepared "
     "by the launcher during a build. Applies on the next game launch.", "Car tuning", restart=True)
@@ -546,9 +599,29 @@ add("forza_car_tuning", "Native car tuning", "Gameplay", "bool", False,
 add("custom_race", "Custom Race", "Gameplay", "bool", False,
     "Replay a festival or street race you have already won with your own settings: press "
     "Select on the event's title card to choose the car class, laps (circuits), opponents "
-    "(1-7) and time of day. Rewards are paid as usual. Offline only: requires Settings > "
-    "Online > Sign in to Xbox LIVE: off. Title Update 4 only. Applies on the next game launch.",
+    "(1-7) and time of day. Rewards are paid as usual. Offline only: requires "
+    "Online > Online > Sign in to Xbox LIVE: off. Title Update 4 only. Applies on the next game launch.",
     "Custom Race", restart=True)
+
+add("fast_travel_anywhere", "Fast Travel Anywhere", "Gameplay", "bool", True,
+    "Fast travel from the map to any road for free, as the Fast Travel Anywhere unlock did. "
+    "The game sold it for Tokens bought on Xbox LIVE, which can no longer be bought. Gives no "
+    "Tokens: your Token balance and the other Token offers (the Treasure Map) stay as they are. "
+    "Works offline and online. Nothing is saved, so turning it off locks it again unless your "
+    "profile bought it. Title Update 4 only.", "Map")
+
+add("fm4_track_guide", "Lap guide on circuits", "Gameplay", "bool", False,
+    "On an imported Forza Motorsport 4 circuit, the game's GPS leads round the lap: its green "
+    "route on the minimap and the map, kept about 1.5 km ahead of your car. The distance it "
+    "shows is to the end of that route, not of the lap. While it is on, the map has no Set "
+    "Route on a circuit. Colorado is not changed. Applies on the next game launch.",
+    "Map", restart=True)
+
+add("reimagined_loading_tips", "ReImagined loading tips", "Gameplay", "bool", True,
+    "The loading screens show tips about ReImagined's features (photos, tuning, texture packs, "
+    "the radio, co-op and more) in place of the original game's, which point to services and "
+    "offers that are gone. Off: the original tips. Shown in English in every language for now. "
+    "Applies on the next game launch.", "Loading screens", restart=True)
 
 add("skip_startup_movies", "Skip startup videos", "Gameplay", "bool", False,
     "Skips the videos at the start (Microsoft Studios, Dolby, Playground Games, about 45 s) "
@@ -559,6 +632,15 @@ add("skip_startup_movies", "Skip startup videos", "Gameplay", "bool", False,
 add("audio_mute", "Mute", "Audio", "bool", False, "", "Output")
 add("audio_maxqframes", "Audio buffer (frames)", "Audio", "int", 8,
     "4 to 64. Lower is less delay but may crackle.", "Output", lo=4, hi=64)
+# The game's own level of each car sound bus, scaled (forza-recomp/src/hooks/car_audio_volume.cpp, #730).
+add("car_engine_volume", "Engine (%)", "Audio", "int", 100,
+    "The engine sound of every car, yours and the others, 0 to 200 percent of the game's level. "
+    "100 is the game's mix. The turbo, supercharger, tyres, wind and the rest stay as they are. "
+    "Applies on the next game launch.", "Car sounds", lo=0, hi=200, step=5, restart=True)
+add("car_turbo_volume", "Turbo and supercharger (%)", "Audio", "int", 100,
+    "The turbo spool and whistle, the blow-off valve and the supercharger whine of every car, "
+    "0 to 200 percent of the game's level. 100 is the game's mix. Applies on the next game launch.",
+    "Car sounds", lo=0, hi=200, step=5, restart=True)
 add("radio_station_switch", "Station changes", "Audio", "choice", "game",
     "Game: original radio HUD delay and 0.5 s fades. Fast: 0.15 s repeat guard and 0.25 s fades. "
     "Instant: 0.075 s repeat guard and 0.04 s fades. Fast and Instant accept the latest station "
@@ -596,6 +678,11 @@ add("world_events", "Horizon World events", "Online", "bool", True,
     "The world's host takes the events the server starts.", "Horizon World")
 add("world_challenges", "Head-to-head challenges", "Online", "bool", True,
     "Challenge another player's car in the world.", "Horizon World")
+add("forza_online_photo", "Online photo", "Online", "bool", False,
+    "ONLINE PHOTO in the pause menu of Horizon World free roam and online lobbies: the game's "
+    "photo camera while the session keeps running. Other cars keep moving; yours takes no input "
+    "until you leave. A photo is the frame on screen when you take it (no depth of field, no "
+    "Big Shot) and is saved like any other photo. Title Update 4.", "Horizon World")
 add("world_event_wait_seconds", "Event lobby wait (s)", "Online", "int", 30,
     "How long the wait lobby before an event lasts.", "Horizon World", lo=0, hi=600)
 add("world_event_cpu_with_peers", "AI drivers in multi-player world events", "Online", "bool",
@@ -640,6 +727,12 @@ add("log_noisy", "Noisy logging", "Advanced", "bool", False,
     "High-frequency log messages.", "Log")
 add("log_flush_interval", "Log flush interval (s)", "Advanced", "int", 0,
     "0 flushes at exit only.", "Log", lo=0, hi=60, restart=True)
+# ReIGlue 1100 (#913): the marker before a draw's own work; off in the SDK too (its GPU time).
+add("gpu_device_lost_setup_breadcrumbs", "Detailed GPU reset report", "Advanced", "bool", False,
+    "For a game that stops with a GPU reset (\"device lost\" in forza.log): on, the log of the "
+    "next reset also says whether the graphics card stopped in a draw or in the work before it. "
+    "AMD graphics cards with Vulkan only. Costs a little GPU time, so leave it off unless a bug "
+    "report asks for it. Applies on the next game launch.", "Log", restart=True)
 add("vulkan_device", "Vulkan device", "Advanced", "int", -1,
     "-1 picks the best GPU. Use another index on multi-GPU systems.", "GPU", lo=-1, hi=16,
     restart=True)
@@ -659,13 +752,19 @@ add("store_shaders", "Keep a shader cache", "Advanced", "bool", True,
     "Fewer stutters the second time you play.", "GPU")
 add("vulkan_store_pipeline_cache", "Keep compiled Vulkan pipelines", "Advanced", "bool", True,
     "Reuse local GPU driver data when preparing cached shaders at startup. Requires the shader "
-    "cache and Vulkan. New scenes may still compile shaders; driver changes rebuild the cache.", "GPU", restart=True)
+    "cache and Vulkan. New scenes may still compile shaders; driver changes rebuild the cache. "
+    "The NVIDIA preset leaves this off to limit memory use. If enabled, pipelines that do not fit in "
+    "the file may still compile again.", "GPU", restart=True)
 add("async_shader_compilation", "Compile shaders in the background", "Advanced", "bool", True,
     "", "GPU")
-add("gpu_wait_blocking", "Sleep while waiting for the GPU (testing)", "Advanced", "bool", False,
+add("vulkan_shader_pack", "Keep translated shaders", "Advanced", "bool", True,
+    "Prebuild shaders (Setup) also saves the shaders it translates for your GPU and settings, so "
+    "the game takes them at start instead of translating them again. Off: they are translated at "
+    "every start, as before. Vulkan.", "GPU", restart=True)
+add("gpu_wait_blocking", "Sleep while waiting for the GPU", "Advanced", "bool", True,
     "The render thread sleeps until the GPU is done instead of keeping a CPU core busy, which "
-    "leaves more CPU and power to the game on laptops. On by default on Linux; not tested on "
-    "Windows yet: turn it on to try it, and report any freeze (GitHub issue #45).", "GPU",
+    "leaves more CPU and power to the game, above all on 4-core PCs and laptops. Turn it off "
+    "only to compare, and report it if the game runs better without it.", "GPU",
     platform="windows", restart=True)
 add("present_safe_area_x", "Safe area width %", "Advanced", "int", 90, "", "GPU",
     lo=0, hi=100)
@@ -692,6 +791,12 @@ add("coop_results", "Co-op campaign results", "Online", "bool", True,
     "ones you earned to the save you played with. The request carries your player ID and a signature "
     "made with your signing key (not the key itself). "
     "Nothing is asked offline or of a server on this PC.", "Co-op campaign")
+# Launcher only: see challenges.py, forza-live #1.
+add("challenges", "Daily and weekly challenges", "Online", "bool", True,
+    "Show the main server's daily and weekly challenges and your progress on the Play page. The "
+    "launcher asks the main server for them when the Play page is open (at most every 5 minutes) "
+    "and after a game session, only with Server set to Public server. The request carries your "
+    "player ID and a signature made with your signing key (not the key itself).", "Challenges"),
 # Discord status display is on by default; the "Online features" choice (PRIVACY.md) and this
 # switch turn it off. The application ID is public maintainer setup, separated from the
 # ordinary sharing switch. Never request a token or secret.

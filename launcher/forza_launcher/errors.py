@@ -1,6 +1,7 @@
 """Actionable summaries without replacing the original exception or guessing its cause."""
 import errno
 import html
+import os
 import socket
 import ssl
 from urllib.error import HTTPError, URLError
@@ -46,6 +47,8 @@ def next_step(error, operation):
             return "Free space on the drive containing the selected data/output folder, then retry."
         if winerror in (32, 33):
             return "Close the program using the file named above, then retry."
+        if number == errno.EROFS and winerror is None:
+            return read_only_step()
         if isinstance(current, PermissionError) or number in (errno.EACCES, errno.EPERM):
             return "Check access to the file or folder named above. Choose a writable data folder in Setup if needed."
         if number == errno.ENOMEM or winerror in (8, 14, 1455):
@@ -76,6 +79,20 @@ def next_step(error, operation):
     return "Follow any specific instructions above. If the cause is still unclear, send the launcher log with your version and the steps that failed."
 
 
+def read_only_step(in_flatpak=None):
+    """A write refused by a read-only mount (EROFS). Inside the Flatpak that is a folder the sandbox
+    may only read (#717): the player allows it, the Windows wording does not apply."""
+    from . import datafolder, paths
+    in_flatpak = paths.IN_FLATPAK if in_flatpak is None else in_flatpak
+    if in_flatpak:
+        return ("The Flatpak may only read the folder named above. Allow it to write there (in Flatseal: "
+                "Filesystem > Other files; or in a terminal: "
+                f"flatpak override --user --filesystem=FOLDER {datafolder.flatpak_app_id()}), then close and "
+                f"reopen the launcher; or choose another folder in {datafolder.CHANGE_FOLDER_UI}.")
+    return ("The folder named above is on a read-only drive. Mount it with write access, or choose another "
+            f"folder in {datafolder.CHANGE_FOLDER_UI}.")
+
+
 def message(error, operation, log, stage=""):
     detail = str(error).strip() or type(error).__name__
     resource = getattr(error, "resource_name", "")
@@ -85,7 +102,17 @@ def message(error, operation, log, stage=""):
     extra = getattr(error, "detail", "")
     if isinstance(extra, str) and extra and extra not in detail:
         detail += "\n" + extra
+    download = isinstance(resource, str) and bool(resource)
+    if download:
+        detail += ("\nThis is a download problem, not a problem with your game files: they need no change, "
+                   "and other downloads already made are kept.")
+        saved = getattr(error, "resource_path", "")
+        if isinstance(saved, str) and saved:
+            detail += f"\nThe launcher looks for this file at {saved} and uses it there without downloading."
     if len(detail) > 4000:
         detail = detail[:4000] + "\n[Full details are in the launcher/build log.]"
     step = f"\nStep: {stage}" if stage else ""
-    return f"{title(operation)}{step}\n{detail}\n\nNext: {next_step(error, operation)}\nLauncher log: {log}"
+    # The folder as the "Launcher log" line spells it (the same separators and drive on every OS).
+    folder = os.path.dirname(str(log))
+    where = f"\nLog folder: {folder}" if download and folder else ""
+    return f"{title(operation)}{step}\n{detail}\n\nNext: {next_step(error, operation)}\nLauncher log: {log}{where}"

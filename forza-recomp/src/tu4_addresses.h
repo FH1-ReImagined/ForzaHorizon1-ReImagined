@@ -8,10 +8,18 @@
 
 #define sub_823F37D0 sub_82423808  // check
 #define __imp__sub_823F37D0 __imp__sub_82423808
+#define sub_82412688 sub_82442638
+#define __imp__sub_82412688 __imp__sub_82442638
 #define sub_82447400 sub_82476AC0
 #define __imp__sub_82447400 __imp__sub_82476AC0
 #define sub_82447CA8 sub_82477368
 #define __imp__sub_82447CA8 __imp__sub_82477368
+#define sub_82547EB8 sub_825B7FA0
+#define __imp__sub_82547EB8 __imp__sub_825B7FA0
+#define sub_82C94398 sub_82D55428
+#define __imp__sub_82C94398 __imp__sub_82D55428
+#define sub_82C9C440 sub_82D5D538
+#define __imp__sub_82C9C440 __imp__sub_82D5D538
 #define sub_82D4DE30 sub_82E100B0
 #define __imp__sub_82D4DE30 __imp__sub_82E100B0
 #define sub_823E40D8 sub_82414068
@@ -37,6 +45,8 @@
 #define __imp__sub_824B87A8 __imp__sub_82525C98
 #define sub_824C3C98 sub_82531BE0
 #define __imp__sub_824C3C98 __imp__sub_82531BE0
+#define sub_824DDCE8 sub_8254C450
+#define __imp__sub_824DDCE8 __imp__sub_8254C450
 #define sub_824F1A80 sub_8255D7E8
 #define __imp__sub_824F1A80 __imp__sub_8255D7E8
 #define sub_82502DD8 sub_8256D008
@@ -75,6 +85,8 @@
 #define __imp__sub_825F5AA8 __imp__sub_82699E48
 #define sub_82647B78 sub_826EFFC8
 #define __imp__sub_82647B78 __imp__sub_826EFFC8
+#define sub_8265BE18 sub_827051E0  // check
+#define __imp__sub_8265BE18 __imp__sub_827051E0
 #define sub_8284EF98 sub_828FF268
 #define __imp__sub_8284EF98 __imp__sub_828FF268
 #define sub_82853DD0 sub_82904110
@@ -151,6 +163,18 @@
 #define __imp__sub_82A6D7D8 __imp__sub_82B2A848
 #define sub_82A6F2D8 sub_82B2C348
 #define __imp__sub_82A6F2D8 __imp__sub_82B2C348
+#define sub_82BED520 sub_82CACA70
+#define __imp__sub_82BED520 __imp__sub_82CACA70
+#define sub_82BED788 sub_82CACCD8
+#define __imp__sub_82BED788 __imp__sub_82CACCD8
+#define sub_82BED9F0 sub_82CACF40
+#define __imp__sub_82BED9F0 __imp__sub_82CACF40
+#define sub_82BEDC58 sub_82CAD1A8
+#define __imp__sub_82BEDC58 __imp__sub_82CAD1A8
+#define sub_82BEDEC0 sub_82CAD410
+#define __imp__sub_82BEDEC0 __imp__sub_82CAD410
+#define sub_82BF4FB0 sub_82CB4500
+#define __imp__sub_82BF4FB0 __imp__sub_82CB4500
 #define sub_82C188D0 sub_82CD8778
 #define __imp__sub_82C188D0 __imp__sub_82CD8778
 #define sub_82C18D00 sub_82CD8BA8
@@ -198,6 +222,8 @@ constexpr uint32_t Tu4Address(uint32_t a) {
     case 0x82075FD4: return 0x820862FC;  // data
     case 0x823E9288: return 0x82419338;  // code
     case 0x823EDB08: return 0x8241DBC8;  // code  // check
+    case 0x82571990: return 0x825E77D8;  // code
+    case 0x82571B18: return 0x825E7960;  // code
     case 0x82586D80: return 0x825FCDF8;  // code
     case 0x8259FB5C: return 0x82616C44;  // code
     case 0x8259FBEC: return 0x82616CD4;  // code
@@ -218,6 +244,7 @@ constexpr uint32_t Tu4Address(uint32_t a) {
     case 0x8288DCD8: return 0x8293EEB0;  // code
     case 0x82893B20: return 0x82944EF8;  // code
     case 0x829A48F4: return 0x82A58E34;  // code
+    case 0x82C19130: return 0x82CD8FD8;  // code
     case 0x82D1CE18: return 0x82DDED58;  // code  // check
     case 0x82D2A788: return 0x82DEC860;  // code
     case 0x832AAC24: return 0x8339664C;  // data
@@ -226,9 +253,11 @@ constexpr uint32_t Tu4Address(uint32_t a) {
     case 0x832E29A0: return 0x833D02E0;  // data
     case 0x832E4A70: return 0x833D23D0;  // data
     case 0x832E4A84: return 0x833D23E4;  // data
+    case 0x832E5510: return 0x833D2FFC;  // data
     case 0x832FF054: return 0x833EDC08;  // data
     case 0x832FF090: return 0x833EDC44;  // data
     case 0x83305CC4: return 0x833F4A80;  // data
+    case 0x8348695C: return 0x8357C0B8;  // data
     case 0x834B36A8: return 0x835A90B8;  // data
     default: return 0;  // not in the table: rerun tools/tu_address_map.py --cpp
   }

@@ -44,7 +44,7 @@ class Detect(unittest.TestCase):
         self.assertFalse(df.ACCESS_DENIED_RE.search("[12/300] Building CXX object x.o"))
 
     def test_blocked_message_names_the_causes(self):
-        m = df.blocked_message(r"C:\Users\ann\Documents\forza", "GetLastError() = 5")
+        m = df.blocked_message(r"C:\Users\ann\Documents\forza", "GetLastError() = 5", system_name="windows")
         for w in ("OneDrive", "Controlled folder access", "antivirus", "Choose another folder", "GetLastError() = 5"):
             self.assertIn(w, m)
 
@@ -119,6 +119,24 @@ class Defaults(unittest.TestCase):
             self.assertEqual(df.normalize_choice(tmp), Path(tmp) / "ForzaReImagined")   # somebody's files
             (Path(tmp) / "runtime").mkdir()
             self.assertEqual(df.normalize_choice(tmp), Path(tmp))                       # one of ours
+
+
+class GameDefault(unittest.TestCase):
+    """Where the game writes without --user_data_root, and its identity always (#815)."""
+
+    def test_linux_is_the_xdg_data_home(self):
+        with mock.patch.object(df, "IS_WINDOWS", False), \
+                mock.patch.dict(os.environ, {"XDG_DATA_HOME": "/xdg/data"}):
+            self.assertEqual(df.game_default_data_home(), Path("/xdg/data") / "forza")
+
+    def test_linux_without_xdg_data_home_is_local_share(self):
+        env = {k: v for k, v in os.environ.items() if k != "XDG_DATA_HOME"}
+        with mock.patch.object(df, "IS_WINDOWS", False), mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(Path, "home", return_value=Path("/home/me")):
+            self.assertEqual(df.game_default_data_home(), Path("/home/me/.local/share/forza"))
+        with mock.patch.object(df, "IS_WINDOWS", False), mock.patch.dict(os.environ, {"XDG_DATA_HOME": ""}), \
+                mock.patch.object(Path, "home", return_value=Path("/home/me")):
+            self.assertEqual(df.game_default_data_home(), Path("/home/me/.local/share/forza"))
 
 
 class Move(unittest.TestCase):

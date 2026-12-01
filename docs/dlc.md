@@ -12,6 +12,8 @@ Status of the downloadable content (issues #5, #9, #16, #17, #18) and of Title U
 Files: `default.xexp` (2.8 MB), `XMediaFacade_default.xexp`, `SpeechFacade_default.xexp`
 (delta patches, module flags `0x50`, compression type 3) and `media.zip` (10.9 MB).
 
+The update for the other printing (media id `2B7A1346`, package `tu00000007_00000000`) patches `0.0.0.7` -> `0.0.4.7`; the native menu and tuning tools accept both results.
+
 The executable it updates (`0.0.0.12` -> `0.0.4.12`) is not byte-for-byte the one in this
 project (`0.0.0.7`, media id `2B7A1346`): the patch's source signature hash does not match,
 and the header delta copies bytes from a header laid out differently (security info right
@@ -186,8 +188,45 @@ the main menu checks the marketplace instead (TU4 addresses: `sub_8279E4F8` runs
 Marketplace data", or "MARKETPLACE ERROR: There was not enough space for the marketplace save
 file" while the marketplace manager is in state 3 (the failed save before b0daca0). With the
 package (header or not) the same save starts the Rally intro and no check runs. The game logs
-its DLC at start (`DLC: N packages in ..., offers ...`, `src/debug/dlc_log.cpp`) and warns
-when a TU4 build has no offer 1600; the launcher warns at Play too.
+its DLC at start (`DLC: N packages in ..., offers ...`, then `DLC:   offer N <package> "<name>"`
+for each package, so a log names a package that is not one of the game's DLC: a fan-made pack
+hung loads in #66, #76 and #115; `src/debug/dlc_log.cpp`) and warns when a TU4 build has no
+offer 1600; the launcher warns at Play too.
+
+The fan-made "Forza Horizon - Unicorn cars unlock (by Madmatoster)" pack (#115, the player
+confirmed it) shows in a log as offer 1975, the one offer of that log that no official package
+has, and its package has `Media/DLCZips/stringtables.xml` but no `zipmount.xml` (a
+`DLCRootN:\media\dlczips\zipmount.xml` FAILED line besides the FM4 cars import's). With it the
+first Single Player load after start stops right after `speechfacade_default.xex` registers: the
+job worker that loaded it opens nothing more (on a good load `game:\media\effects\` follows
+within 0.1 s), and the loading screen runs for ever. The #115 log has that stop on the public
+server, on a server on the player's own PC and on five offline starts. #771 has the same offers
+(plus the FM4 cars import) and the same mount lines, and there opening Multiplayer first and
+then Single Player loads every time (in that log the first speech facade load comes on the
+Multiplayer path and the load goes on to the effects). Why the Multiplayer path gets through is
+not reverse engineered. A package with only
+that shape (an empty `1975.puboffer` and an official `stringtables.xml`, no zips) loads, so it is
+the pack's content, not its offer number or layout. Removing the pack fixed the load in #115; the
+launcher's save editor adds the unicorn cars to a save without it ([unicorn_cars.md](unicorn_cars.md)).
+
+What the launcher and the game do about it now (details in [launcher.md](launcher.md)):
+
+- Setup's "Unrecognized DLC packages" warning (the folder in the DLC field, before installing)
+  names a package with offer 1975 first: it is the fan-made unicorn cars pack, not one of the
+  game's DLC, and with it the first Single Player load never finishes. The install is not refused.
+- The installed DLC is checked as well (not only the folder in the DLC field), so a player who
+  installed the pack earlier is told: an amber notice on Setup's DLC card and on Play, with **Move
+  the pack out**, which moves the package and its header into `DLC moved out` next to the
+  installed DLC (nothing is deleted; moving it back restores it, and so does installing that folder
+  again from Setup when the package folder has a hex name). A Xenia save's copy of the installed
+  DLC loses it too, and the launcher does not copy a moved-out package back into the installed DLC.
+  Other installed packages that are not the game's are listed on the DLC card. The launcher's own
+  packages (Import FM4 cars, offer 64800) are not.
+- The game's log has one `WARNING` line for such a package right after the DLC list:
+  `DLC: <folder> "<display name>" is the fan-made unicorn cars pack (offer 1975), not one of the
+  game's DLC: with it the first Single Player load never finishes ...`, so a log attached to a
+  report shows the cause at once (checked with a stand-in package: offer 1975, a
+  `stringtables.xml`, no `zipmount.xml`, no zips).
 
 Checked 2026-10-14/15 with the TU4 build, offline, a scratch copy of the Xenia career save
 (rally progress: the Rally Heats event in progress) and scripted driving, at 30, 60 and
