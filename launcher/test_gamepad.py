@@ -238,10 +238,13 @@ class NavigationTests(unittest.TestCase):
         self.assertTrue(self.win.isVisible())
 
     def test_section_tabs_work_with_a_controller(self):
-        # Library: down from its sidebar button reaches the page tabs; right opens Designs & vinyls.
+        # Exercise each Library tab in the order a controller reaches it.
         self.press("next")
         self.assertIs(self.win.stack.currentWidget(), self.win.gallery)
         self.nav.focus(self.win.subnav)
+        self.press("right")
+        self.assertIs(self.win.stack.currentWidget(), self.win.clips)
+        self.assertIs(self.app.focusWidget(), self.win.subnav)
         self.press("right")
         self.assertIs(self.win.stack.currentWidget(), self.win.catalogs)
         self.assertIs(self.app.focusWidget(), self.win.subnav)
