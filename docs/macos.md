@@ -15,9 +15,10 @@ the new runtime libraries.
 ## Friends and Chat
 
 With the native pause menu enabled in TU4, hold the left stick or press F8 in
-free roam to open Friends. F9 opens Horizon Chat. The Social tab also contains
+signed-in free roam to open Friends. F9 opens Horizon Chat. The Social tab also contains
 Requests and the session controls. Use your controller or Mac keyboard to type.
-On the original disc, select Social from the free-roam pause list.
+On the original disc, select **Friends** from the solo free-roam pause list.
+On TU4, open **Home → Forza Live** for Festival Playlist and Leaderboards.
 See the [native menu guide](native-menu.md#structure) for search, invites and chat.
 
 ## Prerequisites

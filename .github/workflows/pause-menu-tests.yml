@@ -19,7 +19,6 @@ on:
       - 'forza-recomp/src/kernel/live_*'
       - 'forza-recomp/src/kernel/xam_keyboard.cpp'
       - 'forza-recomp/src/platform/native_*.h'
-      - 'forza-recomp/src/platform/native_pause*.h'
       - 'forza-recomp/src/platform/native_quit*'
       - 'forza-recomp/src/platform/menu_*.h'
       - 'forza-recomp/tests/menu-model/**'
@@ -45,6 +44,7 @@ on:
       - 'tools/*native_menu*'
       - 'tools/*native_pause*'
       - 'tools/native_menu/**'
+      - 'tools/xdc_decode.py'
       - 'tools/xcontent_extract.py'
       - 'tools/lzx_delta.py'
   workflow_dispatch:
