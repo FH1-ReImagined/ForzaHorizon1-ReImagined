@@ -143,6 +143,12 @@ SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
 OVERLAY="${REXSDK_PATCHED:-$HOME/rexglue-sdk-patched-forza/0.10.0.24/linux-amd64}"
 BREW=/home/linuxbrew/.linuxbrew
 
+# Apple Silicon uses the corresponding MoltenVK and SDL changes in ReIGlue.
+if [ "${REXSDK_MACOS:-0}" = 1 ]; then
+    REIGLUE_TAG=
+    REIGLUE_COMMIT=d66e2bf870c66bfa5e10b9e8fe07c25330c1d16c
+fi
+
 SOURCE_ONLY=0
 [ "${1:-}" = --source-only ] && SOURCE_ONLY=1
 [ "$SOURCE_ONLY" = 1 ] || [ -d "$NIGHTLY/lib" ] || { echo "nightly SDK not found at $NIGHTLY" >&2; exit 1; }

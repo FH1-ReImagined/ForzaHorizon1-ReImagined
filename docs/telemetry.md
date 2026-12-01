@@ -11,24 +11,6 @@ receiver retains pressure-based effects. Older launchers still receive v1, and
 updated launchers accept v1 from older games. The session nonce, sequence,
 endpoint checks, output acknowledgements and expiry rules still apply.
 
-For steering diagnostics, set `FORZA_TELEMETRY_PHYSICS=2` on the game process and use the
-launcher decoder. This selects FH1T v3 (144 bytes), which appends a little-endian float at
-byte 140. `Frame.steer` is the mapped signed 8-bit stick input. `Frame.processed_steer`
-is the vehicle simulation's steering control from −1 to +1. The decoder reports `None`
-for older packets or when valid vehicle physics are unavailable. The normal launcher uses
-v2 for trigger effects.
-
-Offline driving tests can set `FORZA_TELEMETRY_PHYSICS=3` to request FH1T v4.
-It uses the same 144-byte layout as v3. Bit 32 of the flags at byte 20 reports
-`Frame.simulation_driving`. It requires a local car with valid vehicle physics,
-a connected player-one input sample less than 250 ms old, and the confirmed
-driving state from the wheel's world-state gate. Quiet driving can keep this bit
-set after the three-second rumble hold expires. The gate clears it for confirmed
-pause, rewind, loading, menu, stopped physics, or unknown state. Online menus
-can leave the simulation running. The `active` field continues to govern haptics,
-including motor-command eligibility. Earlier packet versions decode
-`simulation_driving` as `None`.
-
 The brake trigger pulses at about 12 Hz while the game's ABS is active and the
 car moves; tire lock beyond peak grip also produces feedback. The throttle
 trigger combines RPM and tire spin beyond peak grip. Both are multiplied by

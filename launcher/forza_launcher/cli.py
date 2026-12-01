@@ -175,7 +175,7 @@ def headless_build(argv):
     utf8_stdio()
     import argparse
     from pathlib import Path
-    from . import builder
+    from . import builder, paths
     from .config import Config
     ap = argparse.ArgumentParser(prog="forza-launcher --build")
     ap.add_argument("--root", help="data root (default: the launcher's)")
@@ -197,12 +197,8 @@ def headless_build(argv):
                                                 else cfg["tu_package"].strip()),
                            prefer_downloaded=a.download_toolchain, holder=builder.HOLDER_BUILD)
     try:
-        game_path = root / "game"
-        if not a.root:
-            from . import paths
-            if paths.IS_MACOS:
-                game_path = cfg.game_files()
-        rt = builder.run_build(opts, ProgressConsole(), game_path)
+        game_files = cfg.game_files() if paths.IS_MACOS and not a.root else root / "game"
+        rt = builder.run_build(opts, ProgressConsole(), game_files)
     except builder.BuildError as e:
         print(f"build failed: {e}", file=sys.stderr)
         return 1
