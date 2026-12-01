@@ -533,6 +533,20 @@ def update_data_root(cfg: Config, game: GameInstall, toml_text: str) -> Path:
     return game.dir / "update"
 
 
+def prepared_playlist(cfg, install, toml_text=None):
+    menu = install.dir / "update-menu"
+    if not (menu / "native-menu-provenance.json").is_file():
+        return False
+    try:
+        extra = split_args(cfg.advanced.get("extra_args", ""))
+        if any(a.split("=", 1)[0] == "--update_data_root" for a in extra):
+            return False
+        return native_update_requested(cfg, toml_text if toml_text is not None else render_toml(cfg),
+                                       ("forza_native_pause",))
+    except ValueError:
+        return False
+
+
 def native_tuning_needs_build(cfg: Config, install: GameInstall) -> bool:
     """Warn about an enabled feature whose automatic resources have not been built."""
     # The launch plan leaves explicit roots authoritative. Rebuilding the managed
@@ -625,8 +639,7 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     server_argv = None
     mode = cfg.online["mode"]
     # The Join tile exists only in the prepared TU4 native menu.
-    if (mode == "offline" and (game.dir / "update-menu" / "native-menu-provenance.json").is_file()
-            and native_update_requested(cfg, toml_text, ("forza_native_pause",))):
+    if mode == "offline" and prepared_playlist(cfg, game, toml_text):
         env["FORZA_JOIN_SERVER"] = cfg.online.get("custom_server", "").strip() or PUBLIC_SERVER
     else:
         unset.append("FORZA_JOIN_SERVER")

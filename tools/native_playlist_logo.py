@@ -25,7 +25,10 @@ def build():
         ("PLAYLIST", "Bitter-ExtraBold.ttf", 64, 108, "#f3dfbf"),
     ):
         font_id = QFontDatabase.addApplicationFont(str(ROOT / "launcher/forza_launcher/ui/fonts" / font_file))
-        family, = QFontDatabase.applicationFontFamilies(font_id)
+        families = QFontDatabase.applicationFontFamilies(font_id)
+        if not families:
+            raise ValueError(f"Could not load playlist font {font_file}")
+        family = families[0]
         font = QFont(family)
         font.setStyleName(QFontDatabase.styles(family)[0])
         font.setPixelSize(size)

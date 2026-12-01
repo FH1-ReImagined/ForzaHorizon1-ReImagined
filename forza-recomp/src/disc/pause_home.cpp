@@ -81,7 +81,7 @@ void AddLocalizedRow(const PPCContext& context, uint8_t* base, uint32_t screen,
     call = context;
     call.r3.u64 = screen + kSourceOffset;
     call.r4.u64 = scratch;
-    call.r5.u64 = kStatistics;
+    call.r5.u64 = action;
     call.r6.u64 = 1;
     call.r7.u64 = 0;
     sub_8283AE80(call, base); // Consumes the supplied native string reference.

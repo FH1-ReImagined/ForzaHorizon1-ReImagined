@@ -15,7 +15,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QGridLayout, QLabel, QVBoxLayout, QWidget
 
-from .. import challenges, paths
+from .. import challenges, game, paths
 from . import theme
 from .widgets import card, label
 
@@ -70,8 +70,13 @@ class ChallengesCard(QWidget):
         st = challenges.state(self.cfg)
         self.setVisible(st != "hidden")
         if st == "other":
-            self._fill([], "This card shows the main server only. Open Festival Playlist in the TU4 "
-                           "native pause menu for challenges on your connected server.")
+            note = ("Challenges count on the main server only: choose the main server in "
+                    "Online > Servers to take part.")
+            install, _ = game.find_game(self.cfg)
+            if install and game.prepared_playlist(self.cfg, install):
+                note = ("This card shows the main server only. Open Festival Playlist in the TU4 "
+                        "native pause menu for challenges on your connected server.")
+            self._fill([], note)
         elif st == "off":
             self._fill([], 'Daily and weekly challenges are off: turn on "Daily and weekly challenges" '
                            "in Online > Online to see them. Nothing is asked of the server meanwhile.")
