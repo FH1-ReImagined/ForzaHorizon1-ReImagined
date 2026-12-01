@@ -1396,3 +1396,44 @@ Render tests: `freeroam_dawn` (07:47) changes, by the tail-light glow (the light
 about 08:30); its baseline needs recording again. The other five default scenes are unchanged. The
 sun's glare was not measured: the sun's query (`sub_82469B18`, x 0.5 at 4x) was not issued at the
 spawn at any hour nor on the grid of the race there.
+
+## ReIGlue 0690: the scene surface, test only (native renderer R1, PR 1a)
+
+Today the world scene is drawn three times, once into each of three EDRAM tiles, for its 4x MSAA.
+R1 of the native renderer draws it once into one host image with N samples. This patch is the
+backend half, behind a test switch only: no setting, and the game sends no marks yet (that is the
+next patch), so with `FORZA_TEST_SCENE_SURFACE` unset nothing changes.
+
+With `FORZA_TEST_SCENE_SURFACE=4` (or `2`) on a run with `--scene_msaa=off` (the game's one-pass
+scene), the plugin finds the scene by its first draw (D3D's clear of the 1280x720 surface through
+a half-pitch 4x view, colour at EDRAM tile 0 in 7e3, depth at tile 720 in D24FS8) and ends it at
+the first draw after its clearing colour resolve. In between:
+
+- the scene's draws go to one detached 1280x720 image with N samples (colour `R16G16B16A16_SFLOAT`,
+  depth `D32_SFLOAT_S8_UINT`, as the tiles'), outside the EDRAM ownership map, with no ownership
+  change or transfer; the clear view is drawn on it at twice its coordinates; draws without a
+  target stay in its render pass; the render pass key, the centroid pattern, the shaders' sample
+  count and the pipeline lookahead use N. At 4x the render pass and pipelines are the tiled
+  frame's own;
+- its depth and colour resolves are made from the image in bands through the stock dump and copy
+  shaders, each band a tile's resolve (4x: rows 0-255, 256-511, 512-719; colour averages the four
+  samples, as the tiles' resolves do; depth takes sample 0); the image is not cleared (the next
+  scene's clear view writes every pixel, depth and stencil bit);
+- at the clearing colour resolve the scene's 1x EDRAM ranges get their owners without a transfer
+  and the stock code clears them with the resolve's values: the EDRAM is as the one-pass frame
+  leaves it, for the post chain that binds the same layout next;
+- occlusion queries are not changed (a query over the image counts its samples; the lights only
+  test for more than 0).
+
+The image (about 59 MB at 4x, 30 MB at 2x) is made at the first scene and freed by the render
+target trim, the cache clear and shutdown. A warning every 10 s gives the counters (scopes, routed
+draws, render passes begun in a scene by cause, resolves and bands, hand-offs, faults by kind, image
+frees); with `--fh1_frame_cost_csv` the CSV gets the same per frame (`ss_*` columns, only with the
+switch set). Test switches beside it: `FORZA_TEST_SCENE_SURFACE_DEBUG=1` (the image filled with
+magenta before each scene: what the clear leaves uncovered shows), `FORZA_TEST_SCENE_EDRAM_POISON=1`
+(the handed-off EDRAM cleared with a loud colour and depth: anything that moves reads it before
+writing it), `FH1_NATIVE_PASS_PERTURB=drop|shift|zbias[:N]` (the N-th routed draw of each scene
+dropped, moved a pixel, or its depth moved by two units: the picture test must fail under each).
+
+`tools/test_scene_surface_resolve.py` checks the banded resolve against the tiles' resolves bit for
+bit on random and edge samples with the stock shaders (any Vulkan device, lavapipe included).
