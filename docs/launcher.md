@@ -35,13 +35,17 @@ backing up its catalog. Apply the imported design to a matching car in-game. See
 
 **Website account (website #4):** Online > Online > Website account, shown with the public
 server only, links the game to an optional account on forza.dyotson.dev (Discord, GitHub or an
-emailed code), the second factor the website's player features need. **Link to website account**
-signs `POST https://forza.dyotson.dev/api/game/link/start` with the game's key (`live_auth.py`,
+emailed code), the second factor the website's player features need. **Sign in or create an
+account** signs `POST https://forza.dyotson.dev/api/game/link/start` with the game's key (`live_auth.py`,
 the `signing_seed` of `live_identity.txt`; the address is built in, never the server setting, and
-no friends key or key made from it is sent), opens the answer's `account.html#link=<token>` in the
-browser (`QDesktopServices.openUrl`, the OpenURI portal on Flatpak) and shows an 8-character code
-for another device (`forza.dyotson.dev/account.html`). It polls the request every 3 seconds in a
-`ui/workers.Task` thread. Once the browser's account claims it, the launcher asks "Link this game
+no friends key or key made from it is sent) and shows the answer's `account.html#link=<token>` in
+the launcher's own window (`ui/web_view.py`, a Qt WebEngine view; see "Website sign-in window"
+below): the player signs in there, or makes their account by signing in the first time, with
+Discord, GitHub or an emailed code, and clicks the page's Link. **Use my browser instead**, a
+launcher without Qt WebEngine, `FORZA_NO_WEB_VIEW=1` or a window whose page process stops open the
+same address in the browser instead (`QDesktopServices.openUrl`, the OpenURI portal on Flatpak).
+An 8-character code for another device (`forza.dyotson.dev/account.html`) is always shown. It
+polls the request every 3 seconds in a `ui/workers.Task` thread. Once the browser's account claims it, the launcher asks "Link this game
 to website account K7Q2-XM4P (Discord, created 2 Nov 2026)?": **Link** confirms that account by
 its id, **Not me** (or closing the dialog) declines it. After a link the card shows the account
 and offers **Unlink** and **Sign out everywhere** (every browser of the linked account), which
@@ -51,6 +55,64 @@ once a session when the card is shown. The calls are in `web_account.py` (HTTPS 
 `fetch.urlopen`, the operating system's certificates on Windows), the card and the dialog in
 `ui/web_account.py`; `test_web_account.py` runs them against a fake service that checks every
 signature. The service is forza-live's `accounts/` (its README has the API and the rules).
+
+**Website sign-in window (`ui/web_view.py`).** The dialog shows the page in a Qt WebEngine view
+with a read-only address line, Back and Reload, and the launcher's status and its Link / Not me
+under it. There are still two approvals: the page's Link (the account claims the request) and the
+launcher's Link (the key confirms the account id it was shown). The page cannot skip its click in
+the launcher: anything it could check to know it runs there, an attacker could send along with
+their own token. The view:
+- main frame: only the site's origin and `https://discord.com` and `https://github.com` (the
+  providers' sign-in, `web_view.decide`). A link on the site to Discord or GitHub, every other
+  address and every new window (`target=_blank`, `window.open`) open in the browser; `file:`,
+  `data:` and plain `http` are refused. Frames (the providers' captchas) may be any `https` page;
+- no scripts, no QWebChannel and no cookie access from the launcher; certificate errors are
+  rejected; downloads are cancelled; every page permission is denied; the menu has only editing
+  and Back/Forward/Reload. Passkeys and security keys get the account choice, the PIN and "Touch
+  your security key";
+- its own persistent profile in `<data folder>/web-account` (cookies, site storage, cache), shared
+  with nothing. The website's sign-in stays there like in a browser. **Sign out of the website in
+  the launcher** on the card deletes the folder (if a file is still open, a `web-account.forget`
+  marker deletes it at the next open);
+- an emailed code is typed into the view: the mail's link opens the browser, where the code does
+  not work (it belongs to the browser that asked for it).
+Qt WebEngine is imported only when the window opens (`AA_ShareOpenGLContexts` is set before the
+`QApplication`), the page and then the profile are deleted when the dialog closes so its processes
+end, and the packages carry `PySide6_WebEngine` (`launcher/requirements-build.txt`): the spec keeps
+only the en-US locale and drops the devtools and `.debug.pak` files, PyInstaller's hook adds
+QtWebEngineProcess and the NSS modules, and the Flatpak builds MIT krb5 (the pip Qt6Network needs
+`libgssapi_krb5.so.2`, which the runtime lacks) and runs `flatpak/trim_pyside6.py`, which deletes
+the 217 MB of Addons and WebEngine the launcher never loads. Measured on Linux (2026-11-11): the
+PyInstaller folder grows from 216 to 454 MB, 87 to 191 MB gzipped. On NVIDIA with Wayland a
+blank view is a known Qt WebEngine problem: `QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu` or **Use my
+browser instead**.
+
+**The sign-in window on Linux (#852).** Chromium's GPU code runs inside the launcher's own process,
+and where the system's EGL and Vulkan cannot start it aborts the whole launcher ("GLOzone not found
+for unknown", then `Aborted (core dumped)`). Up to v0.3.4 the .tar.gz carried Ubuntu 22.04's
+`libstdc++.so.6` (`GLIBCXX_3.4.30`) in `_internal`; newer Mesa (Arch, CachyOS, Fedora 44: Mesa 26)
+needs `GLIBCXX_3.4.32` or newer through `libSPIRV-Tools.so`, so EGL, the Vulkan drivers and VA-API
+failed to load and **Sign in or create an account** closed the launcher. Two changes:
+- `launcher/forza-launcher.spec` leaves `libstdc++.so.6`, `libgcc_s.so.1` and `libgbm.so.1` out of
+  the Linux build, so the system's own are used (22.04's `libgbm` also looks for the drivers in
+  Debian's folder only, and failed on Fedora). The bundle needs `GLIBCXX_3.4.29` and `GCC_4.0.0` at
+  most (`objdump -p` over `_internal`), which Ubuntu 22.04 has; the 0.3.4 bundle without the three
+  files was checked in an `ubuntu:22.04` container (the window, and a Qt WebEngine page drawn with
+  and without the GPU). The release job fails if one of them is bundled again. A system without
+  `libgbm.so.1` gets no Qt WebEngine, and the dialog opens the browser. The Flatpak is not
+  affected: it uses the runtime's libraries.
+- the first window of a session is tried in a launcher process of its own first (`web_view.start_mode`,
+  `forza-launcher --web-view-probe`): one off-the-record view, never on screen, must draw a red
+  page within 15 seconds (the launcher waits 20). If it fails, it is tried again with `QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu`
+  and `QT_QUICK_BACKEND=software` (with `--disable-gpu` alone the view stays black), and the launcher's
+  window then starts that way. If that fails too, the dialog opens the player's browser as with **Use
+  my browser instead**. Each failed try goes to `launcher.log` ("website account window check", with
+  the end of its output). The check takes about 1.5 seconds and runs once a session, on Linux only.
+  Tests: `launcher/test_web_account.py` (`StartCheck`, with fake probes; `RealWindow` runs the real one).
+
+Troubleshooting, Linux: on a .tar.gz from v0.3.4 or older whose sign-in window closes the launcher,
+rename `_internal/libstdc++.so.6` to `libstdc++.so.6.bak` in the extracted folder. On any version,
+`FORZA_NO_WEB_VIEW=1` skips the window and uses the browser.
 
 Discord status sharing is available under **Online > Online > Discord** (off by
 default). See [Discord Rich Presence](discord.md) for the one-time public application
@@ -111,6 +173,35 @@ machine from their own copy:
    verify the contents or authenticity of a recognized package. Installation also emits the
    warning through its log callback. `launcher/test_dlc_warnings.py` covers recognition,
    synthetic STFS/extracted-folder installs, and the offscreen Setup UI on Windows and Linux.
+   A package with offer 1975 (`Media/1975.puboffer`, in an STFS file's file list or an extracted
+   folder) is the fan-made "Forza Horizon - Unicorn cars unlock (by Madmatoster)" pack: the
+   warning names it first and says that with it the first Single Player load never finishes
+   (#66, #76, #115, #771; [dlc.md](dlc.md)), that it is not one of the game's DLC, and where the
+   save editor adds the unicorn cars without it. The install is not refused.
+   The DLC that is already installed (the data folder's `0000000000000000/4D5309C9/00000002`,
+   where the game finds it) is read too, with the same name table
+   (`launcher/forza_launcher/fan_dlc.py`); the packages the launcher makes itself (Import FM4
+   cars, offer 64800) are left out. Setup's DLC card lists installed packages that are not the
+   game's in amber. When the offer 1975 pack is installed, an amber notice on the DLC card and on
+   Play says the same plain sentence, with **Move the pack out**: it renames the package folder
+   and its header into `DLC moved out/00000002` and `DLC moved out/Headers/00000002` next to the
+   installed DLC (`DLC moved out (2)`, `(3)`... when a package of that name is there already;
+   nothing is overwritten or deleted), and says where it went. Moving the folder back restores it;
+   so does picking that folder in Setup's DLC field and pressing **Install DLC** when the package
+   folder has a hex name (the installer names a folder after the file it came from, and Install
+   DLC skips other names, so the message only offers it then). When a Xenia save's
+   `xenia-<XUID>/0000000000000000` is a copy of the installed DLC (it could not be linked), the
+   package is moved out of that copy first, the same way; and `datafolder.carry_dlc` (the Xenia
+   copy and, on Windows, `Documents\forza` copied into the launcher's folder) leaves out a
+   package that sits in a `DLC moved out` folder, so the next Play does not bring it back. If a
+   rename fails, what moved is put back, the folders made for it are removed when empty, and a
+   dialog says nothing was moved (for an installed DLC folder that is a link to another drive it
+   says to move it by hand). Not while the game runs or while a Setup task (Install DLC, a build,
+   a data folder move) is changing the data folder. Play's DLC status row turns amber too.
+   `launcher/test_fan_dlc.py` covers detection (official only, the pack, the launcher's own
+   package, an empty or missing folder, an unreadable header, offer names read as the game's log
+   reads them), the move (moved out and installed back, a name clash, failed renames, another
+   drive, a header in another case, a Xenia copy), `carry_dlc` leaving it out, and both notices.
    With a TU4 package the build runs `tools/apply_title_update.py BASE_XEX TU_PACKAGE
    <data>/build/tu/default.xex` (patched `default.xex`, both facade DLLs and `media.zip`, about
    2 s), copies `forza_manifest_tu4.toml` with its three `file_path`s and `game_root` pointed at
@@ -340,6 +431,13 @@ Dropdowns use up/down and A to select, B to close.
 File pickers use Qt dialogs so controller focus works there too. Text entry still needs a
 keyboard or the system's on-screen keyboard. Steam Input users should select a gamepad
 layout; a mouse/keyboard layout continues to work through normal Qt input.
+Settings > Advanced > Launcher > **Use the system's file dialogs**
+(`advanced.system_file_dialogs` in `launcher.json`, off by default, #884) opens the system's file
+dialog instead: Windows' own, and on Linux the desktop's where Qt has one for it (where it has
+none, Qt's own stays). A controller cannot move in those. It applies to the next dialog opened.
+The Flatpak keeps the launcher's own whatever the setting says, because the portal's dialog gives
+the sandbox only the file picked and a Games on Demand package needs its `.data` folder
+(`ui/file_dialogs.py`).
 
 Input is ignored while the launcher is inactive or the game is running, and from a device
 that the Controls page is binding or calibrating. Reconnects, returning to the launcher and
@@ -493,6 +591,12 @@ Installation behavior:
 
 * **Windows:** after downloading, choose **Open installer**, close the launcher and follow
   the installer. Packaged launchers pass their current install directory, including custom locations.
+  The installer is saved as `%APPDATA%\ForzaReImagined\updates\<tag>\ForzaHorizon1-ReImagined-Setup-<version>.exe`.
+  The updated launcher deletes it when it opens (and again when it closes, in case Setup was still
+  open), together with any older Setup it downloaded there, and removes the emptied `<tag>` folder.
+  A Setup for a newer version than the one running is kept, because that update has not been
+  installed yet (it failed, was cancelled or is still running). Nothing else in that folder, and no
+  Setup downloaded by hand, is touched.
 * **Linux archive:** **Update and restart** rechecks the downloaded archive's size and digest,
   extracts it safely into a private sibling of the install folder, and checks the new executable's
   version. A detached helper waits for the current launcher to exit, keeps the old folder as
@@ -695,15 +799,43 @@ Tests: `launcher/test_decal_pack.py`.
 
 ## Toolchain (pinned in `launcher/forza_launcher/pins.py`, every archive checked by sha256)
 
+A pin can list several addresses of the same file (`pins.urls`): the launcher tries them in order
+and moves to the next one after a connection error, an HTTP error or a download whose SHA-256 is
+not the pinned one; every address is held to the same SHA-256 and ends in the same file name, the
+name it is kept under in `<data folder>/downloads/`. A file already there with the pinned SHA-256
+is used without a download. When no address works, the message names the file, lists each
+address's result, says that it is a download problem and not one of the game files, and gives the
+log folder.
+
+The project keeps its own copy of the pinned files whose licenses allow one, as assets of
+pre-releases of this repository (never the latest release, so the updater and the Discord post
+ignore them), each next to its license text: `toolchain-mirror-1` (CMake, ninja, xwin, the OpenXR
+loader), `llvm-mirror-23.1.3` (the two LLVM archives) and `sdk-base-0.10.0.24` (the SDK). For
+these the publisher's own address is tried first and the copy is the second one, so a file the
+publisher deletes or moves (the SDK nightly in #981) still downloads; the SDK's copy comes first
+only because upstream's file is already gone. A copy is the publisher's unmodified file: it has the
+same name and the same SHA-256 (`launcher/test_fetch_mirrors.py` checks the addresses; no test
+touches the network). Not copied, because their licenses do not clearly allow it or their archives
+carry other parties' files: the Microsoft Visual C++ redistributable (terms allow redistribution
+with an application, not as a stand-alone download), NVIDIA's DLSS runtime and its license
+(NVIDIA RTX SDKs license section 4b: no distribution of the SDK except incorporated in an
+application), and the Real-ESRGAN archives (demo video and images, and a Microsoft OpenMP DLL, are
+inside the zips). To add a file to a mirror release, upload it with its license text, then add the
+second address in `pins.py` (`_with_copy`).
+
 * Linux: the system `clang` (>= 21; the project is tested with 23), `cmake` (>= 3.25) and
   `ninja` are used when present, else official LLVM 23.1.3, CMake 4.4.4 and ninja 1.13.2 are
   downloaded into `toolchain/` (LLVM is a 2 GB download; only the compiler, linker and archiver
   tools are unpacked, 0.8 GB, and the archive is deleted afterwards). The C++ standard library headers
   must come from the system (`g++`/`libstdc++` dev package: Debian `build-essential`, Fedora
   `gcc-c++`); the launcher tests a C++23 compile and says so if that fails.
-* The SDK: the pinned ReXGlue nightly (`nightly-20261002-bd833a2a`, downloaded from the SDK's
-  release) plus ReIGlue's plugin, runtime and codegen tool (the project's fork, built at its pinned commit) from
+* The SDK: the pinned ReXGlue nightly (`nightly-20261002-bd833a2a`; upstream deleted that release,
+  so the launcher downloads the same file from this repository's release `sdk-base-0.10.0.24`, with
+  upstream's address as the second, #981) plus ReIGlue's plugin, runtime and codegen tool (the project's fork, built at its pinned commit) from
   `sdk-overlay/rexglue-overlay-<os>-amd64.tar.gz`, which CI builds and the installer carries.
+  ReIGlue's own FFmpeg submodule (the XMA decoder) is cloned from this organisation's fork,
+  FH1-ReImagined/FFmpeg, not from the personal repository it started as (#985); `tools/build_rexglue_sdk.sh`
+  runs `git submodule sync` first, so a source clone made earlier moves to the new address too.
   Redistribution: the SDK is BSD-3-Clause (copyright Tom Clay, portions Xenia); the binary
   form must reproduce the notice, which `licenses/rexglue-sdk.txt` in every package does.
   The project's own license is GPL-3.0-or-later (`licenses/ForzaHorizon1-ReImagined.txt`), with the
@@ -759,6 +891,8 @@ the GPU queries, `git rev-parse` and the archive update helper all use it, and `
 not affect what is loaded). Tests: `launcher/test_cleanenv.py` (frozen environments with the original set, unset and
 empty, every launch path). `tools/prerelease.sh --only launcher` also runs `git` and a fake game under a library
 path of broken `libz`/`libpcre2`/`libstdc++` and fails if either inherits it.
+Since #852 the Linux .tar.gz no longer carries `libstdc++.so.6` or `libgcc_s.so.1` at all (see "The
+sign-in window on Linux"), but the other libraries in `_internal` still make this necessary.
 
 ### When the game ends (#98)
 
@@ -819,6 +953,11 @@ Gameplay > Map > **Fast Travel Anywhere** (`fast_travel_anywhere`, on by default
 Update 4): fast travel from the map to any road for free, as the unlock once bought with Tokens
 did. No Tokens are given and the other Token offers stay; off brings the game's offer back
 ([playing.md](playing.md#running-the-game)).
+Gameplay > Map > **Lap guide on circuits** (`fm4_track_guide`, off by default, #877): on an
+imported Forza Motorsport 4 circuit the game's GPS leads round the lap, its green route kept
+about 1.5 km ahead of the car on the minimap and the map. While it is on the map has no Set
+Route on a circuit; Colorado is not changed. Restart after changing it
+([fm4-tracks.md](fm4-tracks.md#a-route-to-follow-optional)).
 Gameplay > Loading screens > **ReImagined loading tips** (`reimagined_loading_tips`, on by default):
 the loading screens' tips are about ReImagined (photos, tuning, texture packs, the radio, co-op)
 in place of the original game's, which point to services and offers that are gone. The text is
@@ -829,6 +968,24 @@ game's own table with each tip slot (a title entry and its tip entry, as the gam
 `ui/loadingdefs.xml` pairs them: 99 slots in Title Update 4) set to one of the tips in turn (the
 ids and order stay, so the game's own picking of a tip per loading screen is unchanged). It loads first, so a
 player's mod with its own `tips.str` wins; off: no mod, the original tips. Applies on the next launch.
+**Upload texts** (#875, no setting): the main server publishes a Photo Mode Big Shot and an
+uploaded movie on forza.dyotson.dev, and the game's texts about those uploads named
+ForzaMotorsport.net. For the Big Shot: the question before the photo is made, its loading screen,
+the question about replacing the one uploaded before, and the result and error dialogs
+(`IDS_Photo_ConfirmExport_Msg`, `IDS_Photo_BigShot_Msg`, `IDS_Photo_Upload_Confirm_Overwrite`,
+`IDS_BigShot_Upload_Success` and `IDS_BigShot_Upload_Failure` of `carflow.str`). For a movie: the
+upload question, the one about replacing, and the result and error dialogs
+(`IDS_Movie_Upload_Confirm`, `IDS_Movie_Upload_Confirm_Overwrite`, `IDS_Movie_Upload_Success` and
+`IDS_Movie_Upload_Failure` of `carflow.str`), and the movie list's upload action and its "how to
+watch movies" message (`IDS_LoadSave_Upload_to_Server` and `IDS_LoadSave_WatchMovie_Msg` of
+`main.str`). A start that goes online (Online > Servers: the main server, a listed one or an
+address) builds the hidden mod `mods/.reimagined-upload-site`: each language's
+`stringtables/<lang>/carflow.str` and `main.str` are the game's own tables with only the site's
+name replaced in those entries (in capitals where the game wrote it so), so every language keeps
+its own wording. It loads first, so a player's mod with its own `carflow.str` or `main.str` wins,
+and it is rebuilt only when the game's tables change. With This PC or Offline nothing reaches the
+site and the game's text stays. The storefront's texts (a photo saved at the normal size) and the
+entries about the forums and news are not changed (`launcher/forza_launcher/upload_site.py`).
 Gameplay > Startup > **Skip startup videos** (`skip_startup_movies`, off by default): the game
 starts straight at the title screen, without the Microsoft Studios, Dolby and Playground Games
 videos (about 45 s). The game boots as after a restart of itself; the festival and 1000 Club
@@ -1006,10 +1163,9 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   Ultrawide gameplay keep 720p. With high-end graphics (not a Steam Deck) a new launcher also starts above the
   console's World detail (`specs.HIGH_WORLD_DETAIL`): Shadow detail Ultra, Distant texture detail High (Ultra can
   shimmer on fine patterns), Car detail Ultra, Shadow softness Soft, Ambient occlusion Low (Vulkan only: not with
-  Direct3D 12 or ReGPU), Paint job detail 2x and Anisotropic filtering 16x. Measured on an RX 9060 XT
+  Direct3D 12 or ReGPU) and Anisotropic filtering 16x. Paint job detail stays Console: at 2x the game's own memory heap ran out after the Race Central cutscene (#779). Measured on an RX 9060 XT
   (docs/graphics-detail.md): shadow, texture and car detail within the noise, Soft nothing measurable, ambient
-  occlusion about 0.5 ms a frame at 2560x1440 (nothing under a 60 fps cap), paint job 2x about 50 MB per car with a
-  paint job. A value the vendor's known problems reject is left out, as for the rest. Settings that are heavy for the PC get an orange line with the numbers (render scale 2 renders 2560x1440
+  occlusion about 0.5 ms a frame at 2560x1440 (nothing under a 60 fps cap). A value the vendor's known problems reject is left out, as for the rest. Settings that are heavy for the PC get an orange line with the numbers (render scale 2 renders 2560x1440
   ...). A launcher with existing settings is never changed silently: a banner on the Settings page offers "Use
   recommended" (only the settings that warn) or "Keep mine", and comes back only when the hardware changes.
   On high-end graphics the same banner offers the World detail above once ("This PC can run higher world detail:
@@ -1134,6 +1290,58 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   (`ui/online_features.py`) before the update check runs; it is asked again until answered.
   *Reset settings* keeps those features off for a player who chose off. `test_installer.ps1` installs
   twice (default, then `/ONLINE=no`) and checks the file, and that the uninstaller removes it.
+* The Ubuntu 22.04 toolchain (`sdk-linux` on pushes and tags). The overlay is built on 22.04 so it
+  needs glibc 2.35 only, but 22.04's g++ is 12, without C++23's library. The SDK is compiled by the
+  pinned clang (`pins.py`) against GCC 14's headers and libstdc++, which come from, in order:
+  1. **GCC 14.3.0 built from GNU's sources** for 22.04: `gcc-14.3.0-jammy-x86_64.tar.xz` in the
+     pre-release `ci-toolchain-jammy-gcc14` (never the latest release), pinned by SHA-256 in
+     `launcher/packaging/ci_toolchain_sha256sums.txt`. `ci_linux_sdk_setup.sh` unpacks it to
+     `~/gcc-14` and writes `clang.cfg` and `clang++.cfg` (`--gcc-install-dir=~/gcc-14/lib/gcc/x86_64-linux-gnu/14.3.0`)
+     next to `~/llvm/bin/clang`, so every clang of the job (CMake's, `build_rexglue_sdk.sh`'s and the
+     test compiles in `release.yml`) uses it with no flags of its own. It puts `CI_CXX_HEADERS`,
+     `CI_CLANG_GCC_FLAGS` and `LD_LIBRARY_PATH=~/gcc-14/lib64` in `$GITHUB_ENV`: programs built in the
+     job and run there need GCC 14's libstdc++ (22.04's lacks `GLIBCXX_3.4.31` and newer).
+     `$GITHUB_ENV` only reaches later steps, so the same exports go to `~/gcc-14/.fh1-env` too: a step
+     that runs `--compiler-only` and then its own tests (the SDK cache-hit path) sources it. `g++`, `cc`
+     and `c++` stay Ubuntu's (the OpenXR loader is built with them, as before).
+  2. The PPA's g++-14 packages from the same release (`ci-toolchain-mirror.yml`, `ci_toolchain_debs.txt`).
+  3. The `ubuntu-toolchain-r/test` PPA itself, then Launchpad's file links.
+  Pull requests build on 24.04 with the archive's g++-14 and use none of this.
+
+  What players need does not change: the overlay links libstdc++ dynamically and uses the player's
+  own (the game is built on the player's machine with their g++, which must be new enough for C++23
+  anyway; the launcher doesn't ship a libstdc++ for it, and `cleanenv.py` keeps the frozen launcher's
+  own older one away from it). Built with the PPA's g++-14 (0.3.2) the overlay asks for `GLIBC_2.35`
+  and `GLIBCXX_3.4.32` at most (`libopenxr_loader.so.1`: `GLIBCXX_3.4.29`, Ubuntu's g++ 11). Built
+  with this GCC (2026-11-11: `ci_linux_sdk_setup.sh`, `build_rexglue_sdk.sh`, the overlay tests that
+  link `librexruntime.so` and `package_sdk_overlay.sh` in an `ubuntu:22.04` container) it asks for the
+  same: `GLIBC_2.35` and `GLIBCXX_3.4.32` (same GCC version, same headers). No RUNPATH points at
+  `~/gcc-14`. (That container had no g++, so CMake built the OpenXR loader with clang too and it asked
+  for `GLIBCXX_3.4.32`; the runner has Ubuntu's g++ 11, which builds it as before.)
+
+  **Rebuilding it.** `launcher/packaging/build_gcc14_jammy.sh OUT_DIR` builds it in a podman or docker
+  container of the pinned `ubuntu:22.04` image (by digest): it downloads `gcc-14.3.0.tar.xz` and its
+  `.sig` from GNU's mirrors, checks the pinned SHA-256 and GNU's signature (`gpgv` against
+  `gcc_release_key.asc`, Richard Biener's key exported from `gnu-keyring.gpg`, fingerprint pinned in
+  the script), lets `contrib/download_prerequisites` fetch GMP, MPFR, MPC and isl (it checks their
+  SHA-512 against the signed tarball's list), builds C and C++ only into `/opt/gcc-14` without
+  bootstrap (the reason is in the script) and packs a sorted tarball with fixed times. The compiler
+  programs link GMP, MPFR, MPC, isl and libstdc++ statically: they need only glibc. It takes about
+  6 minutes with `GCC_JOBS=6` (7 with 4) on a desktop PC; two local builds with 6 and 4 jobs gave
+  the same bytes, so the pin in `ci_toolchain_sha256sums.txt` is the hash GitHub's build should
+  give too. The Ubuntu packages it
+  was compiled with are listed in `gcc-14/share/fh1-buildinfo.txt`: a later security update to
+  22.04's GCC 11 or binutils can change the bytes (the publish job then stops, and a new pin is
+  needed).
+  `launcher/packaging/check_gcc14_jammy.sh TARBALL [CLANG++]` checks that every ELF file in it needs
+  glibc 2.35 or older and that a C++23 program (`std::expected`, `std::print`, ranges,
+  `std::generator`) builds and runs with its g++ and with clang. On GitHub, run the
+  `ci-toolchain-gcc` workflow by hand: it does the same in the same image, then adds the tarball
+  and its source (GCC, its `.sig`, the prerequisite tarballs) to the release. It never replaces a
+  release file with other bytes, and stops before uploading when the tarball differs from its pin
+  (run it with `repin` ticked to upload such a build as unpinned instead). A new pin (a new GCC
+  version, or a build that changed) is a pull request changing `ci_toolchain_sha256sums.txt`; the
+  run's summary prints the lines.
 * The website (forza.dyotson.dev) is its own repository,
   [FH1-ReImagined/website](https://github.com/FH1-ReImagined/website), with its Pages workflow
   and `tools/preview_site.sh`. Screenshots it shows from `docs/images` are copied there.
@@ -1254,7 +1462,8 @@ only), the TU4 step on Linux in the frozen app.
 * The Linux overlay is built on Ubuntu 22.04 (CI image `ubuntu-22.04`, glibc 2.35: the binaries
   need `GLIBC_2.35` and `GLIBCXX_3.4.32`, so any distro from 2022 on that has a g++ new enough
   for the game build runs it). 22.04 has neither C++23 headers nor CMake 3.25, so
-  `launcher/packaging/ci_linux_sdk_setup.sh` takes g++-14 from the `ubuntu-toolchain-r/test` PPA
+  `launcher/packaging/ci_linux_sdk_setup.sh` takes GCC 14 from the project's own build of it
+  (falling back to the `ubuntu-toolchain-r/test` PPA; "The Ubuntu 22.04 toolchain" above)
   and CMake, ninja and LLVM from the launcher's pinned downloads (`ci_fetch.py`); the SDK's
   extra `-dev` packages (`libx11-xcb-dev` was the missing one) are listed there. The same script
   was run in an `ubuntu:22.04` container: configure, build and `package_sdk_overlay.sh` pass
@@ -1282,6 +1491,20 @@ Files: `flatpak/` (manifest `io.github.dyotson.ForzaHorizon1ReImagined.yml`, `.d
 `forza-reimagined.sh`; the CI job `flatpak` is in `.github/workflows/release.yml`). Local build: `flatpak/rebuild.sh` (needs
 `flatpak install --user flathub org.flatpak.Builder org.freedesktop.Sdk//26.08
 org.freedesktop.Sdk.Extension.llvm22//26.08`; big files go to `~/.cache/forza-flatpak/`).
+
+Downloaded sources: MIT Kerberos's tarball (kerberos.org) and the pinned wheels (PySide6
+Essentials/Addons/WebEngine, shiboken6, PySDL2, pysdl2-dll, certifi; files.pythonhosted.org). Each pins
+its sha256 and has one `mirror-urls` entry, its copy in this repository's pre-release
+`ci-flatpak-sources` (never the latest release). flatpak-builder tries the url first and the copy only
+when that fails (a host down or timing out, as kerberos.org did on 2026-11-15), and checks the same sha256
+either way. `flatpak-sources-mirror.yml` keeps the release: on every manifest change on main, weekly
+and by hand (from main only) it downloads each source from its own url, checks it against the manifest's sha256 and adds
+what the release lacks; it never replaces a file with other bytes, and files older manifests named
+stay. **Adding or updating a source:** give it the `mirror-urls` line too;
+`python3 launcher/packaging/flatpak_sources_mirror.py check` (run by the launcher tests,
+`launcher/test_flatpak_sources_mirror.py`) prints the exact line a source lacks, whatever key its list item starts with, and stops on a
+`url:` line it can't read as a source's own. Until the change is on
+main and the workflow has run, that source has no copy yet and its own url is the only one.
 
 Design: the app's runtime is `org.freedesktop.Sdk//26.08` itself (glibc 2.44, g++ 16 headers, cmake 4.4,
 ninja, python 3.14 are there at run time), and `org.freedesktop.Sdk.Extension.llvm22` (clang 22.1.8,

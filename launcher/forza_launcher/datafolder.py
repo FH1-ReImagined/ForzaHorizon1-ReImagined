@@ -46,8 +46,13 @@ def legacy_data_home() -> Path:
 
 
 def game_default_data_home() -> Path:
-    """Where the game keeps saves, DLC and its shader cache when it is given no --user_data_root:
-    the SDK's user folder, Documents (the known folder, which OneDrive may have moved) + forza."""
+    """Where the game keeps saves, DLC and its shader cache when it is given no --user_data_root,
+    and its online identity (live_identity.txt) always, whatever folder the launcher names: the
+    SDK's user folder + forza. Windows: Documents (the known folder, which OneDrive may have moved).
+    Linux: $XDG_DATA_HOME, else ~/.local/share (rex::filesystem::GetUserFolder), so a player with
+    their own data folder still has the identity in ~/.local/share/forza (issue #815)."""
+    if not IS_WINDOWS:
+        return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "forza"
     if IS_WINDOWS:
         try:
             buf = ctypes.c_wchar_p()
@@ -456,6 +461,9 @@ def carry_game_written_data(old: Path, new: Path, profile: str, log=None) -> int
 
 
 DLC_DIR = os.path.join("0000000000000000", "4D5309C9")   # under a user data root: 00000002 + Headers
+# Next to 00000002 under DLC_DIR, the same layout: the packages Setup's "Move the pack out" took out of
+# the installed DLC (fan_dlc.move_out; "DLC moved out (2)", (3)... on a name clash).
+DLC_MOVED_OUT = "DLC moved out"
 
 
 def dlc_packages(root) -> set:
@@ -489,15 +497,38 @@ def dlc_without_header(root) -> list:
     return sorted(n for n in dlc_packages(root) if not (h / (n + ".header")).is_file())
 
 
+def dlc_moved_out(root) -> set:
+    """Names (upper case) of the packages in the DLC_MOVED_OUT folders of the user data root `root`."""
+    base = Path(root) / DLC_DIR
+    out = set()
+    try:
+        folders = [d for d in base.iterdir()
+                   if d.name == DLC_MOVED_OUT or (d.name.startswith(DLC_MOVED_OUT + " (") and d.name.endswith(")"))]
+    except OSError:
+        return out
+    for d in folders:   # one that is empty, a file or unreadable does not hide the others
+        try:
+            out |= {p.name.upper() for p in (d / "00000002").iterdir() if p.is_dir()}
+        except OSError:
+            pass
+    return out
+
+
 def carry_dlc(old: Path, new: Path, log=None) -> int:
-    """Copies the DLC packages (and their headers) of the user data root `old` that `new` does not have.
+    """Copies the DLC packages (and their headers) of the user data root `old` that `new` does not have,
+    except the ones moved out of `new`'s installed DLC (dlc_moved_out: they would hang the game again).
     Never overwrites or deletes; a package is copied into a .part folder and renamed into place, so a copy
     that fails half way leaves nothing the game would mount. Returns the number of packages copied."""
     old, new = Path(old), Path(new)
     if _samepath(old, new):
         return 0
     have = dlc_packages(new)
-    todo = sorted(dlc_packages(old) - have)
+    moved = dlc_moved_out(new)
+    todo = sorted(n for n in dlc_packages(old) - have if n.upper() not in moved)
+    left = sorted(n for n in dlc_packages(old) - have if n.upper() in moved)
+    if left and log:
+        log(f"left out the DLC package(s) {', '.join(left)} of {old}: they were moved out of the installed "
+            f"DLC ({DLC_MOVED_OUT})")
     n = 0
     for name in todo:
         src = paths.long_path(old / DLC_DIR / "00000002" / name)  # deep car packs (#586)

@@ -16,6 +16,9 @@ GROUPS = ["Display", "VR", "Controls", "Gameplay", "Audio", "Online", "Profile",
 # The frame rates under 60 the game runs (forza-recomp/src/main.cpp): 20 and 40 divide 60 and
 # 120 Hz screens, so every frame stays on screen for the same number of refreshes.
 LOW_FRAME_RATES = (20, 30, 40)
+# The rates the launcher's Frame rate list and the in-game Graphics menu offer (#783; the game's
+# copy is forza-recomp/src/platform/frame_rate_choices.h, test_frame_rate_presets.py keeps them equal).
+FRAME_RATE_PRESETS = (*LOW_FRAME_RATES, 60, 75, 90, 100, 120, 144, 165, 180, 200, 240)
 
 
 @dataclass
@@ -270,7 +273,8 @@ add("livery_bake_scale", "Paint job detail", "Display", "choice", 1,
     "where small decals and text blur. 2x draws it at 2048x2048. It costs about 50 MB more of the "
     "game's memory and some graphics memory for each car with a paint job (in single player only "
     "yours); cars without one cost nothing. Photos keep the game's size (photo mode draws the paint "
-    "job uncompressed). See docs/graphics-detail.md.",
+    "job uncompressed). Without Title Update 4, 2x can crash the game after the Race Central "
+    "wristband cutscene. See docs/graphics-detail.md.",
     "World detail",
     choices=[(1, "Console"), (2, "2x")], restart=True)
 add("world_shadow_filter", "Shadow softness", "Display", "choice", "console",
@@ -363,9 +367,15 @@ add("mnk_passthrough", "Raw keyboard to the game", "Controls", "bool", False,
 add("vibration", "Controller vibration", "Controls", "bool", True, "", "Controller")
 add("guide_button", "Guide button pass-through", "Controls", "bool", False, "", "Controller")
 add("left_stick_deadzone_percentage", "Left stick deadzone", "Controls", "float", 0.0,
-    "Fraction of the stick's range, 0 to 1.", "Controller", lo=0, hi=1, step=0.01)
+    "The stick reads as centred within this fraction of its full range (edge to edge), in every "
+    "direction: 0.1 is about the first 20 percent of its travel from the centre. Gamepads only: "
+    "a racing wheel is not affected.",
+    "Controller", lo=0, hi=1, step=0.01)
 add("right_stick_deadzone_percentage", "Right stick deadzone", "Controls", "float", 0.0,
-    "Fraction of the stick's range, 0 to 1.", "Controller", lo=0, hi=1, step=0.01)
+    "The stick reads as centred within this fraction of its full range (edge to edge), in every "
+    "direction: 0.1 is about the first 20 percent of its travel from the centre. Gamepads only: "
+    "a racing wheel is not affected.",
+    "Controller", lo=0, hi=1, step=0.01)
 add("input_backend", "Input backend", "Controls", "choice", "sdl",
     "SDL works with any pad; XInput is Windows only.", "Controller",
     choices=[("sdl", "SDL"), ("xinput", "XInput")])
@@ -584,6 +594,13 @@ add("fast_travel_anywhere", "Fast Travel Anywhere", "Gameplay", "bool", True,
     "Works offline and online. Nothing is saved, so turning it off locks it again unless your "
     "profile bought it. Title Update 4 only.", "Map")
 
+add("fm4_track_guide", "Lap guide on circuits", "Gameplay", "bool", False,
+    "On an imported Forza Motorsport 4 circuit, the game's GPS leads round the lap: its green "
+    "route on the minimap and the map, kept about 1.5 km ahead of your car. The distance it "
+    "shows is to the end of that route, not of the lap. While it is on, the map has no Set "
+    "Route on a circuit. Colorado is not changed. Applies on the next game launch.",
+    "Map", restart=True)
+
 add("reimagined_loading_tips", "ReImagined loading tips", "Gameplay", "bool", True,
     "The loading screens show tips about ReImagined's features (photos, tuning, texture packs, "
     "the radio, co-op and more) in place of the original game's, which point to services and "
@@ -694,6 +711,12 @@ add("log_noisy", "Noisy logging", "Advanced", "bool", False,
     "High-frequency log messages.", "Log")
 add("log_flush_interval", "Log flush interval (s)", "Advanced", "int", 0,
     "0 flushes at exit only.", "Log", lo=0, hi=60, restart=True)
+# ReIGlue 1100 (#913): the marker before a draw's own work; off in the SDK too (its GPU time).
+add("gpu_device_lost_setup_breadcrumbs", "Detailed GPU reset report", "Advanced", "bool", False,
+    "For a game that stops with a GPU reset (\"device lost\" in forza.log): on, the log of the "
+    "next reset also says whether the graphics card stopped in a draw or in the work before it. "
+    "AMD graphics cards with Vulkan only. Costs a little GPU time, so leave it off unless a bug "
+    "report asks for it. Applies on the next game launch.", "Log", restart=True)
 add("vulkan_device", "Vulkan device", "Advanced", "int", -1,
     "-1 picks the best GPU. Use another index on multi-GPU systems.", "GPU", lo=-1, hi=16,
     restart=True)
@@ -718,6 +741,10 @@ add("vulkan_store_pipeline_cache", "Keep compiled Vulkan pipelines", "Advanced",
     "the file may still compile again.", "GPU", restart=True)
 add("async_shader_compilation", "Compile shaders in the background", "Advanced", "bool", True,
     "", "GPU")
+add("vulkan_shader_pack", "Keep translated shaders", "Advanced", "bool", True,
+    "Prebuild shaders (Setup) also saves the shaders it translates for your GPU and settings, so "
+    "the game takes them at start instead of translating them again. Off: they are translated at "
+    "every start, as before. Vulkan.", "GPU", restart=True)
 add("gpu_wait_blocking", "Sleep while waiting for the GPU", "Advanced", "bool", True,
     "The render thread sleeps until the GPU is done instead of keeping a CPU core busy, which "
     "leaves more CPU and power to the game, above all on 4-core PCs and laptops. Turn it off "

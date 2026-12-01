@@ -1,4 +1,5 @@
 """Synthetic tests of the FM4 car converter (#648): no game file is read or included."""
+import math
 import os
 import sqlite3
 import struct
@@ -19,6 +20,16 @@ def _string(s):
     return struct.pack(">I", len(s)) + s.encode()
 
 
+def scaled_position(p, c, h):
+    """A vertex's first 4 x s16 for the point p in a section centred at c with half extents h, as
+    the games store it: the unit direction from c, then the distance as a share of |h|."""
+    v = [p[k] - c[k] for k in range(3)]
+    d = math.sqrt(sum(x * x for x in v))
+    if not d:
+        return struct.pack(">4h", 32767, 0, 0, 0)
+    return struct.pack(">4h", *[round(x / d * 32767) for x in v], round(d / math.sqrt(sum(x * x for x in h)) * 32767))
+
+
 def fm4_carbin_file(vertices, sections=None, morphs=None):
     """An FM4 car model (root 2, base 16, buffers v2/v3, 32-byte vertices): one "body" section
     with one mesh of the given vertices, or sections [(name, [(material, [(x, y, z)...])...])]
@@ -32,8 +43,7 @@ def fm4_carbin_file(vertices, sections=None, morphs=None):
             pts = [p for _, ps in meshes for p in ps]
             c = [(min(p[k] for p in pts) + max(p[k] for p in pts)) / 2 for k in range(3)]
             h = [max(abs(p[k] - c[k]) for p in pts) or 1.0 for k in range(3)]
-            enc = [(m, [struct.pack(">4h", *[round((p[k] - c[k]) / h[k] * 32767) for k in range(3)], 0) +
-                        bytes(16) + bytes(8) for p in ps]) for m, ps in meshes]
+            enc = [(m, [scaled_position(p, c, h) + bytes(16) + bytes(8) for p in ps]) for m, ps in meshes]
             out.append((name, enc, c, h))
         sections = out
     out = struct.pack(">I", 2) + bytes(0x150)
@@ -170,6 +180,52 @@ class CarbinTests(unittest.TestCase):
             fm4_carbin.convert(src[:-40], "x")
 
 
+class PositionTests(unittest.TestCase):
+    """A vertex is a unit direction from its section's centre and the distance along it (#931);
+    read per axis, a vertex lands on an ellipsoid around the centre instead."""
+
+    def box(self):
+        return [(x, y, z) for x in (-0.9, 0.9) for y in (0.0, 1.2) for z in (-2.1, 2.2)]
+
+    def test_vertex_position_round_trip(self):
+        import random
+        rnd = random.Random(931)
+        pts = self.box() + [(rnd.uniform(-0.9, 0.9), rnd.uniform(0, 1.2), rnd.uniform(-2.1, 2.2)) for _ in range(60)]
+        data = fm4_carbin.convert(fm4_carbin_file(None, [("body", [("body", pts)])]), "pos/rt")
+        s = carbin_dump.parse(data)["sections"][0]
+        for i, p in enumerate(pts):
+            self.assertLess(math.dist(carbin_dump.vertex_position(data, s, i), p), 1e-4)
+
+    def test_hull_points_are_the_vertices_forward_z(self):
+        pts = self.box() + [(0.05, 0.6, 0.05), (0.3, 0.2, -1.0), (-0.5, 1.0, 1.5)]  # and inside the box
+        data = fm4_carbin.convert(fm4_carbin_file(None, [("body", [("body", pts)])]), "pos/hull")
+        got = fm4_cars.model_points(data)
+        self.assertEqual(len(got), len(pts))
+        for x, y, z in pts:  # physicsdefinition.bin's forward is +z, the model's front -z
+            self.assertLess(min(math.dist((x, y, -z), q) for q in got), 1e-3)
+        # the fallback reading (as before #931): each axis on its own as a share of the half
+        # extents, z negated too: inside the section's box, but not the vertices themselves
+        old = fm4_cars.model_points(data, per_axis=True)
+        self.assertEqual(len(old), len(pts))
+        for x, y, z in old:
+            self.assertTrue(-0.9 - 1e-3 <= x <= 0.9 + 1e-3 and -1e-3 <= y <= 1.2 + 1e-3 and -2.2 - 1e-3 <= z <= 2.1 + 1e-3)
+        self.assertGreater(max(min(math.dist(p, q) for q in got) for p in old), 0.1)
+
+    def test_lamp_inside_a_large_section(self):
+        bumper = [(x, y, z) for x in (-0.9, 0.9) for y in (0.0, 0.6) for z in (-2.2, -1.6)]
+        data = fm4_carbin.convert(fm4_carbin_file(None, [
+            ("body", [("body", self.box())]),
+            ("bumperFa", [("body", bumper), ("head_light", lamp(-0.45, 0.35, -2.1))]),
+        ]), "pos/lamp")
+        recs = LightTests.records(None, fm4_carbin.set_lights(data, fm4_cars.car_lights(data, 2012)))
+        head = [r for r in recs if r[21] == 1 and r[19] == 2]
+        self.assertEqual(len(head), 1)
+        x, y, z = struct.unpack_from(">3f", head[0])
+        self.assertAlmostEqual(x, -0.45, places=3)
+        self.assertAlmostEqual(y, 0.35, places=3)
+        self.assertAlmostEqual(z, 2.11 - fm4_cars.LIGHT_INSET, places=3)  # the list's z is forward
+
+
 class LightTests(unittest.TestCase):
     def model(self):
         return fm4_carbin.convert(fm4_carbin_file(None, [
@@ -277,6 +333,50 @@ class PhysdefTests(unittest.TestCase):
         self.assertGreater(r["half_extents"][0], 1.3)
 
 
+    def test_a_mirrored_build_is_the_hull_flipped_front_to_back(self):
+        xml = ('<MAXData><Collision><CollSpheres PosOffsetX="0" PosOffsetY="0" PosOffsetZ="0" PosScale="1" '
+               'RadiusScale="1"><Sphere0 Radius="0.5" PosX="0" PosY="0.5" PosZ="1" Flags="2"/></CollSpheres>'
+               '</Collision></MAXData>')
+        donor_hull = fm4_physdef.hull_from_points(self.box())
+        donor = fm4_physdef.parse(fm4_physdef.write(
+            {"mass": 0.01, "inertia": [2, 0, 0, 0, 3, 0, 0, 0, 1], "inverse_inertia": [0.5, 0, 0, 0, 1 / 3, 0, 0, 0, 1],
+             "half_extents": [1.3, 0.7, 3.2], "bounding_radius": 4.5, "graphics_offset": [-0.5, -0.1, 1.4],
+             "aabb_offset": [0.3, 0.6, -0.9]}, [], fm4_physdef.hull_blob(*donor_hull)))
+        body = self.box()[:-1] + [(0, 1.3, 1.5)]                     # a roof peak towards +z
+        plain = fm4_physdef.parse(fm4_physdef.build(xml, body, [donor])[0])["shapes"][-1]["hull"]
+        mirrored = fm4_physdef.parse(fm4_physdef.build(xml, body, [donor], mirror_z=True)[0])["shapes"][-1]["hull"]
+        self.assertEqual(sorted((round(x, 6), round(y, 6), round(-z, 6)) for x, y, z in plain["vertices"]),
+                         sorted((round(x, 6), round(y, 6), round(z, 6)) for x, y, z in mirrored["vertices"]))
+        v = mirrored["vertices"]
+        c = [sum(p[i] for p in v) / len(v) for i in range(3)]
+        for f in mirrored["faces"]:                                  # still clockwise from outside
+            a, b, d = (v[i] for i in f[:3])
+            n = fm4_physdef._cross(fm4_physdef._sub(b, a), fm4_physdef._sub(d, a))
+            self.assertLess(fm4_physdef._dot(n, fm4_physdef._sub(a, c)), 1e-9)
+
+
+class ManifestTests(unittest.TestCase):
+    def test_the_version_is_what_made_the_import(self):
+        # #853: the launcher's version (and commit from source), not a fixed "1"
+        try:
+            import tomllib
+        except ImportError:
+            self.skipTest("no tomllib")
+        m = tomllib.loads(fm4_cars.mod_manifest(12, True, '0.1.0 (abc1234) "x"'))
+        self.assertEqual(m["name"], "FM4 cars")
+        self.assertEqual(m["version"], '0.1.0 (abc1234) "x"')
+        self.assertIn("12 Forza Motorsport 4 cars", m["description"])
+        self.assertIn("and DLC", m["description"])
+        self.assertEqual(tomllib.loads(fm4_cars.mod_manifest(1, False, None))["version"], "1")
+
+    def test_on_its_own_the_script_names_its_commit(self):
+        done = mock.Mock(returncode=0, stdout="abc1234\n")
+        with mock.patch.object(fm4_cars.subprocess, "run", return_value=done):
+            self.assertEqual(fm4_cars.source_version(), "source abc1234")
+        with mock.patch.object(fm4_cars.subprocess, "run", side_effect=OSError("no git")):
+            self.assertEqual(fm4_cars.source_version(), "1")
+
+
 class StringTableTests(unittest.TestCase):
     def table(self):
         t = fm4_cars.StringTable()
@@ -373,6 +473,94 @@ class MakeTests(unittest.TestCase):
         self.assertEqual(db.fh1_refs, {"_&%d" % (0x33230000 | 9)})
 
 
+class MakeIdTests(unittest.TestCase):
+    """#772: an FM4 make whose id FH1 uses for another make. FM4's Lincoln (105) was shown as
+    FH1's 105, Viper ("Viper Continental"); FM4's Hennessey (102) as FH1's 102, Eagle. FM4's
+    "GMC Truck" (80) is FH1's "GMC" (80)."""
+
+    def setUp(self):
+        self.fm4 = make_db([(80, 1, "GMC"), (87, 2, "Eagle"), (102, 3, "HEN"), (104, 4, "VIP"), (105, 5, "LIN")],
+                           [(1300, "GMC_Syclone_92", 80, 1), (462, "EAG_Talon_98", 87, 2),
+                            (1200, "HEN_VenomGT_12", 102, 3), (1590, "VIP_GTS_13", 104, 4),
+                            (1586, "LIN_Continental_62", 105, 5)])
+        self.fh1 = make_db([(80, 11, "GMC"), (102, 12, "Eagle"), (103, 13, "HEN"), (105, 14, "Viper"),
+                            (107, 15, "KEN")], [(1519, "EAE_Speedster_12", 102, 12)])
+        self.fm4_names = names({1: "GMC Truck", 2: "Eagle", 3: "Hennessey", 4: "Viper", 5: "Lincoln"})
+        self.fh1_names = names({11: "GMC", 12: "Eagle", 13: "Hennessey", 14: "Viper", 15: "Kenworth"})
+
+    def plan(self):
+        merges = fm4_cars.make_merges(self.fm4, self.fh1, self.fm4_names, self.fh1_names)
+        return merges, fm4_cars.make_moves(self.fm4, self.fh1, self.fm4_names, self.fh1_names, merges)
+
+    def test_a_reused_id_joins_fh1s_make_of_its_name_or_takes_a_new_id(self):
+        merges, moves = self.plan()
+        self.assertEqual(merges, {87: 102, 102: 103, 104: 105})
+        self.assertEqual(moves, {105: 108})  # after FH1's highest id, 107
+
+    def test_cars_and_the_make_row_take_the_new_id(self):
+        merges, moves = self.plan()
+        with mock.patch.object(fm4_cars, "Retune", _NoRetune):
+            db = fm4_cars.Database(self.fm4, self.fh1, merges, moves)
+        db.collect([1300, 462, 1200, 1590, 1586])
+        rows = db.finish({})
+        cars = {r["Id"]: r["MakeID"] for r in rows["Data_Car"]}
+        self.assertEqual(cars, {1300: 80, 462: 102, 1200: 103, 1590: 105, 1586: 108})
+        makes = {r["ID"]: r for r in rows["List_CarMake"]}
+        self.assertEqual(sorted(makes), [108])  # FH1 keeps its own 80 (GMC), as before; Lincoln's, moved
+        self.assertEqual(makes[108]["IconPath"], LOGO % ("I", "LIN"))
+        # the Lincoln's name (its row's and its car's) is FM4's own string, not FH1's Viper's
+        lincoln = "_&%d" % (0x33230000 | 5)
+        self.assertEqual(db.own_refs, {lincoln, "_&1"})  # its row's DisplayName and Profile, its car's MakeName
+
+    def test_unknown_names_keep_the_id(self):
+        fm4_names = names({2: "Eagle", 4: "Viper"})  # no text for 80, 102, 105
+        merges = fm4_cars.make_merges(self.fm4, self.fh1, fm4_names, self.fh1_names)
+        self.assertEqual(merges, {87: 102, 104: 105})
+        self.assertEqual(fm4_cars.make_moves(self.fm4, self.fh1, fm4_names, self.fh1_names, merges), {})
+
+
+class MovedMakeStringTests(unittest.TestCase):
+    """#772: a moved make's name. FM4's Lincoln and FH1's Viper both have List_CarMake id 105,
+    so their names have the same key and IDS_ name; the Lincoln's goes in under a key of its own."""
+
+    REF = "_&%d" % (0x33230000 | 105)
+
+    def run_strings(self, own_refs):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        fm4_table = fm4_cars.StringTable()
+        fm4_table.entries = {105: ["Lincoln", "IDS_CarMake_105", 0, 0]}
+        conv = fm4_cars.Converter.__new__(fm4_cars.Converter)
+        conv.out, conv.pack = tmp, None
+        conv.fm4 = mock.Mock(languages=lambda: {"en": "en.zip"}, strings=lambda t, l: fm4_table)
+
+        def fh1_table(t, l):
+            table = fm4_cars.StringTable()
+            table.entries = {105: ["Viper", "IDS_CarMake_105", 0, 0], 3: ["Audi", "IDS_CarMake_3", 1, 0]}
+            return None, table
+        conv.fh1 = mock.Mock(languages=lambda: {"en": "en.zip"}, strings_raw=fh1_table)
+        rows = {"List_CarMake": [{"ID": 108, "DisplayName": self.REF, "Profile": None}],
+                "Data_Car": [{"MakeName": self.REF, "DisplayName": None, "ModelShort": None}]}
+        report = {}
+        conv.strings(rows, report, set(), own_refs)
+        path = os.path.join(tmp, "media", "stringtables", "en", "list_carmake.str")
+        table = fm4_cars.StringTable(open(path, "rb").read()) if os.path.exists(path) else None
+        return rows, table
+
+    def test_a_moved_makes_name_gets_a_key_of_its_own(self):
+        rows, table = self.run_strings({self.REF})
+        ref = rows["List_CarMake"][0]["DisplayName"]
+        self.assertEqual(rows["Data_Car"][0]["MakeName"], ref)
+        self.assertNotEqual(ref, self.REF)
+        self.assertEqual(table.text(ref), "Lincoln")
+        self.assertEqual(table.text(self.REF), "Viper")  # FH1's own name is kept
+
+    def test_without_the_move_fh1s_string_is_taken(self):
+        rows, table = self.run_strings(set())
+        self.assertEqual(rows["List_CarMake"][0]["DisplayName"], self.REF)
+        self.assertIsNone(table)  # nothing added
+
+
 class LogoTests(unittest.TestCase):
     """#710: the logos of a make FH1 lacks come from FM4 (Renault's tile was black); FH1's own
     logos are not replaced."""
@@ -415,6 +603,37 @@ class LogoTests(unittest.TestCase):
             self.assertEqual(f.read(), b"fm4.zipUI4/Logos/Manufacturer_Logos_LG/L_MAN_Renault_Logo.xds")
         self.assertFalse(os.path.exists(got.replace("Renault", "Acura")))
 
+    def test_dlc_makes_logos_come_from_their_packs(self):
+        """#772: MG's, Porsche's, smart's, Triumph's and Lincoln's logos are only in FM4's DLC
+        packs (media/UI/Textures/UI4/Logos/...), a later pack's over an earlier one's."""
+        disc = os.path.join(self.tmp, "disc1", "Media", "UI")
+        os.makedirs(disc)
+        os.replace(self.textures("disc.zip", ["UI4/Logos/Manufacturer_Logos_LG/L_MAN_Renault_Logo.xds"]),
+                   os.path.join(disc, "Textures.zip"))
+        pack1 = self.textures("31_pri_65.zip", [
+            "media/UI/Textures/UI4/Logos/Manufacturer_Logos_SM/L_MAN_MG_Logo.xds",
+            "media/UI/Textures/UI4/Logos/Manufacturer_Logos_LG/L_MAN_POR_Logo.xds",
+            "media/UI/Textures/Thumbnails/Thumbnail_1586.xds"])
+        pack2 = self.textures("37_pri_65.zip", ["media/UI/Textures/UI4/Logos/Manufacturer_Logos_SM/L_MAN_MG_Logo.xds"])
+        fm4 = fm4_cars.FM4.__new__(fm4_cars.FM4)
+        fm4.media, fm4.packs = os.path.join(self.tmp, "disc1", "Media"), [(pack1, None), (pack2, None)]
+        self.assertEqual(sorted(fm4.logos()), [
+            "ui4/logos/manufacturer_logos_lg/l_man_por_logo.xds",
+            "ui4/logos/manufacturer_logos_lg/l_man_renault_logo.xds",
+            "ui4/logos/manufacturer_logos_sm/l_man_mg_logo.xds"])
+        conv = fm4_cars.Converter.__new__(fm4_cars.Converter)
+        conv.out, conv.pack = os.path.join(self.tmp, "out"), None
+        conv.fm4, conv.fh1 = fm4, mock.Mock(logos=lambda: set())
+        report = {}
+        conv.logos([{"IconPath": LOGO % ("I", "MG")}, {"IconPath": LOGO % ("I", "POR")}], report)
+        self.assertEqual(sorted(report["logos"]), [
+            "UI4/Logos/Manufacturer_Logos_LG/L_MAN_POR_Logo.xds",
+            "UI4/Logos/Manufacturer_Logos_SM/L_MAN_MG_Logo.xds"])
+        got = os.path.join(conv.out, "media", "ui", "textures", "UI4", "Logos", "Manufacturer_Logos_SM",
+                           "L_MAN_MG_Logo.xds")
+        with open(got, "rb") as f:
+            self.assertEqual(f.read(), b"37_pri_65.zipmedia/UI/Textures/UI4/Logos/Manufacturer_Logos_SM/L_MAN_MG_Logo.xds")
+
 
 ET = (b'<Engine>\r\n  <VolumeAdjustments EngineVolume="0.800000" TransmissionVolume="0.600000"/>\r\n'
       b'  <GlobalCarVolume>\r\n    <PhysicsCoeff RPM="0.600000" Throttle="0.500000"/>\r\n'
@@ -423,6 +642,9 @@ ET = (b'<Engine>\r\n  <VolumeAdjustments EngineVolume="0.800000" TransmissionVol
       b'    <ThreePointCurve x0="0.000000" y0="0.320000" x1="0.500000" y1="0.460000" x2="1.000000" y2="0.700000"/>\r\n'
       b'  </Gain></Volume></EmissionGroup0></HarmonicTunings>\r\n'
       b'  <Exhaust><Upgrade L0="12N2_LP640_Exh_HT.xml"/></Exhaust>\r\n</Engine>\r\n')
+
+
+HT = b'<Soundbank name="%s">\r\n  <ExhaustL>\r\n    <Loop wavebankindex="0" rpm_min="500"/>\r\n  </ExhaustL>\r\n</Soundbank>\r\n'
 
 
 class EngineLevelTests(unittest.TestCase):
@@ -446,20 +668,23 @@ class EngineLevelTests(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(lambda: fm4_cars.ZIPS.close(self.tmp))
 
-    def game(self, name, ets):
+    def game(self, name, ets, hts=None):
         media = os.path.join(self.tmp, name, "media")
         os.makedirs(os.path.join(media, "audio", "cars", "Engines"))
         for zname, members in (("CarModelTuning.zip", {}), ("Engines/EngineTuning.zip", ets),
-                               ("Engines/HarmonicTuning.zip", {})):
+                               ("Engines/HarmonicTuning.zip", hts or {})):
             with zipfile.ZipFile(os.path.join(media, "audio", "cars", *zname.split("/")), "w") as z:
                 for m, data in members.items():
                     z.writestr(m, data)
-        return mock.Mock(media=media, update=None, pack_audio=lambda: {"cmt": {}, "et": {}, "ht": {}})
+        return mock.Mock(media=media, update=None, pack_audio=lambda: {"cmt": {}, "et": {}, "ht": {}},
+                         banks=lambda: {})
 
     def converter(self, fh1_ets, fm4_ets):
         conv = fm4_cars.Converter.__new__(fm4_cars.Converter)
         conv.out, conv.pack = os.path.join(self.tmp, "out"), None
-        conv.fh1, conv.fm4 = self.game("fh1", fh1_ets), self.game("fm4", fm4_ets)
+        # FH1 has the harmonic tuning ET names (FH1's own, naming its own banks)
+        conv.fh1 = self.game("fh1", fh1_ets, {"12N2_LP640_Exh_HT.xml": HT % b"12N2_LP640_Exh.fsb"})
+        conv.fm4 = self.game("fm4", fm4_ets)
         conv.fh1db = sqlite3.connect(":memory:")
         conv.fh1db.execute("create table Data_Engine (EngineID INT, MediaName TEXT)")
         conv.fh1db.execute("create table List_UpgradeEngine (Ordinal INT, EngineID INT)")
@@ -486,6 +711,186 @@ class EngineLevelTests(unittest.TestCase):
         self.assertIsNone(self.et_out(conv, "HON_NSXRGT_05"))  # an FH1 car's engine (a swap)
         self.assertEqual(report["louder"], 2)
         self.assertEqual(report["audio"], [("CHE_CamaroSS_10", ["CHE_CamaroSS_10_ET.xml"])])
+
+    def test_a_traffic_cars_tuning_in_fh1_gives_way_to_fm4s(self):
+        # #840: FH1's FOR_FocusST_06_ET.xml is a cut traffic car's, its real slots commented out
+        conv = self.converter({"FOR_FocusST_06_ET.xml": TRAFFIC_ET, "Che_Volt_11_ET.xml": NA_ET,
+                               "LAM_MurcielagoLP640_07_ET.xml": ET},
+                              {"FOR_FocusST_06_ET.xml": ET, "Che_Volt_11_ET.xml": NA_ET,
+                               "LAM_MurcielagoLP640_07_ET.xml": S1_ET})
+        self.assertTrue(fm4_cars.traffic_tuning(TRAFFIC_ET))
+        self.assertTrue(fm4_cars.traffic_tuning(NA_ET))
+        self.assertFalse(fm4_cars.traffic_tuning(ET))
+        self.assertFalse(fm4_cars.traffic_tuning(ET.replace(b"</Engine>", b"<!-- " + NA_SLOTS + b" -->\r\n</Engine>")))
+        plan = conv.audio_plan("FOR_FocusST_06", ["FOR_FocusST_06"])
+        # FM4's copy, louder, under its name; its harmonic tuning is FH1's: nothing else to bring
+        self.assertEqual(plan, [("louder", "media/audio/cars/engines/enginetuning/FOR_FocusST_06_ET.xml",
+                                 fm4_cars.louder_engine(ET), "FOR_FocusST_06_ET.xml")])
+        report = {}
+        conv.audio("FOR_FocusST_06", ["FOR_FocusST_06"], report)
+        conv.audio("CHE_Volt_11", ["Che_Volt_11"], report)
+        conv.audio("LAM_MurcielagoLP640_07", ["LAM_MurcielagoLP640_07"], report)
+        self.assertEqual(self.et_out(conv, "FOR_FocusST_06"), fm4_cars.louder_engine(ET))
+        self.assertEqual(self.et_out(conv, "Che_Volt_11"), fm4_cars.louder_engine(NA_ET))  # FM4's is NA too: FH1's
+        self.assertEqual(self.et_out(conv, "LAM_MurcielagoLP640_07"), fm4_cars.louder_engine(ET))  # FH1's, as before
+        self.assertEqual(report["louder"], 3)
+        self.assertEqual(report["audio"], [("FOR_FocusST_06", ["FOR_FocusST_06_ET.xml"])])
+
+    def test_fm4s_copy_brings_the_harmonic_tuning_fh1_lacks(self):
+        conv = self.converter({"FOR_FocusST_06_ET.xml": TRAFFIC_ET}, {"FOR_FocusST_06_ET.xml": S1_ET})
+        with self.assertRaisesRegex(fm4_cars.ConvertError, "5T1_A200_1478_Exh_HT.xml is in none of the files"):
+            conv.audio_plan("FOR_FocusST_06", ["FOR_FocusST_06"])  # checked, never left naming a missing file
+
+
+NA_SLOTS = (b'<EngineAmbient><Upgrade L0="NA_EngAmb_HT.xml"/></EngineAmbient>\r\n'
+            b'  <Intake><Upgrade L0="NA_Int_HT.xml" L1="NA_Int_HT.xml"/></Intake>\r\n')
+NA_ET = ET.replace(b"12N2_LP640_Exh_HT.xml", b"NA_Exh_HT.xml").replace(b"</Engine>", b"  " + NA_SLOTS + b"</Engine>")
+TRAFFIC_ET = (ET.replace(b"  <Exhaust>", b"<!-- removing proper assignments ... civilian trafficin Horizon <Exhaust>", 1)
+              .replace(b"</Exhaust>", b"</Exhaust>-->\r\n  " + NA_SLOTS
+                       + b'  <Exhaust><Upgrade L0="Traffic_12N2_LP640_Exh_HT.xml"/></Exhaust>', 1))
+
+
+S1 = "AUD_2_SportQuattro_86"
+S1_ET = ET.replace(b"12N2_LP640_Exh_HT.xml", b"5T1_A200_1478_Exh_HT.xml")
+S1_HT = HT % b"5T1_A200b_EXH.fsb"
+
+
+class SoundBankTests(unittest.TestCase):
+    """#776: an FM4 DLC car whose harmonic tuning names a sound bank FH1 lacks (the 1986 Audi
+    Sport quattro S1's 5T1_A200b_EXH.fsb): bought, or the save's current car, it stopped the game
+    with its disc read error. The import brings the bank as a loose file next to the car's zip;
+    a car whose bank no file has is left out; an older import gets FH1's most similar tuning."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: fm4_cars.ZIPS.close(self.tmp))
+        # FH1: its tuning archives and its loose banks (stand-ins, no game file)
+        self.fh1_media = os.path.join(self.tmp, "fh1", "media")
+        cars = os.path.join(self.fh1_media, "audio", "cars")
+        write_zip(os.path.join(cars, "CarModelTuning.zip"), {"LAM_MurcielagoLP640_07_CMT.xml": b"cmt"})
+        write_zip(os.path.join(cars, "Engines", "EngineTuning.zip"), {"LAM_MurcielagoLP640_07_ET.xml": ET})
+        write_zip(os.path.join(cars, "Engines", "HarmonicTuning.zip"), {
+            "12N2_LP640_Exh_HT.xml": HT % b"12N2_LP640_Exh.fsb",
+            "5T1_A200_Exh_HT.xml": HT % b"5T1_A200_Exh.fsb",
+            "5T1_A200_o633_Exh_HT.xml": HT % b"5T1_A200_Exh.fsb",
+            "5T1_A200_Int_HT.xml": HT % b"5T1_A200_Int.fsb",
+            "NA_Exh_HT.xml": HT % b"NA.fsb"})
+        for bank in ("12N2_LP640_Exh.fsb", "5T1_A200_Exh.fsb", "5T1_A200_Int.fsb"):
+            self.file(os.path.join(cars, "Engines", "Soundbanks", "LOD1", bank), b"FSB4" + bank.encode())
+        fh1db = self.file(os.path.join(self.fh1_media, "db", "gamedb.slt"), sqlite_bytes(
+            {"Data_Car": [(1017, "LAM_MurcielagoLP640_07")]},
+            {"Data_Car": "Id INT, MediaName TEXT", "Data_Engine": "EngineID INT, MediaName TEXT",
+             "List_UpgradeEngine": "Ordinal INT, EngineID INT"}))
+        self.fh1 = mock.Mock(media=self.fh1_media, update=None, db=lambda: sqlite3.connect(fh1db))
+        self.fh1db = self.fh1.db()
+        self.addCleanup(self.fh1db.close)
+        # FM4: a DLC pack's tuning (in its car zip) and its bank (loose next to it)
+        self.fm4_bank = self.file(os.path.join(self.tmp, "dlc", "Media", "DLCZips", "29_pri_65", "Media", "audio",
+                                               "cars", "Engines", "Soundbanks", "LOD1", "5T1_A200b_EXH.fsb"),
+                                  b"FSB4 the S1's exhaust")
+        pack_zip = write_zip(os.path.join(self.tmp, "dlc", "Media", "DLCZips", "29_pri_65.zip"), {
+            fm4_cars.PACK_AUDIO["et"] + S1 + "_ET.xml": S1_ET,
+            fm4_cars.PACK_AUDIO["ht"] + "5T1_A200_1478_Exh_HT.xml": S1_HT,
+            fm4_cars.PACK_AUDIO["cmt"] + S1 + "_CMT.xml": b"cmt"})
+        z = fm4_cars.ZIPS.get(pack_zip)
+        audio = {k: {} for k in fm4_cars.PACK_AUDIO}
+        for i in z.infolist():
+            for k, pre in fm4_cars.PACK_AUDIO.items():
+                if i.filename.startswith(pre):
+                    audio[k][i.filename[len(pre):].lower()] = (pack_zip, i)
+        self.fm4_banks = {"5t1_a200b_exh.fsb": (self.fm4_bank, "LOD1/5T1_A200b_EXH.fsb")}
+        fm4_media = os.path.join(self.tmp, "fm4", "Media")
+        os.makedirs(fm4_media)
+        self.fm4 = mock.Mock(media=fm4_media, pack_audio=lambda: audio, banks=lambda: self.fm4_banks)
+        self.package = os.path.join(self.tmp, "package")
+        self.mod = os.path.join(self.tmp, "mod")
+
+    def file(self, path, data):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def converter(self, package=True):
+        conv = fm4_cars.Converter.__new__(fm4_cars.Converter)
+        conv.fh1, conv.fm4, conv.fh1db, conv.out = self.fh1, self.fm4, self.fh1db, self.mod
+        conv.pack = (fm4_cars.PackWriter(os.path.join(self.package, "Media", "DLCZips"), fm4_cars.PACK_STEM,
+                                         fm4_cars.PACK_PRIORITY) if package else None)
+        return conv
+
+    def loose_bank(self, zip_name="fm4cars1_pri_60"):
+        return os.path.join(self.package, "Media", "DLCZips", zip_name, "Media", "audio", "cars", "Engines",
+                            "Soundbanks", "LOD1", "5T1_A200b_EXH.fsb")
+
+    def import_s1(self):
+        """The S1 the way run() converts it: its files into the pack, then its sound."""
+        conv = self.converter()
+        report = {}
+        plan = conv.audio_plan(S1, [S1])
+        conv.pack.add("media/cars/%s/%s.carbin" % (S1, S1.lower()), b"car")
+        conv.audio_apply(S1, plan, report)
+        conv.audio(S1, [S1], report)  # a second car with the same engine: nothing twice
+        conv.pack.close()
+        self.file(os.path.join(self.mod, "media", "db", "gamedb.slt"), sqlite_bytes(
+            {"Data_Car": [(1478, S1), (1017, "LAM_MurcielagoLP640_07")], "Data_Engine": [(9, S1)],
+             "List_UpgradeEngine": [(1, 1478, 9)]},
+            {"Data_Car": "Id INT, MediaName TEXT", "Data_Engine": "EngineID INT, MediaName TEXT",
+             "List_UpgradeEngine": "Id INT, Ordinal INT, EngineID INT"}))
+        return report
+
+    def test_bank_names(self):
+        self.assertEqual(fm4_cars.bank_names(S1_HT), ["5T1_A200b_EXH.fsb"])
+        self.assertEqual(fm4_cars.bank_names(b'<Soundbank name="6N1_NSX_EngAmb">'), ["6N1_NSX_EngAmb.fsb"])
+
+    def test_the_bank_fh1_lacks_goes_next_to_the_cars_zip(self):
+        report = self.import_s1()
+        with open(self.loose_bank(), "rb") as f:
+            self.assertEqual(f.read(), b"FSB4 the S1's exhaust")
+        self.assertEqual(report["banks"], 1)
+        self.assertEqual(report["audio"][0], (S1, [S1 + "_CMT.xml", S1 + "_ET.xml", "5T1_A200_1478_Exh_HT.xml",
+                                                   "5T1_A200b_EXH.fsb"]))
+        names = zipfile.ZipFile(os.path.join(self.package, "Media", "DLCZips", "fm4cars1_pri_60.zip")).namelist()
+        self.assertIn(fm4_cars.PACK_AUDIO["ht"] + "5T1_A200_1478_Exh_HT.xml", names)
+        self.assertFalse([n for n in names if n.lower().endswith(".fsb")])  # never in a zip
+        self.assertEqual(fm4_cars.check_import(self.fh1, self.mod, self.package), [])
+
+    def test_a_bank_fh1_has_is_not_copied(self):
+        self.fm4_banks["5t1_a200_exh.fsb"] = (self.fm4_bank, "LOD1/5T1_A200_Exh.fsb")
+        conv = self.converter()
+        conv.audio("LAM_MurcielagoLP640_07", ["LAM_MurcielagoLP640_07"], {})
+        self.assertEqual(conv.pack.loose, set())
+
+    def test_a_car_whose_bank_no_file_has_is_left_out_before_anything_is_written(self):
+        self.fm4_banks.clear()
+        conv = self.converter()
+        with self.assertRaisesRegex(fm4_cars.ConvertError, "5T1_A200b_EXH.fsb is in none of the files"):
+            conv.audio_plan(S1, [S1])
+        self.assertFalse(os.path.exists(self.mod))
+        self.assertEqual(conv.pack.names, set())
+        with self.assertRaisesRegex(fm4_cars.ConvertError, "only from a package"):
+            self.fm4_banks["5t1_a200b_exh.fsb"] = (self.fm4_bank, "LOD1/5T1_A200b_EXH.fsb")
+            self.converter(package=False).audio_plan(S1, [S1])
+
+    def test_the_check_names_a_missing_bank_and_the_old_import_gets_fh1s_similar_tuning(self):
+        self.import_s1()
+        os.unlink(self.loose_bank())  # the import before #776 had no bank
+        self.assertEqual(fm4_cars.check_import(self.fh1, self.mod, self.package), [
+            ("%s (1478)" % S1, "5T1_A200_1478_Exh_HT.xml names the sound bank 5T1_A200b_EXH.fsb, which no file has")])
+        fixes = fm4_cars.sound_fallbacks(self.fh1_media, self.package, self.mod)
+        self.assertEqual(fixes, {"5T1_A200_1478_Exh_HT.xml": ("5T1_A200_Exh_HT.xml", HT % b"5T1_A200_Exh.fsb")})
+        self.file(os.path.join(self.mod, "media", "audio", "cars", "engines", "harmonictuning",
+                               "5T1_A200_1478_Exh_HT.xml"), fixes["5T1_A200_1478_Exh_HT.xml"][1])
+        self.assertEqual(fm4_cars.check_import(self.fh1, self.mod, self.package), [])  # the mod's copy is read
+        self.assertEqual(fm4_cars.sound_fallbacks(self.fh1_media, self.package, self.mod), {})  # once
+        self.assertIsNone(fm4_cars.sound_fallbacks(os.path.join(self.tmp, "none"), self.package, self.mod))
+
+    def test_similar_tunings(self):
+        fh1 = ["5T1_A200_o633_Exh_HT.xml", "5T1_A200_Int_HT.xml", "5T1_A200_Exh_HT.xml", "2RT2_RX7_Exh_HT.xml",
+               "2RN2_RX8_Exh_HT.xml", "2RN2_RX8_Int_HT.xml", "4N1_E30M3_Exh_HT.xml", "NA_Exh_HT.xml"]
+        self.assertEqual(fm4_cars.similar_tunings("5T1_A200_1478_Exh_HT.xml", fh1)[0], "5T1_A200_Exh_HT.xml")
+        self.assertEqual(fm4_cars.similar_tunings("2RN3_FBRX7_Int_HT.xml", fh1)[0], "2RN2_RX8_Int_HT.xml")
+        self.assertEqual(fm4_cars.similar_tunings("4R3_787B_Exh_HT.xml", fh1)[:2],
+                         ["2RN2_RX8_Exh_HT.xml", "2RT2_RX7_Exh_HT.xml"])  # a rotary before a 4-cylinder
 
 
 # ---- FM4 DLC packs: stand-ins with the layout FM4's packs have (no game file) -------------------

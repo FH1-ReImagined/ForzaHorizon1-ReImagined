@@ -65,11 +65,62 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # requests kept within a submission, texture descriptor sets of the frame used again (#192, #179),
 # and 0460-0462: GPU time per kind of work (fh1_gpu_profile), render target transfers without
 # stencil export drawing only the stencil bits set in their source, NVIDIA's direct texture upload
-# at render scale 1 (#640).
+# at render scale 1 (#640),
+# and 0450-0452: the split command processor's register runs stored without the backend, its
+# unchanged-register elision, and its fence waits woken once (#607),
+# and 0470-0471: guest atomic sections and mfmsr without the global lock (#506),
+# and 0490: tile resolves on the fractional 1080p raster land at their 0.75 position (#785),
+# and 0480: FORZA_TEST_NO_STENCIL_EXPORT, a test hook that takes the stencil-export-free transfer path (#640),
+# and 0510: shader analysis skips undefined fetch opcodes and execs past the microcode's end (#808),
+# and 0500-0502: the guest views right on 16 and 64 KB pages, MAP_FIXED_NOREPLACE, ARM64 CI (#788),
+# and identical Vulkan driver cache blobs stored once (ReIGlue #53; the cache file format moves to v3).
+# and 0530: the world AO's stencil request no longer leaves the first shadow pass with null textures (#823),
+# and 0570-0600: the PM4 trace and rexglue-shaders (build options, off), the start's shader
+# translations on several threads, and the shader pack Prebuild shaders writes (native renderer M0, M1).
+# and 0700: the upload rings in host-visible video memory with Resizable BAR (vulkan_rebar_uploads,
+# off by default) and their bytes by kind in the log (#858).
+# and 0800: without stencil export (NVIDIA), the stencil bit draws of transfers to 2x and 4x targets once
+# per pixel through the sample mask (vulkan_transfer_stencil_bit_per_pixel, #640).
+# and 0900: a marked FM4 shadow fetch reads the shadow mask at the pixel's place in the frame, so
+# the car's shadow on a converted circuit is no longer drawn again up the road (#827).
+# and 1000: a picture drawn on the HUD target's fractional 1080p raster (a replay movie's frame, a
+# saved photo and its thumbnail) is copied back to guest memory at its full size (#879).
+# and 1010: fh1_hold_scene_layer, which the Big Shot's hook sets: its frames stay in the scene layer,
+# also in a rally stage, whose frames start with a draw to the front buffer (#879).
+# and 0640: the list trace, a study build option (REXGLUE_FH1_LIST_TRACE, off: the plugin is
+# unchanged) that times the command lists the game runs (native renderer M4).
+# and 0650: the model list registry and its shadow compare (native_lists=shadow; without the
+# game's switch no registry packet arrives and the plugin decodes as before; native renderer M4).
+# and 1100: with gpu_device_lost_setup_breadcrumbs (off: nothing is recorded), a device loss also
+# says what was recorded since the draw before the unfinished one and whether the GPU finished
+# that work or hung in the draw itself (#913).
+# and 1110: an allocation of physical memory, and a protection change that makes pages writable,
+# drop the GPU's copy of the range also where no page was watched (ReIGlue #64, the cause of #895).
+# and 1120: the copy to guest memory at a render scale takes each guest pixel's own host pixels, and an
+# unsigned 8:8:8:8 or 2:10:10:10 color copy their average, so pictures at render scale 2 or a 1440p
+# output have no comb edges (#905).
+# and 1130: with Gears need the clutch and the clutch up, a lever that reads another gear or no gear for
+# under 50 ms keeps the gear instead of dropping the car to neutral; the lever's reads are logged (#952).
+# and 1140: the same on Direct3D 12 (its HLSL copy of the shader and the DXBC), so pictures there have
+# no comb edges either (#962).
+# and 1150: the stick deadzones apply to gamepads only, so a right stick deadzone no longer turns a wheel's
+# H-pattern gear into neutral whenever the clutch is fully up (#952).
+# and 1160: the stick deadzones zero a stick drifting left or down too (they only worked on positive values).
+# and 0670: the pass ledger (off unless the game asks for it).
+# and 1170: a library that does not load says why (the Windows error and what to do), the Vulkan allocation
+# failure line has the host's RAM and commit, and two failure lines that flooded the log are rate-limited (#980, #983).
+# and 1180: the FFmpeg submodule is cloned from FH1-ReImagined/FFmpeg, our fork, not from a personal repository (#985);
+# an older clone gets the new address from the sync below.
+# and 1190: the GPU plugin's load messages in plain words: a line when it loads, a failure logged once, and
+# Windows errors 126 and 5 explained better (#980).
+# and 1200: in a tiled frame (scene_msaa game or 2x) each tile's end report ends that tile's occlusion
+# query, so the game's sum counts every tile: the night light glows show with the default 4x (#995).
+# and 0680 (while R0 PR 2 is a draft, on its branch; re-pinned to ReIGlue main once ReIGlue #83 merges):
+# the pass ledger's deletion switch, FORZA_TEST_SKIP_PASS (test only, nothing without it).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=5408d204c111ff9ccf1f5e3da37292b170f2645e  # ReIGlue main: 0420, 0442-0445 (ReIGlue #43) and 0460-0462 (#640, ReIGlue #45)
+REIGLUE_COMMIT=5820a16a553403d7c2725b30ffdffedfc5907c24  # ReIGlue main: 0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
@@ -119,7 +170,7 @@ else
     fi
     if [ -n "$REIGLUE_TAG" ]; then
         git -C "$SRC" rev-parse --quiet --verify "refs/tags/$REIGLUE_TAG" > /dev/null ||
-            git -C "$SRC" fetch --quiet "$REIGLUE_URL" "+refs/tags/$REIGLUE_TAG:refs/tags/$REIGLUE_TAG"
+            git -C "$SRC" fetch --quiet --recurse-submodules=no "$REIGLUE_URL" "+refs/tags/$REIGLUE_TAG:refs/tags/$REIGLUE_TAG"
         target="$(git -C "$SRC" rev-parse "$REIGLUE_TAG^{commit}")"
         [ "$target" = "$REIGLUE_COMMIT" ] ||
             { echo "$REIGLUE_TAG resolves to $target, expected $REIGLUE_COMMIT" >&2; exit 1; }
@@ -127,7 +178,7 @@ else
         [[ "$REIGLUE_COMMIT" =~ ^[0-9a-f]{40}$ ]] ||
             { echo "REIGLUE_COMMIT must be a full immutable commit" >&2; exit 1; }
         git -C "$SRC" cat-file -e "$REIGLUE_COMMIT^{commit}" 2>/dev/null ||
-            git -C "$SRC" fetch --quiet "$REIGLUE_URL" "$REIGLUE_COMMIT"
+            git -C "$SRC" fetch --quiet --recurse-submodules=no "$REIGLUE_URL" "$REIGLUE_COMMIT"
         target="$(git -C "$SRC" rev-parse "$REIGLUE_COMMIT^{commit}")"
     fi
     git -C "$SRC" merge-base --is-ancestor "$SDK_COMMIT" "$target" ||
@@ -149,7 +200,19 @@ else
     fi
     echo "SDK source at ${REIGLUE_TAG:-$target} ($changed file(s) updated)"
 fi
-[ "${REIGLUE_DEV:-0}" = 1 ] || git -C "$SRC" submodule update --init --recursive --depth 1 --quiet
+if [ "${REIGLUE_DEV:-0}" != 1 ]; then
+    # A submodule initialised before the SDK changed its address keeps the old one in this clone's
+    # .git/config (and, once its work tree exists, in the submodule's own remote: sync fixes that
+    # remote only for a populated submodule, an unpopulated one gets it on the next run): git
+    # submodule init copied it once and never looks at .gitmodules again. This also resets any
+    # per-clone submodule address to the one in .gitmodules; a mirror belongs in url.<base>.insteadOf. The pinned revision is checked out above, so its .gitmodules is the
+    # one on disk: copy its addresses over before the update, or a repository that moved or went away
+    # (thirdparty/FFmpeg, now FH1-ReImagined/FFmpeg) is still fetched from where it was. For the same
+    # reason the fetches of the pinned revision above skip the submodules: they would use the stored
+    # addresses, before the new ones are known, and fail on one that is gone.
+    git -C "$SRC" submodule sync --recursive --quiet
+    git -C "$SRC" submodule update --init --recursive --depth 1 --quiet
+fi
 
 # SDL (the SDK's thirdparty/sdl3 submodule, built into the runtime): ReIGlue keeps its changes
 # as patches in patches/sdl3/, against the commit the SDK records for the submodule. Applied
@@ -325,11 +388,11 @@ rm -f "$rpath_script"
 if cmp -s "$tool_new" "$OVERLAY/bin/rexglue"; then
     rm -f "$tool_new"
 else
-    mv -f "$tool_new" "$OVERLAY/bin/rexglue"
     # Code generated by another tool is stale. The forza build reruns codegen when the
     # tool is newer than its output, but codegen skips modules whose stamp fingerprint
-    # (its inputs, not the tool) matches: drop the stamps.
-    rm -f "$ROOT"/forza-recomp/generated/*/codegen.stamp
+    # (its inputs, not the tool) matches: drop both sets of stamps before installing it.
+    rm -f "$ROOT"/forza-recomp/{generated,generated_tu4}/*/codegen.stamp
+    mv -f "$tool_new" "$OVERLAY/bin/rexglue"
 fi
 "$OVERLAY/bin/rexglue" --help > /dev/null
 echo "patched codegen: $OVERLAY/bin/rexglue"

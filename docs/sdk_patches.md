@@ -650,3 +650,749 @@ each cvar turns its part off, or `FORZA_VK_DYNAMIC_CONSTANTS=0`, `FORZA_VK_BINDI
 `FORZA_VK_TEXTURE_SET_REUSE=0`). With the split every memo is used on the recorder thread only. Measurements: -7.4 % of
 the command processor's time a draw; with the split, 123.6 to 153.5 fps uncapped in the benchmark on eight cores and
 131.5 to 153.0 on six ([perf.md](perf.md)).
+
+## ReIGlue 0470-0471: guest atomics without the global lock (#506)
+
+Xbox 360 code wraps every `lwarx`/`stwcx.` (`ldarx`/`stdcx.`) loop in an interrupts-off section (`mtmsrd r13`
+before the load-reserve, `mtmsrd` of an earlier `mfmsr` after the store-conditional), and the generated code took
+the global critical region, the recursive mutex the kernel exports share, for each section and again for the `mfmsr`
+before it. In FH1 these are the game's reference counts, exchanges and compare-exchanges.
+
+- **0470** (`lock_free_reservations` in the codegen config, on): the code generator checks each section before it
+  emits the function. A section whose every path is one load-reserve and at most one store-conditional of the same
+  width to the same, unchanged address registers, with only register arithmetic, compares and forward branches
+  between them, and which is entered only through its `mtmsrd r13`, is one atomic read-modify-write: its
+  store-conditional is already a host compare-exchange, so it runs without the lock, as on the console, where the
+  section only keeps this CPU's interrupts out. TU4: 1069 of the executable's 1070 sections (all but the SList push,
+  `sub_8320EF20`), and all of the speech and XMedia facade modules' (27 and 368). The codegen log line
+  `Interrupts-off sections: N, M of them lock-free` counts them.
+- **0471**: `mfmsr` reads this thread's count of locked sections instead of taking the lock to read a global count
+  (while a thread holds the lock no other thread is in a section, so that count was always the reader's own).
+
+After Pinyon Shift's single-reservation sections and thread-local interrupt depth (ShiftGlue `07b2b2a` and
+`b13a1b5`), written for ReIGlue's code generator; credited in ReIGlue's NOTICE. Tests: ReIGlue's
+`reservation_sections_test.cpp` (the shapes FH1 uses convert; other loads and stores, mixed widths, changed address
+registers, calls, barriers, nested sections, loops, entries from outside and unknown switch targets keep the lock)
+and `seq_reservation_sections.s` (FH1's sections run, the SList push included); all 1588 PPC tests pass.
+
+Measured on main `583e05c` (ReIGlue `5408d20`) against the same with 0470-0471 (TU4, Linux, Ryzen 7 7800X3D,
+RX 9060 XT, RADV; built-in benchmark, 1280x720, uncapped, three alternating pairs each). A build with
+`-DREX_GUEST_LOCK_STATS` counts the sections: in the benchmark's measured minute, 6,378 `mfmsr` and 6,378 sections a frame (about 970,000 a second each), so about 12,800 lock acquisitions a
+frame before and none after (the SList push took it 5 times in the whole run).
+
+| | Before (fps, 1% low) | After (fps, 1% low) |
+| --- | --- | --- |
+| 6 cores (`taskset -c 0-5`) | 165.9 [164.3-168.1], 106.9 | **175.5** [170.0-181.0], 114.0 (+5.8 %; each run above its pair's) |
+| 8 cores | 167.9 [164.0-170.3], 112.1 | 169.7 [158.9-180.5], 113.8 (within the spread) |
+
+The 8-core rows leave out a first pair taken while another job loaded the machine (153.9 against 146.5 fps). On a
+30 fps session (boot, three minutes of free roam, the GoPro Millennia Masters race) the log had only the two error
+lines every run has (`ResolvePath(\Device)`, `XMsgStartIORequestEx`) and no `FORZA_STALL`. Not checked: Windows, the Steam Deck, four cores.
+
+## ReIGlue 0480: a test hook for the transfers of drivers without stencil export (#640)
+
+`FORZA_TEST_NO_STENCIL_EXPORT=1` (an environment variable, for testing) leaves `VK_EXT_shader_stencil_export` off. NVIDIA's
+driver lacks the extension, so its render target transfers to depth copy the stencil in one draw per bit (0461 skips the
+bits the source does not have); with the hook AMD's and Intel's drivers take that path too, so a change to it can be
+checked, and its pictures compared, on Linux. Unset, nothing changes. What it was used for is in
+[perf.md](perf.md#the-gtx-1650-tis-gpu-frame-after-770-and-two-transfer-cuts-that-do-not-pay-640-2026-11-11).
+
+## ReIGlue 0500-0502: ARM64 Linux, 16 and 64 KB pages (#788)
+
+The first step of the Android study (#788): ARM64 Linux in CI, and the one correctness bug the study
+found for ARM64 Linux and Android.
+
+- **0500.** The 0xE0000000 view starts 4 KB into physical memory. The runtime mapped it rounded down
+  wherever `getpagesize()` was over 4 KB, but the compiled guest accesses added the 0x1000 back only
+  on macOS ARM64. On a Linux or Android kernel with 16 or 64 KB pages (Asahi, Android 15+ devices and
+  the 16 KB x86-64 emulator images, 64 KB server kernels) every access at 0xE0000000 and up would have
+  landed 4 KB off. Now every ARM64 build (any OS) and every Android build (any CPU) maps the views at
+  64 KB granularity whatever the page size, and its code adds the offset (`REX_PHYSICAL_VIEW_ROUNDED`;
+  the codegen templates repeat the condition, and a `static_assert` at the end of the PCH checks it).
+  A build whose code disagrees with the host's page size refuses to start with a message. The x86-64
+  code is unchanged: the regenerated TU4 code preprocesses identically, and sample objects (TUs 0, 10,
+  89, 150) are byte-identical. A unit test forces 4, 16 and 64 KB granularity.
+- **0501.** Linux maps the guest views with `MAP_FIXED_NOREPLACE`, so a view never replaces something
+  already mapped at its address (more likely in an Android app process).
+- **0502.** ReIGlue's `build-linux-aarch64` workflow runs the SDK's tests on every PR on GitHub's
+  `ubuntu-24.04-arm` runners: the unit tests, the 16/64 KB view tests and the PPC instruction tests with
+  the FMA cases, which run recompiled code on NEON. The PPC test binutils (VMX128) run there under
+  qemu-user.
+
+Building the game for ARM64 Linux: [arm64_linux.md](arm64_linux.md).
+
+## ReIGlue 0510: fetch opcodes the GPU does not define, execs past the end of the microcode (#808)
+
+On the converted FM4 circuit Suzuka the game stopped 10-20 s into lap 1, on the command processor's thread:
+`IssueDraw -> Shader::AnalyzeUcode -> GatherTextureFetchInformation -> ParsedTextureFetchInstruction::Disassemble ->
+strlen(NULL)`. `ParseTextureFetchInstruction` has no case for a fetch opcode the GPU does not define (2-15, 20-23,
+27-31) and left the instruction's name null, which the disassembler appended. 0510 parses such a fetch as one that
+does nothing (no result, no texture binding, skipped by the translators) and disassembles it as `tfetch_opcode_N`;
+the other name tables (texture and anisotropic filters, the vertex fetch's data format) print a number for a value
+they have no name for. `tests/shader_disasm_test.cpp` in ReIGlue covers each case.
+
+Where the fetch came from: not an FM4 shader value. With the fix and `--dump_shaders`, no shader had such an
+opcode inside its microcode; three pixel shaders of 105 and 144 dwords had control flow that runs instruction 3720,
+and the analysis read the memory after the shader's copy of the microcode, where one of those "fetches" had an
+undefined opcode. 0510 also skips instructions past the end of the microcode (in the analysis and in translation,
+with a warning once per shader: `an exec runs instruction N, past the end of the microcode`).
+
+Those shaders are FM4 track shaders loaded from the wrong place. Matching the microcode dumped in a Suzuka run
+against the converted track's `.fxobj` files: 18 of its pixel shaders, each the second pass's of its effect
+(`DIFF_SPEC_1`, `DIFF_1_HQ`, `BARR_SHAD_DIFF_SPEC_1`, `BARR_SHAD_DIFF_1`, `DIFF_CLR_SPEC_OPAC_REFL_4`,
+`TREE_DIFF_OPAC_DIRLIGHT_2_2SD` and others), were loaded from their own physical part, but at the first pass's
+microcode offset and with its length. Where the
+first pass has literal constants (offset 0x40) and the second has none (offset 0), the GPU gets 64 bytes into the
+second shader, so its "control flow" is instruction words (the crash); where only the lengths differ the shader is
+cut short or runs on into the next one. In the guest memory of a running game, the address in the shader load
+packet is the second shader's physical part plus 0x40. The `.fxobj` files are FM4's own layout (the converter,
+`tools/fm4_shaders.py`, only patches microcode words; each blob's own header holds the right offset and length).
+FH1's own track effects also have second passes of another length than the first (195 of 197 files), and none of
+their shaders ran past its end in these runs, so what makes the game take the first pass's values for FM4's
+effects is still open (#808 keeps it). Until then those
+passes draw from the wrong microcode, without stopping the game.
+
+Checked (Linux, TU4 build of main 0ec811b6 with the FM4 cars mod, RX 9060 XT, RADV, 30 fps, the dev autopilot on
+`tools/fm4_line.py` lines): with the plugin of the current pin the crash came 9 s into lap 1, as in the three runs
+before; with 0510, Suzuka two full laps (4:07.49, 4:05.82) and Laguna Seca one (3:45.29), no crash; FH1's free roam
+in Colorado drives as before.
+
+## ReIGlue 0530: the world AO's stencil request leaves the first shadow pass its textures (#823)
+
+With Ambient occlusion on (patch 0350), single frames showed the near ground, the road and everything close dark
+below a hard straight line, the far scenery lit; the next frame was normal. In a scripted race at 144 fps, render scale 2,
+FSR 3 balanced at 1080p, Ultra world detail, Softer shadows and AO High, that was
+5-19 frames in every 7,520 captured, and none with AO off.
+
+0350 loads the depth pre-pass stencil's 8-bit view through fetch constant 31 from inside the frame's first
+`ApplyShadows` draw, after that draw's own texture request. When a memory watch had fired between the two (a
+watch callback runs on the guest CPU thread that wrote the memory, so it can come at any point of a draw), the borrowed request found
+`texture_became_outdated_`, ran `ResetTextureBindings()` (every binding cleared) and resolved only constant 31. The
+draw then bound null views for its tf0 (the scene depth) and tf1 (the nearest cascade's shadow map), so that one
+pass, the nearest cascade, wrote shadow over everything it covers: the straight line is the cascade's far edge.
+The later cascades were right, since each pass requests its own textures again. A per-frame log of the AO's inputs
+(the projection constants, the depth and stencil views, extents, formats, the shadow passes and the blur) showed
+the same projection, views and sizes on the flash frames as on the others; what differed was that the first
+shadow pass's tf0 and tf1 views had changed across the AO's request: 62 such frames in one run, and each of its 13
+flash frames came about 12 ms (the capture's delay) after one of them. Most of the others inside the capture
+bursts gave a smaller one-frame change, below the scan's threshold.
+
+0530 requests the draw's own textures again after the borrowed request (`fh1_world_ao.h`,
+`RequestThroughBorrowedFetch`; nothing is loaded again when nothing was reset) and takes the AO's depth view after
+it. `tools/test_world_ao.cpp` checks the sequence against a texture cache that resets its bindings on the borrowed
+request.
+
+Measured (TU4, Linux, RX 9060 XT, RADV; a scripted run kept out of the repository: boot on a copy of a TU4 save, the GoPro
+Millennia Masters race driven by `tools/autodrive.py`, 96-frame screenshot bursts every 3 s scanned for one-frame
+changes; each pair ran side by side, so the fps are two games' share of the GPU):
+
+| Run | Pin (`46ae834`): flash frames / 7,520 | race fps | 0530: flash frames / 7,520 | race fps |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 5 | 71.4 | 0 | 71.3 |
+| 2 | 9 | 71.4 | 0 | 72.1 |
+| 3 | 3 | 69.6 | 0 | 69.7 |
+
+With a lower threshold (a one-frame change of 10 instead of 25 of 255) the pin's runs had 9, 16 and 6 and 0530's
+still none. The occlusion itself is unchanged: alone on the machine, uncapped at the free roam spawn and switched
+live, AO High against Off cost the same (pin 147.5 against 151.9 fps, 0530 148.5 against 155.3, two sessions each;
+the standing car's camera drifts, so the spread is a few fps).
+In `tools/render_test.py`'s six scenes (render scale 1) the darkening AO High adds over Off is the same with 0530
+as with the pin (race start: 1.6-1.7 against 1.5-1.6 of 255 on average, 5 % of the pixels by 8 or more, the
+contact shadow under the car among them), and the check fails the same way with both: freeroam_dawn, freeroam_midday and
+photo_mode differ from the 2026-11-02 baselines with either plugin, AO Off or High, and cockpit and race_start
+sit at their thresholds (the baselines need recording again).
+
+## ReIGlue 0700: the upload rings in host-visible video memory with Resizable BAR (#858)
+
+A player found that their own Xbox 360 recompilation ran faster when the GPU was the limit after
+they moved its per-frame upload ring into video memory the CPU writes directly (Resizable BAR /
+Smart Access Memory). The Vulkan backend of ReIGlue (our ReXGlue fork) has three such rings: the
+constant buffers, which the shaders read in place, the converted index buffers, read in place too,
+and the staging of guest memory uploads, which a copy moves into the 512 MB guest memory buffer.
+Their pages took the first host-visible, not host-cached memory type a buffer accepts. RADV lists
+its system memory type (2) before the host-visible device-local ones (3 and 4, the whole 15.9 GB of
+the RX 9060 XT's video memory with Resizable BAR on), so every ring was in system memory. The guest
+memory buffer (vertex fetch, guest index buffers) is device-local. Readbacks use host-cached system
+memory. Only the gamma ramp was in host-visible video memory.
+
+0700 adds `vulkan_rebar_uploads` (off by default, read at start). On a discrete GPU with a
+host-visible, host-coherent, not host-cached device-local type on a heap of 1 GB or more, the three
+rings take that type; the 256 MB window without Resizable BAR and integrated GPUs keep system memory
+(`tools/test_vulkan_memory_placement.cpp` checks the choice for this PC's RADV layout with and without
+Resizable BAR, NVIDIA's and three integrated GPUs'). A ring that cannot allocate a page there goes on
+in system memory; readbacks are unchanged. The guest memory buffer is still written by a copy in the
+command stream, now from video memory: a direct CPU write would land before the frame's earlier draws
+that still read the old contents. The log names where the rings went (`Vulkan uploads: ...`) and,
+once a minute, the bytes written into them a frame by kind. In the benchmark race that is about
+6.3 MB a frame: fetch constants 2.4 MB (768 bytes, about 3,100 times), system constants 1.6 MB, float
+constants 1.6 MB, guest memory 0.7 MB.
+
+Measured on Linux, RX 9060 XT (RADV 26.2.1, Resizable BAR on), 8 cores, TU4 at 1280x720 with
+`--frame_rate=240`, the same build with the setting off and on, six alternating rounds a case, each
+run alone (CPU ms: all of the game's threads, over a 60-70 s window):
+
+| Case | Metric | Off: mean (sd) | On: mean (sd) | Change | Welch t |
+| --- | --- | --- | --- | --- | --- |
+| Race, render scale 2 (GPU-bound) | fps | 75.95 (0.36) | 80.02 (0.29) | +5.4% | +21.7 |
+| | 1% low fps | 63.41 (1.94) | 65.28 (2.50) | +2.9% | +1.4 |
+| | CPU ms a frame | 20.00 (0.21) | 19.79 (0.49) | -1.1% | -1.0 |
+| | recorder thread ms a frame | 4.96 (0.06) | 5.04 (0.15) | +1.6% | +1.2 |
+| Race, render scale 1 | fps | 173.65 (4.59) | 175.47 (9.61) | +1.0% | +0.4 |
+| | 1% low fps | 114.89 (4.90) | 102.75 (21.35) | -10.6% | -1.4 |
+| | CPU ms a frame | 16.62 (0.21) | 16.27 (0.47) | -2.1% | -1.7 |
+| | recorder thread ms a frame | 4.32 (0.05) | 4.25 (0.17) | -1.6% | -1.0 |
+| Free roam, standing | fps | 225.30 (12.46) | 224.75 (5.21) | -0.2% | -0.1 |
+| | 1% low fps | 127.36 (18.01) | 129.94 (7.54) | +2.0% | +0.3 |
+| | CPU ms a frame | 14.14 (0.23) | 14.38 (0.29) | +1.6% | +1.5 |
+| | recorder thread ms a frame | 3.51 (0.07) | 3.66 (0.07) | +4.1% | +3.6 |
+
+The GPU-bound race gains 5.4 %. At render scale 1 and in free roam the frame rate does not change
+beyond the noise. At render scale 1 one run with the setting on had a slow first minute (1% low 61.6,
+the whole game slower, its guest waits too); the other runs were 100.6-119.0 on and 105.9-120.9 off.
+The recorder thread, which writes the constants, is 4.1 % slower in free roam (t 3.6), since each of
+its stores now crosses the bus. So the setting stays off by default until the recorder writes fewer
+bytes (the fetch constants first, the largest kind). `tools/render_test.py check` with it on passed
+every scene.
+
+## ReIGlue 0800: the stencil bit draws of transfers to multisampled targets once per pixel (#640)
+
+Without `VK_EXT_shader_stencil_export` (NVIDIA), a render target transfer to depth writes the stencil in one draw
+per bit (0461 skips the bits the source does not have). To a 2x or 4x target each of those draws ran its fragment
+shader once per sample (sample-rate shading). FH1's remaining bit draws are almost all to 4x targets: the scene depth
+going from 2x to 4x with all 8 bits, the shadow map, and depth made from color. With 0800 the stencil bit
+pipelines for multisampled targets run once per pixel. The shader walks the pixel's samples, computes each one's
+source as the per-sample shader did, and writes the samples whose bit is set through the sample mask; a pixel
+with none is discarded. The same samples get the same bits, with up to 4 times fewer shader invocations a bit
+draw. 1x targets, drivers with stencil export (AMD, Intel) and devices without sample-rate shading are unchanged.
+`vulkan_transfer_stencil_bit_per_pixel=false` (read at start) keeps the per-sample draws. The log line
+`stencil bit transfers to multisampled targets per pixel` appears only on that path (no stencil export).
+On a GTX 1650 Ti it takes 0.5 ms of GPU time a frame off the transfers at the 540p scene and 1.8 ms at render
+scale 2 (23.4 -> 24.4 fps); on an RX 9070 XT (Windows) with the path forced (`FORZA_TEST_NO_STENCIL_EXPORT=1`),
+0.85 ms (29%) in free roam at render scale 2. The pictures are the same. Measurements in
+[perf.md](perf.md#the-stencil-bit-draws-of-transfers-to-multisampled-targets-once-per-pixel-640-2026-11-13).
+
+## ReIGlue 0900: the car's shadow on a converted circuit, once (#827)
+
+On converted Forza Motorsport 4 circuits the road, shoulder and kerb shaders take the car's
+shadow from FH1's screen-space sun shadow mask, through a fetch the converter marks (ReIGlue
+0440). The fetch sampled the mask at the pixel's position in the render target. FH1 draws its 4x
+MSAA scene in three tiles of rows (256, 256 and 208 at 720p), each at the top of the same render
+target with the guest viewport moved by the rows before it, while the mask covers the whole
+frame. So every tile showed the same rows of the mask, and the car's shadow was drawn again one
+and two tiles further up the screen, over road that is sunlit.
+
+0900 adds a system constant, `fh1_fm4_frame_origin`: how far the guest viewport starts before
+the render target's first pixel, in host pixels (`fh1::TileFrameOrigin`, tested in ReIGlue's
+`tests/fh1_screen_raster_test.cpp`). The marked fetch adds it to the pixel's position. It is zero
+for a viewport that starts in the target, and only a shader with a marked fetch reads it: FH1's
+own shaders have none, and D3D12 has no marked fetch at all.
+
+The other half of #827 is the converter's (FM4's depth pass left a 256 x 256 scissor in FH1's
+depth pre-pass; [festival_track_spike.md](festival_track_spike.md), "The car's shadow drawn
+again up the road"). With both, on Le Mans and Suzuka, at the grids and at 14 spots of a drive
+each, with the report's settings (resolution scale 2, FSR 3 Balanced, Ultra shadows) and the
+default ones: the copy of the shadow on the road ahead of the car is gone, and the shadow is
+under the car.
+
+Colorado with the pinned plugin (d253875) against 0900's, on Linux, RX 9060 XT (RADV):
+
+- 150 consecutive frames of the title sequence's fly-over from the start of the game: 114 of 149
+  are bit-identical between the two plugins. Two starts of the pinned plugin give 107 of 146. In
+  both comparisons the frames that differ are among the first 50 of a start, plus one later one.
+- `tools/render_test.py`, baselines recorded with the pinned plugin (2 runs), then checked with
+  0900's (2 runs) and the pinned one again (1 run); dssim, lower is closer:
+
+| Scene | Tolerance | Between the two baseline runs | Pinned again | 0900, run 1 | 0900, run 2 |
+| --- | --- | --- | --- | --- | --- |
+| title | 0.015 | 0.0000 | 0.0000 | 0.0035 | 0.0121 |
+| freeroam_midday | 0.005 | 0.0505 | 0.0019 | 0.0024 | 0.0125 |
+| freeroam_dawn | 0.010 | 0.0507 | 0.0382 | 0.0333 | 0.0276 |
+| cockpit | 0.003 | 0.0150 | 0.0022 | 0.0014 | 0.0027 |
+| photo_mode | 0.016 | 0.0792 | 0.0087 | 0.1162 | 0.0249 |
+| race_start | 0.008 | 0.0055 | 0.0041 | 0.0029 | 0.0038 |
+
+The free roam scenes were noisy in these runs (another game was running on the PC): the two
+baseline runs differ from each other by more than the tolerance in four scenes, and
+freeroam_dawn fails with the pinned plugin too. The pictures show the same lighting and shadows
+in every run. What differs is traffic (a car crosses photo mode's picture in 0900's run 1) and,
+in the title scene, which frame of the moving fly-over a shot caught (the frames themselves are
+bit-identical, above). The mean colour of the title, noon, cockpit and race start scenes differs
+by 0.3 of 255 or less between the plugins.
+
+## ReIGlue 1000: a picture drawn on the HUD target is copied back at its full size (#879)
+
+With the scene and the HUD split at a 1080p output (measured with FSR 3 and SMAA; DLSS and DLAA take
+the same path and were not run), the HUD's render targets are 2560x1440 and their raster is the
+output's 1920x1080: every display-scale draw there goes to 0.75 of its target, and the HUD's shaders
+read every screen texture at 0.75 of its coordinates (0150, 0409, 0490). That holds for whatever is
+drawn in that layer, also for a picture the game then reads on the CPU. The copy of a resolve to
+guest memory (`readback_resolve`, `IssueCopy_ReadbackResolvePath`) took its pixels from the whole
+scaled surface, so guest memory got the picture at three quarters of its size in the top left of the
+texture, the rest black. What came out that way:
+
+- a replay movie's frames (640x360: the picture in the top-left 480x270), from the second on with
+  FSR 3 and all of them with SMAA. The layer changes at a frame's first HUD draw. Traced with
+  FSR 3: in the movie's first frame the capture's quad is drawn before it, in the scene layer; from
+  the second frame on after it, on a 640-pixel-pitch target in the HUD layer: a 1280x720 viewport
+  that becomes 960x540;
+- a photo saved in photo mode (1280x720: 960x540) and its thumbnail (416x240: 312x180), both
+  drawn in the HUD layer when the photo is saved;
+- a Big Shot's tiles when the frame's scene is drawn in the HUD layer, which is what happens in a
+  paused stage of the Rally expansion (1010, below): the tile is the scene's own resolve of the
+  front buffer, on the fractional raster too.
+
+1000 gives the copy to guest memory of such a resolve the raster's part: every guest pixel of the
+picture is the average of the host pixels it covers there (1.5 x 1.5 at 1080p; 8:8:8:8 and
+2:10:10:10, the nearest host pixel for other 32-bit formats), by a compute shader that addresses the
+scaled resolve's 16-byte quads (`Fh1RasterReadback`). It runs after the ordinary copy's dispatch and
+writes only the picture's pixels; the readback covers a run of whole 32x32 tiles, and the rest of
+that run (the texture's padding) keeps the ordinary copy's values. Only a whole picture is taken
+this way: the color target the last draw rendered to on the fractional raster, copied from the
+surface's origin to the texture's first tile and reaching the texture's last column of tiles, the
+copy holding all of that draw's viewport, 32 bits a pixel (`VulkanRenderTargetCache::Resolve` notes
+it; `fh1_screen_raster.h` has the sizes and the shares, `tests/fh1_screen_raster_test.cpp` checks
+them). A predicated tiling tile (0490), a corner of a larger view, a copy narrower than its texture
+(the run of such a copy holds other pictures' tiles: a car picture's two views, 608 and 160 wide,
+share a 768x288 texture), depth and other pixel sizes keep the ordinary copy, and so does every
+resolve on an integer raster: 1440p and 4K outputs, FSR 1, render scale 1 to 3 without the split.
+What the HUD's shaders sample does not change, only bytes that reach guest memory.
+`vulkan_fractional_raster_readback=false` gives the ordinary copy alone for comparisons. The log
+names the first four such copies (`FH1 fractional raster: 640x360 resolve to 1CA95000 copied back
+from its 960x540 picture (#879)`) and counts them once a minute (`Fractional raster readbacks: N in
+the last minute, M in all`). Direct3D 12 has no scene/HUD split and is not changed.
+
+Run on a made-up scaled resolve buffer with the CPU Vulkan driver (render scale 2, raster 0.75; a
+640x360 and a 416x240 copy as wide as their textures, and a 608x288 copy in a 768x288 texture and a
+640x360 corner of a 1280-pixel pitch through the shader alone, which the header now refuses): no
+pixel outside the copy is written by the new shader, every one of them is the ordinary copy's with
+each of its three ways of sampling, and every pixel inside is within 0.33 of 255 of the area
+average. Car pictures (the 768x288 texture) were not made in the game at these settings.
+
+## ReIGlue 1010: a Big Shot's frames stay in the scene layer (#879)
+
+A frame changes to the HUD layer at its first draw to the front buffer in the HUD's format, also when
+nothing is composited yet (a frame of menus only). In a stage of the Rally expansion every frame
+starts with one draw to the front buffer and draws its scene after it. In photo mode's camera and
+for a Big Shot's first frames that draw is in the scene's format; from the Big Shot's 69th frame on
+it is in the HUD's, and the whole scene is then drawn in the HUD layer (about 3,760 draws; 798 of
+the 864 frames). Photo mode's Big Shot accumulates each of its nine tiles over 96 frames in a render
+target, and the two layers have their own: the first tile came out as a double image, the whole
+view under the tile's picture, and at a 1080p output all nine at three quarters of their size until
+1000.
+
+1010 adds `fh1_hold_scene_layer` (off; it can change while the game runs): while it is set, a draw
+to the front buffer in the HUD's format changes the layer only once the frame has composited its
+scene, as every frame outside a rally stage does anyway. `src/hooks/bigshot_readback.cpp` sets it
+from a Big Shot's start to its end, next to the front buffers' readback range
+(`FORZA_BIGSHOT_LAYER=0` leaves the layers as they come). With the flag off nothing changes.
+[rendering.md](rendering.md#pictures-at-three-quarters-of-their-size-at-a-1080p-output-879) has the
+trace and what was checked.
+
+## ReIGlue 1100: a device loss tells the draw from the work recorded before it (#913)
+
+The breadcrumb after a guest draw (0438) is written once the draw and everything recorded before
+it has finished. The "unfinished" draw of a report therefore stands for the draw and for the work
+the emulator recorded since the draw before: a new render pass, render target transfers, texture
+loads, barriers. Both draws named on the Vega APU of #551 and #913 were car paint draws, and the
+log could not say which of the two the GPU hung on.
+
+With `gpu_device_lost_setup_breadcrumbs` on (off by default, read at start; Advanced > Log >
+Detailed GPU reset report in the launcher), 1100 counts the commands written to the deferred
+command buffer's main stream between two guest draws by kind: render pass begins and ends, draws,
+dispatches, barriers, copies, attachment clears, query commands, conditional rendering, hoist
+points (the hoisted uploads run there) and upscaling passes. The draw command itself is not
+counted. The trail keeps the counts with the draw's shader modifications and render pass key, in
+an array of its own. A draw with such work also gets a second `VK_AMD_buffer_marker` right before
+its draw command (offset 8, bottom of the pipe), written once that work has finished. A loss logs a
+second line (see
+[rendering.md](rendering.md#device-lost-which-draw-the-gpu-was-on-551)) that says whether the GPU
+finished that work. It gives no verdict where the markers cannot prove one: when the last finished
+draw is in another submission (the presenter's work on the queue in between is not counted), and
+on NVIDIA's checkpoints.
+
+With the setting off nothing of this is recorded. The command buffer tests its two flags with one
+16-bit compare where main tested one flag and the stream (2 instructions instead of 7 on x86-64),
+`Trail::Record` is main's, and IssueDraw tests the setting twice a draw; a loss then logs a line
+that names the setting. The checks on RADV and the cost are in rendering.md;
+`tools/test_device_lost_trail.cpp` covers the trail and the line.
+
+## ReIGlue 1110: memory read once more after a release is dropped when allocated again (ReIGlue #64)
+
+The GPU's copy of guest memory holds a page as up to date once it uploads it, and a write watch on
+the page tells it when the CPU changes it. A watch can only be armed on a page a heap holds and
+the guest may write. A block released while a frame still queued reads it was uploaded again and
+held as up to date with no watch; once the block was allocated again, nothing reported the writes
+to it and the GPU drew the old bytes for whatever the game put there (#895: other textures' texels
+on an FM4 circuit). The same for a page the game held read-only and later made writable.
+
+With 1110 an allocation of physical memory drops the GPU's copy of the pages it gives new contents
+(pages committed again keep theirs, and what the GPU wrote there), and a protection change that
+makes pages writable drops it as it already did for watched pages, whether or not a page was
+watched. Requests, uploads, allocations and protection changes cost the same within the noise; in
+a render test run the game made 69 committing allocations and 95 writable protection changes.
+ReIGlue's `tests/shared_memory_watch_test.cpp` plays the release, late read, allocation and write
+against the real guest memory. The calls #895 added after its chunk allocations (`fm4_track.cpp`,
+`fixed_gpu_heap.cpp`: `EnablePhysicalMemoryAccessCallbacks`, then `TriggerPhysicalMemoryCallbacks`)
+now repeat what the allocation does and can go.
+
+## ReIGlue 1120: pictures at render scale 2 without comb edges (#905)
+
+With a draw resolution scale, the copy of a resolve to guest memory (`readback_resolve`,
+`IssueCopy_ReadbackResolvePath`) first downscales the scaled resolve to the guest's size
+(`resolve_downscale.cs.glsl`). The scaled resolve stores each 16-byte guest quad (four 32-bit
+pixels of a row) as scale_x * scale_y 16-byte host quads, a column of scale_y of them after the
+other, which is how the scaled texture loads, the car thumbnails' box filter (0149) and 1000 read
+it. The downscale's point sample read guest pixel i's host pixels as one contiguous block from
+i * scale_x * scale_y instead, which is another pixel whenever scale_y is above 1. At render scale
+2, guest columns 4k and 4k+1 took host column 8k (rows 2y and 2y+1), and 4k+2 and 4k+3 host column
+8k+4. So every picture the game reads on the CPU at render scale 2 or a 1440p output had comb
+edges: a saved photo and its thumbnail, a Big Shot's tiles, a replay movie's frames. At a 1080p
+output with SMAA or FSR 3, the pictures in the scene layer had them too, such as a Big Shot. The
+pictures 1000 copies from the fractional raster did not.
+
+1120 addresses the host quads in the point sample (and in its centre variant,
+`readback_resolve_half_pixel_offset`) at every pixel size. Unsigned 8:8:8:8 and 2:10:10:10 color
+copies also take the box filter the car thumbnails have: each guest pixel is the average of its host
+pixels, as 1000 does on the fractional raster for both formats. The photo and its thumbnail are
+8:8:8:8; the front buffers a Big Shot reads its tiles from and the replay movie's frames are
+2:10:10:10. So a picture at a 1440p output is made the same way as one at a 1080p output. With
+`vulkan_readback_box_filter=false` (default on) the copy takes one host pixel instead. That setting
+is for comparisons; car thumbnails keep the average either way. Signed or integer values, an 8in64
+or 8in128 swap, other formats and depth keep point sampling. At render scale 1 no
+downscale runs (the copy is a plain buffer copy), so nothing changes there. Direct3D 12's copy of
+the shader had the same addressing; 1140 (below) fixes it (#962).
+
+`tools/test_vulkan_thumbnail_readback.py` now checks the point and centre samples too: 81 of 81
+cases with 1120, 45 of 81 with the shader before (27 of 27 box filter cases with both).
+[rendering.md](rendering.md#comb-edges-at-render-scale-2-905) has the pictures measured in the
+game.
+
+## ReIGlue 1130: a gear survives a lever that misreads for a moment with the clutch up (#952)
+
+With *Gears need the clutch* (`wheel_shifter_clutch`) a gear the clutch did not let in is neutral
+(`EngageGear`). In a gear with the clutch let out, a read of the lever that showed another gear took
+the car to neutral at once, and once the lever was back in its slot that was a new gear for
+`EngageGear`, which the clutch had to let in: the car stayed in neutral until the clutch went down
+again. A read of no gear was already carried for `wheel_shifter_neutral_ms` (400 ms, 0404), except
+with that setting at 0. A TH8S player (#952, *Gear follows the lever's slot* on, threshold 0.5)
+reports the car dropping to neutral when the clutch comes out fully.
+
+1130 (`EngageLeverGear`, `src/input/wheel/wheel_gear_request.h`): with the clutch needed and below
+its threshold, an engaged gear is left only once the lever has read something else for
+`kLeverSettleMs` (50 ms); a read that is back in the slot sooner keeps the gear. While a change is
+pending, the gear carried through neutral is the engaged one, so a misread gear never engages when
+the clutch goes down with the lever in neutral (the rule a clutch-rejected slot already had), and
+only for what is left of the hold since the lever left its slot, so a lever that sits in neutral
+and now and then reads another gear is neutral after the hold and the 50 ms. It only delays leaving
+a gear: a real move to neutral with the clutch up is neutral 50 ms after the hold through neutral
+ends, a shift with the clutch down or with the setting off is taken at once, and nothing engages
+without the clutch. A lever that reads no gear for longer than the hold and 50 ms is still neutral:
+that is the lever out of its slot.
+
+The driver also logs the lever: every change of what it read or the gear it gave, in both modes of
+`wheel_shifter_follow_slot`, `Wheel: H-pattern lever 3, gear 3, clutch 0.00`, the first 1000 lines
+per wheel. Before, *Gear follows the lever's slot* logged no request, and the gear changes stop
+after 16, so a player's log showed nothing of the lever.
+
+Tests: `forza-recomp/tests/wheel_gear_request_test.cpp` (the lever polled 240 times a second). With
+ReIGlue before 1130 these fail: a one-read misread of 2nd, 4th, 5th or reverse in 3rd with the clutch
+out, another gear for 30 ms, and a one-read neutral with `wheel_shifter_neutral_ms` 0; all keep 3rd
+now. These pass before and after: a one-read neutral with the hold at 400; a lever to neutral; 3 > 4
+without the clutch, then the clutch; 3 > 4 with it; neutral at once with the clutch down and the hold
+at 0; and a lever in neutral that reads 4th once every 100 ms, which is neutral after the hold and
+engages nothing when the clutch then goes down. ReIGlue's `tests/wheel_gear_transit_test.cpp` has
+the same cases.
+
+## ReIGlue 1140: the same on Direct3D 12 (#962)
+
+With `gpu_backend = "d3d12"` (ReIGlue's Direct3D 12 backend, not ReGPU), the copy to guest memory
+at a render scale downscales with its own copy of the shader, `resolve_downscale.cs.hlsl`, compiled
+to DXBC (`bytecode/d3d12_5_1/resolve_downscale_cs.h`). It had the same contiguous-block addressing,
+so the same pictures had the same comb edges. 1140 ports 1120 to it: the point and centre samples
+address the host quads at every pixel size, and unsigned 8:8:8:8 and 2:10:10:10 color copies take
+the box filter under the same condition and constant bits as on Vulkan.
+`d3d12_readback_box_filter=false` (default on) takes one host pixel instead, for comparisons. The
+copy also reads the scaled resolve from the written extent's first tile, as Vulkan does, instead of
+from the base of the resolve's range. The two differ for an 8- or 16-bit copy whose first tile is
+off the base's coarser granularity and for a copy to a slice other than 0. FH1's 32-bit pictures
+have the two equal. Render scale 1 runs no downscale and is unchanged.
+
+The DXBC comes from FXC 10.0.26100 (`/T cs_5_1 /E main /O3 /all_resources_bound /Qstrip_reflect
+/Qstrip_debug /Qstrip_priv`), formatted with the repository's clang-format. The same command
+rebuilds the old header byte for byte. The HLSL, and the DXBC itself run on Direct3D 12 through
+vkd3d-proton, pass all of 1120's layout cases (scales 1 to 4 and 7 for 32-bit pixels). The
+pictures in the game on Direct3D 12 are in
+[rendering.md](rendering.md#direct3d-12-962).
+
+## ReIGlue 1150: the stick deadzones leave a racing wheel alone (#952)
+
+The input system applied *Left stick deadzone* and *Right stick deadzone*
+(`left_stick_deadzone_percentage`, `right_stick_deadzone_percentage`, Controls > Controller) to
+every controller's state, the wheel's too. The wheel driver sends the H-pattern gear on the right
+stick X (-1 reverse, 0 neutral, 1 to 7) and the clutch on the right stick Y, and the deadzone is
+radial: it takes the stick's angle from both axes and scales against the range the device's
+capabilities report, for the wheel's right stick X the top gear times 256 (1536 with six gears).
+With the clutch fully up (right Y 0) the angle is 0, the whole deadzone lies on X, and a forward
+gear of a few units fell inside it: the game was sent 0, neutral. The slightest clutch turns the
+angle to almost 90 degrees and lets the gear through; reverse, being negative, always passed.
+So with any right stick deadzone set the car fell to neutral the moment the clutch came fully up,
+with or without *Gears need the clutch*, and with *Clutch pedal* off no forward gear engaged at
+all; the gear's "no request" (10, with *Gear follows the lever's slot* off and out of focus) became
+a neutral request too. That is what a G923 player reports on v0.4.1 (#952), and their log shows the
+driver holding the gear the whole time (`Wheel: H-pattern lever 1, gear 1, clutch 1.00` and no
+change after it); the log does not record the deadzone settings. The left stick deadzone zeroed
+small steering to the right the same way (the radial deadzone only works on positive values, for
+pads too, a separate matter; with 900-degree steering the wheel reports a range of 900, so it was
+negligible there).
+
+1150 applies the deadzones to the gamepads' merged state only. A wheel's state (a device of
+subtype `XINPUT_DEVSUBTYPE_WHEEL`) is merged in after them as it is, so a gamepad next to the
+wheel keeps its deadzone and the wheel's gear survives the merge. The deadzones scale against a
+gamepad's ranges, no longer the wheel's when it was the first device (a pad plugged in while the
+user is already connected still keeps the ranges read when the user connected, as before). Test:
+`tests/unit/input/input_assignment_test.cpp` in ReIGlue: with both deadzones at 0.1, a wheel's
+gears 1, 3, 6 and reverse with the clutch up, and 3rd with the clutch just touched, reach the game
+as they are, and so does the no-request value; next to it a pad's drifting right stick inside its
+own 10 percent is still zeroed. The forward gears and the steering fail without 1150.
+
+## ReIGlue 1160: the stick deadzones zero a stick drifting left or down too
+
+*Left stick deadzone* and *Right stick deadzone* (`left_stick_deadzone_percentage`,
+`right_stick_deadzone_percentage`, Controls > Controller) only worked on positive values. The
+deadzone is radial: it takes the stick's angle and gives each axis a cutoff of the angle's cosine
+(X) or sine (Y) times the radius, and an axis inside its cutoff is sent as 0. The cutoffs were
+signed, so for a stick left or down the cutoff was negative and no value fell inside it. A pad
+drifting left or down reached the game as it was, while the same drift right or up was zeroed, and
+a drift off both axes kept its negative one: with a deadzone of 0.1, (300, -300) became (0, -300)
+and (-300, -300) passed unchanged. Drift is why a player sets a deadzone.
+
+1160 takes the cutoffs unsigned. Inside the radius both axes are zeroed in every direction; outside
+it the stick passes through unchanged, as before (no rescaling, so the stick still steps from 0 to
+the radius at the edge). The radius is the same as before: the stick's range as the pad's
+capabilities report it, edge to edge (0xFFFF from the SDL driver, 0xFFC0 from XInput for a 360
+pad), times the setting, so 0.1 covers about the first 20 percent of the travel from the centre,
+and from about 0.5 up even a full push straight along an axis is zeroed. The default 0 changes
+nothing, and a racing wheel is still left alone (1150). The launcher's tooltips for the two
+settings now say what the fraction is of.
+
+The game has deadzones of its own, kept in the player's profile (`ControllerAdvancedOptions`, with
+the defaults in `media/profileschema/ForzaProfile.sch`): steering 0.24 inside and 0.95 outside,
+throttle 0.15 and 0.90, brake 0.15 and 0.95, clutch and handbrake 0.10 and 1.00 (the wheel has its
+own set, `WheelAdvancedOptions`, steering 0.01 inside). They apply on top of these settings, to
+what the game makes of the sticks and triggers: with the defaults a small drift of the steering is
+already lost in the game's 24 percent, so the stick deadzones here matter most for what that set
+does not name, such as the right stick's camera, and for the menus (not checked in the game's code
+input by input).
+
+Test: `tests/unit/input/input_assignment_test.cpp` in ReIGlue, with both deadzones at 0.1 and the
+ranges 0x7FFF, 0xFFC0 and 0xFFFF: every 45 degrees at 0.6 and 1.5 times the radius, small drifts
+off both axes with a negative one, and the ends of the range (-32768 among them), on both sticks.
+Without 1160, 72 of its 435 checks fail, every one inside the radius with a negative axis.
+
+## ReIGlue 1170: why the GPU plugin did not load, and the host's memory when Vulkan allocations fail (#980, #983)
+
+Refs #980, Refs #983. Two diagnostics; nothing else changes (the same loads, allocations and
+fallbacks).
+
+**A library that does not load says why (#980).** A Windows 11 player's crash report said only
+`Failed to load GPU plugin 'xenos'. See log for details.`, and the log only
+`GPU plugin 'xenos' failed to load: <path>\rexgpu-xenos.dll`: the file was there (a missing file
+logs `not found at`), but `LoadLibraryW` refused it and its reason was thrown away.
+`DynamicLibrary::Load` now takes an optional error string. On Windows it reads `GetLastError`
+right after `LoadLibraryW`, gets the system's text for it (`FormatMessageW`, in English when
+Windows has it, else in the player's language, with the file's name for its `%1`) and adds one
+sentence of what to do for the common codes:
+
+| Code | Meaning | What the message tells the player |
+| --- | --- | --- |
+| 5, 225, 226 | access denied, a virus verdict | security software may be blocking the file: check its quarantine or protection history, allow the file, rebuild |
+| 126, 127 | a dependency is missing or too old | rebuild (security software may have removed it), install the latest Visual C++ Redistributable (x64) |
+| 193, 216 | not a valid (64-bit) image | the file is damaged: rebuild |
+| 577 | the signature was refused | allow the file in the security software, rebuild |
+| 1114 | the DLL's start-up failed | rebuild; security software that hooks into programs can cause it |
+| 1260, 4550-4555 | blocked by a policy set on the PC | the policy (the PC's administrator) has to allow it |
+| 4556-4558, 4580, 4582 | Smart App Control's verdict | Smart App Control cannot allow one file, only be turned off (Windows Security > App & browser control) |
+| 4559, 4581 | the reputation service out of reach | connect to the internet and try again |
+| 8, 14, 1455 | out of memory | close other programs (or enlarge the page file) |
+
+On Linux `dlerror()`'s text is used (it names the file and the reason). The loader logs it and
+hands it on, so the error line, the message box and the crash report's fault (the launcher takes
+the last error line) carry it:
+
+```text
+[error] [sys] GPU plugin 'xenos' failed to load: <private>\rexgpu-xenos.dll: Windows error 5: Access is denied. Security software may be blocking the file: look in its quarantine or protection history, allow the file, then rebuild the game.
+[error] [core] Failed to load GPU plugin 'xenos': rexgpu-xenos.dll did not load. Windows error 5: Access is denied. Security software may be blocking the file: look in its quarantine or protection history, allow the file, then rebuild the game. See log for details.
+```
+
+(1190 below rewords the 5 and 126 advice and the missing-file line shown in this section.)
+
+The other ways the plugin can fail (the file missing, its exports missing, an ABI mismatch, its
+factory returning nothing) put their reason in that message the same way; a missing file also
+says to rebuild and, if it goes missing again, to look in the security software's quarantine.
+
+**The host's memory in the allocation failure line, and two lines that flooded the log (#983).**
+A Vega iGPU player's log had `could not allocate 6 MB ... in any memory type it accepts (types
+0(device-local) 1 2(device-local) 3): VK_ERROR_OUT_OF_DEVICE_MEMORY (-2); device-local memory 241
+of 486 MB used, system memory 345 of 3334 MB`: every memory type refused while the budgets the
+driver reported still had room, and the log could not tell a PC short of RAM or commit (on
+Windows RAM plus the page file) from a driver limit. The line now ends with the host's own
+numbers: on Windows the available and total physical memory (`GlobalMemoryStatusEx`) and the
+system's commit charge and limit (`GetPerformanceInfo`), on Linux `/proc/meminfo` (MemAvailable,
+MemTotal, Committed_AS, CommitLimit; `(limit not enforced)` is added unless
+`vm.overcommit_memory` is 2, since with the default Committed_AS is often above the limit and
+nothing is short). With made-up host numbers:
+
+```text
+[error] [gpu] Vulkan memory: could not allocate 6 MB (6554000 bytes) for render targets (...) in any memory type it accepts (types 0(device-local) 1 2(device-local) 3): VK_ERROR_OUT_OF_DEVICE_MEMORY (-2); device-local memory 241 of 486 MB used, system memory 345 of 3334 MB; host RAM 812 of 7104 MB available, commit 9876 of 10240 MB. It is left out (a texture reads black). Later failures are counted in the memory summary
+```
+
+The same log had 4,946 `Shared memory: Failed to allocate sparse buffer memory` and 1,417
+`Failed to allocate 2097152 bytes of Vulkan upload buffer memory` lines in ten seconds, which
+pushed everything else out of the crash report's 200-line tail. Both are now written the first
+3 times, then once every 5 seconds with the number of failures the line stands for (the count
+here made up):
+
+```text
+[error] [gpu] Shared memory: Failed to allocate sparse buffer memory
+[error] [gpu] Shared memory: Failed to allocate sparse buffer memory
+[error] [gpu] Shared memory: Failed to allocate sparse buffer memory (later ones are counted every 5 s)
+[error] [gpu] Shared memory: Failed to allocate sparse buffer memory (2473 times in 5.0 s)
+```
+
+A count is written by the next failure once the 5 seconds have passed, so the failures after the
+last line are not counted when they stop. The other lines that repeat in such a log (the draws
+that fail in the backend after it) are left as they are.
+
+Tests in ReIGlue: `tests/dynlib_error_test.cpp` (the text for each code, the system's text made
+one line, the file's name for `%1` in any language, `dlerror`'s text), `tests/log_rate_limit_test.cpp` (the burst,
+the counts and intervals, 8 threads losing no event), `tests/fh1_host_memory_test.cpp`
+(`/proc/meminfo` parsing, the line, and the real query on Linux), and `tests/dynlib-loaded-only`,
+which CI runs on Windows, Linux and macOS: a text file and a missing file fail with Windows
+errors 193 and 126, and with `dlerror`'s text naming the file elsewhere.
+
+## ReIGlue 1180: the FFmpeg submodule comes from our own fork (#985)
+
+Refs #985. Nothing the game does changes; only where the SDK's source is fetched from.
+
+ReIGlue's `thirdparty/FFmpeg` submodule (the XMA decoder, with `patches/ffmpeg/0413`) was fetched
+from a personal repository, `wmarti/FFmpeg`, branch `xenia-ffmpeg-canary-full`. If that repository
+went away, `tools/build_rexglue_sdk.sh` could not clone it and no SDK build, CI or local, would
+work: the kind of outage #981 was, when upstream deleted a release. 1180 points `.gitmodules` at
+[FH1-ReImagined/FFmpeg](https://github.com/FH1-ReImagined/FFmpeg), a fork of it with all its
+branches. The branch and the recorded commit (`0604b464c7cb4ebc94940cf1f324a3b26b87717c`) are the
+same, and the fork has both, so the same source is built.
+
+**Clones that already have the submodule.** `git submodule init` copies a submodule's address into
+the clone's own `.git/config` once and never reads `.gitmodules` for it again, so such a clone
+would go on using the old address. `tools/build_rexglue_sdk.sh` now runs `git submodule sync
+--recursive` after it checks out the pinned revision (whose `.gitmodules` is then the one on disk)
+and before `git submodule update`; `REIGLUE_DEV=1` runs neither, as before. The two fetches of
+the pinned revision also skip the submodules (`--recurse-submodules=no`): they would otherwise
+try the old address before the new one is known.
+
+Test: `launcher/test_reiglue_checkout.py` makes small local repositories for the SDK and for two
+FFmpeg addresses, initialises a clone with the old one, deletes it, and runs the script's source
+step: the submodule arrives from the new address, which also holds one commit the old one never
+had. The same steps without the `sync` line fail on the old address, and `REIGLUE_DEV=1` leaves
+the stored address as it is. No network is used.
+
+## ReIGlue 1190: the GPU plugin's load messages in plain words (#980)
+
+Refs #980. A check of 1170 on a real Windows 11 PC (the plugin missing, a dependency missing, not a
+library, and a file whose permissions deny reading it) found the messages work and four wording
+gaps. Only messages and one new info line change; loads and fallbacks are as before.
+
+1. **A line when the plugin loads.** Nothing in `forza.log` said it did (only the later Vulkan
+   lines), so a support reader could not tell "loaded" from "not reached". Now, on every platform:
+
+   ```text
+   [info] [sys] GPU plugin 'xenos' loaded: <path>/rexgpu-xenos.dll
+   ```
+
+2. **An identical failure line is not logged twice, and a missing file is in player words.** A game that loads the plugin in `OnPreSetup` and
+   then lets `ReXApp` try again wrote every failure twice, and the first line of a missing file
+   was developer wording. An identical line right after the previous one is dropped (every failure
+   of the loader, on every platform; a successful load forgets it; on Windows the game's own
+   attempt and `ReXApp`'s pass different backends, so a factory failure can still log two
+   different lines), and the missing file reads:
+
+   | | Text |
+   | --- | --- |
+   | Before | `GPU plugin 'xenos' not found at <path>. Stage it next to the executable (GPU_PLUGINS xenos in rexglue_configure_target).` (twice) |
+   | After | `GPU plugin 'xenos' not found at <path>. Rebuild the game; if it goes missing again, look in your security software's quarantine.` (once; the developer hint is a debug line) |
+
+3. **Windows error 126** says that Windows does not report which file is missing, and that the file
+   named is not the missing one if it exists:
+
+   | | Advice after the system's text |
+   | --- | --- |
+   | Before | `A file it needs is missing (security software may have removed it): rebuild the game, and install the latest Microsoft Visual C++ Redistributable (x64).` |
+   | After | `Windows does not say which file is missing: if the file named here exists, a file it needs is missing, not that one (security software may have removed it). Rebuild the game, and install the current Microsoft Visual C++ Redistributable (x64).` |
+
+4. **Windows error 5** also names permissions (an ACL gives the same code); 225 and 226 keep the
+   security software text:
+
+   | | Advice after the system's text |
+   | --- | --- |
+   | Before | `Security software may be blocking the file: look in its quarantine or protection history, allow the file, then rebuild the game.` |
+   | After | `Security software may be blocking the file, or the file's or folder's permissions do not allow reading or running it. Look in the security software's quarantine or protection history and allow the file, check the permissions, then rebuild the game.` |
+
+The crash report's fault line carries the same text (the launcher takes the last error line), so
+nothing in the launcher quotes the old sentences. Tests in ReIGlue: `tests/dynlib_error_test.cpp`
+pins the new 5 and 126 texts and the 225 text, and `tests/log_repeat_filter_test.cpp` the repeat filter
+(repeat, other line, Reset, 8 threads). The load line sits in the loader, which needs the
+runtime and a GPU plugin, so it has no unit test.
+
+## ReIGlue 1200: night light glows with 4x scene anti-aliasing (#995)
+
+At night with the default **Scene anti-aliasing** (`scene_msaa = game`, 4x MSAA in three EDRAM
+tiles) the glow of light sources was missing: the player car's tail lights and the other cars'
+lights. The game decides whether a light's glow shows with an occlusion query around a small
+rectangle at the light (32 a frame at night at the festival spawn, none by day there). In a tiled
+frame its D3D gives each query one begin/end report pair per tile and adds the pairs' counts
+(GetData `sub_824961F8`), but writes its finished marker (`0xFFFFFEED`) only into the last pair's
+end report. The SDK knew an end only by that marker, so the first two tiles' ends were taken as new
+begins and only the last tile's draw was counted: every query of the measured frame came back 0.
+
+1200 also ends a query at an unmarked report when that report is the lower half of the 64-byte
+block whose upper half is the open query's begin report. The game's D3D allocates each pair as one
+such block (`sub_82AAF608`; end report low, begin report high), and its only occlusion event code
+(`sub_82488170`) addresses a begin at block + 0x20 and an end at block + 0, so no begin can be
+there. Every use of queries in the game goes through that code: the light glows, photo mode's single
+query, the sun's query, `2x` (two pairs), `off` (one pair, always marked: unchanged), the car
+menus, replays and VR (the right eye's pass skips the query events). It applies to Vulkan, to
+Direct3D 12 and to the SDK's fixed answer when host queries are off (`occlusion_query_enable =
+false`; every tile's pair gets it now).
+
+Measured (Vulkan, RX 9060 XT, Linux, 1280x720; free roam at the festival spawn, 23:00, chase camera; the
+game build with this pin, and "before" the same binary with the GPU plugin of the previous pin `284dbfd`, each
+cell its own run; pixels of the tail-light box x 440-900, y 480-620 whose largest channel changed by more than
+24/255 and 64/255):
+
+| Compared | > 24/255 | > 64/255 |
+| --- | ---: | ---: |
+| 4x, one run, 60 and 600 frames apart (noise) | 161 to 470 | 0 to 12 |
+| **4x before against 4x with 1200** (two pairs of runs) | **8,802 to 10,772** | **3,662 to 4,764** |
+| 4x with 1200 against `off` | 147 to 379 | 0 to 1 |
+| 4x before against `off` | 9,398 to 11,042 | 3,994 to 4,792 |
+| 2x before against 2x with 1200 | 10,835 | 4,777 |
+| 2x with 1200 against `off` | 135 to 199 | 3 to 5 |
+| `off` before against `off` with 1200 | 126 to 435 | 0 to 6 |
+| `off` before against `off` before, two runs (noise) | 122 to 375 | 0 to 5 |
+| 4x by day (12:00) before against with 1200 (noise 125 to 168) | 0 and 10 | 0 |
+
+Per night frame (a test build of the same change that counts the events; 4x): 96 begins and 96
+ends (32 ends marked, 64 per tile) and 96 host queries, 95 counts read back, about 21 of them not
+zero, up to 4,268 samples; before, 160 begins (128 of them tiles' ends) and 160 host queries, 32
+ends, 32 counts read back, all 0. 2x: 63 begins and 63 ends a frame (32 per tile). `off`: 15 to
+20 queries a frame, no per-tile end in 2,149 frames, with or without the new rule.
+
+Cost: the command processor's CPU time a frame at the night spot (540 frames): 4x 3.94 and 3.71 ms
+before, 4.14 and 4.08 ms with 1200, for 3,071 and 2,976 draws against 3,192 and 3,299 (the glows are
+drawn now; 1.24 to 1.30 us a draw either way); 2x 4.44 against 4.23 ms; `off` 2.62 and 2.64 against
+2.60 ms. Frame time 16.67 ms in every run (60 fps cap).
+
+Render tests: `freeroam_dawn` (07:47) changes, by the tail-light glow (the lights' queries run until
+about 08:30); its baseline needs recording again. The other five default scenes are unchanged. The
+sun's glare was not measured: the sun's query (`sub_82469B18`, x 0.5 at 4x) was not issued at the
+spawn at any hour nor on the grid of the race there.

@@ -2,15 +2,16 @@
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QRegularExpression, QTimer, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QIntValidator, QRegularExpressionValidator
+from PySide6.QtGui import QIntValidator, QRegularExpressionValidator
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog,
                                QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QTabBar, QPlainTextEdit,
                                QMessageBox, QPushButton, QRadioButton, QScrollArea, QSlider, QStackedWidget,
                                QToolButton, QToolTip, QVBoxLayout, QWidget)
 
-from .. import PUBLIC_SERVER, display, dlss, fsr3, game, gamertag, gpu, power, regpu, schema, specs, vr
+from .. import (PUBLIC_SERVER, browser, display, dlss, fsr3, game, gamertag, gpu, power, regpu, schema, server_list,
+               specs, vr)
 from ..config import Config, render_toml, validate_extras
-from . import theme
+from . import file_dialogs, theme
 from .settings_search import SettingsSearch
 from .widgets import Disclosure, DoubleSpinBox, SpinBox, Switch, card, label
 
@@ -219,7 +220,7 @@ def make_control(s: schema.Setting, value, on_change, note=None, monitor=0):
         w = Combo()
         w.setEditable(True)
         w.addItem(display.label(monitor), 0)
-        for v in (*schema.LOW_FRAME_RATES, 60, 75, 90, 100, 120, 144, 165, 180, 200, 240):
+        for v in schema.FRAME_RATE_PRESETS:
             w.addItem(f"{v} fps", v)
         w.lineEdit().setValidator(QRegularExpressionValidator(QRegularExpression(r"[1-9]\d{0,2}(?: fps)?")))
         w.setToolTip("Pick a rate or type your own (20, 30, 40, or 60 to 240), such as your display's "
@@ -832,7 +833,7 @@ class SettingsPage(QWidget):
         except OSError as e:
             QMessageBox.warning(self, "Texture packs", f"Could not create {folder}: {e}")
             return
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+        browser.open_url(QUrl.fromLocalFile(str(folder)))
 
     # --- graphics card (#52) --------------------------------------------------------
     def _gpu_block(self, lay):
@@ -1046,6 +1047,9 @@ class SettingsPage(QWidget):
                                  "Use this server")
         self.search.add("Add a server by address", "Servers", "Add a server", servers.address,
                         keywords="host port custom_server my own server community address")
+        self.search.add("Test connection", "Servers", "Servers", servers.test_button,
+                        keywords="can't get online not registered firewall VPN UDP blocked DNS reachable "
+                                 "connection problem sign in")
 
     def _show_server(self):
         mode = self.cfg.online["mode"]
@@ -1060,16 +1064,19 @@ class SettingsPage(QWidget):
         self.server_detail.setText(detail)
 
     def _web_account_block(self, lay):
-        """Online > Online > Website account (ui/web_account.py), for the public server only:
-        the website's accounts check keys the public server knows."""
+        """Online > Online > Website account (ui/web_account.py), shown for every server. The
+        website's accounts check keys the public server knows, so on another server the card says
+        so and offers to switch Play to the Public server."""
         from .web_account import WebAccountCard
         content = section_card(lay, "Website account")
         self.web_account_frame = content.parentWidget()
         self.web_account = WebAccountCard(self.cfg, self)
+        self.web_account.use_public.connect(self._use_public_server)
         content.addWidget(self.web_account)
         self._show_web_account(self.cfg.online["mode"])
-        self.search.add("Link to website account", "Online", "Website account", self.web_account.link_button,
-                        keywords="forza.dyotson.dev website account Discord GitHub link unlink sign out")
+        self.search.add("Sign in or create an account", "Online", "Website account", self.web_account.link_button,
+                        keywords="forza.dyotson.dev website account Discord GitHub email register sign in "
+                                 "link unlink sign out")
 
     def sync_server(self):
         """Show the server the Servers page picked (#587)."""
@@ -1078,9 +1085,16 @@ class SettingsPage(QWidget):
         self._show_web_account(self.cfg.online["mode"])
 
     def _show_web_account(self, mode):
-        frame = getattr(self, "web_account_frame", None)  # built after the server card
-        if frame is not None:
-            frame.setVisible(mode == "public")
+        card = getattr(self, "web_account", None)  # built after the server card
+        if card is not None:
+            card.show_server(mode)
+
+    def _use_public_server(self):
+        """The Website account card's "Use the Public server", as Servers' Use this server on the
+        main server: saved now, like a server picked there."""
+        server_list.choose(self.cfg, PUBLIC_SERVER)
+        self.sync_server()
+        self.flush()
 
     # Profile
     def _profile_block(self, lay):
@@ -1236,6 +1250,7 @@ class SettingsPage(QWidget):
         ]
         for w in items:
             launcher.addWidget(w)
+        launcher.addWidget(self._file_dialogs_row())
         page = lay
         lay = section_card(page, "Other settings")
         lay.addWidget(label("Any other forza.toml key, one per line (key = value). They are written "
@@ -1270,6 +1285,37 @@ class SettingsPage(QWidget):
                         keywords="command line preview executable")
         self.search.add("Reset all settings to defaults", "Advanced", "Launcher", reset)
         self.refresh_preview()
+
+    def _file_dialogs_row(self):
+        """Advanced > Launcher: the system's file dialogs in place of the launcher's own (#884,
+        file_dialogs.py). Off and locked in the Flatpak, which keeps the launcher's own."""
+        w = QWidget()
+        row = QHBoxLayout(w)
+        row.setContentsMargins(0, 8, 0, 8)
+        row.setSpacing(32)
+        col = QVBoxLayout()
+        col.setSpacing(8)
+        t = QLabel(file_dialogs.LABEL)
+        t.setStyleSheet("font-weight: 600;")
+        col.addWidget(t)
+        col.addWidget(label(file_dialogs.HELP, "help"))
+        if not file_dialogs.available():
+            col.addWidget(label(file_dialogs.FLATPAK_REASON, "reason"))
+        row.addLayout(col, 1)
+        sw = Switch()
+        sw.setChecked(file_dialogs.system(self.cfg))
+        sw.setEnabled(file_dialogs.available())
+        sw.setToolTip(f"advanced.{file_dialogs.KEY} in launcher.json (default False)")
+
+        def toggled(on):
+            self._adv(file_dialogs.KEY, on)
+            file_dialogs.apply(self.cfg)   # the next dialog opened is already the chosen kind
+        sw.toggled.connect(toggled)
+        row.addWidget(sw, 0, Qt.AlignRight | Qt.AlignVCenter)
+        self.file_dialogs_switch = sw
+        self.search.add(file_dialogs.LABEL, "Advanced", "Launcher", w, sw,
+                        file_dialogs.KEY + " native file picker chooser explorer browse " + file_dialogs.HELP)
+        return w
 
     def _browse_into(self, edit, title, key):
         d = QFileDialog.getExistingDirectory(self, title, edit.text() or str(Path.home()))

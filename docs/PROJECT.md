@@ -111,6 +111,12 @@ run here and says why), the last 30 lines of a failing check's log, full logs in
 | launcher | the launcher as a frozen build runs it (foreign `LD_LIBRARY_PATH`, #53): AES helper, default.xex and facades out of the disc image (`--iso`, default `HorizonISO/*.iso`) |
 | ci | `--ci`: `gh workflow run release.yml` (artifacts only) and wait for it; prints the run id |
 
+The boot, server and render games run from a copy of the build folder (hard links) with
+`tools/prerelease_forza.toml` as their `forza.toml`, scratch XDG folders and offline unless the
+check runs its own server (#846, `tools/prerelease_game.sh`): the build folder's `forza.toml`
+(the player's settings when they play from that build) is never read, moved or changed, so a
+release run on a PC that also plays from that build needs nothing set aside.
+
 Leaderboard screens, Windows and Steam Deck are not scripted: a hand run in the VM / on the device.
 
 ## Hard rules
@@ -123,6 +129,194 @@ Leaderboard screens, Windows and Steam Deck are not scripted: a hand run in the 
   (the run scripts refuse with less than 10 GB available); kill by PID.
 
 ## Status log
+
+- 2026-11-24: **Paint job detail 2x no longer crashes the game after the Race Central cutscene
+  (#787, #779).** Reproduced with a copy of the paint job test save set to the Yellow wristband
+  with 230 XP (the launcher's save editor values): fast travel to Race Central, X, the Green
+  Wristband cutscene. On main at 2x the game stopped as it ends, when it draws the player's paint
+  job again, exactly as in #779: guest 4 (the capacity stop), `r29=0x01000000`, heap 0x21
+  (`r30=83396AF0`) at 50.3 of its 61 MB, the same chain `82D83798 82AA4B48 82CEB1DC ... 82D535C4`
+  (the 2048x2048 `LivRenderTexture`). #916's overflow served blocks up to one 8 MB chunk only.
+  Now a block over that gets a chunk of its own, its size rounded up to whole 8 MB, from a second
+  pool (`fixed_gpu_heap.h` `Overflow`) so small blocks never cut it up; both pools share the 64 MB.
+  Three things were needed, each seen in game: (1) the large blocks are handed out again as soon
+  as they come back, best fit: the paint job takes and frees 16 MB and 22,413,312 bytes twice
+  within a second, and with the 2-second reuse delay of the small blocks every one took a new
+  chunk and the fourth found the cap; the chunks stay allocated and watched, so this is what the
+  game's own heap does; (2) blocks aligned to 64 KB: the 16 MB saved layout (`sub_82D4E7D0`, the
+  one photo mode loads) asks for it and stopped the game next; (3) room for that alignment in a
+  new chunk, since the guest's physical heap at 0xE0000000 gives chunks one page before a 64 KB
+  boundary (`E7F2F000`; its physical address is the boundary). The arena gained the alignment, best fit and a reuse delay per pool
+  (`fm4_stream_textures.h`; the FM4 streamed textures keep first fit and the delay). Checked
+  (TU4, Linux, the edited save, 2x): the cutscene played, the wristband is Green ("Going Green"),
+  the overflow held two chunks (16 + 24 MB, all blocks back within a second), the Amsoil decal
+  is on the car when driving and photo mode's copy loads the saved layout; at Console the same
+  steps used no overflow. Tests in `tests/fixed_gpu_heap_test.cpp`. The base game build has no
+  overflow at all (it is TU4 only), so the Paint job detail tooltip says 2x can still crash there.
+
+- 2026-11-23: **A repainted or replaced paint job file loads in the same session, and the
+  driving paint job is no longer left empty after a failed factory colour (#959, follow-ups of
+  #922).** The game's paint job cache (TU4 `0x8357C0B8`, disc `0x8348695C`: a critical section,
+  then a vector of resources at +28/+32 searched by key in TU4 `sub_82D4C2C0`) is weak: a resource
+  leaves it only when its last reference goes (`sub_825AC6A8`, while flag 0x40 of byte +42 says it
+  is listed), so a failed one that a car in the garage still holds is handed back for every request
+  of its key: the factory colour asked for again after a failed factory colour came back as the
+  same failed resource, which is why #922's fallback left the driving paint job empty then. The
+  fallback now takes the failed resource out of the cache first (erased as `sub_825AC6A8` erases
+  one, and its listed flag cleared so its last Release destroys it; its holders keep it), so the
+  factory colour is a new resource, and a factory
+  colour that fails is taken out and made once more. A remembered row's file is now compared by its
+  size and contents (the size only for a file over 1 MB or one that can't be read), read again
+  from the disk: the file system keeps the size an entry had when it
+  was first looked up, so a valid file put in place of the bad one outside the game, or rewritten no
+  longer than before, kept the bad file's size and the row its factory colour (diagnosed: the entry
+  said 600 bytes for a 1188-byte file). A changed file is handed to the game's path again (any
+  failed load of it taken out of the cache), and at Get In a failed file that is there is loaded once more, on its
+  first failure in the session and whenever it changed since, and used when it loads (its failing branch ran in game; the override
+  caught every change first). The empty driving paint job is left only when
+  the row can't be read (the game's own fresh path returns nothing then too) or the second factory
+  colour fails too (a type-0 paint job fails only when its 256-byte block can't be allocated). A
+  row that comes to name another file than the one that failed (an editor row naming another
+  garage id's file, then repainted) keeps the factory colour until the game restarts. All
+  13 callers of TU4 `sub_82D5D538` (disc `sub_82C9C440`) were checked in both builds; six read the
+  handle without a null test (TU4 `824BD834`, `8254AE70`, `8255B65C`, `826FDA18`, `82844D50`,
+  `82940FC8`, and their disc twins), and `sub_82D5D6C8`, which several call next, reads it too.
+  Checked (TU4, a local switch that makes a car's first factory colour and its first remake count
+  as failed): Get In from Car Select, drive, photo mode and a photo, change car from My Cars twice
+  and back, all with the remade factory colour; with every factory colour forced to fail (the
+  empty slot) the same steps also ran without a fault. A row naming a bad 1188-byte file: factory
+  colour, then the file replaced by a valid one of the same size during the session: Get In loads
+  the new paint job; repainted in the paint shop (a 516-byte file): Get In with the new paint.
+
+- 2026-11-23: **A garage car whose paint job can't be loaded gets its factory paint when it
+  becomes the current car instead of closing the game (#922).** A player's Mazda MX-5 Superlight
+  (added with the save editor) closed the game at Get In Car, from Car Select and from View Car,
+  with "read of guest 0x98", lr `82D57C0C` (TU4). Making a garage car the current car (TU4
+  `sub_825E7720`, disc `sub_825718D8`; also the current car when free roam loads) turns the paint
+  job handle the car's description keeps (a `CCarLiveryResource`) into its driving variant (TU4
+  `sub_82D5D538`, type 6, flags 0x80000, call at `825E77D8`); TU4 `sub_825E78A0` (disc
+  `sub_82571A58`, call at `825E7960`) does the same from a career object. That needs the paint
+  job loaded; `sub_82D0CAD0` returns nothing when its load failed (state byte +40 == 6) and the
+  caller reads field +0x90 of nothing. A paint job is the factory colour (`LiveryFileName` '') or a
+  file of the profile (`Liveries\<garage id>.liv`, the key's name at +0x44 is
+  `<profile xuid>:\Liveries\<id>.liv`). The game's fresh path (TU4 `sub_825B7FA0`) only falls back
+  to the factory colour (`825B8134`, `sub_82D55428`) for a paint job already failed in the cache; a
+  new load of the file is queued and fails later. Reproduced with copies of golden-save-tu4 (TU4,
+  Linux, offline): a copy of the editor's MX-5 row with `LiveryFileName` naming a file that isn't
+  there closed the game at Get In Car with the player's fault and the player's chain from Car
+  Select (`82789160 827BCDDC 827C0C4C ...`) and from View Car (`82715968 82720604 ...`); a 0-byte
+  file did the same, and so did the current car's row naming a missing file as free roam loaded.
+  The save editor writes `LiveryFileName` ''; painting its MX-5 in the paint shop writes
+  `Liveries\51.liv` and the row names it, and that car gets in with its paint. How the player's
+  row came to name a file that fails is not known. `src/hooks/car_livery_fallback.cpp` looks at
+  those two calls only when the handle's paint job failed (the game's WaitForLoad, disc
+  `sub_82412688`): it makes the factory colour itself (disc `sub_82C94398` with the row's CarId and
+  DefaultManufacturerColorIndex) and releases the handle. It clears the row's `LiveryFileName`
+  (the game's own `UPDATE %s SET LiveryFileName='' WHERE Id=%u`, confirmed by a second query) only
+  when the file is not in the profile or is empty; a file that is there but fails (a bad header)
+  stays named, and while the row holds the same car and the file the same contents the fresh path
+  (disc `sub_82547EB8`) gives that row the factory colour instead of queueing the file again
+  (without that, Get In on such a row led to a loading screen that never ended); a repaint or a
+  replaced file loads again (#959). Every other case runs the game's code unchanged
+  (`tests/car_livery_fallback_test.cpp`). Checked (TU4): missing and 0-byte rows get in with the
+  factory paint and the saved row stops naming the file; a row naming a 600-byte bad file gets the
+  factory paint, the session goes on and the saved row still names it; a row naming another car's
+  file loads with that paint; the current car naming a missing or a bad file loads into free roam
+  with its factory colour; the seven unicorns get in from Car Select (the MX-5 also from View Car)
+  with no warning; a factory-colour paint job forced to fail (a local test switch) gets in with the
+  factory paint and drives.
+
+- 2026-11-15: **Changing cars from the Native pause menu no longer stops the game (#857).**
+  Both player logs stop on purpose in the memory manager's allocation loop (TU4 `sub_82423000`):
+  a store to guest 5 (no block big enough) on the resource loader's thread, heap `r30=0x83396AF0`
+  = category 0x21, "fixedGPU" (62,464 KB), requests of 0xD8000 (a My Cars car picture) and
+  0x118000 bytes, chain `82D83798 82CF6430 82CF8604 82CE2A60` (XMemAlloc from the cacheable
+  resource load `sub_82CF60E8`; attributes `BC800000`). Reproduced here with the golden save:
+  free roam keeps 51-54 MB of that heap, the Native pause menu's scenes about 5 MB more, and
+  My Cars opened from it loads its pictures (864 KB each, about eight at a time) into the same
+  heap: 59-60.5 MB in use, the largest free block 0.9 MB. Get In Car or Back rebinds the menu
+  (its scenes load again) before My Cars' destructor (`sub_827C3620`) lets the pictures go:
+  61.5-61.8 MB in use, the largest block 0.5 MB, and the menu's 1,146,880-byte texture
+  stopped the game (guest 4) at the first change, 170-190 ms after it, as in the player's log.
+  The garage's My Cars makes the same requests from the same call sites, but in arena 4 (the
+  "compressed" heap 0x24, 28 MB, which the game turns on for its menus; the main loop ticks
+  each screen in its context's arena, `sub_824AA190` -> `sub_824277A0`): there heap 0x21 stays
+  at 50 MB with an 8 MB block. Moving the pause's My Cars into arena 4 did not work (the scene
+  objects keep the arena they were made in, `sub_82F2FF10` +284) and was not safe.
+  `src/hooks/fixed_gpu_heap.cpp` now gives a block that heap 0x21 has no room for memory kept
+  for it: every allocation that ends in that heap (found as `sub_82422E90` finds it: category
+  0x29 is the calling thread's arena, a heap that is off or fails passes the request on; tests
+  in `tests/fixed_gpu_heap_test.cpp`) runs with the heap's stop byte (+0x174) cleared, one at a
+  time, and a failed one is served from an arena of 8 MB chunks of the guest's physical memory
+  (at most 64 MB, the blocks kept as for the FM4 streamed textures, `fm4_stream_textures.h`);
+  XMemFree, XMemSize and the manager's free (`sub_82423490`) know those blocks. Covering only the
+  resource loader's blocks was not enough: with the heap full, the next failure was a menu
+  scene's 119,756 bytes (XMemAlloc from `82F222C8`, category 0x29). While the heap has room the game's own allocation
+  runs as before; when the arena has no room either, the game stops as it did. "Ends in that heap" also takes in
+  vehicleGPU (0x26) and nuiGPU (0x22) blocks, which those heaps pass on to 0x21 when they are full (their links, read
+  in game). All of them take one lock, also the requests over 8 MB that the overflow cannot serve, so the cleared stop
+  byte never meets another thread's request. `FORZA_FIXED_GPU_OVERFLOW=0` turns it off, `=always` serves what it can
+  from the arena first and from the game's heap once the arena is full (a test of the path).
+  Checked (TU4, Linux, the golden save, Native pause menu on, scripted pad): main stopped at the
+  first of 8 changes (Get In Car, 1,146,880 bytes, 170 ms after it), and once on a Back from
+  My Cars after browsing; versions covering only the resource loader's blocks or only category
+  0x21 stopped twice on the menu scene's 0x29 block. The final code: 5 changes in one session
+  where the first needed the overflow (the same 1,146,880 bytes with 61,139 of 62,464 KB in use, 170 ms after
+  Get In Car; the menu drew as usual), and 15 changes (13 different cars) then the garage's Change
+  Car in another session, where the first change needed it too (1,146,880 and 884,736 bytes with
+  61,448 KB in use). With `FORZA_FIXED_GPU_OVERFLOW=0` the same build stopped at the first change
+  exactly as in the players' logs (guest 5, `lr=8242306C`, the same chain). With the Native pause
+  menu off (stock pause, driving) no request ever reached the overflow. The garage's Car Select shows the same two cars' pictures garbled on
+  main (a build without the overflow), so that is not from this. With `=always` the arena
+  reached its 64 MB in the first seconds (about 4,096 blocks), then gave out blocks again as they
+  came back, the rest from the game's heap, and the world, the menus and My Cars' pictures drew
+  as usual. Paint job detail 2x at Race Central
+  (#787) fails in the same heap, for the paint job's 16 MB render texture (`sub_82D53420` ->
+  `sub_82CF9058` -> `sub_82AA4A98`): larger than a chunk, so not covered; not tested here.
+
+- 2026-11-12: **A car part the game's database doesn't have loads as the stock part (#862).**
+  After the #836 fix, a player's RUF Yellowbird (1516) hung after START: every drivetrain
+  part logged "doesn't belong to its DrivetrainID 2147483647, which has no stock ...: loaded
+  without one". The loader (TU4 `sub_82CB4500`) reads DrivetrainID and CarBodyID from the
+  Drivetrain and CarBody records without checking that they have a row, and a record whose
+  part id matches no row (a removed mod's drivetrain swap) reads 2147483647 for any column.
+  No drivetrain part matched that parent, it has no stock parts, and the car loaded without a
+  clutch, gearbox, driveline and differential. A part from another car was already handled:
+  its creator returns NULL and #836 retries with the stock part. Now
+  `src/hooks/car_part_fallback.cpp` also replaces an empty record (row count 0) of a part
+  every car has (`Required`: types 0-2, 4-20, 23, 30-41, a stock row for every car, engine,
+  drivetrain and car body in the disc and TU4 databases) with the stock part. A sub-part whose
+  parent is not in the database, or has no stock part of a required kind, takes the stock part
+  of the car's own stock parent. Measured on the TU4 build with copies of golden-save-tu4,
+  offline, on the Aventador (1398): Drivetrain 1398001 (no row) with clutch, transmission and
+  driveline 842003 and differential 842000, the player's set. Without the change the log shows
+  the player's four lines and the game stays on a grey screen with the speedometer after
+  SINGLE PLAYER. With it, one #862 line for the drivetrain (stock 1398000), four #836 lines
+  (stock 806000), free roam, and the car drives up to about 175 km/h. A build without the
+  empty-record step logs the sub-parts as "loaded with the stock part 806000 of the car's
+  DrivetrainID 806", and the car drives too. The #836 cases (clutch 3000; transmission,
+  camshaft, hood and brakes; a foreign engine with a foreign twin turbo; another car's
+  drivetrain 1434000) log as before and drive. An intact save logs no fallback line.
+
+- 2026-11-12: **A garage car with another car's part loads with the stock part (#836).**
+  When a save's current car has a part from another car, START on the title screen ended
+  the game with exit code 134. A mod's database or a save edit had put the part there; the
+  official data has no such part. The car physics loader (TU4 `sub_82CB4500`, base
+  `sub_82BF4FB0`) builds each part's record with one of five creators. Each creator checks
+  the part's parent column (Ordinal, EngineID, MotorID, DrivetrainID, CarBodyID) against
+  the car's and leaves the record NULL when they differ. A NULL clutch is dereferenced in
+  `sub_82CAAB60` (lr `82CAAB8C`). `src/hooks/car_part_fallback.cpp` runs a creator again
+  when it made no record. It uses the expected parent's `IsStock=1` part, or -1 (no part,
+  an empty record) when that parent has none, as for a turbo on an engine without one. It
+  logs one warning per car and part. A record the creator made is left as it is. Measured on
+  the TU4 build with copies of golden-save-tu4, offline: with the Aventador's clutch set to
+  3000 (drivetrain 3's), the game reaches the main menu and free roam, and the car drives
+  at about 150 km/h. The same commit without the hook faults at START (NULL r3, lr
+  `82CAAB8C`). Mismatched brakes, camshaft, transmission and hood give one line each and
+  the car drives; without the hook that save faults at lr `82CAA648`. A foreign engine and
+  a foreign twin turbo load as the stock engine without a turbo (that engine has no stock
+  turbo), and the car drives. An intact save logs no fallback line, and its warnings match
+  the build without the hook. Pure logic: `forza-recomp/tests/car_part_fallback_test.cpp`.
 
 - 2026-10-23: **Internal heap stop in the NVIDIA-labelled crash #299.** Read-only
   disassembly identifies TU4 `sub_82423000` (base `sub_823F3048`) as the memory
@@ -965,6 +1159,12 @@ Leaderboard screens, Windows and Steam Deck are not scripted: a hand run in the 
 - A game that hangs: close its window; the log ends with `FORZA: guest threads at close`, one
   line per guest thread (handle, `[tN]` on Windows, start address, the return address of its
   last call and its call chain). A thread waiting in the kernel shows the call site of the wait.
+  Then one `fiber ... (not running)` line per fiber no thread runs, with the call chain of its
+  saved stack (#771): the game loads in a fiber, and a load that waits switches back to the
+  main loop, so the thread lines show the loading screen running, not what the load waits for.
+  The fibers are found by the shape of their context pages, so a page left by a deleted fiber
+  or an exited thread can still be listed while its stack memory holds a call chain: a fiber
+  line that matches no wait may be stale.
 - A fault no handler takes aborts with a host stack in the log (`src/debug/fault_guard.cpp`):
   `addr2line -f -e forza-recomp/out/build/linux/forza 0xOFFSET` names the `sub_XXXXXXXX`
   frames. `FORZA_FAULT=wait` parks the thread instead, for `gdb -p`. On Windows the

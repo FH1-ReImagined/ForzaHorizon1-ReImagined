@@ -186,7 +186,10 @@ class LauncherUITests(unittest.TestCase):
             try:
                 start = time.monotonic()
                 self.window.show_page(1)
-                self.assertLess(time.monotonic() - start, .25)
+                # The probe holds for 3 s: a blocked show_page takes at least that. 1.5 s still
+                # proves it did not wait, and a slow CI runner (0.34 s seen on windows-2022)
+                # no longer fails the test.
+                self.assertLess(time.monotonic() - start, 1.5)
                 self.assertTrue(entered.wait(1))
                 self.window.show_page(2)
                 heartbeat = []

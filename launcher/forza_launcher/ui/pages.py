@@ -5,16 +5,17 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QTimer, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QPixmap
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
                                QTabBar, QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import (GITHUB_URL, PRIVACY_URL, PUBLIC_SERVER, __version__, build_env, builder, datafolder, errors, game,
-               installer, paths, pins, shader_prebuild, vr)
+from .. import (GITHUB_URL, PRIVACY_URL, PUBLIC_SERVER, __version__, browser, build_env, builder, datafolder, errors,
+               fan_dlc, game, installer, paths, pins, shader_prebuild, vr)
 from ..config import Config
 from . import theme, workers
 from .challenges_card import ChallengesCard
+from .fan_dlc_notice import FanDlcNotice
 from .widgets import Disclosure, Hero, SpinBox, StatusRow, card, label
 
 
@@ -39,7 +40,7 @@ def scroll_page(title, lead):
 
 def open_folder(path: Path):
     path.mkdir(parents=True, exist_ok=True)
-    QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+    browser.open_url(QUrl.fromLocalFile(str(path)))
 
 
 def human_time(seconds):
@@ -117,6 +118,13 @@ class PlayPage(QWidget):
         lay.addWidget(Hero())
         self.intel_driver = IntelDriverNotice(cfg, window)
         lay.addWidget(self.intel_driver)
+        from .offline_notice import OfflineNotice
+        self.offline_notice = OfflineNotice(cfg)   # Offline because Online features is off
+        lay.addWidget(self.offline_notice)
+        # The fan-made unicorn cars pack (offer 1975) is installed: Single Player never loads (#771).
+        self.fan_dlc = FanDlcNotice(cfg, window)
+        self.fan_dlc.moved.connect(self.show_message)
+        lay.addWidget(self.fan_dlc)
         self.warn = label("", "warn")
         self.warn.hide()
         lay.addWidget(self.warn)
@@ -129,7 +137,7 @@ class PlayPage(QWidget):
         lay.addWidget(self.clock_notice)
         self.clock_guide = QPushButton("Steam Deck GPU clock guide")
         self.clock_guide.setObjectName("link")
-        self.clock_guide.clicked.connect(lambda: QDesktopServices.openUrl(
+        self.clock_guide.clicked.connect(lambda: browser.open_url(
             QUrl(GITHUB_URL + "/blob/main/docs/steam_deck.md#manual-gpu-clock")))
         self.clock_guide.hide()
         lay.addWidget(self.clock_guide, 0, Qt.AlignLeft)
@@ -258,6 +266,7 @@ class PlayPage(QWidget):
             self._clock_probe.start()
         cfg = self.cfg
         self.intel_driver.refresh()
+        self.offline_notice.refresh()
         self.track_picker.refresh()
         root = cfg.game_files()
         if (root / "default.xex").is_file():
@@ -282,8 +291,11 @@ class PlayPage(QWidget):
         else:
             self.r_build.set(False if state != "partial" else None, detail + " Open Setup and press Build.")
         n = game.installed_dlc(cfg)
-        self.r_dlc.set(True if n else None, f"{n} DLC package(s) installed" if n else
-                       "None installed (optional): add them in Setup.")
+        self.fan_dlc.refresh()
+        self.r_dlc.set(None if self.fan_dlc.packages or not n else True,
+                       f"{n} DLC package(s) installed" +
+                       (" · a fan-made pack that stops Single Player loading" if self.fan_dlc.packages else "")
+                       if n else "None installed (optional): add them in Setup.")
         mode = cfg.online["mode"]
         self.r_online.set(True, {
             "public": "Public server",
@@ -571,6 +583,19 @@ class SetupPage(QWidget):
         self.dlcwarning.setStyleSheet(f"color: {theme.ORANGE};")
         self.dlcwarning.hide()
         self.c2.lay.addWidget(self.dlcwarning)
+        # What is already installed (not only the folder above): the fan-made unicorn cars pack with
+        # its button, and other packages that are not the game's (#771).
+        self.fan_dlc = FanDlcNotice(cfg, window)
+        self.c2.lay.addWidget(self.fan_dlc)
+        self.dlcinstalled = label("")
+        self.dlcinstalled.setTextFormat(Qt.PlainText)
+        self.dlcinstalled.setStyleSheet(f"color: {theme.ORANGE};")
+        self.dlcinstalled.hide()
+        self.c2.lay.addWidget(self.dlcinstalled)
+        self.dlcnote = label("", "muted")
+        self.dlcnote.setTextFormat(Qt.PlainText)
+        self.dlcnote.hide()
+        self.c2.lay.addWidget(self.dlcnote)
         self.go2 = QPushButton("Install DLC")
         self.go2.clicked.connect(self._install_dlc)
         brow = QHBoxLayout()
@@ -581,6 +606,7 @@ class SetupPage(QWidget):
         self.bar2.hide()
         self.c2.lay.addWidget(self.bar2)
         self.msg2 = label("", "muted")
+        self.fan_dlc.moved.connect(self.msg2.setText)
         self.c2.lay.addWidget(self.msg2)
         lay.addWidget(self.c2.frame)
         lay.addStretch(1)
@@ -627,7 +653,7 @@ class SetupPage(QWidget):
             self.c3.lay.addWidget(self.ms)
             lnk = QPushButton("Read the license")
             lnk.setObjectName("link")
-            lnk.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(pins.MS_LICENSE_URL)))
+            lnk.clicked.connect(lambda: browser.open_url(QUrl(pins.MS_LICENSE_URL)))
             self.c3.lay.addWidget(lnk, 0, Qt.AlignLeft)
         brow = QHBoxLayout()
         self.go3 = QPushButton("Build")
@@ -762,14 +788,25 @@ class SetupPage(QWidget):
                 self.dlclist.setText("Reading the DLC folder...")
                 self._probe("dlc:" + d, lambda: self._read_dlc(d))
             else:
-                self.dlclist.setText(self._dlc_text(*got))
-                warning = installer.dlc_warning(got[0])
+                self.dlclist.setText(self._dlc_text(got[0], got[1]))
+                warning = installer.dlc_warning(got[0], got[2])
         else:
             self.dlclist.setText("")
         self.dlcwarning.setText(warning)
         self.dlcwarning.setVisible(bool(warning))
         n = game.installed_dlc(cfg)
-        self.c2.set_badge(f"{n} installed" if n else "Optional", True if n else None)
+        odd = fan_dlc.unrecognized(cfg.data_home())
+        self.fan_dlc.refresh([p for p in odd if p.fan])
+        home = cfg.data_home()
+        wrong = fan_dlc.header_mismatches(home)
+        other = "\n\n".join(t for t in (fan_dlc.unknown_text([p for p in odd if not p.fan]),
+                                        fan_dlc.mismatch_text(wrong, home)) if t)
+        self.dlcinstalled.setText(other)
+        self.dlcinstalled.setVisible(bool(other))
+        note = fan_dlc.short_text(fan_dlc.short_names(home))
+        self.dlcnote.setText(note)
+        self.dlcnote.setVisible(bool(note))
+        self.c2.set_badge(f"{n} installed" if n else "Optional", True if n and not odd and not wrong else None)
         state, detail = builder.build_status(cfg.data_home(), cfg["tu_package"])
         label_for = {"built": ("Built", True), "stale": ("Rebuild needed", None), "partial": ("Unfinished", None),
                      "none": ("Not built", None), "nosource": ("Missing sources", False)}[state]
@@ -1322,7 +1359,7 @@ class AboutPage(QWidget):
                           ("Report a problem", GITHUB_URL + "/issues")):
             b = QPushButton(text)
             b.setObjectName("link")
-            b.clicked.connect(lambda _=False, u=url: QDesktopServices.openUrl(QUrl(u)))
+            b.clicked.connect(lambda _=False, u=url: browser.open_url(QUrl(u)))
             lay.addWidget(b, 0, Qt.AlignLeft)
         lay.addStretch(1)
         self.cfg = cfg

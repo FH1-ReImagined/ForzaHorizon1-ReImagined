@@ -26,6 +26,7 @@
 //   FORZA_TRACK_NO_TRAFFIC 1
 //   FORZA_TRACK_SPAWN     spawn.txt
 // (a variable set to 0 turns its switch off), and the lap timer (fm4_lap_timer.cpp) times it from its lap.txt.
+// FORZA_TRACK_DIAG (fm4_track.cpp's diagnostics) is left as it is: off unless a developer sets it.
 #include "fm4_track_mount.h"
 #include "fm4_lap_timer.h"
 
@@ -36,6 +37,8 @@
 #include <rex/filesystem/entry.h>
 #include <rex/filesystem/vfs.h>
 #include <rex/logging.h>
+#include <rex/ppc/context.h>
+#include <rex/ppc/func.h>
 #include <rex/thread/mutex.h>
 
 #include <algorithm>
@@ -203,6 +206,9 @@ void Install(rex::filesystem::VirtualFileSystem* vfs) {
   track_path = "game:\\media\\tracks\\" + key;
   REXLOG_INFO("FM4 track: {} mounted at {} (experimental)", mods::Utf8(dir), track_path);
 
+  // a world that reaches past 8,192 m says so (wide_world.cpp)
+  if (fs::is_regular_file(dir / "wide_world.txt", ec)) Default("FORZA_WIDE_WORLD", "1");
+
   if (!fs::is_regular_file(media / "tracks" / track / "fm4_stream_blocks.txt", ec)) {
     REXLOG_WARN("FM4 track: {} has no fm4_stream_blocks.txt: not a converted track, no switches set",
                 track);
@@ -221,3 +227,20 @@ void Install(rex::filesystem::VirtualFileSystem* vfs) {
 }
 
 }  // namespace forza::fm4_mount
+
+#if defined(FORZA_TITLE_UPDATE) && FORZA_TITLE_UPDATE == 4
+extern "C" REX_FUNC(__imp__sub_824F4820);
+
+extern "C" REX_FUNC(sub_824F4820) {
+  // Both 1000 Club loaders call this to parse a car's challenge definitions.
+  // Colorado's location challenges resolve road nodes that FM4 circuits do not have (#769).
+  // Return the parser's existing "no challenges loaded" result and let its callers finish.
+  if (!forza::fm4_mount::TrackPath().empty() &&
+      (ctx.lr == 0x824F4FDC || ctx.lr == 0x824F504C)) {
+    REXLOG_INFO("FM4 track: skipping Colorado's 1000 Club challenge definitions");
+    ctx.r3.u64 = 0;
+    return;
+  }
+  __imp__sub_824F4820(ctx, base);
+}
+#endif

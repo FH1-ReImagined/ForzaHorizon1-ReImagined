@@ -129,6 +129,43 @@ DISC2 = {"default.xex": xex(fm4cars.FM4_TITLE), "media/x.bin": b"x",
          "content/0000000000000000/4d530910/00000002/4d53091000000001": b"pack"}
 
 
+class UpdateRootTests(unittest.TestCase):
+    def test_source_build_default_and_explicit_precedence(self):
+        from forza_launcher import game
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = Config(root / "launcher.json")
+            cfg.d["game_root"] = str(root / "game")
+            runtime = root / "runtime"
+            install = game.GameInstall(runtime, runtime / game.EXE)
+            sibling = root / "tu4"
+            sibling.mkdir()
+            (sibling / "media.zip").write_bytes(b"tu4")
+            with patch.object(game, "find_game", return_value=(install, [])):
+                self.assertEqual(fm4cars._update_root(cfg), sibling)
+                cfg.d["game_root"] = str(root / "unused" / ".." / "game")
+                self.assertEqual(fm4cars._update_root(cfg), sibling)
+                (sibling / "media.zip").unlink()
+                self.assertIsNone(fm4cars._update_root(cfg))
+                (sibling / "media.zip").write_bytes(b"tu4")
+
+                managed = runtime / "update"
+                managed.mkdir(parents=True)
+                self.assertIsNone(fm4cars._update_root(cfg))  # Play selects this empty directory
+                (managed / "media.zip").write_bytes(b"managed")
+                self.assertEqual(fm4cars._update_root(cfg), managed)
+
+                explicit = root / "explicit update"
+                explicit.mkdir()
+                (explicit / "media.zip").write_bytes(b"explicit")
+                for arg in (f'"--update_data_root={explicit}"', f'--update_data_root "{explicit}"'):
+                    cfg.advanced["extra_args"] = arg
+                    self.assertEqual(fm4cars._update_root(cfg), explicit)
+                (explicit / "media.zip").unlink()
+                self.assertIsNone(fm4cars._update_root(cfg))
+
+
 class FakeConverter:
     runs = []
 
@@ -143,7 +180,9 @@ class FakeConverter:
         FakeConverter.runs.append(list(ids))
         (self.out / "media/cars/BUG_Veyron_09").mkdir(parents=True)
         (self.out / "media/cars/BUG_Veyron_09/carattribs.xml").write_text("<CarAttributes/>")
-        (self.out / "mod.toml").write_text('name = "FM4 cars"\n')
+        tools = fm4cars._tools()  # the tool's own manifest, with the version the launcher set
+        (self.out / "mod.toml").write_text(tools.mod_manifest(1, False, getattr(self, "mod_version", None)),
+                                           encoding="utf-8")
         (self.package / "Media/DLCZips").mkdir(parents=True)
         (self.package / "Media/DLCZips/fm4cars1_pri_60.zip").write_bytes(b"PK")
         header = self.package.parent.parent / "Headers/00000002" / (self.package.name + ".header")
@@ -202,6 +241,22 @@ class Fm4ImportTests(_Setup, unittest.TestCase):
         self.assertFalse(header.exists())
         self.assertIsNone(fm4cars.status(self.cfg))
 
+    def test_the_mods_version_is_the_launchers_that_made_it(self):
+        # #853: not a fixed "1": the Mods page tells which launcher made the import
+        with patch("forza_launcher.game.source_commit", lambda: ""), \
+                patch.object(fm4cars, "__version__", "0.2.7"):
+            self.build()
+        target = mods.mods_dir(self.cfg) / fm4cars.MOD
+        self.assertEqual(mods.read_mod(target).version, "0.2.7")
+        self.assertEqual(fm4cars.status(self.cfg)["launcher"], "0.2.7")
+        with patch("forza_launcher.game.source_commit", lambda: "abc1234"), \
+                patch.object(fm4cars, "__version__", "0.1.0"):
+            self.build()  # from source: the commit too
+        mod = mods.read_mod(target)
+        self.assertEqual(mod.version, "0.1.0 (abc1234)")
+        self.assertEqual(mod.name, "FM4 cars")
+        self.assertEqual(fm4cars.status(self.cfg)["launcher"], "0.1.0 (abc1234)")
+
     def test_a_second_import_replaces_the_first(self):
         self.build()
         self.build()
@@ -240,6 +295,98 @@ class Fm4ImportTests(_Setup, unittest.TestCase):
 
     def test_package_name_matches_the_tool(self):
         self.assertEqual(fm4cars.PACKAGE, fm4cars._tools().PACK_NAME)
+
+    def old_import_with_the_s1(self):
+        """An import made before #776: the S1's harmonic tuning in the package names a bank no
+        file has; FH1 (stand-in files) has a similar tuning and its bank."""
+        import json
+        import zipfile
+        self.build()
+        marker = mods.mods_dir(self.cfg) / fm4cars.MOD / fm4cars.MARKER
+        info = json.loads(marker.read_text())
+        self.assertTrue(info.pop("banks"))  # a new import says it has its banks
+        marker.write_text(json.dumps(info))
+        ht = '<Soundbank name="%s">\n</Soundbank>\n'
+        package, _ = fm4cars._package(self.cfg)
+        with zipfile.ZipFile(package / "Media/DLCZips/fm4cars1_pri_60.zip", "w") as z:
+            z.writestr("media/audio/cars/engines/harmonictuning/5T1_A200_1478_Exh_HT.xml", ht % "5T1_A200b_EXH.fsb")
+            z.writestr("media/audio/cars/engines/harmonictuning/4N1_Ok_Exh_HT.xml", ht % "4N1_Ok_Exh.fsb")
+        engines = self.cfg.game_files() / "media/audio/cars/Engines"
+        (engines / "Soundbanks/LOD1").mkdir(parents=True)
+        for bank in ("5T1_A200_Exh.fsb", "4N1_Ok_Exh.fsb"):
+            (engines / "Soundbanks/LOD1" / bank).write_bytes(b"FSB4")
+        with zipfile.ZipFile(engines / "HarmonicTuning.zip", "w") as z:
+            z.writestr("5T1_A200_Exh_HT.xml", ht % "5T1_A200_Exh.fsb")
+            z.writestr("5T1_A200_Int_HT.xml", ht % "5T1_A200_Int.fsb")
+        return (mods.mods_dir(self.cfg) / fm4cars.MOD / "media/audio/cars/engines/harmonictuning"
+                / "5T1_A200_1478_Exh_HT.xml")
+
+    def test_a_new_import_needs_no_sound_repair(self):
+        self.build()
+        self.assertTrue(fm4cars.status(self.cfg)["banks"])
+        self.assertIsNone(fm4cars.repair_sound(self.cfg, log=lambda m: None))
+
+    def test_an_old_import_without_the_s1s_bank_gets_fh1s_similar_tuning_once(self):
+        fixed = self.old_import_with_the_s1()
+        logged = []
+        note = fm4cars.repair_sound(self.cfg, log=logged.append)
+        self.assertIn("Audi Sport quattro S1", note)
+        self.assertIn("import FM4 cars again", note)
+        self.assertEqual(fixed.read_text(), '<Soundbank name="5T1_A200_Exh.fsb">\n</Soundbank>\n')
+        self.assertEqual(sorted(p.name for p in fixed.parent.iterdir()), ["5T1_A200_1478_Exh_HT.xml"])
+        info = fm4cars.status(self.cfg)
+        self.assertTrue(info["banks"])
+        self.assertEqual(info["sound_fallback"], {"5T1_A200_1478_Exh_HT.xml": "5T1_A200_Exh_HT.xml"})
+        self.assertEqual(info["cars"], ["BUG_Veyron_09"])  # the rest of the marker kept
+        self.assertTrue(any("5T1_A200_1478_Exh_HT.xml" in m for m in logged))
+        self.assertIsNone(fm4cars.repair_sound(self.cfg, log=lambda m: None))  # once
+
+    def test_the_sound_repair_waits_for_the_game_files(self):
+        self.old_import_with_the_s1()
+        shutil.rmtree(self.cfg.game_files() / "media")
+        self.assertIsNone(fm4cars.repair_sound(self.cfg, log=lambda m: None))
+        self.assertNotIn("banks", fm4cars.status(self.cfg))  # tried again at the next start
+
+    def test_an_old_import_with_a_traffic_cars_engine_tuning_says_so_once(self):
+        import json
+        self.build()
+        self.assertEqual(fm4cars.status(self.cfg)["engine_tuning"], 2)  # a new import has FM4's
+        folder = mods.mods_dir(self.cfg) / fm4cars.MOD
+        et = folder / "media/audio/cars/engines/enginetuning"
+        et.mkdir(parents=True)
+        (et / "FOR_FocusST_06_ET.xml").write_bytes(b"<Engine/>")
+        (et / "CHE_Volt_11_ET.xml").write_bytes(b"<Engine/>")  # NA in FM4 too
+        self.assertEqual(fm4cars.traffic_tuned(self.cfg), [])
+        self.assertIsNone(fm4cars.tuning_notice(self.cfg, log=lambda m: None))
+        marker = folder / fm4cars.MARKER
+        info = json.loads(marker.read_text())
+        del info["engine_tuning"]  # an import made before #840
+        marker.write_text(json.dumps(info))
+        self.assertEqual(fm4cars.traffic_tuned(self.cfg), ["FOR_FocusST_06_ET.xml"])
+        self.assertIn("Import FM4 cars again", fm4cars.tuning_notice(self.cfg, log=lambda m: None))
+        self.assertIsNone(fm4cars.tuning_notice(self.cfg, log=lambda m: None))  # once
+        self.assertEqual(fm4cars.traffic_tuned(self.cfg), ["FOR_FocusST_06_ET.xml"])  # the Mods page still says it
+        self.assertEqual(fm4cars.status(self.cfg)["cars"], ["BUG_Veyron_09"])
+        self.build()
+        self.assertEqual(fm4cars.traffic_tuned(self.cfg), [])
+
+    def test_an_old_import_with_mirrored_hulls_says_so_once(self):
+        import json
+        self.build()
+        self.assertEqual(fm4cars.status(self.cfg)["hull"], 2)  # a new import's hulls face forward
+        self.assertFalse(fm4cars.mirrored_hull(self.cfg))
+        self.assertIsNone(fm4cars.hull_notice(self.cfg, log=lambda m: None))
+        marker = mods.mods_dir(self.cfg) / fm4cars.MOD / fm4cars.MARKER
+        info = json.loads(marker.read_text())
+        del info["hull"]  # an import made before #931
+        marker.write_text(json.dumps(info))
+        self.assertTrue(fm4cars.mirrored_hull(self.cfg))
+        self.assertIn("Import them again", fm4cars.hull_notice(self.cfg, log=lambda m: None))
+        self.assertIsNone(fm4cars.hull_notice(self.cfg, log=lambda m: None))  # once
+        self.assertTrue(fm4cars.mirrored_hull(self.cfg))  # the Mods page still says it
+        self.assertEqual(fm4cars.status(self.cfg)["cars"], ["BUG_Veyron_09"])
+        self.build()
+        self.assertFalse(fm4cars.mirrored_hull(self.cfg))
 
     def test_stale_after_dlc_changes(self):
         self.build()

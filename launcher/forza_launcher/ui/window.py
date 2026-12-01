@@ -9,10 +9,10 @@ from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QMainWindow,
                                QMessageBox, QPushButton, QStackedWidget, QTabBar, QVBoxLayout, QWidget)
 
-from .. import (APP_NAME, __version__, builder, cleanenv, coop_grant, crash_report, errors, game, paths, dlss,
+from .. import (APP_NAME, __version__, browser, builder, cleanenv, coop_grant, crash_report, errors, game, paths, dlss,
                online_features, shader_share)
 from ..config import Config, import_toml, render_toml
-from . import theme
+from . import file_dialogs, theme
 from .pages import AboutPage, PlayPage, SetupPage
 from .settings_page import SettingsPage
 from .gallery_page import GalleryPage
@@ -174,6 +174,7 @@ class MainWindow(QMainWindow):
         self.fm4_laps = Fm4LapsPage(cfg, self)
         self.servers = ServersPage(cfg, self)
         self.servers.changed.connect(self._server_chosen)
+        self.play.offline_notice.went_online.connect(self._went_online)
         self.settings.attach_servers(self.servers)
         self.online = self.settings.online_page
         self._close_after_radio = False
@@ -262,6 +263,7 @@ class MainWindow(QMainWindow):
         if sys.platform == "win32":
             QTimer.singleShot(600, self.setup.offer_move)
         update_result = self.show_update_result()
+        self.cleanup_update_downloads()
         self._update_check_due = not paths.in_checkout() and not update_result
         if ask_online:   # the update check waits for the answer
             QTimer.singleShot(0, self.ask_online_features)
@@ -283,6 +285,16 @@ class MainWindow(QMainWindow):
         self.settings.flush()
         self.about.updates.automatic.setChecked(bool(self.cfg.d["check_updates"]))
         self._start_update_check()
+
+    def cleanup_update_downloads(self):
+        """Delete the Windows Setup of an update that is now installed, and older ones (#865). Runs at
+        start and again at exit: the installer starts the new launcher while Setup is still open, and
+        Windows does not let an open file be deleted."""
+        from .. import updater
+        try:
+            updater.cleanup_downloads()
+        except Exception as exc:   # tidying up never stops the launcher
+            paths.log_error("update download cleanup", exc)
 
     def show_update_result(self):
         from .. import linux_update
@@ -427,6 +439,13 @@ class MainWindow(QMainWindow):
         self.settings.sync_server()
         self.settings.flush()
 
+    def _went_online(self):
+        """Play's "Go online" banner (Offline because Online features was off): saved and shown on
+        Online > Online and Servers."""
+        self.servers.fill()
+        self._server_chosen()
+        self.play.show_message("Online features are on again: Play now uses the Public server.")
+
     def _vulkan_result(self, devices):
         if devices and self.cfg.detect_vulkan(devices):
             try:
@@ -549,6 +568,7 @@ class MainWindow(QMainWindow):
             return
         if not self.about.updates.restarting:
             self.settings.flush()
+        self.cleanup_update_downloads()
         super().closeEvent(e)
 
     def _gallery_idle(self):
@@ -643,7 +663,7 @@ class MainWindow(QMainWindow):
                     pass
         self.start_game(True)
 
-    def start_game(self, vr=None):
+    def start_game(self, vr=None, stale_ok=False):
         if self.radio.busy():
             self.play.show_message("Wait for the radio build to finish before starting the game.", True)
             return
@@ -667,6 +687,14 @@ class MainWindow(QMainWindow):
         if not ok:
             self.play.show_message(msg, True)
             return
+        if not stale_ok and game.outside_build(self.cfg) is None:
+            old = builder.stale_build(self.cfg.data_home(), self.cfg["tu_package"])
+            if old:
+                choice = self._stale_build_choice(old)
+                if choice == "build":
+                    self.show_page(1)
+                if choice != "play":
+                    return
         self.settings.flush()
         preparation = (self.cfg.data_home(), install.dir, self.cfg.settings.get("fh1_upscaler"))
         if (dlss.enabled(self.cfg) or dlss.menu_runtime_enabled(self.cfg)) and self._dlss_prepared != preparation:
@@ -680,6 +708,21 @@ class MainWindow(QMainWindow):
             self._start_failed(e)
             return
         self.saves.before_launch(plan, lambda: self._start_plan(plan))
+
+    def _stale_build_choice(self, detail):
+        """Play with a game built by an older launcher: 'build' (go to Setup), 'play' or '' (closed)."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("The game needs a rebuild")
+        box.setText("The game was built with an older version, and needs a rebuild.")
+        box.setInformativeText(detail + "\n\nPress Build now to go to Setup > Build. Playing the old build can "
+                               "crash, especially on content you imported with this launcher (FM4 tracks and cars).")
+        build = box.addButton("Build now", QMessageBox.AcceptRole)
+        anyway = box.addButton("Play anyway", QMessageBox.DestructiveRole)
+        box.setDefaultButton(build)
+        box.exec()
+        clicked = box.clickedButton()
+        return "build" if clicked is build else "play" if clicked is anyway else ""
 
     def _start_failed(self, error):
         if str(error) != self._last_start_error:
@@ -771,13 +814,13 @@ class MainWindow(QMainWindow):
         self.status(message, not ok)
         if ok:
             self._dlss_prepared = self._dlss_preparing
-            self.start_game()
+            self.start_game(stale_ok=True)
         else:
             if not dlss.enabled(self.cfg) and dlss.menu_runtime_enabled(self.cfg):
                 # DLSS is optional in a native session. A failed download must
                 # not prevent playing offline with native rendering.
                 self._dlss_prepared = self._dlss_preparing
-                self.start_game()
+                self.start_game(stale_ok=True)
                 self.play.show_message(f"Native rendering is available. Could not set up NVIDIA DLSS: {message}",
                                        True, keep=True)
             else:
@@ -916,12 +959,13 @@ def run(argv):
     cleanenv.restore_process_environment()   # programs Qt starts (xdg-open) must not inherit _internal
     from PySide6.QtCore import Qt as _Qt
     QApplication.setHighDpiScaleFactorRoundingPolicy(_Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    # Qt WebEngine (the website sign-in window, ui/web_view.py) is imported only when that window
+    # opens, which Qt allows only with shared OpenGL contexts, set before the QApplication.
+    QApplication.setAttribute(_Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication([sys.argv[0]] + argv)
+    browser.install()   # links Qt opens itself take the same clean way (#815)
     app.setApplicationName("forza-reimagined-launcher")
     app.setDesktopFileName(paths.FLATPAK_ID or "forza-reimagined")
-    # Qt file dialogs participate in controller navigation. In Flatpak they also keep
-    # the real paths needed for a Games on Demand package and its adjacent .data folder.
-    app.setAttribute(_Qt.ApplicationAttribute.AA_DontUseNativeDialogs)
     theme.load_fonts()
     theme.apply_palette(app)
     app.setStyleSheet(theme.stylesheet())
@@ -938,7 +982,12 @@ def run(argv):
             pass
     sys.excepthook = report
     threading.excepthook = lambda a: report(a.exc_type, a.exc_value, a.exc_traceback)
-    win = MainWindow(Config())
+    cfg = Config()
+    # Qt file dialogs participate in controller navigation. In Flatpak they also keep
+    # the real paths needed for a Games on Demand package and its adjacent .data folder.
+    # The system's open only where the player asked for them (Settings > Advanced, #884).
+    file_dialogs.apply(cfg)
+    win = MainWindow(cfg)
     from .gamepad import Navigation
     navigation = Navigation(win)
     app.aboutToQuit.connect(navigation.close)

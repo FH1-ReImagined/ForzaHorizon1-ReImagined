@@ -10,7 +10,8 @@ chosen circuit and keeps the result in the data folder:
 
   <data>/fm4-tracks/<track>/            one imported circuit
       media/tracks/<track>/...          the converted track (bin.zip, ribbons, collision,
-                                        fm4_stream_blocks.txt): loose files of the game
+                                        fm4_stream_blocks.txt): loose files of the game,
+                                        with its road network (<track>.nav, tools/fm4_routes.py)
       media/audio/tracks/<Track>/...    the circuit's ambience sound banks (Colorado's)
       media/zipmanifest.xml             FH1's archive list with the track's bin.zip in it
       stx/<track>_stx_*.bin             FM4's static texture pack numbers (FORZA_FM4_STX)
@@ -19,8 +20,8 @@ chosen circuit and keeps the result in the data folder:
       track.json                        what was imported: name, size, start position
   <data>/fm4-tracks/laps/<track>.jsonl  the laps the game timed there (kept when it is removed),
       <track>.ghost.txt                 and the best lap's trace, time attack's ghost
-  <data>/mods/.fm4-track-<track>/       its database (free roam loads the circuit) and game
-                                        modes, a mod the Mods page does not list
+  <data>/mods/.fm4-track-<track>/       its database (free roam loads the circuit), game modes
+                                        and race route, a mod the Mods page does not list
 
 A start on a circuit passes --fm4_track_dir=<data>/fm4-tracks/<track>: the game mounts the
 folder at game:\\media\\tracks\\<track> (with its sound banks and zip manifest) and gives the
@@ -31,6 +32,7 @@ and the start is offline: other players are in Colorado. The game folder is neve
 Nothing is downloaded and nothing leaves this PC.
 """
 import json
+import math
 import os
 import re
 import shutil
@@ -40,10 +42,12 @@ import sys
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from . import cleanenv, mods, paths
 from . import fm4cars
+from .config import _atomic_write
 from .fetch import Cancelled
 from .fm4cars import Fm4Error
 
@@ -73,11 +77,15 @@ NOT_CIRCUITS = re.compile(r"(?i)^(homespace\d*|ui.*)$")  # FM4's garage sets and
 
 EXPERIMENTAL = ("Experimental. What works: free driving on the circuit, with its buildings, stands "
                 "and collision, and timed laps (lap, sectors and best lap on the game's HUD, kept "
-                "per circuit), your car's shadow. Not yet: events and races, the circuit's own "
-                "shadows, AI cars and traffic, the map and GPS. Suzuka is the most tested circuit. "
+                "per circuit), your car's shadow, the circuit's road on the minimap. Not yet: events "
+                "and races, a choice of car (you drive the car you last used in Colorado), the "
+                "circuit's own shadows, AI cars and traffic, the map screen and GPS. "
+                "Suzuka is the most tested circuit. "
                 "A start on a circuit plays offline, and your save is backed up first.")
 EXPERIMENTAL_SHORT = ("Experimental: free driving and timed laps on the circuit (no events "
-                      "yet). It plays offline, and your save is backed up first.")
+                      "yet). You drive the car you last used in Colorado, so choose it there "
+                      "first: there is no car choice on a circuit yet. It plays offline, and "
+                      "your save is backed up first.")
 
 # Disc 1's files the converter reads besides the circuits' folders.
 DISC1_COMMON = ("default.xex", "Media/db", "Media/physics", "Media/AI/Tracks")
@@ -379,6 +387,40 @@ def spawn_of(disc_root: Path, folder: str, ribbon: int):
     return f"{x:.1f},{y:.1f},{z:.1f},{fx:.3f},{fz:.3f}"
 
 
+def _ensure_festival_node(track_dir: Path, spawn):
+    """FH1's free-roam startup dereferences this Colorado node on imported circuits too."""
+    # The converter maps the free-roam layout to Ribbon_00, even when it started as Ribbon_01.
+    ribbon = fm4cars._find_ci(track_dir, "Ribbon_00") or track_dir / "Ribbon_00"
+    path = fm4cars._find_ci(ribbon, "gameobjs.xml") or ribbon / "gameobjs.xml"
+    try:
+        root = ET.parse(path, parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))).getroot()
+    except FileNotFoundError:
+        root = ET.Element("GameObjs")
+    except ET.ParseError as exc:
+        raise Fm4TrackError("Could not read the circuit's GameObjs.xml. Import the circuit again.") from exc
+    if root.tag != "GameObjs":
+        raise Fm4TrackError("Could not read the circuit's GameObjs.xml. Import the circuit again.")
+    node_id = "FESTIVAL_SECOND_NODE"
+    if any(obj.get("GameplayID") == node_id for obj in root):
+        return
+    try:
+        x, y, z, fx, fz = map(float, (spawn or "").split(","))
+        if not all(map(math.isfinite, (x, y, z, fx, fz))):
+            raise ValueError
+    except ValueError as exc:
+        raise Fm4TrackError("The circuit has no valid grid position. Import it again from FM4 Disc 1.") from exc
+    length = math.hypot(fx, fz)
+    fx, fz = (fx / length, fz / length) if length else (0, 1)
+    last = max((int(obj.tag[3:]) for obj in root
+                if isinstance(obj.tag, str) and re.fullmatch(r"Obj[0-9]+", obj.tag)), default=-1)
+    node = ET.SubElement(root, f"Obj{last + 1}", GameplayID=node_id)
+    ET.SubElement(node, "Pos", x=str(x), y=str(y), z=str(z))
+    orientation = ET.SubElement(node, "Orientation")
+    for axis, vector in (("XAxis", (fz, 0, -fx)), ("YAxis", (0, 1, 0)), ("ZAxis", (fx, 0, fz))):
+        ET.SubElement(orientation, axis, dict(zip("xyz", (f"{v:.6f}" for v in vector))))
+    _atomic_write(path, ET.tostring(root, encoding="unicode", xml_declaration=True) + "\n")
+
+
 def lap_line(disc_root: Path, folder: str, ribbon: int, name: str):
     """lap.txt for the game's lap timer (tools/fm4_timing.py: FM4's AI line, its sectors and
     length), or None when the disc has no AI line for the circuit."""
@@ -530,8 +572,11 @@ def _build_one(cfg, disc_root: Path, folder, game: Path, update: Path, work: Pat
     env = _tool_env({"FM4_DISC": str(disc_root)})
     say = lambda line: step(0, line[:120])
     step(0, "reading the circuit")
+    # FM4's AI lines: the circuit's road network and race route (tools/fm4_routes.py)
+    ai = fm4cars._find_ci(disc_root, "Media", "AI", "Tracks")
     runner(tool_command("fm4_track_mod.py", track_src, update / "media.zip", mod, "--fm4-db", db or "",
-                        "--free-roam", FREE_ROAM_TRACK, "--fh1-disc", game, "--loose", loose),
+                        "--free-roam", FREE_ROAM_TRACK, "--fh1-disc", game, "--loose", loose,
+                        *(("--fm4-ai", ai) if ai else ())),
            env, say, cancelled)
     step(1, "converting the layout, zones and collision")
     runner(tool_command("fm4_pvs.py", "convert", mod, game, out), env, say, cancelled)
@@ -558,9 +603,11 @@ def _build_one(cfg, disc_root: Path, folder, game: Path, update: Path, work: Pat
         shutil.copyfile(f, staged / "stx" / f.name)
     if not (staged / "stx" / f"{key}_stx_numbers.bin").is_file():
         raise Fm4TrackError("The converter wrote no static texture numbers.")
-    # the database and game modes: a mod of their own (the cars' kind of files)
+    # the database, game modes, race route and map profiles: a mod of their own (the cars' kind
+    # of files; the game reads a route from its aiopenworld archive, which a mod's files are
+    # laid over, and the map profiles are FH1's own with the roads in their driven colour)
     db_mod = work / "dbmod"
-    for part in ("db", "gamemodes"):
+    for part in ("db", "gamemodes", "aiopenworld", "ui"):
         if (mod / "media" / part).is_dir():
             shutil.copytree(mod / "media" / part, db_mod / "media" / part)
     if not (db_mod / "media" / "db" / "gamedb.slt").is_file():
@@ -569,8 +616,10 @@ def _build_one(cfg, disc_root: Path, folder, game: Path, update: Path, work: Pat
                                      'description = "Made by Import FM4 tracks from your own FM4 disc. Never share it."\n',
                                      encoding="utf-8")
     ribbon = free_roam_ribbon(track_src)
+    spawn = spawn_of(disc_root, folder, ribbon)
+    _ensure_festival_node(dest, spawn)
     info = {"format": FORMAT, "key": key, "folder": folder, "name": name, "ribbon": ribbon,
-            "spawn": spawn_of(disc_root, folder, ribbon), "imported": time.strftime("%Y-%m-%d %H:%M"),
+            "spawn": spawn, "imported": time.strftime("%Y-%m-%d %H:%M"),
             "size": _tree_size(staged) + _tree_size(db_mod)}
     (staged / MARKER).write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
     if info["spawn"]:
@@ -686,6 +735,33 @@ def _clear_dir(p: Path):
             shutil.rmtree(p, ignore_errors=True)
 
 
+def _ensure_map_profiles(cfg, key):
+    """A circuit imported before the import wrote them gets FH1's two map profiles with the
+    roads in their driven colour (tools/fm4_routes.py) in its mod, at its next start: the
+    minimap's grey for a road not driven yet is lost on a circuit's tarmac. Never an error:
+    without them the circuit starts as it did."""
+    ui = mods.mods_dir(cfg) / mod_folder(key) / "media" / "ui"
+    try:
+        if ui.is_dir() or not ui.parent.is_dir():
+            return
+        paths.ensure_tools_importable()
+        import fm4_routes
+        src = fm4cars._find_ci(Path(cfg.game_files()), "media", "ui")
+        files = fm4_routes.map_profiles(str(src)) if src else {}
+        if not files:
+            return
+        # all of them or none: written beside, then moved in as the folder
+        stage = Path(tempfile.mkdtemp(prefix=".ui-", dir=ui.parent))
+        try:
+            for rel, data in files.items():
+                (stage / Path(rel).name).write_bytes(data)
+            stage.rename(ui)
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+    except Exception:  # the profiles are a help, never a reason not to start
+        pass
+
+
 def configure(cfg, env: dict, args: list, unset: list, notes: list, write=True):
     """A start on the chosen circuit: the game mounts its folder (--fm4_track_dir, which also gives
     the converted track's switches their defaults; a FORZA_* variable in the extra environment
@@ -698,8 +774,18 @@ def configure(cfg, env: dict, args: list, unset: list, notes: list, write=True):
     if info is None:
         return None
     folder = Path(info["path"])
-    if write and info.get("spawn") and not (folder / SPAWN_FILE).is_file():
-        (folder / SPAWN_FILE).write_text(info["spawn"] + "\n", encoding="utf-8")
+    if write:
+        spawn_file = folder / SPAWN_FILE
+        try:
+            with spawn_file.open(encoding="utf-8") as f:
+                saved_spawn = f.readline().strip()
+        except FileNotFoundError:
+            saved_spawn = ""
+        spawn = saved_spawn or info.get("spawn")
+        _ensure_festival_node(folder / "media" / "tracks" / key, spawn)
+        if not saved_spawn and spawn:
+            _atomic_write(spawn_file, spawn + "\n")
+        _ensure_map_profiles(cfg, key)
     extra = mods_for(cfg, key, write)
     for i, a in enumerate(args):
         if a.startswith("--forza_mods="):

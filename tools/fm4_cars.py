@@ -23,6 +23,8 @@ Usage:
   fm4_cars.py list    --fm4 FM4_DISC1 [--fm4-content DIR] [--fm4-dlc DIR] --fh1 GAME [--update TU]
   fm4_cars.py convert --fm4 FM4_DISC1 [--fm4-content DIR] [--fm4-dlc DIR] --fh1 GAME [--update TU]
                       [--dlc DIR] --out MOD_DIR (--cars A,B,... | --all)
+  fm4_cars.py check   --fh1 GAME [--update TU] --out MOD_DIR [--package PACKAGE_DIR]
+                      (what an installed import lacks that the game reads for its cars)
 
 FM4_DISC1 is the unpacked disc 1 (the folder with default.xex and Media); --fm4-content is a
 folder holding the unpacked disc 2 car packs (each with Media/DLCZips/*_pri_65.zip); --fm4-dlc
@@ -39,6 +41,7 @@ import os
 import re
 import sqlite3
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -157,6 +160,7 @@ class PackWriter:
         self.f = None
         self.names = set()
         self.zips = []
+        self.loose = set()
 
     def _open(self):
         self.index += 1
@@ -190,6 +194,25 @@ class PackWriter:
         self.central.append(struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 10, 10, 0, method, 0, 0x21,
                                         crc, len(payload), size, len(name), 8, 0, 0, 0, 0, offset)
                             + name + struct.pack("<HHI", 0x1123, 4, data_at))
+
+    def add_loose(self, rel, src):
+        """A file the game reads only as a file, an engine sound bank (rel: "Media/audio/cars/
+        Engines/Soundbanks/LOD1/x.fsb"): copied from src into the folder of the current zip's
+        name, where FM4's and FH1's DLC packs keep theirs (BANKS_DIR, #776). Once per name."""
+        if rel.lower() in self.loose:
+            return False
+        if not self.zips:
+            self._open()
+        dest = os.path.join(self.folder, self.zips[-1][:-len(".zip")], *rel.split("/"))
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(src, "rb") as f, open(dest, "wb") as g:
+            while True:
+                chunk = f.read(1 << 20)
+                if not chunk:
+                    break
+                g.write(chunk)
+        self.loose.add(rel.lower())
+        return True
 
     def close(self):
         if self.f is None:
@@ -240,12 +263,16 @@ def zip_member(path, name):
     return None
 
 
-def logo_members(path):
-    """Lowercase name -> Member of the make logos (UI4/Logos/<size>/L_MAN_*.xds) in a UI
-    textures zip."""
+def logo_members(path, prefix=""):
+    """Lowercase name ("ui4/logos/<size>/l_man_<make>_logo.xds") -> Member of the make logos in a
+    UI textures zip, or in a pack's zip under prefix ("media/ui/textures/")."""
     z = ZIPS.get(path)
-    return {i.filename.lower(): Member(z, path, i) for i in z.infolist()
-            if re.match(r"(?i)ui4/logos/[^/]+/l_man_[^/]+\.xds$", i.filename)}
+    out = {}
+    for i in z.infolist():
+        m = re.match(r"(?i)%s(ui4/logos/[^/]+/l_man_[^/]+\.xds)$" % re.escape(prefix), i.filename)
+        if m:
+            out[m.group(1).lower()] = Member(z, path, i)
+    return out
 
 
 # A pack's car zip: Disc 2's are 0001_pri_65.zip..., a DLC pack's its offer (27_pri_65.zip) or a
@@ -256,6 +283,41 @@ PACK_CMT = re.compile(r"(?i)carmodeltuning_pri_\d+\.zip$")  # mounted at media/a
 PATCH = re.compile(r"(?i)^media/db/patch/(\d+)_merge\.slt$")
 PACK_AUDIO = {"cmt": "media/audio/cars/carmodeltuning/", "et": "media/audio/cars/engines/enginetuning/",
               "ht": "media/audio/cars/engines/harmonictuning/"}
+# Engine sound banks (.fsb). The game reads a bank as a file, never from a zip: the disc's are loose
+# files in this folder, and a DLC pack's are loose files in the folder of one of its zips' names
+# (Media/DLCZips/<zip name>/Media/audio/cars/Engines/Soundbanks/LOD1/...), which the game looks in
+# when that folder exists. A harmonic tuning file names its bank (<Soundbank name="...">); a bank
+# no file has stops the game with its disc read error (#776).
+BANKS_DIR = ("Media", "audio", "cars", "Engines", "Soundbanks")
+# Named by FH1's own NA_*_HT.xml placeholder tunings (24 of its cars, the Prius and the Leaf
+# among them), with no file in FH1 or FM4: the game never loads it.
+PLACEHOLDER_BANKS = {"na.fsb"}
+_BANK = re.compile(rb'<Soundbank\s+name="([^"]+)"')
+
+
+def bank_names(data):
+    """The sound banks a harmonic tuning file (bytes) names, with ".fsb" added where it has none
+    (FH1's 6N1_NSX_EngAmb_HT.xml names its bank without it)."""
+    out = []
+    for m in _BANK.findall(data):
+        name = m.decode("latin-1").strip()
+        out.append(name if "." in name else name + ".fsb")
+    return out
+
+
+def loose_banks(folder):
+    """{lower file name: (path, path under the Soundbanks folder)}: the .fsb files under folder
+    (a Soundbanks folder: LOD1/, Burbles/), or {} when there is none."""
+    out = {}
+    if not folder or not os.path.isdir(folder):
+        return out
+    for root, dirs, files in os.walk(folder):
+        dirs.sort()
+        for f in sorted(files):
+            if f.lower().endswith(".fsb"):
+                path = os.path.join(root, f)
+                out.setdefault(f.lower(), (path, os.path.relpath(path, folder).replace(os.sep, "/")))
+    return out
 
 
 def pack_folders(root):
@@ -541,10 +603,27 @@ class FM4:
                                 self._audio["cmt"][i.filename.lower()] = (path, i)
         return self._audio
 
+    def banks(self):
+        """{lower file name: (path, path under Soundbanks)}: FM4's engine sound banks, disc 1's
+        and those the packs hold loose next to their zips (BANKS_DIR), later packs over earlier
+        ones (#776)."""
+        if getattr(self, "_banks", None) is None:
+            self._banks = loose_banks(find_ci(self.media, *BANKS_DIR[1:]))
+            for dz in self.pack_dirs:
+                for d in sorted(os.listdir(dz)):
+                    if os.path.isdir(os.path.join(dz, d)):
+                        self._banks.update(loose_banks(find_ci(os.path.join(dz, d), *BANKS_DIR)))
+        return self._banks
+
     def logos(self):
-        """Lowercase member name -> Member: the make logos in UI/Textures.zip (UI4/Logos/...)."""
+        """Lowercase name (ui4/logos/...) -> Member: the make logos in disc 1's UI/Textures.zip,
+        and the packs' own (media/UI/Textures/UI4/Logos/...), later packs over earlier ones: the
+        DLC makes' logos (MG, Porsche, smart, Triumph, Lincoln) ship only in their packs (#772)."""
         z = find_ci(self.media, "UI", "Textures.zip")
-        return logo_members(z) if z else {}
+        out = logo_members(z) if z else {}
+        for path, _ in self.packs:
+            out.update(logo_members(path, "media/ui/textures/"))
+        return out
 
     def languages(self):
         st = find_ci(self.media, "StringTables")
@@ -794,6 +873,182 @@ _GCV = re.compile(rb"(<GlobalCarVolume\b.*?</GlobalCarVolume>)", re.S)
 _CURVE_Y = re.compile(rb'(\by[0-9]+=")([0-9.eE+-]+)(")')
 
 
+_TUNING_NAME = re.compile(r"(?i)^(\d*)([a-z]*)\d*_(.*)_([a-z]+)_HT\.xml$")
+
+
+def similar_tunings(name, candidates):
+    """candidates (harmonic tuning file names), the most like name first: those of the same part
+    (Exh, Int, EngAmb), then the same kind of engine (the first letter after the cylinder count:
+    N, T, S, R for rotary...), the same count, the same letters, the longest common start, the
+    shortest. 5T1_A200_1478_Exh_HT.xml: 5T1_A200_Exh_HT.xml first."""
+    m = _TUNING_NAME.match(name)
+    count, letters, _, part = m.groups() if m else ("", "", "", "")
+    low = name.lower()
+
+    def key(c):
+        n = _TUNING_NAME.match(c)
+        cc, cl, _, cp = n.groups() if n else ("", "", "", "")
+        common = len(os.path.commonprefix([low, c.lower()]))
+        return (cp.lower() != part.lower(), cl[:1].lower() != letters[:1].lower(), cc != count,
+                cl.lower() != letters.lower(), -common, len(c), c.lower())
+    return sorted((c for c in candidates if c.lower() != low), key=key)
+
+
+def _read_file(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def sound_fallbacks(fh1_media, package, mod=None):
+    """An import made before #776 left out the engine sound banks FH1 lacks (of a few FM4 DLC
+    cars: the 1986 Audi Sport quattro S1, the 1985 RX-7, the 787B), and the game stopped with its
+    disc read error where it needed one, at every start once such a car was the current one.
+    Without FM4's files at hand, each harmonic tuning file of the import (package: its folder;
+    mod: the mod's folder, whose copies the game reads first) whose bank FH1, the package and the
+    mod all lack gets FH1's most similar one (similar_tunings) whose banks FH1 has:
+    {its name: (FH1's file name, FH1's data)}. None when FH1's banks are not found (fh1_media:
+    FH1's media folder)."""
+    fh_banks = set(loose_banks(find_ci(fh1_media, *BANKS_DIR[1:])))
+    if not fh_banks:
+        return None
+    have, hts = set(), {}
+    dz = find_ci(package, "Media", "DLCZips") if package else None
+    try:
+        for f in sorted(os.listdir(dz)) if dz else []:
+            p = os.path.join(dz, f)
+            if os.path.isdir(p):
+                have |= set(loose_banks(find_ci(p, *BANKS_DIR)))
+            elif f.lower().endswith(".zip"):
+                z = ZIPS.get(p)
+                for i in z.infolist():
+                    low = i.filename.lower()
+                    if low.startswith(PACK_AUDIO["ht"]) and low.endswith(".xml") and "/" not in low[len(PACK_AUDIO["ht"]):]:
+                        hts[low[len(PACK_AUDIO["ht"]):]] = (i.filename[len(PACK_AUDIO["ht"]):], Member(z, p, i).read)
+        ht_dir = find_ci(mod, "media", "audio", "cars", "engines", "harmonictuning") if mod else None
+        for f in sorted(os.listdir(ht_dir)) if ht_dir else []:
+            path = os.path.join(ht_dir, f)
+            hts[f.lower()] = (f, lambda path=path: _read_file(path))
+        if mod:
+            have |= set(loose_banks(find_ci(mod, *BANKS_DIR)))
+        ok = fh_banks | have | PLACEHOLDER_BANKS
+        fh_zip = find_ci(fh1_media, "audio", "cars", "Engines", "HarmonicTuning.zip")
+        fh_ht = {}
+        if fh_zip:
+            z = ZIPS.get(fh_zip)
+            fh_ht = {i.filename: Member(z, fh_zip, i) for i in z.infolist() if not i.is_dir()}
+        lower_fh = {n.lower() for n in fh_ht}
+        out = {}
+        for low, (name, read) in sorted(hts.items()):
+            if low in lower_fh:
+                continue  # FH1's own copy is the one the game reads
+            if all(b.lower() in ok for b in bank_names(read())):
+                continue
+            for cand in similar_tunings(name, fh_ht):
+                data = fh_ht[cand].read()
+                banks = bank_names(data)
+                if banks and all(b.lower() in fh_banks for b in banks):  # a real bank, no placeholder
+                    out[name] = (cand, data)
+                    break
+        return out
+    finally:
+        ZIPS.close(*(r for r in (package, fh1_media) if r))
+
+
+def check_import(fh1, mod, package=None):
+    """What an installed import lacks that the game reads for one of its cars (#776): for every
+    car of the mod's database that FH1's database lacks, its model, its CarModelTuning, its
+    engines' rows and EngineTuning, the harmonic tuning those name and the sound banks that
+    names, each looked up where the game reads it (the mod first, then FH1's title update and
+    disc, then the package's zips; a bank only as a loose file: FH1's disc or the package's
+    folders). fh1: an FH1; mod, package: the folders. [(car, problem)], [] when complete."""
+    mod_files = {}
+    for root, _, files in os.walk(os.path.join(mod, "media")):
+        for f in files:
+            path = os.path.join(root, f)
+            mod_files[os.path.relpath(path, mod).replace(os.sep, "/").lower()] = lambda p=path: _read_file(p)
+    pack_files, banks = {}, set(loose_banks(find_ci(fh1.media, *BANKS_DIR[1:]))) | PLACEHOLDER_BANKS
+    dz = find_ci(package, "Media", "DLCZips") if package else None
+    for f in sorted(os.listdir(dz)) if dz else []:
+        p = os.path.join(dz, f)
+        if os.path.isdir(p):
+            banks |= set(loose_banks(find_ci(p, *BANKS_DIR)))
+        elif f.lower().endswith(".zip"):
+            z = ZIPS.get(p)
+            for i in z.infolist():
+                pack_files.setdefault(i.filename.lower(), Member(z, p, i).read)
+    fh_files = {}
+    for kind, rel in AUDIO_ZIPS.items():
+        z = find_ci(fh1.media, *rel.split("/"))
+        if z:
+            for i in ZIPS.get(z).infolist():
+                fh_files["media/%s/%s" % (rel[:-4].lower(), i.filename.lower())] = Member(ZIPS.get(z), z, i).read
+    if fh1.update:
+        z = ZIPS.get(fh1.update)
+        for i in z.infolist():
+            fh_files["media/" + i.filename.lower()] = Member(z, fh1.update, i).read
+
+    def find(rel):
+        rel = rel.lower()
+        return mod_files.get(rel) or fh_files.get(rel) or pack_files.get(rel)
+    db = sqlite3.connect("file:%s?mode=ro" % find_ci(mod, "media", "db", "gamedb.slt"), uri=True)
+    fh1db = fh1.db()
+    problems, done_ht = [], {}
+    try:
+        have = {r[0] for r in fh1db.execute("select Id from Data_Car")}
+        has_motors = bool(db.execute("select 1 from sqlite_master where name='List_UpgradeMotor'").fetchone()
+                          and db.execute("select 1 from sqlite_master where name='Data_Motor'").fetchone())
+        for cid, name in db.execute("select Id, MediaName from Data_Car order by Id"):
+            if cid in have:
+                continue
+            car = "%s (%d)" % (name, cid)
+            if not find("media/cars/%s/%s.carbin" % (name, name)):
+                problems.append((car, "no model media/cars/%s/%s.carbin" % (name, name)))
+            if not find(PACK_AUDIO["cmt"] + name + "_CMT.xml"):
+                problems.append((car, "no CarModelTuning %s_CMT.xml" % name))
+            engines = [r[0] for r in db.execute(
+                "select e.MediaName from List_UpgradeEngine u left join Data_Engine e on "
+                "e.EngineID=u.EngineID where u.Ordinal=?", (cid,))]
+            if not engines and has_motors:  # an electric car (the Tesla): its motor's tuning
+                engines = [r[0] for r in db.execute(
+                    "select m.MediaName from List_UpgradeMotor u left join Data_Motor m on "
+                    "m.MotorID=u.MotorID where u.Ordinal=?", (cid,))]
+            if not engines:
+                problems.append((car, "no engine or motor rows (List_UpgradeEngine, List_UpgradeMotor)"))
+            for engine in engines:
+                if engine is None:
+                    problems.append((car, "an engine or motor row names one its table lacks"))
+                    continue
+                read = find(PACK_AUDIO["et"] + engine + "_ET.xml")
+                if not read:
+                    problems.append((car, "no EngineTuning %s_ET.xml" % engine))
+                    continue
+                for ht in sorted(set(re.findall(r'"([^"]+_HT\.xml)"', read().decode("latin-1")))):
+                    if ht.lower() not in done_ht:
+                        hread = find(PACK_AUDIO["ht"] + ht)
+                        done_ht[ht.lower()] = (["no harmonic tuning %s" % ht] if not hread else
+                                               ["%s names the sound bank %s, which no file has" % (ht, b)
+                                                for b in bank_names(hread()) if b.lower() not in banks])
+                    problems += [(car, p) for p in done_ht[ht.lower()]]
+    finally:
+        db.close()
+        fh1db.close()
+        ZIPS.close(*(r for r in (package,) if r))
+    return problems
+
+
+# A traffic car's cut-down EngineTuning: its live (uncommented) exhaust, intake or engine ambient
+# slot names a Traffic_*_HT.xml (a few low loops only) or an NA_*_HT.xml (the NA.fsb placeholder).
+# FH1 keeps such a copy for some FM4 cars it cut as traffic cars (the 2006 Focus ST, the 2011 A4,
+# Spark and Volt, the 2009 xD), their real slots commented out or gone (#840).
+_COMMENT = re.compile(rb"<!--.*?-->", re.S)
+_TRAFFIC_SLOT = re.compile(rb'(?i)"(?:Traffic|NA)_(?:[^"]*_)?(?:Exh|Int|EngAmb)_HT\.xml"')
+
+
+def traffic_tuning(data):
+    """True when an EngineTuning file (bytes) is a traffic car's placeholder (_TRAFFIC_SLOT)."""
+    return bool(_TRAFFIC_SLOT.search(_COMMENT.sub(b"", data)))
+
+
 def louder_engine(data, gain=ENGINE_GAIN):
     """An EngineTuning file (bytes) with its GlobalCarVolume curve's y values times gain (at
     most ENGINE_VOLUME_MAX); everything else is left as it is."""
@@ -930,25 +1185,53 @@ def _make_key(text):
     return re.sub(r"[^0-9a-z]", "", (text or "").casefold())
 
 
+def _unrelated(a, b):
+    """Two make names' keys (_make_key) for two makes: both known, and neither equal to the other
+    nor its start (FM4's "GMC Truck" is FH1's "GMC")."""
+    return bool(a and b) and not (a == b or a.startswith(b) or b.startswith(a))
+
+
+def _make_keys(db, names):
+    """{make id: _make_key of its English name} of a game's List_CarMake."""
+    return {mid: _make_key(names.text(name))
+            for mid, name in db.execute("select ID, DisplayName from List_CarMake order by ID")}
+
+
 def make_merges(fm4db, fh1db, fm4_names, fh1_names):
     """{FM4 make id: FH1 make id} for the FM4 makes FH1 has under another id: the same English
     name. FM4's Eagle (87, the Talon's) is FH1's Eagle (102, the Speedster's); as a make of its
-    own it was a second "Eagle" in the Autoshow (#710). fm4_names and fh1_names are the two
-    games' List_CarMake string tables."""
+    own it was a second "Eagle" in the Autoshow (#710). That goes too for an FM4 make whose id
+    FH1 uses for another make: FM4's Hennessey (102) is FH1's Hennessey (103), not FH1's 102,
+    Eagle (#772). fm4_names and fh1_names are the two games' List_CarMake string tables."""
+    fh_keys = _make_keys(fh1db, fh1_names)
     fh = {}
-    fh_ids = set()
-    for mid, name in fh1db.execute("select ID, DisplayName from List_CarMake order by ID"):
-        fh_ids.add(mid)
-        key = _make_key(fh1_names.text(name))
+    for mid, key in fh_keys.items():
         if key:
             fh.setdefault(key, mid)
     out = {}
-    for mid, name in fm4db.execute("select ID, DisplayName from List_CarMake order by ID"):
-        if mid in fh_ids:
-            continue
-        hit = fh.get(_make_key(fm4_names.text(name)))
-        if hit is not None:
+    for mid, key in _make_keys(fm4db, fm4_names).items():
+        if mid in fh_keys and not _unrelated(key, fh_keys[mid]):
+            continue  # FH1's own make under the same id
+        hit = fh.get(key)
+        if hit is not None and hit != mid:
             out[mid] = hit
+    return out
+
+
+def make_moves(fm4db, fh1db, fm4_names, fh1_names, merges):
+    """{FM4 make id: new id} for the FM4 makes whose id FH1 uses for another make, when FH1 has no
+    make of their name (make_merges takes those): FM4's Lincoln (105, the 1962 Continental's) is
+    FH1's Viper, and the Continental showed as a "Viper Continental" (#772). The new ids follow the
+    highest either game uses (FH1's DLC packs add none above its own)."""
+    fh_keys = _make_keys(fh1db, fh1_names)
+    fm4_keys = _make_keys(fm4db, fm4_names)
+    new = max(list(fh_keys) + list(fm4_keys) + [0]) + 1
+    out = {}
+    for mid, key in fm4_keys.items():
+        if mid in merges or mid not in fh_keys or not _unrelated(key, fh_keys[mid]):
+            continue
+        out[mid] = new
+        new += 1
     return out
 
 
@@ -964,13 +1247,18 @@ def engine_clash(fm4db, fh1db, engine_id):
 
 class Database:
     """Builds the DB patch: the selected cars' rows from FM4's database in FH1's tables.
-    merges: {FM4 make id: FH1 make id} (make_merges), the cars of those makes join FH1's."""
+    merges: {FM4 make id: FH1 make id} (make_merges), the cars of those makes join FH1's;
+    moves: {FM4 make id: new id} (make_moves), those makes and their cars take the new id."""
 
-    def __init__(self, fm4db, fh1db, merges=None):
+    def __init__(self, fm4db, fh1db, merges=None, moves=None):
         self.fm4, self.fh1 = fm4db, fh1db
         self.merges = dict(merges or {})
+        self.moves = dict(moves or {})
         # "_&N" references the rows take from FH1's own tables, not FM4's (strings() skips them)
         self.fh1_refs = set()
+        # the moved makes' names: FM4's own strings although FH1 has its make of the same id
+        # under the same key and IDS_ name (strings() adds them under a key of their own)
+        self.own_refs = set()
         self.fh1_tables = set(tables(fh1db))
         self.fm4_tables = set(tables(fm4db))
         self.rows = {}  # table -> {key tuple: dict row}
@@ -1044,13 +1332,22 @@ class Database:
                 if name and "MakeName" in r:
                     r["MakeName"] = name[0]
                     self.fh1_refs.add(name[0])
+            elif r.get("MakeID") in self.moves:
+                r["MakeID"] = self.moves[r["MakeID"]]
+                self.own_refs.add(r.get("MakeName"))
         # the stock wheels' rows: FH1's database has those of most FM4 cars, not of the DLC's
         # Porsche Expansion and some later packs (a car without its wheel row did not load)
         self._add("List_Wheels", self._select("List_Wheels", "ID", {
             r["StockWheelID"] for r in first.get("Data_Car", []) if r.get("StockWheelID") is not None}))
         makes = {r["MakeID"] for r in first.get("Data_Car", []) if r.get("MakeID") is not None}
         makes -= set(self.merges.values())  # FH1's own rows
-        self._add("List_CarMake", self._select("List_CarMake", "ID", makes))
+        back = {new: old for old, new in self.moves.items()}
+        make_rows = self._select("List_CarMake", "ID", {back.get(m, m) for m in makes})
+        for row in make_rows:
+            if row["ID"] in self.moves:
+                row["ID"] = self.moves[row["ID"]]
+                self.own_refs.update(row.get(c) for c in ("DisplayName", "Profile"))
+        self._add("List_CarMake", make_rows)
         all_rows = [r for rows in first.values() for r in rows] + level2
         for pat, table, col in REFS:
             keys = {v for r in all_rows for c, v in r.items() if pat.match(c) and v is not None}
@@ -1112,8 +1409,13 @@ def write_full_db(source_path, fh1db, rows, path):
 
 # ============================================================================= car files
 
-def model_points(data):
-    """Body vertex positions of an FH1 .carbin (for the collision hull)."""
+def model_points(data, per_axis=False):
+    """Body vertex positions of an FH1 .carbin for the collision hull, in physicsdefinition.bin's
+    space: the model's x and y, its z negated. Forward is +z there, as in MAXData.xml, while a
+    model's front is at -z (#931: of FH1's 176 cars, 174 have their own hull closer to one built
+    this way than to one built from the model's z). per_axis: each axis read on its own as a
+    share of the half extents, as before #931 (close to the positions, not them): the fallback
+    for a body whose hull will not come out clean (convert_car)."""
     import carbin_dump
     m = carbin_dump.parse(data)
     pts = []
@@ -1126,8 +1428,12 @@ def model_points(data):
         c, h = s["center"], s["bounds_max"]
         step = max(1, vb["count"] // 400)
         for i in range(0, vb["count"], step):
-            x, y, z = struct.unpack_from(">3h", data, vb["data_at"] + vb["stride"] * i)
-            pts.append((c[0] + x / 32767.0 * h[0], c[1] + y / 32767.0 * h[1], c[2] + z / 32767.0 * h[2]))
+            if per_axis:
+                x, y, z = struct.unpack_from(">3h", data, vb["data_at"] + vb["stride"] * i)
+                x, y, z = c[0] + x / 32767.0 * h[0], c[1] + y / 32767.0 * h[1], c[2] + z / 32767.0 * h[2]
+            else:
+                x, y, z = carbin_dump.vertex_position(data, s, i)
+            pts.append((x, y, -z))
     if len(pts) < 8:
         raise ConvertError("no body vertices for the collision hull")
     return pts
@@ -1222,7 +1528,6 @@ def car_lights(data, year):
         name = name.decode("latin-1") if isinstance(name, bytes) else name
         if not vb["count"] or not vb["has_data"] or LIGHT_SKIP_SECTION.search(name):
             continue
-        c, h = s["center"], s["bounds_max"]
         glass = re.match(r"(?i)glass[LR]([HT])L$", name)
         for me in s["meshes"]:
             mat = me["material"]
@@ -1239,8 +1544,7 @@ def car_lights(data, year):
             for i in set(struct.unpack_from(fmt, data, ib["data_at"])):
                 if i >= vb["count"]:
                     continue
-                x, y, z = struct.unpack_from(">3h", data, vb["data_at"] + vb["stride"] * i)
-                p = (c[0] + x / 32767.0 * h[0], c[1] + y / 32767.0 * h[1], c[2] + z / 32767.0 * h[2])
+                p = carbin_dump.vertex_position(data, s, i)
                 if (lamp == "head") == (p[2] < 0) and abs(p[0]) > 0.01:  # the model's front is -z
                     pts.setdefault((lamp, 1 if p[0] < 0 else 2), {}).setdefault(rank, []).append(p)
     kind = 3 if year < 2000 else 1 if year < 2010 else 2
@@ -1307,6 +1611,8 @@ class Converter:
     DLC-style package (.../4D5309C9/00000002/<name>) that gets the cars' files instead of the
     mod: the mod overlay holds at most 4 GB in all, and a full import is about 9 GB
     uncompressed (3 GB with FM4's textures kept compressed, as a pack's zips can)."""
+
+    mod_version = None  # mod.toml's version; the launcher sets its own (#853), else source_version()
 
     def __init__(self, fm4, fh1, out, package=None):
         self.fm4, self.fh1, self.out = fm4, fh1, out
@@ -1473,12 +1779,7 @@ class Converter:
             return {}
         return {i.filename.lower(): (z, i) for i in ZIPS.get(z).infolist()}
 
-    def audio(self, car_name, engine_names, report):
-        """The car's engine sound set-up. FH1 has every FM4 sound bank and harmonic tuning
-        file, and the car and engine tuning (CarModelTuning, EngineTuning) of most FM4 cars;
-        what it lacks is taken from FM4's copy (its audio/cars archives, and a DLC pack's own
-        tuning files for its cars). The EngineTuning of
-        an engine no FH1 car uses goes into the mod at FH1's level (louder_engine, #712)."""
+    def _audio_sources(self):
         if not hasattr(self, "_fh_audio"):
             self._fh_audio = {k: self._audio_zip_names(self.fh1.media, v) for k, v in AUDIO_ZIPS.items()}
             self._fm_audio = {k: self._audio_zip_names(self.fm4.media, v) for k, v in AUDIO_ZIPS.items()}
@@ -1490,6 +1791,9 @@ class Converter:
                         pre = v[:-4].lower() + "/"
                         if i.filename.lower().startswith(pre):
                             self._fh_audio[k][i.filename.lower()[len(pre):]] = (self.fh1.update, i)
+            # FH1's own banks: the loose files of its disc (an FH1 DLC's may not stay installed)
+            self._fh_banks = set(loose_banks(find_ci(self.fh1.media, *BANKS_DIR[1:])))
+            self._fm_banks = self.fm4.banks()
         if not hasattr(self, "_fh1_engines"):
             # Engines an FH1 car uses (its own, or one it can swap to): their tuning is FH1's
             # and stays as it is; so do those of FH1's DLC cars, which may not be in this database.
@@ -1497,46 +1801,102 @@ class Converter:
                 "select distinct e.MediaName from List_UpgradeEngine u join Data_Engine e "
                 "on e.EngineID=u.EngineID")} | {n.lower() for n in FH1_DLC_CARS}
             self._louder_done = set()
+
+    def audio_plan(self, car_name, engine_names):
+        """What the car's engine sound needs that FH1 lacks, as a list of (what, path, data or
+        source file, name for the report), checked before anything is written: FH1 has every
+        FM4 disc car's sound banks and harmonic tuning, and the car and engine tuning
+        (CarModelTuning, EngineTuning) of most FM4 cars; what it lacks is taken from FM4's copy
+        (its audio/cars archives, and a DLC pack's own tuning files and sound banks for its cars).
+        The EngineTuning of an engine no FH1 car uses goes into the mod at FH1's level
+        (louder_engine, #712): FH1's copy, else FM4's, and FM4's where FH1's is a traffic car's
+        placeholder and FM4's is not (traffic_tuning, #840). A tuning or sound bank that no file
+        given has raises ConvertError: the game stops with its disc read error where it misses
+        one (#776)."""
+        self._audio_sources()
         wanted = [("cmt", car_name + "_CMT.xml")] + [("et", e + "_ET.xml") for e in engine_names]
-        added = []
+        plan, hts = [], []
         for kind, fname in wanted:
             rel = "media/%s/%s" % (AUDIO_ZIPS[kind][:-4].lower(), fname)
             engine = fname[:-len("_ET.xml")].lower() if kind == "et" else None
+            fh_src = self._fh_audio[kind].get(fname.lower())
             if kind == "et" and engine not in self._fh1_engines:
                 # An engine only FM4's cars have: its tuning (FH1's copy, else FM4's) with
                 # FH1's level (ENGINE_GAIN), in the mod, which outranks every archive.
                 if engine in self._louder_done:
                     continue
-                src = self._fh_audio[kind].get(fname.lower()) or self._fm_audio[kind].get(fname.lower())
+                fm_src = self._fm_audio[kind].get(fname.lower())
+                src = fh_src or fm_src
                 if not src:
                     continue
                 data = Member(ZIPS.get(src[0]), src[0], src[1]).read()
-                self.write(rel, louder_engine(data))
-                self._louder_done.add(engine)
-                report["louder"] = report.get("louder", 0) + 1
-                if fname.lower() in self._fh_audio[kind]:
-                    continue
-            elif fname.lower() in self._fh_audio[kind]:
+                if fh_src and fm_src and traffic_tuning(data):
+                    # FH1's copy is a cut traffic car's (#840): FM4's own, unless it is one too
+                    # (the electric Volt's), with FM4's harmonic tuning, all of it FH1's too
+                    fm_data = Member(ZIPS.get(fm_src[0]), fm_src[0], fm_src[1]).read()
+                    if not traffic_tuning(fm_data):
+                        data, fh_src = fm_data, None
+                plan.append(("louder", rel, louder_engine(data), None if fh_src else fname))
+                if fh_src:
+                    continue  # FH1's tuning names FH1's harmonic tuning and banks
+            elif fh_src:
                 continue
             else:
                 src = self._fm_audio[kind].get(fname.lower())
                 if not src:
                     continue
                 data = Member(ZIPS.get(src[0]), src[0], src[1]).read()
-                self.put(rel, data)
-            added.append(fname)
+                plan.append(("put", rel, data, fname))
             if kind == "et":
-                for ht in sorted(set(re.findall(r'"([^"]+_HT\.xml)"', data.decode("latin-1")))):
-                    if ht.lower() in self._fh_audio["ht"]:
-                        continue
-                    hsrc = self._fm_audio["ht"].get(ht.lower())
-                    if hsrc:
-                        self.put("media/audio/cars/engines/harmonictuning/" + ht,
-                                   Member(ZIPS.get(hsrc[0]), hsrc[0], hsrc[1]).read())
-                        added.append(ht)
-                    report.setdefault("audio_missing", []).append(ht) if not hsrc else None
+                hts += [h for h in sorted(set(re.findall(r'"([^"]+_HT\.xml)"', data.decode("latin-1"))))
+                        if h not in hts]
+        for ht in hts:
+            if ht.lower() in self._fh_audio["ht"]:
+                continue  # FH1's own, naming FH1's own banks
+            hsrc = self._fm_audio["ht"].get(ht.lower())
+            if not hsrc:
+                raise ConvertError("its engine's sound tuning %s is in none of the files given" % ht)
+            hdata = Member(ZIPS.get(hsrc[0]), hsrc[0], hsrc[1]).read()
+            plan.append(("put", "media/audio/cars/engines/harmonictuning/" + ht, hdata, ht))
+            for bank in bank_names(hdata):
+                low = bank.lower()
+                if low in self._fh_banks or low in PLACEHOLDER_BANKS:
+                    continue
+                bsrc = self._fm_banks.get(low)
+                if not bsrc:
+                    raise ConvertError("its engine sound bank %s is in none of the files given" % bank)
+                if not self.pack:
+                    raise ConvertError("its engine sound bank %s is not one of FH1's: the game reads it "
+                                       "only from a package (--package)" % bank)
+                plan.append(("bank", "/".join(BANKS_DIR) + "/" + bsrc[1], bsrc[0], os.path.basename(bsrc[0])))
+        return plan
+
+    def audio_apply(self, car_name, plan, report):
+        """audio_plan's files written: the tunings into the mod or the package, the banks loose
+        next to the package's current zip, the one holding this car's files."""
+        added = []
+        for what, rel, data, name in plan:
+            if what == "louder":
+                engine = rel.rsplit("/", 1)[1][:-len("_ET.xml")].lower()
+                if engine in self._louder_done:
+                    continue
+                self.write(rel, data)
+                self._louder_done.add(engine)
+                report["louder"] = report.get("louder", 0) + 1
+            elif what == "put":
+                self.put(rel, data)
+            elif not self.pack.add_loose(rel, data):
+                continue  # a bank another car brought already
+            else:
+                report["banks"] = report.get("banks", 0) + 1
+            if name:
+                added.append(name)
         if added:
             report.setdefault("audio", []).append((car_name, added))
+
+    def audio(self, car_name, engine_names, report):
+        """The car's engine sound set-up (audio_plan), written."""
+        self.audio_apply(car_name, self.audio_plan(car_name, engine_names), report)
 
     def convert_car(self, cid, name):
         self.load_donors()
@@ -1565,20 +1925,31 @@ class Converter:
                 self.put(base + rel, carattribs_v21(m.read(), self.donor_attribs))
             else:
                 self.put(base + rel, member=m)
-        pts = model_points(main_fh1)
-        phys, donor = fm4_physdef.build(maxdata[1].read(), pts, self.donors)
+        maxdata_xml = maxdata[1].read()
+        try:
+            phys, donor = fm4_physdef.build(maxdata_xml, model_points(main_fh1), self.donors)
+        except fm4_physdef.PhysdefError:
+            # a body whose hull does not come out clean from its positions (the 1970 Camaro Z28
+            # and MAZ_16_B09_10 in the review of #932): the hull made as before #931, from the
+            # points read per axis in the model's own z (which gave every disc car a clean hull),
+            # then mirrored to face forward.
+            old = [(x, y, -z) for x, y, z in model_points(main_fh1, per_axis=True)]
+            phys, donor = fm4_physdef.build(maxdata_xml, old, self.donors, mirror_z=True)
         self.put(base + "physicsdefinition.bin", phys)
         thumb = self.fm4.thumbnail(cid)
         if thumb:
             self.put("media/ui/textures/thumbnails/thumbnail_%d.xds" % cid, thumb)
         return donor
 
-    def strings(self, rows, report, fh1_refs=()):
+    def strings(self, rows, report, fh1_refs=(), own_refs=()):
         """<table>.str for each of FH1's languages: FH1's strings (with the DLC's) plus the new
         rows'. Rewrites the rows' references when a key had to move (another string of FH1's
-        table has it). fh1_refs: references to FH1's own strings, left as they are."""
+        table has it). fh1_refs: references to FH1's own strings, left as they are. own_refs:
+        references whose FM4 string is added even when FH1 has one of the same key and IDS_ name
+        (a moved make's name, Database.own_refs), under that name with _FM4 appended."""
         fm_langs = self.fm4.languages()
         langs = sorted(l for l in self.fh1.languages() if l not in ("dev", "loc"))
+        own = {int(r[2:]) for r in own_refs if isinstance(r, str) and re.match(r"_&\d+$", r)}
         moved_total = 0
         for table_name, users in STRING_TABLES.items():
             refs = []
@@ -1604,9 +1975,10 @@ class Converter:
                     if not e:
                         continue
                     have = table.entries.get(moved.get(n, key))
-                    if have is not None and have[1] == e[1]:
+                    if have is not None and have[1] == e[1] and n not in own:
                         continue  # FH1 has it
-                    new = table.add(e[1] or "IDS_FM4_%d" % key, e[0], e[3], moved.get(n, key))
+                    name = (e[1] or "IDS_FM4_%d" % key) + ("_FM4" if n in own else "")
+                    new = table.add(name, e[0], e[3], moved.get(n, key))
                     added = True
                     if new != key:
                         moved[n] = new
@@ -1639,8 +2011,9 @@ class Converter:
         added = []
         for low, member in sorted(self.fm4.logos().items()):
             if low.rsplit("/", 1)[1][:-4] in stems and low not in have:
-                self.put("media/ui/textures/" + member.info.filename, member=member)
-                added.append(member.info.filename)
+                rel = member.info.filename[-len(low):]  # UI4/Logos/<size>/L_MAN_<make>_Logo.xds
+                self.put("media/ui/textures/" + rel, member=member)
+                added.append(rel)
         report["logos"] = added
 
     def run(self, car_ids, progress=None, cancelled=lambda: False):
@@ -1658,9 +2031,11 @@ class Converter:
                 report["skipped"].append((cid, "%s: %s" % (name, reason)))
                 continue
             chosen.append((cid, name))
-        db = Database(self.fm4db, self.fh1db, make_merges(
-            self.fm4db, self.fh1db, self.fm4.strings("List_CarMake", "en"),
-            self.fh1.strings_raw("List_CarMake", "en")[1]))
+        fm4_names = self.fm4.strings("List_CarMake", "en")
+        fh1_names = self.fh1.strings_raw("List_CarMake", "en")[1]
+        merges = make_merges(self.fm4db, self.fh1db, fm4_names, fh1_names)
+        db = Database(self.fm4db, self.fh1db, merges,
+                      make_moves(self.fm4db, self.fh1db, fm4_names, fh1_names, merges))
         db.collect([c for c, _ in chosen])
         rows = db.finish(report)
         wheels = {r["StockWheelID"] for r in rows.get("Data_Car", [])}
@@ -1678,12 +2053,13 @@ class Converter:
             else:
                 log("converting %s (%d)" % (name, cid))
             try:
-                self.convert_car(cid, name)
-                row = [r for r in rows["Data_Car"] if r["Id"] == cid][0]
                 engines = [r[0] for r in self.fm4db.execute(
                     "select e.MediaName from List_UpgradeEngine u join Data_Engine e on "
                     "e.EngineID=u.EngineID where u.Ordinal=?", (cid,))]
-                self.audio(name, engines, report)
+                sound = self.audio_plan(name, engines)  # a car missing a sound file is left out first
+                self.convert_car(cid, name)
+                row = [r for r in rows["Data_Car"] if r["Id"] == cid][0]
+                self.audio_apply(name, sound, report)
                 wn = wheel_names.get(row["StockWheelID"])
                 if wn and not self.convert_wheel(wn):
                     log("  %s: no files for its wheel %s" % (name, wn))
@@ -1700,21 +2076,42 @@ class Converter:
                 for t, rs in rows.items()}
         self.logos(rows.get("List_CarMake", []), report)
         self.finish_package(report)
-        self.strings(rows, report, db.fh1_refs)
+        self.strings(rows, report, db.fh1_refs, db.own_refs)
         dbdir = os.path.join(self.out, "media", "db")
         os.makedirs(dbdir, exist_ok=True)
         write_full_db(self.fh1.db_file, self.fh1db, rows, os.path.join(dbdir, "gamedb.slt"))
         with open(os.path.join(self.out, "mod.toml"), "w", encoding="utf-8") as f:
-            f.write('name = "%s"\nversion = "1"\ndescription = "%d Forza Motorsport 4 cars, '
-                    'converted on this PC from your own FM4 discs%s"\n'
-                    % (MOD_NAME, len(done), " and DLC" if report["dlc_cars"] else ""))
+            f.write(mod_manifest(len(done), bool(report["dlc_cars"]), self.mod_version or source_version()))
         return report
+
+
+def _toml_string(text):
+    return '"%s"' % str(text).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
+
+
+def mod_manifest(cars, dlc, version):
+    """The FM4 cars mod's mod.toml. version: what made the import (the launcher's version, and
+    its commit when it runs from source, #853), shown on the Mods page; nothing reads it back."""
+    return ('name = %s\nversion = %s\ndescription = "%d Forza Motorsport 4 cars, '
+            'converted on this PC from your own FM4 discs%s"\n'
+            % (_toml_string(MOD_NAME), _toml_string(version or "1"), cars, " and DLC" if dlc else ""))
+
+
+def source_version():
+    """This script's version when it runs on its own: "source <commit>" in a git checkout, else "1"."""
+    try:
+        out = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(__file__)), "rev-parse", "--short",
+                              "HEAD"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return "1"
+    commit = out.stdout.strip() if out.returncode == 0 else ""
+    return "source " + commit if commit else "1"
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("cmd", choices=["list", "convert"])
-    ap.add_argument("--fm4", required=True)
+    ap.add_argument("cmd", choices=["list", "convert", "check"])
+    ap.add_argument("--fm4", help="FM4's unpacked disc 1 (list, convert)")
     ap.add_argument("--fm4-content")
     ap.add_argument("--fm4-dlc", help="a folder of unpacked FM4 DLC packages (each with Media/DLCZips)")
     ap.add_argument("--fh1", required=True)
@@ -1727,6 +2124,18 @@ def main(argv=None):
     ap.add_argument("--all", action="store_true")
     a = ap.parse_args(argv)
     try:
+        if a.cmd == "check":
+            if not a.out:
+                ap.error("check needs --out (the mod folder) and --package when there is one")
+            fh1 = FH1(a.fh1, a.update, a.dlc)
+            problems = check_import(fh1, a.out, a.package)
+            fh1.close()
+            for car, what in problems:
+                print("%s: %s" % (car, what))
+            print("%d problem(s)" % len(problems))
+            return 1 if problems else 0
+        if not a.fm4:
+            ap.error("--fm4 is required")
         fm4 = FM4(a.fm4, a.fm4_content, a.fm4_dlc)
         fh1 = FH1(a.fh1, a.update, a.dlc)
         if a.cmd == "list":
@@ -1760,6 +2169,8 @@ def main(argv=None):
             print("engine tunings at FH1's level: %d" % rep["louder"])
         for car, files in rep.get("audio", []):
             print("sound set-up from FM4 for %s: %s" % (car, ", ".join(files)))
+        if rep.get("banks"):
+            print("engine sound banks from FM4: %d" % rep["banks"])
         if rep.get("conflicts"):
             print("rows whose key FH1 uses differently (left out):", rep["conflicts"][:20])
         c.close()

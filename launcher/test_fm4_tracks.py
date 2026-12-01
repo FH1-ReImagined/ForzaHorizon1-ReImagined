@@ -2,12 +2,14 @@
 converter, removal, the Play page's choice and what a start on a circuit passes to the game.
 Synthetic files only (no game file is read)."""
 import os
+import shutil
 import sqlite3
 import struct
 import sys
 import tempfile
 import time
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest import mock
 
@@ -72,6 +74,13 @@ def fake_converter(calls):
             (mod / "media" / "gamemodes" / t / "activities.xml").write_text("<a/>")
             (loose / "media" / "audio" / "tracks" / track_dir.name).mkdir(parents=True)
             (loose / "media" / "audio" / "tracks" / track_dir.name / "amb.fev").write_bytes(b"fev")
+            if "--fm4-ai" in args:  # the road network and the race route (tools/fm4_routes.py)
+                (mod / "media" / "tracks" / t / f"{t}.nav").write_bytes(b"nav")
+                (mod / "media" / "tracks" / t / "Ribbon_00" / "trackroute101.xml").write_text("<TrackRoute/>")
+                (mod / "media" / "aiopenworld" / t / "ribbon_00").mkdir(parents=True)
+                (mod / "media" / "aiopenworld" / t / "ribbon_00" / "route_101.owt").write_bytes(b"OWTM")
+                (mod / "media" / "ui").mkdir()       # FH1's map profiles, the roads in their driven colour
+                (mod / "media" / "ui" / "MapProfileMinimap.xml").write_bytes(b"<converted/>")
             on_line("4932 bin.zip members")
         elif script == "fm4_pvs.py":
             mod, out = Path(args[1]), Path(args[3])
@@ -174,23 +183,50 @@ class Import(Base):
         self.assertEqual(mod_cmd[mod_cmd.index("--free-roam") + 1], "317")
         self.assertEqual(env["FM4_DISC"], str(self.disc))
         self.assertFalse([k for k in env if k.startswith("FM4_PVS")])
+        # FM4's AI lines, for the circuit's road network and race route
+        self.assertEqual(Path(mod_cmd[mod_cmd.index("--fm4-ai") + 1]), self.disc / "Media" / "AI" / "Tracks")
         info = fm4tracks.find(self.cfg, "suzuka")
         self.assertEqual((info["folder"], info["ribbon"]), ("Suzuka", 0))
         # 15 m behind waypoint 0, facing along the line (FM4's (x, y, z) is FH1's (x, z + 1, y))
         self.assertEqual(info["spawn"], "0.0,11.0,-15.0,0.000,1.000")
         root = Path(info["path"])
+        objs = ET.parse(root / "media/tracks/suzuka/Ribbon_00/gameobjs.xml")
+        node = objs.find("Obj0[@GameplayID='FESTIVAL_SECOND_NODE']")
+        self.assertIsNotNone(node)
+        self.assertEqual(node.find("Pos").attrib, {"x": "0.0", "y": "11.0", "z": "-15.0"})
+        self.assertEqual(node.find("Orientation/ZAxis").get("z"), "1.000000")
         for rel in ("media/tracks/suzuka/bin.zip", "media/tracks/suzuka/fm4_stream_blocks.txt",
                     "media/tracks/suzuka/TrackSettings.xml", "media/tracks/suzuka/Ribbon_00/a.pvs",
                     "media/zipmanifest.xml", "media/audio/tracks/Suzuka/amb.fev",
-                    "stx/suzuka_stx_numbers.bin", "stx/suzuka_stx_files.bin", "spawn.txt"):
+                    "stx/suzuka_stx_numbers.bin", "stx/suzuka_stx_files.bin", "spawn.txt",
+                    "media/tracks/suzuka/suzuka.nav", "media/tracks/suzuka/Ribbon_00/trackroute101.xml"):
             self.assertTrue((root / rel).is_file(), rel)
         m = mods.mods_dir(self.cfg) / ".fm4-track-suzuka"
         self.assertTrue((m / "media" / "db" / "gamedb.slt").is_file())
         self.assertTrue((m / "media" / "gamemodes" / "suzuka" / "activities.xml").is_file())
+        # the race route is a file of the game's aiopenworld archive: it goes with the mod
+        self.assertTrue((m / "media" / "aiopenworld" / "suzuka" / "ribbon_00" / "route_101.owt").is_file())
+        self.assertFalse((root / "media" / "aiopenworld").exists())
+        # and so do the map profiles: they load with the circuit, Colorado's maps stay as they are
+        self.assertEqual((m / "media" / "ui" / "MapProfileMinimap.xml").read_bytes(), b"<converted/>")
+        self.assertFalse((root / "media" / "ui").exists())
         self.assertGreater(info["size"], 0)
         # the Mods page does not list it, and no mod is turned on by it
         self.assertEqual(mods.scan(mods.mods_dir(self.cfg)), [])
         self.assertFalse(list(fm4tracks.store(self.cfg).glob(".work-*")))
+
+    def test_a_disc_without_ai_lines_is_converted_without_the_road_network_step(self):
+        shutil.rmtree(self.disc / "Media" / "AI")
+        calls = []
+        disc = fm4tracks.open_disc(str(self.disc), self.t / "work")
+        with mock.patch.object(fm4tracks, "tool_command", lambda s, *a: ["python", s] + [str(x) for x in a]):
+            try:
+                fm4tracks.build(self.cfg, disc, ["Suzuka"], runner=fake_converter(calls))
+            except fm4tracks.Fm4TrackError:
+                pass  # whatever the import makes of a circuit that has no grid either
+        self.assertEqual(Path(calls[0][0][1]).name, "fm4_track_mod.py")
+        self.assertNotIn("--fm4-ai", calls[0][0])
+        self.assertFalse((mods.mods_dir(self.cfg) / ".fm4-track-suzuka" / "media" / "aiopenworld").exists())
 
     def test_the_lap_line_and_the_laps(self):
         self.build()
@@ -278,7 +314,18 @@ class Start(Base):
         self.assertEqual(Config(self.cfg.path).d["fm4_tracks"]["selected"], "suzuka")
         folder = fm4tracks.store(self.cfg) / "suzuka"
         (folder / "spawn.txt").unlink()  # an import made before spawn.txt: written at the start
+        objs = folder / "media/tracks/suzuka/Ribbon_00/gameobjs.xml"
+        old_objects = b'<GameObjs><Obj0 GameplayID="KEEP_ME" /></GameObjs>'
+        objs.write_bytes(old_objects)  # an import made before the grid node was generated
+        self.plan(write=False)
+        self.assertEqual(objs.read_bytes(), old_objects)
         plan = self.plan(write=True)
+        repaired = objs.read_bytes()
+        root = ET.fromstring(repaired)
+        self.assertIsNotNone(root.find("Obj0[@GameplayID='KEEP_ME']"))
+        self.assertIsNotNone(root.find("Obj1[@GameplayID='FESTIVAL_SECOND_NODE']"))
+        self.plan(write=True)
+        self.assertEqual(objs.read_bytes(), repaired)
         self.assertEqual(plan.fm4_track, "suzuka")
         # the game mounts the circuit itself: the game folder stays the player's
         self.assertIn(f"--game_data_root={self.t / 'game'}", plan.argv)
@@ -301,6 +348,45 @@ class Start(Base):
         fm4tracks.remove(self.cfg, "suzuka")
         self.assertFalse(folder.exists())
         self.assertEqual((self.t / "game" / "media" / "cars" / "abc" / "car.zip").read_bytes(), b"car")
+
+    def test_a_circuit_imported_earlier_gets_its_map_profiles_at_the_start(self):
+        profile = (b'<Profile><Group name="a roads" ><Symbolizer type="line_coloured" >'
+                   b'<ColourPrimary r="122" g="122" b="122" a="255" /><ColourSecondary r="255" g="255" b="255" a="255" />'
+                   b'</Symbolizer><Filter tag="road_type" value="a" /></Group></Profile>')
+        game_ui = self.t / "game" / "media" / "UI"
+        game_ui.mkdir()
+        (game_ui / "MapProfileMinimap.xml").write_bytes(profile)
+        self.build()
+        fm4tracks.select(self.cfg, "suzuka")
+        ui = mods.mods_dir(self.cfg) / ".fm4-track-suzuka" / "media" / "ui"
+        shutil.rmtree(ui)                    # as an import made before the profiles
+        self.plan(write=False)
+        self.assertFalse(ui.exists())        # looking at the plan writes nothing
+        self.plan(write=True)
+        made = (ui / "MapProfileMinimap.xml").read_bytes()
+        self.assertIn(b'<ColourPrimary r="255" g="255" b="255" a="255" />', made)
+        self.assertNotIn(b'r="122"', made)
+        self.assertEqual((game_ui / "MapProfileMinimap.xml").read_bytes(), profile)   # the game's own: untouched
+        self.assertEqual([p.name for p in ui.parent.iterdir() if p.name.startswith(".ui-")], [])
+        # an import that has them keeps them as they are
+        (ui / "MapProfileMinimap.xml").write_bytes(b"<kept/>")
+        self.plan(write=True)
+        self.assertEqual((ui / "MapProfileMinimap.xml").read_bytes(), b"<kept/>")
+
+    def test_a_start_goes_on_without_map_profiles(self):
+        self.build()
+        fm4tracks.select(self.cfg, "suzuka")
+        ui = mods.mods_dir(self.cfg) / ".fm4-track-suzuka" / "media" / "ui"
+        shutil.rmtree(ui)
+        plan = self.plan(write=True)         # this game folder has no media/ui: nothing to make them of
+        self.assertFalse(ui.exists())
+        self.assertEqual(plan.fm4_track, "suzuka")
+        (self.t / "game" / "media" / "ui").mkdir()
+        (self.t / "game" / "media" / "ui" / "MapProfileMinimap.xml").write_bytes(b"<Group><Filter tag='road_type'/>")
+        with mock.patch.object(fm4tracks.tempfile, "mkdtemp", side_effect=OSError("read-only")):
+            plan = self.plan(write=True)     # whatever goes wrong making them
+        self.assertEqual(plan.fm4_track, "suzuka")
+        self.assertFalse(ui.exists())
 
     def test_the_track_mod_loads_last(self):
         self.build()
@@ -371,6 +457,10 @@ class Ui(Base):
         self.assertFalse(picker.note.isHidden())
         self.assertIn("Experimental", picker.note.text())
         self.assertIn("offline", picker.note.text())
+        # no car choice on a circuit yet: the car is the one last used in Colorado (#826)
+        self.assertIn("the car you last used in Colorado", picker.note.text())
+        self.assertIn("choose it there first", picker.note.text())
+        self.assertIn("the car you last used in Colorado", fm4tracks.EXPERIMENTAL)
 
     def test_the_laps_page(self):
         from forza_launcher.ui.fm4_tracks import Fm4LapsPage

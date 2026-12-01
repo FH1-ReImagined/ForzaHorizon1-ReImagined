@@ -15,14 +15,20 @@ are Infineon 5-6's grey road, Indianapolis 7's pale sand and Top Gear 3's orange
 
 1. `tools/fm4_track_mod.py` builds a mod from FM4's track folder (`media/tracks/<track>`),
    the TU4 `media.zip` and FM4's game database: the track's files, a gamedb that makes free
-   roam load the circuit (`--free-roam 317` for Suzuka) and the gamemode files.
+   roam load the circuit (`--free-roam 317` for Suzuka) and the gamemode files. With
+   `--fm4-ai` (FM4's `Media/AI/Tracks`) also the circuit's road network and race route
+   (`tools/fm4_routes.py`, "The road network and the race route" below).
 2. `tools/fm4_pvs.py convert MOD FH1_DISC LOOSE` converts the mod's layouts (ribbons):
    - each PVS from FM4's version 27 to FH1's 50, split into 100 m hex zones (`.hex`,
      `__RnnZnnnnn.pvsz`, `FilenameMap_nn.dat`, `PVSZLookup_nn.dat`); big models go into every
-     zone their extent reaches, and each zone also takes the large pieces (25 m and over)
-     of the FM4 visibility cell that best matches its centre (`FM4_PVS_VISIBLE*`);
+     zone their extent reaches, each zone also takes the large pieces (25 m and over) of the
+     FM4 visibility cell that best matches its centre (`FM4_PVS_VISIBLE*`), and then what its
+     six neighbours hold, as FH1 draws the camera's zone alone (`FM4_PVS_ZONE_REACH`, "Zones
+     that hold what is seen from them" below);
    - texture records (FM4's atlas flag 8 and projected-lightmap flag 0x10 dropped), shader
      names, instance flags (high half 0x083F, FM4's low 16 bits, bit 28 dropped);
+   - FM4's decal models (road lines, road edges, road detail) drawn in FH1's opaque and
+     transparent passes ("Decals" below);
    - the sky dome as an object of every zone; one padding zone-table entry that sizes FH1's
      zone pools (`FM4_PVS_POOL_ZONES`);
    - a ground under the circuit, in every zone: FM4's flattest terrain piece placed again 15
@@ -47,20 +53,24 @@ are Infineon 5-6's grey road, Indianapolis 7's pale sand and Top Gear 3's orange
 | --- | --- |
 | `FORZA_INSECURE_FILES='zipmanifest.xml\|\tracks\<track>\'` | lets the changed manifest and the track's files open as plain files |
 | `FORZA_FM4_STX='<Track>\|LOOSE/<track>_stx_numbers.bin'` | FM4's static texture pack read as FH1's |
-| `FORZA_TRACK_SPAWN=x,y,z[,fx,fz]` | the player's teleports go there (facing fx,fz); FM4TRACK diagnostics on. Suzuka's grid: `605.6,598.5,-134.1,0.61,-0.79` (15 m behind FM4's first AI waypoint, `media/AI/Tracks/suzuka_00.geo`) |
+| `FORZA_TRACK_SPAWN=x,y,z[,fx,fz]` | the player's teleports go there (facing fx,fz); the game's fatal file errors (the ones its own check stops on, not the 997s of every overlapped read) and its dirty disc message logged. Suzuka's grid: `605.6,598.5,-134.1,0.61,-0.79` (15 m behind FM4's first AI waypoint, `media/AI/Tracks/suzuka_00.geo`) |
+| `FORZA_TRACK_DIAG=1` | the FM4TRACK diagnostics: zones made live, zone, texture and resource table checks, files streamed, the texture pack (off on a player's start on a circuit, #825) |
 | `FORZA_FM4_COL=1` | the collision manager reads every cell from the `.col` (no `.fiz` streaming) |
 | `FORZA_FM4_ZONE_POOL=n` | n x the live-instance and placement pools (not needed with the padding zone) |
 | `FORZA_TRACK_NO_TRAFFIC=1` | the other cars go far below the circuit |
 | `FORZA_AUTOPILOT=LINE[,scale]` | drives the line (pure pursuit, speed from the line x scale) |
 | `FORZA_AUTOPILOT_TRACE=FILE`, `_DELAY=s`, `_GAIN=k` | 10 Hz wheel/input trace, a start delay, the steering gain |
+| `FORZA_AUTOPILOT_SHIFT=0` | the autopilot leaves B and X alone (it shifts up near the redline and down under 40% of it; with manual shifting it stayed in first gear) |
 | `FORZA_ZONE_TRACE=1` | zones made live/dropped with the pools in use |
+| `FORZA_FM4_STREAM_TRACE=FILE` | what the track streaming did and when: zones, models, texture slots and texture objects, the pools, the car (`tools/fm4_stream_lead.py FILE <circuit folder>` reads it) |
 | `FORZA_FIZ_TRACE=1` | collision queries, depot reads, teleport orientation |
 | `FORZA_PVS_TRACE=FILE` | every read of the PVS reader (layout work) |
 
 Converter test switches: `FM4_PVS_FLAGS`, `FM4_PVS_FLAGMASK`, `FM4_PVS_SHADERS`,
-`FM4_PVS_PROJLM`, `FM4_PVS_SKY`, `FM4_PVS_SHADER_PATCHES`, `FM4_PVS_LIGHTMAPS`, `FM4_PVS_HEX`,
+`FM4_PVS_PROJLM`, `FM4_PVS_SKY`, `FM4_PVS_SHADER_PATCHES`, `FM4_PVS_LIGHTMAPS`, `FM4_PVS_HEX`, `FM4_PVS_ZONE_REACH`,
 `FM4_PVS_EXTENT`, `FM4_PVS_VISIBLE`, `FM4_PVS_VISIBLE_NEAR`, `FM4_PVS_VISIBLE_CELLS`, `FM4_PVS_VISIBLE_SIZE`,
-`FM4_PVS_TOD`, `FM4_PVS_TRACKSETTINGS`, `FM4_PVS_TRACKSETTINGS_FM4`, `FM4_SHADERS_LIGHTMAP`,
+`FM4_PVS_TOD`, `FM4_PVS_TRACKSETTINGS`, `FM4_PVS_TRACKSETTINGS_FM4`, `FM4_PVS_DECALS`,
+`FM4_PVS_DECAL_BLENDED`, `FM4_PVS_DECAL_DEPTH`, `FM4_PVS_PREPASS_SCISSOR`, `FM4_SHADERS_LIGHTMAP`,
 `FM4_SHADERS_LIGHTMAP_COLOURS`, `FM4_SHADERS_SHADOW_COLOUR`, `FM4_SHADERS_SHADOW_CLIP`, `FM4_SHADERS_TINTS`, `FM4_PVS_PASS_GROUPS`, `FM4_PVS_PASS_GROUP_DROP`, `FM4_PVS_GROUND`, `FM4_PVS_GROUND_SCALE`, `FM4_PVS_GROUND_BELOW`, `FM4_PVS_GROUND_MODEL`, `FM4_PVS_GROUND_LAYER`, `FM4_PVS_GROUND_AT`, `FM4_PVS_STREAM_MARGIN`,
 `FM4_COL_NORMALS`, `FM4_COL_WALL`, `FM4_COL_EDGES`, `FM4_COL_REMAP`, `FM4_COL_GRID`,
 `FM4_COL_SURFACE`, `FM4_COL_KEEP_DEGENERATE`; `FM4_DISC` (FM4's disc folder) for the
@@ -76,10 +86,14 @@ surface map.
 ## Findings worth keeping
 
 - FH1's collision cell: 0x90-byte header (route ids at +0x3C, count +0x7A, mask +0x7C), 16-byte
-  vertices with a packed normal (z, x signed 11 bits, y 10 bits), 32-byte triangles
-  (flags 0xTTMM8000: TT 0x0E ground, 0x08 walls; MM surface), 12x12 squares of u16 lists.
-- The wheels follow the vertex normals: true (tilted) normals lifted the front wheels at fixed
-  spots and launched the car; upright ground normals fixed it (bank no longer felt).
+  vertices with a packed normal (x and y signed 11 bits, z signed 10 bits: Direct3D's HEND3N),
+  32-byte triangles (flags 0xTTMM8000: TT 0x0E ground, 0x08 walls; MM surface), 12x12 squares
+  of u16 lists.
+- The wheels follow the vertex normals. An earlier reading of the word (z 11 bits from bit 21,
+  y 10 bits) set y's sign bit for every normal whose z came out odd, a normal lying flat for
+  the game: the car was lifted and thrown at fixed spots, so ground normals were made upright.
+  That hid the tilt but not its cost, see "The road under the wheels (#876)" below. The word is
+  now packed as the game reads it and carries FM4's own vertex normal.
 - A triangle's last word 0x00FFFFFF made walls throw the car; FM4's 0 is kept.
 - Zone pools are sized 3 x (largest zone + 128) + dynamic instances; hex zones need more.
 - Meshes placed by their model (road, terrain, kerbs, buildings: placement at 0, 0, 0) hold
@@ -975,6 +989,94 @@ maps the mask's 0 to 0.45 (`FH1_FM4_SHADOW_FLOOR`), close to FM4's TrackSettings
   8 and 9 with the marks off and on draw the same (mean difference 4.7, 1.7, 2.6), no shadow and
   no black; the sunlit lane at 8 and 9 shows there too. Left: the ReIGlue PR.
 
+## Decals: road lines, road edges and road detail
+
+FM4 draws a circuit's painted lines, its road edges, the rubber and patches on the road and a
+few signs as models of their own, in a decal pass. A converted circuit drew none of them:
+Suzuka's road had no lines.
+
+- **What they are.** Models whose command buffers are all in the third group of a pass's
+  three (opaque, transparent, decal): 11, 14 and 17, with 8 too in the models whose instances
+  show in mirrors (flag bit 4 clear) and 5 in those that show in cube maps (bit 9 clear).
+  Their instances carry flag bit 28. On Disc 1's 24 circuits they are 6037 of 48518 models
+  (Suzuka 147 of 1282, Tsukuba 77 of 1088, the Nordschleife 797 of 6309), most with
+  `rdline_*` and `rdedg_*` shaders. No model mixes decal groups with others.
+- **Why nothing drew them.** `fh1_flags` drops bit 28 (with it the load faults), and FH1
+  draws an instance with the groups its other flags name: 12 for opaque (bit 2), 13 for
+  transparent (bit 1). A decal model has neither.
+- **Two kinds, by FM4's own flags.** 5995 are flagged opaque: lines, edges and signs that
+  cover by alpha (alpha to mask, RB_COLORCONTROL 0xAA000017 or 0x97000017; no blending,
+  RB_BLENDCONTROL0 0x00010001) under a polygon offset (PA_SU_SC_MODE_CNTL 0x00219802, scale
+  16). 42 are flagged transparent and blend (0x07060706, RB_COLORCONTROL 0x87000007): road
+  detail (`rddet_diff_opac_norm_alpha_3`: the Alps 30, Infineon 8) and Tsukuba's lake (4).
+  No model has instances of both kinds, and on every one the flag agrees with the buffer:
+  none of the 5995 blends, all of the 42 do.
+- **Converter** (`fm4_pvs.draw_decals`; `FM4_PVS_DECALS=0` leaves the decals undrawn,
+  `FM4_PVS_DECAL_BLENDED=0` the blended ones): the model's group 14 takes the place of group
+  12 or 13, as its instances are flagged. The groups between are empty, so the populated
+  groups keep their order, which the areas after them follow; the file keeps its size and
+  nothing else in it moves. Groups 5, 8, 11 and 17 stay where they are (FH1 does not run them
+  for these instances). A model is moved only if its buffer's own state is the pass's (no
+  draw of it blends for 12, every draw blends for 13: RB_BLENDCONTROL0, written before the
+  buffer's first draw, which would otherwise take the state the buffer before it left), the
+  buffer writes RB_DEPTHCONTROL (for 13 too, though only 12 changes it) and writes neither
+  register in a way the scan does not read (a type-0 packet to one register, a type-3
+  packet such as SET_CONSTANT), and its header's three area sizes are the groups' sums, as
+  `insert_fetch_constant` checks them; any other decal model is left undrawn and counted in
+  the converter's line. On the 24 circuits the checks leave none of the 6037 out (with and
+  without them the same models moved, to the same bytes; the same for the stricter draw and
+  packet checks, on every model file for both slots: every draw of group 14, 7733, follows a
+  blend write, and no such packet writes either register); and on
+  Suzuka's own files (`tools/test_fm4_decals.py` with `FM4_DISC` set) areas A and C stay byte
+  for byte, the buffers change in their RB_DEPTHCONTROL words alone, and every area C fixup
+  lands in a fetch constant write or a draw.
+- **The other place faults.** Suzuka's lines in group 13 with their instances flagged
+  transparent, and Infineon's road detail in group 12 flagged opaque, stop the load as bit 28
+  does: `Unhandled read fault at host 0x220000000` in the GPU command processor (guest
+  physical 0x20000000, the end of memory). Why is not known. The files are whole: every draw
+  of every decal buffer has its index fixup (checked offline on Suzuka and Infineon). A lead,
+  not followed: TU4 sub_82D006E8 walks a model's pass groups, and for group i sub_82D1B080
+  sets a mesh part's buffers up (sub_8248C200, sub_8248B2D8, sub_8248B5D0) only when a
+  virtual call on the part (+0x14, with i) says yes. So the place follows FM4's flag, and a
+  model flagged both ways (none on the disc) is left undrawn.
+- **Order in the opaque pass.** FM4's lines test the depth without writing it (RB_DEPTHCONTROL
+  0x082082E3; the stencil function is EQUAL), a state for a pass that comes after the road.
+  FH1 draws its opaque pass in its own order, and with that state Suzuka had lines along some
+  stretches and none along others (the approach to turn 1). The same 85 s of Suzuka four ways
+  (`FM4_PVS_DECAL_DEPTH=0`, `stencil`, `1`, `both`): FM4's state loses the lines along
+  stretches; passing the stencil always (0x087087E3) loses the same ones; writing the depth
+  (0x082082E7) keeps them all; both together (0x087087E7, the road's own state) look as the
+  depth write alone does. So a line drawn before its road was painted over by it, and the
+  moved buffer writes the depth: with its polygon offset the line then stands whichever comes
+  first. The stencil function stays FM4's. 0x082082E7 is also the state of FM4's own
+  `rdedg_*_zwrite` decals (184 models of the Nordschleife). The buffers moved to group 13 keep
+  FM4's state: the transparent pass comes after the road. Not the cause: the instances' LOD
+  distances (Colorado's 150, 250 and 500 m on them changed nothing).
+- **Runs** (the 0.3.2 build, Windows, a Radeon RX 9070 XT with Vulkan, free roam on a fresh
+  copy of a save for every run, the dev autopilot on a line from FM4's AI line with
+  `FORZA_AUTOPILOT_DELAY=6`, so that it looks for the line once the car is placed): all 24
+  circuits converted from this branch on `main` and driven for 60 s from the grid, 0.8 to
+  1 km each: no fault, lines, edges and kerb paint on every one, 6116 decal models drawn (the
+  disc's 6037 and the copies the lightmap steps make) and none left undrawn. Then a lap of Suzuka, 400 s:
+  no fault.
+  Before that, with the depth and the stencil state both changed (0x087087E7), the 24
+  circuits were driven the same way, a lap of Suzuka, and Suzuka with the decals off and on
+  for the same 85 s: no lines and lines, 13648 and 13656 frames. With #780 in `main` no run
+  logs an `ExecutePacketType0 overflow` (Infineon logged 152360 in a minute before it, Road
+  Atlanta 106128, with the decals or without). The flat grey stretches of road at Crown Jewel
+  and Hockenheim are there with the decals off too, and with #780: another matter; the lines
+  show on them.
+- **Left.** FM4's decals in FH1's own decal pass (a lead from the review of this change).
+  Colorado's own decal models (483 with a `*decal*` shader) have every instance at a high
+  half of 0x103F, bit 28 without bit 27, with bit 1 (transparent) and not bit 2, and their
+  files fill groups 2, 14 and 20 (5 too in 259 of the 400 read). `fh1_flags` gives 0x083F, so
+  the bit 28 that faulted was 0x183F beside bit 2, on models without groups 2 and 20. Bit 28
+  with 0x103F, and groups 2 and 20 filled from 14 and 17, may reach FH1's real decal pass and
+  make the slot rule and the depth write unnecessary: not tried. Decals in mirrors and cube
+  maps (groups 8 and 5 are not moved). The stencil function is FM4's EQUAL in both passes
+  (FH1's own decals hold ALWAYS): a decal drawn where the stencil is not its reference would
+  be dropped; none was seen missing on the circuits driven.
+
 ## Towards players: a plan
 
 What a player would need, beyond the spike (none of this is built yet):
@@ -1041,6 +1143,629 @@ and left for later. What it needs:
 
 Each piece has a precedent in the codebase, but together they are several boxes of work: the
 state-machine request first (one experiment decides it), then the per-world switches.
+
+## The road network and the race route (tools/fm4_routes.py)
+
+FH1's sat-nav and its races read files FM4's circuits lack. `fm4_track_mod.py --fm4-ai` (the
+launcher's import passes it) writes them from FM4's AI line of the layout that is the circuit's
+world (`media/AI/Tracks/<track>_NN.geo`: the waypoints, a vector across the road as long as half
+its width, the racing line's place on it):
+
+- `media/tracks/<track>/<track>.nav`, the road network (the format `tools/build_map_roads.py`
+  reads): a node every 20 m of the line (Colorado's median spacing), tagged a main road
+  (`road_type` a) without traffic (`traffic_disabled`) under the track's name. It is the
+  road of that one layout: the circuit's other layouts' own stretches are left out, since
+  the layout's barriers close them and a road on the map that cannot be reached would mislead
+  the map and whatever plans a route (`fm4_routes.py write ... OTHER_GEO` joins them at both
+  ends, for the day barriers go by route). With it `<track>.owr` (12 bytes: the magic word,
+  0, the magic word) and Colorado's 32-byte `colorado.oww` as the circuit's (what it holds is
+  not known).
+- `media/tracks/<track>/ribbon_00/trackroute101.xml`, a lap race's places, laid out as
+  Colorado's `TrackRoute049.xml` (measured there: the trigger 57.9 m before waypoint 0, the
+  cannons from 35 m to 3 m before it, the place after the race at 26 m, the grid from 10.7 m
+  back every 6 m): 8 start places from 10 m behind the line, 6 m apart, at 0.35 of the half
+  width to either side; 5 finish cannons a side over the last 35 m; their trigger 58 m
+  before the line; the place after the race; a route waypoint about every 250 m; the
+  gantry's cannon.
+- `media/aiopenworld/<track>/ribbon_00/route_101.owt`, the route's line every 2 m (centre,
+  the vector across, FM4's racing line as the factor). A file of the game's aiopenworld
+  archive, so the import keeps it with the circuit's database mod.
+
+- `media/ui/MapProfileMinimap.xml` and `MapProfileFullscreen.xml`, in the circuit's mod: FH1's
+  own two map profiles (the player's files, which say how each kind of map entity is drawn)
+  with one change. A road group (`<Filter tag="road_type" .../>`) has two colours: the first
+  until the player has driven the road, the second after. The minimap's first is the grey
+  (122, 122, 122) and it has no background, so on a circuit the road ahead was a grey line on
+  grey tarmac and read as no road at all (#877); there is nothing to discover on a circuit, so
+  the first colour becomes the second (white on the minimap, 200 grey on the map). The files
+  load with the circuit's mod only, so Colorado's maps are as they were. A circuit imported
+  before gets them at its next start (`fm4tracks._ensure_map_profiles`).
+
+What FH1 needs of a road network, found on TU4 before this converter, with Suzuka loaded as
+a track of its own in a package:
+
+- The tag names the game looks up, in the file's own table, which is sorted (a binary search,
+  sub_82D9D4A8). The game asks for a name and uses the answer unchecked: with a table of 4
+  names, free roam crashed once the network had more than one road (sub_82D98D20 asks for
+  `oneway` and calls sub_82D9C8E0 with it for each road), and so did the start of a race.
+  The names TU4 asks for: `ai_disabled`, `allowedfordemo`, `area_type`, `deadend`,
+  `discovery_zone`, `display_name`, `first_time_flow_disabled`, `iefestivaldrive`, `oneway`,
+  `point_of_interest` (not in Colorado's table either), `road_type`, `sat_nav_junction`,
+  `traffic_density`, `traffic_disabled`. The table carries Colorado's 17 names and its values,
+  from the player's own `colorado.nav`.
+- The map screen's `cursor_area`, a rectangle round the circuit (400 m here): without it the
+  circuit sat in a corner of the map.
+
+Kept from the network that then worked, and not isolated as needs of their own: no closed road
+(Colorado has none, its closed ways are areas: the lap is a ring of open ways that share their
+end nodes, cut at junctions and every 60 nodes, in two at least), and a road node near every
+route waypoint.
+
+`fm4_routes.check_network` refuses a network without those names, with its tag names or values
+out of byte order (Colorado's two tables are in it, each string once), with a closed road or
+with a waypoint off the roads; `fm4_routes.checked` refuses an AI line that is not 100 m to
+100 km of finite numbers (one whose points all coincide passes for a lap). The step is
+optional and never stops an import: whatever goes wrong in it, `fm4_track_mod.add_routes`
+says so in a line and leaves the circuit without the files, as before. They are written beside
+the mod and moved in once all are there, and a move that fails takes the others out again.
+A race row's RouteId is not 0 (free roam's): 101. In that package FH1 loaded a track's world
+from ribbon 0 whatever the row's RibbonIndex was and the route's files from the row's ribbon,
+so they are in `ribbon_00` (`--fm4-ai` needs `--free-roam`, which makes that ribbon).
+
+Measured:
+
+- The formats: the player's own `colorado.nav` (12,036 nodes, 459 ways, 585,674 bytes) reads
+  and writes back byte for byte, and so do all 46 routes of `aiopenworld.zip` (25 laps).
+- All 24 circuits of Disc 1 get a network that passes the check and a race route. The
+  smallest is Crown Jewel's (49 nodes, 2 roads, a 900 m lap), the largest the Nordschleife's
+  (1,229 nodes, 21 roads, 24.5 km), then Fujimi Kaido's (14 roads, 16.4 km) and Le Mans's
+  (12, 13.6 km). Every world layout is a lap (its line's ends 2 m apart).
+- An import of Suzuka by the launcher's code with and without `--fm4-ai` (98 s either way):
+  230 of the 231 files are the same byte for byte (the archive, the database, the game modes
+  and the rest); `track.json` differs in its size alone, by the five new files' 166,790 bytes.
+- In the game (Windows 11, Radeon RX 9070 XT, Vulkan, the 0.3.2 build, offline on a copy of a
+  save, the 1000 Club pack installed; started as the benchmark starts, with its event's
+  activity renamed so it stays in free roam; shots by `FORZA_SCREENSHOT_TRIGGER`): Suzuka and
+  Infineon without and with the files, 80 to 85 s each. Both load to the grid alike, with
+  the lap timer's prompt. Without, the minimap is the player's arrow alone (and Colorado's
+  pins); with, it draws the circuit's roads round it. Top Gear (the most roads) and Le Mans
+  (no ribbon 0: its ribbon 1 is the world), with the files, 80 s each: both load to the grid
+  with their roads on the minimap. The game's own places for the two other cars it teleports
+  in free roam differ: (0, -1020, 0) and (0, -1030, 0) with the files on all four circuits,
+  places near the origin without (Suzuka: (0.6, -123.0, 0.0) and (0.8, -119.8, 0.0)).
+- Suzuka against the package above, which was driven on ReImagined before (free roam with
+  the circuit's roads on the map, and lap races on its three layouts from multiplayer race
+  rows; AI drivers were not looked at there): the route's line (`route_101.owt`) and the
+  `.owr` are the package's byte for byte; the route's places differ in the finish trigger's
+  one line (the package had it 1 m before the line); the network is the package's byte for
+  byte when the tool is given the other layouts' lines (10 roads), and without them its lap's
+  5 roads.
+- A lap driven with the files (this branch on `main` with #777, #778 and #780; Suzuka
+  imported afresh by the launcher's code, started through the game's own menus on a copy of
+  a save; the dev autopilot on FM4's AI line at up to 80 km/h): 400 s, the whole 5.8 km lap
+  and 550 m of the next, the circuit's road on the minimap all the way round, the lap timer
+  running, no guest fault and no `ExecutePacketType0 overflow` in the log.
+
+Not done:
+
+- No Tracks row uses route 101, so nothing reads the race route yet. What a race row needed
+  in that package: RouteId 101, RibbonIndex 0, RibbonConfiguration 0 (a looped circuit; FH1's
+  leftover FM4 rows carry -1, which hid them as races), SurfaceTypeRibbonConfiguration 0, and
+  `gamemodes/<track>/cutscenes/tracks/cutscenes_<DevName>.xml` holding Colorado's
+  `prerace_countdown_<DevName>` cutscene renamed (its cameras are in car space; a route's
+  other Colorado cutscenes place cameras and people at Colorado's positions).
+- A race is not checked in this flow. With the benchmark's event (FR02) pointed at Suzuka's
+  row 37 in the circuit's database, on a start on the circuit with `FORZA_TRACK_NO_TRAFFIC=0`,
+  the event's load did not end on the 0.3.2 build: a black screen for 110 s without these
+  files (row 37 as it is), the loading screen for 250 s with them (row 37 set as above, the
+  countdown cutscene in place). The benchmark's own thread list at 120 s shows every guest
+  thread waiting. So whether the AI drives with the network is still to measure, with the
+  race tooling.
+- One difference seen in those runs: with the files in place the benchmark logs `BENCHMARK
+  AI: created native race driver for player container` when the world loads (6 runs of 6,
+  on the four circuits); without them it does not (3 of 3): the opponent factory
+  (sub_82A5D748) gives no container.
+- Only the world's own lap gets a route and its road. A race on another layout needs the
+  roads between them open and its barriers by route (FH1's way: instances and collision
+  polygons that carry route ids); until then the other layouts' roads stay out of the
+  network.
+- The map screen and GPS routes on a circuit were not looked at; the map's picture and pins
+  are Colorado's.
+
+## Zones that hold what is seen from them (#824)
+
+A reported Le Mans session at 200-330 km/h: the scenery appeared as the car drove, and
+stretches filled in as it passed. FH1 draws the camera's zone alone. Colorado's zones are
+visibility sets (1434 zones, 640 instances in the median one, each instance in 16.5 zones on
+average), where the converter's hex zone held only its own instances (those whose extent
+reaches it, plus 100 m) and the large pieces of one FM4 visibility cell: Le Mans had 3.7 zones
+an instance, and along
+the lap's line small trackside pieces showed only 120 m ahead at the median (p10 58 m), about
+1.5 s at those speeds (offline, from that conversion's zones and the circuit's lap.txt; in the
+session's log the archive thread read 15 to 200 files a second at speed and the pool never ran
+dry, so streaming was not the limit).
+
+- What a zone holds (`FM4_PVS_ZONE_REACH`): `neighbours` (the default) makes each zone its own
+  instances and then those of its six neighbouring hexes (`HexGrid.neighbours`), so a zone holds
+  everything within 200 m of its centre (the seven hexes' inradius) and its neighbours' large
+  pieces; `own` is the old zoning, and converts byte for byte as before (Suzuka's bin.zip, same
+  hash). The same offline count along Le Mans's line: 100% of the pieces within 150 m of the
+  car in the camera's zone (66% before), 86% within 300 m (38%); small pieces 200 m ahead at
+  p10, 280 m at the median.
+- The cost is in the streaming pool: FH1 streams the camera's zone and the six around it, so a
+  zone's need (`stream_blocks`) is now the files of the hexes two rings out.
+  `fm4_stream_blocks.txt` stays under the hook's cap: a layout whose zones with their whole
+  neighbours would need more than 65536 blocks with the 1.25 margin (`MAX_STREAM_BLOCKS`,
+  `kMaxBlocks` in hooks/fm4_track.cpp) takes the neighbours' instances within 200 m, then 150 m
+  of the zone's centre (`NEIGHBOUR_NEAR`), else its own alone; the converter's line for the
+  layout says which. The file itself is never more than 65536 (with a warning when the margin
+  does not fit: Crown Jewel's and Mugello's other layouts already needed more with their own
+  zones, as before).
+- The padding zone (`FM4_PVS_POOL_ZONES`) follows the largest zone: Le Mans 522 -> 1269
+  instances, so FH1's live instance and placement pools are 3 x (4 x 1269 + 128) = 15612.
+
+All 24 circuits of Disc 1 converted both ways from the disc (`tools/fm4_track_mod.py` and
+`fm4_pvs.py convert` as the launcher runs them). Ribbon_00 is the layout free roam loads; the
+blocks are the file's (the largest of all layouts, with the margin):
+
+| Circuit | Zones | Instances a zone, average | Largest zone | Blocks asked | Ribbon_00's zones |
+|---|---|---|---|---|---|
+| Alps | 238 | 40 -> 54 | 294 -> 471 | 63721 -> 65193 | neighbours within 150 m |
+| AmalfiGP | 4312 | 7 -> 14 | 446 -> 1168 | 34183 -> 42838 | neighbours |
+| Autopark | 1026 | 39 -> 129 | 556 -> 1234 | 53935 -> 65250 | neighbours |
+| Catalunya | 120 | 132 -> 503 | 776 -> 2068 | 43160 -> 59249 | neighbours |
+| CrownJewel | 378 | 40 -> 134 | 390 -> 1086 | 65536 -> 65536 | neighbours |
+| FujimiKaido | 875 | 28 -> 109 | 629 -> 1086 | 29456 -> 44818 | neighbours |
+| Hockenheim | 144 | 122 -> 232 | 666 -> 1336 | 50149 -> 63223 | neighbours within 200 m |
+| Indi | 153 | 170 -> 258 | 638 -> 944 | 57284 -> 64314 | neighbours within 200 m |
+| Infin | 130 | 90 -> 306 | 495 -> 1135 | 46395 -> 60444 | neighbours |
+| LagunaSeca | 224 | 89 -> 326 | 710 -> 1672 | 33731 -> 47393 | neighbours |
+| LeMans | 805 | 48 -> 176 | 522 -> 1269 | 38151 -> 52033 | neighbours |
+| MapleValley | 176 | 63 -> 219 | 272 -> 750 | 26550 -> 37914 | neighbours |
+| Motegi | 324 | 95 -> 134 | 734 -> 1177 | 54349 -> 65473 | neighbours within 200 m |
+| Mugello | 208 | 111 -> 111 | 591 -> 591 | 65536 -> 65536 | own (fallback) |
+| Nurburgring | 2226 | 72 -> 242 | 752 -> 1898 | 37925 -> 48999 | neighbours |
+| NurburgringF1 | 361 | 66 -> 66 | 452 -> 452 | 63121 -> 63546 | own (fallback) |
+| RoadAmerica | 169 | 124 -> 534 | 409 -> 1343 | 24326 -> 39501 | neighbours |
+| RoadAtlanta | 154 | 100 -> 385 | 464 -> 1432 | 27958 -> 46280 | neighbours |
+| Sebring | 315 | 84 -> 329 | 698 -> 1938 | 35953 -> 56659 | neighbours |
+| Silverstone | 304 | 100 -> 288 | 457 -> 1013 | 51266 -> 64071 | neighbours |
+| SunsetInfield | 120 | 198 -> 198 | 555 -> 555 | 62469 -> 64318 | own (fallback) |
+| Suzuka | 209 | 72 -> 249 | 504 -> 1158 | 43280 -> 60124 | neighbours |
+| TopGear | 242 | 110 -> 261 | 408 -> 724 | 36390 -> 47226 | neighbours |
+| Tsukuba | 176 | 40 -> 147 | 737 -> 1531 | 44238 -> 49423 | neighbours |
+
+### The next ring within 400 m (#824)
+
+With the zones above and the textures below fixed, what was left of the pop-in was the reach
+itself: a piece is ready long before it is drawn. Over a lap of Le Mans at about 120 km/h
+(`fm4_stream_lead.py`, pieces within 60 m of the path) a live zone held a piece 440 m ahead at
+the median and its model was made 1,025 m ahead, but the camera's zone listed it only 279 m
+ahead (128 m at the least), and FH1 draws that zone alone.
+
+So the reach tried first (`FAR_NEAR`, 400 m; `FM4_PVS_FAR_NEAR=0` for none) adds the instances
+of the twelve hexes round the six whose spot is within 400 m of the zone's centre (their
+extent's reach added). Where that needs more blocks than the game has, the reaches above
+follow in turn. An offline count along Le Mans's line first (the zones of each reach, the
+camera's zone at every point of the lap): 300 m gave a median of 310 m, 400 m 400 m, 500 m
+420 m for 2% more blocks than 400 m.
+
+In the game (launcher import, autopilot; before is main, after this reach):
+
+| | Listed: least | 10th percentile | Median | Blocks asked | Most in use |
+| --- | --- | --- | --- | --- | --- |
+| Le Mans, at 100 km/h or more | 128 -> 284 m | 206 -> 360 m | 279 -> 429 m | 52033 -> 58675 | 39938 -> 46327 |
+| Suzuka, at 80 km/h or more | 129 -> 290 m | 203 -> 373 m | 289 -> 477 m | 60124 -> 64854 | 48477 -> 51785 |
+
+- Frame cost: Le Mans 1,716-1,768 draws a frame -> 1,856-2,010, the command processor 3.0 ->
+  3.4-3.7 ms; Suzuka 1,646 -> 1,864 draws, 3.0 -> 3.4 ms. 30 fps held (the rig's cap).
+- Laguna Seca (its largest zone 1,672 -> 2,720 instances: the instance pools follow it) and
+  Catalunya driven a lap each: no fault, nothing missing.
+- Offline over Disc 1's layouts, the main layout (Ribbon_00) of every circuit takes the new
+  reach except Alps, Hockenheim, Indi, Motegi, Mugello, Sebring, Silverstone and Sunset Infield,
+  which keep the zones they had (their blocks would be over the game's).
+- **Textures with no file**: Le Mans asked 236 times for 171 streamed textures that have no
+  file. They have none on the disc either (FM4's records of road, line and edge textures with
+  the streamed flag 0x4; the number is the circuit's own). FM4 itself can only draw the pack's
+  resident copy of those, and FH1 draws the same: the requests cost nothing in the log.
+
+### What was still late: the streamed textures (#824)
+
+Reported again on 0.3.6, with circuits imported after the zones above: trees, houses and
+barriers "get their textures late" and "appear out of nowhere" at speed, on Le Mans and on
+Suzuka. Measured with `FORZA_FM4_STREAM_TRACE` and `tools/fm4_stream_lead.py` over a lap of
+each (the autopilot, resolution scale 2, FSR 3 Balanced, Ultra, a 30 fps cap; Le Mans 13.3 km
+up to about 295 km/h, 58 s of the lap at 200 km/h or more; Suzuka 5.7 km up to about 215
+km/h, 3 s). For every instance within 60 m of the car's path, how far the car still had to
+drive to it when each thing was ready:
+
+| Le Mans, passed at 200 km/h or more (1,405 instances) | Least | 10th percentile | Median | Ready after it was listed |
+| --- | --- | --- | --- | --- |
+| The camera's zone lists it (FH1 draws that zone alone) | 152 m | 234 m | 298 m | |
+| A zone that lists it is live | 282 m | 366 m | 444 m | none |
+| Its model is made | 282 m | 395 m | 1,101 m | none |
+| Its textures are at full size | 0 m | 379 m | 1,015 m | 5%, by up to 11.5 s; 0.6% never |
+
+- Zones and models are not late: both are ready before the camera's zone lists the instance,
+  on both circuits and at every speed (Suzuka at 100 to 200 km/h, 839 instances: listed 149 /
+  207 / 291 m, zone 249 / 407 / 577 m, model 249 / 495 / 1,172 m).
+- Textures were: at 100 to 200 km/h 12% of Le Mans's instances got theirs after they were
+  listed (by up to 62 s, 2.7% never while the model was loaded) and 8% of Suzuka's (up to 48
+  s); from the start of the lap at any speed, 14% and 9%.
+- It was not a matter of speed or of the streaming budget. Of the times the game asked for a
+  streamed texture, a third never loaded while it was asked for (Le Mans 33% of 2,881, Suzuka
+  28% of 2,784), most of the others loaded within the same tenth of a second, and up to 404
+  (398) textures with a file were waiting at one moment. With the streaming update's budget at
+  30 ms instead of 3 (sub_82E2BE00's f1) the same: 33% and 28%, 405 and 368 waiting.
+- The cause: a streamed texture's load (sub_82CEBE10) reads its `_0x<id>.bix` file whole into
+  memory from the game's heap 0x20 (sub_82423000), sized for Colorado. Le Mans's grid asks for
+  42 MB of these files and 19 MB fitted (279 textures loaded, 343 waiting); the allocation
+  failed, the load with it (the resource's state 6), and the loader tried again on every pass,
+  450 failed loads a second there. A texture got in when others were let go. Over a lap, of
+  the streamed textures the game asked for that have a file, 390 of Le Mans's 2,031 never
+  loaded and 76 of Suzuka's 1,364.
+
+The fix (hooks/fm4_track.cpp, `fm4_stream_textures.h`): on a converted track a failed
+allocation of that caller comes from an arena of the hook's own: 8 MB chunks of the guest's 4
+KB-page physical heap, taken as they are needed (64 MB at most), cut into blocks first fit.
+The game's free of the pointer (sub_82423490) gives the block back, and the arena does not
+hand it out again for two seconds. The chunks are not given back: what the arena has taken,
+up to the 64 MB, it keeps for the session. For those two seconds after a reload at a busy
+place (every texture let go and asked for again at once) it can hold up to twice what is in
+use: with the Le Mans lap's trace replayed through the arena, such a reload 20 s into the lap
+takes it to 56 MB, and a second one a lap later to the 64 MB. When the arena is full the
+allocation fails as before and the loader tries again. The same when the guest's heap has no
+8 MB left in one piece for another chunk: the hook then asks the heap again a second later,
+not on every failed load (a failed request costs two error lines of the SDK's in the log, and
+there are hundreds of failed loads a second at a busy place), and says so in the log once.
+`FORZA_FM4_TEX_FALLBACK=0` turns it off, with the model buffers' fallback above. Nothing
+changes for Colorado: only a converted track's failed allocations are taken over.
+
+A first attempt allocated each block from the guest's heap and released it there, as the model
+buffers' fallback does. Every texture loaded, and after a minute of driving the road and the
+scenery showed other textures' texels, or opaque slabs where a billboard's cut-out should be
+(Le Mans from 900 m of the drive, Suzuka from 1,100 m). The cause is known, and it is the
+release, not how soon a block is used again. It is in the SDK's write watch (ReIGlue, our
+ReXGlue fork: `PhysicalHeap` in system/xmemory.cpp, `SharedMemory` in
+graphics/shared_memory.cpp):
+
+- The emulated GPU keeps its own copy of guest memory and is told of a write only on pages
+  it watches. A watch can only be set on pages that are allocated
+  (`PhysicalHeap::EnableAccessCallbacks` skips the others).
+- A release reports the block written, so the GPU's copy of it is dropped. A frame still
+  queued then draws from the released pages once more: they are uploaded again and marked
+  up to date (`SharedMemory::MakeRangeValid`), with no watch on them.
+- The pages are allocated again and another texture's file is read into them
+  (`XFile::ReadInternal` reports the write, to pages nobody watches). The GPU side takes the
+  pages it holds as up to date as they are, so it never sets the watch either, and draws the
+  old bytes from then on.
+
+Run outside the game against the SDK's own memory and shared-memory code: a block that stays
+allocated has every rewrite reported, also with no rest at all (200 loads into blocks used
+again, with a GPU read between the free and the next load: no stale page); release, a GPU
+read, allocate, load: all 64 pages of the block stale, and stale for later writes too. So the
+arena is right because it never releases its memory, and the two seconds only cover the frames
+already queued that still draw the texture that was let go (a GPU thread stopped for longer
+than that with frames queued would draw those frames from the next texture's bytes; the
+game's own heap, which uses a freed block again at once, is more exposed to that).
+
+One way in was left: a new chunk can cover pages that the model buffers' fallback released
+(it still releases each block, to the same heap) and that a queued frame read once more. In
+the same program, 3 of 41 textures loaded into such a chunk drew stale pages. The hook
+therefore makes the GPU side drop its copy of every chunk as it is taken (the chunk's pages
+are watched, then reported written once: `EnablePhysicalMemoryAccessCallbacks`,
+`TriggerPhysicalMemoryCallbacks`); with that, none of the 41. All 28 spots of the two drives
+(14 on each circuit) drew right, before that change and with it.
+
+After, the same laps:
+
+| | Le Mans before | after | Suzuka before | after |
+| --- | --- | --- | --- | --- |
+| Streamed textures loaded, of the times asked for | 67% | 91% | 72% | 99% |
+| Not loaded: with a file / without one | 698 / 253 | 4 / 241 | 758 / 34 | 1 / 34 |
+| Textures with a file that never loaded in the lap | 390 | 0 | 76 | 0 |
+| Most waiting with a file at one moment | 404 | 24 | 398 | 36 |
+| Instances with textures after they were listed, 200 km/h or more | 5% | 0% | 0% (25) | 0% (26) |
+| The same, 100 to 200 km/h | 12% | 0% | 8% | 0% |
+| The same, any speed, from the start | 14% | 4% | 9% | 3% |
+| In the arena at most (taken from the guest's heap) | | 27.8 MB, 420 textures (40 MB) | | 15.1 MB, 399 textures (24 MB) |
+
+(The 4% and 3% left are at the grid in the first seconds of the lap, where 3% and 1% of the
+instances' models are made after they are listed too.) At Le Mans's grid: 622 textures loaded
+and none waiting, where 279 were loaded and 343 waited; the signs, the banners and the road's
+rubber are sharp.
+
+Frame times over those laps (frames over 40 ms of about 10,300 on Le Mans and 6,100 on Suzuka,
+and the worst frame; the median is 33.4 or 33.5 ms in every run): Le Mans 18 (82.5 ms) before
+and 8 (89.2 ms) after; Suzuka 5 and 17 in two laps before (83.7 and 151.3 ms), 9 (71.6 ms)
+after. No difference beyond the spread between two laps of the same build. With the 30 ms
+budget: 13 and 5. FH1's own world with the new build: 110 of 148 consecutive frames of the title
+sequence's fly-over are bit-identical with the build before (107 of 146 between two starts of
+one build; the others are among the first 51 frames of a start), and its log has no line of
+the arena.
+
+With each chunk's copy dropped on the GPU side as it is taken and the rule for a refused
+chunk (the two changes after the laps above), a lap of each circuit again, the same way:
+
+| | Le Mans | Suzuka |
+| --- | --- | --- |
+| Streamed textures loaded, of the times asked for | 92% of 2,947 | 99% of 2,796 |
+| Not loaded: with a file / without one | 4 / 244 | 1 / 34 |
+| Textures with a file that never loaded in the lap | 0 | 0 |
+| Most waiting with a file at one moment | 27 | 87, for 0.13 s |
+| Instances with textures after they were listed, 100 km/h or more | 0% (3,534) | 0% (883) |
+| The same, any speed, from the start | 4% | 2% |
+| In the arena at most (taken from the guest's heap) | 27.8 MB, 421 textures (40 MB) | 15.3 MB, 354 textures (24 MB) |
+| Frames over 40 ms (worst) | 4 of 10,574 (65.6 ms) | 13 of 6,165 (66.6 ms) |
+
+No chunk was refused in these laps (the guest's heap always had the 8 MB), so the rule for
+that is covered by its test and not by a run. The 14 spots of each circuit's drive drew right
+again.
+
+What was tried and dropped: a second streaming centre two hexes ahead of the car at speed
+(the game's idle second centre given the zones ahead). It made the zones live 530 to 600 m
+ahead instead of 230 to 305 m, which was never what was late; a third of the texture loads
+still failed (29% on Le Mans), 37 frames of its lap were over 40 ms, in an earlier run it
+switched itself off at 85% of the streaming blocks, and on this Le Mans lap the game stopped
+at 11.8 km with a read fault in the streaming centre's update. Not kept.
+
+What is left:
+- How far ahead scenery is drawn is the zones' reach, as above: an instance is listed from
+  about 150 m ahead at the least, 235 m at the 10th percentile, 300 m at the median (Le Mans
+  at 200 km/h or more; Suzuka 149, 207 and 291 m at 100 to 200 km/h).
+  Nothing loads late inside that; drawing further needs zones that hold a second ring of
+  hexes, and the streaming blocks for it.
+- 171 of Le Mans's streamed textures and 19 of Suzuka's have no `_0x<id>.bix` file in the
+  circuit's archive: the game asks for them as long as their zones are live and they never
+  load. FM4's atlas tiles are drawn from their atlas and do not need theirs; which models the
+  others belong to is not looked at.
+- Only a texture's mip file is asked for, not its base level (`_0x<id>_B.bix`,
+  `FM4_PVS_ZONE_TEXTURE_FLAG`): the largest mip a circuit's streamed texture shows is its
+  second one.
+- The model buffers' fallback above still allocates and releases each block, as the first
+  attempt here did, so a model's vertices or indices can meet the same hole in the write
+  watch. The game's destroy of a buffer (sub_82AA5A80) calls the D3D library's wait for the
+  GPU (sub_824192A0) before the free when the buffer still has a fence pending, which covers
+  the plain case; whether the track's recorded command lists set that fence is not looked
+  at. No wrong geometry or texels were seen from it in any run. The fix belongs in the SDK:
+  no page marked up to date whose watch could not be set, or the GPU's copy dropped when
+  memory is allocated.
+- Not covered by any run: a world made again while the arena holds blocks (the game's free of
+  each texture gives its block back; if a world's unload does not free them one by one, they
+  stay booked and the arena fills), Windows, the D3D12 renderer and ReGPU.
+- Not run: D3D12 and ReGPU, Windows, and other circuits than these two. The arena's 64 MB were
+  not reached.
+
+To check in the game: frame time and draw count over a Le Mans lap at speed, and how far ahead
+the scenery appears. A circuit imported before this change keeps its old zones until it is
+imported again.
+
+## The road under the wheels (#876)
+
+A player's report: on Le Mans the car now and then shakes hard, as if the surface were rocks,
+on smooth tarmac. Measured with a dev trace of the player car's wheels on every physics step
+(not in the tree: suspension travel, contact, and the surface number the game holds for the
+triangle under each wheel; the wheel block's +336 is that triangle's flags word), the dev
+autopilot on FM4's line.
+Three things in `tools/fm4_col.py`, all in the converted collision:
+
+- **Upright ground normals.** With every ground normal (0, 1, 0), the suspension answered a
+  road rising or falling under the car in proportion to the rate, 78 mm of travel per m/s,
+  which is what a damper gives for a travel rate (damping / spring rate): as if FH1's dampers
+  took the car's speed along the road's normal for suspension travel. On Le Mans's first
+  2.1 km (the climb to the Dunlop curve, then down to the Esses) all four wheels sat on their
+  bump stops for 37 % of the steps above 50 km/h and a wheel hung at full droop for 24 %.
+  Mean travel against the road's rise rate (speed x gradient): 1 mm where it falls faster
+  than 0.5 m/s, 44 mm on the level, 102 mm (the stops) where it rises faster than 0.5 m/s;
+  0.75 m/s is 3 % at 90 km/h or 1 % at 270. With FM4's own normals: 43 to 45 mm at every
+  rise rate, no step on the stops, none hanging.
+- **The packed normal.** See above: x and y 11 bits, z 10 bits. Checked on Colorado's cells
+  (20,601 ground vertices: 0.10 degrees at the median from the mean normal of their
+  triangles; bit 21, y's sign, clear in 20,920 of 20,922). FM4's vertices carry their normal
+  in the same packing with y and z the other way round (Le Mans: 0.06 degrees at the median),
+  so the converter keeps FM4's own instead of making one.
+- **The surface numbers.** A triangle's surface is its number in the game's list
+  (`media/physics/surfaceTypes.xml`). The reader of FM4's list took entries by their
+  indentation and missed 7 of the 61 (4 indented with spaces, one a tab deeper, 2 more with
+  spaces), so every FM4 surface from 30 on got the number of another: Le Mans's
+  BumpyAsphaltSlight (2.5 km of the Mulsanne's lanes) became FH1's BumpyConcreteModerate, its
+  BumpyAsphaltModerate (the Mulsanne's shoulders, the ground round its chicanes) became
+  BumpyConcreteExtreme (3 cm ridges), FoamBarrier (Suzuka's 5,632 wall triangles) became
+  Concrete2Slow. FM4's numbers 54 and 55 (SmoothBlacktop, Infineon's drag strip, and
+  InvisibleTeleportingBorder, the 1.2 km2 of Top Gear's airfield round the track) were kept
+  as numbers: FH1's Leaf5 and GravelBits. The two lists agree up to 48. One name does not
+  mean the same in both: FM4's SlowAsphault is smooth run-off tarmac, FH1's has its grass's
+  5 cm bumps, so it goes to FH1's ConcreteSlow.
+
+FH1's own cells hold a byte per edge in a triangle's last word: 0xFF, or 255 x the cosine of
+half the angle to the triangle across the edge where that one falls away by 10 degrees or
+more (84,541 ground edges of Colorado: 82,767 exact, all but 6 of the rest 1 off).
+`FM4_COL_EDGES=fh1` writes them for the ground; on Le Mans's first 2.1 km the wheels rode the
+same with them as with FM4's 0, so the default stays 0 (the walls' reason for 0 is above).
+
+Not looked at: FH1's SlowGrass has friction 0.30 where FM4's has 0.75 (Le Mans and Suzuka
+have some beside the road), and FH1's Grass, Dirt, Gravel and Quicksand are bumpier than
+FM4's. They are off the road and keep their names.
+
+## The car's shadow drawn again up the road (#827)
+
+Reported on Le Mans and Suzuka (resolution scale 2, FSR 3 Balanced, Ultra shadows): the car's
+shadow "all over the place", and stretches of the circuit in shadow that the sun should light.
+Both are one thing: a second copy of the car's shadow on the road ahead of the car. It showed
+at both grids and while driving, with those settings and the default ones. Two causes, each
+found in a frame capture at Suzuka's grid:
+
+- **FM4's depth pass left its scissor in FH1's depth pre-pass (the converter).** FH1 draws a
+  model's pass group 0 in its depth pre-pass: the main view's depth, which the sun's shadow mask
+  and the ambient occlusion are drawn from. Of FM4's models only the roads, the shoulders and
+  some road edges have a group 0 (154 of Suzuka's 1393 models, 474 of Le Mans's 5160), FM4's
+  own depth pass, and its command buffer ends by writing PA_SC_WINDOW_OFFSET and
+  PA_SC_WINDOW_SCISSOR_TL/BR (0x2080-0x2082: 0, 0 and 256 x 256) with no scissor fixup for the
+  game to fill. FH1 sets the scissor once for its pre-pass, so after the first road piece the
+  rest of the pre-pass and its resolve into the depth texture were cut to that corner: 39 of
+  the frame's 155 pre-pass draws had the 256 x 256 scissor, and the depth texture the mask
+  passes read equalled the frame's pre-pass in 32% of its pixels (the rest was the frame
+  before's scene depth). Colorado: 446 of 446 draws with the full scissor.
+  `tools/fm4_pvs.py` (`prepass_scissor`) makes that write NOPs, in every model with a group 0;
+  the buffer keeps its size. A model is left alone when its group has a scissor fixup, when
+  the write shares its packet with other registers, or when a patch place or a buffer fixup
+  lies in the packet (`tools/test_fm4_prepass.py`). After: 155 of 155 draws with the full
+  scissor, the depth texture equal to the pre-pass. `FM4_PVS_PREPASS_SCISSOR=0` leaves the
+  write. Circuits need importing again.
+- **The marked shadow fetch read the mask at the tile's position, not the frame's (ReIGlue
+  0900).** FH1 draws its 4x MSAA scene in three tiles of rows, each at the top of the same
+  render target with the viewport moved by the rows before it; the mask covers the frame. The
+  fetch sampled at the pixel's position in the render target, so every tile showed the same
+  rows of the mask and the car's shadow came out again one and two tiles further up the screen.
+  [sdk_patches.md](sdk_patches.md) has the fix.
+
+At Suzuka's grid the copy goes with the SDK's half alone; the converter's half alone does not
+remove it. With both, on Le Mans and Suzuka, at the grids and at 14 spots of a drive each (the
+report's settings and the default ones; at the grids also render scale 2 without an upscaler):
+no picture has the copy, and the shadow is under the car. Against the same view with the
+mask's shadow off (`FH1_FM4_SHADOW_FLOOR=1`), at Le Mans's grid the mask darkened 15.6% of the
+middle third of the picture before and 0.2% after (the bottom third, the car's own shadow:
+9.9% and 9.8%).
+
+What is left: the dark stretches of road, mostly under trees (Le Mans's Mulsanne at 4.6 to
+5.8 km, Suzuka at 1.5 and 3.9 km), are there before and after, and in a drive of each circuit
+with the mask's shadow off, where only the car's shadow is missing: they are FM4's own baked
+lighting, not the shadow mask. They were not compared with FM4 itself. The
+circuit's buildings and trees still cast no shadow of FH1's (see below). ReGPU and D3D12 have
+no marked fetch and draw no shadow on a circuit, as before; the converter's half was not run
+there.
+
+## Streamed zones that kept their slots, and the emergency list past its end (#902)
+
+Reported on the Nordschleife (0.3.7, a Radeon 860M): the game stopped on a timed lap at about
+the same place each time, 34 to 35 s after sector 13 (three logs). The fault was in the game's
+own `CTrackPresentation::ProcessDirty` (82420680, `lwz r11, 0xC(r11)`), on the render thread:
+zone window 0 held `m_CurrentRenderModelInstanceVisibilityInfoList` = -1, and its
+`m_RenderModelInstanceList` had 65535 entries and data 0xFFFFFFFF (two logs) or 0x7D2 (one: zone
+2002 of the circuit's 2,226). The game never writes those values there, so something had written
+over the window. Driving the other way without a lap, the reporter got past the place.
+
+**Reproduced** with 0.3.7's build of the launcher's own import and the autopilot round the lap
+(`tools/fm4_line.py` on FM4's AI line, `FORZA_AUTOPILOT` with a speed factor): 1.25 times the
+line's speeds (sector 13 at about 9:03), the game stopped 50.2 s after sector 13 in 3 runs of 3
+(a run at the line's own speeds ended at its time limit 25 s after sector 13, so it says nothing
+about the place), in `CTrackPresentation::ManageEmergencyPVSZLoading` reading
+its list with a count of 0x3F800000 or past it. One of the three had the FM4 texture fallback off
+(`FORZA_FM4_TEX_FALLBACK=0`), as had one of the reporter's, so it is not #895's memory.
+
+**The list.** The track presentation streams its zones (the `.pvsz` files) into 30 slots
+(`m_PVSStreamedZones`, made in `InitializePVSZoneList`). Each pass of
+`ManageEmergencyPVSZLoading` (TU4 sub_82E27480) walks `m_ZonesToLoad` (14 entries: the two zone
+windows' 7), registers the zones that have loaded, and asks the extra-file streaming for the file
+of every zone there without a slot, appending that zone to `m_EmergencyPVSZList` and counting it
+in `m_NumEmergencyPVSZ`. Until every zone in the list is loaded the function reports the zones as
+not ready, and the game skips its ordinary streaming (`CZoneWindow::AddCurrent`, `DecOld`,
+`AddNew`). The PVS thread gives a requested zone a slot only when one is free and drops the
+request otherwise (`UpdatePVS`), so the function asks again on every pass for a zone still
+without a slot and appended it again each time. The list has 7 entries (+0xD994), the count is
+the word after it (+0xD9B0), and the first zone window follows (+0xD9C0). Nothing checks the
+count against the 7: once the list had more than seven appends, the eighth wrote a zone number
+over the count, the next appends went past the object, and the releases (each copies the last
+entry over the one it drops) copied far-off memory and zone numbers over the zone windows. FH2's
+build has the same code.
+
+**Why the zones waited: slots nobody let go of.** At the first emergency past 7 entries (50.2 s
+after sector 13, zone 2002 the eighth, as in the reporter's log), all 30 slots were taken and
+only 4 to 6 held zones the windows wanted; 16 held zones a kilometre or more behind (230, 266,
+274, 302, 362, 386, 467, 510, 536, 1058, 1294, 1376, 1417, 1499, 1755, 1798: the same 16 in every
+run). A trace of every slot load, release and window change (a test build) showed each of them
+loaded once, dropped from window 0's loaded zones by `CZoneWindow::SetCurrent` together with two
+or three others, and never released, while the others were (414 loads, 384 releases by sector
+13). `DecOld` lets go of a zone only when it was registered (its `CStreamedZone` has a `CZone`)
+and is not marked as newly registered (+0x10); a zone whose file finished loading after the
+windows had moved on is never registered, and one registered after it became current stays
+marked, so `DecOld` skips both and their slots stay taken for good. At racing speed on 100 m
+zones that happens every few hundred metres. With no free slot, the next zones never loaded, the
+emergency never ended, and the list overflowed. A list that cannot overflow alone (a first
+version of the fix) did not crash, but the emergency then stayed open for minutes, the ordinary
+streaming with it, and the circuit unloaded around the car: from sector 14 only FH1's flat
+ground was drawn.
+
+**The fix** (`src/hooks/emergency_zones.cpp`, `hints_tu4/emergency_zones.toml`):
+- The list's entries live in the hook, for each track presentation, and the function's three
+  places that read or write an entry use it. A zone is listed once: asked for again while it
+  waits for a slot, as the game does, but not appended again (a second release of the same zone
+  finds no slot and does nothing). At most the 14 zones wanted at once are listed. The count
+  stays in the game's memory; the requests, the releases and their order are the game's own.
+  Only this function reads or writes +0xD994 to +0xD9B4 (a scan of TU4's code), so the game's 7
+  entries, now unused, are left as they are.
+- With an FM4 circuit mounted, before each pass asks for zones: when fewer than 10 slots are
+  free, the slots of zones that no zone window wants or holds (`m_ZonesToLoad`, `m_ZonesLoaded`),
+  that the emergency has not listed and that have gone unwanted for a second are let go of
+  through the game's own `UnloadStreamingZone`, called as the emergency path and the load changes
+  call it. `FORZA_ZONE_SWEEP=0` turns it off, `=1` turns it on for any track.
+
+`ZONES:` lines in the log count the emergencies past 7 zones or over a second and the slots let
+go of. A first try left zones out once the 7 were full without keeping the emergency unfinished:
+the function's end then took the camera's zone as loaded while it was missing and read a null
+zone (`lwz r9, 0x24(r11)` at 82E2768C), 22 s into the second lap.
+
+Checked on Windows 11 with an RX 9070 XT (Vulkan), the launcher's build of this branch with 0.3.7's
+SDK, the Nordschleife from the launcher's import, the autopilot at 1.25 times the line's speeds
+on a timed lap:
+
+| Build | Runs | Result |
+| --- | --- | --- |
+| 0.3.7 | 3 | stopped 50.2 s after sector 13, each |
+| the first try (7 entries, zones left out) | 2 | lap 1 done; a null zone 22 s into lap 2, both |
+| a list that cannot overflow, no sweep | 1 | no fault; from 50.2 s after sector 13 the emergency stayed open (its list full for the 4 minutes logged) and the circuit unloaded |
+| this fix | 2 | two laps each (12:31.86 and 12:22.93; 12:29.23 and 12:11.34) and into a third, no fault; 20 slots let go by sector 14 (10 at sector 10, 10 at 50 s after sector 13), 32 in all; no emergency past 7 zones or over a second; the circuit drawn in every picture (one each 10 s) |
+
+Colorado (the festival's free roam, standing, 170 s) loads and runs with the fix: no `ZONES:`
+line, no fault. The built-in benchmark's race does not start in this test setup, with 0.3.7
+either, so there is no benchmark number. The other converted circuits, NVIDIA, Linux and D3D12
+were not run.
+
+## Textures FM4 streams from CAFF files (tools/fm4_caff.py)
+
+Some of a circuit's textures have their own file as a CAFF file (`_0x<id>.bin`, the layout
+Forza-X360-IO's `textures/read_bin.py` reads) instead of `_0x<id>.bix`. FM4 streams them from
+there; the static pack holds only a copy of 32 texels or less (`_0x<id>_s.bin`). FH1 streams
+`.bix` files only, so these stayed on the pack's copy: the Alps' mountain backdrops (model 545:
+1528 x 1024 and 1672 x 1024) drew as a smear at 23 x 16, its sky dome's panorama (8192 x 2048)
+at 32 x 8. Over the 21 circuits there are 53 such 2D textures larger than 128 texels, 717 of
+64 texels or less (the pack's copy is near their size) and 375 cube maps.
+
+The converter writes each one it can as `_0x<id>.bix` (a 28-byte header: `BIX1`, width,
+height, levels, format, total size, base size; then the mip chain) and `_0x<id>_B.bix` (the
+base level), from the CAFF's own tiled GPU data, and gives its records flag 0x4 (a base and mip
+chain of their own), as FM4's other streamed textures have. Only the textures of models that
+are drawn are converted (FM4's second sky dome, for another time of day, is not).
+
+A streamed texture needs two levels or more. TU4 `Bix::InitD3DTextureFromParts` draws it from
+its mip chain alone (half size, one level fewer) whenever the base is not in memory; with one
+level that is a texture of 0 levels, which the SDK reads as every level, and the GPU reads
+memory that holds no mips. Shown on the Alps: its own road texture cut to one level drew the
+whole road as scrambled blocks, and the first converted backdrops (one level, as most of FM4's
+CAFF textures are) the same; re-tiled to a power-of-two width they did not change. None of
+FH1's own `.bix` files has one level (600 of Colorado's sampled; all are powers of two).
+
+So `tools/fm4_caff.py` makes the mips: a one-level DXT1 or DXT5 texture is decoded, sized to
+powers of two (1672 x 1024 to 2048 x 1024, bilinear), halved down to 128 texels (box filter),
+encoded again (endpoints along the colours' widest range; DXT1 keeps its cut-out texels) and
+tiled. Levels of 128 texels and more each way are whole 32 x 32 block tiles one after another,
+each tiled on its own: a real FM4 `.bix`'s base, mip 1 and mip 2 decode cleanly that way. The
+smaller levels share a packed tail whose size a simple model gets right for only 23 of the 43
+shapes in the Alps' files, so the chain stops at 128. Textures with mips of their own are split
+as they are. Cube maps, other formats and textures with no mip of 128 texels keep the pack's
+copy. A power-of-two texture keeps its base as it is and is decoded straight to its first mip.
+A base over 4 MB is halved first (`MAX_BASE_BYTES`): the streamed texture data on a converted
+track comes from 8 MB chunks, 64 MB in all (`fm4_stream_textures.h`), and a DXT5 sky dome of
+8192 x 2048 is 16 MB; skies come out at 4096 x 1024. Time, plain Python: about 7 s for a
+2048 x 1024 backdrop, 16 s for a sky. Over the circuits: every one converts its sky dome's
+panorama (Road America's and Silverstone's in five pieces); the Alps three mountain backdrops,
+Crown Jewel two (2663 x 872, 3508 x 872) and Infineon a sign besides; 2.6 to 11 MB of files and
+10 to 93 s of import time per circuit.
+
+In game (the Alps, the route's 90-115 s, the same build with and without): the mountain
+backdrop that was a smear draws as a sharp, rocky peak; no faults. Black hillsides on the left
+at 108-113 s appear in some runs both with and without the conversion (two runs without: one
+had them), so they are not from it: open.
 
 ## Open
 
