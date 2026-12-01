@@ -273,7 +273,9 @@ over the current screen. Incoming message notices leave driving uninterrupted.
 Choose the
 recipient with Up/Down and press A to type using the on-screen keys. X opens
 the inbox from the composer. Start sends the current draft from the keyboard
-or the Chat tab. Select a message to read it. Room, session, club
+or the Chat tab. In solo free roam, Session keeps your draft until you join a
+session. Slash commands such as `/help` still work while signed in. Select a
+message to read it. Room, session, club
 and direct messages retain their individual recipients.
 
 Friends and Chat use the pause menu’s tab colors and focus outline. Friends

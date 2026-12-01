@@ -22,7 +22,7 @@ SocialHudDisplay display = SocialHudDisplay::Drawn;
 std::array<SocialHudFrame, 4> frames;
 std::array<HudKeys, 4> keys;
 std::vector<uint8_t> sent;
-std::vector<uint64_t> invited;
+std::vector<uint64_t> invited, session_ids;
 constexpr auto friends = SocialHudOwner::Friends;
 constexpr auto invite = SocialHudOwner::Invite;
 SocialHudFrame& Frame(SocialHudOwner owner) { return frames[static_cast<size_t>(owner)]; }
@@ -64,7 +64,8 @@ bool LiveSignin() { return online; }
 bool LiveConnected() { return online; }
 bool LiveConnectionEnabled() { return online; }
 uint64_t IdentityXuid() { return 111; }
-std::vector<uint64_t> LiveSessionIds() { return {}; }
+std::vector<uint64_t> LiveSessionIds() { return session_ids; }
+std::string CurrentContentManifest() { return {}; }
 bool LiveStockInviteSession(uint8_t* info) { std::fill_n(info, 0x3c, uint8_t(0)); info[0]=4; return true; }
 std::optional<LiveSessionView> LiveCurrentSession() {
   LiveSessionView session;
@@ -150,7 +151,22 @@ int main() {
   display = SocialHudDisplay::Drawn;
   Keys(friends).enter = true;
   Poll(friends);
-  assert(sent[1] == 1);
+  assert(sent.empty() && Frame(friends).body.find("Session message") != std::string::npos);
+  assert(Frame(friends).body.find("Unavailable") != std::string::npos);
+  session_ids.push_back(42);
+  LiveFriendsTick();  // Initial handshake, then publication of the session IDs.
+  LiveFriendsTick();
+  sent.clear();
+  Keys(friends).enter = true;
+  Poll(friends);
+  assert(sent.size() > 12 && sent[1] == 1);
+  session_ids.clear();
+  LiveFriendsTick();
+  sent.clear();
+  Keys(friends).typed = "/help";
+  Keys(friends).enter = true;
+  Poll(friends);
+  assert(sent.size() > 12 && sent[1] == 1);
   sent.clear();
   Press(friends, kDown);
   assert(Frame(friends).body.find("Horizon World") != std::string::npos);

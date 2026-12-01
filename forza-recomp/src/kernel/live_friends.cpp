@@ -355,6 +355,12 @@ std::vector<ChatTarget> ChatTargetsLocked() {
 }
 
 bool ChatTargetAvailableLocked() {
+  // Session chat uses the IDs reported to the server. Slash commands run
+  // before it chooses a recipient, including while the player is in solo.
+  if (chat_to == kToSession && sessions_sent.empty()) {
+    const auto first = chat_text.find_first_not_of(" \t\r\n");
+    return first != std::string::npos && chat_text[first] == '/';
+  }
   if (chat_to == kToClub) return !club_tag.empty();
   if (chat_to != kToDirect) return true;
   for (const auto* r : ChatFriendsLocked()) if (r->xuid == chat_friend) return true;
@@ -481,8 +487,9 @@ void ShowChatLocked(SocialHudFrame& frame) {
     return;
   }
   frame.title = "Horizon Chat";
-  const bool can_send = chat_text.find_first_not_of(' ') != std::string::npos && ChatTargetAvailableLocked();
-  AddRow(frame.body, "To " + ChatTargetLocked() + (ChatTargetAvailableLocked() ? "" : "   Unavailable"));
+  const bool available = ChatTargetAvailableLocked();
+  const bool can_send = chat_text.find_first_not_of(' ') != std::string::npos && available;
+  AddRow(frame.body, "To " + ChatTargetLocked() + (available ? "" : "   Unavailable"));
   if (osk.open) {
     frame.keyboard = osk.View(chat_text);
     frame.hints = social_hints::Editor(!chat_text.empty(), can_send);
@@ -490,7 +497,7 @@ void ShowChatLocked(SocialHudFrame& frame) {
   }
   if (social_pause_host.load()) {
     auto& composer=frame.composer.emplace();
-    composer.recipient=ChatTargetLocked()+(ChatTargetAvailableLocked() ? "" : " · Unavailable");
+    composer.recipient=ChatTargetLocked()+(available ? "" : " · Unavailable");
     composer.draft=social_menu::SingleLine(chat_text);
     const size_t first=chat_log.size()>kChatRowsShown ? chat_log.size()-kChatRowsShown : 0;
     for (size_t i=first;i<chat_log.size();++i) {
