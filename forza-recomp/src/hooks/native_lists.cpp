@@ -134,7 +134,7 @@ struct Counts {
   uint64_t calls = 0, lists = 0, current = 0, fresh = 0, reused = 0, converted = 0, retiled = 0,
            refused = 0, defined = 0, define_words = 0, bound = 0, dropped = 0, unloads = 0,
            unload_by_header = 0, unload_by_address = 0, not_device = 0, recording = 0,
-           ring_full = 0, no_room = 0, fixups = 0, convert_ns = 0, run_ns = 0;
+           ring_full = 0, no_room = 0, during_unload = 0, fixups = 0, convert_ns = 0, run_ns = 0;
   uint64_t refusals[nl::kRefuseTooLarge + 1] = {};
 };
 
@@ -236,12 +236,12 @@ void Log(State& s, uint64_t now) {
       "new, {} in a reused command buffer); {} converted ({} from a retiled copy), {} refused "
       "({}); {} templates sent ({} words), {} lists bound now, {} dropped ({} unloads: {} by "
       "header, {} by address); not registered: {} on another device, {} recording, {} ring "
-      "full, {} without room; {} fixups of bound lists; conversion {:.1f} ms in all, the hook "
+      "full, {} without room, {} during unload; {} fixups of bound lists; conversion {:.1f} ms in all, the hook "
       "{:.3f} ms in all ({:.2f} us a call)",
       n.calls, n.lists, n.current, n.fresh, n.reused, n.converted, n.retiled, n.refused,
       refusals.empty() ? " none" : refusals.c_str(), n.defined, n.define_words, s.lists.size(),
       n.dropped, n.unloads, n.unload_by_header, n.unload_by_address, n.not_device, n.recording,
-      n.ring_full, n.no_room, n.fixups, double(n.convert_ns) * 1e-6, double(n.run_ns) * 1e-6,
+      n.ring_full, n.no_room, n.during_unload, n.fixups, double(n.convert_ns) * 1e-6, double(n.run_ns) * 1e-6,
       n.calls ? double(n.run_ns) * 1e-3 / double(n.calls) : 0.0);
   s.next_log_ns = now + 30'000'000'000ull;
 }
@@ -406,7 +406,10 @@ void OnRun(PPCContext& ctx, uint8_t* base) {
       if (now >= s.next_log_ns) Log(s, now);
     }
   } timed{s, t0};
-  if (s.unloads_in_flight) return;
+  if (s.unloads_in_flight) {
+    ++s.n.during_unload;
+    return;
+  }
   if (!Plausible(cb) || (Load32(base, cb) & 15) != 9) return;
   if (!LooksLikeDevice(base, dev) || (s.device && dev != s.device)) {
     ++s.n.not_device;
@@ -509,6 +512,8 @@ extern "C" REX_FUNC(sub_82D19210) {
       ++s.n.fixups;
     }
   }
+  // Publish the odd generation before this writer changes any guest slots.
+  if (fixup.slot != forza::native_list::kNone) std::atomic_thread_fence(std::memory_order_release);
   // The native call may enter another fixup. Only the last writer publishes readiness.
   __imp__sub_82D19210(ctx, base);
   fixup.completed = true;
