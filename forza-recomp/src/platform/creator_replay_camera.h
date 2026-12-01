@@ -19,20 +19,31 @@ inline void Orbit(float (&view)[16], const float* target, float yaw, float pitch
     offset[axis] = -(row[0]*view[12] + row[1]*view[13] + row[2]*view[14]) - target[axis];
   }
   const float horizontal = std::hypot(offset[0], offset[2]);
-  const float distance = std::max(1.f, std::hypot(horizontal, offset[1]));
-  const float az = std::atan2(offset[0], offset[2]) + yaw;
-  const float el = std::clamp(std::atan2(offset[1], horizontal) + pitch, -1.55f, 1.55f);
-  const float sa = std::sin(az), ca = std::cos(az), se = std::sin(el), ce = std::cos(el);
-  const float forward[3] = {-sa*ce, -se, -ca*ce};
-  const float right[3] = {-ca, 0, sa};
-  const float up[3] = {-sa*se, ce, -ca*se};
-  view[12] = view[13] = view[14] = 0;
-  for (int axis = 0; axis < 3; ++axis) {
-    const float eye = target[axis] - distance * forward[axis];
-    view[4*axis] = right[axis];
-    view[4*axis+1] = up[axis];
-    view[4*axis+2] = forward[axis];
-    for (int col = 0; col < 3; ++col) view[12+col] -= eye * view[4*axis+col];
+  if (std::hypot(horizontal, offset[1]) < .001f) {
+    // With the eye on the pivot, put the car one metre ahead of the lens.
+    view[14] += 1.f;
+    offset[0] = -view[2];
+    offset[1] = -view[6];
+    offset[2] = -view[10];
+  }
+  const float azimuth = std::atan2(offset[0], offset[2]) + yaw;
+  const float elevation = std::atan2(offset[1], std::hypot(offset[0], offset[2]));
+  const float tilt = std::clamp(elevation + pitch, -1.55f, 1.55f) - elevation;
+  const float sy = std::sin(yaw), cy = std::cos(yaw);
+  const float sa = std::sin(azimuth), ca = std::cos(azimuth);
+  const float sp = std::sin(tilt), cp = std::cos(tilt);
+  // Rotate the camera about the pivot without changing the pivot's position
+  // in the shot. A chase view normally frames the car below screen centre.
+  for (int col = 0; col < 3; ++col) {
+    const float x = view[col], y = view[4 + col], z = view[8 + col];
+    const float turned_x = cy*x + sy*z, turned_z = -sy*x + cy*z;
+    const float radial = sa*turned_x + ca*turned_z;
+    const float radial_delta = (cp - 1.f)*radial - sp*y;
+    view[col] = turned_x + sa*radial_delta;
+    view[4 + col] = sp*radial + cp*y;
+    view[8 + col] = turned_z + ca*radial_delta;
+    view[12 + col] += target[0]*(x - view[col]) + target[1]*(y - view[4 + col])
+                    + target[2]*(z - view[8 + col]);
   }
 }
 }  // namespace forza::replay

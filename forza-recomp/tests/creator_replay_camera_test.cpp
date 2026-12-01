@@ -70,6 +70,14 @@ int main() {
     ExpectCameraSpace(view, jumped, 0, 0, 5);
   }
 
+  // Starting an orbit from an off-centre chase shot must preserve its framing.
+  float chase[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, -9,-3,0,1};
+  Orbit(chase, car, .001f, 0);
+  ExpectCameraSpace(chase, car, 1, -1, 5);
+  Orbit(chase, car, .2f, -.15f);
+  ExpectRigid(chase);
+  ExpectCameraSpace(chase, car, 1, -1, 5);
+
   // Eye exactly on the pivot has no azimuth. The one-metre fallback gives
   // it a usable, finite view in which to begin orbiting.
   float centred[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, -17,-6,-3,1};

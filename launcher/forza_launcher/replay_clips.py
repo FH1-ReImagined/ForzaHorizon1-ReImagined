@@ -74,8 +74,10 @@ def export_mp4(clip, destination, ffmpeg, cancelled=lambda: False):
         if _linked(image) or not image.is_file():
             raise ValueError(f"Missing or linked recorded frame {i + 1}")
         name = image.resolve().as_posix().replace("'", "'\\''")
-        lines.extend((f"file '{name}'", f"duration {(end - clip.frames_ms[i]) / 1000:.3f}"))
-    lines.append(f"file '{name}'")
+        # The image demuxer defaults to 25 Hz. Keep the recorder's millisecond
+        # timestamps until the single conversion to the output frame rate.
+        lines.extend((f"file '{name}'", "option framerate 1000", f"duration {(end - clip.frames_ms[i]) / 1000:.3f}"))
+    lines.extend((f"file '{name}'", "option framerate 1000"))
     # Both files are private temporaries. A failed/cancelled encode preserves any old export.
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         manifest, output = Path(tmp) / "frames.ffconcat", Path(tmp) / "video.mp4"
