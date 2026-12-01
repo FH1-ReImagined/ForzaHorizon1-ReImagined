@@ -418,7 +418,7 @@ std::string Description(std::string_view id, bool enabled) {
   if (id == "social_connection") return state.connection_summary;
   if (id == "server_connection") {
     if (LiveReconnecting()) return "Stop trying to connect";
-    if (LiveCanReconnect()) return LiveUsingJoinServer() ? "Connect to the public server" : "Reconnect to your server";
+    if (LiveCanReconnect()) return LiveUsingJoinServer() ? "Connect to your server" : "Reconnect to your server";
     if (!LiveCanDisconnect()) return "Choose a server in the launcher to go online";
     if (!enabled) return "Leave the multiplayer session first";
     return "Play offline in Colorado";
@@ -438,7 +438,7 @@ std::string Description(std::string_view id, bool enabled) {
       if (state.can_go_solo) return "Leave this world and return to Colorado";
       if (state.world_connect_deadline != Clock::time_point{}) return "Contacting Forza Live · select to cancel";
       if (!state.world_notice.empty()) return state.world_notice;
-      if (!LiveConnected() && enabled) return LiveUsingJoinServer() ? "Join free roam on the public server" : "Connect and join online free roam";
+      if (!LiveConnected() && enabled) return LiveUsingJoinServer() ? "Join free roam on your server" : "Connect and join online free roam";
     }
     if(!LiveConnected())return "Connect to Forza Live";
     if(!state.online_entry_available)return "Available in solo Colorado free roam";

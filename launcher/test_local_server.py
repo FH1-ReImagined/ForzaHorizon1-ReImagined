@@ -50,6 +50,28 @@ class LocalServer(unittest.TestCase):
         plan = game.build_plan(self.cfg, self.install, write=False)
         self.assertIn("FORZA_JOIN_SERVER", plan.unset)
 
+    def test_offline_join_uses_the_selected_update_root(self):
+        self.cfg.online.update(mode="offline", custom_server="private.example:21200")
+        self.cfg.settings["forza_native_pause"] = True
+        menu = self.install.dir / "update-menu"
+        external = self.install.dir.parent / "custom update"
+        for folder in (menu, external):
+            folder.mkdir()
+            (folder / "native-menu-provenance.json").touch()
+        for flags, prepared in (
+                ("", True), (f'--update_data_root={menu}', True),
+                (f'--update_data_root "{external}"', True),
+                ('"--update_data_root=../custom update"', True),
+                ("--update_data_root=stock", False), ("--update_data_root=", False),
+                ("--update_data_root=stock --update_data_root=update-menu", False)):
+            with self.subTest(flags=flags):
+                self.cfg.advanced["extra_args"] = flags
+                plan = game.build_plan(self.cfg, self.install, write=False)
+                self.assertEqual(game.prepared_playlist(self.cfg, self.install), prepared)
+                self.assertEqual(plan.env.get("FORZA_JOIN_SERVER"),
+                                 "private.example:21200" if prepared else None)
+                self.assertIn("FORZA_SERVER", plan.unset)
+
     def test_playlist_preference_reaches_game_and_new_local_server(self):
         for enabled in (True, False):
             with self.subTest(enabled=enabled), mock.patch.object(game, "server_listening", return_value=False):

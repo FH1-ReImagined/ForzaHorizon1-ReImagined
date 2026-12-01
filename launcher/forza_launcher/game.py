@@ -534,15 +534,24 @@ def update_data_root(cfg: Config, game: GameInstall, toml_text: str) -> Path:
 
 
 def prepared_playlist(cfg, install, toml_text=None):
-    menu = install.dir / "update-menu"
-    if not (menu / "native-menu-provenance.json").is_file():
-        return False
     try:
+        # Relative paths in Advanced are resolved from the game's working directory.
+        menu = install.dir / "update-menu"
         extra = split_args(cfg.advanced.get("extra_args", ""))
-        if any(a.split("=", 1)[0] == "--update_data_root" for a in extra):
-            return False
-        return native_update_requested(cfg, toml_text if toml_text is not None else render_toml(cfg),
-                                       ("forza_native_pause",))
+        explicit = False
+        for i, arg in enumerate(extra):
+            key, equals, value = arg.partition("=")
+            if key != "--update_data_root":
+                continue
+            if not equals:
+                value = extra[i + 1] if i + 1 < len(extra) else ""
+            if explicit or not value or value.startswith("--"):
+                return False
+            explicit = True
+            menu = install.dir / value
+        return ((menu / "native-menu-provenance.json").is_file()
+                and native_update_requested(cfg, toml_text if toml_text is not None else render_toml(cfg),
+                                            ("forza_native_pause",)))
     except ValueError:
         return False
 
