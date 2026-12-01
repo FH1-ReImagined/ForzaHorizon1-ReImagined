@@ -368,7 +368,12 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
   if (REXCVAR_QUERY(bool, mnk_mode) ||
       !forza::pause_car_access::Allowed(known, presence, region, forza::NetworkOn(),
                                         forza::LiveCurrentSession().has_value())) {
-    if (replaying) forza::replay::SetReplayWorld(0);
+    if (replaying) {
+      forza::replay::SetReplayWorld(0);
+      forza::replay::ReplayController().Capture(false);
+      forza::creator_shot::Stop();
+      forza::ReplayHud(false, false, 0, 0, -1);
+    }
     active = replaying = seeking = orbiting = false;
     // Require a fresh key press after returning to eligible free roam.
     was_down = replay_down = pause_down = home_down = true;
