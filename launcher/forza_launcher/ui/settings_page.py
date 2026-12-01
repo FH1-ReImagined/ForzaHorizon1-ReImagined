@@ -619,10 +619,13 @@ class SettingsPage(QWidget):
         scaling = self.cfg.settings.get("fh1_upscaler", "off") != "off" or self.cfg.settings.get("present_effect") == "fsr3"
         install, _ = game.find_game(self.cfg)
         saver_active = power.decide(self.cfg.effective_settings()).active
-        native_ok = (native_scene.available(self.cfg, install) and not scaling and not ultrawide and not saver_active and
+        capable = native_scene.available(self.cfg, install)
+        native_ok = (capable and not scaling and not ultrawide and not saver_active and
                      str(self.cfg.settings.get("scene_resolution", "720")) == "720" and
                      self.cfg.settings.get("forza_antialiasing", "game") == "game")
         for key in (native_scene.WIDTH, native_scene.HEIGHT):
+            if key in self.rows:
+                self.rows[key].setVisible(capable)
             states[key] = (native_ok, "Requires a compatible Vulkan renderer and the 720p guest scene with Game MSAA, without reconstruction, ultrawide or active battery saver. Play in VR uses the default scene size.")
         supported = self.cfg.settings.get("gpu_backend", "vulkan") == "vulkan" and not ultrawide
         aa_reason = ("Upscaling includes anti-aliasing; turn it off to choose a separate method." if scaling else

@@ -162,11 +162,11 @@ add("scene_resolution", "3D scene resolution", "Display", "choice", "720",
     choices=[("720", "720p (game)"), ("540", "540p")], restart=True)
 add("fh1_native_scene_width", "Custom 3D scene width", "Display", "int", 0,
     "Scene pixels, independent of the output and HUD. Set both dimensions, or both to 0 for the "
-    "default. Requires a compatible Vulkan renderer; the GPU may impose a lower limit.",
+    "default. Experimental. With scene MSAA enabled, tiled world draws may use a larger backing and cost more. Select Scene anti-aliasing Off to avoid tiled MSAA.",
     "Picture", lo=0, hi=NATIVE_SCENE_MAX_WIDTH, restart=True)
 add("fh1_native_scene_height", "Custom 3D scene height", "Display", "int", 0,
     "Scene pixels, independent of the output and HUD. Set both dimensions, or both to 0 for the "
-    "default. Requires a compatible Vulkan renderer; the GPU may impose a lower limit.",
+    "default. Experimental. With scene MSAA enabled, tiled world draws may use a larger backing and cost more. Select Scene anti-aliasing Off to avoid tiled MSAA.",
     "Picture", lo=0, hi=NATIVE_SCENE_MAX_HEIGHT, restart=True)
 add("anisotropic_override", "Anisotropic filtering", "Display", "choice", 3,
     "Texture sharpness at oblique angles.", "Picture",

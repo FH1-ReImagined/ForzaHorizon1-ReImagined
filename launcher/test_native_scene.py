@@ -173,8 +173,10 @@ class NativeSceneTests(unittest.TestCase):
             self.assertIn(f"--fh1_output_height={expected[1]}", args)
         for resolution in ("8961x720", "1280x5041", "0x720", "nonsense"):
             self.cfg.settings["resolution"] = resolution
-            with self.subTest(resolution=resolution), self.assertRaises(RuntimeError):
-                self.launch()
+            with self.subTest(resolution=resolution):
+                args, notes = self.launch()
+                self.assertFalse(any(a.startswith("--fh1_native_scene_") for a in args))
+                self.assertIn("default scene size", notes[0])
 
     def test_advanced_output_and_scene_overrides_are_left_alone(self):
         self.mark_capable()
@@ -201,8 +203,10 @@ class NativeSceneTests(unittest.TestCase):
             page = SettingsPage(self.cfg, Window())
             try:
                 self.assertFalse(page.rows[native_scene.WIDTH].control.isEnabled())
+                self.assertTrue(page.rows[native_scene.WIDTH].isHidden())
                 self.mark_capable()
                 page._apply_dependencies()
+                self.assertFalse(page.rows[native_scene.WIDTH].isHidden())
                 self.assertTrue(page.rows[native_scene.WIDTH].control.isEnabled())
                 self.assertTrue(page.rows[native_scene.HEIGHT].control.isEnabled())
                 with patch("forza_launcher.ui.settings_page.power.decide") as decide:

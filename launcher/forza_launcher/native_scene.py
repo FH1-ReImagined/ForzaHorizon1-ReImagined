@@ -104,12 +104,14 @@ def configure(cfg, install, args, notes, extra, *, vr=False, battery_saver=False
     output = sizes.get(resolution)
     if output is None:
         match = re.fullmatch(r"([0-9]+)x([0-9]+)", resolution)
-        if not match:
-            raise RuntimeError("Choose a valid output resolution before using a custom scene size.")
-        output = tuple(map(int, match.groups()))
+        if not match or any(len(value.lstrip("0")) > 4 for value in match.groups()):
+            notes.append("Using the default scene size because the output resolution is unsupported.")
+            return
+        output = tuple(int(value.lstrip("0") or "0") for value in match.groups())
         if not (0 < output[0] <= schema.NATIVE_SCENE_MAX_WIDTH and
                 0 < output[1] <= schema.NATIVE_SCENE_MAX_HEIGHT):
-            raise RuntimeError("The selected output resolution is outside the supported launcher range.")
+            notes.append("Using the default scene size because the output resolution is outside the supported range.")
+            return
     args += [f"--{WIDTH}={width}", f"--{HEIGHT}={height}"]
     args += [f"--fh1_output_width={output[0]}", f"--fh1_output_height={output[1]}"]
     notes.append(f"Custom 3D scene: {width} x {height}; the renderer checks the device limit.")
