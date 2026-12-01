@@ -63,9 +63,7 @@ def configure(cfg, install, args, notes, extra, *, vr=False, battery_saver=False
     try:
         width, height = pair(cfg.settings)
     except ValueError as error:
-        if available(cfg, install):
-            raise RuntimeError(str(error)) from error
-        notes.append(f"Custom scene size ignored: {error}")
+        notes.append(f"Using the default scene size. {error}")
         return
     if not width:
         return

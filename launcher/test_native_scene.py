@@ -54,8 +54,10 @@ class NativeSceneTests(unittest.TestCase):
         self.mark_capable()
         for width, height in ((1920, 0), (0, 1080), (8961, 1080), (1920, 5041), (-1, 1080), (True, 1080)):
             self.cfg.settings.update(fh1_native_scene_width=width, fh1_native_scene_height=height)
-            with self.subTest(width=width, height=height), self.assertRaises(RuntimeError):
-                self.launch()
+            with self.subTest(width=width, height=height):
+                args, notes = self.launch()
+                self.assertEqual(args, [])
+                self.assertIn("Using the default scene size", notes[0])
         self.cfg.settings.update(fh1_native_scene_width=8960, fh1_native_scene_height=5040)
         self.assertEqual(native_scene.pair(self.cfg.settings), (8960, 5040))
 
