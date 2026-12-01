@@ -215,6 +215,7 @@ set(FORZA_SOURCES
     src/kernel/file_size_refresh.cpp
     src/kernel/input_autopress.cpp
     src/kernel/identity.cpp
+    src/kernel/live_festival.cpp
     src/kernel/live_lsp.cpp
     src/kernel/live_tcp.cpp
     src/kernel/live_auth.cpp
@@ -323,6 +324,7 @@ if(APPLE)
     target_link_libraries(forza PRIVATE "-framework AppKit")
 endif()
 
+target_include_directories(forza SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rapidjson/include")
 rexglue_setup_target(forza GPU_PLUGINS xenos)
 
 # ReGPU's Direct3D 12 renderer as a GPU plugin beside forza.exe (--gpu_plugin=regpu), Windows only.

@@ -13,8 +13,12 @@
 #include "../platform/native_car_tuning_menu.h"
 #include "../platform/native_pause_layout.h"
 #include "../platform/native_pause_art.h"
+#include "../platform/native_pause_expansions.h"
 #include "../platform/native_pause_pages.h"
 #include "../platform/native_friends.h"
+#include "../platform/native_car_packs.h"
+#include "../platform/native_live_competition.h"
+#include "fh1_game_database.h"
 #include "../platform/native_social_hud.h"
 #include "../platform/native_pause_dialog.h"
 #include "../platform/horizon_world_shortcut.h"
@@ -51,6 +55,7 @@ extern "C" REX_FUNC(__imp__sub_827618F8);
 extern "C" REX_FUNC(__imp__sub_827540F8);
 extern "C" REX_FUNC(__imp__XamInputGetState);
 extern "C" REX_FUNC(__imp__XamUserGetName);
+extern "C" REX_FUNC(__imp__XamUserGetSigninState);
 
 namespace forza::native_pause_scene {
 namespace {
@@ -66,9 +71,10 @@ struct Card {
   uint32_t title = 0, paper = 0, material = 0, caption = 0;
   uint32_t progress_fill=0, progress_track=0, fill_material=0, track_material=0;
   uint32_t focus_frame=0, frame_material=0;
+  uint32_t expansion_tally=0;
   uint32_t stamp=0, stamp_material=0;
   const native_pause_art::Art* stamp_art=nullptr;
-  uint32_t icon=0,icon_material=0;std::string icon_action;
+  uint32_t icon=0,icon_material=0;std::string icon_texture;
   menu::Rect icon_bounds;
 };
 struct Car {
@@ -83,6 +89,7 @@ struct Car {
   float photo_x=1,photo_y=1;
 };
 struct State {
+  std::unordered_set<std::string> sponsor_marks;
   uint32_t screen = 0, engine = 0, root = 0;
   uint32_t stock_render_root = 0;
   uint8_t stock_suppression = 0, stock_visibility = 0;
@@ -94,14 +101,28 @@ struct State {
   std::array<Card, layout::kTabCapacity> tabs;
   Donor header;
   native_pause_backdrop::Backdrop backdrop;
+  bool playlist_backdrop=false, footer_playlist=false;
   Donor stock_footer;
   std::vector<std::pair<uint32_t,bool>> stock_nodes;
   bool footer_bound=false, footer_recovery=false, footer_quit=false;
   Car car;
+  uint32_t expansions_label = 0;
+  native_pause_backdrop::Surface playlist_brand;
+  std::string club_summary, rally_summary, club_photo, rally_photo;
+  struct ExpansionProgress {
+    int earned=0, total=0;
+    std::string detail;
+  };
+  ExpansionProgress club_progress, rally_progress;
+  Clock::time_point expansion_refresh{};
+  uint32_t club_preview_model = 0;
+  bool club_needs_signin = false;
   uint32_t player_bar = 0, identity_paper = 0, identity_material = 0, identity_text = 0;
   std::string gamertag, identity;
   std::string map_region;
   bool map_was_visible = false;
+  native_car_packs::Browser car_packs;
+  native_live_competition::Browser competition;
   std::optional<native_friends::Directory> directory;
   std::string friends_summary;
   std::string requests_summary,chat_summary,connection_summary,account_summary,session_summary;
@@ -111,6 +132,7 @@ struct State {
   bool online_entry_available=false;
   bool can_go_solo=false;
   Clock::time_point world_connect_deadline{};
+  bool started_world_connection = false;
   std::string world_notice;
   bool end_free_roam=false;
   std::optional<fh1_pause_actions::DialogRequest> exit_dialog;
@@ -120,6 +142,7 @@ struct State {
   struct SponsorPreview {
     uint32_t earned = 0, total = 0;
     std::string challenge;
+    const native_pause_art::Art* logo = nullptr;
   } sponsor;
   bool recovery = false;
   std::unordered_map<uint32_t, std::string> text;
@@ -205,6 +228,8 @@ menu::PauseCapabilities Capabilities(Native& ui) {
           session.has_value() && LeaveAction(ui.base).has_value(),
           session&&session->members.size()>5,state.end_free_roam,
           ActionAvailable(ui.base,2)&&offline_cars::Available(ui.base,state.screen)};
+  caps.live_competition = caps.world_map;
+  caps.car_packs = !state.car_packs.packs.empty();
   caps.can_disconnect = LiveCanDisconnect();
   caps.in_session = session.has_value();
   caps.disconnected_by_player = LiveDisconnectedByPlayer();
@@ -269,10 +294,10 @@ void Label(Native& ui, const Donor& d, uint32_t node,
                float(std::max(bounds.height,fit_height) / 720), align);
   ui.Color(d.presentation, node, color, true);
   ui.Opacity(d.presentation, node, 100);
-  auto [cached, inserted] = state.text.try_emplace(node, text);
-  if (inserted || cached->second != text) {
-    ui.Text(d.presentation, node, text);
-    cached->second = text;
+  const auto cached = state.text.find(node);
+  if (cached != state.text.end() && cached->second == text) return;
+  if (ui.Text(d.presentation, node, social_menu::LiteralCaption(text))) {
+    state.text.insert_or_assign(node, text);
   }
 }
 void PaperUV(Native& ui, const Donor& d, uint32_t paper) {
@@ -348,6 +373,16 @@ bool BindCard(Native& ui, Card& card, bool tab = false) {
   return Require("card", "BigPane01.Material866", card.material);
 }
 std::string Description(std::string_view id, bool enabled) {
+  if (state.competition.screen != native_live_competition::Screen::Closed) {
+    const auto it=state.competition.captions.find(std::string(id));
+    if (it!=state.competition.captions.end()) return it->second;
+  }
+  if (id == "car_packs")
+    return std::to_string(state.car_packs.packs.size()) + (state.car_packs.packs.size()==1 ? " installed pack" : " installed packs");
+  if (state.car_packs.open) {
+    const auto it = state.car_packs.captions.find(std::string(id));
+    if (it != state.car_packs.captions.end()) return it->second;
+  }
   if (state.directory) {
     const auto it = state.directory->captions.find(std::string(id));
     if (it != state.directory->captions.end()) return it->second;
@@ -355,8 +390,16 @@ std::string Description(std::string_view id, bool enabled) {
   if (menu::NativePauseAction(id)) {
     if (id == "native_multiplayer" && LiveDisconnectedByPlayer()) return "Join Horizon World from Social";
     if (!enabled) return "Unavailable in\nthis activity";
-    if (id=="horizon_rally") return "Off-road stages";
-    if (id=="thousand_club") return "Car challenges and medals";
+    if (id=="horizon_rally") return state.rally_summary.empty() ? "Off-road stages" : state.rally_summary;
+    if (id=="thousand_club") {
+      std::string caption=state.club_summary.empty() ? "Car challenges and medals" : state.club_summary;
+      if (state.club_needs_signin) {
+        const auto line=caption.find('\n');
+        if (line==std::string::npos) caption+="\nSign in to open";
+        else caption.insert(line," · Sign in to open");
+      }
+      return caption;
+    }
     if (id=="coop_challenges") return "Free roam co-op challenges";
     if (id=="sponsor_challenges") return "Track your sponsor goals";
     if (id=="message_center") return "Read your festival messages";
@@ -439,42 +482,95 @@ bool IsFestivalPreview(std::string_view page, std::string_view tile) {
 }
 layout::ActionContent ActionArtwork(Native& ui,Card& card,const menu::Tile& tile,std::string_view page) {
   const auto* image=native_pause_art::Find(tile.id=="friend_lists" ? "friends" : tile.id);
+  const auto playlist = state.competition.playlist_cards.find(tile.id);
+  const bool playlist_card = playlist != state.competition.playlist_cards.end();
+  if (playlist_card) image = native_pause_art::Find(playlist->second.art);
+  native_pause_art::Art pack_image{};
+  if (state.car_packs.open) {
+    const auto it = state.car_packs.artwork.find(tile.id);
+    if (it != state.car_packs.artwork.end()) {
+      // The 768x288 retail sheet has a three-quarter view on the left
+      // and a separate rotated side view on the right.
+      pack_image={it->second.c_str(),2.f,false,0,0,.75f,1};
+      image=&pack_image;
+    }
+  }
+  if (tile.id=="sponsor_challenges") image=state.sponsor.logo;
+  // DLC recommendation art and the Rally cover contain letterboxed photos in 512-square textures.
+  native_pause_art::Art expansion_art{};
+  if (page=="home" && tile.id=="thousand_club" && !state.club_photo.empty())
+    expansion_art={state.club_photo.c_str(),512.f/346,true,0,55.f/512,1,346.f/512};
+  else if (page=="home" && tile.id=="horizon_rally" && !state.rally_photo.empty())
+    expansion_art={state.rally_photo.c_str(),512.f/296,true,0,97.f/512,1,296.f/512};
+  if (expansion_art.path) image=&expansion_art;
   const bool available=image && card.icon && card.icon_material;
   const double aspect=available?image->aspect:0;
   const bool photo=available&&image->photo;
   const bool social_home = page == "social" && !state.directory && !state.social_session && !state.social_help;
   auto content = tile.id=="friend_lists" ? layout::DirectoryCover(tile.bounds) :
+      tile.id.starts_with("live_rank_") || tile.id.starts_with("live_goal_") || tile.id.starts_with("live_board_") ?
+          layout::DirectoryRow(tile.bounds) :
+      state.competition.screen != native_live_competition::Screen::Closed ?
+          layout::Action(tile.bounds,aspect,photo,tile.label) :
+      image==&pack_image ? layout::SettingsRow(tile.bounds,aspect) :
       tile.id.starts_with("person_") ? layout::DirectoryRow(tile.bounds) :
       social_home && available ? layout::Social(tile,aspect) :
       IsFestivalPreview(page,tile.id) ? layout::CareerCard(tile.bounds) :
       page == "horizon" && tile.bounds.height <= 140 ? layout::FestivalTicket(tile.bounds,aspect,photo) :
       page == "settings" ? layout::SettingsRow(tile.bounds,aspect) :
+      page == "home" && layout::Expansion(tile.id) ? layout::ExpansionCard(tile.bounds) :
       page == "home" ? layout::Home(tile,aspect,photo) : layout::Action(tile.bounds,aspect,photo,tile.label);
+  if (playlist_card) {
+    const auto& b = tile.bounds;
+    const bool summary = tile.id == "week_summary";
+    if (summary) {
+      content = layout::TextStack({b.x+17,b.y+12,b.width-34,30},b.y+b.height-12);
+    } else if (playlist->second.photo) {
+      const double text_y = b.y+b.height-87;
+      content.artwork = {b.x+7,b.y+7,b.width-14,text_y-b.y-14};
+      content.title = {b.x+17,text_y,b.width-130,28};
+      content.caption = {b.x+17,text_y+30,b.width-34,44.};
+    } else {
+      const double inset = b.height>80 ? 76 : 56;
+      const double icon = inset-22;
+      content.artwork = layout::Fit({b.x+10,b.y+(b.height-icon)/2,icon,icon}, aspect>0?aspect:1.);
+      const double y = b.y+12;
+      content.title = {b.x+inset,y,b.width-inset-12,24};
+      content.caption = {b.x+inset,y+24,b.width-inset-12,b.height>80 ? 47. : 27.};
+    }
+    content.title_fit_height = 32;
+  }
+  if (available && (tile.id=="sponsor_challenges" || image==&pack_image)) content.artwork=layout::Fit(content.artwork,aspect);
   const auto& d=card.donor;
   const auto* symbol=native_pause_art::SocialSymbol(tile.id);
   menu::Rect symbol_bounds;
-  if (symbol && available && card.stamp_material) {
+  if (playlist_card && playlist->second.complete && card.stamp_material) {
+    symbol = native_pause_art::Find("playlist_check");
+    const auto tally_y=playlist->second.photo ? content.title.y : tile.bounds.y+tile.bounds.height-36;
+    symbol_bounds={tile.bounds.x+tile.bounds.width-27,tally_y+4,17,17};
+  } else if (symbol && available && card.stamp_material) {
     const double size=tile.id=="free_roam" || tile.id=="create_game" ? 42 : 48;
     symbol_bounds={content.title.x,content.title.y+(content.title.height+content.caption.height-size)/2,size,size};
     for(auto* text:{&content.title,&content.caption}) {
       text->x+=size+10;
       text->width-=size+10;
     }
-  } else if (available && tile.id=="thousand_club") {
+
+  } else if (available && tile.id=="thousand_club" && page!="home") {
     symbol=&native_pause_art::kClubMedal;
     symbol_bounds=layout::ClubStamp(content.artwork);
   } else symbol=nullptr;
   TileSymbol(ui,card,symbol,symbol_bounds);
   if(card.icon)ui.Show(d.presentation,card.icon,available);
   if(!available)return content;
-  const bool changed=card.icon_action!=tile.id;
+  const bool changed=card.icon_texture!=image->path;
   if(changed)
     BindTexture(ui,d,card.icon_material,std::string(R"(GAME:\Media\UI\Textures\)")+image->path);
   if(changed || card.icon_bounds.width!=content.artwork.width || card.icon_bounds.height!=content.artwork.height){
     layout::UV crop{image->u,image->v,image->du,image->dv};
     if(image->photo)crop=layout::Cover(crop,image->aspect,content.artwork);
     ui.CropImage(card.icon_material,crop.u,crop.v,crop.du,crop.dv);
-    card.icon_action=tile.id;
+    card.icon_texture=image->path;
     card.icon_bounds=content.artwork;
   }
   const auto& r=content.artwork;
@@ -492,6 +588,7 @@ bool BindHeader(Native& ui) {
   state.identity_paper=panes.empty()?0:panes.front();
   state.identity_material=Named(ui,state.identity_paper,"Material866");
   state.identity_text=Named(ui,d.root,"TEXT_STATUS");
+  state.expansions_label=Named(ui,Named(ui,d.root,"CAR_STATS"),"TEXT_CAR_NAME");
   state.player_bar=Named(ui,state.root,"PlayerBar");
   if (!state.player_bar) state.player_bar=Named(ui,state.root,"PLAYER_BAR");
   if (!Require("stock pause","PlayerBar",state.player_bar) ||
@@ -506,6 +603,13 @@ bool BindHeader(Native& ui) {
   grade.veil.material=Named(ui,grade.veil.node,"Material_Car_Logo");
   grade.vignette.node=Named(ui,Named(ui,d.root,"HelpButton2"),"Pill");
   grade.vignette.material=Named(ui,grade.vignette.node,"Material100");
+  auto& brand=state.playlist_brand;
+  brand.node=Named(ui,Named(ui,d.root,"HelpButton1"),"BUTTON_LOGO");
+  brand.material=Named(ui,brand.node,"Material_BUTTON_LOGO");
+  if (brand) {
+    BindTexture(ui,d,brand.material,R"(GAME:\Media\UI\Textures\UI4\Native_Menu\playlist_brand.tga)");
+    ui.CropImage(brand.material,0,0,1,1);
+  }
   if(grade.veil)BindSolid(ui,d,grade.veil.material);
   if(grade.vignette){
     BindTexture(ui,d,grade.vignette.material,R"(GAME:\Media\UI\Textures\Horizon\Loading\Masks\LD_Vignette.tga)");
@@ -614,6 +718,8 @@ State::SponsorPreview ReadSponsorPreview(Native& ui, uint32_t services) {
     };
     const auto sponsor = label(0x14);
     const auto challenge = label(0x20);
+    const auto* logo = native_pause_art::SponsorLogo(sponsor);
+    if (logo && state.sponsor_marks.contains(logo->path)) preview.logo = logo;
     preview.challenge = sponsor;
     if (!sponsor.empty() && !challenge.empty()) preview.challenge += "  ·  ";
     preview.challenge += challenge;
@@ -625,7 +731,101 @@ State::SponsorPreview ReadSponsorPreview(Native& ui, uint32_t services) {
   }
   return preview;
 }
-void RefreshData(Native& ui) {
+// The original loaders resolve texture requests through FH1's mounted file manager. Check
+// the actual XDS first: an installed pack can still lack an individual recommendation.
+bool HasExpansionTexture(Native& ui, const std::string& relative) {
+  const auto manager=Read(ui.base,0x8353B808);
+  if (!manager || !Read(ui.base,manager)) return false;
+  const auto path=ui.String(std::string(R"(game:\media\ui\textures\)")+relative+".xds");
+  const auto name=ui.scratch+64, ref=ui.scratch;
+  Write(ui.base,ref,0);
+  ui.Call(0x82480600,{name,path});
+  ui.Virtual(manager,120,{ref,manager,name,0x8000001B,0});
+  ui.Call(0x82441428,{name,1,0});
+  if (!Read(ui.base,ref)) return false;
+  ui.Call(0x824CEAB0,{ref});
+  return true;
+}
+
+void RefreshExpansionData(Native& ui, const menu::PauseCapabilities& caps, uint32_t car_id,
+                          const std::string& car_name) {
+  using namespace fh1_game_database;
+  using namespace native_pause_expansions;
+  if (!caps.club_installed) {
+    state.club_preview_model=0; state.club_progress={}; state.club_summary.clear(); state.club_photo.clear();
+  }
+  if (!caps.rally_installed) { state.rally_progress={}; state.rally_summary.clear(); state.rally_photo.clear(); }
+  state.club_needs_signin=false;
+  if (caps.club_installed) {
+    ui.ctx.r3.u64=0;
+    __imp__XamUserGetSigninState(ui.ctx,ui.base);
+    state.club_needs_signin=ui.ctx.r3.u32!=2; // XUSER_SIGNIN_STATE_SIGNED_IN_TO_LIVE
+  }
+  const auto now=Clock::now();
+  const bool refresh=now>=state.expansion_refresh;
+  const bool club=caps.club_installed && (refresh || state.club_preview_model!=car_id);
+  const bool rally=caps.rally_installed && refresh;
+  if ((!club && !rally) || state.controller.page_id()!="home") return;
+  if (refresh) state.expansion_refresh=now+std::chrono::seconds(5);
+  const auto scratch=REX_KERNEL_MEMORY()->SystemHeapAlloc(kScratchSize);
+  if (!scratch) return;
+  Guest db(ui.ctx,ui.base,scratch);
+  if (club) {
+    state.club_preview_model=car_id; state.club_progress={}; state.club_summary.clear(); state.club_photo.clear();
+    if (car_id) {
+      auto row=Query(db,ClubSql(car_id),{{"medals",Kind::kNumber},{"total",Kind::kNumber}});
+      const int earned=row ? std::stoi((*row)[0]) : -1;
+      const int total=row ? std::stoi((*row)[1]) : 0;
+      if (earned>=0 && total>0 && earned<=total) {
+        state.club_progress={earned,total,car_name};
+        state.club_summary=(*row)[0]+" / "+(*row)[1]+" medals";
+        if (!car_name.empty()) state.club_summary+="\n"+car_name;
+        const auto photo=std::string(R"(Horizon\CarChallenges\Recommendations\)")+std::to_string(car_id);
+        if (HasExpansionTexture(ui,photo)) state.club_photo=photo+".tga";
+      } else {
+        state.club_summary="View eligible garage cars";
+      }
+    }
+  }
+  if (rally) {
+    state.rally_progress={};
+    state.rally_summary.clear();
+    // The stock best-finish lookup (82522108) reads the local profile via 8274B680,
+    // then 82566390 formats its SQL table prefix as "Profile%d_" using the slot at +48.
+    const auto profile=ui.Call(0x8274B680);
+    if (profile) {
+      const auto slot=fh1_game_database::Read(ui.base,profile+48);
+      auto counts=Query(db,RallyStandingsSql(slot),{{"finished",Kind::kNumber},{"total",Kind::kNumber},
+                                                    {"stages",Kind::kNumber}});
+      if (counts && std::stoi((*counts)[1])>0) {
+        state.rally_summary=(*counts)[0]+" / "+(*counts)[1]+" rallies finished";
+        auto next=Query(db,RallyAvailableSql(slot),{{"name",Kind::kText}});
+        state.rally_progress={std::stoi((*counts)[0]),std::stoi((*counts)[1]),{}};
+        if (next && !next->front().empty()) {
+          state.rally_progress.detail="Next · "+next->front();
+          state.rally_summary+="\n"+next->front();
+        }
+        else {
+          state.rally_progress.detail=state.rally_progress.earned==state.rally_progress.total ?
+              "All rallies finished" : (*counts)[2]+" championship stages";
+          state.rally_summary+="\n"+state.rally_progress.detail;
+        }
+      }
+    }
+    if (state.rally_summary.empty()) {
+      // The game DB can load before a profile. Preview the installed championship schedule.
+      auto schedule=Query(db,"SELECT (SELECT COUNT(*) FROM MultiStageSeriesEvents) AS rallies, "
+                              "COUNT(*) AS stages FROM MultiStageSeriesRaces",
+                           {{"rallies",Kind::kNumber},{"stages",Kind::kNumber}});
+      if (schedule && std::stoi((*schedule)[0])>0)
+        state.rally_summary=(*schedule)[0]+" championships\n"+(*schedule)[1]+" stages";
+    }
+    const std::string photo=R"(UI4\Marketplace\Rally_LG)";
+    if (HasExpansionTexture(ui,photo)) state.rally_photo=photo+".tga";
+  }
+  REX_KERNEL_MEMORY()->SystemHeapFree(scratch);
+}
+void RefreshData(Native& ui, const menu::PauseCapabilities& caps) {
   ui.ctx.r3.u64 = 0; ui.ctx.r4.u64 = ui.scratch + 1800; ui.ctx.r5.u64 = 16;
   __imp__XamUserGetName(ui.ctx, ui.base);
   if (!ui.ctx.r3.u32) {
@@ -651,6 +851,7 @@ void RefreshData(Native& ui) {
     const auto car=getter?ui.Call(getter,{player}):0;
     const auto model=car?ui.Call(0x826BDCB0,{car}):0;
     const auto name=RenderedText(ui,Named(ui,state.player_bar,"TEXT_CAR"));
+    RefreshExpansionData(ui,caps,model ? Read(ui.base,model) : 0,name);
     if(valid&&pi&&pi<=9999&&model&&!name.empty())
       LiveSetCarDetails({Read(ui.base,model),uint16_t(pi),uint8_t(ui.Call(0x825E6518,{car})),name});
     else LiveSetCarDetails({});
@@ -766,14 +967,86 @@ void Face(Native& ui,const Donor& d,uint32_t node,uint32_t material,
   ui.Scale(d.presentation,node,bounds.width/100,bounds.height/100);
   ui.Color(d.presentation,material,color);ui.Opacity(d.presentation,node,opacity);
 }
-void HeaderLayout(Native& ui) {
+bool DrawPauseTabs(Native& ui,const menu::Page& page,double elapsed) {
+  std::vector<fh1_menu_components::Tab> tabs;
+  for (const auto& p : state.controller.pages())
+    if (p.visible) tabs.push_back({p.id, p.label, !p.enabled});
+  if (!state.tab_bar.SetTabs(std::move(tabs)) || !state.tab_bar.Select(page.id)) {
+    return false;
+  }
+  state.tab_bar.Advance(elapsed);
+  const auto tab_bounds = layout::TabWindow(state.tab_bar.tabs().size());
+  const auto cells = state.tab_bar.Layout(tab_bounds, layout::kTabCapacity, layout::kTabSpacing);
+  for (size_t i = 0; i < state.tabs.size(); ++i)
+    state.tabs[i].donor.SetVisible(ui, i < cells.size());
+  state.tab_bar.Paint(tab_bounds, layout::kTabCapacity,
+      [&](size_t slot, fh1_menu_components::Rect r, uint32_t color) {
+        auto& tab = state.tabs[slot];
+        tab.donor.Layer(ui,Read(ui.base,state.screen+0x110)+(cells[slot].selected?3:2));
+        tab.donor.Tick(ui, [&] {
+          Face(ui,tab.donor,tab.paper,tab.material,{r.x,r.y,r.w,r.h},color,3,cells[slot].selected?100:85);
+        });
+      },
+      [&](size_t slot, unsigned index, fh1_menu_components::Rect r, float size,
+          const std::string& text, uint32_t color) {
+        if (index) return; // Pause capabilities disable a page rather than lock it.
+        auto& tab = state.tabs[slot];
+        Label(ui, tab.donor, tab.title, {r.x,r.y,r.w,r.h}, size, text, color, 1);
+      }, 20.f,colors::tabs,layout::kTabSpacing);
+  for (const size_t slot : {size_t{0}, state.tabs.size()-1}) {
+    auto& tab=state.tabs[slot];
+    const bool right=slot!=0;
+    const bool show=right ? state.tab_bar.MoreAfter() : state.tab_bar.MoreBefore();
+    ui.Show(tab.donor.presentation,tab.icon,show);
+    if (show) {
+      const auto r=layout::BumperBounds(right);
+      Normalize(ui,tab.donor,tab.icon);
+      Point(ui,tab.donor,tab.icon,r.x+r.width/2,r.y+r.height/2);
+      ui.RotationZ(tab.donor.presentation,tab.icon,0);
+      ui.Scale(tab.donor.presentation,tab.icon,r.width/100,r.height/100);
+      Depth(ui,tab.donor,tab.icon,0);
+      ui.Opacity(tab.donor.presentation,tab.icon,100);
+    }
+  }
+  return true;
+}
+void HeaderLayout(Native& ui, bool expansion_pair) {
   const auto extent=ultrawide::OutputSize();
+  const bool playlist=state.competition.screen==native_live_competition::Screen::Playlist;
+  const auto veil=state.backdrop.veil;
+  if (veil && playlist!=state.playlist_backdrop) {
+    if (playlist) {
+      const auto* stage=native_pause_art::Find("live_playlist");
+      BindTexture(ui,state.header,veil.material,std::string(R"(GAME:\Media\UI\Textures\)")+stage->path);
+    } else {
+      BindSolid(ui,state.header,veil.material);
+      ui.CropImage(veil.material,0,0,1,1);
+    }
+    state.playlist_backdrop=playlist;
+  }
   state.backdrop.Paint(extent.width,extent.height,[&](auto surface,auto r,uint32_t color,float z,float opacity){
+    if (playlist && surface.node==veil.node) {
+      const auto crop=layout::Cover({0,0,1,1},16./9,{r.x,r.y,r.w,r.h});
+      ui.CropImage(surface.material,crop.u,crop.v,crop.du,crop.dv);
+      color=0xb0b0b0; opacity=100;
+    }
     Face(ui,state.header,surface.node,surface.material,{r.x,r.y,r.w,r.h},color,z,opacity);
   });
   // The pause screen owns the player bar, including its changing credits and
   // multiplayer variants. The online identity sits with the other footer text.
   const auto& d = state.header;
+  if (const auto brand=state.playlist_brand) {
+    ui.Show(d.presentation,brand.node,playlist);
+    if (playlist) Face(ui,d,brand.node,brand.material,{64,46,292,73},0xffffff,0);
+  }
+  if (state.expansions_label) {
+    const auto heading=state.competition.Heading();
+    ui.Show(d.presentation,state.expansions_label,expansion_pair || !heading.empty());
+    if (!heading.empty())
+      Label(ui,d,state.expansions_label,{64,166,1152,23},19,heading,kTextColor);
+    if (expansion_pair)
+      Label(ui,d,state.expansions_label,{640,166,576,23},19,"EXPANSIONS",kTextColor);
+  }
   const bool has_identity = !state.identity.empty();
   ui.Show(d.presentation,state.identity_paper,has_identity);
   ui.Show(d.presentation,state.identity_text,has_identity);
@@ -784,16 +1057,18 @@ void HeaderLayout(Native& ui) {
     Label(ui,d,state.identity_text,{plate.x+6,plate.y,plate.width-12,plate.height},
           15,state.identity,kTextColor,1);
   }
-  const bool subpage=state.social_help||state.social_session||state.directory.has_value();
+  const bool subpage=state.competition.screen!=native_live_competition::Screen::Closed||state.car_packs.open||state.social_help||state.social_session||state.directory.has_value();
   const bool quit=ActionAvailable(ui.base,17);
-  if (!state.footer_bound || state.footer_recovery!=state.recovery || state.footer_social_help!=subpage ||
+  if (!state.footer_bound || state.footer_playlist!=playlist || state.footer_recovery!=state.recovery || state.footer_social_help!=subpage ||
       state.footer_child!=state.social_child || state.footer_quit!=quit) {
     state.footer_child=state.social_child;
     if (state.social_child)
       state.footer_bound=FooterButtons(ui,state.screen,{});
+    else if (playlist) state.footer_bound=FooterButtons(ui,state.screen,{{0,"SELECT"},{1,"BACK"}});
     else state.footer_bound=FooterButtons(ui,state.screen,
         {{0,"SELECT"},{1,subpage?"BACK":"RESUME"},{8,"PREV TAB"},{9,"NEXT TAB"},
          {14,state.recovery?"RESET CAR POSITION":""},{3,quit?"QUIT":""}});
+    state.footer_playlist=playlist;
     state.footer_quit=quit;
     state.footer_recovery=state.recovery;
     state.footer_social_help=subpage;
@@ -1030,7 +1305,8 @@ void Visibility(Native& ui, bool visible) {
 void CancelWorldConnection() {
   if (state.world_connect_deadline == Clock::time_point{}) return;
   state.world_connect_deadline = {};
-  LiveDisconnect();
+  if (state.started_world_connection) LiveDisconnect();
+  state.started_world_connection = false;
   state.refreshed = {};
 }
 void Release(Native& ui, bool restore) {
@@ -1066,6 +1342,14 @@ void Resume(Native& ui) {
     AfterBind(ui.ctx, ui.base, screen);
   }
 }
+// Remote directories and leaderboards are refreshed inside a guest UI hook.
+void RefreshPages(std::vector<menu::Page> pages) {
+  try {
+    state.controller.SetPages(std::move(pages));
+  } catch (const std::invalid_argument& error) {
+    REXLOG_WARN("Native pause: keeping previous pages: {}", error.what());
+  }
+}
 void ApplyFriendsDirectory(std::vector<menu::Page>& pages) {
   if (!state.directory) return;
   auto& directory = *state.directory;
@@ -1077,10 +1361,80 @@ void ApplyFriendsDirectory(std::vector<menu::Page>& pages) {
   for (auto& page : pages) if (page.id == "social") { page = directory.Build(online); break; }
 }
 
+// The publisher ID on disk establishes physical presence. Resolve its car
+// mappings against the active TU/DLC database so catalog-only offers stay out.
+void ReadCarPacks(Native& ui) {
+  std::string ids;
+  for (const auto id : InstalledDlcOffers()) {
+    if (id==1600 || id==2700) continue; // Rally and 1000 Club live on Home.
+    if (!ids.empty()) ids+=',';
+    ids+=std::to_string(id);
+  }
+  if (ids.empty()) return;
+  const auto scratch=REX_KERNEL_MEMORY()->SystemHeapAlloc(fh1_game_database::kScratchSize);
+  if (!scratch) return;
+  fh1_game_database::Guest guest(ui.ctx,ui.base,scratch);
+  using K=fh1_game_database::Kind;
+  auto rows=fh1_game_database::QueryRows(guest,
+      "SELECT CAST(o.PubOfferingID AS TEXT) AS pub, "
+      "(SELECT n.DisplayName FROM ContentOffers n WHERE n.PubOfferingID=o.PubOfferingID "
+      "ORDER BY n.IsALaCarte,n.Hidden,n.OfferId LIMIT 1) AS packName, "
+      "CAST(c.Id AS TEXT) AS modelId,c.DisplayName AS model,m.DisplayName AS make, "
+      "CAST(c.Year AS TEXT) AS year,k.DisplayName AS className "
+      "FROM ContentOffers o JOIN ContentOffersMapping x ON x.OfferId=o.OfferId "
+      "JOIN Data_Car c ON c.Id=x.ContentId JOIN List_CarMake m ON m.Id=c.MakeID "
+      "LEFT JOIN CarClasses k ON k.Id=c.ClassID WHERE x.ContentType=1 AND o.PubOfferingID IN ("+
+      ids+") GROUP BY o.PubOfferingID,c.Id ORDER BY o.PubOfferingID,c.Year,c.Id",
+      {{"pub",K::kRaw},{"packName",K::kText},{"modelId",K::kRaw},{"model",K::kText},
+       {"make",K::kText},{"year",K::kRaw},{"className",K::kText}},1024);
+  REX_KERNEL_MEMORY()->SystemHeapFree(scratch);
+  std::string last;
+  for (auto& row : rows) {
+    if (row[0].empty() || row[1].empty() || row[2].empty() || row[3].empty() ||
+        row[2].find_first_not_of("0123456789")!=std::string::npos) continue;
+    if (row[0]!=last) {
+      last=row[0];
+      state.car_packs.packs.push_back({row[1],{}});
+    }
+    state.car_packs.packs.back().cars.push_back({row[3],row[4],row[5],row[6],
+        "Thumbnails\\Thumbnail_"+row[2]+".tga"});
+  }
+  state.car_packs.Sort();
+}
+void ApplyCompetition(std::vector<menu::Page>& pages,bool refresh=false) {
+  auto& browser=state.competition;
+  if (auto view=browser.View())
+    browser.data=live_festival::Read(*view,*view==live_festival::View::Standings ? browser.board_id : "",refresh);
+  browser.Apply(pages,std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
+}
+void RestoreBoardFocus() {
+  auto& browser=state.competition;
+  if (!browser.pending_focus.empty() && browser.data && browser.data->status==live_festival::Status::Ready) {
+    state.controller.FocusTile(browser.pending_focus);
+    browser.pending_focus.clear();
+  }
+}
+void ShowCompetition(Native& ui,const std::string& focus,bool refresh=false) {
+  auto pages=menu::MakePausePages(Capabilities(ui));
+  ApplyCompetition(pages,refresh);
+  RefreshPages(std::move(pages));
+  if (!focus.empty()) state.controller.FocusTile(focus);
+  RestoreBoardFocus();
+  state.controller.Resume();
+  state.previous_pad=0xffff;
+}
+void ShowCarPacks(Native& ui,const std::string& focus) {
+  auto pages=menu::MakePausePages(Capabilities(ui));
+  state.car_packs.Apply(pages);
+  RefreshPages(std::move(pages));
+  if (!focus.empty()) state.controller.FocusTile(focus);
+  state.controller.Resume();
+  state.previous_pad=0xffff;
+}
 void ShowDirectory(Native& ui, const std::string& focus = {}) {
   auto pages = menu::MakePausePages(Capabilities(ui),state.social_help,state.social_session);
   ApplyFriendsDirectory(pages);
-  state.controller.SetPages(std::move(pages));
+  RefreshPages(std::move(pages));
   if (!focus.empty()) state.controller.FocusTile(focus);
   state.controller.Resume();
   state.previous_pad = 0xffff;
@@ -1178,7 +1532,7 @@ void DirectorySelect(Native& ui, const std::string& id) {
 void SocialSession(Native& ui,bool show) {
   state.social_session=show;state.social_help=false;
   const auto caps = Capabilities(ui);
-  state.controller.SetPages(menu::MakePausePages(caps,false,show));
+  RefreshPages(menu::MakePausePages(caps,false,show));
   state.controller.SelectPage("social");
   state.controller.FocusTile(show && caps.friends ? "session_join" : "social_connection");
   state.controller.Resume();state.previous_pad=0xffff;
@@ -1189,7 +1543,7 @@ void SocialHelp(Native& ui,bool show) {
   if(show)state.help_from_session=state.social_session;
   if(show)state.social_return=state.controller.focused_tile_id().value_or("social_connection");
   state.social_help=show;state.social_session=false;
-  state.controller.SetPages(menu::MakePausePages(Capabilities(ui),show));
+  RefreshPages(menu::MakePausePages(Capabilities(ui),show));
   state.controller.SelectPage("social");
   state.controller.FocusTile(show?"social_back":state.social_return);
   state.controller.Resume();state.previous_pad=0xffff;
@@ -1234,6 +1588,14 @@ void LabelGoSoloDialog(Native& ui,const fh1_pause_actions::DialogRequest& dialog
   }
 }
 void Activate(Native& ui, const std::string& id) {
+  if (id=="forza_live" || state.competition.screen!=native_live_competition::Screen::Closed) {
+    ShowCompetition(ui,state.competition.Select(id),id=="live_refresh");
+    return;
+  }
+  if (id=="car_packs" || state.car_packs.open) {
+    ShowCarPacks(ui,state.car_packs.Select(id));
+    return;
+  }
   if (state.directory) { DirectorySelect(ui,id); return; }
   const auto action = menu::FindPauseAction(id);
   if (!action) return;
@@ -1259,8 +1621,9 @@ void Activate(Native& ui, const std::string& id) {
   if (*action == menu::PauseAction::Disconnect) {
     if (LiveDisconnect()) online_intent.reset();
     state.world_connect_deadline = {};
+    state.started_world_connection = false;
     state.world_notice.clear();
-    state.controller.SetPages(menu::MakePausePages(Capabilities(ui),state.social_help,state.social_session));
+    RefreshPages(menu::MakePausePages(Capabilities(ui),state.social_help,state.social_session));
     state.refreshed = {};
     return;
   }
@@ -1293,7 +1656,8 @@ void Activate(Native& ui, const std::string& id) {
     if (!caps.free_roam) return;
     state.world_notice.clear();
     if (!LiveConnected()) {
-      if (caps.can_reconnect && !LiveReconnect()) {
+      state.started_world_connection = caps.can_reconnect && LiveReconnect();
+      if (caps.can_reconnect && !state.started_world_connection) {
         state.world_notice = "Connection unavailable · select to retry";
       } else {
         state.world_connect_deadline = Clock::now() + std::chrono::seconds(15);
@@ -1446,9 +1810,11 @@ void PollInput(Native& ui, double elapsed) {
   }
   if (const auto shortcut=LiveTakePauseShortcut()) {
     state.reset_pressed={};
+    state.competition={};
+    state.car_packs.open=false;
     state.directory.reset();
     state.social_session=state.social_help=state.help_from_session=false;
-    state.controller.SetPages(menu::MakePausePages(Capabilities(ui)));
+    RefreshPages(menu::MakePausePages(Capabilities(ui)));
     state.controller.SelectPage("social");
     const char* tile=*shortcut==LiveFriendsPage::Chat ? "chat" :
                      *shortcut==LiveFriendsPage::Requests ? "friend_requests" : "friends";
@@ -1458,7 +1824,8 @@ void PollInput(Native& ui, double elapsed) {
     return;
   }
   if (state.social_child || !pad) return;
-  const auto held = *pad;
+  const auto held = state.competition.screen==native_live_competition::Screen::Playlist
+      ? (*pad & 0x301f) : *pad;  // D-pad, A, B and Start (back) inside the playlist.
   menu::ButtonMask mapped = held & 15;
   if (held & 0x100) mapped |= menu::Mask(menu::Button::PreviousPage);
   if (held & 0x200) mapped |= menu::Mask(menu::Button::NextPage);
@@ -1479,16 +1846,29 @@ void PollInput(Native& ui, double elapsed) {
   state.previous_pad = held;
   if(quit){OpenQuit(ui);return;}
   if (result.back) {
+    if (state.competition.screen!=native_live_competition::Screen::Closed) {
+      ShowCompetition(ui,state.competition.Back());
+      return;
+    }
+    if (state.car_packs.open) { ShowCarPacks(ui,state.car_packs.Back()); return; }
     if (state.directory) { DirectoryBack(ui); return; }
     if(state.social_help)SocialHelp(ui,false);
     else if(state.social_session)SocialSession(ui,false);
     else Resume(ui);
     return;
   }
+  if (state.competition.screen!=native_live_competition::Screen::Closed && state.controller.page_id()!="home") {
+    state.competition={};
+    RefreshPages(menu::MakePausePages(Capabilities(ui)));
+  }
+  if (state.car_packs.open && state.controller.page_id()!="cars") {
+    state.car_packs.open=false;
+    RefreshPages(menu::MakePausePages(Capabilities(ui)));
+  }
   if((state.social_help||state.social_session||state.directory)&&state.controller.page_id()!="social"){
     state.directory.reset();
     state.social_help=state.social_session=state.help_from_session=false;
-    state.controller.SetPages(menu::MakePausePages(Capabilities(ui)));
+    RefreshPages(menu::MakePausePages(Capabilities(ui)));
   }
   if (reset && Read(ui.base, state.screen + 0x1dc) && ActionAvailable(ui.base, 2) &&
       fh1_car_recovery::Request(ui.ctx, ui.base)) { Resume(ui); return; }
@@ -1575,8 +1955,9 @@ void AfterBind(PPCContext& ctx, uint8_t* base, uint32_t screen) {
   if (rex::cvar::GetFlagByName("forza_native_pause") != "true") return;
   const auto* kernel = REX_KERNEL_STATE();
   const auto* runtime = kernel ? kernel->emulator() : nullptr;
+  std::unordered_set<std::string> marks;
   if (!runtime || runtime->update_data_root().empty() ||
-      !native_pause_assets::DonorsAvailable(runtime->update_data_root() / "media.zip")) {
+      !native_pause_assets::DonorsAvailable(runtime->update_data_root() / "media.zip", &marks)) {
     REXLOG_WARN("Native pause: staged donor triplets unavailable; keeping stock pause");
     return;
   }
@@ -1584,12 +1965,14 @@ void AfterBind(PPCContext& ctx, uint8_t* base, uint32_t screen) {
   if (!ui.scratch || !screen) return;
   offline_cars::reload_intent.Bind(Read(base, screen + 0x10C));
   if (state.screen) Release(ui, true);
+  state.sponsor_marks = std::move(marks);
   state.screen = screen;
   state.engine = Read(base, screen + 8);
   const auto access = ui.Virtual(state.engine, 0x1c, {state.engine});
   state.root = ui.Virtual(access, 0x48, {access});
   if (!state.engine || !state.root) { state = {}; return; }
-  state.controller.SetPages(menu::MakePausePages(Capabilities(ui)));
+  ReadCarPacks(ui);
+  RefreshPages(menu::MakePausePages(Capabilities(ui)));
   if (!layout::Supports(state.controller.pages())) { state = {}; return; }
   state.started = state.previous = Clock::now();
   state.previous_pad = Pad(ui).value_or(0xffff);
@@ -1743,6 +2126,8 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t screen) {
       Release(ui, true); return;
     }
     std::vector<uint32_t> header_nodes{state.identity_paper,state.identity_text};
+    if (state.playlist_brand) header_nodes.push_back(state.playlist_brand.node);
+    if (state.expansions_label) header_nodes.push_back(state.expansions_label);
     for(auto surface:{state.backdrop.veil,state.backdrop.vignette})
       if(surface)header_nodes.push_back(surface.node);
     valid = state.header.Isolate(ui,header_nodes) && valid;
@@ -1763,6 +2148,10 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t screen) {
       auto& card = state.cards[i];
       std::vector<uint32_t> retained{card.paper,card.title,card.focus_frame,card.progress_fill,card.progress_track};
       if (card.caption) retained.push_back(card.caption);
+      if (i!=0) {
+        card.expansion_tally=Named(ui,Named(ui,card.donor.root,"CAR_STATS"),"TEXT_CAR_NAME");
+        if(card.expansion_tally) retained.push_back(card.expansion_tally);
+      }
       if (i == 0) {
         retained.insert(retained.end(), {state.car.name, state.car.make, state.car.image,state.car.badge});
         for (unsigned row = 0; row < 5; ++row) {
@@ -1817,13 +2206,22 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t screen) {
       state.help_from_session=return_bookmark->help_from_session;
       state.social_return=return_bookmark->social_return;
       auto pages = menu::MakePausePages(Capabilities(ui),state.social_help,state.social_session);
-      state.controller.SetPages(std::move(pages));
+      RefreshPages(std::move(pages));
       state.controller.SelectPage(return_bookmark->page);
       state.controller.FocusTile(return_bookmark->tile);
     }
     return_bookmark.reset();
     state.refreshed = {};
     Visibility(ui, state.visible);
+    std::string dlc_tiles;
+    for (const auto& page : state.controller.pages()) {
+      if (page.id != "home" && page.id != "cars") continue;
+      for (const auto& tile : page.tiles) {
+        if (tile.visible && (tile.id == "horizon_rally" || tile.id == "thousand_club" || tile.id == "car_packs"))
+          dlc_tiles += " " + page.id + "/" + tile.id + (tile.enabled ? "" : "(disabled)");
+      }
+    }
+    REXLOG_INFO("Native pause: DLC destinations:{}", dlc_tiles.empty() ? " none" : dlc_tiles);
     REXLOG_INFO("Native pause: validated {} tile slots, {} tab slots and FH1 header",
                 state.cards.size(), state.tabs.size());
   }
@@ -1833,10 +2231,14 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t screen) {
   if (!state.visible) return;
   const bool refresh=std::chrono::duration<double>(now-state.refreshed).count()>=1;
   if (refresh) {
-    auto pages = menu::MakePausePages(Capabilities(ui),state.social_help,state.social_session);
-    RefreshData(ui);
+    const auto caps = Capabilities(ui);
+    auto pages = menu::MakePausePages(caps,state.social_help,state.social_session);
+    RefreshData(ui,caps);
+    state.car_packs.Apply(pages);
+    ApplyCompetition(pages);
     ApplyFriendsDirectory(pages);
-    state.controller.SetPages(std::move(pages));
+    RefreshPages(std::move(pages));
+    RestoreBoardFocus();
     state.refreshed = now;
   }
   const auto child=NativeSocialHudSnapshot();
@@ -1855,6 +2257,7 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t screen) {
       CancelWorldConnection();
     } else if (LiveConnected()) {
       state.world_connect_deadline = {};
+      state.started_world_connection = false;
       Activate(ui, "free_roam");
       if (state.screen != screen || !state.visible) return;
     } else if (now >= state.world_connect_deadline || (!LiveReconnecting() && LiveCanReconnect())) {
@@ -1890,9 +2293,9 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t screen) {
   auto& first=state.cards.front();
   const bool show_car=!page->tiles.empty() && page->tiles.front().visible && page->tiles.front().id=="current_car";
   if(show_car && (refresh || !state.car.visible)){
-    if(!first.icon_action.empty()){
+    if(!first.icon_texture.empty()){
       ui.CropImage(first.icon_material,0,0,1,1);
-      first.icon_action.clear();
+      first.icon_texture.clear();
       state.car.bound=false;
       state.car.logo_ready=false;
     }
@@ -1912,7 +2315,9 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t screen) {
       const auto title_color=tile.enabled?kTextColor:kDisabledTextColor;
       const bool featured=page->id=="home" && tile.bounds.height>72;
       const bool career_preview=IsFestivalPreview(page->id,tile.id);
-      const float title_size=career_preview?(tile.bounds.height < 300 ? 27 : 32):featured?(tile.bounds.width<300?24:28):tile.bounds.width<300?21:tile.bounds.width<410?23:26;
+      const auto playlist=state.competition.playlist_cards.find(tile.id);
+      const bool agenda=playlist!=state.competition.playlist_cards.end();
+      const float title_size=agenda?(tile.id=="week_summary"?26:19):career_preview?(tile.bounds.height < 300 ? 27 : 32):featured?(tile.bounds.width<300?24:28):tile.bounds.width<300?21:tile.bounds.width<410?23:26;
       std::string headline=tile.label;
       if(content.title.height==layout::kTwoLineTitleHeight){
         // Narrow photo cards have room for two title lines beside the image.
@@ -1925,11 +2330,43 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t screen) {
       ui.Show(card.donor.presentation,card.progress_fill,false);
       const bool has_caption=content.caption.height>0 && tile.id!="current_car";
       ui.Show(card.donor.presentation,card.caption,has_caption);
-      if(career_preview)CareerPreview(ui,card,tile,content.caption);
+      const bool club=tile.id=="thousand_club";
+      const auto& record=club?state.club_progress:state.rally_progress;
+      const bool expansion=page->id=="home" && layout::Expansion(tile.id) && tile.enabled &&
+                           card.expansion_tally && record.total>0;
+      if (card.expansion_tally) ui.Show(card.donor.presentation,card.expansion_tally,expansion);
+      if (agenda) {
+        const auto& entry=playlist->second;
+        auto text=Description(tile.id,tile.enabled);
+        if (!card.expansion_tally && !entry.tally.empty()) text+="    "+entry.tally;
+        auto box=content.caption;
+        const auto lines=1+std::count(text.begin(),text.end(),'\n');
+        box.height=std::min(box.height,lines*23.);
+        Label(ui,card.donor,card.caption,box,tile.id=="week_summary"?20:19,text,kTextColor,0,box.height+3);
+        if (card.expansion_tally && !entry.tally.empty()) {
+          ui.Show(card.donor.presentation,card.expansion_tally,true);
+          const auto right = tile.bounds.x+tile.bounds.width-(entry.complete?48:16);
+          const double width = state.competition.detail_id.empty()?105.:280.;
+          const auto tally_y=entry.photo ? content.title.y : tile.bounds.y+tile.bounds.height-36;
+          Label(ui,card.donor,card.expansion_tally,{right-width,tally_y,width,24},17,entry.tally,kSecondaryTextColor,2);
+        }
+      } else if (expansion) {
+        std::string detail=record.detail;
+        if (club && state.club_needs_signin) detail+=detail.empty()?"Sign in to open":"\nSign in to open";
+        auto box=content.caption;
+        if (detail.find('\n')==std::string::npos) box.height=22;
+        Label(ui,card.donor,card.caption,box,17,detail,kSecondaryTextColor,0,box.height+6);
+        ProgressBar(ui,card,layout::ExpansionTrack(tile.bounds),double(record.earned)/record.total);
+        Label(ui,card.donor,card.expansion_tally,layout::ExpansionTally(tile.bounds),16,
+              std::to_string(record.earned)+" / "+std::to_string(record.total)+(club?" medals":" rallies"),
+              kTextColor,2,28);
+      }
+      else if(career_preview)CareerPreview(ui,card,tile,content.caption);
       else if(progress)Progress(ui,card,content.caption);
       else if(has_caption){
         const auto text=Description(tile.id,tile.enabled);
-        const bool roster_row=tile.id.starts_with("person_");
+        const bool roster_row=tile.id.starts_with("person_") || tile.id.starts_with("live_rank_") ||
+                              tile.id.starts_with("live_goal_") || tile.id.starts_with("live_board_");
         const float size = roster_row ? 20 : state.social_help || tile.id == "session_players" ? 14 : 16;
         auto box=content.caption;
         const auto lines=1+std::count(text.begin(),text.end(),'\n');
@@ -1938,6 +2375,8 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t screen) {
         Label(ui,card.donor,card.caption,box,size,text,tile.enabled?kSecondaryTextColor:kDisabledTextColor,
               roster_row ? 2 : 0,box.height+8);
       }
+      if (const auto it=state.competition.progress.find(tile.id); it!=state.competition.progress.end())
+        ProgressBar(ui,card,{tile.bounds.x+20,tile.bounds.y+tile.bounds.height-7,tile.bounds.width-40,3},it->second);
       const bool car = tile.id == "current_car";
       if (i == 0) {
         for (auto node : {state.car.name, state.car.make, state.car.image, state.car.stats,state.car.badge})
@@ -1946,47 +2385,14 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t screen) {
       }
     });
   }
-  std::vector<fh1_menu_components::Tab> tabs;
-  for (const auto& p : state.controller.pages())
-    if (p.visible) tabs.push_back({p.id, p.label, !p.enabled});
-  if (!state.tab_bar.SetTabs(std::move(tabs)) || !state.tab_bar.Select(page->id)) {
-    Release(ui, true); return;
+  if (state.competition.screen==native_live_competition::Screen::Playlist) {
+    for (auto& tab : state.tabs) tab.donor.SetVisible(ui,false);
+  } else {
+    if (!DrawPauseTabs(ui,*page,elapsed)) { Release(ui,true); return; }
   }
-  state.tab_bar.Advance(elapsed);
-  const auto tab_bounds = layout::TabWindow(state.tab_bar.tabs().size());
-  const auto cells = state.tab_bar.Layout(tab_bounds, layout::kTabCapacity);
-  for (size_t i = 0; i < state.tabs.size(); ++i)
-    state.tabs[i].donor.SetVisible(ui, i < cells.size());
-  state.tab_bar.Paint(tab_bounds, layout::kTabCapacity,
-      [&](size_t slot, fh1_menu_components::Rect r, uint32_t color) {
-        auto& tab = state.tabs[slot];
-        tab.donor.Layer(ui,Read(ui.base,state.screen+0x110)+(cells[slot].selected?3:2));
-        tab.donor.Tick(ui, [&] {
-          Face(ui,tab.donor,tab.paper,tab.material,{r.x,r.y,r.w,r.h},color,3,cells[slot].selected?100:92);
-        });
-      },
-      [&](size_t slot, unsigned index, fh1_menu_components::Rect r, float size,
-          const std::string& text, uint32_t color) {
-        if (index) return; // Pause capabilities disable a page rather than lock it.
-        auto& tab = state.tabs[slot];
-        Label(ui, tab.donor, tab.title, {r.x,r.y,r.w,r.h}, size, text, color, 1);
-      }, 20.f,colors::tabs);
-  state.header.Tick(ui, [&] { HeaderLayout(ui); });
-  for (const size_t slot : {size_t{0}, state.tabs.size()-1}) {
-    auto& tab=state.tabs[slot];
-    const bool right=slot!=0;
-    const bool show=right ? state.tab_bar.MoreAfter() : state.tab_bar.MoreBefore();
-    ui.Show(tab.donor.presentation,tab.icon,show);
-    if (show) {
-      const auto r=layout::BumperBounds(right);
-      Normalize(ui,tab.donor,tab.icon);
-      Point(ui,tab.donor,tab.icon,r.x+r.width/2,r.y+r.height/2);
-      ui.RotationZ(tab.donor.presentation,tab.icon,0);
-      ui.Scale(tab.donor.presentation,tab.icon,r.width/100,r.height/100);
-      Depth(ui,tab.donor,tab.icon,0);
-      ui.Opacity(tab.donor.presentation,tab.icon,100);
-    }
-  }
+  const bool expansion_pair = draw_page && page->id=="home" && page->tiles.size()>=3 &&
+      page->tiles[1].id=="thousand_club" && page->tiles[2].id=="horizon_rally";
+  state.header.Tick(ui, [&] { HeaderLayout(ui,expansion_pair); });
   fh1_map_preview::Update(ctx, base, screen, map_visible, map_selected);
 }
 } // namespace forza::native_pause_scene

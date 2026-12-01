@@ -4,7 +4,7 @@
 This is resource preparation, not a BGF/BSG/FBF scene compiler. The
 runtime owns layout, text, input and controller isolation. Whole scene triplets
 are copied without decoding or changing geometry, fonts, textures or animation.
-Ten attributed action textures and an opaque panel surface are staged separately.
+The attributed menu textures and an opaque panel surface are staged separately.
 The existing FH1 pause flow is patched to support native offline car changes.
 Only a recognized original FH1 TU4 archive is accepted; an old modified overlay
 is not an input. No other game's files or preparation modules are required.
@@ -34,13 +34,15 @@ import zlib
 
 import lzx_delta
 import offline_cars_flow
+import native_sponsor_marks
+from itertools import chain
 
 
 TITLE_ID = 0x4D5309C9
 TU4_VERSION = 0x0000040C
 ORIGINAL_ARCHIVE_SHA256 = "dfb31d11bf00153cfc5f3634681a41ea7e2a877d470230a148721ba3ccd5bab3"
 DEFAULT_MANIFEST = Path(__file__).parent / "native_menu" / "fh1_donors.json"
-ACTION_ICONS = ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection", "social_search", "social_block")
+ACTION_ICONS = ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection", "social_search", "social_block", "message_center", "playlist_brand")
 
 
 def menu_textures():
@@ -57,9 +59,30 @@ def menu_textures():
     yield "panel_solid", header + b"\xff" * (side * side * 4)
 
 
-def append_action_icons(archive):
+def sponsor_textures(game):
+    if game is None:
+        return
+    path = Path(game)
+    for part in ("media", "ui", "textures", "horizon.zip"):
+        if not path.is_dir():
+            return
+        path = next((item for item in path.iterdir() if item.name.lower() == part), path / part)
+    if not path.is_file():
+        return
+    with zipfile.ZipFile(path) as source:
+        for info in source.infolist():
+            name = info.filename.lower()
+            if re.fullmatch(r"sponsorlogotile/[a-z0-9]+\.xds", name) and info.file_size == 16436:
+                # Several retail "logos" contain only placeholder lettering.
+                if Path(name).stem not in {"adidas", "bondurant", "bose", "edefice", "gopro", "gshock", "krashmax", "oakley", "rockstar"}:
+                    continue
+                raw = decode_flow(info, compressed_payload(source, info))
+                yield "sponsor_" + Path(name).stem, native_sponsor_marks.make_mark(raw, Path(name).stem)
+
+
+def append_action_icons(archive, game=None):
     records = []
-    for name, data in menu_textures():
+    for name, data in chain(menu_textures(), sponsor_textures(game)):
         entry = f"ui/textures/ui4/native_menu/{name}.xds"
         if entry in archive.namelist():
             raise ValueError(f"Menu artwork already exists: {entry}")
@@ -300,7 +323,7 @@ def decode_flow(info, payload):
     return bytes(data)
 
 
-def stage(update, output, manifest=DEFAULT_MANIFEST):
+def stage(update, output, manifest=DEFAULT_MANIFEST, game=None):
     """Create a new private overlay; return deterministic provenance metadata."""
     update, output, manifest = (Path(path).resolve() for path in (update, output, manifest))
     if output == update or update in output.parents or output in update.parents:
@@ -387,7 +410,7 @@ def stage(update, output, manifest=DEFAULT_MANIFEST):
                 })
             flow_report["payload_offset"] = append_compressed(
                 archive, offline_cars_flow.ENTRY, flow_info, patched_flow)
-            artwork = append_action_icons(archive)
+            artwork = append_action_icons(archive, game)
         executables = {}
         for name in EXECUTABLES:
             executable = update / name
@@ -424,9 +447,10 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="New private overlay directory")
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST,
                         help="Original JSON scene-alias declaration")
+    parser.add_argument("--game", type=Path, help="Extracted game directory containing the sponsor textures")
     args = parser.parse_args()
     try:
-        stage(args.update, args.output, args.manifest)
+        stage(args.update, args.output, args.manifest, args.game)
     except (OSError, ValueError, zipfile.BadZipFile) as error:
         parser.exit(1, f"{error}\n")
     print(f"Prepared FH1 donor aliases and offline car flow in {args.output}; runtime integration is separate")

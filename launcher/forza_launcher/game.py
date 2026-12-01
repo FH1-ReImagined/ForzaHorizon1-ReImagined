@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import PUBLIC_SERVER, TITLE_ID, cleanenv, gpu, paths, dlss, fsr3, power, tuning_status
+from . import PUBLIC_SERVER, TITLE_ID, challenges, cleanenv, gpu, paths, dlss, fsr3, power, tuning_status
 from .config import Config, parse_toml, render_toml, write_toml
 
 EXE = "forza.exe" if paths.IS_WINDOWS else "forza"
@@ -156,9 +156,11 @@ def server_listening(port=LOCAL_HTTP_PORT) -> bool:
         return False
 
 
-def server_command(script: Path, data_dir: Path, game_files: Path | None = None):
+def server_command(script: Path, data_dir: Path, game_files: Path | None = None, *, playlist=False):
     args = ["--host", "127.0.0.1", "--port", LOCAL_SERVER.split(":")[1],
             "--http-port", str(LOCAL_HTTP_PORT), "--data-dir", str(data_dir)]
+    if playlist:
+        args.append("--daily-challenges")
     # The festival events (the Co-op Festival's /event, the Horizon World's events) come from
     # the game's database. The server only looks for it in a source checkout (extracted/game
     # beside server/); without it the Co-op Festival is not offered at all (#67).
@@ -575,6 +577,8 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     args = [f"--game_data_root={data}"]
     notes = [regpu_note] if regpu_note else []
     env, unset = {}, []
+    playlist = challenges.enabled(cfg)
+    env["FORZA_LIVE_CHALLENGES"] = "1" if playlist else "0"
     env["FORZA_GRAPHICS_SETTINGS"] = str(home / ingame.FILENAME)
 
     # The profile: your own, or a copy of your Xenia Canary save (play.sh --xenia).
@@ -620,10 +624,10 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     # outranks it); local starts a Forza Live server on this PC; offline uses none.
     server_argv = None
     mode = cfg.online["mode"]
-    # The native Join Horizon World button can opt into the public server from
-    # an offline start. The game opens the connection only when selected.
-    if mode == "offline" and native_update_requested(cfg, toml_text, ("forza_native_pause",)):
-        env["FORZA_JOIN_SERVER"] = PUBLIC_SERVER
+    # The Join tile exists only in the prepared TU4 native menu.
+    if (mode == "offline" and (game.dir / "update-menu" / "native-menu-provenance.json").is_file()
+            and native_update_requested(cfg, toml_text, ("forza_native_pause",))):
+        env["FORZA_JOIN_SERVER"] = cfg.online.get("custom_server", "").strip() or PUBLIC_SERVER
     else:
         unset.append("FORZA_JOIN_SERVER")
     if mode in ("public", "custom") and cfg.server_spec():
@@ -636,7 +640,7 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
         else:
             env["FORZA_SERVER"] = LOCAL_SERVER
             if not server_listening():
-                server_argv = server_command(script, home / "live_server", data)
+                server_argv = server_command(script, home / "live_server", data, playlist=playlist)
     else:
         if mode == "custom":
             notes.append("No custom server address set: starting offline.")

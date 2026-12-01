@@ -1,12 +1,15 @@
 #include "../src/disc/pause_home_order.h"
 #include "../src/platform/menu_model.h"
 #include "../src/platform/native_friends.h"
+#include "../src/platform/native_car_packs.h"
+#include "../src/platform/native_live_competition.h"
 #include "../src/platform/native_pause_pages.h"
 #include "../src/platform/native_pause_layout.h"
 
 #include <cassert>
 #include <cstdio>
 #include <limits>
+#include <set>
 
 namespace {
 using namespace forza::menu;
@@ -383,7 +386,7 @@ void NativeFriendsDirectory() {
 
 void DefaultPausePages() {
   PauseCapabilities all{true,true,true,true,true,true,true,true,true,true,true,true,false,true};
-  all.club_installed = all.rally_installed = true;
+  all.club_installed = all.rally_installed = all.car_packs = true;
   for (const auto& binding : kNativePauseBindings)
     all.native[binding.action]={true,true,std::string(binding.id)};
   const auto pages = MakePausePages(all);
@@ -483,7 +486,7 @@ void DefaultPausePages() {
   // The Home ticket lands on Festival with Career Stats selected. Back from
   // the Statistics child restores the same selection.
   auto home_career = all;
-  home_career.rally_installed = false;
+  home_career.rally_installed = home_career.club_installed = false;
   Controller driver;
   const auto career_pages = MakePausePages(home_career);
   driver.SetPages(career_pages);
@@ -713,15 +716,16 @@ void HomeTickets() {
     CheckHomeTile(home, 0, "world_map", true);
     const bool has_club = club != RowState::Absent, has_rally = rally != RowState::Absent;
     const auto shortcut = profile == RowState::Absent ? "driver_stats" : "festival_progress";
-    const auto& first = CheckHomeTile(home, 1, has_club ? "thousand_club" : shortcut,
-                                      !has_club || club == RowState::Enabled);
+    const auto& first = CheckHomeTile(home, 1, has_club ? "thousand_club" : has_rally ? "horizon_rally" : shortcut,
+                                      has_club ? club == RowState::Enabled : !has_rally || rally == RowState::Enabled);
     if (has_club) assert(first.label == "Club des 1000" && NativePauseAction(first.action) == 19);
-    if (has_club || has_rally) {
-      const auto& second = CheckHomeTile(home, 2, has_rally ? "horizon_rally" : shortcut,
-                                         !has_rally || rally == RowState::Enabled);
-      if (has_rally) assert(second.label == "Rallye Horizon" && NativePauseAction(second.action) == 6);
+    if (has_rally && !has_club) assert(first.label == "Rallye Horizon" && NativePauseAction(first.action) == 6);
+    if (has_club && has_rally) {
+      const auto& second = CheckHomeTile(home, 2, "horizon_rally", rally == RowState::Enabled);
+      assert(second.label == "Rallye Horizon" && NativePauseAction(second.action) == 6);
       assert(home.tiles.size()==3 && first.bounds.x+first.bounds.width < second.bounds.x);
       assert(second.bounds.x+second.bounds.width == wide.x+wide.width);
+      assert(first.bounds.y == second.bounds.y && first.bounds.y >= wide.y + 24);
     } else assert(home.tiles.size()==2 && first.bounds.width==wide.width);
     assert(HasAction(pages, "driver_stats", true));
     for (const auto& page : pages) for (const auto& tile : page.tiles)
@@ -738,15 +742,30 @@ void HomeExpansionOwnership() {
   // Both purchase offers can be published even when neither expansion is usable.
   SetHomeRow(caps, 19, RowState::Enabled, "1000 Club");
   SetHomeRow(caps, 6, RowState::Enabled, "Horizon Rally");
-  for (bool club : {false, true}) for (bool rally : {false, true}) {
-    caps.club_installed = club;
-    caps.rally_installed = rally;
+  for (unsigned mask = 0; mask < 8; ++mask) {
+    caps.club_installed = mask & 1;
+    caps.rally_installed = mask & 2;
+    caps.car_packs = mask & 4;
     const auto pages = MakePausePages(caps);
+    assert(forza::native_pause_layout::Supports(pages));
     const auto& home = PageById(pages, "home");
-    CheckHomeTile(home, 1, club ? "thousand_club" : "festival_progress", true);
-    if (rally || club) CheckHomeTile(home, 2, rally ? "horizon_rally" : "festival_progress", true);
+    CheckHomeTile(home, 1, caps.club_installed ? "thousand_club" :
+                           caps.rally_installed ? "horizon_rally" : "festival_progress", true);
+    if (caps.rally_installed && caps.club_installed) CheckHomeTile(home, 2, "horizon_rally", true);
     else assert(home.tiles.size()==2);
-    assert(pages.size()==5 && pages.back().id=="settings");
+    const std::array<std::string_view,5> order{"home","horizon","cars","social","settings"};
+    assert(pages.size() == order.size());
+    for (size_t i = 0; i < order.size(); ++i) assert(pages[i].id == order[i]);
+    const auto& cars = PageById(pages, "cars");
+    const auto pack = std::ranges::find(cars.tiles, "car_packs", &Tile::id);
+    assert((pack != cars.tiles.end()) == caps.car_packs);
+    if (caps.car_packs) {
+      assert(pack->enabled && pack->action == "car_packs");
+      Controller menu;
+      menu.SetPages(pages);
+      assert(menu.SelectPage("cars"));
+      AssertReachable(menu, cars);
+    }
     const auto& festival = PageById(pages, "horizon");
     assert(festival.tiles.size()==3 && festival.tiles[0].id=="driver_stats");
     assert(Focusable(festival.tiles[1]) && NativePauseAction(festival.tiles[1].action) == 19);
@@ -833,7 +852,8 @@ void FestivalShortcuts() {
     assert(ticket.title.y + ticket.title.height <= ticket.caption.y);
     if (aspect > 0) {
       assert(ticket.caption.x + ticket.caption.width < ticket.artwork.x);
-      assert(std::abs(ticket.artwork.width / ticket.artwork.height - aspect)<.001);
+      if (aspect>1) assert(ticket.artwork.height==compact.height-2*layout::kMediaInset);
+      else assert(std::abs(ticket.artwork.width / ticket.artwork.height - aspect)<.001);
     } else assert(ticket.artwork.width==0 && ticket.title.width>compact.width-40);
   }
   assert(destinations.contains("driver_stats"));
@@ -999,9 +1019,200 @@ void DiscHomeOrder() {
     }
   }
 }
+void CarPackBrowser() {
+  using namespace forza::native_car_packs;
+  Browser browser;
+  for (size_t i=0;i<10;++i) {
+    Pack pack{"Pack "+std::to_string(i),{}};
+    for (size_t j=0;j<i+1;++j)
+      pack.cars.push_back({"Model "+std::to_string(j),"Make","1997","S","Thumbnail.tga"});
+    browser.packs.push_back(std::move(pack));
+  }
+  auto sorted=browser;
+  sorted.Sort();
+  assert(sorted.packs.front().name=="Pack 1" && sorted.packs.back().name=="Pack 0");
+  PauseCapabilities caps;
+  auto pages=MakePausePages(caps);
+  const auto cars = [&]() -> const Page& {
+    return *std::ranges::find(pages,"cars",&Page::id);
+  };
+  const auto tile = [&](std::string_view id) {
+    return std::ranges::find(cars().tiles,id,&Tile::id);
+  };
+  assert(tile("car_packs")==cars().tiles.end());
+  caps.car_packs=true;
+  pages=MakePausePages(caps);
+  assert(cars().tiles.size()==6 && tile("car_packs")!=cars().tiles.end());
+  const auto snapshot=[&]() {
+    pages=MakePausePages(caps);
+    browser.Apply(pages);
+    assert(forza::native_pause_layout::Supports(pages));
+    for (const auto& a:cars().tiles) for (const auto& b:cars().tiles) {
+      if (a.id==b.id) continue;
+      const auto& r=a.bounds; const auto& t=b.bounds;
+      assert(r.x+r.width<=t.x || t.x+t.width<=r.x || r.y+r.height<=t.y || t.y+t.height<=r.y);
+    }
+  };
+  assert(browser.Select("car_packs")=="pack_item_0");
+  snapshot();
+  assert(tile("packs_next")!=cars().tiles.end() && browser.artwork.at("pack_item_0")=="Thumbnail.tga");
+  assert(browser.Select("packs_next")=="pack_item_4"); snapshot();
+  assert(tile("packs_previous")!=cars().tiles.end() && tile("packs_next")!=cars().tiles.end());
+  assert(browser.Select("packs_next")=="pack_item_8"); snapshot();
+  assert(browser.Select("pack_item_9")=="packs_next"); snapshot();
+  assert(tile("pack_car_0")->label=="Model 0" && browser.captions.at("pack_car_0").find("1997")!=std::string::npos);
+  browser.Select("packs_next"); snapshot();
+  browser.Select("packs_next"); snapshot();
+  assert(tile("pack_car_9")!=cars().tiles.end() && tile("packs_next")==cars().tiles.end());
+  assert(browser.Back()=="pack_item_9"); snapshot();
+  assert(tile("pack_item_9")!=cars().tiles.end());
+  assert(browser.Back()=="car_packs" && !browser.open);
+}
+void PlaylistEntryCombinations() {
+  using namespace forza::live_festival;
+  for (int weekly=0; weekly<=8; ++weekly) for (int daily=0; daily<=8; ++daily) {
+    forza::native_live_competition::Browser browser;
+    browser.Select("live_playlist");
+    auto data=std::make_shared<Snapshot>();
+    data->status=Status::Ready;
+    for (int i=0; i<weekly+daily; ++i)
+      data->objectives.push_back({i<weekly?"weekly":"daily","Drive",0,1,3700,"custom",std::to_string(i)});
+    browser.data=data;
+    std::set<std::string> seen;
+    for (;;) {
+      std::vector<Page> pages{MakePage("home")};
+      browser.Apply(pages,100);
+      const auto& tiles=pages.front().tiles;
+      assert(forza::native_pause_layout::Supports(pages));
+      Controller controller;
+      controller.SetPages(pages);
+      // Traverse from the normal entry focus using only the four directions.
+      std::vector<std::string> reached{controller.focused_tile_id().value()};
+      for (size_t i=0; i<reached.size(); ++i) {
+        for (auto direction:{Direction::Left,Direction::Right,Direction::Up,Direction::Down}) {
+          controller.FocusTile(reached[i]);
+          if (controller.Move(direction)) {
+            auto next=controller.focused_tile_id().value();
+            if (std::ranges::find(reached,next)==reached.end()) reached.push_back(next);
+          }
+        }
+      }
+      for (size_t i=0; i<tiles.size(); ++i) {
+        const auto& tile=tiles[i];
+        if (Focusable(tile)) assert(std::ranges::find(reached,tile.id)!=reached.end());
+        if (tile.id.starts_with("playlist_goal_")) assert(seen.insert(tile.id).second);
+        for (size_t j=0; j<i; ++j) {
+          const auto& a=tile.bounds; const auto& b=tiles[j].bounds;
+          assert(a.x+a.width<=b.x || b.x+b.width<=a.x || a.y+a.height<=b.y || b.y+b.height<=a.y);
+        }
+      }
+      if (std::ranges::find(tiles,"live_next",&Tile::id)==tiles.end()) break;
+      browser.Select("live_next");
+    }
+    assert(seen.size()==size_t(weekly+daily));
+  }
+}
+void LiveCompetitionBrowser() {
+  using namespace forza::live_festival;
+  namespace live=forza::native_live_competition;
+  PauseCapabilities caps;
+  caps.live_competition=true;
+  caps.world_map=true;
+  caps.photo_mode=true;
+  caps.club_installed=caps.rally_installed=true;
+  for (auto id : {5,6,19}) caps.native[id]={true,true,"Installed"};
+  auto pages=MakePausePages(caps);
+  auto home=[&]() -> const Page& { return PageById(pages,"home"); };
+  Controller controller;
+  controller.SetPages(pages);
+  assert(home().tiles.size()==6 && forza::native_pause_layout::Supports(pages));
+  controller.FocusTile("world_map");
+  assert(controller.Move(Direction::Down));
+  while (controller.focused_tile_id()!="forza_live") assert(controller.Move(Direction::Right));
+  live::Browser browser;
+  assert(browser.Select("forza_live")=="live_playlist");
+  auto apply=[&](std::shared_ptr<const Snapshot> data={}) {
+    browser.data=data;
+    browser.Apply(pages,100);
+    assert(forza::native_pause_layout::Supports(pages));
+  };
+  apply();
+  assert(home().tiles.size()==2);
+  browser.Select("live_boards");
+  apply();
+  assert(!Focusable(home().tiles.front()));
+  auto scores=std::make_shared<Snapshot>();
+  scores->status=Status::Ready;
+  for (int i=0;i<9;++i) scores->boards.push_back({std::to_string(i),"Event "+std::to_string(i),"Time",i});
+  apply(scores);
+  assert(home().tiles.front().id=="live_board_0" && browser.pending_focus=="live_board_0");
+  browser.Select("live_next");
+  apply(scores);
+  assert(home().tiles.front().id=="live_board_4" && home().tiles.size()==6);
+  browser.Select("live_board_5");
+  assert(browser.View()==View::Standings && browser.board_id=="5");
+  apply(scores);
+  assert(browser.captions.at("live_status").find("posted")!=std::string::npos);
+  for (int i=1;i<=12;++i) scores->standings.push_back({i,"Driver","1:20","GT","A"});
+  apply(scores);
+  assert(home().tiles.front().label=="#1    Driver" && !Focusable(home().tiles.front()));
+  browser.Select("live_next"); apply(scores);
+  assert(home().tiles.front().label=="#5    Driver");
+  assert(browser.Back()=="live_board_5");
+  apply(scores);
+  assert(home().tiles.front().id=="live_board_4" && browser.pending_focus=="live_board_5");
+  assert(browser.Back()=="live_boards");
+  browser.Select("live_playlist");
+  auto goals=std::make_shared<Snapshot>();
+  goals->status=Status::Ready;
+  for (const auto period: {"weekly","daily"}) for (int i=0;i<3;++i)
+    goals->objectives.push_back({period,"Drive",2,10,3700});
+  apply(goals);
+  assert(home().tiles.size()==7 && home().tiles.front().id=="week_summary");
+  assert(browser.Heading().empty() && browser.playlist_cards.at("week_summary").art.empty() && home().tiles[1].bounds.y==146);
+  assert(browser.progress.at("playlist_goal_3")==0.2 && browser.captions.at("week_summary").find("1h left")!=std::string::npos);
+  assert(browser.Select("playlist_goal_3")=="live_refresh");
+  apply(goals);
+  assert(home().tiles.size()==2 && home().tiles.front().id=="playlist_goal_3");
+  assert(browser.Back()=="playlist_goal_3");
+  goals->objectives.front().progress=10;
+  goals->gift_credits=20000; goals->gift_target=3; goals->gift_finished=2;
+  apply(goals);
+  assert(home().tiles[1].id=="playlist_goal_1" && browser.captions.at("week_summary").find("20,000 CR gift  2 / 3")!=std::string::npos);
+  goals->objectives.push_back({"daily","Extra",0,1,3700});
+  apply(goals);
+  assert(home().tiles.back().id=="live_next" && home().tiles.size()==6);
+  auto single=std::make_shared<Snapshot>();
+  single->status=Status::Ready;
+  single->objectives.push_back({"daily","Upload a Big Shot from photo mode",1,1,3700,"photo","daily.1"});
+  apply(single);
+  assert(home().tiles.size()==2 && browser.captions.at("week_summary").starts_with("1 / 1 daily objectives"));
+  assert(browser.playlist_cards.at("playlist_goal_daily.1").complete);
+  assert(browser.Select("playlist_goal_daily.1")=="live_refresh");
+  single->objectives={{"weekly","Finish 25 races",25,25,3700,"race","weekly.2"}};
+  apply(single);
+  assert(browser.detail_id.empty() && home().tiles.size()==2);
+  assert(browser.progress.at("week_summary")==1.0 && home().tiles[1].bounds.width>800);
+
+  for (auto status:{Status::Error,Status::Offline}) {
+    auto offline=std::make_shared<Snapshot>();
+    offline->status=status;
+    offline->message="Unavailable";
+    apply(offline);
+    assert(home().tiles.size()==3 && browser.progress.empty() && browser.captions.at("live_status")=="Unavailable");
+  }
+  assert(browser.Back()=="live_playlist" && browser.Back()=="forza_live");
+  assert(browser.screen==live::Screen::Closed);
+}
 }  // namespace
 
 int main() {
+  assert(forza::social_menu::LiteralCaption("driver {name}") == "driver ｛name}");
+  const std::string long_prefix(239, 'a');
+  assert(forza::social_menu::LiteralCaption(long_prefix + "🚗") == long_prefix);
+  PlaylistEntryCombinations();
+  LiveCompetitionBrowser();
+  CarPackBrowser();
   DiscHomeOrder();
   TabAvailability();
   GeometryAndUnavailableTiles();

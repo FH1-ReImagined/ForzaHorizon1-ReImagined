@@ -2,8 +2,10 @@
 // in-memory transport. The test never connects or sends to another player.
 #include "kernel/identity.h"
 #include "kernel/live.h"
+#include "kernel/live_friend_directory.h"
 #include "kernel/live_osk.h"
 #include "platform/hud_overlay.h"
+#include "platform/native_text_input.h"
 #include "platform/social_menu_text.h"
 #include <algorithm>
 #include <array>
@@ -15,7 +17,7 @@
 namespace {
 using namespace forza;
 bool online = true, can_send = true, ready = true, can_invite = true;
-bool roster_empty = false;
+bool roster_empty = false, duplicate_roster = false;
 SocialHudDisplay display = SocialHudDisplay::Drawn;
 std::array<SocialHudFrame, 4> frames;
 std::array<HudKeys, 4> keys;
@@ -63,6 +65,7 @@ bool LiveConnected() { return online; }
 bool LiveConnectionEnabled() { return online; }
 uint64_t IdentityXuid() { return 111; }
 std::vector<uint64_t> LiveSessionIds() { return {}; }
+bool LiveStockInviteSession(uint8_t* info) { std::fill_n(info, 0x3c, uint8_t(0)); info[0]=4; return true; }
 std::optional<LiveSessionView> LiveCurrentSession() {
   LiveSessionView session;
   session.id = 0x0400000000000000ULL;
@@ -77,6 +80,11 @@ std::vector<LiveFriend> LiveRoster() {
   driver.gamertag = "Alice";
   driver.state = 1;
   driver.status = "Festival\nCircuit";
+  if (duplicate_roster) {
+    driver.gamertag = "Al\nice";
+    driver.status = std::string(160, 'x') + "\nCircuit";
+    return {driver, driver};
+  }
   return {driver};
 }
 bool LiveSendFriend(const std::vector<uint8_t>&) { return online; }
@@ -103,6 +111,25 @@ int main() {
   using namespace forza;
   using namespace forza::pad;
   using Button = SocialHudButton;
+  NativeTextInput editor;
+  editor.Enable(true);
+  using Key = rex::ui::VirtualKey;
+  for (auto key : {Key::kF8, Key::kF9, Key::kA, Key::kBack, Key::kEscape, Key::kLeft}) {
+    rex::ui::KeyEvent event(nullptr, key, 1, false, false, false, false, false);
+    editor.OnKeyDown(event);
+    assert(event.is_handled() == (key == Key::kBack || key == Key::kEscape || key == Key::kLeft));
+    editor.OnKeyUp(event);
+  }
+  rex::ui::KeyEvent letter(nullptr, static_cast<Key>('a'), 1, false, false, false, false, false);
+  editor.OnKeyChar(letter);
+  const auto captured = editor.Take();
+  assert(letter.is_handled() && captured.typed == "a" && captured.left &&
+         captured.escape && captured.backspace == 1);
+  duplicate_roster = true;
+  auto directory = LiveDirectoryPlayers(native_friends::List::Friends);
+  assert(directory.size() == 1 && directory.front().name == "Al ice");
+  assert(directory.front().status.size() <= 120);
+  duplicate_roster = false;
   LiveOpenFriendsPage(LiveFriendsPage::Chat);
   assert(Poll(friends) && Frame(friends).title == "Horizon Chat");
   assert((Frame(friends).tabs == std::vector<std::string>{"Friends", "Requests", "Add friend", "Blocked", "Chat"}));
@@ -302,6 +329,13 @@ int main() {
   assert(invited.size() == 1 && Frame(invite).title.empty());
   can_invite = true;
 
+  // A stock Guide party can remain the invite target while the newer race is full.
+  LiveOpenInvitePicker(session, "stock Guide", true);
+  Press(invite, kA);
+  can_invite = false;
+  Press(invite, kStart);
+  assert(invited.size() == 2 && Frame(invite).title.empty());
+  can_invite = true;
   LiveInvite invitation{};
   invitation.inviter = "Alice";
   invitation.inviter_xuid = 222;
@@ -314,6 +348,23 @@ int main() {
   Poll(invite);
   assert(!LiveTakeInvite(invitation) && Frame(invite).title.empty());
   assert(SocialKeyboardHintsActive());
+  ready = false;
+  invitation.inviter_xuid = 555;
+  LiveInviteReceived(invitation);
+  assert(LiveInviteBusy() && !Poll(invite) && Frame(invite).title.empty());
+  Keys(invite).enter = true;  // Input from the loading screen cannot accept it.
+  ready = true;
+  Poll(invite);
+  LiveInvite recovered;
+  assert(!LiveTakeInvite(recovered) && Frame(invite).title == "Game invite");
+  display = SocialHudDisplay::Failed;
+  Poll(invite);
+  assert(LiveInviteBusy() && Frame(invite).title.empty());
+  display = SocialHudDisplay::Drawn;
+  Poll(invite);
+  Keys(invite).enter = true;
+  Poll(invite);
+  assert(LiveTakeInvite(recovered) && recovered.inviter_xuid == 555);
   invitation.inviter_xuid = 444;
   LiveInviteReceived(invitation);
   Poll(invite, kBack | kB);

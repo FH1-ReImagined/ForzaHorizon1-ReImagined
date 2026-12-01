@@ -64,17 +64,17 @@ Rows ReadRows(uint8_t* base, uint32_t screen) {
   return rows;
 }
 
-void AddStatistics(const PPCContext& context, uint8_t* base, uint32_t screen) {
-  // The disc's MyProfile.str IDS_PlayerStats reference, initialized by 831A5000.
+void AddLocalizedRow(const PPCContext& context, uint8_t* base, uint32_t screen,
+                     uint32_t table, uint32_t key_address, uint32_t action) {
   // Use the game's string-table lookup in the player's own language.
-  const auto key = Word(base, 0x8330EF20);
+  const auto key = Word(base, key_address);
   if (!key) return;
   const auto scratch = REX_KERNEL_MEMORY()->SystemHeapAlloc(4);
   if (!scratch) return;
   std::fill_n(forza::GuestPtr(base, scratch), 4, uint8_t{0});
   PPCContext call = context;
   call.r3.u64 = scratch;
-  call.r4.u64 = 0x8200E79C; // "MyProfile"
+  call.r4.u64 = table;
   call.r5.u64 = key;
   sub_82CABB80(call, base);
   if (Word(base, scratch)) {
@@ -93,15 +93,14 @@ void ArrangeHome(const PPCContext& context, uint8_t* base, uint32_t screen) {
   auto rows = ReadRows(base, screen);
   if (!FreeRoamHome(rows.Display())) return;
   if (rows.count < kMaxRows && !rows.Has(kStatistics)) {
-    AddStatistics(context, base, screen);
+    // MyProfile.str, IDS_PlayerStats.
+    AddLocalizedRow(context, base, screen, 0x8200E79C, 0x8330EF20, kStatistics);
     rows = ReadRows(base, screen); // Appending can move the vector.
   }
   if (rows.count < kMaxRows && !rows.Has(kSocial)) {
-    forza::fh1_menu_widgets::Native ui(context,base);
-    if (const auto label=ui.TextRef("SOCIAL")) {
-      ui.Call(0x8283AE80,{screen+kSourceOffset,label,kSocial,1,0});
-      rows=ReadRows(base,screen);
-    }
+    // Clan.str, IDS_Friends. The disc initializes the key in sub_83165940.
+    AddLocalizedRow(context, base, screen, 0x820277BC, 0x83302320, kSocial);
+    rows = ReadRows(base, screen);
   }
   if (rows.Has(kSocial)) forza::disc_social_pause.store(screen);
   auto display = rows.Display();

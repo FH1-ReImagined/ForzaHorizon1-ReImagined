@@ -5,6 +5,7 @@
 #include "../platform/fh1_menu_widgets.h"
 #include "../platform/native_social_layout.h"
 #include "../platform/native_social_footer.h"
+#include "../platform/social_menu_text.h"
 #include <rex/logging.h>
 #include <atomic>
 #include <limits>
@@ -177,13 +178,7 @@ void Caption(Canvas& canvas,Native& ui,size_t i,const social_hud_layout::Caption
   ui.TextStyle(d.access,d.presentation,node,float(caption.size),rect.width/1200.f,rect.height/720.f,
                alignment);
   ui.Color(d.presentation,node,caption.color,true);
-  // FH1 treats an ASCII opening brace as a formatting directive and discards
-  // text up through the next closing brace. Its own Horizon font contains a
-  // matching full-width glyph, so literal chat and caret text stay readable.
-  auto literal=caption.text;
-  for(size_t at=0;(at=literal.find('{',at))!=std::string::npos;at+=3)
-    literal.replace(at,1,"｛");
-  ui.Text(d.presentation,node,literal);
+  ui.Text(d.presentation,node,social_menu::LiteralCaption(caption.text));
 }
 void Paint(Canvas& canvas,Native& ui,const social_hud_layout::Sheet& sheet) {
   auto& d=canvas.donor;

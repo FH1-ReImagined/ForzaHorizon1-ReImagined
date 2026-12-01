@@ -47,6 +47,7 @@ struct Tab {
   std::string unavailable_label="LOCKED";
 };
 struct TabCell { size_t index=0; Rect bounds; bool selected=false,focused=false; };
+struct TabSpacing { float gap = 3, max_width = 220; };
 struct TabColors {
   uint32_t selected, paper, selected_text, text, muted;
 };
@@ -115,9 +116,9 @@ public:
   bool MoreBefore()const{return visible_count_&&first_visible_>0;}
   bool MoreAfter()const{return visible_count_&&first_visible_+visible_count_<tabs_.size();}
   // A bounded viewport supports variable page counts; focus scrolls into view.
-  std::vector<TabCell> Layout(Rect bounds,size_t capacity=9)const {
+  std::vector<TabCell> Layout(Rect bounds,size_t capacity=9,TabSpacing spacing={})const {
     if(tabs_.empty()||!capacity||!std::isfinite(bounds.w)||bounds.w<=0){visible_count_=0;return {};}
-    const auto fitting=size_t(std::max(0.f,std::floor((bounds.w+3.f)/123.f)));
+    const auto fitting=size_t(std::max(0.f,std::floor((bounds.w+spacing.gap)/(120.f+spacing.gap))));
     auto count=std::min({capacity,tabs_.size(),fitting});
     if(!count){visible_count_=0;return {};}
     auto focused=Index(focused_);
@@ -126,7 +127,8 @@ public:
     else if(focused>=first_visible_+count)first_visible_=focused-count+1;
     visible_count_=count;
     const auto first=first_visible_;
-    float gap=3, width=std::min(220.f,(bounds.w-gap*float(count-1))/float(count));
+    const float gap=spacing.gap;
+    const float width=std::min(spacing.max_width,(bounds.w-gap*float(count-1))/float(count));
     if(width<24)return {};
     std::vector<TabCell> cells;
     for(size_t i=0;i<count;++i)cells.push_back({first+i,{bounds.x+float(i)*(width+gap),bounds.y,width,bounds.h},tabs_[first+i].id==selected_,tabs_[first+i].id==focused_});
@@ -136,8 +138,8 @@ public:
   // pause pages without owning or knowing their gameplay controller.
   template<class Paper,class Label>
   void Paint(Rect bounds,size_t capacity,Paper paper,Label label,float font_size=18.f,
-             TabColors colors=kTuningTabs)const {
-    auto cells=Layout(bounds,capacity);
+             TabColors colors=kTuningTabs, TabSpacing spacing={})const {
+    auto cells=Layout(bounds,capacity,spacing);
     for(size_t slot=0;slot<cells.size();++slot){const auto& cell=cells[slot];const auto& tab=tabs_[cell.index];
       auto shape=cell.bounds;
       // Focus is immediate. Only the edge of the destination tab settles;

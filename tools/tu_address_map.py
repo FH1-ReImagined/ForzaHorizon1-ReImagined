@@ -27,7 +27,7 @@ Usage:
                                                       code uses, and Tu4Address() for each
                                                       FORZA_ADDR(0x...); unmapped ones #error.
                                                       Files that say "tu_address_map: TU4
-                                                      addresses" are skipped (TU4-only hooks)
+                                                      addresses" or "tu_address_map: disc only" are skipped
   tu_address_map.py OLD_XEX NEW_XEX --stats
 """
 import bisect

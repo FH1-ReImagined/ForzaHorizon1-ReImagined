@@ -22,7 +22,9 @@ unsigned picker_calls = 0;
 
 namespace forza {
 GuestFunc SdkImport(const char*) { return nullptr; }
-void LiveOpenInvitePicker(const uint8_t* info, const char*) {
+bool LiveIsFriend(uint64_t) { return false; }
+void LiveOpenInvitePicker(const uint8_t* info, const char*, bool stock) {
+  assert(stock);
   std::copy_n(info, picker_session.size(), picker_session.begin());
   ++picker_calls;
 }
@@ -76,21 +78,28 @@ void CheckStockInvite() {
   create(1, 0x823);
   open();
   assert(picker_calls == 1 && LiveCurrentSession()->info == picker_session);
+  const auto party = picker_session;
+  create(9, 0x2d);
+  assert(LiveCurrentSession()->info != party);
+  open();
+  assert(picker_session == party);
+  call(0xb0011);
+  store(32, 1);
   call(0xb0011);  // FH1 retires the presence session before creating its peer race
   create(2, 0x2d);
-  open();
-  assert(picker_calls == 2 && LiveCurrentSession()->info == picker_session);
-  call(0xb0011);
-  open();
-  assert(picker_calls == 2 && !LiveCurrentSession());
-
-  // Join as a guest: last-joined bookkeeping must not survive XSessionDelete.
-  create(3, 0x2c);
   open();
   assert(picker_calls == 3 && LiveCurrentSession()->info == picker_session);
   call(0xb0011);
   open();
   assert(picker_calls == 3 && !LiveCurrentSession());
+
+  // Join as a guest: last-joined bookkeeping must not survive XSessionDelete.
+  create(3, 0x2c);
+  open();
+  assert(picker_calls == 4 && LiveCurrentSession()->info == picker_session);
+  call(0xb0011);
+  open();
+  assert(picker_calls == 4 && !LiveCurrentSession());
 }
 
 int main(int argc, char**) {

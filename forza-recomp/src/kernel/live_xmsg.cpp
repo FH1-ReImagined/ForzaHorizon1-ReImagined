@@ -709,15 +709,29 @@ void forza::LiveSetCarDetails(const social_presence::Car& car) {
   PublishPresenceLocked();
 }
 
-namespace {
-
-// Both stock Guide entries and native Social target the current interactive XSession.
-bool InviteSession(uint8_t* out) {
-  const auto session = forza::LiveCurrentSession();
-  if (!session || !session->can_invite) return false;
-  std::copy(session->info.begin(), session->info.end(), out);
+// The stock Guide prefers the hosted party even while a newer race session exists.
+// A private circuit can retire the party, leaving only its peer game session.
+bool forza::LiveStockInviteSession(uint8_t* out) {
+  std::lock_guard lock(sessions_mutex);
+  const HostedSession* party = nullptr;
+  const HostedSession* joined = nullptr;
+  const HostedSession* game = nullptr;
+  for (const auto& [object, s] : hosted_sessions) {
+    if (!SessionId(s.info)) continue;
+    if ((s.flags & kSessionUsesPresence) && (!party || s.order > party->order)) party = &s;
+    if (social_presence::InteractiveSession(s.flags, SessionId(s.info)) &&
+        (!game || s.order > game->order)) game = &s;
+  }
+  for (const auto& [object, s] : guest_sessions) {
+    if (SessionId(s.info) && (!joined || s.order > joined->order)) joined = &s;
+  }
+  const auto* target = party ? party : joined ? joined : game;
+  if (!target) return false;
+  std::copy_n(target->info, kSessionInfoSize, out);
   return true;
 }
+
+namespace {
 
 // XInviteSend (0xFC/0x50002): an XLIVEBASE_ASYNC_MESSAGE whose marshalled request is
 // (big-endian) user index, invitee count, invitee XUIDs, display text, message handle.
@@ -731,9 +745,9 @@ uint32_t XInviteSend(uint8_t* base, uint32_t message) {
   if (!request || size < 8) return kInvalidArg;
   const uint32_t count = std::min<uint32_t>(Load32(GuestPtr(base, request + 4)), (size - 8) / 8);
   uint8_t session[kSessionInfoSize];
-  if (!InviteSession(session)) return 0x80155206;  // X_ONLINE_E_SESSION_NOT_FOUND
+  if (!forza::LiveStockInviteSession(session)) return 0x80155206;  // X_ONLINE_E_SESSION_NOT_FOUND
   REXLOG_INFO("FORZA_LIVE: XInviteSend for {} players: the player picks whom to invite", count);
-  forza::LiveOpenInvitePicker(session, "XInviteSend");
+  forza::LiveOpenInvitePicker(session, "XInviteSend", true);
   return kSuccess;
 }
 
@@ -1516,12 +1530,12 @@ namespace {
 // joined). Up to v0.1.12 this invited every player in the room (#90).
 uint32_t InvitePicker(const char* from) {
   uint8_t session[kSessionInfoSize];
-  if (!forza::LiveSignin() || !InviteSession(session)) {
+  if (!forza::LiveSignin() || !forza::LiveStockInviteSession(session)) {
     REXLOG_INFO("FORZA_LIVE: {}: no session to invite friends to", from);
     return 0;
   }
   REXLOG_INFO("FORZA_LIVE: {}: inviting to session {:016X}", from, SessionId(session));
-  forza::LiveOpenInvitePicker(session, from);
+  forza::LiveOpenInvitePicker(session, from, true);
   return 0;  // ERROR_SUCCESS
 }
 }  // namespace

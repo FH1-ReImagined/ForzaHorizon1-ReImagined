@@ -244,7 +244,7 @@ std::string Backslashes(std::string path) {
 // The base game (no title update, so no update: device): update:\\media.zip as an empty archive
 // in `folder`, on a device of its own (\\Device\\Harddisk0\\PartitionUpdate would be taken by the
 // runtime's null device for \\Device\\Harddisk0, registered before it).
-bool MountEmptyUpdate(rex::filesystem::VirtualFileSystem* vfs, const fs::path& folder) {
+bool MountEmptyUpdate(rex::filesystem::VirtualFileSystem* vfs, const fs::path& folder, const char* purpose) {
   std::error_code ec;
   fs::create_directories(folder, ec);
   const fs::path zip = folder / "media.zip";
@@ -262,8 +262,7 @@ bool MountEmptyUpdate(rex::filesystem::VirtualFileSystem* vfs, const fs::path& f
       !vfs->RegisterSymbolicLink("update:", kMount)) {
     return false;
   }
-  REXLOG_INFO("Mods: no title update: the mods go into an archive of their own at "
-              "update:\\media.zip, which the game reads as it would the update's");
+  REXLOG_INFO("{}: mounted an empty update archive for the base game", purpose);
   return true;
 }
 
@@ -357,17 +356,17 @@ void InstallModsUnguarded(rex::filesystem::VirtualFileSystem* vfs, const fs::pat
 
   // The archive: the title update's media.zip with the mods' files. A game without the title
   // update looks for update:\\media.zip all the same: it gets an empty one to add them to.
+  const char* purpose = files.empty() ? "Social keyboard canvas" : "Mods";
   std::string link;
-  if (!vfs->FindSymbolicLink("update:", link) && !MountEmptyUpdate(vfs, cache_root / "mods_update")) {
-    REXLOG_ERROR("Mods: not loaded: could not make update:\\media.zip for them in {}",
+  if (!vfs->FindSymbolicLink("update:", link) && !MountEmptyUpdate(vfs, cache_root / "mods_update", purpose)) {
+    REXLOG_ERROR("{}: could not make update:\\media.zip in {}", purpose,
                  mods::Utf8(cache_root / "mods_update"));
     return;
   }
   Entry* target = vfs->ResolvePath("update:\\media.zip");
   auto* archive = dynamic_cast<rex::filesystem::HostPathEntry*>(target);
   if (!archive) {
-    REXLOG_ERROR("Mods: not loaded: the title update folder (update:) has no media.zip to add "
-                 "them to");
+    REXLOG_ERROR("{}: the title update folder has no media.zip", purpose);
     return;
   }
   auto sources = std::make_shared<Sources>();
@@ -382,7 +381,7 @@ void InstallModsUnguarded(rex::filesystem::VirtualFileSystem* vfs, const fs::pat
   const int32_t base = add_source(archive->host_path(), "update:\\media.zip", false);
   mods::ZipDirectory directory;
   if (!ReadDirectory(*archive, directory, error)) {
-    REXLOG_ERROR("Mods: cannot read {} ({})", mods::Utf8(archive->host_path()), error);
+    REXLOG_ERROR("{}: cannot read {} ({})", purpose, mods::Utf8(archive->host_path()), error);
     return;
   }
   std::vector<mods::AddedFile> added;
@@ -409,7 +408,7 @@ void InstallModsUnguarded(rex::filesystem::VirtualFileSystem* vfs, const fs::pat
   mods::Layout layout;
   std::vector<bool> replaced;
   if (!mods::BuildArchive(&directory, base, added, &layout, &replaced, &error)) {
-    REXLOG_ERROR("Mods: not loaded: {}", error);
+    REXLOG_ERROR("{}: not loaded: {}", purpose, error);
     return;
   }
   const size_t entries_before = directory.entries.size();
@@ -421,7 +420,7 @@ void InstallModsUnguarded(rex::filesystem::VirtualFileSystem* vfs, const fs::pat
   auto overlay = MakeOverlay(std::move(layout), sources);
   const uint64_t archive_size = overlay->layout.size;
   if (!ReplaceEntry(archive, std::make_unique<OverlayEntry>(archive, overlay))) {
-    REXLOG_ERROR("Mods: not loaded: could not put the archive in place of update:\\media.zip");
+    REXLOG_ERROR("{}: could not replace update:\\media.zip", purpose);
     return;
   }
 
@@ -446,9 +445,9 @@ void InstallModsUnguarded(rex::filesystem::VirtualFileSystem* vfs, const fs::pat
                                                          : "added (over any copy in the game's other archives)";
     REXLOG_INFO("Mods: media/{} from {}: {}{}", f.file.name, scanned[f.mod].folder, what, also);
   }
-  REXLOG_INFO("Mods: update:\\media.zip holds {} files ({} replaced, {} added; {} loose "
+  REXLOG_INFO("{}: update:\\media.zip holds {} files ({} replaced, {} added; {} loose "
               "file(s) replaced), {:.1f} MB",
-              entries_before - replacing + added.size(), replacing, added.size() - replacing,
+              purpose, entries_before - replacing + added.size(), replacing, added.size() - replacing,
               loose, archive_size / 1048576.0);
 }
 

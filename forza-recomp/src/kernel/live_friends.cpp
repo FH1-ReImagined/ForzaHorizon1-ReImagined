@@ -256,7 +256,11 @@ std::vector<Row> RowsLocked(Tab list, bool directory = false) {
         const LiveFriend* f = in_room(r.xuid);
         std::string note = !r.state ? "offline" : f ? "online" : "online (another room)";
         const std::string& line = f ? f->status : r.status;
-        if (r.state && !line.empty()) note += ": " + line.substr(0, 40);
+        if (r.state && !line.empty()) {
+          std::string status = line;
+          social_menu::LimitBytes(status, 40);
+          note += ": " + status;
+        }
         rows.push_back({1, r.xuid, r.gamertag, note, r.kind, true});
       }
       if (directory && !active) {
@@ -1219,10 +1223,12 @@ std::vector<native_friends::Player> LiveDirectoryPlayers(native_friends::List li
   std::vector<native_friends::Player> result;
   if (!LiveConnected()) return result;
   std::lock_guard lock(mutex);
+  std::unordered_set<uint64_t> seen;
   for (auto& row : RowsLocked(DirectoryTab(list), true)) {
-    if (row.kind != 1 || !row.xuid) continue;
-    // Keep remote presence in a single line in the native caption.
-    for (char& c : row.note) if (static_cast<unsigned char>(c) < 32) c = ' ';
+    if (row.kind != 1 || !row.xuid || !seen.insert(row.xuid).second) continue;
+    row.gamertag = social_menu::SingleLine(row.gamertag);
+    row.note = social_menu::SingleLine(row.note);
+    social_menu::LimitBytes(row.note, 120);
     result.push_back({row.xuid, std::move(row.gamertag), std::move(row.note)});
   }
   return result;
@@ -1299,7 +1305,9 @@ uint16_t LiveFriendsPad(uint16_t buttons, int left_x, int left_y, bool& block_al
   const bool toggle = toggle_request.exchange(false);
   const bool chat_key = chat_request.exchange(false);
   int requested = busy ? -1 : page_request.exchange(-1);
-  if (!screen && (buttons & kLS) && REXCVAR_GET(live_friends_pad_shortcut)) {
+  const bool signed_in = LiveSignin();
+  if (!signed_in) pause_shortcut.reset();
+  if (signed_in && !screen && (buttons & kLS) && REXCVAR_GET(live_friends_pad_shortcut)) {
     if (!ls_since) ls_since = now;
   } else {
     ls_since = 0;
@@ -1307,7 +1315,7 @@ uint16_t LiveFriendsPad(uint16_t buttons, int left_x, int left_y, bool& block_al
   const bool stick_shortcut = ls_since && now - ls_since >= kSocialShortcutHold.count() && !(latched & kLS);
   if (open_pause) *open_pause = false;
 #ifdef FORZA_NATIVE_PAUSE
-  if (!screen && !busy && requested < 0 && (toggle || chat_key || stick_shortcut) &&
+  if (signed_in && !screen && !busy && requested < 0 && (toggle || chat_key || stick_shortcut) &&
       guest && open_pause && rex::cvar::GetFlagByName("forza_native_pause") == "true") {
     const bool hosted = social_pause_host.load() != 0;
     if (hosted || auto_pause::CanPause(guest)) {
@@ -1333,7 +1341,7 @@ uint16_t LiveFriendsPad(uint16_t buttons, int left_x, int left_y, bool& block_al
     if (!busy) requested = static_cast<int>(*pause_shortcut);
     pause_shortcut.reset();
   }
-  if (!LiveSignin() || !HudReady()) {
+  if (!signed_in || !HudReady()) {
     if (screen) CloseScreenLocked(buttons, "screen unavailable");
     page_request = -1;
     return latched;

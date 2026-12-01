@@ -35,12 +35,29 @@ class LocalServer(unittest.TestCase):
         self.cfg.online["mode"] = "offline"
         self.cfg.d["settings"]["forza_native_pause"] = True
         plan = game.build_plan(self.cfg, self.install, write=False)
+        self.assertIn("FORZA_JOIN_SERVER", plan.unset)
+        menu = self.install.dir / "update-menu"
+        menu.mkdir()
+        (menu / "native-menu-provenance.json").write_text("{}")
+        plan = game.build_plan(self.cfg, self.install, write=False)
         self.assertEqual(plan.env.get("FORZA_JOIN_SERVER"), game.PUBLIC_SERVER)
+        self.cfg.online["custom_server"] = "private.example:21200"
+        plan = game.build_plan(self.cfg, self.install, write=False)
+        self.assertEqual(plan.env["FORZA_JOIN_SERVER"], "private.example:21200")
         self.assertIn("FORZA_SERVER", plan.unset)
         self.assertIsNone(plan.server_argv)
         self.cfg.d["settings"]["forza_native_pause"] = False
         plan = game.build_plan(self.cfg, self.install, write=False)
         self.assertIn("FORZA_JOIN_SERVER", plan.unset)
+
+    def test_playlist_preference_reaches_game_and_new_local_server(self):
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled), mock.patch.object(game, "server_listening", return_value=False):
+                self.cfg.settings["challenges"] = enabled
+                plan = game.build_plan(self.cfg, self.install, write=False)
+                self.assertEqual(plan.env["FORZA_LIVE_CHALLENGES"], "1" if enabled else "0")
+                self.assertEqual("--daily-challenges" in plan.server_argv, enabled)
+                self.assertNotIn("--daily-challenges-gifts", plan.server_argv)
 
     def test_the_server_gets_the_game_database(self):
         self.db.parent.mkdir(parents=True)

@@ -42,7 +42,7 @@ class NativeTextInput final : public rex::ui::WindowInputListener {
       case Key::kDown: keys_.down = true; break;
       case Key::kLeft: keys_.left = true; break;
       case Key::kRight: keys_.right = true; break;
-      default: break;
+      default: return;  // KeyChar supplies text; application shortcuts still receive KeyDown.
     }
     e.set_handled(true);
   }

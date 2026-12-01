@@ -26,3 +26,13 @@ foreach(case complete missing_each absent empty empty_member encrypted truncated
              case_method21 unrelated_entries)
     add_test(NAME native_pause_assets_${case} COMMAND native_pause_assets_test ${case})
 endforeach()
+
+# Exercise the game's dynamically named profile tables with SQLite itself when available.
+find_package(SQLite3 QUIET)
+if(SQLite3_FOUND)
+    add_executable(expansion_queries_test expansion_queries_test.cpp)
+    target_compile_features(expansion_queries_test PRIVATE cxx_std_20)
+    target_include_directories(expansion_queries_test PRIVATE ${SQLite3_INCLUDE_DIRS})
+    target_link_libraries(expansion_queries_test PRIVATE ${SQLite3_LIBRARIES})
+    add_test(NAME native_expansion_profile_queries COMMAND expansion_queries_test)
+endif()

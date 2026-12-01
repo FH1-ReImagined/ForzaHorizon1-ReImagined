@@ -8,10 +8,11 @@
 namespace forza::native_pause_layout {
 // A bounded native backend, independent of the arbitrary-sized menu model.
 // Reject unsupported pages before hiding stock controls.
-inline constexpr size_t kTileCapacity = 6;
+inline constexpr size_t kTileCapacity = 7;
 // Six destinations fit inside the title safe area. Reserve both edges while scrolling.
 inline constexpr size_t kTabCapacity = 6;
-inline constexpr fh1_menu_components::Rect kTabBar{64, 118, 1152, 38};
+inline constexpr fh1_menu_components::Rect kTabBar{64, 116, 1152, 36};
+inline constexpr fh1_menu_components::TabSpacing kTabSpacing{8, kTabBar.w};
 inline constexpr float kTabGutter = 68;
 inline fh1_menu_components::Rect TabWindow(size_t count) {
   auto bounds = kTabBar;
@@ -97,6 +98,21 @@ inline ActionContent Home(const menu::Tile& tile,double aspect,bool photo) {
   }
   return r;
 }
+inline bool Expansion(std::string_view id) {
+  return id=="thousand_club" || id=="horizon_rally";
+}
+inline ActionContent ExpansionCard(const menu::Rect& b) {
+  const double x=b.x+16, width=b.width-32;
+  const menu::Rect photo{b.x+kMediaInset,b.y+kMediaInset,b.width-2*kMediaInset,b.height-119};
+  const menu::Rect title{x,photo.y+photo.height+5,width,29};
+  return {title,{x,title.y+title.height,width,42},photo,36};
+}
+inline menu::Rect ExpansionTally(const menu::Rect& b) {
+  return {b.x+b.width-124,b.y+b.height-29,108,21};
+}
+inline menu::Rect ExpansionTrack(const menu::Rect& b) {
+  return {b.x+16,b.y+b.height-17,b.width-32-114,4};
+}
 inline menu::Rect ClubStamp(const menu::Rect& photo) {
   const double size=std::min({46.,photo.width*.2,photo.height*.3});
   return {photo.x+photo.width-size-6,photo.y+photo.height-size-6,size,size};
@@ -109,11 +125,11 @@ inline ProgressContent Progress(const menu::Rect& caption) {
           {caption.x+value_width+7,caption.y+height/2-3,caption.width-value_width-7,6}};
 }
 // Full-height career cards stack the photo and record. On a short sponsor card,
-// keep both live lines beside a full-aspect festival photograph.
+// keep both live lines beside a full-height photograph.
 inline ActionContent CareerCard(const menu::Rect& panel) {
   if (panel.height < 300) {
-    const double w = std::min(panel.width * .33, (panel.height - 2 * kMediaInset) * 16 / 9);
-    const double h = w * 9 / 16;
+    const double w = panel.width / 3;
+    const double h = panel.height - 2 * kMediaInset;
     const menu::Rect photo{panel.x + panel.width - kMediaInset - w,
                            panel.y + (panel.height - h) / 2, w, h};
     const menu::Rect title{panel.x + 18, panel.y + (panel.height - 113) / 2,
@@ -125,28 +141,29 @@ inline ActionContent CareerCard(const menu::Rect& panel) {
   const menu::Rect title{panel.x + 20, photo.y + photo.height + 4, panel.width - 40, 36};
   return {title, {title.x, title.y + title.height, title.width, 53}, photo, 42};
 }
-// Settings uses a full 16:9 picture beside the two text lines. Every row
-// shares the same rails, including the slightly narrower stock controller.
+// Each Settings photo fills the same column; the texture crop follows the tile.
 inline ActionContent SettingsRow(const menu::Rect& panel, double aspect) {
   const double height = panel.height - 2 * kMediaInset;
-  const menu::Rect media{panel.x + kMediaInset, panel.y + kMediaInset, height * 16 / 9, height};
+  const menu::Rect media{panel.x + kMediaInset, panel.y + kMediaInset, (panel.width - 2 * kMediaInset) * .40, height};
   const double x = media.x + media.width + 18;
   const double y = panel.y + (panel.height - kTitleLineHeight - 22) / 2;
   auto row = TextStack({x, y, panel.x + panel.width - 18 - x, kTitleLineHeight},
                        panel.y + panel.height - kMediaInset);
-  if (aspect > 0) row.artwork = Fit(media, aspect);
+  if (aspect > 0) row.artwork = media;
   return row;
 }
 // Compact Festival tickets leave two lines for the native availability message.
 inline ActionContent FestivalTicket(const menu::Rect& panel, double aspect, bool photo) {
-  const double media_width = std::min(panel.width / 3, photo ? 164. : 52.);
+  const double media_width = std::min(panel.width / 3, photo ? 300. : 52.);
   const double right = panel.x + panel.width - kMediaInset;
   const double left = panel.x + 14;
   const double text_right = aspect > 0 ? right - media_width - 12 : right - 7;
   auto content = TextStack({left,panel.y + (panel.height - 70) / 2,text_right - left,28},
                            panel.y + panel.height - 7);
-  if (aspect > 0) content.artwork = Fit({right - media_width, panel.y + kMediaInset,
-                                         media_width, panel.height - 2 * kMediaInset},aspect);
+  if (aspect > 0) {
+    const menu::Rect slot{right - media_width, panel.y + kMediaInset, media_width, panel.height - 2 * kMediaInset};
+    content.artwork = photo ? slot : Fit(slot, aspect);
+  }
   return content;
 }
 // Short photo cards split into a text column and a full-height image. On
@@ -223,7 +240,7 @@ inline ActionContent Social(const menu::Tile& tile, double aspect) {
   }
   if (tile.id == "free_roam" || tile.id == "create_game") {
     const double height = b.height - 2*kMediaInset;
-    const menu::Rect photo{b.x+kMediaInset,b.y+kMediaInset,height*aspect,height};
+    const menu::Rect photo{b.x+kMediaInset,b.y+kMediaInset,(b.width-2*kMediaInset)*.38,height};
     const double text_x = photo.x + photo.width + 20;
     const menu::Rect title{text_x,b.y+b.height/2-31,b.x+b.width-text_x-16,35};
     return {title,{text_x,title.y+title.height,title.width,35},photo,42};

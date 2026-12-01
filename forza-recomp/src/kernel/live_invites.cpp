@@ -42,6 +42,7 @@
 #include <rex/system/kernel_state.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -126,6 +127,7 @@ uint16_t latched = 0;  // buttons hidden from the game until released
 
 // --- The accept prompt ---
 bool prompt = false;
+bool prompt_presented = false;
 bool presence_join = false;
 LiveInvite prompt_invite;
 int64_t prompt_deadline = 0, both_since = 0, last_prompt_hud = 0;
@@ -140,6 +142,7 @@ struct Row {
   Candidate player;
 };
 bool picker = false;
+bool stock_picker = false;
 std::vector<Section> sections;
 std::string search;
 std::vector<uint64_t> picked;
@@ -167,6 +170,7 @@ void ShowPrompt(int64_t now, bool log = false) {
 
 void ClosePrompt(uint16_t buttons, const char* why, const std::string& hud) {
   prompt = false;
+  prompt_presented = false;
   latched |= buttons & (kBack | kStart | kA | kB);
   REXLOG_INFO("FORZA_LIVE: {} from {}: {}", presence_join ? "join request" : "invite", prompt_invite.inviter, why);
   HudWantKeys(SocialHudOwner::Invite, false);
@@ -308,9 +312,15 @@ bool Activate() {
 // Sends the picked invites (mutex held); returns the HUD line.
 std::string SendPicked() {
   if (picked.empty()) return "No one invited";
-  const auto session = LiveCurrentSession();
-  if (!session || !session->can_invite || !std::equal(picker_session, picker_session + 8, session->info.begin()))
-    return "This lobby is no longer accepting invites";
+  std::array<uint8_t, sizeof(picker_session)> info{};
+  if (stock_picker) {
+    if (!LiveStockInviteSession(info.data())) return "That session has ended";
+  } else {
+    const auto session = LiveCurrentSession();
+    if (!session || !session->can_invite) return "This lobby is no longer accepting invites";
+    info = session->info;
+  }
+  if (!std::equal(picker_session, picker_session + 8, info.begin())) return "That session has changed";
   std::string names;
   for (uint64_t xuid : picked) {
     std::string tag;
@@ -319,7 +329,7 @@ std::string SendPicked() {
         if (p.xuid == xuid) tag = p.gamertag;
       }
     }
-    LiveSendInvite(xuid, session->info.data());
+    LiveSendInvite(xuid, info.data());
     REXLOG_INFO("FORZA_LIVE: invite sent to {} ({:016X})", tag, xuid);
     names += (names.empty() ? "" : ", ") + tag;
   }
@@ -387,8 +397,11 @@ void PickerInput(uint16_t buttons, int left_x, int left_y, int64_t now, bool dra
 
 }  // namespace
 
-void LiveOpenInvitePicker(const uint8_t* session_info, const char* from) {
-  if (!HudReady()) return;
+void LiveOpenInvitePicker(const uint8_t* session_info, const char* from, bool stock) {
+  if (!HudReady()) {
+    REXLOG_INFO("FORZA_LIVE: {}: invite picker unavailable during screen transition", from);
+    return;
+  }
   std::vector<Section> found;
   if (Section f = FriendSection(); !f.players.empty()) found.push_back(std::move(f));
   found.push_back(OnlineSection());
@@ -408,6 +421,7 @@ void LiveOpenInvitePicker(const uint8_t* session_info, const char* from) {
   REXLOG_INFO("FORZA_LIVE: {}: invite picker opened ({} players online)", from, players);
   std::memcpy(picker_session, session_info, sizeof(picker_session));
   picker = true;
+  stock_picker = stock;
   search.clear();
   picked.clear();
   cursor = 0;
@@ -422,7 +436,6 @@ void LiveOpenInvitePicker(const uint8_t* session_info, const char* from) {
 
 // The network thread: an invite arrived (net.cpp).
 void LiveInviteReceived(const LiveInvite& invite) {
-  if (!HudReady()) return;
   if (!LiveSignin() || !REXCVAR_GET(live_accept_invites)) {
     REXLOG_INFO("FORZA_LIVE: {} invited you (ignored: live_accept_invites is off)", invite.inviter);
     return;
@@ -447,8 +460,10 @@ void LiveInviteReceived(const LiveInvite& invite) {
   prompt = true;
   prompt_invite = invite;
   prompt_deadline = now + kPromptMs;
-  if (fresh) {
-    both_since = 0;
+  if (fresh) both_since = 0;
+  if (!HudReady()) return;
+  if (!prompt_presented) {
+    prompt_presented = true;
     HudWantKeys(SocialHudOwner::Invite, true);
     prompt_key_frames = HudTakeKeys(SocialHudOwner::Invite).key_frames;
   }
@@ -475,7 +490,6 @@ static std::optional<LiveFriend> JoinTarget(uint64_t xuid) {
 }
 
 bool LiveRequestJoin(uint64_t xuid) {
-  if (!HudReady()) return false;
   const auto player = JoinTarget(xuid);
   if (!player) return false;
   std::lock_guard lock(mutex);
@@ -487,9 +501,12 @@ bool LiveRequestJoin(uint64_t xuid) {
   presence_join = prompt = true;
   both_since = 0;
   prompt_deadline = NowMs() + kPromptMs;
-  HudWantKeys(SocialHudOwner::Invite, true);
-  prompt_key_frames = HudTakeKeys(SocialHudOwner::Invite).key_frames;
-  ShowPrompt(NowMs(), true);
+  if (HudReady()) {
+    prompt_presented = true;
+    HudWantKeys(SocialHudOwner::Invite, true);
+    prompt_key_frames = HudTakeKeys(SocialHudOwner::Invite).key_frames;
+    ShowPrompt(NowMs(), true);
+  }
   REXLOG_INFO("FORZA_LIVE: explicit join request for {}", player->gamertag);
   return true;
 }
@@ -497,7 +514,7 @@ bool LiveRequestJoin(uint64_t xuid) {
 void LiveResetInviteConnection() {
   std::lock_guard lock(mutex);
   if (picker || prompt) {
-    picker = prompt = picker_keyboard.open = false;
+    picker = prompt = prompt_presented = picker_keyboard.open = false;
     HudWantKeys(SocialHudOwner::Invite, false);
     HudClear(SocialHudOwner::Invite);
   }
@@ -536,17 +553,28 @@ uint16_t LiveInvitePad(uint16_t buttons, int left_x, int left_y, bool& block_all
       accepted = {};
       return latched;
     }
-    if ((picker || prompt) && !HudReady()) {
-      if (picker) ClosePicker(buttons, {});
-      if (prompt) ClosePrompt(buttons, "screen unavailable", "Invite closed");
+    const int64_t now = NowMs();
+    if (prompt && now >= prompt_deadline) {
+      ClosePrompt(0, "expired without an answer", presence_join ? "Join cancelled" : "Invite expired");
       return latched;
     }
-    const int64_t now = NowMs();
-    const auto display = (picker || prompt) ? NativeSocialHudDisplayState(SocialHudOwner::Invite)
-                                             : SocialHudDisplay::Waiting;
-    if (display == SocialHudDisplay::Failed) {
+    const auto display = (picker || prompt_presented) ? NativeSocialHudDisplayState(SocialHudOwner::Invite)
+                                                       : SocialHudDisplay::Waiting;
+    if ((picker || prompt) && (!HudReady() || display == SocialHudDisplay::Failed)) {
       if (picker) ClosePicker(buttons, {});
-      if (prompt) ClosePrompt(buttons, "render failed", "Invite closed");
+      if (prompt_presented) {
+        HudWantKeys(SocialHudOwner::Invite, false);
+        HudClear(SocialHudOwner::Invite);
+        prompt_presented = false;
+        both_since = 0;
+      }
+      return latched;  // Keep the invite until its deadline, without capturing input.
+    }
+    if (prompt && !prompt_presented) {
+      prompt_presented = true;
+      HudWantKeys(SocialHudOwner::Invite, true);
+      prompt_key_frames = HudTakeKeys(SocialHudOwner::Invite).key_frames;
+      ShowPrompt(now);
       return latched;
     }
     const bool drawn = display == SocialHudDisplay::Drawn;
@@ -577,15 +605,12 @@ uint16_t LiveInvitePad(uint16_t buttons, int left_x, int left_y, bool& block_all
         if (pad_only) RecordSocialGamepadInput();
         if (!presence_join) muted[prompt_invite.inviter_xuid] = now + kMuteMs;
         ClosePrompt(buttons, "ignored", presence_join ? "Join cancelled" : "Invite from " + prompt_invite.inviter + " ignored");
-      } else if (now >= prompt_deadline) {
-        ClosePrompt(buttons, "ignored (no answer)",
-                    presence_join ? "Join cancelled" : "Invite from " + prompt_invite.inviter + " ignored");
       } else if (now - last_prompt_hud >= 250) {
         ShowPrompt(now);
       }
     }
     hide = latched;
-    if (prompt) hide |= kBack | kStart | ((buttons & kBack) ? (kA | kB) : 0);
+    if (prompt && drawn) hide |= kBack | kStart | ((buttons & kBack) ? (kA | kB) : 0);
   }
   // XN_LIVE_INVITE_ACCEPTED (parameter: the user index): the game asks
   // XInviteGetAcceptedInfo for it and joins, or tells the player it can't right now.

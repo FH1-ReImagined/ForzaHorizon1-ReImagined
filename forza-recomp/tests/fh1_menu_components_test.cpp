@@ -58,6 +58,19 @@ int main(){
       Check(cells.size()==6 && !tabs.MoreBefore() && !tabs.MoreAfter(),"All six tabs fit without scrolling");
       Check(cells.back().bounds.x+cells.back().bounds.w<=1216,"Tabs must remain in the safe area");
     }
+    for (size_t count : {4u,5u,6u}) {
+      TabBar bar;
+      const auto& all=tabs.tabs();
+      bar.SetTabs({all.begin(),all.begin()+count});
+      const auto r=layout::TabWindow(count);
+      const auto cells=bar.Layout(r,layout::kTabCapacity,layout::kTabSpacing);
+      Check(cells.size()==count && cells.front().bounds.x==r.x &&
+            std::abs(cells.back().bounds.x+cells.back().bounds.w-r.x-r.w)<.01,
+            "DLC combinations must align the tab strip with both edges of the cards");
+      for(size_t i=1;i<count;++i)
+        Check(std::abs(cells[i].bounds.x-cells[i-1].bounds.x-cells[i-1].bounds.w-8)<.01,
+              "Tab labels must have consistent gutters");
+    }
     auto pages=tabs.tabs();
     pages.push_back({"activity","ACTIVITY"});
     pages.push_back({"festival2","FESTIVAL 2"});
@@ -191,6 +204,31 @@ int main(){
         wrapped.caption.y-single.caption.y==wrapped.title.height-single.title.height,
         "Only a wrapped heading should reserve a second line before the subtitle");
   namespace art=forza::native_pause_art;
+  const auto* oakley = art::SponsorLogo("OAKLEY");
+  Check(oakley && std::string_view(oakley->path) == R"(UI4\Native_Menu\sponsor_oakley.tga)" &&
+        !oakley->photo, "Featured sponsor uses the complete retail logo");
+  for (const double height : {164., 194., 404.}) {
+    const auto photo = layout::CareerCard({552,166,664,height}).artwork;
+    const auto decal = layout::Fit(photo, oakley->aspect);
+    Check(decal.x >= photo.x && decal.y >= photo.y &&
+          decal.x + decal.width <= photo.x + photo.width &&
+          decal.y + decal.height <= photo.y + photo.height &&
+          decal.width == decal.height * oakley->aspect,
+          "Sponsor mark must fit the artwork region and preserve the logo proportions");
+  }
+  Check(art::SponsorLogo("G-SHOCK") == art::SponsorLogo("G Shock") &&
+        art::SponsorLogo("G-SHOCK") && !art::SponsorLogo("Unknown sponsor") &&
+        !art::SponsorLogo(""), "Recognize branded spelling and fall back for missing sponsors");
+  for (const double width : {280.,576.}) for (const double height : {283.,310.,398.}) {
+    const forza::menu::Rect panel{640,166,width,height};
+    const auto face=layout::ExpansionCard(panel);
+    const auto tally=layout::ExpansionTally(panel), track=layout::ExpansionTrack(panel);
+    Check(face.artwork.y+face.artwork.height < face.title.y &&
+          face.title.y+face.title.height <= face.caption.y &&
+          face.caption.y+face.caption.height < tally.y && tally.y+tally.height < panel.y+height &&
+          track.width>0 && track.x+track.width < tally.x,
+          "Expansion photo, current activity, completion meter and count must each have room");
+  }
   for(double height:{310.,398.})for(double width:{280.,576.}){
     for(const auto id:{"thousand_club","festival_progress","horizon_rally","driver_stats"}){
       const auto* image=art::Find(id);
@@ -250,13 +288,15 @@ int main(){
     Check(image && image->aspect > 1.5 && image->u == 0 && image->v == 0 &&
           image->du == 1 && image->dv == 1, "Each Settings row needs its complete source image");
     const auto row = layout::SettingsRow({64,166,568,124},image->aspect);
-    Check(std::abs(row.artwork.width / row.artwork.height - image->aspect) < 1e-6 &&
+    Check(row.artwork.height == 124 - 2*layout::kMediaInset &&
+          row.artwork.width == settings.artwork.width &&
+          row.artwork.width / row.artwork.height > image->aspect &&
           std::abs(row.artwork.y - (166 + layout::kMediaInset)) < 1e-4 &&
           row.artwork.x >= 64 + layout::kMediaInset - 1e-4 &&
           row.artwork.x + row.artwork.width < row.title.x &&
           row.title.x == settings.title.x && row.caption.x == row.title.x &&
           row.caption.y >= row.title.y + row.title.height,
-          "Settings must fit original art and align the captions without obscuring the subject");
+          "Settings photos must fill a common cropped column and align both captions");
   }
   for (double width : {568., 1152.}) {
     const forza::menu::Rect panel{64,166,width,404};

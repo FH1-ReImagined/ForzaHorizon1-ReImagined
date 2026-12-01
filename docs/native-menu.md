@@ -10,7 +10,7 @@ runtime adapters and build configuration have been retired.
 
 ## Current scope and validation
 
-Enable **Settings → Gameplay → Menu → Native pause menu (experimental)** and restart
+Enable **Settings → Advanced → Menu → Native pause menu (experimental)** and restart
 the game. On TU4, **Home** opens with the live Colorado map and one or two activity
 tickets. TU4 checks each expansion in its mounted content database and uses
 the current pause actions to determine the lineup. A marketplace offer on its
@@ -19,13 +19,13 @@ own does not take a Home ticket. Festival retains FH1's original entry flow.
 | Expansion activities offered in free roam | First ticket | Second ticket |
 |---|---|---|
 | Neither | Festival (full width) | — |
-| 1000 Club | 1000 Club | Festival |
-| Horizon Rally | Festival | Horizon Rally |
-| Both | 1000 Club | Horizon Rally |
+| 1000 Club | 1000 Club (full width) | — |
+| Horizon Rally | Horizon Rally (full width) | — |
+| Both | 1000 Club, under Expansions | Horizon Rally, under Expansions |
 
 The Festival ticket opens the Festival tab with Career Stats selected. In activities
 without a profile or sponsor action, Home can offer Career Stats directly.
-Message Center and Photo Mode share the lower strip when both are offered.
+In free roam, Forza Live shares the lower strip with the available Message Center and Photo Mode actions.
 One action fills the strip. With neither action the map and tickets grow taller.
 A published, disabled action keeps its place and cannot be activated. Press **RB**
 once for **Festival**, which also collects sponsor challenges and the other activities
@@ -33,7 +33,7 @@ available to the current player.
 During a race or stunt, pause opens on **Activity** when the event has a quit or
 finish action. Use the D-pad to select, A to open, and B to return.
 
-The usual free-roam tabs are **Home, Festival, Cars, Social and Settings**.
+The usual free-roam tabs are **Home, Festival, Cars, Social and Settings**. The strip aligns with both edges of the cards. Each tab has an eight-pixel gap to its neighbor on the 720p design canvas.
 Festival puts the race record and completion percentage on a full-height Career
 Stats tile. Sponsor Challenges pairs the current challenge with the number of
 earned tiers. The other activities fill the space beside Career Stats as FH1
@@ -51,8 +51,7 @@ and OFFLINE after choosing Disconnect. The pause menu uses the same background b
 with a light charcoal tint and the game’s edge vignette. The map, text and
 artwork stay sharp. Resuming restores the driving view.
 Photo Mode uses the game’s
-camera glyph. The Club ticket shows a car photograph with the original
-medal stamped in the corner. When changing tabs, the active tab’s edge
+camera glyph. The Club ticket reads the current car’s earned and available medals and uses its recommendation photo when available. FH1 requires Xbox Live sign-in to open the Club activity. The Rally ticket shows the next available event from the active profile. A progress bar and numeric count show completed championships on Rally and earned medals for the current car on Club. It can show the stage count when no next event is available. The tickets use the expansion art when mounted and fall back to the game’s standard photos. When changing tabs, the active tab’s edge
 settles in 120 ms. Settings shows the full Colorado photographs, an onstage
 festival performance for Audio and FH1’s Xbox 360 controller render for
 Controls. The labels sit alongside the images.
@@ -62,7 +61,7 @@ the mounted Colorado navigation file and the localized region name from FH1.
 The caption is empty when the game has no applicable region. **Festival → Career Stats**
 shows races, victories, podiums and festival completion, and opens FH1’s General,
 Discovery, Records, Races and Skills tabs. Press **B** to return to the same
-tile. The **Cars** tab shows your current car.
+tile. On TU4, **Cars → Car Packs** appears beside Change Car when an installed offer contains cars. Pick a pack to browse its cars four at a time. The browser uses the mounted car database for names, years and classes and shows the side view from each car’s thumbnail. **B** returns to the pack you selected, then to Car Packs on the Cars tab. Rally and 1000 Club have their own entries on Home.
 
 The menu uses FH1's own entry points and keeps the game's DLC, progression and
 session checks. The [stock context/action checklist](pause-menu-contexts.md)
@@ -74,6 +73,12 @@ opens the game's Statistics screen. Back returns to My Stats. We checked this
 on Mac at Finley Dam with a disposable progressed disc save and both expansions
 mounted. The opening drive still offered just Resume and Quit. The disc has no
 Club or Rally mode.
+
+### Forza Live in free roam (TU4)
+
+Open **Home → Forza Live** on the native pause menu. **Leaderboards** lists events with posted scores on the connected server. Select an event to see its top 100 drivers, with ranks, times or speeds, cars and classes as reported by that server. **Festival Playlist** opens a separate screen with a Colorado festival backdrop. Up to six daily or weekly objectives share the board. The first unfinished weekly objective gets the featured photo, with the period summary underneath. Daily-only playlists feature a daily objective. Longer playlists use four objectives per page with controller navigation. Select an objective for its full description and reset time. Servers offering weekly credit gifts also show the amount and the driver’s progress toward it. Use the D-pad and **A** to browse, and **B** to retrace your selections.
+
+A launcher-hosted **This PC** server offers objectives when **Online → Online → Daily and weekly challenges** is enabled at server startup. Community servers can enable objectives with `--daily-challenges`. Each server keeps its own scores and progress.
 
 ### Native quit dialog
 
@@ -243,20 +248,20 @@ The Friends directory puts the list photograph and **Find a Driver** on the left
 and gamertags with their current status on the right. Select the photograph to
 switch among Friends, Requests, Find Players and Blocked.
 In **Find Players**, choose **Search Gamertags** to search the server using
-an FH1 keyboard. Type on your Mac or select keys with the controller, then
+an FH1 keyboard. Type on your keyboard or select keys with the controller, then
 press Enter or Start to search. Clear the field to return to the room list.
 Selecting a player opens the actions available for that relationship. Remove,
 block, decline and cancel each ask for confirmation. **B** returns to the
 previous screen.
 
 With the TU4 native menu enabled, hold the left stick or press F8 while
-driving to open the Social directory in pause. F9 opens Horizon Chat there.
+driving online to open the Social directory in pause. F9 opens Horizon Chat there.
 A pending request or unread chat can take the Friends shortcut directly to
 Requests or Chat. Back returns to the originating Social tile, and Back from
 the Social tab resumes driving. The chat inbox, invite picker and keyboards
 share the pause header, player bar and background while the menu is open.
 
-On the base disc, the native free-roam pause list includes **Social**. Its
+On the base disc, the native free-roam pause list opens Social through FH1’s localized **Friends** row. Its
 Friends and Chat pages also work from the shortcuts. At the title screen, in
 stock lobbies and wherever the tabbed pause is unavailable, the picker opens
 over the current screen. Incoming message notices leave driving uninterrupted.
@@ -322,8 +327,7 @@ the launcher's actual Online server choices and troubleshooting instructions.
 Choose **Disconnect** in Session & Connection to play offline, then choose
 **Connect to Forza Live** here to reconnect without entering multiplayer. From
 solo Colorado, **Join Horizon World** reconnects and starts searching for a
-world in one selection. A launcher Offline start offers the public server on
-demand. Public, custom and local configurations keep their selected endpoint.
+world in one selection. A TU4 launcher Offline start offers the saved custom server on demand, or the public server when none is saved. Public, custom and local configurations keep their selected endpoint.
 Back returns to the previous Social selection. Shoulder navigation leaves
 the help view and continues through the normal tabs. Native custom lobbies retain their own invites.
 
@@ -482,7 +486,7 @@ Developers can rebuild them with `python tools/native_menu_icons.py` (Pillow and
 resvg-py are required only for rebuilding). The launcher ships prebuilt artwork;
 players need no image conversion dependency. The preparation tool also creates a
 32×32 opaque white texture for the charcoal tile faces and amber selection marks.
-Archive preflight checks all 36 scene members, the ten icons and this panel texture
+Archive preflight checks all 45 required scene members, the fourteen menu textures and this panel texture
 before activating the menu.
 
 The Cars composition uses a larger full-width photo with five specification
@@ -550,7 +554,7 @@ directly. Remove old `FORZA_FH2_NAVIGATION_DIR` and `FORZA_FH2_GRID_EVENTS_DIR`
 cache values when reusing a build directory. They are diagnosed before SDK
 discovery or code generation.
 
-Enable **Settings → Gameplay → Menu → Native pause menu (experimental)** in the launcher,
+Enable **Settings → Advanced → Menu → Native pause menu (experimental)** in the launcher,
 then restart the game. The equivalent runtime switch is
 `--forza_native_pause=true`. It remains opt-in while the new native composition
 is undergoing broader platform and lifecycle validation.
@@ -601,7 +605,7 @@ game scene is committed to the repository.
 3. Bind additional data separately from layout. The map adapter accepts an
    image rectangle; the car card keeps native names, units and performance data.
 4. Validate the renderer's capacity before transferring ownership from stock
-   controls. The TU4 backend has six tile slots and six tab slots; the
+   controls. The TU4 backend has seven tile slots and six tab slots; the
    controller itself supports arbitrary counts. Expanding this backend requires
    additional donor aliases, matching slot/tab definitions, and memory/render
    validation. An unsupported layout must retain the stock menu.
@@ -639,6 +643,12 @@ cmake -S forza-recomp/tests/pause-stubs -B build/pause-stubs
 cmake --build build/pause-stubs --parallel 2
 ctest --test-dir build/pause-stubs --output-on-failure
 ```
+
+The November 30 Mac run reached free roam and opened pause in all sixteen
+disc/TU4 × car pack/Rally/1000 Club combinations. All eight disc runs bound
+the disc Home list. All eight TU4 runs published the expected expansion tiles
+on Home and exposed Car Packs on Cars only when the car pack was present.
+Each case stops once the package list and visible menu destinations match.
 
 The initial private preparation audit preserved 917 original archive entries
 byte-for-byte, intentionally replaced only the active `pause.xml` entry, and

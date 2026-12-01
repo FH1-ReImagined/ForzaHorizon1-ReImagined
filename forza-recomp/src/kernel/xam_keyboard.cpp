@@ -39,11 +39,13 @@
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
 #include <rex/system/kernel_state.h>
+#include <rex/system/xio.h>
+#include <rex/system/xthread.h>
 #include <rex/system/xtypes.h>
-
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -211,8 +213,8 @@ bool Edit(const HudKeys& keys, uint16_t p, Osk& osk, std::string& text, size_t l
   return changed;
 }
 
-// Shows the prompt until it is confirmed (true, `text` the result) or cancelled.
-bool RunPrompt(const Prompt& prompt, std::string& text) {
+// A missing result asks the caller to hand this request to the SDK keyboard.
+std::optional<bool> RunPrompt(const Prompt& prompt, std::string& text) {
   Osk osk(Osk::kPrompt);
   text = prompt.text;
   osk.Open(text);
@@ -268,11 +270,14 @@ bool RunPrompt(const Prompt& prompt, std::string& text) {
   HudWantKeys(SocialHudOwner::Keyboard, false);
   HudClear(SocialHudOwner::Keyboard);
   if (unavailable) {
-    REXLOG_WARN("Keyboard UI: native prompt unavailable, releasing native input");
-    result = Osk::kClosed;
+    REXLOG_WARN("Keyboard UI: native canvas unavailable; opening fallback keyboard");
 #ifdef __APPLE__
-    if (RunMacKeyboardSheet(prompt.title, prompt.description, text, prompt.max).value_or(false))
-      result = Osk::kDone;
+    const auto sheet = RunMacKeyboardSheet(prompt.title, prompt.description, text, prompt.max);
+    ui_active = false;
+    return sheet;
+#else
+    ui_active = false;
+    return std::nullopt;
 #endif
   }
   ui_active = false;
@@ -411,25 +416,72 @@ extern "C" REX_FUNC(__imp__XamShowKeyboardUI) {
   REXLOG_INFO("Keyboard UI: \"{}\" ({}), default \"{}\", at most {}, flags {:#x}", prompt.title,
               prompt.description, prompt.text, prompt.max, ctx.r4.u32);
 
-  auto run = [prompt, base, buffer, units](uint32_t& extended_error,
-                                           uint32_t& length) -> X_RESULT {
+  // Dispatch against a private work record. The guest's OVERLAPPED belongs to
+  // exactly one finisher: our native prompt, or the SDK dialog if the canvas fails.
+  using namespace rex::system;
+  const auto title_units = static_cast<uint32_t>(prompt.title.size() + 1);
+  const auto description_units = static_cast<uint32_t>(prompt.description.size() + 1);
+  const uint32_t work = kernel->memory()->SystemHeapAlloc(
+      sizeof(XAM_OVERLAPPED) + 2 * (title_units + description_units));
+  if (!work) {
+    forza::busy = false;
+    if (sdk) sdk(ctx, base);
+    else ctx.r3.u64 = X_ERROR_INVALID_PARAMETER;
+    return;
+  }
+  std::memset(forza::GuestPtr(base, work), 0, sizeof(XAM_OVERLAPPED));
+  const uint32_t title = work + sizeof(XAM_OVERLAPPED);
+  const uint32_t description = title + 2 * title_units;
+  forza::WriteWide(base, title, title_units, prompt.title);
+  forza::WriteWide(base, description, description_units, prompt.description);
+
+  const auto caller = XThread::GetCurrentThreadHandle();
+  const auto user = ctx.r3.u32, flags = ctx.r4.u32;
+  auto* guest_request = forza::GuestPtr(base, overlapped);
+  XOverlappedSetResult(guest_request, X_ERROR_IO_PENDING);
+  XOverlappedSetContext(guest_request, caller);
+  auto run = [=]() {
     std::string text;
-    if (forza::RunPrompt(prompt, text)) {
-      forza::WriteWide(base, buffer, units, text);
-      extended_error = X_ERROR_SUCCESS;
-    } else {
-      extended_error = X_ERROR_CANCELLED;
+    const auto answer = forza::RunPrompt(prompt, text);
+    if (answer.has_value()) {
+      if (*answer) forza::WriteWide(base, buffer, units, text);
+      kernel->CompleteOverlappedEx(overlapped, X_ERROR_SUCCESS,
+                                   *answer ? X_ERROR_SUCCESS : X_ERROR_CANCELLED, 0);
+      return;
     }
-    length = 0;
-    return X_ERROR_SUCCESS;
+    if (!sdk) {
+      kernel->CompleteOverlapped(overlapped, X_ERROR_INVALID_PARAMETER);
+      return;
+    }
+    // Title and description are owned by this request; the game's original
+    // input buffers can already have gone out of scope. Carry edits forward.
+    forza::WriteWide(base, buffer, units, text);
+    PPCContext fallback{};
+    fallback.r3.u64 = user;
+    fallback.r4.u64 = flags;
+    fallback.r5.u64 = buffer;
+    fallback.r6.u64 = title;
+    fallback.r7.u64 = description;
+    fallback.r8.u64 = buffer;
+    fallback.r9.u64 = units;
+    fallback.r10.u64 = overlapped;
+    sdk(fallback, base);
+    // The SDK enqueues its dialog on this same serial dispatch thread. Restore
+    // the original APC recipient before that queued completion can execute.
+    XOverlappedSetContext(guest_request, caller);
+    if (fallback.r3.u32 != X_ERROR_IO_PENDING &&
+        XOverlappedGetResult(guest_request) == X_ERROR_IO_PENDING) {
+      kernel->CompleteOverlapped(overlapped, fallback.r3.u32);
+    }
   };
-  auto pre = [] { rex::system::kernel_state()->BroadcastNotification(forza::kNotifySystemUi, 1); };
-  auto post = [] {
+  auto pre = [kernel] { kernel->BroadcastNotification(forza::kNotifySystemUi, 1); };
+  auto post = [kernel, work] {
+    kernel->memory()->SystemHeapFree(work);
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    rex::system::kernel_state()->BroadcastNotification(forza::kNotifySystemUi, 0);
+    kernel->BroadcastNotification(forza::kNotifySystemUi, 0);
     forza::busy = false;
   };
-  kernel->CompleteOverlappedDeferredEx(run, overlapped, pre, post);
+  kernel->CompleteOverlappedDeferred(run, work, X_ERROR_SUCCESS, pre, post);
   ctx.r3.u64 = X_ERROR_IO_PENDING;
 }
 

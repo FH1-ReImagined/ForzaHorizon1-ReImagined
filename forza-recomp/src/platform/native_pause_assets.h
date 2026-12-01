@@ -12,7 +12,8 @@ namespace forza::native_pause_assets {
 // A missing native scene may stall inside FH1's request function before the UI
 // can enforce a timeout. Check the staged archive directory before requesting
 // any donor. This reads names/metadata only, including native method21 entries.
-inline bool DonorsAvailable(const std::filesystem::path& archive) {
+inline bool DonorsAvailable(const std::filesystem::path& archive,
+                            std::unordered_set<std::string>* marks = nullptr) {
   std::ifstream file(archive, std::ios::binary);
   if (!file) return false;
   file.seekg(0, std::ios::end);
@@ -52,9 +53,9 @@ inline bool DonorsAvailable(const std::filesystem::path& archive) {
   };
   require("native_menu_header"); require("native_menu_map");
   required.insert("ui/textures/ui4/native_menu/panel_solid.xds");
-  for (unsigned i = 0; i < 6; ++i) require("native_menu_tile_" + std::to_string(i));
+  for (unsigned i = 0; i < native_pause_layout::kTileCapacity; ++i) require("native_menu_tile_" + std::to_string(i));
   for (unsigned i = 0; i < native_pause_layout::kTabCapacity; ++i) require("native_menu_tab_" + std::to_string(i));
-  for (const char* name : {"change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection", "social_search", "social_block"})
+  for (const char* name : {"change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection", "social_search", "social_block", "message_center", "playlist_brand"})
     required.insert(std::string("ui/textures/ui4/native_menu/")+name+".xds");
   size_t position = 0;
   for (uint32_t i = 0; i < count; ++i) {
@@ -68,6 +69,11 @@ inline bool DonorsAvailable(const std::filesystem::path& archive) {
     for (char& c : name) {
       if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
       if (c == '\\') c = '/';
+    }
+    constexpr std::string_view art_dir = "ui/textures/ui4/native_menu/";
+    if (marks && name.starts_with("ui/textures/ui4/native_menu/sponsor_") &&
+        name.ends_with(".xds") && dword(entry + 24) == 52 + 128*64*4) {
+      marks->insert(R"(UI4\Native_Menu\)" + name.substr(art_dir.size(), name.size()-art_dir.size()-4) + ".tga");
     }
     if (required.contains(name)) {
       if ((word(entry + 8) & 1) || !dword(entry + 20) || !dword(entry + 24)) return false;

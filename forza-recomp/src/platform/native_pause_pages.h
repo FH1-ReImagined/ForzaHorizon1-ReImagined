@@ -14,7 +14,7 @@ inline constexpr double kPauseCanvasWidth = 1280;
 inline constexpr double kPauseCanvasHeight = 720;
 
 enum class PauseAction {
-  WorldMap, ChangeCar, FestivalProgress, PhotoMode, DriverStats,
+  WorldMap, ChangeCar, CarPacks, FestivalProgress, PhotoMode, DriverStats,
   Garage, Autoshow, TuneCar, Difficulty, Graphics, Audio, Controls, Hud, Video,
   Friends, Chat, FreeRoam, CreateGame, FriendRequests, ConnectionGuide, SocialRoot,
   SessionPage, InviteFriends, LeaveSession, SessionNext, Disconnect, Reconnect, HorizonSolo,
@@ -28,6 +28,7 @@ struct PauseActionBinding {
 
 inline constexpr std::array kPauseActions{
     PauseActionBinding{"world_map", PauseAction::WorldMap},
+    PauseActionBinding{"car_packs", PauseAction::CarPacks},
     PauseActionBinding{"change_car", PauseAction::ChangeCar},
     PauseActionBinding{"festival_progress", PauseAction::FestivalProgress},
     PauseActionBinding{"photo_mode", PauseAction::PhotoMode},
@@ -166,6 +167,8 @@ struct PauseCapabilities {
   bool reconnecting = false;
   bool waiting_for_world = false;
   bool can_go_solo = false;
+  bool car_packs = false;
+  bool live_competition = false;
 
   bool NativeEnabled(uint32_t action) const {
     return native[action].enabled && !(action == 7 && disconnected_by_player);
@@ -218,21 +221,23 @@ inline std::vector<Tile> MakePauseHome(const PauseCapabilities& caps) {
   auto rally = caps.rally_installed ? PublishedTile(caps, 6, "horizon_rally") : std::nullopt;
   auto message = PublishedTile(caps, 5, "message_center");
   auto photo = StockShortcut(caps, 11, "photo_mode", "PHOTO MODE", caps.photo_mode);
-  const double height = message || photo ? 310 : 398;
+  const double height = message || photo || caps.live_competition ? 310 : 398;
 
   map.bounds = {64, 166, 560, height};
   std::vector<Tile> tiles{std::move(map)};
   const Tile career = HasFestivalCareer(caps)
       ? Tile{"festival_progress", "FESTIVAL", {}, "festival_progress"}
       : Tile{"driver_stats", "CAREER STATS", {}, "driver_stats"};
-  auto first = club.value_or(career);
-  auto second = std::move(rally);
-  if (club && !second) second = career;
-  first.bounds = {640, 166, second ? 280. : 576., height};
-  tiles.push_back(std::move(first));
-  if (second) {
-    second->bounds = {936, 166, 280, height};
-    tiles.push_back(std::move(*second));
+  if (club && rally) {
+    // Leave the first 26 pixels above both cards for the non-interactive section label.
+    club->bounds = {640,192,280,height-26};
+    rally->bounds = {936,192,280,height-26};
+    tiles.push_back(std::move(*club));
+    tiles.push_back(std::move(*rally));
+  } else {
+    auto feature = club ? std::move(*club) : rally ? std::move(*rally) : career;
+    feature.bounds = {640,166,576,height};
+    tiles.push_back(std::move(feature));
   }
 
   // Keep Photo Mode on the right when both actions exist. A lone utility
@@ -244,6 +249,13 @@ inline std::vector<Tile> MakePauseHome(const PauseCapabilities& caps) {
   if (photo) {
     photo->bounds = message ? Rect{640, 492, 576, 72} : Rect{64, 492, 1152, 72};
     tiles.push_back(std::move(*photo));
+  }
+  if (caps.live_competition) {
+    tiles.push_back({"forza_live","FORZA LIVE",{},"forza_live"});
+    const int count = 1 + int(message.has_value()) + int(photo.has_value());
+    const double width = (1152. - 16.*(count-1)) / count;
+    for (int i=0; i<count; ++i)
+      tiles[tiles.size()-count+i].bounds = {64.+i*(width+16),492,width,72};
   }
   return tiles;
 }
@@ -315,6 +327,14 @@ inline std::vector<Page> MakePausePages(const PauseCapabilities& caps = {}, bool
       }},
 
   };
+  if (caps.car_packs) {
+    auto& tiles = pages[1].tiles;
+    tiles[1].bounds = {640,166,280,124};
+    tiles[2].bounds = {640,306,576,124};
+    tiles[3].bounds = {640,446,280,124};
+    tiles[4].bounds = {936,446,280,124};
+    tiles.push_back({"car_packs","CAR PACKS",{936,166,280,124},"car_packs"});
+  }
   const auto connection_action = [&](Rect bounds) {
     if (caps.reconnecting) return Tile{"server_connection", "CANCEL CONNECTION", bounds, "disconnect"};
     if (caps.can_reconnect) return Tile{"server_connection", "CONNECT TO FORZA LIVE", bounds, "reconnect"};

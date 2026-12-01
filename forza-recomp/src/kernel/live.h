@@ -41,6 +41,8 @@ void LiveStopTransport();
 // servers (HTTP). False without FORZA_SERVER, or before the server welcomed us.
 // TCP connections the game opens to this address are sent to that port.
 bool LiveServerHttp(uint32_t& ip, uint16_t& port);
+// A fresh negotiated endpoint, without starting a transport or waiting for sign-in.
+bool LiveMenuServerHttp(uint32_t& ip, uint16_t& port);
 
 // Another player in our room on the Forza Live server: a "friend" of a Live player.
 struct LiveFriend {
@@ -86,7 +88,8 @@ void LiveInviteReceived(const LiveInvite& invite);
 // The invite picker (live_invites.cpp): the player searches the online players, picks
 // whom to invite to `session_info` (XSESSION_INFO) and sends. `from` names the caller in
 // the log.
-void LiveOpenInvitePicker(const uint8_t* session_info, const char* from);
+bool LiveStockInviteSession(uint8_t* session_info);
+void LiveOpenInvitePicker(const uint8_t* session_info, const char* from, bool stock = false);
 
 // Player 1's pad for the picker and the invite prompt (XamInputGetState): returns the
 // buttons to hide from the game; `block_all`: the game gets no input at all.
@@ -224,6 +227,7 @@ std::vector<uint64_t> LiveSessionIds();
 // the installed DLC offers (dlc_log.cpp) and the loaded mods that change cars or the database
 // (mod_overlay.cpp). The Chat message "content" (op 4) tells the server, which tells the
 // players of a session what they do not share.
+std::set<uint32_t> InstalledDlcOffers();
 void SetInstalledDlcOffers(const std::set<uint32_t>& offers);
 void NoteLoadedMod(const std::string& name, bool changes_cars);
 std::string CurrentContentManifest();

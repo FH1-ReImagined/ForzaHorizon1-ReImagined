@@ -18,6 +18,18 @@ inline std::string SingleLine(std::string_view text) {
   return line;
 }
 
+// FH1 treats an opening brace as markup. Bound untrusted captions before
+// expanding braces so every result fits the 240 UTF-16-unit guest buffer.
+inline std::string LiteralCaption(std::string_view text) {
+  size_t length = std::min<size_t>(text.size(), 240);
+  while (length < text.size() && length && (static_cast<unsigned char>(text[length]) & 0xc0) == 0x80)
+    --length;
+  std::string result(text.substr(0, length));
+  for (size_t at = 0; (at = result.find('{', at)) != std::string::npos; at += 3)
+    result.replace(at, 1, "｛");
+  return result;
+}
+
 inline void AddRow(std::string& body, std::string_view label, bool selected = false) {
   if (!body.empty()) body += '\n';
   if (selected) body += '\x01';

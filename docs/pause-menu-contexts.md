@@ -44,7 +44,7 @@ The dispatcher takes the action in **r6**, with event **r4=2**; r5 is not the ID
 | 9 | Dispatcher branch exists, but neither pause model builder emits it | Not synthesized or exposed |
 | 10 | Restart; native confirmation varies for race, Rivals and Rally | Activity; original confirmation 5, including its native difficulty choice |
 | 11 | Photo Mode when allowed | Existing Home tile |
-| 12 | My Profile | Driver record on Progress and general Settings difficulty availability |
+| 12 | My Profile | Career Stats on Festival and general Settings difficulty availability |
 | 13 | Head Tracking when the native hardware/state gate offers it | Festival; original child route |
 | 14 | Quit Race or Retire, according to the current native event/party state | Activity; original label, confirmation 17 and result handler |
 | 15 | End Free Roam for an eligible host | Activity and existing Social session page; original confirmation 18 |
@@ -236,6 +236,8 @@ career event-result rows remained empty. This qualifies confirmed Restart and
 subsequent menu/navigation/resume in the observed introductory event only.
 
 ### macOS Colorado free roam
+
+The following runs used earlier layouts. The current Festival tab contains Career Stats and Sponsor Challenges.
 
 Home was exercised on Apple Silicon with four TU4 installations. Three offline
 runs used separate copies of the same progressed career, keeping the other

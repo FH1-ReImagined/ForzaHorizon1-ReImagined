@@ -49,6 +49,7 @@
 #include "live_connection.h"
 #include "live_signin.h"
 #include "live_tcp.h"
+#include "live_festival.h"
 #include "../platform/socket.h"
 
 #include <rex/logging.h>
@@ -364,9 +365,16 @@ class VNet {
  public:
   static VNet& Get() {
     // SDK network hooks and host workers remain callable until process exit.
-    static VNet* const net = new VNet;
+    static VNet* const net = [] {
+      auto* created = new VNet;
+      initialized_.store(created);
+      return created;
+    }();
     return *net;
   }
+
+  // The pause menu only observes a transport the game has already started.
+  static VNet* IfInitialized() { return initialized_.load(); }
 
   bool Ready() const { return fd_ != forza::sock::kInvalid && forza::NetworkOn(); }
 
@@ -739,9 +747,11 @@ class VNet {
 
   // The Forza Live server's address and the TCP port of its title servers (HTTP);
   // false without a server or before it told us the port.
-  bool LiveServerHttp(uint32_t& ip, uint16_t& port) {
+  bool LiveServerHttp(uint32_t& ip, uint16_t& port, bool require_fresh = false) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!forza::NetworkOn() || !live_ || !server_.ip || !http_port_) return false;
+    if (require_fresh && !forza::live_connection::IsFresh(
+          live_, live_id_, last_welcome_received_, Clock::now())) return false;
     ip = server_.ip;
     port = http_port_;
     return true;
@@ -867,6 +877,8 @@ class VNet {
   }
 
  private:
+  inline static std::atomic<VNet*> initialized_{nullptr};
+
   VNet() {
     lan_ = EnvFlag("FORZA_NET_LAN");
     live_ = !forza::LiveJoinServerSpec().empty();
@@ -1853,12 +1865,18 @@ void LiveStartTransport(uint64_t attempt) { VNet::Get().Reconnect(attempt); }
 void LiveStopTransport() {
   tcp::Disconnect();
   VNet::Get().Disconnect();
+  live_festival::Disconnect();
 }
 
 bool LiveConnected() { return NetworkOn() && VNet::Get().LiveConnected(); }
 
 bool LiveServerHttp(uint32_t& ip, uint16_t& port) {
   return NetworkOn() && VNet::Get().LiveServerHttp(ip, port);
+}
+
+bool LiveMenuServerHttp(uint32_t& ip, uint16_t& port) {
+  auto* net = VNet::IfInitialized();
+  return net && net->LiveServerHttp(ip, port, true);
 }
 
 std::vector<LiveFriend> LiveRoster() {

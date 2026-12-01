@@ -186,11 +186,11 @@ EXCLUDE_DIRS = {"out", "__pycache__", ".git"}
 NATIVE_TUNING_FILES = ("native_tuning_assets.py",)
 
 # Original resource preparation shipped with the project; no generated game assets.
-NATIVE_MENU_FILES = ("native_menu_scene.py", "offline_cars_flow.py", "lzx_delta.py",
+NATIVE_MENU_FILES = ("native_menu_scene.py", "native_sponsor_marks.py", "xdc_decode.py", "offline_cars_flow.py", "lzx_delta.py",
                      "native_menu/fh1_donors.json", "native_menu/icons/ATTRIBUTION.md",
                      "native_menu/icons/FONT-AWESOME-LICENSE.txt",
                      *(f"native_menu/icons/{name}.xds" for name in
-                       ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection", "social_search", "social_block")))
+                       ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection", "social_search", "social_block", "message_center", "playlist_brand")))
 
 
 # ReGPU (the thirdparty/ReGPU submodule, FH1-ReImagined/ReGPU) is built only into the Windows GPU plugin
@@ -1017,7 +1017,7 @@ def stage_runtime_update(opts: Options, rep: Reporter, tu: Path | None) -> bool:
     return True
 
 
-def stage_native_menu_update(opts: Options, rep: Reporter, tu: Path | None) -> bool:
+def stage_native_menu_update(opts: Options, rep: Reporter, tu: Path | None, game_files: Path | None = None) -> bool:
     """Prepare original native menu resources from FH1 only; fall back to the stock TU.
 
     The preparation tool only sees a new private output directory. Its source TU is also
@@ -1041,6 +1041,8 @@ def stage_native_menu_update(opts: Options, rep: Reporter, tu: Path | None) -> b
         try:
             cmd = [sys.executable] + (["--run-script"] if paths.FROZEN else []) + [
                 script, tu, "--output", prepared]
+            if game_files is not None:
+                cmd.extend(["--game", game_files])
             run(cmd, opts.root, cleanenv.clean_environment(), rep, low_priority=opts.low_priority)
             required = (*TU_EXECUTABLES, "media.zip", "native-menu-provenance.json")
             missing = [name for name in required if not (prepared / name).is_file()]
@@ -1359,7 +1361,11 @@ def _run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
     # runtime/update is the game's update: (--update_data_root): the patched executables and the
     # update's media.zip. A base build has none.
     native_tuning = stage_runtime_update(opts, rep, tu)
-    native_menu = stage_native_menu_update(opts, rep, tu)
+    native_menu = stage_native_menu_update(opts, rep, tu, game_files)
+    if paths.IS_MACOS:
+        from . import macos_game
+        rep.status("Packaging the macOS game app")
+        macos_game.stage(rt, game_files, tu, project_dir(), env, rep)
     wall = time.time() - t0
     peak = monitor.get("peak", 0)
     write_state(root, {"started": t0, "id": cid, "complete": True,

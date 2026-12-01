@@ -99,28 +99,35 @@ inline std::string Utf8(uint8_t* base, uint32_t chars) {
 enum class Kind { kText, kNumber, kRaw };
 struct Column { const char* name; Kind kind; };
 
-// One statement and its first row: kText through the localized getter, kNumber as an
-// integer, kRaw the column's own characters (ASCII). Empty when there is no row.
-inline std::optional<std::vector<std::string>> Query(Guest& g, const std::string& sql,
-                                              std::initializer_list<Column> columns) {
-  if (!g.scratch || sql.size() >= kScratchSize - kSql) return std::nullopt;
+// Localized and raw getters take explicit row indices. FH1's integer getter
+// reads the first row; multi-row callers cast numeric columns to TEXT and
+// request kRaw to preserve the selected row.
+using Rows = std::vector<std::vector<std::string>>;
+inline Rows QueryRows(Guest& g, const std::string& sql,
+                      std::initializer_list<Column> columns, uint32_t limit) {
+  if (!g.scratch || sql.size() >= kScratchSize - kSql) return {};
+  if (limit>1) {
+    for (const auto& column : columns) if (column.kind==Kind::kNumber) return {};
+  }
   const uint32_t services = Read(g.base, 0x833CAAE4);
-  const uint32_t holder = services ? g.Call(0x82F1E918, {services}) : 0;
+  const uint32_t holder = Plausible(services) ? g.Call(0x82F1E918, {services}) : 0;
   const uint32_t database = Plausible(holder) ? Read(g.base, holder) : 0;
-  if (!Plausible(database)) return std::nullopt;
+  if (!Plausible(database)) return {};
+  if (!Plausible(Read(g.base,database))) return {};
   const uint32_t slots = g.scratch, key = g.scratch + 16;
   std::memset(GuestPtr(g.base, slots), 0, 48);
   g.Virtual(database, 0x20, {slots, database, g.Put(kSql, sql)});
   const uint32_t records = Read(g.base, slots);
-  std::optional<std::vector<std::string>> row;
-  if (Plausible(records) && int32_t(g.Virtual(records, 0xB8, {records})) > 0) {
+  Rows rows;
+  const int32_t count = Plausible(records) ? int32_t(g.Virtual(records, 0xB8, {records})) : 0;
+  for (uint32_t index=0; index<limit && int32_t(index)<count; ++index) {
     const uint32_t table = Read(g.base, records);
-    row.emplace();
+    auto& row = rows.emplace_back();
     for (const Column& column : columns) {
       g.Call(0x82480600, {key, g.Put(kColumn, column.name)});
       std::string value;
       if (column.kind == Kind::kText) {
-        g.Call(Read(g.base, table + 0x4C), {slots + 4, records, 0, key, 0});
+        g.Call(Read(g.base, table + 0x4C), {slots + 4, records, index, key, 0});
         const uint32_t text = Read(g.base, slots + 4);
         if (Plausible(text)) value = Utf8(g.base, g.Virtual(text, 0x1C, {text}));
         g.Call(0x824CEAB0, {slots + 4});
@@ -129,7 +136,7 @@ inline std::optional<std::vector<std::string>> Query(Guest& g, const std::string
       } else {
         // The raw getter returns the game's std::string: 16 bytes inline or a pointer, then
         // its length and capacity.
-        const uint32_t s = g.Call(Read(g.base, table + 0x44), {records, 0, key, 0});
+        const uint32_t s = g.Call(Read(g.base, table + 0x44), {records, index, key, 0});
         const uint32_t length = Plausible(s) ? Read(g.base, s + 16) : 0;
         const uint32_t capacity = Plausible(s) ? Read(g.base, s + 20) : 0;
         const uint32_t chars = capacity < 16 ? s : Read(g.base, s);
@@ -141,12 +148,19 @@ inline std::optional<std::vector<std::string>> Query(Guest& g, const std::string
           }
       }
       g.Call(0x82441428, {key, 1, 0});
-      row->push_back(std::move(value));
+      row.push_back(std::move(value));
     }
   }
   g.Call(0x824CEAB0, {slots + 4});
   g.Call(0x824CEAB0, {slots});
-  return row;
+  return rows;
+}
+
+inline std::optional<std::vector<std::string>> Query(Guest& g, const std::string& sql,
+                                               std::initializer_list<Column> columns) {
+  auto rows=QueryRows(g,sql,columns,1);
+  if(rows.empty()) return std::nullopt;
+  return std::move(rows.front());
 }
 
 
