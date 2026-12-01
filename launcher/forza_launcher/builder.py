@@ -1488,12 +1488,13 @@ def _run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
     # update's media.zip. A base build has none.
     native_tuning = stage_runtime_update(opts, rep, tu)
     native_menu = stage_native_menu_update(opts, rep, tu)
+    wall = time.time() - t0
+    peak = monitor.get("peak", 0)
     if paths.IS_MACOS:
         from . import macos_game
         rep.status("Packaging the macOS game app")
         macos_game.stage(rt, game_files, tu, project_dir(), env, rep)
-    wall = time.time() - t0
-    peak = monitor.get("peak", 0)
+        wall = time.time() - t0
     write_state(root, {"started": t0, "id": cid, "complete": True,
                        "when": time.strftime("%Y-%m-%d %H:%M"), "tu4": tu is not None, "cpu_target": target,
                        "native_tuning": native_tuning, "native_menu": native_menu,
