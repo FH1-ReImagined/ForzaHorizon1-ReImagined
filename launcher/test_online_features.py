@@ -212,15 +212,16 @@ class FirstRunWindowTests(Base):
             self.addCleanup(p.stop)
 
     def window(self, answer=None):
-        from forza_launcher.ui.online_features import OnlineFeaturesDialog
+        from forza_launcher.ui.online_features import PlayPresetDialog
         from forza_launcher.ui.window import MainWindow
         asked = []
 
         def exec_(dialog):
             asked.append(True)
-            dialog.online.setChecked(answer)
+            if answer is not None:
+                dialog.choose(answer)
             return 1
-        with patch.object(OnlineFeaturesDialog, "exec", exec_):
+        with patch.object(PlayPresetDialog, "exec", exec_):
             win = MainWindow(self.cfg)
             self.addCleanup(win.close)
             checks = []
@@ -254,23 +255,66 @@ class FirstRunWindowTests(Base):
         self.wait(lambda: checks, 3)
         self.assertEqual(checks, [True])
 
-    def test_the_installers_choice_is_not_asked_again(self):
+    def test_installer_opt_out_seeds_onboarding(self):
         self.seed_file = self.seed(False)
         win, asked, checks = self.window(answer=None)
         self.app.processEvents()
-        self.assertEqual(asked, [])
+        self.assertEqual(asked, [True])
         self.assertEqual(features(self.cfg), ALL_OFF)
         self.assertEqual(Config(self.cfg.path).online["mode"], "offline")
         self.assertEqual(win.settings.server_status.text(), "Play uses: Offline")
         self.assertFalse(win.about.updates.automatic.isChecked())
 
-    def test_the_dialog_closes_with_the_choice_it_shows(self):
-        from forza_launcher.ui.online_features import OnlineFeaturesDialog
-        dialog = OnlineFeaturesDialog()
-        self.addCleanup(dialog.deleteLater)
-        self.assertTrue(dialog.online.isChecked())
-        dialog.reject()
-        self.assertEqual(dialog.result(), dialog.DialogCode.Accepted)
+    def test_welcome_leads_to_presets_without_committing_a_choice(self):
+        from forza_launcher.ui.online_features import PlayPresetDialog
+        dialog = PlayPresetDialog(self.cfg, onboarding=True)
+        self.addCleanup(dialog.close)
+        dialog.show()
+        self.assertTrue(dialog.welcome.isVisible())
+        self.assertFalse(dialog.editor.isVisible())
+        dialog.next_step.click()
+        self.assertTrue(dialog.editor.isVisible())
+        self.assertFalse(dialog.welcome.isVisible())
+        self.assertIsNone(online_features.state(self.cfg)["on"])
+        returning = PlayPresetDialog(self.cfg)
+        self.addCleanup(returning.close)
+        returning.show()
+        self.assertTrue(returning.editor.isVisible())
+
+    def test_customized_preset_survives_reopening_and_cancel(self):
+        from forza_launcher.ui.online_features import PlayPresetDialog
+        self.cfg.online["custom_server"] = "test.example"
+        self.cfg.online["mode"] = "custom"
+        dialog = PlayPresetDialog(self.cfg)
+        self.assertEqual(dialog.server.currentData(), "custom")
+        dialog.choose(False)
+        dialog.checks["fast_travel_anywhere"].setChecked(True)
+        dialog.apply(self.cfg)
+        self.cfg.save()
+        saved = Config(self.cfg.path)
+        self.assertEqual(features(saved), ALL_OFF)
+        self.assertEqual(saved.online["custom_server"], "test.example")
+        edit = PlayPresetDialog(saved)
+        self.assertTrue(edit.checks["fast_travel_anywhere"].isChecked())
+        self.assertFalse(edit.checks["radio_keep_in_events"].isChecked())
+        edit.choose(True)
+        edit.reject()
+        self.assertEqual(features(saved), ALL_OFF)
+        self.assertFalse(saved.settings["radio_keep_in_events"])
+
+    def test_play_page_reopens_editor_and_saves_overrides(self):
+        from forza_launcher.ui.online_features import PlayPresetDialog
+        win, _, _ = self.window(answer=False)
+        def customize(dialog):
+            dialog.choose(True)
+            dialog.checks["share_shader_list"].setChecked(False)
+            return dialog.DialogCode.Accepted
+        with patch.object(PlayPresetDialog, "exec", customize):
+            win.play.preset.click()
+        saved = Config(self.cfg.path)
+        self.assertEqual(saved.online["mode"], "public")
+        self.assertTrue(saved.settings["radio_keep_in_events"])
+        self.assertFalse(saved.settings["share_shader_list"])
 
 
 if __name__ == "__main__":

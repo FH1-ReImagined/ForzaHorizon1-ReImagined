@@ -156,6 +156,7 @@ class MainWindow(QMainWindow):
 
         self.stack = QStackedWidget()
         self.play = PlayPage(cfg, self)
+        self.play.preset_requested.connect(self.edit_play_preset)
         self.setup = SetupPage(cfg, self)
         self.settings = SettingsPage(cfg, self)
         self.about = AboutPage(cfg, self)
@@ -276,15 +277,25 @@ class MainWindow(QMainWindow):
         self._update_check_due = False
 
     def ask_online_features(self):
-        """The first-run "Online features" question (#497) where no installer asked it."""
-        from .online_features import OnlineFeaturesDialog
-        dialog = OnlineFeaturesDialog(self)
-        dialog.exec()
-        online_features.answer(self.cfg, dialog.online.isChecked())
+        if self.edit_play_preset(onboarding=True):
+            self._start_update_check()
+        else:
+            # The choice stays pending. Do not start network activity without an answer.
+            self.close()
+
+    def edit_play_preset(self, onboarding=False):
+        from .online_features import PlayPresetDialog
+        dialog = PlayPresetDialog(self.cfg, self, onboarding=onboarding)
+        try:
+            if not dialog.exec():
+                return False
+            dialog.apply(self.cfg)
+        finally:
+            dialog.deleteLater()
         self.settings.rebuild()
         self.settings.flush()
         self.about.updates.automatic.setChecked(bool(self.cfg.d["check_updates"]))
-        self._start_update_check()
+        return True
 
     def cleanup_update_downloads(self):
         """Delete the Windows Setup of an update that is now installed, and older ones (#865). Runs at
@@ -577,9 +588,7 @@ class MainWindow(QMainWindow):
 
     # ---- first run ---------------------------------------------------------------------
     def _first_run(self):
-        """A new launcher.json: adopt an existing forza.toml. Then the "Online features" choice of the
-        installer (after the import, so an imported server cannot undo it). Returns True when the
-        first-run question is still to ask."""
+        """Import existing game settings, apply installer privacy choices, then offer presets on first launch."""
         new = not self.cfg.loaded
         if new:
             install, _ = game.find_game(self.cfg)
@@ -590,6 +599,8 @@ class MainWindow(QMainWindow):
                 except OSError:
                     pass
         applied = online_features.take_installer_choice(self.cfg, new)
+        if new:
+            online_features.state(self.cfg)["ask"] = True
         ask = online_features.question_due(self.cfg, new)
         if applied:
             # These pages were created before the installer choice was applied.
