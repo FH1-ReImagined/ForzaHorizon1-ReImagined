@@ -1,6 +1,6 @@
 # FH1 telemetry and adaptive triggers
 
-## External Data Out (draft)
+## External Data Out
 
 Settings > Controls > Telemetry adds opt-in UDP output, destination numeric IPv4,
 port (default 5300), rate (1–60 Hz, default 60), and format. Choose the matching
@@ -25,15 +25,14 @@ Output is off by default and scoped to this process. Advanced direct launches
 can set FORZA_DATA_OUT_ENABLE=1, FORZA_DATA_OUT_IP, FORZA_DATA_OUT_PORT,
 FORZA_DATA_OUT_RATE and FORZA_DATA_OUT_FORMAT (horizon or fm7).
 
-**Field coverage is not yet full live telemetry.** The runtime currently fills:
+**Available fields**
 
 - Actual engine current/idle/maximum RPM, speed, gear and processed gas/brake/
   steer/clutch/handbrake.
 - All four contact-filtered normalized longitudinal slips, normalized slip
   angles, wheel rotation speeds, and suspension displacement from spring rest.
-- A statically traced tire-temperature path averages the three native HUD zones for
-  each tire, in Fahrenheit. The disc/TU4 reader and native UDP fixtures cover this
-  path; actual-game temperature values in either build still need qualification.
+- Tire temperature in Fahrenheit, averaged over the same three zones per tire
+  that the disc and TU4 HUDs read.
 - Position and heading; velocity and acceleration derived from position and
   monotonic time, using the horizontal heading, with reset on car changes,
   teleports and gaps. Pitch is from the forward vector; roll is not traced.
@@ -44,9 +43,7 @@ per-tire rumble-strip/puddle flags and per-tire surface rumble,
 car ordinal/class/PI/drivetrain/cylinders/group, smashable details, power/torque/
 boost/fuel/distance, lap/race statistics and driving-line/AI-braking indicators.
 These are unavailable values, not measured zeros. Suspension limits are not
-estimated from a rolling observed minimum/maximum. Full field-source tracing,
-real-game disc/TU4 runs and an independent dashboard check remain acceptance
-gates; this PR must remain draft until those gates are addressed.
+estimated from a rolling observed minimum/maximum.
 
 Windows validation covers the encoder's field offsets, units, input conversion,
 neutral/reverse and inactive packets; native compilation for both builds; and
@@ -78,8 +75,12 @@ existing unavailable-field contract. It never turns valid core physics or haptic
 off. The packet format has no separate validity bit for these four fields; those
 placeholders must not be treated as measured zero temperatures. Native fixtures
 use distinct zones and wheels and decode both packet formats independently.
-This source trace and synthetic coverage do not replace actual disc/TU4 gameplay
-or dashboard acceptance, and this PR remains draft.
+On Apple Silicon, the sampler and sender were linked into existing disc and TU4
+host builds and exercised with private copies of a career. The independent
+Forza-6-telemetry decoder read four live temperatures in disc free roam. Its
+UDP server also accepted TU4 packets and delivered all four temperatures to
+its dashboard WebSocket with synthetic input disabled. Physical motion rigs
+have not been tested.
 
 ## Physics-driven Xbox triggers
 
