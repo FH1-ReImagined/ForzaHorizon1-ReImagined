@@ -1115,6 +1115,8 @@ void PlaylistEntryCombinations() {
 void LiveCompetitionBrowser() {
   using namespace forza::live_festival;
   namespace live=forza::native_live_competition;
+  assert(live::Browser::EndsIn(INT64_MIN, 100) == "Ended");
+  assert(live::Browser::EndsIn(INT64_MAX, -1).ends_with("d left"));
   PauseCapabilities caps;
   caps.live_competition=true;
   caps.world_map=true;

@@ -61,6 +61,7 @@ int main(int argc, char** argv) {
   auto empty = Await(View::Standings, "no-rows");
   assert(empty->status == Status::Ready && empty->standings.empty());
   assert(Await(View::Standings, "wrong-id")->status == Status::Error);
+  assert(Await(View::Standings, "bad-status")->status == Status::Error);
   assert(Await(View::Standings, "truncated")->status == Status::Error);
   assert(Await(View::Standings, "broken")->status == Status::Error);
   assert(Await(View::Standings, "missing")->status == Status::Error);
@@ -81,6 +82,23 @@ int main(int argc, char** argv) {
   auto denied = Await(View::Playlist);
   assert(denied->status == Status::Error && denied->message.find("identity") != std::string::npos);
   assert(Await(View::Playlist) == denied);
+  signed_in = false;
+  assert(Read(View::Playlist)->status == Status::Offline);
+  signed_in = true;
+  auto duplicate = Await(View::Playlist);
+  assert(duplicate->status == Status::Error && duplicate->message.find("unreadable") != std::string::npos);
+  assert(Read(View::Playlist, {}, true)->status == Status::Loading);
+  assert(Await(View::Playlist)->status == Status::Ready);
+  assert(Read(View::Playlist, {}, true)->status == Status::Loading);
+  assert(Await(View::Playlist)->status == Status::Error);  // Invalid expiration.
+
+  assert(Read(View::Standings, "slow-selection")->status == Status::Loading);
+  const auto selection_deadline = std::chrono::steady_clock::now() + 3s;
+  while (!std::filesystem::exists(std::filesystem::path(argv[2]).replace_extension(".selection"))) {
+    assert(std::chrono::steady_clock::now() < selection_deadline);
+    std::this_thread::sleep_for(5ms);
+  }
+  assert(Await(View::Standings, "event-199")->standings.size() == 1);
   assert(Read(View::Standings, "slow")->status == Status::Loading);
   const auto deadline = std::chrono::steady_clock::now() + 3s;
   while (!std::filesystem::exists(argv[2])) {

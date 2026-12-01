@@ -105,8 +105,8 @@ struct Browser {
 
   static std::string EndsIn(int64_t end, int64_t now) {
     if (!end) return {};
-    const auto left = end - now;
-    if (left <= 0) return "Ended";
+    if (end <= now) return "Ended";
+    const auto left = static_cast<uint64_t>(end) - static_cast<uint64_t>(now);
     if (left >= 86400) return std::to_string(left / 86400) + "d left";
     if (left >= 3600) return std::to_string(left / 3600) + "h left";
     return std::to_string((left+59) / 60) + "m left";
@@ -197,9 +197,9 @@ struct Browser {
     // Longer lists reserve two slots for navigation on every page.
     const size_t per_page = order.size()<=6 ? 6 : 4;
     const size_t page_count = (order.size()+per_page-1)/per_page;
-    page = std::min(page,page_count-1);
+    page = (std::min)(page,page_count-1);
     const auto offset = page*per_page;
-    const auto count = std::min(per_page,order.size()-offset);
+    const auto count = (std::min)(per_page,order.size()-offset);
     const double top=146, gap=12, bottom=page_count>1 ? 520 : 582;
     const double feature_width=count==1 ? 1152 : count<=4 ? 662 : 476;
     const double summary_height=data->gift_target>0 ? 120 : 102;
@@ -260,9 +260,9 @@ struct Browser {
       return;
     }
     const auto page_count=(count+page_size-1)/page_size;
-    if (ready) page=std::min(page,page_count ? page_count-1 : 0);
+    if (ready) page=(std::min)(page,page_count ? page_count-1 : 0);
     const size_t start=page*page_size;
-    const size_t visible=start<count ? std::min(page_size,count-start) : 0;
+    const size_t visible=start<count ? (std::min)(page_size,count-start) : 0;
     if (!visible) {
       std::string detail = data ? data->message : "";
       if (detail.empty()) {

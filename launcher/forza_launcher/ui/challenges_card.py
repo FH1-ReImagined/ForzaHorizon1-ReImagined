@@ -70,8 +70,8 @@ class ChallengesCard(QWidget):
         st = challenges.state(self.cfg)
         self.setVisible(st != "hidden")
         if st == "other":
-            self._fill([], "Challenges count on the main server only: choose the main server in "
-                           "Online > Servers to take part.")
+            self._fill([], "This card shows the main server only. Open Festival Playlist in the TU4 "
+                           "native pause menu for challenges on your connected server.")
         elif st == "off":
             self._fill([], 'Daily and weekly challenges are off: turn on "Daily and weekly challenges" '
                            "in Online > Online to see them. Nothing is asked of the server meanwhile.")
