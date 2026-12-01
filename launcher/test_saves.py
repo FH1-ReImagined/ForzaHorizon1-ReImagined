@@ -3,8 +3,11 @@ import hashlib
 import json
 from pathlib import Path
 import os
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -32,6 +35,38 @@ class SaveTests(unittest.TestCase):
         file = self.profile.folder / name
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(data)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS game child inherits the save lock")
+    def test_surviving_game_holds_the_lock_after_an_abrupt_launcher_exit(self):
+        launcher = """
+import os, sys
+from pathlib import Path
+from forza_launcher import game, saves
+home = Path(sys.argv[1])
+plan = game.LaunchPlan(None, home, [sys.executable, '-c', 'import time; time.sleep(15)'],
+                       {}, [], home/'test.toml', '', None, save_profile=saves.Profile(home, home, 'local', 'Local'))
+session = game.Session(plan)
+session.start()
+(home/'test-child.pid').write_text(str(session.proc.pid))
+os._exit(0)
+"""
+        env = {**os.environ, 'PYTHONPATH': str(Path(__file__).resolve().parent)}
+        subprocess.run([sys.executable, '-c', launcher, str(self.profile.home)], env=env, check=True, timeout=10)
+        pid = int((self.profile.home / 'test-child.pid').read_text())
+        try:
+            with self.assertRaises(saves.SaveError), saves.locked(self.profile):
+                self.fail("a second launcher acquired the running game's save lock")
+        finally:
+            os.kill(pid, signal.SIGTERM)
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                with saves.locked(self.profile):
+                    break
+            except saves.SaveError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
 
     def test_named_backup_and_restore_preserve_previous_save_and_remove_new_files(self):
         first = saves.create(self.profile, 'Before the race')
@@ -198,6 +233,53 @@ class SaveTests(unittest.TestCase):
         custom = saves.profile_for(self.cfg)
         self.assertTrue(custom.key.startswith('custom-'))
         self.assertEqual(custom.root, (self.root/'custom saves').resolve())
+
+    @patch.object(game.paths, 'IS_MACOS', True)
+    def test_xenia_copy_retry_refresh_and_disconnected_source(self):
+        content = self.root / 'external drive'
+        xuid = '0000000000000001'
+        source = content / xuid / TITLE_ID
+        (source / '00000001').mkdir(parents=True)
+        (source / '00000001/career').write_bytes(b'original')
+        (source / 'second-container').write_bytes(b'keep this too')
+        self.cfg.profile.update(mode='xenia', xenia_xuid=xuid, xenia_content=str(content))
+        profile = saves.profile_for(self.cfg)
+        dest = profile.folder.parent
+
+        def disconnected(_source, stage):
+            stage.mkdir()
+            (stage / 'partial').write_bytes(b'incomplete copy')
+            raise OSError('Drive disconnected')
+
+        with patch.object(saves.shutil, 'copytree', side_effect=disconnected), self.assertRaises(OSError):
+            game.prepare_xenia(self.cfg)
+        self.assertFalse(dest.exists())
+        game.prepare_xenia(self.cfg, log=lambda text: None)
+        self.assertEqual((dest / 'second-container').read_bytes(), b'keep this too')
+        (profile.folder / 'career').write_bytes(b'local progress')
+        with patch.object(saves.shutil, 'copytree', side_effect=disconnected), self.assertRaises(OSError):
+            game.prepare_xenia(self.cfg, refresh=True)
+        self.assertEqual((profile.folder / 'career').read_bytes(), b'local progress')
+        self.assertEqual((source / '00000001/career').read_bytes(), b'original')
+        content.rename(self.root / 'unmounted')
+        local_root, selected = game.prepare_xenia(self.cfg)
+        self.assertEqual((local_root.resolve(), selected), (profile.root, xuid))
+        self.assertFalse(list(dest.parent.glob('.save-restore-*')))
+
+    @patch.object(game.paths, 'IS_MACOS', False)
+    def test_non_mac_xenia_launch_requires_the_source_even_after_first_copy(self):
+        xuid = '0000000000000001'
+        content = self.root / 'content'
+        source = content / xuid / TITLE_ID
+        source.mkdir(parents=True)
+        self.cfg.profile.update(mode='xenia', xenia_xuid=xuid, xenia_content=str(content))
+        with patch.object(saves, 'prepare_xenia_copy', side_effect=AssertionError):
+            root, _ = game.prepare_xenia(self.cfg, log=lambda text: None)
+        source.rmdir()
+        with self.assertRaisesRegex(RuntimeError, 'No Forza Horizon save') as err:
+            game.prepare_xenia(self.cfg)
+        self.assertIs(type(err.exception), RuntimeError)
+        self.assertTrue((root / game.LOCAL_PROFILE / TITLE_ID).is_dir())
 
     def test_explicit_root_does_not_fall_back_to_the_legacy_save(self):
         legacy = self.root/'unused-legacy'/game.LOCAL_PROFILE/TITLE_ID/'00000001'

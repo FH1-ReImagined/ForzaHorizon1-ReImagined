@@ -44,6 +44,7 @@ class CheckoutBase(unittest.TestCase):
         for p in (mock.patch.dict(os.environ, env, clear=True),
                   mock.patch.object(paths, "REPO_ROOT", self.repo),
                   mock.patch.object(paths, "IS_WINDOWS", False),
+                  mock.patch.object(paths, "IS_MACOS", False),
                   mock.patch.object(paths, "in_checkout", return_value=True)):
             p.start()
             self.addCleanup(p.stop)
@@ -161,7 +162,10 @@ class ExtractedGameFolderDlc(unittest.TestCase):
         self.assertEqual(self.home, Path(self.tmp.name) / "xdg" / "forza")  # the SDK's GetUserFolder()/forza
         plan = game.build_plan(self.cfg, self.install, write=False, log=lambda _t: None)
         self.assertIn(f"--game_data_root={self.extracted}", plan.argv)
-        self.assertFalse(any(a.startswith("--user_data_root") for a in plan.argv), plan.argv)
+        if paths.IS_MACOS:
+            self.assertIn(f"--user_data_root={self.home}", plan.argv)
+        else:
+            self.assertFalse(any(a.startswith("--user_data_root") for a in plan.argv), plan.argv)
         self.assertEqual(self.dlc_notes(plan), [])
 
     def test_own_profile_with_a_data_root_passes_it(self):

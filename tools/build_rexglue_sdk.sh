@@ -127,6 +127,12 @@ SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
 OVERLAY="${REXSDK_PATCHED:-$HOME/rexglue-sdk-patched-forza/0.10.0.24/linux-amd64}"
 BREW=/home/linuxbrew/.linuxbrew
 
+# Apple Silicon uses the corresponding MoltenVK and SDL changes in ReIGlue.
+if [ "${REXSDK_MACOS:-0}" = 1 ]; then
+    REIGLUE_TAG=
+    REIGLUE_COMMIT=d66e2bf870c66bfa5e10b9e8fe07c25330c1d16c
+fi
+
 SOURCE_ONLY=0
 [ "${1:-}" = --source-only ] && SOURCE_ONLY=1
 [ "$SOURCE_ONLY" = 1 ] || [ -d "$NIGHTLY/lib" ] || { echo "nightly SDK not found at $NIGHTLY" >&2; exit 1; }
@@ -254,6 +260,10 @@ apply_series() {
 if [ "${REIGLUE_DEV:-0}" != 1 ]; then
     apply_series "$SRC/thirdparty/sdl3" "$(git -C "$SRC" rev-parse "HEAD:thirdparty/sdl3")" SDL \
         "$SRC"/patches/sdl3/*.patch
+    if [ "${REXSDK_MACOS:-0}" = 1 ]; then
+        apply_series "$SRC/thirdparty/moltenvk" "$(git -C "$SRC" rev-parse "HEAD:thirdparty/moltenvk")" MoltenVK \
+            "$SRC"/patches/moltenvk/*.patch
+    fi
     if ffmpeg_commit="$(git -C "$SRC" rev-parse --verify --quiet "HEAD:thirdparty/FFmpeg")"; then
         apply_series "$SRC/thirdparty/FFmpeg" "$ffmpeg_commit" FFmpeg "$SRC"/patches/ffmpeg/*.patch
     fi

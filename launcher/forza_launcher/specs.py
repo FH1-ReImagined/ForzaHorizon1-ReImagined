@@ -22,8 +22,8 @@ import shlex
 import subprocess
 from dataclasses import dataclass, field, fields
 
-from . import gpu, schema
-from .paths import IS_WINDOWS
+from . import gpu, macos_hardware, schema
+from .paths import IS_MACOS, IS_WINDOWS
 
 LOW, MID, HIGH, UNKNOWN = "low", "mid", "high", "unknown"
 GIB = 1024 ** 3
@@ -124,6 +124,10 @@ def is_integrated(vendor: str, name: str, vram_gb: float = 0.0):
 DECK_OFFER = "deck-preset-2"
 
 
+def apple_silicon(s: Specs) -> bool:
+    return s.source == "macos" and s.gpu_name.startswith("Apple ")
+
+
 def is_deck(s: Specs) -> bool:
     return s.gpu_name == DECK_NAME
 
@@ -144,6 +148,9 @@ def gpu_tier(s: Specs) -> str:
     whatever its memory. high: 8 GB or more on a newer card (RTX, RX 6000+, Arc). Without the memory size the
     name decides (never above mid, as the memory is not known); a name that says nothing is unknown."""
     name = s.gpu_name or ""
+    if apple_silicon(s):
+        # PC tiers use dedicated video memory. Apple GPUs share system memory.
+        return UNKNOWN
     if s.integrated is True or (s.integrated is None and _INTEGRATED_NAME.search(name)):
         return LOW
     if s.vram_gb > 0:
@@ -186,6 +193,10 @@ def describe(s: Specs) -> str:
     parts = []
     if s.cpu_name:
         parts.append(short_cpu(s.cpu_name) + (f" ({s.cpu_cores} cores)" if s.cpu_cores else ""))
+    if apple_silicon(s):
+        if s.ram_gb:
+            parts.append(f"{_gb(s.ram_gb)} GB unified memory")
+        return "This Mac: " + ", ".join(parts)
     if s.gpu_name:
         parts.append(short_gpu(s.gpu_name) + (f" ({_gb(s.vram_gb)} GB)" if s.vram_gb else ""))
     if s.ram_gb:
@@ -540,10 +551,25 @@ def apply_override(s: Specs, text: str) -> Specs:
     return s
 
 
+def detect_macos() -> Specs:
+    fields = macos_hardware.sysctl_values()
+    chip = macos_hardware.apple_chip(fields)
+    return Specs(cpu_name=fields.get("machdep.cpu.brand_string", ""),
+                 cpu_cores=_to_int(fields.get("hw.physicalcpu")),
+                 cpu_threads=_to_int(fields.get("hw.logicalcpu")),
+                 ram_gb=_to_int(fields.get("hw.memsize")) / GIB,
+                 gpu_name=chip, integrated=True if chip else None, source="macos")
+
+
 def detect() -> Specs:
     """This PC's specs. Never raises."""
     try:
-        s = detect_windows() if IS_WINDOWS else detect_linux()
+        if IS_WINDOWS:
+            s = detect_windows()
+        elif IS_MACOS:
+            s = detect_macos()
+        else:
+            s = detect_linux()
     except Exception:  # detection must never stop the launcher
         s = Specs()
     try:
@@ -553,7 +579,7 @@ def detect() -> Specs:
 
 
 def fingerprint() -> str:
-    """A cheap look at the installed graphics cards (no subprocess), to notice a new GPU without detecting
+    """A cheap look at the installed graphics hardware, to notice a new GPU without detecting
     everything again at each start."""
     ids = []
     try:
@@ -567,6 +593,10 @@ def fingerprint() -> str:
                             ids.append(str(winreg.QueryValueEx(sub, "DriverDesc")[0]))
                     except OSError:
                         continue
+        elif IS_MACOS:
+            fields = macos_hardware.sysctl_values()
+            ids = ["macos", fields.get("hw.model", ""), fields.get("machdep.cpu.brand_string", ""),
+                   fields.get("hw.physicalcpu", ""), fields.get("hw.memsize", "")]
         else:
             for card in sorted(glob.glob("/sys/class/drm/card[0-9]*")):
                 if re.fullmatch(r"card\d+", os.path.basename(card)):
@@ -723,6 +753,9 @@ def recommended(s: Specs, settings: dict, vendor: str = "") -> dict:
     """The settings a new launcher.json should have for this PC, applied on top of the vendor's preset:
     only the values that differ from `settings`. High-end graphics also get HIGH_WORLD_DETAIL. The frame rate may only go below the vendor's; a value the
     vendor's known problems reject is left out."""
+    if apple_silicon(s):
+        return {key: value for key, value in gpu.MAC_RESPONSIVE_SETTINGS.items()
+                if key in schema.BY_KEY and settings.get(key) != value}
     g, c = gpu_tier(s), cpu_tier(s)
     want = {}
     if c in FPS_BY_CPU:

@@ -99,6 +99,34 @@ la::End WalkAll(Hooks& hooks, const Words& words, uint32_t start = 0, uint32_t c
 }  // namespace
 
 int main() {
+#ifdef FH1_TEST_MACOS_FIRST_USE
+  // A MoltenVK first use must start the real job without compiling the dummy. The
+  // existing placeholder path must still recover synchronously if that compile fails.
+  for (bool needs_placeholder : {false, true}) {
+    for (bool dummy_succeeds : {false, true}) {
+      std::atomic<bool> pending{false};
+      unsigned dummy_calls = 0;
+      unsigned queue_calls = 0;
+      bool queued = la::QueueFirstUsePipeline(
+          pending, needs_placeholder,
+          [&]() {
+            CHECK(pending.load() && queue_calls == 0);
+            ++dummy_calls;
+            return dummy_succeeds;
+          },
+          [&]() {
+            CHECK(pending.load() && dummy_calls == unsigned(needs_placeholder));
+            ++queue_calls;
+            // The worker can publish completion before the submitter returns.
+            pending.store(false);
+          });
+      CHECK(queued == (!needs_placeholder || dummy_succeeds));
+      CHECK(dummy_calls == unsigned(needs_placeholder));
+      CHECK(queue_calls == unsigned(queued));
+      CHECK(!pending.load());
+    }
+  }
+#endif
   // Register writes: type 0 (a range and one register), SET_CONSTANT type 4, SET_CONSTANT2;
   // only the context registers reach the hooks.
   {

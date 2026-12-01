@@ -211,20 +211,30 @@ def stored_name(path):
     return raw.decode("ascii", "replace")   # a non-ASCII name is no package name: shown as damaged
 
 
-CASE_BLIND = os.name == "nt"   # Windows does not tell two cases of a name apart
+CASE_BLIND = None if paths.IS_MACOS else os.name == "nt"
+
+
+def _case_blind(directory):
+    if CASE_BLIND is not None:
+        return CASE_BLIND
+    try:
+        # Darwin _PC_CASE_SENSITIVE (sys/unistd.h). APFS supports either setting per volume.
+        return os.pathconf(directory, 11) == 0
+    except (OSError, ValueError):
+        return False
 
 
 def header_mismatches(home) -> list:
     """[(folder, stored name)] of the installed packages whose .header holds another name than the folder's:
-    the game opens the folder by the stored name, so it cannot find the pack. Reads only. On Windows the case
-    of a name does not count; elsewhere the game looks for the exact name in the exact <folder>.header."""
-    _pkg_dir, hdr_dir = dlc_dirs(home)
-    windows = CASE_BLIND
+    the game opens the folder by its stored name. Compare names the way the installation volume does."""
+    pkg_dir, hdr_dir = dlc_dirs(home)
+    pkg_case_blind = _case_blind(pkg_dir)
+    hdr_case_blind = _case_blind(hdr_dir)
     out = []
     for name in sorted(datafolder.dlc_packages(home)):
-        hdr = header_file(hdr_dir, name) if windows else hdr_dir / (name + ".header")
+        hdr = header_file(hdr_dir, name) if hdr_case_blind else hdr_dir / (name + ".header")
         stored = stored_name(hdr) if hdr is not None else None
-        if stored is not None and (stored.lower() != name.lower() if windows else stored != name):
+        if stored is not None and (stored.lower() != name.lower() if pkg_case_blind else stored != name):
             out.append((name, stored))
     return out
 
@@ -234,10 +244,10 @@ def mismatch_text(pairs, home) -> str:
     if not pairs:
         return ""
     names = set(datafolder.dlc_packages(home))
-    have = {n.lower() for n in names} if CASE_BLIND else names
     pkg_dir, hdr_dir = dlc_dirs(home)
     lost, twice, fixable = [], [], False
-    key = (lambda n: n.lower()) if CASE_BLIND else (lambda n: n)
+    key = str.lower if _case_blind(pkg_dir) else (lambda n: n)
+    have = {key(n) for n in names}
     wrong = {key(n) for n, _s in pairs}   # folders whose own header names another folder
     for name, stored in pairs:
         if key(stored) in have and key(stored) in wrong:

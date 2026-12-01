@@ -9,7 +9,7 @@ from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QMainWindow,
                                QMessageBox, QPushButton, QStackedWidget, QTabBar, QVBoxLayout, QWidget)
 
-from .. import (APP_NAME, __version__, browser, builder, cleanenv, coop_grant, crash_report, errors, game, paths, dlss,
+from .. import (APP_NAME, LAUNCHER_NAME, __version__, browser, builder, cleanenv, coop_grant, crash_report, errors, game, paths, dlss,
                online_features, shader_share)
 from ..config import Config, import_toml, render_toml
 from . import file_dialogs, theme
@@ -111,7 +111,8 @@ class MainWindow(QMainWindow):
         # The Vulkan driver's API version (#672): before the first settings are written on a new
         # launcher.json (an old Intel driver gets Direct3D 12), else at each start in the background.
         self._vulkan_probe = None
-        if not cfg.loaded and cfg.detect_vulkan():
+        self._vulkan_refresh_pending = False
+        if not paths.IS_MACOS and not cfg.loaded and cfg.detect_vulkan():
             try:
                 cfg.save()
             except OSError:
@@ -132,7 +133,7 @@ class MainWindow(QMainWindow):
         self._report_context = None
         self._crash_dialog = None
         self._close_after_game = False
-        self.setWindowTitle(APP_NAME)
+        self.setWindowTitle(LAUNCHER_NAME if paths.IS_MACOS else APP_NAME)
         icon = paths.asset("forza.ico" if sys.platform == "win32" else "logo.png")
         if icon.is_file():
             self.setWindowIcon(QIcon(str(icon)))
@@ -240,6 +241,8 @@ class MainWindow(QMainWindow):
         self.play.play_requested.connect(lambda: self.start_game(False))
         self.play.play_vr_requested.connect(self.play_in_vr)
         self.setup.changed.connect(self.refresh_all)
+        if paths.IS_MACOS:
+            self.setup.changed.connect(lambda: self.probe_vulkan(refresh=True))
         self.settings.changed.connect(self.play.refresh)
         self.poll = QTimer(self)
         self.poll.setInterval(500)
@@ -254,12 +257,8 @@ class MainWindow(QMainWindow):
         self.refresh_all()
         if cfg.notices:   # one-time changes to the saved settings, e.g. the 540p scene on an entry card (#640)
             self.play.show_message(" ".join(cfg.notices))
-        if cfg.loaded:
-            from .. import gpu
-            from .workers import Probe
-            self._vulkan_probe = Probe(gpu.vulkan_devices, "Vulkan devices", self)
-            self._vulkan_probe.result.connect(self._vulkan_result)
-            self._vulkan_probe.start()
+        if cfg.loaded or paths.IS_MACOS:
+            self.probe_vulkan()
         if sys.platform == "win32":
             QTimer.singleShot(600, self.setup.offer_move)
         update_result = self.show_update_result()
@@ -446,8 +445,41 @@ class MainWindow(QMainWindow):
         self._server_chosen()
         self.play.show_message("Online features are on again: Play now uses the Public server.")
 
+    def probe_vulkan(self, *, refresh=False):
+        if self._vulkan_probe is not None:
+            if paths.IS_MACOS:
+                # Setup may have replaced the runtime while its old driver was answering.
+                self._vulkan_refresh_pending = True
+            return
+        from .. import gpu
+        from .workers import Probe
+        if paths.IS_MACOS:
+            install, _ = game.find_game(self.cfg)
+            runtime = install.dir if install else builder.runtime_dir(self.cfg.data_home())
+            def detect():
+                return gpu.vulkan_devices(runtime_dir=runtime, refresh=refresh)
+            self.settings.refresh_mac_gpus(checking=True)
+        else:
+            detect = gpu.vulkan_devices
+        self._vulkan_probe = Probe(detect, "Vulkan devices", self)
+        self._vulkan_probe.result.connect(self._vulkan_result)
+        self._vulkan_probe.start()
+
     def _vulkan_result(self, devices):
-        if devices and self.cfg.detect_vulkan(devices):
+        if paths.IS_MACOS and self._vulkan_probe is not None:
+            self._vulkan_probe.deleteLater()
+            self._vulkan_probe = None
+        if self._vulkan_refresh_pending:
+            self._vulkan_refresh_pending = False
+            self.probe_vulkan(refresh=True)
+            return
+        changed = bool(devices and self.cfg.detect_vulkan(devices))
+        if paths.IS_MACOS:
+            if not devices and self.cfg.gpu.get("vulkan") is not None:
+                self.cfg.gpu["vulkan"] = None
+                changed = True
+            self.settings.refresh_mac_gpus()
+        if changed:
             try:
                 self.cfg.save()
             except OSError:
@@ -532,12 +564,24 @@ class MainWindow(QMainWindow):
             e.ignore()
             return
         if self.setup.busy():
+            if self.setup.closing:
+                e.ignore()
+                return
             if QMessageBox.question(self, "Quit", "A task is still running. Stop it and quit? "
                                     "A build resumes where it stopped.") != QMessageBox.Yes:
                 e.ignore()
                 return
-            self.setup.task.cancel()
-            self.setup.task.wait(15000)
+            # The task may have finished while the confirmation dialog was open.
+            if self.setup.task is not None:
+                task = self.setup.task
+                if paths.IS_MACOS:
+                    self.setup.closing = True
+                    task.cancel()
+                    self.status("Stopping the setup task before closing…")
+                    e.ignore()
+                    return
+                task.cancel()
+                task.wait(15000)
         if self.texture_packs.busy():
             what = ("Make HD pack is still running. Stop it and quit? It continues where it stopped next time."
                     if self.texture_packs.hd_busy() else
@@ -965,6 +1009,9 @@ def run(argv):
     app = QApplication([sys.argv[0]] + argv)
     browser.install()   # links Qt opens itself take the same clean way (#815)
     app.setApplicationName("forza-reimagined-launcher")
+    if paths.IS_MACOS:
+        app.setApplicationDisplayName(LAUNCHER_NAME)
+        app.setWindowIcon(QIcon(str(paths.asset("logo.png"))))
     app.setDesktopFileName(paths.FLATPAK_ID or "forza-reimagined")
     theme.load_fonts()
     theme.apply_palette(app)

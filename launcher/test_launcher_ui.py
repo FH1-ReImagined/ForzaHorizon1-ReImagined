@@ -21,7 +21,9 @@ except ImportError:
 class LauncherUITests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        from forza_launcher.ui import theme
         cls.app = QApplication.instance() or QApplication([])
+        theme.load_fonts()
 
     def setUp(self):
         from forza_launcher.config import Config
@@ -330,6 +332,88 @@ class LauncherUITests(unittest.TestCase):
         self.assertEqual(page.pkg.text(), "my disc.iso")
         self.assertEqual(page.dlc.text(), "my dlc")
         self.window.set_busy(False)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Mac asynchronous shutdown")
+    def test_quit_waits_for_setup_cleanup_and_keeps_processing_events(self):
+        from forza_launcher.ui.workers import Task
+        window = self.window
+        page = window.setup
+        release = threading.Event()
+        cleaning_up = threading.Event()
+
+        class SlowCleanup(Task):
+            def run(self):
+                super().run()
+                cleaning_up.set()
+                release.wait(5)
+
+        task = SlowCleanup(lambda _: "Finished", "test setup")
+        window.show()
+        page._start(task, page.bar3, page.cancel3, page.status3)
+        try:
+            self.wait_for(cleaning_up.is_set)
+            self.assertTrue(page.busy())
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes) as confirm:
+                window.close()
+                window.close()
+            confirm.assert_called_once()
+            self.assertTrue(task.cancelled())
+            self.assertTrue(window.isVisible())
+            heartbeat = []
+            QTimer.singleShot(0, lambda: heartbeat.append(True))
+            self.wait_for(lambda: bool(heartbeat))
+            self.assertTrue(task.isRunning())
+        finally:
+            release.set()
+            self.wait_for(lambda: page.task is None)
+        self.wait_for(lambda: not window.isVisible())
+
+    def test_setup_finishing_in_quit_confirmation_can_close(self):
+        from forza_launcher.ui.workers import Task
+        window = self.window
+        page = window.setup
+        release = threading.Event()
+
+        def finish_while_asking(*args):
+            release.set()
+            self.wait_for(lambda: page.task is None)
+            return QMessageBox.Yes
+
+        window.show()
+        task = Task(lambda _: release.wait(5) and "Finished", "test setup")
+        page._start(task, page.bar3, page.cancel3, page.status3)
+        with patch.object(QMessageBox, "question", side_effect=finish_while_asking):
+            window.close()
+        self.assertFalse(window.isVisible())
+        self.assertFalse(task.cancelled())
+
+    @unittest.skipUnless(sys.platform == "darwin", "Mac graphics controls")
+    def test_mac_sidebar_and_graphics_accessibility(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QAccessible
+        from PySide6.QtTest import QTest
+        from forza_launcher import schema
+
+        window = self.window
+        window.show()
+        self.app.processEvents()
+        self.assertTrue(window.play.isVisible())
+        QTest.mouseClick(window.nav_button(2), Qt.LeftButton)
+        tabs = window.settings.tabs
+        graphics = window.settings.tab_index("Graphics")
+        QTest.mouseClick(tabs, Qt.LeftButton, pos=tabs.tabRect(graphics).center())
+        self.assertTrue(window.settings.isVisible())
+        self.assertEqual(tabs.currentIndex(), graphics)
+        picker = window.settings.rows["vulkan_device"].control
+        self.assertTrue(picker.isVisible())
+        interface = QAccessible.queryAccessibleInterface(picker)
+        self.assertEqual(interface.role(), QAccessible.Role.ComboBox)
+        self.assertEqual(interface.text(QAccessible.Text.Value), picker.currentText())
+        labels = [control.text(QAccessible.Text.Name) for control, relation in interface.relations()
+                  if relation & QAccessible.RelationFlag.Label]
+        self.assertIn(schema.BY_KEY["vulkan_device"].label, labels)
+        QTest.mouseClick(window.nav_button(0), Qt.LeftButton)
+        self.assertTrue(window.play.isVisible())
 
 
 if __name__ == "__main__":

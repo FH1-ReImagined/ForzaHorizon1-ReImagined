@@ -327,6 +327,20 @@ if(WIN32)
         add_subdirectory(regpu-plugin)
     endif()
 endif()
+if(APPLE)
+    enable_language(OBJCXX)
+    set_target_properties(forza PROPERTIES OBJCXX_STANDARD 23 OBJCXX_STANDARD_REQUIRED YES)
+    target_sources(forza PRIVATE src/platform/macos_identity.mm src/debug/macos_test_gamepad.cpp)
+    set_source_files_properties(src/platform/macos_identity.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(forza PRIVATE "-framework AppKit")
+    set(_mac_info "${CMAKE_CURRENT_SOURCE_DIR}/resources/macos-info.plist")
+    set(_mac_icon "${CMAKE_CURRENT_SOURCE_DIR}/resources/forza.icns")
+    target_link_options(forza PRIVATE
+        "LINKER:SHELL:-sectcreate __TEXT __info_plist \"${_mac_info}\""
+        "LINKER:SHELL:-sectcreate __TEXT __fh1_icon \"${_mac_icon}\"")
+    set_property(TARGET forza APPEND PROPERTY LINK_DEPENDS "${_mac_info}" "${_mac_icon}")
+endif()
+
 include(cmake/discord.cmake)
 
 # forza-texcompress: texture packs to BC7/BC1 DDS files, run by the launcher's Make HD pack and

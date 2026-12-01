@@ -10,7 +10,7 @@ import re
 import uuid
 from pathlib import Path
 
-from . import fetch, gpu, paths, pins
+from . import fetch, gpu, paths, pins, schema
 
 SDK_REVISION = "374959484e79a640feaba44c93ac8cfb0a03f5b5"
 _BASE = f"https://raw.githubusercontent.com/NVIDIA/DLSS/{SDK_REVISION}"
@@ -52,9 +52,11 @@ def runtime_dir(cfg) -> Path:
 
 
 def enabled(cfg) -> bool:
+    mode = cfg.settings.get("fh1_upscaler", "off")
+    if mode in schema.METALFX_MODES:
+        return False
     return (cfg.gpu_vendor() == gpu.NVIDIA and
-            (cfg.settings.get("fh1_upscaler", "off") != "off" or
-             cfg.settings.get("forza_antialiasing") == "dlaa"))
+            (mode != "off" or cfg.settings.get("forza_antialiasing") == "dlaa"))
 
 
 def menu_runtime_enabled(cfg) -> bool:

@@ -28,9 +28,11 @@
 // switching readback_resolve_wait_range in one session, #665).
 
 #include "input_caps.h"
+#include "pad_state.h"
 #include "live.h"
 
 #include "../platform/guest_memory.h"
+#include "../platform/macos_gamepad.h"
 #include "../platform/benchmark.h"
 #include "../platform/auto_pause.h"
 
@@ -308,11 +310,7 @@ void InitScripting() {
 }
 
 // X_INPUT_STATE (16 bytes): be32 packet; be16 buttons; u8 lt, rt; be16 lx, ly, rx, ry.
-struct PadState {
-  uint16_t buttons = 0;
-  uint8_t triggers[2] = {};
-  int16_t sticks[4] = {};
-};
+using forza::input::PadState;
 
 PadState Decode(const uint8_t* p) {
   PadState s;
@@ -392,21 +390,6 @@ bool ReadSlot(GuestFunc sdk, PPCContext& ctx, uint8_t* base, uint32_t slot, uint
   return connected || pressed || (scripted && slot == 0);
 }
 
-// Merges `in` into `acc`: buttons combined, the larger trigger and the stick pushed
-// furthest win.
-void Merge(PadState& acc, const PadState& in) {
-  acc.buttons |= in.buttons;
-  for (int i = 0; i < 2; ++i) acc.triggers[i] = std::max(acc.triggers[i], in.triggers[i]);
-  for (int stick = 0; stick < 2; ++stick) {
-    const int x = in.sticks[2 * stick], y = in.sticks[2 * stick + 1];
-    const int ax = acc.sticks[2 * stick], ay = acc.sticks[2 * stick + 1];
-    if (x * x + y * y > ax * ax + ay * ay) {
-      acc.sticks[2 * stick] = int16_t(x);
-      acc.sticks[2 * stick + 1] = int16_t(y);
-    }
-  }
-}
-
 bool RoutedUser(uint32_t user_index, uint32_t flags, uint32_t& user) {
   user = ((user_index & 0xFF) == 0xFF || (flags & kFlagAnyUser)) ? 0 : user_index;
   return user < kSlots;
@@ -429,6 +412,9 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
     if (sdk) sdk(ctx, base);
     return;
   }
+#ifdef __APPLE__
+  if (user == 0 || PadPerUser()) forza::RefreshMacGamepads();
+#endif
   PadState state;
   bool connected;
   if (PadPerUser()) {
@@ -441,7 +427,7 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
       PadState pad;
       if (ReadSlot(sdk, ctx, base, slot, flags, buffer, pad)) {
         connected = true;
-        Merge(state, pad);
+        state.Merge(pad);
       }
     }
   }

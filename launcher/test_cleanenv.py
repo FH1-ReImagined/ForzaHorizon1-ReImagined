@@ -167,6 +167,7 @@ class EveryLaunchPath(unittest.TestCase):
             self.assertEqual((Path(d) / "srv" / "rec.txt").read_text().strip(), USER_LIBS)
 
     @mock.patch.object(game.paths, "IS_WINDOWS", False)
+    @mock.patch.object(game.paths, "IS_MACOS", False)
     def test_the_game_without_a_saved_library_path(self):
         with frozen(frozen_env(original=None, LD_LIBRARY_PATH=INTERNAL)), tempfile.TemporaryDirectory() as d:
             cfg = Config(Path(d) / "launcher.json")
@@ -177,6 +178,7 @@ class EveryLaunchPath(unittest.TestCase):
         self.assertEqual(plan.env["LD_LIBRARY_PATH"], f"{Path('/sdk/lib')}:{install.dir}")
 
     @mock.patch.object(game.paths, "IS_WINDOWS", False)
+    @mock.patch.object(game.paths, "IS_MACOS", False)
     def test_the_game_plan_keeps_the_players_path(self):
         with frozen(frozen_env()), tempfile.TemporaryDirectory() as d:
             cfg = Config(Path(d) / "launcher.json")

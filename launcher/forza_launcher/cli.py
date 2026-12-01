@@ -11,6 +11,7 @@
   forza-launcher --vulkan-devices FILE   write this PC's Vulkan devices to FILE (the launcher runs it, #672)
   forza-launcher --web-view-probe   check that the website account window can start (the launcher runs it, #852)
 """
+import os
 import runpy
 import sys
 
@@ -83,7 +84,7 @@ def headless_extract(argv):
 def headless_build(argv):
     import argparse
     from pathlib import Path
-    from . import builder
+    from . import builder, paths
     from .config import Config
     ap = argparse.ArgumentParser(prog="forza-launcher --build")
     ap.add_argument("--root", help="data root (default: the launcher's)")
@@ -112,7 +113,8 @@ def headless_build(argv):
                                                 else cfg["tu_package"].strip()),
                            prefer_downloaded=a.download_toolchain)
     try:
-        rt = builder.run_build(opts, Console(), root / "game")
+        game_files = cfg.game_files() if paths.IS_MACOS and not a.root else root / "game"
+        rt = builder.run_build(opts, Console(), game_files)
     except builder.BuildError as e:
         print(f"build failed: {e}", file=sys.stderr)
         return 1
@@ -143,5 +145,9 @@ def main(argv=None):
         return headless_build(argv[1:])
     if argv[:1] == ["--dry-run"]:
         return dry_run()
+    if sys.platform == "darwin" and not getattr(sys, "frozen", False):
+        if os.environ.pop("FH1_NATIVE_LAUNCHER_STARTED", None) != "1":
+            from .macos_app import start_source_launcher
+            start_source_launcher(argv)
     from .ui.window import run
     return run(argv)

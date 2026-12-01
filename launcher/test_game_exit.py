@@ -6,7 +6,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from forza_launcher import game
@@ -143,6 +143,23 @@ SLEEPER = "import time; time.sleep(60)"
 
 
 class StopTests(unittest.TestCase):
+    def test_macos_allows_sdl_to_quit_then_stops_an_unresponsive_game(self):
+        session = game.Session(None, log=lambda text: None)
+        session.proc = Mock()
+        session.proc.poll.return_value = None
+        with patch.object(game.paths, "IS_MACOS", True), patch.object(game.paths, "IS_WINDOWS", False):
+            session.stop()
+            deadline = session.stop_deadline
+            self.assertGreater(deadline, time.monotonic())
+            session.stop()
+            self.assertEqual(session.stop_deadline, deadline)
+            session.proc.terminate.assert_called_once_with()
+            session.poll()
+            session.proc.kill.assert_not_called()
+            session.stop_deadline = time.monotonic() - 1
+            session.poll()
+            session.proc.kill.assert_called_once_with()
+
     def session(self):
         plan = game.LaunchPlan(game=None, cwd=Path("."), argv=[sys.executable, "-c", SLEEPER], env={},
                                unset=[], toml_path=Path("t.toml"), toml_text="", server_argv=None)
@@ -165,6 +182,8 @@ class StopTests(unittest.TestCase):
                 patch.object(game, "request_window_close", return_value=1) as ask:
             s.stop()
             ask.assert_called_once_with(s.proc.pid)
+            s.stop()
+            self.assertEqual(ask.call_count, 2)
             self.assertIsNone(s.poll())          # asked, still running
             s.stop_deadline = time.monotonic() - 1
             s.poll()                             # grace over: ended
