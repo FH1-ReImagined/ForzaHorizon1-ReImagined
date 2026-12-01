@@ -18,6 +18,7 @@
 #include "platform/native_quit.h"
 #include "platform/graphics_menu.h"
 #include "platform/benchmark.h"
+#include "platform/creator_shot.h"
 #include "platform/vulkan_hooks.h"
 #include "platform/xr.h"
 #include "platform/ultrawide.h"
@@ -66,7 +67,10 @@ std::string ForzaGpuBackend();
 class ForzaApp : public rex::ReXApp {
  public:
   using rex::ReXApp::ReXApp;
-  ~ForzaApp() override { forza::discord::Shutdown(); }
+  ~ForzaApp() override {
+    forza::creator_shot::Shutdown();
+    forza::discord::Shutdown();
+  }
 
   static std::unique_ptr<rex::ui::WindowedApp> Create(
       rex::ui::WindowedAppContext& ctx) {
@@ -137,6 +141,7 @@ class ForzaApp : public rex::ReXApp {
       override { return {}; }
 
   void OnShutdown() override {
+    forza::creator_shot::Shutdown();
     auto_pause_.reset();
     forza::xr::Shutdown();
     if(quit_lifetime_)quit_lifetime_->store(false);
@@ -155,6 +160,7 @@ class ForzaApp : public rex::ReXApp {
   // frame statistics summary is written here, and where each guest thread is (a game that
   // loads forever is closed this way, #76).
   bool OnWindowCloseRequested() override {
+    forza::creator_shot::Shutdown();
     // Detach, do not destroy: the window is still notifying a snapshot of its listeners
     // and would call the destroyed observer next (#598).
     if (auto_pause_) auto_pause_->Detach();
@@ -176,6 +182,7 @@ class ForzaApp : public rex::ReXApp {
   // raw Cache0/Cache1 partitions with a null device), so cache:\ fails with "device
   // not found". Mount a host folder there as Xenia does with mount_cache.
   void OnPreLaunchModule() override {
+    forza::creator_shot::Initialize(user_data_root());
     forza::graphics_menu::Initialize(user_data_root());
     forza::benchmark::Initialize(user_data_root());
     forza::discord::Initialize();

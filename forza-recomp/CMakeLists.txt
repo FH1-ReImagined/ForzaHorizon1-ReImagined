@@ -136,6 +136,7 @@ set(FORZA_SOURCES
     src/debug/frame_stats.cpp
     src/debug/thread_trace.cpp
     src/debug/frame_dump.cpp
+    src/platform/creator_shot.cpp
     src/hooks/compressed_stream_stall.cpp
     src/hooks/ffcb_wake.cpp
     src/hooks/database_query.cpp

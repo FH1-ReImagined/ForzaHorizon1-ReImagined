@@ -16,6 +16,7 @@ from . import file_dialogs, theme
 from .pages import AboutPage, PlayPage, SetupPage
 from .settings_page import SettingsPage
 from .gallery_page import GalleryPage
+from .replay_clips_page import ClipsPage
 from .catalogs import CatalogsPage, CATALOG_PAGE_ID
 from .controls_page import ControlsPage
 from .saves_page import SavesPage
@@ -30,6 +31,7 @@ TEXTURE_PACKS_PAGE_ID = 9
 RADIO_PAGE_ID = 10
 SERVERS_PAGE_ID = 11
 FM4_LAPS_PAGE_ID = 13  # Mods > FM4 laps (#648): shown once an FM4 circuit is imported
+CLIPS_PAGE_ID = 14
 SAVES_PAGE_ID = 6
 ONLINE_PAGE_ID = 12   # Online > Online: the Online settings (built by the Settings page)
 SIDEBAR_WIDTH = 224
@@ -38,7 +40,7 @@ SIDEBAR_WIDTH = 224
 # them as tabs under its title. The page ids stay the stack indexes (and show_page()'s argument).
 SECTIONS = [
     ("Play", [("Play", 0)], False),
-    ("Library", [("Photos", 4), ("Designs && vinyls", CATALOG_PAGE_ID), ("Saves", SAVES_PAGE_ID)], False),
+    ("Library", [("Photos", 4), ("Clips", CLIPS_PAGE_ID), ("Designs && vinyls", CATALOG_PAGE_ID), ("Saves", SAVES_PAGE_ID)], False),
     ("Mods", [("Mods", MODS_PAGE_ID), ("Texture packs", TEXTURE_PACKS_PAGE_ID), ("Radio", RADIO_PAGE_ID),
               ("FM4 laps", FM4_LAPS_PAGE_ID)], False),
     ("Online", [("Online", ONLINE_PAGE_ID), ("Servers", SERVERS_PAGE_ID)], False),
@@ -160,6 +162,8 @@ class MainWindow(QMainWindow):
         self.settings = SettingsPage(cfg, self)
         self.about = AboutPage(cfg, self)
         self.gallery = GalleryPage(cfg, self)
+        self.clips = ClipsPage(cfg)
+        self.clips.idle.connect(self._gallery_idle)
         self.controls = ControlsPage(cfg, self)
         self.controls.haptics_changed.connect(self.update_haptics)
         self.controls.settings_requested.connect(self.show_control_settings)
@@ -185,7 +189,7 @@ class MainWindow(QMainWindow):
                        CATALOG_PAGE_ID: self.catalogs, MODS_PAGE_ID: self.mods,
                        TEXTURE_PACKS_PAGE_ID: self.texture_packs, RADIO_PAGE_ID: self.radio,
                        SERVERS_PAGE_ID: self.servers, ONLINE_PAGE_ID: self.online,
-                       FM4_LAPS_PAGE_ID: self.fm4_laps}
+                       FM4_LAPS_PAGE_ID: self.fm4_laps, CLIPS_PAGE_ID: self.clips}
         # In id order, so a page's stack index is its id.
         for page in self._pages.values():
             self.stack.addWidget(page)
@@ -415,6 +419,8 @@ class MainWindow(QMainWindow):
             self.about.refresh()
         elif i == 4:
             self.gallery.refresh()
+        elif i == CLIPS_PAGE_ID:
+            self.clips.refresh()
         elif self._pages[i] is self.saves:
             self.saves.refresh()
         elif self._pages[i] is self.mods:
@@ -546,9 +552,11 @@ class MainWindow(QMainWindow):
                 e.ignore()
                 return
             self.texture_packs.shutdown()
-        if not self.gallery.shutdown():
+        photos_idle = self.gallery.shutdown()
+        clips_idle = self.clips.shutdown()
+        if not (photos_idle and clips_idle):
             self._close_after_gallery = True
-            self.status("Finishing photo tasks before closing…")
+            self.status("Finishing Gallery tasks before closing…")
             e.ignore()
             return
         if self.running():

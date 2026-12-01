@@ -67,7 +67,8 @@ add("creator_camera", "Creator Camera", "Display", "bool", False,
     "In offline Colorado free roam with keyboard/mouse controller emulation off, press numpad divide to detach the camera or resume following the car. Move with I/K, J/L and O/U, "
     "look with the arrow keys, and hold Shift to fly faster. In offline TU4 free roam, "
     "F6 opens the last 30 seconds of the player car. Hold [ or ] to scrub, numpad multiply to play or pause, "
-    "Home to find the last jump, and Alt + arrows to orbit. F6 returns to live driving. Works outside VR cockpit mode.",
+    "Home to find the last jump, and Alt + arrows to orbit. F9 starts or stops a shot for Library > Clips. "
+    "H hides the controls and F6 returns to live driving. Works outside VR cockpit mode.",
     "Camera", platform="windows", restart=True)
 for key, label, stock in CAMERA_FOVS:
     add(key, f"{label} base FOV (vertical degrees)", "Display", "choice", 0,

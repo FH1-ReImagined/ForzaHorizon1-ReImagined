@@ -14,7 +14,7 @@ inline constexpr double kPauseCanvasWidth = 1280;
 inline constexpr double kPauseCanvasHeight = 720;
 
 enum class PauseAction {
-  WorldMap, SettingsPage, ChangeCar, FestivalProgress, PhotoMode, MyProfile,
+  WorldMap, SettingsPage, ChangeCar, FestivalProgress, PhotoMode, InstantReplay, MyProfile,
   Garage, Autoshow, TuneCar, Difficulty, Graphics, Audio, Controls, Hud, Video,
   Friends, Chat, SocialStats, FreeRoam, CreateGame, FriendRequests, ConnectionGuide, SocialRoot,
   SessionPage, InviteFriends, LeaveSession, SessionNext,
@@ -32,6 +32,7 @@ inline constexpr std::array kPauseActions{
     PauseActionBinding{"change_car", PauseAction::ChangeCar},
     PauseActionBinding{"festival_progress", PauseAction::FestivalProgress},
     PauseActionBinding{"photo_mode", PauseAction::PhotoMode},
+    PauseActionBinding{"instant_replay", PauseAction::InstantReplay},
     PauseActionBinding{"my_profile", PauseAction::MyProfile},
     PauseActionBinding{"garage", PauseAction::Garage},
     PauseActionBinding{"autoshow", PauseAction::Autoshow},
@@ -155,6 +156,7 @@ struct PauseCapabilities {
   bool end_free_roam = false;
   bool change_car = false;
   std::array<NativePauseRow,20> native{};
+  bool instant_replay = false;
 };
 
 inline std::string_view PauseEntryPage(const PauseCapabilities& caps) {
@@ -211,6 +213,13 @@ inline std::vector<Page> MakePausePages(const PauseCapabilities& caps = {}, bool
       }},
 
   };
+  if (caps.instant_replay) {
+    auto& home = pages.front().tiles;
+    home[2].bounds = {936, 166, 280, 83};
+    home[3].bounds = {936, 365, 280, 83};
+    home.insert(home.begin() + 3, {"instant_replay", "INSTANT REPLAY",
+        {936, 265, 280, 84}, "instant_replay"});
+  }
   if(social_help)pages[2].tiles={
       {"social_account","CONNECTION",{64,166,560,282},""},
       {"social_help","FORZA LIVE SETUP",{640,166,576,282},""},

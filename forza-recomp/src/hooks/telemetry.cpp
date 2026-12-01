@@ -14,6 +14,9 @@
 #include "../platform/telemetry.h"
 #if defined(_WIN32) && FORZA_TU4
 #include "../platform/creator_replay.h"
+#include "../platform/creator_replay_pad.h"
+#include "../platform/creator_shot.h"
+#include "../platform/hud_overlay.h"
 #include "../platform/pause_car_access.h"
 #include "../kernel/live.h"
 #include "../platform/xr.h"
@@ -41,17 +44,26 @@ extern "C" REX_FUNC(sub_823E40D8) {
   forza::camera::camera_world.store(world, std::memory_order_relaxed);
   const uint32_t substeps = g_substeps.load(std::memory_order_relaxed);
 #if defined(_WIN32) && FORZA_TU4
-  if (forza::replay::CameraEnabled()) {
+  static bool had_replay_world = false;
+  const bool creator_enabled = forza::replay::CameraEnabled();
+  if (creator_enabled || had_replay_world) {
     const auto* state = forza::GuestPtr(base, world);
     uint32_t presence = 0, region = 0;
     const bool known = forza::LiveLocalActivity(presence, region);
     uint32_t scale_bits;
     std::memcpy(&scale_bits, state + 0x28, sizeof(scale_bits));
     const bool forward_time = std::bit_cast<float>(std::byteswap(scale_bits)) > 0;
-    const bool roaming = state[0x0D] && !state[0x0C] && forward_time && !forza::xr::CockpitActive() &&
+    const bool eligible = creator_enabled && state[0x0D] && !forza::xr::CockpitActive() &&
         forza::pause_car_access::Allowed(known, presence, region, forza::NetworkOn(),
                                         forza::LiveCurrentSession().has_value());
-    forza::replay::SetReplayWorld(roaming ? world : 0);
+    const bool roaming = eligible && !state[0x0C] && forward_time;
+    forza::replay::SetReplayWorld(eligible ? world : 0, eligible && !roaming);
+    if (had_replay_world && !eligible) {
+      forza::replay::ReplayController().Capture(false);
+      forza::ReplayHud(false, false, 0, 0, -1);
+      if (forza::creator_shot::Active()) forza::creator_shot::Stop();
+    }
+    had_replay_world = eligible;
     static const bool trace = std::getenv("FORZA_REPLAY_TRACE") != nullptr;
     static bool was_roaming = false;
     static int was_grounded = -1;

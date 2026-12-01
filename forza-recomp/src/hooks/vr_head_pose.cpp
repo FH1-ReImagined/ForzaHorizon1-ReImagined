@@ -77,6 +77,9 @@
 REXCVAR_DECLARE(bool, forza_minimap_camera);
 
 #include "../platform/creator_replay.h"
+#include "../platform/creator_replay_pad.h"
+#include "../platform/creator_shot.h"
+#include "../platform/hud_overlay.h"
 #ifdef _WIN32
 #include <windows.h>
 #include <chrono>
@@ -341,7 +344,7 @@ unsigned ReplayTestKeys() {
   unsigned mask = 0;
   if (path && *path) {
     if (auto* f = std::fopen(path, "r")) {
-      if (std::fscanf(f, "%u", &mask) != 1 || mask > 255) mask = 0;
+      if (std::fscanf(f, "%u", &mask) != 1 || mask > 1023) mask = 0;
       std::fclose(f);
     }
   }
@@ -357,7 +360,7 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
   static thread_local float saved[16];
   static thread_local bool replaying = false, replay_down = false, pause_down = false, seeking = false;
   static thread_local bool orbiting = false;
-  static thread_local bool home_down = false;
+  static thread_local bool home_down = false, shot_down = false, hud_down = false, hud_hidden = false;
   static thread_local float previous_target[3]{};
   if (!Valid(director) || director != FirstViewDirector(base)) return false;
   uint32_t presence = 0, region = 0;
@@ -378,8 +381,8 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
     const unsigned test_keys = ReplayTestKeys();
     auto key = [pid, test_keys](int vk) {
       if (test_keys) {
-        constexpr int keys[] = {VK_F6, VK_MULTIPLY, VK_OEM_4, VK_OEM_6, VK_HOME, VK_MENU, VK_LEFT, VK_RIGHT};
-        for (unsigned i = 0; i < 8; ++i)
+        constexpr int keys[] = {VK_F6, VK_MULTIPLY, VK_OEM_4, VK_OEM_6, VK_HOME, VK_MENU, VK_LEFT, VK_RIGHT, VK_F9, 'H'};
+        for (unsigned i = 0; i < std::size(keys); ++i)
           if (vk == keys[i] && (test_keys & (1u << i))) return true;
       }
       return pid == GetCurrentProcessId() && (GetAsyncKeyState(vk) & 0x8000);
@@ -391,13 +394,32 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
     previous = now;
     if (owner != director) active = false;
     owner = director;
+    auto& controller = forza::replay::ReplayController();
+    const auto pad = replaying ? controller.Poll() : forza::replay::CameraPad{};
     const bool down = key(VK_DIVIDE);
     const bool replay_key = key(VK_F6), pause_key = key(VK_MULTIPLY);
-    const double seek = 5 * std::min(elapsed, 0.5) * (key(VK_OEM_6) - key(VK_OEM_4));
-    const bool pause_pressed = pause_key && !pause_down;
+    const double seek = 5 * std::min(elapsed, 0.5) * (int(key(VK_OEM_6) || (pad.buttons & 0x200)) - int(key(VK_OEM_4) || (pad.buttons & 0x100)));
+    const bool pause_pressed = (pause_key && !pause_down) || (pad.pressed & 0x1000);
     const bool home_key = key(VK_HOME);
-    const auto replay = forza::replay::UpdatePlayback(replay_key && !replay_down,
-        pause_pressed, seek, elapsed, home_key && !home_down);
+    const bool toggle_replay = (replay_key && !replay_down) || (pad.pressed & 0x2000);
+    const auto replay = forza::replay::UpdatePlayback(toggle_replay && !forza::creator_shot::Active(),
+        pause_pressed, seek, elapsed, (home_key && !home_down) || (pad.pressed & 0x4000));
+    controller.Capture(replay.active);
+    const bool shot_key = key(VK_F9);
+    if (!replay.active && replaying) forza::creator_shot::Stop();
+    if (replay.active && ((shot_key && !shot_down) || (pad.pressed & 0x8000))) {
+      if (forza::creator_shot::Active()) forza::creator_shot::Stop();
+      else if (!forza::creator_shot::Start())
+        forza::HudShow("Record shot", "Recorder unavailable or still saving the previous shot.", 3);
+    }
+    shot_down = shot_key;
+    const bool hud_key = key('H');
+    if (!replaying) hud_hidden = false;
+    if (replay.active && ((hud_key && !hud_down) || (pad.pressed & 0x0080))) hud_hidden = !hud_hidden;
+    hud_down = hud_key;
+    if (replay.active || replaying)
+      forza::ReplayHud(replay.active && !hud_hidden, replay.paused, replay.age,
+                       replay.duration, replay.jump_age, forza::creator_shot::Active());
     home_down = home_key;
     if (replay.at_jump)
       REXLOG_INFO("Creator replay: paused at airborne apex ({:.2f}, {:.2f}, {:.2f}) {:.2f}s back",
@@ -434,12 +456,12 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
       const float move = float(dt) * (key(VK_SHIFT) ? 15.f : 3.f);
       const float turn = float(dt) * 35.f;
       HeadPose step{};
-      step.x = move * (key('L') - key('J'));
-      step.z = move * (key('I') - key('K'));
+      step.x = move * (key('L') - key('J') + pad.sticks[0]);
+      step.z = move * (key('I') - key('K') + pad.sticks[1]);
       step.y = move * (key('O') - key('U'));
-      step.yaw = turn * (key(VK_LEFT) - key(VK_RIGHT));
-      step.pitch = turn * (key(VK_UP) - key(VK_DOWN));
-      const bool orbit = replay.active && key(VK_MENU) && (step.yaw || step.pitch);
+      step.yaw = turn * (key(VK_LEFT) - key(VK_RIGHT) - pad.sticks[2]);
+      step.pitch = turn * (key(VK_UP) - key(VK_DOWN) + pad.sticks[3]);
+      const bool orbit = replay.active && (key(VK_MENU) || pad.sticks[2] || pad.sticks[3]) && (step.yaw || step.pitch);
       if (orbit) {
         constexpr float radians = 0.01745329252f;
         forza::replay::Orbit(saved, target, step.yaw * radians, step.pitch * radians);

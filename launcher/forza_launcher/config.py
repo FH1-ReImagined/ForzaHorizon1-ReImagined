@@ -31,6 +31,7 @@ def _default():
         # FM4 circuits (#648, fm4tracks.py, experimental): the one Play starts on ("": FH1's Colorado).
         "fm4_tracks": {"selected": ""},
         "custom_radio": {"version": 1, "ffmpeg": "", "level": True, "stations": {}},
+        "clip_ffmpeg": "",  # Encoder picked when exporting a recorded shot from the Gallery.
         "check_updates": True,    # one background check per packaged launcher session
         "game_package": "",       # the Games on Demand package (file)
         "tu_package": "",         # the player's title update package (TU4)

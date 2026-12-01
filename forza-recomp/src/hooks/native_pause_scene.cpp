@@ -1,3 +1,4 @@
+#include "../platform/creator_replay.h"
 // FH1 TU4 pause composition: original native donor widgets, repository-owned
 // page geometry and controller. No second game's assets or translated code.
 // tu_address_map: TU4 addresses
@@ -179,6 +180,7 @@ menu::PauseCapabilities Capabilities(Native& ui) {
     if (const auto row = fh1_pause_actions::FindRow(ui.base,state.screen,action))
       caps.native[action] = {true,row->enabled,NativeRowLabel(ui,row->text)};
   }
+  caps.instant_replay = caps.photo_mode && replay::CameraEnabled() && replay::CanOpenFromPause();
   return caps;
 }
 void Depth(Native& ui, const Donor& d, uint32_t node, float value) {
@@ -330,6 +332,7 @@ std::string Description(std::string_view id, bool enabled) {
   if (id == "garage") return "Fast travel for car upgrades";
   if (id == "autoshow") return "Fast travel to buy cars";
   if (id == "settings") return "Audio, graphics, controls and difficulty";
+  if (id == "instant_replay") return "Rewind your drive";
   if (id == "photo_mode") return forza::online_photo::Active() ?
       "Online photo: one frame,\nthe session keeps running" : "Capture your Horizon";
   if (id == "car_tuning") return "Adjust your current car setup";
@@ -938,6 +941,14 @@ void Activate(Native& ui, const std::string& id) {
   if ((*action == menu::PauseAction::FreeRoam && !caps.free_roam) ||
       (*action == menu::PauseAction::CreateGame && !caps.create_game)) return;
   if(*action==menu::PauseAction::LeaveSession&&!caps.leave_session)return;
+  if (*action == menu::PauseAction::InstantReplay) {
+    if (caps.instant_replay && replay::UpdatePlayback(true, false, 0, 0).active) {
+      Resume(ui);
+      if (state.screen) replay::UpdatePlayback(true, false, 0, 0);
+      else REXLOG_INFO("Creator replay: opened from native pause");
+    }
+    return;
+  }
   if (*action == menu::PauseAction::TuneCar && !caps.car_tuning) return;
   if (*action == menu::PauseAction::ChangeCar && !caps.change_car) return;
   if ((*action == menu::PauseAction::WorldMap || *action == menu::PauseAction::ChangeCar ||

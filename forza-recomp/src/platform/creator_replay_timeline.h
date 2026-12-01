@@ -49,6 +49,8 @@ class Timeline {
     return true;
   }
 
+  bool CanBegin() const { return size_ >= 2 && !Active(); }
+
   bool Begin() {
     if (Active() || size_ < 2) return false;
     for (std::size_t i = 0; i < size_; ++i) clip_[i] = Live(i);

@@ -184,6 +184,82 @@ class HudDialog final : public rex::ui::ImGuiDialog {
   std::atomic<bool> registered_{false};
 };
 
+class ReplayDialog final : public rex::ui::ImGuiDialog {
+ public:
+  ReplayDialog(rex::ui::ImGuiDrawer* drawer, rex::ui::WindowedAppContext& context)
+      : ImGuiDialog(drawer), drawer_(drawer), context_(context) { drawer_->RemoveDialog(this); }
+
+  void Update(bool visible, bool paused, double age, double duration, double jump_age, bool recording) {
+    {
+      std::lock_guard lock(mutex_);
+      view_ = {paused, age, duration, jump_age, recording};
+    }
+    if (visible_.exchange(visible) == visible) return;
+    context_.CallInUIThread([this, visible] {
+      if (visible) AddPassiveDialog(drawer_, this);
+      else drawer_->RemoveDialog(this);
+    });
+  }
+
+ protected:
+  void OnDraw(ImGuiIO& io) override {
+    if (!visible_) return;
+    View v;
+    { std::lock_guard lock(mutex_); v = view_; }
+    const float scale = std::clamp(io.DisplaySize.y / 720.f, .7f, 2.f);
+    const float width = std::min((v.recording ? 240.f : 620.f) * scale, io.DisplaySize.x * .94f);
+    ImGui::SetNextWindowPos({io.DisplaySize.x * .5f, io.DisplaySize.y * .96f},
+                            ImGuiCond_Always, {.5f, 1.f});
+    ImGui::SetNextWindowSize({width, 0}, ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(.90f);
+    const auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing;
+    if (ImGui::Begin("##creator_replay", nullptr, flags)) {
+      ImGui::SetWindowFontScale(scale * 1.16f);
+      if (v.recording) {
+        ImGui::TextColored({1.f, .25f, .45f, 1.f}, "REC");
+        ImGui::SameLine();
+        ImGui::TextUnformatted("Y / F9  Stop shot");
+        ImGui::End();
+        return;
+      }
+      ImGui::TextColored({1.f, .25f, .45f, 1.f}, "INSTANT REPLAY");
+      ImGui::SameLine();
+      ImGui::Text("%s    %.1f s back / %.1f s", v.paused ? "Paused" : "Playing", v.age, v.duration);
+      const auto origin = ImGui::GetCursorScreenPos();
+      const float bar = ImGui::GetContentRegionAvail().x;
+      const auto fraction = [&](double age) {
+        return v.duration > 0 ? float(std::clamp(1. - age / v.duration, 0., 1.)) : 0.f;
+      };
+      ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(.96f, .08f, .32f, 1.f));
+      ImGui::ProgressBar(fraction(v.age), {bar, 9.f * scale}, "");
+      ImGui::PopStyleColor();
+      if (v.jump_age >= 0) {
+        const float x = origin.x + fraction(v.jump_age) * bar;
+        ImGui::GetWindowDrawList()->AddLine({x, origin.y}, {x, origin.y + 9 * scale},
+                                             IM_COL32(255, 226, 102, 255), 2 * scale);
+      }
+      ImGui::TextWrapped("A / Numpad *  %s     LB RB / [ ]  Scrub     B / F6  Exit",
+                         v.paused ? "Play" : "Pause");
+      if (v.jump_age >= 0) ImGui::TextUnformatted("X / Home  Last jump");
+      else ImGui::TextDisabled("No jump recorded");
+      ImGui::SameLine();
+      ImGui::TextUnformatted("     Y / F9  Record shot");
+      ImGui::TextWrapped("Left stick / I J K L  Move     Right stick / Alt + arrows  Orbit");
+      ImGui::TextDisabled("U / O  Height     R3 / H  Hide controls");
+    }
+    ImGui::End();
+  }
+ private:
+  struct View { bool paused; double age, duration, jump_age; bool recording; };
+  rex::ui::ImGuiDrawer* drawer_;
+  rex::ui::WindowedAppContext& context_;
+  std::mutex mutex_;
+  View view_{};
+  std::atomic<bool> visible_{false};
+};
+ReplayDialog* replay_dialog = nullptr;
+
 class PerformanceDialog final : public rex::ui::ImGuiDialog {
  public:
   PerformanceDialog(rex::ui::ImGuiDrawer* drawer, rex::ui::WindowedAppContext& context)
@@ -453,11 +529,16 @@ void ConfigurePerformanceFont(ImFontAtlas* atlas) {
 void InstallHud(rex::ui::ImGuiDrawer* drawer, rex::ui::WindowedAppContext& app_context,
                 rex::ui::Window* window) {
   if (!drawer || hud) return;
+  replay_dialog = new ReplayDialog(drawer, app_context);
   hud = new HudDialog(drawer, app_context, window);
   performance = new PerformanceDialog(drawer, app_context);
   performance->Update();
   benchmark_dialog=new BenchmarkDialog(drawer,app_context);
   benchmark_dialog->Update();
+}
+
+void ReplayHud(bool visible, bool paused, double age, double duration, double jump_age, bool recording) {
+  if (replay_dialog) replay_dialog->Update(visible, paused, age, duration, jump_age, recording);
 }
 
 void HudShow(const std::string& title, const std::string& body, double seconds, bool log) {

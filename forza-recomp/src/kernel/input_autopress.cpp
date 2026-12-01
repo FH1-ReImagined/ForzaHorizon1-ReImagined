@@ -1,3 +1,4 @@
+#include "../platform/creator_replay_pad.h"
 // forza - controller routing (every pad drives player 1) and scripted input for tests.
 //
 // Routing: the runtime signs in one profile, on user 0, and gives each SDL pad its own
@@ -457,22 +458,16 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
       std::fflush(record_file);
     }
   }
-  if (user == 0 && connected) {  // the dev autopilot (src/debug/autopilot.cpp)
-    int16_t steer;
-    uint8_t lt, rt;
-    uint16_t shift = 0;
-    if (forza::autopilot::Drive(base, steer, lt, rt, shift)) {
-      state.sticks[0] = steer;
-      state.triggers[0] = lt;
-      state.triggers[1] = rt;
-      state.buttons |= shift;
-    }
-  }
+  const bool driving_pad_connected = connected;
   if (user == 0 && forza::benchmark::WantsPad()) connected = true;
   const bool auto_pause = user == 0 && forza::auto_pause::Poll(
       base, state.buttons, PadPerUser() ? 1u : 15u);
   if (auto_pause) connected = true;
   if (!connected) {
+    if (user == 0) {
+      PadState disconnected;
+      forza::replay::ReplayController().Route(disconnected.buttons, disconnected.sticks);
+    }
     if (user == 0) forza::telemetry::Input(false, 0, 0, 0, 0);
     ctx.r3.u64 = kErrorDeviceNotConnected;
     return;
@@ -502,6 +497,22 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
       const auto buttons = forza::benchmark::Pad(state.buttons, capture);
       if (capture) state = PadState{};
       state.buttons = buttons;
+    }
+    if (!block_all && !forza::benchmark::WantsPad()) {
+      forza::replay::ReplayController().Route(state.buttons, state.sticks);
+      // Autopilot steering and gear shifts belong to the live car. Replay also
+      // uses these sticks and buttons, so route operator input first.
+      if (driving_pad_connected) {
+        int16_t steer;
+        uint8_t lt, rt;
+        uint16_t shift = 0;
+        if (forza::autopilot::Drive(base, steer, lt, rt, shift)) {
+          state.sticks[0] = steer;
+          state.triggers[0] = lt;
+          state.triggers[1] = rt;
+          state.buttons |= shift;
+        }
+      }
     }
     if (auto_pause) {
       if (!block_all && !forza::benchmark::WantsPad()) {

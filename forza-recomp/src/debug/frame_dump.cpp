@@ -37,6 +37,7 @@
 #include "../hooks/frame_time.h"
 #include "../platform/ultrawide.h"
 #include "../platform/xr.h"
+#include "../platform/creator_shot.h"
 
 #include <rex/logging.h>
 #include <rex/runtime.h>
@@ -367,6 +368,7 @@ extern "C" REX_FUNC(__imp__VdSwap) {
     }
   }
   if (sdk) sdk(ctx, base);
+  forza::creator_shot::OnSwap();
   // VR cockpit: the swap packet carries the tag of the head pose this frame was drawn with.
   forza::xr::TagSwap(base, packet_addr);
 }
