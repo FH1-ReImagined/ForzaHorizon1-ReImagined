@@ -653,7 +653,7 @@ add("live_room", "Room", "Online", "str", "",
 add("live_accept_invites", "Show game invites", "Online", "bool", True,
     "Another player's invite asks you: hold Back + A (or Enter) to join. Off ignores them.",
     "Forza Live")
-add("live_friends_key", "Friends screen key", "Online", "str", "numpad /",
+add("live_friends_key", "Friends screen key", "Online", "str", "F8",
     "Opens the friends screen (a controller: hold the left stick press, unless the "
     "controller shortcut below is off).", "Forza Live")
 add("live_friends_pad_shortcut", "Controller friends shortcut", "Online", "bool", True,

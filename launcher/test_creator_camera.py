@@ -9,6 +9,11 @@ from forza_launcher import config, schema
 
 
 class CreatorCameraTest(unittest.TestCase):
+    def test_friends_shortcut_keeps_its_game_default(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cfg = config.Config(Path(folder) / "launcher.json")
+            self.assertEqual(cfg.settings["live_friends_key"], "F8")
+
     def test_camera_checkbox_round_trip(self):
         setting = schema.BY_KEY["creator_camera"]
         self.assertEqual((setting.group, setting.section, setting.kind), ("Display", "Camera", "bool"))
