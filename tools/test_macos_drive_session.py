@@ -1,3 +1,4 @@
+import json
 import os
 import plistlib
 import sys
@@ -8,6 +9,17 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from macos_drive_session import Config, DriveSessionError, drive_session, macos_game, parse_toml, saves
+
+
+class DriveProtocolTest(unittest.TestCase):
+    def test_missing_v4_reports_dependency_before_opening_session(self):
+        import macos_drive_test as runner
+        with tempfile.TemporaryDirectory() as tmp, patch.object(runner.telemetry, "SIZES", {}, create=True), \
+                patch.object(runner, "drive_session") as session:
+            output = Path(tmp)
+            self.assertFalse(runner.run_once(output, 10, None))
+            session.assert_not_called()
+            self.assertIn("FH1T v4", json.loads((output / "result.json").read_text())["failures"][0])
 
 
 @unittest.skipUnless(sys.platform == "darwin", "APFS clonefile and the signed launcher game need macOS")

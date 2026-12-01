@@ -207,6 +207,10 @@ with a 21.3 ms P99. One queued frame delivered 53.7 FPS with a 25.3 ms P99. For 
 
 ### Unattended steering and braking test
 
+The launcher decoder and installed game must both support FH1T v4. The steering
+diagnostics are in [PR #1005](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/pull/1005).
+Build the game from a checkout containing those changes and the Mac launcher port.
+
 With the launcher-built game closed and a native career save selected, run this from
 the checkout on your Mac. The game opens its own window and advances through the title screens.
 

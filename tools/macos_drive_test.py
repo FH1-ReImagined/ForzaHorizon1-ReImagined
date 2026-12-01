@@ -18,7 +18,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "launcher"))
-from forza_launcher.haptics.telemetry import Decoder
+from forza_launcher.haptics import telemetry
 from macos_drive_metrics import road_frame_cost, score_drive
 from macos_drive_session import DriveSessionError, drive_session
 from macos_drawable_metrics import road_drawables
@@ -45,7 +45,7 @@ class Driver:
     def __init__(self, child, receiver, token, output, stack):
         self.child = child
         self.receiver = receiver
-        self.decoder = Decoder(token)
+        self.decoder = telemetry.Decoder(token)
         self.output = output
         self.stack = stack
         self.origin = time.monotonic()
@@ -246,6 +246,9 @@ def stop_game(child):
 def run_once(output, seconds, max_frame_ms, *, target_fps=None, drawable_probe=None):
     result = {"passed": False}
     try:
+        if 4 not in getattr(telemetry, "SIZES", {}):
+            raise DriveError("this checkout needs FH1T v4 steering diagnostics (#1005); "
+                             "update the checkout and rebuild the Mac game before running the drive")
         with drive_session(output) as session, ExitStack() as stack:
             for name in ("gamepad.fifo", "markers.fifo"):
                 path = output / name
