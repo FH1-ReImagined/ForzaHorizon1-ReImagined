@@ -458,6 +458,17 @@ def path_row(placeholder, on_file=None, on_dir=None, file_title="Choose a file")
     return row, edit, btns
 
 
+def portable_folder_text(cfg) -> str:
+    """Setup's and Settings' line for a data folder of its own (paths.portable_root): where it is, what set
+    it, and how to use another one (the folder picker is not offered then)."""
+    how = {paths.SOURCE_ARG: "set with --data when the launcher starts",
+           paths.SOURCE_ENV: "set by the program that starts this launcher (RECOMPLAUNCHER_DATA)",
+           paths.SOURCE_FILE: f"{paths.PORTABLE_FILE} is next to the launcher",
+           paths.SOURCE_DIR: f"a {paths.PORTABLE_DIR} folder is next to the launcher"}.get(paths.portable_source(), "")
+    return (f"This copy keeps everything in its own data folder ({how}): settings, game files, downloads, build "
+            f"and saves. Allow at least 15 GB of free space. To use another folder, {datafolder.own_folder_fix()}.")
+
+
 class SetupPage(QWidget):
     changed = Signal()   # something finished: pages should refresh
 
@@ -501,7 +512,9 @@ class SetupPage(QWidget):
         t0.setObjectName("cardTitle")
         l0.addWidget(t0)
         folder_help = "Your game files, downloads, build and saves live here. Allow at least 15 GB of free space."
-        if sys.platform == "win32":
+        if cfg.portable():
+            folder_help = portable_folder_text(cfg)
+        elif sys.platform == "win32":
             folder_help += " Choose a folder outside Documents, Desktop and OneDrive to avoid sync and permission problems."
         l0.addWidget(label(folder_help, "help"))
         frow = QHBoxLayout()
@@ -511,6 +524,7 @@ class SetupPage(QWidget):
         frow.addWidget(self.folder, 1)
         self.change_btn = QPushButton("Change folder")
         self.change_btn.clicked.connect(lambda: self.change_folder())
+        self.change_btn.setVisible(not cfg.portable())   # a data folder of its own is set where this copy starts
         frow.addWidget(self.change_btn)
         ob = QPushButton("Open")
         ob.clicked.connect(lambda: open_folder(self.cfg.data_home()))
@@ -571,6 +585,10 @@ class SetupPage(QWidget):
                            "The folder with your DLC: packages (4D5309C9/00000002), .zip archives of them, or a Xenia content folder (or its "
                            "00000002 folder). They are installed for the game to find; you can add more later. "
                            "Without DLC the extra cars and events are missing.")
+        if cfg.portable():
+            self.c2.lay.addWidget(label("Keep your own game copy and DLC files: the copies kept in this copy's data "
+                                        f"folder ({cfg.data_home()}) are deleted with it, for example when the game "
+                                        "is removed from the program that installed it.", "help"))
         row, self.dlc, _ = path_row("Folder of DLC", None, self._pick_dlc)
         self.dlc.setText(cfg["dlc_dir"])
         self.dlc.editingFinished.connect(self._dlc_changed)
@@ -727,7 +745,7 @@ class SetupPage(QWidget):
         cfg = self.cfg
         home = cfg.data_home()
         self.folder.setText(str(home))
-        self.change_btn.setEnabled(not self.busy())
+        self.change_btn.setEnabled(not self.busy() and not cfg.portable())
         notes = []
         if cfg.advanced.get("blocked_root") == str(home):
             notes.append((True, "The last build could not use this folder (access denied). "
@@ -947,7 +965,7 @@ class SetupPage(QWidget):
     def change_folder(self, preset=None):
         """Choose the folder the game is built in (Discussion #31). Checks it (writable, space, OneDrive),
         offers to copy the saves and files of the current folder, then switches. Nothing is deleted."""
-        if self.busy():
+        if self.busy() or self.cfg.portable():
             return
         cfg = self.cfg
         cur = cfg.data_home()
@@ -1030,6 +1048,8 @@ class SetupPage(QWidget):
         """Once, at start (Windows): the v0.1.x folder Documents\\forza is still in use and looks risky
         (OneDrive, not writable, or the last build was denied access): offer the new default."""
         cfg = self.cfg
+        if cfg.portable():   # a data folder of its own: not Documents\forza, and not moved from here
+            return
         cur = cfg.data_home()
         if self.busy() or cfg.advanced.get("data_root") or cfg.advanced.get("data_root_asked") \
                 or not datafolder.is_legacy_default(cur):

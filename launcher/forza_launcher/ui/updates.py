@@ -112,8 +112,20 @@ class UpdateCard(QWidget):
     def busy(self):
         return self.task is not None
 
+    def data_in_launcher_folder(self):
+        """This copy keeps its data in a folder inside the launcher's own (portable.txt or recompdata next to
+        it): an update in place would replace that folder, so the new release is unpacked over it by hand."""
+        root = paths.portable_root()
+        if root is None:
+            return False
+        try:
+            return Path(root).resolve().is_relative_to(Path(paths.app_dir()).resolve())
+        except OSError:
+            return True
+
     def automatic_install_supported(self):
-        return sys.platform.startswith("linux") and paths.FROZEN and not paths.IN_FLATPAK
+        return (sys.platform.startswith("linux") and paths.FROZEN and not paths.IN_FLATPAK
+                and not self.data_in_launcher_folder())
 
     def cancel_task(self):
         if self.task:
@@ -226,7 +238,9 @@ class UpdateCard(QWidget):
                             "Install and restart" if self.automatic_install_supported() else "Open download")
         self.message.setText("Download verified. " + ("Open the installer to update the launcher."
                              if sys.platform == "win32" else "Ready to install and restart."
-                             if self.automatic_install_supported() else "Open the downloaded package to install it."))
+                             if self.automatic_install_supported() else "Open the downloaded package to install it.")
+                             + (f" Unpack it over this launcher's folder; the {paths.PORTABLE_DIR} folder with your "
+                                "data stays." if sys.platform != "win32" and self.data_in_launcher_folder() else ""))
 
     def _enable_other_pages(self, enabled):
         for page in (self.window.play, self.window.setup, self.window.settings):

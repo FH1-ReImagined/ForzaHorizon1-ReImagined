@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     from PySide6.QtCore import QCoreApplication, QEvent, QTimer
-    from PySide6.QtWidgets import QApplication, QMessageBox
+    from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
 except ImportError:
     QApplication = None
 
@@ -330,6 +330,77 @@ class LauncherUITests(unittest.TestCase):
         self.assertEqual(page.pkg.text(), "my disc.iso")
         self.assertEqual(page.dlc.text(), "my dlc")
         self.window.set_busy(False)
+
+
+
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
+class PortableFolderUITests(unittest.TestCase):
+    """A data folder of its own: no folder picker, no move offer, and the DLC card's warning."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_picker_and_move_offer_are_not_offered(self):
+        from forza_launcher.config import Config
+        from forza_launcher import build_env, paths
+        from forza_launcher.ui.window import MainWindow
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "recompdata"
+            cfg = Config(root / "config" / "launcher.json", root=root)
+            cfg.loaded = True
+            cfg.gpu.update(checked=True, vendor="nvidia")
+            cfg.d["check_updates"] = False
+            patches = [patch("forza_launcher.paths.config_dir", return_value=root / "config"),
+                       patch("forza_launcher.paths.portable_root", return_value=root),
+                       patch("forza_launcher.paths.portable_source", return_value=paths.SOURCE_FILE),
+                       patch("forza_launcher.game.find_game", return_value=(None, [])),
+                       patch("forza_launcher.build_env._detect_tools", return_value=build_env.Tools())]
+            for p in patches:
+                p.start()
+            try:
+                window = MainWindow(cfg)
+                setup = window.setup
+                self.assertTrue(setup.change_btn.isHidden())
+                self.assertEqual(setup.folder.text(), str(root))
+                with patch("forza_launcher.ui.pages.QFileDialog.getExistingDirectory") as picked:
+                    setup.change_folder()
+                    setup.offer_move()
+                picked.assert_not_called()
+                self.assertEqual(cfg.advanced["data_root"], "")
+                texts = " ".join(w.text() for w in setup.findChildren(QLabel))
+                self.assertIn("portable.txt is next to the launcher", texts)
+                self.assertIn("Keep your own game copy and DLC files", texts)
+                window.close()
+                window.deleteLater()
+                self.app.processEvents()
+                QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+            finally:
+                for p in reversed(patches):
+                    p.stop()
+
+    def test_carry_over_runs_once_and_names_the_folder(self):
+        from forza_launcher import datafolder
+        from forza_launcher.ui import window
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            usual, root = t / "usual", t / "recompdata"
+            save = usual / "B13EBABEBABEBABE" / "4D5309C9" / "00000001" / "ForzaProfile" / "ForzaProfile"
+            save.parent.mkdir(parents=True)
+            save.write_bytes(b"save")
+            with patch("forza_launcher.paths.portable_root", return_value=None):
+                self.assertEqual(window.carry_over(self.app), "")              # the usual folders: nothing
+            with patch("forza_launcher.paths.portable_root", return_value=root), \
+                    patch("forza_launcher.paths.config_dir", return_value=root / "config"), \
+                    patch("forza_launcher.paths.standard_config_dir", return_value=t / "config"), \
+                    patch("forza_launcher.paths.standard_data_home", return_value=usual), \
+                    patch.object(datafolder, "IS_WINDOWS", False):
+                text = window.carry_over(self.app)
+                self.assertIn(f"Your saves were copied from {usual}", text)
+                self.assertEqual((root / "B13EBABEBABEBABE" / "4D5309C9" / "00000001" / "ForzaProfile"
+                                  / "ForzaProfile").read_bytes(), b"save")
+                self.assertTrue(save.is_file())
+                self.assertEqual(window.carry_over(self.app), "")              # once
 
 
 if __name__ == "__main__":
