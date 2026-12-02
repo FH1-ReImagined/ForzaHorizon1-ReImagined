@@ -330,6 +330,10 @@ class LaunchPlan:
     fm4_track: str = ""  # the FM4 circuit this start drives on (#648), "" for Colorado
 
     def command_line(self) -> str:
+        # Display only (the preview and `print-command`): the launcher starts self.argv as a list.
+        # cmd and PowerShell do not read POSIX single quotes (#1015).
+        if paths.IS_WINDOWS:
+            return subprocess.list2cmdline([str(a) for a in self.argv])
         return " ".join(shlex.quote(a) for a in self.argv)
 
 
