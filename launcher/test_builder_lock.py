@@ -1,4 +1,5 @@
 """One build at a time per data folder: an operating-system lock on build.lock (#1012)."""
+import errno
 import os
 import subprocess
 import sys
@@ -82,13 +83,14 @@ class LockTests(unittest.TestCase):
         self.assertEqual(calls, [(2, 1), (0, 1)])
 
     def test_windows_path_busy_and_released_after_an_exception(self):
-        def refuse(fd, mode, n):
-            raise OSError(36, "locked")
-        fake = types.SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0, locking=refuse)
-        with mock.patch.object(builder, "IS_WIN", True), mock.patch.dict(sys.modules, {"msvcrt": fake}):
-            with self.assertRaises(builder.BuildBusy):
-                with builder.build_lock(self.root):
-                    pass
+        for number in (errno.EACCES, errno.EDEADLK):
+            def refuse(fd, mode, n, number=number):
+                raise OSError(number, "locked")
+            fake = types.SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0, locking=refuse)
+            with mock.patch.object(builder, "IS_WIN", True), mock.patch.dict(sys.modules, {"msvcrt": fake}):
+                with self.assertRaises(builder.BuildBusy):
+                    with builder.build_lock(self.root):
+                        pass
         calls = []
         fake = types.SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0, locking=lambda fd, mode, n: calls.append(mode))
         with mock.patch.object(builder, "IS_WIN", True), mock.patch.dict(sys.modules, {"msvcrt": fake}):
@@ -104,6 +106,68 @@ class LockTests(unittest.TestCase):
             with builder.build_lock(self.root):
                 self.assertEqual(calls, [6])
         self.assertEqual(calls, [6, 8])
+
+    def test_flock_errors_that_are_not_busy_run_the_build_without_the_lock(self):
+        for number in (errno.ENOLCK, errno.EINVAL, errno.ENOTSUP):
+            def fail(fd, op, number=number):
+                raise OSError(number, os.strerror(number))
+            fake = types.SimpleNamespace(LOCK_EX=2, LOCK_NB=4, LOCK_UN=8, flock=fail)
+            lines, ran = [], []
+            with mock.patch.object(builder, "IS_WIN", False), mock.patch.dict(sys.modules, {"fcntl": fake}), \
+                    mock.patch.object(builder.paths, "log_error") as log_error:
+                with builder.build_lock(self.root, lines.append):
+                    ran.append(1)
+            self.assertEqual(ran, [1])
+            self.assertIn(os.strerror(number), lines[0])
+            self.assertIn("without the lock", lines[0])
+            log_error.assert_called_once()
+
+    def test_flock_busy_errnos_give_build_busy(self):
+        for number in (errno.EWOULDBLOCK, errno.EAGAIN):
+            def fail(fd, op, number=number):
+                raise OSError(number, "busy")
+            fake = types.SimpleNamespace(LOCK_EX=2, LOCK_NB=4, LOCK_UN=8, flock=fail)
+            with mock.patch.object(builder, "IS_WIN", False), mock.patch.dict(sys.modules, {"fcntl": fake}):
+                with self.assertRaises(builder.BuildBusy):
+                    with builder.build_lock(self.root):
+                        pass
+
+    def test_msvcrt_errors_that_are_not_busy_run_the_build_without_the_lock(self):
+        for number in (errno.ENOLCK, errno.EINVAL, errno.ENOTSUP):
+            def fail(fd, mode, n, number=number):
+                raise OSError(number, os.strerror(number))
+            fake = types.SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0, locking=fail)
+            lines, ran = [], []
+            with mock.patch.object(builder, "IS_WIN", True), mock.patch.dict(sys.modules, {"msvcrt": fake}), \
+                    mock.patch.object(builder.paths, "log_error"):
+                with builder.build_lock(self.root, lines.append):
+                    ran.append(1)
+            self.assertEqual(ran, [1])
+            self.assertIn("without the lock", lines[0])
+
+    def test_run_build_logs_the_lock_problem_to_the_reporter(self):
+        fake = types.SimpleNamespace(LOCK_EX=2, LOCK_NB=4, LOCK_UN=8,
+                                     flock=mock.Mock(side_effect=OSError(errno.ENOLCK, "No locks available")))
+        lines = []
+
+        class Rep(Quiet):
+            def log(self, text):
+                lines.append(text)
+        with mock.patch.object(builder, "IS_WIN", False), mock.patch.dict(sys.modules, {"fcntl": fake}), \
+                mock.patch.object(builder.paths, "log_error"), \
+                mock.patch.object(builder, "_run_build", return_value=self.root) as inner:
+            builder.run_build(builder.Options(self.root, 1), Rep(), self.root / "game")
+        inner.assert_called_once()
+        self.assertTrue(any("No locks available" in l for l in lines))
+
+    def test_moving_the_data_folder_does_not_copy_the_lock_file(self):
+        from forza_launcher import datafolder
+        self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / "build.lock").write_bytes(b"")
+        (self.root / "forza.log").write_text("x")
+        names = [rel for _, rel in datafolder.user_data_files(self.root)]
+        self.assertIn("forza.log", names)
+        self.assertNotIn("build.lock", names)
 
     def test_the_lock_file_is_in_the_data_folder(self):
         with builder.build_lock(self.root):
@@ -145,16 +209,22 @@ class WindowMessageTests(unittest.TestCase):
             done = []
             task.done.connect(lambda ok, msg: done.append((ok, msg)))
             with mock.patch.object(builder, "run_build", side_effect=builder.BuildBusy(
-                    f"Another build of the game is running in {root}. Wait for it to finish, then try again.")):
+                    f"Another build of the game is running in {root}. Wait for it to finish, then start the build again.")):
                 task.run()
         ok, msg = done[0]
         self.assertFalse(ok)
         self.assertIn("Another build of the game is running in", msg)
-        self.assertIn("Wait for the other build to finish", msg)
+        self.assertIn("Wait for it to finish, then start the build again.", msg)
+        self.assertEqual(msg.count("then start the build again"), 1)
+        self.assertNotIn("Next:", msg)
         self.assertNotIn("Traceback", msg)
+        self.assertTrue(task.busy)
 
-    def test_next_step_for_a_busy_build(self):
-        self.assertIn("press Build again", errors.next_step(builder.BuildBusy("x"), "build"))
+    def test_the_button_never_adds_a_second_instruction_for_a_busy_build(self):
+        import inspect
+        from forza_launcher.ui import pages
+        src = inspect.getsource(pages)
+        self.assertIn("and not blocked and not busy:", src)
 
 
 if __name__ == "__main__":

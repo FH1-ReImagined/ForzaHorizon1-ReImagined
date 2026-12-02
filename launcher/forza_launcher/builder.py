@@ -11,6 +11,7 @@ Layout under the data root (default ~/.local/share/forza, %LOCALAPPDATA%\\ForzaR
 """
 import contextlib
 import dataclasses
+import errno
 import hashlib
 import json
 import os
@@ -1205,40 +1206,48 @@ BUILD_LOCK = "build.lock"
 
 
 @contextlib.contextmanager
-def build_lock(root: Path):
+def build_lock(root: Path, log=None):
     """One build at a time per data folder: an operating-system lock on ROOT/build.lock, held for the whole
     build and given back on every way out (the system also frees it when the process is killed, so no lock
     is ever left behind). Windows locks the first byte with msvcrt, elsewhere flock; a second builder gets
-    BuildBusy at once instead of waiting."""
+    BuildBusy at once instead of waiting. Only the "someone else holds it" errors mean busy (flock:
+    EWOULDBLOCK/EAGAIN; msvcrt: EACCES/EDEADLOCK). Any other error (a share without lock support: ENOLCK,
+    EINVAL, ENOTSUP) is logged with its real text and the build runs without the lock, as builds did before."""
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
-    busy = BuildBusy(f"Another build of the game is running in {root}. Wait for it to finish, then try again.")
+    busy = BuildBusy(f"Another build of the game is running in {root}. "
+                     "Wait for it to finish, then start the build again.")
     f = open(root / BUILD_LOCK, "a+b")
     try:
-        if IS_WIN:
-            import msvcrt
-            f.seek(0)
-            try:
+        held = False
+        try:
+            if IS_WIN:
+                import msvcrt
+                f.seek(0)
                 msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-            except OSError:
-                raise busy from None
-        else:
-            import fcntl
-            try:
+            else:
+                import fcntl
                 fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
+            held = True
+        except OSError as e:
+            if e.errno in ((errno.EACCES, errno.EDEADLK) if IS_WIN else (errno.EWOULDBLOCK, errno.EAGAIN)):
                 raise busy from None
+            text = f"build lock: {root / BUILD_LOCK} cannot be locked ({e}); building without the lock"
+            paths.log_error(text, e)
+            if log is not None:
+                log(text)
         try:
             yield
         finally:
-            try:   # closing the file frees it as well; this is for the platforms that are slow to
-                if IS_WIN:
-                    f.seek(0)
-                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-            except OSError:
-                pass
+            if held:
+                try:   # closing the file frees it as well; this is for the platforms that are slow to
+                    if IS_WIN:
+                        f.seek(0)
+                        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
     finally:
         f.close()
 
@@ -1256,7 +1265,7 @@ def run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
         if lvl == "warn":
             rep.log("Warning: " + text)
     try:
-        with build_lock(opts.root):
+        with build_lock(opts.root, rep.log):
             # A folder CMake cannot build under (#691) is built through a link to it; messages that name
             # the folder (CURRENT_ROOT) keep its own path.
             root = build_root(opts.root, rep)

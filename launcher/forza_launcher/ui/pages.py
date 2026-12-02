@@ -1267,13 +1267,14 @@ class SetupPage(QWidget):
         failed = not ok and message != "Cancelled."
         warn = ok and bool(getattr(self.task, "warning", False))
         blocked = bool(getattr(self.task, "blocked", False))
+        busy = bool(getattr(self.task, "busy", False))
         if blocked:
             self.cfg.advanced["blocked_root"] = str(self.cfg.data_home())
             self.cfg.save()
         elif ok and self._bar is self.bar3 and self.cfg.advanced.get("blocked_root"):
             self.cfg.advanced["blocked_root"] = ""
             self.cfg.save()
-        if failed and self._bar is self.bar3 and not blocked:
+        if failed and self._bar is self.bar3 and not blocked and not busy:
             message += "\nAfter addressing the error, use Resume build to retry."
         if failed:
             self.tabs.setCurrentIndex(2 if self._bar in (self.bar3, self.bar4) else 1 if self._bar is self.bar2 else 0)
