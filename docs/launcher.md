@@ -209,7 +209,8 @@ machine from their own copy:
    stages `build/tu` as `runtime/update`, which Play passes as `--update_data_root`
    (`--game_data_root` stays the disc's files). Without it the base manifest is built and
    `runtime/update` removed. `--build` takes `--title-update PATH` (default: the launcher's
-   setting) and `--base`.
+   setting) and `--base`. It prints `progress <0..1> <text>` lines (three decimals, never going down,
+   `1.000` only on the last) and writes stdout and stderr as UTF-8, so a program that starts it can follow it.
 3. **Build**: preflight (RAM for the chosen job count, disk, cores), toolchain, SDK, codegen from `default.xex`,
    CMake configure, ninja (progress parsed from `[n/m]`, log view, cancel, resume), then the
    result is staged into `<data>/runtime`. The generated code is compiled for x86-64-v3 (AVX2, FMA,

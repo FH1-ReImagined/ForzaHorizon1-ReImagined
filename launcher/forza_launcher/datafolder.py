@@ -443,7 +443,7 @@ def user_data_files(old: Path, with_user: bool = True, with_game: bool = False):
     old = Path(old)
     out = []
     if with_user:
-        out += _files_under(old, old, set(REBUILDABLE) | {"game"})
+        out += [x for x in _files_under(old, old, set(REBUILDABLE) | {"game"}) if x[1] != "build.lock"]
         state = old / "build" / "state.json"
         if state.is_file():
             out.append((str(state), os.path.join("build", "state.json")))
