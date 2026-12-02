@@ -1,0 +1,237 @@
+diff --git a/src/core/clock.cpp b/src/core/clock.cpp
+index ae72b7ae9cd99c1366a28eb362854e2579bb7aa8..ad25e43e66a22557bd6aa68b5154780efac0a687 100644
+--- a/src/core/clock.cpp
++++ b/src/core/clock.cpp
+@@ -10,6 +10,7 @@
+  */
+ 
+ #include <algorithm>
++#include <cstdlib>
+ #include <limits>
+ #include <mutex>
+ 
+@@ -17,6 +18,10 @@
+ #include <rex/cvar.h>
+ #include <rex/math.h>
+ 
++#if REX_PLATFORM_MAC
++#include "mac_guest_ticks.h"
++#endif
++
+ REXCVAR_DEFINE_BOOL(clock_no_scaling, false, "Clock",
+                     "Disable clock scaling (inverted: false = scaling enabled)");
+ 
+@@ -42,6 +47,14 @@ uint64_t last_host_tick_count_ = Clock::QueryHostTickCount();
+ // Mutex to ensure last_host_tick_count_ and last_guest_tick_count_ are in sync
+ std::mutex tick_mutex_;
+ 
++#if REX_PLATFORM_MAC
++static const bool race_clock_enabled_ = [] {
++  const char* setting = std::getenv("FORZA_MACOS_RACE_CLOCK");
++  return setting && setting[0] == '1' && setting[1] == 0;
++}();
++static uint64_t guest_tick_remainder_ = 0;
++#endif
++
+ void RecomputeGuestTickScalar() {
+   // Create a rational number with numerator (first) and denominator (second)
+   auto frac = std::make_pair(guest_tick_frequency_, Clock::QueryHostTickFrequency());
+@@ -58,6 +71,13 @@ void RecomputeGuestTickScalar() {
+   reduce_fraction(frac);
+ 
+   std::lock_guard<std::mutex> lock(tick_mutex_);
++#if REX_PLATFORM_MAC
++  if (race_clock_enabled_ && frac != guest_tick_ratio_) {
++    detail::advance_guest_ticks(Clock::QueryHostTickCount(), guest_tick_ratio_,
++                                last_host_tick_count_, last_guest_tick_count_, guest_tick_remainder_);
++    guest_tick_remainder_ = 0;
++  }
++#endif
+   guest_tick_ratio_ = frac;
+ }
+ 
+@@ -73,6 +93,13 @@ uint64_t UpdateGuestClock() {
+ 
+   std::unique_lock<std::mutex> lock(tick_mutex_, std::defer_lock);
+   if (lock.try_lock()) {
++#if REX_PLATFORM_MAC
++    if (race_clock_enabled_) {
++      detail::advance_guest_ticks(host_tick_count, guest_tick_ratio_, last_host_tick_count_,
++                                  last_guest_tick_count_, guest_tick_remainder_);
++      return last_guest_tick_count_;
++    }
++#endif
+     // Translate host tick count to guest tick count.
+     uint64_t host_tick_delta =
+         host_tick_count > last_host_tick_count_ ? host_tick_count - last_host_tick_count_ : 0;
+diff --git a/src/core/mac_guest_ticks.h b/src/core/mac_guest_ticks.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..263b5d13a1e60cbd58dcf258bbe2d5f5c4d7b5b2
+--- /dev/null
++++ b/src/core/mac_guest_ticks.h
+@@ -0,0 +1,24 @@
++#pragma once
++
++#include <cstdint>
++#include <utility>
++
++namespace rex::chrono::detail {
++
++// Called with the guest clock mutex held. Keep the remainder in host-ratio units.
++inline void advance_guest_ticks(uint64_t host, std::pair<uint64_t, uint64_t> ratio,
++                                uint64_t& previous_host, uint64_t& guest, uint64_t& remainder) {
++  if (host <= previous_host) return;
++  const __uint128_t scaled = __uint128_t(host - previous_host) * ratio.first + remainder;
++  previous_host = host;
++  if (scaled <= UINT64_MAX) {
++    const uint64_t value = static_cast<uint64_t>(scaled);
++    guest += value / ratio.second;
++    remainder = value % ratio.second;
++  } else {
++    guest += static_cast<uint64_t>(scaled / ratio.second);
++    remainder = static_cast<uint64_t>(scaled % ratio.second);
++  }
++}
++
++}  // namespace rex::chrono::detail
+diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
+index 510993cccac4e62b2549353506c1029eef35ea1f..d39a77f7c9a364decc882f31d5f16f6b78628451 100644
+--- a/src/graphics/command_processor.cpp
++++ b/src/graphics/command_processor.cpp
+@@ -56,6 +56,12 @@
+ #include <sys/syscall.h>
+ #include <unistd.h>
+ #include <climits>
++#elif REX_PLATFORM_MAC && __has_include(<os/os_sync_wait_on_address.h>)
++#include <os/os_sync_wait_on_address.h>
++
++REXCVAR_DEFINE_BOOL(macos_gpu_write_notifications, false, "GPU",
++                    "Wake threads waiting on words written by the GPU command processor")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+ #elif REX_PLATFORM_WIN32
+ // synchapi.h, declared here to keep windows.h's macros out of this file.
+ extern "C" __declspec(dllimport) void __stdcall WakeByAddressAll(void* address);
+@@ -71,6 +77,12 @@ namespace {
+ inline void WakeWordWaiters(void* host_address) {
+ #if REX_PLATFORM_LINUX
+   syscall(SYS_futex, host_address, FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0);
++#elif REX_PLATFORM_MAC && __has_include(<os/os_sync_wait_on_address.h>)
++  if (__builtin_available(macOS 14.4, *)) {
++    if (REXCVAR_GET(macos_gpu_write_notifications)) {
++      os_sync_wake_by_address_all(host_address, sizeof(uint32_t), OS_SYNC_WAKE_BY_ADDRESS_NONE);
++    }
++  }
+ #elif REX_PLATFORM_WIN32
+   WakeByAddressAll(host_address);
+ #else
+diff --git a/src/graphics/graphics_system.cpp b/src/graphics/graphics_system.cpp
+index acd3fd0d0948cef8145b4dc3e4dae4632f6b0a77..0607f60c69d6f1bfc4e194692c405c651bb9863b 100644
+--- a/src/graphics/graphics_system.cpp
++++ b/src/graphics/graphics_system.cpp
+@@ -35,6 +35,11 @@
+ #include <rex/ui/window.h>
+ #include <rex/ui/windowed_app_context.h>
+ 
++#if REX_PLATFORM_MAC
++#include <dlfcn.h>
++#include <mach/mach_time.h>
++#endif
++
+ REXCVAR_DEFINE_STRING(swap_post_effect, "none", "GPU", "Swap post effect: none, fxaa, fxaa_extreme")
+     .allowed({"none", "fxaa", "fxaa_extreme"})
+     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+@@ -162,7 +167,17 @@ X_STATUS GraphicsSystem::SetupGuestGpu(runtime::FunctionDispatcher* function_dis
+             std::max(uint64_t(1), uint64_t(double(guest_tick_frequency) / refresh_rate_hz));
+         uint64_t no_vsync_interval_ticks = std::max(uint64_t(1), guest_tick_frequency / 1000);
+         uint64_t last_frame_time = chrono::Clock::QueryGuestTickCount();
++#if REX_PLATFORM_MAC
++        // The game exposes its live 60 FPS pacing choice to the Metal presenter.
++        // Older executables and other games may omit the hook.
++        const auto minimum_present_duration = reinterpret_cast<double (*)()>(
++            dlsym(RTLD_MAIN_ONLY, "FH1MetalMinimumPresentDuration"));
++        const uint64_t host_hz = chrono::Clock::QueryHostTickFrequency();
++#endif
+         while (vsync_worker_running_) {
++#if REX_PLATFORM_MAC
++          const uint64_t host_before_sample = mach_absolute_time();
++#endif
+           uint64_t current_time = chrono::Clock::QueryGuestTickCount();
+           kernel::xboxkrnl::VdQueryVideoMode(&video_mode);
+           const double new_hz = std::max(1.0, double(float(video_mode.refresh_rate)));
+@@ -178,6 +193,24 @@ X_STATUS GraphicsSystem::SetupGuestGpu(runtime::FunctionDispatcher* function_dis
+             MarkVblank();
+             last_frame_time += interval_ticks;
+           }
++#if REX_PLATFORM_MAC
++          if (new_hz == 120.0 && minimum_present_duration && minimum_present_duration() > 0 &&
++              REXCVAR_GET(vsync)) {
++            // A single long Mach sleep can coalesce past the deadline. Approach it
++            // in shorter sleeps, then wait out the last millisecond in one call.
++            const auto [numerator, denominator] = chrono::Clock::guest_tick_ratio();
++            const uint64_t remaining = interval_ticks - (current_time - last_frame_time);
++            if (numerator && denominator) {
++              const __uint128_t host_ticks =
++                  (__uint128_t(remaining) * denominator + numerator - 1) / numerator;
++              const uint64_t bounded = static_cast<uint64_t>(
++                  std::min<__uint128_t>(host_ticks, host_hz / 100));
++              const uint64_t sleep_ticks = bounded > host_hz / 1000 ? bounded * 2 / 3 : bounded;
++              mach_wait_until(host_before_sample + sleep_ticks);
++              continue;
++            }
++          }
++#endif
+           rex::thread::Sleep(std::chrono::milliseconds(1));
+         }
+         return 0;
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index d2500d739ac557ac4253cc83c9c8ea15cadaa9b0..4c0080409c1e659f3334b7258efe7d5b29a193c3 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -27,6 +27,11 @@ add_executable(occlusion_query_ends_test occlusion_query_ends_test.cpp)
+ target_include_directories(occlusion_query_ends_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+ add_test(NAME graphics.occlusion_query_ends COMMAND occlusion_query_ends_test)
+ 
++if(APPLE)
++  add_executable(mac_guest_ticks_test mac_guest_ticks_test.cpp)
++  add_test(NAME core.mac_guest_ticks COMMAND mac_guest_ticks_test)
++endif()
++
+ find_package(Threads REQUIRED)
+ 
+ # FH1 (1170, #980): why a library did not load (Windows error codes, dlerror), header only.
+diff --git a/tests/mac_guest_ticks_test.cpp b/tests/mac_guest_ticks_test.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..e12c7b026949307ddcad0f602fc17d80a74aed9a
+--- /dev/null
++++ b/tests/mac_guest_ticks_test.cpp
+@@ -0,0 +1,30 @@
++#include "../src/core/mac_guest_ticks.h"
++
++#include <cstdlib>
++
++using rex::chrono::detail::advance_guest_ticks;
++
++int main() {
++  uint64_t host = 0, guest = 0, remainder = 0;
++  for (uint64_t now = 1; now <= 24000; ++now) {
++    advance_guest_ticks(now, {25, 12}, host, guest, remainder);
++    if (guest != now * 25 / 12 || remainder != now * 25 % 12) return EXIT_FAILURE;
++  }
++  advance_guest_ticks(23990, {25, 12}, host, guest, remainder);
++  if (host != 24000 || guest != 50000) return EXIT_FAILURE;
++  advance_guest_ticks(24012, {25, 12}, host, guest, remainder);
++  if (guest != 50025) return EXIT_FAILURE;
++
++  host = guest = remainder = 0;
++  advance_guest_ticks(11, {25, 12}, host, guest, remainder);
++  if (guest != 22 || remainder != 11) return EXIT_FAILURE;
++  // RecomputeGuestTickScalar drops only the fraction at a scale change.
++  remainder = 0;
++  advance_guest_ticks(12, {1, 2}, host, guest, remainder);
++  advance_guest_ticks(13, {1, 2}, host, guest, remainder);
++  if (guest != 23 || remainder != 0) return EXIT_FAILURE;
++
++  host = guest = remainder = 0;
++  advance_guest_ticks(UINT64_MAX - 1, {2, 3}, host, guest, remainder);
++  return guest == (UINT64_MAX / 3) * 2 - 1 ? EXIT_SUCCESS : EXIT_FAILURE;
++}

@@ -1,0 +1,53 @@
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+@@ -33,6 +33,7 @@
+ #if MVK_MACOS && !MVK_MACCAT
+ #include <dlfcn.h>
+ #import <objc/runtime.h>
++#include <algorithm>
+ #include <atomic>
+ #include <cstring>
+ 
+@@ -40,7 +41,7 @@
+ // swapchain image, so capture the state object instead of the C++ image.
+ @interface FH1MetalQueueTiming : NSObject {
+ @public
+-    // Low bit records whether the newest displayed drawable was over 36 ms old.
++    // Low two bits count consecutive over-age presentations, saturating at three.
+     std::atomic<uint64_t> displaySample;
+     std::atomic<uint64_t> nextCorrectionUs;
+ }
+@@ -87,11 +88,17 @@
+         const double displayed = shown.presentedTime;
+         if (displayed <= acquired || displayed - acquired > 0.2) return;
+         const uint64_t stamp = uint64_t(displayed * 1e6);
+-        const uint64_t sample = (stamp << 1) | uint64_t(displayed - acquired > 0.036);
++        const bool overAge = displayed - acquired > 0.036;
+         uint64_t previous = timing->displaySample.load();
+-        while ((previous >> 1) < stamp &&
+-               !timing->displaySample.compare_exchange_weak(previous, sample)) {}
+-
++        while (stamp > (previous >> 2)) {
++            // A single late callback often punctuates an otherwise shallow queue.
++            // Count adjacent displays at the target cadence before draining a refresh.
++            const uint64_t prior = previous >> 2;
++            const uint64_t streak = overAge
++                ? (prior && stamp - prior <= 21000 ? std::min<uint64_t>((previous & 3) + 1, 3) : 1)
++                : 0;
++            if (timing->displaySample.compare_exchange_weak(previous, (stamp << 2) | streak)) break;
++        }
+     }];
+ }
+ 
+@@ -101,8 +108,8 @@
+     if (!timing) return duration;
+     const uint64_t now = uint64_t(CACurrentMediaTime() * 1e6);
+     const uint64_t sample = timing->displaySample.load();
+-    const uint64_t last = sample >> 1;
+-    if (!(sample & 1) || now < last || now - last > 100000)
++    const uint64_t last = sample >> 2;
++    if ((sample & 3) != 3 || now < last || now - last > 100000)
+         return duration;
+     uint64_t next = timing->nextCorrectionUs.load();
+     // On the 120 Hz race preset, allow a single refresh to drain the queue.

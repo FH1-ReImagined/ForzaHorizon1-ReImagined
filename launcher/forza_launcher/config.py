@@ -13,7 +13,7 @@ from .haptics.settings import DEFAULTS as HAPTICS_DEFAULTS, normalize as normali
 # Settings of the launcher itself: not game cvars, never written to forza.toml.
 LAUNCHER_ONLY = ("share_shader_list", "coop_results", "challenges", "battery_saver", "game_language",
                  "vr_mode", "vr_picture", "vr_seat_height_cm", "vr_swap_eyes",
-                 "reimagined_loading_tips")
+                 "reimagined_loading_tips", "macos_three_tick_60")
 ONLINE_MODES = ["public", "local", "custom", "offline"]
 # First-run values that differ from the game's own defaults.
 FIRST_RUN = {"frame_rate": 60, "present_effect": "fsr"}
@@ -69,7 +69,7 @@ def _default():
                      "paint_job_2x": False},
     }
     if paths.IS_MACOS:
-        defaults["advanced"].update(before_mac_high_refresh=None, mac_native_1440p_hud=False)
+        defaults["advanced"].update(before_mac_high_refresh=None, mac_native_1440p_hud=False, mac_race_preset=False)
     return defaults
 
 
@@ -290,25 +290,33 @@ class Config:
                                 "World detail > Paint job detail.")
 
     def apply_mac_driving_preset(self, high_refresh, *, native_hud=False):
-        # The responsive preset leaves window mode, size and optional presentation settings
-        # to the player. Restore those choices when returning from the high-refresh preset.
-        high = gpu.MAC_NATIVE_HUD_SETTINGS if native_hud else gpu.MAC_HIGH_REFRESH_SETTINGS
-        self.advanced["mac_native_1440p_hud"] = high_refresh and native_hud
-        restore_keys = high.keys() - gpu.MAC_RESPONSIVE_SETTINGS.keys()
+        name = ("native_hud" if native_hud else "high_refresh") if high_refresh else "responsive"
+        self.apply_mac_preset(name)
+
+    def mac_preset_name(self):
+        # Older profiles stored only the native-HUD flag and the settings to restore.
+        if self.advanced.get("mac_race_preset"):
+            return "race"
+        if self.advanced.get("mac_native_1440p_hud"):
+            return "native_hud"
+        return "high_refresh" if isinstance(self.advanced.get("before_mac_high_refresh"), dict) else "responsive"
+
+    def apply_mac_preset(self, name):
+        target = gpu.MAC_DRIVING_PRESETS[name]
+        previous = gpu.MAC_DRIVING_PRESETS[self.mac_preset_name()]
+        # Restore preferences still owned by the previous preset before taking a
+        # new snapshot. Edits the player made in the meantime become the baseline.
         saved = self.advanced.get("before_mac_high_refresh")
-        previous = saved if isinstance(saved, dict) else {}
-        if high_refresh:
-            self.advanced["before_mac_high_refresh"] = {
-                key: previous[key] if key in previous and self.settings[key] == high[key] else self.settings[key]
-                for key in restore_keys
-            }
-            self.settings.update(high)
-        else:
-            for key in restore_keys:
-                if key in previous and self.settings[key] == high[key]:
-                    self.settings[key] = schema.coerce(schema.BY_KEY[key], previous[key])
-            self.advanced["before_mac_high_refresh"] = None
-            self.settings.update(gpu.MAC_RESPONSIVE_SETTINGS)
+        if isinstance(saved, dict):
+            for key, original in saved.items():
+                if key in previous and self.settings[key] == previous[key]:
+                    self.settings[key] = schema.coerce(schema.BY_KEY[key], original)
+        self.advanced["before_mac_high_refresh"] = (
+            {key: self.settings[key] for key in target.keys() - gpu.MAC_RESPONSIVE_SETTINGS.keys()}
+            if name != "responsive" else None)
+        self.advanced["mac_native_1440p_hud"] = name == "native_hud"
+        self.advanced["mac_race_preset"] = name == "race"
+        self.settings.update(target)
 
     def effective_settings(self, log=None) -> dict:
         """The settings as the game will get them: "Match display" (frame_rate 0) as a number (#215)."""
@@ -490,7 +498,7 @@ def render_toml(cfg: Config) -> str:
     managed_mac_cvars = set()
     if paths.IS_MACOS:
         native_hud = cfg.advanced.get("mac_native_1440p_hud", False)
-        preset = gpu.MAC_NATIVE_HUD_SETTINGS if native_hud else gpu.MAC_HIGH_REFRESH_SETTINGS
+        preset = gpu.MAC_DRIVING_PRESETS[cfg.mac_preset_name()]
         split_controls = {
             "fh1_scene_720p_native_hud", "fh1_native_scene_scale", "fh1_output_width", "fh1_output_height",
             "draw_resolution_scale_x", "draw_resolution_scale_y", "forza_native_width", "forza_native_height",
@@ -513,7 +521,7 @@ def render_toml(cfg: Config) -> str:
                           "fh1_output_width = 2560", "fh1_output_height = 1440"))
             managed_mac_cvars.update(("resolution", "resolution_scale", "fh1_upscaler", "forza_ultrawide"))
         for key in ("vulkan_max_frames_in_flight", "gpu_split_command_processor", "macos_high_pixel_density",
-                    "vulkan_allow_present_mode_immediate", "vulkan_present_on_submission_thread"):
+                    "macos_pace_60", "vulkan_allow_present_mode_immediate", "vulkan_present_on_submission_thread"):
             if key in schema.BY_KEY and settings.get(key) != schema.BY_KEY[key].default:
                 managed_mac_cvars.add(key)
     if paths.IS_MACOS and settings.get("fh1_upscaler") in schema.METALFX_MODES:
@@ -524,7 +532,8 @@ def render_toml(cfg: Config) -> str:
             settings["present_effect"] = "fsr"
         lines.extend((f"fh1_output_width = {width}", f"fh1_output_height = {height}"))
         managed_mac_cvars.update((
-            "fh1_upscaler", "fh1_output_width", "fh1_output_height", "resolution", "resolution_scale",
+            "fh1_upscaler", "fh1_scene_720p_native_hud", "fh1_native_scene_scale",
+            "fh1_output_width", "fh1_output_height", "resolution", "resolution_scale",
             "forza_ultrawide", "forza_native_width", "forza_native_height",
             "draw_resolution_scale_x", "draw_resolution_scale_y", "present_effect",
         ))
