@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Drive the installed Mac game with an SDL virtual controller and verify its physics."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import csv
 import errno
 import json
@@ -9,11 +9,13 @@ import math
 import os
 from pathlib import Path
 import secrets
+import select
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,17 +30,43 @@ class DriveError(Exception):
     pass
 
 
+def read_focus_result(argv, *, timeout=15):
+    # osascript prints the result of run() before AppKit process teardown.
+    # Teardown can stall in the kernel even after SIGKILL.
+    with tempfile.TemporaryFile() as errors:
+        helper = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=errors)
+        try:
+            deadline = time.monotonic() + timeout
+            data = bytearray()
+            while b"\n" not in data:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([helper.stdout], [], [], remaining)[0]:
+                    raise DriveError("timed out while activating the game window")
+                block = os.read(helper.stdout.fileno(), 4096)
+                if not block:
+                    errors.seek(0)
+                    detail = errors.read(4096).decode(errors="replace").strip()
+                    raise DriveError(f"focus helper ended without a result: {detail}")
+                data.extend(block)
+                if len(data) > 4096:
+                    raise DriveError("invalid response from the focus helper")
+            return data.decode().strip()
+        finally:
+            helper.stdout.close()
+            try:
+                helper.wait(timeout=.25)
+            except subprocess.TimeoutExpired:
+                helper.kill()
+                threading.Thread(target=helper.wait, daemon=True).start()
+
+
 def focus_game_window(child):
     if child.poll() is not None:
         raise DriveError("game exited before its window could receive input")
     script = Path(__file__).with_name("macos_drive_focus.js")
-    try:
-        check = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", str(script), str(child.pid)],
-                               capture_output=True, text=True, timeout=15)
-    except subprocess.TimeoutExpired as exc:
-        raise DriveError("timed out while activating the game window") from exc
-    if check.returncode or check.stdout.strip() != "focused":
-        raise DriveError(f"cannot activate game window: {(check.stderr or check.stdout).strip()}")
+    result = read_focus_result(["/usr/bin/osascript", "-l", "JavaScript", str(script), str(child.pid)])
+    if result != "focused":
+        raise DriveError(f"cannot activate game window: {result}")
 
 
 class Driver:
@@ -208,10 +236,12 @@ class Driver:
         self.commands.append(dict(kind=name, start=start, end=end))
         self.wait(0.5)
 
-    def drive(self, minimum_seconds):
+    def drive(self, minimum_seconds, observe_road=None):
         self.menu()
         self.acquire_control()
         print("Player control confirmed. Measuring the drive.", flush=True)
+        if observe_road:
+            observe_road(self.child.pid, "before")
         start = self.road_start = self.now()
         # The existing diagnostic FIFO only labels frames. All buttons and axes
         # travel through the SDL gamepad, SDK XInput mapping and guest input hooks.
@@ -225,6 +255,8 @@ class Driver:
         duration = self.now() - start
         os.write(self.markers, b"SCENE:end\n")
         self.send()
+        if observe_road:
+            observe_road(self.child.pid, "after")
         self.wait(0.4)
         return start, duration
 
@@ -243,13 +275,13 @@ def stop_game(child):
                 child.wait()
 
 
-def run_once(output, seconds, max_frame_ms, *, target_fps=None, drawable_probe=None):
+def run_once(output, seconds, max_frame_ms, *, target_fps=None, drawable_probe=None, session=None, observe_road=None):
     result = {"passed": False}
     try:
         if 4 not in getattr(telemetry, "SIZES", {}):
             raise DriveError("this checkout needs FH1T v4 steering diagnostics (#1005); "
                              "update the checkout and rebuild the Mac game before running the drive")
-        with drive_session(output) as session, ExitStack() as stack:
+        with (nullcontext(session) if session is not None else drive_session(output)) as session, ExitStack() as stack:
             for name in ("gamepad.fifo", "markers.fifo"):
                 path = output / name
                 os.mkfifo(path, 0o600)
@@ -278,7 +310,7 @@ def run_once(output, seconds, max_frame_ms, *, target_fps=None, drawable_probe=N
             window = None
             try:
                 driver = Driver(child, receiver, token, output, stack)
-                start, duration = driver.drive(seconds)
+                start, duration = driver.drive(seconds, observe_road)
                 window = {"start": start, "seconds": duration}
             finally:
                 if window is None and driver is not None and driver.road_start is not None:

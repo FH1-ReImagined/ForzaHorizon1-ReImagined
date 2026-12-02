@@ -222,13 +222,230 @@ uses 2× MSAA and MetalFX Spatial. The HUD is drawn at 2560×1440. Omit
 Keep the game in the foreground. The benchmark rejects incomplete races, focus
 loss, a different event, and mismatched HUD or drawable dimensions. Each run
 reports displayed FPS, short and long frame intervals, and the longest interval. The Metal
-trace includes native drawable acquisition time and the time from acquisition to display. The
+trace includes native drawable acquisition time and the time from acquisition to display. For every long interval,
+`acquisition_deadlines` records whether the game entered `nextDrawable` after
+the nominal deadline, waited inside it across the deadline, or already held the
+drawable. Older captures and drawables sharing a refresh can leave the cause
+unknown. Holding a drawable says nothing about whether its GPU work has finished.
+The
 drawable serial at the end of the longest interval identifies it in
 `drawables.csv`. Reports also include game frame times and sampled host CPU load.
+The report records the CPU sample count and longest unsampled span in the timed
+race. A long gap limits what the host CPU median can tell you about a hitch.
+Other processes can use several cores, so their combined CPU can exceed 100%.
 In `comparison.json`, `settings` records the launcher choices and each run’s
 `game_config` records the graphics options written to the game’s TOML.
 For MetalFX, the launcher derives the render scale and output dimensions from
 the selected output resolution.
+
+To compare guest timing on the 120 Hz Mac race preset, run:
+
+```sh
+launcher/.venv/bin/python tools/macos_race_benchmark.py --compare-guest-timing
+```
+
+The tool warms a private copy of the installed cache with one unscored race.
+It then runs three pairs of races, alternating which timing runs first in each
+pair. Every measured race starts with a fresh career copy and a clone of the
+same warmed cache. Two guest ticks per frame run the guest clock at 120 Hz,
+and three ticks run it at 180 Hz. Both arms request Metal pacing at 60 FPS.
+The game log must confirm the clock, MSAA, upscaler and queue settings.
+Keep the game in the foreground through all seven races.
+
+`comparison.json` records the pace of every accepted run. A completed comparison
+sets `three_tick_target_met` when all three candidate races each reach 59.8
+displayed FPS, have at most five gaps over 20.83 ms, and have no gap over
+33.4 ms. The exit status reports whether the comparison completed. Use the
+separate steering and braking test below to measure virtual controller input
+to vehicle telemetry. That test does not measure when a change appears on screen.
+
+To test the launcher’s **Race** preset on an installed build, use a checkout that
+includes that preset and its three-tick option. The following commands apply it
+to a private copy of your settings. Each three-run block includes a two-tick
+control, a three-tick control, and the launcher's generated timing settings.
+The candidate starts with the launcher's generated pacing setting in its private TOML and the launcher's timing environment. The benchmark supplies explicit tick settings for the two controls.
+The order rotates across blocks. The JSON records the timing overrides, queue
+depth, loaded runtime libraries and the display under the game window before
+and after the race. The per-run `verified_builtin_120hz` field requires both
+samples on the same built-in 120 Hz screen with over 99% of the game window
+on that screen. The reported maximum refresh rate describes the display’s
+capability. Use the Metal timestamps for actual presentation intervals. A
+missed preset pacing target returns a
+nonzero exit status and preserves every run. To test a separately built game,
+pass `--candidate-game-dir <staged-runtime>` with `--launcher-preset`. Point it
+at the directory containing the signed game app. Both controls use the current
+launcher installation by default. All three configurations clone the career
+selected in the launcher. To select a different control installation explicitly,
+pass `--control-game-dir <original-runtime>`. The report records both sets of
+binary hashes and verifies the selected bundle before each run. For ProMotion
+qualification, add `--require-builtin-120hz` to the race, presentation trace,
+or freeroam command. This checks both window samples for every measured arm
+and records the common display ID. A missing or different display makes the
+comparison incomplete and preserves the measurements.
+
+For Recaro Rush, compare `guest_swap_cadence` with the drawable `cadence`.
+Both count short intervals below 12.5 ms and long intervals above 20.83 ms.
+The guest figures come from the game’s swap calls in `frames.csv`. The drawable
+figures come from distinct Metal presentation timestamps. Use the separate
+presentation trace to locate a specific delay between submission and display.
+
+```sh
+launcher/.venv/bin/python tools/macos_race_benchmark.py --compare-guest-timing --launcher-preset
+launcher/.venv/bin/python tools/macos_race_benchmark.py --trace-presentation --launcher-preset
+```
+
+For a separate diagnostic pair, run `tools/macos_race_benchmark.py --trace-presentation`
+with the same Python interpreter. Each run joins the presenting Metal command buffer’s CPU commit, scheduled
+presentation request, GPU end time and displayed drawable. The
+estimated 60 FPS deadline is one frame period after the preceding displayed frame.
+For the worst long interval, `ms_before_deadline` records CPU commit, scheduled
+handler entry, presentation request and GPU completion. Positive values mean
+the event happened early. Negative values mean it happened late. Ties between
+drawables keep both IDs and omit the ambiguous timing.
+The report counts late requests, late GPU completions, explicit requests for
+a later display time, and frames already ready by that deadline. Missing and
+ambiguous matches appear as unknown. For late requests, the report separates
+CPU commits that missed the deadline from those committed in time.
+`late_request_handler_entry` counts whether the Metal scheduled handler had
+started by the deadline when its presentation request was late. Older traces lack
+the entry timestamp and count as unknown. For a late frame ready on time,
+`ready_headroom_ms` measures how far both the Metal request and GPU completion
+preceded the deadline. `ready_by_previous_display` counts those already ready when
+the preceding frame appeared. For those ready misses, `following_frame_at_ready_miss`
+checks the *next* displayed image against the same missed deadline. If its
+request and GPU completion were already recorded, the producer had supplied
+two images by that deadline. Ambiguous and unobserved successors have a separate count.
+Median and
+P95 commit-to-display and GPU-end-to-display times show how long completed work
+waited even when every display interval was on time. Each run stores the raw events in
+`drawables.csv.stages.csv` and the joined counts in `presentation_deadlines`
+in its display report. The instrumentation adds command-buffer
+handlers, so use the six races with the lighter drawable-only trace for the pacing target.
+WindowServer’s per-window latch decision is outside this trace.
+
+To investigate a late Metal submission, add `--frame-cost` to
+`--trace-presentation`. Each measured race writes `cost.csv` with the Vulkan
+command processor's frame-end wall clock, CPU work, GPU waits, waits for game
+commands, uploads and readbacks. The report lists its ten slowest frames by
+time since the race started. Use that time to compare guest swap and Metal
+intervals. Some counters overlap across threads. A frame-end timestamp alone
+cannot identify which guest frame a drawable displays.
+
+Timing comparisons record the image pool sizes MoltenVK actually created at the
+measured resolution in `swapchain_image_counts`. Multiple values indicate the
+swapchain was recreated with a different count. An empty list means that the
+driver emitted no matching creation message. The GPU submission limit is
+recorded separately in `game_config.vulkan_max_frames_in_flight`.
+
+On builds with guest swap telemetry, each race also records `guest_swap_frames`
+and `guest_swap_fps` from VdSwap. Compare these with the count of unique Metal
+presentation timestamps. A swap and its displayed frame can fall on opposite
+sides of the measurement window. Matching aggregate counts cannot identify the
+contents of an individual drawable.
+
+To check the same timing settings in sustained freeroam, select the career you want
+to test and warm its shader cache. The following command uses the FH1T v4 launcher
+decoder and game described below.
+
+```sh
+launcher/.venv/bin/python tools/macos_race_benchmark.py --compare-freeroam
+```
+
+The runner copies the installed cache once, then starts four separate 90-second
+drives from clones of that snapshot and the selected career. It alternates the
+order across two pairs (two, three, three, two ticks). Each drive confirms that
+the virtual gamepad controls a moving car, then applies the brake and steers in
+both directions before cruising. The comparison checks focus, active HUD
+resolution and runtime hashes. It records the display under the window and the
+loaded graphics libraries at the start and end of each timed drive, alongside distinct displayed FPS, long intervals,
+worst gap and drive-check failures per run. Review both drives for each setting. If a timed drive loses foreground focus, the runner keeps its logs and retries that arm once with a fresh private clone. Both attempts losing focus makes the comparison incomplete.
+Add `--launcher-preset` to drive each of the three configurations twice, in
+forward and reverse order. The same `--candidate-game-dir` and
+`--control-game-dir` options apply to these drives. A drive fails verification if the graphics libraries cannot be confirmed at
+both ends of the timed window. The command preserves the measurements and
+returns a failure if any drive fails its library, controller, driving or frame-submission checks.
+`paired_freeroam_changes` reports the candidate’s change in displayed FPS,
+long intervals and worst gap against each control within the same recording order. The race thresholds apply to the
+60-second race workload.
+
+The race report records each child’s timing overrides in `timing_env`. Its
+`pipeline_warmup` section records the pipeline stores read and warmups completed
+before the game started its 60-second measurement. A stored pipeline may still
+be compiled during startup. The report includes the driver’s restore and compilation
+counts when available.
+
+The timing comparisons also accept `--candidate-queued-frames 1` to test a one-frame GPU queue on the three-tick arm. The two-tick control keeps its two-frame queue. The game log must confirm the requested limit in each run. Use the same option on the input scorer when testing this candidate.
+
+### Comparing visible steering and braking response
+
+With a scheduled-presentation trace, each decoded input onset also reports
+`publish_to_ready_ms` and `ready_to_display_ms`. Readiness is the later of
+the Metal presentation request and GPU completion. `earlier_display_times_pending`
+counts distinct presentations on the same game layer that still appeared before
+the responding image once it was ready. These fields help locate changes in
+steering or brake-lamp latency across matched drives.
+
+For visual latency checks, record matching reference and candidate sessions in both
+orders on the same 120 Hz display. Each session needs eight virtual commands, a
+moving player car in Recaro Rush, the native 1440p HUD, a camera view showing
+the steering wheel or both rear lamps, and decoded frame identifiers from the
+diagnostic runtime. The normal race benchmark measures cadence. A tagged build
+and a screen recording supply the additional visual-onset evidence for this check.
+The diagnostic draws a black-and-white strip in the upper-left corner containing
+the low 16 bits of the guest publication time in milliseconds. The scorer uses that
+strip to identify the Metal drawable showing the first visible response.
+
+The window recorder writes only the top-left frame tag and the steering grips or
+rear-lamp crops. Build it with the macOS SDK and give the capture process Screen
+Recording access. The controller harness starts it on the game PID in a fresh
+recording directory, waits for `capture-ready`, creates `record` around the
+command sequence, then creates `stop-capture` and waits for the recorder to exit.
+The 120 Hz request controls screen sampling. The scorer uses the actual timestamps.
+
+```sh
+xcrun swiftc -parse-as-library -O tools/macos_input_capture.swift -o /tmp/macos_input_capture
+/tmp/macos_input_capture steer "$GAME_PID" "$RECORDING_DIRECTORY"
+```
+
+To reproduce the drawable IDs from a compact recording, run the frame-tag decoder
+with Python 3. It reads the tag crop in `regions.bgra`, the ScreenCaptureKit
+presentation timestamps in `screen.csv`, the drawable callback, publish and GPU CSVs,
+and the detected onsets in `steer-visible.json` or `brake-light-timing.json`.
+Use `--rebuild-onsets` with `visual-input.json` and `direct.csv` to derive the
+transitions from the camera pixels as well. The detector requires three consecutive
+frames showing both steering grips moving in the commanded direction or both
+brake lamps turning on. It checks the wheel or lamp state before every command.
+The decoder requires unique tag matches in over 98% of captured frames. It reports
+any intervening displayed frames at each onset. Save its JSON alongside the raw files
+for the paired scorer.
+
+```sh
+python3 tools/macos_input_frame_tags.py steer ref-steer-1 --rebuild-onsets --output ref-steer-1/steer-frame-stages.json
+python3 tools/macos_input_frame_tags.py brake ref-brake-1 --rebuild-onsets --output ref-brake-1/brake-frame-stages.json
+```
+
+Pass each recording directory to the scorer in reference, candidate order.
+
+```sh
+launcher/.venv/bin/python tools/macos_input_response.py \
+    --steer ref-steer-1 candidate-steer-1 --steer ref-steer-2 candidate-steer-2 \
+    --brake ref-brake-1 candidate-brake-1 --brake ref-brake-2 candidate-brake-2
+```
+
+Add `--from-pixels` to recompute the wheel or lamp onsets and drawable IDs for
+all eight recordings in memory. This mode reads the raw recordings directly and
+leaves the saved stage and onset files untouched.
+
+For the built-in ProMotion comparison, use `--require-builtin-120hz` with the
+`window-display.json` snapshots from before and after each command sequence.
+The scorer checks that all recordings used the same display and that each action was tested in both orders.
+
+The scorer rechecks the game settings, foreground window, moving-car telemetry
+and the Metal display time of each decoded response frame. It checks the command direction and the two adjacent screen timestamps against the visible wheel or lamp transition. It reports the median
+and nearest-rank P95 for each action. Exit status 0 means both actions stayed
+within one 120 Hz refresh of the reference, 1 records a latency regression,
+and 2 means the recordings could not be scored. Physical controller transport
+and panel response require a separate driving check.
 
 ### Unattended steering and braking test
 
