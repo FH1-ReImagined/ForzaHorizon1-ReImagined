@@ -1,5 +1,7 @@
 """The data folder (issue #38): python3 -m unittest launcher/test_datafolder.py"""
+import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -228,6 +230,295 @@ class Move(unittest.TestCase):
             touch(Path(tmp) / "old" / "a")
             with self.assertRaises(InterruptedError):
                 df.copy_user_data(Path(tmp) / "old", Path(tmp) / "new", cancelled=lambda: True)
+
+
+
+REQUIRED = ("default.xex", "XMediaFacade_default.xex", "SpeechFacade_default.xex")
+PROFILE = Path("B13EBABEBABEBABE") / "4D5309C9" / "00000001"
+DLC = Path("0000000000000000") / "4D5309C9"
+
+
+def fake_check(folder):
+    """installer.check_game_folder without real XEX files: the three files must be there."""
+    missing = [n for n in REQUIRED if not (Path(folder) / n).is_file()]
+    return (not missing, f"missing {missing}" if missing else "")
+
+
+def snapshot(top: Path) -> dict:
+    """Every entry under `top` (links not followed): kind, size, contents and modification time."""
+    out = {}
+    for dirpath, dirs, files in os.walk(top):
+        for n in dirs + files:
+            p = Path(dirpath) / n
+            st = p.lstat()
+            kind = "link" if p.is_symlink() else "dir" if p.is_dir() else "file"
+            out[str(p.relative_to(top))] = (kind, st.st_size, st.st_mtime_ns,
+                                            p.read_bytes() if kind == "file" else os.readlink(p) if kind == "link" else None)
+    return out
+
+
+class CarryToPortable(unittest.TestCase):
+    """The first start with a data folder of its own copies the player's saves, settings, Title Update 4, DLC
+    and extracted game from the usual folders: once, never moving, deleting or overwriting anything."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.t = Path(self.tmp.name)
+        self.std_config, self.std_data, self.p = t / "config" / "forza-reimagined", t / "share" / "forza", t / "P"
+        self.patches = [mock.patch.object(df.paths, "standard_config_dir", lambda: self.std_config),
+                        mock.patch.object(df.paths, "standard_data_home", lambda: self.std_data),
+                        mock.patch.object(df, "IS_WINDOWS", False)]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+        self.tmp.cleanup()
+
+    def player(self, home=None, profile=b"save", mtime=None, settings=None):
+        """A player of the usual folders: saves, a backup, settings, TU4, a DLC package and the game."""
+        home = home or self.std_data
+        touch(home / PROFILE / "ForzaProfile" / "ForzaProfile", profile)
+        touch(home / "B13EBABEBABEBABE" / "4D5309C9" / "Headers" / "00000001" / "h", b"h")
+        if mtime is not None:
+            os.utime(home / PROFILE / "ForzaProfile" / "ForzaProfile", (mtime, mtime))
+        touch(home / "save-backups" / "local" / "1" / "snapshot.json", b"{}")
+        for n in REQUIRED:
+            touch(home / "game" / n, n.encode())
+        touch(home / "game" / "media" / "big.bin", b"m" * 100)
+        touch(home / DLC / "00000002" / "RALLY" / "media" / "a.zip", b"pkg")
+        touch(home / DLC / "Headers" / "00000002" / "RALLY.header", b"hdr")
+        touch(home / "runtime" / "forza", b"built")                      # rebuilt, never carried
+        touch(self.t / "TU" / "TU4_package", b"t" * 10)
+        settings = settings or {"settings": {"frame_rate": 30}, "online": {"mode": "offline"},
+                                "tu_package": str(self.t / "TU" / "TU4_package"), "dlc_dir": str(self.t / "DLC"),
+                                "game_package": str(self.t / "copy.iso"), "game_root": "",
+                                "advanced": {"data_root": "", "game_dir": "", "blocked_root": str(home)},
+                                "profile": {"mode": "own", "xenia_content": str(self.t / "xenia")}}
+        touch(self.std_config / "launcher.json", json.dumps(settings).encode())
+        return home
+
+    def carry(self, **kw):
+        return df.carry_to_portable(self.p, check_game=fake_check, **kw)
+
+    def test_copies_everything_once_and_leaves_the_source_alone(self):
+        self.player()
+        before = snapshot(self.t / "share"), snapshot(self.t / "TU"), snapshot(self.t / "config")
+        r = self.carry()
+        self.assertEqual(r.source, self.std_data)
+        self.assertEqual(r.problems, [])
+        self.assertEqual(set(r.copied), {"saves", "save backups", "Title Update 4", "settings", "DLC", "game files"})
+        self.assertIn(str(self.std_data), r.message(self.p))
+        self.assertEqual((self.p / PROFILE / "ForzaProfile" / "ForzaProfile").read_bytes(), b"save")
+        self.assertTrue((self.p / "B13EBABEBABEBABE" / "4D5309C9" / "Headers" / "00000001" / "h").is_file())
+        self.assertTrue((self.p / "save-backups" / "local" / "1" / "snapshot.json").is_file())
+        self.assertEqual((self.p / "title-update" / "TU4_package").read_bytes(), b"t" * 10)
+        self.assertEqual(df.dlc_packages(self.p), {"RALLY"})
+        self.assertTrue((self.p / DLC / "Headers" / "00000002" / "RALLY.header").is_file())
+        self.assertEqual((self.p / "game" / "media" / "big.bin").read_bytes(), b"m" * 100)
+        self.assertTrue(os.path.samefile(self.p / "game" / "default.xex", self.std_data / "game" / "default.xex"))
+        self.assertFalse((self.p / "runtime").exists())
+        self.assertFalse((self.p / "game.carrying").exists())
+        saved = json.loads((self.p / "config" / "launcher.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["settings"]["frame_rate"], 30)
+        self.assertEqual(saved["tu_package"], os.path.join("title-update", "TU4_package"))   # relative to P
+        for key in ("game_package", "dlc_dir", "game_root"):
+            self.assertEqual(saved[key], "")
+        self.assertEqual(saved["advanced"]["blocked_root"], "")
+        self.assertEqual(saved["profile"]["xenia_content"], str(self.t / "xenia"))
+        from forza_launcher.config import Config
+        cfg = Config(self.p / "config" / "launcher.json", root=self.p)
+        self.assertEqual(cfg["tu_package"], str(self.p / "title-update" / "TU4_package"))
+        self.assertEqual(cfg.game_files(), self.p / "game")
+        # nothing of the player's moved, changed or deleted
+        self.assertEqual((snapshot(self.t / "share"), snapshot(self.t / "TU"), snapshot(self.t / "config")), before)
+        # once
+        self.assertEqual(df.carry_state(self.p), "done")
+        self.assertIsNone(self.carry())
+
+    def test_never_replaces_what_the_new_folder_has(self):
+        self.player()
+        touch(self.p / "config" / "launcher.json", b'{"settings": {"frame_rate": 60}}')
+        touch(self.p / "title-update" / "TU4_package", b"newer")
+        touch(self.p / "save-backups" / "local" / "1" / "snapshot.json", b"newer")
+        touch(self.p / DLC / "00000002" / "RALLY" / "media" / "a.zip", b"newer")
+        touch(self.p / "game" / "default.xex", b"newer")
+        r = self.carry()
+        self.assertIn("saves", r.copied)
+        self.assertEqual((self.p / "config" / "launcher.json").read_bytes(), b'{"settings": {"frame_rate": 60}}')
+        self.assertEqual((self.p / "title-update" / "TU4_package").read_bytes(), b"newer")
+        self.assertEqual((self.p / "save-backups" / "local" / "1" / "snapshot.json").read_bytes(), b"newer")
+        self.assertEqual((self.p / DLC / "00000002" / "RALLY" / "media" / "a.zip").read_bytes(), b"newer")
+        self.assertEqual((self.p / "game" / "default.xex").read_bytes(), b"newer")
+        self.assertFalse((self.p / "game" / "media").exists())
+
+    def test_a_folder_with_saves_of_its_own_gets_nothing(self):
+        self.player()
+        touch(self.p / PROFILE / "ForzaProfile" / "ForzaProfile", b"mine")
+        self.assertIsNone(self.carry())
+        self.assertEqual((self.p / PROFILE / "ForzaProfile" / "ForzaProfile").read_bytes(), b"mine")
+        self.assertFalse((self.p / "game").exists())
+        self.assertFalse((self.p / "config" / "launcher.json").exists())
+        self.assertEqual(df.carry_state(self.p), "done")
+
+    def test_nothing_to_carry(self):
+        r = self.carry()
+        self.assertEqual((r.source, r.copied, r.message(self.p)), (None, [], ""))
+        self.assertEqual(df.carry_state(self.p), "done")
+
+    def test_the_newest_profile_wins_and_a_chosen_folder_is_found(self):
+        chosen = self.t / "Games" / "Forza data"
+        self.player(home=self.std_data, profile=b"old", mtime=1_000_000)
+        self.player(home=chosen, profile=b"new", mtime=2_000_000,
+                    settings={"advanced": {"data_root": str(chosen)}, "tu_package": ""})
+        r = self.carry()
+        self.assertEqual(r.source, chosen)
+        self.assertEqual((self.p / PROFILE / "ForzaProfile" / "ForzaProfile").read_bytes(), b"new")
+        self.assertTrue(os.path.samefile(self.p / "game" / "default.xex", chosen / "game" / "default.xex"))
+        self.assertEqual(json.loads((self.p / "config" / "launcher.json").read_text())["advanced"]["data_root"], "")
+
+    def test_an_older_profile_in_the_chosen_folder_loses(self):
+        chosen = self.t / "Games" / "Forza data"
+        self.player(home=chosen, profile=b"old", mtime=1_000_000,
+                    settings={"advanced": {"data_root": str(chosen)}})
+        touch(self.std_data / PROFILE / "ForzaProfile" / "ForzaProfile", b"new")
+        os.utime(self.std_data / PROFILE / "ForzaProfile" / "ForzaProfile", (2_000_000, 2_000_000))
+        self.assertEqual(self.carry().source, self.std_data)
+        self.assertEqual((self.p / PROFILE / "ForzaProfile" / "ForzaProfile").read_bytes(), b"new")
+
+    def test_windows_looks_in_documents_too(self):
+        home = self.t / "user"
+        with mock.patch.object(df, "IS_WINDOWS", True), \
+                mock.patch.dict(os.environ, {"USERPROFILE": str(home), "LOCALAPPDATA": str(home / "Local")}), \
+                mock.patch.object(df, "game_default_data_home", lambda: home / "Documents" / "forza"):
+            docs = home / "Documents" / "forza"
+            touch(docs / PROFILE / "ForzaProfile" / "ForzaProfile", b"docs")
+            self.assertIn(docs, df.carry_sources({}))
+            self.assertEqual(self.carry().source, docs)
+        self.assertEqual((self.p / PROFILE / "ForzaProfile" / "ForzaProfile").read_bytes(), b"docs")
+
+    def test_an_interrupted_copy_leaves_no_half_profile_and_runs_again(self):
+        self.player()
+        real = df.shutil.copy2
+
+        def fail_on_headers(src, dst, *a, **k):
+            if Path(src).name == "h":
+                raise OSError(28, "No space left on device")
+            return real(src, dst, *a, **k)
+        with mock.patch.object(df.shutil, "copy2", fail_on_headers):
+            r = self.carry()
+        self.assertTrue(r.problems)
+        self.assertFalse((self.p / "B13EBABEBABEBABE").exists())            # all or nothing
+        self.assertFalse((self.p / "B13EBABEBABEBABE.carrying").exists())
+        self.assertEqual(df.carry_state(self.p), "started")                 # not done: again next start
+        r = self.carry()
+        self.assertEqual(r.problems, [])
+        self.assertEqual(r.copied, ["saves"])                               # the rest was there already
+        self.assertTrue((self.p / "B13EBABEBABEBABE" / "4D5309C9" / "Headers" / "00000001" / "h").is_file())
+        self.assertEqual(df.carry_state(self.p), "done")
+
+    def test_a_run_killed_half_way_is_resumed(self):
+        self.player()
+        real, calls = os.link, []
+
+        class Killed(BaseException):
+            pass
+
+        def killed_on_second(src, dst, *a, **k):
+            calls.append(src)
+            if len(calls) == 2:
+                raise Killed()          # the process ends here: nothing after it runs
+            return real(src, dst, *a, **k)
+        with mock.patch.object(df.os, "link", killed_on_second), self.assertRaises(Killed):
+            self.carry()
+        self.assertEqual(df.carry_state(self.p), "started")
+        self.assertTrue((self.p / "game.carrying").is_dir())                # the game was being carried
+        self.assertFalse((self.p / "game").exists())                        # never a half game folder
+        r = self.carry()
+        self.assertIn("game files", r.copied)
+        self.assertFalse((self.p / "game.carrying").exists())
+        self.assertEqual(sorted(p.name for p in (self.p / "game").iterdir()), sorted(REQUIRED + ("media",)))
+        self.assertEqual(df.carry_state(self.p), "done")
+        self.assertTrue((self.std_data / "game" / "default.xex").is_file())
+
+    @unittest.skipIf(sys.platform == "win32", "symbolic links need a privilege on Windows")
+    def test_links_in_the_source_are_never_followed(self):
+        self.player()
+        outside = self.t / "outside"
+        touch(outside / "secret.bin", b"secret")
+        touch(outside / "folder" / "f", b"f")
+        os.symlink(outside / "secret.bin", self.std_data / "game" / "linked.bin")
+        os.symlink(outside / "folder", self.std_data / "game" / "linked_folder")
+        os.symlink(outside / "secret.bin", self.std_data / PROFILE / "linked_save")
+        os.symlink(outside / "folder", self.std_data / DLC / "00000002" / "RALLY" / "linked_folder")
+        before = snapshot(self.t / "share"), snapshot(outside)
+        r = self.carry()
+        self.assertIn("game files", r.copied)
+        self.assertFalse(os.path.lexists(self.p / "game" / "linked.bin"))
+        self.assertFalse(os.path.lexists(self.p / "game" / "linked_folder"))
+        self.assertFalse(os.path.lexists(self.p / PROFILE / "linked_save"))
+        self.assertTrue((self.p / PROFILE / "ForzaProfile" / "ForzaProfile").is_file())
+        self.assertEqual((snapshot(self.t / "share"), snapshot(outside)), before)
+
+    @unittest.skipIf(sys.platform == "win32", "symbolic links need a privilege on Windows")
+    def test_a_game_whose_files_are_links_is_not_carried(self):
+        self.player()
+        real = self.t / "real-game"
+        touch(real / "default.xex", b"x")
+        (self.std_data / "game" / "default.xex").unlink()
+        os.symlink(real / "default.xex", self.std_data / "game" / "default.xex")
+        r = self.carry()
+        self.assertNotIn("game files", r.copied)
+        self.assertFalse(os.path.lexists(self.p / "game"))
+        self.assertFalse(os.path.lexists(self.p / "game.carrying"))
+        self.assertIn("saves", r.copied)
+
+    def test_copies_on_another_drive_only_when_they_fit(self):
+        self.player()
+        with mock.patch.object(df.os, "link", side_effect=OSError(18, "Invalid cross-device link")), \
+                mock.patch.object(df.shutil, "disk_usage", return_value=mock.Mock(free=10)):
+            r = self.carry()
+        self.assertNotIn("game files", r.copied)
+        self.assertFalse(os.path.lexists(self.p / "game"))
+        self.assertFalse(os.path.lexists(self.p / "game.carrying"))
+        shutil.rmtree(self.p)
+        with mock.patch.object(df.os, "link", side_effect=OSError(18, "Invalid cross-device link")):
+            r = self.carry()
+        self.assertIn("game files", r.copied)
+        self.assertFalse(os.path.samefile(self.p / "game" / "default.xex", self.std_data / "game" / "default.xex"))
+        self.assertEqual((self.p / "game" / "default.xex").read_bytes(), b"default.xex")
+
+    def test_dlc_moved_out_is_not_brought_back(self):
+        self.player()
+        touch(self.std_data / DLC / "DLC moved out" / "00000002" / "HANGS" / "x", b"x")
+        docs_source = self.t / "old"
+        touch(docs_source / DLC / "00000002" / "HANGS" / "x", b"x")
+        self.assertEqual(df.carry_dlc(docs_source, self.p, skip={"HANGS"}), 0)
+        self.carry()
+        self.assertEqual(df.dlc_packages(self.p), {"RALLY"})
+
+    def test_pending_in_game_settings_come_along_and_stay(self):
+        self.player()
+        touch(self.std_data / "graphics-settings.json", b'{"x": 1}')
+        settings_before = (self.std_config / "launcher.json").read_bytes()
+        self.carry()
+        self.assertEqual((self.p / "graphics-settings.json").read_bytes(), b'{"x": 1}')
+        self.assertTrue((self.std_data / "graphics-settings.json").is_file())
+        self.assertEqual((self.std_config / "launcher.json").read_bytes(), settings_before)
+
+    def test_the_data_folder_itself_is_not_a_source(self):
+        # RECOMPLAUNCHER_DATA naming the usual folder: it has the saves, nothing to copy
+        self.player()
+        self.assertIsNone(df.carry_to_portable(self.std_data, check_game=fake_check))
+
+    def test_blocked_messages_name_no_hidden_button(self):
+        with mock.patch.object(df.paths, "portable_root", lambda: self.p), \
+                mock.patch.object(df.paths, "portable_source", lambda: "portable.txt"):
+            for system in ("windows", "linux", "flatpak"):
+                text = df.blocked_message(self.p, "denied", system_name=system, read_only=False)
+                self.assertNotIn(df.CHANGE_FOLDER_UI, text)
+                self.assertIn("portable.txt", text)
 
 
 if __name__ == "__main__":

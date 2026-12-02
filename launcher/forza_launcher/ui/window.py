@@ -955,6 +955,57 @@ class MainWindow(QMainWindow):
             dialog.deleteLater()
 
 
+def carry_over(app) -> str:
+    """With a data folder of its own (paths.portable_root) that has not had it yet: the one-time copy of the
+    saves, settings, Title Update 4, DLC and extracted game from the usual folders
+    (datafolder.carry_to_portable), with a small window while it runs. Returns the line for the Play page
+    ('' when nothing was copied). Never raises: what failed is logged and tried again at the next start."""
+    from .. import datafolder
+    root = paths.portable_root()
+    if root is None or not datafolder.carry_due(root):
+        return ""
+    from PySide6.QtWidgets import QProgressDialog
+    state = {"text": "", "result": None}
+
+    def work():
+        try:
+            from .. import installer
+            check = installer.check_game_folder
+        except Exception as exc:     # the game files cannot be checked: they are not carried
+            paths.log_error("data folder: the game files cannot be checked", exc)
+            check = lambda folder: (False, "the game files cannot be checked")   # noqa: E731
+        try:
+            state["result"] = datafolder.carry_to_portable(
+                root, log=lambda text: paths.log_error("data folder: " + text),
+                progress=lambda text: state.__setitem__("text", text), check_game=check)
+        except Exception as exc:
+            paths.log_error("data folder: the carry-over stopped", exc)
+
+    box = QProgressDialog(f"Bringing your saves and settings into {root}…", "", 0, 0)
+    box.setWindowTitle(APP_NAME)
+    box.setCancelButton(None)
+    box.setMinimumDuration(0)
+    thread = threading.Thread(target=work, name="carry-over", daemon=True)
+    thread.start()
+    box.show()
+    shown = ""
+    while thread.is_alive():
+        app.processEvents()
+        if state["text"] != shown:
+            shown = state["text"]
+            box.setLabelText(f"{shown} into {root}…")
+        thread.join(0.05)
+    box.close()
+    box.deleteLater()
+    result = state["result"]
+    if result is None:
+        return ""
+    text = result.message(root)
+    if result.problems:
+        text = f"{text} Not copied: {'; '.join(result.problems)}. Details: {paths.launcher_log()}".strip()
+    return text
+
+
 def run(argv):
     cleanenv.restore_process_environment()   # programs Qt starts (xdg-open) must not inherit _internal
     from PySide6.QtCore import Qt as _Qt
@@ -982,7 +1033,10 @@ def run(argv):
             pass
     sys.excepthook = report
     threading.excepthook = lambda a: report(a.exc_type, a.exc_value, a.exc_traceback)
+    carried = carry_over(app)
     cfg = Config()
+    if carried:
+        cfg.notices.append(carried)
     # Qt file dialogs participate in controller navigation. In Flatpak they also keep
     # the real paths needed for a Games on Demand package and its adjacent .data folder.
     # The system's open only where the player asked for them (Settings > Advanced, #884).
