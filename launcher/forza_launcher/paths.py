@@ -63,12 +63,132 @@ def in_checkout() -> bool:
     return not FROZEN and (REPO_ROOT / "tools" / "xcontent_extract.py").is_file()
 
 
-def config_dir() -> Path:
-    """Per-user launcher config (launcher.json)."""
+# ---- the one data folder (portable mode, #786; RecompLauncher, #1012) ------------------------------
+# The first of these that is set puts everything of this copy (settings, saves, DLC, game files, tools,
+# the build) in one folder P: --data DIR on the command line, else RECOMPLAUNCHER_DATA (non-empty and
+# absolute), else a portable.txt or an existing recompdata folder next to the launcher (P is that
+# recompdata folder). None set: the usual folders, exactly as before.
+DATA_ENV = "RECOMPLAUNCHER_DATA"
+PORTABLE_FILE = "portable.txt"
+PORTABLE_DIR = "recompdata"
+DATA_ARG = "--data"
+SOURCE_ARG, SOURCE_ENV, SOURCE_FILE, SOURCE_DIR = "--data", DATA_ENV, PORTABLE_FILE, PORTABLE_DIR
+
+# Besides datafolder.MARKERS (built or extracted there), what marks a data folder of its own as ours before
+# anything was built in it: its settings, the carry-over's state and the saves.
+OWN_MARKERS = (os.path.join("config", "launcher.json"), os.path.join("config", "carry-over.json"), "B13EBABEBABEBABE")
+
+_UNSET = object()
+_data_arg = None        # the --data folder of this start, already checked (set_data_arg)
+_portable = _UNSET      # cached (root, source) or None
+
+
+def data_arg_folder(value, cwd=None) -> Path:
+    """The folder a --data argument names: absolute (against `cwd`), and like a folder chosen in Setup, a
+    folder that is not empty and is not one of ours gets a ForzaReImagined folder inside, so this copy's
+    files do not spread over the player's own (datafolder.normalize_choice). A folder that already holds
+    this copy's settings, its carry-over state or saves is one of ours."""
+    p = Path(os.path.expanduser(str(value)))
+    if not p.is_absolute():
+        p = Path(os.path.abspath(os.path.join(cwd or os.getcwd(), str(p))))
+    if any(os.path.lexists(p / mark) for mark in OWN_MARKERS):
+        return p
+    from . import datafolder
+    return datafolder.normalize_choice(p)
+
+
+def find_portable_root(data_arg=None, environ=None, folder=None):
+    """(P, source) by the rule above, or None. `data_arg`: the checked --data folder; `folder`: the
+    launcher's folder (app_dir())."""
+    environ = os.environ if environ is None else environ
+    if data_arg:
+        return Path(data_arg), SOURCE_ARG
+    env = (environ.get(DATA_ENV) or "").strip()
+    if env and Path(env).is_absolute():
+        return Path(env), SOURCE_ENV
+    folder = app_dir() if folder is None else Path(folder)
+    if (folder / PORTABLE_FILE).is_file():
+        return folder / PORTABLE_DIR, SOURCE_FILE
+    if (folder / PORTABLE_DIR).is_dir():
+        return folder / PORTABLE_DIR, SOURCE_DIR
+    return None
+
+
+def set_data_arg(value) -> None:
+    """The --data folder of this start (None: none). Called once by the command line, before anything
+    asks where a file lives."""
+    global _data_arg, _portable
+    _data_arg = data_arg_folder(value) if value else None
+    _portable = _UNSET
+
+
+def reset_portable() -> None:
+    """Forget the folder found (tests; set_data_arg does it too)."""
+    global _data_arg, _portable
+    _data_arg, _portable = None, _UNSET
+
+
+def _portable_found():
+    global _portable
+    if _portable is _UNSET:
+        _portable = find_portable_root(_data_arg)
+    return _portable
+
+
+def portable_root() -> Path | None:
+    """The one data folder P of this copy, or None (the usual folders)."""
+    found = _portable_found()
+    return found[0] if found else None
+
+
+def portable_source() -> str:
+    """What set P: '--data', 'RECOMPLAUNCHER_DATA', 'portable.txt' or 'recompdata' ('' when none)."""
+    found = _portable_found()
+    return found[1] if found else ""
+
+
+def relaunch_args() -> list:
+    """What a restart of this launcher (after an update) passes on so it finds the same folder: the --data
+    folder of this start, if any. RECOMPLAUNCHER_DATA and the files next to the launcher stay in place."""
+    found = _portable_found()
+    return [DATA_ARG, str(found[0])] if found and found[1] == SOURCE_ARG else []
+
+
+def split_data_arg(argv) -> tuple:
+    """(argv without --data DIR / --data=DIR, DIR or None); the last one wins. Raises ValueError for a
+    --data without a folder."""
+    out, value, i = [], None, 0
+    argv = list(argv)
+    while i < len(argv):
+        a = argv[i]
+        if a == DATA_ARG:
+            if i + 1 >= len(argv) or not argv[i + 1].strip():
+                raise ValueError("--data needs a folder: --data DIR")
+            value = argv[i + 1]
+            i += 2
+            continue
+        if a.startswith(DATA_ARG + "="):
+            if not a[len(DATA_ARG) + 1:].strip():
+                raise ValueError("--data needs a folder: --data=DIR")
+            value = a[len(DATA_ARG) + 1:]
+        else:
+            out.append(a)
+        i += 1
+    return out, value
+
+
+def standard_config_dir() -> Path:
+    """Per-user launcher config (launcher.json) of a copy without its own data folder: the usual place."""
     if IS_WINDOWS:
         base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
         return base / "ForzaReImagined"
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "forza-reimagined"
+
+
+def config_dir() -> Path:
+    """Per-user launcher config (launcher.json): P/config with a data folder of its own, else the usual place."""
+    root = portable_root()
+    return root / "config" if root is not None else standard_config_dir()
 
 
 def launcher_log() -> Path:
@@ -97,7 +217,14 @@ def log_error(context: str, exc: BaseException | None = None) -> Path:
 
 
 def data_home() -> Path:
-    """The game's user data root: saves, DLC, online identity, shader cache, forza.log, and the
+    """The game's user data root: P with a data folder of its own (portable_root), else the usual one
+    (standard_data_home)."""
+    root = portable_root()
+    return root if root is not None else standard_data_home()
+
+
+def standard_data_home() -> Path:
+    """The usual user data root: saves, DLC, online identity, shader cache, forza.log, and the
     build. Linux: ~/.local/share/forza (as play.sh). Windows: %LOCALAPPDATA%\\ForzaReImagined, which
     OneDrive does not sync and Controlled folder access does not guard (issue #38; v0.1.x used
     Documents\\forza, which is kept while an install already lives there: datafolder.windows_default)."""
