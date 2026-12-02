@@ -1407,7 +1407,10 @@ next patch), so with `FORZA_TEST_SCENE_SURFACE` unset nothing changes.
 With `FORZA_TEST_SCENE_SURFACE=4` (or `2`) on a run with `--scene_msaa=off` (the game's one-pass
 scene), the plugin finds the scene by its first draw (D3D's clear of the 1280x720 surface through
 a half-pitch 4x view, colour at EDRAM tile 0 in 7e3, depth at tile 720 in D24FS8) and ends it at
-the first draw after its clearing colour resolve. In between:
+the first draw after its clearing colour resolve. The scene clears twice in a row; the first such
+pair of a session arms the switch (until then a clear stays stock and the second one opens the
+scene), because the game's first use of this surface at start-up is not the scene (one clear, a
+320x192 render resolved and cleared at 320x192, then a mip chain on the same surface). In between:
 
 - the scene's draws go to one detached 1280x720 image with N samples (colour `R16G16B16A16_SFLOAT`,
   depth `D32_SFLOAT_S8_UINT`, as the tiles'), outside the EDRAM ownership map, with no ownership
