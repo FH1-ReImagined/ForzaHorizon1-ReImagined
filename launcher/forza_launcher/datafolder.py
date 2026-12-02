@@ -1,6 +1,7 @@
 """The folder the game is built in and keeps its data in: where the default is, whether it can be
 used (writable, free space, not synced by OneDrive), what "access denied" means and how the
 player's saves are carried to another folder. Issues #38 and Discussion #31."""
+import contextlib
 import ctypes
 import errno
 import ntpath
@@ -261,6 +262,25 @@ def flatpak_grant_path(path) -> Path:
 def flatpak_override_command(folder) -> str:
     """The one command that lets the launcher's Flatpak write to `folder` (next start of the launcher)."""
     return f"flatpak override --user {shlex.quote(f'--filesystem={folder}')} {flatpak_app_id()}"
+
+
+def portable_reason() -> str:
+    """What chose the data folder of its own, in words."""
+    return {paths.SOURCE_ARG: "set with --data when the launcher starts",
+            paths.SOURCE_ENV: "set by the program that starts this launcher (RECOMPLAUNCHER_DATA)",
+            paths.SOURCE_FILE: f"{paths.PORTABLE_FILE} is next to the launcher",
+            paths.SOURCE_DIR: f"a {paths.PORTABLE_DIR} folder is next to the launcher"}.get(paths.portable_source(), "")
+
+
+def portable_problem(root) -> str:
+    """'' when the data folder of its own `root` can be used: it exists or its parent folder does (so a
+    missing drive or an unplugged USB drive is not made again as an empty folder), and a file can be
+    written, read back and deleted in root/config. Else what is wrong."""
+    root = Path(root)
+    if not root.is_dir() and not root.parent.is_dir():
+        return f"the folder that holds it, {root.parent}, does not exist"
+    err = probe_writable(root / "config")
+    return f"it cannot be written ({err})" if err else ""
 
 
 def own_folder_fix() -> str:
@@ -537,12 +557,18 @@ def dlc_moved_out(root) -> set:
     return out
 
 
-def carry_dlc(old: Path, new: Path, log=None, skip=()) -> int:
+def _links_in(folder, names) -> set:
+    """shutil.copytree's ignore: the entries of `folder` that are links or junctions."""
+    return {n for n in names if _is_link(os.path.join(folder, n))}
+
+
+def carry_dlc(old: Path, new: Path, log=None, skip=(), follow_links=True) -> int:
     """Copies the DLC packages (and their headers) of the user data root `old` that `new` does not have,
     except the ones moved out of `new`'s installed DLC (dlc_moved_out: they would hang the game again)
     and those named in `skip` (upper case). Never overwrites or deletes; a package is copied into a .part
     folder and renamed into place, so a copy that fails half way leaves nothing the game would mount.
-    Returns the number of packages copied."""
+    follow_links=False (the portable carry-over) leaves out packages that are links and the links inside
+    packages. Returns the number of packages copied."""
     old, new = Path(old), Path(new)
     if _samepath(old, new):
         return 0
@@ -558,10 +584,14 @@ def carry_dlc(old: Path, new: Path, log=None, skip=()) -> int:
         src = paths.long_path(old / DLC_DIR / "00000002" / name)  # deep car packs (#586)
         dst = paths.long_path(new / DLC_DIR / "00000002" / name)
         part = dst.with_name(name + ".part")
+        if not follow_links and _is_link(src):
+            if log:
+                log(f"left out the DLC package {src}: it is a link")
+            continue
         try:
             shutil.rmtree(part, ignore_errors=True)
             dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(src, part)
+            shutil.copytree(src, part, **({} if follow_links else {"ignore": _links_in}))
             os.rename(part, dst)
             n += 1
         except OSError as e:
@@ -624,14 +654,19 @@ def copy_user_data(old: Path, new: Path, with_user=True, with_game=False, progre
 # ---- the first start with a data folder of its own (portable mode) -----------------------------------
 # Once, a copy with its own data folder P (paths.portable_root) copies what the player already has in
 # the usual folders: the saves, their backups, the launcher's settings, the kept Title Update 4, the DLC
-# and the extracted game (hard links where the disk allows). Copies only: nothing of the player's is
-# moved, changed or deleted, and nothing already in P is replaced. Safe to interrupt: the profile, each
-# DLC package, the title update and the game are copied under a temporary name and renamed into place,
-# and a run that did not finish starts again at the next start and skips what is already there.
+# and the extracted game (hard links where the disk allows: P/game then shares its files with the old game
+# folder). Copies only: nothing of the player's is moved, changed or deleted, nothing already in P is
+# replaced, and links and junctions are never followed. Safe to interrupt: the saves, each Xenia save copy,
+# each DLC package, the title update and the game are copied under a temporary name and renamed into place,
+# and a run that did not finish starts again at the next start and skips what is already there. One run
+# at a time per P (carry_lock). When the saves could not be copied, the state says so (carry_failure) and
+# Play asks first, so the game never starts a new career in P over saves that were not brought.
 
 PROFILE_DIR = "B13EBABEBABEBABE"                       # game.LOCAL_PROFILE: the runtime's own profile
 PROFILE_FILE = os.path.join(PROFILE_DIR, "4D5309C9", "00000001", "ForzaProfile", "ForzaProfile")
-CARRY_MARK = "carry-over.json"                         # in P/config: "started" or "done"
+CARRY_MARK = "carry-over.json"                         # in P/config: "started" or "done" (+ "failed")
+CARRY_LOCK = "carry-over.lock"                         # in P/config: held while a carry-over runs
+XENIA_RE = re.compile(r"xenia-[0-9A-Fa-f]{16}")       # <data>/xenia-<XUID>: a Xenia save the game plays on
 TITLE_UPDATE_DIR = "title-update"                      # P/title-update/<the player's file name>
 SAVE_BACKUPS = "save-backups"
 # launcher.json's keys that name the old folders or the player's own files: not carried (the kept title
@@ -686,39 +721,154 @@ def standard_data_folder(settings: dict) -> Path:
     return Path(chosen) if chosen else paths.standard_data_home()
 
 
-def carry_sources(settings: dict) -> list:
+def _contains(outer, inner) -> bool:
+    """`inner` is `outer` or inside it."""
+    a, b = _norm(os.path.abspath(outer)), _norm(os.path.abspath(inner))
+    return b == a or b.startswith(a + "\\")
+
+
+def carry_sources(settings: dict, root=None) -> list:
     """The folders the saves may be in, without repeats: the launcher's data folder (a moved one too), the
     usual one, and on Windows %LOCALAPPDATA%\\ForzaReImagined and Documents\\forza (a move copies, so old saves
-    can still be there)."""
+    can still be there). Never the data folder of its own `root`, nor a folder that holds it."""
     out = []
     for p in [standard_data_folder(settings), paths.standard_data_home()] + (
             [local_data_home(), game_default_data_home(), legacy_data_home()] if IS_WINDOWS else []):
+        if root is not None and _contains(p, root):
+            continue
         if not any(_samepath(p, q) for q in out):
             out.append(Path(p))
     return out
 
 
+def xenia_folders(folder) -> list:
+    """The Xenia save copies the game plays on in `folder` (<folder>/xenia-<XUID>, game.prepare_xenia), not
+    links, each holding a profile."""
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return []
+    return [Path(folder) / n for n in names if XENIA_RE.fullmatch(n) and not _is_link(Path(folder) / n)
+            and (Path(folder) / n / PROFILE_DIR).is_dir()]
+
+
+def save_time(folder) -> float | None:
+    """When the newest save of `folder` was written (its own profile's ForzaProfile and those of its Xenia
+    save copies), or None when it has none."""
+    times = []
+    for f in [Path(folder)] + xenia_folders(folder):
+        try:
+            times.append((f / PROFILE_FILE).stat().st_mtime)
+        except OSError:
+            pass
+    return max(times) if times else None
+
+
 def newest_profile(folders) -> Path | None:
-    """The folder whose ForzaProfile save is the newest (the first one listed on a tie), or None."""
+    """The folder whose newest save is the newest (the first one listed on a tie), or None."""
     best, when = None, None
     for f in folders:
-        try:
-            t = (Path(f) / PROFILE_FILE).stat().st_mtime
-        except OSError:
-            continue
-        if when is None or t > when:
+        t = save_time(f)
+        if t is not None and (when is None or t > when):
             best, when = Path(f), t
     return best
 
 
+def play_folder(settings: dict) -> Path | None:
+    """The folder whose saves Play uses today with the usual launcher.json (saves.profile_for): its data
+    folder when that has saves, else on Windows the game's own Documents\\forza when that has a profile."""
+    home = standard_data_folder(settings)
+    if save_time(home) is not None:
+        return home
+    if IS_WINDOWS and (game_default_data_home() / PROFILE_DIR / "4D5309C9" / "00000001").is_dir():
+        return game_default_data_home()
+    return None
+
+
+def choose_source(settings: dict, folders) -> Path | None:
+    """Where the saves are copied from: the folder Play uses today (play_folder), when it is one of
+    `folders`; else the one of `folders` with the newest save."""
+    today = play_folder(settings)
+    if today is not None and any(_samepath(today, f) for f in folders):
+        return today
+    return newest_profile(folders)
+
+
+def _carry_mark(root: Path) -> dict:
+    return _read_json(Path(root) / "config" / CARRY_MARK) or {}
+
+
 def carry_state(root: Path) -> str:
-    """'' (never started), 'started' (cut short: runs again) or 'done'."""
-    mark = _read_json(Path(root) / "config" / CARRY_MARK) or {}
+    """'' (never started), 'started' (cut short or the saves failed: runs again) or 'done'."""
+    mark = _carry_mark(root)
     return mark.get("state") if mark.get("state") in ("started", "done") else ""
 
 
 def carry_due(root: Path) -> bool:
     return carry_state(root) != "done"
+
+
+def carry_failure(root: Path) -> str:
+    """Why the saves (or a Xenia save copy) could not be copied into `root`, while that is so; else ''.
+    Play asks first then: the game would start a new career in `root`."""
+    mark = _carry_mark(root)
+    if mark.get("state") == "done" or mark.get("profile") != "failed":
+        return ""
+    return str(mark.get("reason") or "the copy did not finish")
+
+
+def carry_new_career(root: Path) -> None:
+    """The player chose to start a new career in `root` instead of the saves that were not copied: the
+    carry-over is done (the old saves stay where they are)."""
+    mark = _carry_mark(root)
+    _write_json(Path(root) / "config" / CARRY_MARK,
+                {**mark, "state": "done", "profile": "new career", "note": "the player chose a new career here"})
+
+
+class CarryBusy(Exception):
+    """Another launcher is copying into the same data folder of its own."""
+
+
+@contextlib.contextmanager
+def carry_lock(root: Path, log=None):
+    """One carry-over at a time per data folder of its own: an operating-system lock on
+    P/config/carry-over.lock, held for the whole copy (the system frees it when the process ends, so none is
+    left behind). Windows locks the first byte with msvcrt, elsewhere flock; a second launcher gets CarryBusy
+    at once. Only "someone else holds it" means busy; a folder whose file system refuses locks (ENOLCK,
+    EINVAL, ENOTSUP...) is logged and the copy runs without the lock, as builds do (builder.build_lock)."""
+    # (os.name, not IS_WINDOWS: the lock is the running system's even where tests play another system)
+    d = Path(root) / "config"
+    d.mkdir(parents=True, exist_ok=True)
+    f = open(d / CARRY_LOCK, "a+b")
+    held = False
+    try:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held = True
+        except OSError as e:
+            if e.errno in ((errno.EACCES, errno.EDEADLK) if os.name == "nt" else (errno.EWOULDBLOCK, errno.EAGAIN)):
+                raise CarryBusy(f"Another launcher is copying your saves and settings into {root}. Wait for it "
+                                "to finish, then start this one again.") from None
+            if log:
+                log(f"{d / CARRY_LOCK} cannot be locked ({e}); copying without the lock")
+        yield
+    finally:
+        if held:
+            try:
+                if os.name == "nt":
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        f.close()
 
 
 def _is_link(p) -> bool:
@@ -747,15 +897,17 @@ def _copy_new_files(src: Path, dst: Path, log=None) -> int:
     return n
 
 
-def _copy_tree_into_place(src: Path, dst: Path) -> int:
+def _copy_tree_into_place(src: Path, dst: Path, skip_top=()) -> int:
     """Copies the folder `src` to `dst` (which must not exist) through dst.carrying, renamed only when every
-    regular file is there; links are not followed. Raises OSError, leaving no part of `dst`. Returns files."""
+    regular file is there; links are not followed, nor the folders of `src` named in `skip_top`. Raises
+    OSError, leaving no part of `dst`. Returns files. Callers hold carry_lock: dst.carrying is theirs."""
     tmp = dst.with_name(dst.name + ".carrying")
     shutil.rmtree(tmp, ignore_errors=True)        # ours alone: a copy cut short
     n = 0
     try:
         for dirpath, dirs, files in os.walk(src):
-            dirs[:] = [d for d in dirs if not _is_link(os.path.join(dirpath, d))]
+            dirs[:] = [d for d in dirs if not _is_link(os.path.join(dirpath, d))
+                       and not (dirpath == str(src) and d in skip_top)]
             rel = os.path.relpath(dirpath, src)
             (tmp / rel).mkdir(parents=True, exist_ok=True)
             for f in files:
@@ -850,6 +1002,7 @@ class CarryResult:
         self.source = source      # the folder the saves came from (None: none was found)
         self.copied = []          # what was copied, in words
         self.problems = []        # what could not be copied (it stays where it was)
+        self.failed = ""          # why the saves were not copied ('' when they were, or there were none)
 
     def message(self, root) -> str:
         """The one-time line for the window ('' when nothing was copied)."""
@@ -861,42 +1014,61 @@ class CarryResult:
 
 
 def carry_to_portable(root: Path, settings: dict | None = None, log=None, progress=None, check_game=None):
-    """The one-time carry-over into the data folder of its own `root` (see above). `settings`: the usual
-    launcher.json (standard_settings()). `check_game`: installer.check_game_folder. Returns a CarryResult,
-    or None when it was done before (or `root` already had saves of its own when it first ran)."""
+    """The carry-over into the data folder of its own `root` (see above), under carry_lock (CarryBusy when
+    another launcher runs it). `settings`: the usual launcher.json (standard_settings()). `check_game`:
+    installer.check_game_folder. Returns a CarryResult, or None when it was done before (or `root` already
+    had saves of its own when it first ran). It is marked done unless the saves or a Xenia save copy could
+    not be copied: then carry_failure says why, and it runs again at the next start (or on Retry)."""
     root = Path(root)
     log = log or (lambda text: None)
-    progress = progress or (lambda text: None)
+    with carry_lock(root, log):
+        return _carry(root, settings, log, progress or (lambda text: None), check_game)
+
+
+def _carry(root, settings, log, progress, check_game):
     state = carry_state(root)
     if state == "done":
         return None
     mark = root / "config" / CARRY_MARK
-    if not state and (root / PROFILE_DIR).exists():
+    if not state and ((root / PROFILE_DIR).exists() or xenia_folders(root)):
         _write_json(mark, {"state": "done", "source": "", "note": "the folder already had its own saves"})
         return None
+    before = _carry_mark(root)
     settings = standard_settings() if settings is None else settings
-    folders = [f for f in carry_sources(settings) if not _samepath(f, root)]
+    folders = carry_sources(settings, root)
     home = standard_data_folder(settings)
-    source = newest_profile(folders)
+    usable = lambda p: p is not None and not _contains(p, root)   # noqa: E731
+    source = choose_source(settings, folders)
     result = CarryResult(source)
-    _write_json(mark, {"state": "started", "source": str(source or "")})
+    _write_json(mark, {**before, "state": "started", "source": str(source or "")})
     if source is not None:
-        log(f"carrying the saves from {source} (the newest ForzaProfile of {', '.join(map(str, folders))})")
-    profile_ok = True
+        log(f"carrying the saves from {source} (the folder Play used, else the newest save of "
+            f"{', '.join(map(str, folders))})")
 
-    # the saves: all or nothing, and only when this folder has none
-    if source is not None and not (root / PROFILE_DIR).exists():
+    # the saves and the Xenia save copies: each all or nothing, never over saves already in this folder
+    done_trees = list(before.get("saves_copied") or [])   # the save folders this carry-over put there
+    if source is not None:
         progress("Bringing your saves")
-        try:
-            n = _copy_tree_into_place(source / PROFILE_DIR, root / PROFILE_DIR)
-            result.copied.append("saves")
-            log(f"copied the saves ({n} files) from {source}")
-        except OSError as e:
-            profile_ok = False
-            result.problems.append(f"the saves could not be copied from {source}: {e}")
-            log(result.problems[-1])
-    if source is not None and _copy_new_files(source / SAVE_BACKUPS, root / SAVE_BACKUPS, log):
-        result.copied.append("save backups")
+        trees = ([(source / PROFILE_DIR, root / PROFILE_DIR, ())] if (source / PROFILE_DIR).is_dir() else []) + \
+                [(x, root / x.name, ("0000000000000000",)) for x in xenia_folders(source)]   # (DLC: re-linked at Play)
+        for src, dst, skip in trees:
+            if os.path.lexists(dst):
+                if before.get("profile") == "failed" and dst.name not in done_trees:
+                    result.failed = (f"this copy's folder has saves of its own now ({dst}); the saves of "
+                                     f"{src} were not copied over them")
+                continue
+            try:
+                n = _copy_tree_into_place(src, dst, skip)
+                done_trees.append(dst.name)
+                if "saves" not in result.copied:
+                    result.copied.append("saves")
+                log(f"copied {n} files of saves from {src}")
+            except OSError as e:
+                result.failed = result.failed or f"the saves could not be copied from {src}: {e}"
+                result.problems.append(f"the saves could not be copied from {src}: {e}")
+                log(result.problems[-1])
+        if _copy_new_files(source / SAVE_BACKUPS, root / SAVE_BACKUPS, log):
+            result.copied.append("save backups")
 
     # the settings, without the keys that name the old folders, and the kept Title Update 4
     progress("Bringing your settings")
@@ -939,19 +1111,19 @@ def carry_to_portable(root: Path, settings: dict | None = None, log=None, progre
             log(result.problems[-1])
     from . import ingame       # in-game graphics changes the usual launcher had not read yet
     pending = home / ingame.FILENAME
-    if pending.is_file() and not os.path.lexists(root / ingame.FILENAME):
+    if usable(home) and pending.is_file() and not os.path.lexists(root / ingame.FILENAME):
         try:
             shutil.copy2(pending, root / ingame.FILENAME)
         except OSError as e:
             log(f"could not copy {pending}: {e}")
 
-    # the DLC: the launcher's folder first, then the one the saves came from
+    # the DLC: the launcher's folder first, then the one the saves came from (links left out)
     progress("Bringing your DLC")
     skip = {n.upper() for n in dlc_moved_out(home)}
     dlc = 0
-    for f in dict.fromkeys(p for p in (home, source) if p is not None and not _samepath(p, root)):
+    for f in dict.fromkeys(p for p in (home, source) if usable(p)):
         try:
-            dlc += carry_dlc(f, root, log, skip=skip)
+            dlc += carry_dlc(f, root, log, skip=skip, follow_links=False)
         except OSError as e:
             result.problems.append(f"the DLC could not be copied from {f}: {e}")
             log(result.problems[-1])
@@ -962,8 +1134,10 @@ def carry_to_portable(root: Path, settings: dict | None = None, log=None, progre
     if not os.path.lexists(root / "game"):
         progress("Bringing the extracted game files")
         game_root = _setting(settings, None, "game_root")
-        for g in dict.fromkeys(p for p in (Path(game_root) if game_root else home / "game",
+        for g in dict.fromkeys(p for p in (Path(game_root) if game_root else (home / "game" if usable(home) else None),
                                            (source / "game") if source else None) if p is not None):
+            if _contains(g, root) or _contains(root, g):
+                continue
             try:
                 if not (Path(g) / "default.xex").is_file():
                     continue
@@ -978,7 +1152,10 @@ def carry_to_portable(root: Path, settings: dict | None = None, log=None, progre
                 log(result.problems[-1])
                 break
 
-    if profile_ok:
-        _write_json(mark, {"state": "done", "source": str(source or ""), "copied": result.copied,
-                           "problems": result.problems})
+    done = {"source": str(source or ""), "copied": result.copied, "problems": result.problems,
+            "saves_copied": done_trees}
+    if result.failed:
+        _write_json(mark, {**done, "state": "started", "profile": "failed", "reason": result.failed})
+    else:
+        _write_json(mark, {**done, "state": "done"})
     return result

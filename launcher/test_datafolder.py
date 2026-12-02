@@ -257,9 +257,8 @@ def snapshot(top: Path) -> dict:
     return out
 
 
-class CarryToPortable(unittest.TestCase):
-    """The first start with a data folder of its own copies the player's saves, settings, Title Update 4, DLC
-    and extracted game from the usual folders: once, never moving, deleting or overwriting anything."""
+class CarryFixture(unittest.TestCase):
+    """A player of the usual folders (player()) and a new data folder of its own (self.p)."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -301,6 +300,11 @@ class CarryToPortable(unittest.TestCase):
 
     def carry(self, **kw):
         return df.carry_to_portable(self.p, check_game=fake_check, **kw)
+
+
+class CarryToPortable(CarryFixture):
+    """The first start with a data folder of its own copies the player's saves, settings, Title Update 4, DLC
+    and extracted game from the usual folders: once, never moving, deleting or overwriting anything."""
 
     def test_copies_everything_once_and_leaves_the_source_alone(self):
         self.player()
@@ -378,14 +382,38 @@ class CarryToPortable(unittest.TestCase):
         self.assertTrue(os.path.samefile(self.p / "game" / "default.xex", chosen / "game" / "default.xex"))
         self.assertEqual(json.loads((self.p / "config" / "launcher.json").read_text())["advanced"]["data_root"], "")
 
-    def test_an_older_profile_in_the_chosen_folder_loses(self):
+    def test_the_folder_play_uses_wins_over_a_newer_stale_profile(self):
+        # Play uses the chosen folder ("300 hours", yesterday); the usual folder has a "fresh start" from today
         chosen = self.t / "Games" / "Forza data"
-        self.player(home=chosen, profile=b"old", mtime=1_000_000,
+        self.player(home=chosen, profile=b"300 hours", mtime=1_000_000,
                     settings={"advanced": {"data_root": str(chosen)}})
-        touch(self.std_data / PROFILE / "ForzaProfile" / "ForzaProfile", b"new")
+        touch(self.std_data / PROFILE / "ForzaProfile" / "ForzaProfile", b"fresh start")
         os.utime(self.std_data / PROFILE / "ForzaProfile" / "ForzaProfile", (2_000_000, 2_000_000))
+        self.assertEqual(self.carry().source, chosen)
+        self.assertEqual((self.p / PROFILE / "ForzaProfile" / "ForzaProfile").read_bytes(), b"300 hours")
+
+    def test_the_newest_of_the_rest_when_plays_folder_has_none(self):
+        chosen = self.t / "Games" / "Forza data"
+        touch(self.std_config / "launcher.json", json.dumps({"advanced": {"data_root": str(chosen)}}).encode())
+        touch(self.std_data / PROFILE / "ForzaProfile" / "ForzaProfile", b"usual")
         self.assertEqual(self.carry().source, self.std_data)
-        self.assertEqual((self.p / PROFILE / "ForzaProfile" / "ForzaProfile").read_bytes(), b"new")
+
+    def test_windows_play_uses_documents_when_its_folder_has_no_profile(self):
+        home = self.t / "user"
+        docs = home / "Documents" / "forza"
+        local = home / "Local" / "ForzaReImagined"
+        with mock.patch.object(df, "IS_WINDOWS", True), \
+                mock.patch.dict(os.environ, {"USERPROFILE": str(home), "LOCALAPPDATA": str(home / "Local")}), \
+                mock.patch.object(df, "game_default_data_home", lambda: docs), \
+                mock.patch.object(df.paths, "standard_data_home", lambda: local):
+            touch(docs / PROFILE / "ForzaProfile" / "ForzaProfile", b"docs, older")
+            os.utime(docs / PROFILE / "ForzaProfile" / "ForzaProfile", (1_000_000, 1_000_000))
+            other = self.t / "Games"                      # a newer profile elsewhere: not what Play uses
+            touch(other / PROFILE / "ForzaProfile" / "ForzaProfile", b"newer")
+            os.utime(other / PROFILE / "ForzaProfile" / "ForzaProfile", (2_000_000, 2_000_000))
+            touch(self.std_config / "launcher.json", b"{}")
+            self.assertEqual(df.play_folder({}), docs)
+            self.assertEqual(df.choose_source({}, [local, docs, other]), docs)
 
     def test_windows_looks_in_documents_too(self):
         home = self.t / "user"
@@ -519,6 +547,215 @@ class CarryToPortable(unittest.TestCase):
                 text = df.blocked_message(self.p, "denied", system_name=system, read_only=False)
                 self.assertNotIn(df.CHANGE_FOLDER_UI, text)
                 self.assertIn("portable.txt", text)
+
+
+
+XUID = "E03000000FB1630A"
+
+# The first launcher of LockedCarry: a carry-over whose copying is slowed down, so a second one starts meanwhile.
+FIRST_LAUNCHER = r"""
+import os, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from forza_launcher import datafolder as df
+std_config, std_data, p, started = (Path(a) for a in sys.argv[2:6])
+df.paths.standard_config_dir = lambda: std_config
+df.paths.standard_data_home = lambda: std_data
+df.IS_WINDOWS = False
+real = df.shutil.copy2
+def slow(src, dst, *a, **k):
+    started.touch()
+    time.sleep(0.03)
+    return real(src, dst, *a, **k)
+df.shutil.copy2 = slow
+r = df.carry_to_portable(p)
+print("copied", r.copied)
+"""
+
+
+class LockedCarry(unittest.TestCase):
+    """Two launchers starting on the same new data folder: one copies, the other is told and copies nothing."""
+
+    def test_a_second_launcher_waits_its_turn(self):
+        import subprocess
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            std_config, std_data, p = t / "config", t / "share" / "forza", t / "P"
+            for i in range(40):
+                touch(std_data / PROFILE / "ForzaProfile" / f"part{i}", bytes([i]) * 100)
+            touch(std_data / PROFILE / "ForzaProfile" / "ForzaProfile", b"save")
+            touch(std_config / "launcher.json", b"{}")
+            started = t / "started"
+            first = subprocess.Popen([sys.executable, "-c", FIRST_LAUNCHER, str(Path(__file__).resolve().parent),
+                                      str(std_config), str(std_data), str(p), str(started)],
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                deadline = time.monotonic() + 30
+                while not started.exists() and first.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(started.exists(), first.stderr.read() if first.poll() is not None else "")
+                with mock.patch.object(df.paths, "standard_config_dir", lambda: std_config), \
+                        mock.patch.object(df.paths, "standard_data_home", lambda: std_data), \
+                        mock.patch.object(df, "IS_WINDOWS", False):
+                    with self.assertRaises(df.CarryBusy) as busy:
+                        df.carry_to_portable(p)
+                    self.assertIn("Another launcher is copying", str(busy.exception))
+                    self.assertTrue((p / "B13EBABEBABEBABE.carrying").is_dir())   # the first one's copy, untouched
+                out, err = first.communicate(timeout=60)
+                self.assertEqual(first.returncode, 0, err)
+                self.assertIn("saves", out)
+                copied = sorted(f.name for f in (p / PROFILE / "ForzaProfile").iterdir())
+                self.assertEqual(len(copied), 41)                                  # the whole save
+                self.assertEqual(df.carry_state(p), "done")
+                with mock.patch.object(df.paths, "standard_config_dir", lambda: std_config):
+                    self.assertIsNone(df.carry_to_portable(p))                     # once, and the lock is free
+            finally:
+                if first.poll() is None:
+                    first.kill()
+                    first.communicate()
+
+    def test_a_file_system_without_locks_still_copies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "P"
+            name = "msvcrt" if os.name == "nt" else "fcntl"
+            module = __import__(name)
+            fn = "locking" if os.name == "nt" else "flock"
+            logged = []
+            with mock.patch.object(module, fn, side_effect=OSError(37, "No locks available")):
+                with df.carry_lock(p, logged.append):
+                    pass
+            self.assertIn("cannot be locked", logged[0])
+
+
+class CarryFailures(CarryFixture):
+    """Saves that could not be copied: kept as a failure (Play asks first), never covered over."""
+
+    def fail_saves(self):
+        real = df.shutil.copy2
+
+        def denied(src, dst, *a, **k):
+            if "B13EBABEBABEBABE" in str(src) or "xenia-" in str(src):
+                raise PermissionError(13, "Access is denied")
+            return real(src, dst, *a, **k)
+        return mock.patch.object(df.shutil, "copy2", denied)
+
+    def test_a_failed_copy_is_kept_until_the_player_decides(self):
+        self.player()
+        with self.fail_saves():
+            r = self.carry()
+        self.assertIn("Access is denied", r.failed)
+        self.assertIn("Access is denied", df.carry_failure(self.p))
+        self.assertTrue(df.carry_due(self.p))
+        # the game was started anyway (by another way) and made a profile here: it is never replaced
+        touch(self.p / PROFILE / "ForzaProfile" / "ForzaProfile", b"made by the game")
+        r = self.carry()
+        self.assertIn("saves of its own now", r.failed)
+        self.assertIn("saves of its own now", df.carry_failure(self.p))
+        self.assertEqual((self.p / PROFILE / "ForzaProfile" / "ForzaProfile").read_bytes(), b"made by the game")
+        df.carry_new_career(self.p)
+        self.assertEqual(df.carry_failure(self.p), "")
+        self.assertFalse(df.carry_due(self.p))
+        self.assertIsNone(self.carry())
+        self.assertTrue((self.std_data / PROFILE / "ForzaProfile" / "ForzaProfile").is_file())
+
+    def test_a_retry_that_works_clears_it(self):
+        self.player()
+        with self.fail_saves():
+            self.carry()
+        r = self.carry()
+        self.assertEqual(r.failed, "")
+        self.assertEqual(r.copied, ["saves"])
+        self.assertEqual(df.carry_failure(self.p), "")
+        self.assertEqual(df.carry_state(self.p), "done")
+        self.assertEqual((self.p / PROFILE / "ForzaProfile" / "ForzaProfile").read_bytes(), b"save")
+
+    def test_xenia_save_copies_come_along(self):
+        self.player()
+        x = self.std_data / f"xenia-{XUID}"
+        touch(x / PROFILE / "ForzaProfile" / "ForzaProfile", b"xenia career")
+        touch(x / "0000000000000000" / "4D5309C9" / "00000002" / "RALLY" / "a", b"dlc mirror")   # re-made at Play
+        r = self.carry()
+        self.assertEqual(r.failed, "")
+        self.assertEqual((self.p / f"xenia-{XUID}" / PROFILE / "ForzaProfile" / "ForzaProfile").read_bytes(),
+                         b"xenia career")
+        self.assertFalse((self.p / f"xenia-{XUID}" / "0000000000000000").exists())
+        self.assertEqual(sorted(json.loads((self.p / "config" / "carry-over.json").read_text())["saves_copied"]),
+                         sorted(["B13EBABEBABEBABE", f"xenia-{XUID}"]))
+
+    def test_a_folder_with_only_xenia_saves_is_a_source(self):
+        x = self.std_data / f"xenia-{XUID}"
+        touch(x / PROFILE / "ForzaProfile" / "ForzaProfile", b"xenia career")
+        touch(self.std_config / "launcher.json", b"{}")
+        self.assertEqual(df.save_time(self.std_data), (x / PROFILE / "ForzaProfile" / "ForzaProfile").stat().st_mtime)
+        r = self.carry()
+        self.assertEqual(r.source, self.std_data)
+        self.assertTrue((self.p / f"xenia-{XUID}" / PROFILE / "ForzaProfile" / "ForzaProfile").is_file())
+
+    def test_a_failed_xenia_copy_is_a_failure(self):
+        self.player()
+        touch(self.std_data / f"xenia-{XUID}" / PROFILE / "ForzaProfile" / "ForzaProfile", b"xenia career")
+        real = df.shutil.copy2
+
+        def denied(src, dst, *a, **k):
+            if "xenia-" in str(src):
+                raise PermissionError(13, "Access is denied")
+            return real(src, dst, *a, **k)
+        with mock.patch.object(df.shutil, "copy2", denied):
+            r = self.carry()
+        self.assertIn("xenia-", r.failed)
+        self.assertTrue((self.p / PROFILE).is_dir())             # the main saves made it
+        r = self.carry()                                          # retried: the main saves are its own, fine
+        self.assertEqual(r.failed, "")
+        self.assertEqual(df.carry_state(self.p), "done")
+
+    def test_a_source_that_holds_the_data_folder_is_skipped(self):
+        self.player()
+        p = self.std_data / "recompdata"
+        self.assertNotIn(self.std_data, df.carry_sources(df.standard_settings(), p))
+        r = df.carry_to_portable(p, check_game=fake_check)
+        self.assertIsNone(r.source)
+        self.assertFalse((p / "game").exists())
+        self.assertFalse((p / PROFILE).exists())
+
+    @unittest.skipIf(sys.platform == "win32", "symbolic links need a privilege on Windows")
+    def test_links_inside_dlc_packages_and_saves_are_left_out(self):
+        self.player()
+        outside = self.t / "outside"
+        touch(outside / "folder" / "big", b"b")
+        os.symlink(outside / "folder", self.std_data / DLC / "00000002" / "RALLY" / "linked_folder")
+        os.symlink(outside / "folder" / "big", self.std_data / DLC / "00000002" / "RALLY" / "linked_file")
+        os.symlink(outside / "folder", self.std_data / PROFILE / "linked_folder")
+        touch(self.t / "PKG2" / "media" / "x", b"x")
+        os.symlink(self.t / "PKG2", self.std_data / DLC / "00000002" / "LINKEDPKG")
+        self.carry()
+        self.assertEqual(df.dlc_packages(self.p), {"RALLY"})
+        self.assertFalse(os.path.lexists(self.p / DLC / "00000002" / "RALLY" / "linked_folder"))
+        self.assertFalse(os.path.lexists(self.p / DLC / "00000002" / "RALLY" / "linked_file"))
+        self.assertFalse(os.path.lexists(self.p / PROFILE / "linked_folder"))
+        # the installed launcher's own DLC carry (follow_links=True, as before) is unchanged
+        other = self.t / "other"
+        self.assertEqual(df.carry_dlc(self.std_data, other), 2)
+        self.assertTrue((other / DLC / "00000002" / "RALLY" / "linked_folder" / "big").is_file())
+
+
+class DataFolderProbe(unittest.TestCase):
+    def test_usable_missing_and_read_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            self.assertEqual(df.portable_problem(t / "new"), "")              # made in a folder that exists
+            self.assertTrue((t / "new" / "config").is_dir())
+            why = df.portable_problem(t / "unplugged" / "drive" / "recompdata")
+            self.assertIn(str(t / "unplugged" / "drive"), why)
+            self.assertFalse((t / "unplugged").exists())                       # never made again as empty folders
+            if os.name != "nt" and os.geteuid() != 0:
+                ro = t / "ro"
+                ro.mkdir()
+                os.chmod(ro, 0o500)
+                try:
+                    self.assertIn("cannot be written", df.portable_problem(ro / "recompdata"))
+                finally:
+                    os.chmod(ro, 0o700)
 
 
 if __name__ == "__main__":
