@@ -219,7 +219,8 @@ class UpdateCard(QWidget):
         self.bar.show()
         self.cancel.setEnabled(True)
         self.cancel.show()
-        if paths.IN_FLATPAK:
+        # (a copy whose data is inside its own folder: not into that folder, which gets unpacked over)
+        if paths.IN_FLATPAK or (sys.platform != "win32" and self.data_in_launcher_folder()):
             downloads = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
             directory = Path(downloads or Path.home() / "Downloads") / "ForzaHorizon1-ReImagined" / self.release.tag
         else:
@@ -239,8 +240,10 @@ class UpdateCard(QWidget):
         self.message.setText("Download verified. " + ("Open the installer to update the launcher."
                              if sys.platform == "win32" else "Ready to install and restart."
                              if self.automatic_install_supported() else "Open the downloaded package to install it.")
-                             + (f" Unpack it over this launcher's folder; the {paths.PORTABLE_DIR} folder with your "
-                                "data stays." if sys.platform != "win32" and self.data_in_launcher_folder() else ""))
+                             + (f" It is {self.downloaded}. Unpack it so that the files of its ForzaHorizon1-ReImagined "
+                                f"folder replace those in {paths.app_dir()}; the {paths.PORTABLE_DIR} folder there, "
+                                "with your data, stays." if sys.platform != "win32" and self.data_in_launcher_folder()
+                                else ""))
 
     def _enable_other_pages(self, enabled):
         for page in (self.window.play, self.window.setup, self.window.settings):

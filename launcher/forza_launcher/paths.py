@@ -147,6 +147,15 @@ def portable_source() -> str:
     return found[1] if found else ""
 
 
+def shortcut_args() -> list:
+    """What a shortcut to this launcher (Add to Steam) passes so that it finds the same folder: --data P,
+    unless P is the recompdata folder next to the launcher, which a start from anywhere finds by itself."""
+    found = _portable_found()
+    if not found or found[1] in (SOURCE_FILE, SOURCE_DIR):
+        return []
+    return [DATA_ARG, str(found[0])]
+
+
 def relaunch_args() -> list:
     """What a restart of this launcher (after an update) passes on so it finds the same folder: the --data
     folder of this start, if any. RECOMPLAUNCHER_DATA and the files next to the launcher stay in place."""
@@ -156,23 +165,22 @@ def relaunch_args() -> list:
 
 def split_data_arg(argv) -> tuple:
     """(argv without --data DIR / --data=DIR, DIR or None); the last one wins. Raises ValueError for a
-    --data without a folder."""
+    --data without a folder, or with one that starts with '-' (another option, most likely: --data --build)."""
     out, value, i = [], None, 0
     argv = list(argv)
     while i < len(argv):
         a = argv[i]
-        if a == DATA_ARG:
-            if i + 1 >= len(argv) or not argv[i + 1].strip():
+        if a == DATA_ARG or a.startswith(DATA_ARG + "="):
+            folder = argv[i + 1] if a == DATA_ARG and i + 1 < len(argv) else a[len(DATA_ARG) + 1:]
+            if not folder.strip():
                 raise ValueError("--data needs a folder: --data DIR")
-            value = argv[i + 1]
-            i += 2
+            if folder.startswith("-"):
+                raise ValueError(f"--data needs a folder, not {folder!r}: --data DIR (a folder whose name starts "
+                                 "with '-' can be given as ./-name)")
+            value = folder
+            i += 2 if a == DATA_ARG else 1
             continue
-        if a.startswith(DATA_ARG + "="):
-            if not a[len(DATA_ARG) + 1:].strip():
-                raise ValueError("--data needs a folder: --data=DIR")
-            value = a[len(DATA_ARG) + 1:]
-        else:
-            out.append(a)
+        out.append(a)
         i += 1
     return out, value
 

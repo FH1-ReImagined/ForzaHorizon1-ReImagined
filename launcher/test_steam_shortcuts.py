@@ -65,6 +65,18 @@ class BinaryFixtures(unittest.TestCase):
             with self.assertRaises(steam.SteamError):
                 steam._quote(value)
 
+    def test_the_shortcut_keeps_the_data_folder_of_its_own(self):
+        exe = "/home/player/Games/Forza/forza-launcher"
+        with patch.object(steam.paths, "IN_FLATPAK", False), patch.object(steam.paths, "FROZEN", True), \
+                patch.object(steam.sys, "executable", exe), \
+                patch.object(steam.Path, "resolve", lambda self: self):
+            with patch.object(steam.paths, "shortcut_args", return_value=[]):
+                self.assertEqual(steam.launcher_command().options, "")            # the usual folders: as before
+            with patch.object(steam.paths, "shortcut_args", return_value=["--data", "/media/usb/Forza data"]):
+                cmd = steam.launcher_command()
+        self.assertEqual(cmd.options, '--data "/media/usb/Forza data"')
+        self.assertEqual(cmd.exe, f'"{exe}"')
+
 
 class Transactions(unittest.TestCase):
     def setUp(self):

@@ -174,7 +174,8 @@ class UpdateUITests(unittest.TestCase):
                 patch.object(paths, "IN_FLATPAK", False), \
                 patch.object(paths, "app_dir", lambda: app), \
                 patch.object(paths, "portable_root", lambda: app / "recompdata"), \
-                patch.object(updater, "download", return_value=dest), \
+                patch.object(updater, "downloads_dir", lambda: app / "recompdata" / "config" / "updates"), \
+                patch.object(updater, "download", return_value=dest) as download, \
                 patch.object(linux_update, "install_archive") as install, \
                 patch.object(self.win, "close") as close:
             self.assertFalse(self.card.automatic_install_supported())
@@ -182,7 +183,11 @@ class UpdateUITests(unittest.TestCase):
             self.assertEqual(self.card.action.text(), "Download update")
             self.card.action.click()
             self.wait_done()
-            self.assertIn("recompdata folder with your data stays", self.card.message.text())
+            folder = Path(download.call_args.args[1])
+            self.assertFalse(folder.resolve().is_relative_to(app.resolve()))   # never into the folder unpacked over
+            self.assertIn("recompdata folder there, with your data, stays", self.card.message.text())
+            self.assertIn(f"replace those in {app}", self.card.message.text())
+            self.assertIn(str(dest), self.card.message.text())
             install.assert_not_called()
             close.assert_not_called()
         with patch("forza_launcher.ui.updates.sys.platform", "linux"), \

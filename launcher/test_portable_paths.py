@@ -1,8 +1,11 @@
 """The one data folder (portable mode, #786; RecompLauncher, #1012): python3 -m unittest launcher/test_portable_paths.py
 
 --data DIR, else RECOMPLAUNCHER_DATA, else portable.txt or a recompdata folder next to the launcher; none of
-them set: the usual folders, exactly as before (the first group of tests compares every path and Play's
-launch plan with the rule of the launcher before this change, kept below as it was)."""
+them set: the usual folders, exactly as before. The first group of tests runs today's code twice, once as it
+is and once with the path functions that this change touched (paths.config_dir and data_home, Config's
+__init__, save and data_home, game._portable) put back as they were before it, kept below, and compares every
+path and Play's launch plan; the launch plan's --user_data_root rule, which both runs share, is checked on its
+own. It does not run main's code itself: that comparison was made outside the tests."""
 import json
 import os
 import shutil
@@ -277,9 +280,26 @@ class Rule(unittest.TestCase):
         self.assertEqual(paths.split_data_arg(["--data", "/x", "--dry-run"]), (["--dry-run"], "/x"))
         self.assertEqual(paths.split_data_arg(["--build", "--data=/y", "--jobs", "2"]), (["--build", "--jobs", "2"], "/y"))
         self.assertEqual(paths.split_data_arg(["--data-dir", "/z"]), (["--data-dir", "/z"], None))
-        for bad in (["--data"], ["--data="], ["--data", ""]):
+        for bad in (["--data"], ["--data="], ["--data", ""], ["--data", "--build"], ["--data=-x"]):
             with self.assertRaises(ValueError):
                 paths.split_data_arg(bad)
+        self.assertEqual(paths.split_data_arg(["--data", "./-x"]), ([], "./-x"))
+
+    def test_shortcut_args(self):
+        p = self.t / "P"
+        for env, arg, expected in (({}, None, []),
+                                   ({"RECOMPLAUNCHER_DATA": str(p)}, None, ["--data", str(p)]),
+                                   ({}, str(p), ["--data", str(p)])):
+            with self.subTest(env=env, arg=arg), mock.patch.dict(os.environ, env):
+                paths.reset_portable()
+                if arg:
+                    paths.set_data_arg(arg)
+                self.assertEqual(paths.shortcut_args(), expected)
+        (self.app / "portable.txt").write_text("x")      # found from anywhere: nothing to pass
+        with mock.patch.object(paths, "app_dir", lambda: self.app):
+            paths.reset_portable()
+            self.assertEqual(paths.portable_source(), "portable.txt")
+            self.assertEqual(paths.shortcut_args(), [])
 
     def test_the_folders_follow_the_data_folder(self):
         p = self.t / "P"
