@@ -82,6 +82,7 @@ helper.write_text(
     r"""
 #include <rex/graphics/fh1_scene_pass.h>
 #include <cstdio>
+#include <initializer_list>
 using namespace rex::graphics::fh1_scene_pass;
 int main() {
   std::printf("{");
@@ -112,10 +113,15 @@ def sdk_spirv(name):
 
 
 def spirv_strings(code):
+    # The module's names, its multisampled image types, its 32-bit constants, and the source
+    # sample count its sample index code is for (GetDumpPipeline): 4x builds the index with
+    # OpBitFieldInsert(x & 1, y, 1, 1); 2x selects between two constant indices on y & 1 != 0;
+    # 0 when neither is found.
     words = struct.unpack("<%dI" % (len(code) // 4), code)
     names, i = {}, 5
     ms_images, image_sampled_uint = 0, False
-    constants = set()
+    constants, constant_ids, inotequal, instructions = set(), {}, set(), []
+    int_types = set()
     while i < len(words):
         op, count = words[i] & 0xFFFF, words[i] >> 16
         if count == 0:
@@ -124,34 +130,53 @@ def spirv_strings(code):
         if op == 5:  # OpName
             raw = struct.pack("<%dI" % (count - 2), *operands[1:])
             names[operands[0]] = raw.split(b"\0")[0].decode(errors="replace")
+        elif op == 21:  # OpTypeInt: result, width, signedness
+            int_types.add(operands[0])
         elif op == 25:  # OpTypeImage: result, sampled type, dim, depth, arrayed, MS, sampled, format
             ms_images += operands[5] == 1
+            image_sampled_uint |= operands[5] == 1 and operands[1] in int_types
         elif op == 43 and len(operands) == 3:  # OpConstant
             constants.add(operands[2])
+            constant_ids[operands[1]] = operands[2]
+        elif op == 171:  # OpINotEqual: type, result, a, b
+            inotequal.add(operands[1])
+        instructions.append((op, operands))
         i += count
-    return set(names.values()), ms_images, constants
+    samples = 0
+    for op, operands in instructions:
+        if op == 201 and constant_ids.get(operands[4]) == 1 and constant_ids.get(operands[5]) == 1:
+            samples |= 4  # OpBitFieldInsert: type, result, base, insert, offset 1, count 1
+        elif op == 169 and operands[2] in inotequal and operands[3] in constant_ids and operands[4] in constant_ids:
+            samples |= 2  # OpSelect: type, result, condition, constant, constant
+    return set(names.values()), ms_images, constants, samples if samples in (2, 4) else 0, image_sampled_uint
 
 
-def find_dump_shaders(folder):
-    # The multisampled dump shaders of a capture run with the scene surface at one sample count:
-    # the 7e3 colour one and the D24FS8 depth one (the run's other dumps are of single-sampled
-    # targets or other formats).
+def find_dump_shaders(folder, samples):
+    # The scene surface's dump shaders in a capture run's modules: the multisampled ones whose
+    # sample index code is for `samples`, the 7e3 colour one and the D24FS8 depth one. A run also
+    # builds dumps of the game's other multisampled targets (4x and 2x, other formats), so the
+    # sample count and the format are both read from the code.
     found = {}
     for path in sorted(folder.iterdir()):
         code = path.read_bytes()
         if len(code) < 20 or struct.unpack("<I", code[:4])[0] != 0x07230203:
             continue
-        names, ms_images, constants = spirv_strings(code)
-        if "xe_edram_dump_source" not in names or not ms_images:
+        names, ms_images, constants, code_samples, sampled_uint = spirv_strings(code)
+        if "xe_edram_dump_source" not in names or not ms_images or code_samples != samples:
             continue
         is_depth = "xe_edram_dump_stencil" in names
-        # The 7e3 packing clamps to 31.875 (0x41FF0000).
-        if not is_depth and 0x41FF0000 not in constants:
+        # The 7e3 packing clamps to 31.875 (0x41FF0000); the 20e4 depth conversion uses 2^-15
+        # (0x38000000), D24S8's unorm one 2^24 - 1 (0x4B7FFFFF) instead.
+        if (0x38000000 if is_depth else 0x41FF0000) not in constants:
             continue
-        found.setdefault(is_depth, {})[code] = path.name
+        found.setdefault(is_depth, {})[code] = (path.name, sampled_uint)
     for is_depth in (False, True):
         if len(found.get(is_depth, {})) != 1:
-            sys.exit("%s: %d multisampled %s dump shaders, need exactly one" % (folder, len(found.get(is_depth, {})), "depth" if is_depth else "7e3 colour"))
+            sys.exit("%s: %d %dx %s dump shaders, need exactly one" % (folder, len(found.get(is_depth, {})), samples, "D24FS8 depth" if is_depth else "7e3 colour"))
+    # The colour source view the dump samples: the plugin's transfer view, integer for the
+    # formats it moves as integers, the float16 view for 7e3 (GetColorOwnershipTransferVulkanFormat).
+    global dump_view
+    dump_view = "uint" if next(iter(found[False].values()))[1] else "float"
     return {k: next(iter(v)) for k, v in found.items()}
 
 
@@ -249,7 +274,7 @@ def make_image(width, height, samples, depth):
             "stencil": view(fmt, v.VK_IMAGE_ASPECT_STENCIL_BIT),
         }
     else:
-        # The plugin's colour transfer view of 7e3 targets (float16 bits as integers).
+        # The integer view (the fill writes float16 bits through it) and the float16 one.
         views = {"attachment": view(v.VK_FORMAT_R16G16B16A16_UINT, v.VK_IMAGE_ASPECT_COLOR_BIT), "uint": None}
         views["uint"] = views["attachment"]
         views["float"] = view(fmt, v.VK_IMAGE_ASPECT_COLOR_BIT)
@@ -291,12 +316,16 @@ def compute(code, layout):
     return v.vkCreateComputePipelines(dev, None, 1, [v.VkComputePipelineCreateInfo(stage=stage, layout=layout, basePipelineIndex=-1)], None)[0]
 
 
+# VK_WHOLE_SIZE is ~0 as a 64-bit size (the vulkan package defines it as -1).
+WHOLE_SIZE = (1 << 64) - 1
+
+
 def descriptor_set(layout, writes):
     s = v.vkAllocateDescriptorSets(dev, v.VkDescriptorSetAllocateInfo(descriptorPool=descriptor_pool, descriptorSetCount=1, pSetLayouts=[layout]))[0]
     w = []
     for i, (kind, obj) in enumerate(writes):
         if kind == SB:
-            w.append(v.VkWriteDescriptorSet(dstSet=s, dstBinding=i, descriptorCount=1, descriptorType=SB, pBufferInfo=[v.VkDescriptorBufferInfo(buffer=obj, offset=0, range=v.VK_WHOLE_SIZE)]))
+            w.append(v.VkWriteDescriptorSet(dstSet=s, dstBinding=i, descriptorCount=1, descriptorType=SB, pBufferInfo=[v.VkDescriptorBufferInfo(buffer=obj, offset=0, range=WHOLE_SIZE)]))
         else:
             w.append(v.VkWriteDescriptorSet(dstSet=s, dstBinding=i, descriptorCount=1, descriptorType=SI, pImageInfo=[v.VkDescriptorImageInfo(imageView=obj, imageLayout=v.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)]))
     v.vkUpdateDescriptorSets(dev, len(w), w, 0, None)
@@ -538,7 +567,7 @@ def run(samples, control):
 PIXEL_OFFSETS = [tiled_offset_2d(x, y, W, 2) for y in range(H) for x in range(W)]
 assert max(PIXEL_OFFSETS) + 4 <= DEST_BYTES
 MIN_DISTINCT_WORDS = 10000  # random samples give hundreds of thousands
-dump_view = "uint"
+dump_view = None  # set by find_dump_shaders from the colour dump's source image type
 dump_choice = {}
 
 
@@ -560,7 +589,7 @@ failures = 0
 observed = 0  # outputs the control must change, run
 for samples in sample_counts:
     folder = args.dump_spirv_4x if samples == 4 else args.dump_spirv_2x
-    for is_depth, code in find_dump_shaders(folder).items():
+    for is_depth, code in find_dump_shaders(folder, samples).items():
         dump_choice[(is_depth, samples)] = compute(code, dump_layout_depth if is_depth else dump_layout_color)
     results = run(samples, args.control)
     if not all(sound for same, sound, diff in results.values()):
