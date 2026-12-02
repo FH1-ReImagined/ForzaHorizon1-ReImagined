@@ -718,6 +718,33 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
         name = "MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS"
         env[name] = os.environ.get(name, "0")
     env.update(parse_env(cfg.advanced.get("extra_env", "")))
+    if paths.IS_MACOS and cfg.settings.get("macos_three_tick_60"):
+        # The runtime reads the divider once at launch. Match the game's CLI, environment,
+        # then TOML precedence and leave an explicit divider in control.
+        from . import shader_prebuild
+        overrides = {**os.environ, **env}
+        config_values = parse_toml(toml_text)
+
+        def launch_value(name, default):
+            value = shader_prebuild._arg(args, "--" + name)
+            if value is None:
+                value = overrides.get("REX_" + name.upper(), config_values.get(name, default))
+            return str(value).strip().lower()
+
+        if launch_value("frame_rate", 30) == "60":
+            divider = "FORZA_VBLANK_DIVIDER"
+            if divider not in overrides:
+                env[divider] = "3"
+            paced = launch_value("macos_pace_60", False) in ("true", "1")
+            vsync = launch_value("vsync", True) in ("true", "1")
+            if paced and vsync and overrides.get(divider, "3") == "3":
+                # Each explicit environment setting retains its own precedence.
+                for name, value in (("FORZA_MACOS_RACE_CLOCK", "1"),
+                                    ("FORZA_FFCB_WAKE_AFTER_MS", "50"),
+                                    ("FORZA_MACOS_RECOVER_PRESENT_QUEUE", "1"),
+                                    ("FORZA_MACOS_PENDING_PRESENT_QUEUE", "1")):
+                    if name not in overrides:
+                        env[name] = value
 
     if not paths.IS_WINDOWS:
         # The staged game and guest modules must be in the loader's search path.

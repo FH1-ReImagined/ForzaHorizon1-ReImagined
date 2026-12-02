@@ -98,6 +98,43 @@ uses two queued GPU frames, VSync and a 60 FPS cap. **Present on the submission
 thread** is off for this preset. Rebuild older Mac installations
 to include the game's pacing callback and the corresponding MoltenVK driver.
 
+**Three-tick timing at 60 FPS** is an additional experiment for the built-in
+120 Hz display. Enable it with the race preset and restart the game to try
+three guest refresh ticks per frame, fractional guest-clock timing, a 50 ms
+HUD worker wake threshold and Metal queue recovery. The guest clock runs at
+180 Hz while the game renders at 60 FPS. The switch defaults to off. An
+explicit `FORZA_VBLANK_DIVIDER` takes precedence. Set
+`FORZA_MACOS_RECOVER_PRESENT_QUEUE=0` under Advanced to compare fixed
+presentation duration with the same clock and graphics settings.
+
+Queue recovery tracks pending Metal presentations. It can shorten one
+presentation duration when the queue stays deep. The usual cooldown is 250 ms.
+It can retry after 100 ms if the preceding correction has reached the screen and
+six consecutive requests still saw at least two earlier requests pending.
+
+On an M4 Pro, the packaged preset produced these results in three warmed
+60-second Recaro Rush races on the built-in ProMotion display.
+
+| Race | Displayed FPS | Intervals above 20.83 ms | Longest interval |
+|---|---:|---:|---:|
+| 1 | 59.98 | 5 | 25.00 ms |
+| 2 | 60.00 | 6 | 75.00 ms |
+| 3 | 60.00 | 7 | 33.33 ms |
+
+Only race 1 met all three targets (59.8 displayed FPS, at most five long
+intervals, maximum 33.4 ms). Both original timing settings passed two of
+three races in the same comparison. In a separate instrumented race, the
+preset's three 25 ms intervals all had a presentation request and completed
+GPU work before their estimated deadlines. The 75 ms hitch did not recur
+under tracing.
+
+With the same queue policy on a frame-tagged diagnostic build, virtual Xbox
+steering was 6.93 ms slower at the median and 0.17 ms slower at P95 than the
+three-tick reference. Braking was 3.78 ms faster at the median and 3.49 ms
+faster at P95. Each action had 16 samples per configuration. The packaged
+preset still needs sustained freeroam, matched input measurements and a
+physical Xbox driving check.
+
 **Pace 60 FPS on a 120 Hz display** asks Metal to keep each synchronized frame
 on screen for at least 1/60 second. Changing the frame cap or disabling VSync
 disengages it. The driver follows its standard presentation path with other
@@ -302,6 +339,15 @@ capture described in [Frame statistics](perf.md#frame-statistics).
 
 The scripts below build inside the source checkout and use isolated profiles for testing.
 Game data, SDK source, compiled output and the test profiles are ignored by Git.
+
+When a launcher update appends an SDK patch, the builder recognizes source
+files produced by the earlier patches and upgrades them in place. If it reports
+a local edit, it names the file for you to inspect. Developers can exercise
+the upgrade by passing a local ReIGlue checkout with initialized submodules.
+
+```sh
+python3 tools/test_macos_sdk_upgrade.py /path/to/reiglue
+```
 
 ```sh
 # Build the pinned ReIGlue SDK.

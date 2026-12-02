@@ -830,7 +830,8 @@ def sdk_identity(overlay: Path | None, dev: Path | None) -> str:
 def macos_sdk_identity(project: Path) -> str:
     digest = hashlib.sha256()
     inputs = [project / "tools" / name for name in ("build_macos.sh", "build_rexglue_sdk.sh")]
-    inputs.extend(sorted((project / "patches/macos-sdk/moltenvk").glob("*.patch")))
+    for series in ("moltenvk", "reiglue"):
+        inputs.extend(sorted((project / "patches/macos-sdk" / series).glob("*.patch")))
     for path in inputs:
         if path.is_file():
             digest.update(path.relative_to(project).as_posix().encode() + b"\0")

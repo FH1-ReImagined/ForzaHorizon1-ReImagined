@@ -1,0 +1,106 @@
+--- a/MoltenVK/MoltenVK/GPUObjects/FH1ScheduledQueue.h
++++ b/MoltenVK/MoltenVK/GPUObjects/FH1ScheduledQueue.h
+@@ -2,45 +2,47 @@
+ 
+ #include <cstdint>
+ 
+-// One instance per presentation layer. The caller serializes schedule and retire.
++// Access is serialized by the presentation layer. A shown correction can
++// shorten the cooldown when the same queue remains deep for six requests.
+ struct FH1ScheduledQueue {
+-    struct Request {
+-        uint64_t id = 0;
+-        uint64_t timeUs = 0;
+-    };
++    struct Request { uint64_t id = 0, time = 0; };
++    Request pending[4]{};
++    uint64_t serial = 0, lastCorrection = 0, correctionTicket = 0, lastRequest = 0;
++    unsigned deepRequests = 0;
++    bool correctionShown = false;
+ 
+-    Request schedule(uint64_t nowUs, bool& shorten) {
++    Request schedule(uint64_t now, bool& shorten) {
+         unsigned earlier = 0;
+-        for (auto& request : pending) {
+-            if (!request.id) continue;
+-            if (nowUs < request.timeUs || nowUs - request.timeUs > 100000) {
+-                request = {};
+-            } else {
+-                ++earlier;
+-            }
++        for (auto& r : pending) {
++            if (!r.id) continue;
++            if (now < r.time || now - r.time > 100000) r = {};
++            else ++earlier;
+         }
+-        const bool deep = earlier >= 2;
+-        const bool adjacent = lastRequestUs && nowUs >= lastRequestUs && nowUs - lastRequestUs <= 25000;
+-        shorten = deep && previouslyDeep && adjacent && nowUs >= nextCorrectionUs;
+-        if (shorten) nextCorrectionUs = nowUs + 250000;
+-        previouslyDeep = deep;
+-        lastRequestUs = nowUs;
+-        const Request request{++serial, nowUs};
+-        pending[request.id % kSlots] = request;
+-        return request;
++        const bool adjacent = lastRequest && now >= lastRequest && now - lastRequest <= 25000;
++        if (earlier < 2) {
++            deepRequests = 0;
++        } else if (!adjacent) {
++            deepRequests = 1;
++        } else if (deepRequests < 6) {
++            ++deepRequests;
++        }
++        const bool retryShown = deepRequests == 6 && correctionShown;
++        const uint64_t cooldown = retryShown ? 100000 : 250000;
++        const bool eligible = !lastCorrection || (now >= lastCorrection && now - lastCorrection >= cooldown);
++        shorten = deepRequests >= 2 && eligible;
++        const Request r{++serial, now};
++        if (shorten) {
++            lastCorrection = now;
++            correctionTicket = r.id;
++            correctionShown = false;
++        }
++        lastRequest = now;
++        pending[r.id % 4] = r;
++        return r;
+     }
+-
+-    void retire(uint64_t id) {
+-        auto& request = pending[id % kSlots];
+-        // A delayed callback must not retire a later request that reused this slot.
+-        if (request.id == id) request = {};
++    void retire(uint64_t id, bool shown = true) {
++        auto& r = pending[id % 4];
++        if (r.id == id) r = {};
++        if (id == correctionTicket && shown) correctionShown = true;
+     }
+-
+-private:
+-    static constexpr unsigned kSlots = 4;
+-    Request pending[kSlots]{};
+-    uint64_t serial = 0;
+-    uint64_t nextCorrectionUs = 0;
+-    uint64_t lastRequestUs = 0;
+-    bool previouslyDeep = false;
+ };
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+@@ -120,7 +120,7 @@
+     if (!timing) return duration;
+     const uint64_t now = uint64_t(CACurrentMediaTime() * 1e6);
+     if (fh1UsesScheduledQueue()) {
+-        static const bool once = [] { std::fprintf(stderr, "FH1 scheduled queue active\n"); return true; }();
++        static const bool once = [] { std::fprintf(stderr, "FH1 scheduled queue active (confirmed drain)\n"); return true; }();
+         (void)once;
+         bool shorten = false;
+         uint64_t ticket;
+@@ -128,8 +128,7 @@
+             ticket = timing->scheduled.schedule(now, shorten).id;
+         }
+         [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
+-            (void)shown;
+-            @synchronized(timing) { timing->scheduled.retire(ticket); }
++            @synchronized(timing) { timing->scheduled.retire(ticket, shown.presentedTime > 0); }
+         }];
+         return shorten ? 0.007 : duration;
+     }

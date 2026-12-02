@@ -105,7 +105,7 @@ jobs:
         with:
           path: forza-recomp/out/macos-sdk
           # No partial restore: headers, codegen, runtime and plugin must be from one SDK build.
-          key: macos-sdk-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('patches/macos-sdk/moltenvk/*.patch', 'tools/build_rexglue_sdk.sh', 'tools/build_macos.sh', 'tools/test_frame_cost.cpp', 'tools/test_pipeline_lookahead.cpp', 'tools/test_macos_geometry_prebuild.cpp', 'tools/test_macos_resolve_copy.*', '.github/workflows/macos.yml') }}
+          key: macos-sdk-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('patches/macos-sdk/**/*.patch', 'tools/test_macos_pending_present_queue.cpp', 'tools/test_macos_sdk_upgrade.py', 'tools/build_rexglue_sdk.sh', 'tools/build_macos.sh', 'tools/test_frame_cost.cpp', 'tools/test_pipeline_lookahead.cpp', 'tools/test_macos_geometry_prebuild.cpp', 'tools/test_macos_resolve_copy.*', '.github/workflows/macos.yml') }}
 
       - name: Build and install the pinned SDK (ReIGlue)
         if: steps.sdk-cache.outputs.cache-hit != 'true'
@@ -132,6 +132,12 @@ jobs:
             tools/test_macos_geometry_prebuild.cpp -o "$geometry_test"
           "$geometry_test" 2>&1 | tee "$RUNNER_TEMP/macos-ci-logs/geometry-prebuild.log"
           python3 tools/test_macos_resolve_copy.py "$sdk_src"
+          queue_test="$RUNNER_TEMP/macos-ci-tests/test_macos_pending_present_queue"
+          xcrun clang++ -std=c++17 -arch arm64 -O2 -DNDEBUG -Wall -Wextra -Werror \
+            -I"$sdk_src/thirdparty/moltenvk/MoltenVK/MoltenVK/GPUObjects" \
+            tools/test_macos_pending_present_queue.cpp -o "$queue_test"
+          "$queue_test"
+          python3 tools/test_macos_sdk_upgrade.py "$sdk_src"
 
       - name: Verify installed SDK and codegen
         run: |
