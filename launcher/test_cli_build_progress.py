@@ -91,6 +91,40 @@ class ProgressLines(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(err, "build failed: no compiler\n")
 
+    def test_no_line_before_the_last_prints_1_and_the_last_is_1(self):
+        def reaches_one_early(opts, rep, game):
+            rep.progress(0.9999, "almost")
+            rep.status("Installing")
+            rep.progress(1.0, "done")
+            return Path(opts.root)
+        _, out, _ = run_cli(["--root", self.tmp.name, "--base"], reaches_one_early)
+        lines = [l for l in out.splitlines() if l.startswith("progress ")]
+        self.assertEqual([l for l in lines if l.startswith("progress 1.000")], ["progress 1.000 done"])
+        self.assertTrue(lines[-1].startswith("progress 1.000"))
+        self.assertTrue(all(l.startswith("progress 0.999") for l in lines[:-1] if "almost" in l))
+
+    def test_a_builder_that_steps_backwards_never_makes_the_number_go_down(self):
+        def backwards(opts, rep, game):
+            rep.progress(0.5, "a")
+            rep.progress(0.3, "b")
+            rep.status("New stage")
+            rep.progress(0.2)
+            rep.progress(0.6, "c")
+            return Path(opts.root)
+        _, out, _ = run_cli(["--root", self.tmp.name, "--base"], backwards)
+        values = [float(LINE.match(l).group(1)) for l in out.splitlines() if l.startswith("progress ")]
+        self.assertEqual(values, sorted(values))
+        self.assertEqual(values[-1], 0.6)
+
+    def test_control_characters_are_replaced_in_the_text(self):
+        line = cli.progress_line(0.5, "a\x1b[31m b\x07 c\x00d\r\n e")
+        self.assertRegex(line, r"^progress 0\.500 [ -~]+$")
+        self.assertNotIn("\x1b", line)
+        self.assertNotIn("\x00", line)
+
+    def test_the_reporter_is_a_builder_reporter(self):
+        self.assertTrue(issubclass(cli.ProgressConsole, builder.Reporter))
+
     def test_long_text_is_cut_to_one_short_line(self):
         line = cli.progress_line(0.5, "a\nb " + "x" * 300)
         self.assertEqual(len(line), 120)

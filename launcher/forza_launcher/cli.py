@@ -16,6 +16,7 @@ import runpy
 import sys
 
 from . import __version__
+from .builder import Reporter
 
 
 def run_live_server(argv):
@@ -98,14 +99,18 @@ PROGRESS_STEP = 0.002      # a line is printed when the number moves this much, 
 PROGRESS_TEXT_MAX = 120    # characters in the whole line
 
 
+PROGRESS_BEFORE_DONE = 0.999   # 1.000 is only printed by the final line, after the builder says it is done
+
+
 def progress_line(fraction, text):
     """`progress <0..1 with 3 decimals> <text>`: one line, at most 120 characters."""
-    text = " ".join(str(text).split())
+    text = "".join(c if c.isprintable() else " " for c in str(text))   # no ESC, BEL, NUL or line breaks
+    text = " ".join(text.split())
     line = f"progress {min(1.0, max(0.0, fraction)):.3f} {text}".rstrip()
     return line if len(line) <= PROGRESS_TEXT_MAX else line[:PROGRESS_TEXT_MAX - 1].rstrip() + "…"
 
 
-class ProgressConsole:
+class ProgressConsole(Reporter):
     """The command-line build reporter: log lines as they come, `== status` lines, and progress lines for a
     parent process. The number never goes down. `base` and `span` place the build inside a larger run."""
 
@@ -128,7 +133,10 @@ class ProgressConsole:
         self._emit(max(self.fraction, self.base), text, new_stage=True)
 
     def progress(self, fraction, detail=""):
-        self._emit(max(self.fraction, self.base + self.span * min(1.0, max(0.0, fraction))), detail or self.stage)
+        # _emit is the guard that keeps the number from going down; this only places it in the run.
+        done = fraction >= 1.0
+        value = self.base + self.span * min(1.0, max(0.0, fraction))
+        self._emit(value if done else min(value, self.base + self.span * PROGRESS_BEFORE_DONE), detail or self.stage)
 
     def _emit(self, fraction, text, new_stage=False):
         text = text or self.stage
