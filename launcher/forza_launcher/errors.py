@@ -115,4 +115,8 @@ def message(error, operation, log, stage=""):
     # The folder as the "Launcher log" line spells it (the same separators and drive on every OS).
     folder = os.path.dirname(str(log))
     where = f"\nLog folder: {folder}" if download and folder else ""
-    return f"{title(operation)}{step}\n{detail}\n\nNext: {next_step(error, operation)}\nLauncher log: {log}{where}"
+    from .builder import BuildBusy
+    # A busy build says what to do in its own text (the same line in the window and on the command line).
+    nxt = "" if isinstance(error, BuildBusy) else f"\nNext: {next_step(error, operation)}"
+    return f"{title(operation)}{step}\n{detail}\n{nxt}\nLauncher log: {log}{where}" if nxt else \
+        f"{title(operation)}{step}\n{detail}\n\nLauncher log: {log}{where}"
