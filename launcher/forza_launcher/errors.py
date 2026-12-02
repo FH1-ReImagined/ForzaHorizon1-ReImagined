@@ -25,6 +25,9 @@ def dialog_text(text):
 
 
 def next_step(error, operation):
+    from .builder import BuildBusy
+    if isinstance(error, BuildBusy):
+        return "Wait for the other build to finish (or close the other launcher window), then press Build again."
     seen = set()
     current = error
     while current is not None and id(current) not in seen:

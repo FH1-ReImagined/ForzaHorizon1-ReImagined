@@ -9,6 +9,7 @@ Layout under the data root (default ~/.local/share/forza, %LOCALAPPDATA%\\ForzaR
   build/       the project sources, generated code and the build tree
   runtime/     what Play runs: the program, its libraries, forza.toml
 """
+import contextlib
 import dataclasses
 import hashlib
 import json
@@ -41,6 +42,10 @@ class FolderBlocked(BuildError):
     """The data folder cannot be written: Windows denied access (OneDrive, antivirus, Controlled folder
     access, #38), or on Linux it is read-only (in the Flatpak: a folder the sandbox may only read,
     #717). The player should allow the access or choose another folder."""
+
+
+class BuildBusy(BuildError):
+    """Another build holds the lock of this data folder (the window, `--build`, or a second launcher)."""
 
 
 class Reporter:
@@ -1196,6 +1201,48 @@ def regpu_only_failure(failed) -> bool:
     return bool(outputs) and all(o.startswith("regpu-plugin/") or "rexgpu-regpu" in o for o in outputs)
 
 
+BUILD_LOCK = "build.lock"
+
+
+@contextlib.contextmanager
+def build_lock(root: Path):
+    """One build at a time per data folder: an operating-system lock on ROOT/build.lock, held for the whole
+    build and given back on every way out (the system also frees it when the process is killed, so no lock
+    is ever left behind). Windows locks the first byte with msvcrt, elsewhere flock; a second builder gets
+    BuildBusy at once instead of waiting."""
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    busy = BuildBusy(f"Another build of the game is running in {root}. Wait for it to finish, then try again.")
+    f = open(root / BUILD_LOCK, "a+b")
+    try:
+        if IS_WIN:
+            import msvcrt
+            f.seek(0)
+            try:
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                raise busy from None
+        else:
+            import fcntl
+            try:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise busy from None
+        try:
+            yield
+        finally:
+            try:   # closing the file frees it as well; this is for the platforms that are slow to
+                if IS_WIN:
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+    finally:
+        f.close()
+
+
 def run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
     """The whole pipeline; returns the runtime directory. Safe to cancel and run again.
     A folder that cannot be written (Windows: OneDrive, antivirus, Controlled folder access; Linux: a
@@ -1209,12 +1256,13 @@ def run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
         if lvl == "warn":
             rep.log("Warning: " + text)
     try:
-        # A folder CMake cannot build under (#691) is built through a link to it; messages that name
-        # the folder (CURRENT_ROOT) keep its own path.
-        root = build_root(opts.root, rep)
-        if root == opts.root:
-            return _run_build(opts, rep, game_files)
-        return opts.root / _run_build(dataclasses.replace(opts, root=root), rep, game_files).relative_to(root)
+        with build_lock(opts.root):
+            # A folder CMake cannot build under (#691) is built through a link to it; messages that name
+            # the folder (CURRENT_ROOT) keep its own path.
+            root = build_root(opts.root, rep)
+            if root == opts.root:
+                return _run_build(opts, rep, game_files)
+            return opts.root / _run_build(dataclasses.replace(opts, root=root), rep, game_files).relative_to(root)
     except OSError as e:
         if IS_WIN and datafolder.is_access_denied_error(e) or \
                 not IS_WIN and datafolder.is_read_only_error(e) and _inside(e.filename, opts.root):
