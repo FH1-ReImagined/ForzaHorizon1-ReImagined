@@ -246,11 +246,18 @@ that is set picks P (`paths.portable_root`):
 
 1. `--data DIR` on the command line (the window, `--dry-run`, `--extract`, `--build`). Like a folder
    chosen in Setup, a folder that is not empty and is not one of ours gets a `ForzaReImagined` folder
-   inside. A restart after a Linux update keeps the same `--data`.
+   inside. A value that starts with `-` is refused. A restart after a Linux update, and **Add to
+   Steam**, keep the same `--data` (Add to Steam also names a `RECOMPLAUNCHER_DATA` folder).
 2. The environment variable `RECOMPLAUNCHER_DATA`, when it is an absolute path (RecompLauncher sets it, #1012).
 3. A file `portable.txt` or a folder `recompdata` next to the launcher: P is that `recompdata` folder.
-4. None of them: the usual folders, exactly as before (`test_portable_paths.py` compares every path,
-   `forza.toml`, `launcher.json` and Play's command line with the rule before this switch, on Windows and Linux).
+4. None of them: the usual folders, exactly as before (`test_portable_paths.py` runs today's code with
+   the earlier path functions put back and compares every path, `forza.toml`, `launcher.json` and Play's
+   command line, on Windows and Linux).
+
+Before anything else the window checks that P can be used: P or the folder that holds it exists (a
+missing drive letter or an unplugged USB drive is not made again as an empty folder) and a file can be
+written in `P/config`. If not, it says so, names P and what chose it, and closes instead of starting
+as a new copy with default settings.
 
 | What | Usual folders | With P |
 |---|---|---|
@@ -265,26 +272,36 @@ game is then always started with `--user_data_root=P` (as it is with a folder ch
 Windows always names it). Setup and Settings show P and say what set it, without the **Change
 folder** button, and the start-up offer to leave `Documents\forza` is not made. A Linux copy whose P
 is inside its own folder (`portable.txt`, `recompdata`) is not updated in place, which would replace
-that folder: **Download update** saves the new archive, to unpack over the launcher's folder
-(`recompdata` stays). The Setup page's DLC card warns that the copies kept in P go with it: keep your
+that folder: **Download update** saves the new archive in the Downloads folder and names the folder to
+unpack it over (`recompdata` stays). The Setup page's DLC card warns that the copies kept in P go with it: keep your
 own game copy and DLC files.
 
 **The first start with P** copies, once, what the player already has in the usual folders, so their
 progress comes along (`datafolder.carry_to_portable`, run by the window before it opens):
 
-- Where from: the data folder of the usual `launcher.json` (a folder chosen in Setup too), the usual
-  data folder, and on Windows `%LOCALAPPDATA%\ForzaReImagined` and `Documents\forza`. Of those that
-  hold a profile, the one whose `ForzaProfile` is newest; the window names it.
-- What: the profile `B13EBABEBABEBABE` (copied whole into a temporary folder, then renamed, so it is
-  all or nothing), `save-backups`, the usual `launcher.json` without its folder settings, the Title
+- Where from: the folder whose saves Play uses today with the usual `launcher.json` (its data folder
+  when that has saves, a folder chosen in Setup too; else on Windows `Documents\forza` when that has
+  them, as the save manager decides). Only when that folder has none, the newest save of the usual data
+  folder and on Windows `%LOCALAPPDATA%\ForzaReImagined` and `Documents\forza`. A folder that holds P is
+  never a source. The window names the folder.
+- What: the profile `B13EBABEBABEBABE` and each Xenia save copy `xenia-<XUID>` (each copied whole into
+  a temporary folder, then renamed, so it is all or nothing), `save-backups`, the usual `launcher.json` without its folder settings, the Title
   Update 4 file it names (kept in `P/title-update`), in-game graphics changes not read yet, the DLC
   packages (one by one, each all or nothing; packages moved out because they hung the game stay
   out), and the extracted game, with hard links where the disk allows (no space used on the same
-  drive), else copies when they fit. Built games, toolchains and downloads are made again.
+  drive), else copies when they fit. With hard links, `P/game` and the old game folder share the same
+  files: changing a file in one (a mod copied over `media`, for example) changes it in the other.
+  Built games, toolchains and downloads are made again; mods, texture packs and radio files are not copied.
 - Never moved, changed or deleted in the old folders; nothing already in P is replaced; links and
-  junctions are never followed. A P that already has saves gets nothing. The state is in
-  `P/config/carry-over.json`: a run that was cut short runs again at the next start and skips what
-  is there, then it never runs again. What happened is in `P/config/launcher.log`.
+  junctions are never followed (in the saves, the DLC packages and the game). A P that already has saves
+  gets nothing. One launcher at a time copies into P (a lock on `P/config/carry-over.lock`); a second one
+  started meanwhile says so and closes. The state is in `P/config/carry-over.json`: a run that was cut
+  short runs again at the next start and skips what is there, then it never runs again. What happened
+  is in `P/config/launcher.log`.
+- When the saves (or a Xenia save copy) could not be copied, the state keeps the reason and Play asks
+  first, since the game would start a new career in P: **Retry the copy**, **Start a new career here**
+  (the old saves stay where they are) or **Quit**. The copy is also tried again at each start; saves
+  already in P are never replaced.
 
 ## Settings search
 
