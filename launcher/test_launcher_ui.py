@@ -1,4 +1,5 @@
 """Launcher UI behavior: details, failure visibility, and setting dependencies."""
+import contextlib
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from pathlib import Path
@@ -12,7 +13,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     from PySide6.QtCore import QCoreApplication, QEvent, QTimer
-    from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
+    from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
 except ImportError:
     QApplication = None
 
@@ -341,43 +342,79 @@ class PortableFolderUITests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_picker_and_move_offer_are_not_offered(self):
+    @contextlib.contextmanager
+    def window(self, portable=True, shows=None):
+        """A MainWindow on a data folder of its own (portable) or on the usual folders. `shows`: a list that
+        gets every Show of a widget that is a window of its own while the window is built."""
         from forza_launcher.config import Config
         from forza_launcher import build_env, paths
         from forza_launcher.ui.window import MainWindow
+        from PySide6.QtCore import QObject
+
+        class Shows(QObject):
+            def eventFilter(self, obj, ev):
+                if ev.type() == QEvent.Show and obj.isWidgetType() and obj.isWindow():
+                    shows.append(f"{type(obj).__name__}:{getattr(obj, 'text', lambda: '')()}")
+                return False
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "recompdata"
-            cfg = Config(root / "config" / "launcher.json", root=root)
+            cfg = Config(root / "config" / "launcher.json", root=root if portable else None)
+            if not portable:
+                cfg.advanced["data_root"] = str(root)
             cfg.loaded = True
             cfg.gpu.update(checked=True, vendor="nvidia")
             cfg.d["check_updates"] = False
             patches = [patch("forza_launcher.paths.config_dir", return_value=root / "config"),
-                       patch("forza_launcher.paths.portable_root", return_value=root),
-                       patch("forza_launcher.paths.portable_source", return_value=paths.SOURCE_FILE),
+                       patch("forza_launcher.paths.portable_root", return_value=root if portable else None),
+                       patch("forza_launcher.paths.portable_source", return_value=paths.SOURCE_FILE if portable else ""),
                        patch("forza_launcher.game.find_game", return_value=(None, [])),
                        patch("forza_launcher.build_env._detect_tools", return_value=build_env.Tools())]
             for p in patches:
                 p.start()
+            watcher = Shows()
+            if shows is not None:
+                self.app.installEventFilter(watcher)
             try:
                 window = MainWindow(cfg)
-                setup = window.setup
-                self.assertTrue(setup.change_btn.isHidden())
-                self.assertEqual(setup.folder.text(), str(root))
-                with patch("forza_launcher.ui.pages.QFileDialog.getExistingDirectory") as picked:
-                    setup.change_folder()
-                    setup.offer_move()
-                picked.assert_not_called()
-                self.assertEqual(cfg.advanced["data_root"], "")
-                texts = " ".join(w.text() for w in setup.findChildren(QLabel))
-                self.assertIn("portable.txt is next to the launcher", texts)
-                self.assertIn("Keep your own game copy and DLC files", texts)
+                if shows is not None:
+                    self.app.removeEventFilter(watcher)
+                yield window, root
                 window.close()
                 window.deleteLater()
                 self.app.processEvents()
                 QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
             finally:
+                self.app.removeEventFilter(watcher)
                 for p in reversed(patches):
                     p.stop()
+
+    def test_picker_and_move_offer_are_not_offered(self):
+        with self.window() as (window, root):
+            setup = window.setup
+            self.assertTrue(setup.change_btn.isHidden())
+            self.assertEqual(setup.folder.text(), str(root))
+            with patch("forza_launcher.ui.pages.QFileDialog.getExistingDirectory") as picked:
+                setup.change_folder()
+                setup.offer_move()
+            picked.assert_not_called()
+            self.assertEqual(window.cfg.advanced["data_root"], "")
+            texts = " ".join(w.text() for w in setup.findChildren(QLabel))
+            self.assertIn("portable.txt is next to the launcher", texts)
+            self.assertIn("Keep your own game copy and DLC files", texts)
+            buttons = [b for b in window.settings.findChildren(QPushButton) if b.text() == "Change folder"]
+            self.assertTrue(buttons)
+            self.assertTrue(all(b.isHidden() for b in buttons))      # Settings > Advanced > Game data folder too
+
+    def test_building_the_window_shows_no_window_of_its_own(self):
+        # the Change folder button once flashed as a window of its own at every start (setVisible before it
+        # had a parent); nothing in the Setup page may be shown before it is in the window
+        for portable in (False, True):
+            with self.subTest(portable=portable):
+                shows = []
+                with self.window(portable, shows) as (window, _root):
+                    self.assertFalse(window.setup.change_btn.isWindow())
+                    self.assertEqual(window.setup.change_btn.isHidden(), portable)
+                self.assertFalse([s for s in shows if s.startswith(("QPushButton", "QLabel", "QLineEdit"))], shows)
 
     def test_carry_over_runs_once_and_names_the_folder(self):
         from forza_launcher import datafolder

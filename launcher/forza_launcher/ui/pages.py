@@ -524,7 +524,8 @@ class SetupPage(QWidget):
         frow.addWidget(self.folder, 1)
         self.change_btn = QPushButton("Change folder")
         self.change_btn.clicked.connect(lambda: self.change_folder())
-        self.change_btn.setVisible(not cfg.portable())   # a data folder of its own is set where this copy starts
+        if cfg.portable():   # a data folder of its own is set where this copy starts (never show() a parentless button)
+            self.change_btn.hide()
         frow.addWidget(self.change_btn)
         ob = QPushButton("Open")
         ob.clicked.connect(lambda: open_folder(self.cfg.data_home()))
