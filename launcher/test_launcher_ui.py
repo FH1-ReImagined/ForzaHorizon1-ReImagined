@@ -416,6 +416,77 @@ class PortableFolderUITests(unittest.TestCase):
                     self.assertEqual(window.setup.change_btn.isHidden(), portable)
                 self.assertFalse([s for s in shows if s.startswith(("QPushButton", "QLabel", "QLineEdit"))], shows)
 
+    def test_play_asks_first_when_the_saves_were_not_copied(self):
+        from forza_launcher import datafolder
+        with self.window() as (window, root):
+            datafolder._write_json(root / "config" / datafolder.CARRY_MARK,
+                                   {"state": "started", "profile": "failed", "reason": "Access is denied"})
+            with patch.object(window, "carry_failure_cleared", return_value=False), \
+                    patch.object(window.radio, "busy", return_value=True) as next_step:
+                window.start_game()
+            next_step.assert_not_called()                              # Play stops at the question
+            with patch.object(window, "carry_failure_choice", return_value="quit") as asked, \
+                    patch.object(window, "close") as closed:
+                self.assertFalse(window.carry_failure_cleared())
+                self.app.processEvents()
+            asked.assert_called_once_with(root, "Access is denied")
+            closed.assert_called_once()
+            with patch("forza_launcher.ui.window.carry_over", return_value="") as retried, \
+                    patch.object(window, "carry_failure_choice", return_value="retry"):
+                self.assertFalse(window.carry_failure_cleared())       # still failed: still no game
+            retried.assert_called_once()
+            self.assertIn("still not copied", window.play.warn.text())
+            with patch.object(window, "carry_failure_choice", return_value="new"):
+                self.assertTrue(window.carry_failure_cleared())        # a new career here: Play goes on
+            self.assertEqual(datafolder.carry_failure(root), "")
+            with patch.object(window, "carry_failure_choice") as asked:
+                self.assertTrue(window.carry_failure_cleared())
+            asked.assert_not_called()                                  # asked once only
+
+    def test_a_retry_that_works_starts_the_game(self):
+        from forza_launcher import datafolder
+        with self.window() as (window, root):
+            datafolder._write_json(root / "config" / datafolder.CARRY_MARK,
+                                   {"state": "started", "profile": "failed", "reason": "Access is denied"})
+
+            def works(_app):
+                datafolder._write_json(root / "config" / datafolder.CARRY_MARK, {"state": "done"})
+                return "Your saves were copied."
+            with patch("forza_launcher.ui.window.carry_over", side_effect=works), \
+                    patch.object(window, "carry_failure_choice", return_value="retry"):
+                self.assertTrue(window.carry_failure_cleared())
+
+    def test_the_usual_folders_never_ask(self):
+        with self.window(portable=False) as (window, _root):
+            with patch.object(window, "carry_failure_choice") as asked:
+                self.assertTrue(window.carry_failure_cleared())
+            asked.assert_not_called()
+
+    def test_an_unusable_data_folder_is_named_with_what_chose_it(self):
+        from forza_launcher import paths
+        from forza_launcher.ui import window
+        with tempfile.TemporaryDirectory() as temp:
+            gone = Path(temp) / "E-drive" / "Games" / "recompdata"
+            with patch("forza_launcher.paths.portable_source", return_value=paths.SOURCE_ENV):
+                text = window.data_folder_unusable(gone)
+            self.assertIn(str(gone), text)
+            self.assertIn("RECOMPLAUNCHER_DATA", text)
+            self.assertIn("does not exist", text)
+            self.assertIn("closes now", text)
+            self.assertEqual(window.data_folder_unusable(Path(temp) / "fine"), "")
+
+    def test_a_second_launcher_is_told_and_copies_nothing(self):
+        from forza_launcher import datafolder
+        from forza_launcher.ui import window
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "recompdata"
+            with patch("forza_launcher.paths.portable_root", return_value=root), \
+                    patch("forza_launcher.paths.config_dir", return_value=root / "config"), \
+                    patch.object(datafolder, "carry_to_portable",
+                                 side_effect=datafolder.CarryBusy("Another launcher is copying")):
+                with self.assertRaises(datafolder.CarryBusy):
+                    window.carry_over(self.app)
+
     def test_carry_over_runs_once_and_names_the_folder(self):
         from forza_launcher import datafolder
         from forza_launcher.ui import window

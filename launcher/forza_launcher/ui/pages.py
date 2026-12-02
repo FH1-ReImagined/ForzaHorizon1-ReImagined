@@ -461,10 +461,7 @@ def path_row(placeholder, on_file=None, on_dir=None, file_title="Choose a file")
 def portable_folder_text(cfg) -> str:
     """Setup's and Settings' line for a data folder of its own (paths.portable_root): where it is, what set
     it, and how to use another one (the folder picker is not offered then)."""
-    how = {paths.SOURCE_ARG: "set with --data when the launcher starts",
-           paths.SOURCE_ENV: "set by the program that starts this launcher (RECOMPLAUNCHER_DATA)",
-           paths.SOURCE_FILE: f"{paths.PORTABLE_FILE} is next to the launcher",
-           paths.SOURCE_DIR: f"a {paths.PORTABLE_DIR} folder is next to the launcher"}.get(paths.portable_source(), "")
+    how = datafolder.portable_reason()
     return (f"This copy keeps everything in its own data folder ({how}): settings, game files, downloads, build "
             f"and saves. Allow at least 15 GB of free space. To use another folder, {datafolder.own_folder_fix()}.")
 
