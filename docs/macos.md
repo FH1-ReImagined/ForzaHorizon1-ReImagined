@@ -220,11 +220,15 @@ uses 2× MSAA and MetalFX Spatial. The HUD is drawn at 2560×1440. Omit
 `--prebuild` to start the first race with an empty game shader cache.
 
 Keep the game in the foreground. The benchmark rejects incomplete races, focus
-loss, and the wrong drawable size. Each run reports displayed FPS, short and
-long frame intervals, and the longest interval. The Metal trace includes native
-drawable acquisition time and the time from acquisition to display. The
+loss, a different event, and mismatched HUD or drawable dimensions. Each run
+reports displayed FPS, short and long frame intervals, and the longest interval. The Metal
+trace includes native drawable acquisition time and the time from acquisition to display. The
 drawable serial at the end of the longest interval identifies it in
 `drawables.csv`. Reports also include game frame times and sampled host CPU load.
+In `comparison.json`, `settings` records the launcher choices and each run’s
+`game_config` records the graphics options written to the game’s TOML.
+For MetalFX, the launcher derives the render scale and output dimensions from
+the selected output resolution.
 
 ### Unattended steering and braking test
 

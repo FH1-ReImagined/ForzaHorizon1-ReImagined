@@ -21,6 +21,7 @@ from macos_drive_session import drive_session, Config, DriveSessionError
 from macos_drive_test import stop_game, DriveError
 from macos_drawable_metrics import summarize_drawables
 from forza_launcher import cleanenv, game, gpu, shader_prebuild
+from forza_launcher.config import parse_toml
 import pipeline_list
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +36,14 @@ RACE_SETTINGS = {
     "vulkan_present_on_submission_thread": False,
     "macos_pace_60": False,
 }
+
+
+def race_config(config_path):
+    config = parse_toml(config_path.read_text())
+    # Report explicitly emitted graphics options. The private config also
+    # contains the player's offline identity and settings unrelated to the run.
+    keys = RACE_SETTINGS.keys() | {"fh1_output_width", "fh1_output_height"}
+    return {key: value for key, value in config.items() if key in keys}
 
 
 def runtime_metadata(executable, cfg):
@@ -182,11 +191,16 @@ def race_surface(display):
 def race_window(log, guest_seconds):
     marks = []
     focus_changes = []
-    native_hud = False
+    hud_sizes = []
+    event_requests = []
+    hud = re.compile(r"^\[([^\]]+)\].* MetalFX: active with native HUD; source (\d+x\d+), output (\d+x\d+)$")
+    request = re.compile(r"^\[([^\]]+)\].* BENCHMARK: fixed event (\S+) requested$")
     pattern = re.compile(r"^\[([^\]]+)\].* BENCHMARK: (measuring 60 seconds|complete \(completed\))")
     for line in log.read_text(errors="replace").splitlines():
-        if "MetalFX: active with native HUD; source 1280x720, output 2560x1440" in line:
-            native_hud = True
+        if match := hud.match(line):
+            hud_sizes.append((datetime.fromisoformat(match[1]).timestamp(), (match[2], match[3])))
+        if match := request.match(line):
+            event_requests.append((datetime.fromisoformat(match[1]).timestamp(), match[2]))
         focus = re.match(r"^\[([^\]]+)\].* Window (gained|lost) focus$", line)
         if focus:
             focus_changes.append((datetime.fromisoformat(focus[1]).timestamp(), focus[2]))
@@ -198,8 +212,13 @@ def race_window(log, guest_seconds):
     start, end = (stamp for _, stamp in marks)
     if end <= start or abs(end - start - guest_seconds) > 1:
         raise DriveError(f"Unexpected timed race duration: {end - start:.2f} seconds.")
-    if not native_hud:
-        raise DriveError("Game did not confirm a native 1440p HUD over the 720p scene.")
+    requests = [(stamp, event) for stamp, event in event_requests if stamp < end]
+    if len(requests) != 1 or requests[0][1] != "FR02" or requests[0][0] > start:
+        raise DriveError("Game did not confirm Recaro Rush (FR02) before the timed race.")
+    expected = ("1280x720", "2560x1440")
+    initial = next((size for stamp, size in reversed(hud_sizes) if stamp <= start), None)
+    if initial != expected or any(start < stamp < end and size != expected for stamp, size in hud_sizes):
+        raise DriveError("Game did not confirm a native 1440p HUD over the 720p scene for the timed race.")
     state_at_start = next((state for stamp, state in reversed(focus_changes) if stamp <= start), None)
     if state_at_start == "lost" or any(start < stamp < end and state == "lost" for stamp, state in focus_changes):
         raise DriveError("Game lost foreground focus during the timed race.")
@@ -238,7 +257,9 @@ def main():
                     prebuild_shipped_list(cfg, cold, folder)
                 for label, session in (("cold", cold), ("warm", warm)):
                     session.env.pop("FORZA_MACOS_RECOVER_PRESENT_QUEUE", None)
+                    config = race_config(Path(session.env["FORZA_GAME_CONFIG"]))
                     surface = measure(session, folder / label, cache, probe)
+                    surface["game_config"] = config
                     comparison["runs"][label] = surface
                     cadence = surface["cadence"]
                     print(f"{label}: {surface['distinct_presents_per_road_second']:.2f} displayed FPS, "
