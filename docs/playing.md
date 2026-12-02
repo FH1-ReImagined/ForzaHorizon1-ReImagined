@@ -231,7 +231,11 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
   bottom say what to do: START, **1000 CLUB**, select the challenge card, pick a car and
   **Begin challenges in this car**, then D-pad up for **Current car challenges** and B.
   The launcher's **Edit profile…** can also mark it finished.
-- **Saves** live in `~/.local/share/forza/B13EBABEBABEBABE/4D5309C9/`.
+- **Saves** live in `~/.local/share/forza/B13EBABEBABEBABE/4D5309C9/`. A launcher with a data
+  folder of its own (`--data`, `RECOMPLAUNCHER_DATA`, or `portable.txt` next to it: its
+  `recompdata` folder) keeps them in that folder instead, with everything else of that copy; the
+  online identity stays in `Documents\forza\4D5309C9` or `~/.local/share/forza/4D5309C9`
+  ([launcher.md](launcher.md#one-data-folder-portable-mode-786)).
 - **Your Xenia save:** `tools/play.sh --xenia` copies your Xenia Canary profile's Forza
   Horizon save (`~/xenia_canary_windows/content/<XUID>/4D5309C9`, or
   `$FORZA_XENIA_CONTENT/<XUID>/4D5309C9`) into `~/.local/share/forza/xenia-<XUID>/` and
@@ -324,7 +328,8 @@ data folder says what happened, in the lines that start with `FORZA_LIVE`:
   (the Documents folder Windows names, which OneDrive may have moved), and in
   `$XDG_DATA_HOME/forza/4D5309C9` (`~/.local/share/forza/4D5309C9`) on Linux, which is
   `~/.var/app/io.github.dyotson.ForzaHorizon1ReImagined/data/forza/4D5309C9` in the Flatpak.
-  The launcher's game data folder setting does not move it. Without the file the game makes
+  The launcher's game data folder setting, and a data folder of its own (portable mode), do not
+  move it. Without the file the game makes
   a new XUID: the same save, but a new player with no friends list. Keep a copy when you
   reinstall, reset Documents or move to another PC, and put it back before you start the game
   there. A log line `has this XUID linked to another installation` means the file has the
