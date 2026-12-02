@@ -205,6 +205,27 @@ registered pressure on its first observed packet. The car was moving for all six
 In the 30-second player-controlled part of that sequence, two queued frames delivered 59.7 FPS
 with a 21.3 ms P99. One queued frame delivered 53.7 FPS with a 25.3 ms P99. For an A/B test, set `FORZA_MACOS_PAD_REFRESH=0` for one launch.
 
+### Measure 1440p race pacing
+
+Select a local or already-imported Xenia career and Title Update 4 in the Mac launcher, then close the game.
+Set the Retina display to 120 Hz and run from the checkout.
+
+```sh
+launcher/.venv/bin/python tools/macos_race_benchmark.py --prebuild
+```
+
+The tool measures two 60-second eight-car Recaro Rush races. It uses an offline
+copy of your career and a private shader cache across both runs. The 720p scene
+uses 2× MSAA and MetalFX Spatial. The HUD is drawn at 2560×1440. Omit
+`--prebuild` to start the first race with an empty game shader cache.
+
+Keep the game in the foreground. The benchmark rejects incomplete races, focus
+loss, and the wrong drawable size. Each run reports displayed FPS, short and
+long frame intervals, and the longest interval. The Metal trace includes native
+drawable acquisition time and the time from acquisition to display. The
+drawable serial at the end of the longest interval identifies it in
+`drawables.csv`. Reports also include game frame times and sampled host CPU load.
+
 ### Unattended steering and braking test
 
 The launcher decoder and installed game must both support FH1T v4. The steering

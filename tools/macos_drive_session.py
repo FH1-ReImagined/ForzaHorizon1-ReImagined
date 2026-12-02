@@ -59,7 +59,7 @@ def _absolute(path, cwd):
 
 
 @contextmanager
-def drive_session(output_dir, cfg=None):
+def drive_session(output_dir, cfg=None, *, warm_cache=True):
     """Yield argv, cwd, env and log_path; keep the log and delete the cloned data on exit."""
     if sys.platform != "darwin":
         raise DriveSessionError("An Apple Silicon macOS game installation is required.")
@@ -73,8 +73,6 @@ def drive_session(output_dir, cfg=None):
     if not macos_game.managed(bundle) or not exe.is_file():
         raise DriveSessionError(f"No launcher-managed game app in {runtime}")
     _verify_signature(bundle)
-    if cfg.profile["mode"] != "own":
-        raise DriveSessionError("Select the native local profile in the launcher before recording a drive.")
     try:
         profile = saves.profile_for(cfg)
     except saves.SaveError as exc:
@@ -99,8 +97,13 @@ def drive_session(output_dir, cfg=None):
         raise DriveSessionError(f"The selected title update is missing: {update}")
     cache = shader_prebuild.cache_root(plan).resolve()
     profile_dir = profile.root / game.LOCAL_PROFILE
+    if cfg.profile["mode"] == "xenia":
+        career = profile.folder / "ForzaProfile" / "ForzaProfile"
+        if not career.is_file() or not career.stat().st_size:
+            raise DriveSessionError("The launcher has no imported Xenia career for this profile. "
+                                    "Import the save in the launcher before recording a drive.")
     if not profile.folder.is_dir():
-        raise DriveSessionError(f"The selected native profile has no career folder: {profile.folder}")
+        raise DriveSessionError(f"The selected profile has no career folder: {profile.folder}")
     if cache.exists() and not cache.is_dir():
         raise DriveSessionError(f"The selected game cache is not a directory: {cache}")
 
@@ -147,11 +150,12 @@ def drive_session(output_dir, cfg=None):
 
         user_root = work_for(profile_dir) / "user"
         user_root.mkdir(mode=0o700)
-        private_cache = (work_for(cache) if cache.is_dir() else work) / "cache"
+        use_cache = warm_cache and cache.is_dir()
+        private_cache = (work_for(cache) if use_cache else work) / "cache"
         try:
             with saves.locked(profile):
                 _clone_tree(profile_dir, user_root / game.LOCAL_PROFILE, clone)
-                if cache.is_dir():
+                if use_cache:
                     _clone_tree(cache, private_cache, clone)
                 else:
                     private_cache.mkdir(mode=0o700)
@@ -179,7 +183,7 @@ def drive_session(output_dir, cfg=None):
                     value = value.lower() in ("true", "yes", "on", "1")
                 values[key] = schema.coerce(setting, value)
             i += 1
-        # Keep an explicitly selected offline identity for a native career.
+        # Keep the selected career’s offline identity, including a launcher-imported Xenia save.
         xuid = shader_prebuild._arg(plan.argv, "--profile_xuid") or extras.get("profile_xuid")
         if xuid:
             values["profile_xuid"] = str(xuid)
