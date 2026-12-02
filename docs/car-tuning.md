@@ -27,9 +27,11 @@ again on entry and Apply. Missing donor aliases keep the stock pause screen
 available. Discard/Back and teardown restore its native list and focus through
 the existing FH1 refresh callback.
 
-Set **Online > Online > Sign in to Xbox LIVE: off** before launching. The current gate also
-excludes solo free roam while signed in to Forza Live: network-enabled mode is
-broader than active multiplayer participation. This conservative restriction
+Before launching, choose **Offline** under **Online > Servers** (select the Offline row,
+then click **Use this server**). Turning off **Sign in to Xbox LIVE** is not enough: any
+server (Public, This PC or one added by address) keeps the game's network on, and the
+gate refuses whenever the network is on. The gate also excludes solo free roam while
+connected to Forza Live: network-enabled mode is broader than active multiplayer participation. This conservative restriction
 remains in place because current presence and session records do not reliably
 distinguish solo play from joining or leaving a live session. Supporting signed-in
 solo play needs a reliable session lifecycle snapshot and transition tests;
