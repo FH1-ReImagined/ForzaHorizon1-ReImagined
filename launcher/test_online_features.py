@@ -1,5 +1,4 @@
-"""The "Online features" choice (#497, PRIVACY.md): the Windows installer's install_options.json,
-the first-run question on Linux and Flatpak, and what turning the features off changes."""
+"""The installer privacy choice, launcher welcome and editable presets (#497, PRIVACY.md)."""
 import json
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -25,11 +24,11 @@ REPO = Path(__file__).resolve().parent.parent
 
 def features(cfg):
     return (cfg.online["mode"], cfg.settings["share_shader_list"], cfg.settings["coop_results"],
-            cfg.settings["discord_presence"], cfg.d["check_updates"])
+            cfg.settings["challenges"], cfg.settings["discord_presence"], cfg.d["check_updates"])
 
 
-ALL_ON = ("public", True, True, True, True)
-ALL_OFF = ("offline", False, False, False, False)
+ALL_ON = ("public", True, True, True, True, True)
+ALL_OFF = ("offline", False, False, False, False, False)
 
 
 class Base(unittest.TestCase):
@@ -54,14 +53,12 @@ class ChoiceTests(Base):
         self.assertTrue(online_features.take_installer_choice(self.cfg, True, self.seed(False)))
         self.assertEqual(features(self.cfg), ALL_OFF)
         self.assertIs(self.cfg.d["online_features"]["on"], False)
-        self.assertFalse(online_features.question_due(self.cfg, True))
         self.assertEqual(config.render_toml(self.cfg).count("live_server"), 0)
 
-    def test_installer_ticked_keeps_the_defaults_and_asks_nothing(self):
+    def test_installer_ticked_keeps_the_defaults(self):
         self.assertTrue(online_features.take_installer_choice(self.cfg, True, self.seed(True)))
         self.assertEqual(features(self.cfg), ALL_ON)
         self.assertIs(self.cfg.d["online_features"]["on"], True)
-        self.assertFalse(online_features.question_due(self.cfg, True))
 
     def test_an_installer_choice_is_applied_once(self):
         seed = self.seed(False)
@@ -105,35 +102,16 @@ class ChoiceTests(Base):
         with patch.object(paths, "FROZEN", True), patch.object(paths, "app_dir", return_value=self.root):
             self.assertEqual(online_features.seed_path(), self.root / "install_options.json")
 
-    def test_the_first_run_question_without_an_installer(self):
-        self.assertTrue(online_features.question_due(self.cfg, True))
-        self.cfg.save()
-        again = Config(self.cfg.path)      # closed before answering: asked again
-        self.assertTrue(online_features.question_due(again, False))
-        online_features.answer(again, False)
-        self.assertEqual(features(again), ALL_OFF)
-        self.assertFalse(online_features.question_due(again, False))
-
-    def test_answering_on_changes_nothing(self):
-        online_features.question_due(self.cfg, True)
-        self.cfg.online["mode"] = "custom"     # an imported forza.toml named a server
-        online_features.answer(self.cfg, True)
-        self.assertEqual(self.cfg.online["mode"], "custom")
-        self.assertIs(self.cfg.d["online_features"]["on"], True)
-
-    def test_an_existing_config_is_not_asked(self):
-        self.assertFalse(online_features.question_due(self.cfg, False))
-
     def test_a_settings_reset_keeps_the_features_off(self):
-        online_features.answer(self.cfg, False)
+        online_features.take_installer_choice(self.cfg, True, self.seed(False))
         self.cfg.d["check_updates"] = True    # turned back on, on the About page
         self.cfg.d["online"] = {"mode": "public", "custom_server": ""}
-        self.cfg.settings.update(share_shader_list=True, coop_results=True, discord_presence=True)
+        self.cfg.settings.update(share_shader_list=True, coop_results=True, challenges=True, discord_presence=True)
         online_features.keep_off_after_reset(self.cfg)
-        self.assertEqual(features(self.cfg), ("offline", False, False, False, True))
+        self.assertEqual(features(self.cfg), ("offline", False, False, False, False, True))
 
     def test_a_reset_leaves_a_player_who_kept_them_on_alone(self):
-        online_features.answer(self.cfg, True)
+        online_features.take_installer_choice(self.cfg, True, self.seed(True))
         online_features.keep_off_after_reset(self.cfg)
         self.assertEqual(features(self.cfg), ALL_ON)
 
@@ -211,22 +189,22 @@ class FirstRunWindowTests(Base):
             p.start()
             self.addCleanup(p.stop)
 
-    def window(self, answer=None):
+    def window(self, interact=None):
         from forza_launcher.ui.online_features import PlayPresetDialog
         from forza_launcher.ui.window import MainWindow
         asked = []
 
         def exec_(dialog):
             asked.append(True)
-            if answer is not None:
-                dialog.choose(answer)
-            return 1
+            if interact is not None:
+                interact(dialog)
+            return dialog.DialogCode.Accepted
         with patch.object(PlayPresetDialog, "exec", exec_):
             win = MainWindow(self.cfg)
             self.addCleanup(win.close)
             checks = []
             win.about.updates.check = lambda: checks.append(True)
-            self.wait(lambda: asked or answer is None, 1)
+            self.app.processEvents()
         return win, asked, checks
 
     def wait(self, predicate, seconds):
@@ -236,8 +214,8 @@ class FirstRunWindowTests(Base):
             time.sleep(0.01)
         self.app.processEvents()
 
-    def test_unticked_turns_everything_off_and_skips_the_update_check(self):
-        win, asked, checks = self.window(answer=False)
+    def test_classic_turns_everything_off_and_skips_the_update_check(self):
+        win, asked, checks = self.window(lambda dialog: dialog.presets[False].click())
         self.assertEqual(asked, [True])
         self.assertEqual(features(self.cfg), ALL_OFF)
         self.assertEqual(win.settings.server_status.text(), "Play uses: Offline")
@@ -248,38 +226,180 @@ class FirstRunWindowTests(Base):
         self.assertEqual(features(saved), ALL_OFF)
         self.assertFalse(saved.d["online_features"]["ask"])
 
-    def test_ticked_keeps_the_defaults_and_then_checks_for_updates(self):
-        win, asked, checks = self.window(answer=True)
+    def test_fresh_setup_preselects_reimagined_with_defaults_and_then_checks_for_updates(self):
+        selected = []
+        win, asked, checks = self.window(lambda dialog: selected.append(dialog.presets[True].isChecked()))
         self.assertEqual(asked, [True])
+        self.assertEqual(selected, [True])
         self.assertEqual(features(self.cfg), ALL_ON)
+        self.assertFalse(self.cfg.settings["radio_keep_in_events"])
         self.wait(lambda: checks, 3)
         self.assertEqual(checks, [True])
 
-    def test_installer_opt_out_seeds_onboarding(self):
+    def test_installer_opt_out_opens_at_presets_without_changing_gameplay(self):
+        editor_state = []
+
+        def inspect(dialog):
+            editor_state.append((dialog.welcome.isHidden(), dialog.editor.isHidden(), dialog.server.currentData(),
+                                 dialog.checks["fast_travel_anywhere"].isChecked(),
+                                 dialog.checks["reimagined_loading_tips"].isChecked()))
+
         self.seed_file = self.seed(False)
-        win, asked, checks = self.window(answer=None)
-        self.app.processEvents()
+        win, asked, checks = self.window(inspect)
         self.assertEqual(asked, [True])
+        self.assertEqual(editor_state, [(True, False, "offline", True, True)])
         self.assertEqual(features(self.cfg), ALL_OFF)
         self.assertEqual(Config(self.cfg.path).online["mode"], "offline")
         self.assertEqual(win.settings.server_status.text(), "Play uses: Offline")
         self.assertFalse(win.about.updates.automatic.isChecked())
 
+    def test_installer_opt_in_opens_at_reimagined(self):
+        editor_state = []
+        self.seed_file = self.seed(True)
+        self.window(lambda dialog: editor_state.append(
+            (dialog.welcome.isHidden(), dialog.editor.isHidden(), dialog.presets[True].isChecked())))
+        self.assertEqual(editor_state, [(True, False, True)])
+
+    def test_loaded_profile_skips_welcome_and_keeps_preferences(self):
+        self.cfg.online.update(mode="custom", custom_server="test.example")
+        self.cfg.settings.update(fast_travel_anywhere=False, radio_keep_in_events=True, live_signin=False)
+        self.cfg.d["check_updates"] = False
+        self.cfg.save()
+        self.cfg = Config(self.cfg.path)
+        win, asked, _ = self.window()
+        self.assertEqual(asked, [])
+        self.assertEqual(features(self.cfg), ("custom", True, True, True, True, False))
+        self.assertEqual(self.cfg.online["custom_server"], "test.example")
+        self.assertFalse(self.cfg.settings["fast_travel_anywhere"])
+        self.assertTrue(self.cfg.settings["radio_keep_in_events"])
+        self.assertFalse(self.cfg.settings["live_signin"])
+        self.assertFalse(win.about.updates.automatic.isChecked())
+
+    def test_continue_keeps_the_imported_server_and_gameplay_settings(self):
+        from forza_launcher import PUBLIC_SERVER, game
+        self.cfg.advanced["data_root"] = str(self.root)
+        install = game.GameInstall(self.root, self.root / "forza.exe")
+        (self.root / "forza.toml").write_text(f'live_server = "{PUBLIC_SERVER}"\nfast_travel_anywhere = false\n'
+                                            'reimagined_loading_tips = false\nradio_keep_in_events = true\n'
+                                            'live_signin = false\n', encoding="utf-8")
+        with patch.object(game, "find_game", return_value=(install, [])):
+            self.window()
+        saved = Config(self.cfg.path)
+        self.assertEqual(saved.online["mode"], "public")
+        self.assertFalse(saved.settings["fast_travel_anywhere"])
+        self.assertFalse(saved.settings["reimagined_loading_tips"])
+        self.assertTrue(saved.settings["radio_keep_in_events"])
+        self.assertFalse(saved.settings["live_signin"])
+
+    def test_escape_and_close_keep_first_run_open_without_saving_or_connecting(self):
+        from PySide6.QtCore import Qt, QTimer
+        from PySide6.QtTest import QTest
+        from forza_launcher import challenges
+        from forza_launcher.ui.online_features import PlayPresetDialog
+        from forza_launcher.ui.window import MainWindow
+
+        exec_ = PlayPresetDialog.exec
+        failures = []
+        reached = []
+        updates = []
+        requests = []
+
+        def run(dialog):
+            def exercise():
+                try:
+                    win = dialog.parentWidget()
+                    self.assertTrue(dialog.welcome.isVisible())
+                    dialog.next_step.click()
+                    dialog.presets[False].click()
+                    QTest.keyClick(dialog, Qt.Key_Escape)
+                    self.assertTrue(dialog.welcome.isVisible())
+                    QTest.keyClick(dialog, Qt.Key_Escape)
+                    self.assertTrue(dialog.isVisible())
+                    dialog.next_step.click()
+                    self.assertTrue(dialog.presets[False].isChecked())
+                    self.assertFalse(dialog.close())
+                    self.assertTrue(dialog.welcome.isVisible())
+                    self.assertFalse(dialog.close())
+                    self.assertTrue(dialog.isVisible())
+                    self.assertTrue(win.isVisible())
+                    pending = Config(self.cfg.path)
+                    self.assertTrue(online_features.welcome_pending(pending))
+                    self.assertEqual(features(pending), ALL_ON)
+                    self.assertEqual(challenges.state(self.cfg), "hidden")
+                    win.play.challenges._fetch_if_shown()
+                    self.assertFalse(win.play.challenges.busy())
+                    self.assertEqual(requests, [])
+                    self.assertEqual(updates, [])
+                    reached.append(True)
+                except Exception as exc:
+                    failures.append(exc)
+                finally:
+                    dialog.accept()
+            QTimer.singleShot(0, exercise)
+            return exec_(dialog)
+
+        with patch.object(PlayPresetDialog, "exec", run):
+            win = MainWindow(self.cfg)
+            self.addCleanup(win.close)
+            win.about.updates.check = lambda: updates.append(True)
+            win.play.challenges._load = lambda cfg: requests.append(True)
+            win.show()
+            self.app.processEvents()
+        if failures:
+            raise failures[0]
+        self.assertEqual(reached, [True])
+        self.assertTrue(win.isVisible())
+        self.assertFalse(online_features.welcome_pending(Config(self.cfg.path)))
+
     def test_welcome_leads_to_presets_without_committing_a_choice(self):
+        from PySide6.QtCore import Qt
         from forza_launcher.ui.online_features import PlayPresetDialog
         dialog = PlayPresetDialog(self.cfg, onboarding=True)
-        self.addCleanup(dialog.close)
+        self.addCleanup(dialog.hide)
         dialog.show()
         self.assertTrue(dialog.welcome.isVisible())
         self.assertFalse(dialog.editor.isVisible())
         dialog.next_step.click()
         self.assertTrue(dialog.editor.isVisible())
         self.assertFalse(dialog.welcome.isVisible())
+        self.assertTrue(dialog.presets[True].isChecked())
+        self.assertTrue(dialog.presets[False].focusPolicy() & Qt.TabFocus)
         self.assertIsNone(online_features.state(self.cfg)["on"])
         returning = PlayPresetDialog(self.cfg)
         self.addCleanup(returning.close)
         returning.show()
         self.assertTrue(returning.editor.isVisible())
+
+    def test_classic_then_go_online_signs_in_with_individual_services_unchanged(self):
+        win, _, _ = self.window(lambda dialog: dialog.presets[False].click())
+        self.assertFalse(win.play.offline_notice.isHidden())
+        self.assertNotIn("live_server", config.parse_toml(config.render_toml(self.cfg)))
+        win.play.offline_notice.go.click()
+        self.assertTrue(win.play.offline_notice.isHidden())
+        self.assertEqual(win.settings.server_status.text(), "Play uses: Public server")
+        saved = Config(self.cfg.path)
+        self.assertEqual(features(saved), ("public", False, False, False, False, False))
+        self.assertTrue(saved.settings["live_signin"])
+        self.assertTrue(config.parse_toml(config.render_toml(saved)).get("live_signin", True))
+
+    def test_saving_an_unchanged_offline_server_does_not_opt_out_or_affect_reset(self):
+        from PySide6.QtWidgets import QMessageBox
+        from forza_launcher.ui.online_features import PlayPresetDialog
+        from forza_launcher.ui.servers_page import OFFLINE
+        self.cfg.d["check_updates"] = False
+        self.cfg.save()
+        self.cfg = Config(self.cfg.path)
+        win, _, _ = self.window()
+        win.servers._select(OFFLINE)
+        win.servers.use_selected()
+        self.assertEqual(self.cfg.online["mode"], "offline")
+        with patch.object(PlayPresetDialog, "exec", return_value=PlayPresetDialog.DialogCode.Accepted):
+            win.play.preset.click()
+        self.assertIsNone(online_features.state(self.cfg)["on"])
+        self.assertTrue(win.play.offline_notice.isHidden())
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            win.reset_settings()
+        self.assertEqual(features(self.cfg), ("public", True, True, True, True, False))
 
     def test_customized_preset_survives_reopening_and_cancel(self):
         from forza_launcher.ui.online_features import PlayPresetDialog
@@ -296,7 +416,7 @@ class FirstRunWindowTests(Base):
         self.assertEqual(saved.online["custom_server"], "test.example")
         edit = PlayPresetDialog(saved)
         self.assertTrue(edit.checks["fast_travel_anywhere"].isChecked())
-        self.assertFalse(edit.checks["radio_keep_in_events"].isChecked())
+        self.assertFalse(saved.settings["radio_keep_in_events"])
         edit.choose(True)
         edit.reject()
         self.assertEqual(features(saved), ALL_OFF)
@@ -304,7 +424,8 @@ class FirstRunWindowTests(Base):
 
     def test_play_page_reopens_editor_and_saves_overrides(self):
         from forza_launcher.ui.online_features import PlayPresetDialog
-        win, _, _ = self.window(answer=False)
+        self.cfg.settings.update(radio_keep_in_events=True, live_signin=False)
+        win, _, _ = self.window(lambda dialog: dialog.presets[False].click())
         def customize(dialog):
             dialog.choose(True)
             dialog.checks["share_shader_list"].setChecked(False)
@@ -314,6 +435,7 @@ class FirstRunWindowTests(Base):
         saved = Config(self.cfg.path)
         self.assertEqual(saved.online["mode"], "public")
         self.assertTrue(saved.settings["radio_keep_in_events"])
+        self.assertFalse(saved.settings["live_signin"])
         self.assertFalse(saved.settings["share_shader_list"])
 
 

@@ -1,46 +1,54 @@
 """Edit the settings applied by the Classic and ReImagined launcher presets."""
 from PySide6.QtCore import QUrl
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QGridLayout, QGroupBox, QHBoxLayout, QPushButton, QRadioButton, QVBoxLayout, QWidget)
 
 from .. import PRIVACY_URL, browser, online_features, schema
 from .widgets import Hero, label
 
 
-GAMEPLAY = ("fast_travel_anywhere", "reimagined_loading_tips", "radio_keep_in_events")
-SERVICES = ("live_signin", "share_shader_list", "coop_results", "challenges", "discord_presence")
+GAMEPLAY = ("fast_travel_anywhere", "reimagined_loading_tips")
+SERVICES = ("share_shader_list", "coop_results", "challenges", "discord_presence")
+WELCOME_TITLE = "Welcome to Forza Horizon 1: ReImagined"
 
 
 class PlayPresetDialog(QDialog):
     def __init__(self, cfg, parent=None, *, onboarding=False):
         super().__init__(parent)
+        self.onboarding = onboarding
         self.setWindowTitle("Choose how to play" if onboarding else "Play preset")
         outer = QVBoxLayout(self)
         self.editor = QWidget()
         outer.addWidget(self.editor)
         lay = QVBoxLayout(self.editor)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(label("Choose a starting point, then adjust the settings below."))
-        choices = QHBoxLayout()
+        from_installer = onboarding and bool(online_features.state(cfg)["installer"])
+        if from_installer:
+            lay.addWidget(label("Your Windows installer choice is already applied."))
+        save_text = "Continue" if onboarding else "Save settings"
+        lay.addWidget(label(f"Choosing a preset replaces the settings below. Select {save_text} to save your changes."))
+        choices = QGridLayout()
+        choices.setColumnStretch(0, 1)
+        choices.setColumnStretch(1, 1)
         self.presets = {}
-        group = QButtonGroup(self)
-        group.setExclusive(False)
-        group.idClicked.connect(self.choose)
         for name, online in (("Classic", False), ("ReImagined", True)):
             button = QRadioButton(name)
+            # Keep both buttons in the tab chain. The resulting settings determine which is checked.
             button.setAutoExclusive(False)
+            button.clicked.connect(lambda _checked, enabled=online: self.choose(enabled))
             self.presets[online] = button
-            group.addButton(button, int(online))
-            choices.addWidget(button)
+            choices.addWidget(button, 0, int(online))
+        choices.addWidget(label("Plays offline, turns off Fast Travel Anywhere, and restores the original loading tips.",
+                                "help"), 1, 0)
+        choices.addWidget(label("Plays on the Public server with Fast Travel Anywhere and ReImagined loading tips.",
+                                "help"), 1, 1)
         self.custom = label("Custom settings", "muted")
-        choices.addWidget(self.custom)
         lay.addLayout(choices)
-        lay.addWidget(label("Classic starts offline with the original travel, radio and loading tips. ReImagined enables "
-                            "public online play and the extras below.", "help"))
+        lay.addWidget(self.custom)
         self.server = QComboBox()
         self.server.setAccessibleName("Server")
         for mode, title in (("offline", "Offline"), ("public", "Public server"),
-                            ("local", "Local server"), ("custom", "Custom server")):
+                            ("local", "This PC"), ("custom", "Custom server")):
             if mode != "custom" or cfg.online.get("custom_server") or cfg.online["mode"] == "custom":
                 self.server.addItem(title, mode)
         self.server.setCurrentIndex(self.server.findData(cfg.online["mode"]))
@@ -68,10 +76,12 @@ class PlayPresetDialog(QDialog):
         policy.clicked.connect(lambda: browser.open_url(QUrl(PRIVACY_URL)))
         lay.addWidget(policy)
         buttons = QDialogButtonBox()
-        save = buttons.addButton("Continue" if onboarding else "Save settings", QDialogButtonBox.AcceptRole)
-        save.setObjectName("primary")
-        save.setDefault(True)
-        if not onboarding:
+        self.save_button = buttons.addButton(save_text, QDialogButtonBox.AcceptRole)
+        self.save_button.setObjectName("primary")
+        self.save_button.setDefault(True)
+        if onboarding:
+            buttons.addButton("Back", QDialogButtonBox.RejectRole)
+        else:
             buttons.addButton(QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -89,30 +99,39 @@ class PlayPresetDialog(QDialog):
             self.next_step = QPushButton("Choose how to play")
             self.next_step.setObjectName("primary")
             intro.addWidget(self.next_step)
-            def show_presets():
-                self.welcome.hide()
-                self.editor.show()
-                self.setWindowTitle("Choose how to play")
-                save.setDefault(True)
-                self.presets[not self.presets[False].isChecked()].setFocus()
-                self.adjustSize()
-            self.next_step.clicked.connect(show_presets)
-            self.setWindowTitle("Welcome to Forza Horizon 1: ReImagined")
-            self.editor.hide()
-            save.setDefault(False)
-            self.next_step.setDefault(True)
-            self.next_step.setFocus()
-            # Seed the new gameplay choices while retaining imported server and privacy preferences.
-            enabled = cfg.online["mode"] != "offline" and online_features.state(cfg)["on"] is not False
-            for key in self.checks.keys() & GAMEPLAY:
-                self.checks[key].setChecked(enabled)
-            if not enabled:
-                self.checks["live_signin"].setChecked(False)
+            self.next_step.clicked.connect(self.show_presets)
 
         self.server.currentIndexChanged.connect(self.refresh_selection)
         for check in (*self.checks.values(), self.updates):
             check.toggled.connect(self.refresh_selection)
         self.refresh_selection()
+        if from_installer:
+            self.show_presets()
+        elif onboarding:
+            self.show_welcome()
+
+    def show_welcome(self):
+        self.editor.hide()
+        self.welcome.show()
+        self.setWindowTitle(WELCOME_TITLE)
+        self.next_step.setDefault(True)
+        self.next_step.setFocus()
+        self.adjustSize()
+
+    def show_presets(self):
+        self.welcome.hide()
+        self.editor.show()
+        self.setWindowTitle("Choose how to play")
+        self.save_button.setDefault(True)
+        focus = next((button for button in self.presets.values() if button.isChecked()), self.save_button)
+        focus.setFocus()
+        self.adjustSize()
+
+    def reject(self):
+        if not self.onboarding:
+            super().reject()
+        elif not self.editor.isHidden():
+            self.show_welcome()
 
     def refresh_selection(self):
         server = self.server.currentData()
@@ -132,8 +151,11 @@ class PlayPresetDialog(QDialog):
         self.refresh_selection()
 
     def apply(self, cfg):
-        cfg.online["mode"] = self.server.currentData()
+        mode = self.server.currentData()
+        if cfg.online["mode"] != mode:
+            online_features.state(cfg)["on"] = mode != "offline"
+        cfg.online["mode"] = mode
         for key, check in self.checks.items():
             cfg.settings[key] = check.isChecked()
         cfg.d["check_updates"] = self.updates.isChecked()
-        online_features.state(cfg).update(on=cfg.online["mode"] != "offline", ask=False)
+        online_features.state(cfg)["ask"] = False

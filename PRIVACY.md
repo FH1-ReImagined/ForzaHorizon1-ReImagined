@@ -2,7 +2,7 @@
 
 This policy covers Forza Horizon 1: ReImagined: the Windows installer, the Linux packages, the launcher, the game the launcher builds on your PC, the project's public Forza Live server, and the project website, forza.dyotson.dev, with its optional website accounts. It says what is sent over the network, when, where it goes, what is stored and for how long, what is public, and how to turn each thing off.
 
-Last updated: 2026-11-13. Every change to this policy is a change to this file, so its history on GitHub lists them: https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/commits/main/PRIVACY.md
+Last updated: 2026-12-05. Every change to this policy is a change to this file, so its history on GitHub lists them: https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/commits/main/PRIVACY.md
 
 ## In short
 
@@ -174,7 +174,7 @@ Your IP address and other players:
 
 - Windows installer: it shows this policy and the "Online features" choice (ticked by default; untick it to turn all of the features above off). It installs the launcher for your user account only, by default in %LOCALAPPDATA%\Programs\ForzaHorizon1-ReImagined, and adds a Start menu entry, a desktop shortcut (which you can untick) and an uninstall entry. It writes your "Online features" choice to install_options.json in the install folder, where the launcher reads it. When you install an update with "Online features" ticked, your current launcher settings stay as they are. For a silent install, /ONLINE=no turns the features off.
 - If the Microsoft Visual C++ 2015-2022 x64 runtime is missing, the installer says so before installing, then installs that runtime for all users of the PC, and Windows asks for administrator approval. The runtime is included in the installer, so the installer itself downloads nothing. Uninstalling leaves the runtime installed.
-- If "Start the launcher" is ticked on the installer's last page, the launcher starts, and with "Online features" on, its update check runs.
+- If "Start the launcher" is ticked on the installer's last page, the launcher starts. A new profile opens the welcome directly at the preset editor with the installer choice applied. The update check waits until you finish setup and runs only if "Check for launcher updates" is on.
 - Linux .tar.gz: install.sh copies files into ~/.local/share/forza-reimagined and adds a menu entry. It uses no network. The first time the launcher opens, it offers Classic (offline) and ReImagined (online) presets with editable settings.
 - Flatpak: Flatpak itself downloads the Freedesktop runtime and an LLVM extension from Flathub, after asking you. The first time the launcher opens, it offers Classic (offline) and ReImagined (online) presets with editable settings.
 

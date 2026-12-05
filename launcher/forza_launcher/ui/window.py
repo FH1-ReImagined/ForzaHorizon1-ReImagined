@@ -261,27 +261,24 @@ class MainWindow(QMainWindow):
             self._vulkan_probe = Probe(gpu.vulkan_devices, "Vulkan devices", self)
             self._vulkan_probe.result.connect(self._vulkan_result)
             self._vulkan_probe.start()
-        if sys.platform == "win32":
-            QTimer.singleShot(600, self.setup.offer_move)
         update_result = self.show_update_result()
         self.cleanup_update_downloads()
         self._update_check_due = not paths.in_checkout() and not update_result
-        if ask_online:   # the update check waits for the answer
-            QTimer.singleShot(0, self.ask_online_features)
+        if ask_online:   # startup prompts and the update check wait for the welcome
+            QTimer.singleShot(0, self.show_welcome)
         else:
-            self._start_update_check()
+            self._finish_startup()
 
-    def _start_update_check(self):
+    def _finish_startup(self):
+        if sys.platform == "win32":
+            QTimer.singleShot(600, self.setup.offer_move)
         if self._update_check_due and self.cfg.d["check_updates"]:
             QTimer.singleShot(1500, self.about.updates.check)
         self._update_check_due = False
 
-    def ask_online_features(self):
+    def show_welcome(self):
         if self.edit_play_preset(onboarding=True):
-            self._start_update_check()
-        else:
-            # The choice stays pending. Do not start network activity without an answer.
-            self.close()
+            self._finish_startup()
 
     def edit_play_preset(self, onboarding=False):
         from .online_features import PlayPresetDialog
@@ -601,17 +598,15 @@ class MainWindow(QMainWindow):
         applied = online_features.take_installer_choice(self.cfg, new)
         if new:
             online_features.state(self.cfg)["ask"] = True
-        ask = online_features.question_due(self.cfg, new)
-        if applied:
-            # These pages were created before the installer choice was applied.
+        if new or applied:
+            # These pages were created before the import and installer choice were applied.
             self.settings.rebuild()
             self.about.updates.automatic.setChecked(bool(self.cfg.d["check_updates"]))
-        if new or applied:
             try:
                 self.cfg.save()
             except OSError:
                 pass
-        return ask
+        return online_features.welcome_pending(self.cfg)
 
     # ---- forza.toml ---------------------------------------------------------------------
     def write_toml(self):
