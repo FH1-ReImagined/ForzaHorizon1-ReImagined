@@ -1,6 +1,6 @@
 """Temporary Steam fixtures only: no client, account, or real config access."""
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import struct
 import subprocess
 import sys
@@ -65,17 +65,44 @@ class BinaryFixtures(unittest.TestCase):
             with self.assertRaises(steam.SteamError):
                 steam._quote(value)
 
+    @staticmethod
+    def _frozen(exe, path_type):
+        # Add to Steam is offered by the Linux launcher only (the card is made on sys.platform == "linux"),
+        # so the launcher path is a POSIX one whatever system runs the tests; the class stands in for Path.
+        class FakePath(path_type):
+            def resolve(self):
+                return self
+        return (patch.object(steam.paths, "IN_FLATPAK", False), patch.object(steam.paths, "FROZEN", True),
+                patch.object(steam.sys, "executable", exe), patch.object(steam, "Path", FakePath))
+
     def test_the_shortcut_keeps_the_data_folder_of_its_own(self):
         exe = "/home/player/Games/Forza/forza-launcher"
-        with patch.object(steam.paths, "IN_FLATPAK", False), patch.object(steam.paths, "FROZEN", True), \
-                patch.object(steam.sys, "executable", exe), \
-                patch.object(steam.Path, "resolve", lambda self: self):
+        flatpak, frozen, executable, path = self._frozen(exe, PurePosixPath)
+        with flatpak, frozen, executable, path:
             with patch.object(steam.paths, "shortcut_args", return_value=[]):
-                self.assertEqual(steam.launcher_command().options, "")            # the usual folders: as before
+                plain = steam.launcher_command()
             with patch.object(steam.paths, "shortcut_args", return_value=["--data", "/media/usb/Forza data"]):
                 cmd = steam.launcher_command()
+        self.assertEqual(plain, steam.Command(f'"{exe}"', '"/home/player/Games/Forza"'))  # the usual folders: as before
         self.assertEqual(cmd.options, '--data "/media/usb/Forza data"')
-        self.assertEqual(cmd.exe, f'"{exe}"')
+        self.assertEqual((cmd.exe, cmd.start_dir), (plain.exe, plain.start_dir))
+        self.assertEqual(cmd.appid, plain.appid)                                  # the same shortcut id
+
+    def test_a_data_folder_steam_cannot_quote_is_refused(self):
+        flatpak, frozen, executable, path = self._frozen("/home/player/Games/Forza/forza-launcher", PurePosixPath)
+        with flatpak, frozen, executable, path:
+            for folder in ('/media/usb/a"b', "/media/usb/$HOME", "/media/usb/a\\b"):
+                with self.subTest(folder=folder), self.assertRaises(steam.SteamError), \
+                        patch.object(steam.paths, "shortcut_args", return_value=["--data", folder]):
+                    steam.launcher_command()
+
+    def test_a_windows_launcher_path_is_refused_not_mangled(self):
+        # Never offered on Windows (see above); if it ever were, a backslash path must be refused
+        # rather than written into a shortcut whose meaning Steam may change.
+        flatpak, frozen, executable, path = self._frozen(r"C:\Games\Forza\forza-launcher.exe", PureWindowsPath)
+        with flatpak, frozen, executable, path, patch.object(steam.paths, "shortcut_args", return_value=[]):
+            with self.assertRaisesRegex(steam.SteamError, "cannot be represented safely"):
+                steam.launcher_command()
 
 
 class Transactions(unittest.TestCase):
