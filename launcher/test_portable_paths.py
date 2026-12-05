@@ -275,6 +275,46 @@ class Rule(unittest.TestCase):
         self.assertEqual(paths.data_arg_folder(built), built)
         self.assertEqual(paths.data_arg_folder("rel", cwd=str(self.t)), self.t / "rel")
 
+    def test_a_folder_holding_only_what_the_launcher_made_is_ours(self):
+        """A failed `--data P --build` (build.lock), a first start that stopped early (the carry-over's lock, the
+        launcher log) or an empty config folder: the next --data P is P again, as RECOMPLAUNCHER_DATA=P is."""
+        for name, files in (("build_lock", [builder.BUILD_LOCK]),
+                            ("carry_lock", [os.path.join("config", datafolder.CARRY_LOCK)]),
+                            ("launcher_log", [os.path.join("config", "launcher.log")]),
+                            ("carry_state", [os.path.join("config", datafolder.CARRY_MARK)])):
+            with self.subTest(name=name):
+                p = self.t / name
+                for f in files:
+                    (p / f).parent.mkdir(parents=True, exist_ok=True)
+                    (p / f).write_bytes(b"")
+                self.assertEqual(paths.data_arg_folder(p), p)
+        for name, folders in (("empty_config", ["config"]), ("empty_config_tree", ["config/a/b"])):
+            with self.subTest(name=name):
+                p = self.t / name
+                for d in folders:
+                    (p / d).mkdir(parents=True)
+                self.assertEqual(paths.data_arg_folder(p), p)
+        mixed = self.t / "mixed"                       # an empty config next to a player's (empty) folder: theirs
+        for d in ("config", "photos"):
+            (mixed / d).mkdir(parents=True)
+        self.assertEqual(paths.data_arg_folder(mixed), mixed / "ForzaReImagined")
+        theirs = self.t / "theirs"                     # a player's own config folder with a file in it: theirs
+        (theirs / "config").mkdir(parents=True)
+        (theirs / "config" / "settings.ini").write_text("x")
+        self.assertEqual(paths.data_arg_folder(theirs), theirs / "ForzaReImagined")
+        deep = self.t / "deep"                         # a file deep down in a config folder: theirs
+        (deep / "config" / "b").mkdir(parents=True)
+        (deep / "config" / "b" / "f").write_text("x")
+        self.assertEqual(paths.data_arg_folder(deep), deep / "ForzaReImagined")
+
+    def test_own_markers_name_the_launchers_own_files(self):
+        for name in (builder.BUILD_LOCK, os.path.join("config", datafolder.CARRY_LOCK),
+                     os.path.join("config", datafolder.CARRY_MARK), os.path.join("config", "launcher.log")):
+            self.assertIn(name, paths.OWN_MARKERS)
+        self.assertNotIn("config", paths.OWN_MARKERS)
+        with mock.patch.object(paths, "portable_root", return_value=self.t / "P"):
+            self.assertEqual(paths.launcher_log(), self.t / "P" / "config" / "launcher.log")
+
     def test_split_data_arg(self):
         self.assertEqual(paths.split_data_arg([]), ([], None))
         self.assertEqual(paths.split_data_arg(["--data", "/x", "--dry-run"]), (["--dry-run"], "/x"))
@@ -334,8 +374,12 @@ class Rule(unittest.TestCase):
         with mock.patch.object(cli, "dry_run", lambda: seen.setdefault("root", paths.portable_root()) and 0):
             self.assertEqual(cli.main(["--data", str(p), "--dry-run"]), 0)
         self.assertEqual(seen["root"], p)
-        with mock.patch("sys.stderr"):
+        with mock.patch("sys.stderr"), mock.patch.object(cli, "utf8_stdio") as utf8:
             self.assertEqual(cli.main(["--data"]), 2)
+        utf8.assert_called_once_with()          # the error names a folder: printed in UTF-8
+        with mock.patch.object(cli, "utf8_stdio") as utf8, mock.patch.object(cli, "dry_run", return_value=0):
+            cli.main(["--dry-run"])
+        utf8.assert_not_called()                # the other modes keep their streams as before
 
     def test_cli_leaves_the_arguments_of_a_script_alone(self):
         with mock.patch.object(cli, "run_live_server") as run:

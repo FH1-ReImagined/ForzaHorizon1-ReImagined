@@ -517,6 +517,23 @@ class CarryToPortable(CarryFixture):
         self.assertFalse(os.path.samefile(self.p / "game" / "default.xex", self.std_data / "game" / "default.xex"))
         self.assertEqual((self.p / "game" / "default.xex").read_bytes(), b"default.xex")
 
+    def test_a_game_copy_that_fails_partway_leaves_nothing_in_the_folder(self):
+        self.player()
+        real = df.shutil.copy2
+
+        def full(src, dst, *a, **k):
+            if str(src).endswith("big.bin"):
+                raise OSError(28, "No space left on device")
+            return real(src, dst, *a, **k)
+        with mock.patch.object(df.os, "link", side_effect=OSError(18, "Invalid cross-device link")), \
+                mock.patch.object(df.shutil, "copy2", full):
+            r = self.carry()
+        self.assertNotIn("game files", r.copied)
+        self.assertIn("No space left", " ".join(r.problems))
+        self.assertFalse(os.path.lexists(self.p / "game"))
+        self.assertFalse(os.path.lexists(self.p / "game.carrying"))
+        self.assertTrue((self.std_data / "game" / "media" / "big.bin").is_file())
+
     def test_dlc_moved_out_is_not_brought_back(self):
         self.player()
         touch(self.std_data / DLC / "DLC moved out" / "00000002" / "HANGS" / "x", b"x")
@@ -659,6 +676,29 @@ class CarryFailures(CarryFixture):
         self.assertIsNone(self.carry())
         self.assertTrue((self.std_data / PROFILE / "ForzaProfile" / "ForzaProfile").is_file())
 
+    @unittest.skipIf(sys.platform == "win32", "folder modes are POSIX")
+    def test_a_save_folder_that_cannot_be_listed_is_a_failure(self):
+        if os.geteuid() == 0:
+            self.skipTest("root lists every folder")
+        self.player()
+        touch(self.std_data / PROFILE / "Garage" / "car1", b"car")
+        garage = self.std_data / PROFILE / "Garage"
+        os.chmod(garage, 0)
+        try:
+            r = self.carry()
+        finally:
+            os.chmod(garage, 0o700)
+        self.assertIn("could not be copied", r.failed)
+        self.assertNotIn("saves", r.copied)
+        self.assertFalse(os.path.lexists(self.p / "B13EBABEBABEBABE"))         # no part of the profile
+        self.assertFalse(os.path.lexists(self.p / "B13EBABEBABEBABE.carrying"))
+        self.assertIn("could not be copied", df.carry_failure(self.p))         # Play asks first
+        self.assertTrue(df.carry_due(self.p))
+        r = self.carry()                                                       # access back: Retry brings it all
+        self.assertEqual(r.failed, "")
+        self.assertEqual((self.p / PROFILE / "Garage" / "car1").read_bytes(), b"car")
+        self.assertEqual(df.carry_state(self.p), "done")
+
     def test_a_retry_that_works_clears_it(self):
         self.player()
         with self.fail_saves():
@@ -743,8 +783,22 @@ class DataFolderProbe(unittest.TestCase):
     def test_usable_missing_and_read_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
-            self.assertEqual(df.portable_problem(t / "new"), "")              # made in a folder that exists
-            self.assertTrue((t / "new" / "config").is_dir())
+            self.assertEqual(df.portable_problem(t / "new"), "")              # can be made in a folder that exists
+            self.assertFalse((t / "new").exists())                            # the probe's folders are gone again
+            (t / "used" / "config").mkdir(parents=True)
+            touch(t / "used" / "config" / "launcher.json", b"{}")
+            self.assertEqual(df.portable_problem(t / "used"), "")
+            self.assertEqual(sorted(os.listdir(t / "used" / "config")), ["launcher.json"])   # nothing of P removed
+
+            def made_then_failed(path):
+                Path(path).mkdir(parents=True, exist_ok=True)
+                return "PermissionError: [Errno 13] Permission denied"
+            (t / "empty").mkdir()
+            with mock.patch.object(df, "probe_writable", made_then_failed):
+                self.assertIn("cannot be written", df.portable_problem(t / "empty"))
+                self.assertIn("cannot be written", df.portable_problem(t / "absent"))
+            self.assertEqual(os.listdir(t / "empty"), [])                     # no empty config/ left behind
+            self.assertFalse((t / "absent").exists())
             why = df.portable_problem(t / "unplugged" / "drive" / "recompdata")
             self.assertIn(str(t / "unplugged" / "drive"), why)
             self.assertFalse((t / "unplugged").exists())                       # never made again as empty folders

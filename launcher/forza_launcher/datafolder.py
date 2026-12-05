@@ -275,11 +275,18 @@ def portable_reason() -> str:
 def portable_problem(root) -> str:
     """'' when the data folder of its own `root` can be used: it exists or its parent folder does (so a
     missing drive or an unplugged USB drive is not made again as an empty folder), and a file can be
-    written, read back and deleted in root/config. Else what is wrong."""
+    written, read back and deleted in root/config. Else what is wrong. The folders the probe made are removed
+    again (only when empty), so a failed check leaves nothing behind, and an unused P stays empty."""
     root = Path(root)
     if not root.is_dir() and not root.parent.is_dir():
         return f"the folder that holds it, {root.parent}, does not exist"
+    made = [p for p in (root / "config", root) if not os.path.lexists(p)]
     err = probe_writable(root / "config")
+    for p in made:
+        try:
+            os.rmdir(p)
+        except OSError:
+            pass
     return f"it cannot be written ({err})" if err else ""
 
 
@@ -897,6 +904,12 @@ def _copy_new_files(src: Path, dst: Path, log=None) -> int:
     return n
 
 
+def _raise(e: OSError):
+    """os.walk's onerror for copies that must be whole: a folder that cannot be listed ends the copy (os.walk
+    would else skip it without a word)."""
+    raise e
+
+
 def _copy_tree_into_place(src: Path, dst: Path, skip_top=()) -> int:
     """Copies the folder `src` to `dst` (which must not exist) through dst.carrying, renamed only when every
     regular file is there; links are not followed, nor the folders of `src` named in `skip_top`. Raises
@@ -905,7 +918,7 @@ def _copy_tree_into_place(src: Path, dst: Path, skip_top=()) -> int:
     shutil.rmtree(tmp, ignore_errors=True)        # ours alone: a copy cut short
     n = 0
     try:
-        for dirpath, dirs, files in os.walk(src):
+        for dirpath, dirs, files in os.walk(src, onerror=_raise):   # a folder it cannot list: not all there
             dirs[:] = [d for d in dirs if not _is_link(os.path.join(dirpath, d))
                        and not (dirpath == str(src) and d in skip_top)]
             rel = os.path.relpath(dirpath, src)
@@ -928,7 +941,7 @@ def _game_files(src: Path) -> tuple:
     """([(source file, relative)], links skipped) of an extracted game folder: regular files only, links and
     junctions are never followed."""
     out, links = [], 0
-    for dirpath, dirs, files in os.walk(src):
+    for dirpath, dirs, files in os.walk(src, onerror=_raise):   # a folder it cannot list: raised, not skipped
         keep = []
         for d in dirs:
             if _is_link(os.path.join(dirpath, d)):
@@ -948,7 +961,8 @@ def _game_files(src: Path) -> tuple:
 def mirror_game(src: Path, dst: Path, log=None, check=None, free=None) -> bool:
     """Makes `dst` (which must not exist) an extracted game folder holding the regular files of `src`: hard
     links where the disk allows (no space used on the same drive), else copies when there is room. Built in
-    dst.carrying (a cut-short run is resumed: files there with the same size are kept), checked with
+    dst.carrying (a run cut short by a kill is resumed: files there with the same size are kept; an error
+    partway, such as a full disk, removes it and raises), checked with
     `check` (installer.check_game_folder) and renamed into place. The source is only read. Returns True when
     `dst` was made."""
     src, dst = Path(src), Path(dst)
@@ -960,30 +974,34 @@ def mirror_game(src: Path, dst: Path, log=None, check=None, free=None) -> bool:
         return False
     linked = None             # None: not known yet; True: hard links; False: copies
     total = sum(os.path.getsize(s) for s, _ in files)
-    for s, rel in files:
-        d = paths.long_path(tmp / rel)
-        s = paths.long_path(s)
-        if d.is_file() and d.stat().st_size == os.path.getsize(s):
-            continue
-        d.parent.mkdir(parents=True, exist_ok=True)
-        if os.path.lexists(d):
-            d.unlink()               # a file of ours (tmp), cut short: the source is never touched
-        if linked is not False:
-            try:
-                os.link(s, d)
-                linked = True
+    try:
+        for s, rel in files:
+            d = paths.long_path(tmp / rel)
+            s = paths.long_path(s)
+            if d.is_file() and d.stat().st_size == os.path.getsize(s):
                 continue
-            except OSError:
-                if linked is None:   # another drive (or no hard links there): copies, when they fit
-                    have = (free or (lambda p: shutil.disk_usage(p).free))(_existing(tmp))
-                    if have < total + GB:
-                        if log:
-                            log(f"the game files of {src} were not copied: {total / GB:.1f} GB are needed, "
-                                f"{have / GB:.1f} GB are free")
-                        shutil.rmtree(tmp, ignore_errors=True)
-                        return False
-                linked = False
-        shutil.copy2(s, d)
+            d.parent.mkdir(parents=True, exist_ok=True)
+            if os.path.lexists(d):
+                d.unlink()               # a file of ours (tmp), cut short: the source is never touched
+            if linked is not False:
+                try:
+                    os.link(s, d)
+                    linked = True
+                    continue
+                except OSError:
+                    if linked is None:   # another drive (or no hard links there): copies, when they fit
+                        have = (free or (lambda p: shutil.disk_usage(p).free))(_existing(tmp))
+                        if have < total + GB:
+                            if log:
+                                log(f"the game files of {src} were not copied: {total / GB:.1f} GB are needed, "
+                                    f"{have / GB:.1f} GB are free")
+                            shutil.rmtree(tmp, ignore_errors=True)
+                            return False
+                    linked = False
+            shutil.copy2(s, d)
+    except OSError:
+        shutil.rmtree(tmp, ignore_errors=True)   # ours alone (no space, a read error): no half copy left in P
+        raise
     if check is not None:
         ok, msg = check(tmp)
         if not ok:

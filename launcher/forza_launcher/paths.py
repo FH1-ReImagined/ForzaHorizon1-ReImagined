@@ -75,8 +75,13 @@ DATA_ARG = "--data"
 SOURCE_ARG, SOURCE_ENV, SOURCE_FILE, SOURCE_DIR = "--data", DATA_ENV, PORTABLE_FILE, PORTABLE_DIR
 
 # Besides datafolder.MARKERS (built or extracted there), what marks a data folder of its own as ours before
-# anything was built in it: its settings, the carry-over's state and the saves.
-OWN_MARKERS = (os.path.join("config", "launcher.json"), os.path.join("config", "carry-over.json"), "B13EBABEBABEBABE")
+# anything was built in it: its settings, the carry-over's state and lock, the launcher's log, the saves, and
+# the lock a build leaves (a --data P --build that failed early). Not a bare "config": players' own folders
+# often have one. (Literals: builder.BUILD_LOCK and datafolder.CARRY_MARK / CARRY_LOCK import this module;
+# test_portable_paths keeps them equal.)
+OWN_MARKERS = (os.path.join("config", "launcher.json"), os.path.join("config", "carry-over.json"),
+               os.path.join("config", "carry-over.lock"), os.path.join("config", "launcher.log"),
+               "build.lock", "B13EBABEBABEBABE")
 
 _UNSET = object()
 _data_arg = None        # the --data folder of this start, already checked (set_data_arg)
@@ -87,14 +92,44 @@ def data_arg_folder(value, cwd=None) -> Path:
     """The folder a --data argument names: absolute (against `cwd`), and like a folder chosen in Setup, a
     folder that is not empty and is not one of ours gets a ForzaReImagined folder inside, so this copy's
     files do not spread over the player's own (datafolder.normalize_choice). A folder that already holds
-    this copy's settings, its carry-over state or saves is one of ours."""
+    this copy's settings, its carry-over state or saves (OWN_MARKERS) is one of ours, and so is one that holds
+    only an empty config folder (_only_empty_config)."""
     p = Path(os.path.expanduser(str(value)))
     if not p.is_absolute():
         p = Path(os.path.abspath(os.path.join(cwd or os.getcwd(), str(p))))
-    if any(os.path.lexists(p / mark) for mark in OWN_MARKERS):
+    if any(os.path.lexists(p / mark) for mark in OWN_MARKERS) or _only_empty_config(p):
         return p
     from . import datafolder
     return datafolder.normalize_choice(p)
+
+
+def _only_empty_config(p, limit=1000) -> bool:
+    """True when the folder `p` holds nothing but a config folder with no file in it, at any depth (what a
+    start of this launcher that stopped before writing anything may leave): ours. A link, a file, another
+    folder (a player's own, even empty), more than `limit` folders, or one that cannot be listed: False."""
+    try:
+        if os.listdir(p) != ["config"]:
+            return False
+    except OSError:
+        return False
+    from .datafolder import _is_link      # a link or junction is not followed: not empty
+    top = os.path.join(str(p), "config")
+    if _is_link(top) or not os.path.isdir(top):
+        return False
+    seen = 0
+
+    def fail(e):
+        raise e
+    try:
+        for dirpath, dirs, files in os.walk(top, onerror=fail):
+            if files or any(_is_link(os.path.join(dirpath, d)) for d in dirs):
+                return False
+            seen += len(dirs)
+            if seen > limit:
+                return False
+    except OSError:
+        return False
+    return True
 
 
 def find_portable_root(data_arg=None, environ=None, folder=None):

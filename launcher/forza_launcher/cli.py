@@ -200,6 +200,7 @@ def main(argv=None):
     try:
         argv, data = paths.split_data_arg(argv)
     except ValueError as e:
+        utf8_stdio()   # the folder named may hold letters outside the Windows code page
         print(f"forza-launcher: {e}", file=sys.stderr)
         return 2
     if data is not None:

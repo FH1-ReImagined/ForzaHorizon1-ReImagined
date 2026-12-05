@@ -474,6 +474,33 @@ class PortableFolderUITests(unittest.TestCase):
             self.assertIn("does not exist", text)
             self.assertIn("closes now", text)
             self.assertEqual(window.data_folder_unusable(Path(temp) / "fine"), "")
+            self.assertFalse((Path(temp) / "fine").exists())          # the check leaves nothing behind
+
+    def test_an_unusable_data_folder_stays_unusable_at_the_next_start(self):
+        """Refusing to start writes nothing (not even the launcher log, which lives in P/config): the folder
+        is not made again, so the next start refuses too instead of setting up a new copy."""
+        from forza_launcher import paths
+        from forza_launcher.ui import window
+        hooks = sys.excepthook, threading.excepthook
+        with tempfile.TemporaryDirectory() as temp:
+            gone = Path(temp) / "gone"
+            shown = []
+            try:
+                with patch.dict(os.environ, {"RECOMPLAUNCHER_DATA": str(gone / "a" / "P")}), \
+                        patch.object(window, "QApplication"), \
+                        patch.object(window.cleanenv, "restore_process_environment"), \
+                        patch.object(window.browser, "install"), \
+                        patch.object(window.QMessageBox, "critical", lambda *a: shown.append(a[2])), \
+                        patch.object(window, "carry_over", side_effect=AssertionError("the launcher started")):
+                    for _start in range(2):
+                        paths.reset_portable()
+                        self.assertEqual(window.run([]), 1)
+                        self.assertFalse(gone.exists())
+            finally:
+                sys.excepthook, threading.excepthook = hooks
+                paths.reset_portable()
+            self.assertEqual(len(shown), 2)
+            self.assertIn(str(gone / "a" / "P"), shown[1])
 
     def test_a_second_launcher_is_told_and_copies_nothing(self):
         from forza_launcher import datafolder

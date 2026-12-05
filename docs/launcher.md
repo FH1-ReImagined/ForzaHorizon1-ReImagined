@@ -247,9 +247,13 @@ that is set picks P (`paths.portable_root`):
 
 1. `--data DIR` on the command line (the window, `--dry-run`, `--extract`, `--build`). Like a folder
    chosen in Setup, a folder that is not empty and is not one of ours gets a `ForzaReImagined` folder
-   inside. A value that starts with `-` is refused. A restart after a Linux update, and **Add to
-   Steam**, keep the same `--data` (Add to Steam also names a `RECOMPLAUNCHER_DATA` folder).
+   inside (a folder holding only files the launcher made there, such as `build.lock` or `config/launcher.log`,
+   or only an empty `config` folder, is used as it is). A value that starts with `-` is refused. A restart after a Linux
+   update, and **Add to Steam**, keep the same `--data` (Add to Steam also names a `RECOMPLAUNCHER_DATA`
+   folder). The headless `--build` and `--extract` use P but copy nothing from the usual folders: only the
+   window does the first-start copy below.
 2. The environment variable `RECOMPLAUNCHER_DATA`, when it is an absolute path (RecompLauncher sets it, #1012).
+   It is used as it is, so it must name a folder used for nothing else.
 3. A file `portable.txt` or a folder `recompdata` next to the launcher: P is that `recompdata` folder.
 4. None of them: the usual folders, exactly as before (`test_portable_paths.py` runs today's code with
    the earlier path functions put back and compares every path, `forza.toml`, `launcher.json` and Play's
@@ -258,7 +262,8 @@ that is set picks P (`paths.portable_root`):
 Before anything else the window checks that P can be used: P or the folder that holds it exists (a
 missing drive letter or an unplugged USB drive is not made again as an empty folder) and a file can be
 written in `P/config`. If not, it says so, names P and what chose it, and closes instead of starting
-as a new copy with default settings.
+as a new copy with default settings. It writes nothing then (not even `launcher.log`, which would make
+`P/config` again), and the check itself leaves no empty folder behind, so the next start refuses too.
 
 | What | Usual folders | With P |
 |---|---|---|

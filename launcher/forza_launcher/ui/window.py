@@ -1104,7 +1104,8 @@ def run(argv):
     if root is not None:
         unusable = data_folder_unusable(root)
         if unusable:
-            paths.log_error("data folder: " + unusable)   # (the usual log, when P cannot hold it)
+            # Not logged: the log is P/config/launcher.log, and writing it would make P again, so the next
+            # start would pass this check and set up a new copy with default settings. The message says it all.
             QMessageBox.critical(None, APP_NAME, unusable)
             return 1
     from .. import datafolder
