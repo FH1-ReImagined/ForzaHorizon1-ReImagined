@@ -15,7 +15,6 @@
 #if defined(_WIN32) && FORZA_TU4
 #include "../platform/creator_replay.h"
 #include "../platform/creator_replay_pad.h"
-#include "../platform/creator_shot.h"
 #include "../platform/hud_overlay.h"
 #include "../platform/pause_car_access.h"
 #include "../kernel/live.h"
@@ -61,7 +60,6 @@ extern "C" REX_FUNC(sub_823E40D8) {
     if (had_replay_world && !eligible) {
       forza::replay::ReplayController().Capture(false);
       forza::ReplayHud(false, false, 0, 0, -1);
-      if (forza::creator_shot::Active()) forza::creator_shot::Stop();
     }
     had_replay_world = eligible;
     static const bool trace = std::getenv("FORZA_REPLAY_TRACE") != nullptr;

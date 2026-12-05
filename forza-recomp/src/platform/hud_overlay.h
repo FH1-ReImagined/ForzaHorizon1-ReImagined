@@ -33,7 +33,7 @@ void InstallHud(rex::ui::ImGuiDrawer* drawer, rex::ui::WindowedAppContext& app_c
                 rex::ui::Window* window);
 
 // Passive performance overlay: Off / FPS / FPS with frame-time history.
-void ReplayHud(bool visible, bool paused, double age, double duration, double jump_age, bool recording = false);
+void ReplayHud(bool visible, bool paused, double age, double duration, double jump_age);
 void ConfigurePerformanceFont(ImFontAtlas* atlas);
 void PerformanceOverlayFrame();  // called only for guest VdSwap, any thread
 void UpdatePerformanceOverlay(); // checks its hot cvar, any thread

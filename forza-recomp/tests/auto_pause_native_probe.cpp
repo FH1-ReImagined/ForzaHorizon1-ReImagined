@@ -23,12 +23,8 @@ bool SessionRunning() { return xr_running; }
 namespace forza::replay {
 bool CameraEnabled() { return false; }
 }
-namespace forza::creator_shot {
-bool Active() { return false; }
-void Stop() {}
-}
 namespace forza {
-void ReplayHud(bool, bool, double, double, double, bool) {}
+void ReplayHud(bool, bool, double, double, double) {}
 bool NetworkOn() { return false; }
 bool LiveLocalActivity(uint32_t&, uint32_t&) { return false; }
 std::optional<LiveSessionView> LiveCurrentSession() { return std::nullopt; }

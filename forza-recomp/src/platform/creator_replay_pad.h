@@ -28,7 +28,7 @@ class ReplayPad {
   void Route(uint16_t& buttons, int16_t (&sticks)[4]) {
     if (!active_.load() && !held_.load()) return;
     std::lock_guard lock(mutex_);
-    constexpr uint16_t commands = 0xf380;  // ABXY, LB, RB, right stick press
+    constexpr uint16_t commands = 0x7380;  // A, B, X, LB, RB, right stick press
     if (!active_) {
       held_ = uint16_t(held_.load() & buttons);
       buttons &= ~held_.load();

@@ -96,8 +96,8 @@ int main() {
   const auto opening = pad.Poll();
   assert(!b && !opening.pressed && opening.sticks[0] == 0 && opening.sticks[2] > .4f);
   b = 0; pad.Route(b, sticks);
-  b = 0x8010; pad.Route(b, sticks);
-  assert(b == 0x10 && pad.Poll().pressed == 0x8000 && !pad.Poll().pressed);
+  b = 0xc010; pad.Route(b, sticks);
+  assert(b == 0x8010 && pad.Poll().pressed == 0x4000 && !pad.Poll().pressed);
   b = 0x2000; pad.Route(b, sticks);
   assert(pad.Poll().pressed == 0x2000);
   pad.Capture(false);
