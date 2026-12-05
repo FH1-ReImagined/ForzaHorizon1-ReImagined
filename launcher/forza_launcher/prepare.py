@@ -620,24 +620,26 @@ def runtime_missing_error():
     return getattr(builder, "RuntimeMissing", None)
 
 
-def runtime_ready(root: Path) -> bool:
-    """Windows: the game in P/runtime finds the Microsoft VC++ runtime (installed, or placed next to it)."""
-    if not IS_WIN:
-        return True
+def runtime_problem(root: Path, log) -> str:
+    """The one runtime call (steps 6 and 10): '' when the game in P/runtime finds the Microsoft VC++ runtime
+    (installed, or placed next to it from the player's Visual Studio: vcruntime.ensure), else the exit-6 line.
+    Returns at once off Windows, and in a launcher without the runtime step."""
     try:
         from . import vcruntime
     except ImportError:
-        return True
+        return ""
     from . import builder
-    return vcruntime.present(builder.runtime_dir(root))
+    found = vcruntime.ensure(builder.runtime_dir(root), log)
+    return "" if found is None else runtime_line(found)
 
 
-def runtime_line(error) -> str:
+def runtime_line(found) -> str:
+    """The exit-6 line; `found`: the too old version found (a tuple), or ()/None when none was found."""
     try:
         from . import vcruntime
     except ImportError:
         return LINE_NO_RUNTIME
-    return vcruntime.message(getattr(error, "found", None), "prepare")
+    return vcruntime.message(found or None, "prepare")
 
 
 # ---- long Windows paths -------------------------------------------------------------------------------------
@@ -802,8 +804,8 @@ def run(a, root: Path, console) -> int:
 
     # 6. already built?
     if (plan == "reuse" and tu_unchanged(want, current, current_is_kept) and prepared_path.is_file()
-            and runtime_ready(root)
-            and builder.build_status(root, str(current) if want is not None else "")[0] == "built"):
+            and builder.build_status(root, str(current) if want is not None else "")[0] == "built"
+            and not runtime_problem(root, console.log)):
         console.final(LINE_ALREADY)
         return EXIT_OK
 
@@ -878,7 +880,7 @@ def run(a, root: Path, console) -> int:
         raise Stop(EXIT_FOLDER, *str(e).splitlines())
     except builder.BuildError as e:
         if no_runtime is not None and isinstance(e, no_runtime):
-            raise Stop(EXIT_NO_RUNTIME, runtime_line(e))
+            raise Stop(EXIT_NO_RUNTIME, runtime_line(getattr(e, "found", None)))   # before any download
         seen = [LINE_TOO_LONG_SEEN.format(root=root, length=len(str(root)))] if console.too_long else []
         raise Stop(EXIT_BUILD_FAILED, *(str(e).splitlines() + seen))
     except OSError as e:
@@ -886,8 +888,9 @@ def run(a, root: Path, console) -> int:
         raise Stop(EXIT_BUILD_FAILED, f"{type(e).__name__}: {e}",
                    *([LINE_TOO_LONG_SEEN.format(root=root, length=len(str(root)))] if too_long else []))
     console.at(0.965, "Checking the Microsoft C++ runtime" if IS_WIN else "Installing")
-    if not runtime_ready(root):
-        raise Stop(EXIT_NO_RUNTIME, runtime_line(None))
+    no_runtime_line = runtime_problem(root, console.log)
+    if no_runtime_line:
+        raise Stop(EXIT_NO_RUNTIME, no_runtime_line)
 
     # 11. the done file, written whole
     write_json(prepared_path, {
