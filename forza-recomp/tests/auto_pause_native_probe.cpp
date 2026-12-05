@@ -18,6 +18,24 @@ unsigned world_calls = 0, substep_calls = 0, physics_calls = 0;
 namespace forza::xr {
 bool SessionRunning() { return xr_running; }
 }
+#if FORZA_TU4
+// This probe drives the production world hook with Creator Camera disabled.
+namespace forza::replay {
+bool CameraEnabled() { return false; }
+}
+namespace forza {
+void ReplayHud(bool, bool, double, double, double) {}
+bool NetworkOn() { return false; }
+bool LiveLocalActivity(uint32_t&, uint32_t&) { return false; }
+std::optional<LiveSessionView> LiveCurrentSession() { return std::nullopt; }
+}
+namespace forza::xr {
+bool CockpitActive() { return false; }
+}
+namespace forza::telemetry {
+bool LocalCarPhysics(uint8_t*, CarPhysicsView&, float*) { return false; }
+}
+#endif
 namespace forza::discord {
 void WorldFrame(const PPCContext&, uint8_t*) {}
 }

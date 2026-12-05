@@ -222,13 +222,14 @@ bool LocalCarPose(uint8_t* base, float position_out[3], float forward_out[3]) {
   }
   return true;
 }
-bool LocalCarPhysics(uint8_t* base, CarPhysicsView& out) {
+bool LocalCarPhysics(uint8_t* base, CarPhysicsView& out, float* position_out) {
   uint32_t car;
   std::array<float, 3> position{}, forward{};
   if (!LocalCar(base, car, position, forward)) return false;
   const CarPhysics p = ReadCarPhysics(
       car, FORZA_TU4 != 0, [base](uint32_t a, void* d, size_t n) { return Read(base, a, d, n); });
   if (!p.valid) return false;
+  if (position_out) std::copy(position.begin(), position.end(), position_out);
   out.rpm = p.rpm;
   out.redline = p.redline;
   out.speed = p.speed;

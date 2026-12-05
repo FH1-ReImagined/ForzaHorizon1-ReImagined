@@ -357,6 +357,18 @@ void DefaultPausePages() {
       assert(reached == focusable);
     }
   }
+  auto replay = all;
+  replay.instant_replay = true;
+  const auto replay_pages = MakePausePages(replay);
+  assert(forza::native_pause_layout::Supports(replay_pages));
+  Controller replay_menu;
+  replay_menu.SetPages(replay_pages);
+  assert(replay_menu.page_id() == "home");
+  assert(replay_menu.FocusTile("instant_replay"));
+  const auto replay_action = replay_menu.Activate();
+  assert(replay_action == "instant_replay");
+  used_actions.insert(*replay_action);
+  assert(replay_menu.SelectPage("settings"));
   assert(used_actions == binding_ids);
   menu.SelectPage("cars");
   assert(!menu.FocusTile("current_car"));
@@ -376,6 +388,7 @@ void DefaultPausePages() {
   const auto gated_pages = MakePausePages(no_free_roam);
   menu.SetPages(gated_pages);
   menu.SelectPage("home");
+  assert(!menu.FocusTile("instant_replay"));
   assert(!menu.FocusTile("my_cars") && !menu.FocusTile("world_map"));
   assert(menu.SelectPage("cars"));
   assert(!menu.focused_tile_id());
