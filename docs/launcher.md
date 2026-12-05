@@ -956,8 +956,10 @@ What the player sees:
   [Choose a deployment method](https://learn.microsoft.com/en-us/cpp/windows/choosing-a-deployment-method),
   [Redistribute Visual C++ files](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files).
   The launcher records the SHA-256 of each copied DLL in `vc-runtime-placed.json`. Once the system runtime is
-  installed, cleanup removes matching copies. Replaced files and copies listed by older, filename-only markers stay
-  in place. Play warns if a required DLL beside the game shadows the system runtime with an old or unreadable version.
+  installed, cleanup removes the copies whose bytes still match; a file the player replaced stays in place.
+- **A runtime DLL next to `forza.exe` is older than 14.40 or has no readable version** (Windows loads it before
+  the one in `System32`), on any PC, Setup or not: Play asks as above and names the file, and the build log says
+  so. Update that DLL or move it aside.
 - **It is missing, and there is no Visual Studio**: Build stops at once, before any download, and Play does not
   start the game. Both say: "The game needs the Microsoft Visual C++ runtime. Install it from
   https://aka.ms/vc14/vc_redist.x64.exe, then build again." (Play: "then press Play again."). Install it (Windows

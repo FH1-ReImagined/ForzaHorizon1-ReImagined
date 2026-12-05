@@ -66,6 +66,8 @@ class Base(unittest.TestCase):
         (self.game / "rexruntime.dll").write_bytes(b"MZ sdk")
         vcruntime._VS_CACHE.clear()
         self.addCleanup(vcruntime._VS_CACHE.clear)
+        vcruntime._WINE_SAID.clear()
+        self.addCleanup(vcruntime._WINE_SAID.clear)
 
     def vs(self, name="2022", versions=("14.44.35112",), redist=(14, 44, 35211, 0), default=None):
         """A Visual Studio install with release runtime folders (and the folders that must never be used)."""
@@ -121,6 +123,17 @@ class RegistryTest(Base):
         self.assertIn("this PC has 14.38, the game needs 14.40 or newer", old)
         self.assertIn(vcruntime.REDIST_URL, old)
         self.assertEqual(str(builder.RuntimeMissing()), vcruntime.message(None, "build"))
+        stale = vcruntime.message(Path("game") / "msvcp140.dll", "prepare")
+        self.assertIn("msvcp140.dll", stale)
+        self.assertIn("below 14.40 or could not be read. Update that DLL or move it aside.", stale)
+        self.assertNotIn("installed runtime", stale)
+
+    def test_one_floor_for_the_launcher_and_setup(self):
+        from forza_launcher import pins
+        self.assertIs(vcruntime.FLOOR, pins.VC_RUNTIME_FLOOR)
+        self.assertEqual(pins.VC_RUNTIME_FLOOR, (14, 40))
+        with mock.patch.object(vcruntime, "FLOOR", (14, 41)):
+            self.assertIn("below 14.41", vcruntime.message(Path("msvcp140.dll")))
 
     def test_the_labels_named_exist(self):
         ui = Path(__file__).resolve().parent / "forza_launcher" / "ui"
@@ -156,8 +169,9 @@ class StateTest(Base):
 
     def test_wine_is_never_judged(self):
         logged = []
-        self.assertEqual(vcruntime.state(None, logged.append, no_registry, self.system, [], lambda: True),
-                         (vcruntime.OK, None))
+        for _ in range(3):                                  # three Plays: said once per launcher run
+            self.assertEqual(vcruntime.state(None, logged.append, no_registry, self.system, [], lambda: True),
+                             (vcruntime.OK, None))
         self.assertEqual(len(logged), 1)
         self.assertIn("Wine", logged[0])
 
@@ -366,6 +380,46 @@ class EnsureTest(Base):
                 self.assertIn(local.name, vcruntime.message(reason, "play"))
                 self.assertTrue(local.is_file())
 
+    def test_a_current_dll_next_to_the_game_stays_quiet(self):
+        current = dll(self.game / "msvcp140.dll", (14, 44, 35211, 0), body=b"the player's")
+        before = self.listing()
+        self.assertEqual(self.ensure(lambda: INSTALLED), (vcruntime.OK, None))          # registry current
+        crt_folder(self.system)
+        self.assertEqual(self.ensure(no_registry), (vcruntime.OK, None))               # only System32 current
+        self.assertEqual(self.listing(), before)
+        self.assertTrue(current.is_file())
+
+    def test_the_players_old_dll_and_visual_studio_warn_not_refuse(self):
+        """No system runtime, the player's own old msvcp140.dll next to the game, Visual Studio installed: the
+        other DLLs are copied, the player's file is kept, and the first Play warns and names it."""
+        old = dll(self.game / "msvcp140.dll", (14, 29, 30133, 0), body=b"the player's")
+        old_bytes = old.read_bytes()
+        kind, found = self.ensure(no_registry, [self.vs()])
+        self.assertEqual((kind, found), (vcruntime.DOUBTFUL, old))
+        self.assertEqual(old.read_bytes(), old_bytes)
+        self.assertTrue((self.game / "vcruntime140.dll").is_file())
+        self.assertIn("msvcp140.dll", vcruntime.message(found, "play"))
+        old.unlink()                                                                    # moved aside
+        self.assertEqual(self.ensure(no_registry, [self.vs()]), (vcruntime.OK, None))   # the next Play copies it
+        self.assertTrue((self.game / "msvcp140.dll").is_file())
+
+    def test_system32_is_never_a_copy_source(self):
+        crt_folder(self.system, names=vcruntime.REQUIRED[:3])        # partial System32, no Visual Studio
+        before = self.listing()
+        self.assertEqual(self.ensure(no_registry), (vcruntime.ABSENT, None))
+        self.assertEqual(self.listing(), before)
+
+    def test_cleanup_says_what_it_did(self):
+        self.assertEqual(self.ensure(no_registry, [self.vs()]), (vcruntime.OK, None))
+        (self.game / "msvcp140.dll").write_bytes(b"replaced")
+        logged = []
+        vcruntime.ensure(self.game, logged.append, read=lambda: INSTALLED, system=self.system, path=[],
+                         wine=not_wine, installs=[])
+        line = [x for x in logged if "installed:" in x][0]
+        self.assertIn("removed the copies", line)
+        self.assertIn("kept msvcp140.dll, changed since it was copied", line)
+        self.assertTrue((self.game / "msvcp140.dll").is_file())
+
     def test_installed_later_removes_the_placed_copy(self):
         self.assertEqual(self.ensure(no_registry, [self.vs()]), (vcruntime.OK, None))
         self.assertTrue((self.game / "vcruntime140.dll").is_file())
@@ -444,7 +498,7 @@ class BuildStepsTest(Base):
     """_run_build with every step stubbed: the steps, the commands and their PATH, what the reporter saw and the
     runtime folder's files."""
 
-    def run_build(self, win, vc=()):
+    def run_build(self, win, vc=(), extra=None):
         root = self.tmp / ("root-" + str(len(list(self.tmp.glob("root-*")))))
         root.mkdir()
         rt = root / "runtime"
@@ -465,6 +519,8 @@ class BuildStepsTest(Base):
             rt.mkdir(exist_ok=True)
             (rt / "forza.exe").write_bytes(b"MZ game")
             (rt / "rexruntime.dll").write_bytes(b"MZ sdk")
+            for name, version in (extra or {}).items():
+                dll(rt / name, version)
             steps.append("stage_runtime")
             return rt
 
@@ -594,6 +650,15 @@ class BuildStepsTest(Base):
         for n in CRT_NAMES:
             self.assertEqual(files[n], (crt / n).read_bytes())
         self.assertEqual(files["forza.exe"], b"MZ game")
+
+    def test_a_stale_dll_next_to_the_game_reaches_the_build_log(self):
+        crt_folder(self.system)
+        steps, lines, _files, error = self.run_build(True, self.windows(lambda: INSTALLED),
+                                                     extra={"msvcp140.dll": (14, 29, 30133, 0)})
+        self.assertIsNone(error)
+        warned = [x for x in self.runtime_lines(lines) if "msvcp140.dll" in str(x[1])]
+        self.assertEqual(len(warned), 1, lines)
+        self.assertEqual(steps[-1], "write_state")
 
     def test_the_end_of_a_finished_build_never_fails_it(self):
         vs = self.vs()

@@ -27,20 +27,24 @@ import subprocess
 import sys
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from . import pins
+
 IS_WIN = sys.platform == "win32"
 
 REG_KEY = r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"     # installer.iss NeedsVCRedist
 # The STL of MSVC 14.40 (Visual Studio 2022 17.10) made std::mutex's constructor constexpr: code built with it
 # (the game, the SDK's DLLs and rexglue.exe import _Mtx_lock but no _Mtx_init_in_situ) crashes on an older
-# msvcp140.dll. The build uses 14.40 or newer (xwin's CRT, the CI's Visual Studio 2022 17.14).
-FLOOR = (14, 40)
+# msvcp140.dll. The build uses 14.40 or newer (xwin's CRT, the CI's Visual Studio 2022 17.14). One number for the
+# launcher and Setup: pins.VC_RUNTIME_FLOOR.
+FLOOR = pins.VC_RUNTIME_FLOOR
 # What the game's executables import (read from their import tables). A copy takes every DLL of Microsoft's
 # folder, so the set stays one version.
 REQUIRED = ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_atomic_wait.dll")
 # Microsoft's permalink for the latest supported v14 x64 redistributable ("Latest supported Visual C++
 # Redistributable downloads", learn.microsoft.com).
 REDIST_URL = "https://aka.ms/vc14/vc_redist.x64.exe"
-# Written next to forza.exe when DLLs were placed there: the names, so only those are ever removed again.
+# Written next to forza.exe when DLLs were placed there: each copied file's name and SHA-256, so only a copy whose
+# bytes are still the ones placed is ever removed again.
 MARKER = "vc-runtime-placed.json"
 
 OK, ABSENT, DOUBTFUL = "ok", "absent", "doubtful"
@@ -55,12 +59,13 @@ class Missing(Exception):
 
 
 def message(found=None, then="build") -> str:
-    """The text for the player. `found`: the too old version, if one was read. `then` says what to do after
-    installing: 'prepare' (set up again, the windowless setup), 'build' or 'play'."""
+    """The text for the player. `found` as state() gives it: None, the too old version read from the registry, or
+    the Path of a runtime DLL next to the game that Windows loads first. `then` says what to do after installing:
+    'prepare' (set up again, the windowless setup), 'build' or 'play'."""
     if isinstance(found, Path):
-        return (f"Windows will load {found.name} from the game folder before the system runtime. "
-                f"Its version is below 14.40 or could not be read. Update that DLL or move it aside "
-                f"to use the installed runtime.")
+        return (f"Windows loads {found.name}, part of the Microsoft Visual C++ runtime, from the game folder "
+                f"({found.parent}) first, and its version is below {'.'.join(map(str, FLOOR))} or could not be read. "
+                f"Update that DLL or move it aside.")
     if found:
         need = ".".join(map(str, FLOOR))
         first = (f"The game needs a newer Microsoft Visual C++ runtime (this PC has "
@@ -182,9 +187,24 @@ def path_dirs() -> list:
     return [Path(p) for p in os.environ.get("PATH", "").split(os.pathsep) if p.strip()]
 
 
+_WINE_SAID = []
+
+
+def _stale_local(local):
+    """The first runtime DLL next to the game whose version is below FLOOR or cannot be read, else None (Windows
+    loads a DLL from the program's folder before System32)."""
+    if local:
+        for name in REQUIRED:
+            dll = local / name
+            if dll.is_file() and (file_version(dll) or ())[:2] < FLOOR:
+                return dll
+    return None
+
+
 def state(game_dir=None, log=lambda s: None, read=None, system=None, path=None, wine=None):
-    """(OK | ABSENT | DOUBTFUL, the too old registry version or None). See the module's docstring. Outside
-    Windows always (OK, None), without reading anything."""
+    """(OK | ABSENT | DOUBTFUL, found). See the module's docstring. `found` is None, the too old version read from
+    the registry (a tuple), or the Path of a runtime DLL next to the game that Windows loads first and that is too
+    old or unreadable; pass it to message(). Outside Windows always (OK, None), without reading anything."""
     if not IS_WIN:
         return OK, None
     local = Path(game_dir) if game_dir else None
@@ -192,16 +212,14 @@ def state(game_dir=None, log=lambda s: None, read=None, system=None, path=None, 
     if installed_ok and (not local or not any((local / n).is_file() for n in REQUIRED)):
         return OK, None
     if (wine or _is_wine)():
-        log("Wine or Proton: the Microsoft Visual C++ runtime is not checked (the prefix's own runtime is used).")
+        if not _WINE_SAID:      # once per launcher run
+            _WINE_SAID.append(True)
+            log("Wine or Proton: the Microsoft Visual C++ runtime is not checked (the prefix's own runtime is used).")
         return OK, None
     sysdir = Path(system) if system else system_dir()
     if installed_ok or folder_version(sysdir) is not None:
-        if local:
-            for name in REQUIRED:
-                dll = local / name
-                if dll.is_file() and (file_version(dll) or ())[:2] < FLOOR:
-                    return DOUBTFUL, dll
-        return OK, None
+        stale = _stale_local(local)
+        return (DOUBTFUL, stale) if stale else (OK, None)
     if local and folder_version(local) is not None:
         return OK, None
     found = _too_old(read)
@@ -211,7 +229,7 @@ def state(game_dir=None, log=lambda s: None, read=None, system=None, path=None, 
     for name in REQUIRED:
         if not any((d / name).is_file() for d in search):
             return ABSENT, None
-    return DOUBTFUL, found
+    return DOUBTFUL, _stale_local(local) or found
 
 
 # ---- the one source: the player's Visual Studio / Build Tools -------------------------------------
@@ -291,8 +309,8 @@ def _placed(game_dir: Path) -> dict:
 
 def place_local(game_dir, source, log=lambda s: None) -> list:
     """Copy every DLL of Microsoft's runtime folder `source` next to the game, unmodified. A DLL already there is
-    never replaced; each copy is written as .part and renamed, so a failed copy leaves no partial DLL. The names
-    copied are kept in MARKER. Returns them; raises OSError when a copy fails."""
+    never replaced; each copy is written as .part and renamed, so a failed copy leaves no partial DLL. Each copied
+    file's name and SHA-256 are kept in MARKER. Returns the names; raises OSError when a copy fails."""
     game_dir, source = Path(game_dir), Path(source)
     placed = _placed(game_dir)
     new = []
@@ -326,13 +344,14 @@ def place_local(game_dir, source, log=lambda s: None) -> list:
 
 
 def remove_placed(game_dir, log=lambda s: None):
-    """Remove the DLLs place_local put next to the game (only those it listed), now that the runtime is installed
-    and Windows Update keeps it current. One in use stays listed for the next time."""
+    """Remove the DLLs place_local put next to the game, now that the runtime is installed and Windows Update keeps
+    it current: only those MARKER lists, and only while their bytes are still the ones copied (a file the player
+    replaced stays, and is no longer listed). One that cannot be removed now (in use) stays listed for next time."""
     game_dir = Path(game_dir)
     names = _placed(game_dir)
     if not names:
         return
-    left = {}
+    left, removed, changed = {}, [], []
     for name, digest in names.items():
         try:
             dll = game_dir / name
@@ -341,8 +360,10 @@ def remove_placed(game_dir, log=lambda s: None):
                 while chunk := f.read(1 << 20):
                     current.update(chunk)
                 if current.hexdigest() != digest:
+                    changed.append(name)
                     continue
             dll.unlink()
+            removed.append(name)
         except FileNotFoundError:
             continue
         except OSError:
@@ -354,7 +375,15 @@ def remove_placed(game_dir, log=lambda s: None):
             (game_dir / MARKER).unlink(missing_ok=True)
     except OSError:
         pass
-    log("The Microsoft Visual C++ runtime is installed: removed the copy placed next to the game.")
+    said = []
+    if removed:
+        said.append("removed the copies placed next to the game (" + ", ".join(removed) + ")")
+    if changed:
+        said.append("kept " + ", ".join(changed) + ", changed since it was copied")
+    if left:
+        said.append("could not remove " + ", ".join(left) + " now (in use?), next time")
+    if said:
+        log("The Microsoft Visual C++ runtime is installed: " + "; ".join(said) + ".")
 
 
 # ---- the call sites -----------------------------------------------------------------------------
@@ -378,10 +407,11 @@ def before_build(log=lambda s: None, read=None, system=None, path=None, wine=Non
 
 def ensure(game_dir, log=lambda s: None, source=None, read=None, system=None, path=None, wine=None, installs=None):
     """Windows: can the game in `game_dir` find the runtime? One call, for the build, Play and --prepare.
-    Returns (state, found): OK (also after copying Visual Studio's runtime next to the game, and a copy placed
-    earlier is removed once the runtime is installed), ABSENT (missing, nothing to copy from), DOUBTFUL (maybe too
-    old or unreadable: warn, never refuse). `found` is the too old registry version, or None; pass it to message().
-    Outside Windows (OK, None) without reading anything."""
+    Returns (state, found) as state() gives them, after the work: OK (also after copying Visual Studio's runtime
+    next to the game; a copy placed earlier is removed once the runtime is installed), ABSENT (missing, nothing to
+    copy from), DOUBTFUL (maybe too old or unreadable: warn, never refuse). `found` is None, the too old registry
+    version or the Path of a stale DLL next to the game; pass it to message(). Outside Windows (OK, None) without
+    reading anything."""
     if not IS_WIN:
         return OK, None
     game_dir = Path(game_dir)
@@ -397,8 +427,9 @@ def ensure(game_dir, log=lambda s: None, source=None, read=None, system=None, pa
             log(f"Could not copy the Microsoft Visual C++ runtime from {src} next to the game: {e}")
             continue
         if folder_version(game_dir) is not None:
-            return OK, None
-    return ABSENT, None
+            break
+    # Classified again: a DLL of the player's that was kept (never replaced) can leave it doubtful, not absent.
+    return state(game_dir, log, read, system, path, wine)
 
 
 def play_state(game_dir, log=lambda s: None):
