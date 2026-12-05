@@ -2,9 +2,9 @@
 ;   iscc /DAppVersion=1.2.3 /DVersionNumeric=1.2.3.0 /DStage=<folder from make_package.py> /DRedist=<vc_redist.x64.exe> /DOut=<dir> installer.iss
 ; VersionNumeric is the four-part number of AppVersion (python launcher/packaging/windows_version_info.py 1.2.3).
 ; It installs the launcher for the current user (no administrator rights), and the Microsoft Visual
-; C++ 2015-2022 x64 redistributable when it is missing, after a page that says so. It shows the privacy
-; policy (PRIVACY.md) and an "Online features" option (#497); the launcher reads that choice from
-; install_options.json next to forza-launcher.exe (launcher/forza_launcher/online_features.py).
+; C++ 2015-2022 x64 redistributable when it is missing or older than the bundled one, after a page that
+; says so. It shows the privacy policy (PRIVACY.md) and an "Online features" option (#497); the launcher
+; reads that choice from install_options.json next to forza-launcher.exe (launcher/forza_launcher/online_features.py).
 ; A silent install takes the option from the command line: /ONLINE=no turns the features off.
 ; The installer contains no game code or data.
 #ifndef AppVersion
@@ -12,6 +12,17 @@
 #endif
 #ifndef VersionNumeric
   #define VersionNumeric "0.0.0.0"
+#endif
+; The version of the bundled vc_redist.x64.exe (build_installer.ps1 passes the pin in pins.py, checked against the
+; file). Without a bundled redistributable they stay 0 and only Installed = 1 counts.
+#ifndef RedistMajor
+  #define RedistMajor "0"
+#endif
+#ifndef RedistMinor
+  #define RedistMinor "0"
+#endif
+#ifndef RedistBld
+  #define RedistBld "0"
 #endif
 #define AppName "Forza Horizon 1: ReImagined"
 ; The publisher and copyright text of forza-launcher.exe's version resource are the same (windows_version_info.py).
@@ -109,13 +120,21 @@ var
   RuntimePage: TOutputMsgWizardPage;
 #endif
 
+// Missing, or older than the bundled one (#1028: the game needs 14.40 or newer). When the registry records no
+// Major/Minor/Bld, Installed = 1 is enough, as before. Microsoft's installer upgrades in place, never downgrades.
 function NeedsVCRedist: Boolean;
 var
-  Installed: Cardinal;
+  Installed, Major, Minor, Bld: Cardinal;
 begin
   Result := True;
   if RegQueryDWordValue(HKLM64, 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64', 'Installed', Installed) then
     Result := Installed <> 1;
+  if not Result and
+     RegQueryDWordValue(HKLM64, 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64', 'Major', Major) and
+     RegQueryDWordValue(HKLM64, 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64', 'Minor', Minor) and
+     RegQueryDWordValue(HKLM64, 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64', 'Bld', Bld) then
+    Result := (Major < {#RedistMajor}) or ((Major = {#RedistMajor}) and
+      ((Minor < {#RedistMinor}) or ((Minor = {#RedistMinor}) and (Bld < {#RedistBld}))));
 end;
 
 procedure InitializeWizard;
@@ -132,10 +151,11 @@ begin
   OnlinePage.Add('Turn on online features');
   OnlinePage.Values[0] := CompareText(ExpandConstant('{param:ONLINE|yes}'), 'no') <> 0;
 #ifdef Redist
-  // A system change: say so before it happens (shown only when the runtime is missing).
+  // A system change: say so before it happens (shown only when the runtime is missing or older).
   RuntimePage := CreateOutputMsgPage(wpSelectTasks,
     'Microsoft Visual C++ runtime', 'Setup will change this PC''s system configuration.',
-    'The game needs the Microsoft Visual C++ 2015-2022 x64 runtime, which this PC does not have. ' +
+    'The game needs the Microsoft Visual C++ 2015-2022 x64 runtime, which this PC does not have, or has in an ' +
+    'older version. ' +
     'Setup will install it for all users of this PC, and Windows will ask for administrator approval.' + #13#10#13#10 +
     'Uninstalling Forza Horizon 1: ReImagined leaves the runtime installed, because other programs ' +
     'can use it too.' + #13#10#13#10 +
