@@ -1,8 +1,9 @@
 """The Microsoft Visual C++ runtime on Windows (#1012, vcruntime.py): python3 -m unittest launcher/test_vcruntime.py
 
-Every branch runs on Linux with the registry, System32 and Visual Studio given as fakes; the real registry is read
-only on Windows (the last class). The first requirement is pinned here too: with the runtime installed, and on
-Linux and macOS, the build's steps and Play's command line are exactly what they were without this code."""
+Every branch runs on Linux with the registry, System32, PATH, Wine and Visual Studio given as fakes; the real
+registry is read only on Windows (the last class). The first requirement is pinned here too: with the runtime
+installed, and on Linux and macOS, the build's steps and PATH and Play's command line are what they were without
+this code. Only a runtime that is certainly absent is refused; one that only looks too old is warned about."""
 import json
 import os
 import sys
@@ -13,14 +14,14 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from forza_launcher import builder, vcruntime   # noqa: E402
+from forza_launcher import builder, installer, vcruntime   # noqa: E402,F401  (installer: patched by name below)
 
 INSTALLED = {"Installed": 1, "Major": 14, "Minor": 44, "Bld": 35211, "Rbld": 0, "Version": "v14.44.35211.00"}
 OLD = {"Installed": 1, "Major": 14, "Minor": 38, "Bld": 33135, "Rbld": 0}
 CRT_NAMES = vcruntime.REQUIRED + ("concrt140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_codecvt_ids.dll",
                                   "vccorlib140.dll")
-DESIGN_EXIT_6 = ("The game needs the Microsoft Visual C++ runtime. Install it from "
-                 "https://aka.ms/vs/17/release/vc_redist.x64.exe, then set up again.")
+PREPARE_TEXT = ("The game needs the Microsoft Visual C++ runtime. Install it from "
+                "https://aka.ms/vc14/vc_redist.x64.exe, then set up again.")
 
 
 def dll(path: Path, version=(14, 44, 35211, 0), body=b""):
@@ -45,6 +46,10 @@ def no_registry():
     return {}
 
 
+def not_wine():
+    return False
+
+
 def raising(*_a, **_k):
     raise AssertionError("vcruntime acted although it must not")
 
@@ -59,8 +64,10 @@ class Base(unittest.TestCase):
         self.game.mkdir()
         (self.game / "forza.exe").write_bytes(b"MZ game")
         (self.game / "rexruntime.dll").write_bytes(b"MZ sdk")
+        vcruntime._VS_CACHE.clear()
+        self.addCleanup(vcruntime._VS_CACHE.clear)
 
-    def vs(self, name="2022", versions=("14.44.35112",), redist=(14, 44, 35211, 0)):
+    def vs(self, name="2022", versions=("14.44.35112",), redist=(14, 44, 35211, 0), default=None):
         """A Visual Studio install with release runtime folders (and the folders that must never be used)."""
         root = self.tmp / "VS" / name
         for ver in versions:
@@ -68,11 +75,26 @@ class Base(unittest.TestCase):
             crt_folder(base / "x64" / "Microsoft.VC143.CRT", redist)
             crt_folder(base / "debug_nonredist" / "x64" / "Microsoft.VC143.DebugCRT", (99, 0, 0, 0))
             crt_folder(base / "onecore" / "x64" / "Microsoft.VC143.CRT", (99, 0, 0, 0))
+        if default:
+            f = root / "VC" / "Auxiliary" / "Build" / "Microsoft.VCRedistVersion.default.txt"
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(default + "\n")
         return SimpleNamespace(path=str(root))
+
+    def crt_of(self, vs, ver="14.44.35112"):
+        return Path(vs.path) / "VC" / "Redist" / "MSVC" / ver / "x64" / "Microsoft.VC143.CRT"
 
     def listing(self, folder=None):
         folder = folder or self.game
         return {p.name: p.read_bytes() for p in sorted(folder.iterdir())}
+
+    def wine10(self):
+        """A Wine 10.0 / Proton 9 prefix without Microsoft's redistributable: no registry key, builtin
+        msvcp140 at 14.42, vcruntime140 and msvcp140_atomic_wait without a version resource."""
+        dll(self.system / "msvcp140.dll", (14, 42, 34433, 0))
+        dll(self.system / "vcruntime140_1.dll", (14, 42, 34433, 0))
+        dll(self.system / "vcruntime140.dll", None)
+        dll(self.system / "msvcp140_atomic_wait.dll", None)
 
 
 class RegistryTest(Base):
@@ -90,11 +112,10 @@ class RegistryTest(Base):
 
     def test_the_key_is_the_installers(self):
         iss = (Path(__file__).resolve().parent / "packaging" / "installer.iss").read_text(encoding="utf-8")
-        self.assertIn(f"RegQueryDWordValue(HKLM64, '{vcruntime.REG_KEY}', 'Installed', Installed)", iss)
-        self.assertIn("Result := Installed <> 1;", iss)
+        self.assertIn(f"'{vcruntime.REG_KEY}', 'Installed', Installed)", iss)
 
     def test_messages(self):
-        self.assertEqual(vcruntime.message(None, "prepare"), DESIGN_EXIT_6)
+        self.assertEqual(vcruntime.message(None, "prepare"), PREPARE_TEXT)
         self.assertTrue(vcruntime.message(None, "play").endswith("then press Play again."))
         old = vcruntime.message((14, 38, 33135), "build")
         self.assertIn("this PC has 14.38, the game needs 14.40 or newer", old)
@@ -102,8 +123,79 @@ class RegistryTest(Base):
         self.assertEqual(str(builder.RuntimeMissing()), vcruntime.message(None, "build"))
 
     def test_the_labels_named_exist(self):
-        pages = (Path(__file__).resolve().parent / "forza_launcher" / "ui" / "pages.py").read_text(encoding="utf-8")
-        self.assertIn('QPushButton("Play")', pages)
+        ui = Path(__file__).resolve().parent / "forza_launcher" / "ui"
+        self.assertIn('QPushButton("Play")', (ui / "pages.py").read_text(encoding="utf-8"))
+        window = (ui / "window.py").read_text(encoding="utf-8")
+        self.assertIn('"Play anyway"', window)
+        self.assertIn('"Cancel"', window)
+
+    def test_the_real_guard(self):
+        """Not patched: the module knows the system it runs on, and outside Windows reads nothing at all."""
+        self.assertEqual(vcruntime.IS_WIN, sys.platform == "win32")
+        if not vcruntime.IS_WIN:
+            with mock.patch.object(vcruntime, "_read_registry", side_effect=raising), \
+                    mock.patch.object(vcruntime, "file_version", side_effect=raising), \
+                    mock.patch.object(vcruntime, "_is_wine", side_effect=raising), \
+                    mock.patch.object(vcruntime, "sources", side_effect=raising):
+                self.assertEqual(vcruntime.state(self.game), (vcruntime.OK, None))
+                self.assertEqual(vcruntime.ensure(self.game), (vcruntime.OK, None))
+                self.assertEqual(vcruntime.play_state(self.game), (vcruntime.OK, None))
+                self.assertIsNone(vcruntime.before_build())
+
+
+@mock.patch.object(vcruntime, "IS_WIN", True)
+class StateTest(Base):
+    """The classifier's truth table."""
+
+    def state(self, read=no_registry, path=(), wine=not_wine, game=True):
+        return vcruntime.state(self.game if game else None, read=read, system=self.system, path=list(path),
+                               wine=wine)
+
+    def test_installed(self):
+        self.assertEqual(self.state(lambda: INSTALLED, wine=raising), (vcruntime.OK, None))
+
+    def test_wine_is_never_judged(self):
+        logged = []
+        self.assertEqual(vcruntime.state(None, logged.append, no_registry, self.system, [], lambda: True),
+                         (vcruntime.OK, None))
+        self.assertEqual(len(logged), 1)
+        self.assertIn("Wine", logged[0])
+
+    def test_a_wine_10_prefix_without_wine_detection_is_doubtful_not_absent(self):
+        self.wine10()
+        self.assertEqual(self.state(), (vcruntime.DOUBTFUL, None))
+
+    def test_dlls_at_the_floor_in_system32_or_next_to_the_game(self):
+        crt_folder(self.system)
+        self.assertEqual(self.state(), (vcruntime.OK, None))
+        self.setUp()
+        crt_folder(self.game)
+        self.assertEqual(self.state(), (vcruntime.OK, None))
+
+    def test_too_old(self):
+        self.assertEqual(self.state(lambda: OLD), (vcruntime.DOUBTFUL, (14, 38, 33135)))   # files gone, key there
+        crt_folder(self.system, (14, 38, 33135, 0))
+        self.assertEqual(self.state(lambda: OLD), (vcruntime.DOUBTFUL, (14, 38, 33135)))
+        self.assertEqual(self.state(), (vcruntime.DOUBTFUL, None))
+        self.assertEqual(self.state(lambda: OLD, game=False), (vcruntime.DOUBTFUL, (14, 38, 33135)))
+
+    def test_newer_files_than_the_registry_say(self):
+        crt_folder(self.system, (14, 44, 35211, 0))
+        self.assertEqual(self.state(lambda: OLD), (vcruntime.OK, None))
+
+    def test_dlls_only_on_path(self):
+        on_path = crt_folder(self.tmp / "some app")
+        self.assertEqual(self.state(path=[self.tmp / "empty", on_path]), (vcruntime.DOUBTFUL, None))
+
+    def test_absent(self):
+        self.assertEqual(self.state(), (vcruntime.ABSENT, None))
+        crt_folder(self.system, names=vcruntime.REQUIRED[:3])                  # one DLL missing everywhere
+        self.assertEqual(self.state(path=[self.tmp / "other"]), (vcruntime.ABSENT, None))
+
+    def test_unreadable_versions_with_every_file_there_are_doubtful(self):
+        for n in vcruntime.REQUIRED:
+            dll(self.system / n, None)
+        self.assertEqual(self.state(), (vcruntime.DOUBTFUL, None))
 
 
 class FilesTest(Base):
@@ -111,6 +203,13 @@ class FilesTest(Base):
         self.assertEqual(vcruntime.file_version(dll(self.tmp / "a.dll", (14, 44, 35211, 7))), (14, 44, 35211, 7))
         self.assertIsNone(vcruntime.file_version(dll(self.tmp / "b.dll", None)))
         self.assertIsNone(vcruntime.file_version(self.tmp / "missing.dll"))
+
+    def test_file_version_needs_the_structure_version(self):
+        stray = b"\xbd\x04\xef\xfe" + bytes(4) + (99 << 16).to_bytes(4, "little") + bytes(4)
+        path = dll(self.tmp / "c.dll", (14, 44, 35211, 0), body=stray)       # a stray signature first
+        self.assertEqual(vcruntime.file_version(path), (14, 44, 35211, 0))
+        (self.tmp / "d.dll").write_bytes(b"MZ" + stray)
+        self.assertIsNone(vcruntime.file_version(self.tmp / "d.dll"))
 
     def test_folder_version(self):
         crt_folder(self.system)
@@ -133,6 +232,28 @@ class FilesTest(Base):
             self.assertNotIn("onecore", f.parts)
             self.assertEqual(f.parent.name, "x64")
 
+    def test_sources_take_the_installations_default_not_a_preview_toolset(self):
+        vs = self.vs("2022", ("14.44.35112", "14.50.35700"), default="14.44.35112")
+        dll(self.crt_of(vs, "14.50.35700") / "msvcp140.dll", (14, 50, 35700, 0))
+        self.assertEqual(vcruntime.sources([vs]), [self.crt_of(vs)])
+
+    def test_vswhere_is_asked_once_without_a_window(self):
+        calls = []
+
+        def fake_list(run):
+            calls.append(run)
+            return []
+        with mock.patch("forza_launcher.build_env.list_vs_installs", side_effect=fake_list), \
+                mock.patch.object(vcruntime.subprocess, "run", return_value="r") as sp, \
+                mock.patch.object(vcruntime, "IS_WIN", True):
+            vcruntime.sources()
+            vcruntime.sources()
+            calls[0](["vswhere"], capture_output=True, timeout=60)
+        self.assertEqual(len(calls), 1)
+        kwargs = sp.call_args.kwargs
+        self.assertEqual(kwargs["creationflags"] & 0x08000000, 0x08000000)
+        self.assertLessEqual(kwargs["timeout"], 30)
+
     def test_place_local_copies_unmodified_and_never_replaces(self):
         src = crt_folder(self.tmp / "crt")
         (self.game / "msvcp140.dll").write_bytes(b"the player's own")
@@ -146,17 +267,15 @@ class FilesTest(Base):
         self.assertFalse(list(self.game.glob("*.part")))
         self.assertEqual(vcruntime.place_local(self.game, src), [])             # a second time: nothing
 
-    def test_a_failed_copy_leaves_no_partial_file(self):
+    def test_a_failed_rename_leaves_no_partial_file(self):
         src = crt_folder(self.tmp / "crt")
         real_replace = os.replace
 
-        def fail_on(name):
-            def replace(a, b):
-                if Path(b).name == name:
-                    raise OSError(28, "No space left on device")
-                return real_replace(a, b)
-            return replace
-        with mock.patch.object(vcruntime.os, "replace", side_effect=fail_on("msvcp140.dll")):
+        def replace(a, b):
+            if Path(b).name == "msvcp140.dll":
+                raise OSError(28, "No space left on device")
+            return real_replace(a, b)
+        with mock.patch.object(vcruntime.os, "replace", side_effect=replace):
             with self.assertRaises(OSError):
                 vcruntime.place_local(self.game, src)
         self.assertFalse(list(self.game.glob("*.part")))
@@ -164,84 +283,116 @@ class FilesTest(Base):
         listed = json.loads((self.game / vcruntime.MARKER).read_text())["files"]
         self.assertTrue(all((self.game / n).is_file() for n in listed))        # only whole files are listed
 
+    def test_a_write_cut_midway_leaves_no_partial_file(self):
+        src = self.tmp / "crt"
+        dll(src / "msvcp140.dll", body=bytes(3 << 20))                          # three 1 MB chunks
+        real_open = open
+
+        class Cut:
+            def __init__(self, f):
+                self.f, self.n = f, 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                self.f.close()
+
+            def write(self, b):
+                self.n += 1
+                if self.n == 2:
+                    raise OSError(28, "No space left on device")
+                return self.f.write(b)
+
+        def fake_open(p, mode="r", *a, **k):
+            f = real_open(p, mode, *a, **k)
+            return Cut(f) if str(p).endswith(".part") else f
+        with mock.patch("builtins.open", side_effect=fake_open):
+            with self.assertRaises(OSError):
+                vcruntime.place_local(self.game, src)
+        self.assertEqual(sorted(p.name for p in self.game.iterdir()), ["forza.exe", "rexruntime.dll"])
+
     def test_remove_placed_removes_only_what_it_placed(self):
         vcruntime.place_local(self.game, crt_folder(self.tmp / "crt"))
         dll(self.game / "openxr_loader.dll")
         vcruntime.remove_placed(self.game)
         self.assertEqual(sorted(p.name for p in self.game.iterdir()), ["forza.exe", "openxr_loader.dll", "rexruntime.dll"])
 
+    def test_the_marker_names_only_plain_files(self):
+        (self.game / vcruntime.MARKER).write_text(json.dumps({"files": [
+            "msvcp140.dll", "C:x.dll", "..\\x.dll", "../x.dll", "D:\\x.dll", "a/b.dll", "notes.txt", 7]}))
+        self.assertEqual(vcruntime._placed(self.game), ["msvcp140.dll"])
+
 
 @mock.patch.object(vcruntime, "IS_WIN", True)
 class EnsureTest(Base):
-    def ensure(self, read, installs=(), **kw):
-        return vcruntime.ensure(self.game, read=read, system=self.system, installs=list(installs), **kw)
+    def ensure(self, read, installs=(), path=(), wine=not_wine, **kw):
+        return vcruntime.ensure(self.game, read=read, system=self.system, path=list(path), wine=wine,
+                                installs=list(installs), **kw)
 
     def test_installed_changes_nothing(self):
         before = self.listing()
         with mock.patch.object(vcruntime, "sources", side_effect=raising), \
-                mock.patch.object(vcruntime, "place_local", side_effect=raising):
-            self.assertIsNone(self.ensure(lambda: INSTALLED, [self.vs()]))
+                mock.patch.object(vcruntime, "place_local", side_effect=raising), \
+                mock.patch.object(vcruntime, "file_version", side_effect=raising):
+            self.assertEqual(self.ensure(lambda: INSTALLED, [self.vs()], wine=raising), (vcruntime.OK, None))
         self.assertEqual(self.listing(), before)
 
     def test_installed_later_removes_the_placed_copy(self):
-        self.assertIsNone(self.ensure(no_registry, [self.vs()]))
+        self.assertEqual(self.ensure(no_registry, [self.vs()]), (vcruntime.OK, None))
         self.assertTrue((self.game / "vcruntime140.dll").is_file())
-        self.assertIsNone(self.ensure(lambda: INSTALLED))
+        self.assertEqual(self.ensure(lambda: INSTALLED), (vcruntime.OK, None))
         self.assertEqual(sorted(p.name for p in self.game.iterdir()), ["forza.exe", "rexruntime.dll"])
 
     def test_a_runtime_without_its_registry_entry_is_only_read(self):
         crt_folder(self.system)
         before = self.listing(), self.listing(self.system)
-        self.assertIsNone(self.ensure(no_registry, [self.vs()]))
+        self.assertEqual(self.ensure(no_registry, [self.vs()]), (vcruntime.OK, None))
         self.assertEqual((self.listing(), self.listing(self.system)), before)
 
-    def test_missing_with_visual_studio_places_its_runtime(self):
+    def test_absent_with_visual_studio_places_its_runtime(self):
         vs = self.vs()
-        self.assertIsNone(self.ensure(no_registry, [vs]))
-        crt = Path(vs.path) / "VC" / "Redist" / "MSVC" / "14.44.35112" / "x64" / "Microsoft.VC143.CRT"
+        self.assertEqual(self.ensure(no_registry, [vs]), (vcruntime.OK, None))
         for n in CRT_NAMES:
-            self.assertEqual((self.game / n).read_bytes(), (crt / n).read_bytes())
-        self.assertEqual(vcruntime.folder_version(self.game), (14, 44, 35211, 0))
+            self.assertEqual((self.game / n).read_bytes(), (self.crt_of(vs) / n).read_bytes())
 
-    def test_never_from_system32(self):
-        crt_folder(self.system, (14, 38, 33135, 0))      # an old runtime there: not good enough, and never copied
-        self.assertEqual(self.ensure(no_registry), ())
-        self.assertFalse(any(p.name in CRT_NAMES for p in self.game.iterdir()))
-
-    def test_missing_without_a_source(self):
-        self.assertEqual(self.ensure(no_registry), ())
-        self.assertEqual(self.ensure(lambda: OLD), (14, 38, 33135))
+    def test_absent_without_a_source(self):
+        self.assertEqual(self.ensure(no_registry), (vcruntime.ABSENT, None))
         self.assertEqual(sorted(p.name for p in self.game.iterdir()), ["forza.exe", "rexruntime.dll"])
 
-    def test_play_blocker(self):
+    def test_doubtful_copies_nothing(self):
+        crt_folder(self.system, (14, 38, 33135, 0))     # an old runtime: warned about, never copied from System32
+        before = self.listing()
+        self.assertEqual(self.ensure(lambda: OLD, [self.vs()]), (vcruntime.DOUBTFUL, (14, 38, 33135)))
+        self.assertEqual(self.listing(), before)
+
+    def test_wine_10_prefix(self):
+        self.wine10()
+        self.assertEqual(self.ensure(no_registry, wine=lambda: True), (vcruntime.OK, None))
+        self.assertEqual(self.ensure(no_registry)[0], vcruntime.DOUBTFUL)        # even if Wine went unnoticed
+
+    def test_play_state(self):
         with mock.patch.object(vcruntime, "_read_registry", no_registry), \
+                mock.patch.object(vcruntime, "_is_wine", not_wine), \
+                mock.patch.object(vcruntime, "path_dirs", return_value=[]), \
                 mock.patch.object(vcruntime, "system_dir", return_value=self.system), \
                 mock.patch("forza_launcher.build_env.list_vs_installs", return_value=[]):
-            self.assertEqual(vcruntime.play_blocker(self.game), vcruntime.message(None, "play"))
+            self.assertEqual(vcruntime.play_state(self.game), (vcruntime.ABSENT, vcruntime.message(None, "play")))
+            crt_folder(self.system, (14, 38, 33135, 0))
+            self.assertEqual(vcruntime.play_state(self.game), (vcruntime.DOUBTFUL, vcruntime.message(None, "play")))
         with mock.patch.object(vcruntime, "_read_registry", lambda: INSTALLED):
-            self.assertIsNone(vcruntime.play_blocker(self.game))
+            self.assertEqual(vcruntime.play_state(self.game), (vcruntime.OK, None))
 
     def test_before_build(self):
-        self.assertIsNone(vcruntime.before_build(read=lambda: INSTALLED, system=self.system, installs=[]))
+        kw = dict(system=self.system, path=[], wine=not_wine)
+        self.assertIsNone(vcruntime.before_build(read=lambda: INSTALLED, installs=[], **kw))
         vs = self.vs()
-        crt = vcruntime.before_build(read=no_registry, system=self.system, installs=[vs])
-        self.assertEqual(crt, Path(vs.path) / "VC" / "Redist" / "MSVC" / "14.44.35112" / "x64" / "Microsoft.VC143.CRT")
-        with self.assertRaises(vcruntime.Missing) as e:
-            vcruntime.before_build(read=lambda: OLD, system=self.system, installs=[])
-        self.assertEqual(e.exception.found, (14, 38, 33135))
-
-
-class NotWindowsTest(Base):
-    def test_nothing_at_all_outside_windows(self):
-        before = self.listing()
-        with mock.patch.object(vcruntime, "IS_WIN", False), \
-                mock.patch.object(vcruntime, "_read_registry", side_effect=raising), \
-                mock.patch.object(vcruntime, "file_version", side_effect=raising), \
-                mock.patch.object(vcruntime, "sources", side_effect=raising):
-            self.assertIsNone(vcruntime.play_blocker(self.game))
-            self.assertIsNone(vcruntime.ensure(self.game))
-            self.assertIsNone(vcruntime.before_build())
-        self.assertEqual(self.listing(), before)
+        self.assertEqual(vcruntime.before_build(read=no_registry, installs=[vs], **kw), self.crt_of(vs))
+        with self.assertRaises(vcruntime.Missing):
+            vcruntime.before_build(read=no_registry, installs=[], **kw)
+        logged = []
+        self.assertIsNone(vcruntime.before_build(logged.append, read=lambda: OLD, installs=[vs], **kw))
+        self.assertEqual(logged, ["Warning: " + vcruntime.message((14, 38, 33135), "build")])
 
 
 class Quiet(builder.Reporter):
@@ -258,11 +409,14 @@ class Quiet(builder.Reporter):
         self.lines.append(("progress", round(fraction, 3), detail))
 
 
+RUNTIME_WORDS = ("Visual C++", "C++ runtime", "Wine")
+
+
 class BuildStepsTest(Base):
     """_run_build with every step stubbed: the steps, the commands and their PATH, what the reporter saw and the
-    runtime folder's files, with and without the runtime code."""
+    runtime folder's files."""
 
-    def run_build(self, win, vc=None):
+    def run_build(self, win, vc=()):
         root = self.tmp / ("root-" + str(len(list(self.tmp.glob("root-*")))))
         root.mkdir()
         rt = root / "runtime"
@@ -286,7 +440,8 @@ class BuildStepsTest(Base):
             steps.append("stage_runtime")
             return rt
 
-        tools = SimpleNamespace(cc=str(self.tmp / "llvm" / "bin" / "clang-cl"), cxx="clang++", cmake="cmake",
+        self.llvm_bin = str(self.tmp / "llvm" / "bin")
+        tools = SimpleNamespace(cc=str(Path(self.llvm_bin) / "clang-cl"), cxx="clang++", cmake="cmake",
                                 ninja="ninja", path_dirs=[])
         patches = [
             mock.patch.object(builder, "IS_WIN", win),
@@ -318,8 +473,8 @@ class BuildStepsTest(Base):
             mock.patch.object(builder, "stage_native_menu_update", return_value=False),
             mock.patch.object(builder, "sources_hash", return_value="0123456789"),
             mock.patch.object(builder, "project_dir", return_value=self.tmp),
-        ]
-        for p in patches + (vc or []):
+        ] + list(vc)
+        for p in patches:
             p.start()
         rep = Quiet()
         error = None
@@ -328,41 +483,75 @@ class BuildStepsTest(Base):
         except builder.BuildError as e:
             error = e
         finally:
-            for p in reversed(patches + (vc or [])):
+            for p in reversed(patches):
                 p.stop()
-        files = {p.name: p.read_bytes() for p in sorted(rt.iterdir())} if rt.is_dir() else {}
-        lines = [x if x[0] != "log" or "Build finished" not in x[1] else ("log", "finished") for x in rep.lines]
-        return steps, lines, files, error
+        files = {p.name: p.read_bytes() for p in sorted(rt.iterdir()) if p.name != "version.txt"} if rt.is_dir() else {}
+        return steps, rep.lines, files, error
 
-    def removed(self):
-        """The build as if vcruntime.py did not exist: its two calls return 'nothing to do'."""
-        return [mock.patch.object(vcruntime, "before_build", return_value=None),
-                mock.patch.object(vcruntime, "ensure", return_value=None)]
+    def windows(self, read, installs=()):
+        return [mock.patch.object(vcruntime, "IS_WIN", True),
+                mock.patch.object(vcruntime, "_read_registry", read),
+                mock.patch.object(vcruntime, "_is_wine", not_wine),
+                mock.patch.object(vcruntime, "path_dirs", return_value=[]),
+                mock.patch.object(vcruntime, "system_dir", return_value=self.system),
+                mock.patch("forza_launcher.build_env.list_vs_installs", return_value=list(installs))]
+
+    def codegen_path(self, steps):
+        codegen = [s for s in steps if isinstance(s, tuple) and s[1][1:2] == ["codegen"]]
+        self.assertEqual(len(codegen), 1)
+        return codegen[0][2]
+
+    def runtime_lines(self, lines):
+        return [x for x in lines if any(w in str(x[1]) for w in RUNTIME_WORDS)]
 
     def test_linux_and_macos_never_call_it(self):
         guard = [mock.patch.object(vcruntime, n, side_effect=raising)
-                 for n in ("before_build", "ensure", "installed", "present", "sources", "place_local")]
-        result = self.run_build(False, guard)
-        self.assertIsNone(result[3])
-        self.assertIn("compile", result[0])
-        self.assertEqual(result, self.run_build(False, self.removed()))
+                 for n in ("before_build", "ensure", "installed", "state", "sources", "place_local")]
+        steps, lines, files, error = self.run_build(False, guard)
+        self.assertIsNone(error)
+        self.assertIn("compile", steps)
+        self.assertEqual(self.codegen_path(steps), "system-path")
+        self.assertEqual(self.runtime_lines(lines), [])
+        self.assertEqual(files, {"forza.exe": b"MZ game", "rexruntime.dll": b"MZ sdk"})
 
-    def test_windows_with_the_runtime_installed_builds_exactly_as_before(self):
-        installed = [mock.patch.object(vcruntime, "IS_WIN", True),
-                     mock.patch.object(vcruntime, "_read_registry", lambda: INSTALLED),
-                     mock.patch.object(vcruntime, "sources", side_effect=raising),
-                     mock.patch.object(vcruntime, "place_local", side_effect=raising),
-                     mock.patch.object(vcruntime, "file_version", side_effect=raising)]
-        with_code = self.run_build(True, installed)
-        self.assertIsNone(with_code[3])
-        self.assertEqual(with_code, self.run_build(True, self.removed()))
+    def test_windows_with_the_runtime_installed_builds_as_before(self):
+        steps, lines, files, error = self.run_build(True, self.windows(lambda: INSTALLED, [self.vs()]) + [
+            mock.patch.object(vcruntime, "sources", side_effect=raising),
+            mock.patch.object(vcruntime, "place_local", side_effect=raising),
+            mock.patch.object(vcruntime, "file_version", side_effect=raising)])
+        self.assertIsNone(error)
+        self.assertIn("compile", steps)
+        self.assertEqual(self.codegen_path(steps), os.pathsep.join([self.llvm_bin, "system-path"]))   # unchanged
+        self.assertEqual(self.runtime_lines(lines), [])
+        self.assertEqual(files, {"forza.exe": b"MZ game", "rexruntime.dll": b"MZ sdk"})
+
+    def test_windows_too_old_logs_once_and_builds_as_before(self):
+        crt_folder(self.system, (14, 38, 33135, 0))
+        steps, lines, files, error = self.run_build(True, self.windows(lambda: OLD, [self.vs()]))
+        self.assertIsNone(error)
+        self.assertIn("compile", steps)
+        self.assertEqual(self.codegen_path(steps), os.pathsep.join([self.llvm_bin, "system-path"]))   # no PATH change
+        self.assertEqual(self.runtime_lines(lines),
+                         [("log", "Warning: " + vcruntime.message((14, 38, 33135), "build"))])
+        self.assertEqual(files, {"forza.exe": b"MZ game", "rexruntime.dll": b"MZ sdk"})
+
+    def test_windows_wine_10_prefix_builds_as_before(self):
+        self.wine10()
+        steps, lines, files, error = self.run_build(True, self.windows(no_registry) + [
+            mock.patch.object(vcruntime, "_is_wine", lambda: True)])
+        self.assertIsNone(error)
+        self.assertEqual(self.codegen_path(steps), os.pathsep.join([self.llvm_bin, "system-path"]))
+        self.assertEqual(files, {"forza.exe": b"MZ game", "rexruntime.dll": b"MZ sdk"})
+
+    def test_windows_dlls_only_on_path_build(self):
+        on_path = crt_folder(self.tmp / "some app")
+        steps, lines, files, error = self.run_build(True, self.windows(no_registry) + [
+            mock.patch.object(vcruntime, "path_dirs", return_value=[on_path])])
+        self.assertIsNone(error)
+        self.assertEqual(self.codegen_path(steps), os.pathsep.join([self.llvm_bin, "system-path"]))
 
     def test_windows_without_the_runtime_stops_before_any_download(self):
-        steps, _lines, files, error = self.run_build(True, [
-            mock.patch.object(vcruntime, "IS_WIN", True),
-            mock.patch.object(vcruntime, "_read_registry", no_registry),
-            mock.patch.object(vcruntime, "system_dir", return_value=self.system),
-            mock.patch("forza_launcher.build_env.list_vs_installs", return_value=[])])
+        steps, _lines, files, error = self.run_build(True, self.windows(no_registry))
         self.assertIsInstance(error, builder.RuntimeMissing)
         self.assertEqual(str(error), vcruntime.message(None, "build"))
         self.assertEqual(steps, [])      # not even the build state: nothing was started or downloaded
@@ -370,19 +559,21 @@ class BuildStepsTest(Base):
 
     def test_windows_without_the_runtime_uses_visual_studios(self):
         vs = self.vs()
-        crt = Path(vs.path) / "VC" / "Redist" / "MSVC" / "14.44.35112" / "x64" / "Microsoft.VC143.CRT"
-        steps, _lines, files, error = self.run_build(True, [
-            mock.patch.object(vcruntime, "IS_WIN", True),
-            mock.patch.object(vcruntime, "_read_registry", no_registry),
-            mock.patch.object(vcruntime, "system_dir", return_value=self.system),
-            mock.patch("forza_launcher.build_env.list_vs_installs", return_value=[vs])])
+        crt = self.crt_of(vs)
+        steps, _lines, files, error = self.run_build(True, self.windows(no_registry, [vs]))
         self.assertIsNone(error)
-        codegen = [s for s in steps if isinstance(s, tuple) and s[1][1:2] == ["codegen"]]
-        self.assertTrue(codegen[0][2].startswith(str(crt) + os.pathsep), codegen[0][2])   # first on PATH
-        self.assertTrue(codegen[0][2].endswith(os.pathsep + "system-path"), codegen[0][2])
+        self.assertEqual(self.codegen_path(steps), os.pathsep.join([str(crt), self.llvm_bin, "system-path"]))
         for n in CRT_NAMES:
             self.assertEqual(files[n], (crt / n).read_bytes())
         self.assertEqual(files["forza.exe"], b"MZ game")
+
+    def test_the_end_of_a_finished_build_never_fails_it(self):
+        vs = self.vs()
+        with mock.patch.object(vcruntime, "place_local", side_effect=OSError(28, "No space left on device")):
+            steps, lines, _files, error = self.run_build(True, self.windows(no_registry, [vs]))
+        self.assertIsNone(error)
+        self.assertIn(("log", "Warning: " + vcruntime.message(None, "build")), lines)
+        self.assertEqual(steps[-1], "write_state")
 
 
 class PlayTest(Base):
@@ -404,11 +595,11 @@ class PlayTest(Base):
         before = self.plan(), self.listing()
         with mock.patch.object(vcruntime, "IS_WIN", False), \
                 mock.patch.object(vcruntime, "_read_registry", side_effect=raising):
-            self.assertIsNone(vcruntime.play_blocker(self.game))               # Linux, macOS
+            self.assertEqual(vcruntime.play_state(self.game), (vcruntime.OK, None))       # Linux, macOS
         with mock.patch.object(vcruntime, "IS_WIN", True), \
                 mock.patch.object(vcruntime, "_read_registry", lambda: INSTALLED), \
                 mock.patch.object(vcruntime, "sources", side_effect=raising):
-            self.assertIsNone(vcruntime.play_blocker(self.game))               # Windows with the runtime
+            self.assertEqual(vcruntime.play_state(self.game), (vcruntime.OK, None))       # Windows with the runtime
         self.assertEqual((self.plan(), self.listing()), before)
 
 
@@ -418,11 +609,13 @@ class RealRegistryTest(unittest.TestCase):
         values = vcruntime._read_registry()
         self.assertIsInstance(values, dict)
         ok, version = vcruntime.registry_state()
+        self.assertTrue(vcruntime.system_dir().is_dir())
         if os.environ.get("GITHUB_ACTIONS") == "true":
-            # The windows-2022 runners have Visual Studio 2022 and its redistributable installed.
+            # The windows-2022 runners have Visual Studio 2022 and its redistributable installed, and are no Wine.
             self.assertTrue(ok, values)
             self.assertTrue(vcruntime.installed(), values)
-            self.assertIsNone(vcruntime.ensure(Path(tempfile.mkdtemp())))
+            self.assertFalse(vcruntime._is_wine())
+            self.assertEqual(vcruntime.ensure(Path(tempfile.mkdtemp())), (vcruntime.OK, None))
         if version is not None:
             self.assertEqual(version[0], 14)
 

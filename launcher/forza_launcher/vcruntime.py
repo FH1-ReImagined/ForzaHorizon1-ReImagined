@@ -5,19 +5,26 @@ runtime DLLs (/MD: vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll, msvcp140_
 installer installs Microsoft's redistributable (installer.iss); a copy of the launcher that Setup did not
 install may run on a PC without it, where the build or the game would stop with a system error box.
 
-Everything here acts only when the runtime is missing, by the installer's own test (installed()), so a PC that
-has it, every installer player's, sees nothing new. Nothing at all happens on Linux or macOS.
+One classifier, state(), sorts the PC into three cases:
+- "ok": the installer's registry test passes at FLOOR or newer, or the DLLs at FLOOR or newer are in System32 or
+  next to the game, or the launcher runs under Wine/Proton (its own runtime; never judged here). Nothing happens.
+- "absent": no runtime by the registry, and a runtime DLL is not there as a file in the game folder, System32 or
+  any PATH folder. Windows cannot start the program then. The runtime of the player's Visual Studio or Build Tools
+  is used when there is one (VC\\Redist\\MSVC\\<version>\\x64\\Microsoft.VC14x.CRT, copied unmodified next to the
+  game); else Build and Play stop with one message and Microsoft's link.
+- "doubtful": everything else (a runtime older than FLOOR by the registry or the files, DLLs without a readable
+  version, DLLs found only through PATH). The reads can be wrong, so this only warns: the build logs it and goes
+  on, Play asks with "Play anyway". A runtime older than FLOOR is warned about also where Setup ran: Setup
+  installs the redistributable only when none is installed.
 
-When it is missing, the only source used is the player's own Visual Studio or Build Tools installation:
-VC\\Redist\\MSVC\\<version>\\x64\\Microsoft.VC14x.CRT, the folder Microsoft's terms let a licensed user copy
-next to a program ("Distributable Code for Visual Studio", the "VC\\redist" entry; "Choose a deployment method",
-local deployment). Never System32, never a debug folder, never a download, never Microsoft's installer.
-Without such a folder the player gets one clear message with Microsoft's link.
+Never System32 as a copy source, never a debug folder, never a download, never Microsoft's installer. Nothing at
+all happens on Linux or macOS.
 """
 import json
 import os
+import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 IS_WIN = sys.platform == "win32"
 
@@ -26,25 +33,29 @@ REG_KEY = r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"     # installe
 # (the game, the SDK's DLLs and rexglue.exe import _Mtx_lock but no _Mtx_init_in_situ) crashes on an older
 # msvcp140.dll. The build uses 14.40 or newer (xwin's CRT, the CI's Visual Studio 2022 17.14).
 FLOOR = (14, 40)
-# What the game's executables import (read from their import tables); a folder holding these, at FLOOR or newer,
-# has the runtime the game needs. A copy takes every DLL of Microsoft's folder, so the set stays one version.
+# What the game's executables import (read from their import tables). A copy takes every DLL of Microsoft's
+# folder, so the set stays one version.
 REQUIRED = ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_atomic_wait.dll")
-REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
+# Microsoft's permalink for the latest supported v14 x64 redistributable ("Latest supported Visual C++
+# Redistributable downloads", learn.microsoft.com).
+REDIST_URL = "https://aka.ms/vc14/vc_redist.x64.exe"
 # Written next to forza.exe when DLLs were placed there: the names, so only those are ever removed again.
 MARKER = "vc-runtime-placed.json"
 
+OK, ABSENT, DOUBTFUL = "ok", "absent", "doubtful"
+
 
 class Missing(Exception):
-    """The runtime is missing (or too old) and could not be placed (builder.RuntimeMissing to the player)."""
+    """The runtime is certainly absent and there is no Visual Studio runtime to use (builder.RuntimeMissing)."""
 
     def __init__(self, found=None):
-        self.found = found or None  # the installed version (a tuple) when one too old was found
+        self.found = found or None
         super().__init__(message(self.found, "build"))
 
 
 def message(found=None, then="build") -> str:
-    """The text for the player. `then` says what to do after installing: 'prepare' (set up again, the
-    windowless setup), 'build' or 'play'."""
+    """The text for the player. `found`: the too old version, if one was read. `then` says what to do after
+    installing: 'prepare' (set up again, the windowless setup), 'build' or 'play'."""
     if found:
         need = ".".join(map(str, FLOOR))
         first = (f"The game needs a newer Microsoft Visual C++ runtime (this PC has "
@@ -100,27 +111,45 @@ def installed(read=None) -> bool:
     return ok and (version is None or version[:2] >= FLOOR)
 
 
+def _is_wine() -> bool:
+    """Running under Wine or Proton: ntdll exports wine_get_version, or HKCU\\Software\\Wine exists."""
+    try:
+        import ctypes
+        if hasattr(ctypes.WinDLL("ntdll"), "wine_get_version"):
+            return True
+    except (OSError, AttributeError, ImportError):
+        pass
+    try:
+        import winreg
+        winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Wine"))
+        return True
+    except (OSError, ImportError):
+        return False
+
+
 # ---- files --------------------------------------------------------------------------------------
 
 def file_version(path) -> tuple | None:
-    """The file version of a PE file (VS_FIXEDFILEINFO of its version resource), read as bytes; None when it has
-    none or cannot be read."""
+    """The file version of a PE file (the VS_FIXEDFILEINFO of its version resource: the signature followed by
+    structure version 1.0), read as bytes; None when it has none or cannot be read."""
     try:
         with open(path, "rb") as f:
             data = f.read(64 << 20)
     except OSError:
         return None
     i = data.find(b"\xbd\x04\xef\xfe")
-    if i < 0 or len(data) < i + 16:
-        return None
-    ms = int.from_bytes(data[i + 8:i + 12], "little")
-    ls = int.from_bytes(data[i + 12:i + 16], "little")
-    return (ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF)
+    while i >= 0:
+        if len(data) >= i + 16 and data[i + 4:i + 8] == b"\x00\x00\x01\x00":
+            ms = int.from_bytes(data[i + 8:i + 12], "little")
+            ls = int.from_bytes(data[i + 12:i + 16], "little")
+            return (ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF)
+        i = data.find(b"\xbd\x04\xef\xfe", i + 1)
+    return None
 
 
 def folder_version(folder) -> tuple | None:
-    """The runtime version a folder holds: the oldest of the REQUIRED DLLs, None when one is missing or below
-    FLOOR."""
+    """The runtime version a folder holds: the oldest of the REQUIRED DLLs, None when one is missing, has no
+    version or is below FLOOR."""
     versions = []
     for name in REQUIRED:
         v = file_version(Path(folder) / name)
@@ -131,33 +160,96 @@ def folder_version(folder) -> tuple | None:
 
 
 def system_dir() -> Path:
+    """System32, as Windows says (GetSystemDirectoryW); %SystemRoot%\\System32 only when that fails."""
+    if IS_WIN:
+        try:
+            import ctypes
+            buf = ctypes.create_unicode_buffer(32768)
+            n = ctypes.windll.kernel32.GetSystemDirectoryW(buf, len(buf))
+            if 0 < n < len(buf):
+                return Path(buf.value)
+        except (OSError, AttributeError):
+            pass
     return Path(os.environ.get("SystemRoot") or r"C:\Windows") / "System32"
 
 
-def present(game_dir=None, read=None, system=None) -> bool:
-    """The runtime is there: the installer's test, else (a runtime installed without its registry entry, or
-    placed next to the game) the DLLs at FLOOR or newer in System32 or in `game_dir`. Only read, never copied."""
+def path_dirs() -> list:
+    return [Path(p) for p in os.environ.get("PATH", "").split(os.pathsep) if p.strip()]
+
+
+def state(game_dir=None, log=lambda s: None, read=None, system=None, path=None, wine=None):
+    """(OK | ABSENT | DOUBTFUL, the too old registry version or None). See the module's docstring. Outside
+    Windows always (OK, None), without reading anything."""
+    if not IS_WIN:
+        return OK, None
     if installed(read):
-        return True
-    dirs = ([Path(game_dir)] if game_dir else []) + [Path(system) if system else system_dir()]
-    return any(folder_version(d) is not None for d in dirs)
+        return OK, None
+    if (wine or _is_wine)():
+        log("Wine or Proton: the Microsoft Visual C++ runtime is not checked (the prefix's own runtime is used).")
+        return OK, None
+    sysdir = Path(system) if system else system_dir()
+    local = [Path(game_dir)] if game_dir else []
+    if any(folder_version(d) is not None for d in local + [sysdir]):
+        return OK, None
+    found = _too_old(read)
+    if registry_state(read)[0]:
+        return DOUBTFUL, found
+    search = local + [sysdir] + [Path(p) for p in (path_dirs() if path is None else path)]
+    for name in REQUIRED:
+        if not any((d / name).is_file() for d in search):
+            return ABSENT, None
+    return DOUBTFUL, found
 
 
 # ---- the one source: the player's Visual Studio / Build Tools -------------------------------------
 
+_VS_CACHE = []
+
+
+def _vs_installs():
+    """The Visual Studio installations (vswhere, no previews, no console window), asked once per launcher run."""
+    if not _VS_CACHE:
+        from . import build_env
+
+        def run(*a, **k):
+            if IS_WIN:
+                k["creationflags"] = k.get("creationflags", 0) | 0x08000000     # CREATE_NO_WINDOW
+            k["timeout"] = min(k.get("timeout") or 30, 30)
+            return subprocess.run(*a, **k)
+        try:
+            _VS_CACHE.append(build_env.list_vs_installs(run=run))
+        except (OSError, subprocess.SubprocessError):
+            _VS_CACHE.append([])
+    return _VS_CACHE[0]
+
+
+def _default_redist(vs_root: Path) -> str | None:
+    """The redist version the installation itself calls its default (not a preview toolset's)."""
+    f = vs_root / "VC" / "Auxiliary" / "Build" / "Microsoft.VCRedistVersion.default.txt"
+    try:
+        text = f.read_text(encoding="utf-8-sig").strip()
+    except OSError:
+        return None
+    return text.splitlines()[0].strip() if text else None
+
+
 def sources(installs=None) -> list:
     """The release runtime folders (VC\\Redist\\MSVC\\<version>\\x64\\Microsoft.VC14x.CRT) of the installed
-    Visual Studio / Build Tools (vswhere, without previews) whose DLLs are at FLOOR or newer, newest first."""
+    Visual Studio / Build Tools whose DLLs are at FLOOR or newer, newest first. Where the installation names its
+    default redist version (Microsoft.VCRedistVersion.default.txt), only that one."""
     if installs is None:
-        from . import build_env
-        installs = build_env.list_vs_installs()
+        installs = _vs_installs()
     found = []
     for vs in installs:
-        base = Path(getattr(vs, "path", vs)) / "VC" / "Redist" / "MSVC"
+        root = Path(getattr(vs, "path", vs))
+        base = root / "VC" / "Redist" / "MSVC"
         try:
             crts = sorted(base.glob("*/x64/Microsoft.VC14*.CRT"))
         except OSError:
             continue
+        default = _default_redist(root)
+        if default and any(c.parent.parent.name == default for c in crts):
+            crts = [c for c in crts if c.parent.parent.name == default]
         for crt in crts:
             parts = {p.lower() for p in crt.parts}
             if "debug_nonredist" in parts or "onecore" in parts or not crt.is_dir():
@@ -169,12 +261,17 @@ def sources(installs=None) -> list:
     return [crt for _v, crt in found]
 
 
+def _plain_name(n) -> bool:
+    return (isinstance(n, str) and n.lower().endswith(".dll") and ":" not in n
+            and PureWindowsPath(n).name == n and PurePosixPath(n).name == n)
+
+
 def _placed(game_dir: Path) -> list:
     try:
         names = json.loads((game_dir / MARKER).read_text(encoding="utf-8")).get("files", [])
     except (OSError, ValueError, AttributeError):
         return []
-    return [n for n in names if isinstance(n, str) and n.lower().endswith(".dll") and "/" not in n and "\\" not in n]
+    return [n for n in names if _plain_name(n)]
 
 
 def place_local(game_dir, source, log=lambda s: None) -> list:
@@ -235,32 +332,38 @@ def remove_placed(game_dir, log=lambda s: None):
 
 # ---- the call sites -----------------------------------------------------------------------------
 
-def before_build(log=lambda s: None, read=None, system=None, installs=None):
-    """Windows, before a build starts (no download yet): None when the runtime is there; else the runtime folder
-    of the player's Visual Studio, which the build puts first on PATH for its own programs (rexglue.exe needs the
-    runtime to generate code). Raises Missing when there is neither."""
-    if not IS_WIN or present(None, read, system):
+def before_build(log=lambda s: None, read=None, system=None, path=None, wine=None, installs=None):
+    """Windows, before a build starts (no download yet). OK: None. DOUBTFUL: the message in the log, None (the
+    build goes on as it is). ABSENT: the runtime folder of the player's Visual Studio, which the build puts first
+    on PATH for its own programs (rexglue.exe needs the runtime to generate code); without one, Missing."""
+    kind, found = state(None, log, read, system, path, wine)
+    if kind == OK:
         return None
-    found = sources(installs)
-    if found:
-        log(f"The Microsoft Visual C++ runtime is not installed; the build uses the one of Visual Studio in {found[0]}")
-        return found[0]
-    raise Missing(_too_old(read))
+    if kind == DOUBTFUL:
+        log("Warning: " + message(found, "build"))
+        return None
+    crts = sources(installs)
+    if crts:
+        log(f"The Microsoft Visual C++ runtime is not installed; the build uses the one of Visual Studio in {crts[0]}")
+        return crts[0]
+    raise Missing()
 
 
-def ensure(game_dir, log=lambda s: None, read=None, system=None, installs=None, source=None):
-    """Windows: make sure the game in `game_dir` finds the runtime. Installed: nothing (and a copy placed earlier
-    is removed). Else the DLLs in System32 or next to the game: nothing. Else they are copied next to the game
-    from the player's Visual Studio (`source`, else the newest found). Returns None when the game can start, else
-    the version found in the registry ((), when none) for message()."""
+def ensure(game_dir, log=lambda s: None, source=None, read=None, system=None, path=None, wine=None, installs=None):
+    """Windows: can the game in `game_dir` find the runtime? One call, for the build, Play and --prepare.
+    Returns (state, found): OK (also after copying Visual Studio's runtime next to the game, and a copy placed
+    earlier is removed once the runtime is installed), ABSENT (missing, nothing to copy from), DOUBTFUL (maybe too
+    old or unreadable: warn, never refuse). `found` is the too old registry version, or None; pass it to message().
+    Outside Windows (OK, None) without reading anything."""
     if not IS_WIN:
-        return None
+        return OK, None
     game_dir = Path(game_dir)
     if installed(read):
         remove_placed(game_dir, log)
-        return None
-    if present(game_dir, read, system):
-        return None
+        return OK, None
+    kind, found = state(game_dir, log, read, system, path, wine)
+    if kind != ABSENT:
+        return kind, found
     for src in ([source] if source else []) + sources(installs):
         try:
             place_local(game_dir, src, log)
@@ -268,13 +371,12 @@ def ensure(game_dir, log=lambda s: None, read=None, system=None, installs=None, 
             log(f"Could not copy the Microsoft Visual C++ runtime from {src} next to the game: {e}")
             continue
         if folder_version(game_dir) is not None:
-            return None
-    return _too_old(read) or ()
+            return OK, None
+    return ABSENT, None
 
 
-def play_blocker(game_dir, log=lambda s: None) -> str | None:
-    """The message Play shows instead of starting the game, or None (always None outside Windows)."""
-    if not IS_WIN:
-        return None
-    found = ensure(game_dir, log)
-    return None if found is None else message(found or None, "play")
+def play_state(game_dir, log=lambda s: None):
+    """(state, message for Play or None). ABSENT: Play shows the message and does not start the game; DOUBTFUL:
+    Play asks (Play anyway / Cancel). Always (OK, None) outside Windows."""
+    kind, found = ensure(game_dir, log)
+    return kind, (None if kind == OK else message(found, "play"))
