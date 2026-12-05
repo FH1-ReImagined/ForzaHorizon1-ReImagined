@@ -203,7 +203,7 @@ def main(argv=None):
     if argv[:1] == ["--run-script"]:
         run_live_server(argv[1:])  # the same runner: a script with its folder on sys.path
         return 0
-    prepare = PREPARE_ARG in argv
+    prepare = PREPARE_ARG in (argv[:argv.index("--")] if "--" in argv else argv)   # never after "--"
     if prepare:
         utf8_stdio()   # before anything prints: every line of --prepare is UTF-8, errors and tracebacks too
     from . import paths

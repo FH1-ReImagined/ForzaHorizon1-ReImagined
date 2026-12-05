@@ -59,7 +59,9 @@ def fake_open_game(value):
     if p.suffix == ".disc2":
         raise installer.InstallError("There is no default.xex here: this is not the base game. For a disc, choose "
                                      "Disc 1, the one with default.xex.")
-    return p, Package(), [Entry(n, 100) for n in REQUIRED] + [Entry("media", 0, True), Entry("media/big.bin", GAME_SIZE)]
+    # the sizes of the files fake_extract_game and player_game write (media/big.bin: CURRENT["big"] when set)
+    return p, Package(), ([Entry("default.xex", len(xex_of(p)))] + [Entry(n, len(b"facade")) for n in REQUIRED[1:]]
+                          + [Entry("media", 0, True), Entry("media/big.bin", CURRENT.get("big", 1))])
 
 
 GAME_SIZE = 3 * 2 ** 30
@@ -128,7 +130,7 @@ class FakeVcRuntime:
 
 class Recorder:
     def __init__(self):
-        self.extracted, self.builds = [], []
+        self.extracted, self.builds, self.dests = [], [], []
 
 
 def fake_build_id(root, title_update=""):
@@ -148,6 +150,7 @@ class PrepareFixture(unittest.TestCase):
         self.rec = Recorder()
         self.package = self.t / "copies" / "Forza Horizon (GoD)"
         touch(self.package, b"package one")
+        CURRENT.clear()
         CURRENT["package"] = self.package
         self.tu = self.t / "copies" / "TU4_package"
         touch(self.tu, b"t" * 10)
@@ -182,6 +185,7 @@ class PrepareFixture(unittest.TestCase):
 
     def fake_extract_game(self, package, dest, progress, cancelled=lambda: False, note=lambda text: None):
         self.rec.extracted.append(Path(package))
+        self.rec.dests.append(Path(dest))
         part = dest.with_name(dest.name + ".part")
         for n in REQUIRED:
             touch(part / n, xex_of(package) if n == "default.xex" else b"facade")
@@ -341,6 +345,8 @@ class Steps(PrepareFixture):
         self.assertEqual(self.prepare(), 0)
         self.assertEqual(self.lines[-1], prepare.LINE_ALREADY)
         self.assertEqual([b.title_update for b in self.rec.builds], [""])
+        self.assertFalse(os.path.lexists(self.p / "title-update" / "TU4_package.part"))   # a stale part goes
+        self.assertTrue((self.p / "title-update" / "TU4_stray").is_file())                 # nothing else does
 
     def test_the_done_file_is_gone_while_it_works_and_after_a_failure(self):
         self.assertEqual(self.prepare(f"--game={self.package}"), 0)
@@ -371,6 +377,150 @@ class Steps(PrepareFixture):
         self.assertEqual(self.prepare(f"--game={self.package}"), 0)
         self.assertEqual(self.rec.extracted, [])
         self.assertIn("progress 0.300 The game files are already extracted", self.lines)
+
+    def test_the_same_default_xex_with_other_files_is_extracted_again(self):
+        self.player_game(self.p / "game")
+        touch(self.p / "game" / "media" / "big.bin", b"mm")             # another size: damaged, or another dump
+        self.assertEqual(self.prepare(f"--game={self.package}"), 0)
+        self.assertEqual(self.rec.extracted, [self.package])
+        self.assertEqual((self.p / "game" / "media" / "big.bin").read_bytes(), b"m")
+
+    def test_a_copy_picked_again_to_repair_the_game_files_is_used(self):
+        """Only the copy that P/game was made from is reused; a fresh pick with the same default.xex (picked to
+        repair a damaged P/game) is extracted again, as the design says."""
+        a, b = self.t / "copies" / "A", self.t / "copies" / "B"
+        self.player_game(a)
+        self.assertEqual(self.prepare(f"--game={a}"), 0)
+        self.player_game(b)
+        (self.p / "game" / "media" / "big.bin").unlink()                  # damaged in P
+        touch(self.p / "game" / "media" / "big.bin", b"D")
+        self.assertEqual(self.prepare(f"--game={b}"), 0)
+        self.assertEqual(self.lines[-1], prepare.LINE_READY)
+        self.assertEqual((self.p / "game" / "media" / "big.bin").read_bytes(), b"m")
+        self.assertTrue(os.path.samefile(self.p / "game" / "media" / "big.bin", b / "media" / "big.bin"))
+        self.assertEqual((a / "media" / "big.bin").read_bytes(), b"m")    # the source was never written
+
+    def test_extraction_never_deletes_p_game_in_place(self):
+        """A new copy is extracted into game.new and swapped in by renames: a kill during the swap leaves the old
+        P/game or the new one whole, never half deleted."""
+        self.assertEqual(self.prepare(f"--game={self.package}"), 0)
+        self.assertEqual(self.rec.dests, [self.p / "game.new"])
+        other = self.t / "copies" / "disc1.iso"
+        touch(other, b"another printing")
+        CURRENT["package"] = other
+        real, calls = os.rename, []
+
+        def killed_on_second(src, dst, *a, **k):
+            calls.append((src, dst))
+            if len(calls) == 2:                       # game -> game.old done, game.new -> game not yet
+                raise KeyboardInterrupt
+            return real(src, dst, *a, **k)
+        with mock.patch.object(prepare.os, "rename", killed_on_second), self.assertRaises(KeyboardInterrupt):
+            self.prepare(f"--game={other}")
+        self.assertFalse(os.path.lexists(self.p / "game"))
+        self.assertTrue((self.p / "game.old" / "media" / "big.bin").is_file())      # the old one, whole
+        self.assertTrue((self.p / "game.new" / "media" / "big.bin").is_file())      # the new one, whole
+        self.assertEqual(self.prepare(), prepare.EXIT_WRONG_INPUT)                  # no game: asked again,
+        self.assertEqual(self.lines[-1], prepare.NO_GAME)                           # never a half one
+        self.assertFalse(os.path.lexists(self.p / "game.new"))
+        self.assertEqual(self.prepare(f"--game={other}"), 0)
+        self.assertEqual((self.p / "game" / "default.xex").read_bytes(), xex_of(other))
+
+    def test_a_mirror_cut_short_is_never_resumed_with_another_copys_files(self):
+        """A kill while mirroring folder A leaves game.new.carrying; the next run with folder B (the same sizes)
+        must not keep A's files."""
+        a, b = self.t / "copies" / "A", self.t / "copies" / "B"
+        self.player_game(a)
+        self.player_game(b)
+        (a / "media" / "big.bin").write_bytes(b"D")                   # A's damaged file, the same size as B's
+        carrying = self.p / "game.new.carrying"
+        (carrying / "media").mkdir(parents=True)
+        os.link(a / "media" / "big.bin", carrying / "media" / "big.bin")
+        touch(self.p / "game.new.part" / "default.xex", b"half")       # an extraction cut short
+        self.assertEqual(self.prepare(f"--game={b}"), 0)
+        self.assertEqual((self.p / "game" / "media" / "big.bin").read_bytes(), b"m")
+        self.assertFalse(os.path.samefile(self.p / "game" / "media" / "big.bin", a / "media" / "big.bin"))
+        for name in ("game.new.carrying", "game.new.part"):
+            self.assertFalse(os.path.lexists(self.p / name), name)
+        self.assertEqual((a / "media" / "big.bin").read_bytes(), b"D")
+
+    @unittest.skipIf(sys.platform == "win32", "symbolic links need a privilege on Windows")
+    def test_a_p_game_that_is_a_link_is_unlinked_never_followed(self):
+        players = self.t / "players dump"
+        self.player_game(players)
+        os.chmod(players, 0o755)
+        before = sorted((str(p.relative_to(players)), p.stat().st_size) for p in players.rglob("*"))
+        self.p.mkdir()
+        os.symlink(players, self.p / "game")
+        folder = self.t / "copies" / "other"
+        self.player_game(folder, package=self.t / "copies" / "TU4_package")
+        self.assertEqual(self.prepare(f"--game={folder}"), 0)
+        self.assertFalse(os.path.islink(self.p / "game"))
+        self.assertEqual(sorted((str(p.relative_to(players)), p.stat().st_size) for p in players.rglob("*")), before)
+        self.assertEqual(os.stat(players).st_mode & 0o777, 0o755)
+        self.assertFalse(os.path.lexists(self.p / "game.old"))
+
+    def test_a_mirror_that_fails_ends_with_its_code_and_line(self):
+        folder = self.t / "copies" / "extracted game"
+        self.player_game(folder)
+        import errno
+        with mock.patch.object(datafolder, "mirror_game", side_effect=OSError(errno.EIO, "Input/output error")):
+            self.assertEqual(self.prepare(f"--game={folder}"), prepare.EXIT_BUILD_FAILED)
+        self.assertIn("could not be copied", self.lines[-1])
+        self.assertIn("Input/output error", self.lines[-1])
+        with mock.patch.object(datafolder, "mirror_game", side_effect=OSError(errno.ENOSPC, "No space left")):
+            self.assertEqual(self.prepare(f"--game={folder}"), prepare.EXIT_NO_SPACE)
+        self.assertTrue(self.lines[-1].startswith("Not enough free space on "))
+
+    def test_a_drive_without_hard_links_counts_the_copies(self):
+        folder = self.t / "copies" / "extracted game"
+        self.player_game(folder)
+        self.free = prepare.SPACE_MARGIN + 10                       # room for nothing but the margin
+        with mock.patch.object(prepare, "hard_links_work", return_value=False):   # exFAT: the same drive
+            self.assertEqual(self.prepare(f"--game={folder}"), prepare.EXIT_NO_SPACE)
+        with mock.patch.object(prepare, "hard_links_work", return_value=True):
+            self.assertEqual(self.prepare(f"--game={folder}"), 0)
+        self.assertFalse(os.path.lexists(self.p / prepare.LINK_PROBE))
+
+    def test_a_title_update_folder_kept_by_the_carry_over_is_used(self):
+        """The usual launcher.json may name Title Update 4 as a folder holding the package; the carry-over keeps
+        that folder in P/title-update. It is the kept copy, not "missing"."""
+        tu_folder = self.t / "copies" / "TU4 folder"
+        touch(tu_folder / "TU4_package", b"t" * 10)
+        touch(self.std_data / PROFILE / "ForzaProfile" / "ForzaProfile", b"300 hours")
+        touch(self.std_config / "launcher.json", json.dumps({"tu_package": str(tu_folder)}).encode())
+        self.assertEqual(self.prepare(f"--game={self.package}"), 0, self.out)
+        kept = self.p / "title-update" / "TU4 folder"
+        self.assertEqual(self.rec.builds[-1].title_update, str(kept))
+        self.assertNotIn("no longer in", self.out)
+        self.assertNotIn(prepare.LINE_TU_MISSING, self.lines)
+        self.assertEqual(self.settings()["tu_package"], os.path.join("title-update", "TU4 folder"))
+        self.assertEqual(self.prepared()["title_update"], {"path": os.path.join("title-update", "TU4 folder"),
+                                                           "size": None})
+        self.assertEqual(self.prepare(), 0)
+        self.assertEqual(self.lines[-1], prepare.LINE_ALREADY)
+        self.assertEqual(len(self.rec.builds), 1)
+        self.assertEqual(self.prepare(f"--title-update={self.tu}"), 0)       # another one replaces the folder
+        self.assertFalse(kept.exists())
+        self.assertEqual(self.rec.builds[-1].title_update, str(self.p / "title-update" / "TU4_package"))
+        self.assertTrue((tu_folder / "TU4_package").is_file())
+
+    def test_a_title_update_that_is_gone_is_said_and_recorded(self):
+        self.assertEqual(self.prepare(f"--game={self.package}", f"--title-update={self.tu}"), 0)
+        os.remove(self.p / "title-update" / "TU4_package")
+        self.assertEqual(self.prepare(), 0)
+        self.assertEqual(self.lines[-2:], [prepare.LINE_TU_MISSING, prepare.LINE_READY])
+        self.assertEqual(self.rec.builds[-1].title_update, "")                   # the base game, no loop
+        self.assertEqual(self.prepared()["title_update_missing"], "TU4_package")
+        self.assertEqual(json.loads((self.p / prepare.STATE).read_text())["title_update_missing"], "TU4_package")
+        self.assertEqual(self.prepare(), 0)                                      # kept on later runs
+        self.assertEqual(self.lines[-2:], [prepare.LINE_TU_MISSING, prepare.LINE_ALREADY])
+        self.assertEqual(self.prepared()["title_update_missing"], "TU4_package")
+        self.assertEqual(self.prepare("--base"), 0)                              # until --base (or a new one)
+        self.assertEqual(self.lines[-1], prepare.LINE_ALREADY)
+        self.assertNotIn(prepare.LINE_TU_MISSING, self.lines)
+        self.assertIsNone(self.prepared()["title_update_missing"])
+        self.assertNotIn("title_update_missing", json.loads((self.p / prepare.STATE).read_text()))
 
     def test_an_extracted_folder_is_linked_in_and_left_alone(self):
         folder = self.t / "copies" / "extracted game"
@@ -415,7 +565,8 @@ class Steps(PrepareFixture):
                 f"Another launcher is copying your saves and settings into {self.p}. Wait for it to finish, then "
                 "start this one again.")), mock.patch.object(prepare, "LOCK_WAIT_SECONDS", 0.3):
             self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_BUSY)
-        self.assertIn("Another launcher is copying your saves", self.lines[-1])
+        self.assertEqual(self.lines[-1], prepare.LINE_BUSY.format(root=self.p))        # the one documented line
+        self.assertTrue(any("Another launcher is copying your saves" in l for l in self.lines[:-2]))
 
     def test_a_moved_data_folder_makes_the_cmake_tree_again(self):
         self.assertEqual(self.prepare(f"--game={self.package}"), 0)
@@ -454,9 +605,14 @@ class Steps(PrepareFixture):
         touch(self.p / "game.new" / "default.xex", b"half")
         touch(self.p / "game.old" / "x", b"old")
         touch(self.p / ".prepare-check" / "default.xex", b"x")
+        touch(self.p / "game.new.carrying" / "default.xex", b"x")
+        touch(self.p / "game.new.part" / "default.xex", b"x")
+        touch(self.p / ".prepare-link-test", b"x")
         self.assertEqual(self.prepare(f"--game={self.package}"), 0)
-        for name in ("game.new", "game.old", ".prepare-check"):
+        for name in prepare.LEFTOVERS:
             self.assertFalse(os.path.lexists(self.p / name), name)
+        self.assertEqual(set(prepare.LEFTOVERS), {"game.new", "game.new.part", "game.new.carrying", "game.old",
+                                                   ".prepare-check", ".prepare-link-test"})
 
     def test_unexpected_error(self):
         with mock.patch.object(prepare, "plan_game", side_effect=RuntimeError("boom ünïcode")):
@@ -557,6 +713,7 @@ class Refusals(PrepareFixture):
 
     def test_not_enough_space_counts_the_whole_game(self):
         self.player_game(self.p / "game", package=self.t / "copies" / "TU4_package")   # another copy's files
+        CURRENT["big"] = GAME_SIZE
         self.free = 6 * 2 ** 30
         self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_NO_SPACE)
         where = Path(self.p).anchor if prepare.IS_WIN else self.p
@@ -710,21 +867,53 @@ class Refusals(PrepareFixture):
         self.assertTrue(self.lines[-1].startswith(prepare.TOO_LONG + ":"), self.lines[-1])
 
 
+def fixed_part(line: str) -> str:
+    """The words of a line before its first {field}."""
+    return line.split("{")[0]
+
+
 class Docs(unittest.TestCase):
-    def test_the_docs_quote_the_codes_and_lines_another_program_reads(self):
+    """The exit codes and last lines are a contract with another program: frozen here, in the docs' table."""
+
+    def test_the_exit_codes_are_these_numbers(self):
+        self.assertEqual((prepare.EXIT_OK, prepare.EXIT_BUILD_FAILED, prepare.EXIT_WRONG_INPUT, prepare.EXIT_NO_SPACE,
+                          prepare.EXIT_LICENSE, prepare.EXIT_FOLDER, prepare.EXIT_NO_RUNTIME, prepare.EXIT_BUSY,
+                          prepare.EXIT_USAGE, prepare.EXIT_UNEXPECTED), (0, 1, 2, 3, 4, 5, 6, 7, 64, 70))
+        self.assertEqual(prepare.LINE_LICENSE, 'Tick "Microsoft C++ runtime and Windows SDK" '
+                         "(--accept-microsoft-license), or install Visual Studio 2022 with C++, then set up again.")
+
+    def table(self):
         text = (HERE.parent / "docs" / "launcher.md").read_text(encoding="utf-8")
-        for line in (prepare.LINE_READY, prepare.LINE_ALREADY, prepare.LINE_LICENSE, prepare.LINE_NO_RUNTIME,
-                     prepare.NO_GAME, prepare.TOO_LONG):
-            self.assertIn(line, text)
-        for template in (prepare.LINE_NO_SPACE, prepare.LINE_BUSY, prepare.LINE_FOLDER, prepare.LINE_UNEXPECTED,
-                         prepare.LINE_FULL_LOG, prepare.LINE_WRONG_INPUT):
-            self.assertIn(template.split("{")[0], text)
-        self.assertIn(prepare.LINE_NO_FOLDER.split(":")[0], text)
-        for code in (prepare.EXIT_OK, prepare.EXIT_BUILD_FAILED, prepare.EXIT_WRONG_INPUT, prepare.EXIT_NO_SPACE,
-                     prepare.EXIT_LICENSE, prepare.EXIT_FOLDER, prepare.EXIT_NO_RUNTIME, prepare.EXIT_BUSY,
-                     prepare.EXIT_USAGE, prepare.EXIT_UNEXPECTED):
-            self.assertIn(f"\n| {code} |", text)
-        flat = " ".join(text.split())
+        section = text.split("### Setting up without the window", 1)[1].split("\n## ", 1)[0]
+        rows = {}
+        for line in section.splitlines():
+            cells = [c.strip() for c in line.strip().strip("|").split(" | ")]
+            if len(cells) == 3 and cells[0].isdigit():
+                rows[int(cells[0])] = cells[2].replace("`", "")
+        return section, rows
+
+    def test_each_code_has_its_own_last_line_in_the_docs_table(self):
+        section, rows = self.table()
+        contract = {
+            prepare.EXIT_OK: [prepare.LINE_READY, prepare.LINE_ALREADY],
+            prepare.EXIT_BUILD_FAILED: [prepare.TOO_LONG],
+            prepare.EXIT_WRONG_INPUT: [fixed_part(prepare.LINE_WRONG_INPUT)],
+            prepare.EXIT_NO_SPACE: [fixed_part(prepare.LINE_NO_SPACE)],
+            prepare.EXIT_LICENSE: [prepare.LINE_LICENSE],
+            prepare.EXIT_FOLDER: [fixed_part(prepare.LINE_FOLDER)],
+            prepare.EXIT_NO_RUNTIME: [prepare.LINE_NO_RUNTIME],
+            prepare.EXIT_BUSY: [fixed_part(prepare.LINE_BUSY)],
+            prepare.EXIT_USAGE: [prepare.LINE_NO_FOLDER.split(":")[0]],
+            prepare.EXIT_UNEXPECTED: [fixed_part(prepare.LINE_UNEXPECTED)],
+        }
+        self.assertEqual(sorted(rows), sorted(contract))
+        for code, lines in contract.items():
+            for line in lines:
+                self.assertIn(line, rows[code], f"exit {code}")
+        flat = " ".join(section.split())
+        for line in (prepare.NO_GAME, prepare.LINE_TU_MISSING, fixed_part(prepare.LINE_FULL_LOG)):
+            self.assertIn(line, flat)
+        self.assertIn("title_update_missing", flat)
         self.assertIn(f"a P of up to {prepare.PATH_LIMIT - prepare.DEEPEST_UNDER_P - 1} characters is set up", flat)
         self.assertIn(f"counted as {prepare.DEEPEST_UNDER_P} characters", flat)
 
@@ -856,6 +1045,107 @@ class NothingElseChanges(unittest.TestCase):
             cli.main(["--build", "--base"])
         build.assert_called_once_with(["--base"])
         prep.assert_not_called()
+        with mock.patch.object(cli, "run_live_server") as script, mock.patch.object(prepare, "main") as prep:
+            cli.main(["--run-script", "tool.py", "--prepare"])   # a script's own arguments
+        prep.assert_not_called()
+        with mock.patch.object(cli, "dry_run", return_value=0) as dry, mock.patch.object(prepare, "main") as prep:
+            cli.main(["--dry-run", "--", "--prepare"])             # nothing after "--" is an option
+        prep.assert_not_called()
+        dry.assert_called_once_with()
+
+    @unittest.skipIf(sys.platform == "win32", "the Linux start of the build's programs")
+    def test_the_lower_priority_stays_with_the_end_with_prepare(self):
+        die = mock.Mock()
+        with mock.patch.object(builder, "CHILDREN_DIE_WITH_US", die):
+            kw = self.popen_kwargs(True)
+        with mock.patch.object(builder.os, "nice") as nice:
+            kw["preexec_fn"]()
+        die.assert_called_once_with()
+        nice.assert_called_once_with(10)
+        with mock.patch.object(builder, "CHILDREN_DIE_WITH_US", die):
+            kw = self.popen_kwargs(False)
+        self.assertIs(kw["preexec_fn"], die)
+
+    def test_help_is_not_ready(self):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(prepare.main(["--help"]), prepare.EXIT_USAGE)     # 0 would read as "ready to play"
+
+    def test_the_heartbeat_stops_before_the_last_line(self):
+        out = prepare.Output(io.StringIO())
+        console = prepare._console_class()(out)
+        console.at(0.25, "Compiling")
+        t = threading.Thread(target=prepare.heartbeat, args=(console, console.heartbeat_stop, 0.005))
+        t.start()
+        time.sleep(0.05)
+        console.final(prepare.LINE_READY, prepare.LINE_TU_MISSING)
+        t.join(2)
+        time.sleep(0.05)
+        lines = out.stream.getvalue().splitlines()
+        self.assertEqual(lines[-2:], [prepare.LINE_TU_MISSING, prepare.LINE_READY])
+        self.assertFalse(t.is_alive())
+
+
+class OwnRemovals(unittest.TestCase):
+    """What --prepare removes in P may hold hard links to the player's files: only the links go, and the player's
+    files keep their attributes."""
+
+    def test_a_file_that_cannot_be_unlinked_is_deleted_without_touching_its_attributes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "linked.bin"
+            f.write_bytes(b"x")
+            calls = []
+            with mock.patch.object(prepare.os, "chmod") as chmod:
+                prepare._on_remove_error(lambda name: calls.append(name) or True, os.unlink, str(f), None)
+            self.assertEqual(calls, [str(f)])
+            chmod.assert_not_called()
+            self.assertTrue(f.exists())                     # (the fake delete did nothing)
+            with mock.patch.object(prepare.os, "chmod") as chmod:
+                prepare._on_remove_error(lambda name: False, os.unlink, str(f), None)
+            # without that delete: as builder._rmtree on Windows; elsewhere only P's own folder is allowed again
+            chmod.assert_called_once_with(str(f) if prepare.IS_WIN else tmp, 0o700)
+            self.assertFalse(f.exists())
+
+    def test_a_folder_with_a_link_inside_keeps_the_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            players = t / "players"
+            touch(players / "a.bin", b"a")
+            own = t / "P" / "game.old"
+            touch(own / "media" / "x.bin", b"x")
+            os.link(players / "a.bin", own / "media" / "a.bin")
+            prepare.remove_own(own)
+            self.assertFalse(own.exists())
+            self.assertEqual((players / "a.bin").read_bytes(), b"a")
+
+    @unittest.skipIf(sys.platform == "win32", "symbolic links need a privilege on Windows")
+    def test_a_link_is_unlinked_never_followed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            touch(t / "players" / "a.bin", b"a")
+            os.symlink(t / "players", t / "game.new")
+            prepare.remove_own(t / "game.new")
+            self.assertFalse(os.path.lexists(t / "game.new"))
+            self.assertEqual((t / "players" / "a.bin").read_bytes(), b"a")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows: attributes are shared by hard links")
+    def test_windows_a_read_only_players_file_stays_read_only(self):
+        import stat
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            original = t / "players" / "default.xex"
+            touch(original, b"x")
+            own = t / "P" / "game.old"
+            own.mkdir(parents=True)
+            os.link(original, own / "default.xex")
+            os.chmod(original, stat.S_IREAD)                 # read-only: the link shares the attribute
+            try:
+                prepare.remove_own(own)
+                self.assertFalse(own.exists())
+                self.assertTrue(original.is_file())
+                self.assertTrue(os.stat(original).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY,
+                                "the player's file lost its read-only attribute")
+            finally:
+                os.chmod(original, stat.S_IWRITE | stat.S_IREAD)
 
     def test_extract_game_reads_the_package_as_before(self):
         with tempfile.TemporaryDirectory() as tmp:

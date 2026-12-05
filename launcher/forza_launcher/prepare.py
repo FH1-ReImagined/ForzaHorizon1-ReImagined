@@ -42,8 +42,10 @@ LINE_ALREADY = "progress 1.000 Already built"
 LINE_FULL_LOG = "Full log: {log}"
 LINE_WRONG_INPUT = "wrong-input {what} {reason}"         # what: game or update
 LINE_NO_SPACE = "Not enough free space on {where}: the setup needs about {need:.0f} GB, {free:.1f} GB are free."
-LINE_LICENSE = ('Tick "Microsoft C++ runtime and Windows SDK", or install Visual Studio 2022 with C++, then set '
-                "up again.")
+LINE_LICENSE = ('Tick "Microsoft C++ runtime and Windows SDK" (--accept-microsoft-license), or install Visual Studio '
+                "2022 with C++, then set up again.")
+LINE_TU_MISSING = ("Title Update 4 is missing: the base game was set up (no Horizon Rally, no 1000 Club). Choose Title "
+                   "Update 4 again.")   # a warning just before the final line; recorded as title_update_missing
 LINE_NO_RUNTIME = ("The game needs the Microsoft Visual C++ runtime. Install it from "
                    "https://aka.ms/vs/17/release/vc_redist.x64.exe, then set up again.")
 LINE_BUSY = "Another build of the game is running in {root}. Wait for it to finish, then try again."
@@ -73,7 +75,11 @@ STATE = os.path.join("config", "prepare-state.json")     # P/config/...: what ea
 LOG_DIR = "logs"
 LOG_NAME, OLD_LOG_NAME = "prepare.log", "prepare.old.log"
 CHECK_DIR = ".prepare-check"                             # P/.prepare-check: the XEX files read by the check
+LINK_PROBE = ".prepare-link-test"                        # P/.prepare-link-test: can P hold hard links?
 GAME, GAME_NEW, GAME_OLD = "game", "game.new", "game.old"
+# What a run cut short may leave in P, removed by name at the start of the next run (only --prepare makes these
+# names: game.new is extracted through game.new.part and mirrored through game.new.carrying, then renamed to game)
+LEFTOVERS = (GAME_NEW, GAME_NEW + ".part", GAME_NEW + ".carrying", GAME_OLD, CHECK_DIR, LINK_PROBE)
 
 # Windows only (no longPathAware manifest): MAX_PATH is 260 with the ending NUL. The deepest path the setup makes
 # inside P: 132 characters from what can be listed without a build (the project's sources, their CMake object
@@ -163,6 +169,7 @@ def _console_class():
             self.output = out
             self.last = ""
             self.too_long = ""
+            self.heartbeat_stop = threading.Event()
 
         def _print(self, line):
             if line.startswith("progress "):
@@ -192,7 +199,11 @@ def _console_class():
             if self.last:
                 self.output.line(self.last)
 
-        def final(self, line):
+        def final(self, line, warning=""):
+            """The last line (after `warning`, when there is one); the heartbeat stops first."""
+            self.heartbeat_stop.set()
+            if warning:
+                self.output.line(warning)
             self.last = line
             self.output.line(line)
     return Console
@@ -382,8 +393,16 @@ class Copy:
     """The player's copy given with --game, checked. kind: 'package' (a Games on Demand package or a disc image),
     'folder' (extracted files) or 'own' (P/game itself)."""
 
-    def __init__(self, kind, path, size=0, fingerprint=None, xex_sha=""):
+    def __init__(self, kind, path, size=0, fingerprint=None, xex_sha="", files=frozenset()):
         self.kind, self.path, self.size, self.fingerprint, self.xex_sha = kind, Path(path), size, fingerprint, xex_sha
+        self.files = files      # {(relative path with /, size)} of its game files
+
+
+def folder_files(folder: Path) -> frozenset:
+    """{(relative path with /, size)} of the regular files of an extracted game folder (links never followed)."""
+    from . import datafolder
+    files, _links = datafolder._game_files(folder)
+    return frozenset((rel.replace(os.sep, "/"), os.path.getsize(s)) for s, rel in files)
 
 
 def fingerprint(path) -> dict:
@@ -437,8 +456,9 @@ def check_game(value: str, root: Path) -> Copy:
         ok, msg = installer.check_game_folder(p)
         if not ok:
             raise wrong_input("game", msg)
-        size = 0 if _same_device(p, root) else sum(os.path.getsize(s) for s, _ in files)
-        return Copy("folder", p, size, fingerprint(p / "default.xex"), _sha(p / "default.xex"))
+        listed = frozenset((rel.replace(os.sep, "/"), os.path.getsize(s)) for s, rel in files)
+        return Copy("folder", p, sum(n for _, n in listed), fingerprint(p / "default.xex"), _sha(p / "default.xex"),
+                    listed)
     try:
         pkg_path, pkg, entries = installer.open_game(str(p))
     except installer.InstallError as e:
@@ -468,8 +488,8 @@ def check_game(value: str, root: Path) -> Copy:
         sha = _sha(tmp / "default.xex")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    size = sum(e.size for e in entries if not e.is_dir)
-    return Copy("package", pkg_path, size, fingerprint(pkg_path), sha)
+    listed = frozenset((e.path.replace("\\", "/"), e.size) for e in entries if not e.is_dir)
+    return Copy("package", pkg_path, sum(n for _, n in listed), fingerprint(pkg_path), sha, listed)
 
 
 def game_ready(root: Path):
@@ -511,34 +531,125 @@ def plan_game(copy, root: Path, state: dict):
         if have:
             return "reuse", None
         raise wrong_input("game", why or NO_GAME)
-    if have and (state.get("game") == copy.fingerprint or _sha(root / GAME / "default.xex") == copy.xex_sha):
-        return "reuse", None           # the files of this copy (or of the same default.xex) are already there
+    if have and state.get("game") == copy.fingerprint:
+        return "reuse", None           # the files of this copy are already there
+    if have and not state.get("game") and _sha(root / GAME / "default.xex") == copy.xex_sha \
+            and folder_files(root / GAME) == copy.files:
+        # once, when no setup recorded where P/game came from (the carry-over's mirror, the window's Extract):
+        # the same default.xex and the same files with the same sizes
+        return "reuse", None
     return ("extract", copy) if copy.kind == "package" else ("mirror", copy.path)
 
 
+def _delete_keeping_attributes(path) -> bool:
+    """Windows: deletes the file `path` even when it is read-only, without clearing its read-only flag (a delete
+    with POSIX semantics that ignores the flag, Windows 10 1809 and later). A hard link to the player's file
+    shares its attributes, so clearing the flag to delete the link would change the player's file. False when that
+    is not possible here (the caller then does what builder._rmtree does)."""
+    if not IS_WIN:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateFileW.restype = ctypes.c_void_p
+        k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                    wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+        k32.SetFileInformationByHandle.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        k32.SetFileInformationByHandle.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        h = k32.CreateFileW(str(paths.long_path(path)), 0x00010000,        # DELETE
+                            0x1 | 0x2 | 0x4, None, 3,                       # share all, OPEN_EXISTING
+                            0x00200000 | 0x02000000, None)                  # OPEN_REPARSE_POINT, BACKUP_SEMANTICS
+        if not h or h == ctypes.c_void_p(-1).value:
+            return False
+        try:
+            flags = wintypes.DWORD(0x1 | 0x2 | 0x10)   # DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE
+            return bool(k32.SetFileInformationByHandle(h, 21, ctypes.byref(flags), ctypes.sizeof(flags)))
+        finally:
+            k32.CloseHandle(h)
+    except (OSError, AttributeError):
+        return False
+
+
+def _on_remove_error(delete, func, name, *_exc):
+    """shutil.rmtree's error handler for remove_own: a file that cannot be removed is deleted by `delete`
+    (_delete_keeping_attributes) when it can; else as builder._rmtree does: allowed again, then removed. Outside
+    Windows that is its folder (P's own), never the file, which may be a hard link to the player's file."""
+    if func in (os.unlink, os.remove):
+        if delete(name):
+            return
+        target = name if IS_WIN else os.path.dirname(name)
+    else:
+        target = name
+    try:
+        os.chmod(target, 0o700)
+        func(name)
+    except OSError:
+        pass
+
+
+def remove_own(path, delete=None):
+    """Removes P's own folder or file `path` (game.old, game.new, a leftover, an old kept Title Update 4). A link
+    or junction is unlinked, never followed. Files in it may be hard links to the player's files: they are only
+    unlinked (see _on_remove_error)."""
+    from . import datafolder
+    p = str(path)
+    if not os.path.lexists(p):
+        return
+    if datafolder._is_link(p):
+        try:
+            os.unlink(p)
+        except OSError:
+            os.rmdir(p)        # a junction, or a Windows link to a folder
+        return
+    handler = lambda *a: _on_remove_error(delete or _delete_keeping_attributes, *a)   # noqa: E731
+    if not os.path.isdir(p):
+        try:
+            os.unlink(p)
+        except OSError as e:
+            handler(os.unlink, p, e)
+        return
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(p, onexc=handler)
+    else:
+        shutil.rmtree(p, onerror=handler)
+
+
 def _replace_folder(new: Path, dst: Path):
-    """Puts the folder `new` in place of `dst` (both P's own). A run cut short leaves game.new or game.old, which
-    the next run removes by name."""
-    from . import builder
+    """Puts the folder `new` in place of `dst` (both P's own) by renames: P/game is never half deleted. A run cut
+    short leaves game.new or game.old, which the next run removes by name. A `dst` that is a link is moved as a
+    link and unlinked, never followed."""
     if os.path.lexists(dst):
         old = dst.with_name(GAME_OLD)
-        if os.path.lexists(old):
-            builder._rmtree(old)
+        remove_own(old)
         os.rename(dst, old)
         os.rename(new, dst)
-        builder._rmtree(old)
+        remove_own(old)
     else:
         os.rename(new, dst)
 
 
+def hard_links_work(src_file: Path, root: Path) -> bool:
+    """A hard link of `src_file` can be made in P (same drive, and a file system that has them: not exFAT/FAT)."""
+    probe = root / LINK_PROBE
+    try:
+        remove_own(probe)
+        os.link(src_file, probe)
+    except OSError:
+        return False
+    remove_own(probe)
+    return True
+
+
 def mirror(src: Path, root: Path, log) -> bool:
     """The regular files of the extracted game `src` into P/game: hard links where the disk allows, else copies
-    (datafolder.mirror_game: built in game.new.carrying, checked, then renamed). The source is only read."""
+    (datafolder.mirror_game: built in game.new.carrying, checked, renamed to game.new, then put in place of
+    P/game). The source is only read. Raises OSError (no space, a read error)."""
     from . import datafolder, installer
     new = root / GAME_NEW
-    if os.path.lexists(new):
-        from . import builder
-        builder._rmtree(new)
+    remove_own(new)
+    remove_own(root / (GAME_NEW + ".carrying"))    # never resumed: it may hold another copy's files
     if not datafolder.mirror_game(src, new, log, installer.check_game_folder):
         return False
     _replace_folder(new, root / GAME)
@@ -558,12 +669,20 @@ def tu_file(value: str) -> Path:
 
 
 def keep_title_update(src: Path, root: Path) -> Path:
-    """A copy of the player's Title Update 4 file in P/title-update/<its name> (same name and size, so the build
-    id is the same as with the original), written as <name>.part and renamed. One there already with the same
-    name and size is used as it is. Returns the kept file."""
+    """A copy of the player's Title Update 4 in P/title-update/<its name> (same name and size, so the build id is
+    the same as with the original): a file written as <name>.part and renamed; a folder holding the package (as
+    the carry-over keeps one) copied whole through <name>.carrying. One there already with the same name (and,
+    for a file, size) is used as it is; so is the kept copy itself. Returns the kept file or folder."""
     from . import datafolder
     dst = root / datafolder.TITLE_UPDATE_DIR / src.name
     if os.path.lexists(dst) and _norm(dst) == _norm(src):
+        return dst
+    if src.is_dir():
+        if dst.is_dir() and not datafolder._is_link(dst):
+            return dst
+        remove_own(dst)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        datafolder._copy_tree_into_place(src, dst)
         return dst
     if dst.is_file() and dst.stat().st_size == src.stat().st_size:
         return dst
@@ -575,13 +694,30 @@ def keep_title_update(src: Path, root: Path) -> Path:
 
 
 def kept_title_update(cfg, root: Path):
-    """The Title Update 4 file P's launcher.json names (absolute), and whether it is a copy kept in P."""
+    """The Title Update 4 file or folder P's launcher.json names (absolute), and whether it is a copy kept in P
+    (inside P/title-update, not that folder itself)."""
     from . import datafolder
     value = cfg["tu_package"].strip()
     if not value:
         return None, False
     p = Path(value)
-    return p, inside(p, root / datafolder.TITLE_UPDATE_DIR)
+    kept_dir = root / datafolder.TITLE_UPDATE_DIR
+    return p, inside(p, kept_dir) and _norm(p) != _norm(kept_dir)
+
+
+def remove_stale_parts(root: Path):
+    """Removes the <name>.part files a Title Update 4 copy cut short left in P/title-update (never read)."""
+    from . import datafolder
+    folder = root / datafolder.TITLE_UPDATE_DIR
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    for name in names:
+        p = folder / name
+        if name.endswith(".part") and os.path.isfile(p) and not datafolder._is_link(p):
+            with contextlib.suppress(OSError):
+                os.remove(p)
 
 
 # ---- the moved data folder ----------------------------------------------------------------------------------
@@ -666,7 +802,8 @@ def main(argv) -> int:
     try:
         a = parse(argv)
     except SystemExit as e:
-        return e.code if isinstance(e.code, int) else EXIT_USAGE
+        # --help too: 0 would read as "ready to play"
+        return e.code if isinstance(e.code, int) and e.code != EXIT_OK else EXIT_USAGE
     out = Output()
     root = paths.portable_root()
     if root is None:
@@ -683,7 +820,7 @@ def main(argv) -> int:
         out.line(LINE_FOLDER.format(root=root, reason=datafolder.portable_reason(), why=why))
         return EXIT_FOLDER
     console = _console_class()(out)
-    stop = threading.Event()
+    stop = console.heartbeat_stop
     undo = lambda: None   # noqa: E731
     try:
         with contextlib.ExitStack() as stack:
@@ -697,10 +834,12 @@ def main(argv) -> int:
             undo = children_die_with_us(console.log)
             return run(a, root, console)
     except Stop as s:
+        stop.set()                          # no heartbeat after the last line
         for line in [LINE_FULL_LOG.format(log=log_path)] + s.lines:
             out.line(line)
         return s.code
     except Exception as e:      # noqa: BLE001 - every other error ends with its own code and line
+        stop.set()
         launcher_log = paths.log_error("--prepare", e)
         out.log_only("".join(traceback.format_exception(type(e), e, e.__traceback__)).rstrip())
         out.line(LINE_FULL_LOG.format(log=log_path))
@@ -716,11 +855,12 @@ def tu_unchanged(want, current, current_is_kept) -> bool:
     """The Title Update 4 to build with is the copy already kept in P (or none, and none is kept)."""
     if want is None:
         return current is None
-    if current is None or not current_is_kept or not current.is_file():
+    if current is None or not current_is_kept or not current.exists():
         return False
     if _norm(want) == _norm(current):
         return True
-    return want.name == current.name and want.stat().st_size == current.stat().st_size
+    return (want.name == current.name and want.is_file() and current.is_file()
+            and want.stat().st_size == current.stat().st_size)
 
 
 def carry_over(root: Path, console):
@@ -739,7 +879,8 @@ def carry_over(root: Path, console):
             break
         except datafolder.CarryBusy as e:
             if time.monotonic() >= end:
-                raise Stop(EXIT_BUSY, str(e))
+                console.log(str(e))                          # the window is copying: said, then the one busy line
+                raise Stop(EXIT_BUSY, LINE_BUSY.format(root=root))
             time.sleep(0.25)
         except Exception as e:     # noqa: BLE001 - as the window: logged, and the setup goes on
             paths.log_error("--prepare: the carry-over stopped", e)
@@ -769,9 +910,9 @@ def run(a, root: Path, console) -> int:
         console.log(f"This data folder was in {old} before: the build's CMake folder is made again.")
         if cmake_tree(root).exists():
             builder._rmtree(cmake_tree(root))
-    for leftover in (root / GAME_NEW, root / GAME_OLD, root / CHECK_DIR):
-        if os.path.lexists(leftover) and not datafolder._is_link(leftover):
-            builder._rmtree(leftover)
+    for name in LEFTOVERS:
+        remove_own(root / name)          # a link is unlinked, never followed
+    remove_stale_parts(root)
     state["data_folder"] = str(root)
     write_json(state_path, state)
 
@@ -793,20 +934,36 @@ def run(a, root: Path, console) -> int:
         if not ok:
             raise wrong_input("update", msg)
         want = tu_file(str(given))
-    elif current is not None and current.is_file():
-        want = current                                 # no argument: the kept copy (never "the base game")
+    elif current is not None and current.exists():
+        want = current                       # no argument: the kept copy, a file or a folder (never "base game")
     else:
-        if current is not None:
-            console.log(f"Title Update 4 is no longer in {current}: the base game is set up. Choose Title Update 4 "
-                        "again to add it.")
         want = None
+    # Title Update 4 gone with nothing given: the base game is set up (asking again would loop), and that is
+    # recorded until a run gets --title-update or --base, and said just before the last line
+    if a.base or a.title_update:
+        missing = ""
+    elif current is not None and not current.exists():
+        missing = current.name
+        console.log(f"Title Update 4 is no longer in {current}: the base game is set up.")
+    else:
+        missing = state.get("title_update_missing", "") if want is None else ""
+    if missing:
+        state["title_update_missing"] = missing
+    else:
+        state.pop("title_update_missing", None)
+    write_json(state_path, state)
+    warning = LINE_TU_MISSING if missing else ""
     plan, source = plan_game(copy, root, state)
 
     # 6. already built?
     if (plan == "reuse" and tu_unchanged(want, current, current_is_kept) and prepared_path.is_file()
             and builder.build_status(root, str(current) if want is not None else "")[0] == "built"
             and not runtime_problem(root, console.log)):
-        console.final(LINE_ALREADY)
+        done = read_json(prepared_path)
+        if done.get("title_update_missing") != (missing or None):
+            done["title_update_missing"] = missing or None
+            write_json(prepared_path, done)
+        console.final(LINE_ALREADY, warning)
         return EXIT_OK
 
     # 7. the done file goes first. Free space: no credit for an existing P/game (it is replaced only once the new
@@ -816,11 +973,11 @@ def run(a, root: Path, console) -> int:
     need = SPACE_MARGIN
     if plan == "extract":
         need += source.size
-    elif plan == "mirror" and not _same_device(source, root):
-        need += sum(os.path.getsize(s) for s, _ in datafolder._game_files(source)[0])
+    elif plan == "mirror" and not (_same_device(source, root) and hard_links_work(source / "default.xex", root)):
+        need += sum(n for _, n in folder_files(source))     # copies (another drive, or no hard links: exFAT)
     free = build_env.free_disk(root)
+    where = Path(root).anchor if IS_WIN else str(root)
     if free < need:
-        where = Path(root).anchor if IS_WIN else str(root)
         raise Stop(EXIT_NO_SPACE, LINE_NO_SPACE.format(where=where, need=need / GB, free=free / GB))
 
     # 8. Windows: Microsoft's license, before the 900 MB LLVM download; and room for the build's paths
@@ -836,11 +993,13 @@ def run(a, root: Path, console) -> int:
     cfg["tu_package"] = str(kept) if kept is not None else ""
     cfg["game_root"] = ""
     cfg.save()
-    if current is not None and current_is_kept and (kept is None or _norm(current) != _norm(kept)):
+    if current is not None and current_is_kept and (kept is None or not (
+            _norm(current) == _norm(kept) or inside(kept, current))):
         with contextlib.suppress(OSError):
-            os.remove(current)                     # the copy a setup kept in P before, never the player's file
+            remove_own(current)                    # the copy a setup kept in P before, never the player's own
 
-    # 9. the game files
+    # 9. the game files: always made in game.new, then put in place of P/game by renames (a kill never leaves a
+    # half deleted P/game)
     if plan == "reuse":
         console.at(EXTRACT_END, "The game files are already extracted")
     elif plan == "extract":
@@ -850,16 +1009,27 @@ def run(a, root: Path, console) -> int:
             console.move(EXTRACT_END * done / total if total else 0.0,
                          f"Extracting the game: {done / GB:.1f} of {total / GB:.1f} GB")
         try:
-            installer.extract_game(str(source.path), root / GAME, extracted, note=console.log)
+            installer.extract_game(str(source.path), root / GAME_NEW, extracted, note=console.log)
         except installer.InstallError as e:
             text = str(e)
             if text.startswith(("Disk error", "Not enough free disk space")):
                 raise Stop(EXIT_BUILD_FAILED, text)
             raise wrong_input("game", text)
+        try:
+            _replace_folder(root / GAME_NEW, root / GAME)
+        except OSError as e:
+            raise Stop(EXIT_BUILD_FAILED, f"The extracted game could not be put in place in {root}: {e}")
         console.at(EXTRACT_END, "The game files are extracted")
     else:
         console.at(0.0, "Bringing the game files (hard links where the disk allows)")
-        if not mirror(source, root, console.log):
+        try:
+            placed = mirror(source, root, console.log)
+        except OSError as e:
+            if e.errno == errno.ENOSPC or getattr(e, "winerror", None) in (39, 112):
+                raise Stop(EXIT_NO_SPACE, LINE_NO_SPACE.format(where=where, need=need / GB,
+                                                               free=build_env.free_disk(root) / GB))
+            raise Stop(EXIT_BUILD_FAILED, f"The game files could not be copied from {source}: {e}")
+        if not placed:
             raise wrong_input("game", f"The game files of {source} could not be used here (the log above says "
                                       "why). Choose your package or disc image instead.")
         console.at(EXTRACT_END, "The game files are in place")
@@ -874,8 +1044,8 @@ def run(a, root: Path, console) -> int:
     no_runtime = runtime_missing_error()
     try:
         builder.run_build(opts, console, root / GAME)
-    except builder.BuildBusy as e:
-        raise Stop(EXIT_BUSY, str(e))
+    except builder.BuildBusy:
+        raise Stop(EXIT_BUSY, LINE_BUSY.format(root=root))
     except builder.FolderBlocked as e:
         raise Stop(EXIT_FOLDER, *str(e).splitlines())
     except builder.BuildError as e:
@@ -899,10 +1069,11 @@ def run(a, root: Path, console) -> int:
         "build_id": builder.current_build_id(root, str(kept) if kept else ""),
         "data_folder": str(root),
         "game": state.get("game"),
-        "title_update": ({"path": os.path.relpath(kept, root), "size": kept.stat().st_size}
-                         if kept is not None else None),
+        "title_update": ({"path": os.path.relpath(kept, root),
+                          "size": kept.stat().st_size if kept.is_file() else None} if kept is not None else None),
+        "title_update_missing": missing or None,
         "managed": managed(),
         "when": time.strftime("%Y-%m-%d %H:%M:%S"),
     })
-    console.final(LINE_READY)
+    console.final(LINE_READY, warning)
     return EXIT_OK
