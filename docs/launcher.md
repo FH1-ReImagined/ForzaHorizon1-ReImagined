@@ -334,9 +334,9 @@ what they did (`launcher/test_prepare.py`, `NothingElseChanges`).
   neither the player's file nor the argument). `--base` drops the kept copy. When the kept copy is gone and no
   `--title-update` is given, the base game is set up (asking again would never end), the line
   `Title Update 4 is missing: the base game was set up (no Horizon Rally, no 1000 Club). Choose Title Update 4
-  again.` is printed just before the last line, and `"title_update_missing": "<its name>"` is written in
-  `prepared.json` and `P/config/prepare-state.json`. That stays, and the line comes again at every run, until a
-  run gets `--title-update` or `--base`.
+  again.` is printed just before the last line of a run that ends with 0, and `"title_update_missing": "<its name>"` is written in
+  `prepared.json` and `P/config/prepare-state.json`. That stays, and the line comes again at every run that ends with 0, until
+  a run gets `--title-update` or `--base`.
 - `--accept-microsoft-license` is never implied. The other options are those of `--build`.
 
 What it does, in order (`launcher/forza_launcher/prepare.py`):
@@ -366,7 +366,9 @@ What it does, in order (`launcher/forza_launcher/prepare.py`):
     (the old one goes to `game.old`, then is removed), so `P/game` is never half deleted. `P/game` is kept as it
     is when it was made from the same copy (recorded in `prepare-state.json`), or, once, when no setup recorded
     where it came from (the one-time copy, the window's Extract) and it holds the same `default.xex` and the same
-    files with the same sizes as the copy. A copy picked again is extracted again.
+    files with the same sizes as the copy. A different copy is extracted again. The record is removed before
+    `P/game` is touched and written again only once the `--game` copy is in place, so it never names a copy
+    `P/game` does not hold; a game brought from the usual folders is not recorded (`"game": null`).
 12. Builds (`builder.run_build`), then checks the Microsoft VC++ runtime (Windows).
 13. Writes `P/prepared.json` (through `prepared.json.part`): the launcher version, the build id, P's path, the
     copy's path, size and time, the kept Title Update 4 (relative path and, for a file, its size, or `null`),
@@ -385,14 +387,14 @@ first, so the reason stays last (a P that cannot be used gets no log, and bad ar
 | Code | Meaning | Last line |
 |---|---|---|
 | 0 | built, or already built | `progress 1.000 Ready to play` / `progress 1.000 Already built` |
-| 1 | the build or a download failed | the build's message; for a path too long for Windows it starts with `The filename or extension is too long:` |
+| 1 | the build, a download, the extraction or the copy of the game files failed | the build's (or the step's) message; for a path too long for Windows it starts with `The filename or extension is too long:` |
 | 2 | the copy or Title Update 4 cannot be used | `wrong-input game <reason>` or `wrong-input update <reason>`, then the reason alone |
 | 3 | not enough free space | `Not enough free space on <drive or folder>: the setup needs about <n> GB, <m> GB are free.` |
 | 4 | Windows: Microsoft's license is needed | `Tick "Microsoft C++ runtime and Windows SDK" (--accept-microsoft-license), or install Visual Studio 2022 with C++, then set up again.` |
 | 5 | P cannot be used or written | `The data folder <P> (<what set it>) cannot be used: <why>. Connect its drive or make it writable, then set up again.`, or the build's message for a folder it cannot write |
 | 6 | Windows: the Microsoft VC++ runtime is missing and could not be placed | `The game needs the Microsoft Visual C++ runtime. Install it from https://aka.ms/vs/17/release/vc_redist.x64.exe, then set up again.` |
 | 7 | another build, or the window's copy from the usual folders, runs in P | `Another build of the game is running in <P>. Wait for it to finish, then try again.` |
-| 64 | bad arguments (`--help` too), or no data folder of its own | the argument error (on stderr), or `--prepare needs a data folder of its own: ...` |
+| 64 | bad arguments (`--help` too), or no data folder of its own | the argument error (on stderr), or `--prepare needs a data folder of its own: --data DIR, RECOMPLAUNCHER_DATA, or portable.txt next to the launcher. It never sets up the usual folders.` |
 | 70 | anything else | `Unexpected error: <one line>. Details: <P>/config/launcher.log` |
 
 The label in the exit-4 line is the option RecompLauncher shows for `--accept-microsoft-license`. With the
@@ -421,7 +423,8 @@ named in `P/config/launcher.json` or `P/config/prepare-state.json`, never what a
 are only read; extracted games come over as hard links or copies); download anything Setup would not download.
 The kept Title Update 4 it replaces or drops with `--base` is its own copy in `P/title-update`. What it removes in
 P (an old `P/game`, a leftover) is only unlinked: a link or junction is never followed, and a hard link to the
-player's file is removed without clearing that file's read-only flag (Windows: a delete that ignores the flag).
+player's file is removed without clearing that file's read-only flag (Windows: a delete that ignores the flag;
+before Windows 10 1809, which does not have it, the flag of such a file is cleared as the window's own removals do).
 
 Keep your game copy and DLC files. Removing the game in RecompLauncher deletes the copies kept here.
 

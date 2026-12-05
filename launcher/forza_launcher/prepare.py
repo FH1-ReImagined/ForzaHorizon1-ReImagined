@@ -116,21 +116,35 @@ class Output:
         self.stream = stream
         self.log = None
         self.lock = threading.Lock()
+        self.closed = False      # the reader went away: the log goes on, stdout is not written again
 
     def line(self, text):
         with self.lock:
             stream = self.stream or sys.stdout
-            if stream is not None:
+            if stream is not None and not self.closed:
                 try:
                     print(text, file=stream, flush=True)
                 except (OSError, ValueError):
-                    pass
+                    self._reader_gone(stream)
             if self.log is not None:
                 try:
                     self.log.write(text + "\n")
                     self.log.flush()
                 except (OSError, ValueError):
                     pass
+
+    def _reader_gone(self, stream):
+        """stdout cannot be written (the reading end of the pipe closed): it is pointed at the null device, so
+        what is left in its buffer does not end the run with Python's exit code 120 instead of prepare's own."""
+        self.closed = True
+        try:
+            fd = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(fd, stream.fileno())
+            finally:
+                os.close(fd)
+        except (OSError, ValueError, AttributeError):
+            pass
 
     def log_only(self, text):
         with self.lock:
@@ -170,6 +184,7 @@ def _console_class():
             self.last = ""
             self.too_long = ""
             self.heartbeat_stop = threading.Event()
+            self.heartbeat_lock = threading.Lock()
 
         def _print(self, line):
             if line.startswith("progress "):
@@ -196,12 +211,20 @@ def _console_class():
             self._emit(min(value, self.base + self.span * BEFORE_DONE, BEFORE_DONE), detail or self.stage)
 
         def repeat(self):
-            if self.last:
-                self.output.line(self.last)
+            """The heartbeat: the last progress line again, unless the heartbeat has stopped (checked under the
+            lock stop() takes, so no repeat can come after a final line)."""
+            with self.heartbeat_lock:
+                if self.last and not self.heartbeat_stop.is_set():
+                    self.output.line(self.last)
+
+        def stop(self):
+            """Stops the heartbeat; a repeat being printed finishes first. Called before any last line."""
+            with self.heartbeat_lock:
+                self.heartbeat_stop.set()
 
         def final(self, line, warning=""):
             """The last line (after `warning`, when there is one); the heartbeat stops first."""
-            self.heartbeat_stop.set()
+            self.stop()
             if warning:
                 self.output.line(warning)
             self.last = line
@@ -702,6 +725,8 @@ def kept_title_update(cfg, root: Path):
         return None, False
     p = Path(value)
     kept_dir = root / datafolder.TITLE_UPDATE_DIR
+    if datafolder._is_link(kept_dir):      # a link to another folder (nothing makes one): nothing in it is P's own
+        return p, False
     return p, inside(p, kept_dir) and _norm(p) != _norm(kept_dir)
 
 
@@ -709,6 +734,8 @@ def remove_stale_parts(root: Path):
     """Removes the <name>.part files a Title Update 4 copy cut short left in P/title-update (never read)."""
     from . import datafolder
     folder = root / datafolder.TITLE_UPDATE_DIR
+    if datafolder._is_link(folder):        # a link to another folder: never cleaned through
+        return
     try:
         names = os.listdir(folder)
     except OSError:
@@ -834,19 +861,19 @@ def main(argv) -> int:
             undo = children_die_with_us(console.log)
             return run(a, root, console)
     except Stop as s:
-        stop.set()                          # no heartbeat after the last line
+        console.stop()                      # no heartbeat after the last line
         for line in [LINE_FULL_LOG.format(log=log_path)] + s.lines:
             out.line(line)
         return s.code
     except Exception as e:      # noqa: BLE001 - every other error ends with its own code and line
-        stop.set()
+        console.stop()
         launcher_log = paths.log_error("--prepare", e)
         out.log_only("".join(traceback.format_exception(type(e), e, e.__traceback__)).rstrip())
         out.line(LINE_FULL_LOG.format(log=log_path))
         out.line(LINE_UNEXPECTED.format(error=one_line(f"{type(e).__name__}: {e}"), log=launcher_log))
         return EXIT_UNEXPECTED
     finally:
-        stop.set()
+        console.stop()
         undo()
         out.close()
 
@@ -999,7 +1026,12 @@ def run(a, root: Path, console) -> int:
             remove_own(current)                    # the copy a setup kept in P before, never the player's own
 
     # 9. the game files: always made in game.new, then put in place of P/game by renames (a kill never leaves a
-    # half deleted P/game)
+    # half deleted P/game). The record of where P/game came from goes first, and is written again only once a
+    # --game copy is in place: it never names a copy P/game does not hold (a kill between, or the usual folders'
+    # game brought in without --game, which records nothing)
+    if plan != "reuse":
+        state.pop("game", None)
+        write_json(state_path, state)
     if plan == "reuse":
         console.at(EXTRACT_END, "The game files are already extracted")
     elif plan == "extract":
@@ -1033,7 +1065,7 @@ def run(a, root: Path, console) -> int:
             raise wrong_input("game", f"The game files of {source} could not be used here (the log above says "
                                       "why). Choose your package or disc image instead.")
         console.at(EXTRACT_END, "The game files are in place")
-    if copy is not None and copy.kind != "own":
+    if copy is not None and copy.kind != "own":       # this copy is what P/game holds now
         state["game"] = copy.fingerprint
         write_json(state_path, state)
 

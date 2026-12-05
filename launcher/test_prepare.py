@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -505,6 +506,61 @@ class Steps(PrepareFixture):
         self.assertEqual(self.rec.builds[-1].title_update, str(self.p / "title-update" / "TU4_package"))
         self.assertTrue((tu_folder / "TU4_package").is_file())
 
+    def test_a_kill_after_the_swap_never_leaves_a_record_of_the_old_copy(self):
+        """Killed after the renames of a new copy (while game.old is being removed): the record must not name the
+        old copy, so picking the old copy again extracts it again."""
+        self.assertEqual(self.prepare(f"--game={self.package}"), 0)
+        other = self.t / "copies" / "disc1.iso"
+        touch(other, b"another printing")
+        CURRENT["package"] = other
+        real = prepare.remove_own
+
+        def killed_removing_old(path, *a, **k):
+            if Path(path).name == "game.old" and os.path.lexists(path) and (self.p / "game").exists():
+                raise KeyboardInterrupt
+            return real(path, *a, **k)
+        with mock.patch.object(prepare, "remove_own", killed_removing_old), self.assertRaises(KeyboardInterrupt):
+            self.prepare(f"--game={other}")
+        self.assertEqual((self.p / "game" / "default.xex").read_bytes(), xex_of(other))   # the new one is in
+        self.assertNotIn("game", json.loads((self.p / prepare.STATE).read_text()))
+        CURRENT["package"] = self.package
+        self.assertEqual(self.prepare(f"--game={self.package}"), 0)
+        self.assertEqual(self.lines[-1], prepare.LINE_READY)
+        self.assertEqual(self.rec.extracted, [self.package, other, self.package])
+        self.assertEqual((self.p / "game" / "default.xex").read_bytes(), xex_of(self.package))
+
+    def test_the_usual_game_brought_in_without_game_is_not_recorded_as_the_copy(self):
+        """No kill: P/game is gone, a run with no --game brings the usual game folder (another printing); the
+        record and the done file must not name the copy given before, and picking it again extracts it."""
+        self.assertEqual(self.prepare(f"--game={self.package}"), 0)
+        other = self.t / "copies" / "other printing.iso"
+        touch(other, b"another printing")
+        usual = self.t / "usual-game"
+        self.player_game(usual, other)
+        touch(self.std_config / "launcher.json", json.dumps({"game_root": str(usual)}).encode())
+        shutil.rmtree(self.p / "game")
+        self.assertEqual(self.prepare(), 0)
+        self.assertEqual((self.p / "game" / "default.xex").read_bytes(), xex_of(other))
+        self.assertNotIn("game", json.loads((self.p / prepare.STATE).read_text()))
+        self.assertIsNone(self.prepared()["game"])                       # the done file says nothing about it
+        self.assertEqual(self.prepare(f"--game={self.package}"), 0)
+        self.assertEqual(self.lines[-1], prepare.LINE_READY)                # not "Already built"
+        self.assertEqual(self.rec.extracted, [self.package, self.package])
+        self.assertEqual((self.p / "game" / "default.xex").read_bytes(), xex_of(self.package))
+        self.assertEqual(self.prepared()["game"], prepare.fingerprint(self.package))
+
+    @unittest.skipIf(sys.platform == "win32", "symbolic links need a privilege on Windows")
+    def test_a_title_update_folder_that_is_a_link_is_never_cleaned_through(self):
+        players = self.t / "players title updates"
+        touch(players / "TU4_package", b"t" * 10)
+        touch(players / "notes.part", b"the player's")
+        self.p.mkdir()
+        os.symlink(players, self.p / "title-update")
+        touch(self.p / "config" / "launcher.json",
+              json.dumps({"tu_package": os.path.join("title-update", "TU4_package")}).encode())
+        self.assertEqual(self.prepare(f"--game={self.package}", "--base"), 0)
+        self.assertEqual(sorted(p.name for p in players.iterdir()), ["TU4_package", "notes.part"])
+
     def test_a_title_update_that_is_gone_is_said_and_recorded(self):
         self.assertEqual(self.prepare(f"--game={self.package}", f"--title-update={self.tu}"), 0)
         os.remove(self.p / "title-update" / "TU4_package")
@@ -889,27 +945,33 @@ class Docs(unittest.TestCase):
         for line in section.splitlines():
             cells = [c.strip() for c in line.strip().strip("|").split(" | ")]
             if len(cells) == 3 and cells[0].isdigit():
-                rows[int(cells[0])] = cells[2].replace("`", "")
+                rows[int(cells[0])] = cells[2]
         return section, rows
 
     def test_each_code_has_its_own_last_line_in_the_docs_table(self):
+        """Every EXIT_* code has one row, and each of its lines (a {field} standing for any text) is written out
+        whole in that row, between backticks: a changed word, a swapped row or a new code fails here."""
         section, rows = self.table()
         contract = {
             prepare.EXIT_OK: [prepare.LINE_READY, prepare.LINE_ALREADY],
-            prepare.EXIT_BUILD_FAILED: [prepare.TOO_LONG],
-            prepare.EXIT_WRONG_INPUT: [fixed_part(prepare.LINE_WRONG_INPUT)],
-            prepare.EXIT_NO_SPACE: [fixed_part(prepare.LINE_NO_SPACE)],
+            prepare.EXIT_BUILD_FAILED: [prepare.TOO_LONG + ":"],
+            prepare.EXIT_WRONG_INPUT: [prepare.LINE_WRONG_INPUT],
+            prepare.EXIT_NO_SPACE: [prepare.LINE_NO_SPACE],
             prepare.EXIT_LICENSE: [prepare.LINE_LICENSE],
-            prepare.EXIT_FOLDER: [fixed_part(prepare.LINE_FOLDER)],
+            prepare.EXIT_FOLDER: [prepare.LINE_FOLDER],
             prepare.EXIT_NO_RUNTIME: [prepare.LINE_NO_RUNTIME],
-            prepare.EXIT_BUSY: [fixed_part(prepare.LINE_BUSY)],
-            prepare.EXIT_USAGE: [prepare.LINE_NO_FOLDER.split(":")[0]],
-            prepare.EXIT_UNEXPECTED: [fixed_part(prepare.LINE_UNEXPECTED)],
+            prepare.EXIT_BUSY: [prepare.LINE_BUSY],
+            prepare.EXIT_USAGE: [prepare.LINE_NO_FOLDER],
+            prepare.EXIT_UNEXPECTED: [prepare.LINE_UNEXPECTED],
         }
-        self.assertEqual(sorted(rows), sorted(contract))
+        codes = {getattr(prepare, n) for n in dir(prepare) if n.startswith("EXIT_")}
+        self.assertEqual(codes, set(contract))
+        self.assertEqual(set(rows), codes)
         for code, lines in contract.items():
+            spans = re.findall(r"`([^`]+)`", rows[code])
             for line in lines:
-                self.assertIn(line, rows[code], f"exit {code}")
+                pattern = ".+".join(re.escape(part) for part in re.split(r"\{[^}]*\}", line))
+                self.assertTrue(any(re.fullmatch(pattern, s) for s in spans), f"exit {code}: {line!r} in {spans}")
         flat = " ".join(section.split())
         for line in (prepare.NO_GAME, prepare.LINE_TU_MISSING, fixed_part(prepare.LINE_FULL_LOG)):
             self.assertIn(line, flat)
@@ -1083,6 +1145,48 @@ class NothingElseChanges(unittest.TestCase):
         lines = out.stream.getvalue().splitlines()
         self.assertEqual(lines[-2:], [prepare.LINE_TU_MISSING, prepare.LINE_READY])
         self.assertFalse(t.is_alive())
+
+    def test_a_repeat_in_flight_never_lands_after_the_last_line(self):
+        """The heartbeat is paused while it prints the last progress line again; the final line waits for it,
+        and a repeat after the stop prints nothing."""
+        printing, release, lines = threading.Event(), threading.Event(), []
+
+        class Out:
+            def line(self, text):
+                if threading.current_thread().name == "heartbeat-test":
+                    printing.set()
+                    release.wait(10)               # the heartbeat stops here, between reading and printing
+                lines.append(text)
+        console = prepare._console_class()(Out())
+        console.at(0.5, "Compiling")
+        beat = threading.Thread(target=console.repeat, name="heartbeat-test")
+        beat.start()
+        self.assertTrue(printing.wait(10))
+        last = threading.Thread(target=console.final, args=(prepare.LINE_READY,))
+        last.start()
+        last.join(0.3)                             # (old behaviour: the final line was already out by now)
+        release.set()
+        beat.join(10)
+        last.join(10)
+        self.assertEqual(lines[-2:], ["progress 0.500 Compiling", prepare.LINE_READY])
+        console.repeat()                           # stopped: nothing more
+        self.assertEqual(lines[-1], prepare.LINE_READY)
+
+    def test_a_reader_that_went_away_does_not_change_the_exit_code(self):
+        class Gone(io.StringIO):
+            def write(self, s):
+                raise BrokenPipeError(32, "Broken pipe")
+
+            def fileno(self):
+                return 99
+        out = prepare.Output(Gone())
+        with mock.patch.object(prepare.os, "open", return_value=7) as opened, \
+                mock.patch.object(prepare.os, "dup2") as dup2, mock.patch.object(prepare.os, "close"):
+            out.line("progress 0.100 Checking")
+            out.line("progress 0.200 Checking")
+        opened.assert_called_once_with(os.devnull, os.O_WRONLY)
+        dup2.assert_called_once_with(7, 99)            # stdout now writes to the null device
+        self.assertTrue(out.closed)
 
 
 class OwnRemovals(unittest.TestCase):
