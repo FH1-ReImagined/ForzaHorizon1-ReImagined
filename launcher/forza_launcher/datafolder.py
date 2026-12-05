@@ -275,19 +275,23 @@ def portable_reason() -> str:
 def portable_problem(root) -> str:
     """'' when the data folder of its own `root` can be used: it exists or its parent folder does (so a
     missing drive or an unplugged USB drive is not made again as an empty folder), and a file can be
-    written, read back and deleted in root/config. Else what is wrong. The folders the probe made are removed
-    again (only when empty), so a failed check leaves nothing behind, and an unused P stays empty."""
+    written, read back and deleted in root/config. Else what is wrong. When the check fails, the folders the
+    probe made are removed again (only when empty), so it leaves nothing behind. When it passes they stay: a
+    second launcher starting at the same moment may be about to write its carry-over lock into root/config,
+    and a P holding only an empty config folder is still taken as ours (paths._only_empty_config)."""
     root = Path(root)
     if not root.is_dir() and not root.parent.is_dir():
         return f"the folder that holds it, {root.parent}, does not exist"
     made = [p for p in (root / "config", root) if not os.path.lexists(p)]
     err = probe_writable(root / "config")
+    if not err:
+        return ""
     for p in made:
         try:
             os.rmdir(p)
         except OSError:
             pass
-    return f"it cannot be written ({err})" if err else ""
+    return f"it cannot be written ({err})"
 
 
 def own_folder_fix() -> str:
