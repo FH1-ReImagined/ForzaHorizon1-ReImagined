@@ -164,6 +164,39 @@ class UpdateUITests(unittest.TestCase):
             self.assertFalse(self.card.installing)
             self.assertFalse(self.win.setup.isEnabled())  # stays disabled while handing off
 
+    def test_linux_copy_with_its_data_inside_its_folder_is_unpacked_by_hand(self):
+        # portable.txt next to the launcher: an update in place would replace the folder that holds recompdata
+        from forza_launcher import paths, updater, linux_update
+        app = Path(self.temp.name) / "ForzaHorizon1-ReImagined"
+        dest = Path(self.temp.name) / self.asset.name
+        with patch("forza_launcher.ui.updates.sys.platform", "linux"), \
+                patch.object(paths, "FROZEN", True), \
+                patch.object(paths, "IN_FLATPAK", False), \
+                patch.object(paths, "app_dir", lambda: app), \
+                patch.object(paths, "portable_root", lambda: app / "recompdata"), \
+                patch.object(updater, "downloads_dir", lambda: app / "recompdata" / "config" / "updates"), \
+                patch.object(updater, "download", return_value=dest) as download, \
+                patch.object(linux_update, "install_archive") as install, \
+                patch.object(self.win, "close") as close:
+            self.assertFalse(self.card.automatic_install_supported())
+            self.card._checked(self.release)
+            self.assertEqual(self.card.action.text(), "Download update")
+            self.card.action.click()
+            self.wait_done()
+            folder = Path(download.call_args.args[1])
+            self.assertFalse(folder.resolve().is_relative_to(app.resolve()))   # never into the folder unpacked over
+            self.assertIn("recompdata folder there, with your data, stays", self.card.message.text())
+            self.assertIn(f"replace those in {app}", self.card.message.text())
+            self.assertIn(str(dest), self.card.message.text())
+            install.assert_not_called()
+            close.assert_not_called()
+        with patch("forza_launcher.ui.updates.sys.platform", "linux"), \
+                patch.object(paths, "FROZEN", True), \
+                patch.object(paths, "IN_FLATPAK", False), \
+                patch.object(paths, "app_dir", lambda: app), \
+                patch.object(paths, "portable_root", lambda: Path(self.temp.name) / "elsewhere"):
+            self.assertTrue(self.card.automatic_install_supported())   # --data outside: updates in place
+
     def test_flatpak_download_has_manual_instructions_without_host_execution(self):
         import shlex
         from forza_launcher import paths, updater

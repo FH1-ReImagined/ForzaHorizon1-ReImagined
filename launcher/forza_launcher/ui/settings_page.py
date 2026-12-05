@@ -1240,6 +1240,10 @@ class SettingsPage(QWidget):
                 b.clicked.connect(change)
                 h.addWidget(e)
                 h.addWidget(b)
+                if self.cfg.portable():   # a data folder of its own: set where this copy starts (Setup says how)
+                    b.hide()
+                    from .pages import portable_folder_text
+                    body.addWidget(label(portable_folder_text(self.cfg), "help"))
                 return w
             e.editingFinished.connect(lambda e=e: self._adv(key, e.text().strip()))
             h.addWidget(e)
