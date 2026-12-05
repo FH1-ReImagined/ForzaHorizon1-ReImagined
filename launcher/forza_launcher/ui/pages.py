@@ -96,6 +96,7 @@ class IntelDriverNotice(QFrame):
 # ================================================================== Play ==================
 
 class PlayPage(QWidget):
+    preset_requested = Signal()
     goto_setup = Signal()
     play_requested = Signal()
     play_vr_requested = Signal()
@@ -163,6 +164,9 @@ class PlayPage(QWidget):
         self.play.setCursor(Qt.PointingHandCursor)
         self.play.clicked.connect(self._clicked)
         row.addWidget(self.play)
+        self.preset = QPushButton("Play preset")
+        self.preset.clicked.connect(self.preset_requested.emit)
+        row.addWidget(self.preset, 0, Qt.AlignVCenter)
         self.play_vr = QPushButton("Play in VR")
         self.play_vr.setCursor(Qt.PointingHandCursor)
         self.play_vr.setToolTip("Experimental: starts the game in your VR headset.")

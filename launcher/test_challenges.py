@@ -94,7 +94,7 @@ class WhenTests(Base):
         self.assertEqual(challenges.state(self.cfg), "off")
 
     def test_online_features_off_turns_them_off(self):
-        online_features.answer(self.cfg, False)
+        online_features.turn_off(self.cfg)
         self.assertIs(self.cfg.settings["challenges"], False)
         self.cfg.online["mode"] = "public"   # online play turned back on: challenges stay off
         self.assertEqual(challenges.state(self.cfg), "off")
