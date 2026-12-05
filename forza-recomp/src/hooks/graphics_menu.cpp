@@ -3,6 +3,7 @@
 // The scene/model layouts below are validated for Title Update 4 only.
 #include "../platform/graphics_menu.h"
 #include "../platform/creator_replay.h"
+#include "../platform/creator_replay_pad.h"
 #include "../platform/fh1_pause_actions.h"
 #include "../platform/native_pause_scene.h"
 #include "../platform/online_photo.h"
@@ -657,9 +658,13 @@ extern "C" REX_FUNC(MenuBind) {
   active_menu = ctx.r3.u32;
   from_main_menu = false;
   AddOnlinePhoto(ctx, base, active_menu);
-  if (forza::replay::CameraEnabled()) forza::replay::MarkPauseMenu();
+  const bool pause_screen = forza::fh1_pause_actions::IsPauseScreen(base, active_menu);
+  if (pause_screen && forza::replay::CameraEnabled()) {
+    forza::replay::MarkPauseMenu();
+    forza::replay::ReplayController().BindPauseMenu(active_menu);
+  }
   if(forza::native_pause_scene::Owns(active_menu))return;
-  AddInstantReplay(ctx, base, active_menu);
+  if (pause_screen) AddInstantReplay(ctx, base, active_menu);
   Native ui(ctx, base);
   if (ui) {
     const bool tuning = forza::car_tuning_menu::Available(ctx, base, active_menu);

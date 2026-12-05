@@ -3,21 +3,32 @@
 #include "../platform/native_pause_scene.h"
 #include "../platform/guest_addr.h"
 
-#if FORZA_TU4 && defined(FORZA_NATIVE_PAUSE)
+#if FORZA_TU4 && (defined(_WIN32) || defined(FORZA_NATIVE_PAUSE))
+#include "../platform/creator_replay_pad.h"
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
-extern "C" REX_FUNC(__imp__sub_827DADC8);
 extern "C" REX_FUNC(__imp__sub_827D6248);
+
+extern "C" REX_FUNC(sub_827D6248) {
+  const uint32_t screen = ctx.r3.u32;
+#ifdef FORZA_NATIVE_PAUSE
+  forza::native_pause_scene::Destroy(ctx, base, screen);
+#endif
+  __imp__sub_827D6248(ctx, base);
+#ifdef _WIN32
+  forza::replay::ReplayController().UnbindPauseMenu(screen);
+#endif
+}
+#endif
+
+#if FORZA_TU4 && defined(FORZA_NATIVE_PAUSE)
+extern "C" REX_FUNC(__imp__sub_827DADC8);
 extern "C" REX_FUNC(__imp__sub_827DDC50);
 extern "C" REX_FUNC(__imp__sub_82790EF8);
 
 extern "C" REX_FUNC(sub_827DADC8) {
   if (!forza::native_pause_scene::Input(ctx, base))
     __imp__sub_827DADC8(ctx, base);
-}
-extern "C" REX_FUNC(sub_827D6248) {
-  forza::native_pause_scene::Destroy(ctx, base, ctx.r3.u32);
-  __imp__sub_827D6248(ctx, base);
 }
 extern "C" REX_FUNC(sub_827DDC50) {
   const auto screen=ctx.r3.u32;

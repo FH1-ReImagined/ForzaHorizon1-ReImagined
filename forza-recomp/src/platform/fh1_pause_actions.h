@@ -65,6 +65,10 @@ struct ObserveGuard {
 };
 } // namespace detail
 
+inline bool IsPauseScreen(uint8_t* base, uint32_t screen) {
+  return detail::IsPause(base, screen);
+}
+
 // Only the scoped native dispatch observes this result. The original guard
 // still runs once and retains all content/license prompts and side effects.
 inline void ObserveClubGuard(uint8_t* base, uint32_t screen, bool accepted) {

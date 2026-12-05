@@ -56,9 +56,11 @@ extern "C" REX_FUNC(sub_823E40D8) {
         forza::pause_car_access::Allowed(known, presence, region, forza::NetworkOn(),
                                         forza::LiveCurrentSession().has_value());
     const bool roaming = eligible && !state[0x0C] && forward_time;
+    auto& controller = forza::replay::ReplayController();
+    if (had_replay_world && !eligible) controller.Capture(false);
+    controller.SetWorldPaused(eligible && !roaming);
     forza::replay::SetReplayWorld(eligible ? world : 0, eligible && !roaming);
     if (had_replay_world && !eligible) {
-      forza::replay::ReplayController().Capture(false);
       forza::ReplayHud(false, false, 0, 0, -1);
     }
     had_replay_world = eligible;

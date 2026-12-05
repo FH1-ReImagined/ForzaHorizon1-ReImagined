@@ -378,6 +378,12 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
     previous = {};
     return false;
   }
+  auto& controller = forza::replay::ReplayController();
+  if (controller.Suspended()) {
+    previous = {};
+    if (advance && replaying) forza::ReplayHud(false, false, 0, 0, -1);
+    return false;
+  }
   if (advance) {
     DWORD pid = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &pid);
@@ -397,7 +403,6 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
     previous = now;
     if (owner != director) active = false;
     owner = director;
-    auto& controller = forza::replay::ReplayController();
     const auto pad = replaying ? controller.Poll() : forza::replay::CameraPad{};
     const bool down = key(VK_DIVIDE);
     const bool replay_key = key(VK_F6), pause_key = key(VK_MULTIPLY);
@@ -425,7 +430,7 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
     pause_down = pause_key;
     if (replaying != replay.active || (!replay.active && down && !was_down)) {
       active = replaying != replay.active ? replay.active : !active;
-      REXLOG_INFO("Promo camera: {}", active ? "detached" : "following");
+      REXLOG_INFO("Creator Camera: {}", active ? "detached" : "following");
       if (active) {
         for (int i = 0; i < 16; ++i) saved[i] = LoadFloat(base, director + kViewMatrix + 4 * i);
       }

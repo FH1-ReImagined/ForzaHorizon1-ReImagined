@@ -15,13 +15,33 @@ struct CameraPad {
 class ReplayPad {
  public:
   void Capture(bool on) {
-    if (active_.load() == on) return;
+    if (capture_.load() == on) return;
     std::lock_guard lock(mutex_);
-    if (active_.load() == on) return;
-    first_ = true;
-    current_ = {};
-    active_ = on;
+    capture_ = on;
+    UpdateRoute();
   }
+
+  void SetWorldPaused(bool paused) {
+    std::lock_guard lock(mutex_);
+    world_paused_ = paused;
+    UpdateRoute();
+  }
+
+  void BindPauseMenu(uint32_t screen) {
+    std::lock_guard lock(mutex_);
+    pause_menu_ = screen;
+    UpdateRoute();
+  }
+
+  void UnbindPauseMenu(uint32_t screen) {
+    if (pause_menu_.load() != screen) return;
+    std::lock_guard lock(mutex_);
+    if (pause_menu_.load() != screen) return;
+    pause_menu_ = 0;
+    UpdateRoute();
+  }
+
+  bool Suspended() const { return suspended_.load(); }
 
   // Driving triggers remain the driver's. Consume the camera sticks and replay
   // buttons before FH1 sees them. A held dismiss button must not leak on exit.
@@ -54,9 +74,25 @@ class ReplayPad {
     return result;
   }
  private:
+  void UpdateRoute() {
+    const bool suspended = world_paused_ || pause_menu_.load() != 0;
+    const bool active = capture_.load() && !suspended;
+    suspended_ = suspended;
+    // Pause needs the full pad, even when a replay command was held at bind.
+    if (suspended) held_ = 0;
+    if (active == active_.load()) return;
+    first_ = true;
+    current_ = {};
+    active_ = active;
+  }
+
   std::mutex mutex_;
+  std::atomic<bool> capture_{false};
+  std::atomic<bool> suspended_{false};
   std::atomic<bool> active_{false};
   std::atomic<uint16_t> held_{0};
+  bool world_paused_ = false;
+  std::atomic<uint32_t> pause_menu_{0};
   bool first_ = true;
   CameraPad current_;
 };
