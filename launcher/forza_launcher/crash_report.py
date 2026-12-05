@@ -16,7 +16,7 @@ SETTING_KEYS = (
     "internal_display_resolution", "draw_resolution_scale_x", "draw_resolution_scale_y",
     "present_effect", "swap_post_effect", "native_2x_msaa", "scene_msaa", "scene_resolution",
     "fh1_native_scene_width", "fh1_native_scene_height", "anisotropic_override",
-    "world_shadow_detail", "world_texture_detail", "world_car_detail", "livery_bake_scale",
+    "world_shadow_detail", "world_texture_detail", "world_car_detail", "world_lighting", "livery_bake_scale",
     "world_shadow_filter",
     "world_ambient_occlusion",
     "motion_blur",

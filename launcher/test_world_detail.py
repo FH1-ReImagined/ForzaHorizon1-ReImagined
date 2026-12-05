@@ -92,6 +92,21 @@ class WorldDetailTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertEqual(schema.coerce(s, bad), "console")
 
+    def test_lighting_defaults_to_the_console_and_applies_live(self):
+        s = self.setting("world_lighting")
+        self.assertEqual((s.label, s.group, s.section), ("Lighting", "Display", "World detail"))
+        self.assertEqual(s.default, "console")
+        self.assertEqual([v for v, _ in s.choices], ["console", "realistic"])
+        self.assertFalse(s.restart)  # the hook reads it every frame (in-game Graphics screen)
+        self.assertIn("world_lighting", crash_report.SETTING_KEYS)
+        self.assertNotIn("world_lighting", config.render_toml(self.cfg))
+        self.cfg.settings.update(world_lighting="realistic")
+        values = config.parse_toml(config.render_toml(self.cfg))
+        self.assertEqual(values["world_lighting"], "realistic")
+        for bad in ("Realistic", "on", 1, True):
+            with self.subTest(bad=bad):
+                self.assertEqual(schema.coerce(s, bad), "console")
+
     def test_paint_job_detail_defaults_to_the_console_and_offers_2x(self):
         s = self.setting("livery_bake_scale")
         self.assertEqual((s.label, s.group, s.section), ("Paint job detail", "Display", "World detail"))
@@ -110,8 +125,8 @@ class WorldDetailTests(unittest.TestCase):
     def test_the_section_is_one_card_after_picture(self):
         sections = [s.section for s in schema.S if s.group == "Display"]
         start = sections.index("World detail")
-        self.assertEqual(sections[start:start + 6], ["World detail"] * 6)
-        self.assertNotIn("World detail", sections[start + 6:])
+        self.assertEqual(sections[start:start + 7], ["World detail"] * 7)
+        self.assertNotIn("World detail", sections[start + 7:])
         self.assertNotIn("Picture", sections[start:])
 
 
