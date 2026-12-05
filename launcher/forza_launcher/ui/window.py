@@ -663,7 +663,54 @@ class MainWindow(QMainWindow):
                     pass
         self.start_game(True)
 
+    def carry_failure_choice(self, root, reason) -> str:
+        """Asks what to do about saves that were not copied into the data folder of its own: 'retry',
+        'new' (start a new career there) or 'quit'."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Your saves were not copied")
+        box.setText(f"Your saves were not copied into this copy's data folder {root}: {reason}.")
+        box.setInformativeText("If the game starts now, it starts a new career in that folder. Your saves are "
+                               "still in their old folder, unchanged.")
+        retry = box.addButton("Retry the copy", QMessageBox.AcceptRole)
+        new = box.addButton("Start a new career here", QMessageBox.DestructiveRole)
+        box.addButton("Quit", QMessageBox.RejectRole)
+        box.exec()
+        return "retry" if box.clickedButton() is retry else "new" if box.clickedButton() is new else "quit"
+
+    def carry_failure_cleared(self) -> bool:
+        """True when Play may start: no copy of the saves failed into the data folder of its own, or the
+        player retried it with success or chose a new career there. Quit closes the launcher."""
+        from .. import datafolder
+        if not self.cfg.portable():
+            return True
+        root = self.cfg.data_home()
+        reason = datafolder.carry_failure(root)
+        if not reason:
+            return True
+        choice = self.carry_failure_choice(root, reason)
+        if choice == "new":
+            datafolder.carry_new_career(root)
+            return True
+        if choice == "retry":
+            try:
+                text = carry_over(QApplication.instance())
+            except datafolder.CarryBusy as busy:
+                self.play.show_message(str(busy), True)
+                return False
+            reason = datafolder.carry_failure(root)
+            if reason:
+                self.play.show_message(f"Your saves were still not copied: {reason}. Details: {paths.launcher_log()}",
+                                       True, keep=True)
+                return False
+            if text:
+                self.play.show_message(text)
+            return True
+        QTimer.singleShot(0, self.close)
+        return False
+
     def start_game(self, vr=None, stale_ok=False):
+        if not self.carry_failure_cleared():
+            return
         if self.radio.busy():
             self.play.show_message("Wait for the radio build to finish before starting the game.", True)
             return
@@ -955,6 +1002,77 @@ class MainWindow(QMainWindow):
             dialog.deleteLater()
 
 
+def carry_over(app) -> str:
+    """With a data folder of its own (paths.portable_root) that has not had it yet: the one-time copy of the
+    saves, settings, Title Update 4, DLC and extracted game from the usual folders
+    (datafolder.carry_to_portable), with a small window while it runs. Returns the line for the Play page
+    ('' when nothing was copied). Raises datafolder.CarryBusy when another launcher is copying into the same
+    folder; anything else that fails is logged, and a copy of the saves that failed is kept in the state
+    (datafolder.carry_failure: Play asks first) and tried again at the next start."""
+    from .. import datafolder
+    root = paths.portable_root()
+    if root is None or not datafolder.carry_due(root):
+        return ""
+    from PySide6.QtWidgets import QProgressDialog
+    state = {"text": "", "result": None, "busy": None}
+
+    def work():
+        try:
+            from .. import installer
+            check = installer.check_game_folder
+        except Exception as exc:     # the game files cannot be checked: they are not carried
+            paths.log_error("data folder: the game files cannot be checked", exc)
+            check = lambda folder: (False, "the game files cannot be checked")   # noqa: E731
+        try:
+            state["result"] = datafolder.carry_to_portable(
+                root, log=lambda text: paths.log_error("data folder: " + text),
+                progress=lambda text: state.__setitem__("text", text), check_game=check)
+        except datafolder.CarryBusy as exc:
+            state["busy"] = exc
+        except Exception as exc:
+            paths.log_error("data folder: the carry-over stopped", exc)
+
+    box = QProgressDialog(f"Bringing your saves and settings into {root}…", "", 0, 0)
+    box.setWindowTitle(APP_NAME)
+    box.setCancelButton(None)
+    box.setMinimumDuration(0)
+    thread = threading.Thread(target=work, name="carry-over", daemon=True)
+    thread.start()
+    box.show()
+    shown = ""
+    while thread.is_alive():
+        app.processEvents()
+        if state["text"] != shown:
+            shown = state["text"]
+            box.setLabelText(f"{shown} into {root}…")
+        thread.join(0.05)
+    box.close()
+    box.deleteLater()
+    if state["busy"] is not None:
+        raise state["busy"]
+    result = state["result"]
+    if result is None:
+        return ""
+    text = result.message(root)
+    if result.problems:
+        text = f"{text} Not copied: {'; '.join(result.problems)}. Details: {paths.launcher_log()}".strip()
+    if result.failed:
+        text += " Play asks what to do before the game starts a new career in this folder."
+    return text
+
+
+def data_folder_unusable(root) -> str:
+    """'' when the data folder of its own `root` can be used; else the message that names it and what chose
+    it (the launcher then closes instead of starting as a new copy with default settings)."""
+    from .. import datafolder
+    why = datafolder.portable_problem(root)
+    if not why:
+        return ""
+    return (f"This copy of the launcher keeps its settings and saves in {root} ({datafolder.portable_reason()}), "
+            f"but {why}. Is its drive connected? Connect it, or make the folder writable, then start the launcher "
+            "again. The launcher closes now, so that it does not start as a new copy with default settings.")
+
+
 def run(argv):
     cleanenv.restore_process_environment()   # programs Qt starts (xdg-open) must not inherit _internal
     from PySide6.QtCore import Qt as _Qt
@@ -982,7 +1100,23 @@ def run(argv):
             pass
     sys.excepthook = report
     threading.excepthook = lambda a: report(a.exc_type, a.exc_value, a.exc_traceback)
+    root = paths.portable_root()
+    if root is not None:
+        unusable = data_folder_unusable(root)
+        if unusable:
+            # Not logged: the log is P/config/launcher.log, and writing it would make P again, so the next
+            # start would pass this check and set up a new copy with default settings. The message says it all.
+            QMessageBox.critical(None, APP_NAME, unusable)
+            return 1
+    from .. import datafolder
+    try:
+        carried = carry_over(app)
+    except datafolder.CarryBusy as busy:
+        QMessageBox.information(None, APP_NAME, str(busy))
+        return 1
     cfg = Config()
+    if carried:
+        cfg.notices.append(carried)
     # Qt file dialogs participate in controller navigation. In Flatpak they also keep
     # the real paths needed for a Games on Demand package and its adjacent .data folder.
     # The system's open only where the player asked for them (Settings > Advanced, #884).

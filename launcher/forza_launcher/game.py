@@ -562,6 +562,12 @@ def native_tuning_warning(cfg: Config, install: GameInstall) -> str:
             "send the build log's 'Native car tuning unavailable' error. Normal play is available.")
 
 
+def _portable(cfg) -> bool:
+    """`cfg` belongs to a data folder of its own (Config.portable; a stand-in without it does not)."""
+    fn = getattr(cfg, "portable", None)
+    return bool(fn()) if callable(fn) else False
+
+
 def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver, vr=False) -> LaunchPlan:
     from . import ingame
     if cfg.gamertag_cleaned:
@@ -583,9 +589,11 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
 
     # The profile: your own, or a copy of your Xenia Canary save (play.sh --xenia).
     log_file = home / "forza.log"
-    if write and paths.IS_WINDOWS:
+    portable = _portable(cfg)
+    if write and paths.IS_WINDOWS and not portable:
         # DLC an older launcher (or the game, started without --user_data_root) installed in
-        # Documents\forza while the launcher's folder has none (issues #65, #70).
+        # Documents\forza while the launcher's folder has none (issues #65, #70). A data folder of its
+        # own had its one-time carry-over instead (datafolder.carry_to_portable).
         from . import datafolder
         if not datafolder.dlc_packages(home):
             try:
@@ -604,11 +612,12 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
             root = home / f"xenia-{xuid}"
         args += [f"--user_data_root={root}", f"--cache_root={home / 'cache'}",
                  f"--profile_xuid={xuid}"]
-    elif cfg.advanced.get("data_root", "").strip() or paths.IS_WINDOWS:
+    elif cfg.advanced.get("data_root", "").strip() or portable or paths.IS_WINDOWS:
         # Windows: the game's own default is Documents\forza, not the launcher's folder
         # (%LOCALAPPDATA%\ForzaReImagined): name it, or saves, DLC and the shader cache go there.
+        # A folder the player chose, and a data folder of its own, are named on Linux too.
         root = home
-        if write and paths.IS_WINDOWS:
+        if write and paths.IS_WINDOWS and not portable:
             from . import datafolder
             old = datafolder.game_default_data_home()
             try:

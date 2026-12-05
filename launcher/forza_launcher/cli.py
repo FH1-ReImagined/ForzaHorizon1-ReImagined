@@ -11,6 +11,9 @@
   forza-launcher --version
   forza-launcher --vulkan-devices FILE   write this PC's Vulkan devices to FILE (the launcher runs it, #672)
   forza-launcher --web-view-probe   check that the website account window can start (the launcher runs it, #852)
+
+  --data DIR (with the window, --dry-run, --extract and --build): keep everything of this copy in DIR
+  (settings, saves, DLC, game files, tools, the build) instead of the usual folders (paths.portable_root).
 """
 import runpy
 import sys
@@ -193,6 +196,15 @@ def main(argv=None):
     if argv[:1] == ["--run-script"]:
         run_live_server(argv[1:])  # the same runner: a script with its folder on sys.path
         return 0
+    from . import paths
+    try:
+        argv, data = paths.split_data_arg(argv)
+    except ValueError as e:
+        utf8_stdio()   # the folder named may hold letters outside the Windows code page
+        print(f"forza-launcher: {e}", file=sys.stderr)
+        return 2
+    if data is not None:
+        paths.set_data_arg(data)
     if argv[:1] == ["--vulkan-devices"]:
         from . import vulkan_probe
         return vulkan_probe.main(argv[1:])

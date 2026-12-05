@@ -177,6 +177,8 @@ This is the way to install. The launcher builds the game on your machine from yo
 
 Details: [`docs/launcher.md`](docs/launcher.md).
 
+To keep a copy's settings, saves and game files all in one folder next to the launcher (on a USB drive, for example), put an empty `portable.txt` next to `forza-launcher`: they go into a `recompdata` folder there, and the first start copies your saves and settings from the usual folders ([details](docs/launcher.md#one-data-folder-portable-mode-786)).
+
 To verify a download when its release includes `SHA256SUMS`, download that file from the
 same release. On Windows, run `certutil -hashfile .\YourDownloadedSetup.exe SHA256` or, in
 PowerShell, `Get-FileHash .\YourDownloadedSetup.exe -Algorithm SHA256`, and compare the hash with
