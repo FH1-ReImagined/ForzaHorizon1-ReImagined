@@ -1,5 +1,87 @@
 # FH1 telemetry and adaptive triggers
 
+## External Data Out
+
+Settings > Controls > Telemetry adds opt-in UDP output, destination numeric IPv4,
+port (default 5300), rate (1–60 Hz, default 60), and format. Choose the matching
+Horizon 4/5/6 profile for 324-byte packets or FM7 Dash for 311-byte packets in
+the receiving app. Output works without either haptics option. An older game
+build is rejected with a rebuild message when this is enabled. Settings stay in
+launcher.json and become child-process environment, not unknown forza.toml cvars.
+
+The complete encoder follows the [published FH6 layout](https://support.forza.net/hc/en-us/articles/51744149102611-Forza-Horizon-6-Data-Out-Documentation).
+Horizon adds CarGroup, SmashableVelDiff and SmashableMass at offsets 232–243;
+position begins at 244. FM7 Dash starts position at 232. No raw C++ struct is
+sent. Floats and integers are explicitly little-endian, inputs are converted to
+bytes, and neutral is 11/reverse 0. No game assets are transmitted.
+
+Native sampling publishes one bounded latest sample with try-lock, while a
+separate worker owns socket setup and nonblocking UDP sends. There is no DNS,
+network I/O, unbounded queue or receiver acknowledgement on a guest thread.
+After 150 ms without a sample, the worker sends race-off/zero packets; closing
+the game stops the worker and sends a final release. Pause/rewind/menu state
+comes from the existing world-state gate, independently of controller rumble.
+Output is off by default and scoped to this process. Advanced direct launches
+can set FORZA_DATA_OUT_ENABLE=1, FORZA_DATA_OUT_IP, FORZA_DATA_OUT_PORT,
+FORZA_DATA_OUT_RATE and FORZA_DATA_OUT_FORMAT (horizon or fm7).
+
+**Available fields**
+
+- Actual engine current/idle/maximum RPM, speed, gear and processed gas/brake/
+  steer/clutch/handbrake.
+- All four contact-filtered normalized longitudinal slips, normalized slip
+  angles, wheel rotation speeds, and suspension displacement from spring rest.
+- Tire temperature in Fahrenheit, averaged over the same three zones per tire
+  that the disc and TU4 HUDs read.
+- Position and heading; velocity and acceleration derived from position and
+  monotonic time, using the horizontal heading, with reset on car changes,
+  teleports and gaps. Pitch is from the forward vector; roll is not traced.
+
+The encoder supports every standard field, but fields without a qualified FH1
+source remain zero: angular velocity, roll, normalized suspension limits,
+per-tire rumble-strip/puddle flags and per-tire surface rumble,
+car ordinal/class/PI/drivetrain/cylinders/group, smashable details, power/torque/
+boost/fuel/distance, lap/race statistics and driving-line/AI-braking indicators.
+These are unavailable values, not measured zeros. Suspension limits are not
+estimated from a rolling observed minimum/maximum.
+
+Windows validation covers the encoder's field offsets, units, input conversion,
+neutral/reverse and inactive packets; native compilation for both builds; and
+actual sampler-to-UDP probes for both formats with haptics disabled. The probes
+check real decoded synthetic RPM/slips/inputs, inactive/stale packets, output
+length and disabled silence. The encoder and sender compile on Fedora too.
+
+### Tire-temperature source and wire units
+
+The disc HUD's `CTireTemperatures` view calls ICarDynamics slots `0x2c0`, `0x2c4`
+and `0x2cc` for three zones per wheel. Each getter adds the shared wheel baseline
+at +64 to its zone delta at +52, +56 or +60. The per-tire HUD view averages those
+three values. Both disc and TU4 getters were independently checked; wheel strides
+remain 1024 and 1040 respectively. The reader uses checked big-endian reads and
+known dynamics vtables, without guest calls or writes.
+
+The HUD formatter uses temperature type 24. Its conversion table includes an
+identity unit and a conversion `(value - 32) * 5/9`, with inverse `value * 9/5 + 32`;
+the raw values are therefore Fahrenheit. The official FH6 field list does not
+specify a temperature unit. The independent receiver implementations
+[forza-telemetry](https://github.com/0x20F/forza-telemetry/tree/1acdbcae666463952c8aea5718eb9b2423aef5d3)
+and [Forza-6-telemetry's packet decoder](https://github.com/ClickClickMedia/Forza-6-telemetry/blob/523e8ba188d0f7c0a5540139174db286198e851c/app/packet.py)
+document Fahrenheit on the wire and convert to Celsius for display. This producer
+keeps Fahrenheit in both Horizon and FM7 packets; it does not convert twice.
+
+Thermals have separate optional validity. An unreadable, non-finite or malformed
+thermal sample is unavailable and serializes as four zero placeholders, per the
+existing unavailable-field contract. It never turns valid core physics or haptics
+off. The packet format has no separate validity bit for these four fields; those
+placeholders must not be treated as measured zero temperatures. Native fixtures
+use distinct zones and wheels and decode both packet formats independently.
+On Apple Silicon, the sampler and sender were linked into existing disc and TU4
+host builds and exercised with private copies of a career. The independent
+Forza-6-telemetry decoder read four live temperatures in disc free roam. Its
+UDP server also accepted TU4 packets and delivered all four temperatures to
+its dashboard WebSocket with synthetic input disabled. Physical motion rigs
+have not been tested.
+
 ## Physics-driven Xbox triggers
 
 Updated launchers request `FORZA_TELEMETRY_PHYSICS=1`. Updated games then send
@@ -184,14 +266,13 @@ Controls UI. `launcher/packaging/smoke_gui.py PATH/forza-launcher.exe` checks th
 frozen backend import, artwork, page rendering and settings persistence without
 opening a HID device.
 
-`forza-recomp/tests/telemetry_probe.cpp` is a Windows-only native producer probe.
-Build it with `src/platform/telemetry.cpp`, C++23, the SDK include paths and
-`rexruntime.lib` / `ws2_32.lib`, using the same `FORZA_TITLE_UPDATE` definition
-for both sources. Put the SDK runtime DLLs beside the probe. Run
-`python tools/test_telemetry_bridge.py PATH/telemetry_probe.exe` for each build.
-It creates sparse synthetic guest memory and verifies the actual native UDP
-wire format, raw input mapping, derivatives, teleport invalidation, remote-car
-exclusion and unreadable pointers, without game data or a controller.
+`forza-recomp/tests/telemetry_probe.cpp` exercises the native producer with synthetic
+guest memory. Build it once per title with `-DFORZA_TITLE_UPDATE=4` for TU4 or without it for disc,
+`-DSPDLOG_FMT_EXTERNAL=1`, the game's `src` and SDK include directories,
+`platform/telemetry.cpp`, `platform/data_out.cpp` and rexruntime. On Windows also link ws2_32.
+Run `python tools/test_physics_bridge.py PATH/telemetry_probe` for FH1T v2–v4 and
+`python tools/test_data_out_bridge.py PATH/telemetry_probe` for Horizon/FM7 Data Out and
+coexistence with FH1T v1.
 
 Local Windows validation: native touched sources compiled for base and TU4;
 both native probes passed; TU4 hook linked against existing local generated
