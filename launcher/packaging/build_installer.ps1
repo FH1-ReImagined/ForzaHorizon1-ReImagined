@@ -43,16 +43,22 @@ $defines = @("/DAppVersion=$Version", "/DVersionNumeric=$numeric", "/DStage=$sta
 if ($Redist) {
     $redistPath = (Resolve-Path -LiteralPath $Redist).Path
     $defines += "/DRedist=$redistPath"
-    # The bundled runtime's version (pins.py VC_REDIST_VERSION), which Setup installs over an older one (#1028).
-    # It must be the file's own version: a pin updated without it would leave an old runtime in place.
-    $pinned = (python -c "import sys; sys.path.insert(0, sys.argv[1]); from forza_launcher import pins; print(pins.VC_REDIST_VERSION)" (Split-Path -Parent $here) | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0 -or $pinned -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "Could not read VC_REDIST_VERSION from pins.py ($pinned)" }
+    # Setup installs the bundled runtime when the PC's is older than the game's floor (#1028): the one number the
+    # launcher uses too, pins.py VC_RUNTIME_FLOOR. The bundled file must be the pinned version and not below it.
+    $pin = (python -c "import sys; sys.path.insert(0, sys.argv[1]); from forza_launcher import pins; print(pins.VC_REDIST_VERSION, '%d.%d' % pins.VC_RUNTIME_FLOOR)" (Split-Path -Parent $here) | Out-String).Trim()
+    $pinned, $floor = $pin -split ' '
+    if ($LASTEXITCODE -ne 0 -or $pinned -notmatch '^\d+\.\d+\.\d+\.\d+$' -or $floor -notmatch '^\d+\.\d+$') {
+        throw "Could not read VC_REDIST_VERSION and VC_RUNTIME_FLOOR from pins.py ($pin)"
+    }
     $fileVersion = "$((Get-Item -LiteralPath $redistPath).VersionInfo.FileVersion)".Trim()
     if (-not $fileVersion -or [version]$fileVersion -ne [version]$pinned) {
         throw "$Redist has version '$fileVersion', but pins.py VC_REDIST_VERSION says ${pinned}; update the pin"
     }
-    $parts = $pinned.Split('.')
-    $defines += @("/DRedistMajor=$($parts[0])", "/DRedistMinor=$($parts[1])", "/DRedistBld=$($parts[2])")
+    if ([version]$fileVersion -lt [version]$floor) {
+        throw "$Redist is version $fileVersion, below the game's runtime floor $floor (pins.py VC_RUNTIME_FLOOR)"
+    }
+    $floorParts = $floor.Split('.')
+    $defines += @("/DRuntimeFloorMajor=$($floorParts[0])", "/DRuntimeFloorMinor=$($floorParts[1])")
 }
 $uninstallerDir = $null
 if ($SignedUninstallerDir) {

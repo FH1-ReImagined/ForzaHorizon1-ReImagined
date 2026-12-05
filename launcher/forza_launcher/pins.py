@@ -5,6 +5,8 @@ MIN_SYSTEM_CLANG = 21   # the project is tested with 23; older than 21 lacks C++
 CMAKE_VERSION = "4.4.4"
 NINJA_VERSION = "1.13.2"
 XWIN_VERSION = "0.10.0"
+# Oldest VC++ runtime the game runs on: it is built with MSVC's STL 14.40+, whose constexpr std::mutex crashes on older.
+VC_RUNTIME_FLOOR = (14, 40)
 SDK_TAG = "nightly-20261002-bd833a2a"
 SDK_VERSION = "0.10.0.24"
 _GH = "https://github.com"
@@ -90,8 +92,8 @@ DOWNLOADS = {
         "e0ad05580abfeb25f8d8fb55aaf7bedf552c375b5b4d9bd3c8d59764d2cc333a", "zip"),
 }
 
-# The version of the "vc-redist-x64" file above. Setup installs it also over an older installed runtime (#1028);
-# build_installer.ps1 passes it to installer.iss and checks it against the file's own version.
+# The version of the "vc-redist-x64" file above; build_installer.ps1 checks it against the file's own version and
+# that it is not below VC_RUNTIME_FLOOR, the version Setup updates an older installed runtime to reach (#1028).
 VC_REDIST_VERSION = "14.44.35211.0"
 
 # Rough download sizes in MB, for the confirmation text.

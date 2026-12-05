@@ -1288,9 +1288,9 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   `ForzaHorizon1-ReImagined-linux-x86_64.tar.gz` with `install.sh`, `.desktop`, icon) and
   `launcher-windows` (PyInstaller, Inno Setup `launcher/packaging/installer.iss`: per-user
   install with Start menu and optional desktop shortcut, bundled VC++ 2015-2022 x64
-  redistributable installed when missing or older than the bundled one (#1028: the game needs 14.40 or newer;
-  `pins.VC_REDIST_VERSION`, which `build_installer.ps1` checks against the file and passes to the script), after a
-  page that says so), `flatpak` (flatpak-builder in the Flathub image, see
+  redistributable installed when missing or older than 14.40, the game's floor (#1028; `pins.VC_RUNTIME_FLOOR`,
+  the launcher's own floor too, which `build_installer.ps1` passes to the script; it also checks that the bundled
+  file is `pins.VC_REDIST_VERSION` and not below the floor), after a page that says so), `flatpak` (flatpak-builder in the Flathub image, see
   "Flatpak" below) and `publish` (tags only) creating the release and uploading all three.
   Before upload, `launcher/packaging/release_checksums.py` hashes the final asset bytes
   and writes `SHA256SUMS`, uploaded alongside them (#354). The manifest uses sorted,

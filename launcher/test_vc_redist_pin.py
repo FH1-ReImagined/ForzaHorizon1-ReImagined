@@ -25,20 +25,22 @@ def iss_function(name):
     return text[start:text.index("\nend;", start)]
 
 
-def needs_vcredist(values, bundled):
+def needs_vcredist(values, floor):
     """installer.iss NeedsVCRedist run in Python: its control flow written out here, its version comparison
-    taken from the .iss itself (Pascal turned into Python), with the bundled version as build_installer.ps1
-    passes it (0.0.0 without a bundled file)."""
+    taken from the .iss itself (Pascal turned into Python), with the floor as build_installer.ps1 passes it
+    (0.0 without a bundled file)."""
     body = iss_function("NeedsVCRedist")
-    compare = re.search(r"Result := (\(Major < \{#RedistMajor\}\).*?);", body, re.S).group(1)
-    for name, value in zip(("RedistMajor", "RedistMinor", "RedistBld"), bundled):
+    compare = re.search(r"Result := (\(Major < \{#RuntimeFloorMajor\}\).*?);", body, re.S).group(1)
+    for name, value in zip(("RuntimeFloorMajor", "RuntimeFloorMinor"), floor):
         compare = compare.replace("{#%s}" % name, str(value))
     compare = " ".join(compare.split()).replace("<>", "!=").replace(" = ", " == ")
+    self_check = set(re.findall(r"[A-Za-z_]\w*", compare)) - {"and", "or", "not", "Major", "Minor"}
+    assert not self_check, self_check
     result = True
     if "Installed" in values:
         result = values["Installed"] != 1
-    if not result and all(k in values for k in ("Major", "Minor", "Bld")):
-        result = eval(compare, {"__builtins__": {}}, {k: values[k] for k in ("Major", "Minor", "Bld")})
+    if not result and all(k in values for k in ("Major", "Minor")):
+        result = eval(compare, {"__builtins__": {}}, {k: values[k] for k in ("Major", "Minor")})
     return result
 
 
@@ -64,46 +66,60 @@ class VcRedistPinTests(unittest.TestCase):
         source = (HERE / "forza_launcher" / "pins.py").read_text(encoding="utf-8")
         self.assertIn(f"x64 redistributable {pins.VC_REDIST_VERSION} that the Windows installer", source)
 
-    def test_setup_installs_over_an_older_runtime_and_keeps_a_current_one(self):
-        """#1028: the game needs 14.40 or newer; Setup used to keep any installed runtime."""
-        bundled = tuple(int(x) for x in pins.VC_REDIST_VERSION.split(".")[:3])
+    def test_the_pinned_version_is_not_below_the_floor(self):
+        self.assertEqual(pins.VC_RUNTIME_FLOOR, (14, 40))
+        bundled = tuple(int(x) for x in pins.VC_REDIST_VERSION.split("."))
+        self.assertGreaterEqual(bundled[:2], pins.VC_RUNTIME_FLOOR)
+
+    def test_setup_updates_only_a_runtime_below_the_floor(self):
+        """#1028: the game needs 14.40 or newer. Setup used to keep any installed runtime; it must not ask a PC that
+        already has 14.40 or newer either (an administrator prompt at every launcher update)."""
+        floor = pins.VC_RUNTIME_FLOOR
         key = {"Installed": 1}
         cases = [
             ({}, True),                                                     # no key: install, as before
             ({"Installed": 0}, True),
             (key, False),                                                   # no version recorded: as before
-            ({**key, "Major": 14, "Minor": 38, "Bld": 33135}, True),        # older: install over it
-            ({**key, "Major": 14, "Minor": 44, "Bld": bundled[2] - 1}, True),
-            ({**key, "Major": 14, "Minor": 44, "Bld": bundled[2]}, False),  # the bundled one: nothing
-            ({**key, "Major": 14, "Minor": 50, "Bld": 1}, False),           # newer: nothing (it never downgrades)
-            ({**key, "Major": 15, "Minor": 0, "Bld": 0}, False),
-            ({**key, "Major": 14, "Minor": 38}, False),                     # no Bld: as before
+            ({**key, "Major": 14}, False),                                  # no Minor: as before
+            ({**key, "Major": 14, "Minor": 38, "Bld": 33135}, True),        # older: update it
+            ({**key, "Major": 14, "Minor": 39, "Bld": 33523}, True),
+            ({**key, "Major": 14, "Minor": 40, "Bld": 33810}, False),       # the floor: nothing
+            ({**key, "Major": 14, "Minor": 42, "Bld": 34433}, False),
+            ({**key, "Major": 14, "Minor": 44, "Bld": 1}, False),           # older than the bundled build: nothing
+            ({**key, "Major": 14, "Minor": 50, "Bld": 35719}, False),
+            ({**key, "Major": 14, "Minor": 52, "Bld": 37029}, False),
+            ({**key, "Major": 13, "Minor": 99, "Bld": 0}, True),
         ]
-        self.assertEqual(bundled[:2], (14, 44))
         for values, expected in cases:
-            self.assertEqual(needs_vcredist(values, bundled), expected, values)
+            self.assertEqual(needs_vcredist(values, floor), expected, values)
         # Built without a bundled redistributable the defines stay 0: only Installed = 1 counts.
-        self.assertFalse(needs_vcredist({**key, "Major": 14, "Minor": 0, "Bld": 0}, (0, 0, 0)))
+        self.assertFalse(needs_vcredist({**key, "Major": 14, "Minor": 0}, (0, 0)))
 
     def test_the_iss_reads_the_same_key_and_defaults_its_defines(self):
         text = ISS.read_text(encoding="utf-8")
         body = iss_function("NeedsVCRedist")
-        for value in ("Installed", "Major", "Minor", "Bld"):
+        self.assertNotIn("'Bld'", body)
+        for value in ("Installed", "Major", "Minor"):
             self.assertIn(f"RegQueryDWordValue(HKLM64, 'SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\x64', "
                           f"'{value}', {value})", body)
-        for name in ("RedistMajor", "RedistMinor", "RedistBld"):
+        for name in ("RuntimeFloorMajor", "RuntimeFloorMinor"):
             self.assertIn(f'#ifndef {name}\n  #define {name} "0"\n#endif', text)
         # The warning after vc_redist ran, the page and the summary use the same test.
         warn = text[text.index("procedure WarnIfVCRedistMissing"):]
         self.assertIn("if NeedsVCRedist then", warn[:warn.index("\nend;")])
         self.assertIn("Result := not NeedsVCRedist;", text)
         self.assertIn("Check: NeedsVCRedist", text)
+        self.assertIn("was not installed or updated", warn)
 
     def test_the_build_passes_the_pin_and_checks_the_file(self):
         text = BUILD.read_text(encoding="utf-8")
         self.assertIn("pins.VC_REDIST_VERSION", text)
+        self.assertIn("pins.VC_RUNTIME_FLOOR", text)
         self.assertIn("VersionInfo.FileVersion", text)
-        self.assertIn('"/DRedistMajor=$($parts[0])", "/DRedistMinor=$($parts[1])", "/DRedistBld=$($parts[2])"', text)
+        self.assertIn("[version]$fileVersion -ne [version]$pinned", text)        # the pin is the file
+        self.assertIn("[version]$fileVersion -lt [version]$floor", text)         # and not below the floor
+        self.assertIn('"/DRuntimeFloorMajor=$($floorParts[0])", "/DRuntimeFloorMinor=$($floorParts[1])"', text)
+        self.assertNotIn("/DRedistMajor", text)
 
     def run_ci_fetch(self, argv, download):
         with patch.object(sys, "argv", ["ci_fetch.py"] + argv), patch.object(fetch, "download", download):

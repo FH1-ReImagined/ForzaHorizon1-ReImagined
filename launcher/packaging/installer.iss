@@ -2,7 +2,7 @@
 ;   iscc /DAppVersion=1.2.3 /DVersionNumeric=1.2.3.0 /DStage=<folder from make_package.py> /DRedist=<vc_redist.x64.exe> /DOut=<dir> installer.iss
 ; VersionNumeric is the four-part number of AppVersion (python launcher/packaging/windows_version_info.py 1.2.3).
 ; It installs the launcher for the current user (no administrator rights), and the Microsoft Visual
-; C++ 2015-2022 x64 redistributable when it is missing or older than the bundled one, after a page that
+; C++ 2015-2022 x64 redistributable when it is missing or older than the game needs, after a page that
 ; says so. It shows the privacy policy (PRIVACY.md) and an "Online features" option (#497); the launcher
 ; reads that choice from install_options.json next to forza-launcher.exe (launcher/forza_launcher/online_features.py).
 ; A silent install takes the option from the command line: /ONLINE=no turns the features off.
@@ -13,16 +13,13 @@
 #ifndef VersionNumeric
   #define VersionNumeric "0.0.0.0"
 #endif
-; The version of the bundled vc_redist.x64.exe (build_installer.ps1 passes the pin in pins.py, checked against the
-; file). Without a bundled redistributable they stay 0 and only Installed = 1 counts.
-#ifndef RedistMajor
-  #define RedistMajor "0"
+; The oldest runtime the game runs on, Major.Minor (build_installer.ps1 passes pins.py VC_RUNTIME_FLOOR, the
+; launcher's own floor). Without a bundled redistributable they stay 0 and only Installed = 1 counts.
+#ifndef RuntimeFloorMajor
+  #define RuntimeFloorMajor "0"
 #endif
-#ifndef RedistMinor
-  #define RedistMinor "0"
-#endif
-#ifndef RedistBld
-  #define RedistBld "0"
+#ifndef RuntimeFloorMinor
+  #define RuntimeFloorMinor "0"
 #endif
 #define AppName "Forza Horizon 1: ReImagined"
 ; The publisher and copyright text of forza-launcher.exe's version resource are the same (windows_version_info.py).
@@ -120,21 +117,20 @@ var
   RuntimePage: TOutputMsgWizardPage;
 #endif
 
-// Missing, or older than the bundled one (#1028: the game needs 14.40 or newer). When the registry records no
-// Major/Minor/Bld, Installed = 1 is enough, as before. Microsoft's installer upgrades in place, never downgrades.
+// Missing, or older than the game needs (#1028: 14.40, the launcher's floor too). A runtime at the floor or newer
+// is left alone, whatever version is bundled. When the registry records no Major/Minor, Installed = 1 is enough,
+// as before. Microsoft's installer upgrades in place, never downgrades.
 function NeedsVCRedist: Boolean;
 var
-  Installed, Major, Minor, Bld: Cardinal;
+  Installed, Major, Minor: Cardinal;
 begin
   Result := True;
   if RegQueryDWordValue(HKLM64, 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64', 'Installed', Installed) then
     Result := Installed <> 1;
   if not Result and
      RegQueryDWordValue(HKLM64, 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64', 'Major', Major) and
-     RegQueryDWordValue(HKLM64, 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64', 'Minor', Minor) and
-     RegQueryDWordValue(HKLM64, 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64', 'Bld', Bld) then
-    Result := (Major < {#RedistMajor}) or ((Major = {#RedistMajor}) and
-      ((Minor < {#RedistMinor}) or ((Minor = {#RedistMinor}) and (Bld < {#RedistBld}))));
+     RegQueryDWordValue(HKLM64, 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64', 'Minor', Minor) then
+    Result := (Major < {#RuntimeFloorMajor}) or ((Major = {#RuntimeFloorMajor}) and (Minor < {#RuntimeFloorMinor}));
 end;
 
 procedure InitializeWizard;
@@ -212,9 +208,9 @@ procedure WarnIfVCRedistMissing;
 begin
   if NeedsVCRedist then
   begin
-    Log('The Microsoft Visual C++ runtime is still missing after its installer ran.');
+    Log('The Microsoft Visual C++ runtime is still missing or too old after its installer ran.');
     if not WizardSilent then
-      MsgBox('The Microsoft Visual C++ runtime was not installed: administrator approval was declined, ' +
+      MsgBox('The Microsoft Visual C++ runtime was not installed or updated: administrator approval was declined, ' +
         'or its installer failed. The game cannot start without it. Run this Setup again, or install it ' +
         'from Microsoft: https://aka.ms/vs/17/release/vc_redist.x64.exe', mbError, MB_OK);
   end;
