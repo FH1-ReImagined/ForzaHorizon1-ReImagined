@@ -64,6 +64,9 @@ int main() {
   CHECK(Near(w::Luma(fog), w::Luma(haze)));
   CHECK(fog.b / fog.r > haze.b / haze.r);
   CHECK(Near(w::TowardHue(haze, sky, 0.0f).r, haze.r));
+  // Amounts past 1 (FORZA_LIGHTING_TUNE accepts up to 4) stop at the sky's hue.
+  const w::Rgb full = w::TowardHue(haze, sky, 1.0f), over = w::TowardHue(haze, sky, 4.0f);
+  CHECK(Near(over.r, full.r) && Near(over.g, full.g) && Near(over.b, full.b) && over.r >= 0.0f);
 
   // The colour grading's strength.
   CHECK(Near(w::ColorGrade(0.99f, t), 0.99f * t.grade));

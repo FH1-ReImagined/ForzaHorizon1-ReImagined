@@ -87,10 +87,11 @@ inline Rgb Sun(Rgb c, const Tune& t) { return Scale(Saturation(c, t.sun_saturati
 inline Rgb Sky(Rgb c, const Tune& t) { return Scale(Saturation(c, t.sky_saturation), t.sky_scale); }
 inline Rgb Ground(Rgb c, const Tune& t) { return Saturation(c, t.ground_saturation); }
 
-// `c` moved by `amount` toward the hue of `hue` at c's own brightness.
+// `c` moved by `amount` (at most 1) toward the hue of `hue` at c's own brightness.
 inline Rgb TowardHue(Rgb c, Rgb hue, float amount) {
   const float lh = Luma(hue);
   if (lh <= 0.0f || amount <= 0.0f) return c;
+  if (amount > 1.0f) amount = 1.0f;  // past 1 a component could go negative
   const float k = Luma(c) / lh;
   return {c.r + (hue.r * k - c.r) * amount, c.g + (hue.g * k - c.g) * amount,
           c.b + (hue.b * k - c.b) * amount};

@@ -304,8 +304,9 @@ constexpr std::array<size_t, 5> kCameraFovs{kChaseNearFov, kChaseFarFov, kCockpi
 constexpr size_t kMinimapOrientation = 17;
 constexpr size_t kMotionBlur = 18;
 constexpr size_t kCarDetail = 19;
-constexpr std::array<size_t, 20> kDisplayOrder{8, 0, 1, kAntiAliasing, 2, 5,
-    kShadowSoftness, kAmbientOcclusion, kCarDetail, kMotionBlur, 3, 4,
+constexpr size_t kLighting = 20;
+constexpr std::array<size_t, 21> kDisplayOrder{8, 0, 1, kAntiAliasing, 2, 5,
+    kShadowSoftness, kAmbientOcclusion, kCarDetail, kLighting, kMotionBlur, 3, 4,
     kChaseNearFov, kChaseFarFov, kCockpitFov, kHoodFov, kBumperFov, 6, kMinimapOrientation, 7};
 void AntiAliasingChoices() {
   auto &aa = settings[kAntiAliasing];
@@ -454,7 +455,7 @@ void Snapshot() {
   }
   // A value the screen does not offer would be saved back as it is; show and keep the
   // game's look (Console, Off).
-  for (const size_t world : {kShadowSoftness, kAmbientOcclusion, kCarDetail}) {
+  for (const size_t world : {kShadowSoftness, kAmbientOcclusion, kCarDetail, kLighting}) {
     auto &setting = settings[world];
     if (std::none_of(setting.choices.begin(), setting.choices.end(),
                      [&](const Choice &choice) { return choice.value == setting.value; }))
@@ -695,6 +696,8 @@ void PauseRows(Native &ui, uint8_t *base, bool show) {
 std::string Help(size_t i) {
   if (i == kCarDetail)
     return "How far other cars keep their detailed models: High twice the game's distance and twice as many detailed cars, Ultra four times. Console is the game's. Save applies this change.";
+  if (i == kLighting)
+    return "Console keeps the game's warm, hazy colours. Realistic gives neutral daylight, deeper shadows that take on the sky's blue and lighter colour grading. Save applies this change.";
   if (i == kMotionBlur)
     return "Blur moving scenery and wheels while driving fast. Off eliminates speed blur trails while keeping tone mapping, bloom and vignette untouched. Save applies this change.";
   if (i == kMinimapOrientation)
