@@ -8,11 +8,15 @@
   forza-launcher --extract PACKAGE [--root DIR]   extract your Games on Demand package without the window
   forza-launcher --build [--root DIR] [--jobs N] [--clean]   build the game without the window (prints
                                  `progress <0..1> <text>` lines; stdout and stderr are UTF-8)
+  forza-launcher --prepare [--game PATH] [--title-update PATH | --base] [--accept-microsoft-license]
+                 [--jobs N] [--download-toolchain]   set up the game in the data folder of its own (--data,
+                                 RECOMPLAUNCHER_DATA or portable.txt) without the window: checks, extracts,
+                                 builds; progress lines in UTF-8 and documented exit codes (prepare.py)
   forza-launcher --version
   forza-launcher --vulkan-devices FILE   write this PC's Vulkan devices to FILE (the launcher runs it, #672)
   forza-launcher --web-view-probe   check that the website account window can start (the launcher runs it, #852)
 
-  --data DIR (with the window, --dry-run, --extract and --build): keep everything of this copy in DIR
+  --data DIR (with the window, --dry-run, --extract, --build and --prepare): keep everything of this copy in DIR
   (settings, saves, DLC, game files, tools, the build) instead of the usual folders (paths.portable_root).
 """
 import runpy
@@ -188,6 +192,9 @@ def headless_build(argv):
     return 0
 
 
+PREPARE_ARG = "--prepare"
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["--live-server"]:
@@ -196,15 +203,22 @@ def main(argv=None):
     if argv[:1] == ["--run-script"]:
         run_live_server(argv[1:])  # the same runner: a script with its folder on sys.path
         return 0
+    prepare = PREPARE_ARG in argv
+    if prepare:
+        utf8_stdio()   # before anything prints: every line of --prepare is UTF-8, errors and tracebacks too
     from . import paths
     try:
         argv, data = paths.split_data_arg(argv)
     except ValueError as e:
         utf8_stdio()   # the folder named may hold letters outside the Windows code page
         print(f"forza-launcher: {e}", file=sys.stderr)
-        return 2
+        return 64 if prepare else 2   # --prepare's 2 means "wrong input"
     if data is not None:
         paths.set_data_arg(data)
+    if prepare:
+        from . import prepare as prepare_mode
+        argv.remove(PREPARE_ARG)
+        return prepare_mode.main(argv)
     if argv[:1] == ["--vulkan-devices"]:
         from . import vulkan_probe
         return vulkan_probe.main(argv[1:])
