@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, Q
                                QMessageBox, QPushButton, QStackedWidget, QTabBar, QVBoxLayout, QWidget)
 
 from .. import (APP_NAME, __version__, browser, builder, cleanenv, coop_grant, crash_report, errors, game, paths, dlss,
-               online_features, shader_share)
+               online_features, shader_share, vcruntime)
 from ..config import Config, import_toml, render_toml
 from . import file_dialogs, theme
 from .pages import AboutPage, PlayPage, SetupPage
@@ -686,6 +686,12 @@ class MainWindow(QMainWindow):
         ok, msg = __import__("forza_launcher.installer", fromlist=["x"]).check_game_folder(self.cfg.game_files())
         if not ok:
             self.play.show_message(msg, True)
+            return
+        # Windows without the Microsoft C++ runtime (a copy Setup did not install): placed next to the game from
+        # the player's Visual Studio, else this message instead of Windows' error box. Installed: nothing happens.
+        no_runtime = vcruntime.play_blocker(install.dir, lambda t: self.status(t))
+        if no_runtime:
+            self.play.show_message(no_runtime, True)
             return
         if not stale_ok and game.outside_build(self.cfg) is None:
             old = builder.stale_build(self.cfg.data_home(), self.cfg["tu_package"])

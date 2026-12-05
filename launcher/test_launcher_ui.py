@@ -104,6 +104,24 @@ class LauncherUITests(unittest.TestCase):
                 win.session = None
                 win.poll.stop()
 
+    def test_play_without_the_microsoft_runtime_shows_the_message_and_starts_nothing(self):
+        from forza_launcher import game, vcruntime
+        install = game.GameInstall(self.root, self.root / "forza.exe")
+        text = vcruntime.message(None, "play")
+        win = self.window
+        self.wait_for(lambda: not win.saves.busy() and not win._busy)
+        with patch.object(game, "find_game", return_value=(install, [])), \
+                patch("forza_launcher.builder.cpu_blocker", return_value=None), \
+                patch("forza_launcher.installer.check_game_folder", return_value=(True, "Ready")), \
+                patch.object(vcruntime, "play_blocker", return_value=text) as blocker, \
+                patch.object(game, "build_plan") as plan:
+            win.start_game()
+        blocker.assert_called_once()
+        self.assertEqual(blocker.call_args.args[0], self.root)
+        plan.assert_not_called()
+        self.assertIsNone(win.session)
+        self.assertIn("vc_redist.x64.exe", win.play.warn.text())
+
     def test_crashing_child_offers_review_and_preserves_report_after_log_changes(self):
         import sys
         from forza_launcher import crash_report, game

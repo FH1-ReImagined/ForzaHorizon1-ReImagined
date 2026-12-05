@@ -863,6 +863,34 @@ second address in `pins.py` (`_with_copy`).
   with Visual Studio (`Common7\IDE\CommonExtensions\Microsoft\CMake`), then the download. The PATH given to cmake and
   ninja has the MSYS2/Cygwin folders removed too (logged as `PATH: left out ...`). Tests: `launcher/test_tools_msys.py`.
 
+### Microsoft Visual C++ runtime (Windows, #1012)
+
+The game (`forza.exe`, its DLLs) and the SDK's code generator that every build runs (`rexglue.exe`) need
+Microsoft's Visual C++ runtime, version 14.40 or newer (they are built with Visual Studio 2022's C++ library,
+whose `std::mutex` crashes on older runtime DLLs). The Windows installer installs it. A copy of the launcher that
+Setup did not install (a zip, a copy from another PC) can run on a PC without it.
+
+What the player sees:
+- **The runtime is installed** (every PC where Setup ran, and most others): nothing. The launcher reads the same
+  registry entry as Setup (`HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64`, `Installed` = 1) and
+  does nothing else.
+- **It is missing, and Visual Studio or its Build Tools are installed**: the build uses the runtime of Visual
+  Studio's `VC\Redist\MSVC\<version>\x64\Microsoft.VC14x.CRT` folder, and copies those DLLs next to
+  `forza.exe` (`<data folder>\runtime`). A DLL already there is never replaced. Microsoft's terms allow a
+  licensed Visual Studio user to place these files next to a program ("Distributable Code for Visual Studio",
+  the `VC\redist` entry); nothing is downloaded, and nothing is ever copied from `System32` or a debug folder.
+  The copied files are listed in `vc-runtime-placed.json` next to the game, and removed again once the runtime is
+  installed (Windows Update keeps an installed runtime current; a copy next to the game is not updated).
+- **It is missing, and there is no Visual Studio**: Build stops at once, before any download, and Play does not
+  start the game. Both say: "The game needs the Microsoft Visual C++ runtime. Install it from
+  https://aka.ms/vs/17/release/vc_redist.x64.exe, then build again." (Play: "then press Play again."). With a
+  runtime older than 14.40 the message names both versions. Install it (Windows asks for administrator
+  approval), then build again or press Play again. The launcher never runs Microsoft's installer itself.
+
+Tests: `launcher/test_vcruntime.py` (registry, folders and Visual Studio given as fakes; with the runtime
+installed, and on Linux and macOS, the build's steps and Play's command line are unchanged; the real registry is
+read on the Windows CI runner).
+
 ### HTTPS certificates (#68, #85)
 
 Every download and the update check go through `fetch.urlopen`, which verifies certificates
