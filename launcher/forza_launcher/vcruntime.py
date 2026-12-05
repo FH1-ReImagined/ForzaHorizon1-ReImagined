@@ -20,6 +20,7 @@ One classifier, state(), sorts the PC into three cases:
 Never System32 as a copy source, never a debug folder, never a download, never Microsoft's installer. Nothing at
 all happens on Linux or macOS.
 """
+import hashlib
 import json
 import os
 import subprocess
@@ -56,6 +57,10 @@ class Missing(Exception):
 def message(found=None, then="build") -> str:
     """The text for the player. `found`: the too old version, if one was read. `then` says what to do after
     installing: 'prepare' (set up again, the windowless setup), 'build' or 'play'."""
+    if isinstance(found, Path):
+        return (f"Windows will load {found.name} from the game folder before the system runtime. "
+                f"Its version is below 14.40 or could not be read. Update that DLL or move it aside "
+                f"to use the installed runtime.")
     if found:
         need = ".".join(map(str, FLOOR))
         first = (f"The game needs a newer Microsoft Visual C++ runtime (this PC has "
@@ -182,19 +187,27 @@ def state(game_dir=None, log=lambda s: None, read=None, system=None, path=None, 
     Windows always (OK, None), without reading anything."""
     if not IS_WIN:
         return OK, None
-    if installed(read):
+    local = Path(game_dir) if game_dir else None
+    installed_ok = installed(read)
+    if installed_ok and (not local or not any((local / n).is_file() for n in REQUIRED)):
         return OK, None
     if (wine or _is_wine)():
         log("Wine or Proton: the Microsoft Visual C++ runtime is not checked (the prefix's own runtime is used).")
         return OK, None
     sysdir = Path(system) if system else system_dir()
-    local = [Path(game_dir)] if game_dir else []
-    if any(folder_version(d) is not None for d in local + [sysdir]):
+    if installed_ok or folder_version(sysdir) is not None:
+        if local:
+            for name in REQUIRED:
+                dll = local / name
+                if dll.is_file() and (file_version(dll) or ())[:2] < FLOOR:
+                    return DOUBTFUL, dll
+        return OK, None
+    if local and folder_version(local) is not None:
         return OK, None
     found = _too_old(read)
     if registry_state(read)[0]:
         return DOUBTFUL, found
-    search = local + [sysdir] + [Path(p) for p in (path_dirs() if path is None else path)]
+    search = ([local] if local else []) + [sysdir] + [Path(p) for p in (path_dirs() if path is None else path)]
     for name in REQUIRED:
         if not any((d / name).is_file() for d in search):
             return ABSENT, None
@@ -266,12 +279,14 @@ def _plain_name(n) -> bool:
             and PureWindowsPath(n).name == n and PurePosixPath(n).name == n)
 
 
-def _placed(game_dir: Path) -> list:
+def _placed(game_dir: Path) -> dict:
     try:
         names = json.loads((game_dir / MARKER).read_text(encoding="utf-8")).get("files", [])
     except (OSError, ValueError, AttributeError):
-        return []
-    return [n for n in names if _plain_name(n)]
+        return {}
+    if not isinstance(names, dict):  # Legacy lists cannot establish ownership of today's bytes.
+        return {}
+    return {n: digest for n, digest in names.items() if _plain_name(n) and isinstance(digest, str)}
 
 
 def place_local(game_dir, source, log=lambda s: None) -> list:
@@ -288,18 +303,21 @@ def place_local(game_dir, source, log=lambda s: None) -> list:
                 continue
             part = dst.with_name(dst.name + ".part")
             try:
+                digest = hashlib.sha256()
                 with open(src, "rb") as fi, open(part, "wb") as fo:
                     while chunk := fi.read(1 << 20):
+                        digest.update(chunk)
                         fo.write(chunk)
                 os.replace(part, dst)
             except OSError:
                 part.unlink(missing_ok=True)
                 raise
+            placed[dst.name] = digest.hexdigest()
             new.append(dst.name)
     finally:
         if new:
             tmp = game_dir / (MARKER + ".part")
-            tmp.write_text(json.dumps({"source": str(source), "files": sorted(set(placed + new))}, indent=1),
+            tmp.write_text(json.dumps({"source": str(source), "files": placed}, indent=1),
                            encoding="utf-8")
             os.replace(tmp, game_dir / MARKER)
     if new:
@@ -314,12 +332,21 @@ def remove_placed(game_dir, log=lambda s: None):
     names = _placed(game_dir)
     if not names:
         return
-    left = []
-    for name in names:
+    left = {}
+    for name, digest in names.items():
         try:
-            (game_dir / name).unlink(missing_ok=True)
+            dll = game_dir / name
+            with dll.open("rb") as f:
+                current = hashlib.sha256()
+                while chunk := f.read(1 << 20):
+                    current.update(chunk)
+                if current.hexdigest() != digest:
+                    continue
+            dll.unlink()
+        except FileNotFoundError:
+            continue
         except OSError:
-            left.append(name)
+            left[name] = digest
     try:
         if left:
             (game_dir / MARKER).write_text(json.dumps({"files": left}, indent=1), encoding="utf-8")
@@ -360,7 +387,6 @@ def ensure(game_dir, log=lambda s: None, source=None, read=None, system=None, pa
     game_dir = Path(game_dir)
     if installed(read):
         remove_placed(game_dir, log)
-        return OK, None
     kind, found = state(game_dir, log, read, system, path, wine)
     if kind != ABSENT:
         return kind, found

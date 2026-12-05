@@ -1438,9 +1438,9 @@ def _run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
     native_tuning = stage_runtime_update(opts, rep, tu)
     native_menu = stage_native_menu_update(opts, rep, tu)
     if IS_WIN:     # places the runtime next to forza.exe only when it is missing; never fails a finished build
-        kind, _found = vcruntime.ensure(rt, rep.log, source=crt)
+        kind, found = vcruntime.ensure(rt, rep.log, source=crt)
         if kind == vcruntime.ABSENT:
-            rep.log("Warning: " + vcruntime.message(None, "build"))
+            rep.log("Warning: " + vcruntime.message(found, "build"))
     wall = time.time() - t0
     peak = monitor.get("peak", 0)
     write_state(root, {"started": t0, "id": cid, "complete": True,

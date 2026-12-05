@@ -321,7 +321,21 @@ class FilesTest(Base):
     def test_the_marker_names_only_plain_files(self):
         (self.game / vcruntime.MARKER).write_text(json.dumps({"files": [
             "msvcp140.dll", "C:x.dll", "..\\x.dll", "../x.dll", "D:\\x.dll", "a/b.dll", "notes.txt", 7]}))
-        self.assertEqual(vcruntime._placed(self.game), ["msvcp140.dll"])
+        self.assertEqual(vcruntime._placed(self.game), {})
+        dll(self.game / "msvcp140.dll")
+        vcruntime.remove_placed(self.game)
+        self.assertTrue((self.game / "msvcp140.dll").exists())
+        names = {"msvcp140.dll": "a"*64, "../x.dll": "b"*64, "C:x.dll": "c"*64}
+        (self.game / vcruntime.MARKER).write_text(json.dumps({"files": names}))
+        self.assertEqual(vcruntime._placed(self.game), {"msvcp140.dll": "a"*64})
+
+    def test_cleanup_preserves_replaced_file(self):
+        vcruntime.place_local(self.game, crt_folder(self.tmp / "crt"))
+        changed = self.game / "msvcp140.dll"
+        changed.write_bytes(b"updated by another installer")
+        vcruntime.remove_placed(self.game)
+        self.assertEqual(changed.read_bytes(), b"updated by another installer")
+        self.assertFalse((self.game / "vcruntime140.dll").exists())
 
 
 @mock.patch.object(vcruntime, "IS_WIN", True)
@@ -337,6 +351,20 @@ class EnsureTest(Base):
                 mock.patch.object(vcruntime, "file_version", side_effect=raising):
             self.assertEqual(self.ensure(lambda: INSTALLED, [self.vs()], wine=raising), (vcruntime.OK, None))
         self.assertEqual(self.listing(), before)
+
+    def test_local_dll_shadows_current_system(self):
+        local = self.game / "msvcp140.dll"
+        crt_folder(self.system)
+        for read in (no_registry, lambda: INSTALLED):
+            for version in ((14, 38, 0, 0), None):
+                if version:
+                    dll(local, version)
+                else:
+                    local.write_bytes(b"unversioned")
+                kind, reason = self.ensure(read)
+                self.assertEqual(kind, vcruntime.DOUBTFUL)
+                self.assertIn(local.name, vcruntime.message(reason, "play"))
+                self.assertTrue(local.is_file())
 
     def test_installed_later_removes_the_placed_copy(self):
         self.assertEqual(self.ensure(no_registry, [self.vs()]), (vcruntime.OK, None))
