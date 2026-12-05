@@ -182,6 +182,7 @@ class FirstRunWindowTests(Base):
         self.seed_file = self.root / "no-installer.json"
         for target, kw in (("forza_launcher.paths.config_dir", {"return_value": self.root}),
                            ("forza_launcher.game.find_game", {"return_value": (None, [])}),
+                           ("forza_launcher.gpu.vulkan_devices", {"return_value": []}),
                            ("forza_launcher.build_env._detect_tools", {"return_value": build_env.Tools()}),
                            ("forza_launcher.paths.in_checkout", {"return_value": False}),
                            ("forza_launcher.online_features.seed_path", {"side_effect": lambda: self.seed_file})):
