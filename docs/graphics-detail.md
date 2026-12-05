@@ -558,3 +558,43 @@ its passes. (They do report `VUID-vkCmdEndQuery-None-07007` once per host screen
 `FORZA_SCREENSHOT_TRIGGER`, with the occlusion off as well.) The seven shadow-pass shaders are
 byte-identical in the disc's executable (`tools/fxobj_shaders.py` finds the same hashes), but
 the disc build was not run.
+
+## World lighting (#1022)
+
+**Settings > Graphics > World detail > Lighting** and the in-game **Graphics** screen offer
+Console (default) and Realistic (`world_lighting`, `console` or `realistic`). It changes live.
+
+FH1's sun, sky light, ground bounce and fog colours come from the track's time-of-day keys and
+are tinted warm: the midday sun has about 57% as much blue as red, the ground bounce and height
+fog are orange, the shadow floor is lifted to a 0.35 grey, and the zones' colour-grading lookups
+add a warm/teal tint on top. Realistic keeps each colour's brightness (Rec. 709 luma) and:
+
+| What | Where it is | Realistic |
+| --- | --- | --- |
+| Sun colour | presentation +0x3E0 (and the x0.5 copy at +0x490) | keeps 75% of its tint |
+| Sky light | +0x150 | keeps 85% |
+| Ground bounce | +0x160 | keeps 55% |
+| Flat ambient | +0x140 | recomputed with the game's 0.7 sky + 0.3 ground mix |
+| Fog and sun-scatter colour | +0x510, +0x530 | keeps 55%, then 15% toward the sky's hue |
+| Shadow floor (TrackSettings `ShadowColor`) | +0x2E0 | x0.75, then 25% toward the sky's hue |
+| Colour grading strength | `CDynamicPost` +0x30 / +0x34 | x0.7 |
+
+The per-frame colours are rewritten after `CTrackPresentation::SetAnimatedSettings` (TU4
+`sub_82E114D8`, disc `sub_82D4F258`); the shadow floor is read once per track, so the hook
+remembers the track's own value and puts it back when the option returns to Console. The
+grading amounts are scaled only for the `CDynamicPost::Update` call (TU4 `sub_8255D848`, disc
+`sub_824F1AE0`) and restored after it. The sun stays warm at sunrise and sunset because its
+tint is scaled, not removed. The math is in `src/platform/world_lighting.h`, checked by
+`tests/world_lighting_test.cpp`.
+
+The values were chosen from three rounds of side-by-side captures of the Recaro Rush benchmark
+race (FR02) with two reviewers each: less sun tint left sunlit dirt grey under a low sun, a
+darker floor lost the detail in shadows, and more sky hue in the fog and shadows made dirt look
+lavender and the horizon milky. `FORZA_LIGHTING_TUNE="sun_sat=0.75,ground_sat=0.55,sky_sat=0.85,
+fog_sat=0.55,fog_hue=0.15,shadow=0.75,shadow_hue=0.25,sun=1,sky=1,grade=0.7"` (a test aid)
+overrides them for comparisons.
+
+Cost: none measurable (eight colours and two floats rewritten on the CPU per frame); the race
+benchmark gave 29.7 fps Console and 30.0 Realistic on an RX 9070 XT, within run-to-run spread.
+Checked on Title Update 4 in a race; the disc addresses come from `tools/tu_address_map.py` and
+the disc build was not run.

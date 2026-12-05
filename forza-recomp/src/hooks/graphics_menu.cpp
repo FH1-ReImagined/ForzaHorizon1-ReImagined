@@ -256,7 +256,8 @@ bool IsLive(const Setting &setting) {
   return setting.key == "vsync" || setting.key == "anisotropic_override" ||
          setting.key == "forza_hud_edges" || setting.key == "forza_performance_overlay" ||
          setting.key == "world_shadow_filter" || setting.key == "world_ambient_occlusion" ||
-         setting.key == "world_car_detail" || setting.key == "motion_blur" ||
+         setting.key == "world_car_detail" || setting.key == "world_lighting" ||
+         setting.key == "motion_blur" ||
          setting.key == "forza_cockpit_fov" || setting.key == "forza_chase_near_fov" ||
          setting.key == "forza_chase_far_fov" || setting.key == "forza_hood_fov" ||
          setting.key == "forza_bumper_fov" || setting.key == "forza_minimap_camera";
@@ -401,6 +402,8 @@ void Snapshot() {
        {{"true", "On"}, {"false", "Off"}}},
       {"world_car_detail", "world_car_detail", "Car detail", "",
        {{"console", "Console"}, {"high", "High"}, {"ultra", "Ultra"}}},
+      {"world_lighting", "world_lighting", "Lighting", "",
+       {{"console", "Console"}, {"realistic", "Realistic"}}},
   };
   FrameRateMenuChoices(rex::cvar::GetFlagByName("frame_rate"));
   for (const auto index : kCameraFovs)
@@ -546,13 +549,13 @@ bool SaveNativeConfig() {
       "fh1_native_scene_scale", "swap_post_effect", "anisotropic_override", "vsync",
       "forza_hud_edges", "forza_performance_overlay", "world_shadow_filter", "world_ambient_occlusion",
       "world_car_detail", "forza_cockpit_fov", "forza_chase_near_fov", "forza_chase_far_fov", "forza_hood_fov", "forza_bumper_fov",
-      "forza_minimap_camera", "motion_blur"}) {
+      "forza_minimap_camera", "motion_blur", "world_lighting"}) {
     auto value = rex::cvar::GetFlagByName(name);
     if (value.empty()) continue;
     const std::string key(name);
     if (key == "resolution" || key == "fh1_upscaler" || key == "swap_post_effect" ||
         key == "forza_performance_overlay" || key == "world_shadow_filter" ||
-        key == "world_ambient_occlusion" || key == "world_car_detail")
+        key == "world_ambient_occlusion" || key == "world_car_detail" || key == "world_lighting")
       value = "\"" + value + "\"";
     updates.emplace_back(key, value);
   }
