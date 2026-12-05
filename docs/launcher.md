@@ -245,13 +245,14 @@ A copy of the launcher can keep everything in one folder of its own, called P he
 saves, DLC, extracted game files, Title Update 4, downloads, tools and the build. The first of these
 that is set picks P (`paths.portable_root`):
 
-1. `--data DIR` on the command line (the window, `--dry-run`, `--extract`, `--build`). Like a folder
+1. `--data DIR` on the command line (the window, `--dry-run`, `--extract`, `--build`, `--prepare`). Like a folder
    chosen in Setup, a folder that is not empty and is not one of ours gets a `ForzaReImagined` folder
-   inside (a folder holding only files the launcher made there, such as `build.lock` or `config/launcher.log`,
-   or only an empty `config` folder, is used as it is). A value that starts with `-` is refused. A restart after a Linux
+   inside. A folder that holds any of the launcher's own files (`config/launcher.json`, `config/launcher.log`,
+   `config/carry-over.json`, `build.lock`, the saves folder `B13EBABEBABEBABE`, or a folder the build made
+   such as `game` or `build`), or only an empty `config` folder, is used as it is. A value that starts with `-` is refused. A restart after a Linux
    update, and **Add to Steam**, keep the same `--data` (Add to Steam also names a `RECOMPLAUNCHER_DATA`
    folder). The headless `--build` and `--extract` use P but copy nothing from the usual folders: only the
-   window does the first-start copy below.
+   window and `--prepare` (below) do the first-start copy below.
 2. The environment variable `RECOMPLAUNCHER_DATA`, when it is an absolute path (RecompLauncher sets it, #1012).
    It is used as it is, so it must name a folder used for nothing else.
 3. A file `portable.txt` or a folder `recompdata` next to the launcher: P is that `recompdata` folder.
@@ -263,7 +264,8 @@ Before anything else the window checks that P can be used: P or the folder that 
 missing drive letter or an unplugged USB drive is not made again as an empty folder) and a file can be
 written in `P/config`. If not, it says so, names P and what chose it, and closes instead of starting
 as a new copy with default settings. It writes nothing then (not even `launcher.log`, which would make
-`P/config` again), and the check itself leaves no empty folder behind, so the next start refuses too.
+`P/config` again), and a failed check leaves no empty folder behind, so the next start refuses too. A check
+that passes keeps the `P/config` folder it made.
 
 | What | Usual folders | With P |
 |---|---|---|
@@ -308,6 +310,129 @@ progress comes along (`datafolder.carry_to_portable`, run by the window before i
   first, since the game would start a new career in P: **Retry the copy**, **Start a new career here**
   (the old saves stay where they are) or **Quit**. The copy is also tried again at each start; saves
   already in P are never replaced.
+
+### Setting up without the window (`--prepare`, #1012)
+
+```
+forza-launcher --prepare [--game=PATH] [--title-update=PATH | --base] [--data=DIR]
+                         [--accept-microsoft-license] [--jobs=N] [--download-toolchain]
+```
+
+One command that sets up everything in the data folder of its own P and ends with a known exit code and a
+known last line, so another program (RecompLauncher) can run it, then start the launcher. It needs P (`--data`,
+`RECOMPLAUNCHER_DATA` or `portable.txt`); it never sets up the usual folders. It asks nothing and opens no
+window. A player who never runs it sees no change: the window, Play, `--build`, `--extract` and `--dry-run` do
+what they did (`launcher/test_prepare.py`, `NothingElseChanges`).
+
+- `--game`: the Games on Demand package (the file, its `.data` folder or the `00007000` folder), the disc 1
+  image, or a folder with `default.xex` and the two facade files (also the folder the launcher extracted
+  before). Optional when `P/game` holds a game that passes the check; without both, an extracted game in the
+  usual folders is used (hard links where the disk allows).
+- `--title-update`: Title Update 4 (the package, a zip holding it, or a folder with it). A copy is kept in
+  `P/title-update/<its own name>` and named in `P/config/launcher.json` (a folder that holds it, as the one-time
+  copy keeps it, is kept as a folder). **Without it, the kept copy is used** (a rebuild after an update needs
+  neither the player's file nor the argument). `--base` drops the kept copy. When the kept copy is gone and no
+  `--title-update` is given, the base game is set up (asking again would never end), the line
+  `Title Update 4 is missing: the base game was set up (no Horizon Rally, no 1000 Club). Choose Title Update 4
+  again.` is printed just before the last line of a run that ends with 0, and `"title_update_missing": "<its name>"` is written in
+  `prepared.json` and `P/config/prepare-state.json`. That stays, and the line comes again at every run that ends with 0, until
+  a run gets `--title-update` or `--base`.
+- `--accept-microsoft-license` is never implied. The other options are those of `--build`.
+
+What it does, in order (`launcher/forza_launcher/prepare.py`):
+
+1. Every line in UTF-8, from the first one (also the `--data` error and tracebacks).
+2. Checks P as the window does: P or the folder that holds it exists, and a file can be written in `P/config`.
+   Nothing is made in P before that.
+3. Takes P's build lock (`P/build.lock`), trying again for 10 seconds (Windows frees the lock of a killed
+   process after a short delay); the build inside it uses the same lock. Opens `P/logs/prepare.log` (the run
+   before is kept as `prepare.old.log`); every line printed goes there too.
+4. When P was moved or copied (P recorded in `P/config/prepare-state.json`, or the CMake cache naming another
+   folder), deletes the CMake build folder `build/forza-recomp/out`, which holds absolute paths.
+5. Runs the one-time copy from the usual folders when it is due (the window's, above).
+6. Checks the copy without extracting it: the package's or disc's headers and file list, and its three XEX
+   files; a folder's files. Checks Title Update 4.
+7. When the game is built for these inputs, `P/prepared.json` exists and (Windows) the VC++ runtime is there,
+   prints `progress 1.000 Already built` and ends with 0.
+8. Deletes `P/prepared.json`, then checks free space: the copy's game size when it must extract, or copy a folder
+   that cannot be hard linked (another drive, or a drive without hard links such as exFAT; an existing `P/game`
+   counts for nothing: it is replaced only when the new one is complete) plus 5 GB.
+9. Windows: with no Visual Studio, no `P/xwin` and no `--accept-microsoft-license`, stops before the 900 MB
+   LLVM download; refuses a P whose path leaves too little room under the 260-character limit.
+10. Keeps Title Update 4 (`<name>.part`, then renamed) and writes `P/config/launcher.json` (`tu_package` the
+    kept copy, `game_root` empty).
+11. Extracts the copy into `P/game.new` (through `game.new.part`), or brings an extracted folder into it (hard
+    links where the disk allows, through `game.new.carrying`), then puts it in place of `P/game` by renames
+    (the old one goes to `game.old`, then is removed), so `P/game` is never half deleted. `P/game` is kept as it
+    is when it was made from the same copy (recorded in `prepare-state.json`), or, once, when no setup recorded
+    where it came from (the one-time copy, the window's Extract) and it holds the same `default.xex` and the same
+    files with the same sizes as the copy. A different copy is extracted again. The record is removed before
+    `P/game` is touched and written again only once the `--game` copy is in place, so it never names a copy
+    `P/game` does not hold; a game brought from the usual folders is not recorded (`"game": null`).
+12. Builds (`builder.run_build`), then checks the Microsoft VC++ runtime (Windows).
+13. Writes `P/prepared.json` (through `prepared.json.part`): the launcher version, the build id, P's path, the
+    copy's path, size and time, the kept Title Update 4 (relative path and, for a file, its size, or `null`),
+    `title_update_missing` (above, or `null`) and `managed` (`true` when `RECOMPLAUNCHER=1` and
+    `RECOMPLAUNCHER_DATA` were set). Prints `progress 1.000 Ready to play`.
+
+**Progress lines**: `progress <number with 3 decimals> <text>`, one line of at most 120 characters, printed when
+the number moves by 0.002 or the text changes, the last one repeated every 5 minutes. Checks and the copy from
+the usual folders: 0.000; extraction: 0.000 to 0.300 (`Extracting the game: 2.1 of 7.6 GB`); the build:
+0.300 + 0.700 x the build's own fraction; `1.000` only on the last line. The build's log lines are printed as
+plain lines in between.
+
+**Exit codes and last lines.** Every failure after the folder check prints `Full log: <P>/logs/prepare.log`
+first, so the reason stays last (a P that cannot be used gets no log, and bad arguments stop before P is known).
+
+| Code | Meaning | Last line |
+|---|---|---|
+| 0 | built, or already built | `progress 1.000 Ready to play` / `progress 1.000 Already built` |
+| 1 | the build, a download, the extraction or the copy of the game files failed | the build's (or the step's) message; for a path too long for Windows it starts with `The filename or extension is too long:` |
+| 2 | the copy or Title Update 4 cannot be used | `wrong-input game <reason>` or `wrong-input update <reason>`, then the reason alone |
+| 3 | not enough free space | `Not enough free space on <drive or folder>: the setup needs about <n> GB, <m> GB are free.` |
+| 4 | Windows: Microsoft's license is needed | `Tick "Microsoft C++ runtime and Windows SDK" (--accept-microsoft-license), or install Visual Studio 2022 with C++, then set up again.` |
+| 5 | P cannot be used or written | `The data folder <P> (<what set it>) cannot be used: <why>. Connect its drive or make it writable, then set up again.`, or the build's message for a folder it cannot write |
+| 6 | Windows: the Microsoft VC++ runtime is missing and could not be placed | `The game needs the Microsoft Visual C++ runtime. Install it from https://aka.ms/vs/17/release/vc_redist.x64.exe, then set up again.` |
+| 7 | another build, or the window's copy from the usual folders, runs in P | `Another build of the game is running in <P>. Wait for it to finish, then try again.` |
+| 64 | bad arguments (`--help` too), or no data folder of its own | the argument error (on stderr), or `--prepare needs a data folder of its own: --data DIR, RECOMPLAUNCHER_DATA, or portable.txt next to the launcher. It never sets up the usual folders.` |
+| 70 | anything else | `Unexpected error: <one line>. Details: <P>/config/launcher.log` |
+
+The label in the exit-4 line is the option RecompLauncher shows for `--accept-microsoft-license`. With the
+runtime step (#1025), the exit-6 line is the runtime step's own text for a setup (`vcruntime.message(...,
+"prepare")`): the line above, or, for a runtime that is too old, one that names both versions. For 7, when the
+window is copying the saves into P, its own message comes first as a plain line, and the last line is the one
+above.
+
+Wrong input (2): another title; a DLC or title update package given as the game; disc 2; a folder without the
+three XEX files; a `default.xex` that is not the base game (patched, damaged, another printing's code); a path
+that does not exist; a copy inside P (except `P/game` itself), whose game folder the setup replaces; a folder that
+holds P; a folder with links or junctions; a Title Update 4 that is not one; no copy given, none in P and none in
+the usual folders: `Choose your copy of the game again: the extracted game files are missing.`
+
+**Cancel is a hard kill.** RecompLauncher ends the whole process tree with no grace. Everything is complete or
+absent afterwards: what a run cut short leaves (`game.new`, `game.new.part`, `game.new.carrying`, `game.old`,
+`.prepare-check`, `.prepare-link-test`, and `<name>.part` in `P/title-update`) is removed by name at the start of
+the next run and made again from the start, never resumed; the kept Title Update 4 and `prepared.json` are only
+renamed into place once whole; `P/game` is only ever replaced by renames; downloads are checked again, the build
+resumes, and the lock is freed by the system. The programs the build starts end with `--prepare` (Linux: `PR_SET_PDEATHSIG`,
+and ninja ends its compilers; Windows: a job object that ends every process in it when `--prepare` ends), so none
+keeps building in P after a cancel. The window and `--build` start them as before. A run reads only the files
+named in `P/config/launcher.json` or `P/config/prepare-state.json`, never what a listing of a folder finds.
+
+**What it never does**: move, change or delete the player's copy, title update, DLC or saves (the usual folders
+are only read; extracted games come over as hard links or copies); download anything Setup would not download.
+The kept Title Update 4 it replaces or drops with `--base` is its own copy in `P/title-update`. What it removes in
+P (an old `P/game`, a leftover) is only unlinked: a link or junction is never followed, and a hard link to the
+player's file is removed without clearing that file's read-only flag (Windows: a delete that ignores the flag;
+before Windows 10 1809, which does not have it, the flag of such a file is cleared as the window's own removals do).
+
+Keep your game copy and DLC files. Removing the game in RecompLauncher deletes the copies kept here.
+
+Windows paths: the launcher has no `longPathAware` manifest. The deepest path the build makes inside P is
+counted as 140 characters (132 measured from the project's sources and CMake's checks), so a P of up to 118
+characters is set up (an install folder of about 100 characters plus `\recompdata`) and a longer one is refused
+before any download. DLC packages go through `\\?\` paths and do not count. The 140 is provisional: it is
+measured on a real Windows build (with the SDK headers, xwin and the game's media) before the release zip ships.
 
 ## Settings search
 
