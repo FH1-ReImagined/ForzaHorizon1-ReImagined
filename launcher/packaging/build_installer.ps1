@@ -40,7 +40,20 @@ $stagePath = (Resolve-Path -LiteralPath $Stage).Path
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $outPath = (Resolve-Path -LiteralPath $Out).Path
 $defines = @("/DAppVersion=$Version", "/DVersionNumeric=$numeric", "/DStage=$stagePath", "/DOut=$outPath")
-if ($Redist) { $defines += "/DRedist=$((Resolve-Path -LiteralPath $Redist).Path)" }
+if ($Redist) {
+    $redistPath = (Resolve-Path -LiteralPath $Redist).Path
+    $defines += "/DRedist=$redistPath"
+    # The bundled runtime's version (pins.py VC_REDIST_VERSION), which Setup installs over an older one (#1028).
+    # It must be the file's own version: a pin updated without it would leave an old runtime in place.
+    $pinned = (python -c "import sys; sys.path.insert(0, sys.argv[1]); from forza_launcher import pins; print(pins.VC_REDIST_VERSION)" (Split-Path -Parent $here) | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $pinned -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "Could not read VC_REDIST_VERSION from pins.py ($pinned)" }
+    $fileVersion = "$((Get-Item -LiteralPath $redistPath).VersionInfo.FileVersion)".Trim()
+    if (-not $fileVersion -or [version]$fileVersion -ne [version]$pinned) {
+        throw "$Redist has version '$fileVersion', but pins.py VC_REDIST_VERSION says ${pinned}; update the pin"
+    }
+    $parts = $pinned.Split('.')
+    $defines += @("/DRedistMajor=$($parts[0])", "/DRedistMinor=$($parts[1])", "/DRedistBld=$($parts[2])")
+}
 $uninstallerDir = $null
 if ($SignedUninstallerDir) {
     New-Item -ItemType Directory -Force -Path $SignedUninstallerDir | Out-Null

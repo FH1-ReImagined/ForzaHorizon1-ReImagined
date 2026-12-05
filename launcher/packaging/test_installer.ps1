@@ -38,7 +38,25 @@ function CheckSeed([bool]$online) {
         "install_options.json says online_features $online ($(if ($choice) { $choice | ConvertTo-Json -Compress } else { 'missing' }))"
 }
 
+$runtimeKey = 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64'
+function RuntimeVersion {
+    $k = Get-ItemProperty -LiteralPath $runtimeKey -ErrorAction SilentlyContinue
+    if ($k -and $k.Installed -eq 1 -and $null -ne $k.Major) { return [version]"$($k.Major).$($k.Minor).$($k.Bld)" }
+    return $null
+}
+$runtimeBefore = RuntimeVersion
 Install @()
+# The Microsoft VC++ runtime (#1028): Setup installs the bundled one when the PC's is missing or older, so after
+# Setup it is at least the bundled version (pins.py VC_REDIST_VERSION).
+$bundled = (python -c "import sys; sys.path.insert(0, sys.argv[1]); from forza_launcher import pins; print(pins.VC_REDIST_VERSION)" (Split-Path -Parent $PSScriptRoot) | Out-String).Trim()
+$runtimeAfter = RuntimeVersion
+$ranRedist = (Test-Path $log) -and [bool](Select-String -LiteralPath $log -Pattern 'vc_redist\.x64\.exe' -Quiet)
+Write-Host "info  VC++ runtime before Setup: $runtimeBefore, after: $runtimeAfter, bundled: $bundled, Setup ran it: $ranRedist"
+if ($bundled -match '^\d+\.\d+\.\d+\.\d+$') {
+    $b = [version]$bundled
+    Check ($null -ne $runtimeAfter -and $runtimeAfter -ge [version]"$($b.Major).$($b.Minor).$($b.Build)") `
+        "VC++ runtime at least the bundled $bundled after Setup (was $runtimeBefore, now $runtimeAfter)"
+}
 $exe = Join-Path $app "forza-launcher.exe"
 Check (Test-Path $exe) "forza-launcher.exe in $app"
 Check (Test-Path (Join-Path $app "licenses\PRIVACY.txt")) "privacy policy installed (the installer's Privacy policy page)"
