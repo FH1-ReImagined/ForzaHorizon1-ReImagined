@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import TITLE_ID, cleanenv, gpu, paths, dlss, fsr3, power, tuning_status
+from . import PUBLIC_SERVER, TITLE_ID, challenges, cleanenv, gpu, paths, dlss, fsr3, power, tuning_status
 from .config import Config, parse_toml, render_toml, write_toml
 
 EXE = "forza.exe" if paths.IS_WINDOWS else "forza"
@@ -156,9 +156,11 @@ def server_listening(port=LOCAL_HTTP_PORT) -> bool:
         return False
 
 
-def server_command(script: Path, data_dir: Path, game_files: Path | None = None):
+def server_command(script: Path, data_dir: Path, game_files: Path | None = None, *, playlist=False):
     args = ["--host", "127.0.0.1", "--port", LOCAL_SERVER.split(":")[1],
             "--http-port", str(LOCAL_HTTP_PORT), "--data-dir", str(data_dir)]
+    if playlist:
+        args.append("--daily-challenges")
     # The festival events (the Co-op Festival's /event, the Horizon World's events) come from
     # the game's database. The server only looks for it in a source checkout (extracted/game
     # beside server/); without it the Co-op Festival is not offered at all (#67).
@@ -535,6 +537,29 @@ def update_data_root(cfg: Config, game: GameInstall, toml_text: str) -> Path:
     return game.dir / "update"
 
 
+def prepared_playlist(cfg, install, toml_text=None):
+    try:
+        # Relative paths in Advanced are resolved from the game's working directory.
+        menu = install.dir / "update-menu"
+        extra = split_args(cfg.advanced.get("extra_args", ""))
+        explicit = False
+        for i, arg in enumerate(extra):
+            key, equals, value = arg.partition("=")
+            if key != "--update_data_root":
+                continue
+            if not equals:
+                value = extra[i + 1] if i + 1 < len(extra) else ""
+            if explicit or not value or value.startswith("--"):
+                return False
+            explicit = True
+            menu = install.dir / value
+        return ((menu / "native-menu-provenance.json").is_file()
+                and native_update_requested(cfg, toml_text if toml_text is not None else render_toml(cfg),
+                                            ("forza_native_pause",)))
+    except ValueError:
+        return False
+
+
 def native_tuning_needs_build(cfg: Config, install: GameInstall) -> bool:
     """Warn about an enabled feature whose automatic resources have not been built."""
     # The launch plan leaves explicit roots authoritative. Rebuilding the managed
@@ -579,6 +604,8 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     args = [f"--game_data_root={data}"]
     notes = [regpu_note] if regpu_note else []
     env, unset = {}, []
+    playlist = challenges.enabled(cfg)
+    env["FORZA_LIVE_CHALLENGES"] = "1" if playlist else "0"
     env["FORZA_GRAPHICS_SETTINGS"] = str(home / ingame.FILENAME)
 
     # The profile: your own, or a copy of your Xenia Canary save (play.sh --xenia).
@@ -624,6 +651,11 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     # outranks it); local starts a Forza Live server on this PC; offline uses none.
     server_argv = None
     mode = cfg.online["mode"]
+    # The Join tile exists only in the prepared TU4 native menu.
+    if mode == "offline" and prepared_playlist(cfg, game, toml_text):
+        env["FORZA_JOIN_SERVER"] = cfg.online.get("custom_server", "").strip() or PUBLIC_SERVER
+    else:
+        unset.append("FORZA_JOIN_SERVER")
     if mode in ("public", "custom") and cfg.server_spec():
         env["FORZA_SERVER"] = cfg.server_spec()
     elif mode == "local":
@@ -634,7 +666,7 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
         else:
             env["FORZA_SERVER"] = LOCAL_SERVER
             if not server_listening():
-                server_argv = server_command(script, home / "live_server", data)
+                server_argv = server_command(script, home / "live_server", data, playlist=playlist)
     else:
         if mode == "custom":
             notes.append("No custom server address set: starting offline.")

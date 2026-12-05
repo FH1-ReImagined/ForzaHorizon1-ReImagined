@@ -6,7 +6,8 @@
 
 #pragma once
 
-#include "../platform/hud_overlay.h"
+#include "native_keyboard.h"
+#include "../platform/social_hint_input.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -55,6 +56,7 @@ class PadReader {
     if (dir && !stick_) stick_frames_ = key_frames;
     if (!dir && stick_ && key_frames == stick_frames_) out |= stick_;
     stick_ = dir;
+    if (out) RecordSocialGamepadInput();
     return out;
   }
 
@@ -113,15 +115,16 @@ class Osk {
 
   bool open = false;
 
-  // The cursor on the first key (the page stays).
+  // Start on Q on the letter pages, or the first symbol when reopening those keys.
   void Open() {
     open = true;
-    row_ = col_ = 0;
+    row_ = page_ == 2 ? 0 : 1;
+    focus_x_ = Span().Center(0);
   }
   // A prompt: the first page too, and the text cursor after `text`.
   void Open(const std::string& text) {
-    Open();
     page_ = 0;
+    Open();
     cursor_ = text.size();
   }
 
@@ -134,8 +137,8 @@ class Osk {
     const int rows = CharRows() + 1;
     if (presses & kUp) row_ = (row_ + rows - 1) % rows;
     if (presses & kDown) row_ = (row_ + 1) % rows;
-    if (presses & kLeft) col_ = Step(-1);
-    if (presses & kRight) col_ = Step(1);
+    if (presses & kLeft) Step(-1);
+    if (presses & kRight) Step(1);
     if (layout_ == kFriends) {
       if (presses & kX) Delete(text);
       if (presses & kY) Insert(" ", text, max);
@@ -209,28 +212,6 @@ class Osk {
            c == ' ' || (c && std::strchr(kPromptPunctuation, c));
   }
 
-  // The keyboard, one line per row (the cursor's row highlighted, its key in brackets).
-  std::string Render() const {
-    std::string out;
-    for (int r = 0; r < CharRows(); ++r) {
-      std::string line = r == row_ ? std::string(1, kHudHighlight) : "";
-      const char* keys = Rows()[r];
-      for (int c = 0; keys[c]; ++c) {
-        const char k = keys[c];
-        line += r == row_ && c == Key() ? std::string("[") + k + "]" : std::string(" ") + k + " ";
-      }
-      out += line + "\n";
-    }
-    const bool fn_row = row_ == CharRows();
-    std::string line = fn_row ? std::string(1, kHudHighlight) : "";
-    for (int k = 0; k < FunctionCount(); ++k) {
-      const char* label = Label(Functions()[k]);
-      line += fn_row && Key() == k ? std::string("[") + label + "] "
-                                   : std::string(" ") + label + "  ";
-    }
-    return out + line + "\n";
-  }
-
   // `text` with the text cursor shown ("ab|c").
   std::string Field(const std::string& text) const {
     const size_t at = layout_ == kFriends ? text.size() : std::min(cursor_, text.size());
@@ -242,26 +223,41 @@ class Osk {
     return row_ < CharRows() ? std::string(1, Rows()[row_][Key()]) : Label(Functions()[Key()]);
   }
 
+  int RowCount() const { return CharRows()+1; }
+  int KeyCount(int row) const { return row==CharRows()?FunctionCount():static_cast<int>(std::strlen(Rows()[row])); }
+  std::string KeyLabel(int row,int col) const {
+    return row==CharRows()?Label(Functions()[col]):std::string(1,Rows()[row][col]);
+  }
+
+  NativeKeyboardView View(const std::string& text) const {
+    NativeKeyboardView view;
+    view.field = Field(text);
+    view.caret = layout_ == kFriends ? text.size() : std::min(cursor_, text.size());
+    view.selected_row = row_;
+    view.selected_key = Key();
+    view.qwerty = page_ != 2;
+    view.rows.reserve(RowCount());
+    for (int row = 0; row < RowCount(); ++row) {
+      auto& keys = view.rows.emplace_back();
+      const int count = KeyCount(row);
+      keys.reserve(count);
+      for (int col = 0; col < count; ++col) keys.push_back(KeyLabel(row, col));
+    }
+    return view;
+  }
+
   int row() const { return row_; }
   int key() const { return Key(); }
   int page() const { return page_; }
   size_t cursor() const { return cursor_; }
 
-  static constexpr const char* kHint =
-      "D-pad: move   A: key   X: delete   Y: space   B or Start: done";
-  static constexpr const char* kSendHint =
-      "D-pad: move   A: key   X: delete   Y: space   Start: send   B: close";
-  static constexpr const char* kPromptHint =
-      "D-pad: move   A: key   B: delete   X: space   Y: ABC / symbols\n"
-      "LB RB: move in the text   Start: done   B on an empty text: cancel";
-
  private:
   enum Function { kFnShift, kFnSymbols, kFnSpace, kFnDelete, kFnCancel, kFnDone };
 
   const char* const* Rows() const {
-    static const char* const kLower[4] = {"abcdefghij", "klmnopqrst", "uvwxyz-_.,", "1234567890"};
-    static const char* const kUpper[4] = {"ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ-_.,", "1234567890"};
-    static const char* const kSymbolRows[4] = {"!?@#$%&*()", "+=/:;'\"<>~", "[]{}^|\\`.,",
+    static const char* const kLower[4] = {"1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm,."};
+    static const char* const kUpper[4] = {"1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM,."};
+    static const char* const kSymbolRows[4] = {"!?@#$%&*()", "+=/:;'\"<>~", "[]{}^|\\`-_",
                                                "1234567890"};
     static const char* const kPromptSymbols[3] = {"!@#$%&'()+", "=-_.,;~[]^", "1234567890"};
     if (page_ == 1) return kUpper;
@@ -288,15 +284,12 @@ class Osk {
     }
   }
 
-  // The cursor's row has this many keys, spread over the ten columns.
-  int RowKeys() const {
-    return row_ < CharRows() ? int(std::strlen(Rows()[row_])) : FunctionCount();
-  }
-  int Key() const { return col_ * RowKeys() / 10; }
-  // The column of the key `by` keys on (wrapping): the first column of that key.
-  int Step(int by) const {
-    const int n = RowKeys(), k = ((Key() + by) % n + n) % n;
-    return (k * 10 + n - 1) / n;
+  KeyboardRow Span() const { return KeyboardRow::For(page_ != 2, row_, KeyCount(row_), row_ == CharRows()); }
+  int Key() const { return Span().KeyAt(focus_x_, KeyCount(row_)); }
+  // Keep the horizontal anchor while moving vertically, even at a shorter row's edge.
+  void Step(int by) {
+    const int n = KeyCount(row_);
+    focus_x_ = Span().Center((Key() + by + n) % n);
   }
   // Another page; the cursor stays on the function row, or on the last character row.
   void SetPage(int page) {
@@ -322,7 +315,7 @@ class Osk {
   }
 
   Layout layout_;
-  int row_ = 0, col_ = 0, page_ = 0;
+  int row_ = 1, focus_x_ = 3, page_ = 0;
   size_t cursor_ = 0;
 };
 
