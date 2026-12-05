@@ -8,7 +8,7 @@ from PySide6.QtCore import QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
-                               QTabBar, QStackedWidget, QVBoxLayout, QWidget)
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import (GITHUB_URL, PRIVACY_URL, PUBLIC_SERVER, __version__, browser, build_env, builder, datafolder, errors,
                fan_dlc, game, installer, paths, pins, shader_prebuild, vr)
@@ -16,7 +16,7 @@ from ..config import Config
 from . import theme, workers
 from .challenges_card import ChallengesCard
 from .fan_dlc_notice import FanDlcNotice
-from .widgets import Disclosure, Hero, SpinBox, StatusRow, card, label
+from .widgets import Disclosure, Hero, SpinBox, StatusRow, card, label, page_tabs
 
 
 def scroll_page(title, lead):
@@ -486,10 +486,7 @@ class SetupPage(QWidget):
                               "No game code or data is included with the launcher.", "pageLead"))
         self.intel_driver = IntelDriverNotice(cfg, window)
         outer.addWidget(self.intel_driver)
-        self.tabs = QTabBar()
-        self.tabs.setExpanding(False)
-        self.tabs.setDrawBase(False)
-        self.tabs.setAccessibleName("Setup stages")
+        self.tabs = page_tabs("Setup stages")
         self.stack = QStackedWidget()
         sections = []
         for title in ("Game files", "Updates && DLC", "Build"):
@@ -499,7 +496,7 @@ class SetupPage(QWidget):
             self.stack.addWidget(scroll)
             sections.append(content)
         self.tabs.currentChanged.connect(self.stack.setCurrentIndex)
-        outer.addWidget(self.tabs)
+        outer.addWidget(self.tabs, 0, Qt.AlignLeft)
         outer.addWidget(self.stack, 1)
         lay = sections[0]
 

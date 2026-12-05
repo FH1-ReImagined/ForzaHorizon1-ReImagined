@@ -7,7 +7,7 @@ import time
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QMainWindow,
-                               QMessageBox, QPushButton, QStackedWidget, QTabBar, QVBoxLayout, QWidget)
+                               QMessageBox, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import (APP_NAME, __version__, browser, builder, cleanenv, coop_grant, crash_report, errors, game, paths, dlss,
                online_features, shader_share)
@@ -23,7 +23,7 @@ from .mods_page import ModsPage
 from .texture_packs_page import TexturePacksPage
 from .radio_page import RadioPage
 from .servers_page import ServersPage
-from .widgets import label
+from .widgets import label, page_tabs
 
 MODS_PAGE_ID = 8
 TEXTURE_PACKS_PAGE_ID = 9
@@ -345,13 +345,10 @@ class MainWindow(QMainWindow):
         self.section_title = QLabel("")
         self.section_title.setObjectName("sectionTitle")
         lay.addWidget(self.section_title)
-        self.subnav = QTabBar()
+        self.subnav = page_tabs("Pages")
         self.subnav.setObjectName("subnav")
-        self.subnav.setExpanding(False)
-        self.subnav.setDrawBase(False)
         self.subnav.setDocumentMode(True)
         self.subnav.setCursor(Qt.PointingHandCursor)
-        self.subnav.setAccessibleName("Pages")
         self.subnav.currentChanged.connect(self._subnav_changed)
         lay.addWidget(self.subnav, 0, Qt.AlignLeft)
         self._subnav_section = None

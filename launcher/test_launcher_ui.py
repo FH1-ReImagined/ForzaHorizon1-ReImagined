@@ -62,6 +62,39 @@ class LauncherUITests(unittest.TestCase):
             time.sleep(.005)
         self.assertTrue(predicate())
 
+    def test_horizontal_tab_rows_align_left_and_scroll_without_eliding(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QToolButton
+        from forza_launcher.ui import theme
+
+        theme.load_fonts()
+        window = self.window
+        window.setStyleSheet(theme.stylesheet())
+        window.resize(1040, 792)
+        window.show()
+        for page, tabs in ((4, window.subnav), (1, window.setup.tabs), (2, window.settings.tabs)):
+            with self.subTest(page=page):
+                window.show_page(page)
+                tabs.setCurrentIndex(0)
+                self.app.processEvents()
+                self.assertTrue(tabs.isVisible())
+                self.assertEqual(tabs.x() + tabs.tabRect(0).x(), 0)
+                self.assertEqual(tabs.elideMode(), Qt.ElideNone)
+                full_widths = [tabs.tabRect(i).width() for i in range(tabs.count())]
+
+                tabs.setMaximumWidth(160)
+                self.app.processEvents()
+                self.assertEqual([tabs.tabRect(i).width() for i in range(tabs.count())], full_widths)
+                scroll = tabs.findChild(QToolButton, "ScrollRightButton")
+                self.assertTrue(scroll.isVisible())
+                self.assertTrue(scroll.isEnabled())
+                first_x = tabs.tabRect(0).x()
+                QTest.mouseClick(scroll, Qt.LeftButton)
+                self.assertLess(tabs.tabRect(0).x(), first_x)
+                tabs.setCurrentIndex(tabs.count() - 1)
+                self.assertTrue(tabs.rect().contains(tabs.tabRect(tabs.count() - 1).center()))
+
     def test_co_op_results_are_listed_after_the_session(self):
         """#309: what the co-op results thread added, and what waits, under "The game closed."
         once the thread is done (it runs after the game, in the background)."""
