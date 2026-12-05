@@ -408,7 +408,7 @@ class FirstRunWindowTests(Base):
         self.cfg.online["mode"] = "custom"
         dialog = PlayPresetDialog(self.cfg)
         self.assertEqual(dialog.server.currentData(), "custom")
-        dialog.choose(False)
+        dialog.presets[False].click()
         dialog.checks["fast_travel_anywhere"].setChecked(True)
         dialog.apply(self.cfg)
         self.cfg.save()
@@ -418,7 +418,7 @@ class FirstRunWindowTests(Base):
         edit = PlayPresetDialog(saved)
         self.assertTrue(edit.checks["fast_travel_anywhere"].isChecked())
         self.assertFalse(saved.settings["radio_keep_in_events"])
-        edit.choose(True)
+        edit.presets[True].click()
         edit.reject()
         self.assertEqual(features(saved), ALL_OFF)
         self.assertFalse(saved.settings["radio_keep_in_events"])
@@ -428,7 +428,7 @@ class FirstRunWindowTests(Base):
         self.cfg.settings.update(radio_keep_in_events=True, live_signin=False)
         win, _, _ = self.window(lambda dialog: dialog.presets[False].click())
         def customize(dialog):
-            dialog.choose(True)
+            dialog.presets[True].click()
             dialog.checks["share_shader_list"].setChecked(False)
             return dialog.DialogCode.Accepted
         with patch.object(PlayPresetDialog, "exec", customize):

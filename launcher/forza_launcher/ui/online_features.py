@@ -35,7 +35,7 @@ class PlayPresetDialog(QDialog):
             button = QRadioButton(name)
             # Keep both buttons in the tab chain. The resulting settings determine which is checked.
             button.setAutoExclusive(False)
-            button.clicked.connect(lambda _checked, enabled=online: self.choose(enabled))
+            button.clicked.connect(self.choose)
             self.presets[online] = button
             choices.addWidget(button, 0, int(online))
         choices.addWidget(label("Plays offline, turns off Fast Travel Anywhere, and restores the original loading tips.",
@@ -142,8 +142,8 @@ class PlayPresetDialog(QDialog):
         self.presets[True].setChecked(reimagined)
         self.custom.setVisible(not (classic or reimagined))
 
-    def choose(self, enabled):
-        enabled = bool(enabled)
+    def choose(self):
+        enabled = self.sender() is self.presets[True]
         self.server.setCurrentIndex(self.server.findData("public" if enabled else "offline"))
         for check in self.checks.values():
             check.setChecked(enabled)
