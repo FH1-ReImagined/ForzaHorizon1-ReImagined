@@ -6,13 +6,21 @@
 2. For "p-ñandú été" (in a Western ANSI code page) and "Привет" (outside it), the exe and its DLLs
    are copied to P/sdk/bin and a project to P/build/forza-recomp, as the launcher lays them out: a
    manifest with an include (codegen opens it through an absolute path, where #1040 failed) and a
-   file_path written as an absolute UTF-8 path, as the launcher writes it, to an executable that
-   is not there. `rexglue codegen` is run with the manifest's relative name (the launcher) and its
-   absolute path (forza-recomp/CMakeLists.txt). It must get past the include and stop at
-   "Entrypoint XEX not found: <that path>", with all its output valid UTF-8.
+   file_path written as an absolute UTF-8 path, as the launcher writes it, to a small file in
+   P/game that is not an XEX. `rexglue codegen` is run with the manifest's relative name (the
+   launcher) and its absolute path (forza-recomp/CMakeLists.txt). It must get past the include,
+   find that file through the runtime's file system (opened from the game folder's path) and stop
+   at "Failed to load entrypoint XEX" because the file is not an XEX, not at "not found"; all its
+   output must be valid UTF-8. ("Entrypoint XEX not found: <path>" would prove less: it prints the
+   path back from a std::string, which looks right whatever code page decoded it.)
 3. Control: a copy of the same exe whose manifest has the activeCodePage element blanked out (the
-   same number of bytes, as an XML comment) must not get there; in the first folder it must fail
-   the way #1040 did. So the runner shows the bug and the pass is the manifest's doing."""
+   same number of bytes, as an XML comment) must print its banner and then stop before the lookup:
+   in the first folder with the line of #1040; in the second by aborting (0xC0000409, an uncaught
+   exception) or with "is not a manifest" (the absolute name, whose letters reach it as "?"). So
+   the runner shows the bug and the pass is the manifest's doing; a control that fails some other
+   way (a missing DLL: no banner) fails the test.
+A runner whose ANSI code page is already UTF-8 cannot show the difference: the test then says so
+with a warning and passes."""
 import ctypes
 import os
 import re
@@ -29,6 +37,10 @@ import pe_resources  # noqa: E402
 FOLDERS = ["p-ñandú été", "Привет"]
 ACTIVE_CODE_PAGE = re.compile(rb"<activeCodePage [^>]*>UTF-8</activeCodePage>")
 ISSUE_LINE = b"Failed to parse config file"
+BANNER = b"ReXGlue v"
+LOADED = b"Failed to load entrypoint XEX"
+NOT_AN_XEX = b"NOT AN XEX: a file for #1040's test\n"
+FAST_FAIL = 0xC0000409
 
 
 def blank_code_page(image: bytes, manifest: bytes) -> bytes:
@@ -54,6 +66,8 @@ def project(root: Path) -> tuple:
     (src / "hints").mkdir(parents=True)
     (src / "hints" / "extra.toml").write_text("# reached through includes, like hints_tu4/tail_targets.toml\n",
                                               encoding="utf-8")
+    (root / "game").mkdir(parents=True, exist_ok=True)
+    (root / "game" / "default.xex").write_bytes(NOT_AN_XEX)
     xex = (root / "game" / "default.xex").resolve().as_posix()   # builder.sync_sources: resolve().as_posix()
     (src / "utf8test_manifest.toml").write_text(
         '[project]\nname = "utf8test"\nsdk_version = "0.10.0"\n\n'
@@ -82,7 +96,9 @@ def main():
     acp = ctypes.windll.kernel32.GetACP()
     print(f"the runner's ANSI code page: {acp}")
     if acp == 65001:
-        sys.exit("The runner's ANSI code page is already UTF-8: the control cannot fail, so this test cannot tell.")
+        print("::warning title=#1040 test skipped::The runner's ANSI code page is already UTF-8 (65001): "
+              "the control cannot fail, so rexglue_codegen.py cannot tell whether rexglue.exe's manifest works.")
+        return
     bin_dir, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     if bin_dir.is_file():   # the SDK overlay archive: its bin/
         with tarfile.open(bin_dir) as archive:
@@ -114,29 +130,36 @@ def main():
             src, xex = project(root)
             arg = "utf8test_manifest.toml" if name_arg == "relative" else str(src / "utf8test_manifest.toml")
             code, out = codegen(fixed, src, arg)
-            expected = f"Entrypoint XEX not found: {xex}".encode("utf-8")
+            where = f"{folder}, {name_arg} manifest name"
             try:
                 out.decode("utf-8")
             except UnicodeDecodeError as e:
-                problems.append(f"{folder}, {name_arg} manifest name: output is not valid UTF-8 ({e})")
+                problems.append(f"{where}: output is not valid UTF-8 ({e})")
             if ISSUE_LINE in out:
-                problems.append(f"{folder}, {name_arg} manifest name: still '{ISSUE_LINE.decode()}'")
-            if code != 1 or expected.replace(b"/", b"\\") not in out.replace(b"/", b"\\"):
-                problems.append(f"{folder}, {name_arg} manifest name: did not stop at 'Entrypoint XEX not found' "
-                                f"with the right path (exit code {code})")
+                problems.append(f"{where}: still '{ISSUE_LINE.decode()}'")
+            if code != 1 or LOADED not in out or b"not found" in out.lower():
+                problems.append(f"{where}: did not find {xex} and stop at '{LOADED.decode()}' (exit code {code})")
 
             src, xex = project(root)
             code, out = codegen(control, src, arg)
-            if b"Entrypoint XEX not found" in out:
-                problems.append(f"{folder}, {name_arg}: the control got past the include: "
-                                "this runner does not show the bug, so the pass proves nothing")
-            if folder == FOLDERS[0] and name_arg == "relative" and ISSUE_LINE not in out:
-                problems.append(f"{folder}: the control did not fail the way #1040 did")
+            where = f"{folder}, {name_arg} manifest name, control"
+            if LOADED in out or b"Entrypoint XEX not found" in out:
+                problems.append(f"{where}: got past the include: this runner does not show the bug, "
+                                "so the pass proves nothing")
+            elif BANNER not in out:
+                problems.append(f"{where}: failed before its banner (exit code {code}), not as #1040 does")
+            elif folder == FOLDERS[0] and name_arg == "relative" and ISSUE_LINE not in out:
+                problems.append(f"{where}: did not fail the way #1040 did")
+            elif folder == FOLDERS[1] and not ((code & 0xFFFFFFFF) == FAST_FAIL or ISSUE_LINE in out
+                                               or b"is not a manifest" in out):
+                problems.append(f"{where}: neither aborted (0xC0000409) nor failed on the manifest or the "
+                                f"include (exit code {code})")
     for problem in problems:
         print("PROBLEM:", problem)
     if problems:
         sys.exit(1)
-    print("rexglue.exe has the UTF-8 code page and codegen reads its includes in both folders; the control fails as #1040 did")
+    print("rexglue.exe has the UTF-8 code page; codegen reads its includes and finds the executable in both "
+          "folders; the control fails as #1040 did")
 
 
 if __name__ == "__main__":
