@@ -4,6 +4,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from pathlib import Path
 import socket
+import tempfile
 import ssl
 import sys
 import unittest
@@ -128,7 +129,9 @@ class ErrorMessages(unittest.TestCase):
             self.assertIn(phrase, errors.next_step(error, "start the game"))
 
     def test_extraction_failure_also_retains_reported_step(self):
-        task = extract_task("example.iso", "destination")
+        tmp = tempfile.TemporaryDirectory()      # the extraction takes the build lock beside its destination
+        self.addCleanup(tmp.cleanup)
+        task = extract_task("example.iso", str(Path(tmp.name) / "data" / "game"))
         result = mock.Mock()
         task.done.connect(result)
         with mock.patch("forza_launcher.ui.workers.installer.extract_game", side_effect=installer.InstallError("bad archive")), \

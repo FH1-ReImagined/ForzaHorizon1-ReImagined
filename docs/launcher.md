@@ -380,8 +380,9 @@ What it does, in order (`launcher/forza_launcher/prepare.py`):
 12. Builds (`builder.run_build`), then checks the Microsoft VC++ runtime (Windows).
 13. Writes `P/prepared.json` (through `prepared.json.part`): the launcher version, the build id, P's path, the
     copy's path, size and time, the kept Title Update 4 (relative path and, for a file, its size, or `null`),
-    `title_update_missing` (above, or `null`) and `managed` (`true` when `RECOMPLAUNCHER=1` and
-    `RECOMPLAUNCHER_DATA` were set). Prints `progress 1.000 Ready to play`.
+    `title_update_missing` (above, or `null`) and `managed` (`true` once a run with `RECOMPLAUNCHER=1` and
+    `RECOMPLAUNCHER_DATA` recorded it in P, and never cleared: see "Launcher updates"). Prints
+    `progress 1.000 Ready to play`.
 
 **Progress lines**: `progress <number with 3 decimals> <text>`, one line of at most 120 characters, printed when
 the number moves by 0.002 or the text changes, the last one repeated every 5 minutes. Checks and the copy from
@@ -794,19 +795,24 @@ sidebar. Offline or rate-limited checks leave Play and Setup usable; retry under
 Checking does not start a download. On packaged Linux launchers, **Update and restart**
 downloads, verifies, installs and restarts in one action. Finish any task and close the game first.
 
-**A copy that RecompLauncher manages does not update itself** (#1012): RecompLauncher installs each new version.
-Such a copy is one started by RecompLauncher with `RECOMPLAUNCHER=1` and an absolute `RECOMPLAUNCHER_DATA`. Every
-such start, and every `--prepare` run with both, records `"managed": true` in the data folder
-(`config/prepare-state.json`, and `prepared.json` after a setup), so the same copy started later from a shortcut
-or a double click is managed too. Nothing clears it. Its About > Launcher updates card says "Updates come from
+**A copy that RecompLauncher manages does not update itself** (#1012): RecompLauncher brings its updates: update
+this copy there. Such a copy is one started by RecompLauncher with `RECOMPLAUNCHER=1` and an absolute
+`RECOMPLAUNCHER_DATA`. A window start with both, whose data folder comes from `RECOMPLAUNCHER_DATA` (not from
+`--data`), and every `--prepare` run with both that gets past the folder check and the lock (runs that end with 5,
+7 or 64 record nothing), record `"managed": true` in the data folder (`config/prepare-state.json`, and
+`prepared.json` after a setup), so the same copy started later from a shortcut or a double click is managed too.
+It is true once recorded and never cleared. Its About > Launcher updates card says "Updates come from
 RecompLauncher: update this copy there. This launcher does not check for, download or install updates itself." and
 has no **Check for updates** button, no start-up check and nothing to download or install; **Releases** still
-opens the release notes, and the first-run "Online features" question does not list an update check. A copy
+opens the release notes, and the Play preset editor (also at the first start) has no **Check for launcher
+updates** choice, its presets leave that setting as it is, and it does not say that updates contact GitHub. A copy
 installed by Setup is never managed (its uninstaller, `unins000.exe` and `unins000.dat`, is beside the program),
 whatever the variables or the data folder say, and an installer copy that RecompLauncher only starts
 (`RECOMPLAUNCHER=1` without `RECOMPLAUNCHER_DATA`) keeps its own updates too, since RecompLauncher cannot update
-it. To leave RecompLauncher and get updates from this launcher again, install the game from Releases (Setup uses
-its own folders), or unpack a fresh release by hand into another folder. Every other copy updates as described
+it. To leave RecompLauncher and get updates from this launcher again, install the game from Releases. Your saves
+and settings stay in the managed copy's data folder P: start the Setup copy with `forza-launcher.exe --data <P>` to
+keep them, and it gets its updates again, since a copy installed by Setup is never managed. (Setup started without
+`--data`, or a fresh release unpacked by hand into another folder, uses other folders and starts without them.) Every other copy updates as described
 here (`launcher/test_managed_updates.py`).
 
 Downloads go to `updates/<tag>/` under the launcher's configuration directory. The updater

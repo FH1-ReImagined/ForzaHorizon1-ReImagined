@@ -93,6 +93,41 @@ class Managed(unittest.TestCase):
         self.assertFalse(updater.managed(BOTH, root=self.p, setup=True))
         self.assertFalse(updater.record_managed(BOTH, root=self.p, source=paths.SOURCE_ENV, setup=True))
 
+    def test_the_real_setup_check_is_used_when_nothing_is_passed(self):
+        """managed() and record_managed() ask installed_by_setup() themselves (no setup= given): a Setup copy is
+        never managed and records nothing, also with the variables and a recorded flag."""
+        (self.p / prepare.STATE).parent.mkdir(parents=True)
+        (self.p / prepare.STATE).write_text(json.dumps({"managed": True}))
+        other = Path(self.tmp.name) / "fresh"
+        with mock.patch.object(updater, "installed_by_setup", return_value=True) as setup:
+            self.assertFalse(updater.managed(BOTH, root=self.p))
+            self.assertFalse(updater.record_managed(BOTH, root=other, source=paths.SOURCE_ENV))
+        self.assertGreaterEqual(setup.call_count, 2)
+        self.assertFalse((other / prepare.STATE).exists())
+        with mock.patch.object(updater, "installed_by_setup", return_value=False):
+            self.assertTrue(updater.managed(BOTH, root=self.p))
+
+    def test_a_setup_copy_started_with_data_on_a_managed_folder_gets_updates(self):
+        """The way back the docs give: the Setup copy started with --data <P> of a managed copy keeps the saves in
+        P and its own updates, although P recorded "managed"."""
+        (self.p / prepare.STATE).parent.mkdir(parents=True)
+        (self.p / prepare.STATE).write_text(json.dumps({"managed": True}))
+        (self.p / "config" / "launcher.json").write_text("{}")         # a used data folder has its settings
+        paths.set_data_arg(str(self.p))
+        self.addCleanup(paths.reset_portable)
+        self.assertEqual(paths.portable_root(), self.p)
+        with mock.patch.dict(os.environ, {}, clear=False), \
+                mock.patch.object(updater, "installed_by_setup", return_value=True):
+            os.environ.pop("RECOMPLAUNCHER", None)
+            os.environ.pop(paths.DATA_ENV, None)
+            self.assertFalse(updater.managed())
+            with mock.patch.object(updater.fetch, "urlopen", side_effect=OSError("offline")):
+                with self.assertRaises(updater.UpdateError) as cm:
+                    updater.check()                    # it really asks GitHub again
+            self.assertNotEqual(str(cm.exception), updater.MANAGED_TEXT)
+        with mock.patch.object(updater, "installed_by_setup", return_value=False):
+            self.assertTrue(updater.managed({}))       # (the same folder, not a Setup copy: managed)
+
     def test_a_start_by_recomplauncher_is_recorded_once_and_stays(self):
         env = {"RECOMPLAUNCHER": "1", paths.DATA_ENV: str(self.p)}
         self.assertFalse(updater.record_managed(env, root=self.p, source=paths.SOURCE_FILE, setup=False))
@@ -380,6 +415,12 @@ class LockHolder(unittest.TestCase):
                 self.assertEqual(builder.lock_holder(self.root), "")
         (self.root / builder.LOCK_HOLDER).write_text("{")
         self.assertEqual(builder.lock_holder(self.root), "")
+
+    def test_a_failing_process_check_never_breaks_the_refusal(self):
+        self.root.mkdir(parents=True)
+        (self.root / builder.LOCK_HOLDER).write_text(json.dumps({"holder": "x", "pid": 4242}))
+        with mock.patch.object(builder, "_pid_alive", side_effect=OSError("no such call")):
+            self.assertEqual(builder.lock_holder(self.root), "")
 
     def test_prepares_lock_is_the_build_lock_in_the_same_thread(self):
         import contextlib

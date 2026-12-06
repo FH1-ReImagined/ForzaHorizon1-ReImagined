@@ -941,7 +941,8 @@ def run(a, root: Path, console) -> int:
         remove_own(root / name)          # a link is unlinked, never followed
     remove_stale_parts(root)
     state["data_folder"] = str(root)
-    if managed():                      # recorded once, never cleared (updater.managed): prepared.json is gone
+    from . import updater
+    if managed() and not updater.installed_by_setup():   # recorded once, never cleared: prepared.json is gone
         state["managed"] = True        # while a setup runs, and a run by hand must not undo it
     write_json(state_path, state)
 
@@ -1108,7 +1109,7 @@ def run(a, root: Path, console) -> int:
         "title_update": ({"path": os.path.relpath(kept, root),
                           "size": kept.stat().st_size if kept.is_file() else None} if kept is not None else None),
         "title_update_missing": missing or None,
-        "managed": managed() or state.get("managed") is True,
+        "managed": state.get("managed") is True,      # (recorded at step 3: sticky, never for a Setup copy)
         "when": time.strftime("%Y-%m-%d %H:%M:%S"),
     })
     console.final(LINE_READY, warning)
