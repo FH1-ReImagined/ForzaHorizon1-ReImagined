@@ -1302,10 +1302,15 @@ class PipeOutput(unittest.TestCase):
                                capture_output=True, timeout=120, env=isolated_env(tmp, data))
         out = r.stdout.decode("utf-8")            # strict: anything else than UTF-8 fails here
         lines = out.splitlines()
+        self.assertIn(str(data), out)
+        from forza_launcher import datafolder
+        if datafolder.unbuildable_chars(data):   # Windows without a UTF-8 code page: refused at once (#1040)
+            self.assertEqual(r.returncode, prepare.EXIT_FOLDER, out + r.stderr.decode("utf-8", "replace"))
+            self.assertIn("cannot read on this PC: ö ★.", lines[-1])
+            return
         self.assertEqual(r.returncode, prepare.EXIT_WRONG_INPUT, out + r.stderr.decode("utf-8", "replace"))
         self.assertEqual(lines[-2], f"wrong-input game {prepare.NO_GAME}")
         self.assertEqual(lines[-1], prepare.NO_GAME)
-        self.assertIn(str(data), out)
 
     def test_a_bad_data_argument_is_utf8_and_64(self):
         with tempfile.TemporaryDirectory() as tmp:
