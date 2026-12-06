@@ -3,8 +3,9 @@
      /MANIFESTINPUT when there is no resource compiler). Per-monitor-v2 DPI awareness makes SDL
      window, exclusive fullscreen mode and swapchain sizes physical pixels at any display
      scaling; without it Windows lies about the size (200% on a 4K TV = a 1920x1080 picture in
-     the top-left quarter, #418). The UTF-8 active code page (Windows 10 version 1903 and newer;
-     older Windows ignores it) makes the process's ANSI code page UTF-8, so the paths the game
+     the top-left quarter, #418). The UTF-8 active code page (Windows 10 version 1903 and newer,
+     and Wine 7.7 and newer; older versions ignore it; forza.log's "ANSI code page" line
+     shows whether it took effect) makes the process's ANSI code page UTF-8, so the paths the game
      keeps in std::string (the UTF-8 command line, environment variables) turn into the right
      std::filesystem::path and back: without it a data folder with letters such as n with tilde
      or Cyrillic is not found (#1040). -->

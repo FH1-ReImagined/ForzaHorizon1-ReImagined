@@ -1531,9 +1531,11 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   It writes the choice to `install_options.json` in the install folder with a stamp of that run;
   `/ONLINE=no` turns it off for a silent install. `launcher/forza_launcher/online_features.py` applies
   each stamp once: off sets Server to Offline and turns off shader-list sharing, co-op campaign results,
-  the update check and Discord activity; on keeps the settings (a new config has them on). Without an
-  installer (Linux, Flatpak, a checkout), a new `launcher.json` gets the same question in a dialog
-  (`ui/online_features.py`) before the update check runs; it is asked again until answered.
+  challenges, the update check and Discord activity; on keeps the settings (a new config has them on).
+  A new `launcher.json` gets the welcome (`ui/online_features.py`) before the update or challenge
+  checks run. With an installer choice the welcome opens directly at the preset editor, with that
+  choice applied. Otherwise it starts with an introduction. Selecting a preset fills the editor;
+  Continue saves the settings. Returning players can open the editor from Play > Play preset.
   *Reset settings* keeps those features off for a player who chose off. `test_installer.ps1` installs
   twice (default, then `/ONLINE=no`) and checks the file, and that the uninstaller removes it.
 * The Ubuntu 22.04 toolchain (`sdk-linux` on pushes and tags). The overlay is built on 22.04 so it

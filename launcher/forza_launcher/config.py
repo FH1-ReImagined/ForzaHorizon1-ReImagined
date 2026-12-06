@@ -59,7 +59,7 @@ def _default():
         # Play in VR (vr.py): the first-time checklist was answered with "Don't show again".
         "vr": {"checklist_hidden": False},
         # The "Online features" choice (online_features.py, PRIVACY.md): on (None until made), the
-        # first-run question still to ask, and the installer run whose choice was applied.
+        # welcome still to finish, and the installer run whose choice was applied.
         "online_features": {"on": None, "ask": False, "installer": ""},
         # Online > Online > Website account (web_account.py): this launcher linked the game to a
         # website account, so the card asks the service for the link's state.

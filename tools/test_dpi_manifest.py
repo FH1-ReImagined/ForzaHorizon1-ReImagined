@@ -2,6 +2,7 @@
 (#1040); the manifest is well-formed, asks for both, and the resource script embeds it. The built
 exe is checked on Windows by tools/tests/utf8-paths/run_windows.py. Run: python tools/test_dpi_manifest.py"""
 import pathlib
+import re
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -27,6 +28,14 @@ class DpiManifest(unittest.TestCase):
     def test_resource_script_embeds_it(self):
         rc = (RES / "app.rc.in").read_text()
         self.assertIn('1 24 "@CMAKE_CURRENT_SOURCE_DIR@/resources/forza.manifest"', rc)
+
+    def test_linker_manifest_is_off_with_the_resource_script(self):
+        # With the resource script the manifest is the exe's RT_MANIFEST 1; the linker's own
+        # default manifest would be a second one (lld-link stops on the duplicate).
+        text = (RES.parent / "CMakeLists.txt").read_text()
+        block = re.search(r"^    if\(FORZA_ICON_RC\)\n(.*?)^    else\(\)", text, re.M | re.S)
+        self.assertIsNotNone(block, "no if(FORZA_ICON_RC) block in forza-recomp/CMakeLists.txt")
+        self.assertIn('target_link_options(forza PRIVATE "/MANIFEST:NO")', block.group(1))
 
 
 if __name__ == "__main__":
