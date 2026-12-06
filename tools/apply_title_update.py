@@ -533,11 +533,20 @@ def find_update_files(src, workdir):
     if not is_update_package(src):
         raise SystemExit(f"{src}: not a title update package (XContent type 0xB0000)")
     pkg = xc.open_package(src)
-    out = os.path.join(workdir, "files")
-    os.makedirs(out, exist_ok=True)
-    for e in pkg.entries():
-        if not e.is_dir:
-            xc.extract(pkg, e, out)
+    try:
+        out = os.path.join(workdir, "files")
+        os.makedirs(out, exist_ok=True)
+        for e in pkg.entries():
+            if not e.is_dir:
+                xc.extract(pkg, e, out)
+    finally:
+        # closed here, not when the package is freed: an error's traceback would keep it open while the
+        # temporary folder is removed, which Windows then refuses (#1035)
+        for f in getattr(pkg, "files", []):
+            try:
+                f.close()
+            except OSError:
+                pass
     return out
 
 
