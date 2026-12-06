@@ -411,9 +411,10 @@ be too old (an old version installed, or an old runtime DLL next to `forza.exe`)
 `Warning: ` followed by the runtime step's text, and the run ends as it would (0 and its last line). Outside
 Windows nothing is checked. With an old or doubtful runtime a real Windows build can print two such warning lines,
 one from the build step ("... build again.") and one from `--prepare` ("... set up again."); neither is ever the
-last line. After exit 6 on a folder that was already set up, the first run once the runtime is installed goes
-through the build step again (no extraction; a few minutes, not seconds) and ends with `progress 1.000 Ready to
-play`; the run after that answers `progress 1.000 Already built`.
+last line. Exit 6 removes `prepared.json` but keeps what it says in `P/config/prepare-state.json`
+(`prepared_held_back`): the first run once the runtime is installed writes it back and answers
+`progress 1.000 Already built` without the build step, when nothing else changed (the same build id, data folder,
+copy and Title Update 4); anything else goes through the steps above.
 
 Wrong input (2): another title; a DLC or title update package given as the game; disc 2; a folder without the
 three XEX files; a `default.xex` that is not the base game (patched, damaged, another printing's code); a path
@@ -440,11 +441,14 @@ before Windows 10 1809, which does not have it, the flag of such a file is clear
 
 Keep your game copy and DLC files. Removing the game in RecompLauncher deletes the copies kept here.
 
-Windows paths: the launcher has no `longPathAware` manifest. The deepest path the build makes inside P is
-counted as 140 characters (132 measured from the project's sources and CMake's checks), so a P of up to 118
-characters is set up (an install folder of about 100 characters plus `\recompdata`) and a longer one is refused
-before any download. DLC packages go through `\\?\` paths and do not count. The 140 is provisional: it is
-measured on a real Windows build (with the SDK headers, xwin and the game's media) before the release zip ships.
+Windows paths: the launcher has no `longPathAware` manifest. The deepest path inside P that a tool held to 259
+characters makes (CMake and ninja) is counted as 133 characters after P: CMake's compiler check object while it
+configures. A Windows build from a P of 118 characters passed; its deepest object files were 130 characters after P,
+xwin 123, the toolchain 117, the SDK 107 and the game 77. The compiler's temporary object files (13 characters
+longer than the object, 260 characters and more in all) and xwin's download cache (267 in all) went past 259 and
+worked: those tools use long paths themselves. So a P of up to 126 characters is set up (an install folder of about
+110 characters plus `\recompdata`) and a longer one is refused before any download. DLC packages go through `\\?\`
+paths and do not count.
 
 ## Settings search
 
