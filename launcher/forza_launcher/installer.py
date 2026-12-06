@@ -635,6 +635,7 @@ TU_TEMP_PREFIX = "forza-tu-"
 # What tempfile.mkdtemp(prefix=TU_TEMP_PREFIX) names a folder: the prefix and 8 random characters.
 _TU_TEMP_NAME = re.compile(re.escape(TU_TEMP_PREFIX) + r"[a-z0-9_]{8}")
 _tu_temp_swept = False
+_tu_temp_lock = __import__("threading").Lock()
 
 
 def _remove_tu_temp(tmp: str):
@@ -659,15 +660,21 @@ def _remove_tu_temp(tmp: str):
 
 
 def sweep_tu_temp(older_than: float = 3600.0, now: float | None = None, root: str | None = None) -> int:
-    """Removes the forza-tu-* folders that launchers up to 0.2.x left in the temporary folder on
-    Windows (#1035: the package was still open when its folder was removed). Only folders directly
-    in the temporary folder, named as tempfile names ours, that hold nothing but regular files and
-    folders (no link, junction or other reparse point anywhere; on Linux and macOS, owned by this
-    user), and in which nothing changed for `older_than` seconds (another launcher may be using a
-    fresh one). Nothing is followed and failures are ignored. Returns the number removed."""
+    """Removes the forza-tu-* folders left in the temporary folder on Windows by every release since
+    0.2.4 (#1035: the package was still open when its folder was removed); tools/apply_title_update.py
+    uses the same prefix for its own temporary folder, whose leftovers are ours too. Only folders
+    directly in the temporary folder, named as tempfile names ours, that hold nothing but regular files
+    and folders (no link, junction or other reparse point anywhere; on Linux and macOS, owned by this
+    user), with at most 64 entries, and in which nothing changed for `older_than` seconds (another
+    launcher may be using a fresh one). On Windows only when the temporary folder is inside the user's
+    own profile (_private_temp): elsewhere other users may write there. Each folder is looked at again
+    right before anything in it is removed, and the removal stops at any change. Nothing is followed and
+    failures are ignored. Returns the number removed."""
     import stat
     import time
     root = root or tempfile.gettempdir()
+    if not _private_temp(root):
+        return 0
     now = time.time() if now is None else now
     removed = 0
     try:
@@ -677,7 +684,7 @@ def sweep_tu_temp(older_than: float = 3600.0, now: float | None = None, root: st
         return 0
     for top in candidates:
         try:
-            files, dirs, newest = [], [], 0.0
+            files, dirs, newest, seen = [], [], 0.0, {}
             pending = [top]
             while pending:
                 d = pending.pop()
@@ -686,6 +693,7 @@ def sweep_tu_temp(older_than: float = 3600.0, now: float | None = None, root: st
                     raise OSError("not a plain folder")
                 newest = max(newest, st.st_mtime)
                 dirs.append(d)
+                seen[d] = (st.st_dev, st.st_ino)
                 with os.scandir(d) as it:
                     for e in it:
                         if len(files) + len(dirs) + len(pending) > 64:
@@ -701,13 +709,46 @@ def sweep_tu_temp(older_than: float = 3600.0, now: float | None = None, root: st
             if now - newest < older_than:
                 continue
             for f in files:
+                _unchanged(os.path.dirname(f), seen)     # a folder swapped for a link meanwhile: stop
                 os.remove(f)
             for d in reversed(dirs):          # the deepest first; a folder that is not empty stays
+                _unchanged(d, seen)
+                if os.path.dirname(d) in seen:
+                    _unchanged(os.path.dirname(d), seen)
                 os.rmdir(d)
             removed += 1
         except OSError:
             continue
     return removed
+
+
+def _unchanged(d, seen):
+    """Raises OSError unless the folder `d` is still the plain folder the walk saw (same device and file id)."""
+    import stat
+    st = os.lstat(d)
+    if not _plain(st, stat.S_ISDIR) or (st.st_dev, st.st_ino) != seen[d]:
+        raise OSError(f"{d} changed while it was being removed")
+
+
+def _private_temp(root, windows: bool | None = None, env=None) -> bool:
+    """The temporary folder `root` is only the user's own: always outside Windows (there the owner of each
+    folder is checked, and mkdtemp makes it private), on Windows when its real path is inside
+    %LOCALAPPDATA% or %USERPROFILE% (a TEMP set to a shared folder, such as D:\\Temp, is left alone)."""
+    windows = os.name == "nt" if windows is None else windows
+    if not windows:
+        return True
+    env = os.environ if env is None else env
+    try:
+        real = os.path.normcase(os.path.realpath(root))
+        for name in ("LOCALAPPDATA", "USERPROFILE"):
+            base = env.get(name)
+            if base:
+                b = os.path.normcase(os.path.realpath(base)).rstrip("\\/")
+                if real == b or real.startswith(b + os.sep):
+                    return True
+    except (OSError, ValueError):
+        pass
+    return False
 
 
 def _plain(st, kind) -> bool:
@@ -720,11 +761,12 @@ def _plain(st, kind) -> bool:
 
 def _sweep_tu_temp_once():
     global _tu_temp_swept
-    if _tu_temp_swept:
-        return
-    _tu_temp_swept = True
-    with contextlib.suppress(Exception):
-        sweep_tu_temp()
+    with _tu_temp_lock:
+        if _tu_temp_swept:
+            return
+        _tu_temp_swept = True
+        with contextlib.suppress(Exception):
+            sweep_tu_temp()
 
 
 def _inspect_title_update(path: str):

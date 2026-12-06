@@ -55,6 +55,10 @@ class PrivateTemp(unittest.TestCase):
         p = patch.object(installer, "_tu_temp_swept", False)
         p.start()
         self.addCleanup(p.stop)
+        # the test's temporary folder counts as the player's own (_private_temp has tests of its own)
+        p = patch.object(installer, "_private_temp", lambda root: True)
+        p.start()
+        self.addCleanup(p.stop)
 
     def leftovers(self):
         return sorted(n for n in os.listdir(self.temp) if n.startswith(installer.TU_TEMP_PREFIX))
@@ -123,6 +127,41 @@ class InspectLeavesNothing(PrivateTemp):
         text = log.call_args[0][0]
         self.assertIn(installer.TU_TEMP_PREFIX, text)
         self.assertIn("Access is denied", text)
+
+    def test_a_package_file_or_folder_never_sweeps(self):
+        pkg = title_update_package(self.base / "TU_package")
+        folder = self.base / "TU folder"
+        folder.mkdir()
+        title_update_package(folder / "TU_package")
+        with patch.object(installer, "sweep_tu_temp") as sweep:
+            self.assertTrue(installer._inspect_title_update(str(pkg))[0])
+            self.assertTrue(installer._inspect_title_update(str(folder))[0])
+        sweep.assert_not_called()
+
+    def test_build_tool_closes_the_package_when_extraction_fails(self):
+        # tools/apply_title_update.py (the build's step): a failed extraction must not keep the package open
+        # while its temporary folder is removed (Windows refuses then).
+        import apply_title_update
+        import xcontent_extract
+        pkg = title_update_package(self.base / "TU_package")
+        opened = []
+        real = xcontent_extract.open_package
+
+        def spy(path):
+            got = real(path)
+            opened.append(got)
+            return got
+
+        def broken(*_a, **_k):
+            raise SystemExit("damaged package")
+        with patch.object(xcontent_extract, "open_package", spy), \
+                patch.object(xcontent_extract, "extract", broken), \
+                patch.object(xcontent_extract.Stfs, "entries", lambda self: [xcontent_extract.Entry("a", False, 1, [])]), \
+                self.assertRaises(SystemExit) as raised:
+            apply_title_update.find_update_files(str(pkg), str(self.temp))
+        self.assertIn("damaged", str(raised.exception))
+        self.assertTrue(opened)
+        self.assertTrue(all(f.closed for f in opened[0].files), "the package stayed open after the error")
 
     def test_removal_that_works_logs_nothing(self):
         with patch.object(installer.paths, "log_error") as log:
@@ -245,6 +284,71 @@ class Sweep(PrivateTemp):
         self.assertEqual(installer.sweep_tu_temp(), 0)
         self.assertTrue((d / "x" / "f").is_file())
 
+    def test_a_folder_with_too_many_entries_stays(self):
+        d = self.old_folder()
+        for i in range(70):
+            (d / f"f{i}").write_bytes(b"x")
+        age(d, 2 * HOUR)
+        self.assertEqual(installer.sweep_tu_temp(), 0)
+        self.assertEqual(len(os.listdir(d)), 71)
+
+    @unittest.skipUnless(hasattr(os, "getuid"), "folder owners are checked only on Linux and macOS")
+    def test_a_folder_of_another_user_stays(self):
+        d = self.old_folder()
+        with patch.object(installer.os, "getuid", return_value=os.getuid() + 1):
+            self.assertEqual(installer.sweep_tu_temp(), 0)
+        self.assertTrue((d / "4D5309C9" / "000B0000" / "TU_package").is_file())
+
+    def test_a_folder_swapped_for_a_link_after_the_walk_is_not_followed(self):
+        # The race the one-by-one removal could lose: a subfolder replaced by a link (junction) to someone
+        # else's folder between the walk and the removal. The removal looks again and stops.
+        target = self.outside()
+        (target / "TU_package").write_bytes(b"not ours")
+        d = self.old_folder()
+        sub = d / "4D5309C9" / "000B0000"
+        real_scandir = os.scandir
+        swapped = []
+
+        class Listing:
+            """os.scandir of `sub` (the walk's last folder); when its listing ends, the swap happens."""
+
+            def __init__(self, p):
+                self.p, self.it = os.fspath(p), real_scandir(p)
+
+            def __enter__(self):
+                return self.it.__enter__()
+
+            def __exit__(self, *a):
+                self.it.__exit__(*a)
+                if self.p == str(sub) and not swapped:
+                    os.rename(sub, d / "4D5309C9" / "moved")
+                    if link_dir(sub, target):
+                        swapped.append("swapped")
+                    else:
+                        os.rename(d / "4D5309C9" / "moved", sub)
+                        swapped.append("no link")
+                return False
+        with patch.object(installer.os, "scandir", Listing):
+            removed = installer.sweep_tu_temp()
+        if swapped != ["swapped"]:
+            self.skipTest("this system cannot create a directory link")
+        self.assertEqual(removed, 0)
+        self.assertEqual((target / "TU_package").read_bytes(), b"not ours")
+        self.assertEqual((target / "keep.txt").read_text(), "mine")
+
+    def test_importing_the_launcher_does_not_sweep(self):
+        import subprocess
+        d = self.old_folder()
+        env = dict(os.environ, TMPDIR=str(self.temp), TEMP=str(self.temp), TMP=str(self.temp))
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import tempfile; "
+                "import forza_launcher.installer; print(tempfile.gettempdir())")
+        out = subprocess.run([sys.executable, "-c", code, str(Path(__file__).resolve().parent)], env=env,
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(os.path.normcase(os.path.realpath(out.stdout.strip())),
+                         os.path.normcase(os.path.realpath(self.temp)))
+        self.assertTrue((d / "4D5309C9" / "000B0000" / "TU_package").is_file())
+
     def test_a_missing_temporary_folder_is_quiet(self):
         self.assertEqual(installer.sweep_tu_temp(root=str(self.base / "absent")), 0)
 
@@ -263,6 +367,37 @@ class Sweep(PrivateTemp):
         z = make_zip(self.base)
         with patch.object(installer, "sweep_tu_temp", side_effect=RuntimeError("boom")):
             self.assertTrue(installer._inspect_title_update(str(z))[0])
+
+
+class PrivateTempFolder(unittest.TestCase):
+    """On Windows the sweep runs only in a temporary folder inside the user's own profile."""
+
+    def test_inside_the_profile_or_local_app_data(self):
+        with tempfile.TemporaryDirectory() as t:
+            profile, local = Path(t) / "Users" / "ann", Path(t) / "Users" / "ann" / "AppData" / "Local"
+            (local / "Temp").mkdir(parents=True)
+            (Path(t) / "Temp").mkdir()
+            env = {"USERPROFILE": str(profile), "LOCALAPPDATA": str(local)}
+            self.assertTrue(installer._private_temp(str(local / "Temp"), windows=True, env=env))
+            self.assertTrue(installer._private_temp(str(profile / "AppData" / "Local" / "Temp"), windows=True,
+                                                    env={"USERPROFILE": str(profile)}))
+            self.assertFalse(installer._private_temp(str(Path(t) / "Temp"), windows=True, env=env))   # shared
+            self.assertFalse(installer._private_temp(str(Path(t) / "Users" / "anna"), windows=True,
+                                                     env={"USERPROFILE": str(profile)}))   # a prefix only
+            self.assertFalse(installer._private_temp(str(local / "Temp"), windows=True, env={}))
+            self.assertTrue(installer._private_temp(str(Path(t) / "Temp"), windows=False, env={}))
+
+    def test_a_temporary_folder_that_is_not_private_is_not_swept(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t) / "forza-tu-abcd1234"
+            d.mkdir()
+            (d / "f").write_bytes(b"x")
+            age(d, 2 * HOUR)
+            with patch.object(installer, "_private_temp", lambda root: False):
+                self.assertEqual(installer.sweep_tu_temp(root=t), 0)
+            self.assertTrue((d / "f").is_file())
+            with patch.object(installer, "_private_temp", lambda root: True):
+                self.assertEqual(installer.sweep_tu_temp(root=t), 1)
 
 
 if __name__ == "__main__":
