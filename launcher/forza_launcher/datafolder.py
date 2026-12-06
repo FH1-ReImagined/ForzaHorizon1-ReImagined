@@ -977,23 +977,6 @@ def carry_new_career(root: Path) -> None:
                 {**mark, "state": "done", "profile": "new career", "note": "the player chose a new career here"})
 
 
-def adopt_kept_title_update(cfg, root: Path) -> bool:
-    """For settings loaded before a carry-over ran (the open window's, on Retry): when they name no Title Update 4
-    and P's launcher.json does now (the carry-over names its kept copy there), take that one, so a later save of
-    `cfg` does not write the empty value back. Nothing else is taken. True when `cfg` changed (not saved here)."""
-    if str(cfg["tu_package"] or "").strip():
-        return False
-    from .config import Config
-    try:
-        value = str(Config(Path(root) / "config" / "launcher.json", root=Path(root))["tu_package"] or "").strip()
-    except Exception:
-        return False
-    if not value:
-        return False
-    cfg["tu_package"] = value
-    return True
-
-
 def new_career_means(root: Path) -> str:
     """What "Start a new career here" does, in words, for the failure carry_failure names now."""
     text = ("If you start a new career here, these saves are never copied into this folder later; they stay in "
@@ -1243,6 +1226,7 @@ def mirror_game(src: Path, dst: Path, log=None, check=None, free=None) -> bool:
         _clear_own(tmp)
     getfree = free or (lambda p: shutil.disk_usage(p).free)
     linked = None             # None: not known yet; True: hard links; False: copies
+    copies = 0                # files copied by this run (read-only ones, or where no link could be made)
     failed = []
     try:
         resumed = os.path.lexists(tmp)    # (its cut copies go with _clear_extras, or before each copy)
@@ -1277,13 +1261,14 @@ def mirror_game(src: Path, dst: Path, log=None, check=None, free=None) -> bool:
                     have = getfree(_existing(tmp))
                     if have < need:
                         raise NoRoom(need, have, dst.parent)
-                    if not linked:
+                    if linked is None:
                         linked = False
             part = d.with_name(d.name + PART_SUFFIX)
             try:
                 _clear_own(part)         # never write into what is there (a link, a cut copy)
                 shutil.copy2(s, part)
                 os.replace(part, d)
+                copies += 1
             except OSError as e:         # the others are still copied: a later start retries only these
                 if _disk_full(e):        # the drive filled up: no room, never "a file that cannot be read"
                     raise NoRoom(sum(os.path.getsize(x) for x, _, _ in todo[i:]) + GB,
@@ -1309,7 +1294,9 @@ def mirror_game(src: Path, dst: Path, log=None, check=None, free=None) -> bool:
             remove_own(paths.long_path(tmp))
             return False
     os.rename(tmp, dst)
-    log(f"carried the game files of {src} to {dst}" + {True: " (hard links)", False: " (copies)"}.get(linked, ""))
+    how = (" (hard links)" if not copies else " (copies)" if linked is False and copies == len(todo)
+           else f" ({copies} of {len(files)} files copied, the rest hard links)")
+    log(f"carried the game files of {src} to {dst}" + (how if todo else ""))
     return True
 
 
@@ -1319,6 +1306,7 @@ class CarryResult:
         self.copied = []          # what was copied, in words
         self.problems = []        # what could not be copied (it stays where it was)
         self.failed = ""          # why the saves were not copied ('' when they were, or there were none)
+        self.named_tu = ""        # the kept Title Update 4 this run named in P's launcher.json (absolute), or ''
 
     def message(self, root) -> str:
         """The one-time line for the window ('' when nothing was copied)."""
@@ -1460,6 +1448,7 @@ def _carry(root, settings, log, progress, check_game):
                 box[key] = ""
         if kept:
             d["tu_package"] = kept
+            result.named_tu = kept
         try:
             _write_json(target, relative_paths(d, root))
             result.copied.append("settings")
@@ -1475,6 +1464,7 @@ def _carry(root, settings, log, progress, check_game):
             from .config import relative_paths
             d = _read_json(target)
             if d is not None and not str(d.get("tu_package") or "").strip():
+                result.named_tu = kept       # (also when the write fails: the open window still takes it)
                 try:
                     _write_json(target, {**d, **relative_paths({"tu_package": kept}, root)})
                     log(f"this copy's settings name the kept Title Update 4 ({kept})")

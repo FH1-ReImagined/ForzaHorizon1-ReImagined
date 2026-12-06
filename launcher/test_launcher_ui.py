@@ -512,7 +512,7 @@ class PortableFolderUITests(unittest.TestCase):
                 self.app.processEvents()
             asked.assert_called_once_with(root, "Access is denied")
             closed.assert_called_once()
-            with patch("forza_launcher.ui.window.carry_over", return_value="") as retried, \
+            with patch("forza_launcher.ui.window.carry_over", return_value=("", "")) as retried, \
                     patch.object(window, "carry_failure_choice", return_value="retry"):
                 self.assertFalse(window.carry_failure_cleared())       # still failed: still no game
             retried.assert_called_once()
@@ -524,36 +524,61 @@ class PortableFolderUITests(unittest.TestCase):
                 self.assertTrue(window.carry_failure_cleared())
             asked.assert_not_called()                                  # asked once only
 
-    def test_a_retry_takes_the_title_update_the_copy_named(self):
-        # The window's settings were loaded before the Retry's carry-over named the kept Title Update 4 in P's
-        # launcher.json: the window takes it (and only it), also when the saves still failed, so its next save
-        # does not write the empty value back.
+    def retry_naming_the_title_update(self, window, root, chosen=""):
+        """Retry in the open window: the copy names the kept Title Update 4 in P's launcher.json and copies the
+        in-game graphics changes not read yet; while it runs, the window saves its own settings (a setting
+        changed, the Vulkan probe), which writes the empty value back over the file; the saves still fail."""
         from forza_launcher import datafolder
-        from forza_launcher.config import Config
-        with self.window() as (window, root):
-            window.cfg.save()
-            datafolder._write_json(root / "config" / datafolder.CARRY_MARK,
-                                   {"state": "started", "profile": "failed", "reason": "Access is denied"})
-            kept = root / "title-update" / "TU4_package"
-            kept.parent.mkdir(parents=True, exist_ok=True)
-            kept.write_bytes(b"tu")
-            frame_rate = window.cfg.settings.get("frame_rate")
+        if chosen:
+            window.cfg["tu_package"] = chosen
+        window.cfg.save()
+        datafolder._write_json(root / "config" / datafolder.CARRY_MARK,
+                               {"state": "started", "profile": "failed", "reason": "Access is denied"})
+        kept = root / "title-update" / "TU4_package"
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_bytes(b"tu")
 
-            def names_it(_app):                 # what the carry-over does on disk
-                on_disk = Config(root / "config" / "launcher.json", root=root)
-                on_disk["tu_package"] = str(kept)
-                on_disk.settings["frame_rate"] = 12345
-                on_disk.save()
-                return ""
-            with patch("forza_launcher.ui.window.carry_over", side_effect=names_it), \
-                    patch.object(window, "carry_failure_choice", return_value="retry"):
-                self.assertFalse(window.carry_failure_cleared())         # the saves still failed
+        def copy(_app, parent=None):
+            on_disk = json.loads((root / "config" / "launcher.json").read_text(encoding="utf-8"))
+            if not on_disk.get("tu_package"):
+                on_disk["tu_package"] = os.path.join("title-update", "TU4_package")
+            on_disk["settings"]["frame_rate"] = 12345
+            (root / "config" / "launcher.json").write_text(json.dumps(on_disk), encoding="utf-8")
+            (root / "graphics-settings.json").write_text(json.dumps(
+                {"version": 1, "settings": {"world_car_detail": "ultra"}}), encoding="utf-8")
+            window.cfg.save()                    # the window saves during the copy
+            return "", (str(kept) if not chosen else "")
+        with patch("forza_launcher.ui.window.carry_over", side_effect=copy), \
+                patch.object(window, "carry_failure_choice", return_value="retry"), \
+                patch.object(window.play, "refresh") as play_refreshed:
+            self.assertFalse(window.carry_failure_cleared())         # the saves still failed
+        return kept, play_refreshed
+
+    def test_a_retry_takes_the_title_update_the_copy_named(self):
+        # The window's settings were loaded before the Retry's copy named the kept Title Update 4: the window takes
+        # the value the copy hands back (never read from the file, which its own save during the copy wiped),
+        # and only that, also when the saves still failed.
+        from forza_launcher import ingame
+        with self.window() as (window, root):
+            frame_rate = window.cfg.settings.get("frame_rate")
+            kept, play_refreshed = self.retry_naming_the_title_update(window, root)
             self.assertEqual(window.cfg["tu_package"], str(kept))
             self.assertEqual(window.setup.tu.text(), str(kept))
+            play_refreshed.assert_called()
             self.assertEqual(window.cfg.settings.get("frame_rate"), frame_rate)   # nothing else taken
-            window.cfg.save()
             saved = json.loads((root / "config" / "launcher.json").read_text(encoding="utf-8"))
-            self.assertEqual(saved["tu_package"], os.path.join("title-update", "TU4_package"))
+            self.assertEqual(saved["tu_package"], os.path.join("title-update", "TU4_package"))   # put back
+            self.assertTrue((root / "graphics-settings.json").is_file())          # the copied changes wait
+            ingame.import_pending(window.cfg, log=lambda _t: None)               # what Play does
+            self.assertEqual(window.cfg.settings.get("world_car_detail"), "ultra")
+
+    def test_a_retry_never_replaces_a_title_update_set_in_this_copy(self):
+        with self.window() as (window, root):
+            mine = str(root / "my TU")
+            self.retry_naming_the_title_update(window, root, chosen=mine)
+            self.assertEqual(window.cfg["tu_package"], mine)
+            window.take_kept_title_update(str(root / "title-update" / "TU4_package"))
+            self.assertEqual(window.cfg["tu_package"], mine)
 
     def test_a_retry_that_works_starts_the_game(self):
         from forza_launcher import datafolder
@@ -561,9 +586,9 @@ class PortableFolderUITests(unittest.TestCase):
             datafolder._write_json(root / "config" / datafolder.CARRY_MARK,
                                    {"state": "started", "profile": "failed", "reason": "Access is denied"})
 
-            def works(_app):
+            def works(_app, parent=None):
                 datafolder._write_json(root / "config" / datafolder.CARRY_MARK, {"state": "done"})
-                return "Your saves were copied."
+                return "Your saves were copied.", ""
             with patch("forza_launcher.ui.window.carry_over", side_effect=works), \
                     patch.object(window, "carry_failure_choice", return_value="retry"):
                 self.assertTrue(window.carry_failure_cleared())
@@ -639,18 +664,18 @@ class PortableFolderUITests(unittest.TestCase):
             save.parent.mkdir(parents=True)
             save.write_bytes(b"save")
             with patch("forza_launcher.paths.portable_root", return_value=None):
-                self.assertEqual(window.carry_over(self.app), "")              # the usual folders: nothing
+                self.assertEqual(window.carry_over(self.app), ("", ""))        # the usual folders: nothing
             with patch("forza_launcher.paths.portable_root", return_value=root), \
                     patch("forza_launcher.paths.config_dir", return_value=root / "config"), \
                     patch("forza_launcher.paths.standard_config_dir", return_value=t / "config"), \
                     patch("forza_launcher.paths.standard_data_home", return_value=usual), \
                     patch.object(datafolder, "IS_WINDOWS", False):
-                text = window.carry_over(self.app)
+                text, _named = window.carry_over(self.app)
                 self.assertIn(f"Your saves were copied from {usual}", text)
                 self.assertEqual((root / "B13EBABEBABEBABE" / "4D5309C9" / "00000001" / "ForzaProfile"
                                   / "ForzaProfile").read_bytes(), b"save")
                 self.assertTrue(save.is_file())
-                self.assertEqual(window.carry_over(self.app), "")              # once
+                self.assertEqual(window.carry_over(self.app), ("", ""))        # once
 
 
 if __name__ == "__main__":

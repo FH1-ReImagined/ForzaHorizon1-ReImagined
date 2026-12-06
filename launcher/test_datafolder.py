@@ -1043,21 +1043,39 @@ class CarryUnreadable(CarryFixture):
                 self.assertEqual("saves" in r.copied, not new_career)
 
     def test_a_retry_in_the_open_window_keeps_the_title_update(self):
-        # The window's settings are loaded once, before the Retry's carry-over names the kept Title Update 4 in
-        # P's launcher.json; a later save of them must not write the empty value back.
+        # The window's settings are loaded once, before the Retry; the copy hands back the Title Update 4 it named
+        # (CarryResult.named_tu), which a save of the window during the copy cannot take away; the in-game
+        # graphics changes the Retry copies are left for Play.
+        from forza_launcher import ingame
         from forza_launcher.config import Config
         self.player()
+        (self.std_data / "graphics-settings.json").write_text(
+            json.dumps({"version": 1, "settings": {"world_car_detail": "ultra"}}), encoding="utf-8")
         with self.deny_settings():
             self.carry()
             cfg = Config(self.p / "config" / "launcher.json", root=self.p)     # the open window's, kept alive
             cfg.save()
-        self.carry()                                                          # Retry
-        self.assertTrue(df.adopt_kept_title_update(cfg, self.p))
-        self.assertFalse(df.adopt_kept_title_update(cfg, self.p))            # once; a value is never replaced
-        cfg.save()                                                            # the window's next save
-        saved = json.loads((self.p / "config" / "launcher.json").read_text(encoding="utf-8"))
-        self.assertEqual(saved["tu_package"], os.path.join("title-update", "TU4_package"))
-        self.assertEqual(cfg["tu_package"], str(self.p / "title-update" / "TU4_package"))
+
+        def window_saves(text):                  # a setting changed while the DLC and game are copied
+            if text == "Bringing your DLC":
+                cfg.save()
+        r = self.carry(progress=window_saves)                                  # Retry
+        self.assertEqual(r.named_tu, str(self.p / "title-update" / "TU4_package"))
+        on_disk = json.loads((self.p / "config" / "launcher.json").read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["tu_package"], "")                            # wiped by the window's save
+        if not cfg["tu_package"]:                                              # what the window does
+            cfg["tu_package"] = r.named_tu
+            cfg.save()
+        on_disk = json.loads((self.p / "config" / "launcher.json").read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["tu_package"], os.path.join("title-update", "TU4_package"))
+        self.assertTrue((self.p / "graphics-settings.json").is_file())
+        ingame.import_pending(cfg, log=lambda _t: None)                         # Play
+        self.assertEqual(cfg.settings.get("world_car_detail"), "ultra")
+
+    def test_a_first_copy_hands_back_the_title_update_it_named(self):
+        self.player()
+        self.assertEqual(self.carry().named_tu, str(self.p / "title-update" / "TU4_package"))
+        self.assertEqual(self.carry(), None)
 
     def test_a_title_update_chosen_in_this_copy_is_kept(self):
         from forza_launcher.config import Config
@@ -1498,8 +1516,8 @@ class GameResume(CarryFixture):
                 raise PermissionError(13, "Access is denied", str(s))
             return real(s, d, *a, **k)
         with mock.patch.object(df.os, "link", big_cannot_be_linked), \
-                mock.patch.object(df.shutil, "disk_usage", return_value=mock.Mock(free=10)):
-            r = self.carry()
+                mock.patch.object(df.shutil, "disk_usage", return_value=mock.Mock(free=df.GB + 50)):
+            r = self.carry()                                       # big.bin (100 bytes) + 1 GB does not fit
         self.assertIn("extracted game files", " ".join(r.problems))
         self.assertFalse(os.path.lexists(self.p / "game.carrying"))
         with mock.patch.object(df.os, "link", big_cannot_be_linked):
