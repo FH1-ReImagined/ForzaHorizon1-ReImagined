@@ -705,6 +705,24 @@ class CarryFailures(CarryFixture):
         self.assertEqual((self.p / PROFILE / "Garage" / "car1").read_bytes(), b"car")
         self.assertEqual(df.carry_state(self.p), "done")
 
+    @unittest.skipIf(sys.platform == "win32", "folder modes are POSIX")
+    def test_a_game_subfolder_that_cannot_be_listed_is_not_carried(self):
+        if os.geteuid() == 0:
+            self.skipTest("root lists every folder")
+        self.player()
+        media = self.std_data / "game" / "media"
+        os.chmod(media, 0o311)            # can be entered but not listed; the three XEX files pass the check
+        try:
+            r = self.carry()
+        finally:
+            os.chmod(media, 0o755)
+        self.assertNotIn("game files", r.copied)
+        self.assertTrue(any("game files could not be carried" in p for p in r.problems), r.problems)
+        self.assertFalse(os.path.lexists(self.p / "game"))                     # never an incomplete game
+        self.assertFalse(os.path.lexists(self.p / "game.carrying"))
+        self.assertIn("saves", r.copied)                                       # the rest still came
+        self.assertTrue((media / "big.bin").is_file())                         # the source is untouched
+
     def test_a_retry_that_works_clears_it(self):
         self.player()
         with self.fail_saves():
@@ -1377,7 +1395,13 @@ class DataFolderProbe(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
             self.assertEqual(df.portable_problem(t / "new"), "")              # can be made in a folder that exists
-            self.assertFalse((t / "new").exists())                            # the probe's folders are gone again
+            # a check that passes keeps the folders it made (a second launcher may be about to write its
+            # carry-over lock into config/), and an empty config/ alone still marks the folder as ours
+            self.assertEqual(os.listdir(t / "new"), ["config"])
+            self.assertEqual(os.listdir(t / "new" / "config"), [])
+            self.assertEqual(df.paths.data_arg_folder(t / "new"), t / "new")
+            self.assertEqual(df.portable_problem(t / "new"), "")              # and passes again
+            self.assertEqual(os.listdir(t / "new" / "config"), [])
             (t / "used" / "config").mkdir(parents=True)
             touch(t / "used" / "config" / "launcher.json", b"{}")
             self.assertEqual(df.portable_problem(t / "used"), "")

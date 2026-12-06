@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, Q
                                QMessageBox, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import (APP_NAME, __version__, browser, builder, cleanenv, coop_grant, crash_report, errors, game, paths, dlss,
-               online_features, shader_share)
+               online_features, shader_share, vcruntime)
 from ..config import Config, import_toml, render_toml
 from . import file_dialogs, theme
 from .pages import AboutPage, PlayPage, SetupPage
@@ -732,6 +732,19 @@ class MainWindow(QMainWindow):
         if not ok:
             self.play.show_message(msg, True)
             return
+        # Windows without the Microsoft C++ runtime (a copy Setup did not install): placed next to the game from
+        # the player's Visual Studio, else this message instead of Windows' error box. One that only looks too
+        # old: a question. Installed (or Wine): nothing happens.
+        runtime, why = vcruntime.play_state(install.dir, lambda t: self.status(t))
+        if runtime == vcruntime.ABSENT:
+            self.play.show_message(why, True)
+            return
+        if runtime == vcruntime.DOUBTFUL and not self._runtime_play_anyway:
+            if not self._runtime_choice(why):
+                paths.log_error("Microsoft Visual C++ runtime: " + why + " The player chose Cancel.")
+                return
+            paths.log_error("Microsoft Visual C++ runtime: " + why + " The player chose Play anyway.")
+            self._runtime_play_anyway = True
         if not stale_ok and game.outside_build(self.cfg) is None:
             old = builder.stale_build(self.cfg.data_home(), self.cfg["tu_package"])
             if old:
@@ -753,6 +766,22 @@ class MainWindow(QMainWindow):
             self._start_failed(e)
             return
         self.saves.before_launch(plan, lambda: self._start_plan(plan))
+
+    _runtime_play_anyway = False    # "Play anyway" to the runtime question, for this launcher run
+
+    def _runtime_choice(self, text) -> bool:
+        """The Microsoft C++ runtime looks too old or could not be read: True for Play anyway."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Microsoft Visual C++ runtime")
+        box.setText(text)
+        box.setInformativeText("The game can crash at start with an older runtime. If it runs on this PC, "
+                               "press Play anyway.")
+        anyway = box.addButton("Play anyway", QMessageBox.AcceptRole)
+        cancel = box.addButton("Cancel", QMessageBox.RejectRole)
+        box.setDefaultButton(cancel)
+        box.exec()
+        return box.clickedButton() is anyway
 
     def _stale_build_choice(self, detail):
         """Play with a game built by an older launcher: 'build' (go to Setup), 'play' or '' (closed)."""

@@ -5,6 +5,8 @@ MIN_SYSTEM_CLANG = 21   # the project is tested with 23; older than 21 lacks C++
 CMAKE_VERSION = "4.4.4"
 NINJA_VERSION = "1.13.2"
 XWIN_VERSION = "0.10.0"
+# Oldest VC++ runtime the game runs on: it is built with MSVC's STL 14.40+, whose constexpr std::mutex crashes on older.
+VC_RUNTIME_FLOOR = (14, 40)
 SDK_TAG = "nightly-20261002-bd833a2a"
 SDK_VERSION = "0.10.0.24"
 _GH = "https://github.com"
