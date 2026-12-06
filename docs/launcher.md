@@ -1099,8 +1099,9 @@ second address in `pins.py` (`_with_copy`).
 
 The game (`forza.exe`, its DLLs) and the SDK's code generator that every build runs (`rexglue.exe`) need
 Microsoft's Visual C++ runtime, version 14.40 or newer (they are built with Visual Studio 2022's C++ library,
-whose `std::mutex` crashes on older runtime DLLs). The Windows installer installs it when none is installed. A
-copy of the launcher that Setup did not install (a zip, a copy from another PC) can run on a PC without it.
+whose `std::mutex` crashes on older runtime DLLs). The Windows installer installs or updates it when it is
+missing or older than 14.40 (#1028). A copy of the launcher that Setup did not install (a zip, a copy from
+another PC) can run on a PC without it.
 
 What the player sees:
 - **The runtime is installed at 14.40 or newer** (the registry entry Setup reads,
@@ -1108,8 +1109,8 @@ What the player sees:
   **or the launcher runs under Wine or Proton** (their prefix's own runtime is used, never judged): nothing.
 - **It looks older than 14.40, or its version cannot be read, or its DLLs are found only through PATH**: the build
   writes the message below into the build log and goes on as before; Play asks first, with "Play anyway" and
-  "Cancel" (remembered until the launcher is closed). This also happens where Setup ran: Setup installs the
-  redistributable only when none is installed, and does not update an older one.
+  "Cancel" (remembered until the launcher is closed). Setup installs or updates the runtime when it is older than
+  14.40, so this appears where Setup did not run, or where its runtime update was declined or failed.
 - **It is missing, and Visual Studio or its Build Tools are installed**: the build uses the runtime of Visual
   Studio's `VC\Redist\MSVC\<version>\x64\Microsoft.VC14x.CRT` folder (the version the installation names as its
   default), and copies those DLLs, unmodified, next to `forza.exe` (`<data folder>\runtime`). A DLL already there
@@ -1120,7 +1121,7 @@ What the player sees:
   The launcher records the SHA-256 of each copied DLL in `vc-runtime-placed.json`. Once the system runtime is
   installed, cleanup removes the copies whose bytes still match; a file the player replaced stays in place.
 - **A runtime DLL next to `forza.exe` is older than 14.40 or has no readable version** (Windows loads it before
-  the one in `System32`), on any PC, Setup or not: Play asks as above and names the file, and the build log says
+  the one in `System32`), on Windows, Setup or not: Play asks as above and names the file, and the build log says
   so. Update that DLL or move it aside.
 - **It is missing, and there is no Visual Studio**: Build stops at once, before any download, and Play does not
   start the game. Both say: "The game needs the Microsoft Visual C++ runtime. Install it from
@@ -1488,7 +1489,9 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   `ForzaHorizon1-ReImagined-linux-x86_64.tar.gz` with `install.sh`, `.desktop`, icon) and
   `launcher-windows` (PyInstaller, Inno Setup `launcher/packaging/installer.iss`: per-user
   install with Start menu and optional desktop shortcut, bundled VC++ 2015-2022 x64
-  redistributable installed when missing, after a page that says so), `flatpak` (flatpak-builder in the Flathub image, see
+  redistributable installed when missing or older than 14.40, the game's floor (#1028; `pins.VC_RUNTIME_FLOOR`,
+  the launcher's own floor too, which `build_installer.ps1` passes to the script; it also checks that the bundled
+  file is `pins.VC_REDIST_VERSION` and not below the floor), after a page that says so), `flatpak` (flatpak-builder in the Flathub image, see
   "Flatpak" below) and `publish` (tags only) creating the release and uploading all three.
   Before upload, `launcher/packaging/release_checksums.py` hashes the final asset bytes
   and writes `SHA256SUMS`, uploaded alongside them (#354). The manifest uses sorted,
@@ -1550,7 +1553,15 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   the job fails unless `Get-AuthenticodeSignature` says it is validly signed by Microsoft. When Microsoft
   ships a newer one, follow `https://aka.ms/vs/17/release/vc_redist.x64.exe` to the URL it redirects to
   and put that URL and the file's SHA-256 in the pin (the URL's path names the hash; `test_vc_redist_pin.py`
-  checks they agree).
+  checks they agree), and its file version in `VC_REDIST_VERSION` (the Windows build stops when they differ).
+  Setup runs it from its script (`InstallVCRedist`, right after unpacking it, `/install /quiet /norestart`), and
+  asks Windows for the elevation itself, so the administrator prompt comes up in front of Setup's window; when the
+  redistributable elevated itself from a windowless process, the prompt stayed behind as a flashing taskbar
+  button. Meanwhile Setup says "Windows asks for permission. If no prompt appears, click the flashing shield on
+  the taskbar." A declined prompt or a failure shows the "was not installed or updated" box (never in a silent
+  install). Setup offers to restart Windows only when the redistributable's exit code asks for it (3010, or 1641);
+  `RestartIfNeededByRun=no`, because every runtime update leaves the old version's cached installer queued for
+  deletion at the next restart without needing one (#1028).
 * Privacy (#497, [`PRIVACY.md`](../PRIVACY.md)): the installer shows the policy (`InfoBeforeFile`,
   `licenses/PRIVACY.txt` from `make_package.py`), then an "Online features" page, ticked by default.
   It writes the choice to `install_options.json` in the install folder with a stamp of that run;
