@@ -99,6 +99,11 @@ jobs:
             echo "PASS: $test"
           done 2>&1 | tee "$RUNNER_TEMP/macos-ci-logs/tests.log"
 
+      - name: Test unattended drive scoring and profile isolation
+        run: |
+          python -m unittest discover -v -s tools -p 'test_macos_drive_*.py' \
+            2>&1 | tee "$RUNNER_TEMP/macos-ci-logs/controller-tests.log"
+
       - name: Cache installed patched SDK
         id: sdk-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4

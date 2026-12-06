@@ -211,6 +211,78 @@ registered pressure on its first observed packet. The car was moving for all six
 In the 30-second player-controlled part of that sequence, two queued frames delivered 59.7 FPS
 with a 21.3 ms P99. One queued frame delivered 53.7 FPS with a 25.3 ms P99. For an A/B test, set `FORZA_MACOS_PAD_REFRESH=0` for one launch.
 
+### Unattended steering and braking test
+
+The launcher decoder and installed game must both support FH1T v4. The steering
+diagnostics are in [PR #1005](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/pull/1005).
+Build the game from a checkout containing those changes and the Mac launcher port.
+
+With the launcher-built game closed and a native career save selected, run this from
+the checkout on your Mac. The game opens its own window and advances through the title screens.
+
+```sh
+launcher/.venv/bin/python tools/macos_drive_test.py --runs 2 --seconds 60
+```
+
+Each run starts a fresh, offline game process with a private copy of the selected save
+and shader cache. Once its game window appears, the runner requests focus for that
+process before sending menu input. An SDL virtual gamepad presses the menu buttons and drives through
+the same controller mapping used by the game. The test waits until a steering pulse
+reaches the moving car, brakes from speed, and alternates full left and right turns.
+It checks for brake pressure, deceleration, steering in both directions and release
+back to neutral. If the car gets stuck, the test uses reverse and steers away. It
+requires valid vehicle telemetry for at least 85% of the timed window and speed of
+at least 1 m/s for at least 60%. The physical controller can stay disconnected.
+
+Each invocation prints its results directory under `forza-recomp/out/macos-validation/controller/`.
+For a stutter regression check, add `--max-frame-ms 100` to fail on any presented
+frame over 100 ms during the measured drive. The report gives the time of the worst
+frame relative to the start of the driving window. With this limit set, the test also
+writes per-frame costs to `cost.csv`. When the trace covers the game’s road markers,
+`result.json` reports held guest frames, skipped draws, driver pipeline creations and
+the longest creation time under `road_cost`.
+`result.json` lists failures, per-gesture response times, moving time, presented FPS
+and frame-time percentiles. `controller.csv`, `physics.csv` and `frames.csv` contain the underlying
+measurements. The command exits with a nonzero status if a drive fails. Timing starts
+when the test writes a controller report and ends when the host receives a game sample.
+In `physics.csv`, `active` follows the simulation’s driving state. The separate
+`haptics_active` column can go quiet on a smooth stretch while the car is still moving.
+The input timings exclude physical Bluetooth transport.
+
+To check the selected preset against 120 FPS, add `--target-fps 120`. The test
+fails when the mean road submission rate falls below the target. It also reports
+the fraction of individual submissions within the 8.33 ms budget. To see when
+frames reached Metal presentation, include the drawable probe below.
+
+To measure when Metal reports a drawable appeared, build the optional arm64 probe
+and pass it to the private drive process.
+
+```sh
+probe_dir=$(mktemp -d)
+xcrun clang -arch arm64 -dynamiclib -fobjc-arc -O2 tools/macos_drawable_trace.m \
+  -framework Foundation -framework Metal -framework QuartzCore -o "$probe_dir/drawable.dylib"
+launcher/.venv/bin/python tools/macos_drive_test.py --seconds 60 --drawable-probe "$probe_dir/drawable.dylib"
+```
+
+`drawables.csv` records each acquisition and Metal callback with its wall time, host time,
+drawable size and raw `presentedTime`. `result.json` groups distinct positive presentation
+times by layer and size for the game’s road window. Zero timestamps and missing callbacks
+are counted against the acquisition window. Multiple callbacks can report the same presentation
+time. Immediate mode can also report distinct presentations less than one panel refresh apart.
+The counts include UI redraws. Input-to-photon latency and physical panel scanout require an
+external measurement.
+
+An earlier Mac TU4 build recorded a 359 ms gap about 41 seconds into a drive. Replaying
+the controller inputs on that build produced a 219 ms gap alongside a 203 ms Metal
+pipeline compilation. The original capture did not record the pipeline key. An isolated
+test confirmed the old build prebuilt a different variant from the one the replay needed.
+
+With the corrected build installed on the M4 Pro, the replay’s worst frame took
+24.4 ms. Two independent drives had worst frames of 27.3 and 30.6 ms. Each drive
+lasted at least two minutes and averaged 59.95–59.99 presented FPS. Across the three
+drives, all 15 steering and brake checks passed, and the renderer recorded zero held
+frames, skipped draws or new pipeline creations during the measured driving windows.
+
 ### Gameplay stutter
 
 First-time pipeline compilation can withhold presented frames while you drive. Keep the Vulkan
