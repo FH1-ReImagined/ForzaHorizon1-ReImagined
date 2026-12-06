@@ -5,6 +5,7 @@ import io
 import os
 import re
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -630,18 +631,114 @@ def inspect_title_update(path: str):
     return _TU_CACHE[key]
 
 
+TU_TEMP_PREFIX = "forza-tu-"
+# What tempfile.mkdtemp(prefix=TU_TEMP_PREFIX) names a folder: the prefix and 8 random characters.
+_TU_TEMP_NAME = re.compile(re.escape(TU_TEMP_PREFIX) + r"[a-z0-9_]{8}")
+_tu_temp_swept = False
+
+
+def _remove_tu_temp(tmp: str):
+    """Removes the folder a zipped title update was unpacked into. A failure is written to the
+    launcher log (one entry for the folder, not one per file); a later start removes what is left
+    (sweep_tu_temp)."""
+    failed = []
+
+    def note(_function, path, exc):
+        if not failed:
+            failed.append((path, exc if isinstance(exc, BaseException) else exc[1]))
+    try:
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(tmp, onexc=note)
+        else:
+            shutil.rmtree(tmp, onerror=note)
+    except OSError as e:                     # rmtree itself (not one of the entries)
+        failed.append((tmp, e))
+    if failed:
+        path, exc = failed[0]
+        paths.log_error(f"Could not remove the title update's temporary folder {tmp} ({path}): {exc}")
+
+
+def sweep_tu_temp(older_than: float = 3600.0, now: float | None = None, root: str | None = None) -> int:
+    """Removes the forza-tu-* folders that launchers up to 0.2.x left in the temporary folder on
+    Windows (#1035: the package was still open when its folder was removed). Only folders directly
+    in the temporary folder, named as tempfile names ours, that hold nothing but regular files and
+    folders (no link, junction or other reparse point anywhere; on Linux and macOS, owned by this
+    user), and in which nothing changed for `older_than` seconds (another launcher may be using a
+    fresh one). Nothing is followed and failures are ignored. Returns the number removed."""
+    import stat
+    import time
+    root = root or tempfile.gettempdir()
+    now = time.time() if now is None else now
+    removed = 0
+    try:
+        with os.scandir(root) as it:
+            candidates = [e.path for e in it if _TU_TEMP_NAME.fullmatch(e.name)]
+    except OSError:
+        return 0
+    for top in candidates:
+        try:
+            files, dirs, newest = [], [], 0.0
+            pending = [top]
+            while pending:
+                d = pending.pop()
+                st = os.lstat(d)
+                if not _plain(st, stat.S_ISDIR):
+                    raise OSError("not a plain folder")
+                newest = max(newest, st.st_mtime)
+                dirs.append(d)
+                with os.scandir(d) as it:
+                    for e in it:
+                        if len(files) + len(dirs) + len(pending) > 64:
+                            raise OSError("too many entries for a title update folder")
+                        est = os.lstat(e.path)
+                        if _plain(est, stat.S_ISDIR):
+                            pending.append(e.path)
+                        elif _plain(est, stat.S_ISREG):
+                            newest = max(newest, est.st_mtime)
+                            files.append(e.path)
+                        else:
+                            raise OSError("a link or special file")
+            if now - newest < older_than:
+                continue
+            for f in files:
+                os.remove(f)
+            for d in reversed(dirs):          # the deepest first; a folder that is not empty stays
+                os.rmdir(d)
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def _plain(st, kind) -> bool:
+    """st (from lstat) is of `kind` and is no link, junction or other reparse point, and (outside
+    Windows) belongs to this user."""
+    if not kind(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:   # FILE_ATTRIBUTE_REPARSE_POINT
+        return False
+    return not hasattr(os, "getuid") or st.st_uid == os.getuid()
+
+
+def _sweep_tu_temp_once():
+    global _tu_temp_swept
+    if _tu_temp_swept:
+        return
+    _tu_temp_swept = True
+    with contextlib.suppress(Exception):
+        sweep_tu_temp()
+
+
 def _inspect_title_update(path: str):
-    import tempfile
     import zipfile
-    tmp = None
+    tmp = pkg = None
     try:
         p = Path(path).expanduser()
         if p.is_file() and zipfile.is_zipfile(p):   # a zip holding the package (apply_title_update reads it too)
+            _sweep_tu_temp_once()
             with zipfile.ZipFile(p) as z:
                 members = [i for i in z.infolist() if not i.is_dir() and i.file_size > 0x1000]
                 if len(members) != 1:
                     return False, "This zip does not hold a single title update package."
-                tmp = tempfile.mkdtemp(prefix="forza-tu-")
+                tmp = tempfile.mkdtemp(prefix=TU_TEMP_PREFIX)
                 p = Path(z.extract(members[0], tmp))
         elif p.is_dir():
             files = [f for f in p.rglob("*") if f.is_file()]
@@ -652,8 +749,12 @@ def _inspect_title_update(path: str):
     except (InstallError, OSError, zipfile.BadZipFile) as e:
         return False, str(e)
     finally:
+        # Only the header is needed. The package keeps its file open (xcontent_extract), and on
+        # Windows an open file cannot be deleted: closed first, or the folder stays (#1035).
+        if pkg is not None:
+            _close(pkg)
         if tmp:
-            shutil.rmtree(tmp, ignore_errors=True)
+            _remove_tu_temp(tmp)
     if f"{hdr.title_id:08X}" != TITLE_ID:
         return False, f"This package is for title {hdr.title_id:08X}, not Forza Horizon."
     if hdr.content_type != TITLE_UPDATE:
