@@ -64,7 +64,7 @@ def project(root: Path) -> tuple:
 def codegen(exe: Path, src: Path, manifest_arg: str) -> tuple:
     print(f"$ {exe} codegen {manifest_arg}   (in {src})", flush=True)
     try:
-        proc = subprocess.run([str(exe), "codegen", manifest_arg], cwd=src, stdout=subprocess.PIPE,
+        proc = subprocess.run([str(exe), "codegen", manifest_arg], cwd=src, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=120)
     except subprocess.TimeoutExpired as e:   # an abort that waits on Windows Error Reporting
         print("timed out after 120 s", flush=True)
