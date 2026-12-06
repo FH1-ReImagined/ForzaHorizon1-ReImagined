@@ -232,13 +232,16 @@ inline UV Cover(UV source,double source_aspect,const menu::Rect& target) {
   return source;
 }
 // Social uses a photo feature, two driving invitations and a compact message strip.
-inline ActionContent Social(const menu::Tile& tile, double aspect) {
+inline ActionContent Social(const menu::Tile& tile, double aspect, bool two_line_friends = false) {
   const auto& b = tile.bounds;
   if (tile.id == "friends") {
-    const menu::Rect photo{b.x + kMediaInset,b.y + kMediaInset,
-                           b.width - 2*kMediaInset,b.height - 89};
-    const menu::Rect title{b.x+18,photo.y+photo.height+3,b.width-36,32};
-    return {title,{title.x,title.y+title.height,title.width,41},photo,40};
+    const menu::Rect photo{b.x + kMediaInset, b.y + kMediaInset,
+                           b.width - 2 * kMediaInset, b.height - 2 * kMediaInset};
+    constexpr double title_height = 32;
+    const double caption_height = two_line_friends ? 44 : 22;
+    const double text_top = b.y + (b.height - title_height - caption_height) / 2;
+    const menu::Rect title{b.x + 18, text_top, b.width - 36, title_height};
+    return {title, {title.x, title.y + title.height, title.width, caption_height}, photo, 40};
   }
   if (tile.id == "free_roam" || tile.id == "create_game") {
     const double height = b.height - 2*kMediaInset;

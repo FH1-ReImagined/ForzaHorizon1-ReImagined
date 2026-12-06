@@ -515,7 +515,8 @@ layout::ActionContent ActionArtwork(Native& ui,Card& card,const menu::Tile& tile
           layout::Action(tile.bounds,aspect,photo,tile.label) :
       image==&pack_image ? layout::SettingsRow(tile.bounds,aspect) :
       tile.id.starts_with("person_") ? layout::DirectoryRow(tile.bounds) :
-      social_home && available ? layout::Social(tile,aspect) :
+      social_home && (available || tile.id == "friends") ?
+          layout::Social(tile, aspect, state.friends_summary.find('\n') != std::string::npos) :
       IsFestivalPreview(page,tile.id) ? layout::CareerCard(tile.bounds) :
       page == "horizon" && tile.bounds.height <= 140 ? layout::FestivalTicket(tile.bounds,aspect,photo) :
       page == "settings" ? layout::SettingsRow(tile.bounds,aspect) :
@@ -582,7 +583,8 @@ layout::ActionContent ActionArtwork(Native& ui,Card& card,const menu::Tile& tile
   // native color coefficients to full intensity and clips the photo highlights.
   const bool dim_art = (tile.id == "social_connection" && !LiveConnected()) ||
                        (tile.id == "live_playlist" && !tile.enabled);
-  ui.Opacity(d.presentation, card.icon, dim_art ? 55 : 100);
+  const float opacity = social_home && tile.id == "friends" ? 35 : dim_art ? 55 : 100;
+  ui.Opacity(d.presentation, card.icon, opacity);
   return content;
 }
 bool BindHeader(Native& ui) {
@@ -926,10 +928,16 @@ void RefreshData(Native& ui, const menu::PauseCapabilities& caps) {
     state.connection_summary = "Forza Live  ·  " + std::to_string(room_players) +
         (room_players == 1 ? " player in room" : " players in room");
   } else {
-    const auto status = LiveReconnecting() ? "Connecting to Forza Live" : LiveCanReconnect() ? "Horizon Solo" :
-                        NetworkOn() ? "Waiting for server" : "Forza Live is offline";
+    const bool configured = !LiveJoinServerSpec().empty();
+    const char* status = "Forza Live disabled";
+    if (LiveReconnecting()) {
+      status = "Connecting to Forza Live";
+    } else if (configured) {
+      status = NetworkOn() ? "Waiting for the server" : "Not connected to Forza Live";
+      if (LiveDisconnectedByPlayer() || LiveCanReconnect()) status = "Not connected to Forza Live";
+    }
     state.friends_summary = status;
-    state.requests_summary = state.chat_summary = "Offline";
+    state.requests_summary = state.chat_summary = configured ? "Not connected" : "Disabled";
     state.connection_summary = status;
   }
   state.account_summary="PLAYER: "+SocialLine(state.gamertag,15)+"\n";

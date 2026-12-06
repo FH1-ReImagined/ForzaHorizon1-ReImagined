@@ -282,9 +282,19 @@ int main(){
     const auto card = layout::Social(tile,image->aspect);
     Check(layout::Valid(card.artwork) && layout::Valid(card.title) && layout::Valid(card.caption),
           "Social card content must stay on the canvas");
-    Check(card.artwork.y + card.artwork.height <= card.title.y ||
-          card.artwork.x + card.artwork.width <= card.title.x,
-          "Social photographs and utility symbols must clear their labels");
+    if (tile.id == "friends") {
+      for (bool two_lines : {false, true}) {
+        const auto centered = layout::Social(tile, image->aspect, two_lines);
+        const auto text_bottom = centered.caption.y + centered.caption.height;
+        Check(std::abs((centered.title.y + text_bottom) / 2 -
+                       (tile.bounds.y + tile.bounds.height / 2)) < .01,
+              "Friends title and status must center together for either line count");
+      }
+    } else {
+      Check(card.artwork.y + card.artwork.height <= card.title.y ||
+            card.artwork.x + card.artwork.width <= card.title.x,
+            "Social photographs and utility symbols must clear their labels");
+    }
     Check(card.caption.y + card.caption.height <= tile.bounds.y + tile.bounds.height,
           "Social counts must remain inside the selected tile");
   }
