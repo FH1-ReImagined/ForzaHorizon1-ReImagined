@@ -244,8 +244,9 @@ begin
     VCRedistNeedsRestart := (ResultCode = 3010) or (ResultCode = 1641);
   end
   else
-    Log(Format('The Microsoft Visual C++ runtime installer did not run: error %d (%s).',
-      [ResultCode, SysErrorMessage(ResultCode)]));
+    // (No [Code] line may start with '[': Inno Setup reads it as a section tag.)
+    Log(Format('The Microsoft Visual C++ runtime installer did not run: error %d (%s).', [ResultCode,
+      SysErrorMessage(ResultCode)]));
   WarnIfVCRedistMissing;
 end;
 

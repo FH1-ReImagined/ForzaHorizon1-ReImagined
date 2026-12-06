@@ -176,6 +176,15 @@ class VcRedistPinTests(unittest.TestCase):
         # The file name the code runs is the one the release bundles.
         self.assertIn("-Redist vc_redist.x64.exe", WORKFLOW.read_text(encoding="utf-8"))
 
+    def test_no_code_line_starts_a_section(self):
+        """Inno Setup reads any line that starts with "[" as a section tag, also inside [Code] ("Invalid section
+        tag" when compiling)."""
+        text = ISS.read_text(encoding="utf-8")
+        sections = {"Setup", "Messages", "Tasks", "Files", "Icons", "Run", "UninstallDelete", "Code"}
+        for n, line in enumerate(text.splitlines(), 1):
+            if line.lstrip().startswith("["):
+                self.assertIn(line.strip().strip("[]"), sections, f"installer.iss:{n}: {line}")
+
     def run_ci_fetch(self, argv, download):
         with patch.object(sys, "argv", ["ci_fetch.py"] + argv), patch.object(fetch, "download", download):
             runpy.run_path(str(HERE / "packaging" / "ci_fetch.py"), run_name="__main__")
