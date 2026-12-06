@@ -9,24 +9,23 @@ namespace forza::native_pause_layout {
 // A bounded native backend, independent of the arbitrary-sized menu model.
 // Reject unsupported pages before hiding stock controls.
 inline constexpr size_t kTileCapacity = 7;
-// Six destinations fit inside the title safe area. Reserve both edges while scrolling.
+// Reserve space for the controller hints on both sides of the tab strip.
 inline constexpr size_t kTabCapacity = 6;
-inline constexpr fh1_menu_components::Rect kTabBar{64, 116, 1152, 36};
-inline constexpr fh1_menu_components::TabSpacing kTabSpacing{8, kTabBar.w};
-inline constexpr float kTabGutter = 68;
+inline constexpr fh1_menu_components::Rect kTabBar{64, 113, 1152, 42};
+inline constexpr fh1_menu_components::TabSpacing kTabSpacing{3, kTabBar.w};
+inline constexpr float kTabGutter = 52;
 inline fh1_menu_components::Rect TabWindow(size_t count) {
   auto bounds = kTabBar;
-  if (count > kTabCapacity) {
+  if (count > 1) {
     bounds.x += kTabGutter;
     bounds.w -= 2 * kTabGutter;
   }
   return bounds;
 }
 inline menu::Rect BumperBounds(bool right) {
-  // Both controller textures are 32x32, with their own transparent padding.
-  constexpr double size = kTabBar.h;
+  constexpr double size = 40;
   const double gutter_x = right ? kTabBar.x + kTabBar.w - kTabGutter : kTabBar.x;
-  return {gutter_x + (kTabGutter - size) / 2, kTabBar.y, size, size};
+  return {gutter_x + (kTabGutter - size) / 2, kTabBar.y + (kTabBar.h - size) / 2, size, size};
 }
 inline constexpr size_t kPageCapacity = 64;
 inline bool Valid(const menu::Rect& r) {

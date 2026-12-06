@@ -68,7 +68,7 @@ int main(){
             std::abs(cells.back().bounds.x+cells.back().bounds.w-r.x-r.w)<.01,
             "DLC combinations must align the tab strip with both edges of the cards");
       for(size_t i=1;i<count;++i)
-        Check(std::abs(cells[i].bounds.x-cells[i-1].bounds.x-cells[i-1].bounds.w-8)<.01,
+        Check(std::abs(cells[i].bounds.x-cells[i-1].bounds.x-cells[i-1].bounds.w-layout::kTabSpacing.gap)<.01,
               "Tab labels must have consistent gutters");
     }
     auto pages=tabs.tabs();
@@ -79,6 +79,9 @@ int main(){
     const auto left=layout::BumperBounds(false), right=layout::BumperBounds(true);
     Check(left.width==left.height&&right.width==right.height,
           "The square FH1 controller artwork must retain its aspect ratio");
+    Check(left.y+left.height/2==window.y+window.h/2 &&
+          right.y+right.height/2==window.y+window.h/2,
+          "Bumpers must be vertically centered on the tab strip");
     Check(layout::Valid(left)&&layout::Valid(right)&&left.x+left.width<window.x&&
           right.x>window.x+window.w,"Bumper badges must have their own space outside the tabs");
     for (size_t index : {size_t{0},size_t{6},size_t{7}}) {
@@ -90,8 +93,8 @@ int main(){
     pages.resize(6);
     tabs.SetTabs(pages);
     tabs.Layout(layout::TabWindow(pages.size()),layout::kTabCapacity);
-    Check(!tabs.MoreBefore()&&!tabs.MoreAfter()&&layout::TabWindow(6).w==layout::kTabBar.w,
-          "Removing contextual pages must reclaim both gutters");
+    Check(!tabs.MoreBefore()&&!tabs.MoreAfter()&&layout::TabWindow(6).w==window.w,
+          "Bumper gutters remain reserved with six tabs");
   }
   const auto grid=SliderGridStart(188.55,0,.1);
   Check(std::fabs(grid-188.6)<1e-8,"Choice grid must align to display precision, not raw minimum");

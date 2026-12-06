@@ -1068,6 +1068,27 @@ void CarPackBrowser() {
   assert(tile("pack_item_9")!=cars().tiles.end());
   assert(browser.Back()=="car_packs" && !browser.open);
 }
+void OfflinePlaylistIsDisabled() {
+  namespace live = forza::native_live_competition;
+  live::Browser browser;
+  std::vector<Page> pages{MakePage("home")};
+  assert(browser.Select("forza_live", false) == "live_boards");
+  browser.Apply(pages, 100, false);
+  const auto& playlist = pages.front().tiles.front();
+  assert(playlist.id == "live_playlist" && !Focusable(playlist));
+  Controller controller;
+  controller.SetPages(pages);
+  assert(!controller.FocusTile("live_playlist"));
+  browser.Select("live_playlist", false);
+  assert(browser.screen == live::Screen::Hub && !browser.View());
+  browser.Apply(pages, 100, true);
+  assert(Focusable(pages.front().tiles.front()));
+  browser.Select("live_playlist", true);
+  assert(browser.screen == live::Screen::Playlist);
+  browser.detail_id = "live_goal_example";
+  browser.ClosePlaylist();
+  assert(browser.screen == live::Screen::Hub && browser.detail_id.empty() && !browser.View());
+}
 void PlaylistEntryCombinations() {
   using namespace forza::live_festival;
   for (int weekly=0; weekly<=8; ++weekly) for (int daily=0; daily<=8; ++daily) {
@@ -1212,6 +1233,7 @@ int main() {
   assert(forza::social_menu::LiteralCaption("driver {name}") == "driver ｛name}");
   const std::string long_prefix(239, 'a');
   assert(forza::social_menu::LiteralCaption(long_prefix + "🚗") == long_prefix);
+  OfflinePlaylistIsDisabled();
   PlaylistEntryCombinations();
   LiveCompetitionBrowser();
   CarPackBrowser();

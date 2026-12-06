@@ -353,20 +353,21 @@ bool BindCard(Native& ui, Card& card, bool tab = false) {
   card.material = Named(ui, card.paper, "Material866");
   card.icon=Named(ui,stats,"LOGO");
   card.icon_material=Named(ui,card.icon,"Material_Car_Logo");
+  // Use the existing solid logo quad for card focus and tab trim.
+  card.focus_frame=Named(ui,Named(ui,card.donor.root,"HelpButton1"),"BUTTON_LOGO");
+  card.frame_material=Named(ui,card.focus_frame,"Material_BUTTON_LOGO");
   if(!tab){
     // The progress donor uses a patterned material. Artwork always uses the
     // garage logo quad, whose texture can be restored when showing the car.
     // The button logo has one diffuse image. The adjacent Pill also samples
     // an opacity mask, which cuts the ends off a full-size focus rectangle.
-    card.focus_frame=Named(ui,Named(ui,card.donor.root,"HelpButton1"),"BUTTON_LOGO");
-    card.frame_material=Named(ui,card.focus_frame,"Material_BUTTON_LOGO");
     card.stamp=Named(ui,Named(ui,card.donor.root,"HelpButton2"),"Pill");
     card.stamp_material=card.stamp?Named(ui,card.stamp,"Material100"):0;
     card.fill_material=Named(ui,card.progress_fill,"Material90");
     card.track_material=Named(ui,card.progress_track,"Material100");
     if(!card.caption||!card.frame_material||!card.fill_material||!card.track_material)return false;
-    BindSolid(ui,card.donor,card.frame_material);
   }
+  if (card.frame_material) BindSolid(ui,card.donor,card.frame_material);
   BindSolid(ui,card.donor,card.material);
   if (card.progress_fill) PaperUV(ui, card.donor, card.progress_fill);
   if (card.progress_track) PaperUV(ui, card.donor, card.progress_track);
@@ -579,7 +580,9 @@ layout::ActionContent ActionArtwork(Native& ui,Card& card,const menu::Tile& tile
   Depth(ui,d,card.icon,1);
   // Keep the original logo material's lighting. Explicit white sets both
   // native color coefficients to full intensity and clips the photo highlights.
-  ui.Opacity(d.presentation,card.icon,tile.id=="social_connection"&&!LiveConnected()?55:100);
+  const bool dim_art = (tile.id == "social_connection" && !LiveConnected()) ||
+                       (tile.id == "live_playlist" && !tile.enabled);
+  ui.Opacity(d.presentation, card.icon, dim_art ? 55 : 100);
   return content;
 }
 bool BindHeader(Native& ui) {
@@ -977,14 +980,36 @@ bool DrawPauseTabs(Native& ui,const menu::Page& page,double elapsed) {
   state.tab_bar.Advance(elapsed);
   const auto tab_bounds = layout::TabWindow(state.tab_bar.tabs().size());
   const auto cells = state.tab_bar.Layout(tab_bounds, layout::kTabCapacity, layout::kTabSpacing);
-  for (size_t i = 0; i < state.tabs.size(); ++i)
-    state.tabs[i].donor.SetVisible(ui, i < cells.size());
+  const bool show_bumpers = state.tab_bar.tabs().size() > 1;
+  for (size_t i = 0; i < state.tabs.size(); ++i) {
+    auto& tab = state.tabs[i];
+    const bool has_tab = i < cells.size();
+    const bool has_bumper = show_bumpers && (i == 0 || i + 1 == state.tabs.size());
+    tab.donor.SetVisible(ui, has_tab || has_bumper);
+    if (has_tab || has_bumper) {
+      ui.Show(tab.donor.presentation, tab.paper, has_tab);
+      ui.Show(tab.donor.presentation, tab.title, has_tab);
+      if (tab.frame_material) ui.Show(tab.donor.presentation, tab.focus_frame, has_tab);
+    }
+  }
   state.tab_bar.Paint(tab_bounds, layout::kTabCapacity,
       [&](size_t slot, fh1_menu_components::Rect r, uint32_t color) {
         auto& tab = state.tabs[slot];
         tab.donor.Layer(ui,Read(ui.base,state.screen+0x110)+(cells[slot].selected?3:2));
         tab.donor.Tick(ui, [&] {
-          Face(ui,tab.donor,tab.paper,tab.material,{r.x,r.y,r.w,r.h},color,3,cells[slot].selected?100:85);
+          const bool selected = cells[slot].selected;
+          const auto& bounds = cells[slot].bounds;
+          const bool has_trim = tab.frame_material != 0;
+          const auto face_color = selected && has_trim ? 0x481625u : color;
+          Face(ui,tab.donor,tab.paper,tab.material,{r.x,r.y,r.w,r.h},face_color,3,selected?100:91);
+          if (has_trim) {
+            const double height = selected ? 5 : 2;
+            constexpr double inset = 6;
+            Face(ui, tab.donor, tab.focus_frame, tab.frame_material,
+                 {bounds.x + inset, bounds.y + bounds.h - height,
+                  bounds.w - 2 * inset, height},
+                 selected ? colors::tab_focus : colors::edge, 2);
+          }
         });
       },
       [&](size_t slot, unsigned index, fh1_menu_components::Rect r, float size,
@@ -992,11 +1017,11 @@ bool DrawPauseTabs(Native& ui,const menu::Page& page,double elapsed) {
         if (index) return; // Pause capabilities disable a page rather than lock it.
         auto& tab = state.tabs[slot];
         Label(ui, tab.donor, tab.title, {r.x,r.y,r.w,r.h}, size, text, color, 1);
-      }, 20.f,colors::tabs,layout::kTabSpacing);
+      }, 21.f,colors::tabs,layout::kTabSpacing);
   for (const size_t slot : {size_t{0}, state.tabs.size()-1}) {
     auto& tab=state.tabs[slot];
     const bool right=slot!=0;
-    const bool show=right ? state.tab_bar.MoreAfter() : state.tab_bar.MoreBefore();
+    const bool show=show_bumpers;
     ui.Show(tab.donor.presentation,tab.icon,show);
     if (show) {
       const auto r=layout::BumperBounds(right);
@@ -1066,7 +1091,7 @@ void HeaderLayout(Native& ui, bool expansion_pair) {
       state.footer_bound=FooterButtons(ui,state.screen,{});
     else if (playlist) state.footer_bound=FooterButtons(ui,state.screen,{{0,"SELECT"},{1,"BACK"}});
     else state.footer_bound=FooterButtons(ui,state.screen,
-        {{0,"SELECT"},{1,subpage?"BACK":"RESUME"},{8,"PREV TAB"},{9,"NEXT TAB"},
+        {{0,"SELECT"},{1,subpage?"BACK":"RESUME"},
          {14,state.recovery?"RESET CAR POSITION":""},{3,quit?"QUIT":""}});
     state.footer_playlist=playlist;
     state.footer_quit=quit;
@@ -1401,11 +1426,20 @@ void ReadCarPacks(Native& ui) {
   }
   state.car_packs.Sort();
 }
+bool PlaylistAvailable() {
+  uint32_t ip = 0;
+  uint16_t port = 0;
+  return LiveMenuServerHttp(ip, port);
+}
 void ApplyCompetition(std::vector<menu::Page>& pages,bool refresh=false) {
   auto& browser=state.competition;
+  const bool playlist_available = PlaylistAvailable();
+  if (!playlist_available && browser.screen == native_live_competition::Screen::Playlist)
+    browser.ClosePlaylist();
   if (auto view=browser.View())
     browser.data=live_festival::Read(*view,*view==live_festival::View::Standings ? browser.board_id : "",refresh);
-  browser.Apply(pages,std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
+  browser.Apply(pages,std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()),
+                playlist_available);
 }
 void RestoreBoardFocus() {
   auto& browser=state.competition;
@@ -1589,7 +1623,7 @@ void LabelGoSoloDialog(Native& ui,const fh1_pause_actions::DialogRequest& dialog
 }
 void Activate(Native& ui, const std::string& id) {
   if (id=="forza_live" || state.competition.screen!=native_live_competition::Screen::Closed) {
-    ShowCompetition(ui,state.competition.Select(id),id=="live_refresh");
+    ShowCompetition(ui,state.competition.Select(id, PlaylistAvailable()),id=="live_refresh");
     return;
   }
   if (id=="car_packs" || state.car_packs.open) {
@@ -2134,6 +2168,7 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t screen) {
     for (size_t i=0; i<state.tabs.size(); ++i) {
       auto& tab = state.tabs[i];
       std::vector<uint32_t> retained{tab.paper, tab.title};
+      if (tab.frame_material) retained.push_back(tab.focus_frame);
       if (i==0 || i+1==state.tabs.size()) {
         if (!tab.icon || !tab.icon_material) { valid=false; break; }
         retained.push_back(tab.icon);

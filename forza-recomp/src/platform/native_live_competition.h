@@ -55,7 +55,13 @@ struct Browser {
     screen = Screen::Closed;
     return "forza_live";
   }
-  std::string Select(const std::string& id) {
+  void ClosePlaylist() {
+    detail_id.clear();
+    Back();
+  }
+
+  std::string Select(const std::string& id, bool playlist_available=true) {
+    if (id == "live_playlist" && !playlist_available) return {};
     if (playlist_cards.contains(id) && id != "week_summary") {
       detail_id = id;
       return "live_refresh";
@@ -71,7 +77,7 @@ struct Browser {
     pending_focus.clear();
     if (id == "forza_live") {
       screen = Screen::Hub;
-      return "live_playlist";
+      return playlist_available ? "live_playlist" : "live_boards";
     }
     if (id == "live_playlist") screen = Screen::Playlist;
     else if (id == "live_boards") {
@@ -232,7 +238,7 @@ struct Browser {
       }
     }
   }
-  void Apply(std::vector<menu::Page>& pages, int64_t now) {
+  void Apply(std::vector<menu::Page>& pages, int64_t now, bool playlist_available=true) {
     if (screen == Screen::Closed) return;
     auto home = std::ranges::find(pages, "home", &menu::Page::id);
     if (home == pages.end()) return;
@@ -246,7 +252,9 @@ struct Browser {
       tiles.push_back({id,std::move(title),box,interactive ? id : ""});
     };
     if (screen == Screen::Hub) {
-      add("live_playlist","FESTIVAL PLAYLIST",{64,194,568,376},"Daily and weekly driving challenges");
+      add("live_playlist","FESTIVAL PLAYLIST",{64,194,568,376},
+          playlist_available ? "Daily and weekly driving challenges" : "Connect to Forza Live to play");
+      tiles.back().enabled = playlist_available;
       add("live_boards","LEADERBOARDS",{648,194,568,376},"Event records and driver rankings");
       return;
     }
