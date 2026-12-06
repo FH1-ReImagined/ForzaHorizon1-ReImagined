@@ -11,6 +11,9 @@ struct Art {
   bool photo;
   float u = 0, v = 0, du = 1, dv = 1;
 };
+// tools/native_playlist_logo.py packs the project mark ahead of the wordmark.
+inline constexpr Art kReimaginedMark{R"(UI4\Native_Menu\playlist_brand.tga)",
+    387.f / 240, false, 1.f / 512, 6.f / 128, 187.f / 512, (187.f * 240 / 387) / 128};
 
 // The stock Colorado postcards have a 256 x 144 picture centered in a
 // 512 x 256 atlas. Sample inside the picture so its transparent padding

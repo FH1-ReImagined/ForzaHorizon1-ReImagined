@@ -551,7 +551,11 @@ layout::ActionContent ActionArtwork(Native& ui,Card& card,const menu::Tile& tile
   const auto& d=card.donor;
   const auto* symbol=native_pause_art::SocialSymbol(tile.id);
   menu::Rect symbol_bounds;
-  if (playlist_card && playlist->second.complete && card.stamp_material) {
+  if (tile.id == "social_welcome" && card.stamp_material) {
+    symbol = &native_pause_art::kReimaginedMark;
+    constexpr double width = 96;
+    symbol_bounds = {tile.bounds.x + 24, tile.bounds.y + 20, width, width / symbol->aspect};
+  } else if (playlist_card && playlist->second.complete && card.stamp_material) {
     symbol = native_pause_art::Find("playlist_check");
     const auto tally_y=playlist->second.photo ? content.title.y : tile.bounds.y+tile.bounds.height-36;
     symbol_bounds={tile.bounds.x+tile.bounds.width-27,tally_y+4,17,17};
