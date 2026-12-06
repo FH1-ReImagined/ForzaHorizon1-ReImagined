@@ -1,0 +1,108 @@
+--- /dev/null
++++ b/MoltenVK/MoltenVK/GPUObjects/FH1ScheduledQueue.h
+@@ -0,0 +1,46 @@
++#pragma once
++
++#include <cstdint>
++
++// One instance per presentation layer. The caller serializes schedule and retire.
++struct FH1ScheduledQueue {
++    struct Request {
++        uint64_t id = 0;
++        uint64_t timeUs = 0;
++    };
++
++    Request schedule(uint64_t nowUs, bool& shorten) {
++        unsigned earlier = 0;
++        for (auto& request : pending) {
++            if (!request.id) continue;
++            if (nowUs < request.timeUs || nowUs - request.timeUs > 100000) {
++                request = {};
++            } else {
++                ++earlier;
++            }
++        }
++        const bool deep = earlier >= 2;
++        const bool adjacent = lastRequestUs && nowUs >= lastRequestUs && nowUs - lastRequestUs <= 25000;
++        shorten = deep && previouslyDeep && adjacent && nowUs >= nextCorrectionUs;
++        if (shorten) nextCorrectionUs = nowUs + 250000;
++        previouslyDeep = deep;
++        lastRequestUs = nowUs;
++        const Request request{++serial, nowUs};
++        pending[request.id % kSlots] = request;
++        return request;
++    }
++
++    void retire(uint64_t id) {
++        auto& request = pending[id % kSlots];
++        // A delayed callback must not retire a later request that reused this slot.
++        if (request.id == id) request = {};
++    }
++
++private:
++    static constexpr unsigned kSlots = 4;
++    Request pending[kSlots]{};
++    uint64_t serial = 0;
++    uint64_t nextCorrectionUs = 0;
++    uint64_t lastRequestUs = 0;
++    bool previouslyDeep = false;
++};
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+@@ -39,9 +39,13 @@
+ 
+ // This state belongs to one presentation layer. A callback may outlive its
+ // swapchain image, so capture the state object instead of the C++ image.
++#include <cstdio>
++#include "FH1ScheduledQueue.h"
++
+ @interface FH1MetalQueueTiming : NSObject {
+ @public
+     // Low two bits count consecutive over-age presentations, saturating at three.
++    FH1ScheduledQueue scheduled;
+     std::atomic<uint64_t> displaySample;
+     std::atomic<uint64_t> nextCorrectionUs;
+ }
+@@ -70,6 +74,13 @@
+     return enabled;
+ }
+ 
++static bool fh1UsesScheduledQueue() {
++    static const bool enabled = [] {
++        const char* value = getenv("FORZA_MACOS_PENDING_PRESENT_QUEUE");
++        return value && std::strcmp(value, "1") == 0;
++    }();
++    return enabled;
++}
+ static char fh1TimingKey;
+ static void fh1TrackDrawable(id<CAMetalDrawable> drawable) {
+     CAMetalLayer* layer = drawable.layer;
+@@ -83,6 +94,7 @@
+             }
+         }
+     }
++    if (fh1UsesScheduledQueue()) return;
+     const double acquired = CACurrentMediaTime();
+     [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
+         const double displayed = shown.presentedTime;
+@@ -107,6 +119,20 @@
+     FH1MetalQueueTiming* timing = objc_getAssociatedObject(drawable.layer, &fh1TimingKey);
+     if (!timing) return duration;
+     const uint64_t now = uint64_t(CACurrentMediaTime() * 1e6);
++    if (fh1UsesScheduledQueue()) {
++        static const bool once = [] { std::fprintf(stderr, "FH1 scheduled queue active\n"); return true; }();
++        (void)once;
++        bool shorten = false;
++        uint64_t ticket;
++        @synchronized(timing) {
++            ticket = timing->scheduled.schedule(now, shorten).id;
++        }
++        [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
++            (void)shown;
++            @synchronized(timing) { timing->scheduled.retire(ticket); }
++        }];
++        return shorten ? 0.007 : duration;
++    }
+     const uint64_t sample = timing->displaySample.load();
+     const uint64_t last = sample >> 2;
+     if ((sample & 3) != 3 || now < last || now - last > 100000)

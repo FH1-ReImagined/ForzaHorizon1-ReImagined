@@ -135,7 +135,8 @@ SOURCE_ONLY=0
 # target tree. Preserve those and unrelated untracked files; refuse other local work before
 # changing HEAD, the index or any source. This also protects SDL development edits.
 require_expected_changes() {
-    local repo="$1" target="$2" label="$3" file expected actual
+    local repo="$1" target="$2" label="$3" file expected actual prefix entry mode
+    local prefixes="${4:-}"
     while IFS= read -r -d '' file; do
         git -C "$repo" diff --cached --quiet "$target" -- "$file" ||
             { echo "$label has staged changes in $file; preserve them or use REIGLUE_DEV=1" >&2; return 1; }
@@ -153,10 +154,60 @@ require_expected_changes() {
             [ -e "$repo/$file" ] || [ -L "$repo/$file" ] || continue
         fi
         actual="$(git -C "$repo" hash-object --path="$file" "$repo/$file" 2>/dev/null || true)"
-        [ -n "$expected" ] && [ "$actual" = "$expected" ] ||
-            { echo "$label has local changes in $file; preserve them or use REIGLUE_DEV=1" >&2; return 1; }
+        [ -n "$expected" ] && [ "$actual" = "$expected" ] && continue
+        # A managed checkout may still have the exact source from an earlier
+        # prefix of this patch series. Check the blob and regular-file mode.
+        if [ -n "$actual" ] && [ -n "$expected" ] && [ -f "$repo/$file" ] && [ ! -L "$repo/$file" ]; then
+            mode=100644
+            [ ! -x "$repo/$file" ] || mode=100755
+            for prefix in $prefixes; do
+                entry="$(git -C "$repo" ls-tree "$prefix" -- "$file")"
+                [[ "${entry%%$'\t'*}" != "$mode blob $actual" ]] || continue 2
+            done
+        fi
+        echo "$label has local changes in $file; preserve them or use REIGLUE_DEV=1" >&2
+        return 1
     done < <(git -C "$repo" diff --ignore-submodules --name-only -z HEAD; git -C "$repo" ls-files --others --exclude-standard -z; git -C "$repo" diff --diff-filter=A --name-only -z HEAD "$target")
 }
+
+# Materialize the expected source in a temporary index before changing the checkout.
+prepare_patch_index() {
+    local repo="$1" commit="$2" label="$3" patched_index="$4" patch applied=0
+    shift 4
+    GIT_INDEX_FILE="$patched_index" git -C "$repo" read-tree "$commit" || return 1
+    for patch in "$@"; do
+        [ -f "$patch" ] || continue  # an empty patch folder leaves its glob as it is
+        if [ "$applied" = 1 ]; then
+            GIT_INDEX_FILE="$patched_index" git -C "$repo" write-tree || return 1
+        fi
+        if ! GIT_INDEX_FILE="$patched_index" git -C "$repo" apply --cached "$patch"; then
+            echo "patch does not apply to $label $commit: $(basename "$patch")" >&2
+            return 1
+        fi
+        applied=1
+    done
+}
+
+write_expected_files() {
+    local repo="$1" label="$2" patched_index="$3"
+    GIT_INDEX_FILE="$patched_index" git -C "$repo" update-index -q --refresh >/dev/null || true
+    GIT_INDEX_FILE="$patched_index" git -C "$repo" diff-files --ignore-submodules --name-only -z |
+        GIT_INDEX_FILE="$patched_index" git -C "$repo" checkout-index -f -z --stdin
+    echo "$label source ready"
+}
+
+# Keep the pinned commit in the real index. SDL, MoltenVK and SDK patches
+# are working-tree changes verified against their respective complete trees.
+apply_series() (
+    local repo="$1" commit="$2" label="$3"
+    shift 3
+    local patched_index prefixes
+    patched_index="$(mktemp)"
+    trap 'rm -f "$patched_index"' EXIT
+    prefixes="$(prepare_patch_index "$repo" "$commit" "$label" "$patched_index" "$@")"
+    require_expected_changes "$repo" "$(GIT_INDEX_FILE="$patched_index" git -C "$repo" write-tree)" "$label" "$prefixes"
+    write_expected_files "$repo" "$label" "$patched_index"
+)
 
 if [ "${REIGLUE_DEV:-0}" = 1 ]; then
     [ -e "$SRC/.git" ] || { echo "REIGLUE_DEV=1 needs a ReIGlue checkout at $SRC" >&2; exit 1; }
@@ -183,22 +234,24 @@ else
     fi
     git -C "$SRC" merge-base --is-ancestor "$SDK_COMMIT" "$target" ||
         { echo "$target is not based on the nightly's commit $SDK_COMMIT" >&2; exit 1; }
-    # Check out the revision without touching files that already match it: HEAD and the index go to
-    # the revision, then only the files whose content differs are rewritten. Files that already match
-    # keep their timestamps, so a re-run changes no source file, and a clone that had the old
-    # patch series applied (the same content) is taken over without rebuilding the SDK.
-    [ "$fresh" = 1 ] || require_expected_changes "$SRC" "$target" SDK
-    if [ "$fresh" = 1 ] || [ "$(git -C "$SRC" rev-parse HEAD)" != "$target" ]; then
-        git -C "$SRC" update-ref --no-deref HEAD "$target"
-        git -C "$SRC" read-tree "$target"
-    fi
-    git -C "$SRC" update-index -q --refresh > /dev/null || true
-    changed="$(git -C "$SRC" diff-files --ignore-submodules --name-only | wc -l)"
-    if [ "$changed" -gt 0 ]; then
-        git -C "$SRC" diff-files -z --ignore-submodules --name-only |
-            git -C "$SRC" checkout-index -f -z --stdin
-    fi
-    echo "SDK source at ${REIGLUE_TAG:-$target} ($changed file(s) updated)"
+    # Validate the complete target before switching HEAD, including any Mac SDK patches.
+    (
+        patched_index="$(mktemp)"
+        trap 'rm -f "$patched_index"' EXIT
+        set --
+        if [ "${REXSDK_MACOS:-0}" = 1 ]; then
+            set -- "$ROOT"/patches/macos-sdk/reiglue/*.patch
+        fi
+        prefixes="$(prepare_patch_index "$SRC" "$target" SDK "$patched_index" "$@")"
+        tree="$(GIT_INDEX_FILE="$patched_index" git -C "$SRC" write-tree)"
+        [ "$fresh" = 1 ] || require_expected_changes "$SRC" "$tree" SDK "$prefixes"
+        if [ "$fresh" = 1 ] || [ "$(git -C "$SRC" rev-parse HEAD)" != "$target" ]; then
+            git -C "$SRC" update-ref --no-deref HEAD "$target"
+            git -C "$SRC" read-tree "$target"
+        fi
+        write_expected_files "$SRC" SDK "$patched_index"
+    )
+    echo "SDK source at ${REIGLUE_TAG:-$target}"
 fi
 if [ "${REIGLUE_DEV:-0}" != 1 ]; then
     # A submodule initialised before the SDK changed its address keeps the old one in this clone's
@@ -218,34 +271,6 @@ fi
 # as patches in patches/sdl3/, against the commit the SDK records for the submodule. Applied
 # idempotently: the patched tree is built in a temporary index, then only the files whose
 # content differs from it are rewritten (files that already match keep their timestamps).
-apply_series() {
-    local repo="$1" commit="$2" label="$3"
-    shift 3
-    local patched_index changed patch
-    patched_index="$(mktemp)"
-    GIT_INDEX_FILE="$patched_index" git -C "$repo" read-tree "$commit"
-    for patch in "$@"; do
-        [ -f "$patch" ] || continue  # an empty patch folder leaves its glob as it is
-        if ! GIT_INDEX_FILE="$patched_index" git -C "$repo" apply --cached "$patch"; then
-            echo "patch does not apply to $label $commit: $(basename "$patch")" >&2
-            rm -f "$patched_index"; exit 1
-        fi
-    done
-    if ! require_expected_changes "$repo" "$(GIT_INDEX_FILE="$patched_index" git -C "$repo" write-tree)" "$label"; then
-        rm -f "$patched_index"; return 1
-    fi
-    GIT_INDEX_FILE="$patched_index" git -C "$repo" update-index -q --refresh > /dev/null || true
-    changed="$(GIT_INDEX_FILE="$patched_index" git -C "$repo" diff-files --ignore-submodules --name-only)"
-    if [ -z "$changed" ]; then
-        echo "$label patches already applied ($#)"
-    else
-        while IFS= read -r file; do
-            GIT_INDEX_FILE="$patched_index" git -C "$repo" checkout-index -f -- "$file"
-            echo "patched: $label $file"
-        done <<< "$changed"
-    fi
-    rm -f "$patched_index"
-}
 # FFmpeg (the XMA decoder in the runtime): the same for patches/ffmpeg/ (0413: the xmaframes
 # decoder reports each frame's skip fields, which the XMA context needs to drop a wave's
 # warm-up frame). An empty or missing patches/ffmpeg/ leaves the glob as it is and apply_series
@@ -256,7 +281,7 @@ if [ "${REIGLUE_DEV:-0}" != 1 ]; then
         "$SRC"/patches/sdl3/*.patch
     if [ "${REXSDK_MACOS:-0}" = 1 ]; then
         apply_series "$SRC/thirdparty/moltenvk" "$(git -C "$SRC" rev-parse "HEAD:thirdparty/moltenvk")" MoltenVK \
-            "$SRC"/patches/moltenvk/*.patch
+            "$SRC"/patches/moltenvk/*.patch "$ROOT"/patches/macos-sdk/moltenvk/*.patch
     fi
     if ffmpeg_commit="$(git -C "$SRC" rev-parse --verify --quiet "HEAD:thirdparty/FFmpeg")"; then
         apply_series "$SRC/thirdparty/FFmpeg" "$ffmpeg_commit" FFmpeg "$SRC"/patches/ffmpeg/*.patch

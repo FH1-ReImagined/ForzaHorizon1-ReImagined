@@ -5,7 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import QPoint, QRegularExpression, QSignalBlocker, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QIntValidator, QRegularExpressionValidator
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog,
-                               QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QTabBar, QPlainTextEdit,
+                               QFrame, QGridLayout, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QTabBar, QPlainTextEdit,
                                QMessageBox, QPushButton, QRadioButton, QScrollArea, QSlider, QStackedWidget,
                                QToolButton, QToolTip, QVBoxLayout, QWidget)
 
@@ -694,27 +694,30 @@ class SettingsPage(QWidget):
             content.setSpacing(0)
             self.section_contents[section] = content
             if section == "Apple Silicon":
-                presets = QHBoxLayout()
-                for high, native_hud, name, description, keywords in (
-                    (False, False, "Use responsive driving preset",
+                presets = QGridLayout()
+                for index, (preset, name, description, keywords) in enumerate((
+                    ("responsive", "Use responsive driving preset",
                      "Targets 60 FPS at 720p with FSR 1 and immediate presentation. The picture may tear.",
                      "720p input lag steering brake latency"),
-                    (True, False, "Use 1440p high-refresh preset",
+                    ("race", "Use 1440p race preset",
+                     "For 120 Hz displays. Targets 60 FPS with a native 1440p HUD, MetalFX Spatial and 2× scene MSAA.",
+                     "race 60 fps 1440p MetalFX native HUD frame pacing"),
+                    ("high_refresh", "Use 1440p high-refresh preset",
                      "Targets 120 FPS with a 540p world and 720p HUD. On a 2× Retina display the window outputs 1440p.",
                      "120 fps high refresh 1440p Retina 540p"),
-                    (True, True, "Use native 1440p HUD",
+                    ("native_hud", "Use native 1440p HUD",
                      "Targets 120 FPS with a 540p world and sharper 1440p gauges, text and menus. "
                      "Drawing the HUD at full resolution costs GPU time.",
                      "120 fps high refresh native HUD Retina 540p"),
-                ):
+                )):
                     column = QVBoxLayout()
                     button = QPushButton(name)
-                    button.clicked.connect(lambda checked=False, selected=high, native=native_hud:
-                                           self._use_mac_preset(selected, native))
+                    button.clicked.connect(lambda checked=False, selected=preset, title=name:
+                                           self._use_mac_preset(selected, title))
                     column.addWidget(button, 0, Qt.AlignLeft)
                     column.addWidget(label(description, "help"))
                     column.addStretch()
-                    presets.addLayout(column, 1)
+                    presets.addLayout(column, index // 2, index % 2)
                     self.search.add(name, tab, section, button, keywords=keywords)
                 content.addLayout(presets)
                 content.addWidget(hline())
@@ -742,14 +745,11 @@ class SettingsPage(QWidget):
         content.addWidget(row)
         self.search.add_setting(s, row, tab)
 
-    def _use_mac_preset(self, high_refresh, native_hud):
-        self.cfg.apply_mac_driving_preset(high_refresh, native_hud=native_hud)
+    def _use_mac_preset(self, preset, title):
+        self.cfg.apply_mac_preset(preset)
         self.rebuild()
         self.flush()
-        name = "1440p high-refresh" if high_refresh else "Responsive driving"
-        if native_hud:
-            name = "Native 1440p HUD"
-        self.window.status(f"{name} settings saved for the next launch.", False)
+        self.window.status(f"{title.removeprefix('Use ').capitalize()} saved for the next launch.", False)
 
     def _page(self, title, lead):
         # The category's name is its tab: the page starts with its lead.

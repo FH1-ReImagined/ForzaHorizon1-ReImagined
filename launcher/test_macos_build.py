@@ -134,7 +134,20 @@ class MacBuild(unittest.TestCase):
         (tools / "build_rexglue_sdk.sh").write_text("REIGLUE_COMMIT=second")
         second = builder.macos_sdk_identity(self.root)
         (tools / "build_macos.sh").write_text("build")
-        self.assertEqual(len({initial, first, second, builder.macos_sdk_identity(self.root)}), 4)
+        script = builder.macos_sdk_identity(self.root)
+        driver = self.root / "patches/macos-sdk/moltenvk/pacing.patch"
+        driver.parent.mkdir(parents=True)
+        driver.write_text("old")
+        old = builder.macos_sdk_identity(self.root)
+        driver.write_text("new")
+        self.assertEqual(len({initial, first, second, script, old, builder.macos_sdk_identity(self.root)}), 6)
+        previous = builder.macos_sdk_identity(self.root)
+        runtime = self.root / "patches/macos-sdk/reiglue/clock.patch"
+        runtime.parent.mkdir()
+        runtime.write_text("runtime patch")
+        self.assertNotEqual(previous, builder.macos_sdk_identity(self.root))
+        runtime.unlink()
+        self.assertEqual(previous, builder.macos_sdk_identity(self.root))
 
     def test_tool_discovery_continues_after_an_outdated_cmake(self):
         def find(name, path):
@@ -274,6 +287,68 @@ class MacBuild(unittest.TestCase):
                 release.set()
                 window.close()
                 wait_for(lambda: not window.setup._probes and window._vulkan_probe is None)
+
+    @unittest.skipUnless(QApplication is not None and sys.platform == "darwin", "macOS Qt settings")
+    def test_three_tick_switch_round_trips_and_respects_launch_rate_and_overrides(self):
+        from forza_launcher import display
+        from forza_launcher.ui.settings_page import SettingsPage
+
+        app = QApplication.instance() or QApplication([])
+        cfg = Config(self.root / "launcher.json")
+        cfg.settings["frame_rate"] = 60
+        cfg.online["mode"] = "offline"
+        window = Mock()
+        window.preview_text.return_value = "forza"
+        page = SettingsPage(cfg, window)
+        self.addCleanup(page.close)
+        switch = next(t.focus for t in page.search.targets if t.label == "Three-tick timing at 60 FPS")
+        install = game.GameInstall(self.root, self.root / "forza")
+        divider = "FORZA_VBLANK_DIVIDER"
+
+        def launch():
+            return game.build_plan(cfg, install, write=False, battery_saver=False)
+
+        with patch.dict(os.environ):
+            os.environ.pop(divider, None)
+            os.environ.pop("REX_FRAME_RATE", None)
+            self.assertFalse(switch.isChecked())
+            self.assertNotIn(divider, launch().env)
+            switch.click()
+            page.flush()
+            cfg = Config(cfg.path)
+            self.assertTrue(cfg.settings["macos_three_tick_60"])
+            self.assertEqual(launch().env[divider], "3")
+            self.assertNotIn("macos_three_tick_60", parse_toml(launch().toml_text))
+            cfg.settings["frame_rate"] = 0
+            with patch.object(display, "resolve", return_value=120):
+                self.assertNotIn(divider, launch().env)
+            with patch.object(display, "resolve", return_value=60):
+                self.assertEqual(launch().env[divider], "3")
+            cfg.settings["frame_rate"] = 30
+            cfg.advanced["extra_env"] = "REX_FRAME_RATE=60"
+            self.assertEqual(launch().env[divider], "3")
+            cfg.advanced["extra_args"] = "--frame_rate 120"
+            self.assertNotIn(divider, launch().env)
+            cfg.advanced["extra_args"] = "--frame_rate=60"
+            cfg.advanced["extra_env"] = divider + "=1"
+            self.assertEqual(launch().env[divider], "1")
+            cfg.advanced["extra_env"] = ""
+            os.environ[divider] = "2"
+            self.assertNotIn(divider, launch().env)
+
+    def test_three_tick_preference_uses_this_sessions_power_and_platform(self):
+        cfg = Config(self.root / "launcher.json")
+        cfg.online["mode"] = "offline"
+        cfg.settings.update(frame_rate=60, macos_three_tick_60=True)
+        install = game.GameInstall(self.root, self.root / "forza")
+        saver = game.power.Saver(active=True, settings={"frame_rate": 30}, frame_rate=30)
+        with patch.object(game.power, "decide", return_value=saver):
+            plan = game.build_plan(cfg, install, write=False)
+            self.assertNotIn("FORZA_VBLANK_DIVIDER", plan.env)
+            self.assertEqual(cfg.settings["frame_rate"], 60)
+        with patch.object(paths, "IS_MACOS", False):
+            plan = game.build_plan(cfg, install, write=False, battery_saver=False)
+            self.assertNotIn("FORZA_VBLANK_DIVIDER", plan.env)
 
     def test_macos_play_uses_launcher_data_and_the_staged_runtime(self):
         cfg = Config(self.root / "launcher.json")
@@ -481,6 +556,35 @@ class MacBuild(unittest.TestCase):
                 for key in ("fh1_scene_720p_native_hud", "fh1_native_scene_scale", "fh1_output_height"):
                     self.assertNotIn(key, parsed)
                 self.assertEqual((parsed["resolution"], parsed["present_effect"]), ("720p", "fsr"))
+        next(t.focus for t in page.search.targets if t.label == "Use 1440p race preset").click()
+        race = game.build_plan(Config(cfg.path), install, write=False)
+        parsed = flatten(parse_toml(race.toml_text))
+        self.assertEqual((parsed["frame_rate"], parsed["scene_msaa"], parsed["fh1_upscaler"]),
+                         (60, "2x", "metalfx_spatial"))
+        self.assertEqual((parsed["fh1_output_width"], parsed["fh1_output_height"]), (2560, 1440))
+        self.assertTrue(parsed["macos_pace_60"])
+        self.assertIs(parsed["vulkan_present_on_submission_thread"], False)
+        switch = next(t.focus for t in page.search.targets if t.label == "Three-tick timing at 60 FPS")
+        switch.click()
+        page.flush()
+        opt_in = game.build_plan(Config(cfg.path), install, write=False, battery_saver=False)
+        self.assertEqual(opt_in.env["FORZA_VBLANK_DIVIDER"], "3")
+        self.assertEqual(opt_in.env["FORZA_MACOS_RACE_CLOCK"], "1")
+        self.assertEqual(opt_in.env["FORZA_FFCB_WAKE_AFTER_MS"], "50")
+        self.assertEqual(opt_in.env["FORZA_MACOS_RECOVER_PRESENT_QUEUE"], "1")
+        self.assertNotIn("FORZA_MACOS_RECOVER_PRESENT_QUEUE", race.env)
+        self.assertEqual(opt_in.env["FORZA_MACOS_PENDING_PRESENT_QUEUE"], "1")
+        self.assertNotIn("FORZA_MACOS_PENDING_PRESENT_QUEUE", race.env)
+        override = Config(cfg.path)
+        override.advanced["extra_env"] = "FORZA_MACOS_RECOVER_PRESENT_QUEUE=0\nFORZA_MACOS_PENDING_PRESENT_QUEUE=0"
+        plan = game.build_plan(override, install, write=False, battery_saver=False)
+        self.assertEqual(plan.env["FORZA_MACOS_RECOVER_PRESENT_QUEUE"], "0")
+        self.assertEqual(plan.env["FORZA_MACOS_PENDING_PRESENT_QUEUE"], "0")
+        for name, value in (("REX_VSYNC", "false"), ("REX_MACOS_PACE_60", "false"), ("FORZA_VBLANK_DIVIDER", "2")):
+            with self.subTest(name=name):
+                override.advanced["extra_env"] = name + "=" + value
+                plan = game.build_plan(override, install, write=False, battery_saver=False)
+                self.assertNotIn("FORZA_MACOS_PENDING_PRESENT_QUEUE", plan.env)
         app.processEvents()
 
 
