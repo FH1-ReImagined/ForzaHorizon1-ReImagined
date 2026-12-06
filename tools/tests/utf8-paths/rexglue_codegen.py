@@ -1,6 +1,6 @@
 """#1040 on Windows CI: the SDK's rexglue.exe in folders whose paths have letters outside ASCII.
 
-  python tools/tests/utf8-paths/rexglue_codegen.py SDK_BIN_DIR WORK_DIR
+  python tools/tests/utf8-paths/rexglue_codegen.py SDK_OVERLAY.tar.gz|SDK_BIN_DIR WORK_DIR
 
 1. rexglue.exe has exactly one RT_MANIFEST, id 1, with asInvoker and the UTF-8 active code page.
 2. For "p-ñandú été" (in a Western ANSI code page) and "Привет" (outside it), the exe and its DLLs
@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -83,6 +84,12 @@ def main():
     if acp == 65001:
         sys.exit("The runner's ANSI code page is already UTF-8: the control cannot fail, so this test cannot tell.")
     bin_dir, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+    if bin_dir.is_file():   # the SDK overlay archive: its bin/
+        with tarfile.open(bin_dir) as archive:
+            archive.extractall(work / "overlay", members=[m for m in archive.getmembers()
+                                                          if m.name.lstrip("./").startswith("bin/")],
+                               filter="data")
+        bin_dir = work / "overlay" / "bin"
     image = (bin_dir / "rexglue.exe").read_bytes()
     problems = []
 

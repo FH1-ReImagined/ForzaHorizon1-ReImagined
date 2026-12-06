@@ -673,10 +673,7 @@ jobs:
       # setting must fail as #1040 did (tools/tests/utf8-paths/rexglue_codegen.py).
       - name: rexglue.exe in folders with non-ASCII letters (#1040)
         shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/overlay-check"
-          tar -C "$RUNNER_TEMP/overlay-check" -xzf rexglue-overlay-windows-amd64.tar.gz
-          python tools/tests/utf8-paths/rexglue_codegen.py "$RUNNER_TEMP/overlay-check/bin" "$RUNNER_TEMP/utf8-codegen"
+        run: python tools/tests/utf8-paths/rexglue_codegen.py rexglue-overlay-windows-amd64.tar.gz "$RUNNER_TEMP/utf8-codegen"
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
