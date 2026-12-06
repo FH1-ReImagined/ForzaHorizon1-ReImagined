@@ -925,6 +925,46 @@ class Refusals(PrepareFixture):
         self.assertEqual(self.prepared()["build_id"], held["build_id"])
         self.assertEqual(self.prepared()["title_update"], held["title_update"])
 
+    def test_a_held_back_record_needs_the_same_build_id(self):
+        """The game built again under another id (another launcher), and the record held back for the first: the
+        record is not used, the build runs."""
+        self.runtime = (vcruntime.ABSENT, None)
+        self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_NO_RUNTIME)
+        self.assertEqual(json.loads((self.p / prepare.STATE).read_text())[prepare.HELD_BACK]["build_id"], "v1|")
+        builder.write_state(self.p, {"complete": True, "id": "v2|", "tu4": False})       # built, but as "v2"
+        self.runtime = (vcruntime.OK, None)
+        with mock.patch.object(builder, "current_build_id", lambda r, tu="": "v2|" + builder.tu_id(tu)):
+            self.assertEqual(self.prepare(), 0)
+        self.assertEqual(self.lines[-1], prepare.LINE_READY)
+        self.assertEqual(len(self.rec.builds), 2)
+
+    def test_a_held_back_record_needs_the_game_still_built(self):
+        self.runtime = (vcruntime.ABSENT, None)
+        self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_NO_RUNTIME)
+        (builder.runtime_dir(self.p) / ("forza" + builder.EXE)).unlink()       # the built game is gone
+        self.runtime = (vcruntime.OK, None)
+        self.assertEqual(self.prepare(), 0)
+        self.assertEqual(self.lines[-1], prepare.LINE_READY)
+        self.assertEqual(len(self.rec.builds), 2)
+
+    def test_a_held_back_record_needs_the_same_data_folder(self):
+        self.runtime = (vcruntime.ABSENT, None)
+        self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_NO_RUNTIME)
+        moved = self.t / "moved" / "recompdata"
+        moved.parent.mkdir()
+        shutil.move(str(self.p), str(moved))
+        self.p = moved
+        os.environ[paths.DATA_ENV] = str(moved)
+        self.runtime = (vcruntime.OK, None)
+        self.assertEqual(self.prepare(), 0)
+        self.assertEqual(self.lines[-1], prepare.LINE_READY)
+        self.assertEqual(len(self.rec.builds), 2)
+
+    def test_the_early_runtime_exit_holds_nothing_back(self):
+        with mock.patch.object(vcruntime, "state", lambda game_dir=None, log=None, **k: (vcruntime.ABSENT, None)):
+            self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_NO_RUNTIME)
+        self.assertNotIn(prepare.HELD_BACK, json.loads((self.p / prepare.STATE).read_text()))
+
     def test_a_held_back_done_file_for_another_build_is_not_used(self):
         self.runtime = (vcruntime.ABSENT, None)
         self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_NO_RUNTIME)
@@ -940,6 +980,30 @@ class Refusals(PrepareFixture):
                 "The launcher cannot write to the folder P.\nThis copy keeps its data in P.")):
             self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_FOLDER)
         self.assertEqual(self.lines[-1], "This copy keeps its data in P.")
+
+    def test_cmakes_object_path_warning_is_not_a_path_too_long(self):
+        """CMake prints this at every configure from a P of about 116 characters (the measured Windows run at 118
+        did) and goes on: an unrelated failure in that run keeps its own last line."""
+        folder = "C:/Games/" + "long-data-folder-" * 6 + "x"
+        warning = [
+            f"CMake Warning in {folder}/build/forza-recomp/out/build/windows/CMakeFiles/CMakeScratch/TryCompile-2qigbn/"
+            "CMakeLists.txt:",
+            "  The object file directory", "",
+            f"    {folder}/build/forza-recomp/out/build/windows/CMakeFiles/CMakeScratch/TryCompile-2qigbn/CMakeFiles/"
+            "cmTC_79a2b.dir/", "",
+            "  has 226 characters.  The maximum full path to an object file is 250",
+            "  characters (see CMAKE_OBJECT_PATH_MAX).  Object file", "",
+            "    CMakeCXXCompilerABI.cpp.obj", "",
+            "  cannot be safely placed under this directory.  The build may not work", "  correctly."]
+
+        def fails(opts, rep, game):
+            for line in warning:
+                rep.log(line)
+            raise builder.BuildError("A download failed: connection reset.")
+        with mock.patch.object(builder, "run_build", fails):
+            self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_BUILD_FAILED)
+        self.assertEqual(self.lines[-1], "A download failed: connection reset.")
+        self.assertFalse(any(l.startswith(prepare.TOO_LONG) for l in self.lines))
 
     def test_a_too_long_path_seen_in_the_build_output(self):
         def fails(opts, rep, game):
@@ -1008,7 +1072,8 @@ class Docs(unittest.TestCase):
             self.assertIn(line, flat)
         self.assertIn("title_update_missing", flat)
         self.assertIn(f"a P of up to {prepare.PATH_LIMIT - prepare.DEEPEST_UNDER_P - 1} characters is set up", flat)
-        self.assertIn(f"counted as {prepare.DEEPEST_UNDER_P + 1} characters after P", flat)   # (with its separator)
+        self.assertIn(f"The room counted inside P is {prepare.DEEPEST_UNDER_P} characters after P plus its separator, "
+                      "the measured value: a Windows build from a P of 118 characters passed.", flat)
         self.assertNotIn("provisional", flat)
 
 
@@ -1054,10 +1119,10 @@ class LongPaths(unittest.TestCase):
         deepest.append(measured)
         longest = max(deepest, key=len)
         self.assertLessEqual(len(longest), prepare.DEEPEST_UNDER_P, longest)
-        self.assertEqual(prepare.DEEPEST_UNDER_P, len(compiler_check))      # the constant is that path, no guess
-        self.assertEqual(prepare.path_too_long("C:\\" + "p" * 115, windows=True), "")   # the measured P (118)
-        self.assertEqual(prepare.path_too_long("C:\\" + "p" * 123, windows=True), "")   # 126: the longest set up
-        self.assertTrue(prepare.path_too_long("C:\\" + "p" * 124, windows=True))      # 127: refused
+        self.assertLessEqual(len(compiler_check + ".d"), prepare.DEEPEST_UNDER_P)   # ninja's depfile beside it
+        self.assertEqual(prepare.DEEPEST_UNDER_P, 140)                             # the measured value
+        self.assertEqual(prepare.path_too_long("C:\\" + "p" * 115, windows=True), "")   # 118: measured, set up
+        self.assertTrue(prepare.path_too_long("C:\\" + "p" * 116, windows=True))      # 119: refused
 
     def test_the_compilers_temporary_object_is_not_counted(self):
         """clang-cl writes <object without .obj>-<8 hex>.obj.tmp beside each object (13 characters longer) through

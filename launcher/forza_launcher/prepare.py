@@ -80,18 +80,23 @@ GAME, GAME_NEW, GAME_OLD = "game", "game.new", "game.old"
 # names: game.new is extracted through game.new.part and mirrored through game.new.carrying, then renamed to game)
 LEFTOVERS = (GAME_NEW, GAME_NEW + ".part", GAME_NEW + ".carrying", GAME_OLD, CHECK_DIR, LINK_PROBE)
 
-# Windows only (no longPathAware manifest): MAX_PATH is 260 with the ending NUL. DEEPEST_UNDER_P: the deepest path,
-# below P and without the separator, that a tool held to MAX_PATH (CMake, ninja) makes or opens: CMake's compiler
-# check object, CMakeFiles/CMakeScratch/TryCompile-<6>/CMakeFiles/cmTC_<5>.dir/CMakeCXXCompilerABI.cpp.obj (132;
-# it exists only while CMake configures). Measured on a Windows build from a P of 118 characters (which passed):
-# the deepest object files 129 (generated_tu4/xmediafacade/forza_recomp.24.cpp.obj), xwin 122, toolchain 116,
-# sdk 106, game 76. Longer paths were written by tools that use extended paths themselves and passed: clang-cl's
-# temporary object, <object without .obj>-<8 hex>.obj.tmp (13 more than the object, 259-260 in total), and xwin's
-# download cache (148, 267 in total). DLC goes through \\?\ paths (paths.long_path) and is not counted.
+# Windows only: MAX_PATH is 260 with the ending NUL. The launcher's manifest (PyInstaller's) is long-path aware, but
+# Windows honours that only when LongPathsEnabled is set (off by default); CMake and ninja are counted as held to
+# 259 characters. DEEPEST_UNDER_P is the measured value: a Windows build from a P of 118 characters passed, so a P of
+# up to 118 is set up (118 + 1 + 140 = 259). What it covers, below P and without the separator: CMake's compiler
+# check object while it configures, CMakeFiles/CMakeScratch/TryCompile-<6>/CMakeFiles/cmTC_<5>.dir/
+# CMakeCXXCompilerABI.cpp.obj (132), and the depfile ninja reads and deletes beside it, <object>.d (134); the
+# deepest object files of that build were 129 (generated_tu4/xmediafacade/forza_recomp.24.cpp.obj), xwin 122,
+# toolchain 116, SDK 106, game 76. clang-cl's temporary objects (<object without .obj>-<8 hex>.obj.tmp, 13 more than
+# the object) and xwin's download cache went to 260-267 characters in all in that run and worked: those tools use
+# extended paths themselves. The launcher's own DLC copies go through \\?\ paths (paths.long_path); the game opens
+# DLC files up to about 180 characters below P without them, which this budget does not cover.
 PATH_LIMIT = 259
-DEEPEST_UNDER_P = 132
+DEEPEST_UNDER_P = 140
 TOO_LONG_RE = re.compile(r"filename or extension is too long|file ?name too long|path too long|"
-                         r"PathTooLongException|ENAMETOOLONG|WinError 206\b|maximum full path", re.I)
+                         r"PathTooLongException|ENAMETOOLONG|WinError 206\b", re.I)
+# (not CMake's "The maximum full path to an object file is 250" warning: every configure from a P of about 116
+# characters prints it, CMake goes on, and an unrelated failure must not read as a path too long)
 
 
 class Stop(Exception):
