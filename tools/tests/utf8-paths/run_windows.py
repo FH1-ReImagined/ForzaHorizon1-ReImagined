@@ -6,9 +6,12 @@ directory is shaped like forza.exe (the same resources/app.rc.in, forza.ico and 
 out a data folder P (P/build/forza-recomp, P/build/toolchain).
 
   python tools/tests/utf8-paths/run_windows.py run WORK_DIR
-    Builds it in a plain folder twice: with forza.manifest, and with forza.manifest minus its
-    activeCodePage line (the control). Checks each exe has exactly one RT_MANIFEST (the manifest
-    byte for byte) and an icon, and that a second build has no work to do. Then copies both exes
+    Builds it in a plain folder: with forza.manifest; with forza.manifest minus its activeCodePage
+    line (the control); without forza-recomp/cmake/LlvmRc.cmake, whose exe must have the very same
+    resources (the flag changes nothing for a plain folder); and by forza's route without a
+    resource compiler (lld-link merges the manifest; its exe must hold the settings and pass the
+    path checks in the first folder). Checks each exe has exactly one RT_MANIFEST (the manifest
+    byte for byte) and an icon, and that a second build has no work to do. Then copies the exes
     into each folder and runs them there against a data folder there: with forza.manifest every
     path check of main.cpp must pass (the run-time claim of #1040); the control must fail the
     folder lookup and the UTF-16 path's string() check, so the runner shows the bug and the pass
@@ -18,8 +21,9 @@ out a data folder P (P/build/forza-recomp, P/build/toolchain).
     Builds it inside each folder with the toolchain as the launcher uses it (the build folder
     then has the folder's letters too): it must build, carry one manifest and the icon, have no
     work left for a second build, and pass the path checks from there. As a control, the first
-    folder is built once more without forza-recomp/cmake/LlvmRc.cmake: its resource step must
-    fail or stall (llvm-rc's own preprocessing, #1040), so the pass is that file's doing."""
+    folder is built once more without forza-recomp/cmake/LlvmRc.cmake: after a good configure its
+    resource step must stall or fail (llvm-rc's own preprocessing, #1040), and nothing else counts,
+    so the pass is that file's doing."""
 import ctypes
 import os
 import re
@@ -93,17 +97,30 @@ def lay_out(root: Path, manifest: bytes, llvm_rc_fix=True) -> Path:
     return src
 
 
-def build(root: Path, manifest: bytes, tools: dict, env: dict, timeout=300, llvm_rc_fix=True):
-    """Configure and build in root (laid out as a data folder); (exe or None, problems)."""
+class Outcome:
+    """How a build() went: configured, the build's exit code ("timeout" when it stalled), its output."""
+    configured = False
+    code = None
+    text = ""
+
+
+def build(root: Path, manifest: bytes, tools: dict, env: dict, timeout=300, llvm_rc_fix=True, no_rc=False,
+          outcome=None):
+    """Configure and build in root (laid out as a data folder); (exe or None, problems). no_rc: forza's
+    route without a resource compiler (no icon, the linker merges the manifest)."""
+    outcome = outcome if outcome is not None else Outcome()
     src = lay_out(root, manifest, llvm_rc_fix)
     bdir = src / "out" / "build" / "windows"
     toolchain = root / "build" / "toolchain" / "windows-native-clang-cl.cmake"
     code, _ = run([tools["cmake"], "-S", src, "-B", bdir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
                    f"-DCMAKE_MAKE_PROGRAM={tools['ninja'].as_posix()}",
-                   f"-DCMAKE_TOOLCHAIN_FILE={toolchain.as_posix()}"], cwd=src, env=env)
+                   f"-DCMAKE_TOOLCHAIN_FILE={toolchain.as_posix()}",
+                   f"-DUTF8_TEST_NO_RC={'ON' if no_rc else 'OFF'}"], cwd=src, env=env)
     if code != 0:
         return None, [f"CMake could not configure in {root} ({code})"]
-    code, _ = run([tools["cmake"], "--build", bdir, "--", "-v"], cwd=src, env=env, timeout=timeout)
+    outcome.configured = True
+    code, outcome.text = run([tools["cmake"], "--build", bdir, "--", "-v"], cwd=src, env=env, timeout=timeout)
+    outcome.code = code
     if code != 0:
         return None, [f"the build in {root} failed ({code})"]
     problems = []
@@ -113,6 +130,14 @@ def build(root: Path, manifest: bytes, tools: dict, env: dict, timeout=300, llvm
     exe = bdir / "utf8_paths.exe"
     found = pe_resources.resources(exe.read_bytes())
     manifests = [r for r in found if r.type == pe_resources.RT_MANIFEST]
+    if no_rc:   # merged by the linker: one manifest with forza.manifest's settings and asInvoker
+        merged = manifests[0].data if len(manifests) == 1 else b""
+        if not (ACTIVE_CODE_PAGE.search(merged) and b"PerMonitorV2" in merged and b"asInvoker" in merged):
+            problems.append(f"{exe}: RT_MANIFEST resources {[(r.name, len(r.data)) for r in manifests]}, expected "
+                            "exactly one holding forza.manifest's settings and asInvoker")
+        for r in manifests:
+            print(r.data.decode("utf-8", "replace"))
+        return exe, problems
     if [(r.name, r.data) for r in manifests] != [(1, manifest)]:
         problems.append(f"{exe}: RT_MANIFEST resources {[(r.name, len(r.data)) for r in manifests]}, "
                         "expected exactly one, id 1, the manifest file byte for byte")
@@ -173,14 +198,25 @@ def main():
     problems = []
     if sys.argv[1] == "run":
         exes = {}
-        for variant, manifest in (("fixed", fixed), ("control", control)):
-            exes[variant], found = build(work / "plain" / variant, manifest, tools, env)
+        for variant, manifest, options in (("fixed", fixed, {}), ("control", control, {}),
+                                           ("no-llvm-rc-fix", fixed, {"llvm_rc_fix": False}),
+                                           ("no-rc", fixed, {"no_rc": True})):
+            exes[variant], found = build(work / "plain" / variant, manifest, tools, env, **options)
             if not exes[variant]:
                 sys.exit("PROBLEM: " + "; ".join(found) + " (in a plain folder: the test's own failure)")
             problems += found
+        # In a plain folder LlvmRc.cmake changes nothing in the exe's resources.
+        with_fix = pe_resources.resources(exes["fixed"].read_bytes())
+        without = pe_resources.resources(exes["no-llvm-rc-fix"].read_bytes())
+        if with_fix != without:
+            problems.append("in a plain folder the resources differ with and without LlvmRc.cmake: "
+                            f"{[(r.type, r.name, r.language, len(r.data)) for r in with_fix]} against "
+                            f"{[(r.type, r.name, r.language, len(r.data)) for r in without]}")
         for folder in FOLDERS:
             for variant in ("fixed", "control"):
                 problems += run_checks(exes[variant], work / folder / f"run-{variant}", variant == "fixed")
+        # forza's route without a resource compiler, its manifest merged by lld-link
+        problems += run_checks(exes["no-rc"], work / FOLDERS[0] / "run-no-rc", True)
         done = "forza.exe's paths work in both folders with forza.manifest; the control fails as #1040 predicts"
     else:
         for folder in FOLDERS:
@@ -188,10 +224,16 @@ def main():
             problems += found
             if exe is not None:
                 problems += run_checks(exe, work / folder / "launcher-way-run", True)
-        exe, _ = build(work / FOLDERS[0] / "control-preprocess", fixed, tools, env, timeout=90, llvm_rc_fix=False)
-        if exe is not None:
-            problems.append("the control (without LlvmRc.cmake) built in the first folder: llvm-rc's own "
-                            "preprocessing no longer fails there, so the pass does not show the fix works")
+        outcome = Outcome()
+        exe, _ = build(work / FOLDERS[0] / "control-preprocess", fixed, tools, env, timeout=90, llvm_rc_fix=False,
+                       outcome=outcome)
+        # Only the resource step's failure counts: a stall (CMake 4.4.4 reads llvm-rc's errors after it
+        # ends) or a failed forza-icon.rc step (a CMake that reads them first), after a good configure.
+        rc_failed = re.search(r"(?m)^FAILED: .*forza-icon\.rc", outcome.text) is not None
+        if not (outcome.configured and (outcome.code == "timeout" or rc_failed)):
+            problems.append("the control (without LlvmRc.cmake) in the first folder did not fail at the resource "
+                            f"step (configured {outcome.configured}, build {outcome.code}), so the pass does not "
+                            "show the fix works")
         done = ("the launcher's toolchain builds forza.exe's Windows part in both folders and the exe works from "
                 "there; without LlvmRc.cmake the resource step fails as #1040 found")
     for problem in problems:
