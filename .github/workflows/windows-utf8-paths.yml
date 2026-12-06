@@ -37,5 +37,7 @@ jobs:
           arch: x64
       - name: forza.manifest asks for DPI awareness and the UTF-8 code page
         run: python tools/test_dpi_manifest.py -v
-      - name: Build and run in folders with non-ASCII letters, with the manifest and without
-        run: python tools/tests/utf8-paths/run_windows.py "${{ runner.temp }}/utf8"
+      - name: forza.exe's paths in folders with non-ASCII letters, with the manifest and without
+        run: python tools/tests/utf8-paths/run_windows.py run "${{ runner.temp }}/utf8"
+      - name: The launcher's toolchain building in folders with non-ASCII letters
+        run: python tools/tests/utf8-paths/run_windows.py build "${{ runner.temp }}/utf8"

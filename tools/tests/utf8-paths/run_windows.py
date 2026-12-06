@@ -1,18 +1,23 @@
-"""#1040 on Windows CI: forza.exe's Windows part built and run in folders whose paths have letters
-outside ASCII ("p-ñandú été": in a Western ANSI code page; "Привет": outside it).
+"""#1040 on Windows CI: forza.exe's Windows part with folders whose paths have letters outside
+ASCII ("p-ñandú été": in a Western ANSI code page; "Привет": outside it). The program in this
+directory is shaped like forza.exe (the same resources/app.rc.in, forza.ico and forza.manifest,
+/MANIFEST:NO), built with the launcher's pinned clang-cl, lld-link, llvm-rc, CMake and ninja
+(unpacked in a folder with such letters too) and its toolchain file, laid out as the launcher lays
+out a data folder P (P/build/forza-recomp, P/build/toolchain).
 
-For each folder this builds the program in this directory (shaped like forza.exe: the same
-resources/app.rc.in, forza.ico and forza.manifest, /MANIFEST:NO) with the launcher's pinned
-toolchain (clang-cl, lld-link, llvm-rc, CMake, ninja, all unpacked under a folder with such letters
-too) and the launcher's toolchain file, laid out as the launcher lays out a data folder P
-(P/build/forza-recomp, P/build/toolchain). It proves:
-  - CMake, llvm-rc, clang-cl, lld-link and ninja build it there, and a second build has no work
-    to do (ninja's dependency list holds the header's path correctly);
-  - the exe has exactly one RT_MANIFEST, forza.manifest byte for byte, and an icon;
-  - built with forza.manifest every path check of main.cpp passes (the run-time claim of #1040);
-  - built with forza.manifest minus its activeCodePage line (the control), the first check fails:
-    the runner reproduces the bug, so the passing run is the manifest's doing.
-  python tools/tests/utf8-paths/run_windows.py WORK_DIR"""
+  python tools/tests/utf8-paths/run_windows.py run WORK_DIR
+    Builds it in a plain folder twice: with forza.manifest, and with forza.manifest minus its
+    activeCodePage line (the control). Checks each exe has exactly one RT_MANIFEST (the manifest
+    byte for byte) and an icon, and that a second build has no work to do. Then copies both exes
+    into each folder and runs them there against a data folder there: with forza.manifest every
+    path check of main.cpp must pass (the run-time claim of #1040); the control must fail the
+    first one, so the runner shows the bug and the pass is the manifest's doing.
+
+  python tools/tests/utf8-paths/run_windows.py build WORK_DIR
+    Builds it inside each folder with the toolchain as the launcher uses it. When that fails or
+    hangs, it builds again with llvm-rc's own preprocessing off (CMAKE_RC_FLAGS=-no-preprocess;
+    CMake has already preprocessed the script with clang-cl) and says whether that one works.
+    Exits 1 when the launcher's way does not build."""
 import ctypes
 import os
 import re
@@ -43,13 +48,13 @@ def run(cmd, cwd=None, env=None, timeout=600):
         try:
             code = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            print(f"still running after {timeout} s; the processes:", flush=True)
+            print(f"still running after {timeout} s; the processes under it:", flush=True)
             subprocess.run(["powershell", "-NoProfile", "-Command",
-                            "Get-CimInstance Win32_Process | Format-Table -AutoSize -Wrap "
-                            "ProcessId,ParentProcessId,Name,CommandLine | Out-String -Width 400"])
+                            "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'toolchain' } | "
+                            "Format-List ProcessId,ParentProcessId,Name,CommandLine | Out-String -Width 400"])
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)])
-            code = proc.wait()
-            code = code if code else -1
+            proc.wait()
+            code = "timeout"
         out.seek(0)
         text = out.read().decode("utf-8", "replace")
     print(text, flush=True)
@@ -83,23 +88,23 @@ def lay_out(root: Path, manifest: bytes) -> Path:
     return src
 
 
-def build_and_check(root: Path, manifest: bytes, fixed: bool, tools: dict, env: dict) -> list:
-    problems = []
+def build(root: Path, manifest: bytes, tools: dict, env: dict, extra=(), timeout=300):
+    """Configure and build in root (laid out as a data folder); (exe or None, problems)."""
     src = lay_out(root, manifest)
     bdir = src / "out" / "build" / "windows"
     toolchain = root / "build" / "toolchain" / "windows-native-clang-cl.cmake"
     code, _ = run([tools["cmake"], "-S", src, "-B", bdir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
                    f"-DCMAKE_MAKE_PROGRAM={tools['ninja'].as_posix()}",
-                   f"-DCMAKE_TOOLCHAIN_FILE={toolchain.as_posix()}"], cwd=src, env=env)
-    if code:
-        return [f"CMake could not configure in {root}"]
-    code, _ = run([tools["cmake"], "--build", bdir, "--", "-v"], cwd=src, env=env, timeout=300)
-    if code:
-        return [f"the build failed in {root}"]
-    code, text = run([tools["cmake"], "--build", bdir, "--", "-d", "explain"], cwd=src, env=env, timeout=300)
-    if code or "no work to do" not in text:
+                   f"-DCMAKE_TOOLCHAIN_FILE={toolchain.as_posix()}", *extra], cwd=src, env=env)
+    if code != 0:
+        return None, [f"CMake could not configure in {root} ({code})"]
+    code, _ = run([tools["cmake"], "--build", bdir, "--", "-v"], cwd=src, env=env, timeout=timeout)
+    if code != 0:
+        return None, [f"the build in {root} failed ({code})"]
+    problems = []
+    code, text = run([tools["cmake"], "--build", bdir, "--", "-d", "explain"], cwd=src, env=env, timeout=timeout)
+    if code != 0 or "no work to do" not in text:
         problems.append(f"a second build in {root} was not up to date (ninja's dependency list)")
-
     exe = bdir / "utf8_paths.exe"
     found = pe_resources.resources(exe.read_bytes())
     manifests = [r for r in found if r.type == pe_resources.RT_MANIFEST]
@@ -108,56 +113,85 @@ def build_and_check(root: Path, manifest: bytes, fixed: bool, tools: dict, env: 
                         "expected exactly one, id 1, the manifest file byte for byte")
     if not any(r.type == pe_resources.RT_GROUP_ICON for r in found):
         problems.append(f"{exe}: no icon")
+    return exe, problems
 
+
+def run_checks(exe: Path, root: Path, fixed: bool) -> list:
+    """exe copied to root/game (as the launcher stages forza.exe) and run against root/data."""
+    game = root / "game"
+    game.mkdir(parents=True, exist_ok=True)
+    staged = game / exe.name
+    shutil.copyfile(exe, staged)
+    (game / "forza.toml").write_bytes(b"# forza.toml\n")
     data = root / "data"
     data.mkdir(exist_ok=True)
     (data / "probe.txt").write_bytes(PROBE)
     (data / "written.txt").unlink(missing_ok=True)
-    (bdir / "forza.toml").write_bytes(b"# forza.toml\n")
-    run_env = dict(env, FORZA_UTF8_TEST_FILE=str(data / "probe.txt"))
-    code, text = run([exe, data], cwd=bdir, env=run_env, timeout=60)
+    env = dict(os.environ, FORZA_UTF8_TEST_FILE=str(data / "probe.txt"))
+    code, text = run([staged, data], cwd=game, env=env, timeout=60)
     if fixed:
-        if code != 0 or "FAIL" in text or "PASS" not in text:
-            problems.append(f"with forza.manifest the path checks failed in {root} (exit code {code})")
-        elif (data / "written.txt").read_bytes() != PROBE:
-            problems.append(f"written.txt in {data} does not hold what the program wrote")
-    elif code != 1 or "FAIL std::string -> path names the folder" not in text:
-        problems.append(f"the control (no activeCodePage) did not fail in {root} (exit code {code}): "
-                        "this runner does not show the bug, so the passing run proves nothing")
-    return problems
+        if code != 0 or "FAIL" in text or "PASS" not in text or "ANSI code page 65001" not in text:
+            return [f"with forza.manifest the path checks failed in {root} (exit code {code})"]
+        if (data / "written.txt").read_bytes() != PROBE:
+            return [f"written.txt in {data} does not hold what the program wrote"]
+        return []
+    if code != 1 or "FAIL std::string -> path names the folder" not in text:
+        return [f"the control (no activeCodePage) did not fail in {root} (exit code {code}): "
+                "this runner does not show the bug, so the passing run proves nothing"]
+    return []
+
+
+def manifests() -> tuple:
+    fixed = (REPO / "forza-recomp" / "resources" / "forza.manifest").read_bytes()
+    control, count = ACTIVE_CODE_PAGE.subn(b"\n", fixed)
+    if count != 1:
+        sys.exit("forza.manifest has no activeCodePage line to take out for the control")
+    return fixed, control
 
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    if os.name != "nt":
-        sys.exit("Windows only")
+    if os.name != "nt" or len(sys.argv) != 3 or sys.argv[1] not in ("run", "build"):
+        sys.exit(__doc__)
     acp = ctypes.windll.kernel32.GetACP()
     print(f"the runner's ANSI code page: {acp}")
     if acp == 65001:
         sys.exit("The runner's ANSI code page is already UTF-8: the control cannot fail, so this test cannot tell.")
-    work = Path(sys.argv[1]).resolve()
+    work = Path(sys.argv[2]).resolve()
     tools = fetch_tools(work / TOOLS)
     env = dict(os.environ)
     env["FORZA_LLVM_BIN"] = str(tools["llvm"])
     env["PATH"] = os.pathsep.join([str(tools["llvm"]), env.get("PATH", "")])
+    fixed, control = manifests()
 
-    fixed_manifest = (REPO / "forza-recomp" / "resources" / "forza.manifest").read_bytes()
-    control_manifest, count = ACTIVE_CODE_PAGE.subn(b"\n", fixed_manifest)
-    if count != 1:
-        sys.exit("forza.manifest has no activeCodePage line to take out for the control")
-
-    # First a folder with a plain name: a failure there is the test's own, not #1040's.
-    problems = build_and_check(work / "plain" / "fixed", fixed_manifest, True, tools, env)
-    if problems:
-        sys.exit("PROBLEM: " + "; ".join(problems) + " (in a plain ASCII folder)")
-    for folder in FOLDERS:
-        for variant, manifest in (("fixed", fixed_manifest), ("control", control_manifest)):
-            problems += build_and_check(work / folder / variant, manifest, variant == "fixed", tools, env)
+    problems = []
+    if sys.argv[1] == "run":
+        exes = {}
+        for variant, manifest in (("fixed", fixed), ("control", control)):
+            exes[variant], found = build(work / "plain" / variant, manifest, tools, env)
+            if not exes[variant]:
+                sys.exit("PROBLEM: " + "; ".join(found) + " (in a plain folder: the test's own failure)")
+            problems += found
+        for folder in FOLDERS:
+            for variant in ("fixed", "control"):
+                problems += run_checks(exes[variant], work / folder / f"run-{variant}", variant == "fixed")
+        done = "forza.exe's paths work in both folders with forza.manifest; the control fails as #1040 predicts"
+    else:
+        for folder in FOLDERS:
+            exe, found = build(work / folder / "launcher-way", fixed, tools, env, timeout=120)
+            problems += found
+            if exe is None:
+                retry, again = build(work / folder / "no-rc-preprocess", fixed, tools, env,
+                                     extra=("-DCMAKE_RC_FLAGS=-no-preprocess",), timeout=120)
+                print(f"FINDING: in {folder} the launcher's way does not build; with llvm-rc's own preprocessing "
+                      "off it " + ("builds" + (" (" + "; ".join(again) + ")" if again else "") if retry
+                                   else "does not build either: " + "; ".join(again)))
+        done = "the launcher's toolchain builds forza.exe's Windows part in both folders"
     for problem in problems:
         print("PROBLEM:", problem)
     if problems:
         sys.exit(1)
-    print("forza.exe's Windows part builds and finds its paths in both folders; the control fails as #1040 did")
+    print(done)
 
 
 if __name__ == "__main__":
