@@ -25,23 +25,41 @@ def iss_function(name):
     return text[start:text.index("\nend;", start)]
 
 
+RUNTIME_KEY = r"'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64'"
+
+
 def needs_vcredist(values, floor):
-    """installer.iss NeedsVCRedist run in Python: its control flow written out here, its version comparison
-    taken from the .iss itself (Pascal turned into Python), with the floor as build_installer.ps1 passes it
-    (0.0 without a bundled file)."""
+    """installer.iss NeedsVCRedist run in Python, translated statement by statement from the .iss text itself, so
+    an edit to any of its lines changes what these tests see. `values` are the registry values that exist (a missing
+    one makes RegQueryDWordValue return False), `floor` what build_installer.ps1 passes (0.0 without a bundled file).
+    Inno Setup's Pascal Script evaluates `and`/`or` with short circuits, as Python does."""
     body = iss_function("NeedsVCRedist")
-    compare = re.search(r"Result := (\(Major < \{#RuntimeFloorMajor\}\).*?);", body, re.S).group(1)
+    code = body[body.index("\nbegin") + len("\nbegin"):]
     for name, value in zip(("RuntimeFloorMajor", "RuntimeFloorMinor"), floor):
-        compare = compare.replace("{#%s}" % name, str(value))
-    compare = " ".join(compare.split()).replace("<>", "!=").replace(" = ", " == ")
-    self_check = set(re.findall(r"[A-Za-z_]\w*", compare)) - {"and", "or", "not", "Major", "Minor"}
-    assert not self_check, self_check
-    result = True
-    if "Installed" in values:
-        result = values["Installed"] != 1
-    if not result and all(k in values for k in ("Major", "Minor")):
-        result = eval(compare, {"__builtins__": {}}, {k: values[k] for k in ("Major", "Minor")})
-    return result
+        code = code.replace("{#%s}" % name, str(value))
+    code = re.sub(r"RegQueryDWordValue\(HKLM64, " + re.escape(RUNTIME_KEY) + r", '(\w+)', \1\)", r"reg('\1')", code)
+
+    def py(expr):
+        expr = expr.replace("<>", "!=").replace(" = ", " == ")
+        names = set(re.findall(r"[A-Za-z_]\w*", re.sub(r"'\w+'", "", expr)))
+        assert names <= {"and", "or", "not", "reg", "Installed", "Major", "Minor", "Result", "True", "False"}, names
+        return expr
+    lines = []
+    for statement in (" ".join(st.split()) for st in code.split(";") if st.strip()):
+        m = re.fullmatch(r"(?:if (.+) then )?Result := (.+)", statement)
+        assert m, f"NeedsVCRedist has a statement this model does not know: {statement}"
+        cond, expr = m.groups()
+        lines += [f"if {py(cond)}:", f"    Result = {py(expr)}"] if cond else [f"Result = {py(expr)}"]
+    scope = {}
+
+    def reg(name):
+        if name not in values:
+            return False
+        scope[name] = values[name]
+        return True
+    scope["reg"] = reg
+    exec("\n".join(lines), {"__builtins__": {}}, scope)
+    return scope["Result"]
 
 
 class VcRedistPinTests(unittest.TestCase):
@@ -110,6 +128,7 @@ class VcRedistPinTests(unittest.TestCase):
         self.assertIn("Result := not NeedsVCRedist;", text)
         self.assertIn("Check: NeedsVCRedist", text)
         self.assertIn("was not installed or updated", warn)
+        self.assertIn("'Install or update the Microsoft Visual C++ 2015-2022 x64 runtime'", text)    # the summary
 
     def test_the_build_passes_the_pin_and_checks_the_file(self):
         text = BUILD.read_text(encoding="utf-8")

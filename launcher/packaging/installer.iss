@@ -197,7 +197,8 @@ begin
   AddMemo(Result, 'Online features:' + NewLine + Space + Online, NewLine);
 #ifdef Redist
   if NeedsVCRedist then
-    AddMemo(Result, 'Changes to Windows:' + NewLine + Space + 'Install the Microsoft Visual C++ 2015-2022 x64 runtime' +
+    AddMemo(Result, 'Changes to Windows:' + NewLine + Space +
+      'Install or update the Microsoft Visual C++ 2015-2022 x64 runtime' +
       NewLine + Space + 'for all users of this PC (Windows asks for administrator approval).', NewLine);
 #endif
 end;
