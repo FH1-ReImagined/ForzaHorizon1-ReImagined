@@ -72,11 +72,11 @@ def free_space(path: Path) -> int:
     return shutil.disk_usage(p).free
 
 
-def extract_game(package: str, dest: Path, progress, cancelled=lambda: False, note=lambda text: None):
-    """Extract a Games on Demand package to dest (default.xex ends up in dest). progress(done,
-    total, name) is called per file. Extracts to a sibling folder first so a failed or
-    cancelled run never leaves a half game behind. note(text) gets the verdict on the
-    executable (a different printing of the game is accepted and said so)."""
+def open_game(package: str):
+    """(package file, opened package or disc, its entries) of the player's copy of the base game: a Games on
+    Demand package or a disc image. Raises InstallError for another title, a DLC or title update package, a
+    disc without default.xex (disc 2), or a file that cannot be read. Reads only the headers and the file
+    list, nothing is extracted."""
     pkg_path = resolve_package(package)
     if is_disc_image(pkg_path):   # a disc image (ISO): the same XDVDFS tree, at the disc's offset
         try:
@@ -99,6 +99,15 @@ def extract_game(package: str, dest: Path, progress, cancelled=lambda: False, no
     if not any(e.path.lower() == "default.xex" for e in entries):
         raise InstallError("There is no default.xex here: this is not the base game. For a disc, "
                            "choose Disc 1, the one with default.xex.")
+    return pkg_path, pkg, entries
+
+
+def extract_game(package: str, dest: Path, progress, cancelled=lambda: False, note=lambda text: None):
+    """Extract a Games on Demand package to dest (default.xex ends up in dest). progress(done,
+    total, name) is called per file. Extracts to a sibling folder first so a failed or
+    cancelled run never leaves a half game behind. note(text) gets the verdict on the
+    executable (a different printing of the game is accepted and said so)."""
+    _pkg_path, pkg, entries = open_game(package)
     total = sum(e.size for e in entries if not e.is_dir)
     part = dest.with_name(dest.name + ".part")
     if free_space(dest.parent) < total + (1 << 28):

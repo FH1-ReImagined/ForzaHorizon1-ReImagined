@@ -554,7 +554,10 @@ class PortableFolderUITests(unittest.TestCase):
             self.assertIn("does not exist", text)
             self.assertIn("closes now", text)
             self.assertEqual(window.data_folder_unusable(Path(temp) / "fine"), "")
-            self.assertFalse((Path(temp) / "fine").exists())          # the check leaves nothing behind
+            # a check that passes keeps the empty config folder it made (a second launcher may be about to use
+            # it); the folder is still taken as ours
+            self.assertEqual(os.listdir(Path(temp) / "fine" / "config"), [])
+            self.assertEqual(paths.data_arg_folder(Path(temp) / "fine"), Path(temp) / "fine")
 
     def test_an_unusable_data_folder_stays_unusable_at_the_next_start(self):
         """Refusing to start writes nothing (not even the launcher log, which lives in P/config): the folder
