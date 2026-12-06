@@ -960,6 +960,31 @@ class Refusals(PrepareFixture):
         self.assertEqual(self.lines[-1], prepare.LINE_READY)
         self.assertEqual(len(self.rec.builds), 2)
 
+    def test_a_held_back_record_is_not_used_for_another_copy_or_title_update(self):
+        """Exit 6 after a build, then the runtime is installed and the next run names another copy, or another
+        Title Update 4: that is a new setup, never "Already built" from the record held back."""
+        for case in ("game", "title update"):
+            with self.subTest(case=case):
+                self.setUp()
+                self.runtime = (vcruntime.ABSENT, None)
+                self.assertEqual(self.prepare(f"--game={self.package}", f"--title-update={self.tu}"),
+                                 prepare.EXIT_NO_RUNTIME)
+                self.assertIn(prepare.HELD_BACK, json.loads((self.p / prepare.STATE).read_text()))
+                self.runtime = (vcruntime.OK, None)
+                if case == "game":
+                    other = self.t / "copies" / "disc1.iso"
+                    touch(other, b"another printing")
+                    CURRENT["package"] = other
+                    args = (f"--game={other}",)
+                else:
+                    other = self.t / "copies" / "TU4 other"
+                    touch(other, b"u" * 12)
+                    args = (f"--title-update={other}",)
+                self.assertEqual(self.prepare(*args), 0)
+                self.assertEqual(self.lines[-1], prepare.LINE_READY)
+                self.assertEqual(len(self.rec.builds), 2)
+                self.assertNotIn(prepare.HELD_BACK, json.loads((self.p / prepare.STATE).read_text()))
+
     def test_the_early_runtime_exit_holds_nothing_back(self):
         with mock.patch.object(vcruntime, "state", lambda game_dir=None, log=None, **k: (vcruntime.ABSENT, None)):
             self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_NO_RUNTIME)
