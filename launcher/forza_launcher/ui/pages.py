@@ -995,9 +995,14 @@ class SetupPage(QWidget):
             box2 = QMessageBox(self)
             box2.setWindowTitle("Game files")
             box2.setText(f"The extracted game files ({game_bytes / 2**30:.1f} GB) are in {game_dir}.")
-            box2.setInformativeText("Copy them to the new folder too, or leave them there and use them from there?")
+            odd = datafolder.unbuildable_chars(game_dir)     # (#1040) left there, a build could refuse them
+            box2.setInformativeText("Copy them to the new folder too, or leave them there and use them from there?"
+                                    + (f" Their folder's path has characters that the build tools cannot read on "
+                                       f"this PC ({odd}): copy them." if odd else ""))
             cg = box2.addButton("Copy them", QMessageBox.AcceptRole)
             box2.addButton("Leave them there", QMessageBox.RejectRole)
+            if odd:
+                box2.setDefaultButton(cg)
             cancel2 = box2.addButton(QMessageBox.Cancel)
             box2.exec()
             if box2.clickedButton() in (cancel2, None):
@@ -1058,6 +1063,8 @@ class SetupPage(QWidget):
         if not why:
             return
         new = datafolder.local_data_home()
+        if datafolder.unbuildable_chars(new):     # (#1040) never offer a folder the build would refuse
+            new = Path(datafolder._other_than(new))
         box = QMessageBox(self)
         box.setWindowTitle("Move the game's folder?")
         box.setText(f"The game's data folder is {cur}, and that is a risky place: {why}.")
@@ -1283,7 +1290,9 @@ class SetupPage(QWidget):
         warn = ok and bool(getattr(self.task, "warning", False))
         blocked = bool(getattr(self.task, "blocked", False))
         busy = bool(getattr(self.task, "busy", False))
-        if blocked:
+        # a path the build tools cannot read (#1040) is not "access denied": nothing is kept for the card or the
+        # move offer, but the "Choose another folder now?" question below is asked all the same
+        if blocked and not getattr(self.task, "unbuildable", False):
             self.cfg.advanced["blocked_root"] = str(self.cfg.data_home())
             self.cfg.save()
         elif ok and self._bar is self.bar3 and self.cfg.advanced.get("blocked_root"):

@@ -249,6 +249,7 @@ def system_code_page(read=None):
 def non_ascii_chars(path) -> str:
     """The characters above 0x7F in `path` as given and in its real path (a junction, link or short name of such
     a folder is no help: the tools resolve it), each once, in order, separated by spaces."""
+    import unicodedata
     seen = []
     texts = [str(path)]
     try:
@@ -259,7 +260,8 @@ def non_ascii_chars(path) -> str:
         for c in text:
             if ord(c) > 0x7F and c not in seen:
                 seen.append(c)
-    return " ".join(seen)
+    # a space, a control or a combining mark would not be seen in the message: its code instead (U+00A0)
+    return " ".join(f"U+{ord(c):04X}" if unicodedata.category(c)[0] in "ZCM" else c for c in seen)
 
 
 def unbuildable_chars(path, windows=None, code_page=None) -> str:
@@ -285,11 +287,19 @@ def unbuildable_message(path, chars) -> str:
             f"{chars}. " + _choose_other(path, windows=True))
 
 
-def game_files_unbuildable_message(folder, chars) -> str:
-    """The same for game files kept in a folder of their own, outside the data folder."""
+GAME_FILES_WAY_OUT = ("Extract them into the data folder again (Setup > Game files > Extract game files), or move "
+                      "them to a folder whose path has none of these characters.")
+
+
+def game_files_unbuildable_message(folder, chars, title_update=False) -> str:
+    """The same for game files kept in a folder of their own, outside the data folder: a base-game build cannot
+    use them; a Title Update 4 build can (only the launcher's own tools read them), and is only warned."""
+    if title_update:
+        return (f"The game files in {folder} have characters in their path that the build tools cannot read on "
+                f"this PC: {chars}. This build with Title Update 4 does not need the build tools to read them, but "
+                f"the game has not been tried from such a folder. {GAME_FILES_WAY_OUT}")
     return (f"The game files in {folder} cannot be used for the build: their path has characters that the build "
-            f"tools cannot read on this PC: {chars}. Extract them into the data folder again (Setup > Game files > "
-            "Extract game files), or move them to a folder whose path has none of these characters.")
+            f"tools cannot read on this PC: {chars}. {GAME_FILES_WAY_OUT}")
 
 
 def system() -> str:
@@ -389,8 +399,10 @@ def _choose_other(path, windows=False) -> str:
     own, how to use another one."""
     root = paths.portable_root()
     if root is None:
-        return (f"Choose another folder in {CHANGE_FOLDER_UI}, for example {_other_than(path)}, then press Build again."
-                if windows else f"Or choose another folder in {CHANGE_FOLDER_UI}, for example {_other_than(path)}.")
+        other = _other_than(path)
+        example = f", for example {other}," if _norm(other) != _norm(path) else ","   # never the folder itself
+        return (f"Choose another folder in {CHANGE_FOLDER_UI}{example} then press Build again."
+                if windows else f"Or choose another folder in {CHANGE_FOLDER_UI}{example[:-1]}.")
     fix = own_folder_fix()
     return (f"This copy keeps its data in {root}: to use another folder, {fix}" + (", then press Build again."
             if windows else "."))

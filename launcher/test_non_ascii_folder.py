@@ -138,21 +138,53 @@ class WhereItIsSaid(unittest.TestCase):
         self.assertTrue(str(cm.exception).startswith(datafolder.UNBUILDABLE_START))
         self.assertFalse(p.exists())
 
-    def test_game_files_kept_in_such_a_folder_stop_the_build_too(self):
+    def plain_folder_checks(self):
+        return [mock.patch.object(datafolder, "probe_writable", return_value=None),
+                mock.patch.object(datafolder, "in_onedrive", return_value=None),
+                mock.patch.object(builder.build_env, "free_disk", return_value=100 * 2 ** 30)]
+
+    def test_game_files_kept_in_such_a_folder_stop_a_base_game_build(self):
         p, game = self.t / "data", self.t / CYRILLIC / "game"
-        for x in windows():
+        for x in windows() + self.plain_folder_checks():
             x.start()
             self.addCleanup(x.stop)
-        with mock.patch.object(builder, "build_lock") as lock, mock.patch.object(builder, "_run_build") as inner, \
-                mock.patch.object(datafolder, "probe_writable", return_value=None), \
-                mock.patch.object(datafolder, "in_onedrive", return_value=None), \
-                mock.patch.object(builder.build_env, "free_disk", return_value=100 * 2 ** 30):
+        with mock.patch.object(builder, "build_lock") as lock, mock.patch.object(builder, "_run_build") as inner:
             with self.assertRaises(builder.BuildError) as cm:
                 builder.run_build(builder.Options(p, 1), builder.Reporter(), game)
         lock.assert_not_called()
         inner.assert_not_called()
+        self.assertNotIsInstance(cm.exception, builder.FolderBlocked)     # the data folder itself is fine
         self.assertIn("П р и в е т", str(cm.exception))
         self.assertIn("Extract game files", str(cm.exception))
+
+    def test_a_title_update_build_only_warns_about_such_game_files(self):
+        """With Title Update 4 the code generator never gets the game files' path (only the launcher's own tools
+        read them): the build goes on, with a warning in the log."""
+        p, game = self.t / "data", self.t / NANDU / "game"
+        lines = []
+
+        class Rep(builder.Reporter):
+            def log(self, text):
+                lines.append(text)
+        for x in windows() + self.plain_folder_checks():
+            x.start()
+            self.addCleanup(x.stop)
+        with mock.patch.object(builder, "_run_build", return_value=p / "runtime") as inner:
+            builder.run_build(builder.Options(p, 1, title_update=str(self.t / "TU4")), Rep(), game)
+        inner.assert_called_once()
+        warning = [l for l in lines if l.startswith("Warning: The game files in ")]
+        self.assertEqual(len(warning), 1)
+        self.assertIn("ñ ú é", warning[0])
+
+    def test_the_data_folder_refusal_is_not_access_denied(self):
+        p = self.t / NANDU
+        for x in windows():
+            x.start()
+            self.addCleanup(x.stop)
+        with self.assertRaises(builder.FolderUnbuildable) as cm:
+            builder.run_build(builder.Options(p, 1), builder.Reporter(), p / "game")
+        self.assertIsInstance(cm.exception, builder.FolderBlocked)          # --prepare's exit 5 and the dialog
+        self.assertNotIn("access", str(cm.exception).lower())
 
     def test_prepare_ends_with_5_before_anything_is_made(self):
         p = self.t / NANDU / "recompdata"
@@ -194,6 +226,29 @@ class WhereItIsSaid(unittest.TestCase):
         read.assert_not_called()
 
 
+class Invisible(unittest.TestCase):
+    def test_characters_that_would_not_be_seen_get_their_code(self):
+        self.assertEqual(datafolder.non_ascii_chars("C:\\Games\\a\u00a0b"), "U+00A0")          # no-break space
+        self.assertEqual(datafolder.non_ascii_chars("C:\\Games\\a\u200bb"), "U+200B")          # zero width
+        self.assertEqual(datafolder.non_ascii_chars("C:\\Games\\Jose\u0301"), "U+0301")        # a combining accent
+        self.assertEqual(datafolder.non_ascii_chars("C:\\Games\\José"), "é")
+
+    def test_no_example_when_the_folder_is_the_one_it_would_suggest(self):
+        with mock.patch.object(datafolder, "IS_WINDOWS", True), \
+                mock.patch.object(datafolder, "suggested_folder",
+                                  return_value=Path("C:\\Users\\José\\AppData\\Local\\ForzaReImagined")), \
+                mock.patch.object(datafolder.paths, "portable_root", return_value=None), \
+                mock.patch.dict(os.environ, {"SystemDrive": "C:"}):
+            text = datafolder._choose_other("C:\\ForzaReImagined", windows=True)
+            self.assertEqual(text, f"Choose another folder in {datafolder.CHANGE_FOLDER_UI}, then press Build again.")
+            self.assertEqual(datafolder._choose_other("D:\\x", windows=True),
+                             f"Choose another folder in {datafolder.CHANGE_FOLDER_UI}, for example C:\\ForzaReImagined, "
+                             "then press Build again.")
+            self.assertEqual(datafolder._choose_other("D:\\x"),
+                             f"Or choose another folder in {datafolder.CHANGE_FOLDER_UI}, for example "
+                             "C:\\ForzaReImagined.")
+
+
 class ToolOutput(unittest.TestCase):
     def test_a_line_that_is_not_utf8_is_read_in_the_code_page(self):
         self.assertEqual(builder.decode_output_line("Привет ñ\r\n".encode("utf-8")), "Привет ñ\n")
@@ -221,10 +276,159 @@ class ToolOutput(unittest.TestCase):
         self.assertEqual((seen["text"], seen["encoding"], seen["errors"], seen["bufsize"]),
                          (True, "utf-8", "replace", 1))
 
+    def test_the_windows_reader_on_any_system(self):
+        """builder.run as on Windows (bytes, decoded per line), with the code page played by cp1252."""
+        lines = []
+
+        class Rep(builder.Reporter):
+            def log(self, text):
+                lines.append(text)
+
+        class Proc:
+            pid = 1
+
+            def __init__(self, data):
+                self.stdout = io.BytesIO(data)
+
+            def wait(self):
+                return 0
+
+            def poll(self):
+                return 0
+        data = "Привет\r\n".encode("utf-8") + "p-ñandú été\r\n".encode("cp1252") + b"one\rtwo\n[3/9] x\n"
+        seen = {}
+        with mock.patch.object(builder, "IS_WIN", True), mock.patch.object(builder, "ANSI_CODEC", "cp1252"), \
+                mock.patch.object(builder.subprocess, "Popen", lambda cmd, **kw: seen.update(kw) or Proc(data)):
+            builder.run(["tool"], ".", None, Rep())
+        self.assertFalse(seen["text"])
+        self.assertEqual(lines[1:], ["Привет", "p-ñandú été", "one", "two", "[3/9] x"])   # a lone CR as before
+
     def test_bundled_tools_write_utf8_on_windows_only(self):
         with mock.patch.object(cli, "utf8_stdio") as utf8, mock.patch.object(cli, "run_live_server"):
             cli.main(["--run-script", "tool.py"])
         self.assertEqual(utf8.called, sys.platform == "win32")
+
+
+try:
+    from PySide6.QtWidgets import QApplication, QMessageBox
+except ImportError:      # pragma: no cover
+    QApplication = None
+
+
+class FakeBox:
+    """QMessageBox as the Setup page uses it, recording what it was told; the player presses `press`."""
+    made = []
+    AcceptRole = getattr(QMessageBox, "AcceptRole", 0) if QApplication else 0
+    RejectRole = getattr(QMessageBox, "RejectRole", 1) if QApplication else 1
+    DestructiveRole = getattr(QMessageBox, "DestructiveRole", 2) if QApplication else 2
+    Cancel, Yes, No = "Cancel", "Yes", "No"
+    press = "Cancel"
+
+    def __init__(self, parent=None):
+        self.texts, self.buttons, self.default = [], {}, None
+        FakeBox.made.append(self)
+
+    def setWindowTitle(self, text):
+        self.texts.append(text)
+
+    def setText(self, text):
+        self.texts.append(text)
+
+    def setInformativeText(self, text):
+        self.texts.append(text)
+
+    def addButton(self, what, role=None):
+        self.buttons[what] = object()
+        return self.buttons[what]
+
+    def setDefaultButton(self, button):
+        self.default = button
+
+    def exec(self):
+        return 0
+
+    def clickedButton(self):
+        return self.buttons.get(FakeBox.press)
+
+
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
+class Window(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        from forza_launcher.config import Config
+        from forza_launcher.ui.window import MainWindow
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.t = Path(self.tmp.name)
+        patches = [mock.patch("forza_launcher.paths.config_dir", return_value=self.t / "config"),
+                   mock.patch("forza_launcher.paths.portable_root", return_value=None)]
+        for x in patches:
+            x.start()
+            self.addCleanup(x.stop)
+        cfg = Config(self.t / "config" / "launcher.json")
+        cfg.gpu["checked"] = True
+        cfg.loaded = True
+        cfg.d["check_updates"] = False
+        cfg.advanced["data_root"] = str(self.t / NANDU)
+        self.win = MainWindow(cfg)
+        self.addCleanup(self.win.close)
+        self.setup = self.win.setup
+        FakeBox.made.clear()
+
+    def test_a_refused_build_keeps_no_access_denied(self):
+        from types import SimpleNamespace
+        for unbuildable, kept in ((True, ""), (False, str(self.t / NANDU))):
+            with self.subTest(unbuildable=unbuildable):
+                self.setup.cfg.advanced["blocked_root"] = ""
+                self.setup.task = SimpleNamespace(name="build", blocked=True, unbuildable=unbuildable, busy=False,
+                                                  warning=False, isRunning=lambda: False)
+                self.setup._bar, self.setup._cancel_btn, self.setup._msg = self.setup.bar3, None, self.setup.status3
+                with mock.patch("forza_launcher.ui.pages.QMessageBox.question",
+                                return_value=QMessageBox.No) as asked:
+                    self.setup._finished(False, "The game cannot be built in X: ...")
+                self.assertEqual(self.setup.cfg.advanced["blocked_root"], kept)
+                asked.assert_called_once()           # "Choose another folder now?" is still asked
+
+    def test_change_folder_says_so_and_copies_by_default(self):
+        game = self.t / NANDU / "game"
+        game.mkdir(parents=True)
+        (game / "default.xex").write_bytes(b"x")
+        FakeBox.press = "Cancel"
+        with mock.patch("forza_launcher.ui.pages.QMessageBox", FakeBox), \
+                mock.patch.object(datafolder, "IS_WINDOWS", True), \
+                mock.patch.object(datafolder, "system_code_page", return_value=1252):
+            self.setup.change_folder(self.t / "plain")
+        box = FakeBox.made[-1]
+        self.assertIn("Their folder's path has characters that the build tools cannot read on this PC (ñ ú é): "
+                      "copy them.", " ".join(box.texts))
+        self.assertIs(box.default, box.buttons["Copy them"])
+        FakeBox.made.clear()
+        with mock.patch("forza_launcher.ui.pages.QMessageBox", FakeBox), \
+                mock.patch.object(datafolder, "IS_WINDOWS", False):
+            self.setup.change_folder(self.t / "plain")       # unchanged: no sentence, no default set
+        box = FakeBox.made[-1]
+        self.assertNotIn("cannot read", " ".join(box.texts))
+        self.assertIsNone(box.default)
+
+    def test_the_move_offer_never_suggests_such_a_folder(self):
+        FakeBox.press = "Keep this folder"
+        local = Path("C:\\Users\\José\\AppData\\Local\\ForzaReImagined")
+        with mock.patch("forza_launcher.ui.pages.QMessageBox", FakeBox), \
+                mock.patch.object(datafolder, "IS_WINDOWS", True), \
+                mock.patch.object(datafolder, "system_code_page", return_value=1252), \
+                mock.patch.object(datafolder, "is_legacy_default", return_value=True), \
+                mock.patch.object(datafolder, "in_onedrive", return_value="it is in OneDrive"), \
+                mock.patch.object(datafolder, "local_data_home", return_value=local), \
+                mock.patch.object(datafolder, "suggested_folder", return_value=local), \
+                mock.patch.dict(os.environ, {"SystemDrive": "C:"}):
+            self.setup.cfg.advanced["data_root"] = ""
+            self.setup.offer_move()
+        text = " ".join(FakeBox.made[-1].texts)
+        self.assertIn("The new default is C:\\ForzaReImagined.", text)
+        self.assertNotIn("José", text)
 
 
 @unittest.skipUnless(sys.platform == "win32", "the real Windows registry, junctions and pipes")

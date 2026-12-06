@@ -19,6 +19,7 @@ class Task(QThread):
         self._cancel = False
         self.blocked = False    # the data folder was denied (builder.FolderBlocked)
         self.busy = False       # another build holds the data folder (builder.BuildBusy)
+        self.unbuildable = False   # the data folder's path cannot be read by the build tools (builder.FolderUnbuildable)
         self.warning = False    # it worked, but its message is a warning (damaged DLC)
 
     def cancel(self):
@@ -40,6 +41,7 @@ class Task(QThread):
         except (installer.InstallError, builder.BuildError) as e:
             self.blocked = self.blocked or isinstance(e, builder.FolderBlocked)
             self.busy = isinstance(e, builder.BuildBusy)
+            self.unbuildable = isinstance(e, builder.FolderUnbuildable)
             log = paths.log_error(f"{self.name} ({self.stage}): {e}\n{getattr(e, 'detail', '')}", e)
             self.done.emit(False, errors.message(e, self.name, log, self.stage))
         except BaseException as e:  # never let a thread die silently (SystemExit from a tool included)

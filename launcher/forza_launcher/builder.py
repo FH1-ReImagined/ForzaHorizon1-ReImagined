@@ -45,6 +45,11 @@ class FolderBlocked(BuildError):
     #717). The player should allow the access or choose another folder."""
 
 
+class FolderUnbuildable(FolderBlocked):
+    """Windows: the data folder's path has characters the build tools cannot read on this PC (#1040). Like
+    FolderBlocked the player chooses another folder, but nothing was denied: no "access denied" is kept."""
+
+
 class BuildBusy(BuildError):
     """Another build holds the lock of this data folder (the window, `--build`, or a second launcher)."""
 
@@ -533,6 +538,17 @@ def decode_output_line(raw: bytes, ansi=None) -> str:
     return text[:-2] + "\n" if text.endswith("\r\n") else text
 
 
+def decoded_lines(stream, ansi=None):
+    """The lines of a program's byte output (Windows), decoded by decode_output_line and split as text mode splits
+    them: at \n, \r\n and a lone \r."""
+    for raw in stream:
+        parts = decode_output_line(raw, ansi).split("\r")
+        for part in parts[:-1]:
+            yield part + "\n"
+        if parts[-1]:
+            yield parts[-1]
+
+
 def run(cmd, cwd, env, rep: Reporter, on_line=None, low_priority=False, monitor=None):
     """Run a command, streaming its output to rep.log; raises BuildError on failure and
     Cancelled when the player cancels."""
@@ -586,7 +602,7 @@ def run(cmd, cwd, env, rep: Reporter, on_line=None, low_priority=False, monitor=
                 return
     threading.Thread(target=watch, daemon=True).start()
     try:
-        for line in (map(decode_output_line, proc.stdout) if IS_WIN else proc.stdout):
+        for line in (decoded_lines(proc.stdout) if IS_WIN else proc.stdout):
             line = line.rstrip("\n")
             output_tail = (output_tail + "\n" + line[-2000:])[-5500:]
             if len(error_lines) < 3 and re.search(
@@ -1317,13 +1333,20 @@ def run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
     global CURRENT_ROOT
     CURRENT_ROOT = opts.root
     for lvl, text in datafolder.check_folder(opts.root, need_toolchain=False):
-        if lvl == "error" and text.startswith(("Cannot write", datafolder.UNBUILDABLE_START)):
+        if lvl == "error" and text.startswith(datafolder.UNBUILDABLE_START):
+            raise FolderUnbuildable(text)
+        if lvl == "error" and text.startswith("Cannot write"):
             raise FolderBlocked(text)
         if lvl == "warn":
             rep.log("Warning: " + text)
-    chars = datafolder.unbuildable_chars(game_files)       # game files kept outside the data folder (#1040)
-    if chars:
+    # Game files kept outside the data folder (#1040): a base-game build gives their path to the code generator,
+    # which cannot read it; a Title Update 4 build reads them only in Python (the code generator gets build/tu),
+    # so it goes on with a warning (the game itself started from such a folder has not been tried yet)
+    chars = datafolder.unbuildable_chars(game_files)
+    if chars and not opts.title_update:
         raise BuildError(datafolder.game_files_unbuildable_message(game_files, chars))
+    if chars:
+        rep.log("Warning: " + datafolder.game_files_unbuildable_message(game_files, chars, title_update=True))
     try:
         with build_lock(opts.root, rep.log):
             # A folder CMake cannot build under (#691) is built through a link to it; messages that name
