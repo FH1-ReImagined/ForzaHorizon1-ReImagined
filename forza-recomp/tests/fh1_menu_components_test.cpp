@@ -77,6 +77,9 @@ int main(){
     tabs.SetTabs(pages);
     const auto window=layout::TabWindow(pages.size());
     const auto left=layout::BumperBounds(false), right=layout::BumperBounds(true);
+    Check(window.y >= layout::kPlayerBarBottom + layout::kPlayerBarGap &&
+          left.y >= window.y && right.y >= window.y && window.y + window.h < 166,
+          "Tabs and bumpers must clear the player bar and the first row of cards");
     Check(left.width==left.height&&right.width==right.height,
           "The square FH1 controller artwork must retain its aspect ratio");
     Check(left.y+left.height/2==window.y+window.h/2 &&

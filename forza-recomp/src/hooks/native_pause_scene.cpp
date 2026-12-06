@@ -1016,7 +1016,8 @@ bool DrawPauseTabs(Native& ui,const menu::Page& page,double elapsed) {
           const std::string& text, uint32_t color) {
         if (index) return; // Pause capabilities disable a page rather than lock it.
         auto& tab = state.tabs[slot];
-        Label(ui, tab.donor, tab.title, {r.x,r.y,r.w,r.h}, size, text, color, 1);
+        const auto& bounds = cells[slot].bounds;
+        Label(ui, tab.donor, tab.title, {r.x, bounds.y, r.w, bounds.h}, size, text, color, 1);
       }, 21.f,colors::tabs,layout::kTabSpacing);
   for (const size_t slot : {size_t{0}, state.tabs.size()-1}) {
     auto& tab=state.tabs[slot];

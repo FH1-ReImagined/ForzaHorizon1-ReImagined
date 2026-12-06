@@ -11,7 +11,10 @@ namespace forza::native_pause_layout {
 inline constexpr size_t kTileCapacity = 7;
 // Reserve space for the controller hints on both sides of the tab strip.
 inline constexpr size_t kTabCapacity = 6;
-inline constexpr fh1_menu_components::Rect kTabBar{64, 113, 1152, 42};
+// The stock player bar ends at y=112, including the credits strip.
+inline constexpr float kPlayerBarBottom = 112;
+inline constexpr float kPlayerBarGap = 12;
+inline constexpr fh1_menu_components::Rect kTabBar{64, kPlayerBarBottom + kPlayerBarGap, 1152, 34};
 inline constexpr fh1_menu_components::TabSpacing kTabSpacing{3, kTabBar.w};
 inline constexpr float kTabGutter = 52;
 inline fh1_menu_components::Rect TabWindow(size_t count) {
@@ -23,7 +26,7 @@ inline fh1_menu_components::Rect TabWindow(size_t count) {
   return bounds;
 }
 inline menu::Rect BumperBounds(bool right) {
-  constexpr double size = 40;
+  constexpr double size = 34;
   const double gutter_x = right ? kTabBar.x + kTabBar.w - kTabGutter : kTabBar.x;
   return {gutter_x + (kTabGutter - size) / 2, kTabBar.y + (kTabBar.h - size) / 2, size, size};
 }
