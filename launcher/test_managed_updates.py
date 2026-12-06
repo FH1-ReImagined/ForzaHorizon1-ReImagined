@@ -320,6 +320,54 @@ class PrepareRecords(tp.PrepareFixture):
         self.assertEqual(self.lines[-1], prepare.LINE_ALREADY)
         self.assertEqual(self.recorded(), (True, True))            # prepared.json says what the state file says
 
+    def by_hand(self, *args):
+        with mock.patch.dict(os.environ):
+            os.environ.pop(paths.DATA_ENV)
+            os.environ.pop("RECOMPLAUNCHER")
+            return self.prepare(*args, f"--data={self.p}")
+
+    def state(self):
+        return json.loads((self.p / prepare.STATE).read_text())
+
+    def test_a_done_file_held_back_by_a_run_by_hand_is_restored_managed_by_recomplauncher(self):
+        self.runtime = (tp.vcruntime.ABSENT, None)
+        self.assertEqual(self.by_hand(f"--game={self.package}"), prepare.EXIT_NO_RUNTIME)
+        self.assertIs(self.state()[prepare.HELD_BACK]["managed"], False)
+        self.runtime = (tp.vcruntime.OK, None)
+        self.assertEqual(self.prepare(), 0)                        # RecompLauncher's run, the runtime there now
+        self.assertEqual(self.lines[-1], prepare.LINE_ALREADY)
+        self.assertEqual(self.recorded(), (True, True))
+
+    def test_the_flag_in_prepared_json_only_goes_up(self):
+        self.assertEqual(self.prepare(f"--game={self.package}"), 0)
+        self.assertEqual(self.recorded(), (True, True))
+        state = self.state()
+        del state["managed"]                                      # a damaged or lost record
+        (self.p / prepare.STATE).write_text(json.dumps(state))
+        self.assertEqual(self.by_hand(), 0)
+        self.assertEqual(self.lines[-1], prepare.LINE_ALREADY)
+        self.assertIs(self.prepared()["managed"], True)            # not cleared by the run by hand
+
+    def test_a_prepared_json_that_cannot_be_read_is_left_as_it_is(self):
+        self.assertEqual(self.by_hand(f"--game={self.package}"), 0)
+        (self.p / prepare.PREPARED).write_text("[]")              # reads as {}
+        self.assertEqual(self.prepare(), 0)
+        self.assertEqual(self.lines[-1], prepare.LINE_ALREADY)
+        self.assertEqual((self.p / prepare.PREPARED).read_text(), "[]")
+
+    def test_a_run_that_ends_at_the_lock_records_nothing(self):
+        self.p.mkdir(parents=True)
+        holder = subprocess.Popen([sys.executable, "-c", HOLDER, str(HERE), str(self.p), builder.HOLDER_PREPARE],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "held")
+            with mock.patch.object(prepare, "LOCK_WAIT_SECONDS", 0.2):
+                self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_BUSY)
+        finally:
+            holder.communicate("\n", timeout=30)
+        state = self.p / prepare.STATE
+        self.assertNotIn("managed", json.loads(state.read_text()) if state.is_file() else {})
+
     def test_a_copy_installed_by_setup_records_nothing_even_with_both_variables(self):
         with mock.patch.object(updater, "installed_by_setup", return_value=True):
             self.assertEqual(self.prepare(f"--game={self.package}"), 0)

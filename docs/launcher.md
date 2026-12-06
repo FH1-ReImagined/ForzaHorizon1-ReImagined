@@ -383,8 +383,8 @@ What it does, in order (`launcher/forza_launcher/prepare.py`):
     copy's path, size and time, the kept Title Update 4 (relative path and, for a file, its size, or `null`),
     `title_update_missing` (above, or `null`) and `managed` (`true` once a run with `RECOMPLAUNCHER=1` and
     `RECOMPLAUNCHER_DATA` recorded it in P, and never cleared: see "Launcher updates"). Prints
-    `progress 1.000 Ready to play`. A run that ends at step 6 ("Already built") brings `title_update_missing` and
-    `managed` in `prepared.json` up to date too.
+    `progress 1.000 Ready to play`. A run that ends at step 7 ("Already built") brings `title_update_missing` and
+    `managed` in `prepared.json` up to date too (`managed` only from false to true).
 
 **Progress lines**: `progress <number with 3 decimals> <text>`, one line of at most 120 characters, printed when
 the number moves by 0.002 or the text changes, the last one repeated every 5 minutes. Checks and the copy from
@@ -822,8 +822,8 @@ and settings stay in the managed copy's data folder P: start the Setup copy with
 every time, for example from a shortcut whose target ends with `--data <P>`, and it gets its updates again, since a
 copy installed by Setup is never managed. `--data` holds for that start only: Setup's "Start the launcher" box at
 the end of an install or of an update, and Setup's own Start menu and desktop shortcuts, start it without `--data`,
-in the usual folders, and that copy then looks empty, with no saves and the game not set up. Nothing in P is touched: start it again with
-`--data <P>`. (A fresh release unpacked by hand into another folder also uses other folders.) Every other copy updates as described
+in the usual folders. It shows what is there: nothing, or your saves and game from before RecompLauncher's copy,
+without the progress made since. Nothing in P is touched: start it again with `--data <P>`. (A fresh release unpacked by hand into another folder also uses other folders.) Every other copy updates as described
 here (`launcher/test_managed_updates.py`).
 
 Downloads go to `updates/<tag>/` under the launcher's configuration directory. The updater

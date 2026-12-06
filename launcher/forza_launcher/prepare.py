@@ -1021,9 +1021,12 @@ def run(a, root: Path, console) -> int:
             state.pop(HELD_BACK)
             write_json(state_path, state)
         done = read_json(prepared_path)
-        managed_now = state.get("managed") is True   # (recorded at step 3: a run by RecompLauncher that ends here
-        if done.get("title_update_missing") != (missing or None) or done.get("managed") is not managed_now:
-            done["title_update_missing"] = missing or None    # must leave prepared.json saying so too)
+        # "managed" recorded at step 3 by a run of RecompLauncher that ends here goes into prepared.json too (and
+        # into a done file just restored from an exit 6 of a run by hand). It only goes up: a lost or damaged
+        # prepare-state.json never clears it. A prepared.json that cannot be read is left as it is.
+        managed_now = state.get("managed") is True or done.get("managed") is True
+        if done and (done.get("title_update_missing") != (missing or None) or done.get("managed") is not managed_now):
+            done["title_update_missing"] = missing or None
             done["managed"] = managed_now
             write_json(prepared_path, done)
         console.final(LINE_ALREADY, warning)
