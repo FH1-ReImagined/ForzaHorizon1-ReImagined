@@ -352,8 +352,9 @@ What it does, in order (`launcher/forza_launcher/prepare.py`):
 5. Runs the one-time copy from the usual folders when it is due (the window's, above).
 6. Checks the copy without extracting it: the package's or disc's headers and file list, and its three XEX
    files; a folder's files. Checks Title Update 4.
-7. When the game is built for these inputs, `P/prepared.json` exists and (Windows) the VC++ runtime is there,
-   prints `progress 1.000 Already built` and ends with 0.
+7. When the game is built for these inputs, `P/prepared.json` exists (or the record an exit 6 held back for this
+   build id and P, below) and (Windows) the VC++ runtime is there, prints `progress 1.000 Already built` and ends
+   with 0.
 8. Deletes `P/prepared.json`; a VC++ runtime certainly missing ends here with 6 (below); then checks free space: the copy's game size when it must extract, or copy a folder
    that cannot be hard linked (another drive, or a drive without hard links such as exFAT; an existing `P/game`
    counts for nothing: it is replaced only when the new one is complete) plus 5 GB.
@@ -411,9 +412,10 @@ be too old (an old version installed, or an old runtime DLL next to `forza.exe`)
 `Warning: ` followed by the runtime step's text, and the run ends as it would (0 and its last line). Outside
 Windows nothing is checked. With an old or doubtful runtime a real Windows build can print two such warning lines,
 one from the build step ("... build again.") and one from `--prepare` ("... set up again."); neither is ever the
-last line. After exit 6 on a folder that was already set up, the first run once the runtime is installed goes
-through the build step again (no extraction; a few minutes, not seconds) and ends with `progress 1.000 Ready to
-play`; the run after that answers `progress 1.000 Already built`.
+last line. Exit 6 removes `prepared.json` but keeps what it says in `P/config/prepare-state.json`
+(`prepared_held_back`): the first run once the runtime is installed writes it back and answers
+`progress 1.000 Already built` without the build step, when nothing else changed (the same build id, data folder,
+copy and Title Update 4); anything else goes through the steps above.
 
 Wrong input (2): another title; a DLC or title update package given as the game; disc 2; a folder without the
 three XEX files; a `default.xex` that is not the base game (patched, damaged, another printing's code); a path
@@ -440,11 +442,16 @@ before Windows 10 1809, which does not have it, the flag of such a file is clear
 
 Keep your game copy and DLC files. Removing the game in RecompLauncher deletes the copies kept here.
 
-Windows paths: the launcher has no `longPathAware` manifest. The deepest path the build makes inside P is
-counted as 140 characters (132 measured from the project's sources and CMake's checks), so a P of up to 118
-characters is set up (an install folder of about 100 characters plus `\recompdata`) and a longer one is refused
-before any download. DLC packages go through `\\?\` paths and do not count. The 140 is provisional: it is
-measured on a real Windows build (with the SDK headers, xwin and the game's media) before the release zip ships.
+Windows paths: the launcher's manifest is long-path aware, but Windows honours that only when `LongPathsEnabled` is
+set (off by default), and CMake and ninja are counted as held to 259 characters. The room counted inside P is 140
+characters after P plus its separator, the measured value: a Windows build from a P of 118 characters passed. So a P
+of up to 118 characters is set up (an install folder of up to 107 characters plus `\recompdata`) and a longer one
+is refused before any download. That covers CMake's compiler check object while it configures (132 characters below
+P) and the depfile ninja reads and deletes beside it (134); in the measured build the deepest object files were 129
+characters below P, xwin 122, the toolchain 116, the SDK 106 and the game 76. The compiler's temporary object files
+and xwin's download cache went to 260-267 characters in all in that run and worked: those tools use extended paths
+themselves. The launcher's own DLC copies go through `\\?\` paths; the game opens DLC files up to about 180
+characters below P without them, which this count does not cover.
 
 ## Settings search
 
