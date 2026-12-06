@@ -66,5 +66,59 @@ class PlayLogFolderTests(unittest.TestCase):
         self.assertEqual(call.kwargs, {"keep": True})
 
 
+
+class UserDataRootTests(unittest.TestCase):
+    """Which folder the game is told to keep its saves, DLC and shader cache in (--user_data_root)."""
+
+    def plan(self, windows, portable=False, chosen=False):
+        from forza_launcher import datafolder, game, paths
+        from forza_launcher.config import Config
+
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            with patch.object(paths, "IS_WINDOWS", windows), \
+                    patch.object(paths, "standard_data_home", lambda: t / "usual"), \
+                    patch.object(datafolder, "game_default_data_home", lambda: t / "Documents" / "forza"), \
+                    patch.object(datafolder, "carry_game_written_data", return_value=0) as carried, \
+                    patch.object(datafolder, "carry_dlc", return_value=0) as carried_dlc:
+                cfg = Config(t / "launcher.json", root=t / "P" if portable else None)
+                cfg.online["mode"] = "offline"
+                if chosen:
+                    cfg.advanced["data_root"] = str(t / "chosen")
+                home = cfg.data_home()
+                (home / "runtime").mkdir(parents=True)
+                install = game.GameInstall(home / "runtime", home / "runtime" / game.EXE)
+                plan = game.build_plan(cfg, install, write=True, log=lambda _t: None)
+            args = [str(a) for a in plan.argv]
+            return (t, [a for a in args if a.startswith("--user_data_root=")], args,
+                    carried.called or carried_dlc.called)
+
+    def test_linux_with_a_data_folder_of_its_own_names_it(self):
+        t, named, args, carried = self.plan(windows=False, portable=True)
+        self.assertEqual(named, [f"--user_data_root={t / 'P'}"])
+        self.assertIn(f"--game_data_root={t / 'P' / 'game'}", args)
+        self.assertIn(f"--log_file={t / 'P' / 'forza.log'}", args)
+        self.assertFalse(carried)
+
+    def test_linux_with_a_folder_chosen_in_settings_still_names_it(self):
+        t, named, _args, _carried = self.plan(windows=False, chosen=True)
+        self.assertEqual(named, [f"--user_data_root={t / 'chosen'}"])
+
+    def test_linux_in_the_usual_folder_names_none(self):
+        _t, named, _args, carried = self.plan(windows=False)
+        self.assertEqual(named, [])     # the game's own default is the same folder
+        self.assertFalse(carried)
+
+    def test_windows_unchanged_and_documents_carried_as_before(self):
+        t, named, _args, carried = self.plan(windows=True)
+        self.assertEqual(named, [f"--user_data_root={t / 'usual'}"])
+        self.assertTrue(carried)        # the v0.1.x Documents\forza saves and DLC, as before
+
+    def test_windows_with_a_data_folder_of_its_own_never_uses_documents(self):
+        t, named, _args, carried = self.plan(windows=True, portable=True)
+        self.assertEqual(named, [f"--user_data_root={t / 'P'}"])
+        self.assertFalse(carried)       # it had its carry-over instead
+
+
 if __name__ == "__main__":
     unittest.main()

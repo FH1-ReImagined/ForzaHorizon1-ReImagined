@@ -1,4 +1,5 @@
 """Launcher UI behavior: details, failure visibility, and setting dependencies."""
+import contextlib
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from pathlib import Path
@@ -12,7 +13,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     from PySide6.QtCore import QCoreApplication, QEvent, QTimer
-    from PySide6.QtWidgets import QApplication, QMessageBox
+    from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
 except ImportError:
     QApplication = None
 
@@ -61,6 +62,39 @@ class LauncherUITests(unittest.TestCase):
             time.sleep(.005)
         self.assertTrue(predicate())
 
+    def test_horizontal_tab_rows_align_left_and_scroll_without_eliding(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QToolButton
+        from forza_launcher.ui import theme
+
+        theme.load_fonts()
+        window = self.window
+        window.setStyleSheet(theme.stylesheet())
+        window.resize(1040, 792)
+        window.show()
+        for page, tabs in ((4, window.subnav), (1, window.setup.tabs), (2, window.settings.tabs)):
+            with self.subTest(page=page):
+                window.show_page(page)
+                tabs.setCurrentIndex(0)
+                self.app.processEvents()
+                self.assertTrue(tabs.isVisible())
+                self.assertEqual(tabs.x() + tabs.tabRect(0).x(), 0)
+                self.assertEqual(tabs.elideMode(), Qt.ElideNone)
+                full_widths = [tabs.tabRect(i).width() for i in range(tabs.count())]
+
+                tabs.setMaximumWidth(160)
+                self.app.processEvents()
+                self.assertEqual([tabs.tabRect(i).width() for i in range(tabs.count())], full_widths)
+                scroll = tabs.findChild(QToolButton, "ScrollRightButton")
+                self.assertTrue(scroll.isVisible())
+                self.assertTrue(scroll.isEnabled())
+                first_x = tabs.tabRect(0).x()
+                QTest.mouseClick(scroll, Qt.LeftButton)
+                self.assertLess(tabs.tabRect(0).x(), first_x)
+                tabs.setCurrentIndex(tabs.count() - 1)
+                self.assertTrue(tabs.rect().contains(tabs.tabRect(tabs.count() - 1).center()))
+
     def test_co_op_results_are_listed_after_the_session(self):
         """#309: what the co-op results thread added, and what waits, under "The game closed."
         once the thread is done (it runs after the game, in the background)."""
@@ -103,6 +137,53 @@ class LauncherUITests(unittest.TestCase):
                     win.session.cleanup()
                 win.session = None
                 win.poll.stop()
+
+    def _press_play_with_runtime(self, state, choice=None):
+        """Press Play with vcruntime.play_state giving `state`; returns (play_state mock, build_plan mock,
+        _runtime_choice mock)."""
+        from forza_launcher import game, vcruntime
+        install = game.GameInstall(self.root, self.root / "forza.exe")
+        win = self.window
+        self.wait_for(lambda: not win.saves.busy() and not win._busy)
+        text = None if state == vcruntime.OK else vcruntime.message(None, "play")
+        with patch.object(game, "find_game", return_value=(install, [])), \
+                patch("forza_launcher.builder.cpu_blocker", return_value=None), \
+                patch("forza_launcher.builder.stale_build", return_value=None), \
+                patch("forza_launcher.dlss.enabled", return_value=False), \
+                patch("forza_launcher.dlss.menu_runtime_enabled", return_value=False), \
+                patch("forza_launcher.installer.check_game_folder", return_value=(True, "Ready")), \
+                patch("forza_launcher.paths.log_error"), \
+                patch.object(vcruntime, "play_state", return_value=(state, text)) as checked, \
+                patch.object(win, "_runtime_choice", return_value=choice) as asked, \
+                patch.object(win.saves, "before_launch"), \
+                patch.object(game, "build_plan") as plan:
+            win.start_game()
+        return checked, plan, asked
+
+    def test_play_without_the_microsoft_runtime_shows_the_message_and_starts_nothing(self):
+        checked, plan, asked = self._press_play_with_runtime("absent")
+        checked.assert_called_once()
+        self.assertEqual(checked.call_args.args[0], self.root)
+        plan.assert_not_called()
+        asked.assert_not_called()
+        self.assertIsNone(self.window.session)
+        self.assertIn("vc_redist.x64.exe", self.window.play.warn.text())
+
+    def test_play_with_a_runtime_that_looks_too_old_asks_and_remembers_play_anyway(self):
+        _c, plan, asked = self._press_play_with_runtime("doubtful", choice=False)
+        asked.assert_called_once()
+        plan.assert_not_called()                                   # Cancel: nothing starts
+        _c, plan, asked = self._press_play_with_runtime("doubtful", choice=True)
+        asked.assert_called_once()
+        plan.assert_called_once()                                  # Play anyway: the usual start
+        _c, plan, asked = self._press_play_with_runtime("doubtful", choice=False)
+        asked.assert_not_called()                                  # remembered for this launcher run
+        plan.assert_called_once()
+
+    def test_play_with_the_runtime_asks_nothing(self):
+        _c, plan, asked = self._press_play_with_runtime("ok")
+        asked.assert_not_called()
+        plan.assert_called_once()
 
     def test_crashing_child_offers_review_and_preserves_report_after_log_changes(self):
         import sys
@@ -330,6 +411,214 @@ class LauncherUITests(unittest.TestCase):
         self.assertEqual(page.pkg.text(), "my disc.iso")
         self.assertEqual(page.dlc.text(), "my dlc")
         self.window.set_busy(False)
+
+
+
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
+class PortableFolderUITests(unittest.TestCase):
+    """A data folder of its own: no folder picker, no move offer, and the DLC card's warning."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    @contextlib.contextmanager
+    def window(self, portable=True, shows=None):
+        """A MainWindow on a data folder of its own (portable) or on the usual folders. `shows`: a list that
+        gets every Show of a widget that is a window of its own while the window is built."""
+        from forza_launcher.config import Config
+        from forza_launcher import build_env, paths
+        from forza_launcher.ui.window import MainWindow
+        from PySide6.QtCore import QObject
+
+        class Shows(QObject):
+            def eventFilter(self, obj, ev):
+                if ev.type() == QEvent.Show and obj.isWidgetType() and obj.isWindow():
+                    shows.append(f"{type(obj).__name__}:{getattr(obj, 'text', lambda: '')()}")
+                return False
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "recompdata"
+            cfg = Config(root / "config" / "launcher.json", root=root if portable else None)
+            if not portable:
+                cfg.advanced["data_root"] = str(root)
+            cfg.loaded = True
+            cfg.gpu.update(checked=True, vendor="nvidia")
+            cfg.d["check_updates"] = False
+            patches = [patch("forza_launcher.paths.config_dir", return_value=root / "config"),
+                       patch("forza_launcher.paths.portable_root", return_value=root if portable else None),
+                       patch("forza_launcher.paths.portable_source", return_value=paths.SOURCE_FILE if portable else ""),
+                       patch("forza_launcher.game.find_game", return_value=(None, [])),
+                       patch("forza_launcher.build_env._detect_tools", return_value=build_env.Tools())]
+            for p in patches:
+                p.start()
+            watcher = Shows()
+            if shows is not None:
+                self.app.installEventFilter(watcher)
+            try:
+                window = MainWindow(cfg)
+                if shows is not None:
+                    self.app.removeEventFilter(watcher)
+                yield window, root
+                window.close()
+                window.deleteLater()
+                self.app.processEvents()
+                QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+            finally:
+                self.app.removeEventFilter(watcher)
+                for p in reversed(patches):
+                    p.stop()
+
+    def test_picker_and_move_offer_are_not_offered(self):
+        with self.window() as (window, root):
+            setup = window.setup
+            self.assertTrue(setup.change_btn.isHidden())
+            self.assertEqual(setup.folder.text(), str(root))
+            with patch("forza_launcher.ui.pages.QFileDialog.getExistingDirectory") as picked:
+                setup.change_folder()
+                setup.offer_move()
+            picked.assert_not_called()
+            self.assertEqual(window.cfg.advanced["data_root"], "")
+            texts = " ".join(w.text() for w in setup.findChildren(QLabel))
+            self.assertIn("portable.txt is next to the launcher", texts)
+            self.assertIn("Keep your own game copy and DLC files", texts)
+            buttons = [b for b in window.settings.findChildren(QPushButton) if b.text() == "Change folder"]
+            self.assertTrue(buttons)
+            self.assertTrue(all(b.isHidden() for b in buttons))      # Settings > Advanced > Game data folder too
+
+    def test_building_the_window_shows_no_window_of_its_own(self):
+        # the Change folder button once flashed as a window of its own at every start (setVisible before it
+        # had a parent); nothing in the Setup page may be shown before it is in the window
+        for portable in (False, True):
+            with self.subTest(portable=portable):
+                shows = []
+                with self.window(portable, shows) as (window, _root):
+                    self.assertFalse(window.setup.change_btn.isWindow())
+                    self.assertEqual(window.setup.change_btn.isHidden(), portable)
+                self.assertFalse([s for s in shows if s.startswith(("QPushButton", "QLabel", "QLineEdit"))], shows)
+
+    def test_play_asks_first_when_the_saves_were_not_copied(self):
+        from forza_launcher import datafolder
+        with self.window() as (window, root):
+            datafolder._write_json(root / "config" / datafolder.CARRY_MARK,
+                                   {"state": "started", "profile": "failed", "reason": "Access is denied"})
+            with patch.object(window, "carry_failure_cleared", return_value=False), \
+                    patch.object(window.radio, "busy", return_value=True) as next_step:
+                window.start_game()
+            next_step.assert_not_called()                              # Play stops at the question
+            with patch.object(window, "carry_failure_choice", return_value="quit") as asked, \
+                    patch.object(window, "close") as closed:
+                self.assertFalse(window.carry_failure_cleared())
+                self.app.processEvents()
+            asked.assert_called_once_with(root, "Access is denied")
+            closed.assert_called_once()
+            with patch("forza_launcher.ui.window.carry_over", return_value="") as retried, \
+                    patch.object(window, "carry_failure_choice", return_value="retry"):
+                self.assertFalse(window.carry_failure_cleared())       # still failed: still no game
+            retried.assert_called_once()
+            self.assertIn("still not copied", window.play.warn.text())
+            with patch.object(window, "carry_failure_choice", return_value="new"):
+                self.assertTrue(window.carry_failure_cleared())        # a new career here: Play goes on
+            self.assertEqual(datafolder.carry_failure(root), "")
+            with patch.object(window, "carry_failure_choice") as asked:
+                self.assertTrue(window.carry_failure_cleared())
+            asked.assert_not_called()                                  # asked once only
+
+    def test_a_retry_that_works_starts_the_game(self):
+        from forza_launcher import datafolder
+        with self.window() as (window, root):
+            datafolder._write_json(root / "config" / datafolder.CARRY_MARK,
+                                   {"state": "started", "profile": "failed", "reason": "Access is denied"})
+
+            def works(_app):
+                datafolder._write_json(root / "config" / datafolder.CARRY_MARK, {"state": "done"})
+                return "Your saves were copied."
+            with patch("forza_launcher.ui.window.carry_over", side_effect=works), \
+                    patch.object(window, "carry_failure_choice", return_value="retry"):
+                self.assertTrue(window.carry_failure_cleared())
+
+    def test_the_usual_folders_never_ask(self):
+        with self.window(portable=False) as (window, _root):
+            with patch.object(window, "carry_failure_choice") as asked:
+                self.assertTrue(window.carry_failure_cleared())
+            asked.assert_not_called()
+
+    def test_an_unusable_data_folder_is_named_with_what_chose_it(self):
+        from forza_launcher import paths
+        from forza_launcher.ui import window
+        with tempfile.TemporaryDirectory() as temp:
+            gone = Path(temp) / "E-drive" / "Games" / "recompdata"
+            with patch("forza_launcher.paths.portable_source", return_value=paths.SOURCE_ENV):
+                text = window.data_folder_unusable(gone)
+            self.assertIn(str(gone), text)
+            self.assertIn("RECOMPLAUNCHER_DATA", text)
+            self.assertIn("does not exist", text)
+            self.assertIn("closes now", text)
+            self.assertEqual(window.data_folder_unusable(Path(temp) / "fine"), "")
+            # a check that passes keeps the empty config folder it made (a second launcher may be about to use
+            # it); the folder is still taken as ours
+            self.assertEqual(os.listdir(Path(temp) / "fine" / "config"), [])
+            self.assertEqual(paths.data_arg_folder(Path(temp) / "fine"), Path(temp) / "fine")
+
+    def test_an_unusable_data_folder_stays_unusable_at_the_next_start(self):
+        """Refusing to start writes nothing (not even the launcher log, which lives in P/config): the folder
+        is not made again, so the next start refuses too instead of setting up a new copy."""
+        from forza_launcher import paths
+        from forza_launcher.ui import window
+        hooks = sys.excepthook, threading.excepthook
+        with tempfile.TemporaryDirectory() as temp:
+            gone = Path(temp) / "gone"
+            shown = []
+            try:
+                with patch.dict(os.environ, {"RECOMPLAUNCHER_DATA": str(gone / "a" / "P")}), \
+                        patch.object(window, "QApplication"), \
+                        patch.object(window.cleanenv, "restore_process_environment"), \
+                        patch.object(window.browser, "install"), \
+                        patch.object(window.QMessageBox, "critical", lambda *a: shown.append(a[2])), \
+                        patch.object(window, "carry_over", side_effect=AssertionError("the launcher started")):
+                    for _start in range(2):
+                        paths.reset_portable()
+                        self.assertEqual(window.run([]), 1)
+                        self.assertFalse(gone.exists())
+            finally:
+                sys.excepthook, threading.excepthook = hooks
+                paths.reset_portable()
+            self.assertEqual(len(shown), 2)
+            self.assertIn(str(gone / "a" / "P"), shown[1])
+
+    def test_a_second_launcher_is_told_and_copies_nothing(self):
+        from forza_launcher import datafolder
+        from forza_launcher.ui import window
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "recompdata"
+            with patch("forza_launcher.paths.portable_root", return_value=root), \
+                    patch("forza_launcher.paths.config_dir", return_value=root / "config"), \
+                    patch.object(datafolder, "carry_to_portable",
+                                 side_effect=datafolder.CarryBusy("Another launcher is copying")):
+                with self.assertRaises(datafolder.CarryBusy):
+                    window.carry_over(self.app)
+
+    def test_carry_over_runs_once_and_names_the_folder(self):
+        from forza_launcher import datafolder
+        from forza_launcher.ui import window
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            usual, root = t / "usual", t / "recompdata"
+            save = usual / "B13EBABEBABEBABE" / "4D5309C9" / "00000001" / "ForzaProfile" / "ForzaProfile"
+            save.parent.mkdir(parents=True)
+            save.write_bytes(b"save")
+            with patch("forza_launcher.paths.portable_root", return_value=None):
+                self.assertEqual(window.carry_over(self.app), "")              # the usual folders: nothing
+            with patch("forza_launcher.paths.portable_root", return_value=root), \
+                    patch("forza_launcher.paths.config_dir", return_value=root / "config"), \
+                    patch("forza_launcher.paths.standard_config_dir", return_value=t / "config"), \
+                    patch("forza_launcher.paths.standard_data_home", return_value=usual), \
+                    patch.object(datafolder, "IS_WINDOWS", False):
+                text = window.carry_over(self.app)
+                self.assertIn(f"Your saves were copied from {usual}", text)
+                self.assertEqual((root / "B13EBABEBABEBABE" / "4D5309C9" / "00000001" / "ForzaProfile"
+                                  / "ForzaProfile").read_bytes(), b"save")
+                self.assertTrue(save.is_file())
+                self.assertEqual(window.carry_over(self.app), "")              # once
 
 
 if __name__ == "__main__":

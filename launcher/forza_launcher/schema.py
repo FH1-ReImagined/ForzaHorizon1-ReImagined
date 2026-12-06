@@ -19,6 +19,10 @@ LOW_FRAME_RATES = (20, 30, 40)
 # The rates the launcher's Frame rate list and the in-game Graphics menu offer (#783; the game's
 # copy is forza-recomp/src/platform/frame_rate_choices.h, test_frame_rate_presets.py keeps them equal).
 FRAME_RATE_PRESETS = (*LOW_FRAME_RATES, 60, 75, 90, 100, 120, 144, 165, 180, 200, 240)
+# Vulkan's current seven-times-per-axis scaled-resolve envelope. The device
+# and the combined scene/HUD backing still decide whether a pair can run.
+NATIVE_SCENE_MAX_WIDTH = 8960
+NATIVE_SCENE_MAX_HEIGHT = 5040
 
 
 @dataclass
@@ -156,6 +160,14 @@ add("scene_resolution", "3D scene resolution", "Display", "choice", "720",
     "MSAA (Scene anti-aliasing Off removes it). Not with AMD FSR 3, NVIDIA DLSS, a separate "
     "anti-aliasing method or Ultrawide gameplay, which keep 720p.", "Picture",
     choices=[("720", "720p (game)"), ("540", "540p")], restart=True)
+add("fh1_native_scene_width", "Custom 3D scene width", "Display", "int", 0,
+    "Scene pixels, independent of the output and HUD. Set both dimensions, or both to 0 for the "
+    "default. Experimental. With scene MSAA enabled, tiled world draws may use a larger backing and cost more. Select Scene anti-aliasing Off to avoid tiled MSAA.",
+    "Picture", lo=0, hi=NATIVE_SCENE_MAX_WIDTH, restart=True)
+add("fh1_native_scene_height", "Custom 3D scene height", "Display", "int", 0,
+    "Scene pixels, independent of the output and HUD. Set both dimensions, or both to 0 for the "
+    "default. Experimental. With scene MSAA enabled, tiled world draws may use a larger backing and cost more. Select Scene anti-aliasing Off to avoid tiled MSAA.",
+    "Picture", lo=0, hi=NATIVE_SCENE_MAX_HEIGHT, restart=True)
 add("anisotropic_override", "Anisotropic filtering", "Display", "choice", 3,
     "Texture sharpness at oblique angles.", "Picture",
     choices=[(-1, "Game default"), (0, "Off"), (1, "1x"), (2, "2x"), (3, "4x"), (4, "8x"),
@@ -575,7 +587,8 @@ add("ai_rubber_banding", "Rubber banding", "Gameplay", "choice", "game",
 
 add("forza_car_tuning", "Native car tuning", "Gameplay", "bool", False,
     "Add Car Tuning to the stock pause menu for your owned car in Colorado free roam. "
-    "Requires Online > Online > Sign in to Xbox LIVE: off, including when playing solo while signed in to Forza Live. "
+    "Offline only: go to Online > Servers, select Offline and click Use this server. "
+    "Turning off Sign in to Xbox LIVE is not enough. "
     "Supports named setups "
     "and tune file export/import. Requires FH1 Title Update 4 resources prepared "
     "by the launcher during a build. Applies on the next game launch.", "Car tuning", restart=True)
@@ -583,8 +596,9 @@ add("forza_car_tuning", "Native car tuning", "Gameplay", "bool", False,
 add("custom_race", "Custom Race", "Gameplay", "bool", False,
     "Replay a festival or street race you have already won with your own settings: press "
     "Select on the event's title card to choose the car class, laps (circuits), opponents "
-    "(1-7) and time of day. Rewards are paid as usual. Offline only: requires "
-    "Online > Online > Sign in to Xbox LIVE: off. Title Update 4 only. Applies on the next game launch.",
+    "(1-7) and time of day. Rewards are paid as usual. Offline only: go to "
+    "Online > Servers, select Offline and click Use this server. Turning off Sign in to Xbox LIVE "
+    "is not enough. Title Update 4 only. Applies on the next game launch.",
     "Custom Race", restart=True)
 
 add("fast_travel_anywhere", "Fast Travel Anywhere", "Gameplay", "bool", True,

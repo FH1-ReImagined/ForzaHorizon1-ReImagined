@@ -112,7 +112,10 @@ def launcher_command() -> Command:
     if not paths.FROZEN:
         raise SteamError("Add to Steam is available in the installed Linux launcher. For a source checkout, use Steam's manual Add a Non-Steam Game option.")
     exe = Path(sys.executable).resolve()
-    return Command(_quote(str(exe)), _quote(str(exe.parent)))
+    # a data folder of its own given with --data or RECOMPLAUNCHER_DATA: the shortcut names it too
+    data = paths.shortcut_args()
+    options = " ".join([data[0], _quote(data[1])]) if data else ""
+    return Command(_quote(str(exe)), _quote(str(exe.parent)), options)
 
 
 @dataclass

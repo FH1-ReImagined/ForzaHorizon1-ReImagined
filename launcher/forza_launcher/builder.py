@@ -9,7 +9,9 @@ Layout under the data root (default ~/.local/share/forza, %LOCALAPPDATA%\\ForzaR
   build/       the project sources, generated code and the build tree
   runtime/     what Play runs: the program, its libraries, forza.toml
 """
+import contextlib
 import dataclasses
+import errno
 import hashlib
 import json
 import os
@@ -25,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import __version__, paths, pins, tuning_status
-from . import build_env, cleanenv, datafolder, fetch, specs
+from . import build_env, cleanenv, datafolder, fetch, specs, vcruntime
 from .fetch import Cancelled
 
 IS_WIN = sys.platform == "win32"
@@ -41,6 +43,19 @@ class FolderBlocked(BuildError):
     """The data folder cannot be written: Windows denied access (OneDrive, antivirus, Controlled folder
     access, #38), or on Linux it is read-only (in the Flatpak: a folder the sandbox may only read,
     #717). The player should allow the access or choose another folder."""
+
+
+class BuildBusy(BuildError):
+    """Another build holds the lock of this data folder (the window, `--build`, or a second launcher)."""
+
+
+class RuntimeMissing(BuildError):
+    """Windows: the Microsoft Visual C++ runtime is certainly missing and there is no Visual Studio runtime to use
+    (vcruntime.py, raised before any download)."""
+
+    def __init__(self, found=None):
+        self.found = found or None
+        super().__init__(vcruntime.message(self.found, "build"))
 
 
 class Reporter:
@@ -491,6 +506,11 @@ class ResourceMonitor(threading.Thread):
 
 
 CURRENT_ROOT = None     # the data root of the build being run (for messages that name the folder)
+# Linux: run in each program the build starts, before it runs (preexec_fn), so it ends when this process ends
+# (prepare.die_with_parent: PR_SET_PDEATHSIG). None, as for the window and --build: the programs run in a
+# session of their own and outlive a killed launcher, as before. `--prepare` sets it because another
+# launcher ends it with a hard kill (#1012).
+CHILDREN_DIE_WITH_US = None
 
 
 def root_hint(cwd):
@@ -522,7 +542,10 @@ def run(cmd, cwd, env, rep: Reporter, on_line=None, low_priority=False, monitor=
         kw["creationflags"] = 0x08000000 | 0x00000200 | (0x00004000 if low_priority else 0)
     else:
         kw["start_new_session"] = True
-        if low_priority:
+        die = CHILDREN_DIE_WITH_US
+        if die is not None:      # only `--prepare` sets it (prepare.py); the window and --build never do
+            kw["preexec_fn"] = (lambda: (die(), os.nice(10))) if low_priority else die
+        elif low_priority:
             kw["preexec_fn"] = lambda: os.nice(10)
     try:
         proc = subprocess.Popen([str(c) for c in cmd], cwd=str(cwd), env=env, stdout=subprocess.PIPE,
@@ -1196,6 +1219,77 @@ def regpu_only_failure(failed) -> bool:
     return bool(outputs) and all(o.startswith("regpu-plugin/") or "rexgpu-regpu" in o for o in outputs)
 
 
+BUILD_LOCK = "build.lock"
+_HELD = threading.local()   # the data folders whose lock --prepare holds in this thread (for_this_thread)
+
+
+def _lock_key(root: Path) -> str:
+    return os.path.normcase(os.path.realpath(root))
+
+
+@contextlib.contextmanager
+def build_lock(root: Path, log=None, for_this_thread=False):
+    """One build at a time per data folder: an operating-system lock on ROOT/build.lock, held for the whole
+    build and given back on every way out (the system also frees it when the process is killed, so no lock
+    is ever left behind). Windows locks the first byte with msvcrt, elsewhere flock; a second builder gets
+    BuildBusy at once instead of waiting. Only the "someone else holds it" errors mean busy (flock:
+    EWOULDBLOCK/EAGAIN; msvcrt: EACCES/EDEADLOCK). Any other error (a share without lock support: ENOLCK,
+    EINVAL, ENOTSUP) is logged with its real text and the build runs without the lock, as builds did before.
+    `for_this_thread` (only `--prepare`, which holds the lock from before the extraction until after
+    run_build): a build_lock of the same folder taken later by the same thread is already held, so nothing
+    more is locked or freed. Without it, as before, a second lock is refused even in the same thread; another
+    thread or process is always refused."""
+    root = Path(root)
+    already = getattr(_HELD, "roots", None)
+    if already and _lock_key(root) in already:
+        yield
+        return
+    root.mkdir(parents=True, exist_ok=True)
+    busy = BuildBusy(f"Another build of the game is running in {root}. "
+                     "Wait for it to finish, then start the build again.")
+    f = open(root / BUILD_LOCK, "a+b")
+    try:
+        held = False
+        try:
+            if IS_WIN:
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held = True
+        except OSError as e:
+            if e.errno in ((errno.EACCES, errno.EDEADLK) if IS_WIN else (errno.EWOULDBLOCK, errno.EAGAIN)):
+                raise busy from None
+            text = f"build lock: {root / BUILD_LOCK} cannot be locked ({e}); building without the lock"
+            paths.log_error(text, e)
+            if log is not None:
+                log(text)
+        mine, key = set(), None
+        if for_this_thread:
+            mine = getattr(_HELD, "roots", None)
+            if mine is None:
+                mine = _HELD.roots = set()
+            key = _lock_key(root)
+            mine.add(key)
+        try:
+            yield
+        finally:
+            mine.discard(key)
+            if held:
+                try:   # closing the file frees it as well; this is for the platforms that are slow to
+                    if IS_WIN:
+                        f.seek(0)
+                        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+    finally:
+        f.close()
+
+
 def run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
     """The whole pipeline; returns the runtime directory. Safe to cancel and run again.
     A folder that cannot be written (Windows: OneDrive, antivirus, Controlled folder access; Linux: a
@@ -1209,12 +1303,13 @@ def run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
         if lvl == "warn":
             rep.log("Warning: " + text)
     try:
-        # A folder CMake cannot build under (#691) is built through a link to it; messages that name
-        # the folder (CURRENT_ROOT) keep its own path.
-        root = build_root(opts.root, rep)
-        if root == opts.root:
-            return _run_build(opts, rep, game_files)
-        return opts.root / _run_build(dataclasses.replace(opts, root=root), rep, game_files).relative_to(root)
+        with build_lock(opts.root, rep.log):
+            # A folder CMake cannot build under (#691) is built through a link to it; messages that name
+            # the folder (CURRENT_ROOT) keep its own path.
+            root = build_root(opts.root, rep)
+            if root == opts.root:
+                return _run_build(opts, rep, game_files)
+            return opts.root / _run_build(dataclasses.replace(opts, root=root), rep, game_files).relative_to(root)
     except OSError as e:
         if IS_WIN and datafolder.is_access_denied_error(e) or \
                 not IS_WIN and datafolder.is_read_only_error(e) and _inside(e.filename, opts.root):
@@ -1245,6 +1340,15 @@ def _run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
     if not ok:
         raise BuildError(why)
     rep.log(why)
+    # Windows certainly without the Microsoft C++ runtime (a copy Setup did not install): stop now, before any
+    # download, unless the player's Visual Studio has one for the build's own programs. A runtime that only looks
+    # too old is logged and the build goes on; installed (or Wine): nothing happens (vcruntime.py).
+    crt = None
+    if IS_WIN:
+        try:
+            crt = vcruntime.before_build(rep.log)
+        except vcruntime.Missing as e:
+            raise RuntimeMissing(e.found) from None
     cid = current_build_id(root, opts.title_update)
     state = read_state(root)
     if opts.clean:
@@ -1272,6 +1376,8 @@ def _run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
         if dropped:
             rep.log("PATH: left out MSYS2/Cygwin folders: " + "; ".join(dropped))
         cmake_extra += ["-DCMAKE_TOOLCHAIN_FILE=" + sync_toolchain_file(root).as_posix()]
+        if crt is not None:     # absent: rexglue.exe (code generation) finds Visual Studio's runtime on PATH
+            env["PATH"] = os.pathsep.join([str(crt), env["PATH"]])
     else:
         cmake_extra += ["-DCMAKE_CXX_COMPILER=" + tools.cxx]
     rexglue = sdk / "bin" / ("rexglue" + EXE)
@@ -1360,6 +1466,11 @@ def _run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
     # update's media.zip. A base build has none.
     native_tuning = stage_runtime_update(opts, rep, tu)
     native_menu = stage_native_menu_update(opts, rep, tu)
+    if IS_WIN:     # places the runtime next to forza.exe only when it is missing; never fails a finished build
+        kind, found = vcruntime.ensure(rt, rep.log, source=crt)
+        # Not OK: in the log, unless it is the doubtful runtime already logged at the start of the build.
+        if kind != vcruntime.OK and (kind == vcruntime.ABSENT or crt is not None or isinstance(found, Path)):
+            rep.log("Warning: " + vcruntime.message(found, "build"))
     wall = time.time() - t0
     peak = monitor.get("peak", 0)
     write_state(root, {"started": t0, "id": cid, "complete": True,
@@ -1417,6 +1528,10 @@ def stage_runtime(opts: Options, rep: Reporter, bdir: Path, sdk: Path) -> Path:
             shutil.copy2(capabilities, rt / capabilities.name)
         else:
             (rt / "fh1-native-dlss.json").unlink(missing_ok=True)
+        from . import native_scene_marker
+        native_scene_marker.stage(sdk / "bin" / native_scene_marker.NAME,
+                                  sdk / "bin" / "rexgpu-xenos.dll", rt / "rexgpu-xenos.dll",
+                                  rt / native_scene_marker.NAME)
         return rt
     modules = ["forza_XMediaFacade_default", "forza_SpeechFacade_default"]
     for name in ["forza"] + modules:
@@ -1435,11 +1550,21 @@ def stage_runtime(opts: Options, rep: Reporter, bdir: Path, sdk: Path) -> Path:
         shutil.copy2(loader.resolve(), tmp)
         os.replace(tmp, rt / loader.name)
     # the plugin comes out of the SDK's build tree, whose runpath points into that tree
+    from . import native_scene_marker
+    scene_before_rpath = (native_scene_marker._sha256(rt / "librexgpu-xenos.so")
+                          if (sdk / "lib" / native_scene_marker.NAME).is_file() else None)
     script = rt / ".rpath.cmake"
     script.write_text(f'file(RPATH_SET FILE "{(rt / "librexgpu-xenos.so").as_posix()}" NEW_RPATH "$ORIGIN")\n')
     cmake = shutil.which("cmake") or str(build_env.downloaded_paths(opts.root)["cmake"])
-    subprocess.run([cmake, "-P", str(script)], capture_output=True, env=cleanenv.clean_environment())
+    rpath_result = subprocess.run([cmake, "-P", str(script)], capture_output=True,
+                                  env=cleanenv.clean_environment())
     script.unlink(missing_ok=True)
+    if rpath_result.returncode == 0 and scene_before_rpath is not None:
+        native_scene_marker.stage(sdk / "lib" / native_scene_marker.NAME,
+                                  sdk / "lib" / "librexgpu-xenos.so", rt / "librexgpu-xenos.so",
+                                  rt / native_scene_marker.NAME, pre_rpath_sha256=scene_before_rpath)
+    else:
+        (rt / native_scene_marker.NAME).unlink(missing_ok=True)
     return rt
 
 

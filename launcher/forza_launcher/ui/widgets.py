@@ -1,11 +1,22 @@
 """Small reusable widgets."""
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap, QPen
-from PySide6.QtWidgets import (QAbstractButton, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QSizePolicy, QSpinBox, QToolButton,
+from PySide6.QtWidgets import (QAbstractButton, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QSizePolicy, QSpinBox, QTabBar, QToolButton,
                                QVBoxLayout, QWidget)
 
 from .. import paths
 from . import theme
+
+
+def page_tabs(accessible_name):
+    """Use full-width labels and let Qt scroll the tab row when space runs out."""
+    tabs = QTabBar()
+    tabs.setExpanding(False)
+    tabs.setDrawBase(False)
+    tabs.setElideMode(Qt.ElideNone)
+    tabs.setUsesScrollButtons(True)
+    tabs.setAccessibleName(accessible_name)
+    return tabs
 
 
 class SpinBox(QSpinBox):
