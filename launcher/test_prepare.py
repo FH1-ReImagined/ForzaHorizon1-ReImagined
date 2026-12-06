@@ -22,7 +22,7 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from forza_launcher import builder, build_env, cli, datafolder, installer, paths, prepare  # noqa: E402
+from forza_launcher import builder, build_env, cli, datafolder, installer, paths, prepare, vcruntime  # noqa: E402
 
 LINE = re.compile(r"^progress (\d\.\d{3}) (\S.*)$")
 REQUIRED = installer.REQUIRED_FILES
@@ -93,42 +93,6 @@ def fake_inspect_title_update(path):
 
 
 CURRENT = {}
-REAL_RUNTIME_PROBLEM = prepare.runtime_problem      # the fixture puts a "runtime is there" in its place
-
-
-class FakeVcRuntime:
-    """The runtime step's module (vcruntime.py of the runtime PR) as --prepare uses it: ensure(game_dir, log)
-    returns None when the game can start, else () or the too old version; message(found, then)."""
-
-    def __init__(self, found):
-        import types
-        import forza_launcher
-        self.found, self.calls = found, []
-        module = types.SimpleNamespace(ensure=self.ensure, message=self.message)
-        self.patches = [mock.patch.dict(sys.modules, {"forza_launcher.vcruntime": module}),
-                        mock.patch.object(forza_launcher, "vcruntime", module, create=True)]
-
-    def ensure(self, game_dir, log=lambda s: None, source=None):
-        self.calls.append(Path(game_dir))
-        return self.found
-
-    @staticmethod
-    def message(found=None, then="build"):
-        after = {"prepare": "set up again", "build": "build again", "play": "press Play again"}[then]
-        first = (f"The game needs a newer Microsoft Visual C++ runtime (this PC has {found[0]}.{found[1]})."
-                 if found else "The game needs the Microsoft Visual C++ runtime.")
-        return f"{first} Install it from https://aka.ms/vs/17/release/vc_redist.x64.exe, then {after}."
-
-    def __enter__(self):
-        for p in self.patches:
-            p.start()
-        return self
-
-    def __exit__(self, *exc):
-        for p in reversed(self.patches):
-            p.stop()
-
-
 class Recorder:
     def __init__(self):
         self.extracted, self.builds, self.dests = [], [], []
@@ -156,6 +120,7 @@ class PrepareFixture(unittest.TestCase):
         self.tu = self.t / "copies" / "TU4_package"
         touch(self.tu, b"t" * 10)
         self.free = 100 * 2 ** 30
+        self.runtime, self.ensured = (vcruntime.OK, None), []       # what vcruntime.ensure answers, and for which
         env = {paths.DATA_ENV: str(self.p), "RECOMPLAUNCHER": "1", "XDG_CONFIG_HOME": str(self.t / "xdgc"),
                "XDG_DATA_HOME": str(self.t / "xdgd"), "XDG_CACHE_HOME": str(self.t / "xdgcache"),
                "HOME": str(self.t / "home"), "APPDATA": str(self.t / "appdata"),
@@ -176,7 +141,10 @@ class PrepareFixture(unittest.TestCase):
                    mock.patch.object(builder, "current_build_id", fake_build_id),
                    mock.patch.object(build_env, "free_disk", lambda p: self.free),
                    mock.patch.object(build_env, "find_msvc", lambda log=None: ({"VCToolsVersion": "14.44"}, "VS")),
-                   mock.patch.object(prepare, "runtime_problem", lambda root, log: ""),
+                   # the runtime classifier as on a PC where the runtime is installed (never the real registry)
+                   mock.patch.object(vcruntime, "ensure", self.fake_ensure),
+                   mock.patch.object(vcruntime, "state", lambda game_dir=None, log=None, **k: (vcruntime.OK, None)),
+                   mock.patch.object(vcruntime, "sources", lambda installs=None: []),
                    mock.patch.object(cli, "utf8_stdio")]
         for p in patches:
             p.start()
@@ -198,6 +166,10 @@ class PrepareFixture(unittest.TestCase):
             shutil.rmtree(dest)
         os.replace(part, dest)
         return 100
+
+    def fake_ensure(self, game_dir, log=lambda s: None, source=None, **kw):
+        self.ensured.append(Path(game_dir))
+        return self.runtime
 
     def fake_run_build(self, opts, rep, game_files):
         root = Path(opts.root)
@@ -873,36 +845,63 @@ class Refusals(PrepareFixture):
             self.assertEqual(self.prepare(f"--game={self.package}", "--accept-microsoft-license"), 0, self.out)
         self.assertTrue(self.rec.builds[-1].accept_ms_license)
 
-    def test_windows_without_the_vc_runtime(self):
-        class RuntimeMissing(builder.BuildError):
-            def __init__(self, found=None):
-                self.found = found
-                super().__init__("The game needs the Microsoft Visual C++ runtime.")
-
-        def missing(opts, rep, game):
-            raise RuntimeMissing((14, 38))        # the build stops before any download
-        vc = FakeVcRuntime(None)
-        with mock.patch.object(builder, "RuntimeMissing", RuntimeMissing, create=True), \
-                mock.patch.object(builder, "run_build", missing), vc:
+    def test_a_runtime_certainly_missing_stops_before_any_long_step(self):
+        with mock.patch.object(vcruntime, "state", lambda game_dir=None, log=None, **k: (vcruntime.ABSENT, None)):
             self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_NO_RUNTIME)
-        self.assertEqual(self.lines[-1], FakeVcRuntime.message((14, 38), "prepare"))
+        self.assertEqual(self.lines[-1], vcruntime.message(None, "prepare"))
+        self.assertEqual(self.lines[-1], "The game needs the Microsoft Visual C++ runtime. Install it from "
+                                         "https://aka.ms/vc14/vc_redist.x64.exe, then set up again.")
+        self.assertEqual((self.rec.extracted, self.rec.builds), ([], []))         # nothing extracted or built
         self.assertFalse((self.p / prepare.PREPARED).exists())
-        for found in ((), (14, 38)):              # after the build: the one ensure() call says it is missing
-            with FakeVcRuntime(found) as vc, mock.patch.object(prepare, "runtime_problem", REAL_RUNTIME_PROBLEM):
-                self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_NO_RUNTIME)
-            self.assertEqual(self.lines[-1], FakeVcRuntime.message(found or None, "prepare"))
-            self.assertEqual(vc.calls[-1], builder.runtime_dir(self.p))
-            self.assertFalse((self.p / prepare.PREPARED).exists())
-        with FakeVcRuntime(None) as vc, mock.patch.object(prepare, "runtime_problem", REAL_RUNTIME_PROBLEM):
-            self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_OK)
+        self.assertFalse((self.p / "title-update").exists())
+        # with Visual Studio's runtime to use, the build goes on (as Build does)
+        with mock.patch.object(vcruntime, "state", lambda game_dir=None, log=None, **k: (vcruntime.ABSENT, None)), \
+                mock.patch.object(vcruntime, "sources", lambda installs=None: [Path("VC/Redist/MSVC/14.44/x64")]):
+            self.assertEqual(self.prepare(f"--game={self.package}"), 0)
         self.assertEqual(self.lines[-1], prepare.LINE_READY)
 
-    @unittest.skipIf((HERE / "forza_launcher" / "vcruntime.py").is_file(), "the runtime step is in this launcher")
-    def test_without_the_runtime_step_nothing_is_checked_and_the_line_is_the_designs(self):
-        with mock.patch.dict(sys.modules, {"forza_launcher.vcruntime": None}):    # import fails
-            self.assertEqual(REAL_RUNTIME_PROBLEM(self.p, print), "")
-            self.assertEqual(prepare.runtime_line(()), prepare.LINE_NO_RUNTIME)
-        self.assertEqual(FakeVcRuntime.message(None, "prepare"), prepare.LINE_NO_RUNTIME)
+    def test_the_builds_own_runtime_stop_is_exit_6(self):
+        with mock.patch.object(builder, "run_build", side_effect=builder.RuntimeMissing()):
+            self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_NO_RUNTIME)
+        self.assertEqual(self.lines[-1], vcruntime.message(None, "prepare"))
+
+    def test_absent_after_the_build_is_exit_6(self):
+        self.runtime = (vcruntime.ABSENT, None)
+        self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_NO_RUNTIME)
+        self.assertEqual(self.lines[-1], vcruntime.message(None, "prepare"))
+        self.assertEqual(self.ensured, [builder.runtime_dir(self.p)])           # the folder forza.exe is in
+        self.assertFalse((self.p / prepare.PREPARED).exists())
+
+    def test_a_doubtful_runtime_is_a_warning_and_the_run_goes_on(self):
+        for found in ((14, 38, 33130, 0), self.p / "runtime" / "msvcp140.dll"):
+            with self.subTest(found=found):
+                self.runtime = (vcruntime.DOUBTFUL, found)
+                with mock.patch.object(builder, "current_build_id", lambda r, tu="", f=str(found): "v|" + f):
+                    self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_OK)
+                self.assertEqual(self.lines[-1], prepare.LINE_READY)
+                self.assertIn("Warning: " + vcruntime.message(found, "prepare"), self.lines)
+                self.assertTrue((self.p / prepare.PREPARED).is_file())
+
+    def test_an_installed_runtime_says_nothing(self):
+        self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_OK)
+        self.assertFalse(any(l.startswith("Warning: ") for l in self.lines))
+        self.assertEqual(self.ensured, [builder.runtime_dir(self.p)])
+
+    def test_already_built_checks_the_runtime_again(self):
+        self.assertEqual(self.prepare(f"--game={self.package}"), 0)
+        self.runtime = (vcruntime.ABSENT, None)                # removed since the setup
+        self.assertEqual(self.prepare(), prepare.EXIT_NO_RUNTIME)
+        self.assertEqual(self.lines[-1], vcruntime.message(None, "prepare"))
+        self.assertNotIn(prepare.LINE_ALREADY, self.lines)
+        self.assertEqual(len(self.rec.builds), 1)                 # nothing rebuilt
+        self.assertFalse((self.p / prepare.PREPARED).exists())  # the game cannot start: no done file
+        self.runtime = (vcruntime.DOUBTFUL, (14, 38, 33130, 0))   # an old one installed: set up again, a warning
+        self.assertEqual(self.prepare(), 0)
+        self.assertIn("Warning: " + vcruntime.message((14, 38, 33130, 0), "prepare"), self.lines)
+        self.assertEqual(self.lines[-1], prepare.LINE_READY)
+        self.assertEqual(self.prepare(), 0)                       # and from then on already built, with the warning
+        self.assertEqual(self.lines[-2:], ["Warning: " + vcruntime.message((14, 38, 33130, 0), "prepare"),
+                                           prepare.LINE_ALREADY])
 
     def test_a_folder_the_build_cannot_write(self):
         with mock.patch.object(builder, "run_build", side_effect=builder.FolderBlocked(
@@ -959,7 +958,7 @@ class Docs(unittest.TestCase):
             prepare.EXIT_NO_SPACE: [prepare.LINE_NO_SPACE],
             prepare.EXIT_LICENSE: [prepare.LINE_LICENSE],
             prepare.EXIT_FOLDER: [prepare.LINE_FOLDER],
-            prepare.EXIT_NO_RUNTIME: [prepare.LINE_NO_RUNTIME],
+            prepare.EXIT_NO_RUNTIME: [vcruntime.message(None, "prepare")],
             prepare.EXIT_BUSY: [prepare.LINE_BUSY],
             prepare.EXIT_USAGE: [prepare.LINE_NO_FOLDER],
             prepare.EXIT_UNEXPECTED: [prepare.LINE_UNEXPECTED],

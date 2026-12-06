@@ -46,8 +46,6 @@ LINE_LICENSE = ('Tick "Microsoft C++ runtime and Windows SDK" (--accept-microsof
                 "2022 with C++, then set up again.")
 LINE_TU_MISSING = ("Title Update 4 is missing: the base game was set up (no Horizon Rally, no 1000 Club). Choose Title "
                    "Update 4 again.")   # a warning just before the final line; recorded as title_update_missing
-LINE_NO_RUNTIME = ("The game needs the Microsoft Visual C++ runtime. Install it from "
-                   "https://aka.ms/vs/17/release/vc_redist.x64.exe, then set up again.")
 LINE_BUSY = "Another build of the game is running in {root}. Wait for it to finish, then try again."
 LINE_FOLDER = ("The data folder {root} ({reason}) cannot be used: {why}. Connect its drive or make it writable, "
                "then set up again.")
@@ -774,35 +772,35 @@ def moved_from(root: Path, recorded: str) -> str:
     return made
 
 
-# ---- the VC++ runtime (Windows, the runtime step's interface) ------------------------------------------------
+# ---- the Microsoft VC++ runtime (Windows; vcruntime.py, the same classifier as Build and Play) ---------------
 
-def runtime_missing_error():
-    """The builder's error for a missing Microsoft VC++ runtime (raised by run_build on Windows), or None in a
-    launcher without the runtime step."""
-    from . import builder
-    return getattr(builder, "RuntimeMissing", None)
-
-
-def runtime_problem(root: Path, log) -> str:
-    """The one runtime call (steps 6 and 10): '' when the game in P/runtime finds the Microsoft VC++ runtime
-    (installed, or placed next to it from the player's Visual Studio: vcruntime.ensure), else the exit-6 line.
-    Returns at once off Windows, and in a launcher without the runtime step."""
-    try:
-        from . import vcruntime
-    except ImportError:
-        return ""
-    from . import builder
-    found = vcruntime.ensure(builder.runtime_dir(root), log)
-    return "" if found is None else runtime_line(found)
+def runtime_missing_line(found=None) -> str:
+    """The last line of exit 6: the runtime step's own text for a setup."""
+    from . import vcruntime
+    return vcruntime.message(found, "prepare")
 
 
-def runtime_line(found) -> str:
-    """The exit-6 line; `found`: the too old version found (a tuple), or ()/None when none was found."""
-    try:
-        from . import vcruntime
-    except ImportError:
-        return LINE_NO_RUNTIME
-    return vcruntime.message(found or None, "prepare")
+def runtime_certainly_missing(log) -> bool:
+    """Before any download or long step: the build's own early test (vcruntime.before_build) without its side
+    effects: no runtime for certain, and no Visual Studio runtime the build could use. The build asks the same
+    question with the same inputs a moment later, so both give one answer. (OK at once outside Windows.)"""
+    from . import vcruntime
+    kind, _found = vcruntime.state(None, log)
+    return kind == vcruntime.ABSENT and not vcruntime.sources()
+
+
+def check_runtime(root: Path, console):
+    """The one runtime call for the built game (vcruntime.ensure on the folder forza.exe is in; it places Visual
+    Studio's runtime next to it when that is the way): ABSENT ends the run with 6 and the runtime step's line;
+    DOUBTFUL is said as a plain "Warning: " line and the run goes on; OK says nothing."""
+    from . import builder, vcruntime
+    kind, found = vcruntime.ensure(builder.runtime_dir(root), log=console.log)
+    if kind == vcruntime.ABSENT:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(root / PREPARED)          # the game cannot start: not prepared (also for an earlier setup)
+        raise Stop(EXIT_NO_RUNTIME, runtime_missing_line(found))
+    if kind == vcruntime.DOUBTFUL:
+        console.log("Warning: " + vcruntime.message(found, "prepare"))
 
 
 # ---- long Windows paths -------------------------------------------------------------------------------------
@@ -982,10 +980,11 @@ def run(a, root: Path, console) -> int:
     warning = LINE_TU_MISSING if missing else ""
     plan, source = plan_game(copy, root, state)
 
-    # 6. already built?
+    # 6. already built? The runtime is checked again at every such run (cheap): a runtime removed since the last
+    # setup ends with 6, never with a silent "Already built" for a game that cannot start.
     if (plan == "reuse" and tu_unchanged(want, current, current_is_kept) and prepared_path.is_file()
-            and builder.build_status(root, str(current) if want is not None else "")[0] == "built"
-            and not runtime_problem(root, console.log)):
+            and builder.build_status(root, str(current) if want is not None else "")[0] == "built"):
+        check_runtime(root, console)
         done = read_json(prepared_path)
         if done.get("title_update_missing") != (missing or None):
             done["title_update_missing"] = missing or None
@@ -997,6 +996,10 @@ def run(a, root: Path, console) -> int:
     # one is complete).
     with contextlib.suppress(FileNotFoundError):
         os.remove(prepared_path)
+    # A runtime certainly missing stops the run here, before the extraction and any download (the build would
+    # stop at its start for the same reason, after the long extraction)
+    if runtime_certainly_missing(console.log):
+        raise Stop(EXIT_NO_RUNTIME, runtime_missing_line())
     need = SPACE_MARGIN
     if plan == "extract":
         need += source.size
@@ -1073,16 +1076,15 @@ def run(a, root: Path, console) -> int:
     console.base, console.span = BUILD_BASE, BUILD_SPAN
     opts = builder.Options(root, a.jobs, accept_ms_license=a.accept_microsoft_license,
                            prefer_downloaded=a.download_toolchain, title_update=str(kept) if kept else "")
-    no_runtime = runtime_missing_error()
     try:
         builder.run_build(opts, console, root / GAME)
     except builder.BuildBusy:
         raise Stop(EXIT_BUSY, LINE_BUSY.format(root=root))
     except builder.FolderBlocked as e:
         raise Stop(EXIT_FOLDER, *str(e).splitlines())
+    except builder.RuntimeMissing as e:         # the build's own early test (before any download): 6, not 1
+        raise Stop(EXIT_NO_RUNTIME, runtime_missing_line(e.found))
     except builder.BuildError as e:
-        if no_runtime is not None and isinstance(e, no_runtime):
-            raise Stop(EXIT_NO_RUNTIME, runtime_line(getattr(e, "found", None)))   # before any download
         seen = [LINE_TOO_LONG_SEEN.format(root=root, length=len(str(root)))] if console.too_long else []
         raise Stop(EXIT_BUILD_FAILED, *(str(e).splitlines() + seen))
     except OSError as e:
@@ -1090,9 +1092,7 @@ def run(a, root: Path, console) -> int:
         raise Stop(EXIT_BUILD_FAILED, f"{type(e).__name__}: {e}",
                    *([LINE_TOO_LONG_SEEN.format(root=root, length=len(str(root)))] if too_long else []))
     console.at(0.965, "Checking the Microsoft C++ runtime" if IS_WIN else "Installing")
-    no_runtime_line = runtime_problem(root, console.log)
-    if no_runtime_line:
-        raise Stop(EXIT_NO_RUNTIME, no_runtime_line)
+    check_runtime(root, console)
 
     # 11. the done file, written whole
     write_json(prepared_path, {

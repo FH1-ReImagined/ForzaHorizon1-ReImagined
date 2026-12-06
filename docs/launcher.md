@@ -354,7 +354,7 @@ What it does, in order (`launcher/forza_launcher/prepare.py`):
    files; a folder's files. Checks Title Update 4.
 7. When the game is built for these inputs, `P/prepared.json` exists and (Windows) the VC++ runtime is there,
    prints `progress 1.000 Already built` and ends with 0.
-8. Deletes `P/prepared.json`, then checks free space: the copy's game size when it must extract, or copy a folder
+8. Deletes `P/prepared.json`; a VC++ runtime certainly missing ends here with 6 (below); then checks free space: the copy's game size when it must extract, or copy a folder
    that cannot be hard linked (another drive, or a drive without hard links such as exFAT; an existing `P/game`
    counts for nothing: it is replaced only when the new one is complete) plus 5 GB.
 9. Windows: with no Visual Studio, no `P/xwin` and no `--accept-microsoft-license`, stops before the 900 MB
@@ -392,16 +392,24 @@ first, so the reason stays last (a P that cannot be used gets no log, and bad ar
 | 3 | not enough free space | `Not enough free space on <drive or folder>: the setup needs about <n> GB, <m> GB are free.` |
 | 4 | Windows: Microsoft's license is needed | `Tick "Microsoft C++ runtime and Windows SDK" (--accept-microsoft-license), or install Visual Studio 2022 with C++, then set up again.` |
 | 5 | P cannot be used or written | `The data folder <P> (<what set it>) cannot be used: <why>. Connect its drive or make it writable, then set up again.`, or the build's message for a folder it cannot write |
-| 6 | Windows: the Microsoft VC++ runtime is missing and could not be placed | `The game needs the Microsoft Visual C++ runtime. Install it from https://aka.ms/vs/17/release/vc_redist.x64.exe, then set up again.` |
+| 6 | Windows: the Microsoft VC++ runtime is missing and could not be placed | `The game needs the Microsoft Visual C++ runtime. Install it from https://aka.ms/vc14/vc_redist.x64.exe, then set up again.` |
 | 7 | another build, or the window's copy from the usual folders, runs in P | `Another build of the game is running in <P>. Wait for it to finish, then try again.` |
 | 64 | bad arguments (`--help` too), or no data folder of its own | the argument error (on stderr), or `--prepare needs a data folder of its own: --data DIR, RECOMPLAUNCHER_DATA, or portable.txt next to the launcher. It never sets up the usual folders.` |
 | 70 | anything else | `Unexpected error: <one line>. Details: <P>/config/launcher.log` |
 
-The label in the exit-4 line is the option RecompLauncher shows for `--accept-microsoft-license`. With the
-runtime step (#1025), the exit-6 line is the runtime step's own text for a setup (`vcruntime.message(...,
-"prepare")`): the line above, or, for a runtime that is too old, one that names both versions. For 7, when the
-window is copying the saves into P, its own message comes first as a plain line, and the last line is the one
-above.
+The label in the exit-4 line is the option RecompLauncher shows for `--accept-microsoft-license`. The exit-6
+line is the runtime step's own text for a setup (`vcruntime.message(None, "prepare")`, the same classifier as Build
+and Play, `vcruntime.py`). For 7, when the window is copying the saves into P, its own message comes first as a
+plain line, and the last line is the one above.
+
+**The Microsoft VC++ runtime (Windows).** A runtime that is certainly missing, with no Visual Studio runtime the
+build could use, ends the run with 6 right after the checks, before the extraction and any download (the build
+would stop at its start for the same reason). After the build, and on every run that would answer
+`Already built`, the folder `forza.exe` is in is checked once more (`vcruntime.ensure`, which places Visual
+Studio's runtime next to it when that is the way): missing ends with 6 and no `prepared.json`; a runtime that may
+be too old (an old version installed, or an old runtime DLL next to `forza.exe`) is said as a plain line,
+`Warning: ` followed by the runtime step's text, and the run ends as it would (0 and its last line). Outside
+Windows nothing is checked.
 
 Wrong input (2): another title; a DLC or title update package given as the game; disc 2; a folder without the
 three XEX files; a `default.xex` that is not the base game (patched, damaged, another printing's code); a path
