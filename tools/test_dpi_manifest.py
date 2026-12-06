@@ -35,7 +35,8 @@ class DpiManifest(unittest.TestCase):
         text = (RES.parent / "CMakeLists.txt").read_text()
         block = re.search(r"^    if\(FORZA_ICON_RC\)\n(.*?)^    else\(\)", text, re.M | re.S)
         self.assertIsNotNone(block, "no if(FORZA_ICON_RC) block in forza-recomp/CMakeLists.txt")
-        self.assertIn('target_link_options(forza PRIVATE "/MANIFEST:NO")', block.group(1))
+        # Anchored at the line's start: a commented-out line does not count.
+        self.assertRegex(block.group(1), r'(?m)^\s*target_link_options\(forza PRIVATE "/MANIFEST:NO"\)')
 
     def test_llvm_rc_skips_its_own_preprocessing(self):
         # A build folder with letters outside ASCII stalled at the resource step without it (#1040).

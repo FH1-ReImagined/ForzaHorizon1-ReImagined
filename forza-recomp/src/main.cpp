@@ -147,8 +147,9 @@ void ApplyForzaGpuCvarDefaults() {
   // Wine older than 7.7 ignore it; 65001 here means paths with letters outside ASCII work.
   const UINT code_page = GetACP();
   REXLOG_INFO("ANSI code page: {} ({})", code_page,
-              code_page == CP_UTF8 ? "UTF-8"
-                                   : "not UTF-8: folders with letters outside ASCII are not read correctly");
+              code_page == CP_UTF8
+                  ? "UTF-8"
+                  : "not UTF-8: folders with letters outside ASCII are not read correctly");
 #endif
 }
 
