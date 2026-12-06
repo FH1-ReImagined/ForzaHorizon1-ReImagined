@@ -409,7 +409,11 @@ would stop at its start for the same reason). After the build, and on every run 
 Studio's runtime next to it when that is the way): missing ends with 6 and no `prepared.json`; a runtime that may
 be too old (an old version installed, or an old runtime DLL next to `forza.exe`) is said as a plain line,
 `Warning: ` followed by the runtime step's text, and the run ends as it would (0 and its last line). Outside
-Windows nothing is checked.
+Windows nothing is checked. With an old or doubtful runtime a real Windows build can print two such warning lines,
+one from the build step ("... build again.") and one from `--prepare` ("... set up again."); neither is ever the
+last line. After exit 6 on a folder that was already set up, the first run once the runtime is installed goes
+through the build step again (no extraction; a few minutes, not seconds) and ends with `progress 1.000 Ready to
+play`; the run after that answers `progress 1.000 Already built`.
 
 Wrong input (2): another title; a DLC or title update package given as the game; disc 2; a folder without the
 three XEX files; a `default.xex` that is not the base game (patched, damaged, another printing's code); a path

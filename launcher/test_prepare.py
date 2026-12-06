@@ -1171,6 +1171,19 @@ class NothingElseChanges(unittest.TestCase):
         console.repeat()                           # stopped: nothing more
         self.assertEqual(lines[-1], prepare.LINE_READY)
 
+    def test_a_stopped_heartbeat_prints_nothing(self):
+        """After stop(), repeat() prints nothing, also when the last line printed is a progress line (after
+        final() a repeat would only print the final line again, which the test above cannot tell apart)."""
+        out = prepare.Output(io.StringIO())
+        console = prepare._console_class()(out)
+        console.at(0.5, "Compiling")
+        console.repeat()                           # running: the last progress line again
+        before = out.stream.getvalue().splitlines()
+        self.assertEqual(before[-2:], ["progress 0.500 Compiling", "progress 0.500 Compiling"])
+        console.stop()
+        console.repeat()
+        self.assertEqual(out.stream.getvalue().splitlines(), before)
+
     def test_a_reader_that_went_away_does_not_change_the_exit_code(self):
         class Gone(io.StringIO):
             def write(self, s):
