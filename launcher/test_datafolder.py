@@ -1042,6 +1042,23 @@ class CarryUnreadable(CarryFixture):
                 self.assertEqual(cfg["tu_package"], str(self.p / "title-update" / "TU4_package"))
                 self.assertEqual("saves" in r.copied, not new_career)
 
+    def test_a_retry_in_the_open_window_keeps_the_title_update(self):
+        # The window's settings are loaded once, before the Retry's carry-over names the kept Title Update 4 in
+        # P's launcher.json; a later save of them must not write the empty value back.
+        from forza_launcher.config import Config
+        self.player()
+        with self.deny_settings():
+            self.carry()
+            cfg = Config(self.p / "config" / "launcher.json", root=self.p)     # the open window's, kept alive
+            cfg.save()
+        self.carry()                                                          # Retry
+        self.assertTrue(df.adopt_kept_title_update(cfg, self.p))
+        self.assertFalse(df.adopt_kept_title_update(cfg, self.p))            # once; a value is never replaced
+        cfg.save()                                                            # the window's next save
+        saved = json.loads((self.p / "config" / "launcher.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["tu_package"], os.path.join("title-update", "TU4_package"))
+        self.assertEqual(cfg["tu_package"], str(self.p / "title-update" / "TU4_package"))
+
     def test_a_title_update_chosen_in_this_copy_is_kept(self):
         from forza_launcher.config import Config
         self.player()
@@ -1489,6 +1506,76 @@ class GameResume(CarryFixture):
             r = self.carry()                                       # room: big.bin is copied, the rest linked
         self.assertEqual(r.copied, ["game files"])
         self.assertEqual((self.p / "game" / "media" / "big.bin").read_bytes(), b"m" * 100)
+
+    def test_one_file_that_cannot_be_linked_is_copied_and_the_rest_still_linked(self):
+        self.player()
+        real_link, real_files = os.link, df._game_files
+
+        def big_cannot_be_linked(s, d, *a, **k):
+            if str(s).endswith("big.bin"):
+                raise PermissionError(13, "Access is denied", str(s))
+            return real_link(s, d, *a, **k)
+
+        def big_second(src):                    # one link works first, then big.bin, then the rest
+            out, n = real_files(src)
+            order = {"default.xex": 0, os.path.join("media", "big.bin"): 1}
+            return sorted(out, key=lambda x: order.get(x[1], 2)), n
+        with mock.patch.object(df.os, "link", big_cannot_be_linked), mock.patch.object(df, "_game_files", big_second):
+            r = self.carry()
+        self.assertEqual(r.copied[-1], "game files")
+        self.assertFalse(os.path.samefile(self.p / "game" / "media" / "big.bin", self.std_data / "game" / "media" / "big.bin"))
+        for n in REQUIRED:
+            self.assertTrue(os.path.samefile(self.p / "game" / n, self.std_data / "game" / n), n)
+
+    def test_a_full_drive_outside_the_copy_loop_is_no_room_too(self):
+        self.player()
+        real = df.Path.mkdir
+
+        def full(path, *a, **k):
+            if "game.carrying" in str(path) and str(path).endswith("media"):
+                raise OSError(28, "No space left on device", str(path))
+            return real(path, *a, **k)
+        with mock.patch.object(df.Path, "mkdir", full):
+            r = self.carry()
+        self.assertIn("is full", " ".join(r.problems))
+        self.assertFalse(os.path.lexists(self.p / "game.carrying"))
+        mark = json.loads((self.p / "config" / "carry-over.json").read_text())
+        self.assertEqual((mark["game_pending"], mark["game_tries"]), (True, 0))
+
+    def test_a_leftover_that_cannot_be_removed_is_tried_again(self):
+        self.player()
+        real = df.shutil.copy2
+
+        def denied(src, dst, *a, **k):
+            if str(src).endswith("big.bin"):
+                raise PermissionError(13, "Access is denied", str(src))
+            return real(src, dst, *a, **k)
+        with self.copies(), mock.patch.object(df.shutil, "copy2", denied):
+            self.carry()
+        touch(self.p / "game" / "default.xex", b"extracted by Setup")
+        real_remove = df.remove_own
+        stuck = lambda p, *a, **k: False if str(p).endswith("game.carrying") else real_remove(p, *a, **k)   # noqa: E731
+        with mock.patch.object(df, "remove_own", stuck):
+            self.carry()
+        self.assertTrue(df.carry_due(self.p))                      # not forgotten
+        self.carry()
+        self.assertFalse(os.path.lexists(self.p / "game.carrying"))
+        self.assertFalse(df.carry_due(self.p))
+
+    def test_a_leftover_is_removed_even_when_the_usual_settings_cannot_be_read(self):
+        self.player()
+        real = df.shutil.copy2
+
+        def denied(src, dst, *a, **k):
+            if str(src).endswith("big.bin"):
+                raise PermissionError(13, "Access is denied", str(src))
+            return real(src, dst, *a, **k)
+        with self.copies(), mock.patch.object(df.shutil, "copy2", denied):
+            self.carry()
+        touch(self.p / "game" / "default.xex", b"extracted by Setup")
+        with mock.patch.object(df, "_standard_settings_checked", side_effect=PermissionError(13, "Access is denied")):
+            self.carry()
+        self.assertFalse(os.path.lexists(self.p / "game.carrying"))
 
     def test_an_unfinished_copy_is_removed_once_the_game_is_in_p(self):
         # A read error kept game.carrying; the player then extracts the game in Setup (or --prepare makes P/game).

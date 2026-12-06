@@ -977,6 +977,23 @@ def carry_new_career(root: Path) -> None:
                 {**mark, "state": "done", "profile": "new career", "note": "the player chose a new career here"})
 
 
+def adopt_kept_title_update(cfg, root: Path) -> bool:
+    """For settings loaded before a carry-over ran (the open window's, on Retry): when they name no Title Update 4
+    and P's launcher.json does now (the carry-over names its kept copy there), take that one, so a later save of
+    `cfg` does not write the empty value back. Nothing else is taken. True when `cfg` changed (not saved here)."""
+    if str(cfg["tu_package"] or "").strip():
+        return False
+    from .config import Config
+    try:
+        value = str(Config(Path(root) / "config" / "launcher.json", root=Path(root))["tu_package"] or "").strip()
+    except Exception:
+        return False
+    if not value:
+        return False
+    cfg["tu_package"] = value
+    return True
+
+
 def new_career_means(root: Path) -> str:
     """What "Start a new career here" does, in words, for the failure carry_failure names now."""
     text = ("If you start a new career here, these saves are never copied into this folder later; they stay in "
@@ -1254,13 +1271,14 @@ def mirror_game(src: Path, dst: Path, log=None, check=None, free=None) -> bool:
                     linked = True
                     continue
                 except OSError:
-                    # another drive, no hard links there, or this file cannot be linked: copies from here on,
-                    # when what is still to copy fits
-                    need = sum(os.path.getsize(x) for x, _, _ in todo[i:]) + GB
+                    # links work here, but not for this file: this one is copied, when it fits; else (another
+                    # drive, no hard links there) copies from here on, when what is still to copy fits
+                    need = (os.path.getsize(s) if linked else sum(os.path.getsize(x) for x, _, _ in todo[i:])) + GB
                     have = getfree(_existing(tmp))
                     if have < need:
                         raise NoRoom(need, have, dst.parent)
-                    linked = False
+                    if not linked:
+                        linked = False
             part = d.with_name(d.name + PART_SUFFIX)
             try:
                 _clear_own(part)         # never write into what is there (a link, a cut copy)
@@ -1518,7 +1536,9 @@ def _carry_game(root, settings, home, source, usable, result, log, progress, che
     if os.path.lexists(root / "game"):
         # the game is there by now (Setup's extract, --prepare): what an unfinished copy left is ours to remove
         if os.path.lexists(root / "game.carrying") and not remove_own(paths.long_path(root / "game.carrying")):
-            log(f"{root / 'game.carrying'} (left by a copy that did not finish) could not be removed")
+            log(f"{root / 'game.carrying'} (left by a copy that did not finish) could not be removed; it is tried "
+                "again at the next start")
+            return True, tries               # kept in the mark: carry_due stays true for the leftover
         return False, 0
     progress("Bringing the extracted game files")
     game_root = _setting(settings, None, "game_root")
@@ -1545,6 +1565,12 @@ def _carry_game(root, settings, home, source, usable, result, log, progress, che
             log(result.problems[-1])
             return True, tries
         except OSError as e:
+            if _disk_full(e):                # (from outside the copy loop, such as making a folder): no room too
+                remove_own(paths.long_path(root / "game.carrying"))
+                result.problems.append(f"the extracted game files of {g}: the drive of {root} is full "
+                                       f"({e.strerror or e}). They are copied at a later start, once there is room")
+                log(result.problems[-1])
+                return True, tries
             tries += 1
             what = f"{e.filename}: {e.strerror}" if e.filename and e.strerror else str(e)
             if tries < GAME_TRIES:
@@ -1563,8 +1589,10 @@ def _carry_game(root, settings, home, source, usable, result, log, progress, che
 
 def _carry_game_again(root, settings, log, progress, check_game):
     """A later start, after a carry-over that is done but could not carry the game (game_pending): only the game
-    is tried again."""
+    is tried again, or its leftover removed once P has a game folder (which needs no settings)."""
     mark = _carry_mark(root)
+    if settings is None and os.path.lexists(root / "game"):
+        settings = {}
     if settings is None:
         try:
             settings = _standard_settings_checked()

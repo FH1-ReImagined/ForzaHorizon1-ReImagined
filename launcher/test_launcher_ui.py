@@ -1,5 +1,6 @@
 """Launcher UI behavior: details, failure visibility, and setting dependencies."""
 import contextlib
+import json
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from pathlib import Path
@@ -522,6 +523,37 @@ class PortableFolderUITests(unittest.TestCase):
             with patch.object(window, "carry_failure_choice") as asked:
                 self.assertTrue(window.carry_failure_cleared())
             asked.assert_not_called()                                  # asked once only
+
+    def test_a_retry_takes_the_title_update_the_copy_named(self):
+        # The window's settings were loaded before the Retry's carry-over named the kept Title Update 4 in P's
+        # launcher.json: the window takes it (and only it), also when the saves still failed, so its next save
+        # does not write the empty value back.
+        from forza_launcher import datafolder
+        from forza_launcher.config import Config
+        with self.window() as (window, root):
+            window.cfg.save()
+            datafolder._write_json(root / "config" / datafolder.CARRY_MARK,
+                                   {"state": "started", "profile": "failed", "reason": "Access is denied"})
+            kept = root / "title-update" / "TU4_package"
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            kept.write_bytes(b"tu")
+            frame_rate = window.cfg.settings.get("frame_rate")
+
+            def names_it(_app):                 # what the carry-over does on disk
+                on_disk = Config(root / "config" / "launcher.json", root=root)
+                on_disk["tu_package"] = str(kept)
+                on_disk.settings["frame_rate"] = 12345
+                on_disk.save()
+                return ""
+            with patch("forza_launcher.ui.window.carry_over", side_effect=names_it), \
+                    patch.object(window, "carry_failure_choice", return_value="retry"):
+                self.assertFalse(window.carry_failure_cleared())         # the saves still failed
+            self.assertEqual(window.cfg["tu_package"], str(kept))
+            self.assertEqual(window.setup.tu.text(), str(kept))
+            self.assertEqual(window.cfg.settings.get("frame_rate"), frame_rate)   # nothing else taken
+            window.cfg.save()
+            saved = json.loads((root / "config" / "launcher.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["tu_package"], os.path.join("title-update", "TU4_package"))
 
     def test_a_retry_that_works_starts_the_game(self):
         from forza_launcher import datafolder

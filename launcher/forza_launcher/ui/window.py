@@ -681,6 +681,22 @@ class MainWindow(QMainWindow):
         box.exec()
         return "retry" if box.clickedButton() is retry else "new" if box.clickedButton() is new else "quit"
 
+    def take_kept_title_update(self, root):
+        """After a carry-over ran in this open window (Retry): its settings were loaded before, so the Title Update 4
+        the carry-over named in P's launcher.json is taken when they name none (datafolder.adopt_kept_title_update),
+        saved, and shown in Setup. Nothing else is taken."""
+        from .. import datafolder
+        if not datafolder.adopt_kept_title_update(self.cfg, root):
+            return
+        try:
+            self.cfg.save()
+        except OSError:
+            pass
+        setup = getattr(self, "setup", None)
+        if setup is not None and hasattr(setup, "tu"):
+            setup.tu.setText(self.cfg["tu_package"])
+            setup.refresh()
+
     def carry_failure_cleared(self) -> bool:
         """True when Play may start: no copy of the saves failed into the data folder of its own, or the
         player retried it with success or chose a new career there. Quit closes the launcher."""
@@ -701,6 +717,7 @@ class MainWindow(QMainWindow):
             except datafolder.CarryBusy as busy:
                 self.play.show_message(str(busy), True)
                 return False
+            self.take_kept_title_update(root)      # also when the saves still failed: that run may have named it
             reason = datafolder.carry_failure(root)
             if reason:
                 self.play.show_message(f"Your saves were still not copied: {reason}. Details: {paths.launcher_log()}",
