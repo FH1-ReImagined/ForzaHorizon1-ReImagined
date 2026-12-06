@@ -310,6 +310,24 @@ class PrepareRecords(tp.PrepareFixture):
         self.assertEqual(self.recorded(), (True, True))
         self.assertTrue(updater.managed({}, root=self.p, setup=False))
 
+    def test_an_already_built_run_by_recomplauncher_records_it_in_prepared_json_too(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop(paths.DATA_ENV)
+            os.environ.pop("RECOMPLAUNCHER")
+            self.assertEqual(self.prepare(f"--game={self.package}", f"--data={self.p}"), 0)
+        self.assertEqual(self.recorded(), (None, False))
+        self.assertEqual(self.prepare(), 0)                        # RecompLauncher's run, nothing to build
+        self.assertEqual(self.lines[-1], prepare.LINE_ALREADY)
+        self.assertEqual(self.recorded(), (True, True))            # prepared.json says what the state file says
+
+    def test_a_copy_installed_by_setup_records_nothing_even_with_both_variables(self):
+        with mock.patch.object(updater, "installed_by_setup", return_value=True):
+            self.assertEqual(self.prepare(f"--game={self.package}"), 0)
+            self.assertEqual(self.recorded(), (None, False))
+            self.assertEqual(self.prepare(), 0)                    # and "Already built" leaves it so
+            self.assertEqual(self.lines[-1], prepare.LINE_ALREADY)
+        self.assertEqual(self.recorded(), (None, False))
+
 
 # ---- the build lock for Extract and --extract, with who holds it ---------------------------------------------
 

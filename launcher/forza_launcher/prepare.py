@@ -991,8 +991,10 @@ def run(a, root: Path, console) -> int:
             and builder.build_status(root, str(current) if want is not None else "")[0] == "built"):
         check_runtime(root, console)
         done = read_json(prepared_path)
-        if done.get("title_update_missing") != (missing or None):
-            done["title_update_missing"] = missing or None
+        managed_now = state.get("managed") is True   # (recorded at step 3: a run by RecompLauncher that ends here
+        if done.get("title_update_missing") != (missing or None) or done.get("managed") is not managed_now:
+            done["title_update_missing"] = missing or None    # must leave prepared.json saying so too)
+            done["managed"] = managed_now
             write_json(prepared_path, done)
         console.final(LINE_ALREADY, warning)
         return EXIT_OK

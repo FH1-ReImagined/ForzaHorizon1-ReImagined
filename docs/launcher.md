@@ -382,7 +382,8 @@ What it does, in order (`launcher/forza_launcher/prepare.py`):
     copy's path, size and time, the kept Title Update 4 (relative path and, for a file, its size, or `null`),
     `title_update_missing` (above, or `null`) and `managed` (`true` once a run with `RECOMPLAUNCHER=1` and
     `RECOMPLAUNCHER_DATA` recorded it in P, and never cleared: see "Launcher updates"). Prints
-    `progress 1.000 Ready to play`.
+    `progress 1.000 Ready to play`. A run that ends at step 6 ("Already built") brings `title_update_missing` and
+    `managed` in `prepared.json` up to date too.
 
 **Progress lines**: `progress <number with 3 decimals> <text>`, one line of at most 120 characters, printed when
 the number moves by 0.002 or the text changes, the last one repeated every 5 minutes. Checks and the copy from
@@ -798,8 +799,8 @@ downloads, verifies, installs and restarts in one action. Finish any task and cl
 **A copy that RecompLauncher manages does not update itself** (#1012): RecompLauncher brings its updates: update
 this copy there. Such a copy is one started by RecompLauncher with `RECOMPLAUNCHER=1` and an absolute
 `RECOMPLAUNCHER_DATA`. A window start with both, whose data folder comes from `RECOMPLAUNCHER_DATA` (not from
-`--data`), and every `--prepare` run with both that gets past the folder check and the lock (runs that end with 5,
-7 or 64 record nothing), record `"managed": true` in the data folder (`config/prepare-state.json`, and
+`--data`), and every `--prepare` run with both that gets past the folder check and the lock (runs that end at the
+folder check (5), at the lock (7) or with 64 record nothing), record `"managed": true` in the data folder (`config/prepare-state.json`, and
 `prepared.json` after a setup), so the same copy started later from a shortcut or a double click is managed too.
 It is true once recorded and never cleared. Its About > Launcher updates card says "Updates come from
 RecompLauncher: update this copy there. This launcher does not check for, download or install updates itself." and
@@ -810,9 +811,12 @@ installed by Setup is never managed (its uninstaller, `unins000.exe` and `unins0
 whatever the variables or the data folder say, and an installer copy that RecompLauncher only starts
 (`RECOMPLAUNCHER=1` without `RECOMPLAUNCHER_DATA`) keeps its own updates too, since RecompLauncher cannot update
 it. To leave RecompLauncher and get updates from this launcher again, install the game from Releases. Your saves
-and settings stay in the managed copy's data folder P: start the Setup copy with `forza-launcher.exe --data <P>` to
-keep them, and it gets its updates again, since a copy installed by Setup is never managed. (Setup started without
-`--data`, or a fresh release unpacked by hand into another folder, uses other folders and starts without them.) Every other copy updates as described
+and settings stay in the managed copy's data folder P: start the Setup copy with `forza-launcher.exe --data <P>`
+every time, for example from a shortcut whose target ends with `--data <P>`, and it gets its updates again, since a
+copy installed by Setup is never managed. `--data` holds for that start only: Setup's "Start the launcher" box at
+the end of an install or of an update, and Setup's own Start menu and desktop shortcuts, start it without `--data`,
+in the usual folders, and that copy then looks empty, with no saves and the game not set up. Nothing in P is touched: start it again with
+`--data <P>`. (A fresh release unpacked by hand into another folder also uses other folders.) Every other copy updates as described
 here (`launcher/test_managed_updates.py`).
 
 Downloads go to `updates/<tag>/` under the launcher's configuration directory. The updater

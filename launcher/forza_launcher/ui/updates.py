@@ -101,7 +101,7 @@ class UpdateCard(QWidget):
             row.addWidget(button)
         row.addStretch()
         lay.addLayout(row)
-        # RecompLauncher manages this copy (updater.managed): it installs the new versions, so this card says so
+        # RecompLauncher manages this copy (updater.managed): updates come from RecompLauncher, so this card says so
         # and offers nothing to check, download or install. Every other copy: the card as it always was.
         updater.record_managed()        # a start by RecompLauncher: kept in its data folder for later starts
         self.managed = updater.managed()
