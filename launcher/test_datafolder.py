@@ -238,6 +238,12 @@ PROFILE = Path("B13EBABEBABEBABE") / "4D5309C9" / "00000001"
 DLC = Path("0000000000000000") / "4D5309C9"
 
 
+def plain(path) -> str:
+    """`path` without the Windows extended-length prefix (\\\\?\\) the game copy uses (paths.long_path)."""
+    s = str(path)
+    return s[4:] if s.startswith("\\\\?\\") else s
+
+
 def fake_check(folder):
     """installer.check_game_folder without real XEX files: the three files must be there."""
     missing = [n for n in REQUIRED if not (Path(folder) / n).is_file()]
@@ -1245,7 +1251,7 @@ class GameResume(CarryFixture):
         real, calls = df.shutil.copy2, []
 
         def copy2(src, dst, *a, **k):
-            if str(src).startswith(str(self.std_data / "game")):
+            if plain(src).startswith(str(self.std_data / "game")):
                 calls.append(os.path.basename(str(src)))
             if str(src).endswith("big.bin"):
                 raise PermissionError(13, "Access is denied", str(src))
@@ -1326,7 +1332,7 @@ class GameResume(CarryFixture):
             r = self.carry()
         link.assert_not_called()
         game = str(self.std_data / "game")
-        self.assertEqual([c for c in copy2.call_args_list if str(c.args[0]).startswith(game)], [])
+        self.assertEqual([c for c in copy2.call_args_list if plain(c.args[0]).startswith(game)], [])
         self.assertIn("extracted game files", " ".join(r.problems))
         self.assertFalse(os.path.lexists(self.p / "game.carrying"))
         self.assertTrue(df.game_pending(self.p))
