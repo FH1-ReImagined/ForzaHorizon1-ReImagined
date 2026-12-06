@@ -302,8 +302,8 @@ def shown_path(path) -> str:
 
 def unbuildable_message(path, chars) -> str:
     """What to tell the player about a data folder whose path the build tools cannot read on this PC."""
-    return (f"{UNBUILDABLE_START}{shown_path(path)}: its path has characters that the build tools cannot read on this PC: "
-            f"{chars}. " + _choose_other(path, windows=True, plain=True))
+    return (f"{UNBUILDABLE_START}{shown_path(path)}: its path has characters that the build tools cannot read on "
+            f"this PC: {chars}. " + _choose_other(path, windows=True, plain=True))
 
 
 GAME_FILES_WAY_OUT = ("In Setup > Game files, choose your Games on Demand package or disc and press Extract game "
@@ -314,8 +314,8 @@ GAME_FILES_WAY_OUT = ("In Setup > Game files, choose your Games on Demand packag
 def game_files_unbuildable_message(folder, chars) -> str:
     """The same for game files kept in a folder of their own, outside the data folder: neither the build (with or
     without Title Update 4) nor the game can use them (Build and Play say the same)."""
-    return (f"The game files in {shown_path(folder)} cannot be used: their path has characters that the build tools and the "
-            f"game cannot read on this PC: {chars}. {GAME_FILES_WAY_OUT}")
+    return (f"The game files in {shown_path(folder)} cannot be used: their path has characters that the build "
+            f"tools and the game cannot read on this PC: {chars}. {GAME_FILES_WAY_OUT}")
 
 
 def play_blocker(cfg) -> str:
