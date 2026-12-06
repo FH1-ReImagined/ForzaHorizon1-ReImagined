@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import __version__, paths, pins, tuning_status
-from . import build_env, cleanenv, datafolder, fetch, specs
+from . import build_env, cleanenv, datafolder, fetch, specs, vcruntime
 from .fetch import Cancelled
 
 IS_WIN = sys.platform == "win32"
@@ -47,6 +47,15 @@ class FolderBlocked(BuildError):
 
 class BuildBusy(BuildError):
     """Another build holds the lock of this data folder (the window, `--build`, or a second launcher)."""
+
+
+class RuntimeMissing(BuildError):
+    """Windows: the Microsoft Visual C++ runtime is certainly missing and there is no Visual Studio runtime to use
+    (vcruntime.py, raised before any download)."""
+
+    def __init__(self, found=None):
+        self.found = found or None
+        super().__init__(vcruntime.message(self.found, "build"))
 
 
 class Reporter:
@@ -1302,6 +1311,15 @@ def _run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
     if not ok:
         raise BuildError(why)
     rep.log(why)
+    # Windows certainly without the Microsoft C++ runtime (a copy Setup did not install): stop now, before any
+    # download, unless the player's Visual Studio has one for the build's own programs. A runtime that only looks
+    # too old is logged and the build goes on; installed (or Wine): nothing happens (vcruntime.py).
+    crt = None
+    if IS_WIN:
+        try:
+            crt = vcruntime.before_build(rep.log)
+        except vcruntime.Missing as e:
+            raise RuntimeMissing(e.found) from None
     cid = current_build_id(root, opts.title_update)
     state = read_state(root)
     if opts.clean:
@@ -1329,6 +1347,8 @@ def _run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
         if dropped:
             rep.log("PATH: left out MSYS2/Cygwin folders: " + "; ".join(dropped))
         cmake_extra += ["-DCMAKE_TOOLCHAIN_FILE=" + sync_toolchain_file(root).as_posix()]
+        if crt is not None:     # absent: rexglue.exe (code generation) finds Visual Studio's runtime on PATH
+            env["PATH"] = os.pathsep.join([str(crt), env["PATH"]])
     else:
         cmake_extra += ["-DCMAKE_CXX_COMPILER=" + tools.cxx]
     rexglue = sdk / "bin" / ("rexglue" + EXE)
@@ -1417,6 +1437,11 @@ def _run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
     # update's media.zip. A base build has none.
     native_tuning = stage_runtime_update(opts, rep, tu)
     native_menu = stage_native_menu_update(opts, rep, tu)
+    if IS_WIN:     # places the runtime next to forza.exe only when it is missing; never fails a finished build
+        kind, found = vcruntime.ensure(rt, rep.log, source=crt)
+        # Not OK: in the log, unless it is the doubtful runtime already logged at the start of the build.
+        if kind != vcruntime.OK and (kind == vcruntime.ABSENT or crt is not None or isinstance(found, Path)):
+            rep.log("Warning: " + vcruntime.message(found, "build"))
     wall = time.time() - t0
     peak = monitor.get("peak", 0)
     write_state(root, {"started": t0, "id": cid, "complete": True,
