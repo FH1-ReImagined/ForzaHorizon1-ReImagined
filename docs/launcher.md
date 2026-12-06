@@ -456,7 +456,8 @@ are only read; extracted games come over as hard links or copies); download anyt
 The kept Title Update 4 it replaces or drops with `--base` is its own copy in `P/title-update`. What it removes in
 P (an old `P/game`, a leftover) is only unlinked: a link or junction is never followed, and a hard link to the
 player's file is removed without clearing that file's read-only flag (Windows: a delete that ignores the flag;
-before Windows 10 1809, which does not have it, the flag of such a file is cleared as the window's own removals do).
+before Windows 10 1809, which does not have it, such a file is left in place rather than made writable). Game files
+with the read-only attribute are copied, never linked, as in the carry-over above.
 
 Keep your game copy and DLC files. Removing the game in RecompLauncher deletes the copies kept here.
 

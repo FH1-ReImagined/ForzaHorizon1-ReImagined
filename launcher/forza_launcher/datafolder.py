@@ -1503,13 +1503,13 @@ def _carry_game(root, settings, home, source, usable, result, log, progress, che
             tries += 1
             what = f"{e.filename}: {e.strerror}" if e.filename and e.strerror else str(e)
             if tries < GAME_TRIES:
-                result.problems.append(f"the game files of {g}: {what}. The files already copied are kept, and "
-                                       f"the rest is tried again at the next start; or extract the game in "
-                                       f"{EXTRACT_UI}")
+                result.problems.append(f"the game files could not be carried from {g}: {what}. The files already "
+                                       f"copied are kept, and the rest is tried again at the next start; or "
+                                       f"extract the game in {EXTRACT_UI}")
             else:
                 remove_own(paths.long_path(root / "game.carrying"))
-                result.problems.append(f"the game files of {g}: {what}. This was tried at {tries} starts and is "
-                                       f"not tried again: extract the game in {EXTRACT_UI}")
+                result.problems.append(f"the game files could not be carried from {g}: {what}. This was tried at "
+                                       f"{tries} starts and is not tried again: extract the game in {EXTRACT_UI}")
             log(result.problems[-1])
             return tries < GAME_TRIES, tries
     result.problems += refused
