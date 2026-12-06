@@ -9,10 +9,12 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import sys
 from pathlib import Path
 
 from . import paths
+from .own_files import _is_link, remove_own
 
 GB = 1 << 30
 IS_WINDOWS = sys.platform == "win32"
@@ -569,20 +571,46 @@ def _links_in(folder, names) -> set:
     return {n for n in names if _is_link(os.path.join(folder, n))}
 
 
-def carry_dlc(old: Path, new: Path, log=None, skip=(), follow_links=True) -> int:
+def _dlc_packages_strict(root) -> set:
+    """dlc_packages for a source that must be read whole: a DLC folder that is missing has none, but one that
+    exists and cannot be listed (access denied), or a package that cannot be looked at, raises OSError."""
+    d = Path(root) / DLC_DIR / "00000002"
+    try:
+        names = os.listdir(d)
+    except OSError as e:
+        if _missing(e):
+            return set()
+        raise
+    out = set()
+    for n in names:
+        if n.endswith(".part"):
+            continue
+        try:
+            if stat.S_ISDIR(os.stat(d / n).st_mode):
+                out.add(n)
+        except OSError as e:
+            if not _missing(e):          # (a link to nothing: not a package)
+                raise
+    return out
+
+
+def carry_dlc(old: Path, new: Path, log=None, skip=(), follow_links=True, errors=None) -> int:
     """Copies the DLC packages (and their headers) of the user data root `old` that `new` does not have,
     except the ones moved out of `new`'s installed DLC (dlc_moved_out: they would hang the game again)
     and those named in `skip` (upper case). Never overwrites or deletes; a package is copied into a .part
     folder and renamed into place, so a copy that fails half way leaves nothing the game would mount.
     follow_links=False (the portable carry-over) leaves out packages that are links and the links inside
-    packages. Returns the number of packages copied."""
+    packages. With `errors` (a list; the portable carry-over), a DLC folder that cannot be read raises OSError
+    instead of counting as empty, a package or header that could not be copied is added to `errors`, and a .part
+    folder an earlier copy left is removed even with read-only files in it. Returns the number of packages copied."""
     old, new = Path(old), Path(new)
     if _samepath(old, new):
         return 0
     have = dlc_packages(new)
     moved = dlc_moved_out(new) | set(skip)
-    todo = sorted(n for n in dlc_packages(old) - have if n.upper() not in moved)
-    left = sorted(n for n in dlc_packages(old) - have if n.upper() in moved)
+    found = _dlc_packages_strict(old) if errors is not None else dlc_packages(old)
+    todo = sorted(n for n in found - have if n.upper() not in moved)
+    left = sorted(n for n in found - have if n.upper() in moved)
     if left and log:
         log(f"left out the DLC package(s) {', '.join(left)} of {old}: they were moved out of the installed "
             f"DLC ({DLC_MOVED_OUT})")
@@ -595,14 +623,19 @@ def carry_dlc(old: Path, new: Path, log=None, skip=(), follow_links=True) -> int
             if log:
                 log(f"left out the DLC package {src}: it is a link")
             continue
+        clear = _clear_own if errors is not None else (lambda p: shutil.rmtree(p, ignore_errors=True))
         try:
-            shutil.rmtree(part, ignore_errors=True)
+            clear(part)
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(src, part, **({} if follow_links else {"ignore": _links_in}))
             os.rename(part, dst)
             n += 1
         except OSError as e:
-            shutil.rmtree(part, ignore_errors=True)
+            if errors is not None:
+                remove_own(part)
+                errors.append(f"the DLC package {name}: {e}")
+            else:
+                shutil.rmtree(part, ignore_errors=True)
             if log:
                 log(f"could not copy the DLC package {src}: {e}")
             continue
@@ -610,10 +643,13 @@ def carry_dlc(old: Path, new: Path, log=None, skip=(), follow_links=True) -> int
     for name in dlc_packages(new):
         s, d = hsrc / (name + ".header"), hdst / (name + ".header")
         try:
-            if s.is_file() and not d.exists():
+            there = s.is_file() if errors is None else (os.path.isfile(s) or _present(s))   # denied: said
+            if there and not d.exists():
                 d.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(s, d)
         except OSError as e:
+            if errors is not None:
+                errors.append(f"the DLC header {s.name}: {e}")
             if log:
                 log(f"could not copy the DLC header {s}: {e}")
     if n and log:
@@ -665,9 +701,12 @@ def copy_user_data(old: Path, new: Path, with_user=True, with_game=False, progre
 # folder). Copies only: nothing of the player's is moved, changed or deleted, nothing already in P is
 # replaced, and links and junctions are never followed. Safe to interrupt: the saves, each Xenia save copy,
 # each DLC package, the title update and the game are copied under a temporary name and renamed into place,
-# and a run that did not finish starts again at the next start and skips what is already there. One run
-# at a time per P (carry_lock). When the saves could not be copied, the state says so (carry_failure) and
-# Play asks first, so the game never starts a new career in P over saves that were not brought.
+# and a run that did not finish starts again at the next start and skips what is already there (in the
+# game's folder a file under its own name is always whole). Our temporary folders are removed even when they
+# hold read-only files or hard links to the player's files, which keep their attributes (own_files). One run
+# at a time per P (carry_lock). When the saves could not be copied, or are there but cannot be read, the state
+# says so (carry_failure) and Play asks first, so the game never starts a new career in P over saves that
+# were not brought. Only a source that does not exist counts as "nothing there".
 
 PROFILE_DIR = "B13EBABEBABEBABE"                       # game.LOCAL_PROFILE: the runtime's own profile
 PROFILE_FILE = os.path.join(PROFILE_DIR, "4D5309C9", "00000001", "ForzaProfile", "ForzaProfile")
@@ -721,6 +760,27 @@ def _setting(d: dict, section, key) -> str:
     return v.strip() if isinstance(v, str) else ""
 
 
+def _standard_settings_checked() -> dict:
+    """standard_settings for the carry-over: a launcher.json that is missing or not valid is {} as there, but one
+    that is there and cannot be read (access denied) raises OSError. It names the folder of the saves, and a
+    guess could bring the wrong ones, which the saves of the right folder could then never replace."""
+    import json
+    path = paths.standard_config_dir() / "launcher.json"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as e:
+        if _missing(e):
+            return {}
+        raise
+    except ValueError:
+        return {}
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def standard_data_folder(settings: dict) -> Path:
     """The data folder the launcher of the usual folders uses: Advanced > Game data folder (a folder the
     player chose or moved to), else the usual one (as Config.data_home)."""
@@ -748,27 +808,78 @@ def carry_sources(settings: dict, root=None) -> list:
     return out
 
 
+def _missing(e: OSError) -> bool:
+    """The error says the path does not exist (not that it cannot be read)."""
+    return isinstance(e, (FileNotFoundError, NotADirectoryError))
+
+
+def _present(p) -> bool:
+    """`p` exists (a link counts). False only when it truly does not: any other error (access denied) is
+    raised, so that a source that cannot be read is never taken for one that is not there."""
+    try:
+        os.lstat(p)
+        return True
+    except OSError as e:
+        if _missing(e):
+            return False
+        raise
+
+
+def _dir_or_unreadable(p) -> bool:
+    """`p` is a folder, or something is there that cannot be looked at (the copy then says why)."""
+    try:
+        return stat.S_ISDIR(os.stat(p).st_mode)
+    except OSError as e:
+        return not _missing(e)
+
+
 def xenia_folders(folder) -> list:
     """The Xenia save copies the game plays on in `folder` (<folder>/xenia-<XUID>, game.prepare_xenia), not
-    links, each holding a profile."""
+    links, each holding a profile (or one that cannot be read)."""
     try:
         names = sorted(os.listdir(folder))
     except OSError:
         return []
     return [Path(folder) / n for n in names if XENIA_RE.fullmatch(n) and not _is_link(Path(folder) / n)
-            and (Path(folder) / n / PROFILE_DIR).is_dir()]
+            and _dir_or_unreadable(Path(folder) / n / PROFILE_DIR)]
+
+
+def _save_probe(folder) -> tuple:
+    """(when the newest save of `folder` was written, or None; '' or why a save there cannot be read). A folder
+    that exists but cannot be listed, or a save that is there but cannot be looked at (access denied), is not
+    a folder without saves: it is said, so the carry-over never takes it for one (#1026)."""
+    folder = Path(folder)
+    times, problems = [], []
+
+    def look(f):
+        try:
+            times.append(os.stat(f / PROFILE_FILE).st_mtime)
+        except OSError as e:
+            if not _missing(e):
+                problems.append(f"{f / PROFILE_DIR} cannot be read ({e.strerror or e})")
+    look(folder)
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError as e:
+        names = []
+        if not _missing(e):
+            problems.append(f"{folder} cannot be read ({e.strerror or e})")
+    for n in names:
+        x = folder / n
+        if XENIA_RE.fullmatch(n) and not _is_link(x) and _dir_or_unreadable(x / PROFILE_DIR):
+            look(x)
+    return (max(times) if times else None), (problems[0] if problems else "")
 
 
 def save_time(folder) -> float | None:
     """When the newest save of `folder` was written (its own profile's ForzaProfile and those of its Xenia
-    save copies), or None when it has none."""
-    times = []
-    for f in [Path(folder)] + xenia_folders(folder):
-        try:
-            times.append((f / PROFILE_FILE).stat().st_mtime)
-        except OSError:
-            pass
-    return max(times) if times else None
+    save copies), or None when it has none (or none that can be read: save_problem)."""
+    return _save_probe(folder)[0]
+
+
+def save_problem(folder) -> str:
+    """'' or why the saves of `folder` cannot be read (it exists, or a save in it does, but access is denied)."""
+    return _save_probe(folder)[1]
 
 
 def newest_profile(folders) -> Path | None:
@@ -785,19 +896,24 @@ def play_folder(settings: dict) -> Path | None:
     """The folder whose saves Play uses today with the usual launcher.json (saves.profile_for): its data
     folder when that has saves, else on Windows the game's own Documents\\forza when that has a profile."""
     home = standard_data_folder(settings)
-    if save_time(home) is not None:
+    when, problem = _save_probe(home)
+    if when is not None or problem:      # saves it cannot read are still the ones Play uses
         return home
-    if IS_WINDOWS and (game_default_data_home() / PROFILE_DIR / "4D5309C9" / "00000001").is_dir():
+    if IS_WINDOWS and _dir_or_unreadable(game_default_data_home() / PROFILE_DIR / "4D5309C9" / "00000001"):
         return game_default_data_home()
     return None
 
 
 def choose_source(settings: dict, folders) -> Path | None:
     """Where the saves are copied from: the folder Play uses today (play_folder), when it is one of
-    `folders`; else the one of `folders` with the newest save."""
+    `folders`; else, when one of `folders` has saves that cannot be read, that one (which is newer cannot be
+    known: the copy fails and says why, rather than bringing older saves); else the one with the newest save."""
     today = play_folder(settings)
     if today is not None and any(_samepath(today, f) for f in folders):
         return today
+    for f in folders:
+        if save_problem(f):
+            return Path(f)
     return newest_profile(folders)
 
 
@@ -812,7 +928,15 @@ def carry_state(root: Path) -> str:
 
 
 def carry_due(root: Path) -> bool:
-    return carry_state(root) != "done"
+    """The carry-over runs at this start: it never finished, or the game files are still to be carried (they did
+    not fit, or could not be read) and P has no game folder yet."""
+    return carry_state(root) != "done" or game_pending(root)
+
+
+def game_pending(root: Path) -> bool:
+    """The extracted game was not carried (no room on P's drive, or it could not be read) and is tried again at
+    a later start, until P has a game folder (carried, or extracted there by Setup)."""
+    return bool(_carry_mark(root).get("game_pending")) and not os.path.lexists(Path(root) / "game")
 
 
 def carry_failure(root: Path) -> str:
@@ -878,16 +1002,16 @@ def carry_lock(root: Path, log=None):
         f.close()
 
 
-def _is_link(p) -> bool:
-    isjunction = getattr(os.path, "isjunction", None)   # Python 3.12
-    return os.path.islink(p) or bool(isjunction and isjunction(p))
-
-
-def _copy_new_files(src: Path, dst: Path, log=None) -> int:
+def _copy_new_files(src: Path, dst: Path, log=None, errors=None) -> int:
     """Every regular file of `src` that `dst` does not have yet (never replaced); links are not followed.
-    Best effort. Returns the number copied."""
+    Best effort: a folder that cannot be listed (not one that is missing) is added to `errors`. Returns the
+    number copied."""
     n = 0
-    for dirpath, dirs, files in os.walk(src):
+
+    def unlisted(e):
+        if errors is not None and not _missing(e):
+            errors.append(e)
+    for dirpath, dirs, files in os.walk(src, onerror=unlisted):
         dirs[:] = [d for d in dirs if not _is_link(os.path.join(dirpath, d))]
         for f in files:
             s = os.path.join(dirpath, f)
@@ -901,7 +1025,17 @@ def _copy_new_files(src: Path, dst: Path, log=None) -> int:
             except OSError as e:
                 if log:
                     log(f"could not copy {s}: {e}")
+                if errors is not None:
+                    errors.append(e)
     return n
+
+
+def _clear_own(path):
+    """Removes our own leftover `path` (a copy cut short), read-only files and hard links to the player's files
+    included (own_files.remove_own: the player's files keep their attributes). Raises OSError when something
+    of it stays, so that a copy never goes on over a leftover."""
+    if not remove_own(paths.long_path(path)):
+        raise OSError(errno.EACCES, "left by an earlier copy, it could not be removed", str(path))
 
 
 def _raise(e: OSError):
@@ -915,7 +1049,7 @@ def _copy_tree_into_place(src: Path, dst: Path, skip_top=()) -> int:
     regular file is there; links are not followed, nor the folders of `src` named in `skip_top`. Raises
     OSError, leaving no part of `dst`. Returns files. Callers hold carry_lock: dst.carrying is theirs."""
     tmp = dst.with_name(dst.name + ".carrying")
-    shutil.rmtree(tmp, ignore_errors=True)        # ours alone: a copy cut short
+    _clear_own(tmp)                               # ours alone: a copy cut short (read-only files too)
     n = 0
     try:
         for dirpath, dirs, files in os.walk(src, onerror=_raise):   # a folder it cannot list: not all there
@@ -932,7 +1066,7 @@ def _copy_tree_into_place(src: Path, dst: Path, skip_top=()) -> int:
         tmp.mkdir(parents=True, exist_ok=True)
         os.rename(tmp, dst)
     except OSError:
-        shutil.rmtree(tmp, ignore_errors=True)
+        remove_own(paths.long_path(tmp))
         raise
     return n
 
@@ -958,31 +1092,80 @@ def _game_files(src: Path) -> tuple:
     return out, links
 
 
+GAME_SCHEME = ".forza-carry-2"   # in dst.carrying: made by a version whose files there are always whole (#1026)
+PART_SUFFIX = ".forza-part"       # a file being copied into dst.carrying: renamed to its name once whole
+
+
+class NoRoom(OSError):
+    """The game files do not fit on the drive of the data folder (copies, as hard links cannot be made there)."""
+
+    def __init__(self, need: int, free: int, where):
+        super().__init__(errno.ENOSPC, f"they need about {need / GB:.1f} GB of free space on the drive of {where}, "
+                                       f"which has {free / GB:.1f} GB free")
+        self.need, self.free = need, free
+
+
+def _same_file(s, d) -> bool:
+    """`d` (ours, in dst.carrying, so whole) holds what the source file `s` holds now: a hard link to it, or a
+    copy (copy2 keeps the modification time) of the same size and time. Else `s` changed since."""
+    try:
+        a, b = os.stat(s), os.stat(d)
+    except OSError:
+        return False
+    if os.path.samestat(a, b):
+        return True
+    return a.st_size == b.st_size and abs(a.st_mtime - b.st_mtime) < 2.0   # FAT keeps times to 2 s
+
+
+def _clear_parts(tmp: Path):
+    """Removes the files of `tmp` whose copy was cut short (named <name>.forza-part); links are not followed."""
+    for dirpath, dirs, files in os.walk(tmp, onerror=_raise):
+        dirs[:] = [d for d in dirs if not _is_link(os.path.join(dirpath, d))]
+        for f in files:
+            if f.endswith(PART_SUFFIX):
+                _clear_own(os.path.join(dirpath, f))
+
+
 def mirror_game(src: Path, dst: Path, log=None, check=None, free=None) -> bool:
     """Makes `dst` (which must not exist) an extracted game folder holding the regular files of `src`: hard
-    links where the disk allows (no space used on the same drive), else copies when there is room. Built in
-    dst.carrying (a run cut short by a kill is resumed: files there with the same size are kept; an error
-    partway, such as a full disk, removes it and raises), checked with
-    `check` (installer.check_game_folder) and renamed into place. The source is only read. Returns True when
-    `dst` was made."""
+    links where the disk allows (no space used on the same drive), else copies when there is room (NoRoom, an
+    OSError, when they do not fit). Built in dst.carrying, where a file under its own name is always whole: a
+    copy is written as <name>.forza-part and renamed when it and its times are done. A run cut short by a kill
+    is resumed: the cut copies are removed, and a file is kept only while it is still a hard link to the source
+    file or a copy of the same size and time. A dst.carrying of an earlier version (no GAME_SCHEME file in it,
+    whose copies were kept by their size alone) is made again from nothing. An error partway, such as a full
+    disk, removes dst.carrying and raises. Then checked with `check` (installer.check_game_folder) and renamed
+    into place. The source is only read, and the player's files keep their attributes when ours are removed
+    (own_files). Returns True when `dst` was made."""
     src, dst = Path(src), Path(dst)
+    log = log or (lambda text: None)
     tmp = dst.with_name(dst.name + ".carrying")
     files, links = _game_files(src)
-    if links and log:
+    if links:
         log(f"the game folder {src} holds {links} link(s) or special file(s); they are not carried")
     if not files:
         return False
+    marker = tmp / GAME_SCHEME
+    if os.path.lexists(tmp) and (_is_link(tmp) or _is_link(marker) or not os.path.isfile(marker)):
+        log(f"{tmp} was left by an earlier version, which kept a file there by its size alone: it is made again")
+        _clear_own(tmp)
     linked = None             # None: not known yet; True: hard links; False: copies
-    total = sum(os.path.getsize(s) for s, _ in files)
     try:
+        if os.path.lexists(tmp):
+            _clear_parts(tmp)
+        else:
+            tmp.mkdir(parents=True)
+            marker.write_bytes(b"")
+        todo = []
         for s, rel in files:
-            d = paths.long_path(tmp / rel)
-            s = paths.long_path(s)
-            if d.is_file() and d.stat().st_size == os.path.getsize(s):
-                continue
-            d.parent.mkdir(parents=True, exist_ok=True)
+            s, d = paths.long_path(s), paths.long_path(tmp / rel)
             if os.path.lexists(d):
-                d.unlink()               # a file of ours (tmp), cut short: the source is never touched
+                if _same_file(s, d):
+                    continue
+                _clear_own(d)            # ours: the source file changed since (the source is never touched)
+            todo.append((s, d))
+        for s, d in todo:
+            d.parent.mkdir(parents=True, exist_ok=True)
             if linked is not False:
                 try:
                     os.link(s, d)
@@ -990,28 +1173,31 @@ def mirror_game(src: Path, dst: Path, log=None, check=None, free=None) -> bool:
                     continue
                 except OSError:
                     if linked is None:   # another drive (or no hard links there): copies, when they fit
+                        need = sum(os.path.getsize(x) for x, _ in todo) + GB
                         have = (free or (lambda p: shutil.disk_usage(p).free))(_existing(tmp))
-                        if have < total + GB:
-                            if log:
-                                log(f"the game files of {src} were not copied: {total / GB:.1f} GB are needed, "
-                                    f"{have / GB:.1f} GB are free")
-                            shutil.rmtree(tmp, ignore_errors=True)
-                            return False
+                        if have < need:
+                            raise NoRoom(need, have, dst.parent)
                     linked = False
-            shutil.copy2(s, d)
+            part = d.with_name(d.name + PART_SUFFIX)
+            shutil.copy2(s, part)
+            os.replace(part, d)
+        os.remove(marker)                # cut short from here on: made again, never trusted
+    except NoRoom as e:
+        log(f"the game files of {src} were not copied: {e.need / GB:.1f} GB are needed, {e.free / GB:.1f} GB "
+            "are free")
+        remove_own(paths.long_path(tmp))
+        raise
     except OSError:
-        shutil.rmtree(tmp, ignore_errors=True)   # ours alone (no space, a read error): no half copy left in P
+        remove_own(paths.long_path(tmp))   # ours alone (no space, a read error): no half copy left in P
         raise
     if check is not None:
         ok, msg = check(tmp)
         if not ok:
-            if log:
-                log(f"the game files carried from {src} did not pass the check ({msg}); not used")
-            shutil.rmtree(tmp, ignore_errors=True)
+            log(f"the game files carried from {src} did not pass the check ({msg}); not used")
+            remove_own(paths.long_path(tmp))
             return False
     os.rename(tmp, dst)
-    if log:
-        log(f"carried the game files of {src} to {dst}" + {True: " (hard links)", False: " (copies)"}.get(linked, ""))
+    log(f"carried the game files of {src} to {dst}" + {True: " (hard links)", False: " (copies)"}.get(linked, ""))
     return True
 
 
@@ -1036,7 +1222,9 @@ def carry_to_portable(root: Path, settings: dict | None = None, log=None, progre
     another launcher runs it). `settings`: the usual launcher.json (standard_settings()). `check_game`:
     installer.check_game_folder. Returns a CarryResult, or None when it was done before (or `root` already
     had saves of its own when it first ran). It is marked done unless the saves or a Xenia save copy could
-    not be copied: then carry_failure says why, and it runs again at the next start (or on Retry)."""
+    not be copied, or were there but could not be read: then carry_failure says why, and it runs again at the
+    next start (or on Retry). Game files that did not fit or could not be read are tried again alone at a later
+    start (game_pending)."""
     root = Path(root)
     log = log or (lambda text: None)
     with carry_lock(root, log):
@@ -1046,13 +1234,24 @@ def carry_to_portable(root: Path, settings: dict | None = None, log=None, progre
 def _carry(root, settings, log, progress, check_game):
     state = carry_state(root)
     if state == "done":
-        return None
+        return _carry_game_again(root, settings, log, progress, check_game) if game_pending(root) else None
     mark = root / "config" / CARRY_MARK
     if not state and ((root / PROFILE_DIR).exists() or xenia_folders(root)):
         _write_json(mark, {"state": "done", "source": "", "note": "the folder already had its own saves"})
         return None
     before = _carry_mark(root)
-    settings = standard_settings() if settings is None else settings
+    if settings is None:
+        try:
+            settings = _standard_settings_checked()
+        except OSError as e:     # which folder holds the saves is not known: nothing is copied, Play asks
+            result = CarryResult(None)
+            result.failed = (f"the launcher's settings ({paths.standard_config_dir() / 'launcher.json'}) could not "
+                             f"be read, so it is not known which folder holds your saves: {e}")
+            result.problems.append(result.failed)
+            log(result.failed)
+            _write_json(mark, {**before, "state": "started", "profile": "failed", "reason": result.failed,
+                               "problems": result.problems})
+            return result
     folders = carry_sources(settings, root)
     home = standard_data_folder(settings)
     usable = lambda p: p is not None and not _contains(p, root)   # noqa: E731
@@ -1067,8 +1266,14 @@ def _carry(root, settings, log, progress, check_game):
     done_trees = list(before.get("saves_copied") or [])   # the save folders this carry-over put there
     if source is not None:
         progress("Bringing your saves")
-        trees = ([(source / PROFILE_DIR, root / PROFILE_DIR, ())] if (source / PROFILE_DIR).is_dir() else []) + \
-                [(x, root / x.name, ("0000000000000000",)) for x in xenia_folders(source)]   # (DLC: re-linked at Play)
+        unreadable = save_problem(source)
+        if unreadable:           # there, but not readable: never taken for "no saves" (#1026)
+            result.failed = f"your saves could not be read: {unreadable}"
+            result.problems.append(result.failed)
+            log(result.failed)
+        trees = [] if unreadable else (
+            ([(source / PROFILE_DIR, root / PROFILE_DIR, ())] if _dir_or_unreadable(source / PROFILE_DIR) else []) +
+            [(x, root / x.name, ("0000000000000000",)) for x in xenia_folders(source)])   # (DLC: re-linked at Play)
         for src, dst, skip in trees:
             if os.path.lexists(dst):
                 if before.get("profile") == "failed" and dst.name not in done_trees:
@@ -1085,14 +1290,24 @@ def _carry(root, settings, log, progress, check_game):
                 result.failed = result.failed or f"the saves could not be copied from {src}: {e}"
                 result.problems.append(f"the saves could not be copied from {src}: {e}")
                 log(result.problems[-1])
-        if _copy_new_files(source / SAVE_BACKUPS, root / SAVE_BACKUPS, log):
+        unlisted = []
+        if _copy_new_files(source / SAVE_BACKUPS, root / SAVE_BACKUPS, log, unlisted):
             result.copied.append("save backups")
+        if unlisted:
+            result.problems.append(f"some save backups could not be copied from {source / SAVE_BACKUPS}: {unlisted[0]}")
+            log(result.problems[-1])
 
     # the settings, without the keys that name the old folders, and the kept Title Update 4
     progress("Bringing your settings")
     tu = _setting(settings, None, "tu_package")
     kept = ""
-    if tu and Path(tu).exists():
+    try:
+        tu_there = bool(tu) and _present(tu)
+    except OSError as e:         # there, but it cannot be looked at: said, not taken for a missing file
+        tu_there = False
+        result.problems.append(f"Title Update 4 could not be read at {tu}: {e}")
+        log(result.problems[-1])
+    if tu_there:
         dst = root / TITLE_UPDATE_DIR / Path(tu).name
         try:
             if not os.path.lexists(dst):
@@ -1101,6 +1316,7 @@ def _carry(root, settings, log, progress, check_game):
                     _copy_tree_into_place(Path(tu), dst)
                 else:
                     part = dst.with_name(dst.name + ".carrying")
+                    _clear_own(part)             # a copy cut short, read-only like its source
                     shutil.copy2(tu, part)
                     os.replace(part, dst)
                 result.copied.append("Title Update 4")
@@ -1129,7 +1345,7 @@ def _carry(root, settings, log, progress, check_game):
             log(result.problems[-1])
     from . import ingame       # in-game graphics changes the usual launcher had not read yet
     pending = home / ingame.FILENAME
-    if usable(home) and pending.is_file() and not os.path.lexists(root / ingame.FILENAME):
+    if usable(home) and os.path.isfile(pending) and not os.path.lexists(root / ingame.FILENAME):
         try:
             shutil.copy2(pending, root / ingame.FILENAME)
         except OSError as e:
@@ -1140,40 +1356,83 @@ def _carry(root, settings, log, progress, check_game):
     skip = {n.upper() for n in dlc_moved_out(home)}
     dlc = 0
     for f in dict.fromkeys(p for p in (home, source) if usable(p)):
+        errors = []
         try:
-            dlc += carry_dlc(f, root, log, skip=skip, follow_links=False)
+            dlc += carry_dlc(f, root, log, skip=skip, follow_links=False, errors=errors)
         except OSError as e:
-            result.problems.append(f"the DLC could not be copied from {f}: {e}")
+            errors.append(str(e))
+        if errors:
+            result.problems.append(f"the DLC could not be copied from {f}: {'; '.join(errors[:3])}"
+                                   + (f" (and {len(errors) - 3} more)" if len(errors) > 3 else ""))
             log(result.problems[-1])
     if dlc:
         result.copied.append("DLC")
 
-    # the extracted game: hard links where the disk allows
-    if not os.path.lexists(root / "game"):
-        progress("Bringing the extracted game files")
-        game_root = _setting(settings, None, "game_root")
-        for g in dict.fromkeys(p for p in (Path(game_root) if game_root else (home / "game" if usable(home) else None),
-                                           (source / "game") if source else None) if p is not None):
-            if _contains(g, root) or _contains(root, g):
-                continue
-            try:
-                if not (Path(g) / "default.xex").is_file():
-                    continue
-                if check_game is not None and not check_game(g)[0]:
-                    log(f"the game folder {g} did not pass the check: not carried")
-                    continue
-                if mirror_game(g, root / "game", log, check_game):
-                    result.copied.append("game files")
-                    break
-            except OSError as e:
-                result.problems.append(f"the game files could not be carried from {g}: {e}")
-                log(result.problems[-1])
-                break
+    game_later = _carry_game(root, settings, home, source, usable, result, log, progress, check_game)
 
     done = {"source": str(source or ""), "copied": result.copied, "problems": result.problems,
-            "saves_copied": done_trees}
+            "saves_copied": done_trees, "game_pending": game_later}
     if result.failed:
         _write_json(mark, {**done, "state": "started", "profile": "failed", "reason": result.failed})
     else:
         _write_json(mark, {**done, "state": "done"})
+    return result
+
+
+def _carry_game(root, settings, home, source, usable, result, log, progress, check_game) -> bool:
+    """The extracted game: hard links where the disk allows. True when it is to be tried again at a later start
+    (it did not fit on P's drive, or it could not be read); the problem is in `result` then."""
+    if os.path.lexists(root / "game"):
+        return False
+    progress("Bringing the extracted game files")
+    game_root = _setting(settings, None, "game_root")
+    refused = []
+    for g in dict.fromkeys(p for p in (Path(game_root) if game_root else (home / "game" if usable(home) else None),
+                                       (source / "game") if source else None) if p is not None):
+        if _contains(g, root) or _contains(root, g):
+            continue
+        try:
+            if not _present(Path(g) / "default.xex"):      # (access denied: raised, said below)
+                continue
+            if check_game is not None:
+                ok, msg = check_game(g)
+                if not ok:
+                    log(f"the game folder {g} did not pass the check: not carried")
+                    refused.append(f"the game files of {g} did not pass the check ({msg})")
+                    continue
+            if mirror_game(g, root / "game", log, check_game):
+                result.copied.append("game files")
+                return False
+        except NoRoom as e:
+            result.problems.append(f"the extracted game files of {g}: {e}. They are copied at a later start, "
+                                   "once there is room")
+            log(result.problems[-1])
+            return True
+        except OSError as e:
+            result.problems.append(f"the game files could not be carried from {g}: {e}. This is tried again at "
+                                   "the next start")
+            log(result.problems[-1])
+            return True
+    result.problems += refused
+    return False
+
+
+def _carry_game_again(root, settings, log, progress, check_game):
+    """A later start, after a carry-over that is done but could not carry the game (game_pending): only the game
+    is tried again."""
+    mark = _carry_mark(root)
+    if settings is None:
+        try:
+            settings = _standard_settings_checked()
+        except OSError as e:
+            log(f"the launcher's settings could not be read ({e}); the game files are tried again at the next start")
+            return None
+    home = standard_data_folder(settings)
+    source = Path(mark["source"]) if mark.get("source") else None
+    usable = lambda p: p is not None and not _contains(p, root)   # noqa: E731
+    result = CarryResult(None)
+    pending = _carry_game(root, settings, home, source, usable, result, log, progress, check_game)
+    _write_json(root / "config" / CARRY_MARK,
+                {**mark, "copied": list(mark.get("copied") or []) + result.copied, "game_pending": pending,
+                 "game_problems": result.problems})
     return result

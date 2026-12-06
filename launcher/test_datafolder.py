@@ -779,6 +779,349 @@ class CarryFailures(CarryFixture):
         self.assertTrue((other / DLC / "00000002" / "RALLY" / "linked_folder" / "big").is_file())
 
 
+POSIX_MODES = (sys.platform == "win32" or os.geteuid() == 0,
+               "denies a folder with POSIX modes (Windows ACLs are not set by tests); root reads anyway")
+
+
+class Denied:
+    """Folders made unreadable (mode 0) for a test, given back afterwards."""
+
+    def __init__(self, test, *folders):
+        self.folders = folders
+        test.addCleanup(self.restore)
+
+    def __enter__(self):
+        for f in self.folders:
+            os.chmod(f, 0)
+        return self
+
+    def restore(self):
+        for f in self.folders:
+            if os.path.lexists(f):
+                os.chmod(f, 0o700)
+
+    def __exit__(self, *a):
+        self.restore()
+
+
+class CarryUnreadable(CarryFixture):
+    """A source that is there but cannot be read is never taken for one that is not there (#1026): the saves are
+    a failure (Play asks first, Retry works once access is back), the rest is said in the window."""
+
+    @unittest.skipIf(*POSIX_MODES)
+    def test_saves_that_cannot_be_read_at_all_are_a_failure_not_a_new_career(self):
+        self.player()
+        with Denied(self, self.std_data / "B13EBABEBABEBABE"):
+            r = self.carry()
+            self.assertEqual(r.source, self.std_data)
+            self.assertIn("could not be read", r.failed)
+            self.assertIn("could not be read", df.carry_failure(self.p))        # Play asks first
+            self.assertTrue(df.carry_due(self.p))
+            self.assertFalse(os.path.lexists(self.p / "B13EBABEBABEBABE"))
+            self.assertNotIn("saves", r.copied)
+        r = self.carry()                                                        # access back: Retry brings them
+        self.assertEqual(r.failed, "")
+        self.assertIn("saves", r.copied)
+        self.assertEqual((self.p / PROFILE / "ForzaProfile" / "ForzaProfile").read_bytes(), b"save")
+        self.assertEqual(df.carry_failure(self.p), "")
+        self.assertEqual(df.carry_state(self.p), "done")
+
+    @unittest.skipIf(*POSIX_MODES)
+    def test_a_data_folder_that_cannot_be_read_is_a_failure(self):
+        self.player()
+        with Denied(self, self.std_data):
+            r = self.carry()
+            self.assertIn("could not be read", r.failed)
+            problems = " ".join(r.problems)
+            self.assertIn("DLC", problems)
+            self.assertIn("game files", problems)
+            self.assertTrue(df.carry_due(self.p))
+        r = self.carry()
+        self.assertEqual(r.failed, "")
+        self.assertIn("saves", r.copied)
+        self.assertTrue((self.p / "game" / "default.xex").is_file())
+        self.assertEqual(df.dlc_packages(self.p), {"RALLY"})
+        self.assertFalse(df.carry_due(self.p))
+
+    def test_a_save_denied_on_any_system_is_a_failure(self):
+        # The Windows case (deny Read on the profile and its contents: listing and stat both refused), played
+        # with a stat that is refused, so it runs on every system.
+        self.player()
+        real = os.stat
+
+        def denied(path, *a, **k):
+            if "B13EBABEBABEBABE" in str(path) and str(self.std_data) in str(path):
+                raise PermissionError(13, "Access is denied", str(path))
+            return real(path, *a, **k)
+        with mock.patch.object(df.os, "stat", denied):
+            self.assertEqual(df.save_time(self.std_data), None)
+            self.assertIn("Access is denied", df.save_problem(self.std_data))
+            r = self.carry()
+        self.assertIn("Access is denied", r.failed)
+        self.assertTrue(df.carry_failure(self.p))
+        self.assertEqual(self.carry().failed, "")
+        self.assertTrue((self.p / PROFILE / "ForzaProfile" / "ForzaProfile").is_file())
+
+    def deny_stat(self, folder):
+        """os.stat refused (access denied) for everything under `folder`, as Windows does for a folder whose
+        Read is denied, on every system."""
+        real = os.stat
+
+        def denied(path, *a, **k):
+            if str(path).startswith(str(folder)):
+                raise PermissionError(13, "Access is denied", str(path))
+            return real(path, *a, **k)
+        return mock.patch.object(df.os, "stat", denied)
+
+    def test_unreadable_saves_of_another_folder_are_not_passed_over(self):
+        # Play's folder (a chosen one) has no saves; the usual folder has saves that cannot be read: which one
+        # is newer cannot be known, so the copy fails and says why instead of bringing nothing (or older ones).
+        chosen = self.t / "Games" / "Forza data"
+        chosen.mkdir(parents=True)
+        touch(self.std_config / "launcher.json", json.dumps({"advanced": {"data_root": str(chosen)}}).encode())
+        touch(self.std_data / PROFILE / "ForzaProfile" / "ForzaProfile", b"usual")
+        with self.deny_stat(self.std_data / "B13EBABEBABEBABE"):
+            r = self.carry()
+        self.assertEqual(r.source, self.std_data)
+        self.assertIn("Access is denied", r.failed)
+        r = self.carry()
+        self.assertEqual((self.p / PROFILE / "ForzaProfile" / "ForzaProfile").read_bytes(), b"usual")
+
+    def test_windows_unreadable_saves_of_plays_folder_are_not_swapped_for_documents(self):
+        # Windows: Play's folder (%LOCALAPPDATA%) has saves that cannot be read, Documents\forza has older ones:
+        # those are not brought in their place.
+        home = self.t / "user"
+        docs = home / "Documents" / "forza"
+        local = home / "Local" / "ForzaReImagined"
+        with mock.patch.object(df, "IS_WINDOWS", True), \
+                mock.patch.dict(os.environ, {"USERPROFILE": str(home), "LOCALAPPDATA": str(home / "Local")}), \
+                mock.patch.object(df, "game_default_data_home", lambda: docs), \
+                mock.patch.object(df.paths, "standard_data_home", lambda: local):
+            touch(docs / PROFILE / "ForzaProfile" / "ForzaProfile", b"docs, older")
+            touch(local / PROFILE / "ForzaProfile" / "ForzaProfile", b"local, the one Play uses")
+            touch(self.std_config / "launcher.json", b"{}")
+            with self.deny_stat(local / "B13EBABEBABEBABE"):
+                self.assertEqual(df.play_folder({}), local)
+                r = self.carry()
+            self.assertEqual(r.source, local)
+            self.assertIn("Access is denied", r.failed)
+            self.assertFalse(os.path.lexists(self.p / "B13EBABEBABEBABE"))
+            self.carry()
+        self.assertEqual((self.p / PROFILE / "ForzaProfile" / "ForzaProfile").read_bytes(), b"local, the one Play uses")
+
+    def test_a_folder_that_does_not_exist_has_no_saves(self):
+        self.assertEqual(df.save_problem(self.t / "absent"), "")
+        self.assertIsNone(df.save_time(self.t / "absent"))
+        touch(self.std_config / "launcher.json", b"{}")
+        r = self.carry()
+        self.assertEqual((r.source, r.failed, r.problems), (None, "", []))
+        self.assertFalse(df.carry_due(self.p))
+
+    @unittest.skipIf(*POSIX_MODES)
+    def test_settings_that_cannot_be_read_are_a_failure_and_nothing_is_guessed(self):
+        chosen = self.t / "Games" / "Forza data"     # the saves are in a folder only the settings name
+        self.player(home=chosen, settings={"advanced": {"data_root": str(chosen)}})
+        touch(self.std_data / PROFILE / "ForzaProfile" / "ForzaProfile", b"stale, usual folder")
+        with Denied(self, self.std_config / "launcher.json"):
+            r = self.carry()
+            self.assertIn("settings", r.failed)
+            self.assertFalse(os.path.lexists(self.p / "B13EBABEBABEBABE"))   # not the usual folder's stale saves
+            self.assertFalse(os.path.lexists(self.p / "game"))
+            self.assertTrue(df.carry_failure(self.p))
+        r = self.carry()
+        self.assertEqual(r.source, chosen)
+        self.assertEqual((self.p / PROFILE / "ForzaProfile" / "ForzaProfile").read_bytes(), b"save")
+
+    @unittest.skipIf(*POSIX_MODES)
+    def test_title_update_dlc_backups_and_game_that_cannot_be_read_are_said(self):
+        self.player()
+        with Denied(self, self.t / "TU", self.std_data / DLC / "00000002", self.std_data / "save-backups",
+                    self.std_data / "game"):
+            r = self.carry()
+        self.assertEqual(r.failed, "")                       # the saves came: Play does not ask
+        self.assertIn("saves", r.copied)
+        problems = " ".join(r.problems)
+        for what in ("Title Update 4", "DLC", "save backups", "game files"):
+            self.assertIn(what, problems)
+        self.assertEqual(df.carry_state(self.p), "done")
+        self.assertTrue(df.game_pending(self.p))              # the game is tried again at a later start
+        self.assertTrue(df.carry_due(self.p))
+        r = self.carry()
+        self.assertEqual(r.copied, ["game files"])
+        self.assertFalse(df.carry_due(self.p))
+
+
+class CarryLeftovers(CarryFixture):
+    """What a killed run left in our .carrying folders is cleared, read-only files included, and the player's
+    files (hard links share their attributes on Windows) keep theirs (#1026)."""
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows only: a read-only file blocks a delete only there, and "
+                                                  "hard links share the read-only attribute only there")
+    def test_windows_read_only_leftovers_are_cleared_and_the_players_files_keep_their_flag(self):
+        import stat
+        self.player()
+        originals = [p for p in (self.std_data / "game").rglob("*") if p.is_file()]
+        stale = self.p / "B13EBABEBABEBABE.carrying" / "4D5309C9" / "00000001" / "ForzaProfile" / "ForzaProfile"
+        touch(stale, b"cut short")
+        os.chmod(stale, stat.S_IREAD)
+        tmp = self.p / "game.carrying"
+        tmp.mkdir(parents=True)
+        (tmp / df.GAME_SCHEME).write_bytes(b"")
+        os.link(self.std_data / "game" / "media" / "big.bin", tmp / "default.xex")   # not default.xex's: replaced
+        for f in originals:
+            os.chmod(f, stat.S_IREAD)
+        try:
+            r = self.carry()
+            self.assertEqual((r.failed, r.problems), ("", []))
+            self.assertIn("saves", r.copied)
+            self.assertIn("game files", r.copied)
+            self.assertEqual((self.p / PROFILE / "ForzaProfile" / "ForzaProfile").read_bytes(), b"save")
+            self.assertEqual((self.p / "game" / "default.xex").read_bytes(), b"default.xex")
+            for f in originals:
+                self.assertTrue(os.stat(f).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY,
+                                f"{f} lost its read-only attribute")
+        finally:
+            for f in originals:
+                os.chmod(f, stat.S_IWRITE | stat.S_IREAD)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows only, as above")
+    def test_windows_an_old_game_carrying_with_read_only_links_is_cleared(self):
+        import stat
+        self.player()
+        original = self.std_data / "game" / "default.xex"
+        tmp = self.p / "game.carrying"                  # no GAME_SCHEME: made by an earlier version
+        tmp.mkdir(parents=True)
+        os.link(original, tmp / "default.xex")
+        os.chmod(original, stat.S_IREAD)
+        try:
+            r = self.carry()
+            self.assertIn("game files", r.copied)
+            self.assertTrue(os.stat(original).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+        finally:
+            os.chmod(original, stat.S_IWRITE | stat.S_IREAD)
+
+    @unittest.skipIf(*POSIX_MODES)
+    def test_leftovers_in_a_folder_left_read_only_are_cleared(self):
+        # The same on Linux and macOS, where a folder without write access is what blocks a delete.
+        self.player()
+        sub = self.p / "B13EBABEBABEBABE.carrying" / "4D5309C9"
+        touch(sub / "stale", b"cut short")
+        media = self.p / "game.carrying" / "media"
+        touch(media / "stale.bin", b"cut short")
+        os.chmod(sub, 0o555)
+        os.chmod(media, 0o555)
+        self.addCleanup(lambda: [os.chmod(d, 0o755) for d in (sub, media, self.p / PROFILE.parent,
+                                                              self.p / "game" / "media") if d.exists()])
+        r = self.carry()
+        self.assertEqual(r.failed, "")
+        self.assertFalse((self.p / PROFILE.parent / "stale").exists())        # never carried into the saves
+        self.assertFalse((self.p / "game" / "media" / "stale.bin").exists())
+        self.assertFalse(os.path.lexists(self.p / "B13EBABEBABEBABE.carrying"))
+        self.assertFalse(os.path.lexists(self.p / "game.carrying"))
+
+
+class GameResume(CarryFixture):
+    """In game.carrying a file under its own name is always whole, so a resume never keeps a cut copy (#1026)."""
+
+    def copies(self):
+        """Another drive (exFAT): no hard links, copies."""
+        return mock.patch.object(df.os, "link", side_effect=OSError(18, "Invalid cross-device link"))
+
+    def test_an_earlier_versions_game_carrying_is_never_trusted_by_size(self):
+        # A kill left big.bin at its full size with zeros (Windows sets the size first): kept by the size alone.
+        self.player()
+        tmp = self.p / "game.carrying"
+        for n in REQUIRED:
+            touch(tmp / n, n.encode())
+        touch(tmp / "media" / "big.bin", b"\0" * 100)
+        with self.copies():
+            r = self.carry()
+        self.assertIn("game files", r.copied)
+        self.assertEqual((self.p / "game" / "media" / "big.bin").read_bytes(), b"m" * 100)
+
+    def test_a_copy_cut_short_never_has_its_own_name(self):
+        self.player()
+        real = df.shutil.copy2
+
+        class Killed(BaseException):
+            pass
+
+        def killed_in_big(src, dst, *a, **k):
+            if str(src).endswith("big.bin"):
+                with open(dst, "wb") as f:      # half written, at the full size (as Windows preallocates)
+                    f.write(b"m" * 50 + b"\0" * 50)
+                raise Killed()
+            return real(src, dst, *a, **k)
+        with self.copies(), mock.patch.object(df.shutil, "copy2", killed_in_big), self.assertRaises(Killed):
+            self.carry()
+        tmp = self.p / "game.carrying"
+        for f in tmp.rglob("*"):
+            if f.is_file() and not f.name.endswith(df.PART_SUFFIX) and f.name != df.GAME_SCHEME:
+                self.assertEqual(f.read_bytes(), (self.std_data / "game" / f.relative_to(tmp)).read_bytes(),
+                                 f"{f} is under its own name but not whole")
+        with self.copies():
+            r = self.carry()
+        self.assertIn("game files", r.copied)
+        self.assertEqual((self.p / "game" / "media" / "big.bin").read_bytes(), b"m" * 100)
+        left = [f.name for f in (self.p / "game").rglob("*") if f.name.endswith(df.PART_SUFFIX)
+                or f.name == df.GAME_SCHEME]
+        self.assertEqual(left, [])
+
+    def test_a_source_file_that_changed_since_is_copied_again(self):
+        # A resume (game.carrying of this version) keeps a whole copy only while the source file is the same.
+        self.player()
+        tmp = self.p / "game.carrying"
+        tmp.mkdir(parents=True)
+        (tmp / df.GAME_SCHEME).write_bytes(b"")
+        for f in [*REQUIRED, os.path.join("media", "big.bin")]:
+            (tmp / f).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(self.std_data / "game" / f, tmp / f)     # whole copies, as a run cut short leaves them
+        touch(tmp / ("default.xex" + df.PART_SUFFIX), b"defa")   # a copy cut short after default.xex was whole
+        big = self.std_data / "game" / "media" / "big.bin"
+        big.write_bytes(b"n" * 100)                     # the player extracted again: same size, another time
+        os.utime(big, (5_000_000, 5_000_000))
+        with self.copies():
+            r = self.carry()
+        self.assertIn("game files", r.copied)
+        self.assertEqual((self.p / "game" / "media" / "big.bin").read_bytes(), b"n" * 100)
+        self.assertEqual(sorted(f.name for f in (self.p / "game").iterdir()), sorted(REQUIRED + ("media",)))
+
+    def test_no_room_is_said_and_tried_again_later(self):
+        self.player()
+        with self.copies(), mock.patch.object(df.shutil, "disk_usage", return_value=mock.Mock(free=10)):
+            r = self.carry()
+        self.assertNotIn("game files", r.copied)
+        problem = " ".join(r.problems)
+        self.assertIn("extracted game files", problem)
+        self.assertIn("GB", problem)
+        self.assertIn("later start", problem)
+        self.assertEqual(df.carry_failure(self.p), "")        # Play does not ask: the saves came
+        self.assertEqual(df.carry_state(self.p), "done")
+        self.assertTrue(df.carry_due(self.p))                  # but the game is tried again
+        self.assertFalse(os.path.lexists(self.p / "game.carrying"))
+        with self.copies(), mock.patch.object(df.shutil, "disk_usage", return_value=mock.Mock(free=10)):
+            r = self.carry()                                   # still no room: said again, nothing else redone
+        self.assertEqual(r.copied, [])
+        self.assertIn("extracted game files", " ".join(r.problems))
+        with self.copies():
+            r = self.carry()                                   # room now
+        self.assertEqual(r.copied, ["game files"])
+        self.assertIn("game files", r.message(self.p))
+        self.assertEqual((self.p / "game" / "media" / "big.bin").read_bytes(), b"m" * 100)
+        self.assertFalse(df.carry_due(self.p))
+        self.assertIsNone(self.carry())
+
+    def test_a_game_extracted_in_p_meanwhile_ends_the_wait(self):
+        self.player()
+        with self.copies(), mock.patch.object(df.shutil, "disk_usage", return_value=mock.Mock(free=10)):
+            self.carry()
+        self.assertTrue(df.carry_due(self.p))
+        touch(self.p / "game" / "default.xex", b"extracted by Setup")
+        self.assertFalse(df.carry_due(self.p))
+        self.assertIsNone(self.carry())
+        self.assertEqual((self.p / "game" / "default.xex").read_bytes(), b"extracted by Setup")
+
+
 class DataFolderProbe(unittest.TestCase):
     def test_usable_missing_and_read_only(self):
         with tempfile.TemporaryDirectory() as tmp:

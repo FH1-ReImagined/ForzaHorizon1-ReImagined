@@ -302,12 +302,28 @@ progress comes along (`datafolder.carry_to_portable`, run by the window before i
   junctions are never followed (in the saves, the DLC packages and the game). A P that already has saves
   gets nothing. One launcher at a time copies into P (a lock on `P/config/carry-over.lock`); a second one
   started meanwhile says so and closes. The state is in `P/config/carry-over.json`: a run that was cut
-  short runs again at the next start and skips what is there, then it never runs again. What happened
+  short runs again at the next start and skips what is there, then it never runs again. In the game's
+  temporary folder a file under its own name is always whole (a copy is written under another name and
+  renamed when done), so a resume never keeps a copy cut short; a temporary folder left by a test build
+  before this is made again. The temporary folders are removed even when they hold read-only files,
+  without clearing the attributes of the player's files they are hard links to. What happened
   is in `P/config/launcher.log`.
-- When the saves (or a Xenia save copy) could not be copied, the state keeps the reason and Play asks
-  first, since the game would start a new career in P: **Retry the copy**, **Start a new career here**
-  (the old saves stay where they are) or **Quit**. The copy is also tried again at each start; saves
-  already in P are never replaced.
+- When the saves (or a Xenia save copy) could not be copied, or are there but cannot be read (access
+  denied), or the usual `launcher.json` cannot be read (it names the folder of the saves), the state
+  keeps the reason and Play asks first, since the game would start a new career in P: **Retry the
+  copy**, **Start a new career here** (the old saves stay where they are) or **Quit**. The copy is also
+  tried again at each start; saves already in P are never replaced. Only a folder that does not exist
+  counts as one without saves.
+- What else could not be copied (a Title Update 4, DLC or save backups that cannot be read, game files
+  that do not fit on P's drive) is named in the window after the copy. The game files are tried again
+  at later starts until they are in P (or Setup extracts the game there); the window says how much
+  space they need.
+- Deleting P removes only P: the contents of the old folders never change. With hard links on Windows,
+  though, the read-only attribute is shared by both names of a file, and how P is deleted matters:
+  `rmdir /s /q` and PowerShell's `Remove-Item -Recurse -Force` on `P\game` clear the read-only
+  attribute of the original game files too (their contents stay), while Explorer's delete refuses
+  read-only files. Explorer and `Remove-Item` also stop at a DLC file whose path is longer than 260
+  characters; `rmdir /s` removes it.
 
 ## Settings search
 
