@@ -18,7 +18,7 @@ from dataclasses import dataclass
 import json
 import time
 
-from . import PUBLIC_SERVER, live_auth, shader_share
+from . import PUBLIC_SERVER, live_auth, online_features, shader_share
 
 PATH = "/challenges/progress"
 FETCH_TIMEOUT = 6
@@ -55,7 +55,7 @@ def state(cfg) -> str:
     """What the card does: 'hidden' (Offline, This PC), 'other' (another server: challenges count on
     the main server only), 'off' (the setting is off) or 'on' (it may ask the main server)."""
     mode = cfg.online.get("mode")
-    if mode not in ("public", "custom"):
+    if online_features.welcome_pending(cfg) or mode not in ("public", "custom"):
         return "hidden"
     if mode == "custom":
         return "other"
