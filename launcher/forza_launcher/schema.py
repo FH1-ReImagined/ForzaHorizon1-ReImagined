@@ -589,9 +589,9 @@ add("forza_car_tuning", "Native car tuning", "Gameplay", "bool", False,
     "Add Car Tuning to the stock pause menu for your owned car in Colorado free roam. "
     "Offline only: go to Online > Servers, select Offline and click Use this server. "
     "Turning off Sign in to Xbox LIVE is not enough. "
-    "Supports named setups "
-    "and tune file export/import. Requires FH1 Title Update 4 resources prepared "
-    "by the launcher during a build. Applies on the next game launch.", "Car tuning", restart=True)
+    "The base-disc build offers tire pressure. A Title Update 4 build prepared by the launcher "
+    "offers the full form, named setups and tune file export/import. Applies on the next game launch.",
+    "Car tuning", restart=True)
 
 add("custom_race", "Custom Race", "Gameplay", "bool", False,
     "Replay a festival or street race you have already won with your own settings: press "

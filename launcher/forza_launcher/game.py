@@ -542,8 +542,12 @@ def native_tuning_needs_build(cfg: Config, install: GameInstall) -> bool:
     if any(a.startswith("--update_data_root") for a in split_args(cfg.advanced.get("extra_args", ""))):
         return False
     text = render_toml(cfg)
-    return (native_update_requested(cfg, text) and
-            update_data_root(cfg, install, text) == install.dir / "update")
+    if not native_update_requested(cfg, text):
+        return False
+    status = tuning_status.read(install.dir)
+    if status and status["code"] == "disc_pressure":
+        return False
+    return update_data_root(cfg, install, text) == install.dir / "update"
 
 
 def native_tuning_warning(cfg: Config, install: GameInstall) -> str:
@@ -552,8 +556,8 @@ def native_tuning_warning(cfg: Config, install: GameInstall) -> str:
         return tuning_status.summary(status)
     if not cfg["tu_package"]:
         return tuning_status.summary(tuning_status.failure(
-            "no_title_update", "This build needs FH1 Title Update 4 for tuning.",
-            "Select your Title Update 4 package in Setup, then Build."))
+            "no_title_update", "This build has no prepared native tuning support.",
+            "Build for disc tire pressure, or select Title Update 4 in Setup and Build for the full form."))
     if status and status["code"] == "ready":
         return ("Native car tuning resources were prepared, but are now missing or incomplete. "
                 "Open Setup and Build to restore them. Normal play is available.")
