@@ -14,6 +14,12 @@ FEATURES = (
     "A check for launcher updates on GitHub when the launcher opens.",
     "Your activity in the game, shown through the Discord desktop app if it is running.",
 )
+UPDATE_CHECK = FEATURES[2]
+
+
+def features(managed: bool) -> tuple:
+    """What the question lists: a copy RecompLauncher manages never checks for updates itself."""
+    return tuple(f for f in FEATURES if not (managed and f == UPDATE_CHECK))
 
 
 class OnlineFeaturesDialog(QDialog):
@@ -26,7 +32,8 @@ class OnlineFeaturesDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setSpacing(10)
         lay.addWidget(QLabel("Forza Horizon 1: ReImagined can use the network for:"))
-        for text in FEATURES:
+        from .. import updater
+        for text in features(updater.managed()):
             lay.addWidget(label("- " + text))
         self.online = QCheckBox("Turn on online features")
         self.online.setChecked(True)

@@ -82,6 +82,7 @@ def headless_extract(argv):
             print(f"extracting: {pct}% ({done / 2**30:.1f} of {total / 2**30:.1f} GB)", flush=True)
     from . import builder
     try:
+        installer.resolve_package(a.package)     # a mistyped package or --root leaves no folder behind
         # one at a time with a build of this data folder (a window, --build, --prepare)
         with builder.build_lock(root, holder=builder.HOLDER_EXTRACT, then=builder.THEN_EXTRACT):
             total = installer.extract_game(a.package, root / "game", progress, note=print)

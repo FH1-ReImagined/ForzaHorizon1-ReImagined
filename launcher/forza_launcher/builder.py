@@ -1269,7 +1269,12 @@ def lock_holder(root: Path) -> str:
     if not isinstance(data, dict) or not isinstance(data.get("holder"), str):
         return ""
     pid = data.get("pid")
-    return data["holder"] if pid != os.getpid() and _pid_alive(pid) else ""
+    if type(pid) is not int or not 0 < pid < 2 ** 31 or pid == os.getpid():
+        return ""
+    try:
+        return data["holder"] if _pid_alive(pid) else ""
+    except Exception:       # (only a nicer message: never a reason to fail the one refused)
+        return ""
 
 
 def busy_message(root: Path, then: str = THEN_BUILD) -> str:

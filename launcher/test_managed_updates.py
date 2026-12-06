@@ -65,9 +65,46 @@ class Managed(unittest.TestCase):
         self.assertEqual(str(cm.exception), updater.MANAGED_TEXT)
         urlopen.assert_not_called()
 
-    def test_prepare_records_it_at_the_start_of_every_run(self):
-        src = (HERE / "forza_launcher" / "prepare.py").read_text(encoding="utf-8")
-        self.assertIn('state["managed"] = managed()', src)
+    def test_the_text(self):
+        self.assertEqual(updater.MANAGED_TEXT, "Updates come from RecompLauncher: update this copy there. This "
+                                               "launcher does not check for, download or install updates itself.")
+
+    def test_only_true_counts_and_a_relative_folder_does_not(self):
+        f = self.p / prepare.STATE
+        f.parent.mkdir(parents=True)
+        f.write_text(json.dumps({"managed": "true"}))
+        self.assertFalse(updater.managed({}, root=self.p, setup=False))
+        self.assertFalse(updater.managed({"RECOMPLAUNCHER": "1", paths.DATA_ENV: "relative/recompdata"}, root=None,
+                                         setup=False))
+        self.assertFalse(prepare.managed({"RECOMPLAUNCHER": "1", paths.DATA_ENV: "recompdata"}))
+
+    def test_a_copy_installed_by_setup_is_never_managed(self):
+        app = Path(self.tmp.name) / "Programs" / "ForzaHorizon1-ReImagined"
+        app.mkdir(parents=True)
+        self.assertFalse(updater.installed_by_setup(app, windows=True))
+        (app / "unins000.exe").write_bytes(b"x")
+        self.assertFalse(updater.installed_by_setup(app, windows=True))       # the pair, not one file
+        (app / "unins000.dat").write_bytes(b"x")
+        self.assertTrue(updater.installed_by_setup(app, windows=True))
+        self.assertFalse(updater.installed_by_setup(app, windows=False))      # Linux: never
+        (self.p / prepare.STATE).parent.mkdir(parents=True)
+        (self.p / prepare.STATE).write_text(json.dumps({"managed": True}))
+        self.assertTrue(updater.managed(BOTH, root=self.p, setup=False))
+        self.assertFalse(updater.managed(BOTH, root=self.p, setup=True))
+        self.assertFalse(updater.record_managed(BOTH, root=self.p, source=paths.SOURCE_ENV, setup=True))
+
+    def test_a_start_by_recomplauncher_is_recorded_once_and_stays(self):
+        env = {"RECOMPLAUNCHER": "1", paths.DATA_ENV: str(self.p)}
+        self.assertFalse(updater.record_managed(env, root=self.p, source=paths.SOURCE_FILE, setup=False))
+        self.assertFalse((self.p / prepare.STATE).exists())                   # portable.txt: not RecompLauncher's
+        self.assertTrue(updater.record_managed(env, root=self.p, source=paths.SOURCE_ENV, setup=False))
+        self.assertTrue(updater.managed({}, root=self.p, setup=False))        # later, from a shortcut
+        self.assertTrue(updater.record_managed(env, root=self.p, source=paths.SOURCE_ENV, setup=False))
+        self.assertFalse(updater.record_managed({}, root=self.p, source=paths.SOURCE_ENV, setup=False))
+        self.assertTrue(updater.managed({}, root=self.p, setup=False))        # nothing clears it
+        with mock.patch.object(prepare, "write_json", side_effect=OSError(13, "denied")):
+            other = Path(self.tmp.name) / "other"
+            self.assertFalse(updater.record_managed(env, root=other, source=paths.SOURCE_ENV, setup=False))
 
 
 @unittest.skipIf(QApplication is None, "PySide6 is not installed")
@@ -83,8 +120,11 @@ class Card(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         cfg = Config(Path(tmp.name) / "launcher.json")
         cfg.d["check_updates"] = True
-        with mock.patch.object(updater, "managed", return_value=managed):
+        if managed is None:                       # the real rule
             card = UpdateCard(cfg, mock.Mock())
+        else:
+            with mock.patch.object(updater, "managed", return_value=managed):
+                card = UpdateCard(cfg, mock.Mock())
         self.addCleanup(card.deleteLater)
         return card
 
@@ -107,6 +147,26 @@ class Card(unittest.TestCase):
             card.install()
         check.assert_not_called()
         self.assertIsNone(card.task)
+
+    def test_a_window_start_by_recomplauncher_records_it_for_a_later_shortcut(self):
+        """RecompLauncher's Skip Easy Setup starts the window with both variables and never runs --prepare."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        p = Path(tmp.name) / "recompdata"
+        with mock.patch.dict(os.environ, {"RECOMPLAUNCHER": "1", paths.DATA_ENV: str(p)}), \
+                mock.patch.object(updater, "installed_by_setup", return_value=False):
+            paths.reset_portable()
+            card = self.card(None)
+            self.assertTrue(card.managed)
+        paths.reset_portable()
+        self.addCleanup(paths.reset_portable)
+        self.assertTrue(updater.managed({}, root=p, setup=False))
+
+    def test_the_online_features_question_lists_no_update_check_when_managed(self):
+        from forza_launcher.ui import online_features
+        self.assertEqual(online_features.features(False), online_features.FEATURES)
+        self.assertNotIn(online_features.UPDATE_CHECK, online_features.features(True))
+        self.assertEqual(len(online_features.features(True)), len(online_features.FEATURES) - 1)
 
     def test_not_managed_is_unchanged(self):
         """The card of every other copy, as on main before this change."""
@@ -150,6 +210,32 @@ class StartupCheck(unittest.TestCase):
 
     def test_managed_never_checks_at_start(self):
         self.assertEqual(self.scheduled_checks(True), [])
+
+
+import test_prepare as tp  # noqa: E402  (its fixture: --prepare with fakes, no extraction, build or download)
+
+
+class PrepareRecords(tp.PrepareFixture):
+    """--prepare records "managed" only when RecompLauncher runs it, and nothing clears it."""
+
+    def recorded(self):
+        state = json.loads((self.p / prepare.STATE).read_text())
+        return state.get("managed"), self.prepared().get("managed")
+
+    def test_a_run_by_hand_records_nothing_and_never_clears_it(self):
+        os.environ.pop(paths.DATA_ENV)
+        os.environ.pop("RECOMPLAUNCHER")
+        self.assertEqual(self.prepare(f"--game={self.package}", f"--data={self.p}"), 0)
+        self.assertEqual(self.recorded(), (None, False))
+        self.assertFalse(updater.managed({}, root=self.p, setup=False))
+        with mock.patch.dict(os.environ, {"RECOMPLAUNCHER": "1", paths.DATA_ENV: str(self.p)}), \
+                mock.patch.object(builder, "current_build_id", lambda r, tu="": "v2|" + builder.tu_id(tu)):
+            self.assertEqual(self.prepare(), 0)                    # RecompLauncher's run (a rebuild)
+        self.assertEqual(self.recorded(), (True, True))
+        with mock.patch.object(builder, "current_build_id", lambda r, tu="": "v3|" + builder.tu_id(tu)):
+            self.assertEqual(self.prepare(f"--data={self.p}"), 0)  # by hand again, rebuilding: still managed
+        self.assertEqual(self.recorded(), (True, True))
+        self.assertTrue(updater.managed({}, root=self.p, setup=False))
 
 
 # ---- the build lock for Extract and --extract, with who holds it ---------------------------------------------
@@ -251,6 +337,32 @@ class LockHolder(unittest.TestCase):
                       "again.", msg)
         self.assertNotIn("Next:", msg)
         release()
+
+    def test_a_hand_edited_holder_never_breaks_the_refusal(self):
+        self.root.mkdir(parents=True)
+        for pid in (2 ** 31, True, "12", -1, 0, None):
+            with self.subTest(pid=pid):
+                (self.root / builder.LOCK_HOLDER).write_text(json.dumps({"holder": "x", "pid": pid}))
+                self.assertEqual(builder.lock_holder(self.root), "")
+        (self.root / builder.LOCK_HOLDER).write_text("{")
+        self.assertEqual(builder.lock_holder(self.root), "")
+
+    def test_prepares_lock_is_the_build_lock_in_the_same_thread(self):
+        import contextlib
+        self.root.mkdir(parents=True)
+        with contextlib.ExitStack() as stack:
+            prepare.take_build_lock(stack, self.root)
+            with mock.patch.object(builder, "_run_build", return_value=self.root / "runtime") as inner, \
+                    mock.patch.object(builder.datafolder, "check_folder", return_value=[]):
+                builder.run_build(builder.Options(self.root, 1), builder.Reporter(), self.root / "game")
+            inner.assert_called_once()
+
+    def test_a_mistyped_extract_leaves_no_folder(self):
+        root = Path(self.tmp.name) / "typo" / "data"
+        with redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["--extract", str(Path(self.tmp.name) / "nothing.iso"), "--root", str(root)]), 1)
+        self.assertIn("does not exist", err.getvalue())
+        self.assertFalse(root.parent.exists())
 
     def test_each_caller_says_who_it_is(self):
         src = {n: (HERE / "forza_launcher" / n).read_text(encoding="utf-8")

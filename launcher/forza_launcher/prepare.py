@@ -821,7 +821,8 @@ def managed(environ=None) -> bool:
     """RecompLauncher runs this copy: RECOMPLAUNCHER=1 and RECOMPLAUNCHER_DATA set (DESIGN 3.1, for the update
     check of a later version)."""
     environ = os.environ if environ is None else environ
-    return environ.get("RECOMPLAUNCHER", "").strip() == "1" and bool((environ.get(paths.DATA_ENV) or "").strip())
+    data = (environ.get(paths.DATA_ENV) or "").strip()      # the rule of paths.find_portable_root: absolute only
+    return environ.get("RECOMPLAUNCHER", "").strip() == "1" and bool(data) and Path(data).is_absolute()
 
 
 def main(argv) -> int:
@@ -940,7 +941,8 @@ def run(a, root: Path, console) -> int:
         remove_own(root / name)          # a link is unlinked, never followed
     remove_stale_parts(root)
     state["data_folder"] = str(root)
-    state["managed"] = managed()       # read by updater.managed: prepared.json is gone while a setup runs
+    if managed():                      # recorded once, never cleared (updater.managed): prepared.json is gone
+        state["managed"] = True        # while a setup runs, and a run by hand must not undo it
     write_json(state_path, state)
 
     # 4. the one-time carry-over
@@ -1106,7 +1108,7 @@ def run(a, root: Path, console) -> int:
         "title_update": ({"path": os.path.relpath(kept, root),
                           "size": kept.stat().st_size if kept.is_file() else None} if kept is not None else None),
         "title_update_missing": missing or None,
-        "managed": managed(),
+        "managed": managed() or state.get("managed") is True,
         "when": time.strftime("%Y-%m-%d %H:%M:%S"),
     })
     console.final(LINE_READY, warning)

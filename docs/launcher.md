@@ -220,9 +220,10 @@ machine from their own copy:
    `forza-recomp/` sources, the launcher version, the SDK pin, the TU4 package and the CPU target). "Free disk space" deletes the build tree (about 1 GB); the game keeps working.
    One build or extraction at a time per data folder: **Build** and **Extract game files** in Setup, `--build`,
    `--extract` and `--prepare` share an operating-system lock on `build.lock` in the data folder (the system frees
-   it when a process ends, also when it is killed). One started while another holds it stops at once and says who
-   holds it, for example "The data folder <folder> is in use by a setup started by another program, such as
-   RecompLauncher (forza-launcher --prepare). Wait for it to finish, then extract the game files again." The holder
+   it when a process ends, also when it is killed). **Build** and **Extract game files** in Setup, `--build` and
+   `--extract` stop at once and say who holds it, for example "The data folder <folder> is in use by a setup started
+   by another program, such as RecompLauncher (forza-launcher --prepare). Wait for it to finish, then extract the
+   game files again."; `--prepare` waits up to 10 seconds, then ends with exit code 7 (see `--prepare`). The holder
    writes who it is in `build.lock.holder` beside the lock and removes it when it lets go; when that is not known
    (a holder that ended), the text is "Another build of the game is running in <folder>. ..." as before.
 4. **Prebuild shaders** (optional, Vulkan, #226): rebuilds the shaders of the shipped pipeline list
@@ -794,14 +795,19 @@ Checking does not start a download. On packaged Linux launchers, **Update and re
 downloads, verifies, installs and restarts in one action. Finish any task and close the game first.
 
 **A copy that RecompLauncher manages does not update itself** (#1012): RecompLauncher installs each new version.
-Such a copy is one started by RecompLauncher with `RECOMPLAUNCHER=1` and `RECOMPLAUNCHER_DATA`, or one whose data
-folder of its own RecompLauncher set up (`"managed": true` in its `prepared.json` or `config/prepare-state.json`),
-also when it is started from a shortcut. Its About > Launcher updates card says "Updates come from RecompLauncher:
-it installs each new version of this copy. This launcher does not check for, download or install updates
-itself." and has no **Check for updates** button, no start-up check and nothing to download or install;
-**Releases** still opens the release notes. An installer copy that RecompLauncher only starts (`RECOMPLAUNCHER=1`
-without `RECOMPLAUNCHER_DATA`) keeps its own updates, since RecompLauncher cannot update it. Every other copy
-updates as described here (`launcher/test_managed_updates.py`).
+Such a copy is one started by RecompLauncher with `RECOMPLAUNCHER=1` and an absolute `RECOMPLAUNCHER_DATA`. Every
+such start, and every `--prepare` run with both, records `"managed": true` in the data folder
+(`config/prepare-state.json`, and `prepared.json` after a setup), so the same copy started later from a shortcut
+or a double click is managed too. Nothing clears it. Its About > Launcher updates card says "Updates come from
+RecompLauncher: update this copy there. This launcher does not check for, download or install updates itself." and
+has no **Check for updates** button, no start-up check and nothing to download or install; **Releases** still
+opens the release notes, and the first-run "Online features" question does not list an update check. A copy
+installed by Setup is never managed (its uninstaller, `unins000.exe` and `unins000.dat`, is beside the program),
+whatever the variables or the data folder say, and an installer copy that RecompLauncher only starts
+(`RECOMPLAUNCHER=1` without `RECOMPLAUNCHER_DATA`) keeps its own updates too, since RecompLauncher cannot update
+it. To leave RecompLauncher and get updates from this launcher again, install the game from Releases (Setup uses
+its own folders), or unpack a fresh release by hand into another folder. Every other copy updates as described
+here (`launcher/test_managed_updates.py`).
 
 Downloads go to `updates/<tag>/` under the launcher's configuration directory. The updater
 requires the release asset's GitHub SHA-256 digest and expected size, writes a partial file,
