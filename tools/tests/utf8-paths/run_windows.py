@@ -15,8 +15,8 @@ out a data folder P (P/build/forza-recomp, P/build/toolchain).
 
   python tools/tests/utf8-paths/run_windows.py build WORK_DIR
     Builds it inside each folder with the toolchain as the launcher uses it. When that fails or
-    hangs, it builds again with llvm-rc's own preprocessing off (CMAKE_RC_FLAGS=-no-preprocess;
-    CMake has already preprocessed the script with clang-cl) and says whether that one works.
+    hangs, it builds again the way forza-recomp/CMakeLists.txt does without a resource compiler
+    (no icon, the linker merges the manifest) and says whether that one builds and runs.
     Exits 1 when the launcher's way does not build."""
 import ctypes
 import os
@@ -108,11 +108,18 @@ def build(root: Path, manifest: bytes, tools: dict, env: dict, extra=(), timeout
     exe = bdir / "utf8_paths.exe"
     found = pe_resources.resources(exe.read_bytes())
     manifests = [r for r in found if r.type == pe_resources.RT_MANIFEST]
-    if [(r.name, r.data) for r in manifests] != [(1, manifest)]:
-        problems.append(f"{exe}: RT_MANIFEST resources {[(r.name, len(r.data)) for r in manifests]}, "
-                        "expected exactly one, id 1, the manifest file byte for byte")
-    if not any(r.type == pe_resources.RT_GROUP_ICON for r in found):
-        problems.append(f"{exe}: no icon")
+    if "-DUTF8_TEST_NO_RC=ON" in extra:   # merged by the linker: one manifest with both settings
+        if len(manifests) != 1 or not ACTIVE_CODE_PAGE.search(manifests[0].data) or b"PerMonitorV2" not in manifests[0].data:
+            problems.append(f"{exe}: RT_MANIFEST resources {[(r.name, len(r.data)) for r in manifests]}, expected "
+                            "exactly one holding forza.manifest's settings")
+        for r in manifests:
+            print(r.data.decode("utf-8", "replace"))
+    else:
+        if [(r.name, r.data) for r in manifests] != [(1, manifest)]:
+            problems.append(f"{exe}: RT_MANIFEST resources {[(r.name, len(r.data)) for r in manifests]}, "
+                            "expected exactly one, id 1, the manifest file byte for byte")
+        if not any(r.type == pe_resources.RT_GROUP_ICON for r in found):
+            problems.append(f"{exe}: no icon")
     return exe, problems
 
 
@@ -181,11 +188,13 @@ def main():
             exe, found = build(work / folder / "launcher-way", fixed, tools, env, timeout=120)
             problems += found
             if exe is None:
-                retry, again = build(work / folder / "no-rc-preprocess", fixed, tools, env,
-                                     extra=("-DCMAKE_RC_FLAGS=-no-preprocess",), timeout=120)
-                print(f"FINDING: in {folder} the launcher's way does not build; with llvm-rc's own preprocessing "
-                      "off it " + ("builds" + (" (" + "; ".join(again) + ")" if again else "") if retry
-                                   else "does not build either: " + "; ".join(again)))
+                other, again = build(work / folder / "no-rc", fixed, tools, env, extra=("-DUTF8_TEST_NO_RC=ON",),
+                                     timeout=120)
+                if other is not None:
+                    again += run_checks(other, work / folder / "no-rc-run", True)
+                print(f"FINDING: in {folder} the launcher's way does not build; forza's route without a resource "
+                      "compiler (/MANIFESTINPUT) " + ("builds and runs" if other is not None and not again else
+                                                      "fails too: " + "; ".join(again)))
         done = "the launcher's toolchain builds forza.exe's Windows part in both folders"
     for problem in problems:
         print("PROBLEM:", problem)
