@@ -1,7 +1,13 @@
 """#1040: why the resource step stalls in a build folder whose path has letters outside ASCII
 (Windows CI, a diagnosis). In such a folder CMake runs `cmake -E cmake_llvm_rc`, which preprocesses
 forza-icon.rc with clang-cl into forza-icon.rc.res.pp and then runs llvm-rc on that file; llvm-rc
-preprocesses it again by starting `clang.exe --driver-mode=gcc -E`, and that clang never returned.
+preprocesses it again by starting `clang.exe --driver-mode=gcc -E`, and under ninja that step never
+ended. Found with this script: run by hand, that clang exits 1 at once ("invalid escape sequence
+in an unevaluated string literal") whenever the .pp was made from a script in such a folder: the
+line markers clang-cl writes carry the path with each non-ASCII byte as an octal escape. The
+stall is cmake_llvm_rc's: it reads llvm-rc's error output only after llvm-rc ends (CMake 4.4.4,
+cmcmd.cxx RunLLVMRC). llvm-rc -NO-PREPROCESS compiles the same .pp, with the manifest and the icon
+(forza-recomp/cmake/LlvmRc.cmake).
 
 This runs the same commands by hand, changing ONE thing at a time against a plain case: the
 working directory, the -I folder, where the .pp was made (the line markers clang-cl writes into it

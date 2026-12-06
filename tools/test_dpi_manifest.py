@@ -37,6 +37,14 @@ class DpiManifest(unittest.TestCase):
         self.assertIsNotNone(block, "no if(FORZA_ICON_RC) block in forza-recomp/CMakeLists.txt")
         self.assertIn('target_link_options(forza PRIVATE "/MANIFEST:NO")', block.group(1))
 
+    def test_llvm_rc_skips_its_own_preprocessing(self):
+        # A build folder with letters outside ASCII stalled at the resource step without it (#1040).
+        text = (RES.parent / "CMakeLists.txt").read_text()
+        rc_branch = text[text.index("    if(CMAKE_RC_COMPILER)"):text.index("    add_executable(forza WIN32")]
+        self.assertIn("include(cmake/LlvmRc.cmake)", rc_branch)
+        fix = (RES.parent / "cmake" / "LlvmRc.cmake").read_text()
+        self.assertIn('string(APPEND CMAKE_RC_FLAGS " -NO-PREPROCESS")', fix)
+
 
 if __name__ == "__main__":
     unittest.main()

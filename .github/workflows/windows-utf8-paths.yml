@@ -11,6 +11,7 @@ on:
     paths:
       - 'forza-recomp/resources/**'
       - 'forza-recomp/CMakeLists.txt'
+      - 'forza-recomp/cmake/LlvmRc.cmake'
       - 'tools/tests/utf8-paths/**'
       - 'tools/pe_resources.py'
       - 'tools/test_dpi_manifest.py'
@@ -39,16 +40,16 @@ jobs:
         run: python tools/test_dpi_manifest.py -v
       - name: forza.exe's paths in folders with non-ASCII letters, with the manifest and without
         run: python tools/tests/utf8-paths/run_windows.py run "${{ runner.temp }}/utf8"
-      # By hand only, until it can pass: in such a folder the resource step (llvm-rc's own clang
-      # preprocessing of forza-icon.rc) hangs, while clang-cl, lld-link, ninja and forza's route
-      # without a resource compiler work (#1040). Run the workflow by hand to see where it stands.
-      - name: The launcher's toolchain building in folders with non-ASCII letters (by hand)
-        if: github.event_name == 'workflow_dispatch'
+      # The whole build inside such folders, and a control without forza-recomp/cmake/LlvmRc.cmake
+      # whose resource step must fail there (#1040).
+      - name: The launcher's toolchain building in folders with non-ASCII letters
         run: python tools/tests/utf8-paths/run_windows.py build "${{ runner.temp }}/utf8"
 
   # The resource step in a build folder with non-ASCII letters (#1040): the commands CMake and
-  # llvm-rc run, by hand, one change at a time (tools/tests/utf8-paths/rc_hang.py).
+  # llvm-rc run, by hand, one change at a time (tools/tests/utf8-paths/rc_hang.py). A diagnosis
+  # that only reports, so it runs when the workflow is started by hand.
   rc-diagnosis:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-2022
     timeout-minutes: 40
     steps:
