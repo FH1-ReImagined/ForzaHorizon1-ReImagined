@@ -1,8 +1,10 @@
 # Creator Camera and Instant Replay
 
-In the Windows launcher, enable **Settings → Display → Camera → Creator Camera** and select
-**Offline** under **Online → Servers**. Turn off keyboard/mouse controller emulation before
-starting the game. For a direct launch, `FORZA_PROMO_CAMERA=1` enables Creator Camera. Leave
+Creator Camera is off by default and available on Windows. Instant Replay requires Title Update 4.
+Enable **Settings → Display → Camera → Creator Camera** in the launcher. Go to **Online → Servers**,
+select **Offline** and click **Use this server**. Turning off **Sign in to Xbox LIVE** is not enough.
+Turn off **Settings → Controls → Keyboard and mouse** before starting the game.
+For a direct launch, `FORZA_PROMO_CAMERA=1` enables Creator Camera. Leave
 `live_server` empty. Both features work in offline Colorado free roam outside VR cockpit mode.
 
 ## Free camera
