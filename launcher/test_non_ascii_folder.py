@@ -122,7 +122,7 @@ class WhereItIsSaid(unittest.TestCase):
                 mock.patch.object(datafolder.paths, "portable_source", return_value=paths.SOURCE_ENV):
             paths.reset_portable()
             text = datafolder.unbuildable_message(p, "ñ ú é")
-        self.assertIn(datafolder.own_folder_fix(), text)
+        self.assertIn(datafolder.own_folder_fix(plain=True), text)
         self.assertNotIn(datafolder.CHANGE_FOLDER_UI, text)
 
     def test_build_stops_before_the_lock_and_any_download(self):
@@ -198,7 +198,7 @@ class WhereItIsSaid(unittest.TestCase):
         self.assertEqual(code, prepare.EXIT_FOLDER)
         last = out.getvalue().splitlines()[-1]
         self.assertEqual(last, prepare.LINE_FOLDER_CHARS.format(
-            root=p, reason=datafolder.portable_reason(), chars="ñ ú é", fix=datafolder.own_folder_fix()))
+            root=p, reason=datafolder.portable_reason(), chars="ñ ú é", fix=datafolder.own_folder_fix(plain=True)))
         prepare.take_build_lock.assert_not_called()
         datafolder.portable_problem.assert_not_called()
         self.assertFalse(p.parent.exists())          # nothing made: no P, no downloads folder
@@ -262,12 +262,47 @@ class CommandLineErrors(unittest.TestCase):
         err = io.StringIO()
         with redirect_stderr(err), mock.patch.object(prepare, "main", side_effect=RuntimeError("boom")), \
                 mock.patch.object(cli, "utf8_stdio"):
-            self.assertEqual(cli.main(["--prepare"]), prepare.EXIT_UNEXPECTED)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(cli.main(["--prepare"]), prepare.EXIT_UNEXPECTED)
+        self.assertTrue(out.getvalue().splitlines()[-1].startswith("Unexpected error: RuntimeError: boom. Details: "))
+        self.assertIn("Traceback", err.getvalue())
         for mode, target in (("--build", "headless_build"), ("--extract", "headless_extract"),
                              ("--dry-run", "dry_run"), ("--live-server", "run_live_server")):
             with self.subTest(mode=mode), redirect_stderr(io.StringIO()), \
                     mock.patch.object(cli, target, side_effect=RuntimeError("boom")):
                 self.assertEqual(cli.main([mode, "x"] if mode != "--dry-run" else [mode]), 1)
+
+
+class TaskFlags(unittest.TestCase):
+    def test_the_task_marks_the_refusal_as_unbuildable_and_blocked(self):
+        try:
+            from PySide6.QtWidgets import QApplication as App
+        except ImportError:      # pragma: no cover
+            self.skipTest("PySide6 is not installed")
+        App.instance() or App([])
+        from forza_launcher.ui.workers import Task
+
+        def refuse(task):
+            raise builder.FolderUnbuildable("The game cannot be built in X: ...")
+        task = Task(refuse, "build")
+        with mock.patch("forza_launcher.ui.workers.paths.log_error", return_value="launcher.log"):
+            task.run()
+        self.assertTrue(task.unbuildable)
+        self.assertTrue(task.blocked)
+
+
+class PlainWayOut(unittest.TestCase):
+    def test_a_folder_of_its_own_is_never_told_to_use_the_usual_folders(self):
+        with mock.patch.dict(os.environ, {"SystemDrive": "C:"}):
+            for source in (paths.SOURCE_FILE, paths.SOURCE_DIR, paths.SOURCE_ARG, paths.SOURCE_ENV):
+                with self.subTest(source=source), mock.patch.object(paths, "portable_source", return_value=source):
+                    text = datafolder.own_folder_fix(plain=True)
+                    self.assertNotIn("usual folders", text)
+                    self.assertIn("none of them", text)
+                    if source != paths.SOURCE_ENV:
+                        self.assertIn("C:\\ForzaReImagined", text)
+                    self.assertEqual(datafolder.own_folder_fix() == text, False)   # (the old text is unchanged)
 
 
 class Invisible(unittest.TestCase):
@@ -474,6 +509,62 @@ class Window(unittest.TestCase):
             self.win.start_game()
         return shown, checked.called
 
+    def test_play_refuses_a_data_folder_with_such_characters_before_any_question(self):
+        from types import SimpleNamespace
+        self.setup.cfg.advanced["data_root"] = str(self.t / NANDU)
+        asked = []
+        with mock.patch.object(datafolder, "IS_WINDOWS", True), \
+                mock.patch.object(datafolder, "system_code_page", return_value=1252), \
+                mock.patch.object(self.win, "carry_failure_cleared", lambda: asked.append(1) or True), \
+                mock.patch.object(self.win.play, "show_message", lambda text, err=False: asked.append(text)):
+            self.win.start_game()
+        self.assertEqual(len(asked), 1)                      # no saves question first ("new career" is final)
+        self.assertTrue(asked[0].startswith(datafolder.UNBUILDABLE_START + str(self.t / NANDU)), asked)
+        self.assertFalse(self.win.running())
+
+    def test_use_this_folder_refuses_such_game_files(self):
+        game = self.t / "copies" / NANDU / "game"
+        game.mkdir(parents=True)
+        (game / "default.xex").write_bytes(b"x")
+        self.setup.cfg["game_root"] = ""
+        self.setup.pkg.setText(str(game))
+        with mock.patch.object(datafolder, "IS_WINDOWS", True), \
+                mock.patch.object(datafolder, "system_code_page", return_value=1252), \
+                mock.patch("forza_launcher.ui.workers.verify_task",          # (fails at once, never a task
+                           side_effect=AssertionError("the folder was taken")) as verify:  # left running)
+            self.setup._use_game_files()
+        verify.assert_not_called()
+        self.assertEqual(self.setup.cfg["game_root"], "")
+        self.assertIn(datafolder.game_files_unbuildable_message(game, "ñ ú é"), self.setup.msg1.text())
+        self.assertIn("choose your Games on Demand package or disc and press Extract game files",
+                      datafolder.GAME_FILES_WAY_OUT)
+
+    def test_a_folder_of_its_own_with_such_characters_closes_the_window_before_anything(self):
+        from forza_launcher.ui import window
+        p = self.t / "rl" / NANDU / "recompdata"
+        p.parent.mkdir(parents=True)
+        shown = []
+        hooks = sys.excepthook, __import__("threading").excepthook
+        try:
+            with mock.patch.dict(os.environ, {paths.DATA_ENV: str(p)}), \
+                    mock.patch.object(datafolder, "IS_WINDOWS", True), \
+                    mock.patch.object(datafolder, "system_code_page", return_value=1252), \
+                    mock.patch.object(window, "QApplication"), \
+                    mock.patch.object(window.cleanenv, "restore_process_environment"), \
+                    mock.patch.object(window.browser, "install"), \
+                    mock.patch.object(window.QMessageBox, "critical", lambda *a: shown.append(a[2])), \
+                    mock.patch.object(datafolder, "portable_problem") as probe, \
+                    mock.patch.object(window, "carry_over", side_effect=AssertionError("copied into it")):
+                with mock.patch("forza_launcher.paths.portable_root", return_value=p):
+                    self.assertEqual(window.run([]), 1)
+        finally:
+            sys.excepthook, __import__("threading").excepthook = hooks
+        probe.assert_not_called()                           # (the probe would write P/config)
+        self.assertFalse(p.exists())
+        self.assertEqual(len(shown), 1)
+        self.assertIn("ñ ú é", shown[0])
+        self.assertIn("The launcher closes now, so that nothing is copied or written there.", shown[0])
+
     def test_play_refuses_game_files_in_such_a_folder(self):
         game = self.t / NANDU / "game"
         shown, went_on = self.play(game)
@@ -501,8 +592,8 @@ class Window(unittest.TestCase):
             self.setup.cfg.advanced["data_root"] = ""
             self.setup.offer_move()
         text = " ".join(FakeBox.made[-1].texts)
-        self.assertIn("The new default is C:\\ForzaReImagined.", text)
-        self.assertNotIn("José", text.split("The new default is", 1)[1])      # (the current folder may be one)
+        self.assertIn("A safer folder is C:\\ForzaReImagined.", text)       # (not "the new default")
+        self.assertNotIn("José", text.split("A safer folder is", 1)[1])      # (the current folder may be one)
 
 
 @unittest.skipUnless(sys.platform == "win32", "the real Windows registry, junctions and pipes")

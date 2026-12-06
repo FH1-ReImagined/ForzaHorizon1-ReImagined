@@ -216,11 +216,17 @@ def _other_than(path) -> str:
     if _norm(s) != _norm(path) and not (IS_WINDOWS and non_ascii_chars(s)):
         return str(s)
     if IS_WINDOWS:
-        drive = (os.environ.get("SystemDrive") or "C:").strip()
-        if len(drive) != 2 or not drive[0].isascii() or not drive[0].isalpha() or drive[1] != ":":
-            drive = "C:"
-        return drive + "\\ForzaReImagined"
+        return plain_folder()
     return str(Path.home() / "forza-data")
+
+
+def plain_folder() -> str:
+    """Windows: ForzaReImagined at the root of the system drive, a folder a normal user can make there and whose
+    path the build tools can read on any PC (#1040)."""
+    drive = (os.environ.get("SystemDrive") or "C:").strip()
+    if len(drive) != 2 or not drive[0].isascii() or not drive[0].isalpha() or drive[1] != ":":
+        drive = "C:"
+    return drive + "\\ForzaReImagined"
 
 
 # ---- a path the Windows build tools cannot read (#1040) -------------------------------------------------------
@@ -284,11 +290,12 @@ UNBUILDABLE_START = "The game cannot be built in "
 def unbuildable_message(path, chars) -> str:
     """What to tell the player about a data folder whose path the build tools cannot read on this PC."""
     return (f"{UNBUILDABLE_START}{path}: its path has characters that the build tools cannot read on this PC: "
-            f"{chars}. " + _choose_other(path, windows=True))
+            f"{chars}. " + _choose_other(path, windows=True, plain=True))
 
 
-GAME_FILES_WAY_OUT = ("Extract them into the data folder again (Setup > Game files > Extract game files), or move "
-                      "them to a folder whose path has none of these characters.")
+GAME_FILES_WAY_OUT = ("In Setup > Game files, choose your Games on Demand package or disc and press Extract game "
+                      "files, or copy the game files to a folder whose path has none of these characters and choose "
+                      "that folder there.")
 
 
 def game_files_unbuildable_message(folder, chars) -> str:
@@ -391,10 +398,20 @@ def portable_problem(root) -> str:
     return f"it cannot be written ({err})"
 
 
-def own_folder_fix() -> str:
+def own_folder_fix(plain=False) -> str:
     """With a data folder of its own (paths.portable_root), how the player uses another one: the folder
-    picker is not offered then."""
+    picker is not offered then. `plain` (#1040): the folder's path has characters the build tools cannot read, so
+    only a folder without them helps (never the usual folders, which have the same characters under such an
+    account)."""
     source = paths.portable_source()
+    if plain:
+        if source == paths.SOURCE_ARG:
+            return f"start the launcher with --data and a folder whose path has none of them, such as {plain_folder()}"
+        if source == paths.SOURCE_ENV:
+            return ("move the game in the program that starts this launcher (RecompLauncher) to a folder whose path "
+                    "has none of them")
+        return (f"move this launcher's whole folder, with its {paths.PORTABLE_DIR} folder, to a folder whose path has "
+                f"none of them, such as {plain_folder()}")
     if source == paths.SOURCE_ARG:
         return "start the launcher with another folder after --data"
     if source == paths.SOURCE_ENV:
@@ -403,7 +420,7 @@ def own_folder_fix() -> str:
             f"{paths.PORTABLE_FILE} and rename {paths.PORTABLE_DIR} to use the usual folders")
 
 
-def _choose_other(path, windows=False) -> str:
+def _choose_other(path, windows=False, plain=False) -> str:
     """The end of a blocked-folder message: another folder to choose (Setup), or with a data folder of its
     own, how to use another one."""
     root = paths.portable_root()
@@ -412,7 +429,7 @@ def _choose_other(path, windows=False) -> str:
         example = f", for example {other}," if _norm(other) != _norm(path) else ","   # never the folder itself
         return (f"Choose another folder in {CHANGE_FOLDER_UI}{example} then press Build again."
                 if windows else f"Or choose another folder in {CHANGE_FOLDER_UI}{example[:-1]}.")
-    fix = own_folder_fix()
+    fix = own_folder_fix(plain)
     return (f"This copy keeps its data in {root}: to use another folder, {fix}" + (", then press Build again."
             if windows else "."))
 

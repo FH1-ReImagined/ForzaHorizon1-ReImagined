@@ -249,7 +249,12 @@ before anything is written, locked or downloaded, and **Play** shows the same me
 Play name the characters (each once) and suggest another folder, never one with such characters: under an account
 whose own folders have them, `C:\ForzaReImagined` (a build there works also when the launcher, TEMP and APPDATA are
 under such an account). When the game files' old folder has such characters, Change folder says so and copies them
-by default. With a data folder of its own the message says how to use another one. `--prepare` ends with 5 (below). The test also looks at the folder's real path,
+by default, and choosing such a folder of game files with **Use this folder** is refused with the same message.
+With a data folder of its own (`--data`, `RECOMPLAUNCHER_DATA`, `portable.txt`) whose path has such characters, the
+window says so and closes at start, before it copies the player's saves or writes anything there (as `--prepare`
+ends with 5, below); the message says how to use a folder without them. Play shows its refusal before any other
+question. A player whose game already ran from such a data folder may find its saves in a folder with a garbled
+version of that name beside it (the game read the name in the wrong code page). The test also looks at the folder's real path,
 so a junction or a short 8.3 name of such a folder is refused too. The system code page is read from the registry
 (`HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage`, `ACP`); when it cannot be read the folder is refused. Linux
 and macOS never refuse. In the build log, a program's line that is not UTF-8 is read in the PC's code page, and the
@@ -360,8 +365,9 @@ what they did (`launcher/test_prepare.py`, `NothingElseChanges`).
 What it does, in order (`launcher/forza_launcher/prepare.py`):
 
 1. Every line in UTF-8, from the first one (also the `--data` error and tracebacks).
-2. Checks P as the window does: P or the folder that holds it exists, and a file can be written in `P/config`.
-   Nothing is made in P before that.
+2. Checks P as the window does. On Windows, a P whose path has characters the build tools cannot read ends with
+   5 first (see "a data folder whose path the build tools cannot read" above). Then: P or the folder that holds it
+   exists, and a file can be written in `P/config`. Nothing is made in P before that.
 3. Takes P's build lock (`P/build.lock`), trying again for 10 seconds (Windows frees the lock of a killed
    process after a short delay); the build inside it uses the same lock. Opens `P/logs/prepare.log` (the run
    before is kept as `prepare.old.log`); every line printed goes there too.

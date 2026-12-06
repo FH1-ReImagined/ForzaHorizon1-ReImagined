@@ -841,7 +841,7 @@ def main(argv) -> int:
     chars = datafolder.unbuildable_chars(root)         # Windows (#1040): before anything is made, locked or fetched
     if chars:
         out.line(LINE_FOLDER_CHARS.format(root=root, reason=datafolder.portable_reason(), chars=chars,
-                                          fix=datafolder.own_folder_fix()))
+                                          fix=datafolder.own_folder_fix(plain=True)))
         return EXIT_FOLDER
     why = datafolder.portable_problem(root)            # before anything makes P (as the window checks it)
     if why:

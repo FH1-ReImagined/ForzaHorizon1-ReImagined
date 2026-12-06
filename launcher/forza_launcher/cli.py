@@ -70,6 +70,7 @@ def headless_extract(argv):
     ap = argparse.ArgumentParser(prog="forza-launcher --extract")
     ap.add_argument("package", help="the Games on Demand package (4D5309C9/00007000/<name>), next to its .data folder")
     ap.add_argument("--root", help="data root (default: the launcher's); the game goes to ROOT/game")
+    utf8_stdio()   # as --build: lines naming folders with any letters, read by another program (#1040)
     a = ap.parse_args(argv)
     from . import installer
     root = Path(a.root) if a.root else Config().data_home()
@@ -195,22 +196,27 @@ def headless_build(argv):
 PREPARE_ARG = "--prepare"
 
 
-def _guarded(fn, *args, code=1):
+def _guarded(fn, *args, code=1, last_line=None):
     """A command-line mode: an exception it raises prints its traceback to stderr (when the windowless program has
     one) and ends the mode with `code`. It never reaches the frozen program's "Unhandled exception" dialog, which
     nobody may see (a build's tool started from a service) and which keeps the process waiting. SystemExit passes
-    through with its own code."""
+    through with its own code. `last_line(exception)`: a documented last line printed after it (--prepare)."""
     try:
         result = fn(*args)
     except SystemExit:
         raise
-    except Exception:
+    except Exception as e:
         import traceback
         stream = sys.stderr
         if stream is not None:
             try:
                 traceback.print_exc(file=stream)
                 stream.flush()
+            except Exception:
+                pass
+        if last_line is not None and sys.stdout is not None:
+            try:
+                print(last_line(e), file=sys.stdout, flush=True)
             except Exception:
                 pass
         return code
@@ -240,7 +246,10 @@ def main(argv=None):
     if prepare:
         from . import prepare as prepare_mode
         argv.remove(PREPARE_ARG)
-        return _guarded(prepare_mode.main, argv, code=prepare_mode.EXIT_UNEXPECTED)   # its own 70
+        return _guarded(prepare_mode.main, argv, code=prepare_mode.EXIT_UNEXPECTED,   # its own 70 and last line
+                        last_line=lambda e: prepare_mode.LINE_UNEXPECTED.format(
+                            error=prepare_mode.one_line(f"{type(e).__name__}: {e}"),
+                            log=paths.log_error("--prepare", e)))
     if argv[:1] == ["--vulkan-devices"]:
         from . import vulkan_probe
         return _guarded(vulkan_probe.main, argv[1:])

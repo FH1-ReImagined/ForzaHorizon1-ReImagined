@@ -712,6 +712,10 @@ class MainWindow(QMainWindow):
         return False
 
     def start_game(self, vr=None, stale_ok=False):
+        unreadable = datafolder.play_blocker(self.cfg)   # Windows (#1040): the game would stop at once; before
+        if unreadable:                                   # any question (a new career is final for that folder)
+            self.play.show_message(unreadable, True)
+            return
         if not self.carry_failure_cleared():
             return
         if self.radio.busy():
@@ -732,10 +736,6 @@ class MainWindow(QMainWindow):
         too_old = builder.cpu_blocker(self.cfg.data_home(), install.dir)
         if too_old:
             self.play.show_message(too_old, True)
-            return
-        unreadable = datafolder.play_blocker(self.cfg)   # Windows (#1040): the game would stop at once
-        if unreadable:
-            self.play.show_message(unreadable, True)
             return
         ok, msg = __import__("forza_launcher.installer", fromlist=["x"]).check_game_folder(self.cfg.game_files())
         if not ok:
@@ -1101,6 +1101,12 @@ def data_folder_unusable(root) -> str:
     """'' when the data folder of its own `root` can be used; else the message that names it and what chose
     it (the launcher then closes instead of starting as a new copy with default settings)."""
     from .. import datafolder
+    chars = datafolder.unbuildable_chars(root)     # Windows (#1040): as --prepare's exit 5, before anything is
+    if chars:                                      # copied into it or written there (the probe writes)
+        return (f"This copy of the launcher keeps its settings and saves in {root} ({datafolder.portable_reason()}), "
+                f"but its path has characters that the build tools and the game cannot read on this PC: {chars}. "
+                f"To use another folder, {datafolder.own_folder_fix(plain=True)}, then start the launcher again. "
+                "The launcher closes now, so that nothing is copied or written there.")
     why = datafolder.portable_problem(root)
     if not why:
         return ""
