@@ -506,6 +506,11 @@ class ResourceMonitor(threading.Thread):
 
 
 CURRENT_ROOT = None     # the data root of the build being run (for messages that name the folder)
+# Linux: run in each program the build starts, before it runs (preexec_fn), so it ends when this process ends
+# (prepare.die_with_parent: PR_SET_PDEATHSIG). None, as for the window and --build: the programs run in a
+# session of their own and outlive a killed launcher, as before. `--prepare` sets it because another
+# launcher ends it with a hard kill (#1012).
+CHILDREN_DIE_WITH_US = None
 
 
 def root_hint(cwd):
@@ -537,7 +542,10 @@ def run(cmd, cwd, env, rep: Reporter, on_line=None, low_priority=False, monitor=
         kw["creationflags"] = 0x08000000 | 0x00000200 | (0x00004000 if low_priority else 0)
     else:
         kw["start_new_session"] = True
-        if low_priority:
+        die = CHILDREN_DIE_WITH_US
+        if die is not None:      # only `--prepare` sets it (prepare.py); the window and --build never do
+            kw["preexec_fn"] = (lambda: (die(), os.nice(10))) if low_priority else die
+        elif low_priority:
             kw["preexec_fn"] = lambda: os.nice(10)
     try:
         proc = subprocess.Popen([str(c) for c in cmd], cwd=str(cwd), env=env, stdout=subprocess.PIPE,
@@ -1212,17 +1220,30 @@ def regpu_only_failure(failed) -> bool:
 
 
 BUILD_LOCK = "build.lock"
+_HELD = threading.local()   # the data folders whose lock --prepare holds in this thread (for_this_thread)
+
+
+def _lock_key(root: Path) -> str:
+    return os.path.normcase(os.path.realpath(root))
 
 
 @contextlib.contextmanager
-def build_lock(root: Path, log=None):
+def build_lock(root: Path, log=None, for_this_thread=False):
     """One build at a time per data folder: an operating-system lock on ROOT/build.lock, held for the whole
     build and given back on every way out (the system also frees it when the process is killed, so no lock
     is ever left behind). Windows locks the first byte with msvcrt, elsewhere flock; a second builder gets
     BuildBusy at once instead of waiting. Only the "someone else holds it" errors mean busy (flock:
     EWOULDBLOCK/EAGAIN; msvcrt: EACCES/EDEADLOCK). Any other error (a share without lock support: ENOLCK,
-    EINVAL, ENOTSUP) is logged with its real text and the build runs without the lock, as builds did before."""
+    EINVAL, ENOTSUP) is logged with its real text and the build runs without the lock, as builds did before.
+    `for_this_thread` (only `--prepare`, which holds the lock from before the extraction until after
+    run_build): a build_lock of the same folder taken later by the same thread is already held, so nothing
+    more is locked or freed. Without it, as before, a second lock is refused even in the same thread; another
+    thread or process is always refused."""
     root = Path(root)
+    already = getattr(_HELD, "roots", None)
+    if already and _lock_key(root) in already:
+        yield
+        return
     root.mkdir(parents=True, exist_ok=True)
     busy = BuildBusy(f"Another build of the game is running in {root}. "
                      "Wait for it to finish, then start the build again.")
@@ -1245,9 +1266,17 @@ def build_lock(root: Path, log=None):
             paths.log_error(text, e)
             if log is not None:
                 log(text)
+        mine, key = set(), None
+        if for_this_thread:
+            mine = getattr(_HELD, "roots", None)
+            if mine is None:
+                mine = _HELD.roots = set()
+            key = _lock_key(root)
+            mine.add(key)
         try:
             yield
         finally:
+            mine.discard(key)
             if held:
                 try:   # closing the file frees it as well; this is for the platforms that are slow to
                     if IS_WIN:
