@@ -1396,3 +1396,31 @@ Render tests: `freeroam_dawn` (07:47) changes, by the tail-light glow (the light
 about 08:30); its baseline needs recording again. The other five default scenes are unchanged. The
 sun's glare was not measured: the sun's query (`sub_82469B18`, x 0.5 at 4x) was not issued at the
 spawn at any hour nor on the grid of the race there.
+
+## ReIGlue 1230: rexglue.exe runs with the UTF-8 code page (#1040)
+
+Refs #1040. On Windows the build failed at codegen when the data folder's path had a letter outside
+ASCII: `Failed to parse config file '...p-?and? ?t?...\hints_tu4\tail_targets.toml': File could not
+be opened for reading`. Codegen makes an included file's path absolute (`std::filesystem::canonical`),
+narrows it with `path::string()`, which Microsoft's STL converts to the PC's ANSI code page, and
+toml++ reads that name back as UTF-8, so it no longer names the file. (The `?` is how the launcher
+showed the single ANSI bytes it read as UTF-8.) Letters outside the ANSI code page make
+`path::string()` throw instead.
+
+1230 gives `rexglue.exe` its own application manifest (`src/rexglue/rexglue.manifest`: asInvoker,
+as the linker's default one said, and `activeCodePage` UTF-8) as its RT_MANIFEST resource through a
+resource script, with the linker's own manifest off (`/MANIFEST:NO`). With it the process's ANSI
+code page is UTF-8, so `path::string()`, the narrow command line and the -A APIs give and take
+UTF-8. Only Windows builds change. Windows 10 version 1903 and newer honour the setting; older
+Windows ignores it. forza.exe's own manifest has the same setting (#1044).
+
+Pinned at `35bb8fd`, 1230 on top of the previous pin `5820a16`, so nothing else of ReIGlue main
+comes with it; re-pinned to ReIGlue main once ReIGlue #93 merges.
+
+Test (CI, sdk-windows, on the overlay's `rexglue.exe` whether built or cached):
+`tools/tests/utf8-paths/rexglue_codegen.py` checks exactly one RT_MANIFEST with the setting, then
+runs `rexglue codegen` in `p-ñandú été` and `Привет`, laid out as the launcher does (exe in
+`P/sdk/bin`, project in `P/build/forza-recomp`, `file_path` an absolute UTF-8 path), with the
+manifest's relative name and its absolute path. Codegen must read the include and stop at
+`Entrypoint XEX not found: <that path>`, in valid UTF-8. A copy of the exe with the setting blanked
+out of its manifest must not get there, and in the first folder it must print the line of #1040.

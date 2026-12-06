@@ -598,8 +598,7 @@ jobs:
         with:
           path: rexglue-overlay-windows-amd64.tar.gz
           key: sdk-overlay-windows-${{ hashFiles('tools/tests/auto-pause/**','forza-recomp/tests/auto_pause*','forza-recomp/src/platform/auto_pause*','forza-recomp/src/hooks/telemetry.cpp','forza-recomp/src/platform/camera_fov.h','forza-recomp/src/platform/driving_gate.h','forza-recomp/src/platform/guest_*.h','forza-recomp/src/platform/sdk_import.*','forza-recomp/src/platform/xr.h','forza-recomp/src/tu4_addresses.h','tools/test_presenter_reconnect.cpp', 'tools/build_rexglue_sdk.sh', 'tools/test_driver_pipeline_cache.cpp', 'tools/test_pipeline_store.cpp', 'tools/test_fh1_screen_raster.cpp', 'tools/test_pipeline_prebuild.cpp', 'tools/test_vfs_host_errors.cpp', 'tools/tests/sdk-filesystem/**', 'tools/cmake/windows-native-clang-cl.cmake', 'launcher/forza_launcher/pins.py') }}
-      - if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - if: steps.cache.outputs.cache-hit != 'true'
@@ -669,6 +668,15 @@ jobs:
           mkdir -p "$PREFIX/share/licenses/openxr-loader"
           cp "$RUNNER_TEMP/openxr/share/doc/openxr/LICENSE" "$PREFIX/share/licenses/openxr-loader/LICENSE.txt"
           tar -C "$PREFIX" -czf rexglue-overlay-windows-amd64.tar.gz .
+      # #1040: rexglue.exe (the overlay's, built or cached) carries one manifest with the UTF-8 code
+      # page, and codegen reads its includes in folders with non-ASCII letters; a copy without the
+      # setting must fail as #1040 did (tools/tests/utf8-paths/rexglue_codegen.py).
+      - name: rexglue.exe in folders with non-ASCII letters (#1040)
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/overlay-check"
+          tar -C "$RUNNER_TEMP/overlay-check" -xzf rexglue-overlay-windows-amd64.tar.gz
+          python tools/tests/utf8-paths/rexglue_codegen.py "$RUNNER_TEMP/overlay-check/bin" "$RUNNER_TEMP/utf8-codegen"
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
