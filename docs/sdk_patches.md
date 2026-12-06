@@ -1423,8 +1423,11 @@ Test (CI, sdk-windows, on the overlay's `rexglue.exe` whether built or cached):
 runs `rexglue codegen` in `p-ñandú été` and `Привет`, laid out as the launcher does (exe in
 `P/sdk/bin`, project in `P/build/forza-recomp`, `file_path` an absolute UTF-8 path to a small file
 that is not an XEX), with the manifest's relative name and its absolute path. Codegen must read the
-include, find that file and stop at `Failed to load entrypoint XEX` (its contents are not an XEX),
-not at "not found", in valid UTF-8. A copy of the exe with the setting blanked out of its manifest
-must stop before the lookup, after printing its banner: in the first folder with the line of #1040,
-in the second by aborting (0xC0000409) or, given the manifest's absolute path, with "is not a
-manifest" (the folder name reaches it as `??????`).
+include, find and read that file (`Unknown module magic: 4E4F5420`, its first bytes) and stop at
+`Failed to load entrypoint XEX`, not at "not found", in valid UTF-8. A copy of the exe with the
+setting blanked out of its manifest must stop before the lookup, after printing its banner. With
+the manifest's relative name (as the launcher runs it): in the first folder with the line of #1040,
+in the second by aborting (0xC0000409) or with that line. With its absolute name, in both folders
+with "is not a manifest" (in the second the folder name reaches it as `??????`). The resource
+check runs first; on a runner whose system ANSI code page is already UTF-8 the codegen runs are
+skipped with a warning.

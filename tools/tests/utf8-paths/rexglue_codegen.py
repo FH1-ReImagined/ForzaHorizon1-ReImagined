@@ -10,17 +10,19 @@
    P/game that is not an XEX. `rexglue codegen` is run with the manifest's relative name (the
    launcher) and its absolute path (forza-recomp/CMakeLists.txt). It must get past the include,
    find that file through the runtime's file system (opened from the game folder's path) and stop
-   at "Failed to load entrypoint XEX" because the file is not an XEX, not at "not found"; all its
-   output must be valid UTF-8. ("Entrypoint XEX not found: <path>" would prove less: it prints the
+   at "Failed to load entrypoint XEX" after reading the file's first bytes ("Unknown module magic:
+   4E4F5420", the file's "NOT "), not at "not found"; all its output must be valid UTF-8. ("Entrypoint XEX not found: <path>" would prove less: it prints the
    path back from a std::string, which looks right whatever code page decoded it.)
 3. Control: a copy of the same exe whose manifest has the activeCodePage element blanked out (the
-   same number of bytes, as an XML comment) must print its banner and then stop before the lookup:
-   in the first folder with the line of #1040; in the second by aborting (0xC0000409, an uncaught
-   exception) or with "is not a manifest" (the absolute name, whose letters reach it as "?"). So
+   same number of bytes, as an XML comment) must print its banner and then stop before the lookup.
+   With the manifest's relative name (as the launcher runs it): in the first folder with the line
+   of #1040, in the second by aborting (0xC0000409, an uncaught exception) or with that line. With
+   its absolute name, in both folders with "is not a manifest": the name, decoded with the ANSI
+   code page, no longer names the file (in the second folder its letters reach it as "?"). So
    the runner shows the bug and the pass is the manifest's doing; a control that fails some other
    way (a missing DLL: no banner) fails the test.
-A runner whose ANSI code page is already UTF-8 cannot show the difference: the test then says so
-with a warning and passes."""
+A runner whose system ANSI code page (the registry's, not python.exe's) is already UTF-8 cannot
+show the difference: after the resource checks of 1. the test says so with a warning and passes."""
 import ctypes
 import os
 import re
@@ -39,6 +41,7 @@ ACTIVE_CODE_PAGE = re.compile(rb"<activeCodePage [^>]*>UTF-8</activeCodePage>")
 ISSUE_LINE = b"Failed to parse config file"
 BANNER = b"ReXGlue v"
 LOADED = b"Failed to load entrypoint XEX"
+READ = b"Unknown module magic: 4E4F5420"   # "NOT " read from the file: found AND read
 NOT_AN_XEX = b"NOT AN XEX: a file for #1040's test\n"
 FAST_FAIL = 0xC0000409
 
@@ -93,12 +96,7 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if os.name != "nt":
         sys.exit("Windows only")
-    acp = ctypes.windll.kernel32.GetACP()
-    print(f"the runner's ANSI code page: {acp}")
-    if acp == 65001:
-        print("::warning title=#1040 test skipped::The runner's ANSI code page is already UTF-8 (65001): "
-              "the control cannot fail, so rexglue_codegen.py cannot tell whether rexglue.exe's manifest works.")
-        return
+    import winreg
     bin_dir, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     if bin_dir.is_file():   # the SDK overlay archive: its bin/
         with tarfile.open(bin_dir) as archive:
@@ -120,6 +118,16 @@ def main():
         sys.exit("rexglue.exe's manifest lacks activeCodePage UTF-8 or asInvoker")
     control_image = blank_code_page(image, manifest)
 
+    # The system's ANSI code page (what rexglue.exe gets without its manifest), not python.exe's own.
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Nls\CodePage") as key:
+        acp = winreg.QueryValueEx(key, "ACP")[0]
+    print(f"the runner's ANSI code page (registry): {acp}; python.exe's: {ctypes.windll.kernel32.GetACP()}")
+    if str(acp) == "65001":
+        print("::warning title=#1040 test skipped::The runner's ANSI code page is already UTF-8 (65001): "
+              "the control cannot fail, so the codegen runs cannot tell whether rexglue.exe's manifest works "
+              "(its manifest was checked above).")
+        return
+
     for folder in FOLDERS:
         root = work / folder
         fixed = install(bin_dir, root / "sdk" / "bin", image)
@@ -137,7 +145,7 @@ def main():
                 problems.append(f"{where}: output is not valid UTF-8 ({e})")
             if ISSUE_LINE in out:
                 problems.append(f"{where}: still '{ISSUE_LINE.decode()}'")
-            if code != 1 or LOADED not in out or b"not found" in out.lower():
+            if code != 1 or LOADED not in out or READ not in out or b"not found" in out.lower():
                 problems.append(f"{where}: did not find {xex} and stop at '{LOADED.decode()}' (exit code {code})")
 
             src, xex = project(root)
@@ -148,12 +156,14 @@ def main():
                                 "so the pass proves nothing")
             elif BANNER not in out:
                 problems.append(f"{where}: failed before its banner (exit code {code}), not as #1040 does")
-            elif folder == FOLDERS[0] and name_arg == "relative" and ISSUE_LINE not in out:
+            elif name_arg == "absolute" and b"is not a manifest" not in out:
+                # the manifest's absolute name, decoded with the ANSI code page, names no file
+                problems.append(f"{where}: did not fail with 'is not a manifest' (exit code {code})")
+            elif name_arg == "relative" and folder == FOLDERS[0] and ISSUE_LINE not in out:
                 problems.append(f"{where}: did not fail the way #1040 did")
-            elif folder == FOLDERS[1] and not ((code & 0xFFFFFFFF) == FAST_FAIL or ISSUE_LINE in out
-                                               or b"is not a manifest" in out):
-                problems.append(f"{where}: neither aborted (0xC0000409) nor failed on the manifest or the "
-                                f"include (exit code {code})")
+            elif name_arg == "relative" and folder == FOLDERS[1] and not ((code & 0xFFFFFFFF) == FAST_FAIL
+                                                                          or ISSUE_LINE in out):
+                problems.append(f"{where}: neither aborted (0xC0000409) nor failed on the include (exit code {code})")
     for problem in problems:
         print("PROBLEM:", problem)
     if problems:
