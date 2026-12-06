@@ -3,6 +3,7 @@
 #include "fh1_menu_widgets.h"
 #include "fh1_menu_components.h"
 #include "fh1_current_car.h"
+#include "native_pause_layout.h"
 #include "ultrawide.h"
 #if FORZA_TU4
 #include <array>
@@ -11,20 +12,29 @@
 namespace forza::native_tuning_components {
 using namespace fh1_menu_widgets;
 using Rect=fh1_menu_components::Rect;
+namespace colors = fh1_menu_components::pause_colors;
+namespace layout = native_pause_layout;
+namespace grid = fh1_menu_components::tuning_layout;
+inline constexpr size_t kCategoryTabCount = 9;
+inline constexpr size_t kRightBumperPiece = kCategoryTabCount - 1;
+// Fit all nine categories inside Menu 2.0's bumper gutters.
+inline constexpr fh1_menu_components::TabSpacing kCategorySpacing{
+    layout::kTabSpacing.gap, layout::kTabSpacing.max_width, 108};
 struct Row { std::string label,saved,draft; float value=0,saved_value=0; bool selected=false; };
-struct Metric { std::string label,saved,draft; };
+struct Metric { std::string label,saved,draft; float before=0,after=0; };
 struct View {
   fh1_menu_components::TabBar tabs; uint32_t model_id=0;
-  unsigned category=0;
   std::vector<Row> rows; std::array<Metric,7> metrics{};
   std::string status,help,range; bool dirty=false;
-  bool library=false,keyboard=false,calculating=false,preview_failed=false;unsigned key=0;std::string entry;
+  bool library=false,keyboard=false,category_navigation=false;
+  unsigned key=0;std::string entry;
   std::vector<std::string> keys;
 };
 class Workspace {
   struct Piece {
-    Donor donor; uint32_t paper=0,ink=0,track=0,fill=0,tick=0,thumb=0,grain=0,grain_ink=0;
+    Donor donor; uint32_t paper=0,ink=0,track=0,fill=0,tick=0,thumb=0,bumper=0,bumper_material=0;
     uint32_t badge=0,badge_controller=0;uint64_t badge_value=0;bool badge_ready=false;
+    uint32_t lock=0,lock_material=0;
     bool panel=false, plain_labels=false;
     std::vector<uint32_t> text;
   };
@@ -35,6 +45,7 @@ class Workspace {
   std::chrono::steady_clock::time_point class_refresh{};
   uint32_t screen=0,engine=0,stock_root=0; uint8_t suppression=0,visibility=0;
   bool ready=false,failed=false;
+  bool has_lock_icon=false;
   uint32_t parent_engine=0,parent_root=0; uint8_t parent_suppression=0,parent_visibility=0;
   std::chrono::steady_clock::time_point started;
   std::unordered_map<uint32_t,std::string> cache;
@@ -72,6 +83,16 @@ class Workspace {
     ui.Scale(d.presentation,node,r.w/100,r.h/100);ui.Opacity(d.presentation,node,100);
     ui.Color(d.presentation,material?material:node,color);ui.Show(d.presentation,node,r.w>0);
   }
+  static void ChartLine(Native& ui,Piece& p,uint32_t node,const char* material,
+                        grid::ChartPoint a,grid::ChartPoint b,float thickness,uint32_t color,float depth) {
+    const float dx=b.x-a.x,dy=b.y-a.y;
+    const float length=std::hypot(dx,dy);
+    Mesh(ui,p,node,{(a.x+b.x-length)/2,(a.y+b.y-thickness)/2,length,thickness},
+         color,Named(ui,node,material));
+    // Native transforms consume radians. The UI's vertical axis points up.
+    ui.RotationZ(p.donor.presentation,node,std::atan2(-dy,dx));
+    Depth(ui,p.donor,node,depth);
+  }
   static void Uncrop(Native& ui,const Donor& d,uint32_t material) {
     // Original FH1 papers crop narrow tape/timer strips through their image UV
     // records. Restore the full authored paper before setting component bounds.
@@ -105,7 +126,7 @@ class Workspace {
       manufacturer_logo=Named(ui,stats_root,"LOGO");
       logo_material=Named(ui,manufacturer_logo,"Material_Car_Logo");
     }
-    if(&p==&pieces[19]||&p==&pieces[20]){
+    if(&p==&pieces[20]){
       p.badge=Named(ui,Named(ui,d.root,"CAR_STATS"),"CLASS_SM");const auto pi=Named(ui,p.badge,"TEXT_PI");
       const auto manager=d.Components(ui);const auto begin=manager?Read(ui.base,manager+0x28):0,end=manager?Read(ui.base,manager+0x2c):0;
       if(begin&&end>=begin&&end-begin<=8192&&(end-begin)%8==0)
@@ -117,10 +138,23 @@ class Workspace {
     auto retain=p.text;retain.insert(retain.end(),{p.paper,p.track,p.fill,p.tick,p.thumb});
     if(p.badge)retain.push_back(p.badge);
     if(&p==&pieces[20])retain.push_back(manufacturer_logo);
-    if(&p<&pieces[9]){
-      auto grain=Descendants(ui.base,tape,0x43a6b655);p.grain=grain.empty()?0:grain.front();
-      p.grain_ink=Named(ui,p.grain,"Material90");if(!p.grain||!p.grain_ink)return false;
-      Uncrop(ui,d,p.grain_ink);retain.push_back(p.grain);
+    if(&p==&pieces.front()||&p==&pieces[kRightBumperPiece]){
+      p.bumper=Named(ui,Named(ui,d.root,"CAR_STATS"),"LOGO");
+      p.bumper_material=Named(ui,p.bumper,"Material_Car_Logo");
+      if(p.bumper&&p.bumper_material){
+        ui.BindTabBumper(d.presentation,p.bumper_material,&p==&pieces[kRightBumperPiece]);
+        retain.push_back(p.bumper);
+      }
+    }
+    if (has_lock_icon && &p == &pieces[20]) {
+      p.lock=Named(ui,Named(ui,d.root,"HelpButton2"),"BUTTON_LOGO");
+      p.lock_material=Named(ui,p.lock,"Material_BUTTON_LOGO");
+      if(p.lock&&p.lock_material){
+        ui.SetMaterialTexture(d.presentation,p.lock_material,
+            R"(GAME:\Media\UI\Textures\UI4\Native_Menu\tuning_lock.tga)");
+        ui.CropImage(p.lock_material,0,0,1,1);
+        retain.push_back(p.lock);
+      }
     }
     return d.Isolate(ui,retain);
   }
@@ -131,19 +165,23 @@ class Workspace {
     stock_root=0;
   }
 public:
-  bool Start(Native& ui,uint32_t parent,uint32_t pause_parent) {
+  bool Start(Native& ui,uint32_t parent,uint32_t pause_parent,bool lock_icon_available) {
     if(screen || !Read(ui.base,parent+0x110)){failed=true;return false;}screen=parent;engine=Read(ui.base,screen+8);started=std::chrono::steady_clock::now();
     parent_engine=Read(ui.base,pause_parent+8);
+    has_lock_icon=lock_icon_available;
     for(unsigned i=0;i<pieces.size();++i){pieces[i].panel=true;pieces[i].plain_labels=i==19||i<9;if(!pieces[i].donor.Start(ui,"game:\\media\\ui\\scenes\\ui4\\NATIVE_MENU_TUNING_"+std::to_string(i)+".bgf"))failed=true;}
     return !failed;
   }
   bool Ready()const{return ready;}
+  bool HasTabBumpers()const{
+    return ready&&pieces.front().bumper_material&&pieces[kRightBumperPiece].bumper_material;
+  }
   void SetVisible(Native& ui,bool visible){if(ready)for(auto& p:pieces)p.donor.SetVisible(ui,visible);}
   bool Failed()const{return failed;}
   void Release(Native& ui) {
     Restore(ui);
     if(parent_root){ui.Call(0x82FEB480,{parent_engine,parent_suppression});GuestPtr(ui.base,parent_root+0xfc)[0]=parent_visibility;parent_root=parent_engine=0;}
-    for(auto& p:pieces){p.donor.Release(ui);p.text.clear();p.paper=p.ink=p.track=p.fill=p.tick=p.thumb=p.grain=p.grain_ink=0;p.badge=p.badge_controller=0;p.badge_value=0;p.badge_ready=false;}
+    for(auto& p:pieces){p.donor.Release(ui);p.text.clear();p.paper=p.ink=p.track=p.fill=p.tick=p.thumb=p.bumper=p.bumper_material=p.lock=p.lock_material=0;p.badge=p.badge_controller=0;p.badge_value=0;p.badge_ready=false;}
     screen=engine=0;ready=failed=false;cache.clear();footer=Donor{};named_model=0;
     class_refresh={};
     manufacturer_logo=logo_material=0;logo_ready=false;
@@ -155,7 +193,7 @@ public:
         // Native 82F1F2B0 sorts context*100 + owner layer. Separate the
         // backdrop below the original blur/footer layer, then panel and foreground.
         loaded=p.donor.Poll(ui,screen,[i,&ui](uint32_t,uint32_t controller){
-          return (i==19||i==20) && controller && Read(ui.base,controller)==0x8207513C;
+          return i==20 && controller && Read(ui.base,controller)==0x8207513C;
         },i==21?-1:i==19?1:2)&&loaded;
         failed|=p.donor.status==Donor::Status::Failed;}
       if(failed||std::chrono::steady_clock::now()-started>std::chrono::seconds(12)){failed=true;Release(ui);failed=true;return;}
@@ -179,85 +217,187 @@ public:
     // Each donor contributes isolated artwork and twelve independent text anchors.
     // Hide every unused anchor explicitly, avoiding inherited animated row grids.
     for(auto& p:pieces){for(auto n:p.text)ui.Show(p.donor.presentation,n,false);
-      for(auto n:{p.paper,p.track,p.fill,p.tick,p.thumb,p.grain})ui.Show(p.donor.presentation,n,false);}
+      for(auto n:{p.paper,p.track,p.fill,p.tick,p.thumb,p.bumper,p.lock})ui.Show(p.donor.presentation,n,false);}
     const auto label=[&](Piece& p,unsigned i,Rect r,float size,const std::string& s,uint32_t c=0xffffff,unsigned a=0){
       ui.Show(p.donor.presentation,p.text[i],true);Text(ui,p,i,r,size,s,c,a);};
     auto& backing=pieces[21];
     // Only the backdrop bleeds beyond the canvas: its donor texture has a
     // transparent perimeter. Foreground panels retain their safe-area bounds.
     const auto extent=ultrawide::OutputSize();
-    Mesh(ui,backing,backing.paper,fh1_menu_components::BackdropBounds(extent.width,extent.height),0x161117,backing.ink);
+    Mesh(ui,backing,backing.paper,fh1_menu_components::BackdropBounds(extent.width,extent.height),colors::asphalt,backing.ink);
     ui.Opacity(backing.donor.presentation,backing.paper,91);
     auto& header=pieces[20];
-    fh1_menu_components::Header heading{view.library?"TUNE LIBRARY":"CAR TUNING",view.dirty?"UNSAVED DRAFT":"SAVED SETUP",view.dirty};
-    const auto native_name=[&](unsigned index,Rect r,float size){auto n=header.text[index];auto& d=header.donor;
+    // Use the pause menu's safe-area edges and panel gutters. Keep the
+    // page title and edit state separate from the current-car identity card.
+    label(header,0,{64,36,590,45},34,view.library?"TUNE LIBRARY":"CAR TUNING");
+    label(header,1,{64,84,590,22},15,view.dirty?"UNSAVED DRAFT":"SAVED SETUP",
+          view.dirty?colors::pink_text:colors::secondary);
+    Mesh(ui,header,header.paper,grid::car_card,colors::ink,header.ink);
+    const auto native_name=[&](unsigned index,Rect r,float size,uint32_t color){
+      auto n=header.text[index];auto& d=header.donor;
       ui.Show(d.presentation,n,true);Normalize(ui,d,n);ui.Scale(d.presentation,n,1,1);Depth(ui,d,n,-5);
-      Point(ui,d,n,index==9?r.x+r.w:r.x,r.y+r.h/2);ui.TextStyle(d.access,d.presentation,n,size,r.w/1200,r.h/720,index==9?2:0);ui.Color(d.presentation,n,0xc9c2c9,true);ui.Opacity(d.presentation,n,100);};
-    heading.Paint([&](Rect r,uint32_t c){Mesh(ui,header,header.paper,r,c,header.ink);ui.TabShear(header.donor.presentation,header.paper,r.w,r.h);},
-      [&](unsigned i,Rect r,float z,const std::string& text,uint32_t color,unsigned align){label(header,i,r,z,text,color,align);},
-      [&](Rect make,Rect name,float size){native_name(9,make,size);native_name(10,name,size);
-        if(named_model!=view.model_id){fh1_current_car::BindNames(ui,header.donor.presentation,header.text[10],header.text[9],view.model_id);named_model=view.model_id;}});
+      Point(ui,d,n,r.x,r.y+r.h/2);ui.TextStyle(d.access,d.presentation,n,size,r.w/1200,r.h/720,0);
+      ui.Color(d.presentation,n,color,true);ui.Opacity(d.presentation,n,100);
+    };
+    native_name(9,{764,42,325,20},14,colors::secondary);
+    native_name(10,{764,66,325,30},20,colors::paper_white);
+    if(named_model!=view.model_id){
+      fh1_current_car::BindNames(ui,header.donor.presentation,header.text[10],header.text[9],view.model_id);
+      named_model=view.model_id;
+    }
     ui.Show(header.donor.presentation,manufacturer_logo,false);
     if(std::chrono::steady_clock::now()>=class_refresh){
-      for(auto i:{19,20}){auto& p=pieces[i];p.badge_ready=fh1_current_car::BindCurrentClass(ui,p.badge_controller,view.model_id,&p.badge_value);}
+      header.badge_ready=fh1_current_car::BindCurrentClass(ui,header.badge_controller,view.model_id,&header.badge_value);
       class_refresh=std::chrono::steady_clock::now()+std::chrono::seconds(1);
     }
-    view.tabs.Paint({44,120,1192,48},9,
-      [&](size_t slot,Rect r,uint32_t color){auto& p=pieces[slot];p.donor.Layer(ui,Read(ui.base,screen+0x110)+(color==0xff007a?3:2));
-        Mesh(ui,p,p.paper,r,color,p.ink);ui.TabShear(p.donor.presentation,p.paper,r.w,r.h);
-        Mesh(ui,p,p.grain,r,0xffffff,p.grain_ink);Depth(ui,p.donor,p.grain,2);
-        ui.TabShear(p.donor.presentation,p.grain,r.w,r.h);ui.Opacity(p.donor.presentation,p.grain,18);},
-      [&](size_t slot,unsigned index,Rect r,float size,const std::string& text,uint32_t color){label(pieces[slot],index,r,size,text,color,1);});
-    const auto category=view.tabs.tabs().empty()?std::string{}:view.tabs.tabs()[view.tabs.selected_index()].label;
-    Mesh(ui,header,header.track,{48,191,726,36},0x302b30,Named(ui,header.track,"Material100"));
-    label(header,2,{58,194,340,30},19,category);
-    label(header,3,{442,194,140,30},14,view.library?"CAR":"SAVED",0xc9c2c9,2);
-    label(header,4,{594,194,170,30},14,view.library?"STATUS":"DRAFT",0xff83bf,2);
-    unsigned count=std::min<unsigned>(9,unsigned(view.rows.size()));
-    for(unsigned i=0;i<count;++i){auto& p=pieces[9+i];const auto& row=view.rows[i];float y=235+i*34.f;
-      Mesh(ui,p,p.paper,{48,y,726,31},row.selected?0x5b2342:0x302b30,p.ink);
-      label(p,0,{62,y,view.library?390.f:225.f,28},16,row.label);
-      label(p,1,{462,y,119,28},15,row.saved,0xc9c2c9,2);label(p,2,{597,y,163,28},16,row.draft,0xffffff,2);
-      if(!view.library){Mesh(ui,p,p.track,{302,y+15,140,4},0x888088,Named(ui,p.track,"Material100"));
-      Mesh(ui,p,p.fill,{302,y+15,std::max(1.f,140*row.value),4},0xff007a,Named(ui,p.fill,"Material100"));
-      Mesh(ui,p,p.tick,{301+140*row.saved_value,y+10,2,14},0xffffff,Named(ui,p.tick,"Material100"));
-      Mesh(ui,p,p.thumb,{300+140*row.value,y+9,4,16},0xff83bf,Named(ui,p.thumb,"Material90"));}
+    ui.Show(header.donor.presentation,header.badge,header.badge_ready);
+    if(header.badge_ready){
+      Normalize(ui,header.donor,header.badge);Depth(ui,header.donor,header.badge,-5);
+      Point(ui,header.donor,header.badge,1165,70);
+      ui.Scale(header.donor.presentation,header.badge,.86f,.86f);
+      ui.RotationZ(header.donor.presentation,header.badge,0);
     }
-    if(!count&&!view.keyboard){label(header,5,{66,245,685,38},22,view.library?"NO SAVED SETUPS":"NO ADJUSTABLE SETTINGS",0xffffff);
-      label(header,6,{66,289,685,40},16,view.library?"Save your draft or add a shared tune to the inbox.":"Installed parts lock this category.",0xc9c2c9);}
-    if(view.keyboard){
-      label(header,5,{66,237,685,43},24,view.entry+"_",0xff83bf);
-      for(unsigned i=0;i<view.keys.size();++i){unsigned row=i/9,col=i%9;auto& p=pieces[9+row];
-        float x=58+col*79.f,y=300+row*40.f;
-        const auto key=view.keys[i]==" "?std::string("SPACE"):view.keys[i];
-        label(p,col,{x,y,74,34},key.size()>1?12.f:20.f,key,i==view.key?0xff007a:0xffffff,1);
+    auto tab_bounds=layout::TabWindow(view.tabs.tabs().size());
+    tab_bounds.h=42;
+    const auto cells=view.tabs.Layout(tab_bounds,kCategoryTabCount,kCategorySpacing);
+    view.tabs.Paint(tab_bounds,kCategoryTabCount,
+      [&](size_t slot,Rect r,uint32_t color){
+        auto& p=pieces[slot];
+        const auto& cell=cells[slot];
+        p.donor.Layer(ui,Read(ui.base,screen+0x110)+(cell.selected?3:2));
+        Mesh(ui,p,p.paper,r,cell.selected?colors::selected_panel:color,p.ink);
+        const auto& bounds=cell.bounds;
+        const float height=cell.selected?5.f:2.f;
+        Mesh(ui,p,p.tick,{bounds.x+6,bounds.y+bounds.h-height,bounds.w-12,height},
+             cell.selected?colors::tab_focus:colors::edge,Named(ui,p.tick,"Material100"));
+      },
+      [&](size_t slot,unsigned index,Rect r,float size,const std::string& text,uint32_t color){
+        auto& p=pieces[slot];
+        const auto& cell=cells[slot];
+        const auto& tab=view.tabs.tabs()[cell.index];
+        const bool extra_status=tab.locked&&tab.unavailable_label!="LOCKED";
+        if(index&&!extra_status)return;
+        r.y=cell.bounds.y+(index?23.f:2.f);
+        r.h=index?13.f:extra_status?21.f:cell.bounds.h-4;
+        label(p,index,r,index?10.f:size,text,color,1);
+      },14.f,colors::tabs,kCategorySpacing);
+    if(view.category_navigation&&HasTabBumpers()){
+      for(const size_t slot:{size_t{0},kRightBumperPiece}){
+        auto& p=pieces[slot];
+        if(!p.bumper||!p.bumper_material)continue;
+        const auto bounds=layout::BumperBounds(slot!=0);
+        Mesh(ui,p,p.bumper,{float(bounds.x),float(bounds.y)+(tab_bounds.h-layout::kTabBar.h)/2,float(bounds.width),float(bounds.height)},
+             colors::paper_white,p.bumper_material);
       }
     }
-    auto& metrics=pieces[18];auto& metrics2=pieces[19];
-    Mesh(ui,metrics2,metrics2.paper,{802,195,434,361},0x302b30,metrics2.ink);
-    label(metrics,0,{822,203,390,31},21,"PERFORMANCE SIMULATION");
-    label(metrics,1,{822,236,390,24},13,view.status,0xc9c2c9);
-    if(view.calculating){label(pieces[16],11,{1188,235,24,24},22,"*",0xff83bf,1);
-      const auto seconds=std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-      ui.RotationZ(pieces[16].donor.presentation,pieces[16].text[11],float(std::fmod(seconds*240,360)));}
-    label(pieces[17],8,{949,270,119,25},13,"BEFORE",0xc9c2c9,2);label(pieces[17],9,{1080,270,134,25},13,"AFTER",0xff83bf,2);
-    // Normalized setup adjustments retain the installed upgrade parts. Their
-    // homologated PI is the current native rating on both sides; performance
-    // metrics below are evaluated independently on the saved/draft clones.
-    label(pieces[16],8,{821,303,136,29},14,"CLASS / PI");
-    for(unsigned column=0;column<2;++column){auto& p=pieces[column?19:20];
-      const bool show=p.badge_ready&&(!column||!view.preview_failed);ui.Show(p.donor.presentation,p.badge,show);
-      if(show){Normalize(ui,p.donor,p.badge);Depth(ui,p.donor,p.badge,-5);
-        Point(ui,p.donor,p.badge,column?1187:1041,317);ui.Scale(p.donor.presentation,p.badge,.8f,.8f);ui.RotationZ(p.donor.presentation,p.badge,0);}
-      else label(pieces[16],9+column,{column?1080.f:961.f,303,column?134.f:107.f,29},15,"N/A",0xc9c2c9,2);
+    auto& setup=pieces[18];
+    auto& comparison=pieces[19];
+    const auto setup_bounds=grid::SetupCard(view.rows.size(),view.keyboard);
+    const auto help_bounds=grid::HelpCard(setup_bounds);
+    Mesh(ui,setup,setup.paper,setup_bounds,colors::ink,setup.ink);
+    Mesh(ui,comparison,comparison.paper,grid::preview_card,colors::ink,comparison.ink);
+
+    const auto category=view.tabs.tabs().empty()?std::string{}:view.tabs.tabs()[view.tabs.selected_index()].label;
+    label(header,2,{84,192,400,35},24,category);
+    if(!view.keyboard&&!view.rows.empty()&&(!view.library||std::ranges::any_of(view.rows,[](const Row& row){
+         return !row.saved.empty()||!row.draft.empty();
+       }))){
+      label(header,3,{510,211,104,29},14,view.library?"CAR":"SAVED",colors::secondary,2);
+      label(header,4,{636,211,130,29},14,view.library?"STATUS":"DRAFT",colors::pink_text,2);
     }
-    for(unsigned i=0;i<7;++i){auto& p=i<3?metrics:metrics2;unsigned index=i<3?2+i*3:(i-3)*3;
-      float y=335+i*29.f;const auto& m=view.metrics[i];
-      label(p,index,{821,y,136,29},14,m.label);label(p,index+1,{961,y,107,29},15,m.saved,0xc9c2c9,2);
-      label(p,index+2,{1080,y,134,29},15,m.draft,0xffffff,2);
+    const auto count=std::min(grid::max_rows,view.rows.size());
+    for(size_t i=0;i<count;++i){
+      auto& p=pieces[9+i];const auto& row=view.rows[i];
+      const auto bounds=grid::SetupRow(i);
+      const float y=bounds.y;
+      Mesh(ui,p,p.paper,bounds,row.selected?colors::selected_panel:colors::asphalt,p.ink);
+      label(p,0,{90,y,view.library?425.f:208.f,bounds.h},16,row.label);
+      label(p,1,{490,y,124,bounds.h},15,row.saved,colors::secondary,2);
+      label(p,2,{630,y,136,bounds.h},16,row.draft,colors::paper_white,2);
+      if(!view.library){
+        constexpr float x=304,width=167;
+        Mesh(ui,p,p.track,{x,y+13,width,4},colors::edge,Named(ui,p.track,"Material100"));
+        Mesh(ui,p,p.fill,{x,y+13,width*row.value,4},colors::tab_focus,Named(ui,p.fill,"Material100"));
+        Mesh(ui,p,p.tick,{x-1+width*row.saved_value,y+9,2,12},colors::paper_white,Named(ui,p.tick,"Material100"));
+        Mesh(ui,p,p.thumb,{x-2+width*row.value,y+8,4,14},colors::pink_text,Named(ui,p.thumb,"Material90"));
+      }
     }
-    label(header,7,{63,570,1150,29},17,view.help);
-    label(header,8,{63,604,1150,26},13,view.range+(view.library?"":" Changes are saved only with Apply."),0xc9c2c9);
+    if(!count&&!view.keyboard){
+      const bool show_lock=!view.library&&header.lock&&header.lock_material;
+      if(show_lock)Mesh(ui,header,header.lock,{84,263,28,28},colors::secondary,header.lock_material);
+      const float text_x=show_lock?120.f:84.f;
+      label(header,5,{text_x,262,650,30},21,view.library?"NO SAVED SETUPS":"ADJUSTABLE PARTS REQUIRED");
+    }
+    if(view.keyboard){
+      label(header,5,{84,235,670,43},24,view.entry+"_",colors::pink_text);
+      for(unsigned i=0;i<view.keys.size();++i){
+        const unsigned row=i/9,col=i%9;
+        auto& p=pieces[9+row];
+        const float x=84+col*75.f,y=302+row*40.f;
+        const auto key=view.keys[i]==" "?std::string("SPACE"):view.keys[i];
+        label(p,col,{x,y,70,34},key.size()>1?12.f:20.f,key,i==view.key?colors::pink_text:colors::paper_white,1);
+      }
+    }
+
+    label(setup,0,{818,193,376,33},23,"PERFORMANCE");
+    label(setup,1,{818,228,376,24},14,view.status,colors::secondary);
+    label(pieces[17],7,{1056,228,139,24},12,"+/-5% VS SAVED",colors::secondary,2);
+    // The saved setup is the reference ring. Use the unformatted simulation
+    // values so a display-unit change cannot move the chart.
+    constexpr grid::ChartPoint center{1008,334};
+    constexpr float radius=66;
+    constexpr std::array<Rect,6> axis_labels{{
+        {955,251,106,18},{1072,285,119,20},{1072,362,119,20},
+        {955,402,106,18},{825,362,119,20},{825,285,119,20}
+    }};
+    const auto point=[&](size_t axis,float fraction){
+      const auto spoke=grid::radar_spokes[axis];
+      return grid::ChartPoint{center.x+spoke.x*radius*fraction,center.y+spoke.y*radius*fraction};
+    };
+    std::array<std::optional<float>,grid::radar_metrics.size()> draft_radii;
+    bool saved_ready=true;
+    for(size_t i=0;i<grid::radar_metrics.size();++i){
+      const auto metric=grid::radar_metrics[i];
+      const auto& value=view.metrics[metric];
+      saved_ready &= std::isfinite(value.before)&&value.before>0;
+      draft_radii[i]=grid::RadarRadius(value.before,value.after,metric);
+    }
+    const bool draft_ready=std::ranges::all_of(draft_radii,[](const auto& value){return value.has_value();});
+    for(size_t i=0;i<grid::radar_metrics.size();++i){
+      auto& p=pieces[i];
+      const auto next=(i+1)%grid::radar_metrics.size();
+      ChartLine(ui,p,p.track,"Material100",center,point(i,1),1.5f,colors::edge,0);
+      if(saved_ready)
+        ChartLine(ui,p,p.fill,"Material100",point(i,grid::radar_baseline),
+                  point(next,grid::radar_baseline),4.f,colors::secondary,-2);
+      if(draft_ready)
+        ChartLine(ui,p,p.thumb,"Material90",point(i,*draft_radii[i]),
+                  point(next,*draft_radii[next]),2.5f,0xff007a,-4);
+      label(pieces[16],unsigned(3+i),axis_labels[i],12,view.metrics[grid::radar_metrics[i]].label,colors::secondary,1);
+    }
+    label(pieces[17],8,{955,430,110,23},14,"SAVED",colors::secondary,2);
+    label(pieces[17],9,{1082,430,113,23},14,"DRAFT",colors::pink_text,2);
+    for(unsigned i=0;i<view.metrics.size();++i){
+      auto& p=i<3?setup:comparison;
+      const unsigned index=i<3?2+i*3:(i-3)*3;
+      const float y=452+i*23.f;
+      const auto& m=view.metrics[i];
+      label(p,index,{818,y,129,22},15,m.label);
+      label(p,index+1,{955,y,110,22},16,m.saved,colors::secondary,2);
+      label(p,index+2,{1082,y,113,22},16,m.draft,colors::paper_white,2);
+    }
+
+    // Wrap longer notifications within the setup column so help never
+    // covers the performance chart or the exact values below it.
+    Mesh(ui,header,header.track,help_bounds,colors::ink,Named(ui,header.track,"Material100"));
+    const auto split=view.help.size()>78?view.help.rfind(' ',78):std::string::npos;
+    const bool wrapped=split!=std::string::npos;
+    const auto help_line=[&](unsigned anchor,float y,const std::string& text,float size){
+      label(header,anchor,{help_bounds.x+20,help_bounds.y+y,help_bounds.w-40,20},size,text,colors::secondary);
+    };
+    help_line(7,wrapped?4.f:view.range.empty()?22.f:8.f,view.help.substr(0,split),wrapped?14.f:16.f);
+    if(wrapped)help_line(6,22.f,view.help.substr(split+1),14.f);
+    if(!view.range.empty())help_line(8,wrapped?40.f:32.f,view.range,14.f);
     // Actual native footer controller owns its button atlas and label spacing.
     footer.ApplyVisibility(ui);
     const auto footer_runtime=ui.Virtual(engine,8,{engine});ui.Call(0x82FE39A0,{footer_runtime});

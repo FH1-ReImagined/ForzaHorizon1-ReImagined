@@ -106,6 +106,7 @@ Access AccessFor(uint8_t* base, uint32_t parent) {
 }
 
 struct Form {
+  bool has_lock_icon = false;
   uint32_t parent = 0, screen = 0, parameters = 0, source = 0;
   uint32_t parent_component = 0, empty_parent_source = 0;
   std::array<uint32_t, kFieldCount> rows{};
@@ -238,13 +239,14 @@ setups::Library SetupLibrary(bool inbox=false,bool exports=false) {
 }
 void Footer(UI& ui) {
   const bool tune=form.page==Form::Page::Tune,name=form.page==Form::Page::Name;
+  const bool tab_hints=workspace.HasTabBumpers();
   fh1_menu_widgets::Native native(ui.ctx,ui.base);
   if (native) fh1_menu_widgets::FooterButtons(native,form.screen,
       {{0,tune?"APPLY SETUP":setups::LibraryActionEnabled(form.action)?"SELECT":""},
        {1,tune?"DISCARD":"BACK"},{2,tune?"SETUPS":""},
        {3,name?"BACKSPACE":tune?"RESET ALL":""},
-       {8,name?"":tune?"PREV CATEGORY":"PREV ACTION"},
-       {9,name?"":tune?"NEXT CATEGORY":"NEXT ACTION"}});
+       {8,name||tab_hints?"":tune?"PREV CATEGORY":"PREV ACTION"},
+       {9,name||tab_hints?"":tune?"NEXT CATEGORY":"NEXT ACTION"}});
 }
 void RefreshLibrary() {
   if(!setups::LibraryActionEnabled(form.action)){form.entries.clear();return;}
@@ -418,7 +420,8 @@ bool Open(const PPCContext& context, uint8_t* base, uint32_t parent) {
   if (form.opening || form.screen) return false;
   const auto* kernel=REX_KERNEL_STATE();
   const auto* runtime=kernel?kernel->emulator():nullptr;
-  if(!runtime || !native_tuning_assets::DonorsAvailable(runtime->update_data_root()/"media.zip")) {
+  bool has_lock_icon = false;
+  if(!runtime || !native_tuning_assets::DonorsAvailable(runtime->update_data_root()/"media.zip", &has_lock_icon)) {
     REXLOG_WARN("Native car tuning: dedicated workspace donor triplets unavailable");return false;
   }
   EditSession edit;
@@ -433,6 +436,7 @@ bool Open(const PPCContext& context, uint8_t* base, uint32_t parent) {
   ui.Call(0x82471820, {parameters + 0xC, title});
   ui.Call(0x824CEAB0, {title});
   form = {};
+  form.has_lock_icon = has_lock_icon;
   form.generation = ++next_generation;
   form.parent = parent;
   form.parameters = parameters;
@@ -488,7 +492,7 @@ bool TryBind(PPCContext& context, uint8_t* base) {
     RestartPreview(ui);
     ShowCategory(ui, 0);
     fh1_menu_widgets::Native native(context,base);
-    workspace.Start(native,screen,form.parent);
+    workspace.Start(native,screen,form.parent,form.has_lock_icon);
   }
   if (!rows_ok) ui.Call(0x827F20F0, {screen});
   return true;
@@ -596,7 +600,8 @@ std::string Utf8(const std::u16string& value) {
   }return out;
 }
 void DrawWorkspace(UI& ui) {
-  native_tuning_components::View view;view.category=form.category;view.dirty=form.edit.dirty();view.tabs=form.tabs;view.model_id=form.edit.identity().model_id;
+  native_tuning_components::View view;view.dirty=form.edit.dirty();view.tabs=form.tabs;view.model_id=form.edit.identity().model_id;
+  view.category_navigation=form.page==Form::Page::Tune||form.page==Form::Page::Library;
   EditSession saved;saved.BeginSchema(form.edit.identity(),form.edit.original(),form.edit.schema());
   for(unsigned position=0;position<form.visible.size();++position){
     auto index=form.visible[position];auto field=Field(index);
@@ -614,13 +619,18 @@ void DrawWorkspace(UI& ui) {
   constexpr std::array<Display,7> units{{{3,2},{3,2},{13,1},{9,1},{9,1},{0,2},{0,2}}};
   for(unsigned i=0;i<7;++i){
     auto format=[&](const PerformanceMetric& metric,bool failed){return failed?std::string("N/A"):metric.status==2?Utf8(FormatUnit(ui,units[i],metric.value)):metric.status==1?std::string("N/A"):std::string("...");};
-    view.metrics[i]={Utf8(labels[i]),format(form.saved_metrics_ready?form.saved_metrics[i]:form.preview_is_saved?form.preview.metrics[i]:form.saved_preview.metrics[i],!form.saved_metrics_ready && (form.preview_is_saved?form.preview.failed:form.saved_preview.failed)),format(form.preview.metrics[i],form.preview.failed)};
+    const auto& before=form.saved_metrics_ready?form.saved_metrics[i]:
+                       form.preview_is_saved?form.preview.metrics[i]:form.saved_preview.metrics[i];
+    const auto& after=form.preview.metrics[i];
+    const bool before_failed=!form.saved_metrics_ready&&(form.preview_is_saved?form.preview.failed:form.saved_preview.failed);
+    view.metrics[i]={Utf8(labels[i]),format(before,before_failed),format(after,form.preview.failed),
+                     !before_failed&&before.status==2?before.value:0.f,
+                     form.edit.open()&&!form.preview.failed&&after.status==2?after.value:0.f};
   }
   auto units_label=Utf8(FormatUnit(ui,{13,0},26.8224f));auto space=units_label.find(' ');
-  view.calculating=(!form.preview.complete&&!form.preview.failed)||
+  const bool calculating=(!form.preview.complete&&!form.preview.failed)||
       (!form.saved_metrics_ready&&form.saved_preview.model&&!form.saved_preview.complete&&!form.saved_preview.failed);
-  view.preview_failed=form.preview.failed||!form.edit.open();
-  view.status=std::string(form.preview.failed?"UNAVAILABLE":view.calculating?"CALCULATING":"READY")+"  |  Tests in "+(space==std::string::npos?units_label:units_label.substr(space+1));
+  view.status=std::string(form.preview.failed?"UNAVAILABLE":calculating?"CALCULATING":"READY")+"  |  Tests in "+(space==std::string::npos?units_label:units_label.substr(space+1));
   view.help=form.visible.empty()?"Install adjustable parts to unlock this category.":std::string(kFields[form.visible[std::min<size_t>(form.selected,form.visible.size()-1)]].label)+": "+kCategoryHelp[form.category];
   if(!form.visible.empty() && form.edit.open()){
     auto field=Field(form.visible[std::min<size_t>(form.selected,form.visible.size()-1)]);const auto& range=*form.edit.schema()[size_t(field)];
@@ -650,7 +660,9 @@ void DrawWorkspace(UI& ui) {
       if(!form.entries.empty())view.range="Setup "+std::to_string(form.library_selected+1)+" / "+std::to_string(form.entries.size())+". "+view.range;
     }
   }
+  const bool had_tab_bumpers=workspace.HasTabBumpers();
   fh1_menu_widgets::Native native(ui.ctx,ui.base);workspace.Tick(native,view);
+  if(!had_tab_bumpers&&workspace.HasTabBumpers())Footer(ui);
   // Preserve the shared component's displayed animation position across the
   // value snapshot, so interrupted tuning/library transitions stay continuous.
   if(form.page==Form::Page::Tune)form.tabs=view.tabs;else form.library_tabs=view.tabs;
