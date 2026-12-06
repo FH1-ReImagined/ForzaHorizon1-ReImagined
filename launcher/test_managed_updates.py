@@ -24,7 +24,7 @@ try:
 except ImportError:      # pragma: no cover
     QApplication = None
 
-BOTH = {"RECOMPLAUNCHER": "1", paths.DATA_ENV: "/games/rl/forza/recompdata"}
+BOTH = {"RECOMPLAUNCHER": "1", paths.DATA_ENV: os.path.abspath("/games/rl/forza/recompdata")}
 
 
 class Managed(unittest.TestCase):
@@ -35,7 +35,7 @@ class Managed(unittest.TestCase):
 
     def test_who_is_managed(self):
         self.assertTrue(updater.managed(BOTH, root=self.p))
-        for env in ({}, {"RECOMPLAUNCHER": "1"}, {paths.DATA_ENV: "/x"}, {"RECOMPLAUNCHER": "0", paths.DATA_ENV: "/x"}):
+        for env in ({}, {"RECOMPLAUNCHER": "1"}, {paths.DATA_ENV: os.path.abspath("/x")}, {"RECOMPLAUNCHER": "0", paths.DATA_ENV: os.path.abspath("/x")}):
             with self.subTest(env=env):
                 self.assertFalse(updater.managed(env, root=self.p))     # an installer copy RecompLauncher starts
                                                                         # keeps its own updates
