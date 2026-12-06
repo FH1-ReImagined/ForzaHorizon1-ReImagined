@@ -428,7 +428,7 @@ class Window(unittest.TestCase):
             self.setup.offer_move()
         text = " ".join(FakeBox.made[-1].texts)
         self.assertIn("The new default is C:\\ForzaReImagined.", text)
-        self.assertNotIn("José", text)
+        self.assertNotIn("José", text.split("The new default is", 1)[1])      # (the current folder may be one)
 
 
 @unittest.skipUnless(sys.platform == "win32", "the real Windows registry, junctions and pipes")
