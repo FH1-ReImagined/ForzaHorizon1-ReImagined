@@ -318,14 +318,18 @@ progress comes along (`datafolder.carry_to_portable`, run by the window before i
   copy**, **Start a new career here** (the old saves stay where they are) or **Quit**. The copy is also
   tried again at each start; saves already in P are never replaced. Only a folder that does not exist
   counts as one without saves. **Start a new career here** is final for those saves: they are never
-  copied into P later. When the reason was the `launcher.json` that could not be read, the rest
-  (settings, Title Update 4, DLC, game files) is still copied at the next start where it can be read.
+  copied into P later. When the reason was the `launcher.json` that could not be read, Title Update 4,
+  DLC and game files are still copied at the next start where it can be read (Title Update 4 is named in
+  P's settings when they name none). The settings themselves are not: the window has written P's own
+  `launcher.json` by then, and it is never written over (it may hold choices made in P), so they are set
+  again in this copy; the window says so.
 - What else could not be copied is named in the window after the copy. A Title Update 4 or DLC that
   cannot be read is not tried again: choose it in Setup > **Title Update 4**, or add it with Setup >
   **DLC** > **Install DLC**. Game files that do not fit on P's drive are tried again at later starts
-  until there is room (the window says how much is needed). Game files that cannot be read are tried
-  again at the next two starts, each going on where the last stopped; or extract the game with Setup >
-  **Your game files** > **Extract game files**.
+  until there is room (the window says how much is needed); a drive that fills up partway counts as no
+  room, and what was copied is removed. Game files that cannot be read are tried again at the next two
+  starts, each going on where the last stopped; or extract the game with Setup > **Your game files** >
+  **Extract game files**. Once P has a game folder, an unfinished copy next to it is removed.
 - Deleting P removes only P: nothing in the old folders changes. One exception on Windows: a game file
   the player marks read-only after the copy shares that attribute with its link in `P\game`, and
   `rmdir /s /q` or `Remove-Item -Recurse -Force` on P clears it on the original too. Explorer's delete

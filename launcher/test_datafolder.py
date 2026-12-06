@@ -527,15 +527,15 @@ class CarryToPortable(CarryFixture):
         self.player()
         real = df.shutil.copy2
 
-        def full(src, dst, *a, **k):
+        def broken(src, dst, *a, **k):
             if str(src).endswith("big.bin"):
-                raise OSError(28, "No space left on device")
+                raise OSError(5, "Input/output error", str(src))
             return real(src, dst, *a, **k)
         with mock.patch.object(df.os, "link", side_effect=OSError(18, "Invalid cross-device link")), \
-                mock.patch.object(df.shutil, "copy2", full):
+                mock.patch.object(df.shutil, "copy2", broken):
             r = self.carry()
         self.assertNotIn("game files", r.copied)
-        self.assertIn("No space left", " ".join(r.problems))
+        self.assertIn("Input/output error", " ".join(r.problems))
         self.assertFalse(os.path.lexists(self.p / "game"))                 # never a half game folder
         for f in (self.p / "game.carrying").rglob("*"):                      # kept: what is there is whole
             if f.is_file() and f.name != df.GAME_SCHEME:
@@ -1005,6 +1005,55 @@ class CarryUnreadable(CarryFixture):
         self.assertFalse(df.carry_due(self.p))
         self.assertIsNone(self.carry())
 
+    def settings_failed_then_window_started(self, new_career):
+        """The real order: a first start whose launcher.json could not be read; the window then saves this copy's own
+        launcher.json (MainWindow does at its first start); Retry or a new career; the next start reads it again."""
+        from forza_launcher.config import Config
+        self.player()
+        with self.deny_settings():
+            r = self.carry()
+            self.assertIn("settings", r.failed)
+            means = df.new_career_means(self.p)
+            cfg = Config(self.p / "config" / "launcher.json", root=self.p)
+            cfg.save()
+            if new_career:
+                df.carry_new_career(self.p)
+        return means, json.loads((self.p / "config" / "launcher.json").read_text(encoding="utf-8"))
+
+    def test_settings_unread_at_the_first_start_are_said_and_the_title_update_is_named(self):
+        for new_career in (False, True):
+            with self.subTest(new_career=new_career):
+                self.tearDown()
+                self.setUp()
+                means, own = self.settings_failed_then_window_started(new_career)
+                self.assertIn("Your settings are not", means)
+                self.assertIn("set them again in this copy", means)
+                self.assertNotIn("settings, Title Update 4", means)
+                r = self.carry()                                   # access back
+                self.assertIn("Title Update 4", r.copied)
+                self.assertNotIn("settings", r.copied)
+                self.assertIn("Set them again in this copy", " ".join(r.problems))
+                saved = json.loads((self.p / "config" / "launcher.json").read_text(encoding="utf-8"))
+                self.assertEqual(saved["tu_package"], os.path.join("title-update", "TU4_package"))
+                self.assertEqual({k: v for k, v in saved.items() if k != "tu_package"},
+                                 {k: v for k, v in own.items() if k != "tu_package"})   # nothing else written over
+                from forza_launcher.config import Config
+                cfg = Config(self.p / "config" / "launcher.json", root=self.p)
+                self.assertEqual(cfg["tu_package"], str(self.p / "title-update" / "TU4_package"))
+                self.assertEqual("saves" in r.copied, not new_career)
+
+    def test_a_title_update_chosen_in_this_copy_is_kept(self):
+        from forza_launcher.config import Config
+        self.player()
+        with self.deny_settings():
+            self.carry()
+            cfg = Config(self.p / "config" / "launcher.json", root=self.p)
+            cfg.d["tu_package"] = str(self.t / "another TU")
+            cfg.save()
+        self.carry()
+        saved = json.loads((self.p / "config" / "launcher.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["tu_package"], str(self.t / "another TU"))
+
     def test_a_new_career_after_saves_that_failed_is_final(self):
         self.player()
         with self.deny_stat(self.std_data / "B13EBABEBABEBABE"):
@@ -1384,6 +1433,82 @@ class GameResume(CarryFixture):
         self.carry()
         self.assertTrue((self.p / "game" / "default.xex").is_file())
         self.assertFalse(os.path.lexists(self.p / "game" / "media" / "gone.bin"))
+
+    def test_a_drive_that_fills_up_partway_is_no_room_not_an_unreadable_file(self):
+        self.player()
+        for i in range(10):
+            touch(self.std_data / "game" / "media" / f"a{i}.bin", b"a" * 10)
+        real, n = df.shutil.copy2, []
+
+        def full_after_four(src, dst, *a, **k):
+            if plain(src).startswith(str(self.std_data / "game")):
+                n.append(src)
+                if len(n) > 4:
+                    raise OSError(28, "No space left on device", str(dst))
+            return real(src, dst, *a, **k)
+        with self.copies(), mock.patch.object(df.shutil, "copy2", full_after_four):
+            r = self.carry()
+        text = " ".join(r.problems)
+        self.assertIn("extracted game files", text)               # the no-room text
+        self.assertNotIn("could not be carried", text)
+        self.assertFalse(os.path.lexists(self.p / "game.carrying"))   # what filled the drive is gone
+        self.assertTrue(df.game_pending(self.p))
+        self.assertEqual(json.loads((self.p / "config" / "carry-over.json").read_text())["game_tries"], 0)
+        with self.copies():
+            r = self.carry()
+        self.assertEqual(r.copied, ["game files"])
+
+    def test_no_room_does_not_count_as_a_try(self):
+        self.player()
+        real = df.shutil.copy2
+
+        def denied(src, dst, *a, **k):
+            if str(src).endswith("big.bin"):
+                raise PermissionError(13, "Access is denied", str(src))
+            return real(src, dst, *a, **k)
+        with self.copies(), mock.patch.object(df.shutil, "copy2", denied):
+            self.carry()                                          # one try
+        with self.copies(), mock.patch.object(df.shutil, "disk_usage", return_value=mock.Mock(free=10)):
+            self.carry()                                          # no room: not a try
+        self.assertEqual(json.loads((self.p / "config" / "carry-over.json").read_text())["game_tries"], 1)
+
+    def test_a_link_that_fails_after_others_worked_checks_the_room(self):
+        self.player()
+        real = os.link
+
+        def big_cannot_be_linked(s, d, *a, **k):
+            if str(s).endswith("big.bin"):
+                raise PermissionError(13, "Access is denied", str(s))
+            return real(s, d, *a, **k)
+        with mock.patch.object(df.os, "link", big_cannot_be_linked), \
+                mock.patch.object(df.shutil, "disk_usage", return_value=mock.Mock(free=10)):
+            r = self.carry()
+        self.assertIn("extracted game files", " ".join(r.problems))
+        self.assertFalse(os.path.lexists(self.p / "game.carrying"))
+        with mock.patch.object(df.os, "link", big_cannot_be_linked):
+            r = self.carry()                                       # room: big.bin is copied, the rest linked
+        self.assertEqual(r.copied, ["game files"])
+        self.assertEqual((self.p / "game" / "media" / "big.bin").read_bytes(), b"m" * 100)
+
+    def test_an_unfinished_copy_is_removed_once_the_game_is_in_p(self):
+        # A read error kept game.carrying; the player then extracts the game in Setup (or --prepare makes P/game).
+        self.player()
+        real = df.shutil.copy2
+
+        def denied(src, dst, *a, **k):
+            if str(src).endswith("big.bin"):
+                raise PermissionError(13, "Access is denied", str(src))
+            return real(src, dst, *a, **k)
+        with self.copies(), mock.patch.object(df.shutil, "copy2", denied):
+            self.carry()
+        self.assertTrue(os.path.lexists(self.p / "game.carrying"))
+        touch(self.p / "game" / "default.xex", b"extracted by Setup")
+        self.assertTrue(df.carry_due(self.p))                      # the leftover is still to go
+        self.carry()
+        self.assertFalse(os.path.lexists(self.p / "game.carrying"))
+        self.assertEqual((self.p / "game" / "default.xex").read_bytes(), b"extracted by Setup")
+        self.assertFalse(df.carry_due(self.p))
+        self.assertIsNone(self.carry())
 
     def test_a_game_extracted_in_p_meanwhile_ends_the_wait(self):
         self.player()

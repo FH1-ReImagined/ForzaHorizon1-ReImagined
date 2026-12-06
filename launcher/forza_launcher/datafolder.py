@@ -933,8 +933,18 @@ def carry_state(root: Path) -> str:
 
 def carry_due(root: Path) -> bool:
     """The carry-over runs at this start: it never finished, or the game files are still to be carried (they did
-    not fit, or could not be read) and P has no game folder yet."""
-    return carry_state(root) != "done" or game_pending(root)
+    not fit, or could not be read) and P has no game folder yet, or P has one now (Setup's extract, --prepare) and
+    a game.carrying of a copy that did not finish is still to be removed."""
+    return carry_state(root) != "done" or game_pending(root) or _game_leftover(root)
+
+
+def _game_leftover(root: Path) -> bool:
+    """P has a game folder, and next to it the game.carrying of a carry-over that did not finish (ours)."""
+    root = Path(root)
+    if not (os.path.lexists(root / "game") and os.path.lexists(root / "game.carrying")):
+        return False
+    mark = _carry_mark(root)
+    return bool(mark.get("game_pending") or mark.get("game_tries"))
 
 
 def game_pending(root: Path) -> bool:
@@ -972,8 +982,9 @@ def new_career_means(root: Path) -> str:
     text = ("If you start a new career here, these saves are never copied into this folder later; they stay in "
             "their old folder.")
     if _carry_mark(root).get("why") == "settings":
-        text += (" Your settings, Title Update 4, DLC and game files are still copied, at the next start where the "
-                 "launcher's settings can be read.")
+        text += (" Your Title Update 4, DLC and game files are still copied, at the next start where the launcher's "
+                 "settings can be read. Your settings are not: once this copy has started it has settings of its own, "
+                 "which are never written over, so set them again in this copy.")
     return text
 
 
@@ -1144,6 +1155,11 @@ def _our_name(name: str) -> bool:
     return name.endswith(PART_SUFFIX) or name == GAME_SCHEME
 
 
+def _disk_full(e: OSError) -> bool:
+    """The error says the drive is full (ENOSPC; Windows ERROR_DISK_FULL 112 and ERROR_HANDLE_DISK_FULL 39)."""
+    return e.errno == errno.ENOSPC or getattr(e, "winerror", None) in (39, 112)
+
+
 def _same_file(s, d, read_only=False) -> bool:
     """`d` (ours, in dst.carrying, so whole) holds what the source file `s` holds now: a hard link to it (not for a
     read-only file, which is copied), or a copy (copy2 keeps the modification time) of the same size and time.
@@ -1179,8 +1195,9 @@ def mirror_game(src: Path, dst: Path, log=None, check=None, free=None) -> bool:
     """Makes `dst` (which must not exist) an extracted game folder holding the regular files of `src`: hard
     links where the disk allows (no space used on the same drive), else copies when there is room (NoRoom, an
     OSError, when they do not fit: raised before any file is written). Read-only files (Windows) are always
-    copied (_read_only). Built in dst.carrying, where a file under its own name is always whole: a copy is written
-    as <name>.forza-part and renamed when it and its times are done. dst.carrying holds GAME_SCHEME, naming the
+    copied (_read_only); a drive that fills up partway is NoRoom too (dst.carrying removed). Built in
+    dst.carrying, where a file under its own name is always whole: a copy is written as <name>.forza-part and
+    renamed when it and its times are done. dst.carrying holds GAME_SCHEME, naming the
     source folder; one without it (an earlier version, which kept a file by its size alone) or of another source
     is made again from nothing. A run cut short (a kill, or an error such as a file that cannot be read, which
     raises and leaves dst.carrying as it is) is resumed: the cut copies are removed, and a file is kept only while
@@ -1237,11 +1254,12 @@ def mirror_game(src: Path, dst: Path, log=None, check=None, free=None) -> bool:
                     linked = True
                     continue
                 except OSError:
-                    if linked is None:   # another drive (or no hard links there): copies, when they fit
-                        need = sum(os.path.getsize(x) for x, _, _ in todo[i:]) + GB
-                        have = getfree(_existing(tmp))
-                        if have < need:
-                            raise NoRoom(need, have, dst.parent)
+                    # another drive, no hard links there, or this file cannot be linked: copies from here on,
+                    # when what is still to copy fits
+                    need = sum(os.path.getsize(x) for x, _, _ in todo[i:]) + GB
+                    have = getfree(_existing(tmp))
+                    if have < need:
+                        raise NoRoom(need, have, dst.parent)
                     linked = False
             part = d.with_name(d.name + PART_SUFFIX)
             try:
@@ -1249,6 +1267,9 @@ def mirror_game(src: Path, dst: Path, log=None, check=None, free=None) -> bool:
                 shutil.copy2(s, part)
                 os.replace(part, d)
             except OSError as e:         # the others are still copied: a later start retries only these
+                if _disk_full(e):        # the drive filled up: no room, never "a file that cannot be read"
+                    raise NoRoom(sum(os.path.getsize(x) for x, _, _ in todo[i:]) + GB,
+                                 getfree(_existing(tmp)), dst.parent) from e
                 failed.append(e)
         if failed:
             if len(failed) > 1:
@@ -1261,7 +1282,7 @@ def mirror_game(src: Path, dst: Path, log=None, check=None, free=None) -> bool:
             "are free")
         remove_own(paths.long_path(tmp))
         raise
-    # Any other error (a file that cannot be read, a full disk) leaves dst.carrying as it is: every file there
+    # Any other error (a file that cannot be read) leaves dst.carrying as it is: every file there
     # under its own name is whole, so the next start goes on from there instead of copying it all again.
     if check is not None:
         ok, msg = check(tmp)
@@ -1307,7 +1328,9 @@ def carry_to_portable(root: Path, settings: dict | None = None, log=None, progre
 def _carry(root, settings, log, progress, check_game):
     state = carry_state(root)
     if state == "done":
-        return _carry_game_again(root, settings, log, progress, check_game) if game_pending(root) else None
+        if game_pending(root) or _game_leftover(root):
+            return _carry_game_again(root, settings, log, progress, check_game)
+        return None
     mark = root / "config" / CARRY_MARK
     if not state and ((root / PROFILE_DIR).exists() or xenia_folders(root)):
         _write_json(mark, {"state": "done", "source": "", "note": "the folder already had its own saves"})
@@ -1324,11 +1347,12 @@ def _carry(root, settings, log, progress, check_game):
             result.problems.append(why)
             log(why)
             if declined:         # asked before: the rest waits for the settings, without asking again
-                _write_json(mark, {**before, "state": "started", "problems": result.problems})
+                _write_json(mark, {**before, "state": "started", "settings_unread": True,
+                                   "problems": result.problems})
             else:
                 result.failed = why
                 _write_json(mark, {**before, "state": "started", "profile": "failed", "why": "settings",
-                                   "reason": why, "problems": result.problems})
+                                   "settings_unread": True, "reason": why, "problems": result.problems})
             return result
     folders = carry_sources(settings, root)
     home = standard_data_folder(settings)
@@ -1425,6 +1449,24 @@ def _carry(root, settings, log, progress, check_game):
         except OSError as e:
             result.problems.append(f"the settings could not be copied: {e}")
             log(result.problems[-1])
+    elif os.path.lexists(target):
+        # P has settings of its own already: never written over (the player may have changed them in this copy).
+        # Only an empty Title Update 4 gets the kept copy, when this run copied it or the first start could not
+        # read the usual settings (which name it), so the game is built with it as before.
+        if kept and ("Title Update 4" in result.copied or before.get("settings_unread")):
+            from .config import relative_paths
+            d = _read_json(target)
+            if d is not None and not str(d.get("tu_package") or "").strip():
+                try:
+                    _write_json(target, {**d, **relative_paths({"tu_package": kept}, root)})
+                    log(f"this copy's settings name the kept Title Update 4 ({kept})")
+                except OSError as e:
+                    log(f"could not name the kept Title Update 4 in {target}: {e}")
+        if before.get("settings_unread"):
+            result.problems.append("your settings: the launcher's settings could not be read when this copy first "
+                                   "started, and this copy has its own since; they are not copied over them. Set "
+                                   "them again in this copy (Settings)")
+            log(result.problems[-1])
     from . import ingame       # in-game graphics changes the usual launcher had not read yet
     pending = home / ingame.FILENAME
     if usable(home) and os.path.isfile(pending) and not os.path.lexists(root / ingame.FILENAME):
@@ -1474,6 +1516,9 @@ def _carry_game(root, settings, home, source, usable, result, log, progress, che
     (nothing is written then); files that could not be read are tried again at GAME_TRIES starts at most, each
     going on where the last stopped (game.carrying is kept). The problem is in `result`."""
     if os.path.lexists(root / "game"):
+        # the game is there by now (Setup's extract, --prepare): what an unfinished copy left is ours to remove
+        if os.path.lexists(root / "game.carrying") and not remove_own(paths.long_path(root / "game.carrying")):
+            log(f"{root / 'game.carrying'} (left by a copy that did not finish) could not be removed")
         return False, 0
     progress("Bringing the extracted game files")
     game_root = _setting(settings, None, "game_root")
