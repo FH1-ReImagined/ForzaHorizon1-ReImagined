@@ -45,3 +45,24 @@ jobs:
       - name: The launcher's toolchain building in folders with non-ASCII letters (by hand)
         if: github.event_name == 'workflow_dispatch'
         run: python tools/tests/utf8-paths/run_windows.py build "${{ runner.temp }}/utf8"
+
+  # The resource step in a build folder with non-ASCII letters (#1040): the commands CMake and
+  # llvm-rc run, by hand, one change at a time (tools/tests/utf8-paths/rc_hang.py).
+  rc-diagnosis:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: The resource step, case by case
+        shell: bash
+        run: |
+          python launcher/packaging/ci_fetch.py llvm-windows "$RUNNER_TEMP/rc-tools/llvm" --strip 1
+          export FORZA_LLVM_BIN="$RUNNER_TEMP/rc-tools/llvm/bin"
+          "$FORZA_LLVM_BIN/clang.exe" --version
+          python tools/tests/utf8-paths/rc_hang.py "$RUNNER_TEMP/rc"
