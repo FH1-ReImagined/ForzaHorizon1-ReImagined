@@ -142,6 +142,14 @@ void ApplyForzaGpuCvarDefaults() {
   }
   REXLOG_INFO("Physical CPU cores available: {} (gpu_split_command_processor default {})", cores,
               rex::cvar::GetFlagByName("gpu_split_command_processor"));
+#ifdef _WIN32
+  // forza.manifest asks for the UTF-8 code page (#1040). Windows older than 10 version 1903 and
+  // Wine older than 7.7 ignore it; 65001 here means paths with letters outside ASCII work.
+  const UINT code_page = GetACP();
+  REXLOG_INFO("ANSI code page: {} ({})", code_page,
+              code_page == CP_UTF8 ? "UTF-8"
+                                   : "not UTF-8: folders with letters outside ASCII are not read correctly");
+#endif
 }
 
 namespace forza {

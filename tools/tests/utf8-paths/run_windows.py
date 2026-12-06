@@ -11,7 +11,8 @@ out a data folder P (P/build/forza-recomp, P/build/toolchain).
     byte for byte) and an icon, and that a second build has no work to do. Then copies both exes
     into each folder and runs them there against a data folder there: with forza.manifest every
     path check of main.cpp must pass (the run-time claim of #1040); the control must fail the
-    first one, so the runner shows the bug and the pass is the manifest's doing.
+    folder lookup and the UTF-16 path's string() check, so the runner shows the bug and the pass
+    is the manifest's doing.
 
   python tools/tests/utf8-paths/run_windows.py build WORK_DIR
     Builds it inside each folder with the toolchain as the launcher uses it. When that fails or
@@ -142,7 +143,8 @@ def run_checks(exe: Path, root: Path, fixed: bool) -> list:
         if (data / "written.txt").read_bytes() != PROBE:
             return [f"written.txt in {data} does not hold what the program wrote"]
         return []
-    if code != 1 or "FAIL std::string -> path names the folder" not in text:
+    if code != 1 or "FAIL std::string -> path names the folder" not in text \
+            or "FAIL a UTF-16 path's string() is UTF-8" not in text:
         return [f"the control (no activeCodePage) did not fail in {root} (exit code {code}): "
                 "this runner does not show the bug, so the passing run proves nothing"]
     return []

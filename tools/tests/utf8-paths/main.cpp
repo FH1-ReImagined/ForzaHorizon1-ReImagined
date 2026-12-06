@@ -1,8 +1,8 @@
 // #1040: what forza.exe does with a path on Windows, in a folder whose path has letters outside
 // ASCII. Each check copies the shape of a real site; it prints PASS or FAIL per check and exits 1
 // on any FAIL. Built with forza.manifest (UTF-8 active code page) every check must pass; built
-// with the same manifest without it, the first one fails on a PC whose ANSI code page is not UTF-8
-// (run_windows.py builds both). Usage: utf8_paths <data folder>, with probe.txt in that folder,
+// with the same manifest without it, all but the getenv check fail on a PC whose ANSI code page
+// is not UTF-8, and that one too outside the code page (run_windows.py builds both). Usage: utf8_paths <data folder>, with probe.txt in that folder,
 // forza.toml next to the exe and FORZA_UTF8_TEST_FILE naming the data folder's probe.txt.
 #include <windows.h>
 
@@ -77,16 +77,18 @@ void Run(const std::wstring& data_arg) {
   Check(fs::is_directory(data_dir, ec), "std::string -> path names the folder (game_data_root)");
   Check(ReadPath(data_dir / "probe.txt") == kProbeText, "ifstream(path / name) reads a file in it (saves, DLC)");
 
-  // core/cvar.cpp (forza.toml) and core/logging.cpp (the log file): path.string(), then toml++ or
-  // spdlog open that narrow name; toml++ reads it as UTF-8.
+  // core/cvar.cpp (forza.toml) and core/logging.cpp (the log file): a path that Windows gave in
+  // UTF-16 (the exe's folder, the user folder), path.string(), then toml++ or spdlog open that
+  // narrow name; toml++ reads it as UTF-8. The path is built from the wide argument, not from
+  // data_utf8: a path made from a std::string would round-trip its bytes whatever the code page.
   try {
-    const std::string narrow = (data_dir / "probe.txt").string();
-    Check(narrow == data_utf8 + "\\probe.txt", "path.string() gives the UTF-8 name back");
+    const std::string narrow = (fs::path(data_arg) / "probe.txt").string();
+    Check(narrow == data_utf8 + "\\probe.txt", "a UTF-16 path's string() is UTF-8 (forza.toml, the log)");
     Check(ReadAndClose(_wfopen(WidenUtf8(narrow).c_str(), L"rb")) == kProbeText,
-          "path.string() opened the way toml++ opens it");
+          "that string() opened the way toml++ opens it");
   } catch (const std::exception& e) {
     std::printf("path.string() threw: %s\n", e.what());
-    Check(false, "path.string() gives the UTF-8 name back");
+    Check(false, "a UTF-16 path's string() is UTF-8 (forza.toml, the log)");
   }
 
   // The game's own sources: fopen with a UTF-8 std::string.
