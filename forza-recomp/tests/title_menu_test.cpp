@@ -22,7 +22,6 @@ constexpr uint32_t kMenu = 0x100;
 constexpr float kSpacing = 40;
 std::array<uint8_t, 0x8000> memory{};
 uint32_t native_calls = 0;
-uint32_t benchmark_calls = 0;
 bool leave_title = false;
 bool graphics_snapshot = false;
 bool fail_params = false;
@@ -125,7 +124,10 @@ extern "C" REX_FUNC(__imp__sub_827142C0) { Unexpected(); }
 extern "C" REX_FUNC(__imp__sub_82736B08) { Unexpected(); }
 extern "C" REX_FUNC(__imp__sub_8283CB68) { Unexpected(); }
 namespace forza::benchmark {
-void Show() { ++benchmark_calls; }
+void Run() { Unexpected(); }
+void SetSettingsOpen(bool) { Unexpected(); }
+Screen CurrentScreen() { return Screen::hidden; }
+void ShowError(const PPCContext&, uint8_t*, uint32_t) {}
 void TitleReady(uint32_t, uint32_t) { Unexpected(); }
 }
 // Tuning is a pause-only dependency of graphics_menu.cpp. Title selections must
@@ -239,12 +241,6 @@ int main() {
         CheckPositions(3 + extra_rows, extra_rows);
       }
     }
-    const auto before = native_calls;
-    Select(kBenchmark);
-    Check(benchmark_calls == extra_rows, "benchmark setup dispatched once");
-    Check(native_calls == before && memory == shifted,
-          "benchmark overlay retains the title and does not call native selection");
-
     // A real departure must forget the old nodes without traversing/moving them.
     leave_title = true;
     Select(10);
@@ -287,7 +283,9 @@ int main() {
       const auto before = native_calls;
       const auto before_open = opened;
       Select(kGraphics);
-      Check(native_calls == before, "Graphics never dispatches a stock choice");
+      Check(native_calls == before, "Settings never dispatches a stock title choice");
+      Check(kDisplayOrder.size() == settings.size(),
+            "the benchmark button does not add a graphics setting row");
       Check(opened == before_open + (failure == 0), "native open only after allocation succeeds");
       CheckPositions(expected_rows, expected_shift);
       Check(title_offsets.size() == expected_rows,
@@ -312,10 +310,9 @@ int main() {
         Check(hiding == before_hide + 1 && title_offsets.empty(),
               "hide restores live rows before the native source can retire them");
         CheckPositions(expected_rows, 0);
-        // Current main has both Graphics and Benchmark. Back rebinds the title
-        // and Tick reacquires and shifts the new live rows once. Repeat the
-        // actual open/hide/back/layout lifecycle rather than manually restoring.
-        if (extras == 2) {
+        // Back rebinds the title with its one additional Settings row.
+        // Tick reacquires and shifts the new live rows once.
+        if (extras == 1) {
           // Rows listed before their scene nodes exist (+0x2C is 0) are waited for, not read
           // through: that read is guest address 4. Plant a row-like object there, which
           // a read through the missing node would shift the title by.
@@ -361,5 +358,6 @@ int main() {
     }
     graphics_snapshot = false;
   }
-  std::fputs("title menu: modals, graphics open/failure/hide/back, benchmark and departure passed\n", stderr);
+
+  std::fputs("title menu: modals, settings open/failure/hide/back and departure passed\n", stderr);
 }

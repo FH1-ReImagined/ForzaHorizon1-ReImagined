@@ -139,17 +139,12 @@ void Observe(uint8_t *base, uint32_t vehicle) {
     if (Distance(origin, pos) > 10) {
       phase = Phase::warmup;
       phase_at = now;
-      forza::benchmark::Progress("Settling", 0, 15);
+      forza::benchmark::Progress("Settling");
       REXLOG_INFO("BENCHMARK: settling for 15 seconds");
     } else if (now - armed_at > std::chrono::minutes(3))
       Finish(false, "race_not_started");
     return;
   }
-  if (phase == Phase::warmup || phase == Phase::measuring)
-    forza::benchmark::Progress(
-        phase == Phase::warmup ? "Settling" : "Measuring",
-        std::chrono::duration<double>(now - phase_at).count(),
-        phase == Phase::warmup ? 15 : 60);
   if (now - moved_at > std::chrono::seconds(10)) {
     Finish(false, "paused_or_stuck");
     return;
@@ -162,6 +157,7 @@ void Observe(uint8_t *base, uint32_t vehicle) {
     }
     phase = Phase::measuring;
     phase_at = now;
+    forza::benchmark::Progress("Measuring");
     recording.store(true);
     REXLOG_INFO("BENCHMARK: measuring 60 seconds");
   } else if (phase == Phase::measuring &&

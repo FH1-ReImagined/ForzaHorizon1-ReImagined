@@ -29,9 +29,16 @@ View view;
 std::atomic<Screen> screen{Screen::hidden};
 std::atomic<int> action{0};
 std::atomic<bool> reset_pad{false};
+std::atomic<bool> settings_requested{false};
+std::atomic<bool> native_popup_input{false};
 std::atomic<bool> automatic{false}, boot_input{false}, confirm_input{false},
     pause_input{false};
 std::filesystem::path source_root, settings_snapshot;
+constexpr const char* kSessionEnvironment[] = {
+    "FORZA_NET", "FORZA_SERVER", "FORZA_GRAPHICS_SETTINGS",
+    "FORZA_DLSS_STATUS_FILE", "FORZA_XUID", "FORZA_GAMERTAG"};
+constexpr std::string_view kStartRequest = "forza-benchmark-v1";
+constexpr std::string_view kRetryRequest = "forza-benchmark-retry-v1";
 uint32_t title_menu = 0, single_player_id = 10;
 bool title_started = false, event_started = false;
 [[maybe_unused]] bool title_listed = false;
@@ -73,7 +80,7 @@ void Status(const std::string &status, Screen next) {
   std::lock_guard lock(view_mutex);
   view.status = status;
   view.screen = next;
-  if (next == Screen::setup || next == Screen::results)
+  if (next == Screen::setup || next == Screen::results || next == Screen::settings)
     reset_pad.store(true);
   screen.store(next);
 }
@@ -124,12 +131,15 @@ bool GraphicsFlag(const std::string &key) {
          key == "forza_chase_far_fov" || key == "forza_hood_fov" ||
          key == "forza_bumper_fov" ||
          key == "world_shadow_filter" || key == "world_ambient_occlusion" ||
-         key == "world_car_detail" || key == "frame_rate" || key == "video_mode_refresh_rate" ||
-         key == "resolution" || key == "resolution_scale" || key == "vsync" ||
+         key == "world_car_detail" || key == "motion_blur" || key == "forza_minimap_camera" ||
+         key == "frame_rate" || key == "video_mode_refresh_rate" ||
+         key == "resolution" || key == "resolution_scale" || key == "scene_resolution" ||
+         key == "draw_resolution_scale_x" || key == "draw_resolution_scale_y" ||
+         key == "present_effect" || key == "vsync" ||
          key == "anisotropic_override" || key == "swap_post_effect";
 }
-void SaveSettings() {
-  std::ofstream out(source_root / "benchmark-settings.txt", std::ios::trunc);
+void SaveSettings(const std::filesystem::path& destination) {
+  std::ofstream out(destination, std::ios::trunc);
   for (const auto &key : rex::cvar::ListFlags())
     if (GraphicsFlag(key))
       out << std::quoted(key) << ' '
@@ -138,14 +148,25 @@ void SaveSettings() {
   if (!out)
     throw std::runtime_error("Could not preserve graphics settings");
 }
+std::filesystem::path ReferenceProfile() {
+  const char* path = std::getenv("FORZA_BENCHMARK_PROFILE");
+  return path && *path ? std::filesystem::path(path) : source_root / "benchmark-profile";
+}
+std::filesystem::path SettingsFile(bool retry) {
+  return source_root / (retry ? "benchmark-next-settings.txt" : "benchmark-settings.txt");
+}
 void Restart(bool run) {
   try {
     const auto request = source_root / "benchmark-request.txt";
     if (run) {
-      SaveSettings();
+#if defined(FORZA_TITLE_UPDATE) && FORZA_TITLE_UPDATE == 4
+      FindBenchmarkSeed(ReferenceProfile());
+#endif
+      SaveSettings(SettingsFile(automatic.load()));
       const auto temp = source_root / "benchmark-request.tmp";
       std::ofstream out(temp, std::ios::trunc);
-      out << "forza-benchmark-v1\n";
+      // Windows' launcher restarts the game with its own environment.
+      out << (automatic.load() ? kRetryRequest : kStartRequest) << '\n';
       out.close();
       if (!out)
         throw std::runtime_error("Could not prepare the benchmark");
@@ -170,10 +191,11 @@ void Restart(bool run) {
 
 void ConfigurePaths(rex::PathConfig &paths) {
   source_root = paths.user_data_root;
-  if (const char *was_session = std::getenv("FORZA_BENCHMARK_SESSION");
-      was_session && *was_session) {
-    for (auto key : {"FORZA_NET", "FORZA_SERVER", "FORZA_GRAPHICS_SETTINGS",
-                     "FORZA_DLSS_STATUS_FILE"}) {
+  settings_snapshot.clear();
+  const auto* session = std::getenv("FORZA_BENCHMARK_SESSION");
+  const bool was_session = session && *session;
+  if (was_session) {
+    for (auto key : kSessionEnvironment) {
       const std::string saved = "FORZA_BENCHMARK_SAVED_" + std::string(key);
       const char *original = std::getenv(saved.c_str());
       if (original) {
@@ -188,14 +210,14 @@ void ConfigurePaths(rex::PathConfig &paths) {
   }
   const auto returning = source_root / "benchmark-return.txt";
   if (std::filesystem::is_regular_file(returning)) {
-    settings_snapshot = source_root / "benchmark-settings.txt";
+    settings_snapshot = SettingsFile(false);
     std::filesystem::remove(returning);
   }
   std::ifstream request(source_root / "benchmark-request.txt");
   std::string marker;
   std::getline(request, marker);
   request.close();
-  if (marker != "forza-benchmark-v1")
+  if (marker != kStartRequest && marker != kRetryRequest)
     return;
   std::error_code ec;
   std::filesystem::remove(source_root / "benchmark-request.txt", ec);
@@ -205,18 +227,17 @@ void ConfigurePaths(rex::PathConfig &paths) {
         std::chrono::system_clock::now().time_since_epoch().count();
     const auto folder =
         source_root / "benchmarks" / ("recaro-" + std::to_string(stamp));
-    CopyProfiles(source_root, folder);
-    if (std::filesystem::is_regular_file(source_root /
-                                         "benchmark-settings.txt")) {
+    const auto seed = FindBenchmarkSeed(ReferenceProfile());
+    CopyBenchmarkSeed(seed, folder);
+    const auto settings_file = SettingsFile(marker == kRetryRequest || was_session);
+    if (std::filesystem::is_regular_file(settings_file)) {
       settings_snapshot = folder / "runtime-settings.txt";
-      std::filesystem::copy_file(source_root / "benchmark-settings.txt",
-                                 settings_snapshot);
+      std::filesystem::copy_file(settings_file, settings_snapshot);
     }
     // DLC packages are immutable game inputs. Hard links avoid duplicating
     // large installations; writable profiles above are always independent.
     LinkPackages(source_root, folder);
-    for (auto key : {"FORZA_NET", "FORZA_SERVER", "FORZA_GRAPHICS_SETTINGS",
-                     "FORZA_DLSS_STATUS_FILE"}) {
+    for (auto key : kSessionEnvironment) {
       const char *original = std::getenv(key);
       Environment(("FORZA_BENCHMARK_SAVED_" + std::string(key)).c_str(),
                   original ? original : "<unset>");
@@ -226,6 +247,8 @@ void ConfigurePaths(rex::PathConfig &paths) {
     for (auto key : {"FORZA_SERVER", "FORZA_RELAUNCHED"})
       Environment(key, "");
     Environment("FORZA_NET", "0");
+    Environment("FORZA_XUID", seed.xuid);
+    Environment("FORZA_GAMERTAG", "Benchmark");
     rex::cvar::SetFlagByName("live_server", "");
     Environment("FORZA_BENCHMARK_AI", "1");
     Environment("FORZA_BENCHMARK_OUTPUT", folder.string());
@@ -236,10 +259,6 @@ void ConfigurePaths(rex::PathConfig &paths) {
     automatic.store(true);
     boot_input.store(true);
     Status("Loading Recaro Rush", Screen::running);
-    {
-      std::lock_guard lock(view_mutex);
-      view.folder = folder.string();
-    }
   } catch (const std::exception &error) {
     Status(error.what(), Screen::setup);
   }
@@ -256,7 +275,7 @@ void Initialize(const std::filesystem::path &root) {
   }
   if (automatic.load()) {
     std::ofstream(root / "session.txt")
-        << "Recaro Rush (FR02)\nNative race AI\n15 seconds settling, 60 "
+        << "Recaro Rush (FR02)\n15 seconds settling, 60 "
            "seconds measured\n"
         << "Output: " << rex::cvar::GetFlagByName("fh1_output_width") << "x"
         << rex::cvar::GetFlagByName("fh1_output_height")
@@ -277,15 +296,18 @@ void PrepareRuntime() {
   if (automatic.load())
     rex::cvar::SetFlagByName("live_server", "");
 }
-void Show() {
-  {
-    std::lock_guard lock(view_mutex);
-    view.settings = Settings();
-  }
-  Status("Recaro Rush", Screen::setup);
-}
 void Run() { action.store(1); }
 void Close() { action.store(2); }
+Screen CurrentScreen() { return screen.load(); }
+bool ActionPending() { return action.load() != 0; }
+void UseNativePopupInput(bool active) { native_popup_input.store(active); }
+bool TakeSettingsRequest() { return settings_requested.exchange(false); }
+void SetSettingsOpen(bool open) {
+  std::lock_guard lock(view_mutex);
+  view.screen = open ? Screen::settings : Screen::results;
+  reset_pad.store(true);
+  screen.store(view.screen);
+}
 bool WantsPad() { return screen.load() != Screen::hidden || Enabled(); }
 View Snapshot() {
   std::lock_guard lock(view_mutex);
@@ -299,7 +321,7 @@ void PreRaceReady(uint32_t) {
   if (automatic.load())
     confirm_input.store(true);
 }
-void Progress(const char *text, double elapsed, double duration) {
+void Progress(const char *text) {
   if (!automatic.load())
     return;
   race_progress.store(true);
@@ -307,8 +329,6 @@ void Progress(const char *text, double elapsed, double duration) {
   confirm_input.store(false);
   std::lock_guard lock(view_mutex);
   view.status = text;
-  view.elapsed = elapsed;
-  view.duration = duration;
   view.screen = Screen::running;
   screen.store(Screen::running);
 }
@@ -319,24 +339,19 @@ void Completed(bool valid, const char *reason,
   std::lock_guard lock(view_mutex);
   view.valid = valid;
   view.stats = Summarize(frames);
-  view.frame_ms.clear();
-  // Retain the worst interval in each bucket, so the graph keeps real hitches.
-  const size_t stride = std::max<size_t>(1, (frames.size() + 599) / 600);
-  for (size_t i = 0; i < frames.size(); i += stride)
-    view.frame_ms.push_back(float(*std::max_element(
-        frames.begin() + i,
-        frames.begin() + std::min(frames.size(), i + stride))));
+  view.frame_times = PeakFrameTimes(frames, view.stats.seconds);
   view.status = valid ? "Benchmark complete"
                       : std::string("Benchmark incomplete: ") + reason;
   view.screen = Screen::results;
   reset_pad.store(true);
   screen.store(Screen::results);
   confirm_input.store(false);
-  pause_input.store(valid);
+  pause_input.store(true);
 }
 uint16_t Pad(uint16_t buttons, bool &block_all) {
   static uint16_t previous = 0;
   static Screen previous_screen = Screen::hidden;
+  static bool popup_buttons_neutral = false;
   const auto current = screen.load();
   // Pad is not polled while the overlay is hidden. After closing and reopening
   // setup, previous_screen can still be setup: discard the opening A press on
@@ -350,11 +365,20 @@ uint16_t Pad(uint16_t buttons, bool &block_all) {
     block_all = true;
     return 0x10;
   }
-  if (current == Screen::setup || current == Screen::results) {
+  if (native_popup_input.load()) {
+    block_all = true;
+    if (!(buttons & 0x3000)) popup_buttons_neutral = true;
+    return popup_buttons_neutral ? buttons & 0x3000 : 0;
+  }
+  popup_buttons_neutral = false;
+  if (current == Screen::setup || current == Screen::settings) return buttons;
+  if (current == Screen::results) {
     if (pressed & 0x1000)
       Run();
     if (pressed & 0x2000)
       Close();
+    if (pressed & 0x4000)
+      settings_requested.store(true);
     block_all = true;
     return 0;
   }
@@ -388,7 +412,7 @@ void FlowTick(PPCContext &ctx, uint8_t *base) {
     Cancel();
     return;
   }
-  if (!automatic.load() || screen.load() == Screen::results)
+  if (!automatic.load() || screen.load() != Screen::running)
     return;
   // The race has to start while the game keeps drawing (src/platform/benchmark_start.h, #725).
   if (const char *reason = StartTimeout(

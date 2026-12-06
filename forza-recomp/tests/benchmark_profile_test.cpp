@@ -3,7 +3,8 @@
 #include <chrono>
 #include <fstream>
 #include <iostream>
-using forza::benchmark::CopyProfiles;
+using forza::benchmark::CopyBenchmarkSeed;
+using forza::benchmark::FindBenchmarkSeed;
 int main() try {
   namespace fs = std::filesystem;
   auto root =
@@ -13,13 +14,17 @@ int main() try {
            std::chrono::steady_clock::now().time_since_epoch().count()));
   auto source = root / "source", copied = root / "copy";
   auto relative =
-      fs::path("B13EBABEB13EBABE") / "4D5309C9" / "00000001" / "ForzaProfile";
+      fs::path("B13EBABEB13EBABE") / "4D5309C9" / "00000001" / "ForzaProfile" / "ForzaProfile";
   fs::create_directories((source / relative).parent_path());
   std::ofstream(source / relative) << "original";
   fs::create_directories(source / "0000000000000000");
   std::ofstream(source / "0000000000000000" / "not-a-save") << "package";
   std::ofstream(source / "launcher.json") << "not a profile";
-  assert(CopyProfiles(source, copied) == 1);
+  std::ofstream(source / "profile-xuid.txt") << "E000000012345678";
+  const auto seed = FindBenchmarkSeed(source);
+  assert(seed.xuid == "E000000012345678");
+  CopyBenchmarkSeed(seed, copied);
+  assert(!fs::exists(copied / "profile-xuid.txt"));
   assert(!fs::exists(copied / "launcher.json") &&
          !fs::exists(copied / "0000000000000000"));
   std::ofstream(copied / relative) << "benchmark progress";
@@ -28,7 +33,7 @@ int main() try {
   assert(bytes == "original");
   bool rejected = false;
   try {
-    CopyProfiles(source, copied);
+    CopyBenchmarkSeed(seed, copied);
   } catch (const std::runtime_error &) {
     rejected = true;
   }
@@ -36,7 +41,7 @@ int main() try {
   fs::create_directories(root / "empty");
   rejected = false;
   try {
-    CopyProfiles(root / "empty", root / "empty-copy");
+    FindBenchmarkSeed(root / "empty");
   } catch (const std::runtime_error &) {
     rejected = true;
   }

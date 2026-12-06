@@ -26,5 +26,12 @@ int main() {
   assert(boundary.stalls50 == 2 && boundary.stalls100 == 1);
   auto round = Summarize(std::vector<double>(101, 20));
   assert(round.low1 == 50);
+  using forza::benchmark::PeakFrameTimes;
+  auto peaks = PeakFrameTimes({20, 20, 20, 20, 120, -1}, 1.2);
+  assert(peaks[0] == 20 && peaks[1] == 20 && peaks[2] == 20);
+  assert(peaks[3] == 120 && peaks[4] == 0);
+  auto final_bucket = PeakFrameTimes({1199, 1}, 1.2);
+  assert(final_bucket.front() == 1199 && final_bucket.back() == 1);
+  assert(PeakFrameTimes({10}, 0).front() == 0);
   std::cout << "Benchmark statistics passed\n";
 }

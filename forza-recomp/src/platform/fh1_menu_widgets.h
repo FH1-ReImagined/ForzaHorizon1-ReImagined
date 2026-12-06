@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -30,6 +31,23 @@ inline void Write(uint8_t* base, uint32_t address, uint32_t value) {
   auto* p = GuestPtr(base, address);
   for (int i = 3; i >= 0; --i) { p[i] = uint8_t(value); value >>= 8; }
 }
+
+// 824A2890 collects UIContract.BACKGROUND_EFFECT from visible owners and
+// fades it in and out. H_STATISTICS uses effect 1 for the native scene blur.
+inline void SetOwnerSceneBlur(uint8_t* base, uint32_t owner,
+                              std::optional<uint32_t>& previous, bool show) {
+  if (!owner) return;
+  const bool eligible = show && !GuestPtr(base, owner + 0x4d)[0] &&
+                        !Read(base, owner + 0x11c);
+  if (eligible && !previous) {
+    previous = Read(base, owner + 0x50);
+    Write(base, owner + 0x50, 1);
+  } else if (!eligible && previous) {
+    Write(base, owner + 0x50, *previous);
+    previous.reset();
+  }
+}
+
 inline float Float(uint8_t* base, uint32_t address) { return std::bit_cast<float>(Read(base, address)); }
 inline uint32_t Hash(std::string_view text) {
   uint32_t result = 0;
@@ -586,5 +604,26 @@ private:
     return valid;
   }
 };
+inline void RestorePaperUV(Native& ui, const Donor& d, uint32_t paper) {
+  // These are the image records in the verified pristine garage papers.
+  // Their first U offsets crop narrow strips for the original tape/timer.
+  for (const uint32_t hash : {0xde7bb086u, 0xebf2ce08u, 0x2b443d36u,
+                             0x660a8466u, 0xa0110228u, 0xe0dc09b7u, 0x54741897u}) {
+    for (const auto image : Descendants(ui.base, paper, hash)) {
+      const auto wrapper = Read(ui.base, image + 4);
+      if (!wrapper || Read(ui.base, wrapper + 4) != image ||
+          GuestPtr(ui.base, wrapper + 0xa)[0] != 7) continue;
+      const auto object = Read(ui.base, wrapper);
+      if (object) {
+        const bool u = ui.Scalar(d.presentation, image, "positionu", 0);
+        const bool v = ui.Scalar(d.presentation, image, "positionv", 0);
+        if (!u) Write(ui.base, object + 0xb4, std::bit_cast<uint32_t>(0.f));
+        if (!v) Write(ui.base, object + 0xb8, std::bit_cast<uint32_t>(0.f));
+        if (!u || !v) ui.Call(0x82f1d8f0, {0, wrapper, image});
+      }
+    }
+  }
+}
+
 } // namespace forza::fh1_menu_widgets
 #endif

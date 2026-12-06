@@ -586,6 +586,7 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     notes = [regpu_note] if regpu_note else []
     env, unset = {}, []
     env["FORZA_GRAPHICS_SETTINGS"] = str(home / ingame.FILENAME)
+    env["FORZA_BENCHMARK_PROFILE"] = str(home / "benchmark-profile")
 
     # The profile: your own, or a copy of your Xenia Canary save (play.sh --xenia).
     log_file = home / "forza.log"
