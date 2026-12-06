@@ -414,19 +414,16 @@ void DefaultPausePages() {
   assert(PublishedTile(disconnected,8,"sponsor_challenges")->enabled);
   social.SetPages(MakePausePages(disconnected));
   assert(social.page_id()=="social");
-  for(const auto* id:{"free_roam","create_game"})
+  for(const auto* id:{"friends","chat","friend_requests","free_roam","create_game","social_welcome"})
     assert(!social.FocusTile(id));
-  for(const auto* id:{"friends","chat","friend_requests","social_connection"}){
-    social.FocusTile(id);assert(social.focused_tile_id()==id);
-  }
+  assert(social.focused_tile_id() == "social_connection");
   assert(social.Activate()=="social_connection");
   auto return_online = disconnected;
   return_online.can_reconnect = true;
   return_online.free_roam = true;
   social.SetPages(MakePausePages(return_online));
   assert(social.focused_tile_id() == "social_connection" && social.Activate() == "reconnect");
-  social.FocusTile("free_roam");
-  assert(social.Activate() == "free_roam");
+  assert(!social.FocusTile("free_roam"));
   social.SetPages(MakePausePages(return_online,false,true));
   social.FocusTile("server_connection");
   assert(social.Activate() == "reconnect");

@@ -60,6 +60,7 @@ inline constexpr Entry kArt[] = {
     {"my_cars", {R"(UI4\Native_Menu\change_car.tga)", 1, false}},
     {"car_tuning", {R"(UI4\Native_Menu\tune_car.tga)", 1, false}},
     {"friends", {R"(Horizon\Loading\BGLoadingImages\Image4.tga)", 16.f / 9, true}},
+    {"social_welcome", {R"(Horizon\Loading\BGLoadingImages\Image4.tga)", 16.f / 9, true}},
     {"free_roam", Postcard(R"(Horizon\Location\Colorado.tga)")},
     {"create_game", Postcard(R"(Horizon\EventHubs\hub_02.tga)")},
     {"friend_list_0", {R"(UI4\Native_Menu\social_friends.tga)", 1, false}},

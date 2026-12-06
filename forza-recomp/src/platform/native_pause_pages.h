@@ -314,10 +314,7 @@ inline std::vector<Page> MakePausePages(const PauseCapabilities& caps = {}, bool
           {"create_game", "CREATE GAME", {548,306,668,126}, "create_game", true, caps.create_game},
           {"friend_requests", "REQUESTS", {64,474,226,96}, "friend_requests"},
           {"chat", "CHAT", {306,474,226,96}, "chat"},
-          caps.friends
-              ? Tile{"social_connection", "SESSION & CONNECTION", {548,446,668,124}, "social_session"}
-              : Tile{"social_connection", caps.reconnecting ? "CONNECTING TO FORZA LIVE" : "CONNECT TO FORZA LIVE",
-                     {548,446,668,124}, caps.can_reconnect ? "reconnect" : "social_connection"},
+          {"social_connection", "SESSION & CONNECTION", {548,446,668,124}, "social_session"},
       }},
       {"settings", "SETTINGS", {
           {"difficulty", "DIFFICULTY", {64, 166, 568, 124}, "difficulty", true,
@@ -360,6 +357,11 @@ inline std::vector<Page> MakePausePages(const PauseCapabilities& caps = {}, bool
           : connection_action({554,304,662,122}),
       {"social_connection","CONNECTION & HELP",{554,442,662,128},"social_connection"},
       {"social_back","BACK TO SOCIAL",{64,458,474,112},"social_back"},
+  };
+  else if (!caps.friends && !caps.waiting_for_world) pages[2].tiles = {
+      {"social_connection", caps.reconnecting ? "CONNECTING TO FORZA LIVE" : "CONNECT TO FORZA LIVE",
+       {64,166,1152,104}, caps.can_reconnect ? "reconnect" : "social_connection"},
+      {"social_welcome", "FORZA LIVE", {64,286,1152,284}, ""},
   };
   for (const bool activity : {true,false}) {
     std::vector<Tile> tiles;

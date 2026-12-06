@@ -413,6 +413,9 @@ std::string Description(std::string_view id, bool enabled) {
     return NetworkOn() ? "Offline free roam only" : "Unavailable here";
   if (!enabled && (id == "garage" || id == "autoshow")) return "Unavailable here";
   if (id == "world_map") return state.map_region;
+  if (id == "social_welcome") return "Forza Live is ReImagined's online service.\n"
+      "Find friends, chat, and drive together in Horizon World.\n"
+      "Compete in Festival Playlist and on leaderboards.";
   if (id == "friends") return state.friends_summary;
   if (id == "chat") return state.chat_summary;
   if (id == "friend_requests") return state.requests_summary;
@@ -1678,6 +1681,7 @@ void Activate(Native& ui, const std::string& id) {
     return;
   }
   if (*action == menu::PauseAction::Friends || *action == menu::PauseAction::FriendRequests) {
+    if (!LiveConnected()) return;
     LiveDirectorySearch({});
     auto& directory = state.directory.emplace();
     directory.origin = state.controller.focused_tile_id().value_or("friends");
@@ -1686,8 +1690,7 @@ void Activate(Native& ui, const std::string& id) {
     return;
   }
   if (*action == menu::PauseAction::Chat) {
-    if (!LiveConnected()) SocialHelp(ui,true);
-    else LiveOpenFriendsPage(LiveFriendsPage::Chat);
+    if (LiveConnected()) LiveOpenFriendsPage(LiveFriendsPage::Chat);
     return;
   }
   // Revalidate gates immediately before transitions, not just on pause entry.
@@ -2277,6 +2280,10 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t screen) {
   const bool refresh=std::chrono::duration<double>(now-state.refreshed).count()>=1;
   if (refresh) {
     const auto caps = Capabilities(ui);
+    if (!caps.friends && state.directory) {
+      LiveDirectorySearch({});
+      state.directory.reset();
+    }
     auto pages = menu::MakePausePages(caps,state.social_help,state.social_session);
     RefreshData(ui,caps);
     state.car_packs.Apply(pages);
@@ -2362,7 +2369,7 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t screen) {
       const bool career_preview=IsFestivalPreview(page->id,tile.id);
       const auto playlist=state.competition.playlist_cards.find(tile.id);
       const bool agenda=playlist!=state.competition.playlist_cards.end();
-      const float title_size=agenda?(tile.id=="week_summary"?26:19):career_preview?(tile.bounds.height < 300 ? 27 : 32):featured?(tile.bounds.width<300?24:28):tile.bounds.width<300?21:tile.bounds.width<410?23:26;
+      const float title_size=tile.id=="social_welcome"?36:agenda?(tile.id=="week_summary"?26:19):career_preview?(tile.bounds.height < 300 ? 27 : 32):featured?(tile.bounds.width<300?24:28):tile.bounds.width<300?21:tile.bounds.width<410?23:26;
       std::string headline=tile.label;
       if(content.title.height==layout::kTwoLineTitleHeight){
         // Narrow photo cards have room for two title lines beside the image.
@@ -2412,7 +2419,7 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t screen) {
         const auto text=Description(tile.id,tile.enabled);
         const bool roster_row=tile.id.starts_with("person_") || tile.id.starts_with("live_rank_") ||
                               tile.id.starts_with("live_goal_") || tile.id.starts_with("live_board_");
-        const float size = roster_row ? 20 : state.social_help || tile.id == "session_players" ? 14 : 16;
+        const float size = roster_row || tile.id == "social_welcome" ? 20 : state.social_help || tile.id == "session_players" ? 14 : 16;
         auto box=content.caption;
         const auto lines=1+std::count(text.begin(),text.end(),'\n');
         const double line_height = size + 4.;

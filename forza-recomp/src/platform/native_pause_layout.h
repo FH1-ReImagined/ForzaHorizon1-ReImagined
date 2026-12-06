@@ -234,6 +234,13 @@ inline UV Cover(UV source,double source_aspect,const menu::Rect& target) {
 // Social uses a photo feature, two driving invitations and a compact message strip.
 inline ActionContent Social(const menu::Tile& tile, double aspect, bool two_line_friends = false) {
   const auto& b = tile.bounds;
+  if (tile.id == "social_welcome") {
+    const double photo_x = b.x + b.width * .5;
+    const menu::Rect photo{photo_x, b.y + kMediaInset,
+                           b.x + b.width - photo_x - kMediaInset, b.height - 2 * kMediaInset};
+    const menu::Rect title{b.x + 24, b.y + b.height / 2 - 53, photo_x - b.x - 48, 42};
+    return {title, {title.x, title.y + title.height + 4, title.width, 66}, photo, 42};
+  }
   if (tile.id == "friends") {
     constexpr double strip_height = 82;
     const double strip_top = b.y + b.height - kMediaInset - strip_height;
