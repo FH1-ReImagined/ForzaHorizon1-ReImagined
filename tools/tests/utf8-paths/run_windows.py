@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -32,15 +33,27 @@ PROBE = b"probe 1040\n"
 ACTIVE_CODE_PAGE = re.compile(rb"\s*<activeCodePage [^>]*>UTF-8</activeCodePage>\r?\n")
 
 
-def run(cmd, cwd=None, env=None):
+def run(cmd, cwd=None, env=None, timeout=600):
     print("$", " ".join(str(c) for c in cmd), flush=True)
     # A Python child prints to a pipe in the ANSI code page and fails on these folder names.
     env = dict(env if env is not None else os.environ, PYTHONIOENCODING="utf-8")
-    proc = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT)
-    text = proc.stdout.decode("utf-8", "replace")
+    with tempfile.TemporaryFile() as out:
+        proc = subprocess.Popen([str(c) for c in cmd], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                stdout=out, stderr=subprocess.STDOUT)
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            print(f"still running after {timeout} s; the processes:", flush=True)
+            subprocess.run(["powershell", "-NoProfile", "-Command",
+                            "Get-CimInstance Win32_Process | Format-Table -AutoSize -Wrap "
+                            "ProcessId,ParentProcessId,Name,CommandLine | Out-String -Width 400"])
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)])
+            code = proc.wait()
+            code = code if code else -1
+        out.seek(0)
+        text = out.read().decode("utf-8", "replace")
     print(text, flush=True)
-    return proc.returncode, text
+    return code, text
 
 
 def fetch_tools(dest: Path) -> dict:
@@ -80,10 +93,10 @@ def build_and_check(root: Path, manifest: bytes, fixed: bool, tools: dict, env: 
                    f"-DCMAKE_TOOLCHAIN_FILE={toolchain.as_posix()}"], cwd=src, env=env)
     if code:
         return [f"CMake could not configure in {root}"]
-    code, _ = run([tools["cmake"], "--build", bdir], cwd=src, env=env)
+    code, _ = run([tools["cmake"], "--build", bdir, "--", "-v"], cwd=src, env=env, timeout=300)
     if code:
         return [f"the build failed in {root}"]
-    code, text = run([tools["cmake"], "--build", bdir, "--", "-d", "explain"], cwd=src, env=env)
+    code, text = run([tools["cmake"], "--build", bdir, "--", "-d", "explain"], cwd=src, env=env, timeout=300)
     if code or "no work to do" not in text:
         problems.append(f"a second build in {root} was not up to date (ninja's dependency list)")
 
@@ -102,7 +115,7 @@ def build_and_check(root: Path, manifest: bytes, fixed: bool, tools: dict, env: 
     (data / "written.txt").unlink(missing_ok=True)
     (bdir / "forza.toml").write_bytes(b"# forza.toml\n")
     run_env = dict(env, FORZA_UTF8_TEST_FILE=str(data / "probe.txt"))
-    code, text = run([exe, data], cwd=bdir, env=run_env)
+    code, text = run([exe, data], cwd=bdir, env=run_env, timeout=60)
     if fixed:
         if code != 0 or "FAIL" in text or "PASS" not in text:
             problems.append(f"with forza.manifest the path checks failed in {root} (exit code {code})")
@@ -133,7 +146,10 @@ def main():
     if count != 1:
         sys.exit("forza.manifest has no activeCodePage line to take out for the control")
 
-    problems = []
+    # First a folder with a plain name: a failure there is the test's own, not #1040's.
+    problems = build_and_check(work / "plain" / "fixed", fixed_manifest, True, tools, env)
+    if problems:
+        sys.exit("PROBLEM: " + "; ".join(problems) + " (in a plain ASCII folder)")
     for folder in FOLDERS:
         for variant, manifest in (("fixed", fixed_manifest), ("control", control_manifest)):
             problems += build_and_check(work / folder / variant, manifest, variant == "fixed", tools, env)
