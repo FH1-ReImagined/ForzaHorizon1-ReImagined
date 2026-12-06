@@ -314,7 +314,10 @@ inline std::vector<Page> MakePausePages(const PauseCapabilities& caps = {}, bool
           {"create_game", "CREATE GAME", {548,306,668,126}, "create_game", true, caps.create_game},
           {"friend_requests", "REQUESTS", {64,474,226,96}, "friend_requests"},
           {"chat", "CHAT", {306,474,226,96}, "chat"},
-          {"social_connection", "SESSION & CONNECTION", {548,446,668,124}, "social_session"},
+          caps.friends
+              ? Tile{"social_connection", "SESSION & CONNECTION", {548,446,668,124}, "social_session"}
+              : Tile{"social_connection", caps.reconnecting ? "CONNECTING TO FORZA LIVE" : "CONNECT TO FORZA LIVE",
+                     {548,446,668,124}, caps.can_reconnect ? "reconnect" : "social_connection"},
       }},
       {"settings", "SETTINGS", {
           {"difficulty", "DIFFICULTY", {64, 166, 568, 124}, "difficulty", true,

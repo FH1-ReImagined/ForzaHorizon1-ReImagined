@@ -432,7 +432,9 @@ std::string Description(std::string_view id, bool enabled) {
       "Return through FH1's\nexit confirmation";
   if (id == "social_account") return state.account_summary;
   if (id == "social_help" && LiveCanReconnect()) return "Choose Join Horizon World in Social for online free roam, or connect here for friends and chat.";
-  if (id == "social_help") return "1. Close the game and open the launcher.\n2. Online: choose Public server, This PC\n   or My own server.\n3. Launch the game again.\n\nNo answer? Check the server address,\navailability and your firewall.";
+  if (id == "social_help") return "1. Open Online > Servers in the launcher.\n"
+      "2. Choose Public server, This PC or My own server.\n"
+      "3. Click Use this server and relaunch the game.";
   if (id == "social_back") return state.social_help && state.help_from_session ? "Return to session controls" : "Return to Social";
   if (id == "free_roam" || id == "create_game") {
     if (id == "free_roam") {
@@ -928,7 +930,7 @@ void RefreshData(Native& ui, const menu::PauseCapabilities& caps) {
         (room_players == 1 ? " player in room" : " players in room");
   } else {
     const bool configured = !LiveJoinServerSpec().empty();
-    const char* status = "Forza Live disabled";
+    const char* status = "Not connected to Forza Live";
     if (LiveReconnecting()) {
       status = "Connecting to Forza Live";
     } else if (configured) {
@@ -936,8 +938,8 @@ void RefreshData(Native& ui, const menu::PauseCapabilities& caps) {
       if (LiveDisconnectedByPlayer() || LiveCanReconnect()) status = "Not connected to Forza Live";
     }
     state.friends_summary = status;
-    state.requests_summary = state.chat_summary = configured ? "Not connected" : "Disabled";
-    state.connection_summary = status;
+    state.requests_summary = state.chat_summary = "Not connected";
+    state.connection_summary = configured ? status : "Choose a server in the launcher";
   }
   state.account_summary="PLAYER: "+SocialLine(state.gamertag,15)+"\n";
   state.account_summary+=LiveConnected()?"SERVER CONNECTED\n":"NO LIVE SERVER CONNECTION\n";
