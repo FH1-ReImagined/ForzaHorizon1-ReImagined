@@ -218,8 +218,12 @@ class Card(unittest.TestCase):
         self.assertIn(dialogs.PRIVACY_TEXT, texts)
         dialog.presets[True].click()                       # ReImagined: everything on
         self.assertTrue(dialog.presets[True].isChecked())  # (the hidden update choice does not count)
+        self.assertFalse(dialog.updates.isChecked())       # the preset leaves the hidden choice alone
         dialog.apply(cfg)
         self.assertFalse(cfg.d["check_updates"])           # a managed copy is never made to check
+        dialog.updates.setChecked(True)                    # and whatever the hidden box holds, apply
+        dialog.apply(cfg)                                  # never writes it
+        self.assertFalse(cfg.d["check_updates"])
         cfg.d["check_updates"] = True
         cfg2, dialog = self.preset_dialog(True, True)
         dialog.presets[False].click()                      # Classic: everything off
