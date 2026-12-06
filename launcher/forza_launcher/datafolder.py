@@ -291,15 +291,24 @@ GAME_FILES_WAY_OUT = ("Extract them into the data folder again (Setup > Game fil
                       "them to a folder whose path has none of these characters.")
 
 
-def game_files_unbuildable_message(folder, chars, title_update=False) -> str:
-    """The same for game files kept in a folder of their own, outside the data folder: a base-game build cannot
-    use them; a Title Update 4 build can (only the launcher's own tools read them), and is only warned."""
-    if title_update:
-        return (f"The game files in {folder} have characters in their path that the build tools cannot read on "
-                f"this PC: {chars}. This build with Title Update 4 does not need the build tools to read them, but "
-                f"the game has not been tried from such a folder. {GAME_FILES_WAY_OUT}")
-    return (f"The game files in {folder} cannot be used for the build: their path has characters that the build "
-            f"tools cannot read on this PC: {chars}. {GAME_FILES_WAY_OUT}")
+def game_files_unbuildable_message(folder, chars) -> str:
+    """The same for game files kept in a folder of their own, outside the data folder: neither the build (with or
+    without Title Update 4) nor the game can use them (Build and Play say the same)."""
+    return (f"The game files in {folder} cannot be used: their path has characters that the build tools and the "
+            f"game cannot read on this PC: {chars}. {GAME_FILES_WAY_OUT}")
+
+
+def play_blocker(cfg) -> str:
+    """Windows (#1040): why the game cannot start from this copy's folders ('' when it can), the same rule as
+    the build's (unbuildable_chars), so narrowing it narrows both: the data folder, then game files kept in a
+    folder of their own. A copy already built never builds again, so Play says it instead of a crashed game."""
+    home = cfg.data_home()
+    chars = unbuildable_chars(home)
+    if chars:
+        return unbuildable_message(home, chars)
+    game = cfg.game_files()
+    chars = unbuildable_chars(game)
+    return game_files_unbuildable_message(game, chars) if chars else ""
 
 
 def system() -> str:

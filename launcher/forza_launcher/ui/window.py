@@ -9,8 +9,8 @@ from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QMainWindow,
                                QMessageBox, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import (APP_NAME, __version__, browser, builder, cleanenv, coop_grant, crash_report, errors, game, paths, dlss,
-               online_features, shader_share, vcruntime)
+from .. import (APP_NAME, __version__, browser, builder, cleanenv, coop_grant, crash_report, datafolder, errors, game,
+               paths, dlss, online_features, shader_share, vcruntime)
 from ..config import Config, import_toml, render_toml
 from . import file_dialogs, theme
 from .pages import AboutPage, PlayPage, SetupPage
@@ -726,6 +726,10 @@ class MainWindow(QMainWindow):
         too_old = builder.cpu_blocker(self.cfg.data_home(), install.dir)
         if too_old:
             self.play.show_message(too_old, True)
+            return
+        unreadable = datafolder.play_blocker(self.cfg)   # Windows (#1040): the game would stop at once
+        if unreadable:
+            self.play.show_message(unreadable, True)
             return
         ok, msg = __import__("forza_launcher.installer", fromlist=["x"]).check_game_folder(self.cfg.game_files())
         if not ok:

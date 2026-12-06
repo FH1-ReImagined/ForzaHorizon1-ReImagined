@@ -242,15 +242,20 @@ The launcher's own config is `~/.config/forza-reimagined/launcher.json`
 **Windows: a data folder whose path the build tools cannot read** (#1040). On a PC whose system code page is not
 UTF-8 (the default; Windows' "Beta: Use Unicode UTF-8 for worldwide language support" makes it UTF-8), the build's
 code generator cannot open files in a folder whose path has a character outside plain ASCII: an accented letter,
-another alphabet, or a sign such as ’ – €. So such a data folder, or a folder of game files kept outside it, is
-refused before anything is written, locked or downloaded. Setup's folder card, the folder picker of
-**Change folder** and Build name the characters (each once) and suggest another folder, never one with such
-characters: under an account whose own folders have them, `C:\ForzaReImagined`. With a data folder of its own the
-message says how to use another one. `--prepare` ends with 5 (below). The test also looks at the folder's real path,
+another alphabet, or a sign such as ’ – €; and the game does not start from game files in such a folder. So such a
+data folder, or a folder of game files kept outside it, is refused for every build (with or without Title Update 4)
+before anything is written, locked or downloaded, and **Play** shows the same message instead of starting the game
+(a copy already built never builds again). Setup's folder card, the folder picker of **Change folder**, Build and
+Play name the characters (each once) and suggest another folder, never one with such characters: under an account
+whose own folders have them, `C:\ForzaReImagined` (a build there works also when the launcher, TEMP and APPDATA are
+under such an account). When the game files' old folder has such characters, Change folder says so and copies them
+by default. With a data folder of its own the message says how to use another one. `--prepare` ends with 5 (below). The test also looks at the folder's real path,
 so a junction or a short 8.3 name of such a folder is refused too. The system code page is read from the registry
 (`HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage`, `ACP`); when it cannot be read the folder is refused. Linux
 and macOS never refuse. In the build log, a program's line that is not UTF-8 is read in the PC's code page, and the
-launcher's own tools write UTF-8, so the log shows the real letters.
+launcher's own tools write UTF-8, so the log shows the real letters. A command-line mode (a bundled tool started
+with `--run-script`, `--build`, `--extract`, ...) that fails prints its error to stderr and ends with exit code 1
+(`--prepare`: 70) instead of a dialog nobody may see.
 
 ### One data folder (portable mode, #786)
 

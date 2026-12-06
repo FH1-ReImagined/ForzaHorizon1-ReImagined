@@ -157,24 +157,20 @@ class WhereItIsSaid(unittest.TestCase):
         self.assertIn("П р и в е т", str(cm.exception))
         self.assertIn("Extract game files", str(cm.exception))
 
-    def test_a_title_update_build_only_warns_about_such_game_files(self):
-        """With Title Update 4 the code generator never gets the game files' path (only the launcher's own tools
-        read them): the build goes on, with a warning in the log."""
+    def test_a_title_update_build_is_refused_the_same(self):
+        """The game does not start from such game files either (Windows, code page 1252: --game_data_root "does
+        not exist"), so a Title Update 4 build stops as a base-game build does."""
         p, game = self.t / "data", self.t / NANDU / "game"
-        lines = []
-
-        class Rep(builder.Reporter):
-            def log(self, text):
-                lines.append(text)
         for x in windows() + self.plain_folder_checks():
             x.start()
             self.addCleanup(x.stop)
-        with mock.patch.object(builder, "_run_build", return_value=p / "runtime") as inner:
-            builder.run_build(builder.Options(p, 1, title_update=str(self.t / "TU4")), Rep(), game)
-        inner.assert_called_once()
-        warning = [l for l in lines if l.startswith("Warning: The game files in ")]
-        self.assertEqual(len(warning), 1)
-        self.assertIn("ñ ú é", warning[0])
+        with mock.patch.object(builder, "build_lock") as lock, mock.patch.object(builder, "_run_build") as inner:
+            with self.assertRaises(builder.BuildError) as cm:
+                builder.run_build(builder.Options(p, 1, title_update=str(self.t / "TU4")), builder.Reporter(), game)
+        lock.assert_not_called()
+        inner.assert_not_called()
+        self.assertIs(type(cm.exception), builder.BuildError)
+        self.assertEqual(str(cm.exception), datafolder.game_files_unbuildable_message(game, "ñ ú é"))
 
     def test_the_data_folder_refusal_is_not_access_denied(self):
         p = self.t / NANDU
@@ -224,6 +220,54 @@ class WhereItIsSaid(unittest.TestCase):
                 before = datafolder.check_folder(q, writable=False)
         self.assertEqual(now, before)
         read.assert_not_called()
+
+
+class CommandLineErrors(unittest.TestCase):
+    """No exception of a command-line mode reaches the frozen program's error dialog (#1040: a bundled tool that
+    raised kept the build waiting for ever)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def script(self, body):
+        p = Path(self.tmp.name) / "tool.py"
+        p.write_text(body, encoding="utf-8")
+        return str(p)
+
+    def test_a_tool_that_raises_ends_with_1_and_its_traceback(self):
+        err = io.StringIO()
+        with redirect_stderr(err), mock.patch.object(cli, "utf8_stdio"):
+            self.assertEqual(cli.main(["--run-script", self.script("raise ValueError('broken tool')\n")]), 1)
+        self.assertIn("Traceback", err.getvalue())
+        self.assertIn("ValueError: broken tool", err.getvalue())
+
+    def test_without_stderr_still_1(self):
+        with mock.patch.object(sys, "stderr", None), mock.patch.object(cli, "utf8_stdio"):
+            self.assertEqual(cli.main(["--run-script", self.script("raise ValueError('x')\n")]), 1)
+
+    def test_sys_exit_keeps_its_code(self):
+        with mock.patch.object(cli, "utf8_stdio"), self.assertRaises(SystemExit) as cm:
+            cli.main(["--run-script", self.script("import sys\nsys.exit(3)\n")])
+        self.assertEqual(cm.exception.code, 3)
+        r = subprocess.run([sys.executable, str(HERE / "main.py"), "--run-script", self.script("import sys\nsys.exit(3)\n")],
+                           cwd=str(HERE), capture_output=True, timeout=120)
+        self.assertEqual(r.returncode, 3)
+        r = subprocess.run([sys.executable, str(HERE / "main.py"), "--run-script", self.script("raise KeyError('k')\n")],
+                           cwd=str(HERE), capture_output=True, timeout=120)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(b"KeyError", r.stderr)
+
+    def test_every_command_line_mode_is_guarded_and_prepare_keeps_70(self):
+        err = io.StringIO()
+        with redirect_stderr(err), mock.patch.object(prepare, "main", side_effect=RuntimeError("boom")), \
+                mock.patch.object(cli, "utf8_stdio"):
+            self.assertEqual(cli.main(["--prepare"]), prepare.EXIT_UNEXPECTED)
+        for mode, target in (("--build", "headless_build"), ("--extract", "headless_extract"),
+                             ("--dry-run", "dry_run"), ("--live-server", "run_live_server")):
+            with self.subTest(mode=mode), redirect_stderr(io.StringIO()), \
+                    mock.patch.object(cli, target, side_effect=RuntimeError("boom")):
+                self.assertEqual(cli.main([mode, "x"] if mode != "--dry-run" else [mode]), 1)
 
 
 class Invisible(unittest.TestCase):
@@ -412,6 +456,36 @@ class Window(unittest.TestCase):
         box = FakeBox.made[-1]
         self.assertNotIn("cannot read", " ".join(box.texts))
         self.assertIsNone(box.default)
+
+    def play(self, game_root, windows=True):
+        """Play with an installed game: what start_game shows, and whether it went on to check the game files."""
+        from types import SimpleNamespace
+        from forza_launcher import builder as b, game, installer
+        self.setup.cfg.advanced["data_root"] = str(self.t / "plain data")
+        self.setup.cfg["game_root"] = str(game_root)
+        shown = []
+        with mock.patch.object(datafolder, "IS_WINDOWS", windows), \
+                mock.patch.object(datafolder, "system_code_page", return_value=1252), \
+                mock.patch.object(self.win, "carry_failure_cleared", return_value=True), \
+                mock.patch.object(game, "find_game", return_value=(SimpleNamespace(dir=self.t / "runtime"), [])), \
+                mock.patch.object(b, "cpu_blocker", return_value=""), \
+                mock.patch.object(installer, "check_game_folder", return_value=(False, "checked")) as checked, \
+                mock.patch.object(self.win.play, "show_message", lambda text, err=False: shown.append(text)):
+            self.win.start_game()
+        return shown, checked.called
+
+    def test_play_refuses_game_files_in_such_a_folder(self):
+        game = self.t / NANDU / "game"
+        shown, went_on = self.play(game)
+        self.assertEqual(shown, [datafolder.game_files_unbuildable_message(game, "ñ ú é")])
+        self.assertFalse(went_on)                                # nothing else, no game started
+        self.assertFalse(self.win.running())
+
+    def test_play_with_plain_game_files_and_on_linux_goes_on_as_before(self):
+        shown, went_on = self.play(self.t / "plain" / "game")
+        self.assertEqual((shown, went_on), (["checked"], True))
+        shown, went_on = self.play(self.t / NANDU / "game", windows=False)
+        self.assertEqual((shown, went_on), (["checked"], True))
 
     def test_the_move_offer_never_suggests_such_a_folder(self):
         FakeBox.press = "Keep this folder"

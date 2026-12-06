@@ -1339,14 +1339,12 @@ def run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
             raise FolderBlocked(text)
         if lvl == "warn":
             rep.log("Warning: " + text)
-    # Game files kept outside the data folder (#1040): a base-game build gives their path to the code generator,
-    # which cannot read it; a Title Update 4 build reads them only in Python (the code generator gets build/tu),
-    # so it goes on with a warning (the game itself started from such a folder has not been tried yet)
+    # Game files kept outside the data folder (#1040): the code generator (base game) cannot read their path, and
+    # the game cannot start from them (--game_data_root "does not exist" on Windows with another code page), so a
+    # build with or without Title Update 4 stops here, as Play does (datafolder.play_blocker)
     chars = datafolder.unbuildable_chars(game_files)
-    if chars and not opts.title_update:
-        raise BuildError(datafolder.game_files_unbuildable_message(game_files, chars))
     if chars:
-        rep.log("Warning: " + datafolder.game_files_unbuildable_message(game_files, chars, title_update=True))
+        raise BuildError(datafolder.game_files_unbuildable_message(game_files, chars))
     try:
         with build_lock(opts.root, rep.log):
             # A folder CMake cannot build under (#691) is built through a link to it; messages that name
