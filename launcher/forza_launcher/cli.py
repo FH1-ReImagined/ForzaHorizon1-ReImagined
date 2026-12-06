@@ -70,10 +70,15 @@ def headless_extract(argv):
     ap = argparse.ArgumentParser(prog="forza-launcher --extract")
     ap.add_argument("package", help="the Games on Demand package (4D5309C9/00007000/<name>), next to its .data folder")
     ap.add_argument("--root", help="data root (default: the launcher's); the game goes to ROOT/game")
-    utf8_stdio()   # as --build: lines naming folders with any letters, read by another program (#1040)
+    if sys.platform == "win32":
+        utf8_stdio()   # as --build: lines naming folders with any letters, read by another program (#1040)
     a = ap.parse_args(argv)
-    from . import installer
+    from . import datafolder, installer
     root = Path(a.root) if a.root else Config().data_home()
+    chars = datafolder.unbuildable_chars(root)     # Windows (#1040): nothing is extracted into a data folder that
+    if chars:                                      # the build and the game would refuse
+        print(f"extraction failed: {datafolder.unbuildable_message(root, chars)}", file=sys.stderr)
+        return 1
     last = {"pct": -1}
 
     def progress(done, total, name):
@@ -223,6 +228,22 @@ def _guarded(fn, *args, code=1, last_line=None):
     return 0 if result is None else result
 
 
+PREPARE_NO_LOG = "the error printed above on standard error"
+
+
+def _prepare_last_line(e) -> str:
+    """--prepare's documented last line after an error it did not catch itself. Its log is written in P only
+    when P already exists: logging there would make P/config, and the window's next start would take that P."""
+    from . import paths, prepare as prepare_mode
+    try:
+        root = paths.portable_root()
+        exists = root is not None and root.is_dir()
+    except Exception:
+        exists = False
+    log = paths.log_error("--prepare", e) if exists else PREPARE_NO_LOG
+    return prepare_mode.LINE_UNEXPECTED.format(error=prepare_mode.one_line(f"{type(e).__name__}: {e}"), log=log)
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["--live-server"]:
@@ -247,9 +268,7 @@ def main(argv=None):
         from . import prepare as prepare_mode
         argv.remove(PREPARE_ARG)
         return _guarded(prepare_mode.main, argv, code=prepare_mode.EXIT_UNEXPECTED,   # its own 70 and last line
-                        last_line=lambda e: prepare_mode.LINE_UNEXPECTED.format(
-                            error=prepare_mode.one_line(f"{type(e).__name__}: {e}"),
-                            log=paths.log_error("--prepare", e)))
+                        last_line=_prepare_last_line)
     if argv[:1] == ["--vulkan-devices"]:
         from . import vulkan_probe
         return _guarded(vulkan_probe.main, argv[1:])

@@ -250,10 +250,13 @@ Play name the characters (each once) and suggest another folder, never one with 
 whose own folders have them, `C:\ForzaReImagined` (a build there works also when the launcher, TEMP and APPDATA are
 under such an account). When the game files' old folder has such characters, Change folder says so and copies them
 by default, and choosing such a folder of game files with **Use this folder** is refused with the same message.
-With a data folder of its own (`--data`, `RECOMPLAUNCHER_DATA`, `portable.txt`) whose path has such characters, the
+When the data folder has such characters, **Use this folder** and **Extract game files** name the data folder
+first and extract or keep nothing (`--extract` refuses such a data folder too), so that neither way out ends in a
+second refusal. With a data folder of its own (`--data`, `RECOMPLAUNCHER_DATA`, `portable.txt` or a `recompdata`
+folder) whose path has such characters, the
 window says so and closes at start, before it copies the player's saves or writes anything there (as `--prepare`
-ends with 5, below); the message says how to use a folder without them. Play shows its refusal before any other
-question. A player whose game already ran from such a data folder may find its saves in a folder with a garbled
+ends with 5, below); the message says how to use a folder without them. Play shows its refusal before it asks
+about saves (Play in VR shows its first-time checklist before it). A player whose game already ran from such a data folder may find its saves in a folder with a garbled
 version of that name beside it (the game read the name in the wrong code page). The test also looks at the folder's real path,
 so a junction or a short 8.3 name of such a folder is refused too. The system code page is read from the registry
 (`HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage`, `ACP`); when it cannot be read the folder is refused. Linux
@@ -283,7 +286,8 @@ that is set picks P (`paths.portable_root`):
    the earlier path functions put back and compares every path, `forza.toml`, `launcher.json` and Play's
    command line, on Windows and Linux).
 
-Before anything else the window checks that P can be used: P or the folder that holds it exists (a
+Before anything else the window checks that P can be used: on Windows, first that its path has no character the
+build tools cannot read (#1040, above); then that P or the folder that holds it exists (a
 missing drive letter or an unplugged USB drive is not made again as an empty folder) and a file can be
 written in `P/config`. If not, it says so, names P and what chose it, and closes instead of starting
 as a new copy with default settings. It writes nothing then (not even `launcher.log`, which would make

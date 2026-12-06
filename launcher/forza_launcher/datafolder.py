@@ -287,9 +287,22 @@ def unbuildable_chars(path, windows=None, code_page=None) -> str:
 UNBUILDABLE_START = "The game cannot be built in "
 
 
+def shown_path(path) -> str:
+    """`path` for a message about its characters, and its real path when only that one has them (a subst drive,
+    a mapped drive or a junction whose own name is plain): the player sees which folder they are in."""
+    text = str(path)
+    if any(ord(c) > 0x7F for c in text):
+        return text
+    try:
+        real = os.path.realpath(text)
+    except (OSError, ValueError):
+        return text
+    return f"{text} (that is {real})" if any(ord(c) > 0x7F for c in real) else text
+
+
 def unbuildable_message(path, chars) -> str:
     """What to tell the player about a data folder whose path the build tools cannot read on this PC."""
-    return (f"{UNBUILDABLE_START}{path}: its path has characters that the build tools cannot read on this PC: "
+    return (f"{UNBUILDABLE_START}{shown_path(path)}: its path has characters that the build tools cannot read on this PC: "
             f"{chars}. " + _choose_other(path, windows=True, plain=True))
 
 
@@ -301,7 +314,7 @@ GAME_FILES_WAY_OUT = ("In Setup > Game files, choose your Games on Demand packag
 def game_files_unbuildable_message(folder, chars) -> str:
     """The same for game files kept in a folder of their own, outside the data folder: neither the build (with or
     without Title Update 4) nor the game can use them (Build and Play say the same)."""
-    return (f"The game files in {folder} cannot be used: their path has characters that the build tools and the "
+    return (f"The game files in {shown_path(folder)} cannot be used: their path has characters that the build tools and the "
             f"game cannot read on this PC: {chars}. {GAME_FILES_WAY_OUT}")
 
 
@@ -411,7 +424,7 @@ def own_folder_fix(plain=False) -> str:
             return ("move the game in the program that starts this launcher (RecompLauncher) to a folder whose path "
                     "has none of them")
         return (f"move this launcher's whole folder, with its {paths.PORTABLE_DIR} folder, to a folder whose path has "
-                f"none of them, such as {plain_folder()}")
+                f"none of them, such as {plain_folder()}, and rename it if its own name has one of them")
     if source == paths.SOURCE_ARG:
         return "start the launcher with another folder after --data"
     if source == paths.SOURCE_ENV:

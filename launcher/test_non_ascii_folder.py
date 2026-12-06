@@ -274,6 +274,50 @@ class CommandLineErrors(unittest.TestCase):
                 self.assertEqual(cli.main([mode, "x"] if mode != "--dry-run" else [mode]), 1)
 
 
+    def test_extract_refuses_such_a_data_folder_and_extracts_nothing(self):
+        from forza_launcher import installer
+        root = Path(self.tmp.name) / NANDU
+        err = io.StringIO()
+        with redirect_stderr(err), mock.patch.object(cli, "utf8_stdio"), \
+                mock.patch.object(datafolder, "IS_WINDOWS", True), \
+                mock.patch.object(datafolder, "system_code_page", return_value=1252), \
+                mock.patch.object(installer, "extract_game", side_effect=AssertionError("extracted")):
+            self.assertEqual(cli.main(["--extract", "package", "--root", str(root)]), 1)
+            self.assertEqual(err.getvalue().strip(),
+                             "extraction failed: " + datafolder.unbuildable_message(root, "ñ ú é"))
+        self.assertFalse(root.exists())
+
+    def test_extract_changes_its_streams_on_windows_only(self):
+        from forza_launcher import installer
+        root = Path(self.tmp.name) / "plain"
+        for platform, changed in (("win32", True), ("linux", False), ("darwin", False)):
+            with self.subTest(platform=platform), redirect_stdout(io.StringIO()), \
+                    mock.patch.object(sys, "platform", platform), \
+                    mock.patch.object(cli, "utf8_stdio") as utf8, \
+                    mock.patch.object(installer, "extract_game", return_value=0):
+                self.assertEqual(cli.main(["--extract", "package", "--root", str(root)]), 0)
+                self.assertEqual(utf8.called, changed)   # Linux and macOS: unchanged
+
+    def test_an_unexpected_prepare_error_logs_into_p_only_when_p_exists(self):
+        missing = Path(self.tmp.name) / "P"
+        for p, made in ((missing, False), (Path(self.tmp.name), True)):
+            out = io.StringIO()
+            with self.subTest(p=p.name), redirect_stdout(out), redirect_stderr(io.StringIO()), \
+                    mock.patch.object(prepare, "main", side_effect=RuntimeError("boom")), \
+                    mock.patch.object(cli, "utf8_stdio"), \
+                    mock.patch.object(paths, "portable_root", return_value=p):
+                self.assertEqual(cli.main(["--prepare"]), prepare.EXIT_UNEXPECTED)
+                last = out.getvalue().splitlines()[-1]
+                if made:
+                    self.assertEqual(last, prepare.LINE_UNEXPECTED.format(
+                        error="RuntimeError: boom", log=p / "config" / "launcher.log"))
+                    self.assertTrue((p / "config" / "launcher.log").is_file())
+                else:
+                    self.assertEqual(last, prepare.LINE_UNEXPECTED.format(error="RuntimeError: boom",
+                                                                          log=cli.PREPARE_NO_LOG))
+                    self.assertFalse(missing.exists())     # the window's next start would take that P
+
+
 class TaskFlags(unittest.TestCase):
     def test_the_task_marks_the_refusal_as_unbuildable_and_blocked(self):
         try:
@@ -292,6 +336,28 @@ class TaskFlags(unittest.TestCase):
         self.assertTrue(task.blocked)
 
 
+    def test_extract_refuses_such_a_data_folder_before_the_probe_and_extracts_nothing(self):
+        try:
+            from PySide6.QtWidgets import QApplication as App
+        except ImportError:      # pragma: no cover
+            self.skipTest("PySide6 is not installed")
+        App.instance() or App([])
+        from forza_launcher import installer
+        from forza_launcher.ui import workers
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / NANDU
+            task = workers.extract_task(str(Path(tmp) / "package"), home / "game")
+            with mock.patch.object(datafolder, "IS_WINDOWS", True), \
+                    mock.patch.object(datafolder, "system_code_page", return_value=1252), \
+                    mock.patch.object(datafolder, "probe_writable", side_effect=AssertionError("probed")), \
+                    mock.patch.object(installer, "extract_game", side_effect=AssertionError("extracted")), \
+                    mock.patch("forza_launcher.ui.workers.paths.log_error", return_value="launcher.log"):
+                task.run()
+            self.assertTrue(task.unbuildable)          # so "Choose another folder now?" follows, with its title
+            self.assertTrue(task.blocked)
+            self.assertFalse(home.exists())
+
+
 class PlainWayOut(unittest.TestCase):
     def test_a_folder_of_its_own_is_never_told_to_use_the_usual_folders(self):
         with mock.patch.dict(os.environ, {"SystemDrive": "C:"}):
@@ -302,7 +368,26 @@ class PlainWayOut(unittest.TestCase):
                     self.assertIn("none of them", text)
                     if source != paths.SOURCE_ENV:
                         self.assertIn("C:\\ForzaReImagined", text)
+                    if source in (paths.SOURCE_FILE, paths.SOURCE_DIR):   # moving C:\...\Forzä keeps its ä
+                        self.assertIn("rename it if its own name has one of them", text)
                     self.assertEqual(datafolder.own_folder_fix() == text, False)   # (the old text is unchanged)
+
+
+class RealFolderNamed(unittest.TestCase):
+    def test_a_plain_drive_letter_for_such_a_folder_names_the_real_folder(self):
+        """A subst drive (D: for C:\\Users\\José\\Games), a mapped drive or a plain junction: the tools resolve it
+        (os.path.realpath does too), so it is refused, and the message says where the characters are."""
+        real = "C:\\Users\\José\\Games\\ForzaReImagined"
+        with mock.patch.object(datafolder, "IS_WINDOWS", True), \
+                mock.patch.object(datafolder, "system_code_page", return_value=1252), \
+                mock.patch.object(datafolder.os.path, "realpath", return_value=real):
+            self.assertEqual(datafolder.unbuildable_chars("D:\\ForzaReImagined"), "é")
+            shown = "D:\\ForzaReImagined (that is " + real + ")"
+            self.assertIn(datafolder.UNBUILDABLE_START + shown + ":",
+                          datafolder.unbuildable_message("D:\\ForzaReImagined", "é"))
+            self.assertIn("The game files in " + shown + " cannot be used",
+                          datafolder.game_files_unbuildable_message("D:\\ForzaReImagined", "é"))
+        self.assertEqual(datafolder.shown_path(real), real)          # the characters already shown: as it is
 
 
 class Invisible(unittest.TestCase):
@@ -470,6 +555,8 @@ class Window(unittest.TestCase):
                     self.setup._finished(False, "The game cannot be built in X: ...")
                 self.assertEqual(self.setup.cfg.advanced["blocked_root"], kept)
                 asked.assert_called_once()           # "Choose another folder now?" is still asked
+                self.assertEqual(asked.call_args[0][1],
+                                 "The folder cannot be used" if unbuildable else "The folder is blocked")
 
     def test_change_folder_says_so_and_copies_by_default(self):
         game = self.t / NANDU / "game"
@@ -527,6 +614,7 @@ class Window(unittest.TestCase):
         game.mkdir(parents=True)
         (game / "default.xex").write_bytes(b"x")
         self.setup.cfg["game_root"] = ""
+        self.setup.cfg.advanced["data_root"] = str(self.t / "plain data")   # (with such a data folder: below)
         self.setup.pkg.setText(str(game))
         with mock.patch.object(datafolder, "IS_WINDOWS", True), \
                 mock.patch.object(datafolder, "system_code_page", return_value=1252), \
@@ -538,6 +626,46 @@ class Window(unittest.TestCase):
         self.assertIn(datafolder.game_files_unbuildable_message(game, "ñ ú é"), self.setup.msg1.text())
         self.assertIn("choose your Games on Demand package or disc and press Extract game files",
                       datafolder.GAME_FILES_WAY_OUT)
+
+    def test_with_both_folders_accented_nothing_is_extracted_and_the_data_folder_is_named(self):
+        """An account named José: the downloaded game and the usual data folder both under it. Neither way out
+        of the game files' refusal may lead to a second refusal: the data folder is named first."""
+        from forza_launcher import installer
+        from forza_launcher.ui import workers
+        home = self.t / NANDU                               # the data folder (setUp)
+        game = self.t / "copies" / NANDU / "game"
+        game.mkdir(parents=True)
+        (game / "default.xex").write_bytes(b"x")
+        package = self.t / "copies" / NANDU / "4D5309C9" / "00007000" / "FH1"
+        package.parent.mkdir(parents=True)
+        package.write_bytes(b"package")
+        with mock.patch.object(datafolder, "IS_WINDOWS", True), \
+                mock.patch.object(datafolder, "system_code_page", return_value=1252), \
+                mock.patch.object(installer, "resolve_package", return_value=None), \
+                mock.patch.object(workers, "verify_task", side_effect=AssertionError("the files were taken")), \
+                mock.patch.object(workers, "extract_task", side_effect=AssertionError("extracted")):
+            refused = datafolder.unbuildable_message(home, "ñ ú é")
+            for chosen in (game, package):
+                with self.subTest(chosen=chosen.name):
+                    self.setup.cfg["game_root"] = ""
+                    self.setup.pkg.setText(str(chosen))
+                    self.setup._use_game_files()
+                    self.assertEqual(self.setup.msg1.text().count(datafolder.UNBUILDABLE_START), 1)
+                    self.assertIn(refused, self.setup.msg1.text())
+                    self.assertEqual(self.setup.cfg["game_root"], "")
+                    self.assertFalse((home / "game").exists())
+        plain = self.t / "plain data"                       # after Change folder to a plain folder
+        self.setup.cfg.advanced["data_root"] = str(plain)
+        self.setup.pkg.setText(str(package))
+        with mock.patch.object(datafolder, "IS_WINDOWS", True), \
+                mock.patch.object(datafolder, "system_code_page", return_value=1252), \
+                mock.patch.object(installer, "resolve_package", return_value=None), \
+                mock.patch.object(workers, "extract_task", return_value="task") as extract, \
+                mock.patch.object(self.setup, "_start") as started:
+            self.setup._use_game_files()
+            extract.assert_called_once_with(str(package), plain / "game")
+            self.assertEqual(started.call_args[0][0], "task")
+            self.assertEqual(datafolder.play_blocker(self.setup.cfg), "")
 
     def test_a_folder_of_its_own_with_such_characters_closes_the_window_before_anything(self):
         from forza_launcher.ui import window

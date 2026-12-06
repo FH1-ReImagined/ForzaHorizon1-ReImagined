@@ -1110,6 +1110,11 @@ class SetupPage(QWidget):
     def _use_game_files(self):
         p = Path(self.pkg.text().strip()).expanduser()
         self.cfg["game_package"] = str(p)
+        home = self.cfg.data_home()
+        odd = datafolder.unbuildable_chars(home)       # (#1040) the data folder first, in play_blocker's order:
+        if odd:                                         # nothing is extracted into it, and no game files are
+            self._show_fail("msg1", self.msg1, datafolder.unbuildable_message(home, odd))   # kept for it
+            return
         if p.is_file() and p.suffix.lower() == ".xex" or (p.is_dir() and (p / "default.xex").is_file()
                                                          and not p.name.endswith(".data")):
             folder = p.parent if p.is_file() else p
@@ -1299,10 +1304,11 @@ class SetupPage(QWidget):
         failed = not ok and message != "Cancelled."
         warn = ok and bool(getattr(self.task, "warning", False))
         blocked = bool(getattr(self.task, "blocked", False))
+        unbuildable = bool(getattr(self.task, "unbuildable", False))   # (read now: self.task is cleared below)
         busy = bool(getattr(self.task, "busy", False))
         # a path the build tools cannot read (#1040) is not "access denied": nothing is kept for the card or the
         # move offer, but the "Choose another folder now?" question below is asked all the same
-        if blocked and not getattr(self.task, "unbuildable", False):
+        if blocked and not unbuildable:
             self.cfg.advanced["blocked_root"] = str(self.cfg.data_home())
             self.cfg.save()
         elif ok and self._bar is self.bar3 and self.cfg.advanced.get("blocked_root"):
@@ -1328,8 +1334,7 @@ class SetupPage(QWidget):
         self.refresh()
         self.changed.emit()
         if failed and blocked:
-            title = ("The folder cannot be used" if getattr(self.task, "unbuildable", False)   # (#1040)
-                     else "The folder is blocked")
+            title = "The folder cannot be used" if unbuildable else "The folder is blocked"   # (#1040)
             if QMessageBox.question(self, title, errors.dialog_text(message + "\n\nChoose another folder now?")) \
                     == QMessageBox.Yes:
                 self.change_folder()
