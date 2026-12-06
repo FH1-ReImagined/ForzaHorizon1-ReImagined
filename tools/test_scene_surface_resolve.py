@@ -16,7 +16,9 @@ colour (R16G16B16A16_SFLOAT samples: random float16 bits, NaN, infinities, denor
 values past 7e3's range) to the 7e3 scene's 2:10:10:10 destination with exp bias -2, and depth
 (D32_SFLOAT_S8_UINT: random and edge depths, random stencil) to its 24:8 float destination. Both
 destinations must be equal byte for byte, every pixel of the 1280x720 destination must have been
-written by each path, and neither may be close to constant.
+written by each path, and neither may be close to constant. The EDRAM buffer starts with a
+different fill in each path (0xAB for the tiles, 0x5A for the bands), so a copy that reads a word
+its own dump did not write makes the outputs differ.
 
 4x is the real comparison: the tiled frame's three tiles (colour at EDRAM 0, depth at 1024, each
 resolved from its own 1280x256 target) against the three bands of one image. At 2x there is no
@@ -36,18 +38,31 @@ cache; the ones named xe_edram_dump_* are picked out by what they read (multisam
 depth and stencil) and the samples they decode.
 
 --control wrap (the band's first tile wrapped into the EDRAM, as a dump that wrapped the source
-too would need) and --control select (the colour average of sample 0 only) must make it fail. Each
-control knows which outputs it must change: wrap both colour and depth wherever a band's first tile
-lies past the EDRAM (4x: the third band), select the colour wherever the table's colour select is
-not sample 0 (4x and 2x); every other output must stay equal. A control run passes ("CONTROL
+too would need), --control select (the colour average of sample 0 only) and --control rows (each
+band's dump one tile row short, so its copy reads the fill there) must make it fail. Each control
+knows which outputs it must change: wrap both colour and depth wherever a band's first tile lies
+past the EDRAM (4x: the third band), select the colour wherever the table's colour select is not
+sample 0 (4x and 2x), rows every output (colour and depth, 4x and 2x); every other output must
+stay equal. A control run passes ("CONTROL
 SEEN") only when every output it must change differs, every other is equal, and at least one
 output it must change was run: `--control wrap` with only 2x has nothing to observe and fails.
+
+Each run prints the SDK checkout's commit, the seed, and the file name and sha256 of every dump
+module it picked, so a result names what it ran.
+
+A required local check for a change to the scene surface's resolve (no workflow runs it: it needs
+a capture run's shaders). On Linux, after a 4x and a 2x run of the game with the switch set,
+MESA_SPIRV_DUMP_PATH=<folder> and a fresh driver cache:
+
+  VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json python3 tools/test_scene_surface_resolve.py \\
+      --sdk <ReIGlue checkout> --dump-spirv-4x <4x folder> --dump-spirv-2x <2x folder> [--control wrap|select|rows]
 
 Needs the Python vulkan package and glslc (the fill shader).
 """
 
 from pathlib import Path
 import argparse
+import hashlib
 import json
 import os
 import random
@@ -62,7 +77,7 @@ parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 parser.add_argument("--sdk", required=True, type=Path, help="ReIGlue checkout with 0690")
 parser.add_argument("--dump-spirv-4x", type=Path, help="SPIR-V modules of a 4x capture run")
 parser.add_argument("--dump-spirv-2x", type=Path, help="SPIR-V modules of a 2x capture run")
-parser.add_argument("--control", choices=["wrap", "select"])
+parser.add_argument("--control", choices=["wrap", "select", "rows"])
 parser.add_argument("--glslc", default="glslc")
 parser.add_argument("--cxx", default=os.environ.get("CXX", "c++"))
 parser.add_argument("--seed", type=int, default=690)
@@ -72,6 +87,8 @@ if not sample_counts:
     parser.error("give --dump-spirv-4x and/or --dump-spirv-2x")
 temporary = tempfile.TemporaryDirectory()
 temp = Path(temporary.name)
+_sdk_commit = subprocess.run(["git", "-C", str(args.sdk), "describe", "--always", "--abbrev=40", "--dirty"], capture_output=True, text=True)
+print("sdk %s: %s; seed %d" % (args.sdk, _sdk_commit.stdout.strip() or "not a git checkout", args.seed), flush=True)
 
 W, H = 1280, 720
 EDRAM_BYTES = 2048 * 80 * 16 * 4
@@ -177,7 +194,14 @@ def find_dump_shaders(folder, samples):
     # formats it moves as integers, the float16 view for 7e3 (GetColorOwnershipTransferVulkanFormat).
     global dump_view
     dump_view = "uint" if next(iter(found[False].values()))[1] else "float"
-    return {k: next(iter(v)) for k, v in found.items()}
+    picked = {k: next(iter(v)) for k, v in found.items()}
+    for is_depth, code in sorted(picked.items()):
+        print(
+            "%dx %s dump shader: %s sha256 %s"
+            % (samples, "depth" if is_depth else "colour", found[is_depth][code][0], hashlib.sha256(code).hexdigest()),
+            flush=True,
+        )
+    return picked
 
 
 FILL_GLSL = r"""
@@ -521,7 +545,8 @@ def run(samples, control):
         for path in ("tiles", "bands"):
             dest = make_buffer(DEST_BYTES)
             dest[2][:] = b"\xcd" * DEST_BYTES
-            edram[2][:] = b"\xab" * EDRAM_BYTES
+            # A different fill per path: a copy that reads a word its dump did not write differs.
+            edram[2][:] = (b"\xab" if path == "tiles" else b"\x5a") * EDRAM_BYTES
             for b_index, (row0, rows, first_tile, edram_base, rows_tiles) in enumerate(table["bands"]):
                 select = table["depth_select"] if is_depth else table["select"]
                 if path == "tiles":
@@ -546,7 +571,8 @@ def run(samples, control):
                     band_select = select
                     if control == "select" and not is_depth:
                         band_select = 0
-                    dump_and_copy(img, dump_shader(is_depth, samples), tile, 0, rows_tiles, pitch, edram_base, msaa, band_select, row0, rows, dest)
+                    band_rows_tiles = rows_tiles - 1 if control == "rows" else rows_tiles
+                    dump_and_copy(img, dump_shader(is_depth, samples), tile, 0, band_rows_tiles, pitch, edram_base, msaa, band_select, row0, rows, dest)
             outputs[path] = bytes(dest[2][:])
         same = outputs["tiles"] == outputs["bands"]
         diff = 0 if same else sum(1 for a, b in zip(outputs["tiles"][::4], outputs["bands"][::4]) if a != b)
@@ -582,6 +608,8 @@ def control_changes(control, samples, kind):
         return any(first_tile != edram_base for _, _, first_tile, edram_base, _ in table["bands"])
     if control == "select":
         return kind == "colour" and table["select"] != 0
+    if control == "rows":
+        return True
     return False
 
 

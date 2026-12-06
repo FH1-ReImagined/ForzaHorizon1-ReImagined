@@ -1409,8 +1409,11 @@ scene), the plugin finds the scene by its first draw (D3D's clear of the 1280x72
 a half-pitch 4x view, colour at EDRAM tile 0 in 7e3, depth at tile 720 in D24FS8) and ends it at
 the first draw after its clearing colour resolve. The scene clears twice in a row; the first such
 pair of a session arms the switch (until then a clear stays stock and the second one opens the
-scene), because the game's first use of this surface at start-up is not the scene (one clear, a
-320x192 render resolved and cleared at 320x192, then a mip chain on the same surface). In between:
+scene). The post chain, which follows the scene in every frame, binds the same surface with one
+clear, a 320x192 render resolved and cleared at 320x192, then a mip chain; at start-up the game
+runs it once with no scene before it, which the pair rule leaves stock. A later frame with the post
+chain and no scene would open a scene at its one clear: not seen on any measured route, and the
+acceptance below checks for it. In between:
 
 - the scene's draws go to one detached 1280x720 image with N samples (colour `R16G16B16A16_SFLOAT`,
   depth `D32_SFLOAT_S8_UINT`, as the tiles'), outside the EDRAM ownership map, with no ownership
@@ -1425,13 +1428,15 @@ scene), because the game's first use of this surface at start-up is not the scen
 - at the clearing colour resolve the scene's 1x EDRAM ranges get their owners without a transfer
   and the stock code clears them with the resolve's values: the EDRAM is as the one-pass frame
   leaves it, for the post chain that binds the same layout next. Only then does the scene end; if
-  a 1x target cannot be made the resolve fails, a fault is counted and the scene stays open (its
-  next clearing colour resolve, or the frame's end, hands off again);
+  a 1x target cannot be made the resolve fails, a fault is counted and the scene stays open: the
+  next clearing colour resolve of the 1x surface in the frame, or the frame's end, hands off again
+  (in free roam the post chain's 320x192 colour-only one, followed by one more fault for the post
+  chain's next draw; in photo mode the held copy's whole-surface one);
 - occlusion queries are not changed (a query over the image counts its samples; the lights only
   test for more than 0).
 
-The image (about 59 MB at 4x, 30 MB at 2x) is made at the first scene and freed by the render
-target trim, the cache clear and shutdown. A warning every 10 s gives the counters (scopes, routed
+The image (49 MB at 4x and 25 MB at 2x on an RX 9060 XT with RADV, 60 and 30 MB on a GTX 1650
+Ti) is made at the first scene and freed by the render target trim, the cache clear and shutdown. A warning every 10 s gives the counters (scopes, routed
 draws, render passes begun in a scene by cause, resolves and bands, hand-offs, faults by kind, image
 frees); with `--fh1_frame_cost_csv` the CSV gets the same per frame (`ss_*` columns, only with the
 switch set). Test switches beside it: `FORZA_TEST_SCENE_SURFACE_DEBUG=1` (the image filled with
@@ -1443,5 +1448,24 @@ dropped, moved a pixel, or its depth moved by two units: the picture test must f
 as a 1x target that cannot be made would: the failure path's test). The scene/HUD split (upscalers,
 native HUD) gets no scene surface.
 
+A run with the switch is accepted when, in its frame cost CSV, every `ss_f_*` counter is 0 outside
+photo mode, and every scoped frame after the arming one has 2 clear views (`ss_clear_view_draws`)
+and one render pass begun by its first routed draw (`ss_rp_first` == `ss_scopes`). The second line
+catches a scope on an image nobody wrote: a routed clear view whose pipeline is still being built
+is skipped, which a new image's first frame can meet (seen once, the first scoped frame of a 2x
+run). With `FORZA_TEST_SCENE_SURFACE_DEBUG` the fill itself begins the image's render pass, so
+`ss_rp_first` is 0 in frames whose scene is only the two clear views. **Photo mode** is a
+documented deviation: while the game draws its held copy of the scene (a colour draw on the 1x
+surface right after the scene's clearing colour resolve), each such frame counts one
+`ss_f_resolved_draw`; the copy is drawn on the EDRAM the whole-surface hand-off left, as on the
+stock path. The next patch's `PASS_END` ends the scene before it and must bring the count to 0.
+
 `tools/test_scene_surface_resolve.py` checks the banded resolve against the tiles' resolves bit for
-bit on random and edge samples with the stock shaders (any Vulkan device, lavapipe included).
+bit on random and edge samples with the stock shaders (any Vulkan device, lavapipe included); the
+EDRAM starts with a different fill in each path, and `--control wrap`, `select` and `rows` must
+make it fail where they apply. No workflow runs it (it needs a capture run's shaders): it is a
+required local check for a change to the scene surface's resolve. After a 4x and a 2x run with the
+switch set, `MESA_SPIRV_DUMP_PATH=<folder>` and a fresh driver cache:
+
+    VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json python3 tools/test_scene_surface_resolve.py \
+        --sdk <ReIGlue checkout> --dump-spirv-4x <4x folder> --dump-spirv-2x <2x folder> [--control wrap|select|rows]
