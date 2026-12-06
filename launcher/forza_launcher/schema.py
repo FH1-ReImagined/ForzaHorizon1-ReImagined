@@ -202,13 +202,15 @@ if IS_WINDOWS:
 elif IS_MACOS:
     add("fh1_upscaler", "MetalFX upscaling", "Display", "choice", "off",
         "Temporal reconstruction combines frames to smooth edges. Spatial scales each frame "
-        "with the game's MSAA. Both draw the HUD at the selected output resolution.",
+        "with the game's MSAA. Both draw the HUD at the MetalFX output resolution.",
         "Apple Silicon", choices=[("off", "Off"), (METALFX_MODES[0], "Temporal"),
                                   (METALFX_MODES[1], "Spatial")], platform="macos", restart=True)
     add("fh1_output_resolution", "MetalFX output resolution", "Display", "choice", "1440p",
-        "Resolution of the reconstructed scene and native HUD when MetalFX is on.",
-        "Apple Silicon", choices=[(key, f"{width} × {height}") for key, (width, height, _) in
-                                  METALFX_OUTPUTS.items()], platform="macos", restart=True)
+        "Resolution of the reconstructed scene and native HUD. Automatic selects 4K if the configured "
+        "window or fullscreen display fits it in backing pixels, otherwise 1440p. Applies at game launch.",
+        "Apple Silicon", choices=[("auto", "Automatic (match window)")] + [
+            (key, f"{width} × {height}") for key, (width, height, _) in METALFX_OUTPUTS.items()],
+        platform="macos", restart=True)
     add("macos_high_pixel_density", "Use Retina resolution", "Display", "bool", True,
         "Draw the final image at the display’s backing resolution. Turn this off to use logical "
         "pixels and reduce the cost of presentation on a Retina screen. Text and edges may look softer.",

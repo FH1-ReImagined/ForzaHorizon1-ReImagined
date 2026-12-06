@@ -3,9 +3,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from forza_launcher import config, dlss, fsr3, gpu, schema, specs
+from forza_launcher import config, display, dlss, fsr3, gpu, schema, specs
 
 
 @unittest.skipUnless(schema.IS_MACOS, "macOS graphics settings")
@@ -82,6 +83,36 @@ class MacGraphicsConfig(unittest.TestCase):
         saved = self.toml()
         self.assertEqual(saved["vulkan_max_frames_in_flight"], 2)
         self.assertIs(saved["gpu_split_command_processor"], False)
+
+    def test_metalfx_automatic_output_preserves_window_preset(self):
+        self.cfg.settings.update(fh1_upscaler="metalfx_spatial", fh1_output_resolution="auto",
+                                 resolution="1080p", monitor=2)
+        for fullscreen, retina, screen, expected in (
+            (True, True, (1920, 1080, 2), "4k"),
+            (True, True, (1920, 1000, 2), "1440p"),
+            (True, True, (1700, 1200, 2), "1440p"),
+            (True, False, (1920, 1080, 2), "1440p"),
+            (False, True, (2000, 1200, 2), "4k"),
+            (False, True, (1512, 949, 2), "1440p"),
+            (True, True, None, "1440p"),
+        ):
+            with self.subTest(fullscreen=fullscreen, retina=retina, screen=screen):
+                self.cfg.settings.update(fullscreen=fullscreen, macos_high_pixel_density=retina)
+                with patch.object(display, "screen_geometry", return_value=screen) as geometry:
+                    saved = self.toml()
+                geometry.assert_called_once_with(2, fullscreen)
+                self.assertEqual(saved["resolution"], "1080p")
+                self.assertEqual(self.cfg.settings["fh1_output_resolution"], "auto")
+                keys = ("fh1_output_width", "fh1_output_height", "resolution_scale")
+                self.assertEqual(tuple(saved[key] for key in keys), schema.METALFX_OUTPUTS[expected])
+
+    def test_metalfx_automatic_respects_explicit_window_size(self):
+        self.cfg.settings.update(fh1_upscaler="metalfx_spatial", fh1_output_resolution="auto",
+                                 resolution="4k", fullscreen=False, window_width=1280, window_height=720)
+        with patch.object(display, "screen_geometry", return_value=(2560, 1440, 2)):
+            saved = self.toml()
+        self.assertEqual((saved["window_width"], saved["window_height"]), (1280, 720))
+        self.assertEqual((saved["fh1_output_width"], saved["fh1_output_height"]), (2560, 1440))
 
     def test_imports_native_metalfx_extent_and_renders_game_cvars(self):
         self.cfg.settings.update(resolution="1080p", resolution_scale=1)

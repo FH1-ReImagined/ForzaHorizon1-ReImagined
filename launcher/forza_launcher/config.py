@@ -518,8 +518,12 @@ def render_toml(cfg: Config) -> str:
                 managed_mac_cvars.add(key)
     if paths.IS_MACOS and settings.get("fh1_upscaler") in schema.METALFX_MODES:
         output = schema.coerce(schema.BY_KEY["fh1_output_resolution"], settings.get("fh1_output_resolution"))
+        if output == "auto":
+            output = display.mac_metalfx_output(settings)
+        else:
+            settings["resolution"] = output
         width, height, scale = schema.METALFX_OUTPUTS[output]
-        settings.update(resolution=output, resolution_scale=scale, forza_ultrawide=False)
+        settings.update(resolution_scale=scale, forza_ultrawide=False)
         if settings.get("present_effect") == "fsr3":
             settings["present_effect"] = "fsr"
         lines.extend((f"fh1_output_width = {width}", f"fh1_output_height = {height}"))

@@ -82,8 +82,14 @@ and refreshes the list after a build or a change to the game program folder. Use
 **Detect GPUs** to check again after a hardware change. Restart the game to apply a device change.
 
 **Settings > Graphics > Apple Silicon** lets you select MetalFX Spatial or Temporal and set
-its output to 1440p or 4K. The same section controls queued GPU frames and split GPU command
-processing. Leave those on **Automatic** to use the runtime defaults. The settings apply on
+its output to 1440p, 4K or **Automatic (match window)**. Automatic chooses 4K
+when the configured window or fullscreen display has enough backing pixels for
+a 3840×2160 image. Otherwise it uses 1440p, the minimum MetalFX output supported
+by the game. The HUD uses that output resolution and the game chooses it at
+launch. Resizing the running game scales the finished picture. Changing output
+in the in-game Graphics menu updates the picture without resizing the Mac window.
+
+The same section controls queued GPU frames and split GPU command processing. Leave those on **Automatic** to use the runtime defaults. The settings apply on
 the next game launch. **Use Retina resolution** controls the final display surface. On the
 tested MacBook Pro, turning it off changed that surface from 3024×1898 to 1512×949. The
 3D scene resolution is a separate setting. MetalFX uses 16:9 output while active. A launcher smoke test on the M4 Pro
