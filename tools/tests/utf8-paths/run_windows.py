@@ -34,6 +34,8 @@ ACTIVE_CODE_PAGE = re.compile(rb"\s*<activeCodePage [^>]*>UTF-8</activeCodePage>
 
 def run(cmd, cwd=None, env=None):
     print("$", " ".join(str(c) for c in cmd), flush=True)
+    # A Python child prints to a pipe in the ANSI code page and fails on these folder names.
+    env = dict(env if env is not None else os.environ, PYTHONIOENCODING="utf-8")
     proc = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT)
     text = proc.stdout.decode("utf-8", "replace")
