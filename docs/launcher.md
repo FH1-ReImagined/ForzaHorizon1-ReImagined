@@ -295,8 +295,10 @@ progress comes along (`datafolder.carry_to_portable`, run by the window before i
   Update 4 file it names (kept in `P/title-update`), in-game graphics changes not read yet, the DLC
   packages (one by one, each all or nothing; packages moved out because they hung the game stay
   out), and the extracted game, with hard links where the disk allows (no space used on the same
-  drive), else copies when they fit. With hard links, `P/game` and the old game folder share the same
-  files: changing a file in one (a mod copied over `media`, for example) changes it in the other.
+  drive), else copies when they fit; files with the Windows read-only attribute are always copied, so
+  that nothing done to P can change that attribute on the originals. With hard links, `P/game` and the
+  old game folder share the same files: changing a file in one (a mod copied over `media`, for example)
+  changes it in the other.
   Built games, toolchains and downloads are made again; mods, texture packs and radio files are not copied.
 - Never moved, changed or deleted in the old folders; nothing already in P is replaced; links and
   junctions are never followed (in the saves, the DLC packages and the game). A P that already has saves
@@ -304,26 +306,28 @@ progress comes along (`datafolder.carry_to_portable`, run by the window before i
   started meanwhile says so and closes. The state is in `P/config/carry-over.json`: a run that was cut
   short runs again at the next start and skips what is there, then it never runs again. In the game's
   temporary folder a file under its own name is always whole (a copy is written under another name and
-  renamed when done), so a resume never keeps a copy cut short; a temporary folder left by a test build
-  before this is made again. The temporary folders are removed even when they hold read-only files,
-  without clearing the attributes of the player's files they are hard links to. What happened
-  is in `P/config/launcher.log`.
+  renamed when done), so a resume never keeps a copy cut short and never copies a file twice; a temporary
+  folder left by a test build before this, or made for another game folder, is made again. The temporary
+  folders are removed even when they hold read-only files, without clearing the attributes of the
+  player's files they are hard links to. What happened is in `P/config/launcher.log`.
 - When the saves (or a Xenia save copy) could not be copied, or are there but cannot be read (access
   denied), or the usual `launcher.json` cannot be read (it names the folder of the saves), the state
   keeps the reason and Play asks first, since the game would start a new career in P: **Retry the
   copy**, **Start a new career here** (the old saves stay where they are) or **Quit**. The copy is also
   tried again at each start; saves already in P are never replaced. Only a folder that does not exist
-  counts as one without saves.
-- What else could not be copied (a Title Update 4, DLC or save backups that cannot be read, game files
-  that do not fit on P's drive) is named in the window after the copy. The game files are tried again
-  at later starts until they are in P (or Setup extracts the game there); the window says how much
-  space they need.
-- Deleting P removes only P: the contents of the old folders never change. With hard links on Windows,
-  though, the read-only attribute is shared by both names of a file, and how P is deleted matters:
-  `rmdir /s /q` and PowerShell's `Remove-Item -Recurse -Force` on `P\game` clear the read-only
-  attribute of the original game files too (their contents stay), while Explorer's delete refuses
-  read-only files. Explorer and `Remove-Item` also stop at a DLC file whose path is longer than 260
-  characters; `rmdir /s` removes it.
+  counts as one without saves. **Start a new career here** is final for those saves: they are never
+  copied into P later. When the reason was the `launcher.json` that could not be read, the rest
+  (settings, Title Update 4, DLC, game files) is still copied at the next start where it can be read.
+- What else could not be copied is named in the window after the copy. A Title Update 4 or DLC that
+  cannot be read is not tried again: choose it in Setup > **Title Update 4**, or add it with Setup >
+  **DLC** > **Install DLC**. Game files that do not fit on P's drive are tried again at later starts
+  until there is room (the window says how much is needed). Game files that cannot be read are tried
+  again at the next two starts, each going on where the last stopped; or extract the game with Setup >
+  **Your game files** > **Extract game files**.
+- Deleting P removes only P: nothing in the old folders changes. One exception on Windows: a game file
+  the player marks read-only after the copy shares that attribute with its link in `P\game`, and
+  `rmdir /s /q` or `Remove-Item -Recurse -Force` on P clears it on the original too. Explorer's delete
+  and `Remove-Item` stop at a DLC file whose path is longer than 260 characters; `rmdir /s` removes it.
 
 ## Settings search
 

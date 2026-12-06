@@ -666,8 +666,9 @@ class MainWindow(QMainWindow):
         box = QMessageBox(self)
         box.setWindowTitle("Your saves were not copied")
         box.setText(f"Your saves were not copied into this copy's data folder {root}: {reason}.")
+        from .. import datafolder
         box.setInformativeText("If the game starts now, it starts a new career in that folder. Your saves are "
-                               "still in their old folder, unchanged.")
+                               "still in their old folder, unchanged. " + datafolder.new_career_means(root))
         retry = box.addButton("Retry the copy", QMessageBox.AcceptRole)
         new = box.addButton("Start a new career here", QMessageBox.DestructiveRole)
         box.addButton("Quit", QMessageBox.RejectRole)

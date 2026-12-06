@@ -100,6 +100,24 @@ class RemoveOwn(unittest.TestCase):
                 if (own / "sub").exists():
                     os.chmod(own / "sub", 0o755)
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows only: junctions (mklink /J)")
+    def test_windows_junctions_are_unlinked_never_followed(self):
+        import _winapi
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            touch(t / "players" / "a.bin", b"a")
+            touch(t / "players" / "sub" / "b.bin", b"b")
+            _winapi.CreateJunction(str(t / "players"), str(t / "game.carrying"))     # the folder itself
+            self.assertTrue(own_files.remove_own(t / "game.carrying"))
+            self.assertFalse(os.path.lexists(t / "game.carrying"))
+            own = t / "game2.carrying"
+            touch(own / "x.bin", b"x")
+            _winapi.CreateJunction(str(t / "players"), str(own / "media"))           # one inside it
+            self.assertTrue(own_files.remove_own(own))
+            self.assertFalse(os.path.lexists(own))
+            self.assertEqual((t / "players" / "a.bin").read_bytes(), b"a")
+            self.assertEqual((t / "players" / "sub" / "b.bin").read_bytes(), b"b")
+
     @unittest.skipUnless(sys.platform == "win32", "Windows only: there hard links share the read-only attribute, "
                                                   "and only a read-only file blocks a delete")
     def test_windows_a_read_only_players_file_stays_read_only(self):
