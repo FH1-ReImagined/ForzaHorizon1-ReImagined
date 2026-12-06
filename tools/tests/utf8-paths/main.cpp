@@ -2,8 +2,9 @@
 // ASCII. Each check copies the shape of a real site; it prints PASS or FAIL per check and exits 1
 // on any FAIL. Built with forza.manifest (UTF-8 active code page) every check must pass; built
 // with the same manifest without it, all but the getenv check fail on a PC whose ANSI code page
-// is not UTF-8, and that one too outside the code page (run_windows.py builds both). Usage: utf8_paths <data folder>, with probe.txt in that folder,
-// forza.toml next to the exe and FORZA_UTF8_TEST_FILE naming the data folder's probe.txt.
+// is not UTF-8, and that one too outside the code page (run_windows.py builds both).
+// Usage: utf8_paths <data folder>, with probe.txt in that folder, forza.toml next to the exe and
+// FORZA_UTF8_TEST_FILE naming the data folder's probe.txt.
 #include <windows.h>
 
 #include <cstdio>
