@@ -162,11 +162,45 @@ class Card(unittest.TestCase):
         self.addCleanup(paths.reset_portable)
         self.assertTrue(updater.managed({}, root=p, setup=False))
 
-    def test_the_online_features_question_lists_no_update_check_when_managed(self):
-        from forza_launcher.ui import online_features
-        self.assertEqual(online_features.features(False), online_features.FEATURES)
-        self.assertNotIn(online_features.UPDATE_CHECK, online_features.features(True))
-        self.assertEqual(len(online_features.features(True)), len(online_features.FEATURES) - 1)
+    def preset_dialog(self, managed, check_updates):
+        from forza_launcher.config import Config
+        from forza_launcher.ui.online_features import PlayPresetDialog
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cfg = Config(Path(tmp.name) / "launcher.json")
+        cfg.d["check_updates"] = check_updates
+        with mock.patch.object(updater, "managed", return_value=managed):
+            dialog = PlayPresetDialog(cfg)
+        self.addCleanup(dialog.deleteLater)
+        return cfg, dialog
+
+    def test_the_preset_editor_offers_no_update_check_when_managed(self):
+        from forza_launcher.ui import online_features as dialogs
+        cfg, dialog = self.preset_dialog(True, False)
+        self.assertTrue(dialog.updates.isHidden())
+        texts = " ".join(w.text() for w in dialog.findChildren(type(dialog.custom)) if hasattr(w, "text"))
+        self.assertNotIn(dialogs.UPDATES_TEXT, texts)
+        self.assertIn(dialogs.PRIVACY_TEXT, texts)
+        dialog.presets[True].click()                       # ReImagined: everything on
+        self.assertTrue(dialog.presets[True].isChecked())  # (the hidden update choice does not count)
+        dialog.apply(cfg)
+        self.assertFalse(cfg.d["check_updates"])           # a managed copy is never made to check
+        cfg.d["check_updates"] = True
+        cfg2, dialog = self.preset_dialog(True, True)
+        dialog.presets[False].click()                      # Classic: everything off
+        self.assertTrue(dialog.presets[False].isChecked())
+        dialog.apply(cfg2)
+        self.assertTrue(cfg2.d["check_updates"])           # left as it was
+
+    def test_the_preset_editor_is_unchanged_when_not_managed(self):
+        from forza_launcher.ui import online_features as dialogs
+        cfg, dialog = self.preset_dialog(False, False)
+        self.assertFalse(dialog.updates.isHidden())
+        texts = " ".join(w.text() for w in dialog.findChildren(type(dialog.custom)) if hasattr(w, "text"))
+        self.assertIn(f"{dialogs.PRIVACY_TEXT} {dialogs.UPDATES_TEXT} {dialogs.DISCORD_TEXT}", texts)
+        dialog.presets[True].click()
+        dialog.apply(cfg)
+        self.assertTrue(cfg.d["check_updates"])
 
     def test_not_managed_is_unchanged(self):
         """The card of every other copy, as on main before this change."""
