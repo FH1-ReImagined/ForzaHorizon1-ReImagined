@@ -1529,6 +1529,14 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   ships a newer one, follow `https://aka.ms/vs/17/release/vc_redist.x64.exe` to the URL it redirects to
   and put that URL and the file's SHA-256 in the pin (the URL's path names the hash; `test_vc_redist_pin.py`
   checks they agree), and its file version in `VC_REDIST_VERSION` (the Windows build stops when they differ).
+  Setup runs it from its script (`InstallVCRedist`, right after unpacking it, `/install /quiet /norestart`), and
+  asks Windows for the elevation itself, so the administrator prompt comes up in front of Setup's window; when the
+  redistributable elevated itself from a windowless process, the prompt stayed behind as a flashing taskbar
+  button. Meanwhile Setup says "Windows asks for permission. If no prompt appears, click the flashing shield on
+  the taskbar." A declined prompt or a failure shows the "was not installed or updated" box (never in a silent
+  install). Setup offers to restart Windows only when the redistributable's exit code asks for it (3010, or 1641);
+  `RestartIfNeededByRun=no`, because every runtime update leaves the old version's cached installer queued for
+  deletion at the next restart without needing one (#1028).
 * Privacy (#497, [`PRIVACY.md`](../PRIVACY.md)): the installer shows the policy (`InfoBeforeFile`,
   `licenses/PRIVACY.txt` from `make_package.py`), then an "Online features" page, ticked by default.
   It writes the choice to `install_options.json` in the install folder with a stamp of that run;

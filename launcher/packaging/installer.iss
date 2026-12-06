@@ -74,6 +74,11 @@ DisableDirPage=no
 ; local time (UTC on CI) and sets it as the player's local time: hours in the future west of UTC, which
 ; keeps ninja re-running CMake (issue #35).
 TimeStampsInUTC=yes
+; The Microsoft VC++ runtime's installer is run from [Code] (InstallVCRedist), and Setup offers a restart only
+; when that installer says one is needed (NeedRestart: exit code 3010 or 1641). The default would offer one
+; whenever a [Run] program queues a file for deletion at the next restart, which every runtime update does (the
+; old runtime's installer queues its own cached copy) although nothing needs a restart (#1028).
+RestartIfNeededByRun=no
 #ifdef SignedUninstallerDir
 ; Code signing (#354; build_installer.ps1 -SignedUninstallerDir). With no SignTool, Inno Setup writes the
 ; uninstaller (which is also the program Setup's temporary self-copies run) to this folder as
@@ -94,7 +99,8 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 [Files]
 Source: "{#Stage}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 #ifdef Redist
-Source: "{#Redist}"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: NeedsVCRedist
+; Unpacked last, then run right away by InstallVCRedist: during the install, before Setup asks NeedRestart.
+Source: "{#Redist}"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: NeedsVCRedist; AfterInstall: InstallVCRedist
 #endif
 
 [Icons]
@@ -102,9 +108,6 @@ Name: "{autoprograms}\{#ShortName}"; Filename: "{app}\forza-launcher.exe"
 Name: "{autodesktop}\{#ShortName}"; Filename: "{app}\forza-launcher.exe"; Tasks: desktopicon
 
 [Run]
-#ifdef Redist
-Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Installing the Microsoft Visual C++ runtime..."; Flags: shellexec waituntilterminated; Check: NeedsVCRedist; AfterInstall: WarnIfVCRedistMissing
-#endif
 Filename: "{app}\forza-launcher.exe"; Description: "Start the launcher"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
@@ -116,6 +119,9 @@ var
 #ifdef Redist
   RuntimePage: TOutputMsgWizardPage;
 #endif
+  // Set by InstallVCRedist when the runtime's installer asks for a restart (exit code 3010, or 1641 when it
+  // started one); NeedRestart passes it on.
+  VCRedistNeedsRestart: Boolean;
 
 // Missing, or older than the game needs (#1028: 14.40, the launcher's floor too). A runtime at the floor or newer
 // is left alone, whatever version is bundled. When the registry records no Major/Minor, Installed = 1 is enough,
@@ -152,7 +158,8 @@ begin
     'Microsoft Visual C++ runtime', 'Setup will change this PC''s system configuration.',
     'The game needs the Microsoft Visual C++ 2015-2022 x64 runtime, which this PC does not have, or has in an ' +
     'older version. ' +
-    'Setup will install it for all users of this PC, and Windows will ask for administrator approval.' + #13#10#13#10 +
+    'Setup will install it for all users of this PC, and Windows will ask for administrator approval. If that ' +
+    'prompt does not come up, look for a flashing shield on the taskbar.' + #13#10#13#10 +
     'Uninstalling Forza Horizon 1: ReImagined leaves the runtime installed, because other programs ' +
     'can use it too.' + #13#10#13#10 +
     'Click Next to continue, or Cancel to leave Setup without changing anything.');
@@ -203,8 +210,7 @@ begin
 #endif
 end;
 
-// After vc_redist ran: a declined administrator prompt or a failure would otherwise go unnoticed
-// (Inno Setup does not check the exit code of a shellexec entry).
+// After vc_redist ran, or its administrator prompt was declined: say so (never in a silent install).
 procedure WarnIfVCRedistMissing;
 begin
   if NeedsVCRedist then
@@ -215,6 +221,39 @@ begin
         'or its installer failed. The game cannot start without it. Run this Setup again, or install it ' +
         'from Microsoft: https://aka.ms/vs/17/release/vc_redist.x64.exe', mbError, MB_OK);
   end;
+end;
+
+// Runs the bundled redistributable (unpacked to {tmp} by its [Files] entry). Setup asks Windows for the elevation
+// itself ("runas") while its own window is in front, so the administrator prompt comes to the front too; when the
+// redistributable elevated itself, from its windowless engine, the prompt stayed behind as a flashing taskbar
+// button (#1028). Declined: ShellExec fails with ERROR_CANCELLED (1223). Run: its exit code; 3010 and 1641 mean
+// a restart is needed.
+procedure InstallVCRedist;
+var
+  ResultCode: Integer;
+begin
+  WizardForm.StatusLabel.Caption := 'Installing the Microsoft Visual C++ runtime...';
+  WizardForm.FilenameLabel.Caption :=
+    'Windows asks for permission. If no prompt appears, click the flashing shield on the taskbar.';
+  WizardForm.StatusLabel.Update;
+  WizardForm.FilenameLabel.Update;
+  if ShellExec('runas', ExpandConstant('{tmp}\vc_redist.x64.exe'), '/install /quiet /norestart', '',
+      SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode) then
+  begin
+    Log(Format('The Microsoft Visual C++ runtime installer exited with code %d.', [ResultCode]));
+    VCRedistNeedsRestart := (ResultCode = 3010) or (ResultCode = 1641);
+  end
+  else
+    Log(Format('The Microsoft Visual C++ runtime installer did not run: error %d (%s).',
+      [ResultCode, SysErrorMessage(ResultCode)]));
+  WarnIfVCRedistMissing;
+end;
+
+// Asked by Setup during the install, after the files (and so after InstallVCRedist): a restart only when the
+// runtime's installer says so.
+function NeedRestart: Boolean;
+begin
+  Result := VCRedistNeedsRestart;
 end;
 
 // The "Online features" choice for the launcher, with a stamp of this run: the launcher applies each

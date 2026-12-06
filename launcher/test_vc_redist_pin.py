@@ -19,10 +19,18 @@ ISS = HERE / "packaging" / "installer.iss"
 BUILD = HERE / "packaging" / "build_installer.ps1"
 
 
-def iss_function(name):
+def iss_function(name, kind="function"):
     text = ISS.read_text(encoding="utf-8")
-    start = text.index(f"function {name}")
+    start = text.index(f"\n{kind} {name}") + 1
     return text[start:text.index("\nend;", start)]
+
+
+def iss_section(name):
+    """The lines of one [Section] of installer.iss."""
+    text = ISS.read_text(encoding="utf-8")
+    start = text.index(f"\n[{name}]\n") + len(name) + 3
+    end = text.find("\n[", start)
+    return text[start:end if end >= 0 else len(text)]
 
 
 RUNTIME_KEY = r"'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64'"
@@ -139,6 +147,34 @@ class VcRedistPinTests(unittest.TestCase):
         self.assertIn("[version]$fileVersion -lt [version]$floor", text)         # and not below the floor
         self.assertIn('"/DRuntimeFloorMajor=$($floorParts[0])", "/DRuntimeFloorMinor=$($floorParts[1])"', text)
         self.assertNotIn("/DRedistMajor", text)
+
+    def test_the_runtime_installer_runs_from_code_and_restart_follows_its_exit_code(self):
+        """#1028, found on a Windows 11 PC: as a [Run] entry, every runtime update ended with a restart offer
+        (RestartIfNeededByRun saw the old runtime's installer queue its cached copy for deletion), and the
+        administrator prompt stayed behind as a flashing taskbar button (the redistributable elevated itself from a
+        windowless process)."""
+        self.assertIn("\nRestartIfNeededByRun=no\n", iss_section("Setup"))
+        self.assertNotIn("vc_redist", iss_section("Run"))
+        self.assertIn('Source: "{#Redist}"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: NeedsVCRedist; '
+                      'AfterInstall: InstallVCRedist', iss_section("Files"))
+        body = iss_function("InstallVCRedist", "procedure")
+        # Setup asks for the elevation itself, waits for the exit code, then warns when it is still missing.
+        self.assertIn("ShellExec('runas', ExpandConstant('{tmp}\\vc_redist.x64.exe'), '/install /quiet /norestart', '',", body)
+        self.assertIn("ewWaitUntilTerminated, ResultCode)", body)
+        self.assertTrue(body.rstrip().endswith("WarnIfVCRedistMissing;"), body)
+        # The player is told where the prompt may be waiting.
+        self.assertIn("'Windows asks for permission. If no prompt appears, click the flashing shield on the taskbar.'",
+                      body)
+        # A restart only when the redistributable says so: its exit code, translated from the .iss itself.
+        rule = re.search(r"VCRedistNeedsRestart := (.+?);", body).group(1)
+        self.assertEqual(set(re.findall(r"[A-Za-z_]\w*", rule)) - {"or", "and", "not"}, {"ResultCode"})
+        rule = rule.replace(" = ", " == ").replace("<>", "!=")
+        for code, restart in ((0, False), (3010, True), (1641, True), (1638, False), (1602, False), (1, False)):
+            self.assertEqual(eval(rule, {"__builtins__": {}}, {"ResultCode": code}), restart, code)
+        self.assertEqual(ISS.read_text(encoding="utf-8").count("VCRedistNeedsRestart :="), 1)
+        self.assertIn("Result := VCRedistNeedsRestart;", iss_function("NeedRestart"))
+        # The file name the code runs is the one the release bundles.
+        self.assertIn("-Redist vc_redist.x64.exe", WORKFLOW.read_text(encoding="utf-8"))
 
     def run_ci_fetch(self, argv, download):
         with patch.object(sys, "argv", ["ci_fetch.py"] + argv), patch.object(fetch, "download", download):
