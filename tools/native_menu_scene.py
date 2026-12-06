@@ -40,9 +40,17 @@ from itertools import chain
 
 TITLE_ID = 0x4D5309C9
 TU4_VERSION = 0x0000040C
-# Title Update 4 patches to the version of the printing it was made for: 0.0.4.12 for the
-# 0.0.0.12 printing (media id 4000D145), 0.0.4.7 for the 0.0.0.7 printing (media id 2B7A1346).
-TU4_VERSIONS = (0x0000040C, 0x00000407)
+# Title Update 4 patches to the version of the printing it was made for (0.0.4.12 for the
+# 0.0.0.12 printing, 0.0.4.7 for the 0.0.0.7 printing, 0.0.4.11 for the 0.0.0.10 printing), so any
+# 0.0.4.x is accepted; the media.zip SHA-256 below pins the content that is actually read.
+TU4_VERSION_MASK = 0xFFFFFF00
+TU4_VERSION_BASE = 0x00000400
+
+
+def is_title_update_4(version):
+    return version & TU4_VERSION_MASK == TU4_VERSION_BASE
+
+
 ORIGINAL_ARCHIVE_SHA256 = "dfb31d11bf00153cfc5f3634681a41ea7e2a877d470230a148721ba3ccd5bab3"
 DEFAULT_MANIFEST = Path(__file__).parent / "native_menu" / "fh1_donors.json"
 ACTION_ICONS = ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection", "social_search", "social_block", "message_center", "playlist_brand")
@@ -197,9 +205,9 @@ def verify_executable(path):
             raise ValueError("Truncated XEX execution-info header")
         version = struct.unpack_from(">I", information, 4)[0]
         title = struct.unpack_from(">I", information, 12)[0]
-        if title != TITLE_ID or version not in TU4_VERSIONS:
+        if title != TITLE_ID or not is_title_update_4(version):
             raise ValueError("Expected original Forza Horizon 1 TU4 default.xex (title 4D5309C9 with version "
-                             f"0000040C or 00000407); found {title:08X}/{version:08X}.")
+                             f"0.0.4.x / 000004xx, Title Update 4); found {title:08X}/{version:08X}.")
 
 
 def compressed_payload(archive, info):

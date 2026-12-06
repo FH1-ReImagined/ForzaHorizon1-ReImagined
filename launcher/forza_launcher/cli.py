@@ -6,15 +6,24 @@
                                  for the local server, so the player needs no Python)
   forza-launcher --run-script SCRIPT [args]   run a bundled Python tool (the frozen app has no Python)
   forza-launcher --extract PACKAGE [--root DIR]   extract your Games on Demand package without the window
-  forza-launcher --build [--root DIR] [--jobs N] [--clean]   build the game without the window
+  forza-launcher --build [--root DIR] [--jobs N] [--clean]   build the game without the window (prints
+                                 `progress <0..1> <text>` lines; stdout and stderr are UTF-8)
+  forza-launcher --prepare [--game PATH] [--title-update PATH | --base] [--accept-microsoft-license]
+                 [--jobs N] [--download-toolchain]   set up the game in the data folder of its own (--data,
+                                 RECOMPLAUNCHER_DATA or portable.txt) without the window: checks, extracts,
+                                 builds; progress lines in UTF-8 and documented exit codes (prepare.py)
   forza-launcher --version
   forza-launcher --vulkan-devices FILE   write this PC's Vulkan devices to FILE (the launcher runs it, #672)
   forza-launcher --web-view-probe   check that the website account window can start (the launcher runs it, #852)
+
+  --data DIR (with the window, --dry-run, --extract, --build and --prepare): keep everything of this copy in DIR
+  (settings, saves, DLC, game files, tools, the build) instead of the usual folders (paths.portable_root).
 """
 import runpy
 import sys
 
 from . import __version__
+from .builder import Reporter
 
 
 def run_live_server(argv):
@@ -80,7 +89,77 @@ def headless_extract(argv):
     return 0
 
 
+def utf8_stdio():
+    """Make stdout and stderr UTF-8 (never failing on a character), one line at a time. Python writes a pipe in
+    the Windows code page otherwise, and a path with a letter outside it ends the run with an encoding error.
+    A stream that cannot be reconfigured (none at all in the windowless exe without a pipe) is left alone."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+            except (OSError, ValueError):
+                pass
+
+
+PROGRESS_STEP = 0.002      # a line is printed when the number moves this much, or when the stage changes
+PROGRESS_TEXT_MAX = 120    # characters in the whole line
+
+
+PROGRESS_BEFORE_DONE = 0.999   # 1.000 is only printed by the final line, after the builder says it is done
+
+
+def progress_line(fraction, text):
+    """`progress <0..1 with 3 decimals> <text>`: one line, at most 120 characters."""
+    text = "".join(c if c.isprintable() else " " for c in str(text))   # no ESC, BEL, NUL or line breaks
+    text = " ".join(text.split())
+    line = f"progress {min(1.0, max(0.0, fraction)):.3f} {text}".rstrip()
+    return line if len(line) <= PROGRESS_TEXT_MAX else line[:PROGRESS_TEXT_MAX - 1].rstrip() + "…"
+
+
+class ProgressConsole(Reporter):
+    """The command-line build reporter: log lines as they come, `== status` lines, and progress lines for a
+    parent process. The number never goes down. `base` and `span` place the build inside a larger run."""
+
+    def __init__(self, out=None, base=0.0, span=1.0):
+        self._out = out
+        self.base, self.span = base, span
+        self.fraction = -1.0       # the last number printed
+        self.text = ""             # the last text printed
+        self.stage = ""            # the latest status text, shown when progress gives no detail
+
+    def _print(self, line):
+        print(line, file=self._out or sys.stdout, flush=True)
+
+    def log(self, text):
+        self._print(text)
+
+    def status(self, text):
+        self._print(f"== {text}")
+        self.stage = text
+        self._emit(max(self.fraction, self.base), text, new_stage=True)
+
+    def progress(self, fraction, detail=""):
+        # _emit is the guard that keeps the number from going down; this only places it in the run.
+        done = fraction >= 1.0
+        value = self.base + self.span * min(1.0, max(0.0, fraction))
+        self._emit(value if done else min(value, self.base + self.span * PROGRESS_BEFORE_DONE), detail or self.stage)
+
+    def _emit(self, fraction, text, new_stage=False):
+        text = text or self.stage
+        if new_stage and text == self.text and fraction == self.fraction:
+            return
+        if not new_stage and fraction - self.fraction < PROGRESS_STEP and not (fraction >= 1.0 > self.fraction):
+            return
+        self.fraction, self.text = fraction, text
+        self._print(progress_line(fraction, text))
+
+    def cancelled(self):
+        return False
+
+
 def headless_build(argv):
+    utf8_stdio()
     import argparse
     from pathlib import Path
     from . import builder
@@ -100,24 +179,20 @@ def headless_build(argv):
     cfg = Config()
     root = Path(a.root) if a.root else cfg.data_home()
 
-    class Console(builder.Reporter):
-        def log(self, text):
-            print(text, flush=True)
-
-        def status(self, text):
-            print(f"== {text}", flush=True)
-
     opts = builder.Options(root, a.jobs, accept_ms_license=a.accept_microsoft_license, clean=a.clean,
                            title_update="" if a.base else (str(Path(a.title_update).expanduser().resolve()) if a.title_update
                                                 else cfg["tu_package"].strip()),
                            prefer_downloaded=a.download_toolchain)
     try:
-        rt = builder.run_build(opts, Console(), root / "game")
+        rt = builder.run_build(opts, ProgressConsole(), root / "game")
     except builder.BuildError as e:
         print(f"build failed: {e}", file=sys.stderr)
         return 1
     print(f"runtime: {rt}")
     return 0
+
+
+PREPARE_ARG = "--prepare"
 
 
 def main(argv=None):
@@ -128,6 +203,22 @@ def main(argv=None):
     if argv[:1] == ["--run-script"]:
         run_live_server(argv[1:])  # the same runner: a script with its folder on sys.path
         return 0
+    prepare = PREPARE_ARG in (argv[:argv.index("--")] if "--" in argv else argv)   # never after "--"
+    if prepare:
+        utf8_stdio()   # before anything prints: every line of --prepare is UTF-8, errors and tracebacks too
+    from . import paths
+    try:
+        argv, data = paths.split_data_arg(argv)
+    except ValueError as e:
+        utf8_stdio()   # the folder named may hold letters outside the Windows code page
+        print(f"forza-launcher: {e}", file=sys.stderr)
+        return 64 if prepare else 2   # --prepare's 2 means "wrong input"
+    if data is not None:
+        paths.set_data_arg(data)
+    if prepare:
+        from . import prepare as prepare_mode
+        argv.remove(PREPARE_ARG)
+        return prepare_mode.main(argv)
     if argv[:1] == ["--vulkan-devices"]:
         from . import vulkan_probe
         return vulkan_probe.main(argv[1:])

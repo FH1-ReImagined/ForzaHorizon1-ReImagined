@@ -4,16 +4,16 @@ from pathlib import Path
 from PySide6.QtCore import QPoint, QRegularExpression, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QIntValidator, QRegularExpressionValidator
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog,
-                               QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QTabBar, QPlainTextEdit,
+                               QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QMessageBox, QPushButton, QRadioButton, QScrollArea, QSlider, QStackedWidget,
                                QToolButton, QToolTip, QVBoxLayout, QWidget)
 
-from .. import (PUBLIC_SERVER, browser, display, dlss, fsr3, game, gamertag, gpu, power, regpu, schema, server_list,
+from .. import (PUBLIC_SERVER, browser, display, dlss, fsr3, game, gamertag, gpu, native_scene, power, regpu, schema, server_list,
                specs, vr)
 from ..config import Config, render_toml, validate_extras
 from . import file_dialogs, theme
 from .settings_search import SettingsSearch
-from .widgets import Disclosure, DoubleSpinBox, SpinBox, Switch, card, label
+from .widgets import Disclosure, DoubleSpinBox, SpinBox, Switch, card, label, page_tabs
 
 NO_WHEEL = Qt.StrongFocus
 
@@ -400,12 +400,9 @@ class SettingsPage(QWidget):
         self.search.chosen.connect(self._show_search_result)
         root.addWidget(self.search)
         self._specs_banner(root)
-        self.tabs = QTabBar()
-        self.tabs.setExpanding(False)
-        self.tabs.setDrawBase(False)
-        self.tabs.setAccessibleName("Settings categories")
+        self.tabs = page_tabs("Settings categories")
         self.stack = QStackedWidget()
-        root.addWidget(self.tabs)
+        root.addWidget(self.tabs, 0, Qt.AlignLeft)
         root.addWidget(self.stack, 1)
         for g in TABS:
             self.tabs.addTab(g)
@@ -617,6 +614,16 @@ class SettingsPage(QWidget):
         for key, dep in DEPENDS.items():
             states[key] = (bool(self.cfg.settings.get(dep)), "")
         scaling = self.cfg.settings.get("fh1_upscaler", "off") != "off" or self.cfg.settings.get("present_effect") == "fsr3"
+        install, _ = game.find_game(self.cfg)
+        saver_active = power.decide(self.cfg.effective_settings()).active
+        capable = native_scene.available(self.cfg, install)
+        native_ok = (capable and not scaling and not ultrawide and not saver_active and
+                     str(self.cfg.settings.get("scene_resolution", "720")) == "720" and
+                     self.cfg.settings.get("forza_antialiasing", "game") == "game")
+        for key in (native_scene.WIDTH, native_scene.HEIGHT):
+            if key in self.rows:
+                self.rows[key].setVisible(capable)
+            states[key] = (native_ok, "Requires a compatible Vulkan renderer and the 720p guest scene with Game MSAA, without reconstruction, ultrawide or active battery saver. Play in VR uses the default scene size.")
         supported = self.cfg.settings.get("gpu_backend", "vulkan") == "vulkan" and not ultrawide
         aa_reason = ("Upscaling includes anti-aliasing; turn it off to choose a separate method." if scaling else
                      "Separate scene AA currently requires Vulkan and standard 16:9 output." if not supported else "")
@@ -1230,6 +1237,10 @@ class SettingsPage(QWidget):
                 b.clicked.connect(change)
                 h.addWidget(e)
                 h.addWidget(b)
+                if self.cfg.portable():   # a data folder of its own: set where this copy starts (Setup says how)
+                    b.hide()
+                    from .pages import portable_folder_text
+                    body.addWidget(label(portable_folder_text(self.cfg), "help"))
                 return w
             e.editingFinished.connect(lambda e=e: self._adv(key, e.text().strip()))
             h.addWidget(e)

@@ -11,7 +11,8 @@ from . import OLD_PUBLIC_SERVERS, PUBLIC_SERVER, display, gpu, languages, paths,
 from .haptics.settings import DEFAULTS as HAPTICS_DEFAULTS, normalize as normalize_haptics
 
 # Settings of the launcher itself: not game cvars, never written to forza.toml.
-LAUNCHER_ONLY = ("share_shader_list", "coop_results", "challenges", "battery_saver", "game_language",
+LAUNCHER_ONLY = ("fh1_native_scene_width", "fh1_native_scene_height",
+                 "share_shader_list", "coop_results", "challenges", "battery_saver", "game_language",
                  "vr_mode", "vr_picture", "vr_seat_height_cm", "vr_swap_eyes",
                  "reimagined_loading_tips")
 ONLINE_MODES = ["public", "local", "custom", "offline"]
@@ -58,7 +59,7 @@ def _default():
         # Play in VR (vr.py): the first-time checklist was answered with "Don't show again".
         "vr": {"checklist_hidden": False},
         # The "Online features" choice (online_features.py, PRIVACY.md): on (None until made), the
-        # first-run question still to ask, and the installer run whose choice was applied.
+        # welcome still to finish, and the installer run whose choice was applied.
         "online_features": {"on": None, "ask": False, "installer": ""},
         # Online > Online > Website account (web_account.py): this launcher linked the game to a
         # website account, so the card asks the service for the link's state.
@@ -94,9 +95,55 @@ def _atomic_write(path: Path, text: str):
         raise
 
 
+# launcher.json's keys that name a file or folder ((section, key); section None: top level). With a data
+# folder of its own (paths.portable_root), those inside it are saved relative to it, so it can be moved.
+PATH_KEYS = ((None, "game_package"), (None, "tu_package"), (None, "dlc_dir"), (None, "game_root"),
+             ("profile", "xenia_content"), ("advanced", "game_dir"), ("advanced", "blocked_root"))
+
+
+def _path_values(d: dict):
+    """(container, key) of every PATH_KEYS entry `d` holds as a string."""
+    for section, key in PATH_KEYS:
+        box = d if section is None else d.get(section)
+        if isinstance(box, dict) and isinstance(box.get(key), str):
+            yield box, key
+
+
+def resolve_paths(d: dict, root: Path) -> None:
+    """Relative path values of launcher.json `d` made absolute against `root` (in place)."""
+    for box, key in _path_values(d):
+        v = box[key].strip()
+        if v and not Path(v).is_absolute():
+            box[key] = str(Path(root) / v)
+
+
+def relative_paths(d: dict, root: Path) -> dict:
+    """A copy of `d` whose path values inside `root` are relative to it ('.' for `root` itself)."""
+    out = json.loads(json.dumps(d))
+    base = os.path.normcase(os.path.abspath(root))
+    for box, key in _path_values(out):
+        v = box[key].strip()
+        if not v or not Path(v).is_absolute():
+            continue
+        full = os.path.abspath(v)
+        try:
+            inside = os.path.commonpath([os.path.normcase(full), base]) == base
+        except ValueError:     # another drive
+            inside = False
+        if inside:
+            box[key] = os.path.relpath(full, os.path.abspath(root))
+    return out
+
+
 class Config:
-    def __init__(self, path: Path | None = None):
-        self.path = path or paths.config_dir() / "launcher.json"
+    def __init__(self, path: Path | None = None, root: Path | None = None):
+        """launcher.json at `path`, or this copy's own (paths.config_dir). `root`: the data folder of its
+        own this launcher.json belongs to (paths.portable_root() for this copy's own; None: the usual
+        folders), which data_home() returns and its path values are relative to."""
+        if path is None:
+            path, root = paths.config_dir() / "launcher.json", paths.portable_root()
+        self.path = path
+        self.root = Path(root) if root is not None else None
         self.d = _default()
         self.loaded = False
         self.gamertag_cleaned = None
@@ -118,6 +165,8 @@ class Config:
             custom = data.get("custom_radio")
             if isinstance(custom, dict) and isinstance(custom.get("stations"), dict):
                 self.d["custom_radio"]["stations"] = custom["stations"]
+            if self.root is not None:
+                resolve_paths(self.d, self.root)
             self.loaded = True
         # Migrate the former combined AA/upscaling selectors before choice coercion.
         if self.d["settings"].get("fh1_upscaler") == "dlaa":
@@ -154,8 +203,20 @@ class Config:
             keep = 10
         self.d['save_manager'] = dict(automatic=prefs.get('automatic', True) is True, keep_automatic=keep)
         saved_tag = self.d["settings"].get("gamertag")
+        # Unlike the ordinary bounded controls, an invalid custom dimension must
+        # not silently become a different, valid rendering size.
+        native_keys = ("fh1_native_scene_width", "fh1_native_scene_height")
+        native_values = [self.d["settings"].get(k, 0) for k in native_keys]
+        native_invalid = any(isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= limit
+                             for v, limit in zip(native_values, (schema.NATIVE_SCENE_MAX_WIDTH,
+                                                                schema.NATIVE_SCENE_MAX_HEIGHT)))
         for key, setting in schema.BY_KEY.items():
             self.d["settings"][key] = schema.coerce(setting, self.d["settings"].get(key))
+        if native_invalid:
+            for key in native_keys:
+                self.d["settings"][key] = 0
+            self.notices.append("Invalid custom scene dimensions were reset to default; set both again "
+                                "within the width and height limits shown in Settings.")
         self.gamertag_cleaned = None  # (saved, cleaned) when the saved Gamertag was not plain ASCII
         if isinstance(saved_tag, str) and saved_tag.strip() != self.d["settings"]["gamertag"]:
             self.gamertag_cleaned = (saved_tag, self.d["settings"]["gamertag"])
@@ -168,7 +229,8 @@ class Config:
         ingame.import_pending(self)
 
     def save(self):
-        _atomic_write(self.path, json.dumps(self.d, indent=2) + "\n")
+        d = self.d if self.root is None else relative_paths(self.d, self.root)
+        _atomic_write(self.path, json.dumps(d, indent=2) + "\n")
 
     # --- GPU (#52) ---
     @property
@@ -371,9 +433,15 @@ class Config:
     def advanced(self):
         return self.d["advanced"]
 
+    def portable(self) -> bool:
+        """This launcher.json belongs to a data folder of its own (paths.portable_root): everything is in it."""
+        return self.root is not None
+
     def data_home(self) -> Path:
+        if self.root is not None:      # the data folder of its own; Advanced > Game data folder does not apply
+            return self.root
         override = self.advanced.get("data_root", "").strip()
-        return Path(override) if override else paths.data_home()
+        return Path(override) if override else paths.standard_data_home()
 
     def game_files(self) -> Path:
         override = self.d.get("game_root", "").strip()

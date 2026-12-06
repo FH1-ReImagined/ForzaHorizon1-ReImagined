@@ -502,22 +502,22 @@ class ExecutableContracts(Fixture):
         menu.verify_executable(self.update / "default.xex")
 
     def test_other_game_or_update_rejected_without_output(self):
-        for title, version in ((0x12345678, menu.TU4_VERSION), (menu.TITLE_ID, 0x40A)):
+        for title, version in ((0x12345678, menu.TU4_VERSION), (menu.TITLE_ID, 0x30C)):
             with self.subTest(title=title, version=version):
                 (self.update / "default.xex").write_bytes(xex(title, version))
                 with self.assertRaisesRegex(ValueError, "Forza Horizon 1 TU4"):
                     self.stage()
                 self.assertFalse(self.output.exists())
 
-    def test_both_printings_of_title_update_4_are_accepted(self):
-        for version in (0x40C, 0x407):
+    def test_every_printing_of_title_update_4_is_accepted(self):
+        for version in (0x40C, 0x407, 0x40B, 0x40A):
             with self.subTest(version=version):
                 (self.update / "default.xex").write_bytes(xex(menu.TITLE_ID, version))
                 menu.verify_executable(self.update / "default.xex")
                 self.stage(self.root / f"out-{version:x}")
 
     def test_refusal_names_the_found_title_and_version(self):
-        for title, version in ((menu.TITLE_ID, 0x406), (menu.TITLE_ID, 0x40D), (0x12345678, 0x407)):
+        for title, version in ((menu.TITLE_ID, 0x00C), (menu.TITLE_ID, 0x30C), (menu.TITLE_ID, 0x50C), (0x12345678, 0x40B)):
             with self.subTest(title=title, version=version):
                 (self.update / "default.xex").write_bytes(xex(title, version))
                 with self.assertRaises(ValueError) as caught:

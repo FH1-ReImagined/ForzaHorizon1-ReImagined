@@ -7,10 +7,10 @@ import time
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QMainWindow,
-                               QMessageBox, QPushButton, QStackedWidget, QTabBar, QVBoxLayout, QWidget)
+                               QMessageBox, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import (APP_NAME, __version__, browser, builder, cleanenv, coop_grant, crash_report, errors, game, paths, dlss,
-               online_features, shader_share)
+               online_features, shader_share, vcruntime)
 from ..config import Config, import_toml, render_toml
 from . import file_dialogs, theme
 from .pages import AboutPage, PlayPage, SetupPage
@@ -23,7 +23,7 @@ from .mods_page import ModsPage
 from .texture_packs_page import TexturePacksPage
 from .radio_page import RadioPage
 from .servers_page import ServersPage
-from .widgets import label
+from .widgets import label, page_tabs
 
 MODS_PAGE_ID = 8
 TEXTURE_PACKS_PAGE_ID = 9
@@ -156,6 +156,7 @@ class MainWindow(QMainWindow):
 
         self.stack = QStackedWidget()
         self.play = PlayPage(cfg, self)
+        self.play.preset_requested.connect(self.edit_play_preset)
         self.setup = SetupPage(cfg, self)
         self.settings = SettingsPage(cfg, self)
         self.about = AboutPage(cfg, self)
@@ -260,31 +261,38 @@ class MainWindow(QMainWindow):
             self._vulkan_probe = Probe(gpu.vulkan_devices, "Vulkan devices", self)
             self._vulkan_probe.result.connect(self._vulkan_result)
             self._vulkan_probe.start()
-        if sys.platform == "win32":
-            QTimer.singleShot(600, self.setup.offer_move)
         update_result = self.show_update_result()
         self.cleanup_update_downloads()
         self._update_check_due = not paths.in_checkout() and not update_result
-        if ask_online:   # the update check waits for the answer
-            QTimer.singleShot(0, self.ask_online_features)
+        if ask_online:   # startup prompts and the update check wait for the welcome
+            QTimer.singleShot(0, self.show_welcome)
         else:
-            self._start_update_check()
+            self._finish_startup()
 
-    def _start_update_check(self):
+    def _finish_startup(self):
+        if sys.platform == "win32":
+            QTimer.singleShot(600, self.setup.offer_move)
         if self._update_check_due and self.cfg.d["check_updates"]:
             QTimer.singleShot(1500, self.about.updates.check)
         self._update_check_due = False
 
-    def ask_online_features(self):
-        """The first-run "Online features" question (#497) where no installer asked it."""
-        from .online_features import OnlineFeaturesDialog
-        dialog = OnlineFeaturesDialog(self)
-        dialog.exec()
-        online_features.answer(self.cfg, dialog.online.isChecked())
+    def show_welcome(self):
+        if self.edit_play_preset(onboarding=True):
+            self._finish_startup()
+
+    def edit_play_preset(self, onboarding=False):
+        from .online_features import PlayPresetDialog
+        dialog = PlayPresetDialog(self.cfg, self, onboarding=onboarding)
+        try:
+            if not dialog.exec():
+                return False
+            dialog.apply(self.cfg)
+        finally:
+            dialog.deleteLater()
         self.settings.rebuild()
         self.settings.flush()
         self.about.updates.automatic.setChecked(bool(self.cfg.d["check_updates"]))
-        self._start_update_check()
+        return True
 
     def cleanup_update_downloads(self):
         """Delete the Windows Setup of an update that is now installed, and older ones (#865). Runs at
@@ -345,13 +353,10 @@ class MainWindow(QMainWindow):
         self.section_title = QLabel("")
         self.section_title.setObjectName("sectionTitle")
         lay.addWidget(self.section_title)
-        self.subnav = QTabBar()
+        self.subnav = page_tabs("Pages")
         self.subnav.setObjectName("subnav")
-        self.subnav.setExpanding(False)
-        self.subnav.setDrawBase(False)
         self.subnav.setDocumentMode(True)
         self.subnav.setCursor(Qt.PointingHandCursor)
-        self.subnav.setAccessibleName("Pages")
         self.subnav.currentChanged.connect(self._subnav_changed)
         lay.addWidget(self.subnav, 0, Qt.AlignLeft)
         self._subnav_section = None
@@ -577,9 +582,7 @@ class MainWindow(QMainWindow):
 
     # ---- first run ---------------------------------------------------------------------
     def _first_run(self):
-        """A new launcher.json: adopt an existing forza.toml. Then the "Online features" choice of the
-        installer (after the import, so an imported server cannot undo it). Returns True when the
-        first-run question is still to ask."""
+        """Import existing game settings, apply installer privacy choices, then offer presets on first launch."""
         new = not self.cfg.loaded
         if new:
             install, _ = game.find_game(self.cfg)
@@ -590,17 +593,17 @@ class MainWindow(QMainWindow):
                 except OSError:
                     pass
         applied = online_features.take_installer_choice(self.cfg, new)
-        ask = online_features.question_due(self.cfg, new)
-        if applied:
-            # These pages were created before the installer choice was applied.
+        if new:
+            online_features.state(self.cfg)["ask"] = True
+        if new or applied:
+            # These pages were created before the import and installer choice were applied.
             self.settings.rebuild()
             self.about.updates.automatic.setChecked(bool(self.cfg.d["check_updates"]))
-        if new or applied:
             try:
                 self.cfg.save()
             except OSError:
                 pass
-        return ask
+        return online_features.welcome_pending(self.cfg)
 
     # ---- forza.toml ---------------------------------------------------------------------
     def write_toml(self):
@@ -663,7 +666,54 @@ class MainWindow(QMainWindow):
                     pass
         self.start_game(True)
 
+    def carry_failure_choice(self, root, reason) -> str:
+        """Asks what to do about saves that were not copied into the data folder of its own: 'retry',
+        'new' (start a new career there) or 'quit'."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Your saves were not copied")
+        box.setText(f"Your saves were not copied into this copy's data folder {root}: {reason}.")
+        box.setInformativeText("If the game starts now, it starts a new career in that folder. Your saves are "
+                               "still in their old folder, unchanged.")
+        retry = box.addButton("Retry the copy", QMessageBox.AcceptRole)
+        new = box.addButton("Start a new career here", QMessageBox.DestructiveRole)
+        box.addButton("Quit", QMessageBox.RejectRole)
+        box.exec()
+        return "retry" if box.clickedButton() is retry else "new" if box.clickedButton() is new else "quit"
+
+    def carry_failure_cleared(self) -> bool:
+        """True when Play may start: no copy of the saves failed into the data folder of its own, or the
+        player retried it with success or chose a new career there. Quit closes the launcher."""
+        from .. import datafolder
+        if not self.cfg.portable():
+            return True
+        root = self.cfg.data_home()
+        reason = datafolder.carry_failure(root)
+        if not reason:
+            return True
+        choice = self.carry_failure_choice(root, reason)
+        if choice == "new":
+            datafolder.carry_new_career(root)
+            return True
+        if choice == "retry":
+            try:
+                text = carry_over(QApplication.instance())
+            except datafolder.CarryBusy as busy:
+                self.play.show_message(str(busy), True)
+                return False
+            reason = datafolder.carry_failure(root)
+            if reason:
+                self.play.show_message(f"Your saves were still not copied: {reason}. Details: {paths.launcher_log()}",
+                                       True, keep=True)
+                return False
+            if text:
+                self.play.show_message(text)
+            return True
+        QTimer.singleShot(0, self.close)
+        return False
+
     def start_game(self, vr=None, stale_ok=False):
+        if not self.carry_failure_cleared():
+            return
         if self.radio.busy():
             self.play.show_message("Wait for the radio build to finish before starting the game.", True)
             return
@@ -687,6 +737,19 @@ class MainWindow(QMainWindow):
         if not ok:
             self.play.show_message(msg, True)
             return
+        # Windows without the Microsoft C++ runtime (a copy Setup did not install): placed next to the game from
+        # the player's Visual Studio, else this message instead of Windows' error box. One that only looks too
+        # old: a question. Installed (or Wine): nothing happens.
+        runtime, why = vcruntime.play_state(install.dir, lambda t: self.status(t))
+        if runtime == vcruntime.ABSENT:
+            self.play.show_message(why, True)
+            return
+        if runtime == vcruntime.DOUBTFUL and not self._runtime_play_anyway:
+            if not self._runtime_choice(why):
+                paths.log_error("Microsoft Visual C++ runtime: " + why + " The player chose Cancel.")
+                return
+            paths.log_error("Microsoft Visual C++ runtime: " + why + " The player chose Play anyway.")
+            self._runtime_play_anyway = True
         if not stale_ok and game.outside_build(self.cfg) is None:
             old = builder.stale_build(self.cfg.data_home(), self.cfg["tu_package"])
             if old:
@@ -708,6 +771,22 @@ class MainWindow(QMainWindow):
             self._start_failed(e)
             return
         self.saves.before_launch(plan, lambda: self._start_plan(plan))
+
+    _runtime_play_anyway = False    # "Play anyway" to the runtime question, for this launcher run
+
+    def _runtime_choice(self, text) -> bool:
+        """The Microsoft C++ runtime looks too old or could not be read: True for Play anyway."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Microsoft Visual C++ runtime")
+        box.setText(text)
+        box.setInformativeText("The game can crash at start with an older runtime. If it runs on this PC, "
+                               "press Play anyway.")
+        anyway = box.addButton("Play anyway", QMessageBox.AcceptRole)
+        cancel = box.addButton("Cancel", QMessageBox.RejectRole)
+        box.setDefaultButton(cancel)
+        box.exec()
+        return box.clickedButton() is anyway
 
     def _stale_build_choice(self, detail):
         """Play with a game built by an older launcher: 'build' (go to Setup), 'play' or '' (closed)."""
@@ -955,6 +1034,77 @@ class MainWindow(QMainWindow):
             dialog.deleteLater()
 
 
+def carry_over(app) -> str:
+    """With a data folder of its own (paths.portable_root) that has not had it yet: the one-time copy of the
+    saves, settings, Title Update 4, DLC and extracted game from the usual folders
+    (datafolder.carry_to_portable), with a small window while it runs. Returns the line for the Play page
+    ('' when nothing was copied). Raises datafolder.CarryBusy when another launcher is copying into the same
+    folder; anything else that fails is logged, and a copy of the saves that failed is kept in the state
+    (datafolder.carry_failure: Play asks first) and tried again at the next start."""
+    from .. import datafolder
+    root = paths.portable_root()
+    if root is None or not datafolder.carry_due(root):
+        return ""
+    from PySide6.QtWidgets import QProgressDialog
+    state = {"text": "", "result": None, "busy": None}
+
+    def work():
+        try:
+            from .. import installer
+            check = installer.check_game_folder
+        except Exception as exc:     # the game files cannot be checked: they are not carried
+            paths.log_error("data folder: the game files cannot be checked", exc)
+            check = lambda folder: (False, "the game files cannot be checked")   # noqa: E731
+        try:
+            state["result"] = datafolder.carry_to_portable(
+                root, log=lambda text: paths.log_error("data folder: " + text),
+                progress=lambda text: state.__setitem__("text", text), check_game=check)
+        except datafolder.CarryBusy as exc:
+            state["busy"] = exc
+        except Exception as exc:
+            paths.log_error("data folder: the carry-over stopped", exc)
+
+    box = QProgressDialog(f"Bringing your saves and settings into {root}…", "", 0, 0)
+    box.setWindowTitle(APP_NAME)
+    box.setCancelButton(None)
+    box.setMinimumDuration(0)
+    thread = threading.Thread(target=work, name="carry-over", daemon=True)
+    thread.start()
+    box.show()
+    shown = ""
+    while thread.is_alive():
+        app.processEvents()
+        if state["text"] != shown:
+            shown = state["text"]
+            box.setLabelText(f"{shown} into {root}…")
+        thread.join(0.05)
+    box.close()
+    box.deleteLater()
+    if state["busy"] is not None:
+        raise state["busy"]
+    result = state["result"]
+    if result is None:
+        return ""
+    text = result.message(root)
+    if result.problems:
+        text = f"{text} Not copied: {'; '.join(result.problems)}. Details: {paths.launcher_log()}".strip()
+    if result.failed:
+        text += " Play asks what to do before the game starts a new career in this folder."
+    return text
+
+
+def data_folder_unusable(root) -> str:
+    """'' when the data folder of its own `root` can be used; else the message that names it and what chose
+    it (the launcher then closes instead of starting as a new copy with default settings)."""
+    from .. import datafolder
+    why = datafolder.portable_problem(root)
+    if not why:
+        return ""
+    return (f"This copy of the launcher keeps its settings and saves in {root} ({datafolder.portable_reason()}), "
+            f"but {why}. Is its drive connected? Connect it, or make the folder writable, then start the launcher "
+            "again. The launcher closes now, so that it does not start as a new copy with default settings.")
+
+
 def run(argv):
     cleanenv.restore_process_environment()   # programs Qt starts (xdg-open) must not inherit _internal
     from PySide6.QtCore import Qt as _Qt
@@ -982,7 +1132,23 @@ def run(argv):
             pass
     sys.excepthook = report
     threading.excepthook = lambda a: report(a.exc_type, a.exc_value, a.exc_traceback)
+    root = paths.portable_root()
+    if root is not None:
+        unusable = data_folder_unusable(root)
+        if unusable:
+            # Not logged: the log is P/config/launcher.log, and writing it would make P again, so the next
+            # start would pass this check and set up a new copy with default settings. The message says it all.
+            QMessageBox.critical(None, APP_NAME, unusable)
+            return 1
+    from .. import datafolder
+    try:
+        carried = carry_over(app)
+    except datafolder.CarryBusy as busy:
+        QMessageBox.information(None, APP_NAME, str(busy))
+        return 1
     cfg = Config()
+    if carried:
+        cfg.notices.append(carried)
     # Qt file dialogs participate in controller navigation. In Flatpak they also keep
     # the real paths needed for a Games on Demand package and its adjacent .data folder.
     # The system's open only where the player asked for them (Settings > Advanced, #884).

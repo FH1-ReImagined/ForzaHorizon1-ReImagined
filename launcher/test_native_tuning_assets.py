@@ -116,8 +116,8 @@ class TuningAssets(unittest.TestCase):
             struct.pack_into(">I", header, 44, title)
         path.write_bytes(header)
 
-    def test_both_printings_of_title_update_4_are_accepted(self):
-        for version in (0x40C, 0x407):
+    def test_every_printing_of_title_update_4_is_accepted(self):
+        for version in (0x40C, 0x407, 0x40B, 0x40A):
             with self.subTest(version=version):
                 self.set_version(version)
                 output = self.root / f"prepared-{version:x}"
@@ -125,7 +125,7 @@ class TuningAssets(unittest.TestCase):
                 self.assertTrue((output / "native-tuning-provenance.json").is_file())
 
     def test_other_versions_and_titles_are_refused_with_the_found_values(self):
-        for title, version in ((assets.TITLE_ID, 0x406), (assets.TITLE_ID, 0x40D), (0x12345678, 0x407)):
+        for title, version in ((assets.TITLE_ID, 0x00C), (assets.TITLE_ID, 0x30C), (assets.TITLE_ID, 0x50C), (0x12345678, 0x40B)):
             with self.subTest(title=title, version=version):
                 self.set_version(version, title)
                 with self.assertRaises(assets.PreparationError) as caught:
