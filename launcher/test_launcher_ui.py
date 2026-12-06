@@ -138,6 +138,53 @@ class LauncherUITests(unittest.TestCase):
                 win.session = None
                 win.poll.stop()
 
+    def _press_play_with_runtime(self, state, choice=None):
+        """Press Play with vcruntime.play_state giving `state`; returns (play_state mock, build_plan mock,
+        _runtime_choice mock)."""
+        from forza_launcher import game, vcruntime
+        install = game.GameInstall(self.root, self.root / "forza.exe")
+        win = self.window
+        self.wait_for(lambda: not win.saves.busy() and not win._busy)
+        text = None if state == vcruntime.OK else vcruntime.message(None, "play")
+        with patch.object(game, "find_game", return_value=(install, [])), \
+                patch("forza_launcher.builder.cpu_blocker", return_value=None), \
+                patch("forza_launcher.builder.stale_build", return_value=None), \
+                patch("forza_launcher.dlss.enabled", return_value=False), \
+                patch("forza_launcher.dlss.menu_runtime_enabled", return_value=False), \
+                patch("forza_launcher.installer.check_game_folder", return_value=(True, "Ready")), \
+                patch("forza_launcher.paths.log_error"), \
+                patch.object(vcruntime, "play_state", return_value=(state, text)) as checked, \
+                patch.object(win, "_runtime_choice", return_value=choice) as asked, \
+                patch.object(win.saves, "before_launch"), \
+                patch.object(game, "build_plan") as plan:
+            win.start_game()
+        return checked, plan, asked
+
+    def test_play_without_the_microsoft_runtime_shows_the_message_and_starts_nothing(self):
+        checked, plan, asked = self._press_play_with_runtime("absent")
+        checked.assert_called_once()
+        self.assertEqual(checked.call_args.args[0], self.root)
+        plan.assert_not_called()
+        asked.assert_not_called()
+        self.assertIsNone(self.window.session)
+        self.assertIn("vc_redist.x64.exe", self.window.play.warn.text())
+
+    def test_play_with_a_runtime_that_looks_too_old_asks_and_remembers_play_anyway(self):
+        _c, plan, asked = self._press_play_with_runtime("doubtful", choice=False)
+        asked.assert_called_once()
+        plan.assert_not_called()                                   # Cancel: nothing starts
+        _c, plan, asked = self._press_play_with_runtime("doubtful", choice=True)
+        asked.assert_called_once()
+        plan.assert_called_once()                                  # Play anyway: the usual start
+        _c, plan, asked = self._press_play_with_runtime("doubtful", choice=False)
+        asked.assert_not_called()                                  # remembered for this launcher run
+        plan.assert_called_once()
+
+    def test_play_with_the_runtime_asks_nothing(self):
+        _c, plan, asked = self._press_play_with_runtime("ok")
+        asked.assert_not_called()
+        plan.assert_called_once()
+
     def test_crashing_child_offers_review_and_preserves_report_after_log_changes(self):
         import sys
         from forza_launcher import crash_report, game
