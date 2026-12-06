@@ -937,8 +937,9 @@ second address in `pins.py` (`_with_copy`).
 
 The game (`forza.exe`, its DLLs) and the SDK's code generator that every build runs (`rexglue.exe`) need
 Microsoft's Visual C++ runtime, version 14.40 or newer (they are built with Visual Studio 2022's C++ library,
-whose `std::mutex` crashes on older runtime DLLs). The Windows installer installs it when none is installed. A
-copy of the launcher that Setup did not install (a zip, a copy from another PC) can run on a PC without it.
+whose `std::mutex` crashes on older runtime DLLs). The Windows installer installs or updates it when it is
+missing or older than 14.40 (#1028). A copy of the launcher that Setup did not install (a zip, a copy from
+another PC) can run on a PC without it.
 
 What the player sees:
 - **The runtime is installed at 14.40 or newer** (the registry entry Setup reads,
@@ -946,8 +947,8 @@ What the player sees:
   **or the launcher runs under Wine or Proton** (their prefix's own runtime is used, never judged): nothing.
 - **It looks older than 14.40, or its version cannot be read, or its DLLs are found only through PATH**: the build
   writes the message below into the build log and goes on as before; Play asks first, with "Play anyway" and
-  "Cancel" (remembered until the launcher is closed). This also happens where Setup ran: Setup installs the
-  redistributable only when none is installed, and does not update an older one.
+  "Cancel" (remembered until the launcher is closed). Setup installs or updates the runtime when it is older than
+  14.40, so this appears where Setup did not run, or where its runtime update was declined or failed.
 - **It is missing, and Visual Studio or its Build Tools are installed**: the build uses the runtime of Visual
   Studio's `VC\Redist\MSVC\<version>\x64\Microsoft.VC14x.CRT` folder (the version the installation names as its
   default), and copies those DLLs, unmodified, next to `forza.exe` (`<data folder>\runtime`). A DLL already there
@@ -958,7 +959,7 @@ What the player sees:
   The launcher records the SHA-256 of each copied DLL in `vc-runtime-placed.json`. Once the system runtime is
   installed, cleanup removes the copies whose bytes still match; a file the player replaced stays in place.
 - **A runtime DLL next to `forza.exe` is older than 14.40 or has no readable version** (Windows loads it before
-  the one in `System32`), on any PC, Setup or not: Play asks as above and names the file, and the build log says
+  the one in `System32`), on Windows, Setup or not: Play asks as above and names the file, and the build log says
   so. Update that DLL or move it aside.
 - **It is missing, and there is no Visual Studio**: Build stops at once, before any download, and Play does not
   start the game. Both say: "The game needs the Microsoft Visual C++ runtime. Install it from
