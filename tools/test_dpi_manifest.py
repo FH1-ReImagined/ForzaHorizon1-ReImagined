@@ -1,10 +1,13 @@
-"""forza.exe must stay per-monitor-v2 DPI aware (#418): the manifest is well-formed, asks for it,
-and the resource script embeds it. Run: python tools/test_dpi_manifest.py"""
+"""forza.exe's application manifest: per-monitor-v2 DPI aware (#418) and the UTF-8 active code page
+(#1040); the manifest is well-formed, asks for both, and the resource script embeds it. The built
+exe is checked on Windows by tools/tests/utf8-paths/run_windows.py. Run: python tools/test_dpi_manifest.py"""
 import pathlib
 import unittest
 import xml.etree.ElementTree as ET
 
 RES = pathlib.Path(__file__).resolve().parent.parent / "forza-recomp" / "resources"
+ASM_V3 = "{urn:schemas-microsoft-com:asm.v3}"
+WS_2019 = "{http://schemas.microsoft.com/SMI/2019/WindowsSettings}"
 
 
 class DpiManifest(unittest.TestCase):
@@ -14,6 +17,12 @@ class DpiManifest(unittest.TestCase):
                 if el.tag.endswith("}dpiAware") or el.tag.endswith("}dpiAwareness")}
         self.assertEqual(text["dpiAware"].strip(), "true/pm")
         self.assertTrue(text["dpiAwareness"].strip().startswith("PerMonitorV2"))
+
+    def test_manifest_asks_for_the_utf8_code_page(self):
+        # Only inside <application><windowsSettings>, in the 2019 namespace, does Windows read it.
+        root = ET.parse(RES / "forza.manifest").getroot()
+        pages = root.findall(f"./{ASM_V3}application/{ASM_V3}windowsSettings/{WS_2019}activeCodePage")
+        self.assertEqual([(p.text or "").strip() for p in pages], ["UTF-8"])
 
     def test_resource_script_embeds_it(self):
         rc = (RES / "app.rc.in").read_text()

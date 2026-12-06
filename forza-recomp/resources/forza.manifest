@@ -1,13 +1,19 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<!-- Merged into forza.exe by the linker (/MANIFESTINPUT). Per-monitor-v2 DPI awareness makes SDL
+<!-- forza.exe's RT_MANIFEST resource (resources/app.rc.in; merged by the linker with
+     /MANIFESTINPUT when there is no resource compiler). Per-monitor-v2 DPI awareness makes SDL
      window, exclusive fullscreen mode and swapchain sizes physical pixels at any display
      scaling; without it Windows lies about the size (200% on a 4K TV = a 1920x1080 picture in
-     the top-left quarter, #418). -->
+     the top-left quarter, #418). The UTF-8 active code page (Windows 10 version 1903 and newer;
+     older Windows ignores it) makes the process's ANSI code page UTF-8, so the paths the game
+     keeps in std::string (the UTF-8 command line, environment variables) turn into the right
+     std::filesystem::path and back: without it a data folder with letters such as n with tilde
+     or Cyrillic is not found (#1040). -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
     <windowsSettings>
       <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
       <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2,PerMonitor</dpiAwareness>
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
     </windowsSettings>
   </application>
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
