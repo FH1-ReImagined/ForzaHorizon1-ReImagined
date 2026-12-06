@@ -69,6 +69,7 @@ LOCK_WAIT_SECONDS = 10.0     # Windows frees a killed holder's lock after a shor
 SPACE_MARGIN = 5 * GB        # free space besides the game: tools, SDK and build
 
 PREPARED = "prepared.json"                               # P/prepared.json: the done file
+HELD_BACK = "prepared_held_back"                         # in prepare-state.json: the done file held back by exit 6
 STATE = os.path.join("config", "prepare-state.json")     # P/config/...: what earlier runs did (not "done")
 LOG_DIR = "logs"
 LOG_NAME, OLD_LOG_NAME = "prepare.log", "prepare.old.log"
@@ -79,14 +80,24 @@ GAME, GAME_NEW, GAME_OLD = "game", "game.new", "game.old"
 # names: game.new is extracted through game.new.part and mirrored through game.new.carrying, then renamed to game)
 LEFTOVERS = (GAME_NEW, GAME_NEW + ".part", GAME_NEW + ".carrying", GAME_OLD, CHECK_DIR, LINK_PROBE)
 
-# Windows only (no longPathAware manifest): MAX_PATH is 260 with the ending NUL. The deepest path the setup makes
-# inside P: 132 characters from what can be listed without a build (the project's sources, their CMake object
-# files, CMake's own compiler check: test_prepare.LongPaths), with a margin; to be confirmed on a real build. DLC
-# goes through \\?\ paths (paths.long_path) and is not counted. A 100-character install folder fits (P of 112).
+# Windows only: MAX_PATH is 260 with the ending NUL. The launcher's manifest (PyInstaller's) is long-path aware, but
+# Windows honours that only when LongPathsEnabled is set (off by default); CMake and ninja are counted as held to
+# 259 characters. DEEPEST_UNDER_P is the measured value: a Windows build from a P of 118 characters passed, so a P of
+# up to 118 is set up (118 + 1 + 140 = 259). What it covers, below P and without the separator: CMake's compiler
+# check object while it configures, build/forza-recomp/out/build/windows/CMakeFiles/CMakeScratch/TryCompile-<6>/
+# CMakeFiles/cmTC_<5>.dir/CMakeCXXCompilerABI.cpp.obj (132), and the depfile ninja reads and deletes beside it,
+# <object>.d (134); the deepest object files of that build were 129 (build/forza-recomp/out/build/windows/
+# CMakeFiles/forza_XMediaFacade_default.dir/generated_tu4/xmediafacade/forza_recomp.24.cpp.obj), xwin 122,
+# toolchain 116, SDK 106, game 76. clang-cl's temporary objects (<object without .obj>-<8 hex>.obj.tmp, 13 more than
+# the object) and xwin's download cache went to 260-267 characters in all in that run and worked: those tools use
+# extended paths themselves. The launcher's own DLC copies go through \\?\ paths (paths.long_path); the game opens
+# DLC files up to about 180 characters below P without them, which this budget does not cover.
 PATH_LIMIT = 259
 DEEPEST_UNDER_P = 140
 TOO_LONG_RE = re.compile(r"filename or extension is too long|file ?name too long|path too long|"
-                         r"PathTooLongException|ENAMETOOLONG|WinError 206\b|maximum full path", re.I)
+                         r"PathTooLongException|ENAMETOOLONG|WinError 206\b", re.I)
+# (not CMake's "The maximum full path to an object file is 250" warning: every configure from a P of about 116
+# characters prints it, CMake goes on, and an unrelated failure must not read as a path too long)
 
 
 class Stop(Exception):
@@ -790,13 +801,21 @@ def runtime_certainly_missing(log) -> bool:
     return kind == vcruntime.ABSENT and not vcruntime.sources()
 
 
-def check_runtime(root: Path, console):
+def check_runtime(root: Path, console, done=None):
     """The one runtime call for the built game (vcruntime.ensure on the folder forza.exe is in; it places Visual
     Studio's runtime next to it when that is the way): ABSENT ends the run with 6 and the runtime step's line;
-    DOUBTFUL is said as a plain "Warning: " line and the run goes on; OK says nothing."""
+    DOUBTFUL is said as a plain "Warning: " line and the run goes on; OK says nothing.
+    On ABSENT the done file is removed (the game cannot start) and what it says (`done`, else prepared.json as it
+    is) is kept in prepare-state.json as HELD_BACK: once the runtime is installed, the next run with nothing else
+    changed writes it back and answers "Already built" without the build step."""
     from . import builder, vcruntime
     kind, found = vcruntime.ensure(builder.runtime_dir(root), log=console.log)
     if kind == vcruntime.ABSENT:
+        held = done if done is not None else read_json(root / PREPARED)
+        if held:
+            state = read_json(root / STATE)
+            state[HELD_BACK] = held
+            write_json(root / STATE, state)
         with contextlib.suppress(FileNotFoundError):
             os.remove(root / PREPARED)          # the game cannot start: not prepared (also for an earlier setup)
         raise Stop(EXIT_NO_RUNTIME, runtime_missing_line(found))
@@ -986,10 +1005,21 @@ def run(a, root: Path, console) -> int:
     plan, source = plan_game(copy, root, state)
 
     # 6. already built? The runtime is checked again at every such run (cheap): a runtime removed since the last
-    # setup ends with 6, never with a silent "Already built" for a game that cannot start.
-    if (plan == "reuse" and tu_unchanged(want, current, current_is_kept) and prepared_path.is_file()
-            and builder.build_status(root, str(current) if want is not None else "")[0] == "built"):
+    # setup ends with 6, never with a silent "Already built" for a game that cannot start. A done file held back
+    # by such an exit 6 counts when it is for this very build (the same build id and data folder).
+    tu_now = str(current) if want is not None else ""
+    held = state.get(HELD_BACK) if isinstance(state.get(HELD_BACK), dict) else None
+    held_ok = bool(held) and held.get("build_id") == builder.current_build_id(root, tu_now) \
+        and held.get("data_folder") == str(root)
+    if (plan == "reuse" and tu_unchanged(want, current, current_is_kept)
+            and (prepared_path.is_file() or held_ok)
+            and builder.build_status(root, tu_now)[0] == "built"):
         check_runtime(root, console)
+        if not prepared_path.is_file():
+            write_json(prepared_path, held)            # the runtime is there now: the held-back done file
+        if HELD_BACK in state:
+            state.pop(HELD_BACK)
+            write_json(state_path, state)
         done = read_json(prepared_path)
         managed_now = state.get("managed") is True   # (recorded at step 3: a run by RecompLauncher that ends here
         if done.get("title_update_missing") != (missing or None) or done.get("managed") is not managed_now:
@@ -1003,6 +1033,9 @@ def run(a, root: Path, console) -> int:
     # one is complete).
     with contextlib.suppress(FileNotFoundError):
         os.remove(prepared_path)
+    if HELD_BACK in state:                                 # this run sets up again: what was held back is old
+        state.pop(HELD_BACK)
+        write_json(state_path, state)
     # A runtime certainly missing stops the run here, before the extraction and any download (the build would
     # stop at its start for the same reason, after the long extraction)
     if runtime_certainly_missing(console.log):
@@ -1098,11 +1131,8 @@ def run(a, root: Path, console) -> int:
         too_long = getattr(e, "winerror", None) == 206 or e.errno == errno.ENAMETOOLONG
         raise Stop(EXIT_BUILD_FAILED, f"{type(e).__name__}: {e}",
                    *([LINE_TOO_LONG_SEEN.format(root=root, length=len(str(root)))] if too_long else []))
-    console.at(0.965, "Checking the Microsoft C++ runtime" if IS_WIN else "Installing")
-    check_runtime(root, console)
-
-    # 11. the done file, written whole
-    write_json(prepared_path, {
+    # 11. the done file, written whole once the runtime check passed (held back by an exit 6)
+    done = {
         "format": 1,
         "launcher": __version__,
         "build_id": builder.current_build_id(root, str(kept) if kept else ""),
@@ -1113,6 +1143,9 @@ def run(a, root: Path, console) -> int:
         "title_update_missing": missing or None,
         "managed": state.get("managed") is True,      # (recorded at step 3: sticky, never for a Setup copy)
         "when": time.strftime("%Y-%m-%d %H:%M:%S"),
-    })
+    }
+    console.at(0.965, "Checking the Microsoft C++ runtime" if IS_WIN else "Installing")
+    check_runtime(root, console, done)
+    write_json(prepared_path, done)
     console.final(LINE_READY, warning)
     return EXIT_OK

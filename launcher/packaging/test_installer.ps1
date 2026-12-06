@@ -38,7 +38,30 @@ function CheckSeed([bool]$online) {
         "install_options.json says online_features $online ($(if ($choice) { $choice | ConvertTo-Json -Compress } else { 'missing' }))"
 }
 
+$runtimeKey = 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64'
+function RuntimeVersion {
+    $k = Get-ItemProperty -LiteralPath $runtimeKey -ErrorAction SilentlyContinue
+    if ($k -and $k.Installed -eq 1 -and $null -ne $k.Major) { return [version]"$($k.Major).$($k.Minor).$($k.Bld)" }
+    return $null
+}
+$runtimeBefore = RuntimeVersion
 Install @()
+# The Microsoft VC++ runtime (#1028): Setup installs the bundled one when the PC's is missing or older than the
+# game's floor (pins.py VC_RUNTIME_FLOOR), so after Setup it is at least the floor.
+$pin = (python -c "import sys; sys.path.insert(0, sys.argv[1]); from forza_launcher import pins; print(pins.VC_REDIST_VERSION, '%d.%d' % pins.VC_RUNTIME_FLOOR)" (Split-Path -Parent $PSScriptRoot) | Out-String).Trim()
+$bundled, $floor = $pin -split ' '
+$runtimeAfter = RuntimeVersion
+$ranRedist = (Test-Path $log) -and [bool](Select-String -LiteralPath $log -Pattern 'vc_redist\.x64\.exe' -Quiet)
+Write-Host "info  VC++ runtime before Setup: $runtimeBefore, after: $runtimeAfter, bundled: $bundled, floor: $floor, Setup ran it: $ranRedist"
+$pinOk = $bundled -match '^\d+\.\d+\.\d+\.\d+$' -and $floor -match '^\d+\.\d+$'
+Check $pinOk "pins.py gives the bundled runtime version and the floor ('$pin')"
+if ($pinOk) {
+    Check ($null -ne $runtimeAfter -and $runtimeAfter -ge [version]$floor) `
+        "VC++ runtime at least the floor $floor after Setup (was $runtimeBefore, now $runtimeAfter)"
+    if ($null -ne $runtimeBefore -and $runtimeBefore -ge [version]$floor) {
+        Check (-not $ranRedist) "no runtime step on a PC already at $runtimeBefore (floor $floor)"
+    }
+}
 $exe = Join-Path $app "forza-launcher.exe"
 Check (Test-Path $exe) "forza-launcher.exe in $app"
 Check (Test-Path (Join-Path $app "licenses\PRIVACY.txt")) "privacy policy installed (the installer's Privacy policy page)"

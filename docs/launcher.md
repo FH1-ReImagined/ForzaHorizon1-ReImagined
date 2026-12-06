@@ -360,8 +360,9 @@ What it does, in order (`launcher/forza_launcher/prepare.py`):
 5. Runs the one-time copy from the usual folders when it is due (the window's, above).
 6. Checks the copy without extracting it: the package's or disc's headers and file list, and its three XEX
    files; a folder's files. Checks Title Update 4.
-7. When the game is built for these inputs, `P/prepared.json` exists and (Windows) the VC++ runtime is there,
-   prints `progress 1.000 Already built` and ends with 0.
+7. When the game is built for these inputs, `P/prepared.json` exists (or the record an exit 6 held back for this
+   build id and P, below) and (Windows) the VC++ runtime is there, prints `progress 1.000 Already built` and ends
+   with 0.
 8. Deletes `P/prepared.json`; a VC++ runtime certainly missing ends here with 6 (below); then checks free space: the copy's game size when it must extract, or copy a folder
    that cannot be hard linked (another drive, or a drive without hard links such as exFAT; an existing `P/game`
    counts for nothing: it is replaced only when the new one is complete) plus 5 GB.
@@ -421,9 +422,10 @@ be too old (an old version installed, or an old runtime DLL next to `forza.exe`)
 `Warning: ` followed by the runtime step's text, and the run ends as it would (0 and its last line). Outside
 Windows nothing is checked. With an old or doubtful runtime a real Windows build can print two such warning lines,
 one from the build step ("... build again.") and one from `--prepare` ("... set up again."); neither is ever the
-last line. After exit 6 on a folder that was already set up, the first run once the runtime is installed goes
-through the build step again (no extraction; a few minutes, not seconds) and ends with `progress 1.000 Ready to
-play`; the run after that answers `progress 1.000 Already built`.
+last line. Exit 6 removes `prepared.json` but keeps what it says in `P/config/prepare-state.json`
+(`prepared_held_back`): the first run once the runtime is installed writes it back and answers
+`progress 1.000 Already built` without the build step, when nothing else changed (the same build id, data folder,
+copy and Title Update 4); anything else goes through the steps above.
 
 Wrong input (2): another title; a DLC or title update package given as the game; disc 2; a folder without the
 three XEX files; a `default.xex` that is not the base game (patched, damaged, another printing's code); a path
@@ -450,11 +452,16 @@ before Windows 10 1809, which does not have it, the flag of such a file is clear
 
 Keep your game copy and DLC files. Removing the game in RecompLauncher deletes the copies kept here.
 
-Windows paths: the launcher has no `longPathAware` manifest. The deepest path the build makes inside P is
-counted as 140 characters (132 measured from the project's sources and CMake's checks), so a P of up to 118
-characters is set up (an install folder of about 100 characters plus `\recompdata`) and a longer one is refused
-before any download. DLC packages go through `\\?\` paths and do not count. The 140 is provisional: it is
-measured on a real Windows build (with the SDK headers, xwin and the game's media) before the release zip ships.
+Windows paths: the launcher's manifest is long-path aware, but Windows honours that only when `LongPathsEnabled` is
+set (off by default), and CMake and ninja are counted as held to 259 characters. The room counted inside P is 140
+characters after P plus its separator, the measured value: a Windows build from a P of 118 characters passed. So a P
+of up to 118 characters is set up (an install folder of up to 107 characters plus `\recompdata`) and a longer one
+is refused before any download. That covers CMake's compiler check object while it configures (132 characters below
+P) and the depfile ninja reads and deletes beside it (134); in the measured build the deepest object files were 129
+characters below P, xwin 122, the toolchain 116, the SDK 106 and the game 76. The compiler's temporary object files
+and xwin's download cache went to 260-267 characters in all in that run and worked: those tools use extended paths
+themselves. The launcher's own DLC copies go through `\\?\` paths; the game opens DLC files up to about 180
+characters below P without them, which this count does not cover.
 
 ## Settings search
 
@@ -1107,8 +1114,9 @@ second address in `pins.py` (`_with_copy`).
 
 The game (`forza.exe`, its DLLs) and the SDK's code generator that every build runs (`rexglue.exe`) need
 Microsoft's Visual C++ runtime, version 14.40 or newer (they are built with Visual Studio 2022's C++ library,
-whose `std::mutex` crashes on older runtime DLLs). The Windows installer installs it when none is installed. A
-copy of the launcher that Setup did not install (a zip, a copy from another PC) can run on a PC without it.
+whose `std::mutex` crashes on older runtime DLLs). The Windows installer installs or updates it when it is
+missing or older than 14.40 (#1028). A copy of the launcher that Setup did not install (a zip, a copy from
+another PC) can run on a PC without it.
 
 What the player sees:
 - **The runtime is installed at 14.40 or newer** (the registry entry Setup reads,
@@ -1116,8 +1124,8 @@ What the player sees:
   **or the launcher runs under Wine or Proton** (their prefix's own runtime is used, never judged): nothing.
 - **It looks older than 14.40, or its version cannot be read, or its DLLs are found only through PATH**: the build
   writes the message below into the build log and goes on as before; Play asks first, with "Play anyway" and
-  "Cancel" (remembered until the launcher is closed). This also happens where Setup ran: Setup installs the
-  redistributable only when none is installed, and does not update an older one.
+  "Cancel" (remembered until the launcher is closed). Setup installs or updates the runtime when it is older than
+  14.40, so this appears where Setup did not run, or where its runtime update was declined or failed.
 - **It is missing, and Visual Studio or its Build Tools are installed**: the build uses the runtime of Visual
   Studio's `VC\Redist\MSVC\<version>\x64\Microsoft.VC14x.CRT` folder (the version the installation names as its
   default), and copies those DLLs, unmodified, next to `forza.exe` (`<data folder>\runtime`). A DLL already there
@@ -1128,7 +1136,7 @@ What the player sees:
   The launcher records the SHA-256 of each copied DLL in `vc-runtime-placed.json`. Once the system runtime is
   installed, cleanup removes the copies whose bytes still match; a file the player replaced stays in place.
 - **A runtime DLL next to `forza.exe` is older than 14.40 or has no readable version** (Windows loads it before
-  the one in `System32`), on any PC, Setup or not: Play asks as above and names the file, and the build log says
+  the one in `System32`), on Windows, Setup or not: Play asks as above and names the file, and the build log says
   so. Update that DLL or move it aside.
 - **It is missing, and there is no Visual Studio**: Build stops at once, before any download, and Play does not
   start the game. Both say: "The game needs the Microsoft Visual C++ runtime. Install it from
@@ -1496,7 +1504,9 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   `ForzaHorizon1-ReImagined-linux-x86_64.tar.gz` with `install.sh`, `.desktop`, icon) and
   `launcher-windows` (PyInstaller, Inno Setup `launcher/packaging/installer.iss`: per-user
   install with Start menu and optional desktop shortcut, bundled VC++ 2015-2022 x64
-  redistributable installed when missing, after a page that says so), `flatpak` (flatpak-builder in the Flathub image, see
+  redistributable installed when missing or older than 14.40, the game's floor (#1028; `pins.VC_RUNTIME_FLOOR`,
+  the launcher's own floor too, which `build_installer.ps1` passes to the script; it also checks that the bundled
+  file is `pins.VC_REDIST_VERSION` and not below the floor), after a page that says so), `flatpak` (flatpak-builder in the Flathub image, see
   "Flatpak" below) and `publish` (tags only) creating the release and uploading all three.
   Before upload, `launcher/packaging/release_checksums.py` hashes the final asset bytes
   and writes `SHA256SUMS`, uploaded alongside them (#354). The manifest uses sorted,
@@ -1558,7 +1568,15 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   the job fails unless `Get-AuthenticodeSignature` says it is validly signed by Microsoft. When Microsoft
   ships a newer one, follow `https://aka.ms/vs/17/release/vc_redist.x64.exe` to the URL it redirects to
   and put that URL and the file's SHA-256 in the pin (the URL's path names the hash; `test_vc_redist_pin.py`
-  checks they agree).
+  checks they agree), and its file version in `VC_REDIST_VERSION` (the Windows build stops when they differ).
+  Setup runs it from its script (`InstallVCRedist`, right after unpacking it, `/install /quiet /norestart`), and
+  asks Windows for the elevation itself, so the administrator prompt comes up in front of Setup's window; when the
+  redistributable elevated itself from a windowless process, the prompt stayed behind as a flashing taskbar
+  button. Meanwhile Setup says "Windows asks for permission. If no prompt appears, click the flashing shield on
+  the taskbar." A declined prompt or a failure shows the "was not installed or updated" box (never in a silent
+  install). Setup offers to restart Windows only when the redistributable's exit code asks for it (3010, or 1641);
+  `RestartIfNeededByRun=no`, because every runtime update leaves the old version's cached installer queued for
+  deletion at the next restart without needing one (#1028).
 * Privacy (#497, [`PRIVACY.md`](../PRIVACY.md)): the installer shows the policy (`InfoBeforeFile`,
   `licenses/PRIVACY.txt` from `make_package.py`), then an "Online features" page, ticked by default.
   It writes the choice to `install_options.json` in the install folder with a stamp of that run;
