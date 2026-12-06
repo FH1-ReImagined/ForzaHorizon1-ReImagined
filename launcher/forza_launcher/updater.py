@@ -21,6 +21,29 @@ class UpdateError(Exception):
     pass
 
 
+# A copy that another launcher manages (RecompLauncher, #1012) is updated by that launcher, which unpacks each
+# new release over it: this launcher never checks, downloads or installs an update of its own then.
+MANAGED_TEXT = ("Updates come from RecompLauncher: it installs each new version of this copy. This launcher does not "
+                "check for, download or install updates itself.")
+
+
+def managed(environ=None, root=None) -> bool:
+    """This copy is managed by RecompLauncher (DESIGN 3.1): started by it (RECOMPLAUNCHER=1 and RECOMPLAUNCHER_DATA
+    set), or its data folder of its own says so, for a start from a shortcut or a double click: the managed of
+    P/prepared.json (written by --prepare as RecompLauncher ran it) or of P/config/prepare-state.json (written at
+    the start of every --prepare, so a setup in progress or one ended by a missing runtime still counts). An
+    installer copy that RecompLauncher only starts (RECOMPLAUNCHER=1, no data folder) is not managed: it keeps its
+    own updates. With no data folder of its own nothing is read."""
+    from . import prepare
+    if prepare.managed(environ):
+        return True
+    root = paths.portable_root() if root is None else root
+    if root is None:
+        return False
+    root = Path(root)
+    return any(prepare.read_json(f).get("managed") is True for f in (root / prepare.PREPARED, root / prepare.STATE))
+
+
 def version_key(value):
     """Only stable three-part release versions. Development builds are not comparable."""
     match = re.fullmatch(r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z.-]+)?", value)
@@ -86,6 +109,8 @@ def parse_release(data):
 
 
 def check():
+    if managed():
+        raise UpdateError(MANAGED_TEXT)
     request = urllib.request.Request(API_URL, headers={
         "User-Agent": "forza-reimagined-launcher/" + __version__,
         "Accept": "application/vnd.github+json",

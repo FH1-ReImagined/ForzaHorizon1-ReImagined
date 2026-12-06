@@ -271,7 +271,8 @@ class MainWindow(QMainWindow):
             self._start_update_check()
 
     def _start_update_check(self):
-        if self._update_check_due and self.cfg.d["check_updates"]:
+        # (none for a copy RecompLauncher manages: it brings the updates, updater.managed)
+        if self._update_check_due and self.cfg.d["check_updates"] and not self.about.updates.managed:
             QTimer.singleShot(1500, self.about.updates.check)
         self._update_check_due = False
 

@@ -218,6 +218,13 @@ machine from their own copy:
    [CPU target](perf.md#cpu-target-x86-64-v3-220-2026-10-21)). The build is repeated only when the launcher or
    project version changes, the title update is added, removed or replaced, or the CPU target changes (a hash of
    `forza-recomp/` sources, the launcher version, the SDK pin, the TU4 package and the CPU target). "Free disk space" deletes the build tree (about 1 GB); the game keeps working.
+   One build or extraction at a time per data folder: **Build** and **Extract game files** in Setup, `--build`,
+   `--extract` and `--prepare` share an operating-system lock on `build.lock` in the data folder (the system frees
+   it when a process ends, also when it is killed). One started while another holds it stops at once and says who
+   holds it, for example "The data folder <folder> is in use by a setup started by another program, such as
+   RecompLauncher (forza-launcher --prepare). Wait for it to finish, then extract the game files again." The holder
+   writes who it is in `build.lock.holder` beside the lock and removes it when it lets go; when that is not known
+   (a holder that ended), the text is "Another build of the game is running in <folder>. ..." as before.
 4. **Prebuild shaders** (optional, Vulkan, #226): rebuilds the shaders of the shipped pipeline list
    (`forza_launcher/data/pipelines-4D5309C9.json`: hashes and decoded render state, no game data) from
    the player's `media/shaders`, track `bin.zip`s, the update's `media.zip` and the executable image,
@@ -785,6 +792,16 @@ when the launcher opens**. An available update adds an **Update available** link
 sidebar. Offline or rate-limited checks leave Play and Setup usable; retry under About.
 Checking does not start a download. On packaged Linux launchers, **Update and restart**
 downloads, verifies, installs and restarts in one action. Finish any task and close the game first.
+
+**A copy that RecompLauncher manages does not update itself** (#1012): RecompLauncher installs each new version.
+Such a copy is one started by RecompLauncher with `RECOMPLAUNCHER=1` and `RECOMPLAUNCHER_DATA`, or one whose data
+folder of its own RecompLauncher set up (`"managed": true` in its `prepared.json` or `config/prepare-state.json`),
+also when it is started from a shortcut. Its About > Launcher updates card says "Updates come from RecompLauncher:
+it installs each new version of this copy. This launcher does not check for, download or install updates
+itself." and has no **Check for updates** button, no start-up check and nothing to download or install;
+**Releases** still opens the release notes. An installer copy that RecompLauncher only starts (`RECOMPLAUNCHER=1`
+without `RECOMPLAUNCHER_DATA`) keeps its own updates, since RecompLauncher cannot update it. Every other copy
+updates as described here (`launcher/test_managed_updates.py`).
 
 Downloads go to `updates/<tag>/` under the launcher's configuration directory. The updater
 requires the release asset's GitHub SHA-256 digest and expected size, writes a partial file,

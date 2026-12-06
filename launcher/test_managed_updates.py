@@ -1,0 +1,266 @@
+"""A copy RecompLauncher manages updates nowhere by itself, and Extract shares the build lock (#1012):
+python3 -m unittest launcher/test_managed_updates.py
+
+Every other copy (no RECOMPLAUNCHER_DATA, no data folder of its own that says "managed") sees the update card and
+the start-up check exactly as before: NotManagedIsUnchanged."""
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from forza_launcher import builder, cli, datafolder, installer, paths, prepare, updater  # noqa: E402
+
+try:
+    from PySide6.QtWidgets import QApplication
+except ImportError:      # pragma: no cover
+    QApplication = None
+
+BOTH = {"RECOMPLAUNCHER": "1", paths.DATA_ENV: "/games/rl/forza/recompdata"}
+
+
+class Managed(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.p = Path(self.tmp.name) / "recompdata"
+
+    def test_who_is_managed(self):
+        self.assertTrue(updater.managed(BOTH, root=self.p))
+        for env in ({}, {"RECOMPLAUNCHER": "1"}, {paths.DATA_ENV: "/x"}, {"RECOMPLAUNCHER": "0", paths.DATA_ENV: "/x"}):
+            with self.subTest(env=env):
+                self.assertFalse(updater.managed(env, root=self.p))     # an installer copy RecompLauncher starts
+                                                                        # keeps its own updates
+
+    def test_a_start_from_a_shortcut_reads_the_data_folder(self):
+        for name in (prepare.PREPARED, prepare.STATE):
+            with self.subTest(name=name):
+                f = self.p / name
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(json.dumps({"managed": True}))
+                self.assertTrue(updater.managed({}, root=self.p))
+                f.write_text(json.dumps({"managed": False}))
+                self.assertFalse(updater.managed({}, root=self.p))
+                f.unlink()
+
+    def test_without_a_data_folder_of_its_own_nothing_is_read(self):
+        with mock.patch.object(paths, "portable_root", return_value=None), \
+                mock.patch.object(prepare, "read_json") as read:
+            self.assertFalse(updater.managed({}))
+        read.assert_not_called()
+
+    def test_check_refuses_without_asking_github(self):
+        with mock.patch.object(updater, "managed", return_value=True), \
+                mock.patch.object(updater.fetch, "urlopen") as urlopen:
+            with self.assertRaises(updater.UpdateError) as cm:
+                updater.check()
+        self.assertEqual(str(cm.exception), updater.MANAGED_TEXT)
+        urlopen.assert_not_called()
+
+    def test_prepare_records_it_at_the_start_of_every_run(self):
+        src = (HERE / "forza_launcher" / "prepare.py").read_text(encoding="utf-8")
+        self.assertIn('state["managed"] = managed()', src)
+
+
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
+class Card(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def card(self, managed):
+        from forza_launcher.config import Config
+        from forza_launcher.ui.updates import UpdateCard
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cfg = Config(Path(tmp.name) / "launcher.json")
+        cfg.d["check_updates"] = True
+        with mock.patch.object(updater, "managed", return_value=managed):
+            card = UpdateCard(cfg, mock.Mock())
+        self.addCleanup(card.deleteLater)
+        return card
+
+    @staticmethod
+    def state(card):
+        return {"message": card.message.text(), "automatic": not card.automatic.isHidden(),
+                "automatic_checked": card.automatic.isChecked(), "check": not card.check_button.isHidden(),
+                "check_text": card.check_button.text(), "action": not card.action.isHidden(),
+                "cancel": not card.cancel.isHidden(), "releases": not card.notes.isHidden()}
+
+    def test_a_managed_copy_says_so_and_offers_nothing(self):
+        card = self.card(True)
+        state = self.state(card)
+        self.assertEqual(state["message"], updater.MANAGED_TEXT)
+        self.assertFalse(state["automatic"] or state["check"] or state["action"] or state["cancel"])
+        self.assertTrue(state["releases"])                          # the release notes stay one click away
+        with mock.patch.object(updater, "check") as check:
+            card.check()
+            card.act()
+            card.install()
+        check.assert_not_called()
+        self.assertIsNone(card.task)
+
+    def test_not_managed_is_unchanged(self):
+        """The card of every other copy, as on main before this change."""
+        card = self.card(False)
+        self.assertFalse(card.managed)
+        self.assertEqual(self.state(card), {
+            "message": "Check for a newer launcher release.", "automatic": True, "automatic_checked": True,
+            "check": True, "check_text": "Check for updates", "action": False, "cancel": False, "releases": True})
+        if paths.in_checkout():
+            self.assertEqual(card.automatic.text(), "Check on startup (packaged launchers only)")
+        else:
+            self.assertEqual(card.automatic.text(), "Check for updates when the launcher opens")
+
+
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
+class StartupCheck(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def scheduled_checks(self, managed):
+        from forza_launcher.config import Config
+        from forza_launcher.ui import window
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        timers = []
+        with mock.patch("forza_launcher.paths.config_dir", return_value=Path(tmp.name)), \
+                mock.patch.object(updater, "managed", return_value=managed), \
+                mock.patch("forza_launcher.paths.in_checkout", return_value=False), \
+                mock.patch.object(window.QTimer, "singleShot", lambda ms, fn, *a: timers.append(fn)):
+            cfg = Config(Path(tmp.name) / "launcher.json")
+            cfg.gpu["checked"] = True
+            cfg.loaded = True
+            cfg.d["check_updates"] = True
+            win = window.MainWindow(cfg)
+        self.addCleanup(win.deleteLater)
+        return [fn for fn in timers if getattr(fn, "__func__", None) is type(win.about.updates).check]
+
+    def test_not_managed_checks_at_start_as_before(self):
+        self.assertEqual(len(self.scheduled_checks(False)), 1)
+
+    def test_managed_never_checks_at_start(self):
+        self.assertEqual(self.scheduled_checks(True), [])
+
+
+# ---- the build lock for Extract and --extract, with who holds it ---------------------------------------------
+
+HOLDER = r'''
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from forza_launcher import builder
+cm = builder.build_lock(Path(sys.argv[2]), holder=sys.argv[3]); cm.__enter__()
+print("held", flush=True)
+sys.stdin.readline()
+cm.__exit__(None, None, None)
+'''
+
+
+class LockHolder(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "data"
+
+    def hold(self, holder):
+        p = subprocess.Popen([sys.executable, "-c", HOLDER, str(HERE), str(self.root), holder],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.assertEqual(p.stdout.readline().strip(), "held")
+
+        def release():
+            if p.poll() is None:
+                p.communicate("\n", timeout=30)
+        self.addCleanup(release)
+        return release
+
+    def test_the_one_refused_is_told_who_holds_it(self):
+        release = self.hold(builder.HOLDER_PREPARE)
+        with self.assertRaises(builder.BuildBusy) as cm:
+            with builder.build_lock(self.root):
+                pass
+        self.assertEqual(str(cm.exception), f"The data folder {self.root} is in use by {builder.HOLDER_PREPARE}. "
+                                            "Wait for it to finish, then start the build again.")
+        release()
+        self.assertFalse((self.root / builder.LOCK_HOLDER).exists())       # removed when it let go
+        with builder.build_lock(self.root):
+            pass
+
+    def test_a_holder_that_said_nothing_or_was_killed_gives_the_old_words(self):
+        release = self.hold("")
+        with self.assertRaises(builder.BuildBusy) as cm:
+            with builder.build_lock(self.root):
+                pass
+        self.assertEqual(str(cm.exception), f"Another build of the game is running in {self.root}. Wait for it to "
+                                            "finish, then start the build again.")
+        release()
+        dead = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True)
+        (self.root / builder.LOCK_HOLDER).write_text(json.dumps({"holder": "x", "pid": int(dead.stdout)}))
+        self.assertEqual(builder.lock_holder(self.root), "")                # its pid has ended: not named
+
+    def test_the_lock_holder_file_never_moves_with_the_data(self):
+        self.root.mkdir(parents=True)
+        for name in ("build.lock", builder.LOCK_HOLDER, builder.LOCK_HOLDER + ".part", "forza.log"):
+            (self.root / name).write_text("x")
+        names = [rel for _, rel in datafolder.user_data_files(self.root)]
+        self.assertEqual(names, ["forza.log"])
+
+    def test_extract_on_the_command_line_waits_for_nobody_and_says_who(self):
+        release = self.hold(builder.HOLDER_WINDOW_BUILD)
+        package = Path(self.tmp.name) / "game.iso"
+        package.write_bytes(b"x")
+        err = io.StringIO()
+        with mock.patch.object(installer, "extract_game") as extract, redirect_stderr(err), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["--extract", str(package), "--root", str(self.root)]), 1)
+        extract.assert_not_called()
+        self.assertEqual(err.getvalue().strip(), f"extraction failed: The data folder {self.root} is in use by "
+                                                 f"{builder.HOLDER_WINDOW_BUILD}. Wait for it to finish, then "
+                                                 "extract the game files again.")
+        release()
+        with mock.patch.object(installer, "extract_game", return_value=2 ** 30) as extract, \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["--extract", str(package), "--root", str(self.root)]), 0)
+        extract.assert_called_once()
+
+    @unittest.skipIf(QApplication is None, "PySide6 is not installed")
+    def test_extract_in_the_window_is_refused_while_a_setup_builds(self):
+        QApplication.instance() or QApplication([])
+        from forza_launcher.ui import workers
+        release = self.hold(builder.HOLDER_PREPARE)
+        done = []
+        task = workers.extract_task(str(Path(self.tmp.name) / "game.iso"), self.root / "game")
+        task.done.connect(lambda ok, msg: done.append((ok, msg)))
+        with mock.patch.object(installer, "extract_game") as extract, \
+                mock.patch.object(workers.paths, "log_error", return_value=Path(self.tmp.name) / "launcher.log"):
+            task.run()
+        extract.assert_not_called()
+        ok, msg = done[0]
+        self.assertFalse(ok)
+        self.assertTrue(task.busy)
+        self.assertIn(f"in use by {builder.HOLDER_PREPARE}. Wait for it to finish, then extract the game files "
+                      "again.", msg)
+        self.assertNotIn("Next:", msg)
+        release()
+
+    def test_each_caller_says_who_it_is(self):
+        src = {n: (HERE / "forza_launcher" / n).read_text(encoding="utf-8")
+               for n in ("cli.py", "prepare.py", os.path.join("ui", "workers.py"))}
+        self.assertIn("holder=builder.HOLDER_EXTRACT", src["cli.py"])
+        self.assertIn("holder=builder.HOLDER_BUILD", src["cli.py"])
+        self.assertIn("holder=builder.HOLDER_PREPARE", src["prepare.py"])
+        self.assertIn("holder=builder.HOLDER_WINDOW_EXTRACT", src[os.path.join("ui", "workers.py")])
+        self.assertIn("holder=builder.HOLDER_WINDOW_BUILD", src[os.path.join("ui", "workers.py")])
+
+
+if __name__ == "__main__":
+    unittest.main()

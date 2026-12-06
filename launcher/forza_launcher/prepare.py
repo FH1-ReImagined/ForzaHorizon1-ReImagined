@@ -388,7 +388,8 @@ def take_build_lock(stack: contextlib.ExitStack, root: Path, log=None, wait=None
     end = clock() + (LOCK_WAIT_SECONDS if wait is None else wait)
     while True:
         try:
-            stack.enter_context(builder.build_lock(root, log, for_this_thread=True))   # run_build's is this one
+            stack.enter_context(builder.build_lock(root, log, for_this_thread=True,      # run_build's is this one
+                                                   holder=builder.HOLDER_PREPARE))
             return
         except builder.BuildBusy:
             if clock() >= end:
@@ -939,6 +940,7 @@ def run(a, root: Path, console) -> int:
         remove_own(root / name)          # a link is unlinked, never followed
     remove_stale_parts(root)
     state["data_folder"] = str(root)
+    state["managed"] = managed()       # read by updater.managed: prepared.json is gone while a setup runs
     write_json(state_path, state)
 
     # 4. the one-time carry-over
