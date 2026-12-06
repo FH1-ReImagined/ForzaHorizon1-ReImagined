@@ -4,7 +4,7 @@ from pathlib import Path
 from PySide6.QtCore import QPoint, QRegularExpression, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QIntValidator, QRegularExpressionValidator
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog,
-                               QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QTabBar, QPlainTextEdit,
+                               QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QMessageBox, QPushButton, QRadioButton, QScrollArea, QSlider, QStackedWidget,
                                QToolButton, QToolTip, QVBoxLayout, QWidget)
 
@@ -13,7 +13,7 @@ from .. import (PUBLIC_SERVER, browser, display, dlss, fsr3, game, gamertag, gpu
 from ..config import Config, render_toml, validate_extras
 from . import file_dialogs, theme
 from .settings_search import SettingsSearch
-from .widgets import Disclosure, DoubleSpinBox, SpinBox, Switch, card, label
+from .widgets import Disclosure, DoubleSpinBox, SpinBox, Switch, card, label, page_tabs
 
 NO_WHEEL = Qt.StrongFocus
 
@@ -400,12 +400,9 @@ class SettingsPage(QWidget):
         self.search.chosen.connect(self._show_search_result)
         root.addWidget(self.search)
         self._specs_banner(root)
-        self.tabs = QTabBar()
-        self.tabs.setExpanding(False)
-        self.tabs.setDrawBase(False)
-        self.tabs.setAccessibleName("Settings categories")
+        self.tabs = page_tabs("Settings categories")
         self.stack = QStackedWidget()
-        root.addWidget(self.tabs)
+        root.addWidget(self.tabs, 0, Qt.AlignLeft)
         root.addWidget(self.stack, 1)
         for g in TABS:
             self.tabs.addTab(g)

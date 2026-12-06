@@ -1058,6 +1058,44 @@ second address in `pins.py` (`_with_copy`).
   with Visual Studio (`Common7\IDE\CommonExtensions\Microsoft\CMake`), then the download. The PATH given to cmake and
   ninja has the MSYS2/Cygwin folders removed too (logged as `PATH: left out ...`). Tests: `launcher/test_tools_msys.py`.
 
+### Microsoft Visual C++ runtime (Windows, #1012)
+
+The game (`forza.exe`, its DLLs) and the SDK's code generator that every build runs (`rexglue.exe`) need
+Microsoft's Visual C++ runtime, version 14.40 or newer (they are built with Visual Studio 2022's C++ library,
+whose `std::mutex` crashes on older runtime DLLs). The Windows installer installs it when none is installed. A
+copy of the launcher that Setup did not install (a zip, a copy from another PC) can run on a PC without it.
+
+What the player sees:
+- **The runtime is installed at 14.40 or newer** (the registry entry Setup reads,
+  `HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64`, `Installed` = 1, or the DLLs in `System32`),
+  **or the launcher runs under Wine or Proton** (their prefix's own runtime is used, never judged): nothing.
+- **It looks older than 14.40, or its version cannot be read, or its DLLs are found only through PATH**: the build
+  writes the message below into the build log and goes on as before; Play asks first, with "Play anyway" and
+  "Cancel" (remembered until the launcher is closed). This also happens where Setup ran: Setup installs the
+  redistributable only when none is installed, and does not update an older one.
+- **It is missing, and Visual Studio or its Build Tools are installed**: the build uses the runtime of Visual
+  Studio's `VC\Redist\MSVC\<version>\x64\Microsoft.VC14x.CRT` folder (the version the installation names as its
+  default), and copies those DLLs, unmodified, next to `forza.exe` (`<data folder>\runtime`). A DLL already there
+  is never replaced. Nothing is downloaded, and nothing is ever copied from `System32` or a debug folder.
+  Microsoft's pages on this: [Distributable Code for Visual Studio 2022](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution),
+  [Choose a deployment method](https://learn.microsoft.com/en-us/cpp/windows/choosing-a-deployment-method),
+  [Redistribute Visual C++ files](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files).
+  The launcher records the SHA-256 of each copied DLL in `vc-runtime-placed.json`. Once the system runtime is
+  installed, cleanup removes the copies whose bytes still match; a file the player replaced stays in place.
+- **A runtime DLL next to `forza.exe` is older than 14.40 or has no readable version** (Windows loads it before
+  the one in `System32`), on any PC, Setup or not: Play asks as above and names the file, and the build log says
+  so. Update that DLL or move it aside.
+- **It is missing, and there is no Visual Studio**: Build stops at once, before any download, and Play does not
+  start the game. Both say: "The game needs the Microsoft Visual C++ runtime. Install it from
+  https://aka.ms/vc14/vc_redist.x64.exe, then build again." (Play: "then press Play again."). Install it (Windows
+  asks for administrator approval), then build again or press Play again. The launcher never runs Microsoft's
+  installer itself. "Missing" means: no registry entry, and one of the DLLs is not in the game folder, `System32`
+  or any PATH folder, so Windows could not start the program at all.
+
+Tests: `launcher/test_vcruntime.py` (registry, folders, PATH, Wine and Visual Studio given as fakes; with the
+runtime installed, and on Linux and macOS, the build's steps, its PATH and Play's command line are unchanged; the
+real registry is read on the Windows CI runner).
+
 ### HTTPS certificates (#68, #85)
 
 Every download and the update check go through `fetch.urlopen`, which verifies certificates
