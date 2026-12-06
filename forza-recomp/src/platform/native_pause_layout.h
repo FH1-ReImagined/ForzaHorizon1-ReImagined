@@ -235,11 +235,13 @@ inline UV Cover(UV source,double source_aspect,const menu::Rect& target) {
 inline ActionContent Social(const menu::Tile& tile, double aspect, bool two_line_friends = false) {
   const auto& b = tile.bounds;
   if (tile.id == "friends") {
+    constexpr double strip_height = 82;
+    const double strip_top = b.y + b.height - kMediaInset - strip_height;
     const menu::Rect photo{b.x + kMediaInset, b.y + kMediaInset,
-                           b.width - 2 * kMediaInset, b.height - 2 * kMediaInset};
+                           b.width - 2 * kMediaInset, strip_top - b.y - kMediaInset};
     constexpr double title_height = 32;
     const double caption_height = two_line_friends ? 44 : 22;
-    const double text_top = b.y + (b.height - title_height - caption_height) / 2;
+    const double text_top = strip_top + (strip_height - title_height - caption_height) / 2;
     const menu::Rect title{b.x + 18, text_top, b.width - 36, title_height};
     return {title, {title.x, title.y + title.height, title.width, caption_height}, photo, 40};
   }

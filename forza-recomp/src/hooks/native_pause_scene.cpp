@@ -583,8 +583,7 @@ layout::ActionContent ActionArtwork(Native& ui,Card& card,const menu::Tile& tile
   // native color coefficients to full intensity and clips the photo highlights.
   const bool dim_art = (tile.id == "social_connection" && !LiveConnected()) ||
                        (tile.id == "live_playlist" && !tile.enabled);
-  const float opacity = social_home && tile.id == "friends" ? 35 : dim_art ? 55 : 100;
-  ui.Opacity(d.presentation, card.icon, opacity);
+  ui.Opacity(d.presentation, card.icon, dim_art ? 55 : 100);
   return content;
 }
 bool BindHeader(Native& ui) {

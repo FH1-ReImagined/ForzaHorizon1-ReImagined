@@ -286,9 +286,11 @@ int main(){
       for (bool two_lines : {false, true}) {
         const auto centered = layout::Social(tile, image->aspect, two_lines);
         const auto text_bottom = centered.caption.y + centered.caption.height;
-        Check(std::abs((centered.title.y + text_bottom) / 2 -
-                       (tile.bounds.y + tile.bounds.height / 2)) < .01,
-              "Friends title and status must center together for either line count");
+        const auto strip_top = centered.artwork.y + centered.artwork.height;
+        const auto strip_bottom = tile.bounds.y + tile.bounds.height - layout::kMediaInset;
+        Check(centered.title.y >= strip_top && text_bottom <= strip_bottom &&
+              std::abs((centered.title.y + text_bottom) - (strip_top + strip_bottom)) < .01,
+              "Friends title and status must center in the strip below the photo");
       }
     } else {
       Check(card.artwork.y + card.artwork.height <= card.title.y ||
