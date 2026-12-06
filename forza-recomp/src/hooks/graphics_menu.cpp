@@ -501,6 +501,12 @@ void Snapshot() {
 }
 
 bool Save() {
+#ifdef __APPLE__
+  // The launcher imports pending settings later. Carry an explicit output
+  // change into subsequent saves, while retaining Auto until the output changes.
+  static bool output_changed = false;
+  output_changed = output_changed || settings[0].value != saved_settings[0].value;
+#endif
   std::error_code ec;
   std::filesystem::create_directories(pending_path.parent_path(), ec);
   if (ec)
@@ -513,8 +519,7 @@ bool Save() {
   for (const auto &s : settings) {
     if (s.key == "preset") continue;
 #ifdef __APPLE__
-    // Keep a launcher-selected automatic output when only other settings changed.
-    if (s.key == "output" && s.value == saved_settings[0].value) continue;
+    if (s.key == "output" && !output_changed) continue;
 #endif
     if (s.key == "output" && s.value != "720p" && !LiveOutputSupported(s.value)) continue;
     if (forza::ultrawide::OutputSize().width &&

@@ -81,6 +81,17 @@ class InGameGraphicsTests(unittest.TestCase):
         self.assertEqual(self.cfg.settings["fh1_output_resolution"], "4k")
 
     @unittest.skipUnless(schema.IS_MACOS, "macOS MetalFX settings")
+    def test_unrelated_menu_save_preserves_automatic_metalfx_output(self):
+        self.cfg.settings.update(fh1_upscaler="metalfx_spatial", fh1_output_resolution="auto",
+                                 resolution="1080p")
+        self.request(upscaler="metalfx_spatial", anti_aliasing="integrated", vsync="false")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        saved = Config(self.cfg.path)
+        self.assertEqual(saved.settings["fh1_output_resolution"], "auto")
+        self.assertEqual(saved.settings["resolution"], "1080p")
+        self.assertFalse(saved.settings["vsync"])
+
+    @unittest.skipUnless(schema.IS_MACOS, "macOS MetalFX settings")
     def test_unsupported_mac_reconstruction_rejects_the_entire_menu_save(self):
         previous = self.cfg.settings.copy()
         for mode, output, aa in (("metalfx_spatial", "1080p", "integrated"),
