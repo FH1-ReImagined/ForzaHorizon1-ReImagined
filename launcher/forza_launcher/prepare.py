@@ -49,6 +49,8 @@ LINE_TU_MISSING = ("Title Update 4 is missing: the base game was set up (no Hori
 LINE_BUSY = "Another build of the game is running in {root}. Wait for it to finish, then try again."
 LINE_FOLDER = ("The data folder {root} ({reason}) cannot be used: {why}. Connect its drive or make it writable, "
                "then set up again.")
+LINE_FOLDER_CHARS = ("The data folder {root} ({reason}) cannot be used: its path has characters that the build tools "
+                     "cannot read on this PC: {chars}. To use another folder, {fix}, then set up again.")   # #1040
 LINE_NO_FOLDER = ("--prepare needs a data folder of its own: --data DIR, RECOMPLAUNCHER_DATA, or portable.txt "
                   "next to the launcher. It never sets up the usual folders.")
 LINE_UNEXPECTED = "Unexpected error: {error}. Details: {log}"
@@ -836,6 +838,11 @@ def main(argv) -> int:
         return EXIT_USAGE
     from . import builder, datafolder
     log_path = root / LOG_DIR / LOG_NAME
+    chars = datafolder.unbuildable_chars(root)         # Windows (#1040): before anything is made, locked or fetched
+    if chars:
+        out.line(LINE_FOLDER_CHARS.format(root=root, reason=datafolder.portable_reason(), chars=chars,
+                                          fix=datafolder.own_folder_fix()))
+        return EXIT_FOLDER
     why = datafolder.portable_problem(root)            # before anything makes P (as the window checks it)
     if why:
         if root.is_dir() and lock_busy(root):           # the probe file of a setup running in P: not a bad P

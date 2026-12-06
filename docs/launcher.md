@@ -239,6 +239,19 @@ Data lives in the game's user folder (`~/.local/share/forza`; on Windows `%LOCAL
 The launcher's own config is `~/.config/forza-reimagined/launcher.json`
 (`%APPDATA%\ForzaReImagined\launcher.json`).
 
+**Windows: a data folder whose path the build tools cannot read** (#1040). On a PC whose system code page is not
+UTF-8 (the default; Windows' "Beta: Use Unicode UTF-8 for worldwide language support" makes it UTF-8), the build's
+code generator cannot open files in a folder whose path has a character outside plain ASCII: an accented letter,
+another alphabet, or a sign such as ’ – €. So such a data folder, or a folder of game files kept outside it, is
+refused before anything is written, locked or downloaded. Setup's folder card, the folder picker of
+**Change folder** and Build name the characters (each once) and suggest another folder, never one with such
+characters: under an account whose own folders have them, `C:\ForzaReImagined`. With a data folder of its own the
+message says how to use another one. `--prepare` ends with 5 (below). The test also looks at the folder's real path,
+so a junction or a short 8.3 name of such a folder is refused too. The system code page is read from the registry
+(`HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage`, `ACP`); when it cannot be read the folder is refused. Linux
+and macOS never refuse. In the build log, a program's line that is not UTF-8 is read in the PC's code page, and the
+launcher's own tools write UTF-8, so the log shows the real letters.
+
 ### One data folder (portable mode, #786)
 
 A copy of the launcher can keep everything in one folder of its own, called P here: its settings,
@@ -391,7 +404,7 @@ first, so the reason stays last (a P that cannot be used gets no log, and bad ar
 | 2 | the copy or Title Update 4 cannot be used | `wrong-input game <reason>` or `wrong-input update <reason>`, then the reason alone |
 | 3 | not enough free space | `Not enough free space on <drive or folder>: the setup needs about <n> GB, <m> GB are free.` |
 | 4 | Windows: Microsoft's license is needed | `Tick "Microsoft C++ runtime and Windows SDK" (--accept-microsoft-license), or install Visual Studio 2022 with C++, then set up again.` |
-| 5 | P cannot be used or written | `The data folder <P> (<what set it>) cannot be used: <why>. Connect its drive or make it writable, then set up again.`, or the build's message for a folder it cannot write |
+| 5 | P cannot be used or written | `The data folder <P> (<what set it>) cannot be used: <why>. Connect its drive or make it writable, then set up again.`; on Windows, for a path the build tools cannot read (below), `The data folder <P> (<what set it>) cannot be used: its path has characters that the build tools cannot read on this PC: <characters>. To use another folder, <how>, then set up again.`; or the build's message for a folder it cannot write |
 | 6 | Windows: the Microsoft VC++ runtime is missing and could not be placed | `The game needs the Microsoft Visual C++ runtime. Install it from https://aka.ms/vc14/vc_redist.x64.exe, then set up again.` |
 | 7 | another build, or the window's copy from the usual folders, runs in P | `Another build of the game is running in <P>. Wait for it to finish, then try again.` |
 | 64 | bad arguments (`--help` too), or no data folder of its own | the argument error (on stderr), or `--prepare needs a data folder of its own: --data DIR, RECOMPLAUNCHER_DATA, or portable.txt next to the launcher. It never sets up the usual folders.` |

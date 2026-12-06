@@ -201,6 +201,8 @@ def main(argv=None):
         run_live_server(argv[1:])
         return 0
     if argv[:1] == ["--run-script"]:
+        if sys.platform == "win32":
+            utf8_stdio()   # a bundled tool's lines reach the build log as UTF-8, not the ANSI code page (#1040)
         run_live_server(argv[1:])  # the same runner: a script with its folder on sys.path
         return 0
     prepare = PREPARE_ARG in (argv[:argv.index("--")] if "--" in argv else argv)   # never after "--"

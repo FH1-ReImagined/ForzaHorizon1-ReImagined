@@ -957,7 +957,7 @@ class Docs(unittest.TestCase):
             prepare.EXIT_WRONG_INPUT: [prepare.LINE_WRONG_INPUT],
             prepare.EXIT_NO_SPACE: [prepare.LINE_NO_SPACE],
             prepare.EXIT_LICENSE: [prepare.LINE_LICENSE],
-            prepare.EXIT_FOLDER: [prepare.LINE_FOLDER],
+            prepare.EXIT_FOLDER: [prepare.LINE_FOLDER, prepare.LINE_FOLDER_CHARS],
             prepare.EXIT_NO_RUNTIME: [vcruntime.message(None, "prepare")],
             prepare.EXIT_BUSY: [prepare.LINE_BUSY],
             prepare.EXIT_USAGE: [prepare.LINE_NO_FOLDER],
