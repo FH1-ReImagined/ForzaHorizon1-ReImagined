@@ -55,7 +55,7 @@ int RoundTrip() {
   for (size_t i = 0; i < keys.size(); ++i)
     Check(rex::cvar::SetFlagByName(keys[i], selected[i]));
   Check(rex::cvar::SetFlagByName("forza_unrelated_fixture", "1"));
-  SaveSettings();
+  SaveSettings(SettingsFile(false));
   for (const auto* key : keys) Check(rex::cvar::SetFlagByName(key, "0"));
   Check(rex::cvar::SetFlagByName("forza_unrelated_fixture", "2"));
   PrepareRuntime();
@@ -65,7 +65,7 @@ int RoundTrip() {
 
   // Stock must replace a previous explicit base on the return journey too.
   for (const auto* key : keys) Check(rex::cvar::SetFlagByName(key, "0"));
-  SaveSettings();
+  SaveSettings(SettingsFile(false));
   for (const auto* key : keys) Check(rex::cvar::SetFlagByName(key, "90"));
   PrepareRuntime();
   for (const auto* key : keys) Check(rex::cvar::GetFlagByName(key) == "0");

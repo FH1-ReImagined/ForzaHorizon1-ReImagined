@@ -68,7 +68,7 @@ extern "C" REX_FUNC(OriginalSelect);
 namespace forza::graphics_menu {
 namespace {
 constexpr uint32_t kGraphics = 0x7000;
-constexpr uint32_t kBenchmark = 0x7001;
+constexpr uint32_t kBenchmarkShortcut = 0x99; // X in the native menu dispatcher.
 uint32_t Read(uint8_t *base, uint32_t address) {
   const auto *p = GuestPtr(base, address);
   return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 |
@@ -182,11 +182,12 @@ public:
       Call(0x824CEAB0, {text});
     }
   }
-  uint32_t Event(uint32_t screen, uint32_t event) {
+  uint32_t Event(uint32_t screen, uint32_t event, bool can_benchmark) {
     Write(base_, scratch_, 0x5D);
     Write(base_, scratch_ + 4, 0x60);
+    if (can_benchmark) Write(base_, scratch_ + 8, kBenchmarkShortcut);
     uint32_t found = Call(Read(base_, Read(base_, screen) + 0xA8),
-                          {screen, event, scratch_, 2});
+                          {screen, event, scratch_, can_benchmark ? 3u : 2u});
     return found ? Read(base_, found) : 0;
   }
   PPCContext &context() { return ctx_; }
@@ -659,6 +660,7 @@ extern "C" REX_FUNC(MenuBind) {
 namespace forza::graphics_menu {
 namespace {
 bool opening_graphics = false;
+bool from_benchmark = false;
 uint32_t graphics_screen = 0;
 std::vector<uint32_t> native_rows;
 std::vector<uint32_t> retired_choices;
@@ -882,10 +884,14 @@ void Footer(Native &ui, uint8_t *base) {
   const auto footer = ui.Call(0x82746638, {graphics_screen});
   if (!footer) return;
   ui.Call(0x8289A908, {footer});
-  for (auto [index, label] : {std::pair{0u, "SAVE"}, std::pair{1u, "BACK"}}) {
-    const auto text = ui.Text(label);
-    ui.Call(0x8289E2B0, {footer, index, text});
-    ui.Call(0x824CEAB0, {text});
+  for (auto [glyph, label] : {std::pair{0u, "SAVE"}, std::pair{1u, "BACK"},
+                              std::pair{2u, "RUN BENCHMARK"}}) {
+    // Running the benchmark restarts the game, so it is a title-screen action.
+    if (glyph == 2 && !from_main_menu) continue;
+    if (const auto text = ui.Text(label)) {
+      ui.Call(0x8289E2B0, {footer, glyph, text});
+      ui.Call(0x824CEAB0, {text});
+    }
   }
   ui.Call(Read(base, Read(base, footer + 0x6C) + 0x28), {footer + 0x6C});
 }
@@ -970,14 +976,14 @@ extern "C" REX_FUNC(sub_827303E8) {
   ui.Field(graphics_screen, "TEXT_TITLE", graphics_screen + 0x170,
            "GRAPHICS SETTINGS");
   ui.Field(graphics_screen, "TEXT_DESCRIPTION", graphics_screen + 0x17C,
-           Help(kDisplayOrder.front()));
+           Help(selected_setting));
   // Difficulty's earnings strip has no meaning for graphics. Move the entire
   // instance, including its tape and text, outside this screen's viewport.
   for (const char *path : {"parent.Layer.Group_BLADE.Group_EARNINGS",
                            "parent.Layer.Group_BLADE.Group_MENU.BONUS_BAR"})
     if (const auto node = ui.Node(graphics_screen, path))
       ShiftTitleRow(base, node, 10000.0f);
-  PauseRows(ui, base, false);
+  if (!from_benchmark) PauseRows(ui, base, false);
   Footer(ui, base);
   REXLOG_INFO("Graphics menu: native fixed settings page built ({} rows)",
               native_rows.size());
@@ -997,7 +1003,7 @@ extern "C" REX_FUNC(sub_82739190) {
     return;
   uint32_t component = Read(base, graphics_screen + 0x16C);
   if (ctx.r5.u32 == component + 8) {
-    selected_setting = ctx.r6.u32 < kDisplayOrder.size() ? kDisplayOrder[ctx.r6.u32] : 0;
+    selected_setting = ctx.r6.u32 < kDisplayOrder.size() ? kDisplayOrder[ctx.r6.u32] : kDisplayOrder.front();
     ui.Binding(graphics_screen + 0x17C, Help(selected_setting));
   } else {
     SyncSettings(ui, base);
@@ -1016,7 +1022,7 @@ extern "C" REX_FUNC(sub_827142C0) {
   Native ui(ctx, base);
   if (!ui)
     return;
-  if (empty_pause_source || forza::native_pause_scene::Owns(active_menu))
+  if (!from_benchmark && (empty_pause_source || forza::native_pause_scene::Owns(active_menu)))
     PauseRows(ui, base, true);
   RestorePreview();
   for (uint32_t row : native_rows) {
@@ -1035,6 +1041,10 @@ extern "C" REX_FUNC(sub_827142C0) {
   text_controls.clear();
   graphics_screen = 0;
   save_requested = false;
+  if (from_benchmark) {
+    from_benchmark = false;
+    forza::benchmark::SetSettingsOpen(false);
+  }
 }
 extern "C" REX_FUNC(sub_82736B08) {
   if (forza::custom_race::TryInput(ctx, base)) return;
@@ -1047,11 +1057,21 @@ extern "C" REX_FUNC(sub_82736B08) {
   Native ui(ctx, base);
   if (!ui)
     return;
-  auto event = ui.Event(graphics_screen, ctx.r4.u32);
   if (!applying_request.empty() || save_requested) return;
+  const auto event = ui.Event(graphics_screen, ctx.r4.u32, from_main_menu);
+  if (event == kBenchmarkShortcut) {
+    // A benchmark uses committed graphics settings, including live previews.
+    if (!std::equal(settings.begin(), settings.end(), saved_settings.begin(), saved_settings.end(),
+                    [](const Setting &a, const Setting &b) { return a.value == b.value; })) {
+      ui.Binding(graphics_screen + 0x17C, "Save the graphics changes before running the benchmark.");
+      return;
+    }
+    forza::benchmark::Run();
+    return;
+  }
   if (event == 0x60) {
     settings = saved_settings;
-    PauseRows(ui, base, true);
+    if (!from_benchmark) PauseRows(ui, base, true);
     ui.Call(0x827F20F0, {graphics_screen});
     return;
   }
@@ -1068,14 +1088,14 @@ extern "C" REX_FUNC(sub_82736B08) {
 }
 namespace forza::graphics_menu {
 namespace {
-void OpenGraphics(PPCContext &ctx, uint8_t *base) {
+bool OpenGraphics(PPCContext &ctx, uint8_t *base) {
   Snapshot();
   selected_setting = kDisplayOrder.front();
   Native ui(ctx, base);
-  if (!ui) return;
+  if (!ui) return false;
   opening_graphics = true;
   const auto params = ui.Call(0x824265C8, {0x88});
-  if (!params) { opening_graphics = false; return; }
+  if (!params) { opening_graphics = false; return false; }
   ui.Call(0x825A5640, {params, 0});
   const auto title = ui.Text("GRAPHICS SETTINGS");
   ui.Call(0x82471820, {params + 0xC, title});
@@ -1083,8 +1103,19 @@ void OpenGraphics(PPCContext &ctx, uint8_t *base) {
   Write(base, ui.scratch(), params);
   ui.Call(0x82675B00, {active_menu, 5, ui.scratch(), 0});
   REXLOG_INFO("Graphics menu: opening native graphics settings from {}",
-              from_main_menu ? "main menu" : "pause menu");
+              from_benchmark ? "benchmark results" : from_main_menu ? "main menu" : "pause menu");
+  return true;
 }
+}
+bool OpenBenchmarkSettings(PPCContext& ctx, uint8_t* base, uint32_t parent) {
+  if (opening_graphics || graphics_screen || !parent || GuestPtr(base, parent + 264)[0])
+    return false;
+  active_menu = parent;
+  from_main_menu = false;
+  from_benchmark = true;
+  if (OpenGraphics(ctx, base) && GuestPtr(base, parent + 264)[0]) return true;
+  opening_graphics = from_benchmark = false;
+  return false;
 }
 }
 extern "C" REX_FUNC(MenuSelect) {
@@ -1122,8 +1153,7 @@ extern "C" REX_FUNC(sub_8283CB68) {
   if (source && ui) {
     const auto component = Read(base, menu + 0x170);
     title_layout_pending = true;
-    ui.AddSource(source, kGraphics, "GRAPHICS");
-    ui.AddSource(source, kBenchmark, "BENCHMARK");
+    ui.AddSource(source, kGraphics, "SETTINGS");
     forza::benchmark::TitleReady(menu, 10);
     ui.Call(Read(base, Read(base, component + 0x6C) + 0x28), {component + 0x6C});
     REXLOG_INFO("Graphics menu: native main-menu entry added");
@@ -1134,11 +1164,6 @@ extern "C" REX_FUNC(sub_82836928) {
   const bool title_choice = ctx.r3.u32 == main_menu && ctx.r4.u32 == 2 &&
                             Read(base, main_menu + 0x260) == 12;
   if(title_choice)forza::native_quit::Cancel();
-  if (ctx.r3.u32 == main_menu && ctx.r4.u32 == 2 && ctx.r6.u32 == kBenchmark &&
-      Read(base, main_menu + 0x260) == 12) {
-    forza::benchmark::Show();
-    return;
-  }
   if (ctx.r3.u32 == main_menu && ctx.r4.u32 == 2 && ctx.r6.u32 == kGraphics &&
       Read(base, main_menu + 0x260) == 12) {
     title_layout_pending = false;
@@ -1163,6 +1188,13 @@ void Tick(PPCContext& ctx, uint8_t* base) {
   forza::car_tuning_menu::Tick(ctx, base);
   forza::custom_race::Tick(ctx, base);
   UpdatePerformanceOverlay();
+  if (forza::benchmark::CurrentScreen() == forza::benchmark::Screen::setup) {
+    if (graphics_screen && from_main_menu) {
+      forza::benchmark::ShowError(ctx, base, graphics_screen);
+    } else if (main_menu && Read(base, main_menu + 0x260) == 12) {
+      forza::benchmark::ShowError(ctx, base, main_menu);
+    }
+  }
   RefreshRelevance(ctx, base);
   if (title_layout_pending && main_menu && Read(base, main_menu + 0x260) == 12) {
     const auto component = Read(base, main_menu + 0x170);
@@ -1197,8 +1229,8 @@ void Tick(PPCContext& ctx, uint8_t* base) {
             const auto row = Read(base, item);
             const auto node = row ? Read(base, row + 0x2C) : 0;
             if (!node) continue;
-            title_offsets.push_back({row, node, spacing * 2});
-            ShiftTitleRow(base, node, spacing * 2);
+            title_offsets.push_back({row, node, spacing});
+            ShiftTitleRow(base, node, spacing);
           }
           // Refresh each native visual state so static, unfocused tape/text
           // geometry is rebuilt along with the animated selected item.
@@ -1211,7 +1243,7 @@ void Tick(PPCContext& ctx, uint8_t* base) {
               ui.Call(Read(base, table + 0x80), {row, 1});
           }
           title_layout_pending = false;
-          REXLOG_INFO("Graphics menu: title choices raised by {} units", spacing * 2);
+          REXLOG_INFO("Graphics menu: title choices raised by {} units", spacing);
         }
       }
     }

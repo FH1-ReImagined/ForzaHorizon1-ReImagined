@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <numeric>
@@ -10,6 +11,24 @@ struct Statistics {
   size_t frames = 0, stalls50 = 0, stalls100 = 0;
   double seconds = 0, fps = 0, low1 = 0, p99_ms = 0, worst_ms = 0;
 };
+
+using FrameTimeGraph = std::array<double, 48>;
+
+// Place each interval at its start time. Retain each bucket's peak so a
+// single hitch survives downsampling and appears where the frame held.
+inline FrameTimeGraph PeakFrameTimes(const std::vector<double>& samples, double seconds) {
+  FrameTimeGraph peaks{};
+  if (!std::isfinite(seconds) || seconds <= 0) return peaks;
+  double elapsed = 0;
+  for (double ms : samples) {
+    if (!std::isfinite(ms) || ms <= 0) continue;
+    const double fraction = std::min(elapsed / 1000 / seconds, 1.0);
+    const size_t bucket = std::min(size_t(fraction * peaks.size()), peaks.size() - 1);
+    peaks[bucket] = std::max(peaks[bucket], ms);
+    elapsed += ms;
+  }
+  return peaks;
+}
 // VdSwap intervals, not averages of instantaneous FPS. 1% low is the reciprocal
 // of the mean of the slowest ceil(N/100) intervals, including genuine hitches.
 inline Statistics Summarize(std::vector<double> ms) {

@@ -72,18 +72,6 @@ class Workspace {
     ui.Scale(d.presentation,node,r.w/100,r.h/100);ui.Opacity(d.presentation,node,100);
     ui.Color(d.presentation,material?material:node,color);ui.Show(d.presentation,node,r.w>0);
   }
-  static void Uncrop(Native& ui,const Donor& d,uint32_t material) {
-    // Original FH1 papers crop narrow tape/timer strips through their image UV
-    // records. Restore the full authored paper before setting component bounds.
-    for(auto hash:{0xde7bb086u,0xebf2ce08u,0x2b443d36u,0x660a8466u,0xa0110228u,0xe0dc09b7u,0x54741897u})
-      for(auto image:Descendants(ui.base,material,hash)) {
-        auto wrapper=Read(ui.base,image+4);if(!wrapper||Read(ui.base,wrapper+4)!=image||GuestPtr(ui.base,wrapper+0xa)[0]!=7)continue;
-        auto object=Read(ui.base,wrapper);if(!object)continue;
-        bool u=ui.Scalar(d.presentation,image,"positionu",0),v=ui.Scalar(d.presentation,image,"positionv",0);
-        if(!u)Write(ui.base,object+0xb4,std::bit_cast<uint32_t>(0.f));if(!v)Write(ui.base,object+0xb8,std::bit_cast<uint32_t>(0.f));
-        if(!u||!v)ui.Call(0x82f1d8f0,{0,wrapper,image});
-      }
-  }
   bool Bind(Native& ui,Piece& p) {
     auto& d=p.donor;auto tape=Named(ui,d.root,"TitleTape");
     auto papers=Descendants(ui.base,p.panel?Named(ui,Named(ui,d.root,"CAR_LIST"),"HIGHLIGHT"):tape,p.panel?0xe0dc09b7:0x43a6b655);p.paper=papers.empty()?0:papers.front();
@@ -113,14 +101,14 @@ class Workspace {
           if(controller&&Read(ui.base,controller)==0x8207513C&&Read(ui.base,controller+0xA8)==pi)p.badge_controller=controller;}
       if(!p.badge||!pi||!p.badge_controller)return false;
     }
-    Uncrop(ui,d,p.ink);Uncrop(ui,d,p.track);Uncrop(ui,d,p.fill);Uncrop(ui,d,p.tick);Uncrop(ui,d,p.thumb);
+    RestorePaperUV(ui,d,p.ink);RestorePaperUV(ui,d,p.track);RestorePaperUV(ui,d,p.fill);RestorePaperUV(ui,d,p.tick);RestorePaperUV(ui,d,p.thumb);
     auto retain=p.text;retain.insert(retain.end(),{p.paper,p.track,p.fill,p.tick,p.thumb});
     if(p.badge)retain.push_back(p.badge);
     if(&p==&pieces[20])retain.push_back(manufacturer_logo);
     if(&p<&pieces[9]){
       auto grain=Descendants(ui.base,tape,0x43a6b655);p.grain=grain.empty()?0:grain.front();
       p.grain_ink=Named(ui,p.grain,"Material90");if(!p.grain||!p.grain_ink)return false;
-      Uncrop(ui,d,p.grain_ink);retain.push_back(p.grain);
+      RestorePaperUV(ui,d,p.grain_ink);retain.push_back(p.grain);
     }
     return d.Isolate(ui,retain);
   }

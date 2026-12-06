@@ -7,6 +7,7 @@ struct PPCContext;
 namespace forza::graphics_menu {
 void Initialize(const std::filesystem::path& data_root);
 void Tick(PPCContext& ctx, uint8_t* base);
+bool OpenBenchmarkSettings(PPCContext& ctx, uint8_t* base, uint32_t parent);
 }
 
 namespace forza {

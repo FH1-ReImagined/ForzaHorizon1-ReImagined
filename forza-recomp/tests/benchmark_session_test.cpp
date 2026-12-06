@@ -33,26 +33,33 @@ int main(int argc, char** argv) try {
   rex::PathConfig paths;
   paths.user_data_root = root;
   PPCContext ctx{};
-  if (scenario == "confirmation") {
+  const auto reference = std::filesystem::path("B13EBABEBABEBABE/4D5309C9/00000001/ForzaProfile/ForzaProfile");
+  const auto seed = root / "benchmark-profile";
+  Environment("FORZA_BENCHMARK_PROFILE", "");
+  Environment("FORZA_XUID", "1234567890ABCDEF");
+  if (success || scenario == "start") {
+    std::filesystem::create_directories((seed / reference).parent_path());
+    std::ofstream(seed / reference) << "reference";
+    std::ofstream(seed / "profile-xuid.txt") << "E000000012345678";
+  }
+  if (scenario == "start") {
     ConfigurePaths(paths);
-    bool blocked = false;
-    Show();
-    Pad(0, blocked);
-    Pad(0x2000, blocked);
-    FlowTick(ctx, nullptr);
-    assert(Snapshot().screen == Screen::hidden && restarts == 0);
-    // No hidden-screen poll occurs between dismissing and reopening the overlay.
-    // The title's A press must not also confirm the new dialog.
-    Show();
-    Pad(0x1000, blocked);
-    assert(action.load() == 0);
-    Pad(0x1000, blocked);
-    assert(action.load() == 0); // holding the opening press does not confirm
-    Pad(0, blocked);
-    Pad(0x1000, blocked);
+    assert(Snapshot().screen == Screen::hidden);
+    Run();
+    Run();
+    assert(!std::filesystem::exists(root / "benchmark-request.txt"));
     FlowTick(ctx, nullptr);
     assert(restarts == 1);
     assert(std::filesystem::exists(root / "benchmark-request.txt"));
+    FlowTick(ctx, nullptr);
+    assert(restarts == 1);
+    bool captured = false;
+    assert(Pad(0x10, captured) == 0x10 && !captured);  // Title remains usable before a native error popup.
+    UseNativePopupInput(true);
+    assert(Pad(0x1000, captured) == 0 && captured);  // Opening with A held cannot select Retry.
+    assert(Pad(0, captured) == 0);
+    assert(Pad(0x2000, captured) == 0x2000);  // The native popup receives Back.
+    UseNativePopupInput(false);
   } else {
     const auto profile = root / "1234567890ABCDEF" / "4D5309C9" / "00000001";
     if (success) {
@@ -80,11 +87,15 @@ int main(int argc, char** argv) try {
       if (success) {
         assert(Enabled() && Snapshot().screen == Screen::running);
         assert(paths.user_data_root != root);
-        assert(!std::filesystem::equivalent(profile / "save",
-            paths.user_data_root / "1234567890ABCDEF/4D5309C9/00000001/save"));
-        std::ofstream(paths.user_data_root / "1234567890ABCDEF/4D5309C9/00000001/save")
-            << "benchmark progress";
+        assert(std::string(std::getenv("FORZA_XUID")) == "E000000012345678");
+        assert(!std::filesystem::exists(paths.user_data_root / "1234567890ABCDEF"));
+        assert(!std::filesystem::equivalent(seed / reference, paths.user_data_root / reference));
         std::string original;
+        std::getline(std::ifstream(paths.user_data_root / reference), original);
+        assert(original == "reference");
+        std::ofstream(paths.user_data_root / reference) << "benchmark progress";
+        std::getline(std::ifstream(seed / reference), original);
+        assert(original == "reference");
         std::getline(std::ifstream(profile / "save"), original);
         assert(original == "original profile");
         if (scenario == "success-dlc") {
@@ -119,13 +130,43 @@ int main(int argc, char** argv) try {
           FlowTick(ctx, arena.data());
           assert(title_started && !boot_input.load());
         }
+        Completed(true, "completed", {16.0, 17.0});
+        bool blocked = false;
+        assert(Pad(0, blocked) == 0x10 && blocked); // open the pause-backed results
+        assert(Pad(0x4000, blocked) == 0 && TakeSettingsRequest());
+        SetSettingsOpen(true);
+        blocked = false;
+        assert(Pad(0x2000, blocked) == 0x2000 && !blocked);
+        assert(!ActionPending());
+        SetSettingsOpen(false);
+        assert(Pad(0x1000, blocked) == 0 && !ActionPending()); // held when returning
+        Pad(0, blocked);
+        rex::cvar::SetFlagByName("frame_rate", "45");
+        Pad(0x1000, blocked);
+        FlowTick(ctx, nullptr);
+        assert(restarts == 1 && std::filesystem::exists(root / "benchmark-request.txt"));
+        const auto first_run = paths.user_data_root;
+        paths.user_data_root = root;
+        automatic.store(false);
+        if (scenario == "success") {
+          // The managed Windows relaunch has the launcher's original environment.
+          Environment("FORZA_BENCHMARK_SESSION", "");
+          Environment("FORZA_XUID", "1234567890ABCDEF");
+        }
+        ConfigurePaths(paths);
+        assert(paths.user_data_root != root && paths.user_data_root != first_run);
+        std::getline(std::ifstream(paths.user_data_root / reference), original);
+        assert(original == "reference");
+        PrepareRuntime();
+        assert(rex::cvar::GetFlagByName("frame_rate") == "45");
         Close();
         FlowTick(ctx, nullptr);
-        assert(restarts == 1 && std::filesystem::exists(root / "benchmark-return.txt"));
+        assert(restarts == 2 && std::filesystem::exists(root / "benchmark-return.txt"));
         paths.user_data_root = root;
         automatic.store(false); // model a new process, preserving only its environment
         ConfigurePaths(paths);
         assert(paths.user_data_root == root && !Enabled());
+        assert(std::string(std::getenv("FORZA_XUID")) == "1234567890ABCDEF");
         assert(!std::filesystem::exists(root / "benchmark-return.txt"));
         assert(!std::getenv("FORZA_BENCHMARK_SESSION") ||
                !*std::getenv("FORZA_BENCHMARK_SESSION"));
@@ -135,7 +176,7 @@ int main(int argc, char** argv) try {
       } else {
         assert(!Enabled() && Snapshot().screen == Screen::setup);
         assert(paths.user_data_root == root);
-        assert(Snapshot().status == "Play and save once before running the benchmark");
+        assert(Snapshot().status == "Install the Recaro Rush reference save in the benchmark-profile folder.");
         // A failed request is consumed; a later normal boot cannot retry it.
         ConfigurePaths(paths);
         assert(!Enabled() && paths.user_data_root == root && restarts == 0);

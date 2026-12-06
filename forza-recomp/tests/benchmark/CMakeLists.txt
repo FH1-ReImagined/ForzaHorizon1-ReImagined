@@ -29,7 +29,7 @@ foreach(version 0 4)
     else()
         target_compile_options(benchmark_session_tu${version}_test PRIVATE -UNDEBUG)
     endif()
-    foreach(scenario confirmation success success-dlc failure invalid)
+    foreach(scenario start success success-dlc failure invalid)
         add_test(NAME benchmark_session_tu${version}_${scenario}
             COMMAND benchmark_session_tu${version}_test ${scenario}
             "${CMAKE_CURRENT_BINARY_DIR}/session-tu${version}-${scenario}")

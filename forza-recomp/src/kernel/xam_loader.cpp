@@ -11,9 +11,9 @@
 // Here a launch of a title path starts this program again with the same command line and
 // hands the launch data to the new run in a file (DataDir()/relaunch_launch_data.bin,
 // read only by a run with FORZA_RELAUNCHED=1 in its environment):
-// - Linux: execv of this executable in the same process (the launcher, play.sh or a
+// - Linux and macOS: execv in the same process (the launcher, play.sh or a
 //   terminal keep waiting on the same PID). Every descriptor is closed on exec (the
-//   game's sockets free their ports) and the guest memory file is unlinked first.
+//   game's sockets free their ports).
 // - Windows: with FORZA_LAUNCHER_RELAUNCH=1 (set by the launcher) the game exits with
 //   kRelaunchExitCode and the launcher starts it again; otherwise it starts a new
 //   process of itself and exits.
@@ -48,6 +48,7 @@
 #include <iterator>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -55,7 +56,14 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#include <libproc.h>
+#include <sys/mman.h>
+#include <sys/proc_info.h>
+#else
 #include <sys/syscall.h>
+#endif
 #include <unistd.h>
 #endif
 
@@ -127,13 +135,48 @@ std::string Hex(const std::vector<uint8_t>& data, size_t max) {
 #ifndef _WIN32
 // This process's command line, as it was started.
 std::vector<std::string> CommandLine() {
+#ifdef __APPLE__
+  char** argv = *_NSGetArgv();
+  return {argv, argv + *_NSGetArgc()};
+#else
   std::vector<std::string> args;
   std::ifstream in("/proc/self/cmdline", std::ios::binary);
   std::string arg;
   while (std::getline(in, arg, '\0')) args.push_back(arg);
   return args;
+#endif
 }
 
+#ifdef __APPLE__
+// exec releases the mappings but leaves named shared memory objects behind.
+void UnlinkGuestMemoryFile() {
+  const auto pid = getpid();
+  const int bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nullptr, 0);
+  if (bytes <= 0) return;
+  std::vector<proc_fdinfo> descriptors(bytes / sizeof(proc_fdinfo) + 16);
+  const int filled = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, descriptors.data(),
+                                  int(descriptors.size() * sizeof(proc_fdinfo)));
+  if (filled <= 0) return;
+  descriptors.resize(filled / sizeof(proc_fdinfo));
+  for (const auto& descriptor : descriptors) {
+    if (descriptor.proc_fdtype != PROX_FDTYPE_PSHM) continue;
+    pshm_fdinfo shared{};
+    if (proc_pidfdinfo(pid, descriptor.proc_fd, PROC_PIDFDPSHMINFO,
+                       &shared, sizeof(shared)) != sizeof(shared)) {
+      continue;
+    }
+    const char* shared_name = shared.pshminfo.pshm_name;
+    const std::string_view name(shared_name,
+                                strnlen(shared_name, sizeof(shared.pshminfo.pshm_name)));
+    constexpr std::string_view prefix = "/xenia_memory_";
+    if (!name.starts_with(prefix)) continue;
+    const auto suffix = name.substr(prefix.size());
+    if (!suffix.empty() && suffix.find_first_not_of("0123456789") == std::string_view::npos) {
+      shm_unlink(shared_name);
+    }
+  }
+}
+#else
 // The guest memory file (/dev/shm/xenia_memory_*, 5 GB): exec drops the mapping but not
 // the file.
 void UnlinkGuestMemoryFile() {
@@ -148,6 +191,7 @@ void UnlinkGuestMemoryFile() {
     return;
   }
 }
+#endif
 
 void CloseOnExec() {
 #ifdef SYS_close_range
@@ -200,10 +244,17 @@ void Relaunch() {
   CloseOnExec();
   REXLOG_INFO("FORZA_LOADER: starting the game again in this process");
   rex::FlushLogging();
+#ifdef __APPLE__
+  char executable[PROC_PIDPATHINFO_MAXSIZE];
+  if (proc_pidpath(getpid(), executable, sizeof(executable)) > 0) {
+    execv(executable, argv.data());
+  }
+#else
   // The executable by its own path (via /proc/self/exe the process would be named "exe").
   std::error_code ec;
   const std::string exe = std::filesystem::read_symlink("/proc/self/exe", ec).string();
   execv(ec || exe.empty() ? "/proc/self/exe" : exe.c_str(), argv.data());
+#endif
   REXLOG_ERROR("FORZA_LOADER: could not start the game again (errno {})", errno);
 #endif
 }
