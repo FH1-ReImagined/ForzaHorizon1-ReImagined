@@ -31,7 +31,6 @@ bool TakeSettingsRequest();
 void SetSettingsOpen(bool open);
 void UseNativePopupInput(bool active);
 void ShowError(const PPCContext& ctx, uint8_t* base, uint32_t parent);
-void DestroyResults(PPCContext& ctx, uint8_t* base, uint32_t screen);
 void TitleReady(uint32_t menu, uint32_t single_player_id);
 void PreRaceReady(uint32_t screen);
 uint16_t Pad(uint16_t buttons, bool &block_all);

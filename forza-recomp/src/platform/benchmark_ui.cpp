@@ -96,7 +96,7 @@ void ShowResults(PPCContext& ctx, uint8_t* base, uint32_t pause) {
   results.Tick(ui);
 }
 
-void DestroyResults(PPCContext& ctx, uint8_t* base, uint32_t screen) {
+static void DestroyResults(PPCContext& ctx, uint8_t* base, uint32_t screen) {
   if (!screen || results.Owner() != screen) return;
   Native ui(ctx, base);
   if (ui) results.Release(ui, false);
@@ -133,6 +133,13 @@ bool PopupChoice(const PPCContext& ctx, uint8_t* base) {
 extern "C" REX_FUNC(__imp__sub_82F28AD0);
 extern "C" REX_FUNC(sub_82F28AD0) {
   if (!forza::benchmark::PopupChoice(ctx, base)) __imp__sub_82F28AD0(ctx, base);
+}
+
+extern "C" REX_FUNC(__imp__sub_827D6248);
+extern "C" REX_FUNC(sub_827D6248) {
+  forza::benchmark::DestroyResults(ctx, base, ctx.r3.u32);
+  forza::native_pause_scene::Destroy(ctx, base, ctx.r3.u32);
+  __imp__sub_827D6248(ctx, base);
 }
 
 extern "C" REX_FUNC(__imp__sub_827DE0D0);
