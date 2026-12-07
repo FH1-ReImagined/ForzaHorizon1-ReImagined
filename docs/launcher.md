@@ -230,7 +230,8 @@ machine from their own copy:
    start also warms the listed pipelines. The step refuses to start the game while the Build step says "Rebuild needed" or "Not built" (a game built by an older launcher does not know `--shader_prebuild_only`): it shows "Rebuild first" and asks for Setup > Build. Before it builds, the step also fetches the server's list (below) and merges it with the shipped one; offline or on any failure it uses the shipped list alone. [Shader prebuild](shader_prebuild.md).
    **Share shader list (#276, Online > Online, on by default):** after a game session the launcher uploads the pipeline descriptions of your own pipeline cache that it has not sent before to the server you play on: shader hashes and render settings, plus how to rebuild each shader from game files (no shader code, no game data, nothing personal). The server publishes entries that at least 3 different players reported. Only the public server and your own server are used, never offline or "This PC"; the upload runs in the background with short timeouts, failures only go to the launcher log, and the launcher keeps a record of what was sent (`shader_share.json` in the data folder). The setting is launcher-only and is not written to `forza.toml`.
    **Co-op campaign results (#309):** after a game session the launcher asks the server you play on (the public one or your own, never offline or "This PC") for your results of the Co-op Festival events you raced, as the world's host or as a guest (a guest's place counts when the host's game saw the same place), and applies each to the save of the session it was earned in (the launcher keeps which save each session used; another save's results wait for that save's next session, and a game started outside the launcher gets none), when that save has the event unlocked and the result beats its place for the event: the event's and race's result, the wristband XP of the improvement, the event's prize at that place less the online winnings that race already paid (you get the larger of the two once; no prize when that amount is not known, for example after races in another save), and the event's own unlock rewards, with a backup ("Before co-op results") and the save editor's checks. The wristband level and the unlocks by XP are left to the game (Race Central and your next race). The Play page lists what was added and each result that waits for an event your career has not unlocked yet (a guest behind the host's wristband): it is added at the first session after you unlock the event. Results it settled are confirmed to the server; results of a game it did not start can never go to a save and are dropped with a note; the others, and failures, wait on the server (30 days, at most 20 a player; results earned as a guest go first, then the oldest) for a later session, and failures only go to the launcher log (`coop_grant.py`, `docs/coop_campaign.md`).
-   **Daily and weekly challenges (forza-live #1, Online > Online, on by default):** the Play page's Challenges card shows the main Forza Live server's three objectives of the day (00:00 to 00:00 UTC) and three of the week (from Monday 00:00 UTC), the same for every player, with your progress and the time left. The server counts progress from the results your game sends it while you play signed in: races won, on the podium or finished (in a class, or against other players), speed traps and zones at a speed (different ones count), 1000 Club medals and Big Shots (server `forza_live/competition/objectives.py`, `docs/website-data.md` there). The main server may also send a weekly credits gift through the game's Message Center for finished challenges (server `--daily-challenges-gifts`); the card then says how many of the week's challenges you finished toward it, or that this week's gift was sent. A community server may run challenges of its own, but the card shows only the main server's. The card asks `GET /challenges/progress` of the main server, signed like the co-op results, two seconds after it shows, then at most every 5 minutes while the launcher is open, and after each game session; only with Server set to Public server and a Forza Live identity on this PC (the game makes it at its first online start). With "My own server" it says challenges count on the main server only, with "This PC" and "Offline" it is hidden, and with the setting off (the "Online features" choice turns it off) it sends nothing and says how to turn it on (`challenges.py`, `ui/challenges_card.py`).
+   **Daily and weekly challenges (forza-live #1, Online > Online, on by default):** the Play page's Challenges card shows the main Forza Live server's three objectives of the day (00:00 to 00:00 UTC) and three of the week (from Monday 00:00 UTC), the same for every player, with your progress and the time left. The server counts progress from the results your game sends it while you play signed in: races won, on the podium or finished (in a class, or against other players), speed traps and zones at a speed (different ones count), 1000 Club medals and Big Shots (server `forza_live/competition/objectives.py`, `docs/website-data.md` there). The main server may also send a weekly credits gift through the game's Message Center for finished challenges (server `--daily-challenges-gifts`); the card then says how many of the week's challenges you finished toward it, or that this week's gift was sent. A community server may run challenges of its own, but the card shows only the main server's. The card asks `GET /challenges/progress` of the main server, signed like the co-op results, two seconds after it shows, then at most every 5 minutes while the launcher is open, and after each game session; only with Server set to Public server and a Forza Live identity on this PC (the game makes it at its first online start). With "My own server" it directs you to the in-game Festival Playlist for that server’s objectives, with "This PC" and "Offline" it is hidden, and with the setting off (the "Online features" choice turns it off) it sends nothing and says how to turn it on (`challenges.py`, `ui/challenges_card.py`).
+   With the TU4 native pause menu enabled, **Home → Forza Live → Festival Playlist** shows objectives from the server the game is connected to. The same launcher setting enables objectives when starting a new **This PC** server. Choose **Leaderboards** beside Festival Playlist for that server’s event standings.
 5. **Play**, **Settings**, log folders, versions. On Play, **Open log folder** opens the game data folder containing `forza.log` (the current or last session; each start moves the one before to `forza.previous.log`, #609); **Open launcher log folder** opens the separate configuration folder containing `launcher.log` (launcher errors and tracebacks). Start failures also show the full launcher log path.
 
 Data lives in the game's user folder (`~/.local/share/forza`; on Windows `%LOCALAPPDATA%\ForzaReImagined`, or
@@ -352,8 +353,9 @@ What it does, in order (`launcher/forza_launcher/prepare.py`):
 5. Runs the one-time copy from the usual folders when it is due (the window's, above).
 6. Checks the copy without extracting it: the package's or disc's headers and file list, and its three XEX
    files; a folder's files. Checks Title Update 4.
-7. When the game is built for these inputs, `P/prepared.json` exists and (Windows) the VC++ runtime is there,
-   prints `progress 1.000 Already built` and ends with 0.
+7. When the game is built for these inputs, `P/prepared.json` exists (or the record an exit 6 held back for this
+   build id and P, below) and (Windows) the VC++ runtime is there, prints `progress 1.000 Already built` and ends
+   with 0.
 8. Deletes `P/prepared.json`; a VC++ runtime certainly missing ends here with 6 (below); then checks free space: the copy's game size when it must extract, or copy a folder
    that cannot be hard linked (another drive, or a drive without hard links such as exFAT; an existing `P/game`
    counts for nothing: it is replaced only when the new one is complete) plus 5 GB.
@@ -411,9 +413,10 @@ be too old (an old version installed, or an old runtime DLL next to `forza.exe`)
 `Warning: ` followed by the runtime step's text, and the run ends as it would (0 and its last line). Outside
 Windows nothing is checked. With an old or doubtful runtime a real Windows build can print two such warning lines,
 one from the build step ("... build again.") and one from `--prepare` ("... set up again."); neither is ever the
-last line. After exit 6 on a folder that was already set up, the first run once the runtime is installed goes
-through the build step again (no extraction; a few minutes, not seconds) and ends with `progress 1.000 Ready to
-play`; the run after that answers `progress 1.000 Already built`.
+last line. Exit 6 removes `prepared.json` but keeps what it says in `P/config/prepare-state.json`
+(`prepared_held_back`): the first run once the runtime is installed writes it back and answers
+`progress 1.000 Already built` without the build step, when nothing else changed (the same build id, data folder,
+copy and Title Update 4); anything else goes through the steps above.
 
 Wrong input (2): another title; a DLC or title update package given as the game; disc 2; a folder without the
 three XEX files; a `default.xex` that is not the base game (patched, damaged, another printing's code); a path
@@ -440,11 +443,16 @@ before Windows 10 1809, which does not have it, the flag of such a file is clear
 
 Keep your game copy and DLC files. Removing the game in RecompLauncher deletes the copies kept here.
 
-Windows paths: the launcher has no `longPathAware` manifest. The deepest path the build makes inside P is
-counted as 140 characters (132 measured from the project's sources and CMake's checks), so a P of up to 118
-characters is set up (an install folder of about 100 characters plus `\recompdata`) and a longer one is refused
-before any download. DLC packages go through `\\?\` paths and do not count. The 140 is provisional: it is
-measured on a real Windows build (with the SDK headers, xwin and the game's media) before the release zip ships.
+Windows paths: the launcher's manifest is long-path aware, but Windows honours that only when `LongPathsEnabled` is
+set (off by default), and CMake and ninja are counted as held to 259 characters. The room counted inside P is 140
+characters after P plus its separator, the measured value: a Windows build from a P of 118 characters passed. So a P
+of up to 118 characters is set up (an install folder of up to 107 characters plus `\recompdata`) and a longer one
+is refused before any download. That covers CMake's compiler check object while it configures (132 characters below
+P) and the depfile ninja reads and deletes beside it (134); in the measured build the deepest object files were 129
+characters below P, xwin 122, the toolchain 116, the SDK 106 and the game 76. The compiler's temporary object files
+and xwin's download cache went to 260-267 characters in all in that run and worked: those tools use extended paths
+themselves. The launcher's own DLC copies go through `\\?\` paths; the game opens DLC files up to about 180
+characters below P without them, which this count does not cover.
 
 ## Settings search
 
@@ -1074,8 +1082,9 @@ second address in `pins.py` (`_with_copy`).
 
 The game (`forza.exe`, its DLLs) and the SDK's code generator that every build runs (`rexglue.exe`) need
 Microsoft's Visual C++ runtime, version 14.40 or newer (they are built with Visual Studio 2022's C++ library,
-whose `std::mutex` crashes on older runtime DLLs). The Windows installer installs it when none is installed. A
-copy of the launcher that Setup did not install (a zip, a copy from another PC) can run on a PC without it.
+whose `std::mutex` crashes on older runtime DLLs). The Windows installer installs or updates it when it is
+missing or older than 14.40 (#1028). A copy of the launcher that Setup did not install (a zip, a copy from
+another PC) can run on a PC without it.
 
 What the player sees:
 - **The runtime is installed at 14.40 or newer** (the registry entry Setup reads,
@@ -1083,8 +1092,8 @@ What the player sees:
   **or the launcher runs under Wine or Proton** (their prefix's own runtime is used, never judged): nothing.
 - **It looks older than 14.40, or its version cannot be read, or its DLLs are found only through PATH**: the build
   writes the message below into the build log and goes on as before; Play asks first, with "Play anyway" and
-  "Cancel" (remembered until the launcher is closed). This also happens where Setup ran: Setup installs the
-  redistributable only when none is installed, and does not update an older one.
+  "Cancel" (remembered until the launcher is closed). Setup installs or updates the runtime when it is older than
+  14.40, so this appears where Setup did not run, or where its runtime update was declined or failed.
 - **It is missing, and Visual Studio or its Build Tools are installed**: the build uses the runtime of Visual
   Studio's `VC\Redist\MSVC\<version>\x64\Microsoft.VC14x.CRT` folder (the version the installation names as its
   default), and copies those DLLs, unmodified, next to `forza.exe` (`<data folder>\runtime`). A DLL already there
@@ -1095,7 +1104,7 @@ What the player sees:
   The launcher records the SHA-256 of each copied DLL in `vc-runtime-placed.json`. Once the system runtime is
   installed, cleanup removes the copies whose bytes still match; a file the player replaced stays in place.
 - **A runtime DLL next to `forza.exe` is older than 14.40 or has no readable version** (Windows loads it before
-  the one in `System32`), on any PC, Setup or not: Play asks as above and names the file, and the build log says
+  the one in `System32`), on Windows, Setup or not: Play asks as above and names the file, and the build log says
   so. Update that DLL or move it aside.
 - **It is missing, and there is no Visual Studio**: Build stops at once, before any download, and Play does not
   start the game. Both say: "The game needs the Microsoft Visual C++ runtime. Install it from
@@ -1463,7 +1472,9 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   `ForzaHorizon1-ReImagined-linux-x86_64.tar.gz` with `install.sh`, `.desktop`, icon) and
   `launcher-windows` (PyInstaller, Inno Setup `launcher/packaging/installer.iss`: per-user
   install with Start menu and optional desktop shortcut, bundled VC++ 2015-2022 x64
-  redistributable installed when missing, after a page that says so), `flatpak` (flatpak-builder in the Flathub image, see
+  redistributable installed when missing or older than 14.40, the game's floor (#1028; `pins.VC_RUNTIME_FLOOR`,
+  the launcher's own floor too, which `build_installer.ps1` passes to the script; it also checks that the bundled
+  file is `pins.VC_REDIST_VERSION` and not below the floor), after a page that says so), `flatpak` (flatpak-builder in the Flathub image, see
   "Flatpak" below) and `publish` (tags only) creating the release and uploading all three.
   Before upload, `launcher/packaging/release_checksums.py` hashes the final asset bytes
   and writes `SHA256SUMS`, uploaded alongside them (#354). The manifest uses sorted,
@@ -1525,15 +1536,25 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   the job fails unless `Get-AuthenticodeSignature` says it is validly signed by Microsoft. When Microsoft
   ships a newer one, follow `https://aka.ms/vs/17/release/vc_redist.x64.exe` to the URL it redirects to
   and put that URL and the file's SHA-256 in the pin (the URL's path names the hash; `test_vc_redist_pin.py`
-  checks they agree).
+  checks they agree), and its file version in `VC_REDIST_VERSION` (the Windows build stops when they differ).
+  Setup runs it from its script (`InstallVCRedist`, right after unpacking it, `/install /quiet /norestart`), and
+  asks Windows for the elevation itself, so the administrator prompt comes up in front of Setup's window; when the
+  redistributable elevated itself from a windowless process, the prompt stayed behind as a flashing taskbar
+  button. Meanwhile Setup says "Windows asks for permission. If no prompt appears, click the flashing shield on
+  the taskbar." A declined prompt or a failure shows the "was not installed or updated" box (never in a silent
+  install). Setup offers to restart Windows only when the redistributable's exit code asks for it (3010, or 1641);
+  `RestartIfNeededByRun=no`, because every runtime update leaves the old version's cached installer queued for
+  deletion at the next restart without needing one (#1028).
 * Privacy (#497, [`PRIVACY.md`](../PRIVACY.md)): the installer shows the policy (`InfoBeforeFile`,
   `licenses/PRIVACY.txt` from `make_package.py`), then an "Online features" page, ticked by default.
   It writes the choice to `install_options.json` in the install folder with a stamp of that run;
   `/ONLINE=no` turns it off for a silent install. `launcher/forza_launcher/online_features.py` applies
   each stamp once: off sets Server to Offline and turns off shader-list sharing, co-op campaign results,
-  the update check and Discord activity; on keeps the settings (a new config has them on). Without an
-  installer (Linux, Flatpak, a checkout), a new `launcher.json` gets the same question in a dialog
-  (`ui/online_features.py`) before the update check runs; it is asked again until answered.
+  challenges, the update check and Discord activity; on keeps the settings (a new config has them on).
+  A new `launcher.json` gets the welcome (`ui/online_features.py`) before the update or challenge
+  checks run. With an installer choice the welcome opens directly at the preset editor, with that
+  choice applied. Otherwise it starts with an introduction. Selecting a preset fills the editor;
+  Continue saves the settings. Returning players can open the editor from Play > Play preset.
   *Reset settings* keeps those features off for a player who chose off. `test_installer.ps1` installs
   twice (default, then `/ONLINE=no`) and checks the file, and that the uninstaller removes it.
 * The Ubuntu 22.04 toolchain (`sdk-linux` on pushes and tags). The overlay is built on 22.04 so it
