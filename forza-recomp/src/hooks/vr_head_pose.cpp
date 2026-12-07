@@ -78,6 +78,7 @@
 #include <thread>
 REXCVAR_DECLARE(bool, forza_minimap_camera);
 
+#include "../platform/challenge_hud.h"
 #include "../platform/creator_replay.h"
 #include "../platform/creator_replay_camera.h"
 #include "../platform/drone_camera.h"
@@ -388,13 +389,20 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
     if (owner != director) active = false;
     owner = director;
     // Drone Mode starts in Photo Mode: fly its camera once photo mode is up.
+    static thread_local bool from_photo = false;
     if (forza::drone::PhotoStartPending() && forza::online_photo::PhotoActive()) {
       forza::drone::ClearPhotoStart();
       forza::drone::RequestActivate();
+      from_photo = true;
       REXLOG_INFO("Drone Mode: photo mode up, activating");
     }
-    // The pause menu owns the pad and the keys while it is open.
-    const bool down = forza::telemetry::InGameplay() && key(int(rex::ui::VirtualKey::kF8));
+    // The pause menu owns the pad and the keys while it is open. In Photo Mode,
+    // the right stick click switches between the photo camera and the drone
+    // (Back is photo mode's own exit).
+    const bool photo = forza::online_photo::PhotoActive();
+    const bool down = photo ? key(int(rex::ui::VirtualKey::kT))
+                            : forza::telemetry::InGameplay() &&
+                                  key(int(rex::ui::VirtualKey::kF8));
     const bool replay_key = key(int(rex::ui::VirtualKey::kF6));
     const bool pause_key = key(int(rex::ui::VirtualKey::kF7));
     const double seek = 5 * std::min(elapsed, 0.5) *
@@ -415,11 +423,20 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
     if (request || replaying != replay.active || (!replay.active && down && !was_down)) {
       active = request ? request == 1 : replaying != replay.active ? replay.active : !active;
       REXLOG_INFO("Promo camera: {}", active ? "detached" : "following");
+      // The switch's hint, in FH1's own notice control.
+      if (photo && !replay.active)
+        forza::ChallengeHudShow(active ? "DRONE MODE" : "PHOTO MODE",
+                                active ? "RS: PHOTO MODE" : "RS: DRONE MODE", 2.0, false);
+      // Leaving Photo Mode (B) leaves Drone Mode too: the car camera comes back.
+      if (from_photo && active && !photo) {
+        active = false;
+        from_photo = false;
+        REXLOG_INFO("Promo camera: following (photo mode closed)");
+      }
       if (active) {
         for (int i = 0; i < 16; ++i) saved[i] = LoadFloat(base, director + kViewMatrix + 4 * i);
         forza::replay::Eye(saved, start_eye);
         std::copy_n(start_eye, 3, previous_eye);
-        forza::drone::HudShownFlag().store(true, std::memory_order_relaxed);
       }
     }
     const float* target = replay.pose + 12;

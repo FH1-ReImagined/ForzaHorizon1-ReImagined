@@ -27,6 +27,7 @@
 // Big Shot: its nine tiles are rendered one after the other, which a running world would tear
 // apart. Online, photo mode's check for it (sub_827E4130) answers no, so RB stays STANDARD.
 #include "../platform/online_photo.h"
+#include "../platform/drone_camera.h"
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
 #include "../platform/readback_wait.h"
@@ -166,6 +167,13 @@ extern "C" REX_FUNC(sub_825F3F88) {
   if (camera || from == 0x827D6A6C || from == 0x827DC3A4 || from == 0x827DC3C4 ||
       from == 0x827DBE50)
     MarkPhotoMode();  // photo mode is up, whichever account owns the session
+  if (forza::drone::Active()) {
+    // The drone moves the camera outside the game's knowledge, so the accumulation
+    // would smear: one sample, as the online photo does for its single frame.
+    ctx.r4.u64 = 1;
+    __imp__sub_825F3F88(ctx, base);
+    return;
+  }
   if (Active() && (camera || from == 0x827D6A6C || from == 0x827DC3A4 || from == 0x827DC3C4 ||
                    from == 0x827DBE50))
     in_photo = true;
