@@ -1645,7 +1645,9 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   there with the same SHA-256 and no other file; no `live_identity.txt`, `recompdata`, `install_options.json`
   or uninstaller; on a signed run the launcher signed by the same certificate as Setup; `--version`; and
   `--prepare` with no game, once with `--data` and once with RecompLauncher's variables, read through a pipe
-  as UTF-8: exit 2, a `wrong-input game` line, then the reason. `launcher/test_release_zip.py` checks the
+  as UTF-8: exit 2, a `wrong-input game` line, then the reason. Where the launcher refuses a data folder with
+  such letters (#1040), those two runs must end with exit 5 and that reason, still in UTF-8 and naming the
+  folder, and a third run with `--data` in a plain folder shows the exit 2 answer. `launcher/test_release_zip.py` checks the
   manifest against RecompLauncher's format and `--prepare`, the zip's layout and that it comes out the same
   twice, and that the Windows stage holds neither file. The Linux `.tar.gz` gets `recomplauncher.json`
   (never `portable.txt`); its name does not change.

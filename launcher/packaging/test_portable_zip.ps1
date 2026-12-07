@@ -2,7 +2,8 @@
 # unpacks into one folder, that this folder is the installer's payload (the same bytes as the files list
 # published beside Setup) plus recomplauncher.json and portable.txt, that the launcher in it starts from a path
 # with a space and a letter outside ASCII, and that its --prepare (with no game) answers as RecompLauncher
-# expects: exit 2 and a "wrong-input game" line, every line in UTF-8. Used by the installer-test job of
+# expects: exit 2 and a "wrong-input game" line, every line in UTF-8 (exit 5 and the reason where the launcher
+# refuses a data folder with such letters, #1040; a plain folder then shows the exit 2 answer). Used by the installer-test job of
 # .github/workflows/release.yml and by hand on a Windows VM:
 #   pwsh -File test_portable_zip.ps1 -Zip ForzaHorizon1-ReImagined-1.2.3-Windows-x64.zip `
 #        -Setup ForzaHorizon1-ReImagined-Setup-1.2.3.exe -Files ForzaHorizon1-ReImagined-windows-files-1.2.3.json
@@ -104,11 +105,15 @@ if (Test-Path -LiteralPath $exe) {
 
     # --prepare with no game, through a pipe: exit 2 and a "wrong-input game" line, read as UTF-8. The data
     # folder's name has letters outside ASCII and outside the ANSI code page, so a line in any other encoding
-    # shows as a replacement character here.
+    # shows as a replacement character here. A launcher that refuses such a data folder (#1040: where the build
+    # tools cannot read its path) answers with exit 5 and that reason instead, also in UTF-8 and naming the
+    # folder; the run in a plain folder then shows the exit 2 answer.
     $dataName = "data " + [char]0x00F1 + [char]0x0103 + [char]0x0437
     $data = Join-Path $base $dataName
+    $plain = Join-Path ([System.IO.Path]::GetTempPath()) ("fh1-zip-plain-" + [guid]::NewGuid().ToString('N').Substring(0, 6))
     $runs = @(
         @{ What = "--prepare --data"; Args = @('--prepare', "--data=$data"); Env = @{}; Data = $data; Mark = $dataName },
+        @{ What = "--prepare --data (a plain folder)"; Args = @('--prepare', "--data=$plain"); Env = @{}; Data = $plain; Mark = (Split-Path -Leaf $plain); Plain = $true },
         # as RecompLauncher runs it: the variables it sets, its arguments without a copy (keeps_copy), and the
         # data folder next to the launcher
         @{ What = "--prepare as RecompLauncher runs it"; Args = @('--prepare'); Data = (Join-Path $folder 'recompdata'); Mark = $baseName
@@ -123,9 +128,14 @@ if (Test-Path -LiteralPath $exe) {
         Write-Host "--- $($r.What): exit $($p.Code)"
         Write-Host $all
         $lines = @($p.Out -split "`r?`n" | Where-Object { $_ -ne '' })
-        Check ($p.Code -eq 2) "$($r.What) with no game exits with 2 (was $($p.Code))"
-        Check (@($lines | Where-Object { $_ -match '^wrong-input game \S' }).Count -eq 1) "$($r.What) prints one 'wrong-input game <reason>' line"
-        Check ($lines.Count -ge 2 -and $lines[-2] -match '^wrong-input game ' -and $lines[-1] -eq ($lines[-2] -replace '^wrong-input game ', '')) "$($r.What) ends with the wrong-input line, then the reason"
+        $refused = (-not $r.Plain) -and $p.Code -eq 5 -and $all.Contains('cannot be used: its path has characters that the build tools cannot read')
+        if ($refused) {
+            Check $true "$($r.What) is refused for the letters in its path (exit 5, #1040)"
+        } else {
+            Check ($p.Code -eq 2) "$($r.What) with no game exits with 2 (was $($p.Code))"
+            Check (@($lines | Where-Object { $_ -match '^wrong-input game \S' }).Count -eq 1) "$($r.What) prints one 'wrong-input game <reason>' line"
+            Check ($lines.Count -ge 2 -and $lines[-2] -match '^wrong-input game ' -and $lines[-1] -eq ($lines[-2] -replace '^wrong-input game ', '')) "$($r.What) ends with the wrong-input line, then the reason"
+        }
         Check (-not $all.Contains([char]0xFFFD)) "$($r.What) prints valid UTF-8 only"
         Check ($p.Out.Contains($r.Mark)) "$($r.What) names its data folder, letters outside ASCII included ($($r.Mark))"
         Check (-not (Test-Path -LiteralPath (Join-Path $r.Data 'prepared.json'))) "$($r.What) leaves no prepared.json"
@@ -133,6 +143,7 @@ if (Test-Path -LiteralPath $exe) {
 }
 
 Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
+if ($plain) { Remove-Item -LiteralPath $plain -Recurse -Force -ErrorAction SilentlyContinue }
 if ($failed.Count -gt 0) { Write-Host "`n$($failed.Count) check(s) failed"; exit 1 }
 Write-Host "`nall checks passed"
 exit 0
