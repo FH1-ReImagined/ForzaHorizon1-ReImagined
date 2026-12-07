@@ -143,3 +143,14 @@ class ErrorMessages(unittest.TestCase):
         document = QTextDocument()
         document.setHtml(errors.dialog_text(original))
         self.assertEqual(document.toPlainText(), original)
+
+    def test_dialog_text_links_only_the_runtime_download(self):
+        from PySide6.QtGui import QTextDocument
+        from forza_launcher import vcruntime
+        text = vcruntime.message(None, "build") + "\nOther: https://example.test/x"
+        html_text = errors.dialog_text(text)
+        self.assertIn(f'<a href="{vcruntime.REDIST_URL}">{vcruntime.REDIST_URL}</a>', html_text)
+        self.assertNotIn('href="https://example.test', html_text)
+        document = QTextDocument()
+        document.setHtml(html_text)
+        self.assertEqual(document.toPlainText(), text)
