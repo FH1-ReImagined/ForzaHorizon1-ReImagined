@@ -2,6 +2,7 @@
 // CPU driver's AI config (src/platform/ai_catchup.h).
 //   g++ -std=c++20 -I forza-recomp/src forza-recomp/tests/ai_catchup_test.cpp
 #include "platform/ai_catchup.h"
+#include "platform/drivatar_profile.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -68,6 +69,29 @@ bool Changed(uint32_t offset) {
 }  // namespace
 
 int main() {
+  using namespace forza::drivatar;
+  Profile gentle, firm;
+  const DrivingSample previous{0, 0, 0, 15, 0};
+  for (uint32_t i = 0; i < kMinSamples; ++i) {
+    Learn(gentle, previous, {1.5f, 0, .016f, 14.7f, .3f});
+    Learn(firm, previous, {1.5f, 0, .044f, 14.2f, .7f});
+  }
+  CHECK(gentle.Ready() && firm.Ready());
+  CHECK(firm.braking.mean > gentle.braking.mean);
+  CHECK(firm.cornering.mean > gentle.cornering.mean);
+  const Range authored{.9f, 1.2f};
+  const auto gentle_brake = LearnedRange(authored, gentle.braking.mean);
+  const auto firm_brake = LearnedRange(authored, firm.braking.mean);
+  CHECK(gentle_brake.min >= authored.min && firm_brake.max <= authored.max);
+  CHECK(firm_brake.min > gentle_brake.min);
+  const auto gentle_corner = LearnedRange(authored, gentle.cornering.mean);
+  const auto firm_corner = LearnedRange(authored, firm.cornering.mean);
+  CHECK(firm_corner.min > gentle_corner.min);
+  Profile unstable;
+  Learn(unstable, previous, {250, 0, .04f, 10, 1});
+  Learn(unstable, previous, {1.5f, 0, 3.1f, 10, 1});
+  CHECK(unstable.braking.samples == 0 && unstable.cornering.samples == 0);
+
   // Only the launcher's "off" turns it off; the game as shipped otherwise.
   CHECK(ac::ParseMode("game") == ac::Mode::kGame);
   CHECK(ac::ParseMode("") == ac::Mode::kGame);

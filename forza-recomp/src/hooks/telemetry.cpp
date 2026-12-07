@@ -7,6 +7,7 @@
 #include "discord_details.h"
 #include "fm4_lap_timer.h"
 #include "../platform/driving_gate.h"
+#include "../platform/drivatar_profile.h"
 #include "../platform/auto_pause.h"
 #include "../platform/camera_fov.h"
 #include "../platform/guest_addr.h"
@@ -41,7 +42,10 @@ extern "C" REX_FUNC(sub_823E40D8) {
   f.loaded = w[0x0D] != 0;
   f.rewinding = std::bit_cast<float>(std::byteswap(scale)) < 0.0f;
   f.stepped = g_substeps.load(std::memory_order_relaxed) != substeps;
-  forza::telemetry::Player().Frame(forza::telemetry::DrivingNowMs(), f);
+  const uint64_t now = forza::telemetry::DrivingNowMs();
+  forza::telemetry::Player().Frame(now, f);
+  forza::drivatar::WorldFrame(base, now, f.loaded && !f.paused && !f.rewinding,
+                              f.stepped, f.paused && !f.rewinding);
   forza::fm4_lap::WorldFrame(ctx, base, f.loaded && !f.paused, f.rewinding);  // an FM4 circuit's lap timer and guide
   forza::discord::WorldFrame(ctx, base);
 }

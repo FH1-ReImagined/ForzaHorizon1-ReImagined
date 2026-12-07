@@ -77,6 +77,14 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
   In shared Horizon World free roam, a Forza Live server can add up to two rivals with
   `--world-free-roam-rivals 2`. TU4 clients apply the same native-slot styles to those
   shared rivals automatically.
+- **Learned TU4 Drivatar prototype:** Set `drivatar_profile = "learn"` to sample
+  your braking and cornering during single-player free roam or career. Pausing
+  or closing the game saves counts and averages to `drivatar-profile.txt` in
+  your game user-data folder. Raw controls and routes are not saved. Set
+  `drivatar_profile = "drive"` on the next launch to apply a ready profile to
+  one local rival. This first version adjusts its native braking and cornering
+  ranges. It leaves passing and racing lines to the game and does not upload
+  the profile. Delete the file with the game closed to reset it.
 - **Fast Travel Anywhere (#424, Title Update 4):** the map's Y offered it for Tokens, which were
   bought on Xbox LIVE and can no longer be bought (offline the offer ends at "You must have an
   Xbox LIVE enabled profile"). `fast_travel_anywhere = true` (the default; launcher: Gameplay,
