@@ -128,7 +128,7 @@ class LegacyBranch(unittest.TestCase):
             self.assertTrue(gpu.legacy_intel_driver({"driver": packed}), hex(packed))
         for packed in ((100 << 14) | 9466, (101 << 14) | 1660, (101 << 14) | 1994, (101 << 14) | 2111,
                        (101 << 14) | 2113, (101 << 14) | 3000, (101 << 14) | 5000, (101 << 14) | 6732, (101 << 14) | 8135,
-                       (102 << 14) | 1):   # 101.3xxx up; 32.0.101.xxxx packs the same way
+                       (102 << 14) | 1, (102 << 14) | 2135, (100 << 14) | 2135):   # 101.3xxx up; 32.0.101.xxxx packs the same way
             self.assertFalse(gpu.legacy_intel_driver({"driver": packed}), hex(packed))
         self.assertFalse(gpu.legacy_intel_driver({}))
         self.assertFalse(gpu.legacy_intel_driver({"driver": 0}))
