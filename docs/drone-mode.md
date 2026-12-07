@@ -28,12 +28,18 @@ while it is open.
 
 ## The drone HUD
 
-A small host-drawn overlay shows **DRONE**, the height above the start, the
-distance from it and the speed. Y (pad) or H (keyboard) hides and shows it; it
-starts shown each time the drone detaches. It is an ImGui overlay, so it is on
-screen but not in the game's own output (the in-engine screenshots). The game's
-driving HUD (speedometer, minimap, prompts) is still drawn behind it; hiding
-that needs the renderer's pass switch (an SDK change) and is a later step.
+The drone's readout (height above the start, distance from it and speed) uses
+FH1's own notification control (`CHudCombinedNotificationControl`, the
+head-to-head/achievement notice), refreshed at 10 Hz. Y (pad) or H (keyboard)
+hides and shows it; it starts shown each time the drone detaches. Because it is
+the game's UI, it is part of the frame and appears in the in-engine captures.
+
+The game's driving HUD (speedometer, minimap, prompts) is still drawn behind it.
+The renderer's pass deletion switch is now a runtime cvar, `fh1_skip_pass`
+(ReIGlue), instead of only `FORZA_TEST_SKIP_PASS`: `fh1_skip_pass = "post"`
+skips the post-processing and HUD draws. The switch also deletes the drone's
+own notice, so a clean world and a drone HUD need a narrower spec, one that
+skips the game's HUD segments but not the last one the notice draws in.
 
 ## Limits
 

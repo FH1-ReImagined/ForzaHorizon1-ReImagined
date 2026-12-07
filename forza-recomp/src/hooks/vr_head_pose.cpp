@@ -83,7 +83,6 @@ REXCVAR_DECLARE(bool, forza_minimap_camera);
 #include "../platform/creator_replay_camera.h"
 #include "../platform/drone_camera.h"
 #include "../platform/driving_gate.h"
-#include "../platform/native_pause_scene.h"
 #ifndef _WIN32
 #include <fcntl.h>
 #include <sys/syscall.h>
@@ -388,7 +387,7 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
     if (owner != director) active = false;
     owner = director;
     // The pause menu owns the pad and the keys while it is open.
-    const bool down = !forza::native_pause_scene::Open() && key(int(rex::ui::VirtualKey::kF8));
+    const bool down = forza::telemetry::InGameplay() && key(int(rex::ui::VirtualKey::kF8));
     const bool replay_key = key(int(rex::ui::VirtualKey::kF6));
     const bool pause_key = key(int(rex::ui::VirtualKey::kF7));
     const double seek = 5 * std::min(elapsed, 0.5) *
@@ -481,7 +480,7 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
     // The drone HUD is FH1's own UI (the native social HUD), so it is part of the frame,
     // unlike a host overlay. It is refreshed at 10 Hz and cleared when hidden or exited.
     const bool hud_wanted = active && !replay.active && forza::drone::HudShown() &&
-                            !forza::native_pause_scene::Open();
+                            forza::telemetry::InGameplay();
     static thread_local bool hud_published = false;
     static thread_local double hud_elapsed = 0;
     hud_elapsed += elapsed;

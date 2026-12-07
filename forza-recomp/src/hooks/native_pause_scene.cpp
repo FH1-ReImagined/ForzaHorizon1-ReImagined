@@ -1941,7 +1941,6 @@ void PollInput(Native& ui, double elapsed) {
 } // namespace
 
 bool Owns(uint32_t screen) { return screen && state.screen == screen && state.ready; }
-bool Open() { return state.visible; }
 bool Input(PPCContext& ctx, uint8_t* base) {
   if (state.screen != ctx.r3.u32) return false;
   if (state.ready) return true;
@@ -2506,7 +2505,6 @@ extern "C" REX_FUNC(sub_827540F8) {
 #else
 namespace forza::native_pause_scene {
 bool Owns(uint32_t) { return false; }
-bool Open() { return false; }
 bool Input(PPCContext&, uint8_t*) { return false; }
 bool Page(PPCContext&, uint8_t*, uint32_t, bool) { return false; }
 void Destroy(PPCContext&, uint8_t*, uint32_t) {}

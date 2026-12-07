@@ -80,22 +80,20 @@ void ReadTestSwitches();
 
 void ReadSwitch() {
   const std::string csv = rex::cvar::GetFlagByName("fh1_pass_cost_csv");
+  const std::string skip_cvar = rex::cvar::GetFlagByName("fh1_skip_pass");
+  const char* skip_env = std::getenv("FORZA_TEST_SKIP_PASS");
+  const bool skip = !skip_cvar.empty() || (skip_env && *skip_env);
 #if FORZA_TU4
   ReadTestSwitches();
-  if (csv.empty()) {
-    if (const char* skip = std::getenv("FORZA_TEST_SKIP_PASS"); skip && *skip)
-      REXLOG_WARN(
-          "FORZA_TEST_SKIP_PASS: needs the pass ledger (fh1_pass_cost_csv), whose marks name "
-          "the passes; nothing is skipped");
+  if (csv.empty() && !skip)
     return;
-  }
   t_render_thread = true;
   native_device::g_hooks.fetch_or(native_device::kHookLedger, std::memory_order_relaxed);
   REXLOG_INFO(
-      "pass ledger: on (the render thread marks its passes for the GPU plugin's "
-      "fh1_pass_cost_csv)");
+      "pass ledger: on (the render thread marks its passes for the GPU plugin's {})",
+      csv.empty() ? "fh1_skip_pass" : "fh1_pass_cost_csv");
 #else
-  if (!csv.empty())
+  if (!csv.empty() || skip)
     REXLOG_INFO("pass ledger: needs the Title Update 4 build (its D3D flush points); off");
 #endif
 }
@@ -427,12 +425,17 @@ void ReadTestSwitches() {
           groups);
     }
   }
-  if (const char* skip = std::getenv("FORZA_TEST_SKIP_PASS"); skip && *skip) {
+  // The deletion switch may be the runtime cvar (fh1_skip_pass), not only the env var.
+  std::string skip;
+  if (const char* env = std::getenv("FORZA_TEST_SKIP_PASS"); env && *env) skip = env;
+  const std::string from_cvar = rex::cvar::GetFlagByName("fh1_skip_pass");
+  if (!from_cvar.empty()) skip = from_cvar;
+  if (!skip.empty()) {
     Render& r = R();
     r.pass_ids = true;
     r.labeler.SetPrediction(true);
     REXLOG_INFO(
-        "FORZA_TEST_SKIP_PASS={}: the pass ledger's class marks carry each draw's pass id (the "
+        "fh1_skip_pass={}: the pass ledger's class marks carry each draw's pass id (the "
         "GPU plugin skips them)",
         skip);
   }

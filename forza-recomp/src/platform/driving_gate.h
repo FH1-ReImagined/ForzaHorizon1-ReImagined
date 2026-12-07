@@ -132,6 +132,11 @@ class PlayerGate {
   uint64_t last_frame_ms_ = 0;
 };
 inline PlayerGate& Player() { static PlayerGate gate; return gate; }
+// Gameplay, not the pause, a menu, loading or a rewind: the drone flies and the car parks there.
+inline bool InGameplay() {
+  const Drive d = Player().State();
+  return d == Drive::kDriving || d == Drive::kStopped;
+}
 
 // The DualSense and Xbox trigger effects' gate with the physics bridge (#692). PlayerGate alone
 // misses the pause menu online: an online world does not pause (no pause flag, the car's physics
