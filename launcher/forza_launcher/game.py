@@ -1099,8 +1099,11 @@ class Session:
                 # when starting the server fails; otherwise Windows keeps server.log locked.
                 # Its name for signed requests, and, as only this PC uses it, an XUID bound there
                 # by a game before them goes to this game's public key (#515).
+                # PYTHONIOENCODING: from a source checkout this is a plain Python, whose server.log lines would be
+                # in the PC's code page and stop it on a data folder with letters outside it (#1040); the frozen
+                # --live-server sets UTF-8 itself.
                 server_env = {**cleanenv.clean_environment(), "FORZA_REBIND_LEGACY": "1",
-                              "FORZA_SERVER_NAMES": LOCAL_SERVER.split(":")[0]}
+                              "FORZA_SERVER_NAMES": LOCAL_SERVER.split(":")[0], "PYTHONIOENCODING": "utf-8"}
                 with open(data_dir / "server.log", "ab") as server_log:
                     self.server = subprocess.Popen(plan.server_argv, stdout=server_log,
                                                    stderr=subprocess.STDOUT, creationflags=flags,
