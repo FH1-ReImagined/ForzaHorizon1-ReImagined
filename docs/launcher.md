@@ -258,8 +258,8 @@ window says so and closes at start, before it copies the player's saves or write
 ends with 5, below); the message says how to use a folder without them. Play shows its refusal before it asks
 about saves (Play in VR shows its first-time checklist before it). A player whose game already ran from such a data folder may find its saves in a folder with a garbled
 version of that name beside it (the game read the name in the wrong code page). The test also looks at the folder's real path,
-so a junction or a short 8.3 name of such a folder is refused too, and so is a folder reached through a
-plain one (a subst drive, a junction or a mapped drive); the message then names both folders, as
+so a short 8.3 name of such a folder, or a folder reached through a plain one (a subst drive, a junction or
+a mapped drive), is refused too; the message then names both folders, as
 `<folder> (that is <its real path>)`. The system code page is read from the registry
 (`HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage`, `ACP`); when it cannot be read the folder is refused. Linux
 and macOS never refuse. In the build log, a program's line that is not UTF-8 is read in the PC's code page, and the
