@@ -11,6 +11,13 @@ namespace forza::social_presence {
 inline bool InteractiveSession(uint32_t flags, uint64_t id) {
   return id && (flags & (0x2u | 0x20u));
 }
+// An explicit invite may target a private peer lobby which doesn't publish joinable
+// presence. Its session still controls invites, available seats and joining mid-round.
+inline bool CanInvite(uint32_t flags, uint64_t id, bool started, uint32_t max_public,
+                      uint32_t max_private, uint32_t filled_public, uint32_t filled_private) {
+  return InteractiveSession(flags, id) && !(flags & 0x100u) &&
+         !(started && (flags & 0x400u)) && (filled_public < max_public || filled_private < max_private);
+}
 inline uint32_t JoinState(uint32_t flags) {
   // Advertising requires the stock USES_PRESENCE bit. A peer-network session
   // alone (including Find Game's 0x2D) is not an invitation to join.

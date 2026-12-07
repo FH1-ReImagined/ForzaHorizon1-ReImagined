@@ -359,6 +359,54 @@ class LauncherUITests(unittest.TestCase):
         page._finished(False, "Cancelled.")
         self.assertFalse(page.build_details.toggle.isChecked())
 
+    def _fail_build(self, message, state):
+        page = self.window.setup
+        page.task = Mock(blocked=False, busy=False)
+        page.task.isRunning.return_value = False
+        page._bar, page._cancel_btn, page._msg = page.bar3, page.cancel3, page.status3
+        with patch("forza_launcher.builder.build_status", return_value=(state, "detail")), \
+                patch.object(QMessageBox, "warning") as warning:
+            page._finished(False, message)
+        return page, warning
+
+    def test_build_error_names_the_button_as_it_reads(self):
+        for state, button in (("none", "Build"), ("partial", "Resume build"), ("stale", "Rebuild"),
+                              ("built", "Rebuild")):
+            with self.subTest(state=state):
+                page, warning = self._fail_build("Build failed", state)
+                self.assertEqual(page.go3.text(), button)
+                for text in (page.status3.text(), warning.call_args.args[2]):
+                    self.assertIn(f"use {button} to retry.", text)
+                    if button != "Resume build":
+                        self.assertNotIn("Resume build", text)
+
+    def test_runtime_missing_error_offers_the_download(self):
+        from forza_launcher import vcruntime
+        text = vcruntime.message(None, "build")
+        page, warning = self._fail_build(text, "none")
+        self.assertFalse(page.runtime_link.isHidden())
+        self.assertIn(vcruntime.REDIST_URL, page.status3.text())       # still there to copy
+        self.assertIn(f'<a href="{vcruntime.REDIST_URL}">{vcruntime.REDIST_URL}</a>', warning.call_args.args[2])
+        with patch("forza_launcher.browser.open_url") as opened:
+            page.runtime_link.click()
+        self.assertEqual(opened.call_args.args[0].toString(), vcruntime.REDIST_URL)
+        # another failure has no such button
+        page, _ = self._fail_build("Build failed", "none")
+        self.assertTrue(page.runtime_link.isHidden())
+
+    def test_retry_build_hides_the_runtime_download(self):
+        # The player installs the runtime and builds again: the button must not stay
+        # under the progress line for the whole build (nothing refreshes the page then).
+        from forza_launcher import vcruntime
+        page, _ = self._fail_build(vcruntime.message(None, "build"), "none")
+        self.assertFalse(page.runtime_link.isHidden())
+        task = Mock()
+        task.isRunning.return_value = False
+        page._start(task, page.bar3, page.cancel3, page.status3)
+        self.assertTrue(page.runtime_link.isHidden())
+        page.task = None
+        self.window.set_busy(False)
+
     def test_graphics_dependency_reasons_follow_selected_upscaler(self):
         from forza_launcher.paths import IS_WINDOWS
         page = self.window.settings

@@ -1,21 +1,103 @@
 #include "../src/platform/fh1_menu_components.h"
+#include "../src/platform/native_pause_layout.h"
+#include "../src/platform/native_pause_art.h"
+#include "../src/platform/native_pause_backdrop.h"
 #include <cstdlib>
 #include <iostream>
 using namespace forza::fh1_menu_components;
 void Check(bool condition,const char* message){if(!condition){std::cerr<<message<<'\n';std::exit(1);}}
+void BackdropLifetime(){
+  using namespace forza::native_pause_backdrop;
+  static_assert(kLayerOffset<0);
+  for(uint32_t original:{0u,1u,2u,3u}){
+    SceneBlurRequest request;
+    uint32_t owner=original;
+    const auto set=[&](bool visible){request.SetVisible(visible,[&]{return owner;},[&](uint32_t effect){owner=effect;});};
+    set(false);Check(owner==original,"Inactive pause must leave native effects untouched");
+    set(true);set(true);Check(owner==1,"The private pause owner must request the stock Stats effect");
+    set(false);Check(owner==original&&!request.previous,"A child must get the original native effect back");
+    set(true);set(false);set(false);Check(owner==original,"Closing after a child must retain the owner's original effect");
+  }
+
+  Backdrop backdrop{.veil={1,11},.vignette={2,22}};
+  std::array<bool,3> drawn{};
+  auto show=[&](uint32_t node,bool on){drawn.at(node)=on;};
+  const auto paint=[&](uint32_t width,uint32_t height){
+    std::vector<Surface> surfaces;
+    backdrop.Paint(width,height,[&](Surface s,Rect bounds,uint32_t,float,float opacity){
+      Check(drawn.at(s.node),"Hidden native backdrop mesh was painted");
+      const float scale=std::min(width/1280.f,height/720.f);
+      Check(bounds.w>=width/scale&&bounds.h>=height/scale,"Backdrop leaves an exposed edge");
+      Check(opacity>0&&opacity<100,"Pause effect should preserve a visible world");
+      surfaces.push_back(s);
+    });
+    return surfaces;
+  };
+  Check(paint(1280,720).empty(),"Loading an unopened pause must not shade gameplay");
+  backdrop.SetVisible(true,show);
+  const auto surfaces=paint(2560,1080);
+  Check(surfaces.size()==2&&surfaces[0].node==1&&surfaces[1].node==2,"Pause must show the veil and its edge vignette");
+  backdrop.SetVisible(false,show);
+  Check(!drawn[1]&&!drawn[2]&&paint(1280,720).empty(),"A child must immediately own its own backdrop");
+  backdrop.SetVisible(true,show);
+  Check(paint(1280,800).size()==2,"Returning from a child must restore the native pause grade");
+  backdrop.Release(show);
+  backdrop.SetVisible(true,show);
+  Check(!drawn[1]&&!drawn[2]&&paint(1280,720).empty(),"A released pause must never repaint stale meshes");
+}
 int main(){
+  BackdropLifetime();
   {
-    const std::array<float,16> identity{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
-    const float width=500,height=216,shear=kMenuShear*height/width;
-    const auto uv=UprightShearUV(identity,shear);
-    for(float u:{0.f,.25f,.5f,1.f})for(float v:{0.f,.5f,1.f}){
-      const auto screen_x=width*u+kMenuShear*height*(v-.5f);
-      const auto sample_u=uv[0]*u+uv[4]*v+uv[12];
-      Check(std::fabs(screen_x-width*sample_u)<.0001f,"Map texture must cancel the quad shear at every height");
-      Check(uv[1]*u+uv[5]*v+uv[13]==v,"Map vertical sampling must stay upright");
+    namespace layout = forza::native_pause_layout;
+    TabBar tabs;
+    tabs.SetTabs({{"home","HOME"},{"festival","FESTIVAL"},{"cars","CARS"},
+                  {"progress","PROGRESS"},{"social","SOCIAL"},{"settings","SETTINGS"}});
+    for (const auto& tab : tabs.tabs()) {
+      Check(tabs.Select(tab.id),"All six destinations must be selectable");
+      const auto cells=tabs.Layout(layout::kTabBar,layout::kTabCapacity);
+      Check(cells.size()==6 && !tabs.MoreBefore() && !tabs.MoreAfter(),"All six tabs fit without scrolling");
+      Check(cells.back().bounds.x+cells.back().bounds.w<=1216,"Tabs must remain in the safe area");
     }
-    const auto tab=MenuQuad({64,112,192,42});
-    Check(std::fabs(tab.w-kMenuScaleX*192)<.0001f,"Tab geometry must use the shared composition width");
+    for (size_t count : {4u,5u,6u}) {
+      TabBar bar;
+      const auto& all=tabs.tabs();
+      bar.SetTabs({all.begin(),all.begin()+count});
+      const auto r=layout::TabWindow(count);
+      const auto cells=bar.Layout(r,layout::kTabCapacity,layout::kTabSpacing);
+      Check(cells.size()==count && cells.front().bounds.x==r.x &&
+            std::abs(cells.back().bounds.x+cells.back().bounds.w-r.x-r.w)<.01,
+            "DLC combinations must align the tab strip with both edges of the cards");
+      for(size_t i=1;i<count;++i)
+        Check(std::abs(cells[i].bounds.x-cells[i-1].bounds.x-cells[i-1].bounds.w-layout::kTabSpacing.gap)<.01,
+              "Tab labels must have consistent gutters");
+    }
+    auto pages=tabs.tabs();
+    pages.push_back({"activity","ACTIVITY"});
+    pages.push_back({"festival2","FESTIVAL 2"});
+    tabs.SetTabs(pages);
+    const auto window=layout::TabWindow(pages.size());
+    const auto left=layout::BumperBounds(false), right=layout::BumperBounds(true);
+    Check(window.y >= layout::kPlayerBarBottom + layout::kPlayerBarGap &&
+          left.y >= window.y && right.y >= window.y && window.y + window.h < 166,
+          "Tabs and bumpers must clear the player bar and the first row of cards");
+    Check(left.width==left.height&&right.width==right.height,
+          "The square FH1 controller artwork must retain its aspect ratio");
+    Check(left.y+left.height/2==window.y+window.h/2 &&
+          right.y+right.height/2==window.y+window.h/2,
+          "Bumpers must be vertically centered on the tab strip");
+    Check(layout::Valid(left)&&layout::Valid(right)&&left.x+left.width<window.x&&
+          right.x>window.x+window.w,"Bumper badges must have their own space outside the tabs");
+    for (size_t index : {size_t{0},size_t{6},size_t{7}}) {
+      tabs.Select(pages[index].id);
+      const auto cells=tabs.Layout(window,layout::kTabCapacity);
+      Check(cells.size()==6 && tabs.MoreBefore()==(index!=0) && tabs.MoreAfter()==(index!=7),
+            "An overflow badge must only point toward hidden tabs");
+    }
+    pages.resize(6);
+    tabs.SetTabs(pages);
+    tabs.Layout(layout::TabWindow(pages.size()),layout::kTabCapacity);
+    Check(!tabs.MoreBefore()&&!tabs.MoreAfter()&&layout::TabWindow(6).w==window.w,
+          "Bumper gutters remain reserved with six tabs");
   }
   const auto grid=SliderGridStart(188.55,0,.1);
   Check(std::fabs(grid-188.6)<1e-8,"Choice grid must align to display precision, not raw minimum");
@@ -63,19 +145,197 @@ int main(){
     [&](Rect make,Rect model,float){Check(make.x+make.w<=model.x&&model.x+model.w<badge.x,"Car class must not overlap manufacturer/model");});
   Check(badge.x+badge.w<=header.bounds.x+header.bounds.w&&badge.y+badge.h<=header.bounds.y+header.bounds.h,"Class badge must remain inside header");
   TabBar animated;animated.SetTabs({{"home","HOME"},{"cars","CARS"},{"settings","SETTINGS"}});
-  float active_x=0;
-  const auto paint=[&]{animated.Paint({64,112,580,42},3,
-    [&](size_t,Rect r,uint32_t color){if(color==0xff007a)active_x=r.x;},
-    [](size_t,unsigned,Rect,float,const std::string&,uint32_t){});};
-  paint();const auto first_x=active_x;
-  animated.Select("cars");Check(animated.selected_id()=="cars","Animation must not delay logical selection");
-  paint();Check(active_x==first_x,"A transition must begin at the prior visual location");
-  animated.Advance(.075);paint();const auto halfway=active_x;
-  Check(halfway>first_x&&halfway<animated.Layout({64,112,580,42},3)[1].bounds.x,"Selection motion must interpolate");
-  animated.Select("home");paint();Check(active_x==halfway,"Interrupted motion must continue from its displayed position");
-  animated.Advance(10);paint();Check(active_x==first_x,"Dropped frames must settle without queued animations");
-  animated.SelectNeighbor(-1);paint();
-  Check(animated.selected_id()=="settings"&&active_x==animated.Layout({64,112,580,42},3)[2].bounds.x,"Wrap must snap instead of sliding across unrelated tabs");
+  const Rect strip{64,112,580,42};
+  Rect active;
+  auto paint=[&]{animated.Paint(strip,3,
+    [&](size_t,Rect r,uint32_t color){if(color==pause_colors::tabs.selected)active=r;},
+    [&](size_t slot,unsigned,Rect,float,const std::string&,uint32_t color){
+      if(slot==animated.selected_index())Check(color==pause_colors::paper_white,"Selected ink tab needs white lettering");
+    },20,pause_colors::tabs);};
+  paint();const auto home=active;
+  animated.Select("cars");paint();
+  const auto cars=animated.Layout(strip,3)[1].bounds;
+  Check(active.x>cars.x&&active.x<=cars.x+6&&active.x+active.w==cars.x+cars.w,
+        "Focus must appear immediately within the destination tab");
+  const auto initial=active.x;animated.Advance(.05);paint();
+  Check(active.x<initial&&active.x>cars.x,"The selected tab edge must settle in place");
+  animated.Select("home");paint();
+  Check(active.x==home.x&&active.w<home.w,"A reversal must stay inside its new tab");
+  animated.Advance(10);paint();
+  Check(active.x==home.x&&active.w==home.w,"Dropped frames must settle without queued animations");
+  animated.SelectNeighbor(-1);paint();const auto last=animated.Layout(strip,3)[2].bounds;
+  Check(active.x==last.x&&active.w==last.w,"Wrap must snap without a transition");
+  for(const auto panel:{forza::menu::Rect{64,166,280,282},{936,166,280,133},
+                         {640,464,576,106},{640,166,280,194},{64,166,560,282},{64,166,374,194}}){
+    const auto inside=[&](forza::menu::Rect r){
+      return r.width>0&&r.height>0&&r.x>=panel.x&&r.y>=panel.y
+          &&r.x+r.width<=panel.x+panel.width+.001&&r.y+r.height<=panel.y+panel.height+.001;
+    };
+    const auto overlaps=[](forza::menu::Rect a,forza::menu::Rect b){
+      return a.x<b.x+b.width&&b.x<a.x+a.width&&a.y<b.y+b.height&&b.y<a.y+a.height;
+    };
+    namespace layout=forza::native_pause_layout;
+    const auto face=layout::FocusInterior(panel);
+    Check(inside(face)&&face.x==panel.x+layout::kFocusBorder&&face.y==panel.y+layout::kFocusBorder&&
+          face.x+face.width==panel.x+panel.width-layout::kFocusBorder&&
+          face.y+face.height==panel.y+panel.height-layout::kFocusBorder,
+          "All four sides of the focus frame must stay inside the tile");
+    for(bool photo:{false,true})for(double aspect:{1.,16./9}){
+      auto content=layout::Action(panel,aspect,photo,"Festival progress");
+      Check(content.caption.y==content.title.y+content.title.height,"Subtitle must follow the last title line");
+      Check(inside(content.title)&&inside(content.caption)&&inside(content.artwork),"Tile content must stay inside its donor");
+      Check(!overlaps(content.artwork,content.title)&&!overlaps(content.artwork,content.caption)&&
+            !overlaps(content.title,content.caption),"Art and labels must have separate areas");
+      const double target=content.artwork.width/content.artwork.height;
+      if(photo){
+        using namespace forza::native_pause_layout;
+        const UV atlas{.25f,.21875f,.5f,.5625f};
+        const auto crop=Cover(atlas,aspect,content.artwork);
+        Check(crop.u>=atlas.u&&crop.v>=atlas.v&&crop.du<=atlas.du&&crop.dv<=atlas.dv,"Cover must stay inside the source photo");
+        Check(std::fabs((crop.u+crop.du/2)-(atlas.u+atlas.du/2))<.00001&&
+              std::fabs((crop.v+crop.dv/2)-(atlas.v+atlas.dv/2))<.00001,"Crop must keep the center of the source picture");
+        Check(std::fabs(aspect*(crop.du/atlas.du)/(crop.dv/atlas.dv)-target)<.0001,"Visible image must retain its proportions");
+        Check(panel.height<=140?content.artwork.height==panel.height-14:content.artwork.width==panel.width-14,
+              "Photos must fill their card column or banner");
+      }else Check(std::fabs(target-aspect)<.0001,"Icons must retain their full original silhouette");
+    }
+    const auto plain=layout::Action(panel,0,false,"Map");
+    Check(plain.artwork.width==0&&plain.title.width==panel.width-36,"Cards without art must reclaim the text width");
+  }
+  namespace layout=forza::native_pause_layout;
+  const forza::menu::Rect compact{640,166,280,133};
+  const auto single=layout::Action(compact,1.6,true,"Video");
+  const auto wrapped=layout::Action(compact,1.6,true,"My Profile");
+  Check(single.title.height==layout::kTitleLineHeight && wrapped.title.height==layout::kTwoLineTitleHeight &&
+        wrapped.caption.y-single.caption.y==wrapped.title.height-single.title.height,
+        "Only a wrapped heading should reserve a second line before the subtitle");
+  namespace art=forza::native_pause_art;
+  const auto* oakley = art::SponsorLogo("OAKLEY");
+  Check(oakley && std::string_view(oakley->path) == R"(UI4\Native_Menu\sponsor_oakley.tga)" &&
+        !oakley->photo, "Featured sponsor uses the complete retail logo");
+  for (const double height : {164., 194., 404.}) {
+    const auto photo = layout::CareerCard({552,166,664,height}).artwork;
+    const auto decal = layout::Fit(photo, oakley->aspect);
+    Check(decal.x >= photo.x && decal.y >= photo.y &&
+          decal.x + decal.width <= photo.x + photo.width &&
+          decal.y + decal.height <= photo.y + photo.height &&
+          decal.width == decal.height * oakley->aspect,
+          "Sponsor mark must fit the artwork region and preserve the logo proportions");
+  }
+  Check(art::SponsorLogo("G-SHOCK") == art::SponsorLogo("G Shock") &&
+        art::SponsorLogo("G-SHOCK") && !art::SponsorLogo("Unknown sponsor") &&
+        !art::SponsorLogo(""), "Recognize branded spelling and fall back for missing sponsors");
+  for (const double width : {280.,576.}) for (const double height : {283.,310.,398.}) {
+    const forza::menu::Rect panel{640,166,width,height};
+    const auto face=layout::ExpansionCard(panel);
+    const auto tally=layout::ExpansionTally(panel), track=layout::ExpansionTrack(panel);
+    Check(face.artwork.y+face.artwork.height < face.title.y &&
+          face.title.y+face.title.height <= face.caption.y &&
+          face.caption.y+face.caption.height < tally.y && tally.y+tally.height < panel.y+height &&
+          track.width>0 && track.x+track.width < tally.x,
+          "Expansion photo, current activity, completion meter and count must each have room");
+  }
+  for(double height:{310.,398.})for(double width:{280.,576.}){
+    for(const auto id:{"thousand_club","festival_progress","horizon_rally","driver_stats"}){
+      const auto* image=art::Find(id);
+      Check(image,"Home featured ticket missing its original game artwork");
+      const forza::menu::Tile tile{id,id,{640,166,width,height},id};
+      const auto r=layout::Home(tile,image->aspect,image->photo);
+      const auto map=layout::HomeMedia({64,166,560,height});
+      Check(r.artwork.x-tile.bounds.x==layout::kMediaInset &&
+            tile.bounds.x+tile.bounds.width-r.artwork.x-r.artwork.width==layout::kMediaInset &&
+            r.artwork.y==map.y && r.artwork.height==map.height,
+            "The map and activity photos must have equal borders and share both horizontal edges");
+      Check(r.artwork.height>=185&&r.artwork.y+r.artwork.height<=r.title.y,
+            "Feature art must have a large dedicated region above the label");
+      Check(r.caption.y>=r.title.y+r.title.height,"The caption must clear its heading");
+      const auto inner=layout::FocusInterior(tile.bounds);
+      Check(r.artwork.x>inner.x&&r.artwork.y>inner.y&&
+            r.artwork.x+r.artwork.width<inner.x+inner.width,
+            "The focus frame must leave a dark inset around the photo");
+      if(tile.id=="thousand_club"){
+        Check(image->photo&&!art::kClubMedal.photo,"The photograph leads the Club card");
+        const auto stamp=layout::ClubStamp(r.artwork);
+        Check(stamp.width>20&&stamp.width<=46&&stamp.width==stamp.height&&
+              stamp.x>r.artwork.x+r.artwork.width/2&&stamp.y>r.artwork.y+r.artwork.height/2&&
+              stamp.x+stamp.width<r.artwork.x+r.artwork.width&&stamp.y+stamp.height<r.title.y,
+              "Club medal must fit inside the photo's lower corner and clear its caption");
+      }
+      const auto progress=layout::Progress(r.caption);
+      Check(progress.track.width>0&&progress.value.x+progress.value.width<progress.track.x&&
+            progress.track.x+progress.track.width<=r.caption.x+r.caption.width,
+            "Progress must fit the narrow ticket and the expanded ticket");
+    }
+    const forza::menu::Tile map{"world_map","WORLD MAP",{64,166,560,height},"world_map"};
+    const auto r=layout::Home(map,0,false);const auto preview=layout::HomeMedia(map.bounds);
+    Check(r.caption.height>=16 && r.caption.y>r.title.y && r.caption.y+r.caption.height<=map.bounds.y+height,
+          "The current region must fit below the map title");
+    Check(preview.y<map.bounds.y+10&&preview.height==height-90&&preview.y+preview.height<=r.title.y,
+          "The upright live map must fill its feature area and stay above the label");
+  }
+  for (const auto& tile : std::array{
+           forza::menu::Tile{"friends","Friends",{64,166,468,292},"friends"},
+           forza::menu::Tile{"create_game","Create Game",{548,306,668,126},"create_game"},
+           forza::menu::Tile{"friend_requests","Requests",{64,474,226,96},"friend_requests"}}) {
+    const auto* image = art::Find(tile.id);
+    Check(image != nullptr, "Social actions need their own art");
+    const auto card = layout::Social(tile,image->aspect);
+    Check(layout::Valid(card.artwork) && layout::Valid(card.title) && layout::Valid(card.caption),
+          "Social card content must stay on the canvas");
+    if (tile.id == "friends") {
+      for (bool two_lines : {false, true}) {
+        const auto centered = layout::Social(tile, image->aspect, two_lines);
+        const auto text_bottom = centered.caption.y + centered.caption.height;
+        const auto strip_top = centered.artwork.y + centered.artwork.height;
+        const auto strip_bottom = tile.bounds.y + tile.bounds.height - layout::kMediaInset;
+        Check(centered.title.y >= strip_top && text_bottom <= strip_bottom &&
+              std::abs((centered.title.y + text_bottom) - (strip_top + strip_bottom)) < .01,
+              "Friends title and status must center in the strip below the photo");
+      }
+    } else {
+      Check(card.artwork.y + card.artwork.height <= card.title.y ||
+            card.artwork.x + card.artwork.width <= card.title.x,
+            "Social photographs and utility symbols must clear their labels");
+    }
+    Check(card.caption.y + card.caption.height <= tile.bounds.y + tile.bounds.height,
+          "Social counts must remain inside the selected tile");
+  }
+  const auto settings = layout::SettingsRow({64,166,568,124}, 16. / 9);
+  for (const auto id : {"difficulty", "graphics", "controls", "video", "hud", "audio"}) {
+    const auto* image = art::Find(id);
+    Check(image && image->aspect > 1.5 && image->u == 0 && image->v == 0 &&
+          image->du == 1 && image->dv == 1, "Each Settings row needs its complete source image");
+    const auto row = layout::SettingsRow({64,166,568,124},image->aspect);
+    Check(row.artwork.height == 124 - 2*layout::kMediaInset &&
+          row.artwork.width == settings.artwork.width &&
+          row.artwork.width / row.artwork.height > image->aspect &&
+          std::abs(row.artwork.y - (166 + layout::kMediaInset)) < 1e-4 &&
+          row.artwork.x >= 64 + layout::kMediaInset - 1e-4 &&
+          row.artwork.x + row.artwork.width < row.title.x &&
+          row.title.x == settings.title.x && row.caption.x == row.title.x &&
+          row.caption.y >= row.title.y + row.title.height,
+          "Settings photos must fill a common cropped column and align both captions");
+  }
+  for (double width : {568., 1152.}) {
+    const forza::menu::Rect panel{64,166,width,404};
+    const auto card = layout::CareerCard(panel);
+    Check(card.artwork.width == width - 2*layout::kMediaInset &&
+          card.artwork.y + card.artwork.height <= card.title.y &&
+          card.title.y + card.title.height <= card.caption.y &&
+          card.caption.y + card.caption.height < panel.y + panel.height - 15,
+          "Progress photos, titles, two preview lines and meters must fit together");
+  }
+  for(double width:{560.,576.,1152.})for(const auto id:{"photo_mode","message_center"}){
+    const auto* image=art::Find(id);
+    Check(image&&!image->photo,"Compact actions need the game's stock pictograms");
+    const forza::menu::Tile tile{id,id,{64,492,width,72},id};
+    const auto r=layout::Home(tile,image->aspect,image->photo);
+    const auto face=layout::FocusInterior(tile.bounds);
+    Check(face.x<r.artwork.x&&r.title.x+r.title.width<face.x+face.width,
+          "The full-row focus outline must surround both the pictogram and title");
+    Check(r.artwork.height>20&&r.artwork.x+r.artwork.width<r.title.x&&r.caption.height==0&&r.title.height>=36,
+          "Utility row must retain one legible action line at both widths");
+  }
   for(auto size:{std::pair{1280u,720u},std::pair{1280u,800u},std::pair{2560u,1080u}}){
     const auto r=BackdropBounds(size.first,size.second);
     const auto scale=std::min(float(size.first)/1280,float(size.second)/720);
