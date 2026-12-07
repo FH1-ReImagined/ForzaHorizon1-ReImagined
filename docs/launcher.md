@@ -282,7 +282,8 @@ Windows always names it). Setup and Settings show P and say what set it, without
 folder** button, and the start-up offer to leave `Documents\forza` is not made. A Linux copy whose P
 is inside its own folder (`portable.txt`, `recompdata`) is not updated in place, which would replace
 that folder: **Download update** saves the new archive in the Downloads folder and names the folder to
-unpack it over (`recompdata` stays). The Setup page's DLC card warns that the copies kept in P go with it: keep your
+unpack it over (`recompdata` stays). On Windows such a copy (the portable zip) gets **Open Releases**
+instead of Setup, with the same folder named: download the new zip and unpack it over the folder. The Setup page's DLC card warns that the copies kept in P go with it: keep your
 own game copy and DLC files.
 
 **The first start with P** copies, once, what the player already has in the usual folders, so their
@@ -503,8 +504,10 @@ copies of the launcher on the PC use the same one (the Flatpak has its own), and
   files.
 
 **A zip you unpack yourself** (without RecompLauncher) works the same way: `portable.txt` puts everything in
-`recompdata` next to `forza-launcher.exe`. To update it, unpack the new zip over the folder; `recompdata` stays. To
-move it, move the whole folder.
+`recompdata` next to `forza-launcher.exe`. When a new release is out, the About page's update button reads
+**Open Releases** instead of **Download update**: it opens the release page, and the card names the folder to
+unpack the new zip over (`recompdata` stays). The launcher never runs Setup over this folder, which holds your
+data. To move the copy, move the whole folder.
 
 **An installed copy** (Setup) is not changed by any of this: no `portable.txt`, no `recompdata`, the same folders
 and updates as before. If you also play an installed copy, the two keep separate saves after the first copy.
@@ -862,6 +865,8 @@ Installation behavior:
 
 * **Windows:** after downloading, choose **Open installer**, close the launcher and follow
   the installer. Packaged launchers pass their current install directory, including custom locations.
+  A copy that keeps its data in its own folder (the portable zip) never runs Setup: its button is
+  **Open Releases**, and the new zip is unpacked over the folder by hand.
   The installer is saved as `%APPDATA%\ForzaReImagined\updates\<tag>\ForzaHorizon1-ReImagined-Setup-<version>.exe`.
   The updated launcher deletes it when it opens (and again when it closes, in case Setup was still
   open), together with any older Setup it downloaded there, and removes the emptied `<tag>` folder.
@@ -1538,8 +1543,9 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   the Installer step) is the folder Setup installs, the same bytes (the signed launcher on a signed run, and
   `windows-build-manifest.json`), inside one top folder `ForzaHorizon1-ReImagined/`, plus
   `recomplauncher.json` and `portable.txt` (`launcher/packaging/`), which only the zip gets: Setup's payload
-  does not change. The zip is the same byte for byte for the same files: names sorted, every entry dated
-  2000-01-01, fixed permissions. The job makes it twice and compares. `installer-test` unpacks it into a
+  does not change. Everything but the compressed data is fixed: names sorted, every entry dated 2000-01-01, fixed
+  permissions, the same "made on" system. With the same Python and zlib it comes out the same byte for
+  byte; the job makes it twice and compares. `installer-test` unpacks it into a
   folder whose path has a space and letters outside ASCII and runs `launcher/packaging/test_portable_zip.ps1`:
   one top folder; `recomplauncher.json` and `portable.txt` at its top; every file of the published files list
   there with the same SHA-256 and no other file; no `live_identity.txt`, `recompdata`, `install_options.json`
