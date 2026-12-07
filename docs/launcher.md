@@ -259,15 +259,16 @@ plain ASCII (an accented letter, another alphabet, or a sign such as ’ – €
 page is not UTF-8 (the default): the code generator could not open its own files, and the game did not start from
 game files there. Both now ask for the UTF-8 code page in their application manifest (`activeCodePage`; `forza.exe`
 from `forza-recomp/resources/forza.manifest`, `rexglue.exe` from the SDK pin), and the resource step of the build
-runs `llvm-rc -NO-PREPROCESS`, so such a folder works wherever Windows honours that setting. The rule
-(`datafolder.unbuildable_chars`, the same for the build and for Play: narrowing it narrows both):
+runs `llvm-rc -NO-PREPROCESS`, so such a folder is allowed wherever Windows honours that setting (full builds in
+such folders were tested on Windows 11). The rule (`datafolder.unbuildable_chars`, the same for the build and for
+Play: narrowing it narrows both):
 
 | This PC | A data folder or game files folder with such characters |
 |---|---|
 | Linux, macOS | allowed (never checked) |
 | Windows whose system code page is UTF-8 ("Beta: Use Unicode UTF-8 for worldwide language support", 65001) | allowed, as before |
 | Windows 10 version 1903 (build 18362) or newer | allowed |
-| Windows older than that (Windows 10 1809 and earlier, 8.1, 7; Windows Server 2019) | refused: such a Windows ignores the setting |
+| Windows older than that (Windows 10 1809 and earlier, 8.1, 7; Windows Server 2019 and LTSC 2019, which never get 1903) | refused: such a Windows ignores the setting |
 | Wine or Proton 7.7 or newer | allowed |
 | Wine or Proton older than 7.7 | refused |
 | Windows or Wine whose version cannot be read | refused |
@@ -276,15 +277,16 @@ runs `llvm-rc -NO-PREPROCESS`, so such a folder works wherever Windows honours t
 The Windows build number is `sys.getwindowsversion().platform_version`, read from kernel32.dll's file version, so a
 compatibility mode ("Run this program in compatibility mode for Windows 7") or the launcher's own manifest cannot
 lower it as they lower `GetVersionEx`'s. Under Wine that number is the Windows version Wine plays, so Wine is found
-first (ntdll's `wine_get_version`, or the `HKCU\Software\Wine` key when that export is hidden: version unknown).
+first (ntdll's `wine_get_version`, or the `HKCU\Software\Wine` key when that export is hidden: version unknown; a
+real Windows with such a key left behind is refused with the Wine sentence, as it was refused before).
 The system code page is read from the registry (`HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage`, `ACP`); one
 that cannot be read counts as not UTF-8, and the Windows version decides.
 
 Where a folder is refused, it is refused for every build (with or without Title Update 4) before anything is
 written, locked or downloaded, and **Play** shows the same message instead of starting the game. Setup's folder
 card, the folder picker of **Change folder**, Build and Play name the characters (each once), say why in one
-sentence (for example "Such a path works from Windows 10 version 1903 on, and this PC runs an older Windows (build
-17763): update Windows to use this folder.") and suggest another folder, never one with such characters: under an
+sentence (for example "Such a path needs Windows 10 version 1903 or newer, and this PC runs an older Windows (build
+17763).") and suggest another folder, never one with such characters: under an
 account whose own folders have them, `C:\ForzaReImagined` (a build there works also when the launcher, TEMP and
 APPDATA are under such an account). When the game files' old folder has such characters, Change folder says so and
 copies them by default, and choosing such a folder of game files with **Use this folder** is refused with the same
@@ -299,14 +301,16 @@ a plain one (a subst drive, a junction or a mapped drive), counts as such a fold
 folders, as `<folder> (that is <its real path>)`.
 
 **A game built before the manifest.** A `forza.exe` built by an earlier launcher has no UTF-8 code page in its
-manifest, and on a PC where such folders are allowed only through that setting (the Windows 10 1903+ and Wine 7.7+
+manifest (`pe_manifest` counts only an `activeCodePage` of the `http://schemas.microsoft.com/SMI/2019/WindowsSettings`
+namespace, the one Windows reads), and on a PC where such folders are allowed only through that setting (the Windows 10 1903+ and Wine 7.7+
 rows above, not a UTF-8 system code page) it still fails from them. After a launcher update the build is stale
 (`builder.current_build_id` holds the launcher version, the project sources with `forza.manifest`, and the SDK pin),
 so Setup offers Build and Play asks first; but "Play anyway", a game set in Advanced settings or a checkout's build
-could still start such an exe. So when the data folder or the game files folder has such characters, Play (and
-Prebuild shaders) reads the manifest of the exe it would start (`pe_manifest.utf8_code_page`: only the resource
-directory, a few kilobytes) and, when it lacks the setting (or cannot be read), says "This build of the game cannot
-start from <folder>: ... Rebuild the game in Setup > Build, then press Play." instead of starting it. The account's
+could still start such an exe. So when the data folder, the game files folder or the game's own folder (one set in
+Advanced settings, where `forza.toml` is) has such characters, Play (and Prebuild shaders) reads the manifest of the
+exe it would start (`pe_manifest.utf8_code_page`: only the resource directory, a few kilobytes) and, when it lacks
+the setting (or cannot be read), says "This build of the game cannot start from <folder>: ... and <exe> does not ask
+for it (or could not be read). Rebuild the game in Setup > Build, then press Play." instead of starting it. The account's
 own folders are not part of the rule, as before: with a plain data folder, an earlier build started with the
 launcher, TEMP, APPDATA and LOCALAPPDATA under a folder with such letters (#1040, on code page 1252).
 
@@ -2170,6 +2174,12 @@ feature. The newest of these is `<expected>`: MSVC STL of Visual Studio 2022 **1
   `VCToolsVersion` >= 14.33, `<expected>`, `<span>`, `<bit>` and `windows.h` found on `INCLUDE` (a Visual Studio 2022
   can hold only the 2019 toolset 14.29, or no Windows SDK);
 * the first that passes is used; otherwise the downloaded runtime (xwin, the license tick) is used as before.
+
+`vcvars64.bat` runs as `cmd /u /c ""...vcvars64.bat" >nul && set"` and its output is read as UTF-16 (#1040): that
+environment becomes the build's whole environment, and `RECOMPLAUNCHER_DATA` names the data folder, which may now
+have letters outside ASCII. Without `/u`, cmd writes `set`'s output in the console's OEM code page (437 or 850): on a
+Windows 11 test PC with code page 1252, `C:\Spiele\Grüße` came out as the bytes `Gr\x81\xe1e`, which code page 1252
+cannot decode (the build stopped), and Cyrillic as `????`. With `/u` every value comes back as it is.
 
 The log says it, for example `MSVC: found ... 2022 ... ; ... 2017 ...`, `MSVC: skipping Visual Studio Professional 2017
 15.9.36 at ...: too old: its C++ standard library (MSVC 14.1x) lacks <expected> ...`, `MSVC: using Visual Studio Build Tools
