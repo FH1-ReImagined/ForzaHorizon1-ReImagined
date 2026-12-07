@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import TITLE_ID, cleanenv, gpu, paths, dlss, fsr3, power, tuning_status
+from . import PUBLIC_SERVER, TITLE_ID, challenges, cleanenv, gpu, paths, dlss, fsr3, power, tuning_status
 from .config import Config, parse_toml, render_toml, write_toml
 
 EXE = "forza.exe" if paths.IS_WINDOWS else "forza"
@@ -156,9 +156,11 @@ def server_listening(port=LOCAL_HTTP_PORT) -> bool:
         return False
 
 
-def server_command(script: Path, data_dir: Path, game_files: Path | None = None):
+def server_command(script: Path, data_dir: Path, game_files: Path | None = None, *, playlist=False):
     args = ["--host", "127.0.0.1", "--port", LOCAL_SERVER.split(":")[1],
             "--http-port", str(LOCAL_HTTP_PORT), "--data-dir", str(data_dir)]
+    if playlist:
+        args.append("--daily-challenges")
     # The festival events (the Co-op Festival's /event, the Horizon World's events) come from
     # the game's database. The server only looks for it in a source checkout (extracted/game
     # beside server/); without it the Co-op Festival is not offered at all (#67).
@@ -535,6 +537,29 @@ def update_data_root(cfg: Config, game: GameInstall, toml_text: str) -> Path:
     return game.dir / "update"
 
 
+def prepared_playlist(cfg, install, toml_text=None):
+    try:
+        # Relative paths in Advanced are resolved from the game's working directory.
+        menu = install.dir / "update-menu"
+        extra = split_args(cfg.advanced.get("extra_args", ""))
+        explicit = False
+        for i, arg in enumerate(extra):
+            key, equals, value = arg.partition("=")
+            if key != "--update_data_root":
+                continue
+            if not equals:
+                value = extra[i + 1] if i + 1 < len(extra) else ""
+            if explicit or not value or value.startswith("--"):
+                return False
+            explicit = True
+            menu = install.dir / value
+        return ((menu / "native-menu-provenance.json").is_file()
+                and native_update_requested(cfg, toml_text if toml_text is not None else render_toml(cfg),
+                                            ("forza_native_pause",)))
+    except ValueError:
+        return False
+
+
 def native_tuning_needs_build(cfg: Config, install: GameInstall) -> bool:
     """Warn about an enabled feature whose automatic resources have not been built."""
     # The launch plan leaves explicit roots authoritative. Rebuilding the managed
@@ -542,8 +567,12 @@ def native_tuning_needs_build(cfg: Config, install: GameInstall) -> bool:
     if any(a.startswith("--update_data_root") for a in split_args(cfg.advanced.get("extra_args", ""))):
         return False
     text = render_toml(cfg)
-    return (native_update_requested(cfg, text) and
-            update_data_root(cfg, install, text) == install.dir / "update")
+    if not native_update_requested(cfg, text):
+        return False
+    status = tuning_status.read(install.dir)
+    if status and status["code"] == "disc_pressure":
+        return False
+    return update_data_root(cfg, install, text) == install.dir / "update"
 
 
 def native_tuning_warning(cfg: Config, install: GameInstall) -> str:
@@ -552,8 +581,8 @@ def native_tuning_warning(cfg: Config, install: GameInstall) -> str:
         return tuning_status.summary(status)
     if not cfg["tu_package"]:
         return tuning_status.summary(tuning_status.failure(
-            "no_title_update", "This build needs FH1 Title Update 4 for tuning.",
-            "Select your Title Update 4 package in Setup, then Build."))
+            "no_title_update", "This build has no prepared native tuning support.",
+            "Build for disc tire pressure, or select Title Update 4 in Setup and Build for the full form."))
     if status and status["code"] == "ready":
         return ("Native car tuning resources were prepared, but are now missing or incomplete. "
                 "Open Setup and Build to restore them. Normal play is available.")
@@ -585,6 +614,8 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     args = [f"--game_data_root={data}"]
     notes = [regpu_note] if regpu_note else []
     env, unset = {}, []
+    playlist = challenges.enabled(cfg)
+    env["FORZA_LIVE_CHALLENGES"] = "1" if playlist else "0"
     env["FORZA_GRAPHICS_SETTINGS"] = str(home / ingame.FILENAME)
 
     # The profile: your own, or a copy of your Xenia Canary save (play.sh --xenia).
@@ -633,6 +664,11 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     # outranks it); local starts a Forza Live server on this PC; offline uses none.
     server_argv = None
     mode = cfg.online["mode"]
+    # The Join tile exists only in the prepared TU4 native menu.
+    if mode == "offline" and prepared_playlist(cfg, game, toml_text):
+        env["FORZA_JOIN_SERVER"] = cfg.online.get("custom_server", "").strip() or PUBLIC_SERVER
+    else:
+        unset.append("FORZA_JOIN_SERVER")
     if mode in ("public", "custom") and cfg.server_spec():
         env["FORZA_SERVER"] = cfg.server_spec()
     elif mode == "local":
@@ -643,7 +679,7 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
         else:
             env["FORZA_SERVER"] = LOCAL_SERVER
             if not server_listening():
-                server_argv = server_command(script, home / "live_server", data)
+                server_argv = server_command(script, home / "live_server", data, playlist=playlist)
     else:
         if mode == "custom":
             notes.append("No custom server address set: starting offline.")
@@ -687,9 +723,17 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     # refuses one given twice.
     from . import mods, texture_packs
     named = {a[2:].split("=", 1)[0] for a in extra if a.startswith("--")}
+    from . import fm4cars
+    # an FM4 cars import whose game database lacks tables the build's has (made before the
+    # title update was added): the game stops at start with it, so it is left out (#1053)
+    old_db = fm4cars.missing_tables(cfg)
+    leave_out = (fm4cars.MOD,) if old_db else ()
+    if old_db and write:
+        log(f"FM4 cars: left out: their game database lacks {len(old_db)} table(s) of this build's "
+            f"({', '.join(old_db[:3])}{', ...' if len(old_db) > 3 else ''}); import them again (#1053)")
+        notes.append(fm4cars.OLD_DB_NOTICE)
     if write:
         # an FM4 cars import made before #776: its cars without their sound bank, once
-        from . import fm4cars
         note = fm4cars.repair_sound(cfg, log)
         if note:
             notes.append(note)
@@ -701,7 +745,7 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
         note = fm4cars.hull_notice(cfg, log)
         if note:
             notes.append(note)
-    args += mods.launch_args(cfg, named)
+    args += mods.launch_args(cfg, named, leave_out)
     from . import loading_tips  # ReImagined loading-screen tips (Settings > Gameplay), first in the order
     loading_tips.launch_args(cfg, args, write, log)
     from . import upload_site  # the photo and movie upload texts name forza.dyotson.dev when Play goes online (#875)

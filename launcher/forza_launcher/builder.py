@@ -202,11 +202,11 @@ EXCLUDE_DIRS = {"out", "__pycache__", ".git"}
 NATIVE_TUNING_FILES = ("native_tuning_assets.py",)
 
 # Original resource preparation shipped with the project; no generated game assets.
-NATIVE_MENU_FILES = ("native_menu_scene.py", "offline_cars_flow.py", "lzx_delta.py",
+NATIVE_MENU_FILES = ("native_menu_scene.py", "native_sponsor_marks.py", "xdc_decode.py", "offline_cars_flow.py", "lzx_delta.py",
                      "native_menu/fh1_donors.json", "native_menu/icons/ATTRIBUTION.md",
                      "native_menu/icons/FONT-AWESOME-LICENSE.txt",
                      *(f"native_menu/icons/{name}.xds" for name in
-                       ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection")))
+                       ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection", "social_search", "social_block", "message_center", "playlist_brand")))
 
 
 # ReGPU (the thirdparty/ReGPU submodule, FH1-ReImagined/ReGPU) is built only into the Windows GPU plugin
@@ -992,8 +992,10 @@ def stage_runtime_update(opts: Options, rep: Reporter, tu: Path | None) -> bool:
     # independent prepared overlay at launch, without requiring a rebuild.
     _publish_runtime_update(opts.root, tu, rep)
     if tu is None:
-        return unavailable(tuning_status.failure("no_title_update", "This build has no Title Update 4 selected.",
-                           "Select your FH1 Title Update 4 package in Setup, then Build."))
+        _publish_runtime_update(opts.root, None, rep, "update-native")
+        record(tuning_status.failure("disc_pressure", "", ""))
+        rep.log("Base-disc build: native tire pressure uses the stock pause screen.")
+        return False
     work.mkdir(parents=True, exist_ok=True)
     script = native_tuning_script()
     if script is None:
@@ -1041,7 +1043,7 @@ def stage_runtime_update(opts: Options, rep: Reporter, tu: Path | None) -> bool:
     return True
 
 
-def stage_native_menu_update(opts: Options, rep: Reporter, tu: Path | None) -> bool:
+def stage_native_menu_update(opts: Options, rep: Reporter, tu: Path | None, game_files: Path | None = None) -> bool:
     """Prepare original native menu resources from FH1 only; fall back to the stock TU.
 
     The preparation tool only sees a new private output directory. Its source TU is also
@@ -1065,6 +1067,8 @@ def stage_native_menu_update(opts: Options, rep: Reporter, tu: Path | None) -> b
         try:
             cmd = [sys.executable] + (["--run-script"] if paths.FROZEN else []) + [
                 script, tu, "--output", prepared]
+            if game_files is not None:
+                cmd.extend(["--game", game_files])
             run(cmd, opts.root, cleanenv.clean_environment(), rep, low_priority=opts.low_priority)
             required = (*TU_EXECUTABLES, "media.zip", "native-menu-provenance.json")
             missing = [name for name in required if not (prepared / name).is_file()]
@@ -1549,7 +1553,7 @@ def _run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
     # runtime/update is the game's update: (--update_data_root): the patched executables and the
     # update's media.zip. A base build has none.
     native_tuning = stage_runtime_update(opts, rep, tu)
-    native_menu = stage_native_menu_update(opts, rep, tu)
+    native_menu = stage_native_menu_update(opts, rep, tu, game_files)
     if IS_WIN:     # places the runtime next to forza.exe only when it is missing; never fails a finished build
         kind, found = vcruntime.ensure(rt, rep.log, source=crt)
         # Not OK: in the log, unless it is the doubtful runtime already logged at the start of the build.
