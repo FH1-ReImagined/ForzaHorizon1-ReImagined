@@ -399,7 +399,8 @@ def take_build_lock(stack: contextlib.ExitStack, root: Path, log=None, wait=None
     end = clock() + (LOCK_WAIT_SECONDS if wait is None else wait)
     while True:
         try:
-            stack.enter_context(builder.build_lock(root, log, for_this_thread=True))   # run_build's is this one
+            stack.enter_context(builder.build_lock(root, log, for_this_thread=True,      # run_build's is this one
+                                                   holder=builder.HOLDER_PREPARE))
             return
         except builder.BuildBusy:
             if clock() >= end:
@@ -839,7 +840,8 @@ def managed(environ=None) -> bool:
     """RecompLauncher runs this copy: RECOMPLAUNCHER=1 and RECOMPLAUNCHER_DATA set (DESIGN 3.1, for the update
     check of a later version)."""
     environ = os.environ if environ is None else environ
-    return environ.get("RECOMPLAUNCHER", "").strip() == "1" and bool((environ.get(paths.DATA_ENV) or "").strip())
+    data = (environ.get(paths.DATA_ENV) or "").strip()      # the rule of paths.find_portable_root: absolute only
+    return environ.get("RECOMPLAUNCHER", "").strip() == "1" and bool(data) and Path(data).is_absolute()
 
 
 def main(argv) -> int:
@@ -958,6 +960,14 @@ def run(a, root: Path, console) -> int:
         remove_own(root / name)          # a link is unlinked, never followed
     remove_stale_parts(root)
     state["data_folder"] = str(root)
+    from . import updater
+    # "managed": recorded once (never for a Setup copy), never cleared. prepared.json is gone while a setup runs, so
+    # a true already in it or in the held-back done file is kept here too: a lost or damaged prepare-state.json
+    # never lets a run by hand write false into the next done file
+    held_before = state.get(HELD_BACK) if isinstance(state.get(HELD_BACK), dict) else {}
+    was_managed = read_json(prepared_path).get("managed") is True or held_before.get("managed") is True
+    if (managed() and not updater.installed_by_setup()) or was_managed:
+        state["managed"] = True
     write_json(state_path, state)
 
     # 4. the one-time carry-over
@@ -1016,8 +1026,13 @@ def run(a, root: Path, console) -> int:
             state.pop(HELD_BACK)
             write_json(state_path, state)
         done = read_json(prepared_path)
-        if done.get("title_update_missing") != (missing or None):
+        # "managed" recorded at step 3 by a run of RecompLauncher that ends here goes into prepared.json too (and
+        # into a done file just restored from an exit 6 of a run by hand). It only goes up: a lost or damaged
+        # prepare-state.json never clears it. A prepared.json that cannot be read is left as it is.
+        managed_now = state.get("managed") is True or done.get("managed") is True
+        if done and (done.get("title_update_missing") != (missing or None) or done.get("managed") is not managed_now):
             done["title_update_missing"] = missing or None
+            done["managed"] = managed_now
             write_json(prepared_path, done)
         console.final(LINE_ALREADY, warning)
         return EXIT_OK
@@ -1134,7 +1149,7 @@ def run(a, root: Path, console) -> int:
         "title_update": ({"path": os.path.relpath(kept, root),
                           "size": kept.stat().st_size if kept.is_file() else None} if kept is not None else None),
         "title_update_missing": missing or None,
-        "managed": managed(),
+        "managed": state.get("managed") is True,      # (recorded at step 3: sticky, never for a Setup copy)
         "when": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
     console.at(0.965, "Checking the Microsoft C++ runtime" if IS_WIN else "Installing")

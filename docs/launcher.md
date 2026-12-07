@@ -223,6 +223,14 @@ machine from their own copy:
    [CPU target](perf.md#cpu-target-x86-64-v3-220-2026-10-21)). The build is repeated only when the launcher or
    project version changes, the title update is added, removed or replaced, or the CPU target changes (a hash of
    `forza-recomp/` sources, the launcher version, the SDK pin, the TU4 package and the CPU target). "Free disk space" deletes the build tree (about 1 GB); the game keeps working.
+   One build or extraction at a time per data folder: **Build** and **Extract game files** in Setup, `--build`,
+   `--extract` and `--prepare` share an operating-system lock on `build.lock` in the data folder (the system frees
+   it when a process ends, also when it is killed). **Build** and **Extract game files** in Setup, `--build` and
+   `--extract` stop at once and say who holds it, for example "The data folder <folder> is in use by a setup started
+   by another program, such as RecompLauncher (forza-launcher --prepare). Wait for it to finish, then extract the
+   game files again."; `--prepare` waits up to 10 seconds, then ends with exit code 7 (see `--prepare`). The holder
+   writes who it is in `build.lock.holder` beside the lock and removes it when it lets go; when that is not known
+   (a holder that ended), the text is "Another build of the game is running in <folder>. ..." as before.
 4. **Prebuild shaders** (optional, Vulkan, #226): rebuilds the shaders of the shipped pipeline list
    (`forza_launcher/data/pipelines-4D5309C9.json`: hashes and decoded render state, no game data) from
    the player's `media/shaders`, track `bin.zip`s, the update's `media.zip` and the executable image,
@@ -379,8 +387,10 @@ What it does, in order (`launcher/forza_launcher/prepare.py`):
 12. Builds (`builder.run_build`), then checks the Microsoft VC++ runtime (Windows).
 13. Writes `P/prepared.json` (through `prepared.json.part`): the launcher version, the build id, P's path, the
     copy's path, size and time, the kept Title Update 4 (relative path and, for a file, its size, or `null`),
-    `title_update_missing` (above, or `null`) and `managed` (`true` when `RECOMPLAUNCHER=1` and
-    `RECOMPLAUNCHER_DATA` were set). Prints `progress 1.000 Ready to play`.
+    `title_update_missing` (above, or `null`) and `managed` (`true` once a run with `RECOMPLAUNCHER=1` and
+    `RECOMPLAUNCHER_DATA` recorded it in P, and never cleared: see "Launcher updates"). Prints
+    `progress 1.000 Ready to play`. A run that ends at step 7 ("Already built") brings `title_update_missing` and
+    `managed` in `prepared.json` up to date too (`managed` only from false to true).
 
 **Progress lines**: `progress <number with 3 decimals> <text>`, one line of at most 120 characters, printed when
 the number moves by 0.002 or the text changes, the last one repeated every 5 minutes. Checks and the copy from
@@ -798,6 +808,30 @@ when the launcher opens**. An available update adds an **Update available** link
 sidebar. Offline or rate-limited checks leave Play and Setup usable; retry under About.
 Checking does not start a download. On packaged Linux launchers, **Update and restart**
 downloads, verifies, installs and restarts in one action. Finish any task and close the game first.
+
+**A copy that RecompLauncher manages does not update itself** (#1012): RecompLauncher brings its updates: update
+this copy there. Such a copy is one started by RecompLauncher with `RECOMPLAUNCHER=1` and an absolute
+`RECOMPLAUNCHER_DATA`. A window start with both, whose data folder comes from `RECOMPLAUNCHER_DATA` (not from
+`--data`), and every `--prepare` run with both that gets past the folder check and the lock (runs that end at the
+folder check (exit 5), at the lock (exit 7) or with exit 64 record nothing), record `"managed": true` in the data
+folder (`config/prepare-state.json`, and `prepared.json` after a setup), so the same copy started later from a
+shortcut or a double click is managed too.
+It is true once recorded and never cleared. Its About > Launcher updates card says "Updates come from
+RecompLauncher: update this copy there. This launcher does not check for, download or install updates itself." and
+has no **Check for updates** button, no start-up check and nothing to download or install; **Releases** still
+opens the release notes, and the Play preset editor (also at the first start) has no **Check for launcher
+updates** choice, its presets leave that setting as it is, and it does not say that updates contact GitHub. A copy
+installed by Setup is never managed (its uninstaller, `unins000.exe` and `unins000.dat`, is beside the program),
+whatever the variables or the data folder say, and an installer copy that RecompLauncher only starts
+(`RECOMPLAUNCHER=1` without `RECOMPLAUNCHER_DATA`) keeps its own updates too, since RecompLauncher cannot update
+it. To leave RecompLauncher and get updates from this launcher again, install the game from Releases. Your saves
+and settings stay in the managed copy's data folder P: start the Setup copy with `forza-launcher.exe --data <P>`
+every time, for example from a shortcut whose target ends with `--data <P>`, and it gets its updates again, since a
+copy installed by Setup is never managed. `--data` holds for that start only: Setup's "Start the launcher" box at
+the end of an install or of an update, and Setup's own Start menu and desktop shortcuts, start it without `--data`,
+in the usual folders. It shows what is there: nothing, or your saves and game from before RecompLauncher's copy,
+without the progress made since. Nothing in P is touched: start it again with `--data <P>`. (A fresh release unpacked by hand into another folder also uses other folders.) Every other copy updates as described
+here (`launcher/test_managed_updates.py`).
 
 Downloads go to `updates/<tag>/` under the launcher's configuration directory. The updater
 requires the release asset's GitHub SHA-256 digest and expected size, writes a partial file,
