@@ -567,8 +567,12 @@ def native_tuning_needs_build(cfg: Config, install: GameInstall) -> bool:
     if any(a.startswith("--update_data_root") for a in split_args(cfg.advanced.get("extra_args", ""))):
         return False
     text = render_toml(cfg)
-    return (native_update_requested(cfg, text) and
-            update_data_root(cfg, install, text) == install.dir / "update")
+    if not native_update_requested(cfg, text):
+        return False
+    status = tuning_status.read(install.dir)
+    if status and status["code"] == "disc_pressure":
+        return False
+    return update_data_root(cfg, install, text) == install.dir / "update"
 
 
 def native_tuning_warning(cfg: Config, install: GameInstall) -> str:
@@ -577,8 +581,8 @@ def native_tuning_warning(cfg: Config, install: GameInstall) -> str:
         return tuning_status.summary(status)
     if not cfg["tu_package"]:
         return tuning_status.summary(tuning_status.failure(
-            "no_title_update", "This build needs FH1 Title Update 4 for tuning.",
-            "Select your Title Update 4 package in Setup, then Build."))
+            "no_title_update", "This build has no prepared native tuning support.",
+            "Build for disc tire pressure, or select Title Update 4 in Setup and Build for the full form."))
     if status and status["code"] == "ready":
         return ("Native car tuning resources were prepared, but are now missing or incomplete. "
                 "Open Setup and Build to restore them. Normal play is available.")
@@ -719,9 +723,17 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     # refuses one given twice.
     from . import mods, texture_packs
     named = {a[2:].split("=", 1)[0] for a in extra if a.startswith("--")}
+    from . import fm4cars
+    # an FM4 cars import whose game database lacks tables the build's has (made before the
+    # title update was added): the game stops at start with it, so it is left out (#1053)
+    old_db = fm4cars.missing_tables(cfg)
+    leave_out = (fm4cars.MOD,) if old_db else ()
+    if old_db and write:
+        log(f"FM4 cars: left out: their game database lacks {len(old_db)} table(s) of this build's "
+            f"({', '.join(old_db[:3])}{', ...' if len(old_db) > 3 else ''}); import them again (#1053)")
+        notes.append(fm4cars.OLD_DB_NOTICE)
     if write:
         # an FM4 cars import made before #776: its cars without their sound bank, once
-        from . import fm4cars
         note = fm4cars.repair_sound(cfg, log)
         if note:
             notes.append(note)
@@ -733,7 +745,7 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
         note = fm4cars.hull_notice(cfg, log)
         if note:
             notes.append(note)
-    args += mods.launch_args(cfg, named)
+    args += mods.launch_args(cfg, named, leave_out)
     from . import loading_tips  # ReImagined loading-screen tips (Settings > Gameplay), first in the order
     loading_tips.launch_args(cfg, args, write, log)
     from . import upload_site  # the photo and movie upload texts name forza.dyotson.dev when Play goes online (#875)

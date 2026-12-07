@@ -21,6 +21,9 @@ import traceback
 from pathlib import Path
 
 from . import __version__, paths
+# remove_own: P's own folders and files (game.old, game.new, a leftover, an old kept Title Update 4) may hold hard
+# links to the player's files; they are only unlinked and keep their attributes (the carry-over's shared helper).
+from .own_files import remove_own
 
 IS_WIN = sys.platform == "win32"
 GB = 1 << 30
@@ -399,7 +402,8 @@ def take_build_lock(stack: contextlib.ExitStack, root: Path, log=None, wait=None
     end = clock() + (LOCK_WAIT_SECONDS if wait is None else wait)
     while True:
         try:
-            stack.enter_context(builder.build_lock(root, log, for_this_thread=True))   # run_build's is this one
+            stack.enter_context(builder.build_lock(root, log, for_this_thread=True,      # run_build's is this one
+                                                   holder=builder.HOLDER_PREPARE))
             return
         except builder.BuildBusy:
             if clock() >= end:
@@ -571,81 +575,6 @@ def plan_game(copy, root: Path, state: dict):
         # the same default.xex and the same files with the same sizes
         return "reuse", None
     return ("extract", copy) if copy.kind == "package" else ("mirror", copy.path)
-
-
-def _delete_keeping_attributes(path) -> bool:
-    """Windows: deletes the file `path` even when it is read-only, without clearing its read-only flag (a delete
-    with POSIX semantics that ignores the flag, Windows 10 1809 and later). A hard link to the player's file
-    shares its attributes, so clearing the flag to delete the link would change the player's file. False when that
-    is not possible here (the caller then does what builder._rmtree does)."""
-    if not IS_WIN:
-        return False
-    try:
-        import ctypes
-        from ctypes import wintypes
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.CreateFileW.restype = ctypes.c_void_p
-        k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
-                                    wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
-        k32.SetFileInformationByHandle.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-        k32.SetFileInformationByHandle.restype = wintypes.BOOL
-        k32.CloseHandle.argtypes = [ctypes.c_void_p]
-        h = k32.CreateFileW(str(paths.long_path(path)), 0x00010000,        # DELETE
-                            0x1 | 0x2 | 0x4, None, 3,                       # share all, OPEN_EXISTING
-                            0x00200000 | 0x02000000, None)                  # OPEN_REPARSE_POINT, BACKUP_SEMANTICS
-        if not h or h == ctypes.c_void_p(-1).value:
-            return False
-        try:
-            flags = wintypes.DWORD(0x1 | 0x2 | 0x10)   # DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE
-            return bool(k32.SetFileInformationByHandle(h, 21, ctypes.byref(flags), ctypes.sizeof(flags)))
-        finally:
-            k32.CloseHandle(h)
-    except (OSError, AttributeError):
-        return False
-
-
-def _on_remove_error(delete, func, name, *_exc):
-    """shutil.rmtree's error handler for remove_own: a file that cannot be removed is deleted by `delete`
-    (_delete_keeping_attributes) when it can; else as builder._rmtree does: allowed again, then removed. Outside
-    Windows that is its folder (P's own), never the file, which may be a hard link to the player's file."""
-    if func in (os.unlink, os.remove):
-        if delete(name):
-            return
-        target = name if IS_WIN else os.path.dirname(name)
-    else:
-        target = name
-    try:
-        os.chmod(target, 0o700)
-        func(name)
-    except OSError:
-        pass
-
-
-def remove_own(path, delete=None):
-    """Removes P's own folder or file `path` (game.old, game.new, a leftover, an old kept Title Update 4). A link
-    or junction is unlinked, never followed. Files in it may be hard links to the player's files: they are only
-    unlinked (see _on_remove_error)."""
-    from . import datafolder
-    p = str(path)
-    if not os.path.lexists(p):
-        return
-    if datafolder._is_link(p):
-        try:
-            os.unlink(p)
-        except OSError:
-            os.rmdir(p)        # a junction, or a Windows link to a folder
-        return
-    handler = lambda *a: _on_remove_error(delete or _delete_keeping_attributes, *a)   # noqa: E731
-    if not os.path.isdir(p):
-        try:
-            os.unlink(p)
-        except OSError as e:
-            handler(os.unlink, p, e)
-        return
-    if sys.version_info >= (3, 12):
-        shutil.rmtree(p, onexc=handler)
-    else:
-        shutil.rmtree(p, onerror=handler)
 
 
 def _replace_folder(new: Path, dst: Path):
@@ -839,7 +768,8 @@ def managed(environ=None) -> bool:
     """RecompLauncher runs this copy: RECOMPLAUNCHER=1 and RECOMPLAUNCHER_DATA set (DESIGN 3.1, for the update
     check of a later version)."""
     environ = os.environ if environ is None else environ
-    return environ.get("RECOMPLAUNCHER", "").strip() == "1" and bool((environ.get(paths.DATA_ENV) or "").strip())
+    data = (environ.get(paths.DATA_ENV) or "").strip()      # the rule of paths.find_portable_root: absolute only
+    return environ.get("RECOMPLAUNCHER", "").strip() == "1" and bool(data) and Path(data).is_absolute()
 
 
 def main(argv) -> int:
@@ -958,6 +888,14 @@ def run(a, root: Path, console) -> int:
         remove_own(root / name)          # a link is unlinked, never followed
     remove_stale_parts(root)
     state["data_folder"] = str(root)
+    from . import updater
+    # "managed": recorded once (never for a Setup copy), never cleared. prepared.json is gone while a setup runs, so
+    # a true already in it or in the held-back done file is kept here too: a lost or damaged prepare-state.json
+    # never lets a run by hand write false into the next done file
+    held_before = state.get(HELD_BACK) if isinstance(state.get(HELD_BACK), dict) else {}
+    was_managed = read_json(prepared_path).get("managed") is True or held_before.get("managed") is True
+    if (managed() and not updater.installed_by_setup()) or was_managed:
+        state["managed"] = True
     write_json(state_path, state)
 
     # 4. the one-time carry-over
@@ -1016,8 +954,13 @@ def run(a, root: Path, console) -> int:
             state.pop(HELD_BACK)
             write_json(state_path, state)
         done = read_json(prepared_path)
-        if done.get("title_update_missing") != (missing or None):
+        # "managed" recorded at step 3 by a run of RecompLauncher that ends here goes into prepared.json too (and
+        # into a done file just restored from an exit 6 of a run by hand). It only goes up: a lost or damaged
+        # prepare-state.json never clears it. A prepared.json that cannot be read is left as it is.
+        managed_now = state.get("managed") is True or done.get("managed") is True
+        if done and (done.get("title_update_missing") != (missing or None) or done.get("managed") is not managed_now):
             done["title_update_missing"] = missing or None
+            done["managed"] = managed_now
             write_json(prepared_path, done)
         console.final(LINE_ALREADY, warning)
         return EXIT_OK
@@ -1134,7 +1077,7 @@ def run(a, root: Path, console) -> int:
         "title_update": ({"path": os.path.relpath(kept, root),
                           "size": kept.stat().st_size if kept.is_file() else None} if kept is not None else None),
         "title_update_missing": missing or None,
-        "managed": managed(),
+        "managed": state.get("managed") is True,      # (recorded at step 3: sticky, never for a Setup copy)
         "when": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
     console.at(0.965, "Checking the Microsoft C++ runtime" if IS_WIN else "Installing")

@@ -1,4 +1,5 @@
 """Background tasks: extracting, installing DLC, building. Each runs in a QThread and reports by signals."""
+import dataclasses
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
@@ -105,7 +106,9 @@ def extract_task(package, dest):
             t.blocked = True
             raise installer.InstallError(datafolder.cannot_write_message(folder, err))
         notes = []
-        total = installer.extract_game(package, Path(dest), prog, t.cancelled, notes.append)
+        # one at a time with a build of this data folder (another window, --prepare): the build reads these files
+        with builder.build_lock(folder, holder=builder.HOLDER_WINDOW_EXTRACT, then=builder.THEN_EXTRACT):
+            total = installer.extract_game(package, Path(dest), prog, t.cancelled, notes.append)
         return f"Extracted {total / 2**30:.1f} GB. " + " ".join(notes)
     return Task(fn, "extract game files")
 
@@ -135,7 +138,8 @@ def dlc_task(folder, user_data):
 
 def build_task(opts, game_files):
     def fn(t: Task):
-        rt = builder.run_build(opts, TaskReporter(t), Path(game_files))
+        rt = builder.run_build(dataclasses.replace(opts, holder=builder.HOLDER_WINDOW_BUILD), TaskReporter(t),
+                               Path(game_files))
         return f"Built: {rt}"
     return Task(fn, "build")
 
