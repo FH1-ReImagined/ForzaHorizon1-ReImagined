@@ -66,8 +66,7 @@ using forza::GuestPtr;
 
 namespace forza {
 uint16_t WorldChallengePad(uint16_t buttons);  // hooks/world_challenge.cpp
-uint16_t LiveInvitePad(uint16_t buttons, int left_y, bool& block_all);  // kernel/live_invites.cpp
-uint16_t LiveFriendsPad(uint16_t buttons, int left_x, int left_y, bool& block_all);  // live_friends.cpp
+uint16_t LiveInvitePad(uint16_t buttons, int left_x, int left_y, bool& block_all);  // kernel/live_invites.cpp
 uint16_t KeyboardUiPad(uint16_t buttons, int left_x, int left_y, bool& block_all);  // xam_keyboard.cpp
 uint16_t CustomRacePad(uint16_t buttons);  // hooks/custom_race.cpp
 }
@@ -486,11 +485,12 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
     state.buttons &= uint16_t(
         ~forza::KeyboardUiPad(state.buttons, state.sticks[0], state.sticks[1], block_all));
     if (!block_all) {
-      state.buttons &= uint16_t(~forza::LiveInvitePad(state.buttons, state.sticks[1], block_all));
+      state.buttons &= uint16_t(~forza::LiveInvitePad(state.buttons, state.sticks[0], state.sticks[1], block_all));
     }
+    bool social_pause = false;
     if (!block_all) {  // the friends screen (kernel/live_friends.cpp)
       state.buttons &= uint16_t(
-          ~forza::LiveFriendsPad(state.buttons, state.sticks[0], state.sticks[1], block_all));
+          ~forza::LiveFriendsPad(state.buttons, state.sticks[0], state.sticks[1], block_all, base, &social_pause));
     }
     if (block_all) state = PadState{};
     state.buttons &= uint16_t(~forza::WorldChallengePad(state.buttons));
@@ -503,7 +503,10 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
       if (capture) state = PadState{};
       state.buttons = buttons;
     }
-    if (auto_pause) {
+    if (social_pause) {
+      state = PadState{};
+      state.buttons = 0x10;
+    } else if (auto_pause) {
       if (!block_all && !forza::benchmark::WantsPad()) {
         state = PadState{};
         state.buttons = 0x10;  // START: let FH1 open its own pause menu.

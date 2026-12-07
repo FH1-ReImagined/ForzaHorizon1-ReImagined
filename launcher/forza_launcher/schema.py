@@ -589,9 +589,9 @@ add("forza_car_tuning", "Native car tuning", "Gameplay", "bool", False,
     "Add Car Tuning to the stock pause menu for your owned car in Colorado free roam. "
     "Offline only: go to Online > Servers, select Offline and click Use this server. "
     "Turning off Sign in to Xbox LIVE is not enough. "
-    "Supports named setups "
-    "and tune file export/import. Requires FH1 Title Update 4 resources prepared "
-    "by the launcher during a build. Applies on the next game launch.", "Car tuning", restart=True)
+    "The base-disc build offers tire pressure. A Title Update 4 build prepared by the launcher "
+    "offers the full form, named setups and tune file export/import. Applies on the next game launch.",
+    "Car tuning", restart=True)
 
 add("custom_race", "Custom Race", "Gameplay", "bool", False,
     "Replay a festival or street race you have already won with your own settings: press "
@@ -714,9 +714,9 @@ add("license_mask", "DLC license mask", "Profile", "int", 0,
 
 # --- Advanced --------------------------------------------------------------------------
 add("forza_native_pause", "Native pause menu (experimental)", "Advanced", "bool", False,
-    "Use Home, Cars, Social and Settings pages. Requires FH1 Title Update 4 and menu resources "
-    "prepared by the launcher during a build. The original pause menu remains available "
-    "if these resources are missing. Applies on the next game launch.", "Menu", restart=True)
+    "Adds Friends, Chat and Social to the pause menu. The base game reorders the original list. "
+    "Title Update 4 uses tabs with Festival Playlist and installed expansions. If menu resources "
+    "are unavailable, the original pause menu is used. Applies on the next game launch.", "Menu", restart=True)
 add("log_level", "Log level", "Advanced", "choice", "info",
     "Keep info unless a bug report asks for more: trace and debug write millions of lines and "
     "lower the frame rate a lot (#174).", "Log",
@@ -789,9 +789,10 @@ add("coop_results", "Co-op campaign results", "Online", "bool", True,
     "ones you earned to the save you played with. The request carries your player ID and a signature "
     "made with your signing key (not the key itself). "
     "Nothing is asked offline or of a server on this PC.", "Co-op campaign")
-# Launcher only: see challenges.py, forza-live #1.
+# The launcher passes this preference to the native Festival Playlist.
 add("challenges", "Daily and weekly challenges", "Online", "bool", True,
-    "Show the main server's daily and weekly challenges and your progress on the Play page. The "
+    "Show daily and weekly challenges in the in-game Festival Playlist on your connected server. "
+    "With This PC, a newly started local server also runs challenges. The Play page shows the main server. The "
     "launcher asks the main server for them when the Play page is open (at most every 5 minutes) "
     "and after a game session, only with Server set to Public server. The request carries your "
     "player ID and a signature made with your signing key (not the key itself).", "Challenges"),

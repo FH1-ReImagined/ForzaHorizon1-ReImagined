@@ -227,12 +227,43 @@ inline bool OpenVideo(const PPCContext& context, uint8_t* base, uint32_t screen)
 // in game-state+0xD74; it never accesses CMyProfileMenu's list controls. Native
 // categories, data binding and Back remain owned by CStatisticsUI. The caller
 // must retain the originating tile and hide the imported grid, as for Audio.
-inline bool OpenProgress(const PPCContext& context, uint8_t* base,
+inline bool OpenCareerStats(const PPCContext& context, uint8_t* base,
                          uint32_t screen) {
   if (!detail::IsPause(base, screen)) return false;
   detail::Native native(context, base);
   native.Call(0x82789718, {screen, 2, 0, 1});
   return true; // Transition requested; native UI manager owns the child.
+}
+
+struct DriverRecord {
+  std::optional<uint32_t> races, victories, podiums;
+};
+
+inline DriverRecord ReadDriverRecord(const PPCContext& context, uint8_t* base,
+                                     uint32_t profile, uint32_t scratch) {
+  if (!base || !profile || !scratch) return {};
+  detail::Native native(context, base);
+  // CStatisticsUI's General builder (8284CC88) fetches typed values from the
+  // local profile. Each lookup constructs a temporary, even for a missing key.
+  auto count = [&](uint32_t path) -> std::optional<uint32_t> {
+    native.Call(0x82553198, {scratch, profile, path});
+    std::optional<uint32_t> result;
+    if (detail::Read(base, scratch + 16) == 3) // Native uint32.
+      result = native.Call(0x829C22B0, {scratch});
+    native.Call(0x82CC6A30, {scratch});
+    return result;
+  };
+  auto single_player = [&](uint32_t total_path, uint32_t online_path) -> std::optional<uint32_t> {
+    const auto total = count(total_path);
+    const auto online = count(online_path);
+    if (!total || !online || *online > *total) return {};
+    return *total - *online;
+  };
+  return {
+      single_player(0x820193E4, 0x820193D0), // Main/NumRaces - NumOnlineRaces
+      single_player(0x82019404, 0x820193B8), // Main/NumVictories - NumOnlineVictories
+      count(0x820193F4),                    // Main/NumPodiums
+  };
 }
 
 // The pause's "multiplayer" callback enters the original game-mode flow.
@@ -290,7 +321,7 @@ inline bool OpenControls(const PPCContext&, uint8_t*, uint32_t) { return false; 
 inline bool OpenAudio(const PPCContext&, uint8_t*, uint32_t) { return false; }
 inline bool OpenHud(const PPCContext&, uint8_t*, uint32_t) { return false; }
 inline bool OpenVideo(const PPCContext&, uint8_t*, uint32_t) { return false; }
-inline bool OpenProgress(const PPCContext&, uint8_t*, uint32_t) { return false; }
+inline bool OpenCareerStats(const PPCContext&, uint8_t*, uint32_t) { return false; }
 inline bool OpenMultiplayer(const PPCContext&, uint8_t*, uint32_t) { return false; }
 inline bool Resume(const PPCContext&, uint8_t*, uint32_t) { return false; }
 inline bool BackInput(const PPCContext&, uint8_t*, uint32_t, uint32_t) { return false; }
