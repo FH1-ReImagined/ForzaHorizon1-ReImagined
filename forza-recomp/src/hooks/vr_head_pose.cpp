@@ -465,6 +465,15 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
       step.y = move * (key(int(rex::ui::VirtualKey::kO)) - key(int(rex::ui::VirtualKey::kU)));
       step.yaw = turn * (key(int(rex::ui::VirtualKey::kLeft)) - key(int(rex::ui::VirtualKey::kRight)));
       step.pitch = turn * (key(int(rex::ui::VirtualKey::kUp)) - key(int(rex::ui::VirtualKey::kDown)));
+      if (!replay.active) {
+        // A drone hovers instead of standing still: a subtle sway, never a jolt.
+        static thread_local float seconds = 0;
+        seconds += float(dt);
+        step.x += 0.006f * std::sin(seconds * 0.7f + 1.0f);
+        step.y += 0.006f * std::sin(seconds * 1.3f);
+        step.yaw += 0.03f * std::sin(seconds * 0.5f);
+        step.pitch += 0.02f * std::sin(seconds * 0.8f + 2.0f);
+      }
       const bool orbit =
           replay.active && key(int(rex::ui::VirtualKey::kMenu)) && (step.yaw || step.pitch);
       if (orbit) {

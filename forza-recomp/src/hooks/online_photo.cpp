@@ -28,6 +28,7 @@
 // apart. Online, photo mode's check for it (sub_827E4130) answers no, so RB stays STANDARD.
 #include "../platform/online_photo.h"
 #include "../platform/drone_camera.h"
+#include "../platform/driving_gate.h"
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
 #include "../platform/readback_wait.h"
@@ -49,6 +50,9 @@ namespace forza::online_photo {
 namespace {
 std::atomic<bool> active{false};
 std::atomic<bool> in_photo{false};  // photo mode has asked for an accumulation since the pause menu
+// Latched while photo mode is up: its request may pause once the preview settles.
+// Cleared when the pause is built again, or when the world is running again.
+std::atomic<bool> photo_open{false};
 
 uint32_t Read(uint8_t* base, uint32_t address) {
   const auto* p = GuestPtr(base, address);
@@ -109,6 +113,7 @@ bool WantsPauseRow(const PPCContext& ctx, uint8_t* base, uint32_t screen) {
     Readback(false);
   }
   in_photo = false;
+  photo_open = false;  // the pause is back: photo mode closed
   const uint32_t type = Enabled() ? SessionType(ctx, base) : 0;
   if (!IsOnlineType(type)) {
     active = false;
@@ -126,18 +131,14 @@ bool WantsPauseRow(const PPCContext& ctx, uint8_t* base, uint32_t screen) {
 
 bool Active() { return active.load(); }
 
-namespace {
-std::atomic<uint64_t> photo_ms{0};
-uint64_t NowMs() {
-  return std::chrono::duration_cast<std::chrono::milliseconds>(
-             std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-}  // namespace
-
-void MarkPhotoMode() { photo_ms.store(NowMs(), std::memory_order_relaxed); }
+void MarkPhotoMode() { photo_open.store(true, std::memory_order_relaxed); }
 bool PhotoActive() {
-  const uint64_t seen = photo_ms.load(std::memory_order_relaxed);
-  return seen && NowMs() - seen < 500;
+  if (!photo_open.load(std::memory_order_relaxed)) return false;
+  if (forza::telemetry::InGameplay()) {
+    photo_open.store(false, std::memory_order_relaxed);
+    return false;
+  }
+  return true;
 }
 
 // Photo mode's camera screen, every frame (src/hooks/photo_focus.cpp hooks it): back in the
