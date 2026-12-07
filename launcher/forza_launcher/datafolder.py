@@ -445,7 +445,8 @@ def _files_under(top: Path, rel_to: Path, skip_top=()):
     for dirpath, dirs, files in os.walk(top):
         if Path(dirpath) == top:
             dirs[:] = [d for d in dirs if d not in skip_top]
-        for f in files:
+        dirs.sort()                 # by name, so a copy runs in the same order on every file system
+        for f in sorted(files):
             out.append((os.path.join(dirpath, f), os.path.relpath(os.path.join(dirpath, f), rel_to)))
     return out
 
