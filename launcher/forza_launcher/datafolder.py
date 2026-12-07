@@ -211,9 +211,126 @@ def suggested_folder() -> Path:
 
 
 def _other_than(path) -> str:
-    """A folder to suggest instead of `path`."""
+    """A folder to suggest instead of `path`. On Windows never one with characters the build tools cannot read
+    (#1040: under such an account name %LOCALAPPDATA% is one): then the plain folder ForzaReImagined at the root of
+    the system drive, which a normal user can make there."""
     s = suggested_folder()
-    return str(s) if _norm(s) != _norm(path) else (r"C:\ForzaReImagined" if IS_WINDOWS else str(Path.home() / "forza-data"))
+    if _norm(s) != _norm(path) and not (IS_WINDOWS and non_ascii_chars(s)):
+        return str(s)
+    if IS_WINDOWS:
+        return plain_folder()
+    return str(Path.home() / "forza-data")
+
+
+def plain_folder() -> str:
+    """Windows: ForzaReImagined at the root of the system drive, a folder a normal user can make there and whose
+    path the build tools can read on any PC (#1040)."""
+    drive = (os.environ.get("SystemDrive") or "C:").strip()
+    if len(drive) != 2 or not drive[0].isascii() or not drive[0].isalpha() or drive[1] != ":":
+        drive = "C:"
+    return drive + "\\ForzaReImagined"
+
+
+# ---- a path the Windows build tools cannot read (#1040) -------------------------------------------------------
+# The SDK's code generator (and the game itself) turn such a path into the PC's ANSI code page and read it back as
+# UTF-8: the build fails at code generation, after the downloads. A PC whose system code page is UTF-8 (65001,
+# "Beta: Use Unicode UTF-8") does not have that mismatch. Read from the registry, not GetACP(): this launcher's own
+# manifest could set a code page of its own (PyInstaller's has none today).
+CODEPAGE_KEY = r"SYSTEM\CurrentControlSet\Control\Nls\CodePage"
+UTF8_CODE_PAGE = 65001
+
+
+def system_code_page(read=None):
+    """The PC's system ANSI code page (CODEPAGE_KEY in HKLM, value ACP), or None when it cannot be read."""
+    try:
+        if read is None:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, CODEPAGE_KEY) as key:
+                value, _kind = winreg.QueryValueEx(key, "ACP")
+        else:
+            value = read()
+        return int(str(value).strip())
+    except (OSError, ValueError, TypeError, ImportError):
+        return None
+
+
+def non_ascii_chars(path) -> str:
+    """The characters above 0x7F in `path` as given and in its real path (a junction, link or short name of such
+    a folder is no help: the tools resolve it), each once, in order, separated by spaces."""
+    import unicodedata
+    seen = []
+    texts = [str(path)]
+    try:
+        texts.append(os.path.realpath(str(path)))
+    except (OSError, ValueError):
+        pass
+    for text in texts:
+        for c in text:
+            if ord(c) > 0x7F and c not in seen:
+                seen.append(c)
+    # a space, a control or a combining mark would not be seen in the message: its code instead (U+00A0)
+    return " ".join(f"U+{ord(c):04X}" if unicodedata.category(c)[0] in "ZCM" else c for c in seen)
+
+
+def unbuildable_chars(path, windows=None, code_page=None) -> str:
+    """Windows: the characters of `path` that the build tools cannot read on this PC ('' when it can be built
+    in): any character above 0x7F, unless the system code page is UTF-8. A code page that cannot be read counts as
+    not UTF-8. Never anything outside Windows, and nothing is read for a plain path."""
+    windows = IS_WINDOWS if windows is None else windows
+    if not windows:
+        return ""
+    chars = non_ascii_chars(path)
+    if not chars:
+        return ""
+    code_page = system_code_page() if code_page is None else code_page
+    return "" if code_page == UTF8_CODE_PAGE else chars
+
+
+UNBUILDABLE_START = "The game cannot be built in "
+
+
+def shown_path(path) -> str:
+    """`path` for a message about its characters, and its real path when only that one has them (a subst drive,
+    a mapped drive or a junction whose own name is plain): the player sees which folder they are in."""
+    text = str(path)
+    if any(ord(c) > 0x7F for c in text):
+        return text
+    try:
+        real = os.path.realpath(text)
+    except (OSError, ValueError):
+        return text
+    return f"{text} (that is {real})" if any(ord(c) > 0x7F for c in real) else text
+
+
+def unbuildable_message(path, chars) -> str:
+    """What to tell the player about a data folder whose path the build tools cannot read on this PC."""
+    return (f"{UNBUILDABLE_START}{shown_path(path)}: its path has characters that the build tools cannot read on "
+            f"this PC: {chars}. " + _choose_other(path, windows=True, plain=True))
+
+
+GAME_FILES_WAY_OUT = ("In Setup > Game files, choose your Games on Demand package or disc and press Extract game "
+                      "files, or copy the game files to a folder whose path has none of these characters and choose "
+                      "that folder there.")
+
+
+def game_files_unbuildable_message(folder, chars) -> str:
+    """The same for game files kept in a folder of their own, outside the data folder: neither the build (with or
+    without Title Update 4) nor the game can use them (Build and Play say the same)."""
+    return (f"The game files in {shown_path(folder)} cannot be used: their path has characters that the build "
+            f"tools and the game cannot read on this PC: {chars}. {GAME_FILES_WAY_OUT}")
+
+
+def play_blocker(cfg) -> str:
+    """Windows (#1040): why the game cannot start from this copy's folders ('' when it can), the same rule as
+    the build's (unbuildable_chars), so narrowing it narrows both: the data folder, then game files kept in a
+    folder of their own. A copy already built never builds again, so Play says it instead of a crashed game."""
+    home = cfg.data_home()
+    chars = unbuildable_chars(home)
+    if chars:
+        return unbuildable_message(home, chars)
+    game = cfg.game_files()
+    chars = unbuildable_chars(game)
+    return game_files_unbuildable_message(game, chars) if chars else ""
 
 
 def system() -> str:
@@ -296,10 +413,20 @@ def portable_problem(root) -> str:
     return f"it cannot be written ({err})"
 
 
-def own_folder_fix() -> str:
+def own_folder_fix(plain=False) -> str:
     """With a data folder of its own (paths.portable_root), how the player uses another one: the folder
-    picker is not offered then."""
+    picker is not offered then. `plain` (#1040): the folder's path has characters the build tools cannot read, so
+    only a folder without them helps (never the usual folders, which have the same characters under such an
+    account)."""
     source = paths.portable_source()
+    if plain:
+        if source == paths.SOURCE_ARG:
+            return f"start the launcher with --data and a folder whose path has none of them, such as {plain_folder()}"
+        if source == paths.SOURCE_ENV:
+            return ("move the game in the program that starts this launcher (RecompLauncher) to a folder whose path "
+                    "has none of them")
+        return (f"move this launcher's whole folder, with its {paths.PORTABLE_DIR} folder, to a folder whose path has "
+                f"none of them, such as {plain_folder()}, and rename it if its own name has one of them")
     if source == paths.SOURCE_ARG:
         return "start the launcher with another folder after --data"
     if source == paths.SOURCE_ENV:
@@ -308,14 +435,16 @@ def own_folder_fix() -> str:
             f"{paths.PORTABLE_FILE} and rename {paths.PORTABLE_DIR} to use the usual folders")
 
 
-def _choose_other(path, windows=False) -> str:
+def _choose_other(path, windows=False, plain=False) -> str:
     """The end of a blocked-folder message: another folder to choose (Setup), or with a data folder of its
     own, how to use another one."""
     root = paths.portable_root()
     if root is None:
-        return (f"Choose another folder in {CHANGE_FOLDER_UI}, for example {_other_than(path)}, then press Build again."
-                if windows else f"Or choose another folder in {CHANGE_FOLDER_UI}, for example {_other_than(path)}.")
-    fix = own_folder_fix()
+        other = _other_than(path)
+        example = f", for example {other}," if _norm(other) != _norm(path) else ","   # never the folder itself
+        return (f"Choose another folder in {CHANGE_FOLDER_UI}{example} then press Build again."
+                if windows else f"Or choose another folder in {CHANGE_FOLDER_UI}{example[:-1]}.")
+    fix = own_folder_fix(plain)
     return (f"This copy keeps its data in {root}: to use another folder, {fix}" + (", then press Build again."
             if windows else "."))
 
@@ -404,6 +533,9 @@ def check_folder(path, game_files_ready=False, extra_gb=0.0, need_toolchain=True
     from . import build_env
     path = Path(path)
     out = []
+    chars = unbuildable_chars(path)          # before anything is written or downloaded there (#1040)
+    if chars:
+        return [("error", unbuildable_message(path, chars))]
     if writable:
         err = probe_writable(path)
         if err:

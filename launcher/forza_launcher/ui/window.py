@@ -9,8 +9,8 @@ from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QMainWindow,
                                QMessageBox, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import (APP_NAME, __version__, browser, builder, cleanenv, coop_grant, crash_report, errors, game, paths, dlss,
-               online_features, shader_share, vcruntime)
+from .. import (APP_NAME, __version__, browser, builder, cleanenv, coop_grant, crash_report, datafolder, errors, game,
+               paths, dlss, online_features, shader_share, vcruntime)
 from ..config import Config, import_toml, render_toml
 from . import file_dialogs, theme
 from .pages import AboutPage, PlayPage, SetupPage
@@ -735,6 +735,10 @@ class MainWindow(QMainWindow):
         return False
 
     def start_game(self, vr=None, stale_ok=False):
+        unreadable = datafolder.play_blocker(self.cfg)   # Windows (#1040): the game would stop at once; before
+        if unreadable:                                   # any question (a new career is final for that folder)
+            self.play.show_message(unreadable, True)
+            return
         if not self.carry_failure_cleared():
             return
         if self.radio.busy():
@@ -1125,6 +1129,13 @@ def data_folder_unusable(root) -> str:
     """'' when the data folder of its own `root` can be used; else the message that names it and what chose
     it (the launcher then closes instead of starting as a new copy with default settings)."""
     from .. import datafolder
+    chars = datafolder.unbuildable_chars(root)     # Windows (#1040): as --prepare's exit 5, before anything is
+    if chars:                                      # copied into it or written there (the probe writes)
+        return (f"This copy of the launcher keeps its settings and saves in {datafolder.shown_path(root)} "
+                f"({datafolder.portable_reason()}), "
+                f"but its path has characters that the build tools and the game cannot read on this PC: {chars}. "
+                f"To use another folder, {datafolder.own_folder_fix(plain=True)}, then start the launcher again. "
+                "The launcher closes now, so that nothing is copied or written there.")
     why = datafolder.portable_problem(root)
     if not why:
         return ""

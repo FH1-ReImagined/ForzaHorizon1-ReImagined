@@ -1012,9 +1012,14 @@ class SetupPage(QWidget):
             box2 = QMessageBox(self)
             box2.setWindowTitle("Game files")
             box2.setText(f"The extracted game files ({game_bytes / 2**30:.1f} GB) are in {game_dir}.")
-            box2.setInformativeText("Copy them to the new folder too, or leave them there and use them from there?")
+            odd = datafolder.unbuildable_chars(game_dir)     # (#1040) left there, a build could refuse them
+            box2.setInformativeText("Copy them to the new folder too, or leave them there and use them from there?"
+                                    + (f" Their folder's path has characters that the build tools cannot read on "
+                                       f"this PC ({odd}): copy them." if odd else ""))
             cg = box2.addButton("Copy them", QMessageBox.AcceptRole)
             box2.addButton("Leave them there", QMessageBox.RejectRole)
+            if odd:
+                box2.setDefaultButton(cg)
             cancel2 = box2.addButton(QMessageBox.Cancel)
             box2.exec()
             if box2.clickedButton() in (cancel2, None):
@@ -1075,12 +1080,16 @@ class SetupPage(QWidget):
         if not why:
             return
         new = datafolder.local_data_home()
+        target = f"The new default is {new}."
+        if datafolder.unbuildable_chars(new):     # (#1040) never offer a folder the build would refuse
+            new = Path(datafolder._other_than(new))
+            target = f"A safer folder is {new}."
         box = QMessageBox(self)
         box.setWindowTitle("Move the game's folder?")
         box.setText(f"The game's data folder is {cur}, and that is a risky place: {why}.")
         box.setInformativeText(
             f"OneDrive, antivirus software or Windows Controlled folder access can block a build there (\"access "
-            f"denied\"). The new default is {new}. Your saves and files can be copied; nothing in the old folder "
+            f"denied\"). {target} Your saves and files can be copied; nothing in the old folder "
             "is changed or deleted.")
         move = box.addButton("Choose what to move", QMessageBox.AcceptRole)
         keep = box.addButton("Keep this folder", QMessageBox.RejectRole)
@@ -1114,9 +1123,18 @@ class SetupPage(QWidget):
     def _use_game_files(self):
         p = Path(self.pkg.text().strip()).expanduser()
         self.cfg["game_package"] = str(p)
+        home = self.cfg.data_home()
+        odd = datafolder.unbuildable_chars(home)       # (#1040) the data folder first, in play_blocker's order:
+        if odd:                                         # nothing is extracted into it, and no game files are
+            self._show_fail("msg1", self.msg1, datafolder.unbuildable_message(home, odd))   # kept for it
+            return
         if p.is_file() and p.suffix.lower() == ".xex" or (p.is_dir() and (p / "default.xex").is_file()
                                                          and not p.name.endswith(".data")):
             folder = p.parent if p.is_file() else p
+            odd = datafolder.unbuildable_chars(folder)      # (#1040) the build and the game could not use it
+            if odd:
+                self._show_fail("msg1", self.msg1, datafolder.game_files_unbuildable_message(folder, odd))
+                return
 
             def use(ok, msg, folder=folder):   # runs before _finished, which refreshes
                 if ok:
@@ -1300,8 +1318,11 @@ class SetupPage(QWidget):
         failed = not ok and message != "Cancelled."
         warn = ok and bool(getattr(self.task, "warning", False))
         blocked = bool(getattr(self.task, "blocked", False))
+        unbuildable = bool(getattr(self.task, "unbuildable", False))   # (read now: self.task is cleared below)
         busy = bool(getattr(self.task, "busy", False))
-        if blocked:
+        # a path the build tools cannot read (#1040) is not "access denied": nothing is kept for the card or the
+        # move offer, but the "Choose another folder now?" question below is asked all the same
+        if blocked and not unbuildable:
             self.cfg.advanced["blocked_root"] = str(self.cfg.data_home())
             self.cfg.save()
         elif ok and self._bar is self.bar3 and self.cfg.advanced.get("blocked_root"):
@@ -1329,7 +1350,8 @@ class SetupPage(QWidget):
         self.refresh()
         self.changed.emit()
         if failed and blocked:
-            if QMessageBox.question(self, "The folder is blocked", errors.dialog_text(message + "\n\nChoose another folder now?")) \
+            title = "The folder cannot be used" if unbuildable else "The folder is blocked"   # (#1040)
+            if QMessageBox.question(self, title, errors.dialog_text(message + "\n\nChoose another folder now?")) \
                     == QMessageBox.Yes:
                 self.change_folder()
         elif failed:
