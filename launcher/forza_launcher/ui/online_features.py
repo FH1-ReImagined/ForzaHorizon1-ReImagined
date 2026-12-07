@@ -3,9 +3,13 @@ from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QGridLayout, QGroupBox, QHBoxLayout, QPushButton, QRadioButton, QVBoxLayout, QWidget)
 
-from .. import PRIVACY_URL, browser, online_features, schema
+from .. import PRIVACY_URL, browser, online_features, schema, updater
 from .widgets import Hero, label
 
+
+PRIVACY_TEXT = "Public play sends your gamertag, player ID and IP address to Forza Live."
+UPDATES_TEXT = "Updates contact GitHub."
+DISCORD_TEXT = "Discord activity uses the Discord app."
 
 GAMEPLAY = ("fast_travel_anywhere", "reimagined_loading_tips")
 SERVICES = ("share_shader_list", "coop_results", "challenges", "discord_presence")
@@ -66,11 +70,16 @@ class PlayPresetDialog(QDialog):
                 grid.addWidget(check, i // 2, i % 2)
                 self.checks[key] = check
             lay.addWidget(group)
+        # A copy RecompLauncher manages never checks for updates itself (updater.managed): the choice is not
+        # offered, the presets leave it as it is, and nothing says that this copy contacts GitHub.
+        self.managed = updater.managed()
         self.updates = QCheckBox("Check for launcher updates")
         self.updates.setChecked(bool(cfg.d["check_updates"]))
         lay.addWidget(self.updates)
-        lay.addWidget(label("Public play sends your gamertag, player ID and IP address to Forza Live. "
-                            "Updates contact GitHub. Discord activity uses the Discord app.", "help"))
+        if self.managed:
+            self.updates.hide()
+        lay.addWidget(label(" ".join([PRIVACY_TEXT] + ([] if self.managed else [UPDATES_TEXT]) + [DISCORD_TEXT]),
+                            "help"))
         policy = QPushButton("Read the privacy policy")
         policy.setObjectName("link")
         policy.clicked.connect(lambda: browser.open_url(QUrl(PRIVACY_URL)))
@@ -135,7 +144,7 @@ class PlayPresetDialog(QDialog):
 
     def refresh_selection(self):
         server = self.server.currentData()
-        values = [c.isChecked() for c in self.checks.values()] + [self.updates.isChecked()]
+        values = [c.isChecked() for c in self.checks.values()] + ([] if self.managed else [self.updates.isChecked()])
         classic = server == "offline" and not any(values)
         reimagined = server == "public" and all(values)
         self.presets[False].setChecked(classic)
@@ -147,7 +156,8 @@ class PlayPresetDialog(QDialog):
         self.server.setCurrentIndex(self.server.findData("public" if enabled else "offline"))
         for check in self.checks.values():
             check.setChecked(enabled)
-        self.updates.setChecked(enabled)
+        if not self.managed:
+            self.updates.setChecked(enabled)
         self.refresh_selection()
 
     def apply(self, cfg):
@@ -157,5 +167,6 @@ class PlayPresetDialog(QDialog):
         cfg.online["mode"] = mode
         for key, check in self.checks.items():
             cfg.settings[key] = check.isChecked()
-        cfg.d["check_updates"] = self.updates.isChecked()
+        if not self.managed:
+            cfg.d["check_updates"] = self.updates.isChecked()
         online_features.state(cfg)["ask"] = False

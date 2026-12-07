@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QGridLayout, QHBo
                                QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import (GITHUB_URL, PRIVACY_URL, PUBLIC_SERVER, __version__, browser, build_env, builder, datafolder, errors,
-               fan_dlc, game, installer, paths, pins, shader_prebuild, vr)
+               fan_dlc, game, installer, paths, pins, shader_prebuild, vcruntime, vr)
 from ..config import Config
 from . import theme, workers
 from .challenges_card import ChallengesCard
@@ -41,6 +41,12 @@ def scroll_page(title, lead):
 def open_folder(path: Path):
     path.mkdir(parents=True, exist_ok=True)
     browser.open_url(QUrl.fromLocalFile(str(path)))
+
+
+def build_button_text(state):
+    """The text of the Build button for a build_status() state (the one place it is spelled; the
+    sentence under a build error names the button with it)."""
+    return {"stale": "Rebuild", "partial": "Resume build", "built": "Rebuild"}.get(state, "Build")
 
 
 def human_time(seconds):
@@ -693,6 +699,12 @@ class SetupPage(QWidget):
         self.c3.lay.addWidget(self.bar3)
         self.status3 = label("", "muted")
         self.c3.lay.addWidget(self.status3)
+        # Shown under a "runtime is missing" failure: the address in the red line cannot be clicked.
+        self.runtime_link = QPushButton("Open the Microsoft Visual C++ runtime download")
+        self.runtime_link.setObjectName("link")
+        self.runtime_link.clicked.connect(lambda: browser.open_url(QUrl(vcruntime.REDIST_URL)))
+        self.runtime_link.hide()
+        self.c3.lay.addWidget(self.runtime_link, 0, Qt.AlignLeft)
         self.logview = QPlainTextEdit()
         self.logview.setReadOnly(True)
         self.logview.setMaximumBlockCount(3000)
@@ -832,7 +844,8 @@ class SetupPage(QWidget):
             label_for = ("In use", True)
             detail = game.outside_build_text(outside) + (f" {detail}" if state == "partial" else "")
         self.c3.set_badge(*label_for)
-        self.go3.setText({"stale": "Rebuild", "partial": "Resume build", "built": "Rebuild"}.get(state, "Build"))
+        self.go3.setText(build_button_text(state))
+        self.runtime_link.setVisible(vcruntime.REDIST_URL in (self.fail.get("status3") or ""))
         self.status3.setText(self.fail.get("status3") or detail)
         st = builder.read_state(cfg.data_home())
         if state == "built" and outside is None and st.get("seconds") and not self.fail.get("status3"):
@@ -999,9 +1012,14 @@ class SetupPage(QWidget):
             box2 = QMessageBox(self)
             box2.setWindowTitle("Game files")
             box2.setText(f"The extracted game files ({game_bytes / 2**30:.1f} GB) are in {game_dir}.")
-            box2.setInformativeText("Copy them to the new folder too, or leave them there and use them from there?")
+            odd = datafolder.unbuildable_chars(game_dir)     # (#1040) left there, a build could refuse them
+            box2.setInformativeText("Copy them to the new folder too, or leave them there and use them from there?"
+                                    + (f" Their folder's path has characters that the build tools cannot read on "
+                                       f"this PC ({odd}): copy them." if odd else ""))
             cg = box2.addButton("Copy them", QMessageBox.AcceptRole)
             box2.addButton("Leave them there", QMessageBox.RejectRole)
+            if odd:
+                box2.setDefaultButton(cg)
             cancel2 = box2.addButton(QMessageBox.Cancel)
             box2.exec()
             if box2.clickedButton() in (cancel2, None):
@@ -1062,12 +1080,16 @@ class SetupPage(QWidget):
         if not why:
             return
         new = datafolder.local_data_home()
+        target = f"The new default is {new}."
+        if datafolder.unbuildable_chars(new):     # (#1040) never offer a folder the build would refuse
+            new = Path(datafolder._other_than(new))
+            target = f"A safer folder is {new}."
         box = QMessageBox(self)
         box.setWindowTitle("Move the game's folder?")
         box.setText(f"The game's data folder is {cur}, and that is a risky place: {why}.")
         box.setInformativeText(
             f"OneDrive, antivirus software or Windows Controlled folder access can block a build there (\"access "
-            f"denied\"). The new default is {new}. Your saves and files can be copied; nothing in the old folder "
+            f"denied\"). {target} Your saves and files can be copied; nothing in the old folder "
             "is changed or deleted.")
         move = box.addButton("Choose what to move", QMessageBox.AcceptRole)
         keep = box.addButton("Keep this folder", QMessageBox.RejectRole)
@@ -1101,9 +1123,18 @@ class SetupPage(QWidget):
     def _use_game_files(self):
         p = Path(self.pkg.text().strip()).expanduser()
         self.cfg["game_package"] = str(p)
+        home = self.cfg.data_home()
+        odd = datafolder.unbuildable_chars(home)       # (#1040) the data folder first, in play_blocker's order:
+        if odd:                                         # nothing is extracted into it, and no game files are
+            self._show_fail("msg1", self.msg1, datafolder.unbuildable_message(home, odd))   # kept for it
+            return
         if p.is_file() and p.suffix.lower() == ".xex" or (p.is_dir() and (p / "default.xex").is_file()
                                                          and not p.name.endswith(".data")):
             folder = p.parent if p.is_file() else p
+            odd = datafolder.unbuildable_chars(folder)      # (#1040) the build and the game could not use it
+            if odd:
+                self._show_fail("msg1", self.msg1, datafolder.game_files_unbuildable_message(folder, odd))
+                return
 
             def use(ok, msg, folder=folder):   # runs before _finished, which refreshes
                 if ok:
@@ -1245,6 +1276,7 @@ class SetupPage(QWidget):
         self.tabs.setCurrentIndex(2 if bar in (self.bar3, self.bar4) else 1 if bar is self.bar2 else 0)
         self.task = task
         self.fail.clear()
+        self.runtime_link.hide()   # it belongs to the failure just cleared; refresh() does not run during a task
         self._bar, self._cancel_btn, self._msg = bar, cancel_btn, msg
         bar.show()
         bar.setValue(0)
@@ -1286,15 +1318,20 @@ class SetupPage(QWidget):
         failed = not ok and message != "Cancelled."
         warn = ok and bool(getattr(self.task, "warning", False))
         blocked = bool(getattr(self.task, "blocked", False))
+        unbuildable = bool(getattr(self.task, "unbuildable", False))   # (read now: self.task is cleared below)
         busy = bool(getattr(self.task, "busy", False))
-        if blocked:
+        # a path the build tools cannot read (#1040) is not "access denied": nothing is kept for the card or the
+        # move offer, but the "Choose another folder now?" question below is asked all the same
+        if blocked and not unbuildable:
             self.cfg.advanced["blocked_root"] = str(self.cfg.data_home())
             self.cfg.save()
         elif ok and self._bar is self.bar3 and self.cfg.advanced.get("blocked_root"):
             self.cfg.advanced["blocked_root"] = ""
             self.cfg.save()
         if failed and self._bar is self.bar3 and not blocked and not busy:
-            message += "\nAfter addressing the error, use Resume build to retry."
+            # The button after this failure (refresh() below sets it from the same state).
+            label = build_button_text(builder.build_status(self.cfg.data_home(), self.cfg["tu_package"])[0])
+            message += f"\nAfter addressing the error, use {label} to retry."
         if failed:
             self.tabs.setCurrentIndex(2 if self._bar in (self.bar3, self.bar4) else 1 if self._bar is self.bar2 else 0)
             self._show_fail(key, self._msg, message)
@@ -1313,7 +1350,8 @@ class SetupPage(QWidget):
         self.refresh()
         self.changed.emit()
         if failed and blocked:
-            if QMessageBox.question(self, "The folder is blocked", errors.dialog_text(message + "\n\nChoose another folder now?")) \
+            title = "The folder cannot be used" if unbuildable else "The folder is blocked"   # (#1040)
+            if QMessageBox.question(self, title, errors.dialog_text(message + "\n\nChoose another folder now?")) \
                     == QMessageBox.Yes:
                 self.change_folder()
         elif failed:
