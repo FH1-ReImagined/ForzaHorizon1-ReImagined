@@ -393,12 +393,18 @@ class Config:
         first = self.gpu.get("vulkan") is None
         changed = self.gpu.get("vulkan") != found
         self.gpu["vulkan"] = found
-        if first and not self.loaded and gpu.IS_WINDOWS and self.old_intel_vulkan() is not None:
+        if first and not self.loaded and gpu.IS_WINDOWS and self.intel_vulkan_problem() is not None:
             self.settings["gpu_backend"] = "d3d12"
         return changed
 
     def old_intel_vulkan(self):
-        """The game's Vulkan device when it is an Intel iGPU on a driver below Vulkan 1.3, else None."""
+        """The game's Vulkan device when it is an Intel iGPU the Vulkan renderer can't use (a driver below
+        Vulkan 1.3, or on Windows the legacy driver branch, #1065), else None."""
+        problem = self.intel_vulkan_problem()
+        return problem[0] if problem else None
+
+    def intel_vulkan_problem(self):
+        """(device, reason) for old_intel_vulkan, else None."""
         devices = self.gpu.get("vulkan")
         if not isinstance(devices, list):
             return None
@@ -406,15 +412,15 @@ class Config:
             index = int(self.settings.get("vulkan_device", -1))
         except (TypeError, ValueError):
             index = -1
-        return gpu.old_intel_vulkan(devices, self.gpu_vendor(), index)
+        return gpu.intel_vulkan_problem(devices, self.gpu_vendor(), index, gpu.IS_WINDOWS)
 
     def intel_vulkan_warning(self) -> str:
         """The warning for Setup and Play: '' when the driver is fine or unknown, or when the game already
         uses Direct3D 12 or ReGPU (Windows): neither needs the Vulkan driver."""
-        device = self.old_intel_vulkan()
-        if device is None or (gpu.IS_WINDOWS and self.settings.get("gpu_backend", "vulkan") != "vulkan"):
+        problem = self.intel_vulkan_problem()
+        if problem is None or (gpu.IS_WINDOWS and self.settings.get("gpu_backend", "vulkan") != "vulkan"):
             return ""
-        return gpu.old_intel_vulkan_text(device, gpu.IS_WINDOWS)
+        return gpu.intel_vulkan_text(problem[0], problem[1], gpu.IS_WINDOWS)
 
     def intel_vulkan_fix(self) -> dict:
         """What "Use Direct3D 12" sets ({} where it does not apply: Linux, or nothing to warn about)."""
