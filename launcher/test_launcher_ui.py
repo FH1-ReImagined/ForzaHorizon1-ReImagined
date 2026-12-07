@@ -534,6 +534,26 @@ class PortableFolderUITests(unittest.TestCase):
             self.assertTrue(buttons)
             self.assertTrue(all(b.isHidden() for b in buttons))      # Settings > Advanced > Game data folder too
 
+    def test_a_copy_into_a_folder_inside_the_data_folder_is_refused(self):
+        # the copy only reads the old folder: a new folder inside it (or holding it) is refused before anything
+        with self.window(False) as (window, root):
+            setup = window.setup
+            with open(root / "saves.dat", "wb") as f:
+                f.truncate(2 << 20)                                     # enough to be offered a copy
+            new = root / "sub" / "ForzaReImagined"
+            copy_b, empty_b, cancel_b = object(), object(), object()
+            with patch("forza_launcher.ui.pages.QMessageBox") as box, \
+                    patch("forza_launcher.ui.pages.workers.move_task") as move:
+                box.return_value.addButton.side_effect = [copy_b, empty_b, cancel_b]
+                box.return_value.clickedButton.return_value = copy_b   # "Copy them"
+                setup.change_folder(preset=new)
+            move.assert_not_called()
+            box.warning.assert_called_once()
+            self.assertEqual(box.warning.call_args[0][1], "This folder will not do")
+            self.assertIn("is inside the folder in use now", box.warning.call_args[0][2])
+            self.assertEqual(window.cfg.advanced["data_root"], str(root))      # not switched
+            self.assertFalse(new.exists())
+
     def test_building_the_window_shows_no_window_of_its_own(self):
         # the Change folder button once flashed as a window of its own at every start (setVisible before it
         # had a parent); nothing in the Setup page may be shown before it is in the window

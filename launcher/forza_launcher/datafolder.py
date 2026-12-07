@@ -11,6 +11,8 @@ import shlex
 import shutil
 import stat
 import sys
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import paths
@@ -211,9 +213,126 @@ def suggested_folder() -> Path:
 
 
 def _other_than(path) -> str:
-    """A folder to suggest instead of `path`."""
+    """A folder to suggest instead of `path`. On Windows never one with characters the build tools cannot read
+    (#1040: under such an account name %LOCALAPPDATA% is one): then the plain folder ForzaReImagined at the root of
+    the system drive, which a normal user can make there."""
     s = suggested_folder()
-    return str(s) if _norm(s) != _norm(path) else (r"C:\ForzaReImagined" if IS_WINDOWS else str(Path.home() / "forza-data"))
+    if _norm(s) != _norm(path) and not (IS_WINDOWS and non_ascii_chars(s)):
+        return str(s)
+    if IS_WINDOWS:
+        return plain_folder()
+    return str(Path.home() / "forza-data")
+
+
+def plain_folder() -> str:
+    """Windows: ForzaReImagined at the root of the system drive, a folder a normal user can make there and whose
+    path the build tools can read on any PC (#1040)."""
+    drive = (os.environ.get("SystemDrive") or "C:").strip()
+    if len(drive) != 2 or not drive[0].isascii() or not drive[0].isalpha() or drive[1] != ":":
+        drive = "C:"
+    return drive + "\\ForzaReImagined"
+
+
+# ---- a path the Windows build tools cannot read (#1040) -------------------------------------------------------
+# The SDK's code generator (and the game itself) turn such a path into the PC's ANSI code page and read it back as
+# UTF-8: the build fails at code generation, after the downloads. A PC whose system code page is UTF-8 (65001,
+# "Beta: Use Unicode UTF-8") does not have that mismatch. Read from the registry, not GetACP(): this launcher's own
+# manifest could set a code page of its own (PyInstaller's has none today).
+CODEPAGE_KEY = r"SYSTEM\CurrentControlSet\Control\Nls\CodePage"
+UTF8_CODE_PAGE = 65001
+
+
+def system_code_page(read=None):
+    """The PC's system ANSI code page (CODEPAGE_KEY in HKLM, value ACP), or None when it cannot be read."""
+    try:
+        if read is None:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, CODEPAGE_KEY) as key:
+                value, _kind = winreg.QueryValueEx(key, "ACP")
+        else:
+            value = read()
+        return int(str(value).strip())
+    except (OSError, ValueError, TypeError, ImportError):
+        return None
+
+
+def non_ascii_chars(path) -> str:
+    """The characters above 0x7F in `path` as given and in its real path (a junction, link or short name of such
+    a folder is no help: the tools resolve it), each once, in order, separated by spaces."""
+    import unicodedata
+    seen = []
+    texts = [str(path)]
+    try:
+        texts.append(os.path.realpath(str(path)))
+    except (OSError, ValueError):
+        pass
+    for text in texts:
+        for c in text:
+            if ord(c) > 0x7F and c not in seen:
+                seen.append(c)
+    # a space, a control or a combining mark would not be seen in the message: its code instead (U+00A0)
+    return " ".join(f"U+{ord(c):04X}" if unicodedata.category(c)[0] in "ZCM" else c for c in seen)
+
+
+def unbuildable_chars(path, windows=None, code_page=None) -> str:
+    """Windows: the characters of `path` that the build tools cannot read on this PC ('' when it can be built
+    in): any character above 0x7F, unless the system code page is UTF-8. A code page that cannot be read counts as
+    not UTF-8. Never anything outside Windows, and nothing is read for a plain path."""
+    windows = IS_WINDOWS if windows is None else windows
+    if not windows:
+        return ""
+    chars = non_ascii_chars(path)
+    if not chars:
+        return ""
+    code_page = system_code_page() if code_page is None else code_page
+    return "" if code_page == UTF8_CODE_PAGE else chars
+
+
+UNBUILDABLE_START = "The game cannot be built in "
+
+
+def shown_path(path) -> str:
+    """`path` for a message about its characters, and its real path when only that one has them (a subst drive,
+    a mapped drive or a junction whose own name is plain): the player sees which folder they are in."""
+    text = str(path)
+    if any(ord(c) > 0x7F for c in text):
+        return text
+    try:
+        real = os.path.realpath(text)
+    except (OSError, ValueError):
+        return text
+    return f"{text} (that is {real})" if any(ord(c) > 0x7F for c in real) else text
+
+
+def unbuildable_message(path, chars) -> str:
+    """What to tell the player about a data folder whose path the build tools cannot read on this PC."""
+    return (f"{UNBUILDABLE_START}{shown_path(path)}: its path has characters that the build tools cannot read on "
+            f"this PC: {chars}. " + _choose_other(path, windows=True, plain=True))
+
+
+GAME_FILES_WAY_OUT = ("In Setup > Game files, choose your Games on Demand package or disc and press Extract game "
+                      "files, or copy the game files to a folder whose path has none of these characters and choose "
+                      "that folder there.")
+
+
+def game_files_unbuildable_message(folder, chars) -> str:
+    """The same for game files kept in a folder of their own, outside the data folder: neither the build (with or
+    without Title Update 4) nor the game can use them (Build and Play say the same)."""
+    return (f"The game files in {shown_path(folder)} cannot be used: their path has characters that the build "
+            f"tools and the game cannot read on this PC: {chars}. {GAME_FILES_WAY_OUT}")
+
+
+def play_blocker(cfg) -> str:
+    """Windows (#1040): why the game cannot start from this copy's folders ('' when it can), the same rule as
+    the build's (unbuildable_chars), so narrowing it narrows both: the data folder, then game files kept in a
+    folder of their own. A copy already built never builds again, so Play says it instead of a crashed game."""
+    home = cfg.data_home()
+    chars = unbuildable_chars(home)
+    if chars:
+        return unbuildable_message(home, chars)
+    game = cfg.game_files()
+    chars = unbuildable_chars(game)
+    return game_files_unbuildable_message(game, chars) if chars else ""
 
 
 def system() -> str:
@@ -296,10 +415,20 @@ def portable_problem(root) -> str:
     return f"it cannot be written ({err})"
 
 
-def own_folder_fix() -> str:
+def own_folder_fix(plain=False) -> str:
     """With a data folder of its own (paths.portable_root), how the player uses another one: the folder
-    picker is not offered then."""
+    picker is not offered then. `plain` (#1040): the folder's path has characters the build tools cannot read, so
+    only a folder without them helps (never the usual folders, which have the same characters under such an
+    account)."""
     source = paths.portable_source()
+    if plain:
+        if source == paths.SOURCE_ARG:
+            return f"start the launcher with --data and a folder whose path has none of them, such as {plain_folder()}"
+        if source == paths.SOURCE_ENV:
+            return ("move the game in the program that starts this launcher (RecompLauncher) to a folder whose path "
+                    "has none of them")
+        return (f"move this launcher's whole folder, with its {paths.PORTABLE_DIR} folder, to a folder whose path has "
+                f"none of them, such as {plain_folder()}, and rename it if its own name has one of them")
     if source == paths.SOURCE_ARG:
         return "start the launcher with another folder after --data"
     if source == paths.SOURCE_ENV:
@@ -308,14 +437,16 @@ def own_folder_fix() -> str:
             f"{paths.PORTABLE_FILE} and rename {paths.PORTABLE_DIR} to use the usual folders")
 
 
-def _choose_other(path, windows=False) -> str:
+def _choose_other(path, windows=False, plain=False) -> str:
     """The end of a blocked-folder message: another folder to choose (Setup), or with a data folder of its
     own, how to use another one."""
     root = paths.portable_root()
     if root is None:
-        return (f"Choose another folder in {CHANGE_FOLDER_UI}, for example {_other_than(path)}, then press Build again."
-                if windows else f"Or choose another folder in {CHANGE_FOLDER_UI}, for example {_other_than(path)}.")
-    fix = own_folder_fix()
+        other = _other_than(path)
+        example = f", for example {other}," if _norm(other) != _norm(path) else ","   # never the folder itself
+        return (f"Choose another folder in {CHANGE_FOLDER_UI}{example} then press Build again."
+                if windows else f"Or choose another folder in {CHANGE_FOLDER_UI}{example[:-1]}.")
+    fix = own_folder_fix(plain)
     return (f"This copy keeps its data in {root}: to use another folder, {fix}" + (", then press Build again."
             if windows else "."))
 
@@ -404,6 +535,9 @@ def check_folder(path, game_files_ready=False, extra_gb=0.0, need_toolchain=True
     from . import build_env
     path = Path(path)
     out = []
+    chars = unbuildable_chars(path)          # before anything is written or downloaded there (#1040)
+    if chars:
+        return [("error", unbuildable_message(path, chars))]
     if writable:
         err = probe_writable(path)
         if err:
@@ -443,7 +577,8 @@ def _files_under(top: Path, rel_to: Path, skip_top=()):
     for dirpath, dirs, files in os.walk(top):
         if Path(dirpath) == top:
             dirs[:] = [d for d in dirs if d not in skip_top]
-        for f in files:
+        dirs.sort()                 # by name, so a copy runs in the same order on every file system
+        for f in sorted(files):
             out.append((os.path.join(dirpath, f), os.path.relpath(os.path.join(dirpath, f), rel_to)))
     return out
 
@@ -452,7 +587,8 @@ def user_data_files(old: Path, with_user: bool = True, with_game: bool = False):
     """[(source, relative)] of what is worth carrying to another folder: saves, profiles, DLC, the
     shader cache, the log and the built game (runtime/) with the build's state file (`with_user`), and
     the extracted game files (`with_game`). The downloaded toolchain, SDK and build tree are made again
-    (that is also where a blocked folder fails)."""
+    (that is also where a blocked folder fails). Files named as the launcher's own temporary files (_our_name)
+    are never data of the player's and are left out."""
     old = Path(old)
     out = []
     if with_user:
@@ -462,7 +598,7 @@ def user_data_files(old: Path, with_user: bool = True, with_game: bool = False):
             out.append((str(state), os.path.join("build", "state.json")))
     if with_game:
         out += _files_under(old / "game", old)
-    return out
+    return [x for x in out if not _our_name(os.path.basename(x[1]))]
 
 
 def carry_game_written_data(old: Path, new: Path, profile: str, log=None) -> int:
@@ -675,26 +811,250 @@ def estimate_move(old: Path, with_user: bool = True, with_game: bool = False) ->
     return _size(user_data_files(old, with_user, with_game))
 
 
+KEPT_DIR = "newer-files-kept"     # in the new data folder: its own files that a copy into it did not overwrite
+# Top folders of a data folder whose files are made again (the extracted game files, the built game, the build's
+# state): a newer file there is replaced like an older one. Every other file a copy carries is the player's own
+# (saves, profiles, settings, DLC, the title update copy, mods, texture packs, logs): a newer one is moved aside.
+MADE_AGAIN = ("game", "runtime", "build")
+
+
+class FolderOverlap(Exception):
+    """The new data folder is the old one (under another name), or one of them is inside the other."""
+
+
+def _real(p) -> str:
+    """The real path of `p` (links and junctions followed, also for a part that does not exist yet), in the form
+    that compares (case on Windows, no \\\\?\\ prefix)."""
+    s = os.path.realpath(str(p))
+    if s.startswith("\\\\?\\UNC\\"):
+        s = "\\\\" + s[8:]
+    elif s.startswith("\\\\?\\"):
+        s = s[4:]
+    return os.path.normcase(s).rstrip(os.sep) or os.sep
+
+
+def _real_inside(inner, outer) -> bool:
+    """`inner` is `outer` or inside it, by real path (a link or junction on the way is followed)."""
+    a, b = _real(outer), _real(inner)
+    return b == a or b.startswith(a.rstrip(os.sep) + os.sep)
+
+
+def overlap_message(old, new) -> str:
+    """Why the data of `old` cannot be copied into `new` (in plain words), or "" when it can: the copy only reads
+    the old folder, so the new one may not be it under another name, be inside it or hold it."""
+    if _real_inside(new, old) and _real_inside(old, new):
+        return f"{new} is the folder in use now ({old}), under another name."
+    if _real_inside(new, old):
+        return f"{new} is inside the folder in use now ({old}). The copy only reads that folder, never writes in it."
+    if _real_inside(old, new):
+        return f"{new} holds the folder in use now ({old}). The copy only reads that folder, never writes in it."
+    return ""
+
+
+@dataclass
+class CopyReport:
+    """What copy_user_data did besides copying, for the window: the files of the new folder that were newer than
+    the source and were moved to `kept_dir` (their paths relative to the data folder), never overwritten."""
+    kept: list = field(default_factory=list)
+    kept_dir: Path | None = None
+
+
+def _newer(s, d) -> bool:
+    """`d` was changed after the source file `s`, by 2 s or more (FAT and exFAT keep times to 2 s)."""
+    try:
+        return os.stat(d).st_mtime - os.stat(s).st_mtime >= 2.0
+    except OSError:
+        return False
+
+
+def _put_file(s, d: Path, aside: Path | None = None, on_aside=None):
+    """Writes the copy of `s` to `d` through <name>.forza-part and renames it when it is whole, so a file under
+    its own name is always complete (a kill, or a full drive, leaves only the part). A part of an earlier run
+    is removed first, and a part that fails is removed again (it holds space). With `aside`, the file at `d` is
+    first moved there (never deleted) once the part is whole; `on_aside` is called with "not moved" when that
+    move fails (the folders made for it can go again), else with "moved" at once (before the rename that can
+    fail), then with "put back" or "not put back" when that rename fails. Otherwise a file at `d` is replaced by
+    the rename; on Windows a read-only one blocks that, so it is removed and the rename made again (if that second
+    rename fails too, the whole part stays: it is then the new folder's only copy, and the error names it). A
+    folder at `d` is never removed."""
+    part = d.with_name(d.name + PART_SUFFIX)
+    say = on_aside or (lambda what: None)
+    keep_part = False
+    try:
+        _clear_own(part)                 # never write into what is there (a cut copy of an earlier run)
+        shutil.copy2(s, part)            # keeps the modification time: a repeat can tell it from a damaged file
+        if aside is not None:
+            try:
+                aside.parent.mkdir(parents=True, exist_ok=True)
+                os.rename(d, aside)
+            except OSError:
+                say("not moved")         # the file is still at `d`, as it was
+                raise
+            say("moved")                 # named before anything else can fail
+            try:
+                os.replace(part, d)
+            except OSError:
+                try:
+                    os.rename(aside, d)  # put it back: the copy failed
+                except OSError:
+                    say("not put back")
+                else:
+                    say("put back")
+                raise
+            return
+        try:
+            os.replace(part, d)
+        except PermissionError:
+            if not (os.path.isfile(d) or _is_link(d)):
+                raise                    # nothing there, or a folder (Windows refuses a rename onto one)
+            if not remove_own(paths.long_path(d)):   # the file we replace (the new folder's, never the old one's)
+                raise OSError(errno.EACCES, "it is in use or read-only and could not be replaced", str(d))
+            try:
+                os.replace(part, d)
+            except OSError as e:
+                keep_part = True         # the file that was at `d` is gone: the whole copy stays under the part name
+                raise OSError(e.errno, f"the file there was removed but the new copy could not take its name; "
+                                       f"the new copy is {part}", str(d)) from e
+    except OSError:
+        if not keep_part:
+            remove_own(part)             # best effort: the error is the one to report
+        raise
+
+
+def _remove_empty_up_to(folder: Path, top: Path):
+    """Removes `folder` and its parents up to `top` (included) while they are empty; os.rmdir never removes a
+    folder that holds anything, so the first one that does stops it."""
+    folder, top = Path(folder), Path(top)
+    while True:
+        try:
+            os.rmdir(folder)
+        except OSError:
+            return
+        if folder == top or folder.parent == folder:
+            return
+        folder = folder.parent
+
+
+def _kept_dir(new: Path) -> Path:
+    """A folder of its own in KEPT_DIR for this copy (named by the date and time, then -2, -3... when a folder of
+    that name is there already)."""
+    base = Path(new) / KEPT_DIR / time.strftime("%Y-%m-%d_%H-%M-%S")
+    out, n = base, 1
+    while os.path.lexists(out):
+        n += 1
+        out = base.with_name(f"{base.name}-{n}")
+    return out
+
+
+def _clear_parts_in(folder: Path, log=None):
+    """Removes our own leftover parts (<name>.forza-part: files and links, never a folder) in `folder`, one of the
+    new data folder's folders that a copy writes to: a part next to a file the old folder no longer has stays
+    otherwise. Best effort: one that cannot be removed is named in the log."""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    for name in names:
+        if not name.endswith(PART_SUFFIX):
+            continue
+        p = Path(folder) / name
+        if os.path.isdir(p) and not _is_link(p):
+            continue                     # a folder of that name is not one of our parts
+        if not remove_own(p) and log:
+            log(f"{p} (left by a copy that did not finish) could not be removed")
+
+
 def copy_user_data(old: Path, new: Path, with_user=True, with_game=False, progress=None, cancelled=lambda: False,
-                   log=None) -> int:
+                   log=None, report: CopyReport | None = None) -> int:
     """Copies (never moves or deletes: the old folder stays as it is) the user data of `old` into
-    `new`. Files already there with the same size are skipped, so a repeat resumes. Returns bytes."""
+    `new`. Each file is written under a temporary name (<name>.forza-part) and renamed when it is whole, so a
+    file under its own name is complete. A repeat resumes: a file already there is kept only when its size and
+    its modification time (to 2 s: FAT and exFAT keep no finer) match the source (_same_file); one that
+    differs, such as a full-size file cut short, is copied again. A file of the player's own data (not under
+    MADE_AGAIN) in the new folder that differs and is 2 s or more newer than the source (the player may have played
+    there) is never deleted: it is moved to <new>/newer-files-kept/<date and time>/<its path>, named in the log and
+    listed in `report`. Parts left by an interrupted run are removed in every folder the copy writes to (not in a
+    *.carrying folder of the carry-over, which clears its own).
+    The old folder is only read: FolderOverlap is raised, before anything is written, when `new` is `old` under
+    another name, is inside it or holds it (by real path), and a folder of `new` that reaches into `old` through
+    a link or junction is skipped (named in the log). Returns bytes."""
+    why = overlap_message(old, new)
+    if why:
+        raise FolderOverlap(why + " Choose another folder. Nothing was copied.")
     files = user_data_files(old, with_user, with_game)
     total = sum(os.path.getsize(s) for s, _ in files if os.path.exists(s)) or 1
-    done = 0
+    done = seen = skipped = 0
+    again = 0                            # files that were there with another size or time and were copied again
+    kept = None                          # this run's folder for the new folder's newer files (made when needed)
+    swept = set()                        # folders of the new folder whose leftover parts were removed
+    into_old = set()                     # folders of the new folder that reach into the old one (never written)
+    report = report if report is not None else CopyReport()
     for src, rel in files:
         if cancelled():
             raise InterruptedError("cancelled")
-        dst = Path(new) / rel
+        dst = paths.long_path(Path(new) / rel)
+        folder = os.path.dirname(rel)
         size = os.path.getsize(src)
-        if not (dst.is_file() and dst.stat().st_size == size):
+        seen += size
+        if folder not in swept:
+            swept.add(folder)
+            if _real_inside(Path(new) / folder, old):
+                into_old.add(folder)
+                if log:
+                    log(f"{Path(new) / folder} leads into the old folder {old} (a link): nothing is copied into it")
+            elif not any(x.endswith(".carrying") for x in Path(folder).parts):
+                _clear_parts_in(dst.parent, log)
+        if folder in into_old:
+            skipped += 1
+            if progress:
+                progress(seen / total, rel)
+            continue
+        if not (dst.is_file() and _same_file(src, dst)):
             dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
+            aside = None
+            if dst.is_file():
+                if Path(rel).parts[0] not in MADE_AGAIN and _newer(src, dst):
+                    kept = kept or _kept_dir(new)
+                    if _real_inside(kept / rel, old):
+                        skipped += 1
+                        if log:
+                            log(f"{rel} in {new} is newer than the one in {old} and {kept} leads into the old "
+                                "folder (a link): the file is left as it is and not copied")
+                        if progress:
+                            progress(seen / total, rel)
+                        continue
+                    aside = paths.long_path(kept / rel)
+                again += 1
+
+            def on_aside(what, rel=rel, to=None if aside is None else kept / rel):
+                if what == "moved":
+                    report.kept.append(rel)
+                    report.kept_dir = kept
+                    if log:
+                        log(f"{rel} in {new} is newer than the one in {old}: it is not overwritten but moved to {to}")
+                elif what in ("put back", "not moved"):
+                    if what == "put back":
+                        report.kept.remove(rel)
+                        report.kept_dir = report.kept_dir if report.kept else None
+                    _remove_empty_up_to(paths.long_path(to.parent), paths.long_path(Path(new) / KEPT_DIR))
+                    if log:
+                        log(f"the copy over {rel} failed: the newer file was put back in {new}" if what == "put back"
+                            else f"the newer file {rel} in {new} could not be moved aside: it was left as it is")
+                elif log:
+                    log(f"the copy over {rel} failed and the newer file could not be put back: it is in {to}")
+            _put_file(src, dst, aside, on_aside)
+        else:
+            _clear_own(dst.with_name(dst.name + PART_SUFFIX))      # a part of an interrupted run
         done += size
         if progress:
-            progress(done / total, rel)
+            progress(seen / total, rel)
     if log:
-        log(f"copied {len(files)} files ({done / GB:.1f} GB) from {old} to {new}; the old folder is untouched")
+        if again:
+            log(f"{again} file(s) already in {new} differed from those in {old} and were copied again")
+        if report.kept:
+            log(f"{len(report.kept)} newer file(s) of {new} were kept in {report.kept_dir}")
+        log(f"copied {len(files) - skipped} files ({done / GB:.1f} GB) from {old} to {new}; "
+            "the old folder is untouched")
     return done
 
 
@@ -1125,7 +1485,7 @@ def _game_files(src: Path) -> tuple:
 
 
 GAME_SCHEME = ".forza-carry-2"   # in dst.carrying: made by a version whose files there are always whole (#1026)
-PART_SUFFIX = ".forza-part"       # a file being copied into dst.carrying: renamed to its name once whole
+PART_SUFFIX = ".forza-part"       # a file being copied (dst.carrying, or copy_user_data): renamed to its name once whole
 
 
 class NoRoom(OSError):
@@ -1161,9 +1521,9 @@ def _disk_full(e: OSError) -> bool:
 
 
 def _same_file(s, d, read_only=False) -> bool:
-    """`d` (ours, in dst.carrying, so whole) holds what the source file `s` holds now: a hard link to it (not for a
-    read-only file, which is copied), or a copy (copy2 keeps the modification time) of the same size and time.
-    Else `s` changed since."""
+    """`d` (a file of ours, written whole under a part name: dst.carrying, copy_user_data) holds what the source
+    file `s` holds now: a hard link to it (not for a read-only file, which is copied), or a copy (copy2 keeps the
+    modification time) of the same size and time. Else `s` changed since, or `d` is not a copy of it."""
     try:
         a, b = os.stat(s), os.stat(d)
     except OSError:

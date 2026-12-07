@@ -20,6 +20,7 @@ class Task(QThread):
         self._cancel = False
         self.blocked = False    # the data folder was denied (builder.FolderBlocked)
         self.busy = False       # another build holds the data folder (builder.BuildBusy)
+        self.unbuildable = False   # the data folder's path cannot be read by the build tools (builder.FolderUnbuildable)
         self.warning = False    # it worked, but its message is a warning (damaged DLC)
 
     def cancel(self):
@@ -41,6 +42,7 @@ class Task(QThread):
         except (installer.InstallError, builder.BuildError) as e:
             self.blocked = self.blocked or isinstance(e, builder.FolderBlocked)
             self.busy = isinstance(e, builder.BuildBusy)
+            self.unbuildable = isinstance(e, builder.FolderUnbuildable)
             log = paths.log_error(f"{self.name} ({self.stage}): {e}\n{getattr(e, 'detail', '')}", e)
             self.done.emit(False, errors.message(e, self.name, log, self.stage))
         except BaseException as e:  # never let a thread die silently (SystemExit from a tool included)
@@ -101,6 +103,9 @@ def extract_task(package, dest):
             t.progress.emit(done / total if total else 0, name)
         t.report_status("Extracting the game files")
         folder = Path(dest).parent      # the data folder: fail at once when it cannot be written (#717)
+        chars = datafolder.unbuildable_chars(folder)   # or when the build could not use it (#1040): before the
+        if chars:                                      # probe writes there and before anything is extracted
+            raise builder.FolderUnbuildable(datafolder.unbuildable_message(folder, chars))
         err = datafolder.probe_writable(folder)
         if err:
             t.blocked = True
@@ -169,14 +174,22 @@ def move_task(old, new, with_user, with_game):
 
         def prog(frac, name):
             t.progress.emit(frac, name)
+        report = datafolder.CopyReport()
         try:
-            n = datafolder.copy_user_data(Path(old), Path(new), with_user, with_game, prog, t.cancelled, t.log.emit)
+            n = datafolder.copy_user_data(Path(old), Path(new), with_user, with_game, prog, t.cancelled, t.log.emit,
+                                          report=report)
         except InterruptedError:
             raise installer.Cancelled()
+        except datafolder.FolderOverlap as e:
+            raise installer.InstallError(str(e)) from e
         except OSError as e:
             if datafolder.is_write_blocked_error(e):
                 t.blocked = True
                 raise installer.InstallError(datafolder.blocked_message(new, str(e))) from e
             raise
-        return f"Copied {n / 2**30:.1f} GB to {new}. The old folder {old} was not changed."
+        msg = f"Copied {n / 2**30:.1f} GB to {new}. The old folder {old} was not changed."
+        if report.kept:
+            msg += (f" {len(report.kept)} newer file(s) that were already in the new folder were kept in "
+                    f"{report.kept_dir}.")
+        return msg
     return Task(fn, "move data folder")

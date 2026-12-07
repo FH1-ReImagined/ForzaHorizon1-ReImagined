@@ -45,6 +45,11 @@ class FolderBlocked(BuildError):
     #717). The player should allow the access or choose another folder."""
 
 
+class FolderUnbuildable(FolderBlocked):
+    """Windows: the data folder's path has characters the build tools cannot read on this PC (#1040). Like
+    FolderBlocked the player chooses another folder, but nothing was denied: no "access denied" is kept."""
+
+
 class BuildBusy(BuildError):
     """Another build holds the lock of this data folder (the window, `--build`, or a second launcher)."""
 
@@ -518,6 +523,33 @@ def root_hint(cwd):
     return CURRENT_ROOT or cwd
 
 
+ANSI_CODEC = "mbcs"     # Windows: the PC's ANSI code page
+
+
+def decode_output_line(raw: bytes, ansi=None) -> str:
+    """A line of a program's output (Windows): UTF-8 when it is valid UTF-8, else the PC's ANSI code page (what
+    native tools write), never failing. A line's \r\n becomes \n, as in text mode."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        try:
+            text = raw.decode(ansi or ANSI_CODEC, errors="replace")
+        except LookupError:      # (no such codec outside Windows)
+            text = raw.decode("utf-8", errors="replace")
+    return text[:-2] + "\n" if text.endswith("\r\n") else text
+
+
+def decoded_lines(stream, ansi=None):
+    """The lines of a program's byte output (Windows), decoded by decode_output_line and split as text mode splits
+    them: at \n, \r\n and a lone \r."""
+    for raw in stream:
+        parts = decode_output_line(raw, ansi).split("\r")
+        for part in parts[:-1]:
+            yield part + "\n"
+        if parts[-1]:
+            yield parts[-1]
+
+
 def run(cmd, cwd, env, rep: Reporter, on_line=None, low_priority=False, monitor=None):
     """Run a command, streaming its output to rep.log; raises BuildError on failure and
     Cancelled when the player cancels."""
@@ -548,10 +580,13 @@ def run(cmd, cwd, env, rep: Reporter, on_line=None, low_priority=False, monitor=
             kw["preexec_fn"] = (lambda: (die(), os.nice(10))) if low_priority else die
         elif low_priority:
             kw["preexec_fn"] = lambda: os.nice(10)
+    # Windows: a program's line that is not UTF-8 is in the PC's ANSI code page (a native tool, #1040): read as
+    # bytes and decoded per line, so the log shows the real letters. Elsewhere: text as before.
+    text_kw = (dict(text=False) if IS_WIN else
+               dict(text=True, encoding="utf-8", errors="replace", bufsize=1))
     try:
         proc = subprocess.Popen([str(c) for c in cmd], cwd=str(cwd), env=env, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True,
-                                encoding="utf-8", errors="replace", bufsize=1, **kw)
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **text_kw, **kw)
     except OSError as e:
         raise failure(f"Could not start {cmd[0]}: {e}") from e
     denied = []     # lines saying access was denied (Windows: OneDrive, antivirus, Controlled folder access)
@@ -568,7 +603,7 @@ def run(cmd, cwd, env, rep: Reporter, on_line=None, low_priority=False, monitor=
                 return
     threading.Thread(target=watch, daemon=True).start()
     try:
-        for line in proc.stdout:
+        for line in (decoded_lines(proc.stdout) if IS_WIN else proc.stdout):
             line = line.rstrip("\n")
             output_tail = (output_tail + "\n" + line[-2000:])[-5500:]
             if len(error_lines) < 3 and re.search(
@@ -1386,10 +1421,18 @@ def run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
     global CURRENT_ROOT
     CURRENT_ROOT = opts.root
     for lvl, text in datafolder.check_folder(opts.root, need_toolchain=False):
+        if lvl == "error" and text.startswith(datafolder.UNBUILDABLE_START):
+            raise FolderUnbuildable(text)
         if lvl == "error" and text.startswith("Cannot write"):
             raise FolderBlocked(text)
         if lvl == "warn":
             rep.log("Warning: " + text)
+    # Game files kept outside the data folder (#1040): the code generator (base game) cannot read their path, and
+    # the game cannot start from them (--game_data_root "does not exist" on Windows with another code page), so a
+    # build with or without Title Update 4 stops here, as Play does (datafolder.play_blocker)
+    chars = datafolder.unbuildable_chars(game_files)
+    if chars:
+        raise BuildError(datafolder.game_files_unbuildable_message(game_files, chars))
     try:
         with build_lock(opts.root, rep.log, holder=opts.holder):
             # A folder CMake cannot build under (#691) is built through a link to it; messages that name
