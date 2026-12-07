@@ -575,7 +575,8 @@ class PortableFolderUITests(unittest.TestCase):
     def retry_naming_the_title_update(self, window, root, chosen=""):
         """Retry in the open window: the copy names the kept Title Update 4 in P's launcher.json and copies the
         in-game graphics changes not read yet; while it runs, the window saves its own settings (a setting
-        changed, the Vulkan probe), which writes the empty value back over the file; the saves still fail."""
+        changed, the Vulkan probe), which before #1062 wrote the empty value back over the file; the saves still
+        fail."""
         from forza_launcher import datafolder
         if chosen:
             window.cfg["tu_package"] = chosen
@@ -603,19 +604,19 @@ class PortableFolderUITests(unittest.TestCase):
         return kept, play_refreshed
 
     def test_a_retry_takes_the_title_update_the_copy_named(self):
-        # The window's settings were loaded before the Retry's copy named the kept Title Update 4: the window takes
-        # the value the copy hands back (never read from the file, which its own save during the copy wiped),
-        # and only that, also when the saves still failed.
+        # The window's settings were loaded before the Retry's copy named the kept Title Update 4: its save during
+        # the copy keeps what the copy wrote in the file and takes it (#1062), and the window shows the value the
+        # copy hands back, also when the saves still failed.
         from forza_launcher import ingame
         with self.window() as (window, root):
-            frame_rate = window.cfg.settings.get("frame_rate")
             kept, play_refreshed = self.retry_naming_the_title_update(window, root)
             self.assertEqual(window.cfg["tu_package"], str(kept))
             self.assertEqual(window.setup.tu.text(), str(kept))
             play_refreshed.assert_called()
-            self.assertEqual(window.cfg.settings.get("frame_rate"), frame_rate)   # nothing else taken
+            self.assertEqual(window.cfg.settings.get("frame_rate"), 12345)   # the file's newer value, not undone
             saved = json.loads((root / "config" / "launcher.json").read_text(encoding="utf-8"))
-            self.assertEqual(saved["tu_package"], os.path.join("title-update", "TU4_package"))   # put back
+            self.assertEqual(saved["tu_package"], os.path.join("title-update", "TU4_package"))   # kept
+            self.assertEqual(saved["settings"]["frame_rate"], 12345)
             self.assertTrue((root / "graphics-settings.json").is_file())          # the copied changes wait
             ingame.import_pending(window.cfg, log=lambda _t: None)               # what Play does
             self.assertEqual(window.cfg.settings.get("world_car_detail"), "ultra")

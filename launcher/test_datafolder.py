@@ -1062,7 +1062,9 @@ class CarryUnreadable(CarryFixture):
         r = self.carry(progress=window_saves)                                  # Retry
         self.assertEqual(r.named_tu, str(self.p / "title-update" / "TU4_package"))
         on_disk = json.loads((self.p / "config" / "launcher.json").read_text(encoding="utf-8"))
-        self.assertEqual(on_disk["tu_package"], "")                            # wiped by the window's save
+        # the window's save keeps what the copy wrote meanwhile (#1062), and the window takes it
+        self.assertEqual(on_disk["tu_package"], os.path.join("title-update", "TU4_package"))
+        self.assertEqual(cfg["tu_package"], r.named_tu)
         if not cfg["tu_package"]:                                              # what the window does
             cfg["tu_package"] = r.named_tu
             cfg.save()
