@@ -91,6 +91,10 @@ REXCVAR_DECLARE(bool, forza_minimap_camera);
 #endif
 
 REXCVAR_DEFINE_BOOL(creator_camera, false, "Camera", "Enable the F8 free camera for filming");
+REXCVAR_DEFINE_STRING(
+    drone_hide_hud_pass, "", "Camera",
+    "Drone Mode in free roam hides these passes while flying (FH1 pass ledger kinds, e.g. "
+    "p4+24-26); empty keeps the driving HUD. The pass marks run while it is set");
 REXCVAR_DEFINE_BOOL(vr_head_pose_test, false, "VR",
                     "Experimental: apply a test head pose (FORZA_VR_POSE / FORZA_VR_POSE_FIFO) "
                     "to the in-car camera");
@@ -507,6 +511,21 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
                                   forza::replay::Distance(eye, start_eye), speed});
     }
     forza::drone::SetActive(active && !replay.active);
+    // Free-roam drone: hide the driving HUD while flying (an opt-in pass deletion, so the
+    // game's pass marks run from launch). Photo Mode keeps its own UI.
+    static thread_local bool skip_applied = false;
+    static thread_local std::string skip_saved;
+    const std::string hide = REXCVAR_GET(drone_hide_hud_pass);
+    if (active && !photo && !hide.empty()) {
+      if (!skip_applied) {
+        skip_saved = rex::cvar::GetFlagByName("fh1_skip_pass");
+        rex::cvar::SetFlagByName("fh1_skip_pass", hide);
+        skip_applied = true;
+      }
+    } else if (skip_applied) {
+      rex::cvar::SetFlagByName("fh1_skip_pass", skip_saved);
+      skip_applied = false;
+    }
   }
   if (!active || owner != director) return false;
   std::memcpy(view, saved, sizeof(saved));

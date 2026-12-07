@@ -458,6 +458,7 @@ std::string Description(std::string_view id, bool enabled) {
   if (id == "settings") return "Audio, graphics, controls and difficulty";
   if (id == "photo_mode") return forza::online_photo::Active() ?
       "Single frame\nSession stays live" : "Frame your shot";
+  if (id == "drone_mode") return "Fly the camera free\nRS swaps Photo Mode and Drone Mode";
   if (id == "car_tuning") return "Adjust your current car setup";
   if (id == "difficulty") return "Driving assists and difficulty";
   if (id == "graphics") return "Display and graphics settings";

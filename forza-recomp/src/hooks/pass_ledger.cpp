@@ -82,7 +82,9 @@ void ReadSwitch() {
   const std::string csv = rex::cvar::GetFlagByName("fh1_pass_cost_csv");
   const std::string skip_cvar = rex::cvar::GetFlagByName("fh1_skip_pass");
   const char* skip_env = std::getenv("FORZA_TEST_SKIP_PASS");
-  const bool skip = !skip_cvar.empty() || (skip_env && *skip_env);
+  // Drone Mode sets fh1_skip_pass only while flying; its own setting keeps the marks on.
+  const std::string drone_pass = rex::cvar::GetFlagByName("drone_hide_hud_pass");
+  const bool skip = !skip_cvar.empty() || !drone_pass.empty() || (skip_env && *skip_env);
 #if FORZA_TU4
   ReadTestSwitches();
   if (csv.empty() && !skip)
@@ -430,6 +432,8 @@ void ReadTestSwitches() {
   if (const char* env = std::getenv("FORZA_TEST_SKIP_PASS"); env && *env) skip = env;
   const std::string from_cvar = rex::cvar::GetFlagByName("fh1_skip_pass");
   if (!from_cvar.empty()) skip = from_cvar;
+  // Drone Mode's setting: the marks stay on, but nothing is skipped until it flies.
+  if (!rex::cvar::GetFlagByName("drone_hide_hud_pass").empty()) skip = "drone";
   if (!skip.empty()) {
     Render& r = R();
     r.pass_ids = true;
