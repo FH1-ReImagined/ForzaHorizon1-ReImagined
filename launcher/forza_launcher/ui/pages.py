@@ -1025,6 +1025,10 @@ class SetupPage(QWidget):
             if box2.clickedButton() in (cancel2, None):
                 return
             copy_game = box2.clickedButton() is cg
+        overlap = datafolder.overlap_message(cur, new) if copy_user or copy_game else ""
+        if overlap:      # the copy only reads the old folder: never into it, or into a folder that holds it
+            QMessageBox.warning(self, "This folder will not do", overlap + "\n\nChoose another folder.")
+            return
         extra = (user_bytes if copy_user else 0) + (game_bytes if copy_game else 0)
         checks = datafolder.check_folder(new, game_files_ready=cfg.game_files_ready(), extra_gb=extra / 2**30)
         errors = [t for lvl, t in checks if lvl == "error"]
