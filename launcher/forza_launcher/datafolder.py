@@ -12,6 +12,7 @@ import shutil
 import stat
 import sys
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import paths
@@ -680,33 +681,48 @@ def estimate_move(old: Path, with_user: bool = True, with_game: bool = False) ->
 KEPT_DIR = "newer-files-kept"     # in the new data folder: its own files that a copy into it did not overwrite
 
 
+@dataclass
+class CopyReport:
+    """What copy_user_data did besides copying, for the window: the files of the new folder that were newer than
+    the source and were moved to `kept_dir` (their paths relative to the data folder), never overwritten."""
+    kept: list = field(default_factory=list)
+    kept_dir: Path | None = None
+
+
 def _newer(s, d) -> bool:
-    """`d` was changed after the source file `s`, by more than FAT's and exFAT's 2 s."""
+    """`d` was changed after the source file `s`, by 2 s or more (FAT and exFAT keep times to 2 s)."""
     try:
         return os.stat(d).st_mtime - os.stat(s).st_mtime >= 2.0
     except OSError:
         return False
 
 
-def _put_file(s, d: Path, aside: Path | None = None):
+def _put_file(s, d: Path, aside: Path | None = None, on_aside=None):
     """Writes the copy of `s` to `d` through <name>.forza-part and renames it when it is whole, so a file under
     its own name is always complete (a kill, or a full drive, leaves only the part). A part of an earlier run
     is removed first, and a part that fails is removed again (it holds space). With `aside`, the file at `d` is
-    first moved there (never deleted) once the part is whole. Otherwise a file at `d` is replaced by the rename;
-    on Windows a read-only one blocks that, so it is removed and the rename made again. A folder at `d` is never
-    removed."""
+    first moved there (never deleted) once the part is whole; `on_aside` is called with "moved" at once (before
+    the rename that can fail), then with "put back" or "not put back" when that rename fails. Otherwise a file at
+    `d` is replaced by the rename; on Windows a read-only one blocks that, so it is removed and the rename made
+    again. A folder at `d` is never removed."""
     part = d.with_name(d.name + PART_SUFFIX)
+    say = on_aside or (lambda what: None)
     try:
         _clear_own(part)                 # never write into what is there (a cut copy of an earlier run)
         shutil.copy2(s, part)            # keeps the modification time: a repeat can tell it from a damaged file
         if aside is not None:
             aside.parent.mkdir(parents=True, exist_ok=True)
             os.rename(d, aside)
+            say("moved")                 # named before anything else can fail
             try:
                 os.replace(part, d)
             except OSError:
-                with contextlib.suppress(OSError):
+                try:
                     os.rename(aside, d)  # put it back: the copy failed
+                except OSError:
+                    say("not put back")
+                else:
+                    say("put back")
                 raise
             return
         try:
@@ -722,8 +738,23 @@ def _put_file(s, d: Path, aside: Path | None = None):
         raise
 
 
+def _remove_empty_up_to(folder: Path, top: Path):
+    """Removes `folder` and its parents up to `top` (included) while they are empty; os.rmdir never removes a
+    folder that holds anything, so the first one that does stops it."""
+    folder, top = Path(folder), Path(top)
+    while True:
+        try:
+            os.rmdir(folder)
+        except OSError:
+            return
+        if folder == top or folder.parent == folder:
+            return
+        folder = folder.parent
+
+
 def _kept_dir(new: Path) -> Path:
-    """A folder of its own in KEPT_DIR for this copy (named by the date and time)."""
+    """A folder of its own in KEPT_DIR for this copy (named by the date and time, then -2, -3... when a folder of
+    that name is there already)."""
     base = Path(new) / KEPT_DIR / time.strftime("%Y-%m-%d_%H-%M-%S")
     out, n = base, 1
     while os.path.lexists(out):
@@ -732,25 +763,51 @@ def _kept_dir(new: Path) -> Path:
     return out
 
 
+def _clear_parts_in(folder: Path, log=None):
+    """Removes our own leftover parts (<name>.forza-part: files and links, never a folder) in `folder`, one of the
+    new data folder's folders that a copy writes to: a part next to a file the old folder no longer has stays
+    otherwise. Best effort: one that cannot be removed is named in the log."""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    for name in names:
+        if not name.endswith(PART_SUFFIX):
+            continue
+        p = Path(folder) / name
+        if os.path.isdir(p) and not _is_link(p):
+            continue                     # a folder of that name is not one of our parts
+        if not remove_own(p) and log:
+            log(f"{p} (left by a copy that did not finish) could not be removed")
+
+
 def copy_user_data(old: Path, new: Path, with_user=True, with_game=False, progress=None, cancelled=lambda: False,
-                   log=None) -> int:
+                   log=None, report: CopyReport | None = None) -> int:
     """Copies (never moves or deletes: the old folder stays as it is) the user data of `old` into
     `new`. Each file is written under a temporary name (<name>.forza-part) and renamed when it is whole, so a
     file under its own name is complete. A repeat resumes: a file already there is kept only when its size and
     its modification time (to 2 s: FAT and exFAT keep no finer) match the source (_same_file); one that
     differs, such as a full-size file cut short, is copied again. A file of the new folder that differs and is
-    newer than the source (the player may have played there) is never deleted: it is moved to
-    <new>/newer-files-kept/<date and time>/<its path> and named in the log. Parts left by an interrupted run
-    are removed. Returns bytes."""
+    2 s or more newer than the source (the player may have played there) is never deleted: it is moved to
+    <new>/newer-files-kept/<date and time>/<its path>, named in the log and listed in `report`. Parts left by an
+    interrupted run are removed in every folder the copy writes to (not in a *.carrying folder of the carry-over,
+    which clears its own). Returns bytes."""
     files = user_data_files(old, with_user, with_game)
     total = sum(os.path.getsize(s) for s, _ in files if os.path.exists(s)) or 1
     done = 0
     again = 0                            # files that were there with another size or time and were copied again
     kept = None                          # this run's folder for the new folder's newer files (made when needed)
+    swept = set()                        # folders of the new folder whose leftover parts were removed
+    report = report if report is not None else CopyReport()
     for src, rel in files:
         if cancelled():
             raise InterruptedError("cancelled")
         dst = paths.long_path(Path(new) / rel)
+        folder = os.path.dirname(rel)
+        if folder not in swept:
+            swept.add(folder)
+            if not any(x.endswith(".carrying") for x in Path(folder).parts):
+                _clear_parts_in(dst.parent, log)
         size = os.path.getsize(src)
         if not (dst.is_file() and _same_file(src, dst)):
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -760,10 +817,22 @@ def copy_user_data(old: Path, new: Path, with_user=True, with_game=False, progre
                 if _newer(src, dst):
                     kept = kept or _kept_dir(new)
                     aside = paths.long_path(kept / rel)
-            _put_file(src, dst, aside)
-            if aside is not None and log:
-                log(f"{rel} in {new} was newer than the one in {old}: it was not overwritten but moved to "
-                    f"{kept / rel}")
+
+            def on_aside(what, rel=rel, to=None if aside is None else kept / rel):
+                if what == "moved":
+                    report.kept.append(rel)
+                    report.kept_dir = kept
+                    if log:
+                        log(f"{rel} in {new} is newer than the one in {old}: it is not overwritten but moved to {to}")
+                elif what == "put back":
+                    report.kept.remove(rel)
+                    report.kept_dir = report.kept_dir if report.kept else None
+                    _remove_empty_up_to(paths.long_path(to.parent), paths.long_path(Path(new) / KEPT_DIR))
+                    if log:
+                        log(f"the copy over {rel} failed: the newer file was put back in {new}")
+                elif log:
+                    log(f"the copy over {rel} failed and the newer file could not be put back: it is in {to}")
+            _put_file(src, dst, aside, on_aside)
         else:
             _clear_own(dst.with_name(dst.name + PART_SUFFIX))      # a part of an interrupted run
         done += size
@@ -772,6 +841,8 @@ def copy_user_data(old: Path, new: Path, with_user=True, with_game=False, progre
     if log:
         if again:
             log(f"{again} file(s) already in {new} differed from those in {old} and were copied again")
+        if report.kept:
+            log(f"{len(report.kept)} newer file(s) of {new} were kept in {report.kept_dir}")
         log(f"copied {len(files)} files ({done / GB:.1f} GB) from {old} to {new}; the old folder is untouched")
     return done
 
