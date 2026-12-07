@@ -13,9 +13,11 @@
 STAGE is the folder Setup installs (out/ForzaHorizon1-ReImagined after the Installer step). It is only read:
 the two extra files go into the zip, never into STAGE, so Setup's payload stays as it is.
 
-The zip is the same, byte for byte, for the same files: names sorted, one fixed time for every entry
-(--epoch, else SOURCE_DATE_EPOCH, else 2000-01-01, written as UTC), fixed permissions (folders 755, files 644)
-and a fixed "made on" system, whatever the PC that writes it.
+Everything but the compressed data is fixed: names sorted, one time for every entry (--epoch, else
+SOURCE_DATE_EPOCH, else 2000-01-01, written as UTC), fixed permissions (folders 755, files 644) and the same
+"made on" system on every PC. The compressed data comes from the zlib that Python uses, so the zip is the same,
+byte for byte, when made again from the same files with the same Python and zlib (release.yml makes it twice in
+one job and compares). Another zlib (zlib-ng, say) may compress differently; the unpacked files are the same.
 """
 import argparse
 import os

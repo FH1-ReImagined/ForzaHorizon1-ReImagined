@@ -7,7 +7,7 @@
     {
       "id": "game",
       "label": "Your Forza Horizon (Xbox 360) copy: the Games on Demand package, the disc 1 image (.iso) or the extracted folder with default.xex",
-      "help": "The game is built on your PC from your own copy. Nothing from the game is downloaded. Already played with our launcher? Pick the game folder it extracted: %LOCALAPPDATA%\\ForzaReImagined\\game on Windows, ~/.local/share/forza/game on Linux.",
+      "help": "The game is built on your PC from your own copy. Nothing from the game is downloaded. Pick your package or disc image, or a folder of your own: Free Up Space here removes the copy you picked, so do not pick the game folder that another copy of our launcher extracted.",
       "formats": [{ "type": "file" }, { "type": "folder" }],
       "check": { "ids": ["4D5309C9"] }
     },

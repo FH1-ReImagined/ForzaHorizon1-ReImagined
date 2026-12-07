@@ -74,6 +74,13 @@ class Manifest(unittest.TestCase):
             self.assertTrue(i["label"].strip())
             self.assertEqual({f["type"] for f in i["formats"]}, {"file", "folder"})
 
+    def test_help_never_sends_the_player_to_a_launchers_game_folder(self):
+        # with keeps_copy, RecompLauncher's Free Up Space removes the picked copy: never another launcher's game
+        for i in MANIFEST["inputs"]:
+            text = i["label"] + " " + i.get("help", "")
+            for place in ("LOCALAPPDATA", "ForzaReImagined", ".local/share/forza", "Documents\\forza", "game folder it"):
+                self.assertNotIn(place, text, i["id"])
+
     def test_inputs_are_what_prepare_names_in_wrong_input_lines(self):
         source = (HERE / "forza_launcher" / "prepare.py").read_text(encoding="utf-8")
         named = set(re.findall(r'wrong_input\("([a-z]+)"', source))
@@ -350,9 +357,22 @@ class Zip(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "symbolic links need a privilege on Windows")
     def test_links_are_refused(self):
-        (self.stage / "link").symlink_to(self.stage / "README.txt")
-        with self.assertRaisesRegex(make_zip["ZipError"], "link"):
+        (self.stage / "shortcut").symlink_to(self.stage / "README.txt")
+        with self.assertRaisesRegex(make_zip["ZipError"], r"^shortcut is a link"):
             self.zip()
+
+    def test_made_on_is_the_same_on_every_system(self):
+        # zipfile writes "made on" from the system it runs on (Windows 0, others 3): make it 0 here, on any system
+        made_on = zipfile.ZipInfo.__init__
+
+        def windows_default(zi, *args, **kw):
+            made_on(zi, *args, **kw)
+            zi.create_system = 0
+
+        with mock.patch.object(zipfile.ZipInfo, "__init__", windows_default):
+            path = self.zip()
+        with zipfile.ZipFile(path) as z:
+            self.assertEqual({i.create_system for i in z.infolist()}, {3})
 
     def test_leaves_no_part_file(self):
         (self.stage / "live_identity.txt").write_text("x")
