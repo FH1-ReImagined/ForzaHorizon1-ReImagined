@@ -101,6 +101,14 @@ class UpdateCard(QWidget):
             row.addWidget(button)
         row.addStretch()
         lay.addLayout(row)
+        # RecompLauncher manages this copy (updater.managed): updates come from RecompLauncher, so this card says so
+        # and offers nothing to check, download or install. Every other copy: the card as it always was.
+        updater.record_managed()        # a start by RecompLauncher: kept in its data folder for later starts
+        self.managed = updater.managed()
+        if self.managed:
+            self.message.setText(updater.MANAGED_TEXT)
+            for widget in (self.automatic, self.check_button, self.action):
+                widget.hide()
 
     def _save_preference(self, checked):
         self.cfg.d["check_updates"] = checked
@@ -171,7 +179,7 @@ class UpdateCard(QWidget):
                 QTimer.singleShot(0, self.install)
 
     def check(self):
-        if self.busy():
+        if self.busy() or self.managed:
             return
         self.release = self.asset = self.downloaded = None
         self.available.emit("")
@@ -203,7 +211,7 @@ class UpdateCard(QWidget):
         browser.open_url(QUrl(self.release.url if self.release else GITHUB_URL + "/releases/latest"))
 
     def act(self):
-        if self.busy() or not self.asset:
+        if self.busy() or not self.asset or self.managed:
             return
         if self.downloaded:
             self.install()
@@ -259,7 +267,7 @@ class UpdateCard(QWidget):
                 + command + "\nOpen the launcher again after installation finishes.")
 
     def install(self):
-        if self.busy() or self.downloaded is None:
+        if self.busy() or self.downloaded is None or self.managed:
             return
         if paths.IN_FLATPAK:
             self.message.setText(self.flatpak_instructions())

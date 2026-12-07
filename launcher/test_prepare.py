@@ -620,10 +620,10 @@ class Steps(PrepareFixture):
         self.assertEqual(prepare.moved_from(self.p, str(self.p)), "")
 
     def test_managed_only_with_both_variables(self):
-        self.assertTrue(prepare.managed({"RECOMPLAUNCHER": "1", paths.DATA_ENV: "/rl/x"}))
+        self.assertTrue(prepare.managed({"RECOMPLAUNCHER": "1", paths.DATA_ENV: os.path.abspath("/rl/x")}))
         self.assertFalse(prepare.managed({"RECOMPLAUNCHER": "1"}))
-        self.assertFalse(prepare.managed({paths.DATA_ENV: "/rl/x"}))
-        self.assertFalse(prepare.managed({"RECOMPLAUNCHER": "0", paths.DATA_ENV: "/rl/x"}))
+        self.assertFalse(prepare.managed({paths.DATA_ENV: os.path.abspath("/rl/x")}))
+        self.assertFalse(prepare.managed({"RECOMPLAUNCHER": "0", paths.DATA_ENV: os.path.abspath("/rl/x")}))
         with mock.patch.dict(os.environ, {"RECOMPLAUNCHER": ""}):
             os.environ.pop(paths.DATA_ENV)
             self.assertEqual(self.prepare(f"--game={self.package}", f"--data={self.p}"), 0)

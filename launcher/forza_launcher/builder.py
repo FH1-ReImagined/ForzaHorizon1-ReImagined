@@ -76,6 +76,7 @@ class Options:
     prefer_downloaded: bool = False
     clean: bool = False
     title_update: str = ""   # the player's TU4 package (recommended: Rally, 1000 Club; optional)
+    holder: str = ""         # who builds, in plain words, for one refused by the build lock (HOLDER_*)
 
     def __post_init__(self):
         self.root = Path(self.root)
@@ -201,11 +202,11 @@ EXCLUDE_DIRS = {"out", "__pycache__", ".git"}
 NATIVE_TUNING_FILES = ("native_tuning_assets.py",)
 
 # Original resource preparation shipped with the project; no generated game assets.
-NATIVE_MENU_FILES = ("native_menu_scene.py", "offline_cars_flow.py", "lzx_delta.py",
+NATIVE_MENU_FILES = ("native_menu_scene.py", "native_sponsor_marks.py", "xdc_decode.py", "offline_cars_flow.py", "lzx_delta.py",
                      "native_menu/fh1_donors.json", "native_menu/icons/ATTRIBUTION.md",
                      "native_menu/icons/FONT-AWESOME-LICENSE.txt",
                      *(f"native_menu/icons/{name}.xds" for name in
-                       ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection")))
+                       ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection", "social_search", "social_block", "message_center", "playlist_brand")))
 
 
 # ReGPU (the thirdparty/ReGPU submodule, FH1-ReImagined/ReGPU) is built only into the Windows GPU plugin
@@ -991,8 +992,10 @@ def stage_runtime_update(opts: Options, rep: Reporter, tu: Path | None) -> bool:
     # independent prepared overlay at launch, without requiring a rebuild.
     _publish_runtime_update(opts.root, tu, rep)
     if tu is None:
-        return unavailable(tuning_status.failure("no_title_update", "This build has no Title Update 4 selected.",
-                           "Select your FH1 Title Update 4 package in Setup, then Build."))
+        _publish_runtime_update(opts.root, None, rep, "update-native")
+        record(tuning_status.failure("disc_pressure", "", ""))
+        rep.log("Base-disc build: native tire pressure uses the stock pause screen.")
+        return False
     work.mkdir(parents=True, exist_ok=True)
     script = native_tuning_script()
     if script is None:
@@ -1040,7 +1043,7 @@ def stage_runtime_update(opts: Options, rep: Reporter, tu: Path | None) -> bool:
     return True
 
 
-def stage_native_menu_update(opts: Options, rep: Reporter, tu: Path | None) -> bool:
+def stage_native_menu_update(opts: Options, rep: Reporter, tu: Path | None, game_files: Path | None = None) -> bool:
     """Prepare original native menu resources from FH1 only; fall back to the stock TU.
 
     The preparation tool only sees a new private output directory. Its source TU is also
@@ -1064,6 +1067,8 @@ def stage_native_menu_update(opts: Options, rep: Reporter, tu: Path | None) -> b
         try:
             cmd = [sys.executable] + (["--run-script"] if paths.FROZEN else []) + [
                 script, tu, "--output", prepared]
+            if game_files is not None:
+                cmd.extend(["--game", game_files])
             run(cmd, opts.root, cleanenv.clean_environment(), rep, low_priority=opts.low_priority)
             required = (*TU_EXECUTABLES, "media.zip", "native-menu-provenance.json")
             missing = [name for name in required if not (prepared / name).is_file()]
@@ -1221,6 +1226,86 @@ def regpu_only_failure(failed) -> bool:
 
 BUILD_LOCK = "build.lock"
 _HELD = threading.local()   # the data folders whose lock --prepare holds in this thread (for_this_thread)
+# Who holds ROOT/build.lock, in plain words for the one refused (#1012): written beside it by a holder that says
+# who it is, removed when it lets go. The pid tells a holder that was killed (its record stays) from a live one.
+LOCK_HOLDER = "build.lock.holder"
+HOLDER_WINDOW_BUILD = "a build in a launcher window"
+HOLDER_WINDOW_EXTRACT = "an extraction of the game files in a launcher window"
+HOLDER_BUILD = "a build started with forza-launcher --build"
+HOLDER_EXTRACT = "an extraction of the game files started with forza-launcher --extract"
+HOLDER_PREPARE = "a setup started by another program, such as RecompLauncher (forza-launcher --prepare)"
+THEN_BUILD = "start the build again"
+THEN_EXTRACT = "extract the game files again"
+
+
+def _pid_alive(pid) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if IS_WIN:
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = ctypes.c_void_p
+        h = k32.OpenProcess(0x00100000, False, pid)              # SYNCHRONIZE
+        if not h:
+            return ctypes.get_last_error() == 5                    # access denied: it exists
+        try:
+            return k32.WaitForSingleObject(ctypes.c_void_p(h), 0) == 0x102   # WAIT_TIMEOUT: still running
+        finally:
+            k32.CloseHandle(ctypes.c_void_p(h))
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def lock_holder(root: Path) -> str:
+    """Who holds the build lock of ROOT, as its holder wrote it, when that holder is another process still
+    running; '' when not known (a holder that said nothing, or one that was killed)."""
+    try:
+        data = json.loads((Path(root) / LOCK_HOLDER).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, dict) or not isinstance(data.get("holder"), str):
+        return ""
+    pid = data.get("pid")
+    if type(pid) is not int or not 0 < pid < 2 ** 31 or pid == os.getpid():
+        return ""
+    try:
+        return data["holder"] if _pid_alive(pid) else ""
+    except Exception:       # (only a nicer message: never a reason to fail the one refused)
+        return ""
+
+
+def busy_message(root: Path, then: str = THEN_BUILD) -> str:
+    """The text of BuildBusy: who holds the data folder when that is known, and what to do."""
+    who = lock_holder(root)
+    if who:
+        return f"The data folder {root} is in use by {who}. Wait for it to finish, then {then}."
+    return f"Another build of the game is running in {root}. Wait for it to finish, then {then}."
+
+
+def _write_holder(root: Path, holder: str):
+    path = Path(root) / LOCK_HOLDER
+    part = path.with_name(path.name + ".part")
+    try:
+        part.write_text(json.dumps({"holder": holder, "pid": os.getpid()}), encoding="utf-8")
+        os.replace(part, path)
+    except OSError:
+        pass             # only a nicer message for someone refused: never a reason to stop
+
+
+def _clear_holder(root: Path):
+    path = Path(root) / LOCK_HOLDER
+    try:
+        if json.loads(path.read_text(encoding="utf-8")).get("pid") == os.getpid():
+            path.unlink()
+    except (OSError, ValueError, AttributeError):
+        pass
 
 
 def _lock_key(root: Path) -> str:
@@ -1228,7 +1313,7 @@ def _lock_key(root: Path) -> str:
 
 
 @contextlib.contextmanager
-def build_lock(root: Path, log=None, for_this_thread=False):
+def build_lock(root: Path, log=None, for_this_thread=False, holder="", then=THEN_BUILD):
     """One build at a time per data folder: an operating-system lock on ROOT/build.lock, held for the whole
     build and given back on every way out (the system also frees it when the process is killed, so no lock
     is ever left behind). Windows locks the first byte with msvcrt, elsewhere flock; a second builder gets
@@ -1238,15 +1323,14 @@ def build_lock(root: Path, log=None, for_this_thread=False):
     `for_this_thread` (only `--prepare`, which holds the lock from before the extraction until after
     run_build): a build_lock of the same folder taken later by the same thread is already held, so nothing
     more is locked or freed. Without it, as before, a second lock is refused even in the same thread; another
-    thread or process is always refused."""
+    thread or process is always refused. `holder`: who this is, in plain words (HOLDER_*), written beside the lock
+    while it is held so that one refused can be told (busy_message); `then`: what the one refused does after."""
     root = Path(root)
     already = getattr(_HELD, "roots", None)
     if already and _lock_key(root) in already:
         yield
         return
     root.mkdir(parents=True, exist_ok=True)
-    busy = BuildBusy(f"Another build of the game is running in {root}. "
-                     "Wait for it to finish, then start the build again.")
     f = open(root / BUILD_LOCK, "a+b")
     try:
         held = False
@@ -1261,7 +1345,7 @@ def build_lock(root: Path, log=None, for_this_thread=False):
             held = True
         except OSError as e:
             if e.errno in ((errno.EACCES, errno.EDEADLK) if IS_WIN else (errno.EWOULDBLOCK, errno.EAGAIN)):
-                raise busy from None
+                raise BuildBusy(busy_message(root, then)) from None
             text = f"build lock: {root / BUILD_LOCK} cannot be locked ({e}); building without the lock"
             paths.log_error(text, e)
             if log is not None:
@@ -1273,10 +1357,14 @@ def build_lock(root: Path, log=None, for_this_thread=False):
                 mine = _HELD.roots = set()
             key = _lock_key(root)
             mine.add(key)
+        if held and holder:
+            _write_holder(root, holder)
         try:
             yield
         finally:
             mine.discard(key)
+            if held and holder:
+                _clear_holder(root)
             if held:
                 try:   # closing the file frees it as well; this is for the platforms that are slow to
                     if IS_WIN:
@@ -1303,7 +1391,7 @@ def run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
         if lvl == "warn":
             rep.log("Warning: " + text)
     try:
-        with build_lock(opts.root, rep.log):
+        with build_lock(opts.root, rep.log, holder=opts.holder):
             # A folder CMake cannot build under (#691) is built through a link to it; messages that name
             # the folder (CURRENT_ROOT) keep its own path.
             root = build_root(opts.root, rep)
@@ -1465,7 +1553,7 @@ def _run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
     # runtime/update is the game's update: (--update_data_root): the patched executables and the
     # update's media.zip. A base build has none.
     native_tuning = stage_runtime_update(opts, rep, tu)
-    native_menu = stage_native_menu_update(opts, rep, tu)
+    native_menu = stage_native_menu_update(opts, rep, tu, game_files)
     if IS_WIN:     # places the runtime next to forza.exe only when it is missing; never fails a finished build
         kind, found = vcruntime.ensure(rt, rep.log, source=crt)
         # Not OK: in the log, unless it is the doubtful runtime already logged at the start of the build.

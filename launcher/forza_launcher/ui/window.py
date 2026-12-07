@@ -272,7 +272,8 @@ class MainWindow(QMainWindow):
     def _finish_startup(self):
         if sys.platform == "win32":
             QTimer.singleShot(600, self.setup.offer_move)
-        if self._update_check_due and self.cfg.d["check_updates"]:
+        # (no update check for a copy RecompLauncher manages: updates come from there, updater.managed)
+        if self._update_check_due and self.cfg.d["check_updates"] and not self.about.updates.managed:
             QTimer.singleShot(1500, self.about.updates.check)
         self._update_check_due = False
 
