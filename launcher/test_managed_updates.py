@@ -372,6 +372,18 @@ class PrepareRecords(tp.PrepareFixture):
         self.assertTrue(updater.managed({}, root=self.p, setup=False))
         self.assertIs(self.state().get("managed"), True)
 
+    def test_a_lost_record_with_only_the_held_back_true_keeps_it_through_a_rebuild_by_hand(self):
+        self.assertEqual(self.prepare(f"--game={self.package}"), 0)
+        self.runtime = (tp.vcruntime.ABSENT, None)
+        self.assertEqual(self.prepare(), prepare.EXIT_NO_RUNTIME)  # RecompLauncher's own run ends with exit 6
+        self.assertFalse((self.p / prepare.PREPARED).exists())
+        self.assertIs(self.state()[prepare.HELD_BACK]["managed"], True)
+        self.lose_the_record()                                    # only the held-back record still says true
+        self.runtime = (tp.vcruntime.OK, None)
+        with mock.patch.object(builder, "current_build_id", lambda r, tu="": "v9|" + builder.tu_id(tu)):
+            self.assertEqual(self.by_hand(), 0)
+        self.assertEqual(self.recorded(), (True, True))
+
     def test_a_prepared_json_that_cannot_be_read_is_left_as_it_is(self):
         self.assertEqual(self.by_hand(f"--game={self.package}"), 0)
         (self.p / prepare.PREPARED).write_text("[]")              # reads as {}
