@@ -961,8 +961,13 @@ def run(a, root: Path, console) -> int:
     remove_stale_parts(root)
     state["data_folder"] = str(root)
     from . import updater
-    if managed() and not updater.installed_by_setup():   # recorded once, never cleared: prepared.json is gone
-        state["managed"] = True        # while a setup runs, and a run by hand must not undo it
+    # "managed": recorded once (never for a Setup copy), never cleared. prepared.json is gone while a setup runs, so
+    # a true already in it or in the held-back done file is kept here too: a lost or damaged prepare-state.json
+    # never lets a run by hand write false into the next done file
+    held_before = state.get(HELD_BACK) if isinstance(state.get(HELD_BACK), dict) else {}
+    was_managed = read_json(prepared_path).get("managed") is True or held_before.get("managed") is True
+    if (managed() and not updater.installed_by_setup()) or was_managed:
+        state["managed"] = True
     write_json(state_path, state)
 
     # 4. the one-time carry-over

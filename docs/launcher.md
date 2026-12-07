@@ -807,7 +807,7 @@ downloads, verifies, installs and restarts in one action. Finish any task and cl
 this copy there. Such a copy is one started by RecompLauncher with `RECOMPLAUNCHER=1` and an absolute
 `RECOMPLAUNCHER_DATA`. A window start with both, whose data folder comes from `RECOMPLAUNCHER_DATA` (not from
 `--data`), and every `--prepare` run with both that gets past the folder check and the lock (runs that end at the
-folder check (5), at the lock (7) or with 64 record nothing), record `"managed": true` in the data folder (`config/prepare-state.json`, and
+folder check (exit 5), at the lock (exit 7) or with exit 64 record nothing), record `"managed": true` in the data folder (`config/prepare-state.json`, and
 `prepared.json` after a setup), so the same copy started later from a shortcut or a double click is managed too.
 It is true once recorded and never cleared. Its About > Launcher updates card says "Updates come from
 RecompLauncher: update this copy there. This launcher does not check for, download or install updates itself." and

@@ -348,6 +348,30 @@ class PrepareRecords(tp.PrepareFixture):
         self.assertEqual(self.lines[-1], prepare.LINE_ALREADY)
         self.assertIs(self.prepared()["managed"], True)            # not cleared by the run by hand
 
+    def lose_the_record(self):
+        state = self.state()
+        del state["managed"]                                      # a damaged or lost record
+        (self.p / prepare.STATE).write_text(json.dumps(state))
+
+    def test_a_lost_record_then_a_rebuild_by_hand_keeps_prepared_json_managed(self):
+        self.assertEqual(self.prepare(f"--game={self.package}"), 0)
+        self.assertEqual(self.recorded(), (True, True))
+        self.lose_the_record()
+        with mock.patch.object(builder, "current_build_id", lambda r, tu="": "v9|" + builder.tu_id(tu)):
+            self.assertEqual(self.by_hand(), 0)                    # sets up again: prepared.json is written anew
+        self.assertEqual(self.lines[-1], prepare.LINE_READY)
+        self.assertEqual(self.recorded(), (True, True))
+        self.assertTrue(updater.managed({}, root=self.p, setup=False))
+
+    def test_a_lost_record_then_an_exit_6_by_hand_stays_managed(self):
+        self.assertEqual(self.prepare(f"--game={self.package}"), 0)
+        self.lose_the_record()
+        self.runtime = (tp.vcruntime.ABSENT, None)
+        self.assertEqual(self.by_hand(), prepare.EXIT_NO_RUNTIME)
+        self.assertFalse((self.p / prepare.PREPARED).exists())    # the done file is held back
+        self.assertTrue(updater.managed({}, root=self.p, setup=False))
+        self.assertIs(self.state().get("managed"), True)
+
     def test_a_prepared_json_that_cannot_be_read_is_left_as_it_is(self):
         self.assertEqual(self.by_hand(f"--game={self.package}"), 0)
         (self.p / prepare.PREPARED).write_text("[]")              # reads as {}
