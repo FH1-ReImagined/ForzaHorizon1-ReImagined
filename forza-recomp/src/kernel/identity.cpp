@@ -14,6 +14,7 @@
 
 #include "identity.h"
 #include "identity_file.h"
+#include "live.h"
 
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
@@ -160,13 +161,14 @@ Identity LoadOrCreateLiveIdentity() {
 }
 
 const Identity& Get() {
+  static const std::string override_tag = CleanGamertag(EnvOr("FORZA_GAMERTAG", REXCVAR_GET(gamertag)));
+  if (!LiveMode() && !LiveStartedByPlayer()) {
+    static const Identity offline{0, override_tag, {}, {}};
+    return offline;
+  }
   static const Identity identity = [] {
-    Identity id;
-    if (LiveMode()) id = LoadOrCreateLiveIdentity();
-    if (std::string tag = CleanGamertag(EnvOr("FORZA_GAMERTAG", REXCVAR_GET(gamertag)));
-        !tag.empty()) {
-      id.gamertag = tag;
-    }
+    Identity id = LoadOrCreateLiveIdentity();
+    if (!override_tag.empty()) id.gamertag = override_tag;
     return id;
   }();
   return identity;
@@ -184,6 +186,14 @@ const std::string& LiveServerSpec() {
   static const std::string spec = EnvOr("FORZA_SERVER", REXCVAR_GET(live_server));
   return spec;
 }
+
+const std::string& LiveJoinServerSpec() {
+  if (!LiveServerSpec().empty()) return LiveServerSpec();
+  static const std::string dormant = EnvOr("FORZA_JOIN_SERVER", "");
+  return dormant;
+}
+
+bool LiveUsingJoinServer() { return LiveServerSpec().empty() && !LiveJoinServerSpec().empty(); }
 
 const std::string& LiveRoom() {
   // A Title Update 4 game and a base one can't play together (each one's join of the
@@ -203,9 +213,9 @@ bool LiveSignin() {
   static const bool on = [] {
     const char* v = std::getenv("FORZA_LIVE_SIGNIN");
     const bool want = v ? (*v && *v != '0') : REXCVAR_GET(live_signin);
-    return LiveMode() && want;
+    return want;
   }();
-  return on;
+  return on && (LiveMode() || LiveStartedByPlayer()) && LiveConnectionEnabled();
 }
 
 uint64_t IdentityXuid() { return Get().xuid; }
