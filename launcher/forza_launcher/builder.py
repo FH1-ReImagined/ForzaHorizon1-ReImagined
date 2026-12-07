@@ -991,8 +991,10 @@ def stage_runtime_update(opts: Options, rep: Reporter, tu: Path | None) -> bool:
     # independent prepared overlay at launch, without requiring a rebuild.
     _publish_runtime_update(opts.root, tu, rep)
     if tu is None:
-        return unavailable(tuning_status.failure("no_title_update", "This build has no Title Update 4 selected.",
-                           "Select your FH1 Title Update 4 package in Setup, then Build."))
+        _publish_runtime_update(opts.root, None, rep, "update-native")
+        record(tuning_status.failure("disc_pressure", "", ""))
+        rep.log("Base-disc build: native tire pressure uses the stock pause screen.")
+        return False
     work.mkdir(parents=True, exist_ok=True)
     script = native_tuning_script()
     if script is None:
