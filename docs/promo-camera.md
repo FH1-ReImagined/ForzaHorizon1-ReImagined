@@ -1,11 +1,14 @@
-# Promo camera (Windows, TU4)
+# Promo camera (TU4)
 
-In the Windows launcher, enable **Settings → Display → Camera → Creator Camera**,
+In the launcher, enable **Settings → Display → Camera → Creator Camera**,
 then start the game. Both the launcher and game must include the feature.
 For a direct launch, the environment variable `FORZA_PROMO_CAMERA=1` also enables it.
 Use a normal single-player view with VR cockpit and
-`vr_head_pose_test` off. Press **F8** in the game window to detach at the
-current camera position. Press **F8** again to resume the game camera.
+`vr_head_pose_test` off. Press **F8** (or the pad's **Back** button) in the game window to
+detach at the current camera position. Press it again to resume the game camera.
+
+It runs on every platform: the keyboard is the window's own key events and the pad is the
+same merged controller state the game polls, with no OS key polling.
 
 | Input | Movement |
 | --- | --- |
@@ -14,6 +17,16 @@ current camera position. Press **F8** again to resume the game camera.
 | O / U | Up / down |
 | Arrow keys | Turn and tilt |
 | Hold Shift | Increase travel from 3 to 15 metres per second |
+
+The pad mirrors the same actions, and is preferred when both are used:
+
+| Pad | Movement |
+| --- | --- |
+| D-pad | Forward / backward / left / right |
+| Right stick | Turn and tilt |
+| LB / RB | Down / up |
+| X | Boost (the Shift speed) |
+| Back | Toggle the camera |
 
 For a drive-by, park the camera looking across the road, release the camera
 keys, then drive using a controller. The game keeps simulating. Streaming

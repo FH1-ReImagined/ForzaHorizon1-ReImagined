@@ -12,9 +12,8 @@ class CreatorCameraTest(unittest.TestCase):
     def test_camera_checkbox_round_trip(self):
         setting = schema.BY_KEY["creator_camera"]
         self.assertEqual((setting.group, setting.section, setting.kind), ("Display", "Camera", "bool"))
-        with patch.object(schema, "IS_WINDOWS", False):
-            self.assertFalse(setting.applies())
-        with tempfile.TemporaryDirectory() as folder, patch.object(schema, "IS_WINDOWS", True):
+        self.assertTrue(setting.applies())  # every platform: pad and keyboard, no OS key polling
+        with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "launcher.json"
             cfg = config.Config(path)
             self.assertFalse(cfg.settings[setting.key])

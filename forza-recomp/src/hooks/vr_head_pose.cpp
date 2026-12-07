@@ -67,8 +67,10 @@
 #include <rex/ppc/func.h>
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -77,18 +79,15 @@
 REXCVAR_DECLARE(bool, forza_minimap_camera);
 
 #include "../platform/creator_replay.h"
-#ifdef _WIN32
-#include <windows.h>
-#include <chrono>
-#include <cstdio>
 #include "../platform/creator_replay_camera.h"
-#else
+#include "../platform/drone_camera.h"
+#ifndef _WIN32
 #include <fcntl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #endif
 
-REXCVAR_DEFINE_BOOL(creator_camera, false, "Camera", "Enable the Windows F8 free camera for filming");
+REXCVAR_DEFINE_BOOL(creator_camera, false, "Camera", "Enable the F8 free camera for filming");
 REXCVAR_DEFINE_BOOL(vr_head_pose_test, false, "VR",
                     "Experimental: apply a test head pose (FORZA_VR_POSE / FORZA_VR_POSE_FIFO) "
                     "to the in-car camera");
@@ -317,19 +316,14 @@ void PutFloat(uint8_t* q, float f) {
 }  // namespace
 
 bool forza::replay::CameraEnabled() {
-#ifdef _WIN32
   static const bool enabled = [] {
     const char* setting = std::getenv("FORZA_PROMO_CAMERA");
     return setting && std::strcmp(setting, "1") == 0;
   }();
   return enabled || REXCVAR_GET(creator_camera);
-#else
-  return false;
-#endif
 }
 
 namespace {
-#ifdef _WIN32
 uint32_t FirstViewDirector(uint8_t* base);
 
 // Optional scripted camera input for headless gameplay tests, like FORZA_AUTOPRESS
@@ -359,16 +353,17 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
   static thread_local float previous_target[3]{};
   if (!Valid(director) || director != FirstViewDirector(base)) return false;
   if (advance) {
-    DWORD pid = 0;
-    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
     const unsigned test_keys = ReplayTestKeys();
-    auto key = [pid, test_keys](int vk) {
+    auto key = [test_keys](int vk) {
       if (test_keys) {
-        constexpr int keys[] = {VK_F6, VK_F7, VK_OEM_4, VK_OEM_6, VK_HOME, VK_MENU, VK_LEFT, VK_RIGHT};
+        constexpr int keys[] = {int(rex::ui::VirtualKey::kF6), int(rex::ui::VirtualKey::kF7),
+                                int(rex::ui::VirtualKey::kOem4), int(rex::ui::VirtualKey::kOem6),
+                                int(rex::ui::VirtualKey::kHome), int(rex::ui::VirtualKey::kMenu),
+                                int(rex::ui::VirtualKey::kLeft), int(rex::ui::VirtualKey::kRight)};
         for (unsigned i = 0; i < 8; ++i)
           if (vk == keys[i] && (test_keys & (1u << i))) return true;
       }
-      return pid == GetCurrentProcessId() && (GetAsyncKeyState(vk) & 0x8000);
+      return forza::drone::Held(vk);
     };
     const auto now = Clock::now();
     const double elapsed = previous == Clock::time_point{} ? 0. :
@@ -377,11 +372,13 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
     previous = now;
     if (owner != director) active = false;
     owner = director;
-    const bool down = key(VK_F8);
-    const bool replay_key = key(VK_F6), pause_key = key(VK_F7);
-    const double seek = 5 * std::min(elapsed, 0.5) * (key(VK_OEM_6) - key(VK_OEM_4));
+    const bool down = key(int(rex::ui::VirtualKey::kF8));
+    const bool replay_key = key(int(rex::ui::VirtualKey::kF6));
+    const bool pause_key = key(int(rex::ui::VirtualKey::kF7));
+    const double seek = 5 * std::min(elapsed, 0.5) *
+        (key(int(rex::ui::VirtualKey::kOem6)) - key(int(rex::ui::VirtualKey::kOem4)));
     const bool pause_pressed = pause_key && !pause_down;
-    const bool home_key = key(VK_HOME);
+    const bool home_key = key(int(rex::ui::VirtualKey::kHome));
     const auto replay = forza::replay::UpdatePlayback(replay_key && !replay_down,
         pause_pressed, seek, elapsed, home_key && !home_down);
     home_down = home_key;
@@ -417,15 +414,16 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
     replaying = replay.active;
     was_down = down;
     if (active) {
-      const float move = float(dt) * (key(VK_SHIFT) ? 15.f : 3.f);
+      const float move = float(dt) * (key(int(rex::ui::VirtualKey::kShift)) ? 15.f : 3.f);
       const float turn = float(dt) * 35.f;
       HeadPose step{};
-      step.x = move * (key('L') - key('J'));
-      step.z = move * (key('I') - key('K'));
-      step.y = move * (key('O') - key('U'));
-      step.yaw = turn * (key(VK_LEFT) - key(VK_RIGHT));
-      step.pitch = turn * (key(VK_UP) - key(VK_DOWN));
-      const bool orbit = replay.active && key(VK_MENU) && (step.yaw || step.pitch);
+      step.x = move * (key(int(rex::ui::VirtualKey::kL)) - key(int(rex::ui::VirtualKey::kJ)));
+      step.z = move * (key(int(rex::ui::VirtualKey::kI)) - key(int(rex::ui::VirtualKey::kK)));
+      step.y = move * (key(int(rex::ui::VirtualKey::kO)) - key(int(rex::ui::VirtualKey::kU)));
+      step.yaw = turn * (key(int(rex::ui::VirtualKey::kLeft)) - key(int(rex::ui::VirtualKey::kRight)));
+      step.pitch = turn * (key(int(rex::ui::VirtualKey::kUp)) - key(int(rex::ui::VirtualKey::kDown)));
+      const bool orbit =
+          replay.active && key(int(rex::ui::VirtualKey::kMenu)) && (step.yaw || step.pitch);
       if (orbit) {
         constexpr float radians = 0.01745329252f;
         forza::replay::Orbit(saved, target, step.yaw * radians, step.pitch * radians);
@@ -442,7 +440,6 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
   std::memcpy(view, saved, sizeof(saved));
   return true;
 }
-#endif
 
 // Swaps the posed view matrix (and in the VR cockpit the field of view and the projection
 // aspect) into the director for the length of one guest call.
@@ -452,7 +449,6 @@ class PosedView {
     const bool xr = forza::xr::CockpitActive();
     const bool view_hook = std::strcmp(hook, "view") == 0;
     const bool trace = view_hook && forza::xr::Tracing();
-#ifdef _WIN32
     if (forza::replay::CameraEnabled() && !xr && !REXCVAR_GET(vr_head_pose_test)) {
       float view[16];
       if (PromoView(base, director, view_hook, view)) {
@@ -465,7 +461,6 @@ class PosedView {
         return;
       }
     }
-#endif
     if (!xr && cockpit_adjusted) {
       forza::world_detail::ScaleExposureAdaptation(base, 1.0f);
       cull_scale = 1.0f;
