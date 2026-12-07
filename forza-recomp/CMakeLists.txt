@@ -293,6 +293,7 @@ if(WIN32)
     set(FORZA_ICON_RC "")
     if(CMAKE_RC_COMPILER)
         enable_language(RC)
+        include(cmake/LlvmRc.cmake)   # a build folder with letters outside ASCII (#1040)
         set(FORZA_ICON_RC "${CMAKE_CURRENT_BINARY_DIR}/forza-icon.rc")
         configure_file(resources/app.rc.in "${FORZA_ICON_RC}" @ONLY)
         set_source_files_properties("${FORZA_ICON_RC}" PROPERTIES
