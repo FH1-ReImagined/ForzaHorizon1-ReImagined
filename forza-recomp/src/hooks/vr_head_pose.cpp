@@ -79,6 +79,7 @@
 REXCVAR_DECLARE(bool, forza_minimap_camera);
 
 #include "../platform/creator_replay.h"
+#include "../platform/challenge_hud.h"
 #include "../platform/creator_replay_camera.h"
 #include "../platform/drone_camera.h"
 #include "../platform/driving_gate.h"
@@ -485,20 +486,15 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
     static thread_local double hud_elapsed = 0;
     hud_elapsed += elapsed;
     if (!hud_wanted && hud_published) {
-      forza::HudClear(forza::SocialHudOwner::Notice);
+      forza::ChallengeHudClear();
       hud_published = false;
     } else if (hud_wanted && hud_elapsed >= 0.1) {
       hud_elapsed = 0;
       const auto t = forza::drone::ReadTelemetry();
       char body[128];
-      std::snprintf(body, sizeof(body), "ALT %+.0f m   DIST %.0f m\n%.1f m/s",
+      std::snprintf(body, sizeof(body), "DRONE   ALT %+.0f m   DIST %.0f m\nSPD %.1f m/s   Y: HIDE   BACK: EXIT",
                     t.height, t.distance, t.speed);
-      forza::SocialHudFrame frame;
-      frame.title = "DRONE";
-      frame.body = body;
-      frame.hints = {forza::SocialHudHint{{forza::SocialHudButton::Y}, "Hide UI", "H"},
-                     forza::SocialHudHint{{forza::SocialHudButton::Back}, "Exit", "F8"}};
-      forza::HudShow(frame, 0.3, false);
+      forza::ChallengeHudShow("DRONE", body, 0.3, false);
       hud_published = true;
     }
     forza::drone::SetActive(active && !replay.active);
