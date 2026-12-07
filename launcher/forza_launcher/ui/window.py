@@ -1134,6 +1134,7 @@ def data_folder_unusable(root) -> str:
         return (f"This copy of the launcher keeps its settings and saves in {datafolder.shown_path(root)} "
                 f"({datafolder.portable_reason()}), "
                 f"but its path has characters that the build tools and the game cannot read on this PC: {chars}. "
+                f"{datafolder.reason_words(chars)}"
                 f"To use another folder, {datafolder.own_folder_fix(plain=True)}, then start the launcher again. "
                 "The launcher closes now, so that nothing is copied or written there.")
     why = datafolder.portable_problem(root)

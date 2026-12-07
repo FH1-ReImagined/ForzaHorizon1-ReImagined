@@ -253,33 +253,71 @@ Data lives in the game's user folder (`~/.local/share/forza`; on Windows `%LOCAL
 The launcher's own config is `~/.config/forza-reimagined/launcher.json`
 (`%APPDATA%\ForzaReImagined\launcher.json`).
 
-**Windows: a data folder whose path the build tools cannot read** (#1040). On a PC whose system code page is not
-UTF-8 (the default; Windows' "Beta: Use Unicode UTF-8 for worldwide language support" makes it UTF-8), the build's
-code generator cannot open files in a folder whose path has a character outside plain ASCII: an accented letter,
-another alphabet, or a sign such as ’ – €; and the game does not start from game files in such a folder. So such a
-data folder, or a folder of game files kept outside it, is refused for every build (with or without Title Update 4)
-before anything is written, locked or downloaded, and **Play** shows the same message instead of starting the game
-(a copy already built never builds again). Setup's folder card, the folder picker of **Change folder**, Build and
-Play name the characters (each once) and suggest another folder, never one with such characters: under an account
-whose own folders have them, `C:\ForzaReImagined` (a build there works also when the launcher, TEMP and APPDATA are
-under such an account). When the game files' old folder has such characters, Change folder says so and copies them
-by default, and choosing such a folder of game files with **Use this folder** is refused with the same message.
-When the data folder has such characters, **Use this folder** and **Extract game files** name the data folder
-first and extract or keep nothing (`--extract` refuses such a data folder too), so that neither way out ends in a
-second refusal. With a data folder of its own (`--data`, `RECOMPLAUNCHER_DATA`, `portable.txt` or a `recompdata`
-folder) whose path has such characters, the
-window says so and closes at start, before it copies the player's saves or writes anything there (as `--prepare`
-ends with 5, below); the message says how to use a folder without them. Play shows its refusal before it asks
-about saves (Play in VR shows its first-time checklist before it). A player whose game already ran from such a data folder may find its saves in a folder with a garbled
-version of that name beside it (the game read the name in the wrong code page). The test also looks at the folder's real path,
-so a short 8.3 name of such a folder, or a folder reached through a plain one (a subst drive, a junction or
-a mapped drive), is refused too; the message then names both folders, as
-`<folder> (that is <its real path>)`. The system code page is read from the registry
-(`HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage`, `ACP`); when it cannot be read the folder is refused. Linux
-and macOS never refuse. In the build log, a program's line that is not UTF-8 is read in the PC's code page, and the
-launcher's own tools write UTF-8, so the log shows the real letters. A command-line mode (a bundled tool started
-with `--run-script`, `--build`, `--extract`, ...) that fails prints its error to stderr and ends with exit code 1
-(`--prepare`: 70) instead of a dialog nobody may see.
+**Windows: a data folder whose path has letters outside ASCII** (#1040). The build's code generator (`rexglue.exe`)
+and the game (`forza.exe`) keep paths in the process's ANSI code page. In a folder whose path has a character outside
+plain ASCII (an accented letter, another alphabet, or a sign such as ’ – €) they failed on a PC whose system code
+page is not UTF-8 (the default): the code generator could not open its own files, and the game did not start from
+game files there. Both now ask for the UTF-8 code page in their application manifest (`activeCodePage`; `forza.exe`
+from `forza-recomp/resources/forza.manifest`, `rexglue.exe` from the SDK pin), and the resource step of the build
+runs `llvm-rc -NO-PREPROCESS`, so such a folder works wherever Windows honours that setting. The rule
+(`datafolder.unbuildable_chars`, the same for the build and for Play: narrowing it narrows both):
+
+| This PC | A data folder or game files folder with such characters |
+|---|---|
+| Linux, macOS | allowed (never checked) |
+| Windows whose system code page is UTF-8 ("Beta: Use Unicode UTF-8 for worldwide language support", 65001) | allowed, as before |
+| Windows 10 version 1903 (build 18362) or newer | allowed |
+| Windows older than that (Windows 10 1809 and earlier, 8.1, 7; Windows Server 2019) | refused: such a Windows ignores the setting |
+| Wine or Proton 7.7 or newer | allowed |
+| Wine or Proton older than 7.7 | refused |
+| Windows or Wine whose version cannot be read | refused |
+| any Windows: a path with half of a UTF-16 pair (U+D800 to U+DFFF alone, which a file name may have) | refused: no code page, UTF-8 included, can carry it |
+
+The Windows build number is `sys.getwindowsversion().platform_version`, read from kernel32.dll's file version, so a
+compatibility mode ("Run this program in compatibility mode for Windows 7") or the launcher's own manifest cannot
+lower it as they lower `GetVersionEx`'s. Under Wine that number is the Windows version Wine plays, so Wine is found
+first (ntdll's `wine_get_version`, or the `HKCU\Software\Wine` key when that export is hidden: version unknown).
+The system code page is read from the registry (`HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage`, `ACP`); one
+that cannot be read counts as not UTF-8, and the Windows version decides.
+
+Where a folder is refused, it is refused for every build (with or without Title Update 4) before anything is
+written, locked or downloaded, and **Play** shows the same message instead of starting the game. Setup's folder
+card, the folder picker of **Change folder**, Build and Play name the characters (each once), say why in one
+sentence (for example "Such a path works from Windows 10 version 1903 on, and this PC runs an older Windows (build
+17763): update Windows to use this folder.") and suggest another folder, never one with such characters: under an
+account whose own folders have them, `C:\ForzaReImagined` (a build there works also when the launcher, TEMP and
+APPDATA are under such an account). When the game files' old folder has such characters, Change folder says so and
+copies them by default, and choosing such a folder of game files with **Use this folder** is refused with the same
+message. When the data folder has such characters, **Use this folder** and **Extract game files** name the data
+folder first and extract or keep nothing (`--extract` refuses such a data folder too), so that neither way out ends
+in a second refusal. With a data folder of its own (`--data`, `RECOMPLAUNCHER_DATA`, `portable.txt` or a
+`recompdata` folder) whose path has such characters, the window says so and closes at start, before it copies the
+player's saves or writes anything there (as `--prepare` ends with 5, below); the message says how to use a folder
+without them. Play shows its refusal before it asks about saves (Play in VR shows its first-time checklist before
+it). The test also looks at the folder's real path, so a short 8.3 name of such a folder, or a folder reached through
+a plain one (a subst drive, a junction or a mapped drive), counts as such a folder too; a refusal then names both
+folders, as `<folder> (that is <its real path>)`.
+
+**A game built before the manifest.** A `forza.exe` built by an earlier launcher has no UTF-8 code page in its
+manifest, and on a PC where such folders are allowed only through that setting (the Windows 10 1903+ and Wine 7.7+
+rows above, not a UTF-8 system code page) it still fails from them. After a launcher update the build is stale
+(`builder.current_build_id` holds the launcher version, the project sources with `forza.manifest`, and the SDK pin),
+so Setup offers Build and Play asks first; but "Play anyway", a game set in Advanced settings or a checkout's build
+could still start such an exe. So when the data folder or the game files folder has such characters, Play (and
+Prebuild shaders) reads the manifest of the exe it would start (`pe_manifest.utf8_code_page`: only the resource
+directory, a few kilobytes) and, when it lacks the setting (or cannot be read), says "This build of the game cannot
+start from <folder>: ... Rebuild the game in Setup > Build, then press Play." instead of starting it. The account's
+own folders are not part of the rule, as before: with a plain data folder, an earlier build started with the
+launcher, TEMP, APPDATA and LOCALAPPDATA under a folder with such letters (#1040, on code page 1252).
+
+A player whose game already ran from such a data folder with an earlier build may find its saves in a folder with a
+garbled version of that name beside it (the game read the name in the wrong code page). In the build log, a
+program's line that is not UTF-8 is read in the PC's code page, and the launcher's own tools write UTF-8 (the
+frozen launcher's `--run-script` and `--live-server` set it; from source, `PYTHONIOENCODING=utf-8`), so the log
+shows the real letters. A command-line mode (a bundled tool started with `--run-script`, `--build`, `--extract`,
+...) that fails prints its error to stderr and ends with exit code 1 (`--prepare`: 70) instead of a dialog nobody
+may see. Tests: `launcher/test_non_ascii_folder.py` (every row of the table with Windows, Wine and the code page
+played; a real exe's manifest on the Windows CI job) and `launcher/test_pe_manifest.py`.
 
 ### One data folder (portable mode, #786)
 
@@ -303,7 +341,7 @@ that is set picks P (`paths.portable_root`):
    command line, on Windows and Linux).
 
 Before anything else the window checks that P can be used: on Windows, first that its path has no character the
-build tools cannot read (#1040, above); then that P or the folder that holds it exists (a
+build tools cannot read on this PC (#1040, above); then that P or the folder that holds it exists (a
 missing drive letter or an unplugged USB drive is not made again as an empty folder) and a file can be
 written in `P/config`. If not, it says so, names P and what chose it, and closes instead of starting
 as a new copy with default settings. It writes nothing then (not even `launcher.log`, which would make
@@ -410,7 +448,7 @@ What it does, in order (`launcher/forza_launcher/prepare.py`):
 
 1. Every line in UTF-8, from the first one (also the `--data` error and tracebacks).
 2. Checks P as the window does. On Windows, a P whose path has characters the build tools cannot read ends with
-   5 first (see "a data folder whose path the build tools cannot read" above). Then: P or the folder that holds it
+   5 first (see "a data folder whose path has letters outside ASCII" above). Then: P or the folder that holds it
    exists, and a file can be written in `P/config`. Nothing is made in P before that.
 3. Takes P's build lock (`P/build.lock`), trying again for 10 seconds (Windows frees the lock of a killed
    process after a short delay); the build inside it uses the same lock. Opens `P/logs/prepare.log` (the run
@@ -462,7 +500,7 @@ first, so the reason stays last (a P that cannot be used gets no log, and bad ar
 | 2 | the copy or Title Update 4 cannot be used | `wrong-input game <reason>` or `wrong-input update <reason>`, then the reason alone |
 | 3 | not enough free space | `Not enough free space on <drive or folder>: the setup needs about <n> GB, <m> GB are free.` |
 | 4 | Windows: Microsoft's license is needed | `Tick "Microsoft C++ runtime and Windows SDK" (--accept-microsoft-license), or install Visual Studio 2022 with C++, then set up again.` |
-| 5 | P cannot be used or written | `The data folder <P> (<what set it>) cannot be used: <why>. Connect its drive or make it writable, then set up again.`; on Windows, for a path the build tools cannot read (below), `The data folder <P> (<what set it>) cannot be used: its path has characters that the build tools cannot read on this PC: <characters>. To use another folder, <how>, then set up again.`, where `<P>` is followed by ` (that is <its real path>)` when only its real path has them; or the build's message for a folder it cannot write |
+| 5 | P cannot be used or written | `The data folder <P> (<what set it>) cannot be used: <why>. Connect its drive or make it writable, then set up again.`; on Windows, for a path the build tools cannot read (below), `The data folder <P> (<what set it>) cannot be used: its path has characters that the build tools cannot read on this PC: <characters>. <why> To use another folder, <how>, then set up again.`, where `<why>` says which Windows (or Wine) version such a path needs and what this PC runs, where `<P>` is followed by ` (that is <its real path>)` when only its real path has them; or the build's message for a folder it cannot write |
 | 6 | Windows: the Microsoft VC++ runtime is missing and could not be placed | `The game needs the Microsoft Visual C++ runtime. Install it from https://aka.ms/vc14/vc_redist.x64.exe, then set up again.` |
 | 7 | another build, or the window's copy from the usual folders, runs in P | `Another build of the game is running in <P>. Wait for it to finish, then try again.` |
 | 64 | bad arguments (`--help` too), or no data folder of its own | the argument error (on stderr), or `--prepare needs a data folder of its own: --data DIR, RECOMPLAUNCHER_DATA, or portable.txt next to the launcher. It never sets up the usual folders.` |
