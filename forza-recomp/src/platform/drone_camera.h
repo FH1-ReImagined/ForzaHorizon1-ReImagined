@@ -48,12 +48,32 @@ inline std::atomic<int>& RequestFlag() {
 inline void RequestActivate() { RequestFlag().store(1, std::memory_order_relaxed); }
 inline void RequestDeactivate() { RequestFlag().store(2, std::memory_order_relaxed); }
 inline int TakeRequest() { return RequestFlag().exchange(0, std::memory_order_relaxed); }
-inline bool Pending() { return RequestFlag().load(std::memory_order_relaxed) != 0; }
+
+// Drone Mode starts in Photo Mode: the request waits for its camera, then activates.
+inline std::atomic<bool>& PhotoStartFlag() {
+  static std::atomic<bool> on{false};
+  return on;
+}
+inline void RequestPhotoStart() { PhotoStartFlag().store(true, std::memory_order_relaxed); }
+inline void ClearPhotoStart() { PhotoStartFlag().store(false, std::memory_order_relaxed); }
+inline bool PhotoStartPending() { return PhotoStartFlag().load(std::memory_order_relaxed); }
+inline bool Pending() {
+  return RequestFlag().load(std::memory_order_relaxed) != 0 || PhotoStartPending();
+}
 
 // Test aid for scripted screenshot runs: FORZA_DRONE=1 detaches once the player is
 // driving, so the frontend is left alone.
 inline bool TestWants() {
   static const bool on = std::getenv("FORZA_DRONE") != nullptr;
+  return on;
+}
+// FORZA_DRONE_PHOTO=1: wait for Photo Mode and fly it (scripted runs).
+inline bool TestPhotoWants() {
+  static const bool on = [] {
+    if (!std::getenv("FORZA_DRONE_PHOTO")) return false;
+    RequestPhotoStart();
+    return true;
+  }();
   return on;
 }
 

@@ -79,10 +79,10 @@
 REXCVAR_DECLARE(bool, forza_minimap_camera);
 
 #include "../platform/creator_replay.h"
-#include "../platform/challenge_hud.h"
 #include "../platform/creator_replay_camera.h"
 #include "../platform/drone_camera.h"
 #include "../platform/driving_gate.h"
+#include "../platform/online_photo.h"
 #ifndef _WIN32
 #include <fcntl.h>
 #include <sys/syscall.h>
@@ -323,7 +323,8 @@ bool forza::replay::CameraEnabled() {
     return setting && std::strcmp(setting, "1") == 0;
   }();
   return enabled || REXCVAR_GET(creator_camera) || forza::drone::Active() ||
-         forza::drone::Pending() || forza::drone::TestWants();
+         forza::drone::Pending() || forza::drone::TestWants() ||
+         forza::drone::TestPhotoWants();
 }
 
 namespace {
@@ -352,7 +353,7 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
   static thread_local float saved[16];
   static thread_local bool replaying = false, replay_down = false, pause_down = false, seeking = false;
   static thread_local bool orbiting = false;
-  static thread_local bool home_down = false, hud_down = false;
+  static thread_local bool home_down = false;
   static thread_local float previous_target[3]{};
   static thread_local float start_eye[3]{};
   static thread_local float previous_eye[3]{};
@@ -386,6 +387,12 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
     previous = now;
     if (owner != director) active = false;
     owner = director;
+    // Drone Mode starts in Photo Mode: fly its camera once photo mode is up.
+    if (forza::drone::PhotoStartPending() && forza::online_photo::PhotoActive()) {
+      forza::drone::ClearPhotoStart();
+      forza::drone::RequestActivate();
+      REXLOG_INFO("Drone Mode: photo mode up, activating");
+    }
     // The pause menu owns the pad and the keys while it is open.
     const bool down = forza::telemetry::InGameplay() && key(int(rex::ui::VirtualKey::kF8));
     const bool replay_key = key(int(rex::ui::VirtualKey::kF6));
@@ -466,35 +473,12 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
             std::copy_n(candidate, 16, saved);
         }
       }
-      // The drone's own HUD: View/Y (pad) or H (keyboard) hides and shows it.
-      const bool hud_down_now = key(int(rex::ui::VirtualKey::kH));
-      if (!replay.active && hud_down_now && !hud_down) forza::drone::ToggleHud();
-      hud_down = hud_down_now;
       float eye[3];
       forza::replay::Eye(saved, eye);
       const float speed = dt > 0 ? forza::replay::Distance(eye, previous_eye) / float(dt) : 0;
       std::copy_n(eye, 3, previous_eye);
       forza::drone::SetTelemetry({eye[1] - start_eye[1],
                                   forza::replay::Distance(eye, start_eye), speed});
-    }
-    // The drone HUD is FH1's own UI (the native social HUD), so it is part of the frame,
-    // unlike a host overlay. It is refreshed at 10 Hz and cleared when hidden or exited.
-    const bool hud_wanted = active && !replay.active && forza::drone::HudShown() &&
-                            forza::telemetry::InGameplay();
-    static thread_local bool hud_published = false;
-    static thread_local double hud_elapsed = 0;
-    hud_elapsed += elapsed;
-    if (!hud_wanted && hud_published) {
-      forza::ChallengeHudClear();
-      hud_published = false;
-    } else if (hud_wanted && hud_elapsed >= 0.1) {
-      hud_elapsed = 0;
-      const auto t = forza::drone::ReadTelemetry();
-      char body[128];
-      std::snprintf(body, sizeof(body), "DRONE   ALT %+.0f m   DIST %.0f m\nSPD %.1f m/s   Y: HIDE   BACK: EXIT",
-                    t.height, t.distance, t.speed);
-      forza::ChallengeHudShow("DRONE", body, 0.3, false);
-      hud_published = true;
     }
     forza::drone::SetActive(active && !replay.active);
   }

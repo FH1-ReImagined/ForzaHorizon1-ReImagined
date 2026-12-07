@@ -1742,6 +1742,18 @@ void Activate(Native& ui, const std::string& id) {
       state.controller.page_id().value_or("home"),
       state.controller.focused_tile_id().value_or(""),state.social_help,state.social_return,
       state.social_session,state.help_from_session};
+  if (*action == menu::PauseAction::DroneMode) {
+    // Like Graphics: the child is created while the parent is still up, so no
+    // Page(..., false) runs first. Photo Mode is the drone's UI and camera.
+    if (!caps.photo_mode) return;
+    forza::drone::RequestPhotoStart();
+    if (!fh1_pause_actions::Dispatch(ui.ctx, ui.base, screen, 11)) {
+      forza::drone::ClearPhotoStart();
+      return_bookmark.reset();
+      Page(ui.ctx, ui.base, screen, true);
+    }
+    return;
+  }
   if (*action == menu::PauseAction::Graphics) {
     // The native graphics adapter hides its parent only after creating the
     // child. Failed allocation must leave this page interactive.
@@ -1784,17 +1796,6 @@ void Activate(Native& ui, const std::string& id) {
       break;
     }
     case A::PhotoMode: requested = caps.photo_mode && fh1_pause_actions::Dispatch(ui.ctx, ui.base, screen, 11); break;
-    case A::DroneMode: {
-      // The drone is a gameplay camera, so the pause closes first. If FH1 refuses
-      // to resume, leave nothing pending for the menu's next frame.
-      const bool resume = fh1_pause_actions::Resume(ui.ctx, ui.base, screen);
-      if (resume) {
-        if (forza::drone::Active()) forza::drone::RequestDeactivate();
-        else forza::drone::RequestActivate();
-        requested = true;
-      }
-      break;
-    }
     case A::DriverStats: requested = fh1_pause_actions::OpenCareerStats(ui.ctx, ui.base, screen); break;
     case A::Audio: requested = fh1_pause_actions::OpenAudio(ui.ctx, ui.base, screen); break;
     case A::Controls: requested = fh1_pause_actions::OpenControls(ui.ctx, ui.base, screen); break;

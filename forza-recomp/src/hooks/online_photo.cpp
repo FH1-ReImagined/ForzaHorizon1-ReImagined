@@ -125,6 +125,20 @@ bool WantsPauseRow(const PPCContext& ctx, uint8_t* base, uint32_t screen) {
 
 bool Active() { return active.load(); }
 
+namespace {
+std::atomic<uint64_t> photo_ms{0};
+uint64_t NowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+}  // namespace
+
+void MarkPhotoMode() { photo_ms.store(NowMs(), std::memory_order_relaxed); }
+bool PhotoActive() {
+  const uint64_t seen = photo_ms.load(std::memory_order_relaxed);
+  return seen && NowMs() - seen < 500;
+}
+
 // Photo mode's camera screen, every frame (src/hooks/photo_focus.cpp hooks it): back in the
 // camera after the shutter (state 0), the world's camera updates go through again.
 void OnCameraScreen(uint32_t state) {
@@ -149,6 +163,9 @@ extern "C" REX_FUNC(sub_825F3F88) {
   // (sub_827356E8, a car view) is left alone.
   const uint32_t from = uint32_t(ctx.lr);
   const bool camera = from == 0x82704878;
+  if (camera || from == 0x827D6A6C || from == 0x827DC3A4 || from == 0x827DC3C4 ||
+      from == 0x827DBE50)
+    MarkPhotoMode();  // photo mode is up, whichever account owns the session
   if (Active() && (camera || from == 0x827D6A6C || from == 0x827DC3A4 || from == 0x827DC3C4 ||
                    from == 0x827DBE50))
     in_photo = true;
