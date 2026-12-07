@@ -477,6 +477,30 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
       forza::drone::SetTelemetry({eye[1] - start_eye[1],
                                   forza::replay::Distance(eye, start_eye), speed});
     }
+    // The drone HUD is FH1's own UI (the native social HUD), so it is part of the frame,
+    // unlike a host overlay. It is refreshed at 10 Hz and cleared when hidden or exited.
+    const bool hud_wanted = active && !replay.active && forza::drone::HudShown() &&
+                            !forza::native_pause_scene::Open();
+    static thread_local bool hud_published = false;
+    static thread_local double hud_elapsed = 0;
+    hud_elapsed += elapsed;
+    if (!hud_wanted && hud_published) {
+      forza::HudClear(forza::SocialHudOwner::Notice);
+      hud_published = false;
+    } else if (hud_wanted && hud_elapsed >= 0.1) {
+      hud_elapsed = 0;
+      const auto t = forza::drone::ReadTelemetry();
+      char body[128];
+      std::snprintf(body, sizeof(body), "ALT %+.0f m   DIST %.0f m\n%.1f m/s",
+                    t.height, t.distance, t.speed);
+      forza::SocialHudFrame frame;
+      frame.title = "DRONE";
+      frame.body = body;
+      frame.hints = {forza::SocialHudHint{{forza::SocialHudButton::Y}, "Hide UI", "H"},
+                     forza::SocialHudHint{{forza::SocialHudButton::Back}, "Exit", "F8"}};
+      forza::HudShow(frame, 0.3, false);
+      hud_published = true;
+    }
     forza::drone::SetActive(active && !replay.active);
   }
   if (!active || owner != director) return false;
