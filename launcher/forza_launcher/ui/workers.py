@@ -174,14 +174,22 @@ def move_task(old, new, with_user, with_game):
 
         def prog(frac, name):
             t.progress.emit(frac, name)
+        report = datafolder.CopyReport()
         try:
-            n = datafolder.copy_user_data(Path(old), Path(new), with_user, with_game, prog, t.cancelled, t.log.emit)
+            n = datafolder.copy_user_data(Path(old), Path(new), with_user, with_game, prog, t.cancelled, t.log.emit,
+                                          report=report)
         except InterruptedError:
             raise installer.Cancelled()
+        except datafolder.FolderOverlap as e:
+            raise installer.InstallError(str(e)) from e
         except OSError as e:
             if datafolder.is_write_blocked_error(e):
                 t.blocked = True
                 raise installer.InstallError(datafolder.blocked_message(new, str(e))) from e
             raise
-        return f"Copied {n / 2**30:.1f} GB to {new}. The old folder {old} was not changed."
+        msg = f"Copied {n / 2**30:.1f} GB to {new}. The old folder {old} was not changed."
+        if report.kept:
+            msg += (f" {len(report.kept)} newer file(s) that were already in the new folder were kept in "
+                    f"{report.kept_dir}.")
+        return msg
     return Task(fn, "move data folder")
