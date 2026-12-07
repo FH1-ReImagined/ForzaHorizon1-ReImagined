@@ -54,18 +54,18 @@ inline bool Held(int virtual_key) {
   const auto key = rex::ui::VirtualKey(virtual_key);
   bool on_pad = false;
   switch (key) {
-    case rex::ui::VirtualKey::kI: on_pad = (pad.buttons & X_INPUT_GAMEPAD_DPAD_UP) != 0; break;
-    case rex::ui::VirtualKey::kK: on_pad = (pad.buttons & X_INPUT_GAMEPAD_DPAD_DOWN) != 0; break;
-    case rex::ui::VirtualKey::kJ: on_pad = (pad.buttons & X_INPUT_GAMEPAD_DPAD_LEFT) != 0; break;
-    case rex::ui::VirtualKey::kL: on_pad = (pad.buttons & X_INPUT_GAMEPAD_DPAD_RIGHT) != 0; break;
-    case rex::ui::VirtualKey::kO: on_pad = (pad.buttons & X_INPUT_GAMEPAD_RIGHT_SHOULDER) != 0; break;
-    case rex::ui::VirtualKey::kU: on_pad = (pad.buttons & X_INPUT_GAMEPAD_LEFT_SHOULDER) != 0; break;
+    case rex::ui::VirtualKey::kI: on_pad = (pad.buttons & rex::input::X_INPUT_GAMEPAD_DPAD_UP) != 0; break;
+    case rex::ui::VirtualKey::kK: on_pad = (pad.buttons & rex::input::X_INPUT_GAMEPAD_DPAD_DOWN) != 0; break;
+    case rex::ui::VirtualKey::kJ: on_pad = (pad.buttons & rex::input::X_INPUT_GAMEPAD_DPAD_LEFT) != 0; break;
+    case rex::ui::VirtualKey::kL: on_pad = (pad.buttons & rex::input::X_INPUT_GAMEPAD_DPAD_RIGHT) != 0; break;
+    case rex::ui::VirtualKey::kO: on_pad = (pad.buttons & rex::input::X_INPUT_GAMEPAD_RIGHT_SHOULDER) != 0; break;
+    case rex::ui::VirtualKey::kU: on_pad = (pad.buttons & rex::input::X_INPUT_GAMEPAD_LEFT_SHOULDER) != 0; break;
     case rex::ui::VirtualKey::kUp: on_pad = Axis(pad.right_y) > 0; break;
     case rex::ui::VirtualKey::kDown: on_pad = Axis(pad.right_y) < 0; break;
     case rex::ui::VirtualKey::kLeft: on_pad = Axis(pad.right_x) < 0; break;
     case rex::ui::VirtualKey::kRight: on_pad = Axis(pad.right_x) > 0; break;
-    case rex::ui::VirtualKey::kShift: on_pad = (pad.buttons & X_INPUT_GAMEPAD_X) != 0; break;
-    case rex::ui::VirtualKey::kF8: on_pad = (pad.buttons & X_INPUT_GAMEPAD_BACK) != 0; break;
+    case rex::ui::VirtualKey::kShift: on_pad = (pad.buttons & rex::input::X_INPUT_GAMEPAD_X) != 0; break;
+    case rex::ui::VirtualKey::kF8: on_pad = (pad.buttons & rex::input::X_INPUT_GAMEPAD_BACK) != 0; break;
     default: break;
   }
   if (on_pad) return true;
