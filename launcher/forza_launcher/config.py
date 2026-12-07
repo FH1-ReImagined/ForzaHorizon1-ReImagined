@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 from dataclasses import asdict
 from pathlib import Path
 
@@ -130,12 +131,26 @@ def _update_in_place(d: dict, new: dict, skeleton):
             d[k] = json.loads(json.dumps(v))
 
 
+# Windows: opening or replacing launcher.json fails (a sharing violation, PermissionError) at the instant another
+# launcher replaces or reads it (#1062); tried again this many times, _RETRY_DELAY seconds apart. A rename there
+# never fails that way on Linux and macOS.
+_RETRIES = 10 if os.name == "nt" else 0
+_RETRY_DELAY = 0.02
+
+
 def _read_bytes(path: Path):
-    """The file's bytes, or None when it is missing or cannot be read."""
-    try:
-        return path.read_bytes()
-    except OSError:
-        return None
+    """The file's bytes, or None when it is missing or cannot be read. A read error other than a missing file is
+    first tried again (_RETRIES): on Windows another launcher may be replacing the file at that instant, and taking
+    that for a missing file would make save() write its whole copy over the newer file."""
+    for attempt in range(_RETRIES + 1):
+        try:
+            return path.read_bytes()
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+            return None
+        except OSError:
+            if attempt == _RETRIES:
+                return None
+            time.sleep(_RETRY_DELAY)
 
 
 def _parse(raw):
@@ -155,7 +170,14 @@ def _atomic_write(path: Path, text: str):
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
-        os.replace(tmp, path)
+        for attempt in range(_RETRIES + 1):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:   # Windows: another launcher reads or replaces `path` at this instant
+                if attempt == _RETRIES:
+                    raise
+                time.sleep(_RETRY_DELAY)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -328,11 +350,13 @@ class Config:
             text = json.dumps(merged, indent=2) + "\n"
             _atomic_write(self.path, text)
             self._disk = text.encode("utf-8")
-        self._base = merged
         held = json.loads(json.dumps(merged))
         if self.root is not None:
             resolve_paths(held, self.root)
         _update_in_place(self.d, held, _default())
+        # What this launcher holds now, taken from the file: a key of the defaults the file lacks, which
+        # _update_in_place kept, is not this launcher's change either, so a later merge leaves the file without it.
+        self._base = self._stored()
 
     # --- GPU (#52) ---
     @property

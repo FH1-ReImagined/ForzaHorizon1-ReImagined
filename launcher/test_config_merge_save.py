@@ -151,7 +151,127 @@ class TwoLaunchers(unittest.TestCase):
         window.save()
         self.assertEqual(self.disk()["tu_package"], os.path.join("title-update", "TU4.zip"))
 
+    # --- what the window changed at load is not its own change ---
+    def test_a_setting_migrated_at_load_is_not_this_windows_change(self):
+        # an older launcher's file: "Sleep while waiting for the GPU" saved off, not migrated yet (#640)
+        d = self.disk()
+        d["migrated"]["gpu_wait_blocking"] = False
+        d["settings"]["gpu_wait_blocking"] = False
+        self.path.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
+        a = self.open()
+        self.assertIs(a.settings["gpu_wait_blocking"], True)   # migrated on
+        b = self.open()
+        b.settings["gpu_wait_blocking"] = False                 # the player turns it off in another window
+        b.save()
+        a.save()
+        self.assertIs(self.disk()["settings"]["gpu_wait_blocking"], False)
+        self.assertIs(self.disk()["migrated"]["gpu_wait_blocking"], True)
+        self.assertIs(a.settings["gpu_wait_blocking"], False)
+
+    def test_a_default_filled_at_load_is_not_this_windows_change(self):
+        # an older or hand-made file without tu_package: the window fills today's default ("") at load
+        d = self.disk()
+        del d["tu_package"]
+        self.path.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
+        window = self.open()
+        self.assertEqual(window["tu_package"], "")
+        self.prepare_names_the_title_update()
+        window.save()
+        self.assertEqual(self.disk()["tu_package"], os.path.join("title-update", "TU4.zip"))
+
+    def test_a_key_the_window_keeps_from_the_defaults_is_not_written_back_later(self):
+        window = self.open()
+        window.settings["frame_rate"] = 30
+        window.save()
+        d = self.disk()
+        del d["settings"]["frame_rate"]                         # an older launcher writes the file without it
+        d["tu_package"] = "x.zip"
+        self.path.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
+        window.save()
+        self.assertEqual(window.settings["frame_rate"], 30)    # kept in memory, as the launcher reads it
+        d["tu_package"] = "y.zip"                               # and writes it again, still without it
+        self.path.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
+        window.save()
+        self.assertNotIn("frame_rate", self.disk()["settings"])  # not the window's change: not written back
+        self.assertEqual(self.disk()["tu_package"], "y.zip")
+
+    def test_prepare_game_root_and_a_window_that_chose_one_meanwhile(self):
+        # --prepare sets game_root "" (step 10); when it already was "", that is not its change, and a game
+        # folder the player chose in a window while the build ran is kept: the later change wins
+        prep = self.open()
+        window = self.open()
+        window["game_root"] = str(self.p / "my-game")
+        window.save()
+        prep["tu_package"] = str(self.p / "title-update" / "TU4.zip")
+        prep["game_root"] = ""
+        prep.save()
+        self.assertEqual(self.disk()["game_root"], "my-game")
+        self.assertEqual(self.disk()["tu_package"], os.path.join("title-update", "TU4.zip"))
+
     # --- the file on disk at save time ---
+    def test_a_read_failing_for_an_instant_is_tried_again(self):
+        # Windows: reading the file fails (sharing violation) while another launcher replaces it; that is not a
+        # missing file, which would be written whole over --prepare's settings
+        window = self.open()
+        self.prepare_names_the_title_update()
+        window.settings["frame_rate"] = 30
+        real, fails = Path.read_bytes, [PermissionError(13, "sharing violation")] * 2
+
+        def read_bytes(path):
+            if path == self.path and fails:
+                raise fails.pop()
+            return real(path)
+        with mock.patch.object(config_mod, "_RETRIES", 3), mock.patch.object(config_mod, "_RETRY_DELAY", 0), \
+                mock.patch.object(Path, "read_bytes", autospec=True, side_effect=read_bytes):
+            window.save()
+        self.assertEqual(fails, [])
+        on_disk = self.disk()
+        self.assertEqual(on_disk["tu_package"], os.path.join("title-update", "TU4.zip"))
+        self.assertEqual(on_disk["settings"]["frame_rate"], 30)
+
+    def test_a_file_that_stays_unreadable_is_written_whole_as_before(self):
+        window = self.open()
+        window.settings["frame_rate"] = 30
+        real = Path.read_bytes
+
+        def read_bytes(path):
+            if path == self.path:
+                raise PermissionError(13, "denied")
+            return real(path)
+        with mock.patch.object(config_mod, "_RETRIES", 2), mock.patch.object(config_mod, "_RETRY_DELAY", 0), \
+                mock.patch.object(Path, "read_bytes", autospec=True, side_effect=read_bytes) as rb:
+            window.save()
+        self.assertEqual(len([c for c in rb.call_args_list if c.args[0] == self.path]), 3)
+        self.assertEqual(self.disk(), json.loads(json.dumps(config_mod.relative_paths(window.d, self.p))))
+
+    def test_a_replace_failing_for_an_instant_is_tried_again(self):
+        # Windows: os.replace fails while another launcher has launcher.json open to read it
+        window = self.open()
+        window.settings["frame_rate"] = 30
+        real, fails = os.replace, [PermissionError(13, "access denied")]
+
+        def replace(src, dst):
+            if fails:
+                raise fails.pop()
+            return real(src, dst)
+        with mock.patch.object(config_mod, "_RETRIES", 3), mock.patch.object(config_mod, "_RETRY_DELAY", 0), \
+                mock.patch.object(config_mod.os, "replace", side_effect=replace):
+            window.save()
+        self.assertEqual(self.disk()["settings"]["frame_rate"], 30)
+        self.assertEqual(sorted(x.name for x in self.path.parent.iterdir()), ["launcher.json"])
+
+    def test_a_replace_that_keeps_failing_raises_and_leaves_no_temp_file(self):
+        window = self.open()
+        window.settings["frame_rate"] = 30
+        before = self.path.read_bytes()
+        with mock.patch.object(config_mod, "_RETRIES", 2), mock.patch.object(config_mod, "_RETRY_DELAY", 0), \
+                mock.patch.object(config_mod.os, "replace", side_effect=PermissionError(13, "denied")) as rep:
+            with self.assertRaises(PermissionError):
+                window.save()
+        self.assertEqual(rep.call_count, 3)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(sorted(x.name for x in self.path.parent.iterdir()), ["launcher.json"])
+
     def test_file_missing_at_save_is_written_whole(self):
         window = self.open()
         window.settings["frame_rate"] = 30
@@ -221,7 +341,8 @@ class Merge3(unittest.TestCase):
         self.assertEqual(m({"a": 1, "b": 1}, {"a": 1, "b": 1}, {"b": 1}), {"b": 1})   # removed by them
         self.assertEqual(m({"a": 1}, {}, {"a": 2}), {})                    # removed here: the last save wins
         self.assertEqual(m({}, {"n": 1}, {"t": 2}), {"n": 1, "t": 2})      # added on both sides
-        self.assertEqual(m({"a": False}, {"a": 0}, {"a": False}), {"a": 0})   # a type change is a change
+        self.assertIs(type(m({"a": False}, {"a": 0}, {"a": False})["a"]), int)   # a type change is a change
+        self.assertIs(type(m({"a": 1}, {"a": 1.0}, {"a": 1})["a"]), float)
         self.assertEqual(m({"a": [1]}, {"a": [1, 2]}, {"a": [3]}), {"a": [1, 2]})
 
 

@@ -257,10 +257,14 @@ The launcher's own config is `~/.config/forza-reimagined/launcher.json`
 every change and when it closes. When another launcher wrote the file in the meantime (`--prepare`, which names
 the kept Title Update 4, a carry-over, or a second window), the window writes only what it changed itself since it
 last read or wrote the file onto that newer file (`config.Config.save`, a three-way merge key by key; a list is one
-value), and takes the rest of it, so its old copy never undoes those settings. When both changed the same setting,
-the later save wins. A window that changed nothing does not write over such a file at all. A file that is missing
-or not valid JSON at that moment is written whole, as is the file of a launcher alone (the write itself is atomic
-as before). The pages that show a setting are not redrawn when the window takes a newer value.
+value), and takes the rest of it, so its old copy never undoes those settings. What the launcher fixed or filled in
+when it read the file (a migration, the default of a setting the file lacks) is not its change. When both changed
+the same setting, the later save wins. A window that changed nothing does not write over such a file at all. A file
+that is missing or not valid JSON at that moment is written whole, as is the file of a launcher alone (the write
+itself is atomic as before). On Windows, a read or the rename that fails because the other launcher has the file
+open at that instant is tried again for up to 0.2 s; a file that stays unreadable is written whole, as before.
+There is no lock: two saves within the same few milliseconds can still lose one of them. The pages that show a
+setting are not redrawn when the window takes a newer value.
 
 **Windows: a data folder whose path the build tools cannot read** (#1040). On a PC whose system code page is not
 UTF-8 (the default; Windows' "Beta: Use Unicode UTF-8 for worldwide language support" makes it UTF-8), the build's
@@ -439,7 +443,8 @@ What it does, in order (`launcher/forza_launcher/prepare.py`):
    LLVM download; refuses a P whose path leaves too little room under the 260-character limit.
 10. Keeps Title Update 4 (`<name>.part`, then renamed) and writes `P/config/launcher.json` (`tu_package` the
     kept copy, `game_root` empty). A launcher window open on P meanwhile keeps both when it saves or closes
-    (see "Two launchers on one `launcher.json`").
+    (see "Two launchers on one `launcher.json`"). When `game_root` was already empty when `--prepare` read
+    `launcher.json`, a game folder chosen in such a window while it ran is kept (it is the later change).
 11. Extracts the copy into `P/game.new` (through `game.new.part`), or brings an extracted folder into it (hard
     links where the disk allows, through `game.new.carrying`), then puts it in place of `P/game` by renames
     (the old one goes to `game.old`, then is removed), so `P/game` is never half deleted. `P/game` is kept as it
