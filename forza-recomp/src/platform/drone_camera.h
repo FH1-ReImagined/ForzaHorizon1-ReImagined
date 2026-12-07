@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 
 #include "hud_overlay.h"
 #include <rex/input/input.h>
@@ -48,6 +49,13 @@ inline void RequestActivate() { RequestFlag().store(1, std::memory_order_relaxed
 inline void RequestDeactivate() { RequestFlag().store(2, std::memory_order_relaxed); }
 inline int TakeRequest() { return RequestFlag().exchange(0, std::memory_order_relaxed); }
 inline bool Pending() { return RequestFlag().load(std::memory_order_relaxed) != 0; }
+
+// Test aid for scripted screenshot runs: FORZA_DRONE=1 detaches once the player is
+// driving, so the frontend is left alone.
+inline bool TestWants() {
+  static const bool on = std::getenv("FORZA_DRONE") != nullptr;
+  return on;
+}
 
 // An XInput stick axis outside the deadzone, as -1..1.
 inline float Axis(int16_t value) {

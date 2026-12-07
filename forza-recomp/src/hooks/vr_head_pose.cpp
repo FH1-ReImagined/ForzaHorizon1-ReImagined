@@ -81,6 +81,7 @@ REXCVAR_DECLARE(bool, forza_minimap_camera);
 #include "../platform/creator_replay.h"
 #include "../platform/creator_replay_camera.h"
 #include "../platform/drone_camera.h"
+#include "../platform/driving_gate.h"
 #include "../platform/native_pause_scene.h"
 #ifndef _WIN32
 #include <fcntl.h>
@@ -322,7 +323,7 @@ bool forza::replay::CameraEnabled() {
     return setting && std::strcmp(setting, "1") == 0;
   }();
   return enabled || REXCVAR_GET(creator_camera) || forza::drone::Active() ||
-         forza::drone::Pending();
+         forza::drone::Pending() || forza::drone::TestWants();
 }
 
 namespace {
@@ -370,6 +371,13 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
       }
       return forza::drone::Held(vk);
     };
+    // FORZA_DRONE=1: detach once, when the player is driving (not in the frontend).
+    static thread_local bool test_done = false;
+    if (!test_done && forza::drone::TestWants() &&
+        forza::telemetry::Player().State() == forza::telemetry::Drive::kDriving) {
+      forza::drone::RequestActivate();
+      test_done = true;
+    }
     const auto now = Clock::now();
     const double elapsed = previous == Clock::time_point{} ? 0. :
         std::chrono::duration<double>(now - previous).count();
