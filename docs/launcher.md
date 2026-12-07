@@ -1550,9 +1550,10 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   the first pipelines are created (#1064, #903, #481, #375); the newest legacy release still crashes, so a driver
   update is not the way out. The launcher recognises the branch from the Vulkan `driverVersion` of the game's
   Intel integrated GPU, not from a device-ID list: Intel packs it as `(major << 14) | minor` (0x194857 =
-  101.2135), and the legacy branch is major 100, or 101 with a minor below 3000; Xe, Arc and 11th generation up are
-  101.3xxx and higher (`gpu.legacy_intel_driver`, `gpu.intel_vulkan_problem`). It is handled like the Vulkan 1.2
-  case (a new launcher.json starts on Direct3D 12, an existing Vulkan choice is kept with the warning and "Use
+  101.2135), and the legacy branch is 101.2114 to 101.2999, the releases that exist only on it. Older versions
+  (30.0.100.9xxx, 30.0.101.1xxx, 31.0.101.2111) were one shared driver for 6th generation up to Xe, so they are
+  not treated as legacy; Xe and Arc moved to 101.3xxx after Intel split the drivers in 2022
+  (`gpu.legacy_intel_driver`, `gpu.intel_vulkan_problem`). It is handled like the Vulkan 1.2 case (a new launcher.json starts on Direct3D 12, an existing Vulkan choice is kept with the warning and "Use
   Direct3D 12"), with its own text that says the Intel Vulkan driver for this GPU crashes when the game starts and
   to use Direct3D 12; it never advises a driver update. Windows only (Linux Mesa is untouched); an unknown driver
   version changes nothing. Tests: `launcher/test_intel_vulkan.py`.

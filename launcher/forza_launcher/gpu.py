@@ -254,10 +254,12 @@ VK_INTEGRATED, VK_DISCRETE = 1, 2
 PCI_INTEL = 0x8086
 INTEL_VULKAN_MIN = (1, 3)
 # Intel's Windows driverVersion packs as (major << 14) | minor: 0x194857 = 101.2135. Graphics of the 6th to
-# 10th generation (HD/UHD 5xx-6xx) only get the legacy branch, 100.xxxx and 101.2xxx and below; Xe, Arc and
-# 11th generation up are 101.3xxx and higher. The legacy branch reports Vulkan 1.3.215 and crashes in
-# igvk64.dll while the game creates its first pipelines (#1065), also on its newest release.
-INTEL_LEGACY_MINOR_BELOW = 3000
+# 10th generation (HD/UHD 5xx-6xx) end up on the legacy branch, which reports Vulkan 1.3.215 and crashes in
+# igvk64.dll while the game creates its first pipelines (#1065), also on its newest release. Before Intel split
+# its drivers (2022) one shared driver covered 6th generation up to Xe (30.0.100.9xxx, 30.0.101.1xxx,
+# 31.0.101.2111), so those versions say nothing about the GPU; only 31.0.101.2114 up to 101.2999 exist solely
+# on the legacy branch (Xe and Arc moved to 101.3xxx). The lowest reported crash is 101.2114 (#903).
+INTEL_LEGACY_MINOR = (2114, 3000)
 OLD_API, LEGACY_DRIVER = "old_api", "legacy_driver"
 _vk_devices = []
 
@@ -338,13 +340,13 @@ def old_intel_vulkan(devices, vendor: str, index: int = -1):
 
 
 def legacy_intel_driver(device) -> bool:
-    """True when this Intel iGPU's driverVersion is on the legacy Windows branch (100.xxxx, 101.2xxx and
-    below); False when it is newer or not known (0)."""
+    """True when this Intel iGPU's driverVersion is a release that exists only on the legacy Windows branch
+    (101.2114 to 101.2999); False for the shared older range (it also covers Xe), newer or unknown (0)."""
     driver = device.get("driver")
     if not isinstance(driver, int) or driver <= 0:
         return False
     major, minor = driver >> 14, driver & 0x3FFF
-    return major == 100 or (major == 101 and minor < INTEL_LEGACY_MINOR_BELOW)
+    return major == 101 and INTEL_LEGACY_MINOR[0] <= minor < INTEL_LEGACY_MINOR[1]
 
 
 def intel_vulkan_problem(devices, vendor: str, index: int = -1, windows=None):

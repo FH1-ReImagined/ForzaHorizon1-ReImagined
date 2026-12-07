@@ -124,13 +124,20 @@ class LegacyBranch(unittest.TestCase):
                          (UHD620, gpu.LEGACY_DRIVER))
 
     def test_the_branch_comes_from_the_driver_version(self):
-        for packed in ((100 << 14) | 9466, (101 << 14) | 1994, (101 << 14) | 2999):
+        for packed in ((101 << 14) | 2114, (101 << 14) | 2135, (101 << 14) | 2999):
             self.assertTrue(gpu.legacy_intel_driver({"driver": packed}), hex(packed))
-        for packed in ((101 << 14) | 3000, (101 << 14) | 5000, (101 << 14) | 6732, (101 << 14) | 8135,
+        for packed in ((100 << 14) | 9466, (101 << 14) | 1660, (101 << 14) | 1994, (101 << 14) | 2111,
+                       (101 << 14) | 2113, (101 << 14) | 3000, (101 << 14) | 5000, (101 << 14) | 6732, (101 << 14) | 8135,
                        (102 << 14) | 1):   # 101.3xxx up; 32.0.101.xxxx packs the same way
             self.assertFalse(gpu.legacy_intel_driver({"driver": packed}), hex(packed))
         self.assertFalse(gpu.legacy_intel_driver({}))
         self.assertFalse(gpu.legacy_intel_driver({"driver": 0}))
+
+    def test_iris_xe_on_the_shared_older_driver_is_not_legacy(self):
+        for packed in ((101 << 14) | 1660, (101 << 14) | 2111, (100 << 14) | 9466):
+            xe = legacy("Intel(R) Iris(R) Xe Graphics", 0x9A49, packed, api="1.3.230")
+            self.assertIsNone(gpu.intel_vulkan_problem([xe], "", windows=True), hex(packed))
+            self.assertIsNone(gpu.intel_vulkan_problem([xe], gpu.INTEL, windows=True), hex(packed))
 
     def test_not_current_intel_linux_unknown_or_other_vendors(self):
         arc = legacy("Intel(R) Arc(TM) A770 Graphics", 0x56A0, (101 << 14) | 5333, type=2)
@@ -267,7 +274,7 @@ class Pages(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def window(self, windows):
+    def window(self, windows, device=HD520, backend="vulkan"):
         from forza_launcher.ui.window import MainWindow
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -278,10 +285,10 @@ class Pages(unittest.TestCase):
                   mock.patch.object(build_env, "_detect_tools", return_value=build_env.Tools()),
                   mock.patch("forza_launcher.game.find_game", return_value=(None, [])),
                   mock.patch.object(gpu, "IS_WINDOWS", windows),
-                  mock.patch.object(gpu, "vulkan_devices", return_value=[HD520])):
+                  mock.patch.object(gpu, "vulkan_devices", return_value=[device])):
             p.start()
             self.addCleanup(p.stop)
-        (root / "launcher.json").write_text(json.dumps({"settings": {"gpu_backend": "vulkan"}}))
+        (root / "launcher.json").write_text(json.dumps({"settings": {"gpu_backend": backend}}))
         cfg = Config(root / "launcher.json")
         cfg.gpu.update(vendor=gpu.INTEL, checked=True)
         cfg.d["check_updates"] = False
@@ -309,6 +316,27 @@ class Pages(unittest.TestCase):
         self.assertEqual(json.loads(cfg.path.read_text())["settings"]["gpu_backend"], "d3d12")   # saved
         self.assertTrue(win.play.intel_driver.isHidden())
         self.assertTrue(win.setup.intel_driver.isHidden())
+
+    @staticmethod
+    def gpu_backend_note(win, backend):
+        # The Graphics API row only exists on Windows builds of the schema; a stand-in row takes its text.
+        row = mock.Mock()
+        win.settings.rows = {"gpu_backend": row}
+        win.settings.cfg.settings["gpu_backend"] = backend    # the schema drops the key when not on Windows
+        with mock.patch.object(gpu, "IS_WINDOWS", True):
+            win.settings._refresh_gpu_warnings()
+        return row.set_warning.call_args[0][0]
+
+    def test_settings_row_drops_the_intel_note_on_a_legacy_driver(self):
+        # D3D12 chosen on a legacy-driver Intel: the vendor's "untested on Intel" note goes, as with
+        # Vulkan 1.2 (Direct3D 12 is the advice); on a current Intel driver it stays.
+        win, cfg = self.window(True, device=UHD620, backend="d3d12")
+        self.assertNotIn("render target path on Intel", self.gpu_backend_note(win, "d3d12"))
+        xe = legacy("Intel(R) Arc(TM) Graphics", 0x7D55, (101 << 14) | 8135)
+        win2, c2 = self.window(True, device=xe, backend="d3d12")
+        self.assertIn("render target path on Intel", self.gpu_backend_note(win2, "d3d12"))
+        win3, _ = self.window(True, device=UHD620, backend="vulkan")
+        self.assertIn("crashes when the game starts", self.gpu_backend_note(win3, "vulkan"))
 
     def test_regpu_chosen_hides_the_notice(self):
         win, cfg = self.window(True)
