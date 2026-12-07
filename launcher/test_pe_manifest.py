@@ -127,6 +127,21 @@ class Manifest(unittest.TestCase):
                 self.assertIs(pe_manifest.utf8_code_page(self.exe(make_pe({(24, 1): text}))), True)
         legacy = GAME_MANIFEST.replace(b">UTF-8<", b">Legacy<")
         self.assertIs(pe_manifest.utf8_code_page(self.exe(make_pe({(24, 1): legacy}))), False)
+        inherited = NO_CODE_PAGE.replace(b"<windowsSettings>", b'<windowsSettings xmlns:ws="http://schemas.microsoft'
+                                         b'.com/SMI/2019/WindowsSettings"><ws:activeCodePage>UTF-8</ws:activeCodePage>')
+        self.assertIs(pe_manifest.utf8_code_page(self.exe(make_pe({(24, 1): inherited}))), True)
+
+    def test_only_the_2019_windows_settings_namespace_counts(self):
+        """Windows honours activeCodePage only in http://schemas.microsoft.com/SMI/2019/WindowsSettings: one without
+        it (or in another namespace) is ignored, so such an exe keeps the PC's code page."""
+        ns = b' xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings"'
+        self.assertIn(ns, GAME_MANIFEST)
+        for text in (GAME_MANIFEST.replace(ns, b""),                                   # the asm.v3 namespace
+                     GAME_MANIFEST.replace(ns, ns.replace(b"2019", b"2016")),
+                     GAME_MANIFEST.replace(ns, b' xmlns="urn:example"'),
+                     GAME_MANIFEST.replace(b"</assembly>", b"")):                     # no XML: Windows refuses it
+            with self.subTest(text=text[-120:]):
+                self.assertIs(pe_manifest.utf8_code_page(self.exe(make_pe({(24, 1): text}))), False)
 
     def test_what_is_not_an_exe_is_unknown(self):
         for data in (b"", b"MZ", b"\x7fELF" + b"\0" * 200, make_pe({(24, 1): GAME_MANIFEST})[:0x300]):

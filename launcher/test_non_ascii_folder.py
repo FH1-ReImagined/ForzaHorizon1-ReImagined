@@ -145,8 +145,8 @@ class Narrowed(unittest.TestCase):
                 chars, (how, why) = self.chars(build=build)
                 self.assertEqual((chars, how), ("ñ ú é", ""))
                 self.assertEqual(why, datafolder.WINDOWS_TOO_OLD.format(build=build))
-                self.assertIn("Windows 10 version 1903", why)
-                self.assertIn("update Windows", why)
+                self.assertIn("needs Windows 10 version 1903 or newer", why)
+                self.assertNotIn("update", why)       # Server 2019 / LTSC 2019 (17763) never get version 1903
 
     def test_a_windows_version_that_cannot_be_read_refuses_it(self):
         chars, (how, why) = self.chars(build=None)
@@ -295,6 +295,51 @@ class PlayAnOlderGame(unittest.TestCase):
     def test_an_exe_that_cannot_be_read_counts_as_older(self):
         text, _read = self.blocker(self.t / NANDU, utf8=None, build=22631)
         self.assertTrue(text.startswith(datafolder.OLD_GAME_START), text)
+
+    def test_the_text_does_not_guess_who_built_the_game(self):
+        """No manifest, an exe that cannot be read (an antivirus holding it) or a developer's own build: the text
+        says what was seen, not "built by an earlier launcher"."""
+        from forza_launcher import game
+        for utf8, source in ((False, ""), (None, ""), (False, game.SET_IN_ADVANCED), (False, game.CHECKOUT_BUILD)):
+            with self.subTest(utf8=utf8, source=source):
+                text, _read = self.blocker(self.t / NANDU, utf8=utf8, source=source, build=22631)
+                self.assertIn(f"and {self.exe} does not ask for it (or could not be read). ", text)
+                self.assertIn("only a game that asks for the UTF-8 code page can read on this PC (ñ ú é)", text)
+                self.assertNotIn("earlier", text)
+
+    def test_a_game_folder_with_such_letters_is_counted_too(self):
+        """A game folder set in Advanced settings (forza.toml is there) with letters outside ASCII, the data folder
+        and game files plain: an exe without the UTF-8 code page is refused for that folder."""
+        from types import SimpleNamespace
+        from forza_launcher import game
+        gdir = self.t / CYRILLIC / "runtime"
+        exe = gdir / "forza.exe"
+        install = SimpleNamespace(exe=exe, dir=gdir, source=game.SET_IN_ADVANCED)
+        cfg = self.cfg(self.t / "plain")
+        started(self, played(build=22631))
+        with mock.patch.object(datafolder.pe_manifest, "utf8_code_page", return_value=False):
+            text = datafolder.play_blocker(cfg, install)
+        self.assertEqual(text, datafolder.old_game_message(exe, gdir, "П р и в е т", outside=True))
+        with mock.patch.object(datafolder.pe_manifest, "utf8_code_page", return_value=True):
+            self.assertEqual(datafolder.play_blocker(cfg, install), "")
+        with mock.patch.object(game, "find_game", return_value=(install, [])), \
+                mock.patch.object(datafolder.pe_manifest, "utf8_code_page", return_value=False):
+            self.assertEqual(datafolder.play_blocker(cfg), text)          # the game Play finds, the same
+
+    def test_linux_is_never_touched_by_play_even_with_a_new_windows_read(self):
+        """IS_WINDOWS False with a Windows 11 build: no exe is read and nothing refused (only the gate keeps it)."""
+        from forza_launcher import game
+        with contextlib.ExitStack() as stack:
+            for x in played(build=22631)[1:]:
+                stack.enter_context(x)
+            stack.enter_context(mock.patch.object(datafolder, "IS_WINDOWS", False))
+            stack.enter_context(mock.patch.object(datafolder.pe_manifest, "utf8_code_page",
+                                                  side_effect=AssertionError("read")))
+            stack.enter_context(mock.patch.object(game, "find_game", side_effect=AssertionError("looked")))
+            from types import SimpleNamespace
+            install = SimpleNamespace(exe=self.exe, dir=self.t / CYRILLIC, source="")
+            self.assertEqual(datafolder.play_blocker(self.cfg(self.t / NANDU, self.t / CYRILLIC)), "")
+            self.assertEqual(datafolder.play_blocker(self.cfg(self.t / NANDU), install), "")
 
     def test_a_utf8_system_code_page_starts_any_build_as_before(self):
         self.assertEqual(self.blocker(self.t / NANDU, code_page=65001, build=17763), ("", False))
@@ -472,7 +517,8 @@ class WhereItIsSaid(unittest.TestCase):
         self.assertEqual(last, prepare.LINE_FOLDER_CHARS.format(
             root=p, reason=datafolder.portable_reason(), chars="ñ ú é", why=datafolder.reason_words("ñ ú é"),
             fix=datafolder.own_folder_fix(plain=True)))
-        self.assertIn("this PC runs an older Windows (build 17763): update Windows to use this folder. ", last)
+        self.assertIn("ñ ú é. Such a path needs Windows 10 version 1903 or newer, and this PC runs an older Windows "
+                      "(build 17763). To use another folder, ", last)
         prepare.take_build_lock.assert_not_called()
         datafolder.portable_problem.assert_not_called()
         self.assertFalse(p.parent.exists())          # nothing made: no P, no downloads folder
@@ -1005,6 +1051,8 @@ class Window(unittest.TestCase):
         p.parent.mkdir(parents=True)
         shown = []
         hooks = sys.excepthook, __import__("threading").excepthook
+        paths.reset_portable()
+        self.addCleanup(paths.reset_portable)     # window.run caches P from RECOMPLAUNCHER_DATA: not for later tests
         try:
             with mock.patch.dict(os.environ, {paths.DATA_ENV: str(p)}), \
                     mock.patch.object(datafolder, "IS_WINDOWS", True), \
@@ -1017,12 +1065,15 @@ class Window(unittest.TestCase):
                     mock.patch.object(window, "carry_over", side_effect=AssertionError("copied into it")):
                 with mock.patch("forza_launcher.paths.portable_root", return_value=p):
                     self.assertEqual(window.run([]), 1)
+                why = datafolder.reason_words("ñ ú é")
         finally:
             sys.excepthook, __import__("threading").excepthook = hooks
         probe.assert_not_called()                           # (the probe would write P/config)
         self.assertFalse(p.exists())
         self.assertEqual(len(shown), 1)
         self.assertIn("ñ ú é", shown[0])
+        self.assertEqual(why, datafolder.WINDOWS_TOO_OLD.format(build=OLD_WINDOWS) + " ")
+        self.assertIn(f"cannot read on this PC: ñ ú é. {why}To use another folder, ", shown[0])   # why, then the way out
         self.assertIn("The launcher closes now, so that nothing is copied or written there.", shown[0])
 
     def test_play_refuses_game_files_in_such_a_folder(self):

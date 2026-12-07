@@ -304,13 +304,14 @@ def _version_tuple(text):
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
-WINDOWS_TOO_OLD = ("Such a path works from Windows 10 version 1903 on, and this PC runs an older Windows (build "
-                   "{build}): update Windows to use this folder.")
-WINDOWS_UNKNOWN = ("Such a path works from Windows 10 version 1903 on, and the launcher could not read which Windows "
+# "needs ... or newer", not "update Windows": Windows Server 2019 and LTSC 2019 (build 17763) never get version 1903
+WINDOWS_TOO_OLD = ("Such a path needs Windows 10 version 1903 or newer, and this PC runs an older Windows (build "
+                   "{build}).")
+WINDOWS_UNKNOWN = ("Such a path needs Windows 10 version 1903 or newer, and the launcher could not read which Windows "
                    "version this PC runs.")
-WINE_TOO_OLD = ("Under Wine or Proton such a path works from Wine 7.7 on, and this is Wine {version}: update Wine or "
+WINE_TOO_OLD = ("Under Wine or Proton such a path needs Wine 7.7 or newer, and this is Wine {version}: update Wine or "
                 "Proton to use this folder.")
-WINE_UNKNOWN = ("Under Wine or Proton such a path works from Wine 7.7 on, and the launcher could not read which Wine "
+WINE_UNKNOWN = ("Under Wine or Proton such a path needs Wine 7.7 or newer, and the launcher could not read which Wine "
                 "version runs it.")
 NOT_TEXT = ("{chars} {are} half of a character, not text that any program can be given: rename the folder that has "
             "{it}.")
@@ -448,16 +449,17 @@ def game_files_unbuildable_message(folder, chars) -> str:
 
 
 OLD_GAME_START = "This build of the game cannot start from "
-OLD_GAME = (OLD_GAME_START + "{folder}: its path has characters that only a game built by this version of the "
-            "launcher can read on this PC ({chars}), and {exe} was built by an earlier one. ")
+OLD_GAME = (OLD_GAME_START + "{folder}: its path has characters that only a game that asks for the UTF-8 code page "
+            "can read on this PC ({chars}), and {exe} does not ask for it (or could not be read). ")
 OLD_GAME_REBUILD = "Rebuild the game in Setup > Build, then press Play."
 OLD_GAME_OUTSIDE = ("Build it again from this version of the project, or clear the game folder set in Advanced "
                     "settings so that Play starts the launcher's own build (Setup > Build).")
 
 
 def old_game_message(exe, folder, chars, outside=False) -> str:
-    """Play with a game built before forza.exe asked for the UTF-8 code page (an earlier launcher, or a game set in
-    Advanced settings) and a folder that only such a game can use: rebuild first."""
+    """Play with a game whose forza.exe does not ask for the UTF-8 code page (built by an earlier launcher, or set in
+    Advanced settings and built elsewhere) or could not be read, and a folder that only such a game can use: rebuild
+    first. The text does not guess which of these it is."""
     return (OLD_GAME.format(folder=shown_path(folder), chars=chars, exe=exe)
             + (OLD_GAME_OUTSIDE if outside else OLD_GAME_REBUILD))
 
@@ -468,7 +470,9 @@ def play_blocker(cfg, install=None) -> str:
     folder of their own. Where the folders are allowed only because Windows honours the UTF-8 code page that
     forza.exe asks for (utf8_reach: MANIFEST_UTF8), the game Play would start (`install`, else game.find_game's)
     must ask for it too: one built by an earlier launcher has no such manifest and would fail at once, so Play asks
-    for the rebuild (also after "Play anyway" for an older build). No game found: '' (Play says it is not built)."""
+    for the rebuild (also after "Play anyway" for an older build). That counts the game's own folder too (forza.toml
+    is there): a game folder set in Advanced settings may have such letters when the data folder has none. No game
+    found: '' (Play says it is not built)."""
     home = cfg.data_home()
     chars = unbuildable_chars(home)
     if chars:
@@ -479,19 +483,21 @@ def play_blocker(cfg, install=None) -> str:
         return game_files_unbuildable_message(game_files, chars)
     if not IS_WINDOWS:
         return ""
-    needing = [(folder, non_ascii_chars(folder)) for folder in (home, game_files)]
+    from . import game
+    if install is None:
+        install, _looked = game.find_game(cfg)      # only looks which forza.exe exists; read below only if needed
+        if install is None:
+            return ""
+    folders = [home, game_files]
+    if getattr(install, "dir", None) is not None:
+        folders.append(install.dir)
+    needing = [(folder, non_ascii_chars(folder)) for folder in folders]
     needing = [(folder, chars) for folder, chars in needing if chars]
     if not needing or utf8_reach()[0] != MANIFEST_UTF8:
         return ""
-    if install is None:
-        from . import game
-        install, _looked = game.find_game(cfg)
-        if install is None:
-            return ""
     exe = getattr(install, "exe", None)
     if exe is None or pe_manifest.utf8_code_page(exe):
         return ""
-    from . import game
     folder, chars = needing[0]
     return old_game_message(exe, folder, chars, getattr(install, "source", "") in (game.SET_IN_ADVANCED,
                                                                                     game.CHECKOUT_BUILD))

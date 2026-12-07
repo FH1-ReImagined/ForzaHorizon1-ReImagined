@@ -8,13 +8,15 @@ standard library; tools/pe_resources.py is the full reader the build checks use.
 import os
 import re
 import struct
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 RT_MANIFEST = 24
 PROCESS_MANIFEST_ID = 1          # CREATEPROCESS_MANIFEST_RESOURCE_ID: the one Windows reads for an .exe
 MAX_MANIFEST = 1 << 20           # a manifest is a few kilobytes; anything bigger is not read
-_ACTIVE_UTF8 = re.compile(r"<(?:[\w.-]+:)?activeCodePage\b[^>]*>\s*UTF-8\s*</", re.IGNORECASE)
-_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+# Windows reads activeCodePage only in this namespace (the element's own xmlns, or a prefix bound to it)
+ACTIVE_CODE_PAGE = "{http://schemas.microsoft.com/SMI/2019/WindowsSettings}activeCodePage"
+_DECLARATION = re.compile(r"^\s*<\?xml[^>]*\?>")
 _MEMO = {}
 
 
@@ -96,8 +98,14 @@ def manifest_text(data: bytes) -> str:
 
 
 def asks_utf8(text: str) -> bool:
-    """The manifest sets the UTF-8 active code page (an element inside a comment does not count)."""
-    return bool(_ACTIVE_UTF8.search(_COMMENT.sub("", text)))
+    """The manifest sets the UTF-8 active code page: an activeCodePage element of the 2019 WindowsSettings namespace
+    holding UTF-8. One in another namespace, or inside a comment, Windows does not read; nor a manifest that is no
+    XML (Windows would not start that exe at all)."""
+    try:
+        root = ET.fromstring(_DECLARATION.sub("", text, count=1))    # (its encoding= is of the bytes, gone here)
+    except ET.ParseError:
+        return False
+    return any(e.tag == ACTIVE_CODE_PAGE and (e.text or "").strip().upper() == "UTF-8" for e in root.iter())
 
 
 def utf8_code_page(path):
