@@ -20,7 +20,10 @@ SHA-256 values, and state which invalid partial file was removed; unrelated
 cached downloads remain. Certificate failures retain verification and describe
 clock/trust/proxy checks without asserting an unproven security-software cause.
 
-After fixing the reported problem, Resume build retries the build. Cancellation
+After fixing the reported problem, the build button retries the build. The error ends with a sentence that
+names the button as it reads then (Build, Resume build or Rebuild). When the Microsoft Visual C++ runtime is
+missing, the error keeps its download address as text to copy and also offers it as a link: in the error
+dialog, and as a button under the red line on the Build card. Cancellation
 is shown separately from failure. These messages do not remove or re-import the
 player's original game files. See [car tuning](car-tuning.md) for the persisted
 diagnostics used when a game build succeeds but tuning preparation fails.

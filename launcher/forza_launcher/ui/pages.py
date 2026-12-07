@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QGridLayout, QHBo
                                QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import (GITHUB_URL, PRIVACY_URL, PUBLIC_SERVER, __version__, browser, build_env, builder, datafolder, errors,
-               fan_dlc, game, installer, paths, pins, shader_prebuild, vr)
+               fan_dlc, game, installer, paths, pins, shader_prebuild, vcruntime, vr)
 from ..config import Config
 from . import theme, workers
 from .challenges_card import ChallengesCard
@@ -41,6 +41,12 @@ def scroll_page(title, lead):
 def open_folder(path: Path):
     path.mkdir(parents=True, exist_ok=True)
     browser.open_url(QUrl.fromLocalFile(str(path)))
+
+
+def build_button_text(state):
+    """The text of the Build button for a build_status() state (the one place it is spelled; the
+    sentence under a build error names the button with it)."""
+    return {"stale": "Rebuild", "partial": "Resume build", "built": "Rebuild"}.get(state, "Build")
 
 
 def human_time(seconds):
@@ -693,6 +699,12 @@ class SetupPage(QWidget):
         self.c3.lay.addWidget(self.bar3)
         self.status3 = label("", "muted")
         self.c3.lay.addWidget(self.status3)
+        # Shown under a "runtime is missing" failure: the address in the red line cannot be clicked.
+        self.runtime_link = QPushButton("Open the Microsoft Visual C++ runtime download")
+        self.runtime_link.setObjectName("link")
+        self.runtime_link.clicked.connect(lambda: browser.open_url(QUrl(vcruntime.REDIST_URL)))
+        self.runtime_link.hide()
+        self.c3.lay.addWidget(self.runtime_link, 0, Qt.AlignLeft)
         self.logview = QPlainTextEdit()
         self.logview.setReadOnly(True)
         self.logview.setMaximumBlockCount(3000)
@@ -832,7 +844,8 @@ class SetupPage(QWidget):
             label_for = ("In use", True)
             detail = game.outside_build_text(outside) + (f" {detail}" if state == "partial" else "")
         self.c3.set_badge(*label_for)
-        self.go3.setText({"stale": "Rebuild", "partial": "Resume build", "built": "Rebuild"}.get(state, "Build"))
+        self.go3.setText(build_button_text(state))
+        self.runtime_link.setVisible(vcruntime.REDIST_URL in (self.fail.get("status3") or ""))
         self.status3.setText(self.fail.get("status3") or detail)
         st = builder.read_state(cfg.data_home())
         if state == "built" and outside is None and st.get("seconds") and not self.fail.get("status3"):
@@ -1294,7 +1307,9 @@ class SetupPage(QWidget):
             self.cfg.advanced["blocked_root"] = ""
             self.cfg.save()
         if failed and self._bar is self.bar3 and not blocked and not busy:
-            message += "\nAfter addressing the error, use Resume build to retry."
+            # The button after this failure (refresh() below sets it from the same state).
+            label = build_button_text(builder.build_status(self.cfg.data_home(), self.cfg["tu_package"])[0])
+            message += f"\nAfter addressing the error, use {label} to retry."
         if failed:
             self.tabs.setCurrentIndex(2 if self._bar in (self.bar3, self.bar4) else 1 if self._bar is self.bar2 else 0)
             self._show_fail(key, self._msg, message)
