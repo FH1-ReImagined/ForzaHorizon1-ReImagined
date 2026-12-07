@@ -452,7 +452,8 @@ def user_data_files(old: Path, with_user: bool = True, with_game: bool = False):
     """[(source, relative)] of what is worth carrying to another folder: saves, profiles, DLC, the
     shader cache, the log and the built game (runtime/) with the build's state file (`with_user`), and
     the extracted game files (`with_game`). The downloaded toolchain, SDK and build tree are made again
-    (that is also where a blocked folder fails)."""
+    (that is also where a blocked folder fails). Files named as the launcher's own temporary files (_our_name)
+    are never data of the player's and are left out."""
     old = Path(old)
     out = []
     if with_user:
@@ -462,7 +463,7 @@ def user_data_files(old: Path, with_user: bool = True, with_game: bool = False):
             out.append((str(state), os.path.join("build", "state.json")))
     if with_game:
         out += _files_under(old / "game", old)
-    return out
+    return [x for x in out if not _our_name(os.path.basename(x[1]))]
 
 
 def carry_game_written_data(old: Path, new: Path, profile: str, log=None) -> int:
@@ -675,25 +676,56 @@ def estimate_move(old: Path, with_user: bool = True, with_game: bool = False) ->
     return _size(user_data_files(old, with_user, with_game))
 
 
+def _put_file(s, d: Path):
+    """Writes the copy of `s` to `d` through <name>.forza-part and renames it when it is whole, so a file under
+    its own name is always complete (a kill, or a full drive, leaves only the part). A part of an earlier run
+    is removed first, and a part that fails is removed again (it holds space). A file already at `d` is
+    replaced by the rename; on Windows a read-only one blocks that, so it is removed and the rename made again."""
+    part = d.with_name(d.name + PART_SUFFIX)
+    try:
+        _clear_own(part)                 # never write into what is there (a cut copy of an earlier run)
+        shutil.copy2(s, part)            # keeps the modification time: a repeat can tell it from a damaged file
+        try:
+            os.replace(part, d)
+        except PermissionError:
+            if not os.path.lexists(d):
+                raise
+            _clear_own(d)                # the file we replace (the new folder's, never the old folder's)
+            os.replace(part, d)
+    except OSError:
+        remove_own(part)                 # best effort: the error is the one to report
+        raise
+
+
 def copy_user_data(old: Path, new: Path, with_user=True, with_game=False, progress=None, cancelled=lambda: False,
                    log=None) -> int:
     """Copies (never moves or deletes: the old folder stays as it is) the user data of `old` into
-    `new`. Files already there with the same size are skipped, so a repeat resumes. Returns bytes."""
+    `new`. Each file is written under a temporary name (<name>.forza-part) and renamed when it is whole, so a
+    file under its own name is complete. A repeat resumes: a file already there is kept only when its size and
+    its modification time (to 2 s: FAT and exFAT keep no finer) match the source (_same_file); one that
+    differs, such as a full-size file cut short, is copied again, a newer one in the new folder too. Parts left
+    by an interrupted run are removed. Returns bytes."""
     files = user_data_files(old, with_user, with_game)
     total = sum(os.path.getsize(s) for s, _ in files if os.path.exists(s)) or 1
     done = 0
+    again = 0                            # files that were there with another size or time and were copied again
     for src, rel in files:
         if cancelled():
             raise InterruptedError("cancelled")
-        dst = Path(new) / rel
+        dst = paths.long_path(Path(new) / rel)
         size = os.path.getsize(src)
-        if not (dst.is_file() and dst.stat().st_size == size):
+        if not (dst.is_file() and _same_file(src, dst)):
             dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
+            again += dst.is_file()
+            _put_file(src, dst)
+        else:
+            _clear_own(dst.with_name(dst.name + PART_SUFFIX))      # a part of an interrupted run
         done += size
         if progress:
             progress(done / total, rel)
     if log:
+        if again:
+            log(f"{again} file(s) already in {new} differed from those in {old} and were copied again")
         log(f"copied {len(files)} files ({done / GB:.1f} GB) from {old} to {new}; the old folder is untouched")
     return done
 
@@ -1125,7 +1157,7 @@ def _game_files(src: Path) -> tuple:
 
 
 GAME_SCHEME = ".forza-carry-2"   # in dst.carrying: made by a version whose files there are always whole (#1026)
-PART_SUFFIX = ".forza-part"       # a file being copied into dst.carrying: renamed to its name once whole
+PART_SUFFIX = ".forza-part"       # a file being copied (dst.carrying, or copy_user_data): renamed to its name once whole
 
 
 class NoRoom(OSError):
@@ -1161,9 +1193,9 @@ def _disk_full(e: OSError) -> bool:
 
 
 def _same_file(s, d, read_only=False) -> bool:
-    """`d` (ours, in dst.carrying, so whole) holds what the source file `s` holds now: a hard link to it (not for a
-    read-only file, which is copied), or a copy (copy2 keeps the modification time) of the same size and time.
-    Else `s` changed since."""
+    """`d` (a file of ours, written whole under a part name: dst.carrying, copy_user_data) holds what the source
+    file `s` holds now: a hard link to it (not for a read-only file, which is copied), or a copy (copy2 keeps the
+    modification time) of the same size and time. Else `s` changed since, or `d` is not a copy of it."""
     try:
         a, b = os.stat(s), os.stat(d)
     except OSError:
