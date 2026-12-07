@@ -294,6 +294,7 @@ class CommandLineErrors(unittest.TestCase):
             with self.subTest(platform=platform), redirect_stdout(io.StringIO()), \
                     mock.patch.object(sys, "platform", platform), \
                     mock.patch.object(cli, "utf8_stdio") as utf8, \
+                    mock.patch.object(installer, "resolve_package", side_effect=lambda p: Path(p), create=True), \
                     mock.patch.object(installer, "extract_game", return_value=0):
                 self.assertEqual(cli.main(["--extract", "package", "--root", str(root)]), 0)
                 self.assertEqual(utf8.called, changed)   # Linux and macOS: unchanged
@@ -388,6 +389,63 @@ class RealFolderNamed(unittest.TestCase):
             self.assertIn("The game files in " + shown + " cannot be used",
                           datafolder.game_files_unbuildable_message("D:\\ForzaReImagined", "é"))
         self.assertEqual(datafolder.shown_path(real), real)          # the characters already shown: as it is
+
+
+class RealFolderOfItsOwn(unittest.TestCase):
+    """A data folder of its own whose own path is plain but whose real path has the characters (a subst drive, a
+    junction): --prepare's exit-5 line and the window's message name both folders."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.t = Path(self.tmp.name)
+        self.p = self.t / "D" / "recompdata"                   # as the player gave it: plain
+        self.real = self.t / NANDU / "recompdata"              # where it really is
+        realpath = os.path.realpath
+
+        def resolve(path, *a, **k):                            # the subst drive D: for the accented folder
+            text = str(path)
+            plain = str(self.t / "D")
+            return str(self.t / NANDU) + text[len(plain):] if text.startswith(plain) else realpath(path, *a, **k)
+        patches = windows() + [mock.patch.object(datafolder.os.path, "realpath", side_effect=resolve),
+                               mock.patch.dict(os.environ, {paths.DATA_ENV: str(self.p)})]
+        for x in patches:
+            x.start()
+            self.addCleanup(x.stop)
+        paths.reset_portable()
+        self.addCleanup(paths.reset_portable)
+
+    def test_prepare_names_the_real_folder_in_its_last_line(self):
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()), mock.patch.object(cli, "utf8_stdio"), \
+                mock.patch.object(prepare, "take_build_lock") as lock:
+            self.assertEqual(cli.main(["--prepare"]), prepare.EXIT_FOLDER)
+        self.assertEqual(out.getvalue().splitlines()[-1], prepare.LINE_FOLDER_CHARS.format(
+            root=f"{self.p} (that is {self.real})", reason=datafolder.portable_reason(), chars="ñ ú é",
+            fix=datafolder.own_folder_fix(plain=True)))
+        lock.assert_not_called()
+        self.assertFalse(self.p.parent.exists())
+        self.assertFalse(self.real.parent.exists())
+
+    def test_the_window_names_the_real_folder(self):
+        try:
+            from forza_launcher.ui import window
+        except ImportError:      # pragma: no cover
+            self.skipTest("PySide6 is not installed")
+        with mock.patch.object(datafolder, "portable_problem", side_effect=AssertionError("probed")):
+            text = window.data_folder_unusable(self.p)
+        self.assertIn(f"keeps its settings and saves in {self.p} (that is {self.real}) "
+                      f"({datafolder.portable_reason()}), ", text)
+        self.assertFalse(self.p.parent.exists())
+
+    def test_a_real_path_that_cannot_be_read_shows_the_path_as_given(self):
+        """A share that is gone or a path Windows refuses: realpath raises, and the message keeps the folder as
+        the player gave it (no error in its place)."""
+        for error in (OSError(53, "The network path was not found"), ValueError("embedded null character")):
+            with self.subTest(error=type(error).__name__), \
+                    mock.patch.object(datafolder.os.path, "realpath", side_effect=error):
+                self.assertEqual(datafolder.shown_path("Z:\\Forza"), "Z:\\Forza")
+                self.assertEqual(datafolder.non_ascii_chars("Z:\\Forza"), "")
 
 
 class Invisible(unittest.TestCase):
