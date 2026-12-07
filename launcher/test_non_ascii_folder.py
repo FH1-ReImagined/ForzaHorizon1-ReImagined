@@ -199,7 +199,8 @@ class Narrowed(unittest.TestCase):
                                       "rename the folder that has it.")
                 self.assertIn(why, datafolder.unbuildable_message(p, "U+DC80"))
         self.assertEqual(datafolder.not_text_chars(self.P), "")
-        self.assertEqual(datafolder.non_ascii_chars("C:\\x\ud800\udc80"), "U+D800 U+DC80")
+        # (not side by side: Windows reads a high half followed by a low half as one character)
+        self.assertEqual(datafolder.non_ascii_chars("C:\\x\ud800y\udc80"), "U+D800 U+DC80")
         self.assertTrue(datafolder.refusal_reason("U+D800 U+DC80").startswith("U+D800 U+DC80 are half"))
 
     def test_other_alphabets_signs_and_emoji_are_allowed_where_utf8_works(self):
@@ -985,6 +986,40 @@ class Window(unittest.TestCase):
             self.win.start_game()
         self.assertEqual(len(asked), 1)                      # no saves question first ("new career" is final)
         self.assertTrue(asked[0].startswith(datafolder.UNBUILDABLE_START + str(self.t / NANDU)), asked)
+        self.assertFalse(self.win.running())
+
+    def test_play_looks_for_the_game_only_after_its_busy_checks(self):
+        """Play while a task runs says so and stops: the game is not looked for (its exe is read only later)."""
+        from forza_launcher import game
+        self.setup.cfg.advanced["data_root"] = str(self.t / "plain data")
+        shown = []
+        with mock.patch.object(datafolder, "IS_WINDOWS", True), \
+                mock.patch.object(datafolder, "system_code_page", return_value=1252), \
+                mock.patch.object(self.win, "carry_failure_cleared", return_value=True), \
+                mock.patch.object(self.win.catalogs, "busy", return_value=True), \
+                mock.patch.object(game, "find_game", side_effect=AssertionError("looked for the game")) as find, \
+                mock.patch.object(self.win.play, "show_message", lambda text, err=False: shown.append(text)):
+            self.win.start_game()
+        find.assert_not_called()
+        self.assertEqual(len(shown), 1)
+        self.assertIn("catalog operation", shown[0])
+
+    def test_play_asks_for_the_rebuild_of_an_older_game_before_the_other_checks(self):
+        from types import SimpleNamespace
+        from forza_launcher import builder as b, game
+        self.setup.cfg.advanced["data_root"] = str(self.t / "plain data")
+        install = SimpleNamespace(dir=self.t / "runtime", exe=self.t / "runtime" / "forza.exe", source="")
+        shown = []
+        with mock.patch.object(datafolder, "IS_WINDOWS", True), \
+                mock.patch.object(datafolder, "system_code_page", return_value=1252), \
+                mock.patch.object(self.win, "carry_failure_cleared", return_value=True), \
+                mock.patch.object(game, "find_game", return_value=(install, [])), \
+                mock.patch.object(datafolder, "play_blocker", return_value="rebuild it") as blocker, \
+                mock.patch.object(b, "cpu_blocker", side_effect=AssertionError("went on")), \
+                mock.patch.object(self.win.play, "show_message", lambda text, err=False: shown.append(text)):
+            self.win.start_game()
+        blocker.assert_called_once_with(self.setup.cfg, install)
+        self.assertEqual(shown, ["rebuild it"])
         self.assertFalse(self.win.running())
 
     def test_use_this_folder_refuses_such_game_files(self):

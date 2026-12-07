@@ -466,6 +466,21 @@ def old_game_message(exe, folder, chars, outside=False) -> str:
             + (OLD_GAME_OUTSIDE if outside else OLD_GAME_REBUILD))
 
 
+def folder_blocker(cfg) -> str:
+    """The folders' part of play_blocker, which looks for no game: the data folder, then game files kept in a
+    folder of their own, refused as the build refuses them ('' when both can be used). Play asks this first,
+    before any question and before it looks for the game."""
+    home = cfg.data_home()
+    chars = unbuildable_chars(home)
+    if chars:
+        return unbuildable_message(home, chars)
+    game_files = cfg.game_files()
+    chars = unbuildable_chars(game_files)
+    if chars:
+        return game_files_unbuildable_message(game_files, chars)
+    return ""
+
+
 def play_blocker(cfg, install=None) -> str:
     """Windows (#1040): why the game cannot start from this copy's folders ('' when it can), the same rule as
     the build's (unbuildable_chars), so narrowing it narrows both: the data folder, then game files kept in a
@@ -475,16 +490,12 @@ def play_blocker(cfg, install=None) -> str:
     for the rebuild (also after "Play anyway" for an older build). That counts the game's own folder too (forza.toml
     is there): a game folder set in Advanced settings may have such letters when the data folder has none. No game
     found: '' (Play says it is not built)."""
-    home = cfg.data_home()
-    chars = unbuildable_chars(home)
-    if chars:
-        return unbuildable_message(home, chars)
-    game_files = cfg.game_files()
-    chars = unbuildable_chars(game_files)
-    if chars:
-        return game_files_unbuildable_message(game_files, chars)
+    refused = folder_blocker(cfg)
+    if refused:
+        return refused
     if not IS_WINDOWS:
         return ""
+    home, game_files = cfg.data_home(), cfg.game_files()
     from . import game
     if install is None:
         install, _looked = game.find_game(cfg)      # only looks which forza.exe exists; read below only if needed

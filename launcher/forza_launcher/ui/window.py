@@ -735,8 +735,8 @@ class MainWindow(QMainWindow):
         return False
 
     def start_game(self, vr=None, stale_ok=False):
-        unreadable = datafolder.play_blocker(self.cfg)   # Windows (#1040): the game would stop at once; before
-        if unreadable:                                   # any question (a new career is final for that folder)
+        unreadable = datafolder.folder_blocker(self.cfg)  # Windows (#1040): the game would stop at once; before
+        if unreadable:                                    # any question (a new career is final for that folder)
             self.play.show_message(unreadable, True)
             return
         if not self.carry_failure_cleared():
@@ -755,6 +755,10 @@ class MainWindow(QMainWindow):
         install, looked = game.find_game(self.cfg)
         if install is None:
             self.play.show_message(game.missing_message(looked), True)
+            return
+        old_game = datafolder.play_blocker(self.cfg, install)   # Windows (#1040): a game built before it asked for
+        if old_game:                                            # the UTF-8 code page, in a folder that needs it
+            self.play.show_message(old_game, True)
             return
         too_old = builder.cpu_blocker(self.cfg.data_home(), install.dir)
         if too_old:
