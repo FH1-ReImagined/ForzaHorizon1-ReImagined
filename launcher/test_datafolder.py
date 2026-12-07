@@ -321,6 +321,110 @@ class Move(unittest.TestCase):
             after = {str(f): (f.stat().st_size, f.stat().st_mtime) for f in old.rglob("*") if f.is_file()}
             self.assertEqual(before, after)
 
+    @staticmethod
+    def _snapshot(folder):
+        """Names, bytes and times of everything in `folder` (links not followed)."""
+        out = {}
+        for p in sorted(Path(folder).rglob("*")):
+            st = os.lstat(p)
+            out[str(p.relative_to(folder))] = (p.read_bytes() if p.is_file() and not p.is_symlink() else None,
+                                               st.st_mtime_ns)
+        return out
+
+    def _old_with_parts(self, tmp):
+        old = Path(tmp) / "old"
+        touch(old / "saves" / "slot.dat", b"slot-in-old")
+        touch(old / "saves" / ("left" + df.PART_SUFFIX), b"looks like ours")      # a name the sweep removes
+        touch(old / "saves" / "deep" / "a.dat", b"a")
+        touch(old / "profiles" / "p.dat", b"profile")
+        for f in old.rglob("*"):
+            if f.is_file():
+                os.utime(f, (1_764_547_200, 1_764_547_200))
+        return old
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "needs links")
+    def test_a_folder_of_the_new_one_that_leads_into_the_old_one_is_never_written(self):
+        # new/saves is a link (a junction on Windows) to old/saves: nothing is swept, cleared or written through it
+        with tempfile.TemporaryDirectory() as tmp:
+            old = self._old_with_parts(tmp)
+            new = Path(tmp) / "new"
+            new.mkdir()
+            try:
+                os.symlink(old / "saves", new / "saves", target_is_directory=True)
+            except OSError:
+                self.skipTest("links cannot be made here")
+            before = self._snapshot(old)
+            logs = []
+            df.copy_user_data(old, new, True, False, log=logs.append)
+            self.assertEqual(self._snapshot(old), before)                    # names, bytes and times
+            self.assertTrue((old / "saves" / ("left" + df.PART_SUFFIX)).is_file())
+            self.assertEqual((new / "profiles" / "p.dat").read_bytes(), b"profile")   # the rest is copied
+            self.assertEqual(len([t for t in logs if str(new / "saves") + " leads into the old folder" in t]), 1)
+            self.assertTrue(any(str(new / "saves" / "deep") in t and "leads into" in t for t in logs))
+            self.assertTrue(any("copied 1 files" in t for t in logs))
+            df.copy_user_data(old, new, True, False)                         # a repeat: the same
+            self.assertEqual(self._snapshot(old), before)
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "needs links")
+    def test_the_kept_folder_that_leads_into_the_old_one_is_never_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = self._old_with_parts(tmp)
+            new = Path(tmp) / "new"
+            touch(new / "saves" / "slot.dat", b"newer-in-new!")
+            os.utime(new / "saves" / "slot.dat", (1_764_892_800, 1_764_892_800))
+            try:
+                os.symlink(old / "profiles", new / df.KEPT_DIR, target_is_directory=True)
+            except OSError:
+                self.skipTest("links cannot be made here")
+            before = self._snapshot(old)
+            logs = []
+            report = df.CopyReport()
+            df.copy_user_data(old, new, True, False, log=logs.append, report=report)
+            self.assertEqual(self._snapshot(old), before)
+            self.assertEqual((new / "saves" / "slot.dat").read_bytes(), b"newer-in-new!")   # left as it is
+            self.assertEqual(report.kept, [])
+            self.assertTrue(any("slot.dat" in t and "left as it is" in t for t in logs))
+
+    def test_the_old_folder_under_another_name_inside_or_holding_the_new_one_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = self._old_with_parts(tmp)
+            cases = {"inside": old / "saves" / "ForzaReImagined", "holds": Path(tmp)}
+            if hasattr(os, "symlink"):
+                try:
+                    os.symlink(old, Path(tmp) / "alias", target_is_directory=True)   # as /home and /var/home
+                    cases["another name"] = Path(tmp) / "alias"
+                    cases["another name, a folder inside"] = Path(tmp) / "alias" / "profiles"
+                except OSError:
+                    pass
+            for case, new in cases.items():
+                with self.subTest(case=case):
+                    before = self._snapshot(old)
+                    with self.assertRaises(df.FolderOverlap) as e:
+                        df.copy_user_data(old, new, True, False)
+                    self.assertEqual(self._snapshot(old), before)
+                    self.assertIn("Nothing was copied", str(e.exception))
+                    self.assertIn(str(old), str(e.exception))
+                    self.assertTrue(df.overlap_message(old, new))
+            self.assertIn("under another name", df.overlap_message(old, cases.get("another name", old)))
+            self.assertEqual(df.overlap_message(old, Path(tmp) / "elsewhere"), "")
+            self.assertEqual(df.overlap_message(old, Path(tmp) / "old2"), "")      # a name that starts the same
+
+    def test_the_window_says_the_new_folder_is_the_old_one(self):
+        from PySide6.QtWidgets import QApplication
+        QApplication.instance() or QApplication([])
+        from forza_launcher.ui import workers
+        with tempfile.TemporaryDirectory() as tmp:
+            old = self._old_with_parts(tmp)
+            done = []
+            t = workers.move_task(old, old / "saves" / "sub", True, False)
+            t.done.connect(lambda ok, msg: done.append((ok, msg)))
+            with mock.patch("forza_launcher.paths.log_error", return_value=Path(tmp) / "x.log"):
+                t.run()
+            ok, msg = done[0]
+            self.assertFalse(ok)
+            self.assertIn("is inside the folder in use now", msg)
+            self.assertFalse((old / "saves" / "sub").exists())
+
     def test_a_newer_file_in_the_new_folder_is_moved_aside_never_lost(self):
         # The player played in the new folder once: its save is newer than the old folder's, with the same size.
         with tempfile.TemporaryDirectory() as tmp:
@@ -379,15 +483,92 @@ class Move(unittest.TestCase):
                     raise OSError(5, "I/O error")
                 return real(a, b)
             logs = []
+            report = df.CopyReport()
             with mock.patch.object(df.os, "replace", fail_on_b), \
                     mock.patch.object(df.time, "strftime", return_value="2026-12-07_10-00-00"):
                 with self.assertRaises(OSError):
-                    df.copy_user_data(old, new, True, False, log=logs.append)
+                    df.copy_user_data(old, new, True, False, log=logs.append, report=report)
             run = new / df.KEPT_DIR / "2026-12-07_10-00-00"
+            self.assertEqual(report.kept, [os.path.join("saves", "a.dat")])     # b.dat was put back: not listed
+            self.assertEqual(report.kept_dir, run)
             self.assertEqual((run / "saves" / "a.dat").read_bytes(), b"newer-a.dat")
             self.assertEqual(sorted(f.name for f in (run / "saves").iterdir()), ["a.dat"])
             self.assertEqual((new / "saves" / "b.dat").read_bytes(), b"newer-b.dat")
             self.assertTrue(any("b.dat" in t and "put back" in t for t in logs))
+
+    def test_the_kept_folders_go_again_when_the_move_aside_fails(self):
+        # Windows: another program holds the newer file open, so it cannot be moved; it stays as it was
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = Path(tmp) / "old", Path(tmp) / "new"
+            touch(old / "saves" / "profile.dat", b"progress-dec01")
+            os.utime(old / "saves" / "profile.dat", (1_764_547_200, 1_764_547_200))
+            touch(new / "saves" / "profile.dat", b"progress-dec05")
+            touch(new / df.KEPT_DIR / "2026-12-01_09-00-00" / "saves" / "x.dat", b"kept before")
+            real = os.rename
+
+            def in_use(a, b):
+                if df.KEPT_DIR in str(b):
+                    raise PermissionError(32, "The process cannot access the file because it is being used")
+                return real(a, b)
+            logs = []
+            report = df.CopyReport()
+            with mock.patch.object(df.os, "rename", in_use):
+                with self.assertRaises(OSError):
+                    df.copy_user_data(old, new, True, False, log=logs.append, report=report)
+            self.assertEqual((new / "saves" / "profile.dat").read_bytes(), b"progress-dec05")
+            self.assertEqual([f.name for f in (new / "saves").iterdir()], ["profile.dat"])      # no part
+            self.assertEqual([f.name for f in (new / df.KEPT_DIR).iterdir()], ["2026-12-01_09-00-00"])
+            self.assertEqual((new / df.KEPT_DIR / "2026-12-01_09-00-00" / "saves" / "x.dat").read_bytes(),
+                             b"kept before")
+            self.assertEqual(report.kept, [])
+            self.assertTrue(any("could not be moved aside" in t for t in logs))
+
+    def test_only_the_players_own_newer_files_are_moved_aside(self):
+        # game files and the build are made again: a newer one is replaced; saves, settings, DLC and the title
+        # update copy are the player's: a newer one is moved aside
+        made_again = [os.path.join("game", "media", "big.zip"), os.path.join("runtime", "forza.exe"),
+                      os.path.join("build", "state.json")]
+        players = [os.path.join("0000000000000000", "save.dat"), os.path.join("config", "launcher.json"),
+                   os.path.join("0000000000000000", "4D5309C9", "00000002", "PKG"), os.path.join("title-update", "tu4"),
+                   "forza.log"]
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = Path(tmp) / "old", Path(tmp) / "new"
+            for rel in made_again + players:
+                touch(old / rel, b"from the old folder")
+                os.utime(old / rel, (1_764_547_200, 1_764_547_200))
+                touch(new / rel, b"newer in new")
+                os.utime(new / rel, (1_764_892_800, 1_764_892_800))
+            report = df.CopyReport()
+            df.copy_user_data(old, new, True, True, report=report)
+            for rel in made_again + players:
+                self.assertEqual((new / rel).read_bytes(), b"from the old folder", rel)
+            self.assertEqual(sorted(report.kept), sorted(players))
+            for rel in players:
+                self.assertEqual((report.kept_dir / rel).read_bytes(), b"newer in new", rel)
+            for rel in made_again:
+                self.assertFalse((report.kept_dir / rel).exists(), rel)
+
+    def test_a_read_only_file_whose_second_rename_fails_keeps_the_new_copy(self):
+        # Windows: the rename over a read-only file is refused, the file is removed, then the rename fails again:
+        # the whole new copy stays under its part name (the new folder's only copy) and the error names it
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = self._old_new(tmp)
+            dst = new / "game" / "default.xex"
+            touch(dst, b"zzzzzzz")
+            os.utime(dst, (1_600_000_000, 1_600_000_000))
+            part = new / "game" / ("default.xex" + df.PART_SUFFIX)
+
+            def refuse(a, b):
+                raise PermissionError(13, "Access is denied")
+            with mock.patch.object(df.os, "replace", refuse):
+                with self.assertRaises(OSError) as e:
+                    df.copy_user_data(old, new, False, True)
+            self.assertFalse(dst.exists())
+            self.assertEqual(part.read_bytes(), b"g" * 7)
+            self.assertIn(str(part), str(e.exception))
+            df.copy_user_data(old, new, False, True)                          # a repeat finishes it
+            self.assertEqual(dst.read_bytes(), b"g" * 7)
+            self.assertFalse(part.exists())
 
     def test_a_newer_file_that_cannot_be_put_back_is_named_in_the_log(self):
         with tempfile.TemporaryDirectory() as tmp:

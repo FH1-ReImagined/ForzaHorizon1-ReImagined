@@ -171,6 +171,8 @@ def move_task(old, new, with_user, with_game):
                                           report=report)
         except InterruptedError:
             raise installer.Cancelled()
+        except datafolder.FolderOverlap as e:
+            raise installer.InstallError(str(e)) from e
         except OSError as e:
             if datafolder.is_write_blocked_error(e):
                 t.blocked = True
