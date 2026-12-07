@@ -11,6 +11,7 @@ import shlex
 import shutil
 import stat
 import sys
+import time
 from pathlib import Path
 
 from . import paths
@@ -676,25 +677,59 @@ def estimate_move(old: Path, with_user: bool = True, with_game: bool = False) ->
     return _size(user_data_files(old, with_user, with_game))
 
 
-def _put_file(s, d: Path):
+KEPT_DIR = "newer-files-kept"     # in the new data folder: its own files that a copy into it did not overwrite
+
+
+def _newer(s, d) -> bool:
+    """`d` was changed after the source file `s`, by more than FAT's and exFAT's 2 s."""
+    try:
+        return os.stat(d).st_mtime - os.stat(s).st_mtime >= 2.0
+    except OSError:
+        return False
+
+
+def _put_file(s, d: Path, aside: Path | None = None):
     """Writes the copy of `s` to `d` through <name>.forza-part and renames it when it is whole, so a file under
     its own name is always complete (a kill, or a full drive, leaves only the part). A part of an earlier run
-    is removed first, and a part that fails is removed again (it holds space). A file already at `d` is
-    replaced by the rename; on Windows a read-only one blocks that, so it is removed and the rename made again."""
+    is removed first, and a part that fails is removed again (it holds space). With `aside`, the file at `d` is
+    first moved there (never deleted) once the part is whole. Otherwise a file at `d` is replaced by the rename;
+    on Windows a read-only one blocks that, so it is removed and the rename made again. A folder at `d` is never
+    removed."""
     part = d.with_name(d.name + PART_SUFFIX)
     try:
         _clear_own(part)                 # never write into what is there (a cut copy of an earlier run)
         shutil.copy2(s, part)            # keeps the modification time: a repeat can tell it from a damaged file
+        if aside is not None:
+            aside.parent.mkdir(parents=True, exist_ok=True)
+            os.rename(d, aside)
+            try:
+                os.replace(part, d)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    os.rename(aside, d)  # put it back: the copy failed
+                raise
+            return
         try:
             os.replace(part, d)
         except PermissionError:
-            if not os.path.lexists(d):
-                raise
-            _clear_own(d)                # the file we replace (the new folder's, never the old folder's)
+            if not (os.path.isfile(d) or _is_link(d)):
+                raise                    # nothing there, or a folder (Windows refuses a rename onto one)
+            if not remove_own(paths.long_path(d)):   # the file we replace (the new folder's, never the old one's)
+                raise OSError(errno.EACCES, "it is in use or read-only and could not be replaced", str(d))
             os.replace(part, d)
     except OSError:
         remove_own(part)                 # best effort: the error is the one to report
         raise
+
+
+def _kept_dir(new: Path) -> Path:
+    """A folder of its own in KEPT_DIR for this copy (named by the date and time)."""
+    base = Path(new) / KEPT_DIR / time.strftime("%Y-%m-%d_%H-%M-%S")
+    out, n = base, 1
+    while os.path.lexists(out):
+        n += 1
+        out = base.with_name(f"{base.name}-{n}")
+    return out
 
 
 def copy_user_data(old: Path, new: Path, with_user=True, with_game=False, progress=None, cancelled=lambda: False,
@@ -703,12 +738,15 @@ def copy_user_data(old: Path, new: Path, with_user=True, with_game=False, progre
     `new`. Each file is written under a temporary name (<name>.forza-part) and renamed when it is whole, so a
     file under its own name is complete. A repeat resumes: a file already there is kept only when its size and
     its modification time (to 2 s: FAT and exFAT keep no finer) match the source (_same_file); one that
-    differs, such as a full-size file cut short, is copied again, a newer one in the new folder too. Parts left
-    by an interrupted run are removed. Returns bytes."""
+    differs, such as a full-size file cut short, is copied again. A file of the new folder that differs and is
+    newer than the source (the player may have played there) is never deleted: it is moved to
+    <new>/newer-files-kept/<date and time>/<its path> and named in the log. Parts left by an interrupted run
+    are removed. Returns bytes."""
     files = user_data_files(old, with_user, with_game)
     total = sum(os.path.getsize(s) for s, _ in files if os.path.exists(s)) or 1
     done = 0
     again = 0                            # files that were there with another size or time and were copied again
+    kept = None                          # this run's folder for the new folder's newer files (made when needed)
     for src, rel in files:
         if cancelled():
             raise InterruptedError("cancelled")
@@ -716,8 +754,16 @@ def copy_user_data(old: Path, new: Path, with_user=True, with_game=False, progre
         size = os.path.getsize(src)
         if not (dst.is_file() and _same_file(src, dst)):
             dst.parent.mkdir(parents=True, exist_ok=True)
-            again += dst.is_file()
-            _put_file(src, dst)
+            aside = None
+            if dst.is_file():
+                again += 1
+                if _newer(src, dst):
+                    kept = kept or _kept_dir(new)
+                    aside = paths.long_path(kept / rel)
+            _put_file(src, dst, aside)
+            if aside is not None and log:
+                log(f"{rel} in {new} was newer than the one in {old}: it was not overwritten but moved to "
+                    f"{kept / rel}")
         else:
             _clear_own(dst.with_name(dst.name + PART_SUFFIX))      # a part of an interrupted run
         done += size

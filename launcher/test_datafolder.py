@@ -274,10 +274,15 @@ class Move(unittest.TestCase):
             old, new = self._old_new(tmp)
             touch(old / "game" / ("default.xex" + df.PART_SUFFIX), b"x")
             touch(old / "game" / df.GAME_SCHEME, b"x")
+            touch(old / "saves" / "slot.dat", b"s" * 5)
+            touch(old / "saves" / ("slot.dat" + df.PART_SUFFIX), b"s")               # on the player's side too
             self.assertEqual(df.estimate_move(old, False, True), 32 + 7)
-            df.copy_user_data(old, new, False, True)
+            self.assertEqual(df.estimate_move(old, True, False), 5)
+            df.copy_user_data(old, new, True, True)
             self.assertEqual(sorted(f.name for f in (new / "game").iterdir()), ["default.xex", "media"])
+            self.assertEqual([f.name for f in (new / "saves").iterdir()], ["slot.dat"])
             self.assertTrue((old / "game" / ("default.xex" + df.PART_SUFFIX)).is_file())   # the old folder is as it was
+            self.assertTrue((old / "saves" / ("slot.dat" + df.PART_SUFFIX)).is_file())
 
     def test_a_read_only_file_there_is_replaced(self):
         # Windows: the rename over a read-only file is refused; the file is removed and the rename made again
@@ -310,6 +315,105 @@ class Move(unittest.TestCase):
             df.copy_user_data(old, new, False, True)
             after = {str(f): (f.stat().st_size, f.stat().st_mtime) for f in old.rglob("*") if f.is_file()}
             self.assertEqual(before, after)
+
+    def test_a_newer_file_in_the_new_folder_is_moved_aside_never_lost(self):
+        # The player played in the new folder once: its save is newer than the old folder's, with the same size.
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = Path(tmp) / "old", Path(tmp) / "new"
+            touch(old / "saves" / "profile.dat", b"progress-dec01")
+            touch(old / "saves" / "older.dat", b"from-old")
+            os.utime(old / "saves" / "profile.dat", (1_764_547_200, 1_764_547_200))
+            os.utime(old / "saves" / "older.dat", (1_764_547_200, 1_764_547_200))
+            touch(new / "saves" / "profile.dat", b"progress-dec05")
+            os.utime(new / "saves" / "profile.dat", (1_764_892_800, 1_764_892_800))
+            touch(new / "saves" / "older.dat", b"stale-file-x")                # another size, and older
+            os.utime(new / "saves" / "older.dat", (1_700_000_000, 1_700_000_000))
+            logs = []
+            df.copy_user_data(old, new, True, False, log=logs.append)
+            self.assertEqual((new / "saves" / "profile.dat").read_bytes(), b"progress-dec01")
+            kept = list((new / df.KEPT_DIR).glob("*/saves/profile.dat"))
+            self.assertEqual(len(kept), 1)
+            self.assertEqual(kept[0].read_bytes(), b"progress-dec05")
+            self.assertEqual(kept[0].stat().st_mtime, 1_764_892_800)
+            self.assertTrue(any(os.path.join("saves", "profile.dat") in t and "not overwritten" in t for t in logs))
+            self.assertEqual((new / "saves" / "older.dat").read_bytes(), b"from-old")   # an older one is replaced
+            self.assertEqual(list((new / df.KEPT_DIR).glob("*/saves/older.dat")), [])
+            self.assertEqual((old / "saves" / "profile.dat").read_bytes(), b"progress-dec01")
+            df.copy_user_data(old, new, True, False)                        # a repeat: nothing more is moved
+            self.assertEqual(len(list((new / df.KEPT_DIR).rglob("profile.dat"))), 1)
+
+    def test_a_newer_file_is_put_back_when_the_copy_over_it_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = Path(tmp) / "old", Path(tmp) / "new"
+            touch(old / "saves" / "profile.dat", b"progress-dec01")
+            os.utime(old / "saves" / "profile.dat", (1_764_547_200, 1_764_547_200))
+            touch(new / "saves" / "profile.dat", b"progress-dec05")
+
+            def fail(a, b):
+                raise OSError(5, "I/O error")
+            with mock.patch.object(df.os, "replace", fail):
+                with self.assertRaises(OSError):
+                    df.copy_user_data(old, new, True, False)
+            self.assertEqual((new / "saves" / "profile.dat").read_bytes(), b"progress-dec05")
+            self.assertEqual([f.name for f in (new / "saves").iterdir()], ["profile.dat"])
+
+    def test_a_cut_copy_with_a_newer_time_is_still_copied_again(self):
+        # the exFAT case: full size, zeros at the end, the time of the kill (newer than the source)
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = self._old_new(tmp)
+            dst = new / "game" / "media" / "big.zip"
+            touch(dst, b"abcdefgh" * 2 + b"\0" * 16)
+            df.copy_user_data(old, new, False, True)
+            self.assertEqual(dst.read_bytes(), b"abcdefgh" * 4)
+            self.assertEqual(dst.stat().st_mtime, 1_700_000_000)
+
+    def test_a_folder_where_a_file_goes_is_never_removed(self):
+        # Windows refuses a rename onto a folder (access denied): that folder and what is in it stay
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = Path(tmp) / "old", Path(tmp) / "new"
+            touch(old / "game" / "thing", b"x")
+            touch(new / "game" / "thing" / "players_file", b"keep me")
+            real = os.replace
+
+            def windows_like(a, b):
+                if os.path.isdir(b):
+                    raise PermissionError(13, "Access is denied")
+                return real(a, b)
+            with mock.patch.object(df.os, "replace", windows_like):
+                with self.assertRaises(PermissionError):
+                    df.copy_user_data(old, new, False, True)
+            self.assertEqual((new / "game" / "thing" / "players_file").read_bytes(), b"keep me")
+            self.assertFalse((new / "game" / ("thing" + df.PART_SUFFIX)).exists())
+
+    def test_a_file_that_cannot_be_replaced_says_so(self):
+        # Windows: a file open in another program refuses the rename over it and its removal
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = self._old_new(tmp)
+            dst = new / "game" / "default.xex"
+            touch(dst, b"zzzzzzz")
+            os.utime(dst, (1_600_000_000, 1_600_000_000))                # older: replaced, not moved aside
+
+            def refuse(a, b):
+                raise PermissionError(13, "Access is denied")
+            with mock.patch.object(df.os, "replace", refuse), \
+                    mock.patch.object(df, "remove_own", side_effect=lambda p: not str(p).endswith("default.xex")):
+                with self.assertRaises(OSError) as e:
+                    df.copy_user_data(old, new, False, True)
+            self.assertIn("in use", str(e.exception))
+            self.assertNotIn("left by an earlier copy", str(e.exception))
+            self.assertEqual(dst.read_bytes(), b"zzzzzzz")
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root writes into read-only files")
+    def test_a_read_only_leftover_part_is_replaced(self):
+        # a part of an interrupted run can be read-only (copy2 keeps the source's mode); it cannot be written into
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = self._old_new(tmp)
+            part = new / "game" / ("default.xex" + df.PART_SUFFIX)
+            touch(part, b"g")
+            os.chmod(part, 0o444)
+            df.copy_user_data(old, new, False, True)
+            self.assertEqual((new / "game" / "default.xex").read_bytes(), b"g" * 7)
+            self.assertFalse(part.exists())
 
     def test_carry_game_written_data_once(self):
         # v0.1.4-v0.1.5 on Windows: the game wrote to Documents\forza, the launcher used another folder.
