@@ -39,7 +39,9 @@
 // per driver, its gap to the player, rubber band mode, torque scale and catch-up.
 // tu_address_map: TU4 addresses
 
+#include "../kernel/live.h"
 #include "../platform/ai_catchup.h"
+#include "../platform/drivatar_profile.h"
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
 
@@ -60,6 +62,9 @@ REXCVAR_DEFINE_STRING(ai_rubber_banding, "game", "Gameplay",
                       "races at its own skill wherever you are; online races are unchanged)");
 
 #if FORZA_TU4
+REXCVAR_DEFINE_BOOL(ai_varied_driver_styles, false, "Gameplay",
+                   "Experiment: give TU4 career and single-player free-roam rivals varied passing styles");
+
 #define FillAiConfig sub_82A61F08
 #define OriginalFillAiConfig __imp__sub_82A61F08
 #define FillFreeRoamAiConfig sub_82A5E6B8
@@ -81,6 +86,9 @@ extern "C" REX_FUNC(OriginalFillAiConfig);
 // FillFreeRoamAiConfig(cache, config, driver): the same rows from the free roam's cache;
 // returns whether it had them.
 extern "C" REX_FUNC(OriginalFillFreeRoamAiConfig);
+#if FORZA_TU4
+extern "C" REX_FUNC(__imp__sub_82C3BDB0);  // Create the CPU controller.
+#endif
 // UpdateRubberBand(controller): a CPU driver's gap to the player and rubber band mode, once
 // an update.
 extern "C" REX_FUNC(OriginalUpdateRubberBand);
@@ -169,6 +177,54 @@ void Filled(uint8_t* base, uint32_t config, const char* path) {
   if (apply) ac::RemoveCatchUp(c);
 }
 
+#if FORZA_TU4
+constexpr uint32_t kNoControllerSlot = 0xFFFFFFFFu;
+
+uint32_t StyleControllerSlot(uint8_t* base, const PPCContext& ctx, uint32_t config,
+                            uint32_t spawn_return) {
+  if (!config || !ctx.r30.u32 || uint32_t(ctx.lr) != spawn_return) return kNoControllerSlot;
+  const uint32_t race_type = RaceType(base);
+  const bool world = race_type == ac::kRaceTypeOnlineFreeRoam &&
+                     forza::LiveMatchPlaylist() == forza::kHorizonWorldPlaylist;
+  if (!ac::CanVaryPassing(race_type, spawn_return, REXCVAR_GET(ai_varied_driver_styles), world)) {
+    return kNoControllerSlot;
+  }
+  // Both fills are called from 82520EA0 with the car owner still in r30.
+  // The free-roam dispatcher tail-branches to the cache fill and preserves LR.
+  // The spawn uses owner+12384 as the controller array index at 8252134C.
+  return Load32(base, ctx.r30.u32 + 12384);
+}
+
+// TU4 82C4F530 chooses these factors for skill state +128 and +132.
+constexpr uint32_t brake_min = 320, brake_max = 324, corner_min = 328, corner_max = 332;
+
+bool ApplyLearnedProfile(uint8_t* config, const forza::drivatar::Profile& profile) {
+  const forza::drivatar::Range brake{ac::LoadFloat(config, brake_min), ac::LoadFloat(config, brake_max)};
+  const forza::drivatar::Range corner{ac::LoadFloat(config, corner_min), ac::LoadFloat(config, corner_max)};
+  if (!forza::drivatar::ValidRange(brake) || !forza::drivatar::ValidRange(corner)) return false;
+  const auto braking = forza::drivatar::LearnedRange(brake, profile.braking.mean);
+  const auto cornering = forza::drivatar::LearnedRange(corner, profile.cornering.mean);
+  ac::StoreFloat(config, brake_min, braking.min);
+  ac::StoreFloat(config, brake_max, braking.max);
+  ac::StoreFloat(config, corner_min, cornering.min);
+  ac::StoreFloat(config, corner_max, cornering.max);
+  return true;
+}
+
+void ApplyDriverStyle(uint8_t* base, uint32_t config, uint32_t controller_slot, const char* path) {
+  if (controller_slot == kNoControllerSlot) return;
+  auto* c = forza::GuestPtr(base, config);
+  const auto style = ac::VaryPassing(c, controller_slot);
+  if (Trace()) {
+    REXLOG_INFO("AI style: {} controller slot {} skill {} temperament {} style {} "
+                "aggression {:.2f} clearance {:.2f} pass probability {:.2f}",
+                path, controller_slot, ac::LoadInt(c, ac::kSkillId), ac::LoadInt(c, ac::kTemperamentId),
+                style.empty() ? "stock" : style, ac::LoadFloat(c, ac::kPassingAggression),
+                ac::LoadFloat(c, ac::kPassingCarClearance), ac::LoadFloat(c, ac::kInteractionPassChance));
+  }
+}
+#endif
+
 // The trace's once-a-second sample per controller.
 std::mutex trace_mutex;
 struct Sampled {
@@ -197,17 +253,77 @@ bool Due(uint32_t controller, double now) {
 
 }  // namespace
 
+void forza::drivatar::WorldFrame(uint8_t* base, uint64_t now, bool active, bool stepped, bool paused) {
+  if (!Training()) return;
+  const uint32_t race_type = active ? RaceType(base) : 0;
+  const bool local = race_type == ac::kCareerRace || race_type == ac::kFreeRoam;
+  if (!local || stepped) Observe(base, now, local);
+  // One small summary on entering pause, outside the active driving frame.
+  static bool was_paused = false;
+  if (paused && !was_paused) Save();
+  was_paused = paused;
+}
+
 extern "C" REX_FUNC(FillAiConfig) {
   const uint32_t config = ctx.r3.u32;
+#if FORZA_TU4
+  const uint32_t slot = StyleControllerSlot(base, ctx, config, ac::kTu4CareerConfigReturn);
+#endif
   OriginalFillAiConfig(ctx, base);
+#if FORZA_TU4
+  ApplyDriverStyle(base, config, slot, "event");
+#endif
   Filled(base, config, "event");
 }
 
 extern "C" REX_FUNC(FillFreeRoamAiConfig) {
   const uint32_t config = ctx.r4.u32;
+#if FORZA_TU4
+  const uint32_t slot = StyleControllerSlot(base, ctx, config, ac::kTu4FreeRoamConfigReturn);
+#endif
   OriginalFillFreeRoamAiConfig(ctx, base);
-  if (ctx.r3.u32 & 0xFF) Filled(base, config, "free roam");
+  if (ctx.r3.u32 & 0xFF) {
+#if FORZA_TU4
+    ApplyDriverStyle(base, config, slot, "free roam");
+#endif
+    Filled(base, config, "free roam");
+  }
 }
+
+#if FORZA_TU4
+extern "C" REX_FUNC(sub_82C3BDB0) {
+  constexpr uint32_t kLocalSpawnReturn = 0x82521350;
+  constexpr uint32_t kSpawnData = 96;
+  constexpr uint32_t kConfigWithinSpawnData = 368;
+  constexpr uint32_t kCopiedConfig = 376;
+  constexpr uint32_t kLiveController = 1188;
+  const auto* profile = forza::drivatar::Playback();
+  bool applied = false;
+  if (profile && ctx.lr == kLocalSpawnReturn && ctx.r4.u32 == forza::drivatar::kLearnedSlot &&
+      ctx.r5.u32 == ctx.r1.u32 + kSpawnData) {
+    const uint32_t race_type = RaceType(base);
+    if (race_type == ac::kCareerRace || race_type == ac::kFreeRoam) {
+      // The spawn has finished adjusting skill. The native constructor copies
+      // the r5 initializer (+368 is AI config) before initializing its controller.
+      applied = ApplyLearnedProfile(forza::GuestPtr(base, ctx.r5.u32 + kConfigWithinSpawnData), *profile);
+    }
+  }
+  __imp__sub_82C3BDB0(ctx, base);
+  if (applied && ctx.r3.u32 && Trace()) {
+    const uint32_t config = ctx.r3.u32 + kCopiedConfig;
+    // 82C3A5C8 attaches the native controller here, after it has copied
+    // the initializer into the controller's own AI config.
+    const uint32_t live_controller = Load32(base, ctx.r3.u32 + kLiveController);
+    const uint32_t live_config = live_controller ? Load32(base, live_controller + kConfig) : 0;
+    if (!live_config) return;
+    REXLOG_INFO("Drivatar profile: copied config {:08X} live {:08X} slot {} "
+                "live brake {:.4f}..{:.4f} corner {:.4f}..{:.4f}",
+                config, live_config, forza::drivatar::kLearnedSlot,
+                LoadFloat(base, live_config + brake_min), LoadFloat(base, live_config + brake_max),
+                LoadFloat(base, live_config + corner_min), LoadFloat(base, live_config + corner_max));
+  }
+}
+#endif
 
 extern "C" REX_FUNC(UpdateRubberBand) {
   const uint32_t controller = ctx.r3.u32;
@@ -221,12 +337,12 @@ extern "C" REX_FUNC(UpdateRubberBand) {
   if (!car || !skill || !config) return;
   REXLOG_INFO(
       "AITRACE {:.2f} driver {:08X} skill {} rubber band {} place {} gap {:.1f} m mode {}{} cut "
-      "{:.2f} torque {:.3f} catch-up {} braking {:.3f} cornering {:.3f}",
+      "{:.2f} torque {:.3f} catch-up {} braking {:.3f} cornering {:.3f} config {:08X}",
       now, controller, Load32(base, config + ac::kSkillId),
       int32_t(Load32(base, config + ac::kRubberbandId)), Load32(base, car + kCarPlace),
       LoadFloat(base, controller + kGap), Load32(base, controller + kMode),
       *forza::GuestPtr(base, controller + kModeOn) ? " on" : "",
       LoadFloat(base, controller + kTorqueCut), LoadFloat(base, controller + kTorqueScale),
       int(*forza::GuestPtr(base, controller + kCatchingUp)), LoadFloat(base, skill + 128),
-      LoadFloat(base, skill + 132));
+      LoadFloat(base, skill + 132), config);
 }

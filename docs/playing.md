@@ -69,6 +69,22 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
   driver in the torque cut (down to 0.19 of their torque) and the first reached the finish,
   about 5 km on, after 182 s; Off had no cut, and six of seven finished after 150-159 s.
   Details in `src/hooks/ai_catchup.cpp`.
+- **Experimental TU4 passing styles (#156):** `ai_varied_driver_styles = true` varies the
+  existing CPU rivals' passing aggression, clearance and probability in career races and
+  single-player Horizon free roam. Patient, balanced and assertive styles are assigned by
+  the native controller slot and stay within the game's authored ranges. The option
+  defaults to off and requires no player telemetry or online service.
+  In shared Horizon World free roam, a Forza Live server can add up to two rivals with
+  `--world-free-roam-rivals 2`. TU4 clients apply the same native-slot styles to those
+  shared rivals automatically.
+- **Learned TU4 Drivatar prototype:** Set `drivatar_profile = "learn"` to sample
+  your braking and cornering during single-player free roam or career. Pausing
+  or closing the game saves counts and averages to `drivatar-profile.txt` in
+  your game user-data folder. Raw controls and routes are not saved. Set
+  `drivatar_profile = "drive"` on the next launch to apply a ready profile to
+  one local rival. This first version adjusts its native braking and cornering
+  ranges. It leaves passing and racing lines to the game and does not upload
+  the profile. Delete the file with the game closed to reset it.
 - **Fast Travel Anywhere (#424, Title Update 4):** the map's Y offered it for Tokens, which were
   bought on Xbox LIVE and can no longer be bought (offline the offer ends at "You must have an
   Xbox LIVE enabled profile"). `fast_travel_anywhere = true` (the default; launcher: Gameplay,

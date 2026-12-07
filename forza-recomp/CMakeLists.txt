@@ -235,6 +235,7 @@ set(FORZA_SOURCES
     src/platform/achievement_toast.cpp
     src/platform/guest_cpu.cpp
     src/platform/discord_presence.cpp
+    src/platform/drivatar_profile.cpp
     src/platform/cursor_idle.cpp
     src/platform/auto_pause.cpp
     src/platform/cpu_target.cpp

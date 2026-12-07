@@ -3,6 +3,8 @@
 // can check them.
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <string_view>
@@ -69,6 +71,48 @@ inline int32_t LoadInt(const uint8_t* config, uint32_t offset) {
   uint32_t v;
   std::memcpy(&v, config + offset, 4);
   return int32_t(__builtin_bswap32(v));
+}
+
+// The TU4 temperament loader writes its row at config+460. Keep the stock row
+// and the pace parameters, and vary only passing behavior within authored ranges.
+constexpr uint32_t kTemperamentId = 460;
+constexpr uint32_t kPassingAggression = 464;
+constexpr uint32_t kPassingCarClearance = 476;
+constexpr uint32_t kInteractionPassChance = 488;
+constexpr uint32_t kCareerRace = 3;
+constexpr uint32_t kFreeRoam = 17;
+constexpr uint32_t kTu4CareerConfigReturn = 0x82521228;
+constexpr uint32_t kTu4FreeRoamConfigReturn = 0x825210E8;
+
+inline bool CanVaryPassing(uint32_t race_type, uint32_t return_address,
+                           bool local_styles, bool horizon_world) {
+  if (race_type == kRaceTypeOnlineFreeRoam) {
+    return horizon_world && return_address == kTu4CareerConfigReturn;
+  }
+  if (!local_styles) return false;
+  return (race_type == kCareerRace && return_address == kTu4CareerConfigReturn) ||
+         (race_type == kFreeRoam && return_address == kTu4FreeRoamConfigReturn);
+}
+
+inline std::string_view VaryPassing(uint8_t* config, uint32_t controller_slot) {
+  const int32_t row = LoadInt(config, kTemperamentId);
+  if (controller_slot >= 8 || row < 1 || row > 10) return {};
+
+  const float aggression = LoadFloat(config, kPassingAggression);
+  const float clearance = LoadFloat(config, kPassingCarClearance);
+  const float chance = LoadFloat(config, kInteractionPassChance);
+  const auto in_range = [](float value, float min, float max) {
+    return std::isfinite(value) && value >= min && value <= max;
+  };
+  if (!in_range(aggression, 0.f, 1.f) || !in_range(clearance, .10f, .55f) ||
+      !in_range(chance, .20f, 1.f)) return {};
+
+  const int style = int(controller_slot % 3) - 1;
+  if (!style) return "balanced";
+  StoreFloat(config, kPassingAggression, std::clamp(aggression + style * .12f, 0.f, 1.f));
+  StoreFloat(config, kPassingCarClearance, std::clamp(clearance - style * .05f, .10f, .55f));
+  StoreFloat(config, kInteractionPassChance, std::clamp(chance + style * .08f, .20f, 1.f));
+  return style < 0 ? "patient" : "assertive";
 }
 
 // Rewrites a filled config (host pointer to its first byte) so the driver races at its own
