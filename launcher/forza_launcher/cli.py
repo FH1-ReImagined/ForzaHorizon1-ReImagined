@@ -86,9 +86,13 @@ def headless_extract(argv):
         if pct != last["pct"] and pct % 5 == 0:
             last["pct"] = pct
             print(f"extracting: {pct}% ({done / 2**30:.1f} of {total / 2**30:.1f} GB)", flush=True)
+    from . import builder
     try:
-        total = installer.extract_game(a.package, root / "game", progress, note=print)
-    except installer.InstallError as e:
+        installer.resolve_package(a.package)     # a mistyped package or --root leaves no folder behind
+        # one at a time with a build of this data folder (a window, --build, --prepare)
+        with builder.build_lock(root, holder=builder.HOLDER_EXTRACT, then=builder.THEN_EXTRACT):
+            total = installer.extract_game(a.package, root / "game", progress, note=print)
+    except (installer.InstallError, builder.BuildBusy) as e:
         print(f"extraction failed: {e}", file=sys.stderr)
         return 1
     print(f"extracted {total / 2**30:.1f} GB to {root / 'game'}")
@@ -188,7 +192,7 @@ def headless_build(argv):
     opts = builder.Options(root, a.jobs, accept_ms_license=a.accept_microsoft_license, clean=a.clean,
                            title_update="" if a.base else (str(Path(a.title_update).expanduser().resolve()) if a.title_update
                                                 else cfg["tu_package"].strip()),
-                           prefer_downloaded=a.download_toolchain)
+                           prefer_downloaded=a.download_toolchain, holder=builder.HOLDER_BUILD)
     try:
         rt = builder.run_build(opts, ProgressConsole(), root / "game")
     except builder.BuildError as e:

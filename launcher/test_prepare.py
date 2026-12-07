@@ -620,10 +620,10 @@ class Steps(PrepareFixture):
         self.assertEqual(prepare.moved_from(self.p, str(self.p)), "")
 
     def test_managed_only_with_both_variables(self):
-        self.assertTrue(prepare.managed({"RECOMPLAUNCHER": "1", paths.DATA_ENV: "/rl/x"}))
+        self.assertTrue(prepare.managed({"RECOMPLAUNCHER": "1", paths.DATA_ENV: os.path.abspath("/rl/x")}))
         self.assertFalse(prepare.managed({"RECOMPLAUNCHER": "1"}))
-        self.assertFalse(prepare.managed({paths.DATA_ENV: "/rl/x"}))
-        self.assertFalse(prepare.managed({"RECOMPLAUNCHER": "0", paths.DATA_ENV: "/rl/x"}))
+        self.assertFalse(prepare.managed({paths.DATA_ENV: os.path.abspath("/rl/x")}))
+        self.assertFalse(prepare.managed({"RECOMPLAUNCHER": "0", paths.DATA_ENV: os.path.abspath("/rl/x")}))
         with mock.patch.dict(os.environ, {"RECOMPLAUNCHER": ""}):
             os.environ.pop(paths.DATA_ENV)
             self.assertEqual(self.prepare(f"--game={self.package}", f"--data={self.p}"), 0)
@@ -1343,66 +1343,22 @@ class NothingElseChanges(unittest.TestCase):
 
 
 class OwnRemovals(unittest.TestCase):
-    """What --prepare removes in P may hold hard links to the player's files: only the links go, and the player's
-    files keep their attributes."""
+    """What --prepare removes in P may hold hard links to the player's files: it uses the carry-over's shared helper
+    (own_files.remove_own, tested in test_own_files.py: only the links go, the player's files keep their
+    attributes)."""
 
-    def test_a_file_that_cannot_be_unlinked_is_deleted_without_touching_its_attributes(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            f = Path(tmp) / "linked.bin"
-            f.write_bytes(b"x")
-            calls = []
-            with mock.patch.object(prepare.os, "chmod") as chmod:
-                prepare._on_remove_error(lambda name: calls.append(name) or True, os.unlink, str(f), None)
-            self.assertEqual(calls, [str(f)])
-            chmod.assert_not_called()
-            self.assertTrue(f.exists())                     # (the fake delete did nothing)
-            with mock.patch.object(prepare.os, "chmod") as chmod:
-                prepare._on_remove_error(lambda name: False, os.unlink, str(f), None)
-            # without that delete: as builder._rmtree on Windows; elsewhere only P's own folder is allowed again
-            chmod.assert_called_once_with(str(f) if prepare.IS_WIN else tmp, 0o700)
-            self.assertFalse(f.exists())
-
-    def test_a_folder_with_a_link_inside_keeps_the_target(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            t = Path(tmp)
-            players = t / "players"
-            touch(players / "a.bin", b"a")
-            own = t / "P" / "game.old"
-            touch(own / "media" / "x.bin", b"x")
-            os.link(players / "a.bin", own / "media" / "a.bin")
-            prepare.remove_own(own)
-            self.assertFalse(own.exists())
-            self.assertEqual((players / "a.bin").read_bytes(), b"a")
-
-    @unittest.skipIf(sys.platform == "win32", "symbolic links need a privilege on Windows")
-    def test_a_link_is_unlinked_never_followed(self):
+    def test_prepare_removes_through_the_shared_helper(self):
+        from forza_launcher import own_files
+        self.assertIs(prepare.remove_own, own_files.remove_own)
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
             touch(t / "players" / "a.bin", b"a")
-            os.symlink(t / "players", t / "game.new")
-            prepare.remove_own(t / "game.new")
-            self.assertFalse(os.path.lexists(t / "game.new"))
-            self.assertEqual((t / "players" / "a.bin").read_bytes(), b"a")
-
-    @unittest.skipUnless(sys.platform == "win32", "Windows: attributes are shared by hard links")
-    def test_windows_a_read_only_players_file_stays_read_only(self):
-        import stat
-        with tempfile.TemporaryDirectory() as tmp:
-            t = Path(tmp)
-            original = t / "players" / "default.xex"
-            touch(original, b"x")
             own = t / "P" / "game.old"
-            own.mkdir(parents=True)
-            os.link(original, own / "default.xex")
-            os.chmod(original, stat.S_IREAD)                 # read-only: the link shares the attribute
-            try:
-                prepare.remove_own(own)
-                self.assertFalse(own.exists())
-                self.assertTrue(original.is_file())
-                self.assertTrue(os.stat(original).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY,
-                                "the player's file lost its read-only attribute")
-            finally:
-                os.chmod(original, stat.S_IWRITE | stat.S_IREAD)
+            touch(own / "media" / "x.bin", b"x")
+            os.link(t / "players" / "a.bin", own / "media" / "a.bin")
+            prepare.remove_own(own)
+            self.assertFalse(own.exists())
+            self.assertEqual((t / "players" / "a.bin").read_bytes(), b"a")
 
     def test_extract_game_reads_the_package_as_before(self):
         with tempfile.TemporaryDirectory() as tmp:

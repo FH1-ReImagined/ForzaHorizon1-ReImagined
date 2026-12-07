@@ -272,7 +272,8 @@ class MainWindow(QMainWindow):
     def _finish_startup(self):
         if sys.platform == "win32":
             QTimer.singleShot(600, self.setup.offer_move)
-        if self._update_check_due and self.cfg.d["check_updates"]:
+        # (no update check for a copy RecompLauncher manages: updates come from there, updater.managed)
+        if self._update_check_due and self.cfg.d["check_updates"] and not self.about.updates.managed:
             QTimer.singleShot(1500, self.about.updates.check)
         self._update_check_due = False
 
@@ -672,13 +673,34 @@ class MainWindow(QMainWindow):
         box = QMessageBox(self)
         box.setWindowTitle("Your saves were not copied")
         box.setText(f"Your saves were not copied into this copy's data folder {root}: {reason}.")
+        from .. import datafolder
         box.setInformativeText("If the game starts now, it starts a new career in that folder. Your saves are "
-                               "still in their old folder, unchanged.")
+                               "still in their old folder, unchanged. " + datafolder.new_career_means(root))
         retry = box.addButton("Retry the copy", QMessageBox.AcceptRole)
         new = box.addButton("Start a new career here", QMessageBox.DestructiveRole)
         box.addButton("Quit", QMessageBox.RejectRole)
         box.exec()
         return "retry" if box.clickedButton() is retry else "new" if box.clickedButton() is new else "quit"
+
+    def take_kept_title_update(self, named: str):
+        """After a carry-over ran in this open window (Retry): its settings were loaded before, so the Title Update 4
+        that carry-over named in P's launcher.json (`named`, from the copy itself: never read back from the file,
+        which a save of this window during the copy may have written over) is taken when they name none, saved
+        (which also puts it back in the file) and shown in Setup and Play. Nothing else is taken."""
+        if not named or str(self.cfg["tu_package"] or "").strip():
+            return
+        self.cfg["tu_package"] = named
+        try:
+            self.cfg.save()
+        except OSError:
+            pass
+        setup = getattr(self, "setup", None)
+        if setup is not None and hasattr(setup, "tu"):
+            setup.tu.setText(self.cfg["tu_package"])
+            setup.refresh()
+        play = getattr(self, "play", None)
+        if play is not None:
+            play.refresh()
 
     def carry_failure_cleared(self) -> bool:
         """True when Play may start: no copy of the saves failed into the data folder of its own, or the
@@ -696,10 +718,11 @@ class MainWindow(QMainWindow):
             return True
         if choice == "retry":
             try:
-                text = carry_over(QApplication.instance())
+                text, named = carry_over(QApplication.instance(), parent=self)
             except datafolder.CarryBusy as busy:
                 self.play.show_message(str(busy), True)
                 return False
+            self.take_kept_title_update(named)     # also when the saves still failed or the copy raised later
             reason = datafolder.carry_failure(root)
             if reason:
                 self.play.show_message(f"Your saves were still not copied: {reason}. Details: {paths.launcher_log()}",
@@ -1038,19 +1061,21 @@ class MainWindow(QMainWindow):
             dialog.deleteLater()
 
 
-def carry_over(app) -> str:
+def carry_over(app, parent=None) -> tuple:
     """With a data folder of its own (paths.portable_root) that has not had it yet: the one-time copy of the
     saves, settings, Title Update 4, DLC and extracted game from the usual folders
-    (datafolder.carry_to_portable), with a small window while it runs. Returns the line for the Play page
-    ('' when nothing was copied). Raises datafolder.CarryBusy when another launcher is copying into the same
-    folder; anything else that fails is logged, and a copy of the saves that failed is kept in the state
-    (datafolder.carry_failure: Play asks first) and tried again at the next start."""
+    (datafolder.carry_to_portable), with a small window while it runs (modal for `parent`, the open window on
+    Retry). Returns (the line for the Play page, '' when nothing was copied; the Title Update 4 the copy named
+    in P's launcher.json, or '', also when a later step of the copy raised). Raises datafolder.CarryBusy when
+    another launcher is copying into the same folder; anything else that fails is logged, and a copy of the
+    saves that failed is kept in the state (datafolder.carry_failure: Play asks first) and tried again at the
+    next start."""
     from .. import datafolder
     root = paths.portable_root()
     if root is None or not datafolder.carry_due(root):
-        return ""
+        return "", ""
     from PySide6.QtWidgets import QProgressDialog
-    state = {"text": "", "result": None, "busy": None}
+    state = {"text": "", "result": None, "busy": None, "named": ""}
 
     def work():
         try:
@@ -1062,13 +1087,16 @@ def carry_over(app) -> str:
         try:
             state["result"] = datafolder.carry_to_portable(
                 root, log=lambda text: paths.log_error("data folder: " + text),
-                progress=lambda text: state.__setitem__("text", text), check_game=check)
+                progress=lambda text: state.__setitem__("text", text), check_game=check,
+                on_named=lambda named: state.__setitem__("named", named))
         except datafolder.CarryBusy as exc:
             state["busy"] = exc
         except Exception as exc:
             paths.log_error("data folder: the carry-over stopped", exc)
 
-    box = QProgressDialog(f"Bringing your saves and settings into {root}…", "", 0, 0)
+    box = QProgressDialog(f"Bringing your saves and settings into {root}…", "", 0, 0, parent)
+    if parent is not None:             # the open window takes no input while the copy runs
+        box.setWindowModality(Qt.WindowModal)
     box.setWindowTitle(APP_NAME)
     box.setCancelButton(None)
     box.setMinimumDuration(0)
@@ -1087,14 +1115,14 @@ def carry_over(app) -> str:
     if state["busy"] is not None:
         raise state["busy"]
     result = state["result"]
-    if result is None:
-        return ""
+    if result is None:                 # also when it raised after naming the Title Update 4: still handed back
+        return "", state["named"]
     text = result.message(root)
     if result.problems:
         text = f"{text} Not copied: {'; '.join(result.problems)}. Details: {paths.launcher_log()}".strip()
     if result.failed:
         text += " Play asks what to do before the game starts a new career in this folder."
-    return text
+    return text, state["named"]
 
 
 def data_folder_unusable(root) -> str:
@@ -1153,7 +1181,7 @@ def run(argv):
             return 1
     from .. import datafolder
     try:
-        carried = carry_over(app)
+        carried, _named = carry_over(app)    # (the settings are loaded below, after the copy)
     except datafolder.CarryBusy as busy:
         QMessageBox.information(None, APP_NAME, str(busy))
         return 1
