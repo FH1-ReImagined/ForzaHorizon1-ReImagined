@@ -881,6 +881,20 @@ jobs:
           launcher/packaging/build_installer.ps1 -Version $env:VERSION -Stage out/ForzaHorizon1-ReImagined `
             -Redist vc_redist.x64.exe -Out installer @signed
           Copy-Item -LiteralPath out/ForzaHorizon1-ReImagined/windows-build-manifest.json -Destination "installer/ForzaHorizon1-ReImagined-windows-files-$env:VERSION.json"
+      # The portable zip for RecompLauncher (#1012, #786): the folder Setup installs (with the signed launcher on a
+      # signed run, and windows-build-manifest.json) plus recomplauncher.json and portable.txt, which Setup never
+      # installs (launcher/packaging/make_zip.py). Its name is fixed: RecompLauncher's listing finds the file by it.
+      # Made twice: the two zips must be the same bytes.
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          $zip = "installer/ForzaHorizon1-ReImagined-$env:VERSION-Windows-x64.zip"
+          foreach ($out in @($zip, "$env:RUNNER_TEMP/again.zip")) {
+            python launcher/packaging/make_zip.py out/ForzaHorizon1-ReImagined $out --json launcher/packaging/recomplauncher.json --portable launcher/packaging/portable.txt
+            if ($LASTEXITCODE -ne 0) { throw 'Could not write the portable zip' }
+          }
+          if ((Get-FileHash -LiteralPath $zip).Hash -ne (Get-FileHash -LiteralPath "$env:RUNNER_TEMP/again.zip").Hash) { throw 'The portable zip is not the same when made twice' }
+          Get-Item -LiteralPath $zip | Format-Table Name, Length
       # Code signing, part 2 (#354): the installer, which now holds the signed launcher and uninstaller.
       - name: Upload the installer to sign
         if: env.SIGN == 'true'
@@ -920,6 +934,7 @@ jobs:
           path: |
             installer/*.exe
             installer/*-windows-files-*.json
+            installer/*-Windows-x64.zip
 
   # The installer on a clean Windows machine: silent install, files and shortcuts, the launcher's
   # --version and --dry-run, silent uninstall (launcher/packaging/test_installer.ps1).
@@ -938,6 +953,19 @@ jobs:
           # Signed builds: the installer, the installed launcher and the uninstaller pass verify_signature.ps1 too.
           $signature = if ($env:SIGN -eq 'true') { $env:SIGN_MODE } else { 'none' }
           launcher\packaging\test_installer.ps1 -Setup $exe -Signature $signature
+      # The portable zip (#1012): unpacked into a path with a space and a letter outside ASCII, it is the installer's
+      # payload plus recomplauncher.json and portable.txt; its launcher starts, and --prepare with no game ends
+      # with 2 and a "wrong-input game" line in UTF-8; on a signed run its launcher has Setup's signer
+      # (launcher/packaging/test_portable_zip.ps1).
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          $zip = @(Get-ChildItem installer\*-Windows-x64.zip)
+          if ($zip.Count -ne 1) { throw "Expected one portable zip, found $($zip.Count)" }
+          $setup = (Get-ChildItem installer\*Setup*.exe | Select-Object -First 1).FullName
+          $files = (Get-ChildItem installer\*-windows-files-*.json | Select-Object -First 1).FullName
+          $signature = if ($env:SIGN -eq 'true') { $env:SIGN_MODE } else { 'none' }
+          launcher\packaging\test_portable_zip.ps1 -Zip $zip[0].FullName -Setup $setup -Files $files -Signature $signature
 
   # The Linux Flatpak: the launcher run by the freedesktop SDK 26.08 (which also builds the game on
   # the player's machine, with the SDK's LLVM extension), the project sources and the patched SDK
@@ -1013,7 +1041,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          notes="Installers for the Forza Horizon 1: ReImagined launcher. They contain no game code and no game data: the launcher builds the game on your computer from your own copy of Forza Horizon (Games on Demand package). See https://dyotson.github.io/ForzaHorizon1-ReImagined/. Code signing policy: https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined#code-signing-policy. Privacy policy: https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/blob/main/PRIVACY.md"
+          notes="Installers for the Forza Horizon 1: ReImagined launcher, and the same launcher as a portable Windows zip (ForzaHorizon1-ReImagined-${GITHUB_REF_NAME#v}-Windows-x64.zip, for RecompLauncher or to unzip anywhere). They contain no game code and no game data: the launcher builds the game on your computer from your own copy of Forza Horizon (Games on Demand package). See https://dyotson.github.io/ForzaHorizon1-ReImagined/. Code signing policy: https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined#code-signing-policy. Privacy policy: https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/blob/main/PRIVACY.md"
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "$notes"
           # The SDK overlays are artifacts only for the packaging jobs; every package carries its own.
