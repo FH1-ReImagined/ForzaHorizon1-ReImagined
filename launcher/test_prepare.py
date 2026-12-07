@@ -620,10 +620,10 @@ class Steps(PrepareFixture):
         self.assertEqual(prepare.moved_from(self.p, str(self.p)), "")
 
     def test_managed_only_with_both_variables(self):
-        self.assertTrue(prepare.managed({"RECOMPLAUNCHER": "1", paths.DATA_ENV: "/rl/x"}))
+        self.assertTrue(prepare.managed({"RECOMPLAUNCHER": "1", paths.DATA_ENV: os.path.abspath("/rl/x")}))
         self.assertFalse(prepare.managed({"RECOMPLAUNCHER": "1"}))
-        self.assertFalse(prepare.managed({paths.DATA_ENV: "/rl/x"}))
-        self.assertFalse(prepare.managed({"RECOMPLAUNCHER": "0", paths.DATA_ENV: "/rl/x"}))
+        self.assertFalse(prepare.managed({paths.DATA_ENV: os.path.abspath("/rl/x")}))
+        self.assertFalse(prepare.managed({"RECOMPLAUNCHER": "0", paths.DATA_ENV: os.path.abspath("/rl/x")}))
         with mock.patch.dict(os.environ, {"RECOMPLAUNCHER": ""}):
             os.environ.pop(paths.DATA_ENV)
             self.assertEqual(self.prepare(f"--game={self.package}", f"--data={self.p}"), 0)
@@ -895,19 +895,140 @@ class Refusals(PrepareFixture):
         self.assertNotIn(prepare.LINE_ALREADY, self.lines)
         self.assertEqual(len(self.rec.builds), 1)                 # nothing rebuilt
         self.assertFalse((self.p / prepare.PREPARED).exists())  # the game cannot start: no done file
-        self.runtime = (vcruntime.DOUBTFUL, (14, 38, 33130, 0))   # an old one installed: set up again, a warning
+        held = json.loads((self.p / prepare.STATE).read_text())[prepare.HELD_BACK]
+        self.runtime = (vcruntime.DOUBTFUL, (14, 38, 33130, 0))   # an old one installed: a warning, no build step
         self.assertEqual(self.prepare(), 0)
-        self.assertIn("Warning: " + vcruntime.message((14, 38, 33130, 0), "prepare"), self.lines)
-        self.assertEqual(self.lines[-1], prepare.LINE_READY)
-        self.assertEqual(self.prepare(), 0)                       # and from then on already built, with the warning
         self.assertEqual(self.lines[-2:], ["Warning: " + vcruntime.message((14, 38, 33130, 0), "prepare"),
                                            prepare.LINE_ALREADY])
+        self.assertEqual(len(self.rec.builds), 1)
+        self.assertEqual(self.prepared(), held)                   # the done file as it was
+        self.assertNotIn(prepare.HELD_BACK, json.loads((self.p / prepare.STATE).read_text()))
+        self.runtime = (vcruntime.OK, None)
+        self.assertEqual(self.prepare(), 0)
+        self.assertEqual(self.lines[-1], prepare.LINE_ALREADY)
+
+    def test_a_runtime_missing_after_the_build_holds_the_done_file_back(self):
+        """Exit 6 after a build: the done file is not written but held back; once the runtime is installed the
+        next run answers "Already built" without the build step, when nothing else changed."""
+        self.runtime = (vcruntime.ABSENT, None)
+        self.assertEqual(self.prepare(f"--game={self.package}", f"--title-update={self.tu}"), prepare.EXIT_NO_RUNTIME)
+        self.assertFalse((self.p / prepare.PREPARED).exists())
+        held = json.loads((self.p / prepare.STATE).read_text())[prepare.HELD_BACK]
+        self.assertEqual(held["data_folder"], str(self.p))
+        self.runtime = (vcruntime.ABSENT, None)                   # still missing: 6 again, still held back
+        self.assertEqual(self.prepare(), prepare.EXIT_NO_RUNTIME)
+        self.assertIn(prepare.HELD_BACK, json.loads((self.p / prepare.STATE).read_text()))
+        self.runtime = (vcruntime.OK, None)                       # installed
+        self.assertEqual(self.prepare(), 0)
+        self.assertEqual(self.lines[-1], prepare.LINE_ALREADY)
+        self.assertEqual(len(self.rec.builds), 1)                 # no build step
+        self.assertEqual(self.prepared()["build_id"], held["build_id"])
+        self.assertEqual(self.prepared()["title_update"], held["title_update"])
+
+    def test_a_held_back_record_needs_the_same_build_id(self):
+        """The game built again under another id (another launcher), and the record held back for the first: the
+        record is not used, the build runs."""
+        self.runtime = (vcruntime.ABSENT, None)
+        self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_NO_RUNTIME)
+        self.assertEqual(json.loads((self.p / prepare.STATE).read_text())[prepare.HELD_BACK]["build_id"], "v1|")
+        builder.write_state(self.p, {"complete": True, "id": "v2|", "tu4": False})       # built, but as "v2"
+        self.runtime = (vcruntime.OK, None)
+        with mock.patch.object(builder, "current_build_id", lambda r, tu="": "v2|" + builder.tu_id(tu)):
+            self.assertEqual(self.prepare(), 0)
+        self.assertEqual(self.lines[-1], prepare.LINE_READY)
+        self.assertEqual(len(self.rec.builds), 2)
+
+    def test_a_held_back_record_needs_the_game_still_built(self):
+        self.runtime = (vcruntime.ABSENT, None)
+        self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_NO_RUNTIME)
+        (builder.runtime_dir(self.p) / ("forza" + builder.EXE)).unlink()       # the built game is gone
+        self.runtime = (vcruntime.OK, None)
+        self.assertEqual(self.prepare(), 0)
+        self.assertEqual(self.lines[-1], prepare.LINE_READY)
+        self.assertEqual(len(self.rec.builds), 2)
+
+    def test_a_held_back_record_needs_the_same_data_folder(self):
+        self.runtime = (vcruntime.ABSENT, None)
+        self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_NO_RUNTIME)
+        moved = self.t / "moved" / "recompdata"
+        moved.parent.mkdir()
+        shutil.move(str(self.p), str(moved))
+        self.p = moved
+        os.environ[paths.DATA_ENV] = str(moved)
+        self.runtime = (vcruntime.OK, None)
+        self.assertEqual(self.prepare(), 0)
+        self.assertEqual(self.lines[-1], prepare.LINE_READY)
+        self.assertEqual(len(self.rec.builds), 2)
+
+    def test_a_held_back_record_is_not_used_for_another_copy_or_title_update(self):
+        """Exit 6 after a build, then the runtime is installed and the next run names another copy, or another
+        Title Update 4: that is a new setup, never "Already built" from the record held back."""
+        for case in ("game", "title update"):
+            with self.subTest(case=case):
+                self.setUp()
+                self.runtime = (vcruntime.ABSENT, None)
+                self.assertEqual(self.prepare(f"--game={self.package}", f"--title-update={self.tu}"),
+                                 prepare.EXIT_NO_RUNTIME)
+                self.assertIn(prepare.HELD_BACK, json.loads((self.p / prepare.STATE).read_text()))
+                self.runtime = (vcruntime.OK, None)
+                if case == "game":
+                    other = self.t / "copies" / "disc1.iso"
+                    touch(other, b"another printing")
+                    CURRENT["package"] = other
+                    args = (f"--game={other}",)
+                else:
+                    other = self.t / "copies" / "TU4 other"
+                    touch(other, b"u" * 12)
+                    args = (f"--title-update={other}",)
+                self.assertEqual(self.prepare(*args), 0)
+                self.assertEqual(self.lines[-1], prepare.LINE_READY)
+                self.assertEqual(len(self.rec.builds), 2)
+                self.assertNotIn(prepare.HELD_BACK, json.loads((self.p / prepare.STATE).read_text()))
+
+    def test_the_early_runtime_exit_holds_nothing_back(self):
+        with mock.patch.object(vcruntime, "state", lambda game_dir=None, log=None, **k: (vcruntime.ABSENT, None)):
+            self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_NO_RUNTIME)
+        self.assertNotIn(prepare.HELD_BACK, json.loads((self.p / prepare.STATE).read_text()))
+
+    def test_a_held_back_done_file_for_another_build_is_not_used(self):
+        self.runtime = (vcruntime.ABSENT, None)
+        self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_NO_RUNTIME)
+        self.runtime = (vcruntime.OK, None)
+        with mock.patch.object(builder, "current_build_id", lambda r, tu="": "v2|" + builder.tu_id(tu)):
+            self.assertEqual(self.prepare(), 0)                   # a new launcher version: the build step runs
+        self.assertEqual(self.lines[-1], prepare.LINE_READY)
+        self.assertEqual(len(self.rec.builds), 2)
+        self.assertNotIn(prepare.HELD_BACK, json.loads((self.p / prepare.STATE).read_text()))
 
     def test_a_folder_the_build_cannot_write(self):
         with mock.patch.object(builder, "run_build", side_effect=builder.FolderBlocked(
                 "The launcher cannot write to the folder P.\nThis copy keeps its data in P.")):
             self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_FOLDER)
         self.assertEqual(self.lines[-1], "This copy keeps its data in P.")
+
+    def test_cmakes_object_path_warning_is_not_a_path_too_long(self):
+        """CMake prints this at every configure from a P of about 116 characters (the measured Windows run at 118
+        did) and goes on: an unrelated failure in that run keeps its own last line."""
+        folder = "C:/Games/" + "long-data-folder-" * 6 + "x"
+        warning = [
+            f"CMake Warning in {folder}/build/forza-recomp/out/build/windows/CMakeFiles/CMakeScratch/TryCompile-2qigbn/"
+            "CMakeLists.txt:",
+            "  The object file directory", "",
+            f"    {folder}/build/forza-recomp/out/build/windows/CMakeFiles/CMakeScratch/TryCompile-2qigbn/CMakeFiles/"
+            "cmTC_79a2b.dir/", "",
+            "  has 226 characters.  The maximum full path to an object file is 250",
+            "  characters (see CMAKE_OBJECT_PATH_MAX).  Object file", "",
+            "    CMakeCXXCompilerABI.cpp.obj", "",
+            "  cannot be safely placed under this directory.  The build may not work", "  correctly."]
+
+        def fails(opts, rep, game):
+            for line in warning:
+                rep.log(line)
+            raise builder.BuildError("A download failed: connection reset.")
+        with mock.patch.object(builder, "run_build", fails):
+            self.assertEqual(self.prepare(f"--game={self.package}"), prepare.EXIT_BUILD_FAILED)
+        self.assertEqual(self.lines[-1], "A download failed: connection reset.")
+        self.assertFalse(any(l.startswith(prepare.TOO_LONG) for l in self.lines))
 
     def test_a_too_long_path_seen_in_the_build_output(self):
         def fails(opts, rep, game):
@@ -957,7 +1078,7 @@ class Docs(unittest.TestCase):
             prepare.EXIT_WRONG_INPUT: [prepare.LINE_WRONG_INPUT],
             prepare.EXIT_NO_SPACE: [prepare.LINE_NO_SPACE],
             prepare.EXIT_LICENSE: [prepare.LINE_LICENSE],
-            prepare.EXIT_FOLDER: [prepare.LINE_FOLDER],
+            prepare.EXIT_FOLDER: [prepare.LINE_FOLDER, prepare.LINE_FOLDER_CHARS],
             prepare.EXIT_NO_RUNTIME: [vcruntime.message(None, "prepare")],
             prepare.EXIT_BUSY: [prepare.LINE_BUSY],
             prepare.EXIT_USAGE: [prepare.LINE_NO_FOLDER],
@@ -976,7 +1097,9 @@ class Docs(unittest.TestCase):
             self.assertIn(line, flat)
         self.assertIn("title_update_missing", flat)
         self.assertIn(f"a P of up to {prepare.PATH_LIMIT - prepare.DEEPEST_UNDER_P - 1} characters is set up", flat)
-        self.assertIn(f"counted as {prepare.DEEPEST_UNDER_P} characters", flat)
+        self.assertIn(f"The room counted inside P is {prepare.DEEPEST_UNDER_P} characters after P plus its separator, "
+                      "the measured value: a Windows build from a P of 118 characters passed.", flat)
+        self.assertNotIn("provisional", flat)
 
 
 # ---- long Windows paths (no longPathAware manifest) --------------------------------------------------------
@@ -1010,11 +1133,29 @@ class LongPaths(unittest.TestCase):
             deepest.append("build/forza-recomp/" + rel.as_posix())
             if rel.suffix in (".cpp", ".c", ".cc"):
                 deepest.append(obj_dir + rel.as_posix() + ".obj")
-        deepest.append("build/forza-recomp/out/build/windows/CMakeFiles/CMakeScratch/TryCompile-abcdef/CMakeFiles/"
-                       "cmTC_abcde.dir/CMakeCXXCompilerABI.cpp.obj")
+        compiler_check = ("build/forza-recomp/out/build/windows/CMakeFiles/CMakeScratch/TryCompile-abcdef/CMakeFiles/"
+                          "cmTC_abcde.dir/CMakeCXXCompilerABI.cpp.obj")
+        deepest.append(compiler_check)
         deepest.append(obj_dir + "generated_tu4/default/forza_recomp.123.cpp.obj")
+        # measured on a Windows build from a P of 118 characters (it passed): the deepest object files
+        measured = ("build/forza-recomp/out/build/windows/CMakeFiles/forza_XMediaFacade_default.dir/generated_tu4/"
+                    "xmediafacade/forza_recomp.24.cpp.obj")
+        self.assertEqual(len(measured), 129)
+        deepest.append(measured)
         longest = max(deepest, key=len)
         self.assertLessEqual(len(longest), prepare.DEEPEST_UNDER_P, longest)
+        self.assertLessEqual(len(compiler_check + ".d"), prepare.DEEPEST_UNDER_P)   # ninja's depfile beside it
+        self.assertEqual(prepare.DEEPEST_UNDER_P, 140)                             # the measured value
+        self.assertEqual(prepare.path_too_long("C:\\" + "p" * 115, windows=True), "")   # 118: measured, set up
+        self.assertTrue(prepare.path_too_long("C:\\" + "p" * 116, windows=True))      # 119: refused
+
+    def test_the_compilers_temporary_object_is_not_counted(self):
+        """clang-cl writes <object without .obj>-<8 hex>.obj.tmp beside each object (13 characters longer) through
+        its own long paths: on the measured build such files were 260 characters long, and the build passed."""
+        obj = "forza_recomp.7.cpp.obj"
+        tmp = "forza_recomp.7.cpp-2b97e2ee.obj.tmp"                      # a name the killed build left
+        self.assertEqual(len(tmp) - len(obj), 13)
+        self.assertEqual(tmp, obj[:-len(".obj")] + "-2b97e2ee.obj.tmp")
 
     def test_dlc_paths_near_180_characters_go_through_extended_paths(self):
         p = self.INSTALL + "\\recompdata"
@@ -1202,66 +1343,22 @@ class NothingElseChanges(unittest.TestCase):
 
 
 class OwnRemovals(unittest.TestCase):
-    """What --prepare removes in P may hold hard links to the player's files: only the links go, and the player's
-    files keep their attributes."""
+    """What --prepare removes in P may hold hard links to the player's files: it uses the carry-over's shared helper
+    (own_files.remove_own, tested in test_own_files.py: only the links go, the player's files keep their
+    attributes)."""
 
-    def test_a_file_that_cannot_be_unlinked_is_deleted_without_touching_its_attributes(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            f = Path(tmp) / "linked.bin"
-            f.write_bytes(b"x")
-            calls = []
-            with mock.patch.object(prepare.os, "chmod") as chmod:
-                prepare._on_remove_error(lambda name: calls.append(name) or True, os.unlink, str(f), None)
-            self.assertEqual(calls, [str(f)])
-            chmod.assert_not_called()
-            self.assertTrue(f.exists())                     # (the fake delete did nothing)
-            with mock.patch.object(prepare.os, "chmod") as chmod:
-                prepare._on_remove_error(lambda name: False, os.unlink, str(f), None)
-            # without that delete: as builder._rmtree on Windows; elsewhere only P's own folder is allowed again
-            chmod.assert_called_once_with(str(f) if prepare.IS_WIN else tmp, 0o700)
-            self.assertFalse(f.exists())
-
-    def test_a_folder_with_a_link_inside_keeps_the_target(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            t = Path(tmp)
-            players = t / "players"
-            touch(players / "a.bin", b"a")
-            own = t / "P" / "game.old"
-            touch(own / "media" / "x.bin", b"x")
-            os.link(players / "a.bin", own / "media" / "a.bin")
-            prepare.remove_own(own)
-            self.assertFalse(own.exists())
-            self.assertEqual((players / "a.bin").read_bytes(), b"a")
-
-    @unittest.skipIf(sys.platform == "win32", "symbolic links need a privilege on Windows")
-    def test_a_link_is_unlinked_never_followed(self):
+    def test_prepare_removes_through_the_shared_helper(self):
+        from forza_launcher import own_files
+        self.assertIs(prepare.remove_own, own_files.remove_own)
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
             touch(t / "players" / "a.bin", b"a")
-            os.symlink(t / "players", t / "game.new")
-            prepare.remove_own(t / "game.new")
-            self.assertFalse(os.path.lexists(t / "game.new"))
-            self.assertEqual((t / "players" / "a.bin").read_bytes(), b"a")
-
-    @unittest.skipUnless(sys.platform == "win32", "Windows: attributes are shared by hard links")
-    def test_windows_a_read_only_players_file_stays_read_only(self):
-        import stat
-        with tempfile.TemporaryDirectory() as tmp:
-            t = Path(tmp)
-            original = t / "players" / "default.xex"
-            touch(original, b"x")
             own = t / "P" / "game.old"
-            own.mkdir(parents=True)
-            os.link(original, own / "default.xex")
-            os.chmod(original, stat.S_IREAD)                 # read-only: the link shares the attribute
-            try:
-                prepare.remove_own(own)
-                self.assertFalse(own.exists())
-                self.assertTrue(original.is_file())
-                self.assertTrue(os.stat(original).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY,
-                                "the player's file lost its read-only attribute")
-            finally:
-                os.chmod(original, stat.S_IWRITE | stat.S_IREAD)
+            touch(own / "media" / "x.bin", b"x")
+            os.link(t / "players" / "a.bin", own / "media" / "a.bin")
+            prepare.remove_own(own)
+            self.assertFalse(own.exists())
+            self.assertEqual((t / "players" / "a.bin").read_bytes(), b"a")
 
     def test_extract_game_reads_the_package_as_before(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1302,10 +1399,15 @@ class PipeOutput(unittest.TestCase):
                                capture_output=True, timeout=120, env=isolated_env(tmp, data))
         out = r.stdout.decode("utf-8")            # strict: anything else than UTF-8 fails here
         lines = out.splitlines()
+        self.assertIn(str(data), out)
+        from forza_launcher import datafolder
+        if datafolder.unbuildable_chars(data):   # Windows without a UTF-8 code page: refused at once (#1040)
+            self.assertEqual(r.returncode, prepare.EXIT_FOLDER, out + r.stderr.decode("utf-8", "replace"))
+            self.assertIn("cannot read on this PC: ö ★.", lines[-1])
+            return
         self.assertEqual(r.returncode, prepare.EXIT_WRONG_INPUT, out + r.stderr.decode("utf-8", "replace"))
         self.assertEqual(lines[-2], f"wrong-input game {prepare.NO_GAME}")
         self.assertEqual(lines[-1], prepare.NO_GAME)
-        self.assertIn(str(data), out)
 
     def test_a_bad_data_argument_is_utf8_and_64(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -163,7 +163,6 @@ set(FORZA_SOURCES
     src/hooks/graphics_menu.cpp
     src/hooks/pause_menu.cpp
     src/hooks/native_pause_scene.cpp
-    src/hooks/native_pause_edges.cpp
     src/hooks/fh1_map_preview.cpp
     src/hooks/offline_cars.cpp
     src/hooks/festival_travel.cpp
@@ -203,6 +202,7 @@ set(FORZA_SOURCES
     src/hooks/coop_map_event.cpp
     src/hooks/smashables_lookup.cpp
     src/hooks/challenge_hud.cpp
+    src/hooks/native_social_hud.cpp
     src/hooks/car_placeholder.cpp
     src/hooks/lobby_buckets.cpp
     src/hooks/world_drop_in.cpp
@@ -215,6 +215,7 @@ set(FORZA_SOURCES
     src/kernel/file_size_refresh.cpp
     src/kernel/input_autopress.cpp
     src/kernel/identity.cpp
+    src/kernel/live_festival.cpp
     src/kernel/live_lsp.cpp
     src/kernel/live_tcp.cpp
     src/kernel/live_auth.cpp
@@ -317,6 +318,15 @@ else()
     add_executable(forza ${FORZA_SOURCES})
 endif()
 
+if(APPLE)
+    enable_language(OBJCXX)
+    set_target_properties(forza PROPERTIES OBJCXX_STANDARD 23 OBJCXX_STANDARD_REQUIRED YES)
+    target_sources(forza PRIVATE src/platform/macos_system_ui.mm)
+    set_source_files_properties(src/platform/macos_system_ui.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(forza PRIVATE "-framework AppKit")
+endif()
+
+target_include_directories(forza SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rapidjson/include")
 rexglue_setup_target(forza GPU_PLUGINS xenos)
 
 # ReGPU's Direct3D 12 renderer as a GPU plugin beside forza.exe (--gpu_plugin=regpu), Windows only.
