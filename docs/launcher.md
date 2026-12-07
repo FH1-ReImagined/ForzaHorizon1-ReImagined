@@ -311,19 +311,43 @@ progress comes along (`datafolder.carry_to_portable`, run by the window before i
   Update 4 file it names (kept in `P/title-update`), in-game graphics changes not read yet, the DLC
   packages (one by one, each all or nothing; packages moved out because they hung the game stay
   out), and the extracted game, with hard links where the disk allows (no space used on the same
-  drive), else copies when they fit. With hard links, `P/game` and the old game folder share the same
-  files: changing a file in one (a mod copied over `media`, for example) changes it in the other.
+  drive), else copies when they fit; files with the Windows read-only attribute are always copied, so
+  that nothing done to P can change that attribute on the originals. With hard links, `P/game` and the
+  old game folder share the same files: changing a file in one (a mod copied over `media`, for example)
+  changes it in the other.
   Built games, toolchains and downloads are made again; mods, texture packs and radio files are not copied.
 - Never moved, changed or deleted in the old folders; nothing already in P is replaced; links and
   junctions are never followed (in the saves, the DLC packages and the game). A P that already has saves
   gets nothing. One launcher at a time copies into P (a lock on `P/config/carry-over.lock`); a second one
   started meanwhile says so and closes. The state is in `P/config/carry-over.json`: a run that was cut
-  short runs again at the next start and skips what is there, then it never runs again. What happened
-  is in `P/config/launcher.log`.
-- When the saves (or a Xenia save copy) could not be copied, the state keeps the reason and Play asks
-  first, since the game would start a new career in P: **Retry the copy**, **Start a new career here**
-  (the old saves stay where they are) or **Quit**. The copy is also tried again at each start; saves
-  already in P are never replaced.
+  short runs again at the next start and skips what is there, then it never runs again. In the game's
+  temporary folder a file under its own name is always whole (a copy is written under another name and
+  renamed when done), so a resume never keeps a copy cut short and never copies a file twice; a temporary
+  folder left by a test build before this, or made for another game folder, is made again. The temporary
+  folders are removed even when they hold read-only files, without clearing the attributes of the
+  player's files they are hard links to. What happened is in `P/config/launcher.log`.
+- When the saves (or a Xenia save copy) could not be copied, or are there but cannot be read (access
+  denied), or the usual `launcher.json` cannot be read (it names the folder of the saves), the state
+  keeps the reason and Play asks first, since the game would start a new career in P: **Retry the
+  copy**, **Start a new career here** (the old saves stay where they are) or **Quit**. The copy is also
+  tried again at each start; saves already in P are never replaced. Only a folder that does not exist
+  counts as one without saves. **Start a new career here** is final for those saves: they are never
+  copied into P later. When the reason was the `launcher.json` that could not be read, Title Update 4,
+  DLC and game files are still copied at the next start where it can be read (Title Update 4 is named in
+  P's settings when they name none). The settings themselves are not: the window has written P's own
+  `launcher.json` by then, and it is never written over (it may hold choices made in P), so they are set
+  again in this copy; the window says so.
+- What else could not be copied is named in the window after the copy. A Title Update 4 or DLC that
+  cannot be read is not tried again: choose it in Setup > **Title Update 4**, or add it with Setup >
+  **DLC** > **Install DLC**. Game files that do not fit on P's drive are tried again at later starts
+  until there is room (the window says how much is needed); a drive that fills up partway counts as no
+  room, and what was copied is removed. Game files that cannot be read are tried again at the next two
+  starts, each going on where the last stopped; or extract the game with Setup > **Your game files** >
+  **Extract game files**. Once P has a game folder, an unfinished copy next to it is removed.
+- Deleting P removes only P: nothing in the old folders changes. One exception on Windows: a game file
+  the player marks read-only after the copy shares that attribute with its link in `P\game`, and
+  `rmdir /s /q` or `Remove-Item -Recurse -Force` on P clears it on the original too. Explorer's delete
+  and `Remove-Item` stop at a DLC file whose path is longer than 260 characters; `rmdir /s` removes it.
 
 ### Setting up without the window (`--prepare`, #1012)
 
@@ -454,7 +478,8 @@ are only read; extracted games come over as hard links or copies); download anyt
 The kept Title Update 4 it replaces or drops with `--base` is its own copy in `P/title-update`. What it removes in
 P (an old `P/game`, a leftover) is only unlinked: a link or junction is never followed, and a hard link to the
 player's file is removed without clearing that file's read-only flag (Windows: a delete that ignores the flag;
-before Windows 10 1809, which does not have it, the flag of such a file is cleared as the window's own removals do).
+before Windows 10 1809, which does not have it, such a file is left in place rather than made writable). Game files
+with the read-only attribute are copied, never linked, as in the carry-over above.
 
 Keep your game copy and DLC files. Removing the game in RecompLauncher deletes the copies kept here.
 

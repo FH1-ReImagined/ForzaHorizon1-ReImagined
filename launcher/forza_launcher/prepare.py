@@ -21,6 +21,9 @@ import traceback
 from pathlib import Path
 
 from . import __version__, paths
+# remove_own: P's own folders and files (game.old, game.new, a leftover, an old kept Title Update 4) may hold hard
+# links to the player's files; they are only unlinked and keep their attributes (the carry-over's shared helper).
+from .own_files import remove_own
 
 IS_WIN = sys.platform == "win32"
 GB = 1 << 30
@@ -572,81 +575,6 @@ def plan_game(copy, root: Path, state: dict):
         # the same default.xex and the same files with the same sizes
         return "reuse", None
     return ("extract", copy) if copy.kind == "package" else ("mirror", copy.path)
-
-
-def _delete_keeping_attributes(path) -> bool:
-    """Windows: deletes the file `path` even when it is read-only, without clearing its read-only flag (a delete
-    with POSIX semantics that ignores the flag, Windows 10 1809 and later). A hard link to the player's file
-    shares its attributes, so clearing the flag to delete the link would change the player's file. False when that
-    is not possible here (the caller then does what builder._rmtree does)."""
-    if not IS_WIN:
-        return False
-    try:
-        import ctypes
-        from ctypes import wintypes
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.CreateFileW.restype = ctypes.c_void_p
-        k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
-                                    wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
-        k32.SetFileInformationByHandle.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-        k32.SetFileInformationByHandle.restype = wintypes.BOOL
-        k32.CloseHandle.argtypes = [ctypes.c_void_p]
-        h = k32.CreateFileW(str(paths.long_path(path)), 0x00010000,        # DELETE
-                            0x1 | 0x2 | 0x4, None, 3,                       # share all, OPEN_EXISTING
-                            0x00200000 | 0x02000000, None)                  # OPEN_REPARSE_POINT, BACKUP_SEMANTICS
-        if not h or h == ctypes.c_void_p(-1).value:
-            return False
-        try:
-            flags = wintypes.DWORD(0x1 | 0x2 | 0x10)   # DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE
-            return bool(k32.SetFileInformationByHandle(h, 21, ctypes.byref(flags), ctypes.sizeof(flags)))
-        finally:
-            k32.CloseHandle(h)
-    except (OSError, AttributeError):
-        return False
-
-
-def _on_remove_error(delete, func, name, *_exc):
-    """shutil.rmtree's error handler for remove_own: a file that cannot be removed is deleted by `delete`
-    (_delete_keeping_attributes) when it can; else as builder._rmtree does: allowed again, then removed. Outside
-    Windows that is its folder (P's own), never the file, which may be a hard link to the player's file."""
-    if func in (os.unlink, os.remove):
-        if delete(name):
-            return
-        target = name if IS_WIN else os.path.dirname(name)
-    else:
-        target = name
-    try:
-        os.chmod(target, 0o700)
-        func(name)
-    except OSError:
-        pass
-
-
-def remove_own(path, delete=None):
-    """Removes P's own folder or file `path` (game.old, game.new, a leftover, an old kept Title Update 4). A link
-    or junction is unlinked, never followed. Files in it may be hard links to the player's files: they are only
-    unlinked (see _on_remove_error)."""
-    from . import datafolder
-    p = str(path)
-    if not os.path.lexists(p):
-        return
-    if datafolder._is_link(p):
-        try:
-            os.unlink(p)
-        except OSError:
-            os.rmdir(p)        # a junction, or a Windows link to a folder
-        return
-    handler = lambda *a: _on_remove_error(delete or _delete_keeping_attributes, *a)   # noqa: E731
-    if not os.path.isdir(p):
-        try:
-            os.unlink(p)
-        except OSError as e:
-            handler(os.unlink, p, e)
-        return
-    if sys.version_info >= (3, 12):
-        shutil.rmtree(p, onexc=handler)
-    else:
-        shutil.rmtree(p, onerror=handler)
 
 
 def _replace_folder(new: Path, dst: Path):
