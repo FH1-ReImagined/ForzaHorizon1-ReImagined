@@ -1544,7 +1544,18 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   is no warning either; it is never the advice, as it was not tested on Intel graphics (the Intel preset marks it
   untested). On Linux, which has no Direct3D 12, the warning asks to update Mesa. No
   warning when the version is unknown, and never from the Vulkan version on AMD (Vega iGPUs report 1.3.2xx on
-  current drivers, #268). Tests: `launcher/test_intel_vulkan.py`.
+  current drivers, #268).
+  **Legacy driver branch (#1065):** on Windows, Intel HD/UHD 5xx-6xx graphics (6th to 10th generation) only get
+  Intel's legacy driver, which reports Vulkan 1.3.215 and crashes in `igvk64.dll` about 3 seconds after Play, while
+  the first pipelines are created (#1064, #903, #481, #375); the newest legacy release still crashes, so a driver
+  update is not the way out. The launcher recognises the branch from the Vulkan `driverVersion` of the game's
+  Intel integrated GPU, not from a device-ID list: Intel packs it as `(major << 14) | minor` (0x194857 =
+  101.2135), and the legacy branch is major 100, or 101 with a minor below 3000; Xe, Arc and 11th generation up are
+  101.3xxx and higher (`gpu.legacy_intel_driver`, `gpu.intel_vulkan_problem`). It is handled like the Vulkan 1.2
+  case (a new launcher.json starts on Direct3D 12, an existing Vulkan choice is kept with the warning and "Use
+  Direct3D 12"), with its own text that says the Intel Vulkan driver for this GPU crashes when the game starts and
+  to use Direct3D 12; it never advises a driver update. Windows only (Linux Mesa is untouched); an unknown driver
+  version changes nothing. Tests: `launcher/test_intel_vulkan.py`.
 
 | Card | Preset | Marked as a known problem |
 |---|---|---|

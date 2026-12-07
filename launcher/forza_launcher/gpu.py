@@ -253,6 +253,12 @@ def detect() -> Detected:
 VK_INTEGRATED, VK_DISCRETE = 1, 2
 PCI_INTEL = 0x8086
 INTEL_VULKAN_MIN = (1, 3)
+# Intel's Windows driverVersion packs as (major << 14) | minor: 0x194857 = 101.2135. Graphics of the 6th to
+# 10th generation (HD/UHD 5xx-6xx) only get the legacy branch, 100.xxxx and 101.2xxx and below; Xe, Arc and
+# 11th generation up are 101.3xxx and higher. The legacy branch reports Vulkan 1.3.215 and crashes in
+# igvk64.dll while the game creates its first pipelines (#1065), also on its newest release.
+INTEL_LEGACY_MINOR_BELOW = 3000
+OLD_API, LEGACY_DRIVER = "old_api", "legacy_driver"
 _vk_devices = []
 
 
@@ -329,6 +335,40 @@ def old_intel_vulkan(devices, vendor: str, index: int = -1):
         return None
     api = api_tuple(d.get("api"))
     return d if api is not None and api[:2] < INTEL_VULKAN_MIN else None
+
+
+def legacy_intel_driver(device) -> bool:
+    """True when this Intel iGPU's driverVersion is on the legacy Windows branch (100.xxxx, 101.2xxx and
+    below); False when it is newer or not known (0)."""
+    driver = device.get("driver")
+    if not isinstance(driver, int) or driver <= 0:
+        return False
+    major, minor = driver >> 14, driver & 0x3FFF
+    return major == 100 or (major == 101 and minor < INTEL_LEGACY_MINOR_BELOW)
+
+
+def intel_vulkan_problem(devices, vendor: str, index: int = -1, windows=None):
+    """(device, reason) when the game's Vulkan device is an Intel integrated GPU the Vulkan renderer can't
+    use, else None. reason is OLD_API (a Vulkan API below 1.3) or, on Windows only, LEGACY_DRIVER (the
+    legacy driver branch, #1065)."""
+    windows = IS_WINDOWS if windows is None else windows
+    d = old_intel_vulkan(devices, vendor, index)
+    if d is not None:
+        return d, OLD_API
+    d = game_vulkan_device(devices, vendor, index)
+    if windows and d is not None and d.get("vendor_id") == PCI_INTEL and d.get("type") == VK_INTEGRATED \
+            and legacy_intel_driver(d):
+        return d, LEGACY_DRIVER
+    return None
+
+
+def intel_vulkan_text(device, reason=OLD_API, windows=None) -> str:
+    """What the player reads on Setup, Play and next to Graphics API."""
+    if reason == LEGACY_DRIVER:
+        name = device.get("name") or "Your Intel graphics"
+        return (f"The Intel Vulkan driver for this GPU crashes when the game starts: {name} can't run the game's "
+                "Vulkan renderer. Use Direct3D 12 (Settings > Graphics > Graphics API).")
+    return old_intel_vulkan_text(device, windows)
 
 
 def old_intel_vulkan_text(device, windows=None) -> str:
