@@ -454,6 +454,61 @@ and xwin's download cache went to 260-267 characters in all in that run and work
 themselves. The launcher's own DLC copies go through `\\?\` paths; the game opens DLC files up to about 180
 characters below P without them, which this count does not cover.
 
+### RecompLauncher and portable mode (#1012)
+
+[RecompLauncher](https://github.com/elripalda/RecompLauncher) installs recomps from their GitHub releases. Each
+release of ours has a portable zip for it, `ForzaHorizon1-ReImagined-<version>-Windows-x64.zip`, next to the Setup
+`.exe`. The zip holds the same launcher and files that Setup installs, in one folder `ForzaHorizon1-ReImagined`,
+plus two files:
+
+- `recomplauncher.json`: how RecompLauncher sets up and starts this copy (below). The Linux `.tar.gz` has it too.
+- `portable.txt`: this copy keeps everything in the `recompdata` folder next to it (rule 3 of "One data folder"
+  above). Only the Windows zip has it. So a zip you unpack yourself never shares folders with an installed copy.
+
+There is no game in it: the game is still built on your PC from your own copy. Setup, the Linux `.tar.gz` and the
+Flatpak keep their names and their contents (the `.tar.gz` gains `recomplauncher.json`), and an installed launcher
+still updates itself from them.
+
+**What `recomplauncher.json` says** (`launcher/packaging/recomplauncher.json`, RecompLauncher's format 1):
+
+- Two things to pick: your copy of the game (`game`: the Games on Demand package, the disc 1 image or an extracted
+  folder, checked by title id 4D5309C9) and, optionally, Title Update 4 (`update`, role `update`).
+- The setup step: `forza-launcher --prepare --game=<your copy> --title-update=<Title Update 4>` ("Setting up
+  without the window" above). Each file is one argument, so when you no longer have your copy, or picked no Title
+  Update 4, RecompLauncher leaves that argument out and `--prepare` uses what it kept: the extracted game in
+  `recompdata/game` and the copy of Title Update 4 in `recompdata/title-update`. On Windows, the setup screen
+  asks you to tick "Microsoft C++ runtime and Windows SDK" (Microsoft's license), which adds
+  `--accept-microsoft-license`. With Visual Studio 2022 and its C++ tools installed, nothing is downloaded.
+- Done when `recompdata/prepared.json` exists; the build folder RecompLauncher may rebuild from is
+  `recompdata/game` (`keeps_copy`).
+- Play starts `forza-launcher.exe` (`forza-launcher` on Linux) with no arguments: the window opens in this
+  copy's data folder.
+- Saves: `recompdata/B13EBABEBABEBABE/4D5309C9`, the game's save folder and nothing else. RecompLauncher backs it
+  up after each session and can sync it to your RecompLauncher account.
+
+**Your online identity is not in it.** `live_identity.txt` (your driver: XUID, gamertag and signing key) stays where
+the game writes it, `Documents\forza\4D5309C9` on Windows and `~/.local/share/forza/4D5309C9` on Linux, outside the
+copy's folder. It is never in the zip, never in `recompdata` and never in RecompLauncher's backups. The other
+copies of the launcher on the PC use the same one (the Flatpak has its own), and removing a copy does not remove it.
+
+**What RecompLauncher does with the copy:**
+
+- Install: it unpacks the zip into its library folder and sets `RECOMPLAUNCHER_DATA` to the `recompdata` folder
+  there. The first setup copies your saves, settings, Title Update 4, DLC and extracted game from the usual folders
+  once ("The first start with P" above), so a player who already plays keeps their career.
+- Update: it unpacks the new release over the folder; `recompdata` stays. The next setup builds the game again with
+  the kept game files and Title Update 4: no extraction, no copy needed.
+- Remove: it deletes the whole folder, `recompdata` included, after keeping a copy of the saves. The extracted game,
+  the kept Title Update 4, the installed DLC, the build and the settings go with it. Keep your game copy and DLC
+  files.
+
+**A zip you unpack yourself** (without RecompLauncher) works the same way: `portable.txt` puts everything in
+`recompdata` next to `forza-launcher.exe`. To update it, unpack the new zip over the folder; `recompdata` stays. To
+move it, move the whole folder.
+
+**An installed copy** (Setup) is not changed by any of this: no `portable.txt`, no `recompdata`, the same folders
+and updates as before. If you also play an installed copy, the two keep separate saves after the first copy.
+
 ## Settings search
 
 Use the search field above the Settings categories, or press **Ctrl+F** while in
@@ -754,7 +809,7 @@ detection and calibration math, and drives the editor with SDL virtual joysticks
 ## Verify your download
 
 Each release carries a `SHA256SUMS` file with the SHA-256 checksum of every download (the Windows
-installer, the Linux archive, the Flatpak bundle and the Windows file list). To check that your
+installer, the portable Windows zip, the Linux archive, the Flatpak bundle and the Windows file list). To check that your
 download is the file the release published:
 
 1. Download `SHA256SUMS` from the same release page as the installer.
@@ -1475,7 +1530,25 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   redistributable installed when missing or older than 14.40, the game's floor (#1028; `pins.VC_RUNTIME_FLOOR`,
   the launcher's own floor too, which `build_installer.ps1` passes to the script; it also checks that the bundled
   file is `pins.VC_REDIST_VERSION` and not below the floor), after a page that says so), `flatpak` (flatpak-builder in the Flathub image, see
-  "Flatpak" below) and `publish` (tags only) creating the release and uploading all three.
+  "Flatpak" below) and `publish` (tags only) creating the release and uploading its six files: the Setup
+  `.exe`, the Windows files list `ForzaHorizon1-ReImagined-windows-files-<version>.json`, the portable
+  `ForzaHorizon1-ReImagined-<version>-Windows-x64.zip` (below), the Linux `.tar.gz`, the `.flatpak` and
+  `SHA256SUMS`.
+  The portable zip (`launcher/packaging/make_zip.py`, step "Portable zip" of `launcher-windows`, right after
+  the Installer step) is the folder Setup installs, the same bytes (the signed launcher on a signed run, and
+  `windows-build-manifest.json`), inside one top folder `ForzaHorizon1-ReImagined/`, plus
+  `recomplauncher.json` and `portable.txt` (`launcher/packaging/`), which only the zip gets: Setup's payload
+  does not change. The zip is the same byte for byte for the same files: names sorted, every entry dated
+  2000-01-01, fixed permissions. The job makes it twice and compares. `installer-test` unpacks it into a
+  folder whose path has a space and letters outside ASCII and runs `launcher/packaging/test_portable_zip.ps1`:
+  one top folder; `recomplauncher.json` and `portable.txt` at its top; every file of the published files list
+  there with the same SHA-256 and no other file; no `live_identity.txt`, `recompdata`, `install_options.json`
+  or uninstaller; on a signed run the launcher signed by the same certificate as Setup; `--version`; and
+  `--prepare` with no game, once with `--data` and once with RecompLauncher's variables, read through a pipe
+  as UTF-8: exit 2, a `wrong-input game` line, then the reason. `launcher/test_release_zip.py` checks the
+  manifest against RecompLauncher's format and `--prepare`, the zip's layout and that it comes out the same
+  twice, and that the Windows stage holds neither file. The Linux `.tar.gz` gets `recomplauncher.json`
+  (never `portable.txt`); its name does not change.
   Before upload, `launcher/packaging/release_checksums.py` hashes the final asset bytes
   and writes `SHA256SUMS`, uploaded alongside them (#354). The manifest uses sorted,
   download-relative filenames and excludes itself; reruns replace it. SDK overlays are

@@ -235,7 +235,11 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
   folder of its own (`--data`, `RECOMPLAUNCHER_DATA`, or `portable.txt` next to it: its
   `recompdata` folder) keeps them in that folder instead, with everything else of that copy; the
   online identity stays in `Documents\forza\4D5309C9` or `~/.local/share/forza/4D5309C9`
-  ([launcher.md](launcher.md#one-data-folder-portable-mode-786)).
+  ([launcher.md](launcher.md#one-data-folder-portable-mode-786)). The portable Windows zip, and a copy
+  that RecompLauncher installed, keep their saves in `recompdata\B13EBABEBABEBABE\4D5309C9` next to
+  `forza-launcher.exe`. RecompLauncher backs up that folder only, never the identity. Removing the game in
+  RecompLauncher deletes `recompdata` with the copies of the game, Title Update 4 and DLC kept there, so keep
+  your own files ([launcher.md](launcher.md#recomplauncher-and-portable-mode-1012)).
 - **Your Xenia save:** `tools/play.sh --xenia` copies your Xenia Canary profile's Forza
   Horizon save (`~/xenia_canary_windows/content/<XUID>/4D5309C9`, or
   `$FORZA_XENIA_CONTENT/<XUID>/4D5309C9`) into `~/.local/share/forza/xenia-<XUID>/` and
