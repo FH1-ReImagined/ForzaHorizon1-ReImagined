@@ -54,10 +54,10 @@ elseif(REXGLUE_RECOMP_DEBUG_INFO STREQUAL "line-tables-only")
 endif()
 
 # Include entrypoint generated code if codegen has been run.
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/generated_tu4/default/sources.cmake")
-    include(generated_tu4/default/sources.cmake)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/sources.cmake")
+    include(generated/default/sources.cmake)
     set(REXGLUE_ENTRYPOINT_GENERATED_SOURCES ${GENERATED_SOURCES})
-    set(REXGLUE_ENTRYPOINT_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/generated_tu4/default")
+    set(REXGLUE_ENTRYPOINT_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/generated/default")
 
     # Carried on the sources so they hold for whichever target compiles them.
     set_source_files_properties(${REXGLUE_ENTRYPOINT_GENERATED_SOURCES}
@@ -118,20 +118,20 @@ endmacro()
 # date before codegen rewrites the headers, and every source compiled after it
 # would then reject the stale precompiled header.
 add_custom_command(
-    OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/generated_tu4/default/codegen.build.stamp"
+    OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/codegen.build.stamp"
            ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES}
-           "${CMAKE_CURRENT_SOURCE_DIR}/generated_tu4/default/forza_pch.h"
-           "${CMAKE_CURRENT_SOURCE_DIR}/generated_tu4/default/forza_init.h"
+           "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/forza_pch.h"
+           "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/forza_init.h"
     COMMAND $<TARGET_FILE:rex::rexglue> codegen ${CMAKE_CURRENT_SOURCE_DIR}/forza_manifest.toml
-    DEPFILE "${CMAKE_CURRENT_SOURCE_DIR}/generated_tu4/default/codegen.d"
+    DEPFILE "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/codegen.d"
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     COMMENT "Generating recompiled code for forza"
     VERBATIM
 )
 add_custom_target(forza_codegen
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/generated_tu4/default/codegen.build.stamp")
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/codegen.build.stamp")
 
 # Include DLL module shared library targets if codegen has generated them
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/generated_tu4/default/dll_targets.cmake")
-    include(generated_tu4/default/dll_targets.cmake)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/dll_targets.cmake")
+    include(generated/default/dll_targets.cmake)
 endif()
