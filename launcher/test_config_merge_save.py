@@ -108,6 +108,36 @@ class TwoLaunchers(unittest.TestCase):
         b.save()
         self.assertEqual(self.disk()["settings"]["frame_rate"], 144)
 
+    def test_what_the_window_saved_alone_is_no_longer_its_change(self):
+        """The window saves at every change, so its saved values are the file's: another launcher that changes one
+        of them afterwards is the newer one, and the window's next save (its close) keeps that."""
+        window = self.open()
+        window.settings["frame_rate"] = 30
+        window["tu_package"] = str(self.p / "title-update" / "old.zip")
+        window.save()                                    # alone: the whole file
+        other = self.open()
+        other.settings["frame_rate"] = 120
+        other.save()
+        tu = self.prepare_names_the_title_update()       # --prepare names its own copy over the window's pick
+        window.save()                                    # the window closes
+        on_disk = self.disk()
+        self.assertEqual(on_disk["settings"]["frame_rate"], 120)
+        self.assertEqual(on_disk["tu_package"], os.path.join("title-update", "TU4.zip"))
+        self.assertEqual(window.settings["frame_rate"], 120)
+        self.assertEqual(window["tu_package"], str(tu))
+
+    def test_a_key_the_window_saved_then_deletes_stays_deleted(self):
+        window = self.open()
+        window.d["custom_radio"]["stations"]["slot1"] = {"name": "Mine"}
+        window.save()                                    # alone: the whole file, the station in it
+        other = self.open()
+        other.settings["frame_rate"] = 120
+        other.save()                                     # another launcher writes the file (the station kept)
+        del window.d["custom_radio"]["stations"]["slot1"]
+        window.save()
+        self.assertEqual(self.disk()["custom_radio"]["stations"], {})
+        self.assertEqual(self.disk()["settings"]["frame_rate"], 120)
+
     def test_a_list_is_one_value(self):
         a, b = self.open(), self.open()
         a.d["mods"] = {"order": ["one"], "disabled": []}
