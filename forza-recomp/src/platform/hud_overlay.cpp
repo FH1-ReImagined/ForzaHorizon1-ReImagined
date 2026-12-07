@@ -1,6 +1,7 @@
 // Input routing for FH1 social screens and optional host-side performance diagnostics.
 
 #include "hud_overlay.h"
+#include "drone_camera.h"
 #include "native_text_input.h"
 #include "social_hint_input.h"
 #include "performance_history.h"
@@ -203,6 +204,42 @@ class PerformanceDialog final : public rex::ui::ImGuiDialog {
 };
 PerformanceDialog* performance = nullptr;
 
+// Drone Mode's own HUD: height, distance from the car and speed, hidden with View/Y
+// (pad) or H (keyboard). Drawn over the game frame; nothing while the drone is off.
+class DroneDialog final : public rex::ui::ImGuiDialog {
+ public:
+  explicit DroneDialog(rex::ui::ImGuiDrawer* drawer) : ImGuiDialog(drawer) {}
+
+ protected:
+  void OnDraw(ImGuiIO& io) override {
+    if (!forza::drone::Active() || !forza::drone::HudShown()) return;
+    const auto t = forza::drone::ReadTelemetry();
+    const float scale = std::clamp(io.DisplaySize.y / 1080.f, 0.75f, 2.f);
+    ImGui::SetNextWindowPos(ImVec2(24 * scale, io.DisplaySize.y - 24 * scale),
+                            ImGuiCond_Always, ImVec2(0, 1));
+    constexpr auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+        ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+        ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing |
+        ImGuiWindowFlags_NoBackground;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+    if (performance_font) ImGui::PushFont(performance_font);
+    if (ImGui::Begin("##forza_drone", nullptr, flags)) {
+      ImGui::SetWindowFontScale((performance_font ? 0.8f : 2.0f) * scale);
+      ImGui::TextUnformatted("DRONE");
+      ImGui::Text("ALT %+.0f m   DIST %.0f m", t.height, t.distance);
+      ImGui::Text("SPD %.1f m/s", t.speed);
+      ImGui::TextDisabled("Y  HIDE UI      BACK  EXIT");
+    }
+    ImGui::End();
+    if (performance_font) ImGui::PopFont();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+  }
+};
+DroneDialog* drone_hud = nullptr;
+
 class BenchmarkDialog final : public rex::ui::ImGuiDialog {
 public:
   BenchmarkDialog(rex::ui::ImGuiDrawer *drawer,
@@ -390,6 +427,8 @@ void InstallHud(rex::ui::ImGuiDrawer* drawer, rex::ui::WindowedAppContext& app_c
   performance->Update();
   benchmark_dialog=new BenchmarkDialog(drawer,app_context);
   benchmark_dialog->Update();
+  drone_hud = new DroneDialog(drawer);
+  AddPassiveDialog(drawer, drone_hud);
 }
 
 void HudShow(const std::string& title, const std::string& body, double seconds, bool log) {

@@ -20,16 +20,26 @@ The pad is preferred; the keyboard works at the same time.
 | Look | Right stick | Arrow keys |
 | Boost (3 to 15 m/s) | X | Shift |
 | Enter / leave | Back | F8 |
+| Hide / show the drone HUD | Y | H |
 
 While the drone flies the car gets no throttle, steering or triggers, so it
 stays parked; **Start** still opens the pause menu, which owns the pad again
 while it is open.
 
+## The drone HUD
+
+A small host-drawn overlay shows **DRONE**, the height above the start, the
+distance from it and the speed. Y (pad) or H (keyboard) hides and shows it; it
+starts shown each time the drone detaches. It is an ImGui overlay, so it is on
+screen but not in the game's own output (the in-engine screenshots). The game's
+driving HUD (speedometer, minimap, prompts) is still drawn behind it; hiding
+that needs the renderer's pass switch (an SDK change) and is a later step.
+
 ## Limits
 
 The game streams the world around the car camera, so the drone stays within
-200 metres of where it started. Farther out the world is not loaded. Hiding the
-HUD and flying in Photo Mode are later steps.
+200 metres of where it started. Farther out the world is not loaded. Flying in
+Photo Mode is a later step.
 
 ## Code
 
@@ -45,7 +55,11 @@ HUD and flying in Photo Mode are later steps.
 ## Verification
 
 The changed translation units compile with clang-cl 23 against the MSVC CRT and
-Windows SDK (`input_autopress.cpp`, `vr_head_pose.cpp`, `native_pause_scene.cpp`
-with the TU4 native pause paths). This change has not been built or run as the
-game in this environment; in-game validation (flying, parking, the menu round
-trip and the 200 m clamp) is still needed.
+Windows SDK (`input_autopress.cpp`, `vr_head_pose.cpp`, `hud_overlay.cpp`,
+`native_pause_scene.cpp` with the TU4 native pause paths). A Windows TU4 build
+was made from this branch and run: the drone detached (the log's
+`Promo camera: detached`) and flew up and forward over the festival. The native
+pause rendered (with donors staged from the player's own TU4 files) and
+validated its tile and tab slots. The drone HUD is host-drawn, so the in-engine
+captures do not contain it. The menu round trip and the 200 m clamp still need
+a hand check.

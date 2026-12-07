@@ -352,9 +352,10 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
   static thread_local float saved[16];
   static thread_local bool replaying = false, replay_down = false, pause_down = false, seeking = false;
   static thread_local bool orbiting = false;
-  static thread_local bool home_down = false;
+  static thread_local bool home_down = false, hud_down = false;
   static thread_local float previous_target[3]{};
   static thread_local float start_eye[3]{};
+  static thread_local float previous_eye[3]{};
   // Streaming follows the game camera, so the drone stays within sight of the car.
   constexpr float kDroneRadius = 200.f;
   if (!Valid(director) || director != FirstViewDirector(base)) return false;
@@ -410,6 +411,8 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
       if (active) {
         for (int i = 0; i < 16; ++i) saved[i] = LoadFloat(base, director + kViewMatrix + 4 * i);
         forza::replay::Eye(saved, start_eye);
+        std::copy_n(start_eye, 3, previous_eye);
+        forza::drone::HudShownFlag().store(true, std::memory_order_relaxed);
       }
     }
     const float* target = replay.pose + 12;
@@ -463,6 +466,16 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
             std::copy_n(candidate, 16, saved);
         }
       }
+      // The drone's own HUD: View/Y (pad) or H (keyboard) hides and shows it.
+      const bool hud_down_now = key(int(rex::ui::VirtualKey::kH));
+      if (!replay.active && hud_down_now && !hud_down) forza::drone::ToggleHud();
+      hud_down = hud_down_now;
+      float eye[3];
+      forza::replay::Eye(saved, eye);
+      const float speed = dt > 0 ? forza::replay::Distance(eye, previous_eye) / float(dt) : 0;
+      std::copy_n(eye, 3, previous_eye);
+      forza::drone::SetTelemetry({eye[1] - start_eye[1],
+                                  forza::replay::Distance(eye, start_eye), speed});
     }
     forza::drone::SetActive(active && !replay.active);
   }

@@ -57,6 +57,27 @@ inline bool TestWants() {
   return on;
 }
 
+// What the drone HUD shows: height above the start, distance from it and speed.
+struct Telemetry {
+  float height = 0, distance = 0, speed = 0;
+};
+inline std::atomic<Telemetry>& LatestTelemetry() {
+  static std::atomic<Telemetry> value;
+  return value;
+}
+inline void SetTelemetry(const Telemetry& value) {
+  LatestTelemetry().store(value, std::memory_order_relaxed);
+}
+inline Telemetry ReadTelemetry() { return LatestTelemetry().load(std::memory_order_relaxed); }
+
+// The drone's own HUD, toggled with View/Y (pad) or H (keyboard).
+inline std::atomic<bool>& HudShownFlag() {
+  static std::atomic<bool> shown{true};
+  return shown;
+}
+inline bool HudShown() { return HudShownFlag().load(std::memory_order_relaxed); }
+inline void ToggleHud() { HudShownFlag().store(!HudShown(), std::memory_order_relaxed); }
+
 // An XInput stick axis outside the deadzone, as -1..1.
 inline float Axis(int16_t value) {
   constexpr float kDeadzone = 0.35f;
@@ -84,6 +105,7 @@ inline bool Held(int virtual_key) {
     case rex::ui::VirtualKey::kLeft: on_pad = Axis(pad.right_x) < 0; break;
     case rex::ui::VirtualKey::kRight: on_pad = Axis(pad.right_x) > 0; break;
     case rex::ui::VirtualKey::kShift: on_pad = (pad.buttons & rex::input::X_INPUT_GAMEPAD_X) != 0; break;
+    case rex::ui::VirtualKey::kH: on_pad = (pad.buttons & rex::input::X_INPUT_GAMEPAD_Y) != 0; break;
     case rex::ui::VirtualKey::kF8: on_pad = (pad.buttons & rex::input::X_INPUT_GAMEPAD_BACK) != 0; break;
     default: break;
   }
