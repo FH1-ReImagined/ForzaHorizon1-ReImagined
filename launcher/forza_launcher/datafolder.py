@@ -1294,7 +1294,7 @@ def mirror_game(src: Path, dst: Path, log=None, check=None, free=None) -> bool:
             remove_own(paths.long_path(tmp))
             return False
     os.rename(tmp, dst)
-    how = (" (hard links)" if not copies else " (copies)" if linked is False and copies == len(todo)
+    how = (" (hard links)" if not copies else " (copies)" if copies == len(todo)
            else f" ({copies} of {len(files)} files copied, the rest hard links)")
     log(f"carried the game files of {src} to {dst}" + (how if todo else ""))
     return True
@@ -1307,6 +1307,12 @@ class CarryResult:
         self.problems = []        # what could not be copied (it stays where it was)
         self.failed = ""          # why the saves were not copied ('' when they were, or there were none)
         self.named_tu = ""        # the kept Title Update 4 this run named in P's launcher.json (absolute), or ''
+        self.on_named = None      # called with named_tu as soon as it is set (carry_to_portable's on_named)
+
+    def name_tu(self, kept: str):
+        self.named_tu = kept
+        if self.on_named is not None:
+            self.on_named(kept)
 
     def message(self, root) -> str:
         """The one-time line for the window ('' when nothing was copied)."""
@@ -1317,21 +1323,23 @@ class CarryResult:
                 "the old folders was changed or deleted; this copy uses its own folder from now on.")
 
 
-def carry_to_portable(root: Path, settings: dict | None = None, log=None, progress=None, check_game=None):
+def carry_to_portable(root: Path, settings: dict | None = None, log=None, progress=None, check_game=None,
+                      on_named=None):
     """The carry-over into the data folder of its own `root` (see above), under carry_lock (CarryBusy when
     another launcher runs it). `settings`: the usual launcher.json (standard_settings()). `check_game`:
     installer.check_game_folder. Returns a CarryResult, or None when it was done before (or `root` already
     had saves of its own when it first ran). It is marked done unless the saves or a Xenia save copy could
     not be copied, or were there but could not be read: then carry_failure says why, and it runs again at the
     next start (or on Retry). Game files that did not fit or could not be read are tried again alone at a later
-    start (game_pending)."""
+    start (game_pending). `on_named` (optional) is called with the kept Title Update 4 as soon as this run names
+    it in P's launcher.json (CarryResult.named_tu), so a caller still gets it when a later step raises."""
     root = Path(root)
     log = log or (lambda text: None)
     with carry_lock(root, log):
-        return _carry(root, settings, log, progress or (lambda text: None), check_game)
+        return _carry(root, settings, log, progress or (lambda text: None), check_game, on_named)
 
 
-def _carry(root, settings, log, progress, check_game):
+def _carry(root, settings, log, progress, check_game, on_named=None):
     state = carry_state(root)
     if state == "done":
         if game_pending(root) or _game_leftover(root):
@@ -1365,6 +1373,7 @@ def _carry(root, settings, log, progress, check_game):
     usable = lambda p: p is not None and not _contains(p, root)   # noqa: E731
     source = choose_source(settings, folders)
     result = CarryResult(source)
+    result.on_named = on_named
     _write_json(mark, {**before, "state": "started", "source": str(source or "")})
     if source is not None:
         log(f"carrying the saves from {source} (the folder Play used, else the newest save of "
@@ -1448,7 +1457,7 @@ def _carry(root, settings, log, progress, check_game):
                 box[key] = ""
         if kept:
             d["tu_package"] = kept
-            result.named_tu = kept
+            result.name_tu(kept)
         try:
             _write_json(target, relative_paths(d, root))
             result.copied.append("settings")
@@ -1464,7 +1473,7 @@ def _carry(root, settings, log, progress, check_game):
             from .config import relative_paths
             d = _read_json(target)
             if d is not None and not str(d.get("tu_package") or "").strip():
-                result.named_tu = kept       # (also when the write fails: the open window still takes it)
+                result.name_tu(kept)         # (also when the write fails: the open window still takes it)
                 try:
                     _write_json(target, {**d, **relative_paths({"tu_package": kept}, root)})
                     log(f"this copy's settings name the kept Title Update 4 ({kept})")

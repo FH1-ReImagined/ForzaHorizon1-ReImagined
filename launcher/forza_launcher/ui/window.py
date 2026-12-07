@@ -721,7 +721,7 @@ class MainWindow(QMainWindow):
             except datafolder.CarryBusy as busy:
                 self.play.show_message(str(busy), True)
                 return False
-            self.take_kept_title_update(named)     # also when the saves still failed: that run may have named it
+            self.take_kept_title_update(named)     # also when the saves still failed or the copy raised later
             reason = datafolder.carry_failure(root)
             if reason:
                 self.play.show_message(f"Your saves were still not copied: {reason}. Details: {paths.launcher_log()}",
@@ -1061,15 +1061,16 @@ def carry_over(app, parent=None) -> tuple:
     saves, settings, Title Update 4, DLC and extracted game from the usual folders
     (datafolder.carry_to_portable), with a small window while it runs (modal for `parent`, the open window on
     Retry). Returns (the line for the Play page, '' when nothing was copied; the Title Update 4 the copy named
-    in P's launcher.json, or ''). Raises datafolder.CarryBusy when another launcher is copying into the same
-    folder; anything else that fails is logged, and a copy of the saves that failed is kept in the state
-    (datafolder.carry_failure: Play asks first) and tried again at the next start."""
+    in P's launcher.json, or '', also when a later step of the copy raised). Raises datafolder.CarryBusy when
+    another launcher is copying into the same folder; anything else that fails is logged, and a copy of the
+    saves that failed is kept in the state (datafolder.carry_failure: Play asks first) and tried again at the
+    next start."""
     from .. import datafolder
     root = paths.portable_root()
     if root is None or not datafolder.carry_due(root):
         return "", ""
     from PySide6.QtWidgets import QProgressDialog
-    state = {"text": "", "result": None, "busy": None}
+    state = {"text": "", "result": None, "busy": None, "named": ""}
 
     def work():
         try:
@@ -1081,7 +1082,8 @@ def carry_over(app, parent=None) -> tuple:
         try:
             state["result"] = datafolder.carry_to_portable(
                 root, log=lambda text: paths.log_error("data folder: " + text),
-                progress=lambda text: state.__setitem__("text", text), check_game=check)
+                progress=lambda text: state.__setitem__("text", text), check_game=check,
+                on_named=lambda named: state.__setitem__("named", named))
         except datafolder.CarryBusy as exc:
             state["busy"] = exc
         except Exception as exc:
@@ -1108,14 +1110,14 @@ def carry_over(app, parent=None) -> tuple:
     if state["busy"] is not None:
         raise state["busy"]
     result = state["result"]
-    if result is None:
-        return "", ""
+    if result is None:                 # also when it raised after naming the Title Update 4: still handed back
+        return "", state["named"]
     text = result.message(root)
     if result.problems:
         text = f"{text} Not copied: {'; '.join(result.problems)}. Details: {paths.launcher_log()}".strip()
     if result.failed:
         text += " Play asks what to do before the game starts a new career in this folder."
-    return text, result.named_tu
+    return text, state["named"]
 
 
 def data_folder_unusable(root) -> str:

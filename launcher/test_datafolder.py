@@ -1072,6 +1072,81 @@ class CarryUnreadable(CarryFixture):
         ingame.import_pending(cfg, log=lambda _t: None)                         # Play
         self.assertEqual(cfg.settings.get("world_car_detail"), "ultra")
 
+    def test_a_retry_that_raises_after_naming_the_title_update_keeps_it(self):
+        # The open window's Retry, through the real carry_over: the copy names the kept Title Update 4 in P's
+        # launcher.json, then a later step raises (the final mark write held by an antivirus; anything else
+        # from the game copy). The window still takes it, with no save of its own in between, and a new career
+        # afterwards (Play builds with the window's settings) does not lose it.
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PySide6 is not installed")
+        from forza_launcher import build_env, installer, paths
+        from forza_launcher.config import Config
+        from forza_launcher.ui import window as W
+        import time
+        app = QApplication.instance() or QApplication([])
+        real_write = df._write_json
+
+        def settle(win):                                             # the window's own probes end first
+            until = time.monotonic() + 4
+            while getattr(win.setup, "_probes", None) and time.monotonic() < until:
+                app.processEvents()
+                time.sleep(0.02)
+
+        def mark_held(path, data):
+            if Path(path).name == df.CARRY_MARK and "game_tries" in data:        # the final mark write
+                raise PermissionError(13, "The process cannot access the file", str(path))
+            return real_write(path, data)
+        raises = {"the final mark write": mock.patch.object(df, "_write_json", mark_held),
+                  "the game copy": mock.patch.object(df, "_carry_game", side_effect=RuntimeError("boom"))}
+        for step, raising in raises.items():
+            with self.subTest(step=step):
+                self.tearDown()
+                self.setUp()
+                kept = str(self.p / "title-update" / "TU4_package")
+                self.player()
+                with self.deny_settings():
+                    self.carry()                                     # the first start: settings unread
+                cfg = Config(self.p / "config" / "launcher.json", root=self.p)
+                cfg.loaded = True
+                cfg.gpu.update(checked=True, vendor="nvidia")
+                cfg.d["check_updates"] = False
+                cfg.save()                                           # the window's first save: tu ''
+                file_tu = lambda: json.loads(                        # noqa: E731
+                    (self.p / "config" / "launcher.json").read_text(encoding="utf-8"))["tu_package"]
+                ps = [mock.patch("forza_launcher.paths.config_dir", return_value=self.p / "config"),
+                      mock.patch("forza_launcher.paths.portable_root", return_value=self.p),
+                      mock.patch("forza_launcher.paths.portable_source", return_value=paths.SOURCE_FILE),
+                      mock.patch("forza_launcher.game.find_game", return_value=(None, [])),
+                      mock.patch.object(installer, "check_game_folder", fake_check),
+                      mock.patch("forza_launcher.build_env._detect_tools", return_value=build_env.Tools())]
+                for p in ps:
+                    p.start()
+                win = None
+                try:
+                    win = W.MainWindow(cfg)
+                    settle(win)
+                    self.assertEqual(win.cfg["tu_package"], "")
+                    with raising, mock.patch.object(win, "carry_failure_choice", return_value="retry"):
+                        cleared = win.carry_failure_cleared()
+                    self.assertEqual(win.cfg["tu_package"], kept)                         # the window took it
+                    self.assertEqual(file_tu(), os.path.join("title-update", "TU4_package"))
+                    if not cleared:
+                        with mock.patch.object(win, "carry_failure_choice", return_value="new"):
+                            self.assertTrue(win.carry_failure_cleared())                   # a new career
+                    self.assertEqual(win.cfg["tu_package"], kept)                         # what Play builds with
+                    win.cfg.save()                                                        # a later setting change
+                    self.assertEqual(file_tu(), os.path.join("title-update", "TU4_package"))
+                finally:
+                    if win is not None:
+                        win.close()
+                        settle(win)
+                        win.deleteLater()
+                        app.processEvents()
+                    for p in reversed(ps):
+                        p.stop()
+
     def test_a_first_copy_hands_back_the_title_update_it_named(self):
         self.player()
         self.assertEqual(self.carry().named_tu, str(self.p / "title-update" / "TU4_package"))
@@ -1405,6 +1480,23 @@ class GameResume(CarryFixture):
         self.assertEqual((self.p / "game" / "default.xex").read_bytes(), b"default.xex")
         self.assertTrue(os.path.samefile(self.p / "game" / "media" / "big.bin", self.std_data / "game" / "media" / "big.bin"))
         self.assertEqual(os.stat(self.std_data / "game" / "default.xex").st_nlink, 1)
+
+    def test_the_log_says_how_the_game_files_were_carried(self):
+        for ro, says in ((lambda path: True, " (copies)"),
+                         (lambda path: os.path.basename(path) == "default.xex", "(1 of 4 files copied, the rest"),
+                         (lambda path: False, " (hard links)")):
+            with self.subTest(says=says):
+                self.tearDown()
+                self.setUp()
+                self.player()
+                logged = []
+                with mock.patch.object(df, "_read_only", ro):
+                    df.carry_to_portable(self.p, check_game=fake_check, log=logged.append)
+                line = [t for t in logged if t.startswith("carried the game files")]
+                self.assertEqual(len(line), 1, logged)
+                self.assertIn(says, line[0])
+                if says == " (copies)":
+                    self.assertNotIn("hard links", line[0])
 
     def test_no_room_for_read_only_copies_is_found_before_anything_is_written(self):
         self.player()

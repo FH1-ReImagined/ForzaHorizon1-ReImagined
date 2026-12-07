@@ -572,6 +572,27 @@ class PortableFolderUITests(unittest.TestCase):
             ingame.import_pending(window.cfg, log=lambda _t: None)               # what Play does
             self.assertEqual(window.cfg.settings.get("world_car_detail"), "ultra")
 
+    def test_the_retry_copy_box_blocks_the_open_window(self):
+        # While the Retry copies, the open window takes no input (a setting changed then would be saved over
+        # what the copy writes): the box is the window's, and window-modal.
+        from PySide6 import QtWidgets
+        from PySide6.QtCore import Qt
+        from forza_launcher import datafolder
+        shown = []
+
+        class Box(QtWidgets.QProgressDialog):
+            def show(self):
+                shown.append((self.parentWidget(), self.windowModality()))
+                super().show()
+        with self.window() as (window, root):
+            datafolder._write_json(root / "config" / datafolder.CARRY_MARK,
+                                   {"state": "started", "profile": "failed", "reason": "Access is denied"})
+            with patch.object(QtWidgets, "QProgressDialog", Box), \
+                    patch.object(datafolder, "carry_to_portable", return_value=None), \
+                    patch.object(window, "carry_failure_choice", return_value="retry"):
+                self.assertFalse(window.carry_failure_cleared())
+            self.assertEqual(shown, [(window, Qt.WindowModal)])
+
     def test_a_retry_never_replaces_a_title_update_set_in_this_copy(self):
         with self.window() as (window, root):
             mine = str(root / "my TU")
@@ -663,6 +684,11 @@ class PortableFolderUITests(unittest.TestCase):
             save = usual / "B13EBABEBABEBABE" / "4D5309C9" / "00000001" / "ForzaProfile" / "ForzaProfile"
             save.parent.mkdir(parents=True)
             save.write_bytes(b"save")
+            (t / "TU").mkdir()
+            (t / "TU" / "TU4_package").write_bytes(b"tu")
+            (t / "config").mkdir()
+            (t / "config" / "launcher.json").write_text(json.dumps({"tu_package": str(t / "TU" / "TU4_package")}),
+                                                        encoding="utf-8")
             with patch("forza_launcher.paths.portable_root", return_value=None):
                 self.assertEqual(window.carry_over(self.app), ("", ""))        # the usual folders: nothing
             with patch("forza_launcher.paths.portable_root", return_value=root), \
@@ -670,8 +696,9 @@ class PortableFolderUITests(unittest.TestCase):
                     patch("forza_launcher.paths.standard_config_dir", return_value=t / "config"), \
                     patch("forza_launcher.paths.standard_data_home", return_value=usual), \
                     patch.object(datafolder, "IS_WINDOWS", False):
-                text, _named = window.carry_over(self.app)
-                self.assertIn(f"Your saves were copied from {usual}", text)
+                text, named = window.carry_over(self.app)
+                self.assertIn(f"Your saves, Title Update 4, settings were copied from {usual}", text)
+                self.assertEqual(named, str(root / "title-update" / "TU4_package"))    # handed to the open window
                 self.assertEqual((root / "B13EBABEBABEBABE" / "4D5309C9" / "00000001" / "ForzaProfile"
                                   / "ForzaProfile").read_bytes(), b"save")
                 self.assertTrue(save.is_file())
