@@ -389,9 +389,22 @@ class LauncherUITests(unittest.TestCase):
         with patch("forza_launcher.browser.open_url") as opened:
             page.runtime_link.click()
         self.assertEqual(opened.call_args.args[0].toString(), vcruntime.REDIST_URL)
-        # another failure has no such button, and a new task hides it again
+        # another failure has no such button
         page, _ = self._fail_build("Build failed", "none")
         self.assertTrue(page.runtime_link.isHidden())
+
+    def test_retry_build_hides_the_runtime_download(self):
+        # The player installs the runtime and builds again: the button must not stay
+        # under the progress line for the whole build (nothing refreshes the page then).
+        from forza_launcher import vcruntime
+        page, _ = self._fail_build(vcruntime.message(None, "build"), "none")
+        self.assertFalse(page.runtime_link.isHidden())
+        task = Mock()
+        task.isRunning.return_value = False
+        page._start(task, page.bar3, page.cancel3, page.status3)
+        self.assertTrue(page.runtime_link.isHidden())
+        page.task = None
+        self.window.set_busy(False)
 
     def test_graphics_dependency_reasons_follow_selected_upscaler(self):
         from forza_launcher.paths import IS_WINDOWS

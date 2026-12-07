@@ -20,7 +20,10 @@ def title(operation):
 
 
 def dialog_text(text):
-    """Keep raw tool output literal in Qt's static AutoText message boxes."""
+    """Keep raw tool output literal in Qt's static AutoText message boxes.
+
+    One exception: the Microsoft Visual C++ runtime download address becomes a link, in
+    every dialog that uses this (today only the missing-runtime message holds it)."""
     body = html.escape(text)
     # The Microsoft runtime download is a link (its address stays as the link text, to copy).
     from .vcruntime import REDIST_URL

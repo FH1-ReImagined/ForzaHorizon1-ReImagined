@@ -1258,6 +1258,7 @@ class SetupPage(QWidget):
         self.tabs.setCurrentIndex(2 if bar in (self.bar3, self.bar4) else 1 if bar is self.bar2 else 0)
         self.task = task
         self.fail.clear()
+        self.runtime_link.hide()   # it belongs to the failure just cleared; refresh() does not run during a task
         self._bar, self._cancel_btn, self._msg = bar, cancel_btn, msg
         bar.show()
         bar.setValue(0)
