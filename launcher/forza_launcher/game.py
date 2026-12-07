@@ -723,9 +723,17 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     # refuses one given twice.
     from . import mods, texture_packs
     named = {a[2:].split("=", 1)[0] for a in extra if a.startswith("--")}
+    from . import fm4cars
+    # an FM4 cars import whose game database lacks tables the build's has (made before the
+    # title update was added): the game stops at start with it, so it is left out (#1053)
+    old_db = fm4cars.missing_tables(cfg)
+    leave_out = (fm4cars.MOD,) if old_db else ()
+    if old_db and write:
+        log(f"FM4 cars: left out: their game database lacks {len(old_db)} table(s) of this build's "
+            f"({', '.join(old_db[:3])}{', ...' if len(old_db) > 3 else ''}); import them again (#1053)")
+        notes.append(fm4cars.OLD_DB_NOTICE)
     if write:
         # an FM4 cars import made before #776: its cars without their sound bank, once
-        from . import fm4cars
         note = fm4cars.repair_sound(cfg, log)
         if note:
             notes.append(note)
@@ -737,7 +745,7 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
         note = fm4cars.hull_notice(cfg, log)
         if note:
             notes.append(note)
-    args += mods.launch_args(cfg, named)
+    args += mods.launch_args(cfg, named, leave_out)
     from . import loading_tips  # ReImagined loading-screen tips (Settings > Gameplay), first in the order
     loading_tips.launch_args(cfg, args, write, log)
     from . import upload_site  # the photo and movie upload texts name forza.dyotson.dev when Play goes online (#875)
