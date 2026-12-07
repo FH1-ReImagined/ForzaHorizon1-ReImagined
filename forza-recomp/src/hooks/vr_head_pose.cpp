@@ -81,6 +81,7 @@ REXCVAR_DECLARE(bool, forza_minimap_camera);
 #include "../platform/creator_replay.h"
 #include "../platform/creator_replay_camera.h"
 #include "../platform/drone_camera.h"
+#include "../platform/native_pause_scene.h"
 #ifndef _WIN32
 #include <fcntl.h>
 #include <sys/syscall.h>
@@ -320,7 +321,8 @@ bool forza::replay::CameraEnabled() {
     const char* setting = std::getenv("FORZA_PROMO_CAMERA");
     return setting && std::strcmp(setting, "1") == 0;
   }();
-  return enabled || REXCVAR_GET(creator_camera);
+  return enabled || REXCVAR_GET(creator_camera) || forza::drone::Active() ||
+         forza::drone::Pending();
 }
 
 namespace {
@@ -351,6 +353,9 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
   static thread_local bool orbiting = false;
   static thread_local bool home_down = false;
   static thread_local float previous_target[3]{};
+  static thread_local float start_eye[3]{};
+  // Streaming follows the game camera, so the drone stays within sight of the car.
+  constexpr float kDroneRadius = 200.f;
   if (!Valid(director) || director != FirstViewDirector(base)) return false;
   if (advance) {
     const unsigned test_keys = ReplayTestKeys();
@@ -372,7 +377,8 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
     previous = now;
     if (owner != director) active = false;
     owner = director;
-    const bool down = key(int(rex::ui::VirtualKey::kF8));
+    // The pause menu owns the pad and the keys while it is open.
+    const bool down = !forza::native_pause_scene::Open() && key(int(rex::ui::VirtualKey::kF8));
     const bool replay_key = key(int(rex::ui::VirtualKey::kF6));
     const bool pause_key = key(int(rex::ui::VirtualKey::kF7));
     const double seek = 5 * std::min(elapsed, 0.5) *
@@ -389,11 +395,13 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
       REXLOG_INFO("Creator replay: no recorded player car in offline free roam yet");
     replay_down = replay_key;
     pause_down = pause_key;
-    if (replaying != replay.active || (!replay.active && down && !was_down)) {
-      active = replaying != replay.active ? replay.active : !active;
+    const int request = forza::drone::TakeRequest();
+    if (request || replaying != replay.active || (!replay.active && down && !was_down)) {
+      active = request ? request == 1 : replaying != replay.active ? replay.active : !active;
       REXLOG_INFO("Promo camera: {}", active ? "detached" : "following");
       if (active) {
         for (int i = 0; i < 16; ++i) saved[i] = LoadFloat(base, director + kViewMatrix + 4 * i);
+        forza::replay::Eye(saved, start_eye);
       }
     }
     const float* target = replay.pose + 12;
@@ -433,8 +441,22 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
         REXLOG_INFO("Creator replay: orbit ended around ({:.2f}, {:.2f}, {:.2f}) at {:.2f}s back",
                     target[0], target[1], target[2], replay.age);
       orbiting = orbit;
-      if (!step.IsIdentity()) forza::vr::ApplyHeadTransform(saved, forza::vr::ToTransform(step));
+      if (!step.IsIdentity()) {
+        const auto transform = forza::vr::ToTransform(step);
+        if (replay.active) {
+          forza::vr::ApplyHeadTransform(saved, transform);
+        } else {
+          float candidate[16];
+          std::copy_n(saved, 16, candidate);
+          forza::vr::ApplyHeadTransform(candidate, transform);
+          float eye[3];
+          forza::replay::Eye(candidate, eye);
+          if (forza::replay::Distance(eye, start_eye) <= kDroneRadius)
+            std::copy_n(candidate, 16, saved);
+        }
+      }
     }
+    forza::drone::SetActive(active && !replay.active);
   }
   if (!active || owner != director) return false;
   std::memcpy(view, saved, sizeof(saved));

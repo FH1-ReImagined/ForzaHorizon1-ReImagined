@@ -15,6 +15,7 @@
 #include "../platform/native_pause_art.h"
 #include "../platform/native_pause_expansions.h"
 #include "../platform/native_pause_pages.h"
+#include "../platform/drone_camera.h"
 #include "../platform/native_friends.h"
 #include "../platform/native_car_packs.h"
 #include "../platform/native_live_competition.h"
@@ -229,6 +230,7 @@ menu::PauseCapabilities Capabilities(Native& ui) {
           session&&session->members.size()>5,state.end_free_roam,
           ActionAvailable(ui.base,2)&&offline_cars::Available(ui.base,state.screen)};
   caps.live_competition = caps.world_map;
+  caps.drone_active = forza::drone::Active();
   caps.car_packs = !state.car_packs.packs.empty();
   caps.can_disconnect = LiveCanDisconnect();
   caps.in_session = session.has_value();
@@ -1782,6 +1784,17 @@ void Activate(Native& ui, const std::string& id) {
       break;
     }
     case A::PhotoMode: requested = caps.photo_mode && fh1_pause_actions::Dispatch(ui.ctx, ui.base, screen, 11); break;
+    case A::DroneMode: {
+      // The drone is a gameplay camera, so the pause closes first. If FH1 refuses
+      // to resume, leave nothing pending for the menu's next frame.
+      const bool resume = fh1_pause_actions::Resume(ui.ctx, ui.base, screen);
+      if (resume) {
+        if (forza::drone::Active()) forza::drone::RequestDeactivate();
+        else forza::drone::RequestActivate();
+        requested = true;
+      }
+      break;
+    }
     case A::DriverStats: requested = fh1_pause_actions::OpenCareerStats(ui.ctx, ui.base, screen); break;
     case A::Audio: requested = fh1_pause_actions::OpenAudio(ui.ctx, ui.base, screen); break;
     case A::Controls: requested = fh1_pause_actions::OpenControls(ui.ctx, ui.base, screen); break;
@@ -1928,6 +1941,7 @@ void PollInput(Native& ui, double elapsed) {
 } // namespace
 
 bool Owns(uint32_t screen) { return screen && state.screen == screen && state.ready; }
+bool Open() { return state.visible; }
 bool Input(PPCContext& ctx, uint8_t* base) {
   if (state.screen != ctx.r3.u32) return false;
   if (state.ready) return true;
@@ -2492,6 +2506,7 @@ extern "C" REX_FUNC(sub_827540F8) {
 #else
 namespace forza::native_pause_scene {
 bool Owns(uint32_t) { return false; }
+bool Open() { return false; }
 bool Input(PPCContext&, uint8_t*) { return false; }
 bool Page(PPCContext&, uint8_t*, uint32_t, bool) { return false; }
 void Destroy(PPCContext&, uint8_t*, uint32_t) {}

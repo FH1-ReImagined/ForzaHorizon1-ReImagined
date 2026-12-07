@@ -38,6 +38,17 @@ inline void ObservePad(const PadState& pad) {
 inline bool Active() { return ActiveFlag().load(std::memory_order_relaxed); }
 inline void SetActive(bool on) { ActiveFlag().store(on, std::memory_order_relaxed); }
 
+// A change asked for by the native menu, the pad toggle or photo mode. The camera
+// consumes it on its next update: 1 activates, 2 deactivates.
+inline std::atomic<int>& RequestFlag() {
+  static std::atomic<int> request{0};
+  return request;
+}
+inline void RequestActivate() { RequestFlag().store(1, std::memory_order_relaxed); }
+inline void RequestDeactivate() { RequestFlag().store(2, std::memory_order_relaxed); }
+inline int TakeRequest() { return RequestFlag().exchange(0, std::memory_order_relaxed); }
+inline bool Pending() { return RequestFlag().load(std::memory_order_relaxed) != 0; }
+
 // An XInput stick axis outside the deadzone, as -1..1.
 inline float Axis(int16_t value) {
   constexpr float kDeadzone = 0.35f;

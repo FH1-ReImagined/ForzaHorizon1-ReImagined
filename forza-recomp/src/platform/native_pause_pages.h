@@ -14,7 +14,7 @@ inline constexpr double kPauseCanvasWidth = 1280;
 inline constexpr double kPauseCanvasHeight = 720;
 
 enum class PauseAction {
-  WorldMap, ChangeCar, CarPacks, FestivalProgress, PhotoMode, DriverStats,
+  WorldMap, ChangeCar, CarPacks, FestivalProgress, PhotoMode, DroneMode, DriverStats,
   Garage, Autoshow, TuneCar, Difficulty, Graphics, Audio, Controls, Hud, Video,
   Friends, Chat, FreeRoam, CreateGame, FriendRequests, ConnectionGuide, SocialRoot,
   SessionPage, InviteFriends, LeaveSession, SessionNext, Disconnect, Reconnect, HorizonSolo,
@@ -32,6 +32,7 @@ inline constexpr std::array kPauseActions{
     PauseActionBinding{"change_car", PauseAction::ChangeCar},
     PauseActionBinding{"festival_progress", PauseAction::FestivalProgress},
     PauseActionBinding{"photo_mode", PauseAction::PhotoMode},
+    PauseActionBinding{"drone_mode", PauseAction::DroneMode},
     PauseActionBinding{"driver_stats", PauseAction::DriverStats},
     PauseActionBinding{"garage", PauseAction::Garage},
     PauseActionBinding{"autoshow", PauseAction::Autoshow},
@@ -145,6 +146,7 @@ inline std::optional<PauseAction> FindPauseAction(std::string_view id) {
 struct PauseCapabilities {
   bool world_map = false;
   bool photo_mode = false;
+  bool drone_active = false;  // the free camera is flying right now
   bool my_profile = false;
   bool garage = false;
   bool autoshow = false;
@@ -221,7 +223,18 @@ inline std::vector<Tile> MakePauseHome(const PauseCapabilities& caps) {
   auto rally = caps.rally_installed ? PublishedTile(caps, 6, "horizon_rally") : std::nullopt;
   auto message = PublishedTile(caps, 5, "message_center");
   auto photo = StockShortcut(caps, 11, "photo_mode", "PHOTO MODE", caps.photo_mode);
-  const double height = message || photo || caps.live_competition ? 310 : 398;
+  // Drone Mode shares Photo Mode's availability: both are free-roam utilities.
+  auto drone = caps.photo_mode
+      ? std::optional<Tile>(Tile{"drone_mode",
+                                 caps.drone_active ? "EXIT DRONE" : "DRONE MODE",
+                                 {}, "drone_mode", true, true})
+      : std::nullopt;
+  std::vector<Tile> utilities;
+  if (message) utilities.push_back(std::move(*message));
+  if (photo) utilities.push_back(std::move(*photo));
+  if (drone) utilities.push_back(std::move(*drone));
+  if (caps.live_competition) utilities.push_back(Tile{"forza_live", "FORZA LIVE", {}, "forza_live"});
+  const double height = utilities.empty() ? 398 : 310;
 
   map.bounds = {64, 166, 560, height};
   std::vector<Tile> tiles{std::move(map)};
@@ -240,22 +253,15 @@ inline std::vector<Tile> MakePauseHome(const PauseCapabilities& caps) {
     tiles.push_back(std::move(feature));
   }
 
-  // Keep Photo Mode on the right when both actions exist. A lone utility
-  // spans the strip, including when FH1 publishes it in the disabled state.
-  if (message) {
-    message->bounds = {64, 492, photo ? 560. : 1152., 72};
-    tiles.push_back(std::move(*message));
-  }
-  if (photo) {
-    photo->bounds = message ? Rect{640, 492, 576, 72} : Rect{64, 492, 1152, 72};
-    tiles.push_back(std::move(*photo));
-  }
-  if (caps.live_competition) {
-    tiles.push_back({"forza_live","FORZA LIVE",{},"forza_live"});
-    const int count = 1 + int(message.has_value()) + int(photo.has_value());
-    const double width = (1152. - 16.*(count-1)) / count;
-    for (int i=0; i<count; ++i)
-      tiles[tiles.size()-count+i].bounds = {64.+i*(width+16),492,width,72};
+  // The utility strip shares its width evenly: Message Center, Photo Mode,
+  // Drone Mode and Forza Live, in that order. A lone utility spans the strip,
+  // including when FH1 publishes it in the disabled state.
+  if (!utilities.empty()) {
+    const double width = (1152. - 16. * (utilities.size() - 1)) / utilities.size();
+    for (size_t i = 0; i < utilities.size(); ++i) {
+      utilities[i].bounds = {64. + i * (width + 16.), 492, width, 72};
+      tiles.push_back(std::move(utilities[i]));
+    }
   }
   return tiles;
 }

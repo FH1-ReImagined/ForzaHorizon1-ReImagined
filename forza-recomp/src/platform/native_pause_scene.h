@@ -6,6 +6,8 @@ struct PPCContext;
 // ownership transfers only after every required donor passes validation.
 namespace forza::native_pause_scene {
 bool Owns(uint32_t screen);
+// The native pause is on screen now (it owns the pad and the menu keys).
+bool Open();
 bool Input(PPCContext&, uint8_t* base);
 bool Page(PPCContext&, uint8_t* base, uint32_t screen, bool show);
 void Destroy(PPCContext&, uint8_t* base, uint32_t screen);
