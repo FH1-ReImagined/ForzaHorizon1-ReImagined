@@ -21,6 +21,9 @@ import traceback
 from pathlib import Path
 
 from . import __version__, paths
+# remove_own: P's own folders and files (game.old, game.new, a leftover, an old kept Title Update 4) may hold hard
+# links to the player's files; they are only unlinked and keep their attributes (the carry-over's shared helper).
+from .own_files import remove_own
 
 IS_WIN = sys.platform == "win32"
 GB = 1 << 30
@@ -49,6 +52,8 @@ LINE_TU_MISSING = ("Title Update 4 is missing: the base game was set up (no Hori
 LINE_BUSY = "Another build of the game is running in {root}. Wait for it to finish, then try again."
 LINE_FOLDER = ("The data folder {root} ({reason}) cannot be used: {why}. Connect its drive or make it writable, "
                "then set up again.")
+LINE_FOLDER_CHARS = ("The data folder {root} ({reason}) cannot be used: its path has characters that the build tools "
+                     "cannot read on this PC: {chars}. To use another folder, {fix}, then set up again.")   # #1040
 LINE_NO_FOLDER = ("--prepare needs a data folder of its own: --data DIR, RECOMPLAUNCHER_DATA, or portable.txt "
                   "next to the launcher. It never sets up the usual folders.")
 LINE_UNEXPECTED = "Unexpected error: {error}. Details: {log}"
@@ -69,6 +74,7 @@ LOCK_WAIT_SECONDS = 10.0     # Windows frees a killed holder's lock after a shor
 SPACE_MARGIN = 5 * GB        # free space besides the game: tools, SDK and build
 
 PREPARED = "prepared.json"                               # P/prepared.json: the done file
+HELD_BACK = "prepared_held_back"                         # in prepare-state.json: the done file held back by exit 6
 STATE = os.path.join("config", "prepare-state.json")     # P/config/...: what earlier runs did (not "done")
 LOG_DIR = "logs"
 LOG_NAME, OLD_LOG_NAME = "prepare.log", "prepare.old.log"
@@ -79,14 +85,24 @@ GAME, GAME_NEW, GAME_OLD = "game", "game.new", "game.old"
 # names: game.new is extracted through game.new.part and mirrored through game.new.carrying, then renamed to game)
 LEFTOVERS = (GAME_NEW, GAME_NEW + ".part", GAME_NEW + ".carrying", GAME_OLD, CHECK_DIR, LINK_PROBE)
 
-# Windows only (no longPathAware manifest): MAX_PATH is 260 with the ending NUL. The deepest path the setup makes
-# inside P: 132 characters from what can be listed without a build (the project's sources, their CMake object
-# files, CMake's own compiler check: test_prepare.LongPaths), with a margin; to be confirmed on a real build. DLC
-# goes through \\?\ paths (paths.long_path) and is not counted. A 100-character install folder fits (P of 112).
+# Windows only: MAX_PATH is 260 with the ending NUL. The launcher's manifest (PyInstaller's) is long-path aware, but
+# Windows honours that only when LongPathsEnabled is set (off by default); CMake and ninja are counted as held to
+# 259 characters. DEEPEST_UNDER_P is the measured value: a Windows build from a P of 118 characters passed, so a P of
+# up to 118 is set up (118 + 1 + 140 = 259). What it covers, below P and without the separator: CMake's compiler
+# check object while it configures, build/forza-recomp/out/build/windows/CMakeFiles/CMakeScratch/TryCompile-<6>/
+# CMakeFiles/cmTC_<5>.dir/CMakeCXXCompilerABI.cpp.obj (132), and the depfile ninja reads and deletes beside it,
+# <object>.d (134); the deepest object files of that build were 129 (build/forza-recomp/out/build/windows/
+# CMakeFiles/forza_XMediaFacade_default.dir/generated_tu4/xmediafacade/forza_recomp.24.cpp.obj), xwin 122,
+# toolchain 116, SDK 106, game 76. clang-cl's temporary objects (<object without .obj>-<8 hex>.obj.tmp, 13 more than
+# the object) and xwin's download cache went to 260-267 characters in all in that run and worked: those tools use
+# extended paths themselves. The launcher's own DLC copies go through \\?\ paths (paths.long_path); the game opens
+# DLC files up to about 180 characters below P without them, which this budget does not cover.
 PATH_LIMIT = 259
 DEEPEST_UNDER_P = 140
 TOO_LONG_RE = re.compile(r"filename or extension is too long|file ?name too long|path too long|"
-                         r"PathTooLongException|ENAMETOOLONG|WinError 206\b|maximum full path", re.I)
+                         r"PathTooLongException|ENAMETOOLONG|WinError 206\b", re.I)
+# (not CMake's "The maximum full path to an object file is 250" warning: every configure from a P of about 116
+# characters prints it, CMake goes on, and an unrelated failure must not read as a path too long)
 
 
 class Stop(Exception):
@@ -388,7 +404,8 @@ def take_build_lock(stack: contextlib.ExitStack, root: Path, log=None, wait=None
     end = clock() + (LOCK_WAIT_SECONDS if wait is None else wait)
     while True:
         try:
-            stack.enter_context(builder.build_lock(root, log, for_this_thread=True))   # run_build's is this one
+            stack.enter_context(builder.build_lock(root, log, for_this_thread=True,      # run_build's is this one
+                                                   holder=builder.HOLDER_PREPARE))
             return
         except builder.BuildBusy:
             if clock() >= end:
@@ -562,81 +579,6 @@ def plan_game(copy, root: Path, state: dict):
     return ("extract", copy) if copy.kind == "package" else ("mirror", copy.path)
 
 
-def _delete_keeping_attributes(path) -> bool:
-    """Windows: deletes the file `path` even when it is read-only, without clearing its read-only flag (a delete
-    with POSIX semantics that ignores the flag, Windows 10 1809 and later). A hard link to the player's file
-    shares its attributes, so clearing the flag to delete the link would change the player's file. False when that
-    is not possible here (the caller then does what builder._rmtree does)."""
-    if not IS_WIN:
-        return False
-    try:
-        import ctypes
-        from ctypes import wintypes
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.CreateFileW.restype = ctypes.c_void_p
-        k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
-                                    wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
-        k32.SetFileInformationByHandle.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-        k32.SetFileInformationByHandle.restype = wintypes.BOOL
-        k32.CloseHandle.argtypes = [ctypes.c_void_p]
-        h = k32.CreateFileW(str(paths.long_path(path)), 0x00010000,        # DELETE
-                            0x1 | 0x2 | 0x4, None, 3,                       # share all, OPEN_EXISTING
-                            0x00200000 | 0x02000000, None)                  # OPEN_REPARSE_POINT, BACKUP_SEMANTICS
-        if not h or h == ctypes.c_void_p(-1).value:
-            return False
-        try:
-            flags = wintypes.DWORD(0x1 | 0x2 | 0x10)   # DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE
-            return bool(k32.SetFileInformationByHandle(h, 21, ctypes.byref(flags), ctypes.sizeof(flags)))
-        finally:
-            k32.CloseHandle(h)
-    except (OSError, AttributeError):
-        return False
-
-
-def _on_remove_error(delete, func, name, *_exc):
-    """shutil.rmtree's error handler for remove_own: a file that cannot be removed is deleted by `delete`
-    (_delete_keeping_attributes) when it can; else as builder._rmtree does: allowed again, then removed. Outside
-    Windows that is its folder (P's own), never the file, which may be a hard link to the player's file."""
-    if func in (os.unlink, os.remove):
-        if delete(name):
-            return
-        target = name if IS_WIN else os.path.dirname(name)
-    else:
-        target = name
-    try:
-        os.chmod(target, 0o700)
-        func(name)
-    except OSError:
-        pass
-
-
-def remove_own(path, delete=None):
-    """Removes P's own folder or file `path` (game.old, game.new, a leftover, an old kept Title Update 4). A link
-    or junction is unlinked, never followed. Files in it may be hard links to the player's files: they are only
-    unlinked (see _on_remove_error)."""
-    from . import datafolder
-    p = str(path)
-    if not os.path.lexists(p):
-        return
-    if datafolder._is_link(p):
-        try:
-            os.unlink(p)
-        except OSError:
-            os.rmdir(p)        # a junction, or a Windows link to a folder
-        return
-    handler = lambda *a: _on_remove_error(delete or _delete_keeping_attributes, *a)   # noqa: E731
-    if not os.path.isdir(p):
-        try:
-            os.unlink(p)
-        except OSError as e:
-            handler(os.unlink, p, e)
-        return
-    if sys.version_info >= (3, 12):
-        shutil.rmtree(p, onexc=handler)
-    else:
-        shutil.rmtree(p, onerror=handler)
-
-
 def _replace_folder(new: Path, dst: Path):
     """Puts the folder `new` in place of `dst` (both P's own) by renames: P/game is never half deleted. A run cut
     short leaves game.new or game.old, which the next run removes by name. A `dst` that is a link is moved as a
@@ -789,13 +731,21 @@ def runtime_certainly_missing(log) -> bool:
     return kind == vcruntime.ABSENT and not vcruntime.sources()
 
 
-def check_runtime(root: Path, console):
+def check_runtime(root: Path, console, done=None):
     """The one runtime call for the built game (vcruntime.ensure on the folder forza.exe is in; it places Visual
     Studio's runtime next to it when that is the way): ABSENT ends the run with 6 and the runtime step's line;
-    DOUBTFUL is said as a plain "Warning: " line and the run goes on; OK says nothing."""
+    DOUBTFUL is said as a plain "Warning: " line and the run goes on; OK says nothing.
+    On ABSENT the done file is removed (the game cannot start) and what it says (`done`, else prepared.json as it
+    is) is kept in prepare-state.json as HELD_BACK: once the runtime is installed, the next run with nothing else
+    changed writes it back and answers "Already built" without the build step."""
     from . import builder, vcruntime
     kind, found = vcruntime.ensure(builder.runtime_dir(root), log=console.log)
     if kind == vcruntime.ABSENT:
+        held = done if done is not None else read_json(root / PREPARED)
+        if held:
+            state = read_json(root / STATE)
+            state[HELD_BACK] = held
+            write_json(root / STATE, state)
         with contextlib.suppress(FileNotFoundError):
             os.remove(root / PREPARED)          # the game cannot start: not prepared (also for an earlier setup)
         raise Stop(EXIT_NO_RUNTIME, runtime_missing_line(found))
@@ -820,7 +770,8 @@ def managed(environ=None) -> bool:
     """RecompLauncher runs this copy: RECOMPLAUNCHER=1 and RECOMPLAUNCHER_DATA set (DESIGN 3.1, for the update
     check of a later version)."""
     environ = os.environ if environ is None else environ
-    return environ.get("RECOMPLAUNCHER", "").strip() == "1" and bool((environ.get(paths.DATA_ENV) or "").strip())
+    data = (environ.get(paths.DATA_ENV) or "").strip()      # the rule of paths.find_portable_root: absolute only
+    return environ.get("RECOMPLAUNCHER", "").strip() == "1" and bool(data) and Path(data).is_absolute()
 
 
 def main(argv) -> int:
@@ -836,6 +787,11 @@ def main(argv) -> int:
         return EXIT_USAGE
     from . import builder, datafolder
     log_path = root / LOG_DIR / LOG_NAME
+    chars = datafolder.unbuildable_chars(root)         # Windows (#1040): before anything is made, locked or fetched
+    if chars:
+        out.line(LINE_FOLDER_CHARS.format(root=datafolder.shown_path(root), reason=datafolder.portable_reason(),
+                                          chars=chars, fix=datafolder.own_folder_fix(plain=True)))
+        return EXIT_FOLDER
     why = datafolder.portable_problem(root)            # before anything makes P (as the window checks it)
     if why:
         if root.is_dir() and lock_busy(root):           # the probe file of a setup running in P: not a bad P
@@ -939,6 +895,14 @@ def run(a, root: Path, console) -> int:
         remove_own(root / name)          # a link is unlinked, never followed
     remove_stale_parts(root)
     state["data_folder"] = str(root)
+    from . import updater
+    # "managed": recorded once (never for a Setup copy), never cleared. prepared.json is gone while a setup runs, so
+    # a true already in it or in the held-back done file is kept here too: a lost or damaged prepare-state.json
+    # never lets a run by hand write false into the next done file
+    held_before = state.get(HELD_BACK) if isinstance(state.get(HELD_BACK), dict) else {}
+    was_managed = read_json(prepared_path).get("managed") is True or held_before.get("managed") is True
+    if (managed() and not updater.installed_by_setup()) or was_managed:
+        state["managed"] = True
     write_json(state_path, state)
 
     # 4. the one-time carry-over
@@ -981,13 +945,29 @@ def run(a, root: Path, console) -> int:
     plan, source = plan_game(copy, root, state)
 
     # 6. already built? The runtime is checked again at every such run (cheap): a runtime removed since the last
-    # setup ends with 6, never with a silent "Already built" for a game that cannot start.
-    if (plan == "reuse" and tu_unchanged(want, current, current_is_kept) and prepared_path.is_file()
-            and builder.build_status(root, str(current) if want is not None else "")[0] == "built"):
+    # setup ends with 6, never with a silent "Already built" for a game that cannot start. A done file held back
+    # by such an exit 6 counts when it is for this very build (the same build id and data folder).
+    tu_now = str(current) if want is not None else ""
+    held = state.get(HELD_BACK) if isinstance(state.get(HELD_BACK), dict) else None
+    held_ok = bool(held) and held.get("build_id") == builder.current_build_id(root, tu_now) \
+        and held.get("data_folder") == str(root)
+    if (plan == "reuse" and tu_unchanged(want, current, current_is_kept)
+            and (prepared_path.is_file() or held_ok)
+            and builder.build_status(root, tu_now)[0] == "built"):
         check_runtime(root, console)
+        if not prepared_path.is_file():
+            write_json(prepared_path, held)            # the runtime is there now: the held-back done file
+        if HELD_BACK in state:
+            state.pop(HELD_BACK)
+            write_json(state_path, state)
         done = read_json(prepared_path)
-        if done.get("title_update_missing") != (missing or None):
+        # "managed" recorded at step 3 by a run of RecompLauncher that ends here goes into prepared.json too (and
+        # into a done file just restored from an exit 6 of a run by hand). It only goes up: a lost or damaged
+        # prepare-state.json never clears it. A prepared.json that cannot be read is left as it is.
+        managed_now = state.get("managed") is True or done.get("managed") is True
+        if done and (done.get("title_update_missing") != (missing or None) or done.get("managed") is not managed_now):
             done["title_update_missing"] = missing or None
+            done["managed"] = managed_now
             write_json(prepared_path, done)
         console.final(LINE_ALREADY, warning)
         return EXIT_OK
@@ -996,6 +976,9 @@ def run(a, root: Path, console) -> int:
     # one is complete).
     with contextlib.suppress(FileNotFoundError):
         os.remove(prepared_path)
+    if HELD_BACK in state:                                 # this run sets up again: what was held back is old
+        state.pop(HELD_BACK)
+        write_json(state_path, state)
     # A runtime certainly missing stops the run here, before the extraction and any download (the build would
     # stop at its start for the same reason, after the long extraction)
     if runtime_certainly_missing(console.log):
@@ -1091,11 +1074,8 @@ def run(a, root: Path, console) -> int:
         too_long = getattr(e, "winerror", None) == 206 or e.errno == errno.ENAMETOOLONG
         raise Stop(EXIT_BUILD_FAILED, f"{type(e).__name__}: {e}",
                    *([LINE_TOO_LONG_SEEN.format(root=root, length=len(str(root)))] if too_long else []))
-    console.at(0.965, "Checking the Microsoft C++ runtime" if IS_WIN else "Installing")
-    check_runtime(root, console)
-
-    # 11. the done file, written whole
-    write_json(prepared_path, {
+    # 11. the done file, written whole once the runtime check passed (held back by an exit 6)
+    done = {
         "format": 1,
         "launcher": __version__,
         "build_id": builder.current_build_id(root, str(kept) if kept else ""),
@@ -1104,8 +1084,11 @@ def run(a, root: Path, console) -> int:
         "title_update": ({"path": os.path.relpath(kept, root),
                           "size": kept.stat().st_size if kept.is_file() else None} if kept is not None else None),
         "title_update_missing": missing or None,
-        "managed": managed(),
+        "managed": state.get("managed") is True,      # (recorded at step 3: sticky, never for a Setup copy)
         "when": time.strftime("%Y-%m-%d %H:%M:%S"),
-    })
+    }
+    console.at(0.965, "Checking the Microsoft C++ runtime" if IS_WIN else "Installing")
+    check_runtime(root, console, done)
+    write_json(prepared_path, done)
     console.final(LINE_READY, warning)
     return EXIT_OK

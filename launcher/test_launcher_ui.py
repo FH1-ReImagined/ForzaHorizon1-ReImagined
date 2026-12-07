@@ -1,5 +1,6 @@
 """Launcher UI behavior: details, failure visibility, and setting dependencies."""
 import contextlib
+import json
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from pathlib import Path
@@ -358,6 +359,54 @@ class LauncherUITests(unittest.TestCase):
         page._finished(False, "Cancelled.")
         self.assertFalse(page.build_details.toggle.isChecked())
 
+    def _fail_build(self, message, state):
+        page = self.window.setup
+        page.task = Mock(blocked=False, busy=False)
+        page.task.isRunning.return_value = False
+        page._bar, page._cancel_btn, page._msg = page.bar3, page.cancel3, page.status3
+        with patch("forza_launcher.builder.build_status", return_value=(state, "detail")), \
+                patch.object(QMessageBox, "warning") as warning:
+            page._finished(False, message)
+        return page, warning
+
+    def test_build_error_names_the_button_as_it_reads(self):
+        for state, button in (("none", "Build"), ("partial", "Resume build"), ("stale", "Rebuild"),
+                              ("built", "Rebuild")):
+            with self.subTest(state=state):
+                page, warning = self._fail_build("Build failed", state)
+                self.assertEqual(page.go3.text(), button)
+                for text in (page.status3.text(), warning.call_args.args[2]):
+                    self.assertIn(f"use {button} to retry.", text)
+                    if button != "Resume build":
+                        self.assertNotIn("Resume build", text)
+
+    def test_runtime_missing_error_offers_the_download(self):
+        from forza_launcher import vcruntime
+        text = vcruntime.message(None, "build")
+        page, warning = self._fail_build(text, "none")
+        self.assertFalse(page.runtime_link.isHidden())
+        self.assertIn(vcruntime.REDIST_URL, page.status3.text())       # still there to copy
+        self.assertIn(f'<a href="{vcruntime.REDIST_URL}">{vcruntime.REDIST_URL}</a>', warning.call_args.args[2])
+        with patch("forza_launcher.browser.open_url") as opened:
+            page.runtime_link.click()
+        self.assertEqual(opened.call_args.args[0].toString(), vcruntime.REDIST_URL)
+        # another failure has no such button
+        page, _ = self._fail_build("Build failed", "none")
+        self.assertTrue(page.runtime_link.isHidden())
+
+    def test_retry_build_hides_the_runtime_download(self):
+        # The player installs the runtime and builds again: the button must not stay
+        # under the progress line for the whole build (nothing refreshes the page then).
+        from forza_launcher import vcruntime
+        page, _ = self._fail_build(vcruntime.message(None, "build"), "none")
+        self.assertFalse(page.runtime_link.isHidden())
+        task = Mock()
+        task.isRunning.return_value = False
+        page._start(task, page.bar3, page.cancel3, page.status3)
+        self.assertTrue(page.runtime_link.isHidden())
+        page.task = None
+        self.window.set_busy(False)
+
     def test_graphics_dependency_reasons_follow_selected_upscaler(self):
         from forza_launcher.paths import IS_WINDOWS
         page = self.window.settings
@@ -511,7 +560,7 @@ class PortableFolderUITests(unittest.TestCase):
                 self.app.processEvents()
             asked.assert_called_once_with(root, "Access is denied")
             closed.assert_called_once()
-            with patch("forza_launcher.ui.window.carry_over", return_value="") as retried, \
+            with patch("forza_launcher.ui.window.carry_over", return_value=("", "")) as retried, \
                     patch.object(window, "carry_failure_choice", return_value="retry"):
                 self.assertFalse(window.carry_failure_cleared())       # still failed: still no game
             retried.assert_called_once()
@@ -523,15 +572,92 @@ class PortableFolderUITests(unittest.TestCase):
                 self.assertTrue(window.carry_failure_cleared())
             asked.assert_not_called()                                  # asked once only
 
+    def retry_naming_the_title_update(self, window, root, chosen=""):
+        """Retry in the open window: the copy names the kept Title Update 4 in P's launcher.json and copies the
+        in-game graphics changes not read yet; while it runs, the window saves its own settings (a setting
+        changed, the Vulkan probe), which writes the empty value back over the file; the saves still fail."""
+        from forza_launcher import datafolder
+        if chosen:
+            window.cfg["tu_package"] = chosen
+        window.cfg.save()
+        datafolder._write_json(root / "config" / datafolder.CARRY_MARK,
+                               {"state": "started", "profile": "failed", "reason": "Access is denied"})
+        kept = root / "title-update" / "TU4_package"
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_bytes(b"tu")
+
+        def copy(_app, parent=None):
+            on_disk = json.loads((root / "config" / "launcher.json").read_text(encoding="utf-8"))
+            if not on_disk.get("tu_package"):
+                on_disk["tu_package"] = os.path.join("title-update", "TU4_package")
+            on_disk["settings"]["frame_rate"] = 12345
+            (root / "config" / "launcher.json").write_text(json.dumps(on_disk), encoding="utf-8")
+            (root / "graphics-settings.json").write_text(json.dumps(
+                {"version": 1, "settings": {"world_car_detail": "ultra"}}), encoding="utf-8")
+            window.cfg.save()                    # the window saves during the copy
+            return "", (str(kept) if not chosen else "")
+        with patch("forza_launcher.ui.window.carry_over", side_effect=copy), \
+                patch.object(window, "carry_failure_choice", return_value="retry"), \
+                patch.object(window.play, "refresh") as play_refreshed:
+            self.assertFalse(window.carry_failure_cleared())         # the saves still failed
+        return kept, play_refreshed
+
+    def test_a_retry_takes_the_title_update_the_copy_named(self):
+        # The window's settings were loaded before the Retry's copy named the kept Title Update 4: the window takes
+        # the value the copy hands back (never read from the file, which its own save during the copy wiped),
+        # and only that, also when the saves still failed.
+        from forza_launcher import ingame
+        with self.window() as (window, root):
+            frame_rate = window.cfg.settings.get("frame_rate")
+            kept, play_refreshed = self.retry_naming_the_title_update(window, root)
+            self.assertEqual(window.cfg["tu_package"], str(kept))
+            self.assertEqual(window.setup.tu.text(), str(kept))
+            play_refreshed.assert_called()
+            self.assertEqual(window.cfg.settings.get("frame_rate"), frame_rate)   # nothing else taken
+            saved = json.loads((root / "config" / "launcher.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["tu_package"], os.path.join("title-update", "TU4_package"))   # put back
+            self.assertTrue((root / "graphics-settings.json").is_file())          # the copied changes wait
+            ingame.import_pending(window.cfg, log=lambda _t: None)               # what Play does
+            self.assertEqual(window.cfg.settings.get("world_car_detail"), "ultra")
+
+    def test_the_retry_copy_box_blocks_the_open_window(self):
+        # While the Retry copies, the open window takes no input (a setting changed then would be saved over
+        # what the copy writes): the box is the window's, and window-modal.
+        from PySide6 import QtWidgets
+        from PySide6.QtCore import Qt
+        from forza_launcher import datafolder
+        shown = []
+
+        class Box(QtWidgets.QProgressDialog):
+            def show(self):
+                shown.append((self.parentWidget(), self.windowModality()))
+                super().show()
+        with self.window() as (window, root):
+            datafolder._write_json(root / "config" / datafolder.CARRY_MARK,
+                                   {"state": "started", "profile": "failed", "reason": "Access is denied"})
+            with patch.object(QtWidgets, "QProgressDialog", Box), \
+                    patch.object(datafolder, "carry_to_portable", return_value=None), \
+                    patch.object(window, "carry_failure_choice", return_value="retry"):
+                self.assertFalse(window.carry_failure_cleared())
+            self.assertEqual(shown, [(window, Qt.WindowModal)])
+
+    def test_a_retry_never_replaces_a_title_update_set_in_this_copy(self):
+        with self.window() as (window, root):
+            mine = str(root / "my TU")
+            self.retry_naming_the_title_update(window, root, chosen=mine)
+            self.assertEqual(window.cfg["tu_package"], mine)
+            window.take_kept_title_update(str(root / "title-update" / "TU4_package"))
+            self.assertEqual(window.cfg["tu_package"], mine)
+
     def test_a_retry_that_works_starts_the_game(self):
         from forza_launcher import datafolder
         with self.window() as (window, root):
             datafolder._write_json(root / "config" / datafolder.CARRY_MARK,
                                    {"state": "started", "profile": "failed", "reason": "Access is denied"})
 
-            def works(_app):
+            def works(_app, parent=None):
                 datafolder._write_json(root / "config" / datafolder.CARRY_MARK, {"state": "done"})
-                return "Your saves were copied."
+                return "Your saves were copied.", ""
             with patch("forza_launcher.ui.window.carry_over", side_effect=works), \
                     patch.object(window, "carry_failure_choice", return_value="retry"):
                 self.assertTrue(window.carry_failure_cleared())
@@ -606,19 +732,25 @@ class PortableFolderUITests(unittest.TestCase):
             save = usual / "B13EBABEBABEBABE" / "4D5309C9" / "00000001" / "ForzaProfile" / "ForzaProfile"
             save.parent.mkdir(parents=True)
             save.write_bytes(b"save")
+            (t / "TU").mkdir()
+            (t / "TU" / "TU4_package").write_bytes(b"tu")
+            (t / "config").mkdir()
+            (t / "config" / "launcher.json").write_text(json.dumps({"tu_package": str(t / "TU" / "TU4_package")}),
+                                                        encoding="utf-8")
             with patch("forza_launcher.paths.portable_root", return_value=None):
-                self.assertEqual(window.carry_over(self.app), "")              # the usual folders: nothing
+                self.assertEqual(window.carry_over(self.app), ("", ""))        # the usual folders: nothing
             with patch("forza_launcher.paths.portable_root", return_value=root), \
                     patch("forza_launcher.paths.config_dir", return_value=root / "config"), \
                     patch("forza_launcher.paths.standard_config_dir", return_value=t / "config"), \
                     patch("forza_launcher.paths.standard_data_home", return_value=usual), \
                     patch.object(datafolder, "IS_WINDOWS", False):
-                text = window.carry_over(self.app)
-                self.assertIn(f"Your saves were copied from {usual}", text)
+                text, named = window.carry_over(self.app)
+                self.assertIn(f"Your saves, Title Update 4, settings were copied from {usual}", text)
+                self.assertEqual(named, str(root / "title-update" / "TU4_package"))    # handed to the open window
                 self.assertEqual((root / "B13EBABEBABEBABE" / "4D5309C9" / "00000001" / "ForzaProfile"
                                   / "ForzaProfile").read_bytes(), b"save")
                 self.assertTrue(save.is_file())
-                self.assertEqual(window.carry_over(self.app), "")              # once
+                self.assertEqual(window.carry_over(self.app), ("", ""))        # once
 
 
 if __name__ == "__main__":

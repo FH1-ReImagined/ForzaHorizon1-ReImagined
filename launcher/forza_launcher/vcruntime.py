@@ -2,8 +2,9 @@
 
 forza.exe, its DLLs and the SDK's rexglue.exe (the build runs it to generate code) are linked against the
 runtime DLLs (/MD: vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll, msvcp140_atomic_wait.dll). The Windows
-installer installs Microsoft's redistributable (installer.iss); a copy of the launcher that Setup did not
-install may run on a PC without it, where the build or the game would stop with a system error box.
+installer installs or updates Microsoft's redistributable when the PC's is missing or older than FLOOR
+(installer.iss); a copy of the launcher that Setup did not install may run on a PC without it, where the build or
+the game would stop with a system error box.
 
 One classifier, state(), sorts the PC into three cases:
 - "ok": the installer's registry test passes at FLOOR or newer, or the DLLs at FLOOR or newer are in System32 or
@@ -14,8 +15,8 @@ One classifier, state(), sorts the PC into three cases:
   game); else Build and Play stop with one message and Microsoft's link.
 - "doubtful": everything else (a runtime older than FLOOR by the registry or the files, DLLs without a readable
   version, DLLs found only through PATH). The reads can be wrong, so this only warns: the build logs it and goes
-  on, Play asks with "Play anyway". A runtime older than FLOOR is warned about also where Setup ran: Setup
-  installs the redistributable only when none is installed.
+  on, Play asks with "Play anyway". Where Setup ran, the runtime is at FLOOR or newer, unless its update was
+  declined or failed: the warning appears where Setup did not run or the update was declined.
 
 Never System32 as a copy source, never a debug folder, never a download, never Microsoft's installer. Nothing at
 all happens on Linux or macOS.
@@ -35,7 +36,7 @@ REG_KEY = r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"     # installe
 # The STL of MSVC 14.40 (Visual Studio 2022 17.10) made std::mutex's constructor constexpr: code built with it
 # (the game, the SDK's DLLs and rexglue.exe import _Mtx_lock but no _Mtx_init_in_situ) crashes on an older
 # msvcp140.dll. The build uses 14.40 or newer (xwin's CRT, the CI's Visual Studio 2022 17.14). One number for the
-# launcher and Setup: pins.VC_RUNTIME_FLOOR.
+# launcher and Setup: pins.VC_RUNTIME_FLOOR, which build_installer.ps1 passes to installer.iss (NeedsVCRedist).
 FLOOR = pins.VC_RUNTIME_FLOOR
 # What the game's executables import (read from their import tables). A copy takes every DLL of Microsoft's
 # folder, so the set stays one version.
