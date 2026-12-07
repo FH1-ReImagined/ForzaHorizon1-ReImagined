@@ -1,7 +1,8 @@
 # Original FH1 native menus
 
-The native pause menu uses repository-authored pages, layout, navigation and
-input handling. It requires the player's normal FH1 TU4 installation. No FH2
+The launcher offers a pause-menu option for the original disc and Title Update 4.
+The disc uses its original pause list and localized entries. TU4 uses a tabbed
+layout built from the player's own FH1 scenes and textures. No FH2
 executable, extracted scene, texture, translation or generated include is used
 by this build. The older FH2 experiment is documented in
 [horizon2-menu-port.md](horizon2-menu-port.md) for reference. Its translated
@@ -9,13 +10,75 @@ runtime adapters and build configuration have been retired.
 
 ## Current scope and validation
 
-The pause feature adds Home, Cars, Social and Settings, plus contextual Activity
-and Horizon pages for native race, PR Stunt, Rally, 1000 Club and other available
-actions. See [the stock context/action checklist](pause-menu-contexts.md) for
-native routing and outstanding runtime validation. Car Tuning
-comes from the standalone implementation merged in #363; this feature adds only
-the parent visibility bridge needed to enter and return from the Cars tile.
-Bucket List is excluded. The feature remains opt-in.
+Enable **Settings → Advanced → Menu → Native pause menu (experimental)** and restart
+the game. On TU4, **Home** opens with the live Colorado map and one or two activity
+tickets. TU4 checks each expansion in its mounted content database and uses
+the current pause actions to determine the lineup. A marketplace offer on its
+own does not take a Home ticket. Festival retains FH1's original entry flow.
+
+| Expansion activities offered in free roam | First ticket | Second ticket |
+|---|---|---|
+| Neither | Festival (full width) | — |
+| 1000 Club | 1000 Club (full width) | — |
+| Horizon Rally | Horizon Rally (full width) | — |
+| Both | 1000 Club, under Expansions | Horizon Rally, under Expansions |
+
+The Festival ticket opens the Festival tab with Career Stats selected. In activities
+without a profile or sponsor action, Home can offer Career Stats directly.
+In free roam, Forza Live shares the lower strip with the available Message Center and Photo Mode actions.
+One action fills the strip. With neither action the map and tickets grow taller.
+A published, disabled action keeps its place and cannot be activated. Press **RB**
+once for **Festival**, which also collects sponsor challenges and the other activities
+available to the current player.
+During a race or stunt, pause opens on **Activity** when the event has a quit or
+finish action. Use the D-pad to select, A to open, and B to return.
+
+The usual free-roam tabs are **Home, Festival, Cars, Social and Settings**. The strip aligns with both edges of the cards. Each tab has an eight-pixel gap to its neighbor on the 720p design canvas.
+Festival puts the race record and completion percentage on a full-height Career
+Stats tile. Sponsor Challenges pairs the current challenge with the number of
+earned tiers. The other activities fill the space beside Career Stats as FH1
+publishes them. A seventh action goes onto the next Festival tab. When pages extend
+past the six visible tabs, FH1’s silver controller bumpers appear beside the
+strip. LB marks earlier pages and RB marks later pages. Both appear when
+there are hidden pages on both sides.
+
+Home’s map and photos share a seven-pixel inset on the 1280 × 720 design
+canvas. D-pad focus adds a four-pixel pink outline inside the entire tile.
+The map, images and upright garage-list headings stay in place. The stock
+pause screen draws the wristband, car, class and localized credits together
+at the upper right. The gamertag appears in the footer with ONLINE when connected
+and OFFLINE after choosing Disconnect. The pause menu uses the same background blur as FH1’s Statistics screen,
+with a light charcoal tint and the game’s edge vignette. The map, text and
+artwork stay sharp. Resuming restores the driving view.
+Photo Mode uses the game’s
+camera glyph. The Club ticket reads the current car’s earned and available medals and uses its recommendation photo when available. FH1 requires Xbox Live sign-in to open the Club activity. The Rally ticket shows the next available event from the active profile. A progress bar and numeric count show completed championships on Rally and earned medals for the current car on Club. It can show the stage count when no next event is available. The tickets use the expansion art when mounted and fall back to the game’s standard photos. When changing tabs, the active tab’s edge
+settles in 120 ms. Settings shows the full Colorado photographs, an onstage
+festival performance for Audio and FH1’s Xbox 360 controller render for
+Controls. The labels sit alongside the images.
+
+The Map caption names the region containing the car. It uses the boundaries in
+the mounted Colorado navigation file and the localized region name from FH1.
+The caption is empty when the game has no applicable region. **Festival → Career Stats**
+shows races, victories, podiums and festival completion, and opens FH1’s General,
+Discovery, Records, Races and Skills tabs. Press **B** to return to the same
+tile. On TU4, **Cars → Car Packs** appears beside Change Car when an installed offer contains cars. Pick a pack to browse its cars four at a time. The browser uses the mounted car database for names, years and classes and shows the side view from each car’s thumbnail. **B** returns to the pack you selected, then to Car Packs on the Cars tab. Rally and 1000 Club have their own entries on Home.
+
+The menu uses FH1's own entry points and keeps the game's DLC, progression and
+session checks. The [stock context/action checklist](pause-menu-contexts.md)
+describes how each action opens and which contexts have been tested.
+
+On the original disc, free roam keeps FH1's vertical list. Map, My Stats, My
+Profile, Message Center, Social and Photo Mode lead the list when available. My Stats
+opens the game's Statistics screen. Back returns to My Stats. We checked this
+on Mac at Finley Dam with a disposable progressed disc save and both expansions
+mounted. The opening drive still offered just Resume and Quit. The disc has no
+Club or Rally mode.
+
+### Forza Live in free roam (TU4)
+
+Open **Home → Forza Live** on the native pause menu. **Leaderboards** lists events with posted scores on the connected server. Select an event to see its top 100 drivers, with ranks, times or speeds, cars and classes as reported by that server. **Festival Playlist** opens a separate screen with a Colorado festival backdrop. Up to six daily or weekly objectives share the board. The first unfinished weekly objective gets the featured photo, with the period summary underneath. Daily-only playlists feature a daily objective. Longer playlists use four objectives per page with controller navigation. Select an objective for its full description and reset time. Servers offering weekly credit gifts also show the amount and the driver’s progress toward it. Use the D-pad and **A** to browse, and **B** to retrace your selections.
+
+A launcher-hosted **This PC** server offers objectives when **Online → Online → Daily and weekly challenges** is enabled at server startup. Community servers can enable objectives with `--daily-challenges`. Each server keeps its own scores and progress.
 
 ### Native quit dialog
 
@@ -167,46 +230,85 @@ qualify the current production link and are kept distinct from the two pristine
 
 ## Structure
 
-### Slanted map and tab boundaries
+### Pause geometry
 
-The Home map and pause tab papers use the same 7-degree edges as the cards.
-Their mesh transforms are rebuilt at the final native transform boundary, scoped
-to nine registered map/tab instances. Rebuilding from authored properties avoids
-accumulating shear across animation frames. Registrations clear before their
-presentations are freed. Other native UI instances retain their original path.
-Tab labels use projected anchors without shearing the font. The map renders a
-small horizontal margin and counter-transforms its texture coordinates, keeping
-terrain, labels and player markers upright inside its slanted boundary. The car
-photo is not registered for this transform.
+The map, photographs, tab faces and labels share the same upright coordinate
+system. The preview samples the native map render target directly. The stock
+fonts and photographic aspect ratios are preserved.
 
 A copied-profile offline 1280x720 run verified Home, Cars, Social and Settings,
 shoulder navigation, full-map entry/return, settled tuning simulation and return
 with Tune Car selected, and resume/reopen. No tuning changes were applied. The
-new hook and affected sources pass seven TU4 syntax checks, 19 focused CTests,
+earlier slanted-layout build passed seven TU4 syntax checks, 19 focused CTests,
 62 launcher tests and two base/disabled-build stub tests. The private runtime
 used private transform/keyboard aliases and a silent audio fixture at that early
 checkpoint. The later uninstrumented production build and runtime validation in
 the 2026-10-25 sections above supersede that limitation. Screenshots are attached
 to the PR, outside the repo.
 
-The pause strip has Home, Cars, Social and Settings. The four native
-tab presentations scroll to keep the selected logical tab visible. Social uses a larger
-Friends activity panel, Horizon World/Create Game actions, direct Requests and
-Chat entries, and Session & Connection. Friends shows server-supplied counts and
-up to three online friends with their actual presence; selecting it opens the
-existing friends editor on Friends. Requests opens Requests directly, with
-incoming/sent counts; Chat shows a read-only unread count and latest-line
-preview before opening Chat. Reading the preview never marks messages read or
-sends anything. These editor entries use the input thread's queued request
-path, including its invite/keyboard ownership, rather than mutating overlay
-state from the guest UI thread.
+Festival appears immediately after Home when career or festival actions are available.
+Six tab slots keep the current selection visible as event pages change. On
+**Social**, select **Friends** to browse the native directory or **Requests** to
+go directly to incoming and sent requests. Each Social action has its own icon.
+The Friends directory puts the list photograph and **Find a Driver** on the left
+and gamertags with their current status on the right. Select the photograph to
+switch among Friends, Requests, Find Players and Blocked.
+In **Find Players**, choose **Search Gamertags** to search the server using
+an FH1 keyboard. Type on your keyboard or select keys with the controller, then
+press Enter or Start to search. Clear the field to return to the room list.
+Selecting a player opens the actions available for that relationship. Remove,
+block, decline and cancel each ask for confirmation. **B** returns to the
+previous screen.
 
-Offline, Friends explains the available features and opens setup help. Requests
-and Chat also lead to help instead of becoming dead controls. Online play's
-native gates still disable Horizon World/Create Game, with readable panels and
-an explicit connection requirement. Waiting for server contact has its own
-guidance; no disconnected friend counts or chat previews are displayed. The
-connection strip shows actual server-room population only while connected.
+With the TU4 native menu enabled, hold the left stick or press F8 while
+driving online to open the Social directory in pause. F9 opens Horizon Chat there.
+A pending request or unread chat can take the Friends shortcut directly to
+Requests or Chat. Back returns to the originating Social tile, and Back from
+the Social tab resumes driving. The chat inbox, invite picker and keyboards
+share the pause header, player bar and background while the menu is open.
+
+On the base disc, the native free-roam pause list opens Social through FH1’s localized **Friends** row. Its
+Friends and Chat pages also work from the shortcuts. At the title screen, in
+stock lobbies and wherever the tabbed pause is unavailable, the picker opens
+over the current screen. Incoming message notices leave driving uninterrupted.
+Choose the
+recipient with Up/Down and press A to type using the on-screen keys. X opens
+the inbox from the composer. Start sends the current draft from the keyboard
+or the Chat tab. In solo free roam, Session keeps your draft until you join a
+session. Slash commands such as `/help` still work while signed in. Select a
+message to read it. Room, session, club
+and direct messages retain their individual recipients.
+
+Friends and Chat use the pause menu’s tab colors and focus outline. Friends
+shows each driver’s gamertag and status. Chat shows who sent each message and
+a preview. Select the message to read the full text. The controller keyboard
+opens on **Q**. The draft appears in white on a dark field above the QWERTY
+keys. The editor dims the page where you started typing, keeping the roster
+or chat visible behind the keys. The game uses the pause menu’s background
+blur while you type. The background
+stays blurred as you return to Social and clears when you resume driving.
+The keys use white lettering on charcoal, with the pause
+menu’s pink outline around the selection. The bottom row has a wide spacebar.
+The action hints use the Xbox button images from FH1’s retail button bar.
+Using a physical keyboard switches the hints to the available
+keyboard shortcuts. Navigating with the controller brings the Xbox icons back.
+
+The Xbox title keyboard used to name photos, tunes and liveries also uses FH1
+when a game frame can draw it. Physical keyboard input and the controller use
+the same text field. On macOS, Xbox system message boxes, disc-read errors and
+keyboard requests that cannot draw in the game use AppKit dialogs. These
+dialogs can accept input while the title is blocked.
+The performance graph, benchmark and developer settings are separate tools.
+
+Mac validation covered opening and dismissing Friends on the base title
+screen and editing a search over the stock Video menu. On TU4 a private
+session exercised chat while parked in Colorado, accepting input in the
+stock race lobby’s invite picker, and canceling and confirming a photo name.
+The photo appeared in the test profile after confirmation.
+
+Offline, the directory shows the connection state. The Online setup help is
+under **Session & Connection**. The connection strip shows the server-room
+population while connected.
 An active local party/game session is identified separately; room population
 is not presented as a count of players in that session. Disabled online-entry
 tiles explain when Colorado single-player free roam is required.
@@ -214,12 +316,12 @@ tiles explain when Colorado single-player free roam is required.
 Session & Connection keeps Social selected and shows actual XSession membership,
 five players per page, with local/host labels and car/class/PI when published.
 Selecting a longer player list advances to the next five. Server-room population
-is separate from this list. Join a Friend opens the friends editor; a joinable
+is separate from this list. Join a Friend opens the native Friends list; a joinable
 friend's menu offers Join Game and requires the existing local join confirmation
 before broadcasting the native invite-accepted notification. The target is
 revalidated for connection, session identity, privacy, blocked status and available
 slots. Cancelling an explicit join does not mute that friend's later invites.
-Invite Friends uses the existing picker with the current session's information.
+Invite Friends opens the native picker for the current session. Press Y to search, A to select drivers, and Start to send.
 Leave Session uses FH1's native exit confirmation. Both require a current session.
 For a free-roam host this is explicitly named End Free Roam and explains that it
 ends the round for everyone. Native Horizon World can start its next round after
@@ -230,11 +332,12 @@ native activity transition.
 Connection & Help is available inside this view. It shows the player,
 connection state and title-service endpoint when supplied by the server, plus
 the launcher's actual Online server choices and troubleshooting instructions.
-It does not pretend to reconnect or modify launcher settings from inside the
-game. Career Statistics is a secondary action here, alongside Back to Social;
-native Back restores the previous root selection. Statistics returns to the
-help view and its selected action. Shoulder navigation leaves the help view and
-continues through the normal tabs. Native custom lobbies retain their own invites.
+Choose **Disconnect** in Session & Connection to play offline, then choose
+**Connect to Forza Live** here to reconnect without entering multiplayer. From
+solo Colorado, **Join Horizon World** reconnects and starts searching for a
+world in one selection. A TU4 launcher Offline start offers the saved custom server on demand, or the public server when none is saved. Public, custom and local configurations keep their selected endpoint.
+Back returns to the previous Social selection. Shoulder navigation leaves
+the help view and continues through the normal tabs. Native custom lobbies retain their own invites.
 
 Car presence is an optional versioned `FH1C` suffix after the existing slot/QoS
 envelope. The sender preserves all native QoS bytes and omits car details when the
@@ -259,6 +362,16 @@ Action 5 opens the Message Center and is never used to exit.
 
 ## Session validation
 
+On Apple Silicon, a TU4 client started offline with a copy of an existing
+career. On a private server, **Join Horizon World** selected the free-roam
+playlist and Jump In, and the other driver's HUD showed both players. Cancelling
+**Go Solo** kept both drivers in the world. Confirming returned the guest to
+the career's Honda Integra at Finley Dam and left the host in the same world.
+The guest joined that world a second time in the same game process. When the
+host chose **Go Solo**, the remaining driver inherited the same world and
+continued driving. A separate test with an unresponsive server offered Cancel,
+then Retry after the connection timed out.
+
 Two private local clients
 exercised Friends join confirmation/cancel/accept, a populated custom lobby,
 race start and joining a running Horizon World. The session page showed both
@@ -279,24 +392,25 @@ still fails closed. This preserves Jump In and any-class handling for invite joi
 
 ## Native transitions
 
-Online Free Roam enters the original multiplayer flow and opens Find Game's
-playlist picker, where Horizon World can be selected. Create Game enters the
+**Join Horizon World** connects as needed and enters FH1's Find Game flow for
+the Horizon World playlist. **Go Solo** is the personal exit from a running
+world. **Create Game** enters the
 same flow and opens Create Custom Game's native lobby, including Setup Game,
-car selection and invites. Both entry tiles require a connected server, the
-original pause map gate, a multiplayer callback and Colorado single-player
-free-roam activity. They do not start another multiplayer transition from an
-online world or a race. Availability is rechecked when activated.
+car selection and invites. Entry requires the original pause map gate, a
+multiplayer callback and Colorado single-player free-roam activity. Create Game
+requires an active connection. A pending Join can be cancelled before the
+server answers, and a timed-out connection can be retried from the same tile.
 
 The pause's original `multiplayer` callback at +0x1E4 initializes the game mode,
 session and resources; opening CPartyLobby directly skips that initialization
 and is unsafe. A one-shot intent waits for the party's normal tick, native
 host/choice gates and a published session to remain ready for 300 ms, then
-dispatches the native Find Game/Create Custom Game choice. It expires after
-30 seconds, clears on disconnect or Back, and is consumed before dispatch so
-returning to the party does not reopen the child. Original lobby navigation,
-confirmation dialogs, playlist contents and online game options remain native.
-Exiting multiplayer follows FH1's normal mode transition rather than returning
-directly to an overlaid single-player pause screen.
+dispatches the native Find Game or Create Custom Game choice. Join Horizon World
+selects the server's eligible Horizon World playlist (hopper 3) and accepts
+Jump In when the game lobby offers it. If there is no eligible Horizon World
+entry, FH1 shows its usual playlist picker. A new host follows FH1's normal
+intermission. Go Solo uses the game's personal Quit confirmation and returns
+through the native multiplayer exit. Loading screens and world spawns follow FH1.
 
 Home renders the original `fullscreen` map profile into a separate native map
 record at the card's resolution. Terrain, roads, labels and the player's
@@ -312,9 +426,8 @@ Home to full map and back, Social to native Statistics and back, and resume with
 the normal HUD restored. A loopback-only Forza Live server with an empty friends
 database verified Friends entry, shoulder navigation to Requests and Add friend,
 Chat entry, and closing back to Social. No requests or chat messages were sent.
-The existing Friends editor uses the SDK overlay, which is not included in the
-native game-render-target screenshots; its open/tab/close log events supplied
-the integration evidence.
+That earlier check used the SDK Friends overlay. Its open, tab and close events
+appear in the log. The current native directory also appears in gameplay captures.
 
 A later 1280x720 copied-profile pass on a loopback-only server verified Social's
 counts/appearance, Free Roam directly opening the native playlist picker,
@@ -349,16 +462,9 @@ defaults to the existing pause behavior. Pause tabs now use the reusable
 `fh1_menu_components::TabBar` renderer while the pause controller retains input
 and capability ownership.
 
-Pause papers, labels and decorative icons share a 7-degree shear with horizontal
-top and bottom edges. The car photo retains its authored image scale and UVs;
-its parent is zoomed equally on both axes. FH1 owns its animated vertical scale,
-so independently changing the child X/Y values stretched the earlier preview.
-The native thumbnail material and the player's cached paint remain in use. The
-map preview is an upright rectangle inscribed inside the padded slanted panel;
-its terrain, labels and player heading remain undistorted. The 720p composition fits within the
-existing safe area. FH1's layer nodes are render boundaries, so the shared
-matrix is composed onto their drawable children rather than the layer itself;
-camera and light nodes retain their authored transforms.
+The car thumbnail retains its authored image scale and UVs. Its parent is
+zoomed equally on both axes because FH1 animates the vertical scale. The map
+preview fits inside its rectangular tile with equal side insets.
 
 The map preview takes FH1's compressed UI heap only while the pause has its done
 callback (+0x1DC). Back from Photo Mode the game releases that heap and gives the
@@ -366,20 +472,19 @@ pause its callbacks again once the release is done; a preview taking the heap in
 between left Resume without its callback, so B and START did nothing on Home until
 another page released the heap (#646).
 
-The four tab donors now form a scrolling window over up to 64 logical pages.
+The six tab donors form a scrolling window over up to 64 logical pages.
 Shoulder navigation keeps the current window until selection crosses its edge,
-then reveals the next tab. Edge arrows indicate hidden pages; wraparound brings
-the selected first or last page into view. The normal menu still has four pages.
+then reveals the next tab. Native LB and RB arrow badges indicate hidden pages. The pause
+controller stops at the first and last available destinations. The number of available pages follows the game context.
 A private seven-page staged build at 1280x720 verified both hidden-edge hints,
 scrolling in both directions, and wraparound. The temporary extra pages are not
 part of the shipped menu or its scene assets. Geometry and viewport tests cover
 map containment, stable windows and bounded page capacity.
 
-Neutral cards tint FH1's original `Horizon/DirtMasks/Panel01` painted paper
-dark charcoal, with white headings and pale secondary text. Focused actions
-use festival pink and white text. The rough painted edges remain visible;
-no copied game textures are added to the repo. Decorative action icons use
-faded white silhouettes for contrast against both charcoal and pink.
+World Map uses the live map. Activity tiles use locally installed game art, including
+the 1000 Club medal, Message Center envelope, Rally loading photograph and Colorado
+location postcards. The artwork table records the visible crop inside each native
+texture so the transparent padding around a postcard stays outside its image area.
 
 The ten action icons use Font Awesome Free 6.7.2 solid SVGs (car-side, wrench,
 warehouse, store, user-group, earth-americas, gamepad, user-plus, comments and plug), CC BY 4.0. Their attribution and license are retained in
@@ -387,8 +492,10 @@ warehouse, store, user-group, earth-americas, gamepad, user-plus, comments and p
 256x256 XDS surfaces are staged from that directory; SVG sources are retained.
 Developers can rebuild them with `python tools/native_menu_icons.py` (Pillow and
 resvg-py are required only for rebuilding). The launcher ships prebuilt artwork;
-players need no image conversion dependency. Archive preflight checks all 36
-scene members plus these ten textures before activating the menu.
+players need no image conversion dependency. The preparation tool also creates a
+32×32 opaque white texture for the charcoal tile faces and amber selection marks.
+Archive preflight checks all 45 required scene members, the fourteen menu textures and this panel texture
+before activating the menu.
 
 The Cars composition uses a larger full-width photo with five specification
 columns underneath. Both menus bind real controller icons through the shared
@@ -410,9 +517,8 @@ filename is not used because the corresponding texture is absent in FH1.
 Both tuning and library use the same header identity. Platform, fallback and extended lifetime checks remain
 limited as detailed below.
 
-The shared tab bar uses compact spacing and angled FH1 paper. Pause labels
-follow the composition's shear; tuning labels retain their own layout.
-Selection commits immediately while the active paper moves for220ms;
+The pause header uses upright tab faces. Tuning keeps its own angled tabs.
+Selection commits immediately while the active tab’s edge settles in 120 ms;
 interrupted motion continues from the displayed location, wrapping snaps, and
 large elapsed times settle immediately. This visual state belongs to the shared
 component and is preserved through tuning/library view snapshots. The pause
@@ -450,19 +556,18 @@ ownership of its action model, child screens and callbacks.
 
 ## Preparing and building
 
-TU4 builds compile the native implementation by default. Set
-`FORZA_NATIVE_PAUSE=OFF` to exclude it; base-game builds keep the stock pause
-menu. Remove old `FORZA_FH2_NAVIGATION_DIR` and `FORZA_FH2_GRID_EVENTS_DIR`
+Both builds compile their own native implementation by default. Set
+`FORZA_NATIVE_PAUSE=OFF` to exclude it. The disc uses its stock pause scene
+directly. Remove old `FORZA_FH2_NAVIGATION_DIR` and `FORZA_FH2_GRID_EVENTS_DIR`
 cache values when reusing a build directory. They are diagnosed before SDK
 discovery or code generation.
 
-Enable **Advanced → Menu → Native pause menu (experimental)** in the launcher,
+Enable **Settings → Advanced → Menu → Native pause menu (experimental)** in the launcher,
 then restart the game. The equivalent runtime switch is
 `--forza_native_pause=true`. It remains opt-in while the new native composition
 is undergoing broader platform and lifecycle validation.
 
-LB/RB switch between Home, Cars, Social and Settings; directional input selects an
-available tile, and A opens it. B/Start resume driving. Left-stick click requests
+LB/RB switch tabs. Directional input selects an available tile and A opens it. B/Start resume driving. Left-stick click requests
 the native Reset Car Position action when it is available. Returning from a
 child restores the previous page and focused tile, even when FH1 recreates the
 pause screen. Resuming and then opening pause again starts on Home.
@@ -475,8 +580,8 @@ prepared output, leaves stock available, and logs why preparation was unavailabl
 Each overlay is published only after its copy is complete. Original input files
 remain unchanged.
 
-Before requesting donors, the runtime checks the mounted update archive for all
-36 required, nonempty scene members. Missing, incomplete or unsupported archives
+Before requesting donors, the runtime checks the mounted update archive for the
+required nonempty scene and texture members. Missing, incomplete or unsupported archives
 keep the stock pause immediately. This is necessary because FH1's native scene
 request can stall on a missing resource before a UI timeout can run. The check
 reads ZIP directory metadata and accepts native method-21 payloads without
@@ -508,7 +613,7 @@ game scene is committed to the repository.
 3. Bind additional data separately from layout. The map adapter accepts an
    image rectangle; the car card keeps native names, units and performance data.
 4. Validate the renderer's capacity before transferring ownership from stock
-   controls. The first FH1 backend has six tile slots and four tab slots; the
+   controls. The TU4 backend has seven tile slots and six tab slots; the
    controller itself supports arbitrary counts. Expanding this backend requires
    additional donor aliases, matching slot/tab definitions, and memory/render
    validation. An unsupported layout must retain the stock menu.
@@ -518,6 +623,13 @@ addresses. Changes to input repeat, focus memory or navigation therefore remain
 independent of scene composition and game actions.
 
 ## Validation
+
+On Mac, the TU4 Map tile showed **The Rockies** at Finley Dam with both
+expansions installed and **Festival** at the festival site on a private save
+with neither expansion. The original My Profile landing was subsequently folded
+into the Progress tab. At Finley Dam, same-camera 2560 × 1440 captures
+showed the pause background matching the stock Statistics blur and regaining
+fine road and tree detail after resume.
 
 The SDK-free model tests exercise arbitrary page counts, uneven geometry,
 availability changes, spatial reachability of all default pages, stable focus,
@@ -539,6 +651,12 @@ cmake -S forza-recomp/tests/pause-stubs -B build/pause-stubs
 cmake --build build/pause-stubs --parallel 2
 ctest --test-dir build/pause-stubs --output-on-failure
 ```
+
+The November 30 Mac run reached free roam and opened pause in all sixteen
+disc/TU4 × car pack/Rally/1000 Club combinations. All eight disc runs bound
+the disc Home list. All eight TU4 runs published the expected expansion tiles
+on Home and exposed Car Packs on Cars only when the car pack was present.
+Each case stops once the package list and visible menu destinations match.
 
 The initial private preparation audit preserved 917 original archive entries
 byte-for-byte, intentionally replaced only the active `pause.xml` entry, and
