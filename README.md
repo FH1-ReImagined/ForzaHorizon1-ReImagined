@@ -57,8 +57,8 @@ TODO(trailer): there is no trailer yet. When one exists, add a "## Trailer" sect
 > **Official links.** The only official sources are this GitHub organization
 > ([FH1-ReImagined](https://github.com/FH1-ReImagined)), [forza.dyotson.dev](https://forza.dyotson.dev) and the
 > [Discord](https://discord.gg/yu7zScdcWw). ReImagined never ships prebuilt game files or zip downloads of the
-> game, from this repository or from any other. The one zip on our release page is the portable launcher, with no
-> game files in it. A download that claims to be the game is not from the project.
+> game, from this repository or from any other. The only zip we upload to a launcher release is the
+> portable launcher, with no game files in it. A download that claims to be the game is not from the project.
 > Check the launcher you downloaded against `SHA256SUMS` ([how](#install-with-the-launcher)).
 
 **Forza Horizon 1: ReImagined** runs **Forza Horizon (Xbox 360)** natively on Windows and Linux.
