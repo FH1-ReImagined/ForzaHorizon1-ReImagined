@@ -117,10 +117,11 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # query, so the game's sum counts every tile: the night light glows show with the default 4x (#995).
 # and 0680 (while R0 PR 2 is a draft, on its branch; re-pinned to ReIGlue main once ReIGlue #83 merges):
 # the pass ledger's deletion switch, FORZA_TEST_SKIP_PASS (test only, nothing without it).
+# and 0690: the scene surface, FORZA_TEST_SCENE_SURFACE (test only, nothing without it).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=5820a16a553403d7c2725b30ffdffedfc5907c24  # ReIGlue main: 0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680
+REIGLUE_COMMIT=9d3ec5b4b85eb6eac3f6178a0350d251aa9295e3  # ReIGlue main: 0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680, 1201, 1210-1220, 0681, 1230, 0690
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
