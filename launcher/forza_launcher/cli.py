@@ -37,6 +37,8 @@ def run_live_server(argv):
 def dry_run():
     from . import game
     from .config import Config
+    if sys.platform == "win32":
+        utf8_stdio()   # as --extract: its lines name the data folder, which may have any letters (#1040)
     cfg = Config()
     install, looked = game.find_game(cfg)
     if install is None:

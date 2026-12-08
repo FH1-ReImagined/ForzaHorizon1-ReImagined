@@ -595,6 +595,18 @@ class CommandLineErrors(unittest.TestCase):
                 self.assertEqual(cli.main([mode, "x"] if mode != "--dry-run" else [mode]), 1)
 
 
+    def test_dry_run_changes_its_streams_on_windows_only(self):
+        """--dry-run prints the data folder's path: into a pipe in the Windows code page a Cyrillic folder ended it
+        with an encoding error."""
+        from forza_launcher import game
+        for platform, calls in (("win32", 1), ("linux", 0)):
+            with self.subTest(platform=platform), redirect_stdout(io.StringIO()) as out, \
+                    mock.patch.object(sys, "platform", platform), mock.patch.object(cli, "utf8_stdio") as utf8, \
+                    mock.patch.object(game, "find_game", return_value=(None, ["\u0418\u0433\u0440\u044b"])):
+                self.assertEqual(cli.dry_run(), 1)
+            self.assertEqual(utf8.call_count, calls)
+            self.assertTrue(out.getvalue().strip())
+
     def test_extract_refuses_such_a_data_folder_and_extracts_nothing(self):
         from forza_launcher import installer
         root = Path(self.tmp.name) / NANDU
