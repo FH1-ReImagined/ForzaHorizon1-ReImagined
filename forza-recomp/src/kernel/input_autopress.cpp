@@ -28,6 +28,7 @@
 // the /club commands in scripted tests); "CVAR:<name>=<value>" sets a setting at once (a test
 // switching readback_resolve_wait_range in one session, #665).
 
+#include "autopress_line.h"
 #include "input_caps.h"
 #include "live.h"
 
@@ -189,10 +190,7 @@ void ReadFifo(std::string path, std::vector<Press>* schedule,
   std::string line;
   char c;
   while (read_char(c)) {
-    if (c != '\n') {
-      line += c;
-      continue;
-    }
+    if (!forza::AutopressFeed(line, c)) continue;  // LF or CRLF ends a command
     double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     if (line == "PROF:START" || line == "PROF:STOP") {  // debug/cpu_profile.cpp
       if (line == "PROF:START") {
