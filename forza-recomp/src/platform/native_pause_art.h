@@ -46,6 +46,8 @@ inline constexpr Entry kArt[] = {
     {"message_center", {R"(UI4\Native_Menu\message_center.tga)", 224.f/148, false, 16.f/256,54.f/256,224.f/256,148.f/256}},
     {"photo_mode", {R"(UI4\Common\BUTTON_ICON_PHOTO.tga)", 140.f / 93, false,
                     12.f / 164, 34.f / 164, 140.f / 164, 93.f / 164}},
+    // The drone is a flying camera: FH1's DVR camera glyph, whole.
+    {"drone_mode", {R"(UI4\HUD\DVR_BUTTON_CAMERA.tga)", 1, false}},
     {"festival_progress", {R"(Horizon\Loading\BGLoadingImages\Image1.tga)", 16.f / 9, true}},
     {"driver_stats", {R"(Horizon\Loading\BGLoadingImages\Image2.tga)", 16.f / 9, true}},
     {"native_multiplayer", {R"(Horizon\Loading\BGLoadingImages\Image4.tga)", 16.f / 9, true}},

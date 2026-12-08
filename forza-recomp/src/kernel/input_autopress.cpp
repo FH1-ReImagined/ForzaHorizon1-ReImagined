@@ -34,6 +34,7 @@
 #include "../platform/benchmark.h"
 #include "../platform/auto_pause.h"
 #include "../platform/drone_camera.h"
+#include "../platform/driving_gate.h"
 
 #include "../platform/telemetry.h"
 #include "../platform/wheel_bridge.h"
@@ -468,9 +469,18 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
       state.buttons |= shift;
     }
   }
-  if (user == 0)
+  if (user == 0) {
+    // The drone reads the physical pad before anything below hides it.
     forza::drone::ObservePad({state.buttons, state.sticks[0], state.sticks[1], state.sticks[2],
                               state.sticks[3], state.triggers[0], state.triggers[1]});
+    if (forza::drone::Active() && forza::telemetry::InGameplay()) {
+      // Flying the drone parks the car. Start still opens the pause menu, which
+      // then owns the pad again.
+      state.sticks[0] = state.sticks[1] = state.sticks[2] = state.sticks[3] = 0;
+      state.triggers[0] = state.triggers[1] = 0;
+      state.buttons &= rex::input::X_INPUT_GAMEPAD_START;
+    }
+  }
   if (user == 0 && forza::benchmark::WantsPad()) connected = true;
   const bool auto_pause = user == 0 && forza::auto_pause::Poll(
       base, state.buttons, PadPerUser() ? 1u : 15u);

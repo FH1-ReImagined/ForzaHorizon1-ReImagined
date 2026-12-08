@@ -15,6 +15,7 @@
 #include "../platform/native_pause_art.h"
 #include "../platform/native_pause_expansions.h"
 #include "../platform/native_pause_pages.h"
+#include "../platform/drone_camera.h"
 #include "../platform/native_friends.h"
 #include "../platform/native_car_packs.h"
 #include "../platform/native_live_competition.h"
@@ -229,6 +230,7 @@ menu::PauseCapabilities Capabilities(Native& ui) {
           session&&session->members.size()>5,state.end_free_roam,
           ActionAvailable(ui.base,2)&&offline_cars::Available(ui.base,state.screen)};
   caps.live_competition = caps.world_map;
+  caps.drone_active = forza::drone::Active();
   caps.car_packs = !state.car_packs.packs.empty();
   caps.can_disconnect = LiveCanDisconnect();
   caps.in_session = session.has_value();
@@ -456,6 +458,7 @@ std::string Description(std::string_view id, bool enabled) {
   if (id == "settings") return "Audio, graphics, controls and difficulty";
   if (id == "photo_mode") return forza::online_photo::Active() ?
       "Single frame\nSession stays live" : "Frame your shot";
+  if (id == "drone_mode") return "Fly the camera free\nRS swaps Photo Mode and Drone Mode";
   if (id == "car_tuning") return "Adjust your current car setup";
   if (id == "difficulty") return "Driving assists and difficulty";
   if (id == "graphics") return "Display and graphics settings";
@@ -1740,6 +1743,18 @@ void Activate(Native& ui, const std::string& id) {
       state.controller.page_id().value_or("home"),
       state.controller.focused_tile_id().value_or(""),state.social_help,state.social_return,
       state.social_session,state.help_from_session};
+  if (*action == menu::PauseAction::DroneMode) {
+    // Like Graphics: the child is created while the parent is still up, so no
+    // Page(..., false) runs first. Photo Mode is the drone's UI and camera.
+    if (!caps.photo_mode) return;
+    forza::drone::RequestPhotoStart();
+    if (!fh1_pause_actions::Dispatch(ui.ctx, ui.base, screen, 11)) {
+      forza::drone::ClearPhotoStart();
+      return_bookmark.reset();
+      Page(ui.ctx, ui.base, screen, true);
+    }
+    return;
+  }
   if (*action == menu::PauseAction::Graphics) {
     // The native graphics adapter hides its parent only after creating the
     // child. Failed allocation must leave this page interactive.

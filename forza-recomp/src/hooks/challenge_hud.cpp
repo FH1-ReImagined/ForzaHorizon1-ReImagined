@@ -2,6 +2,7 @@
 // native bindings and SHOW/HIDE animations. Never register an ImGui dialog.
 // tu_address_map: TU4 addresses
 #include "../platform/challenge_hud.h"
+#include "../platform/drone_hud.h"
 #include "../platform/achievement_toast.h"
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
@@ -298,6 +299,8 @@ void ChallengeHudClear() { mailbox.Clear(); }
 
 extern "C" REX_FUNC(HudUpdate) {
   const auto control = ctx.r3.u32;
+  // Drone Mode hides or restores the driving HUD here, on the UI thread.
+  forza::drone_hud::ApplyOnUiThread(ctx, base);
   // Expiration belongs to the mailbox's monotonic deadline, not UI frame rate.
   if (owner == control) Timer(base, control, 60);
   OriginalUpdate(ctx, base);

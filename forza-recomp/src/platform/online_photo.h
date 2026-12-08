@@ -66,5 +66,9 @@ bool Active();
 // Photo mode's camera screen, every frame, with its state (+0x748: 0 in the camera, 3 from the
 // shutter while the photo is shown). Guest UI thread.
 void OnCameraScreen(uint32_t state);
+// Photo mode asked the renderer for a frame (its camera or shutter) in the last 500 ms, so it
+// is up now. Its accumulation hook marks it; any thread. Drone Mode starts here.
+void MarkPhotoMode();
+bool PhotoActive();
 
 }  // namespace forza::online_photo
