@@ -153,6 +153,7 @@ set(FORZA_SOURCES
     src/hooks/map_entity_time.cpp
     src/hooks/cockpit_gauges.cpp
     src/hooks/creator_replay_car.cpp
+    src/hooks/drone_hud.cpp
     src/hooks/garage_camera.cpp
     src/hooks/garage_capacity.cpp
     src/hooks/ultrawide_projection.cpp
