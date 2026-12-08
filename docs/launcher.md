@@ -253,6 +253,19 @@ Data lives in the game's user folder (`~/.local/share/forza`; on Windows `%LOCAL
 The launcher's own config is `~/.config/forza-reimagined/launcher.json`
 (`%APPDATA%\ForzaReImagined\launcher.json`).
 
+**Two launchers on one `launcher.json`** (#1062). A window reads `launcher.json` when it opens and writes it at
+every change and when it closes. When another launcher wrote the file in the meantime (`--prepare`, which names
+the kept Title Update 4, a carry-over, or a second window), the window writes only what it changed itself since it
+last read or wrote the file onto that newer file (`config.Config.save`, a three-way merge key by key; a list is one
+value), and takes the rest of it, so its old copy never undoes those settings. What the launcher fixed or filled in
+when it read the file (a migration, the default of a setting the file lacks) is not its change. When both changed
+the same setting, the later save wins. A window that changed nothing does not write over such a file at all. A file
+that is missing or not valid JSON at that moment is written whole, as is the file of a launcher alone (the write
+itself is atomic as before). On Windows, a read or the rename that fails because the other launcher has the file
+open at that instant is tried again for up to 0.2 s; a file that stays unreadable is written whole, as before.
+There is no lock: two saves within the same few milliseconds can still lose one of them. The pages that show a
+setting are not redrawn when the window takes a newer value.
+
 **Windows: a data folder whose path has letters outside ASCII** (#1040). The build's code generator (`rexglue.exe`)
 and the game (`forza.exe`) keep paths in the process's ANSI code page. In a folder whose path has a character outside
 plain ASCII (an accented letter, another alphabet, or a sign such as ’ – €) they failed on a PC whose system code
@@ -471,7 +484,9 @@ What it does, in order (`launcher/forza_launcher/prepare.py`):
 9. Windows: with no Visual Studio, no `P/xwin` and no `--accept-microsoft-license`, stops before the 900 MB
    LLVM download; refuses a P whose path leaves too little room under the 260-character limit.
 10. Keeps Title Update 4 (`<name>.part`, then renamed) and writes `P/config/launcher.json` (`tu_package` the
-    kept copy, `game_root` empty).
+    kept copy, `game_root` empty). A launcher window open on P meanwhile keeps both when it saves or closes
+    (see "Two launchers on one `launcher.json`"). When `game_root` was already empty when `--prepare` read
+    `launcher.json`, a game folder chosen in such a window while it ran is kept (it is the later change).
 11. Extracts the copy into `P/game.new` (through `game.new.part`), or brings an extracted folder into it (hard
     links where the disk allows, through `game.new.carrying`), then puts it in place of `P/game` by renames
     (the old one goes to `game.old`, then is removed), so `P/game` is never half deleted. `P/game` is kept as it
@@ -1586,7 +1601,19 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   is no warning either; it is never the advice, as it was not tested on Intel graphics (the Intel preset marks it
   untested). On Linux, which has no Direct3D 12, the warning asks to update Mesa. No
   warning when the version is unknown, and never from the Vulkan version on AMD (Vega iGPUs report 1.3.2xx on
-  current drivers, #268). Tests: `launcher/test_intel_vulkan.py`.
+  current drivers, #268).
+  **Legacy driver branch (#1065):** on Windows, Intel HD/UHD 5xx-6xx graphics (6th to 10th generation) only get
+  Intel's legacy driver, which reports Vulkan 1.3.215 and crashes in `igvk64.dll` about 3 seconds after Play, while
+  the first pipelines are created (#1064, #903, #481, #375); the newest legacy release still crashes, so a driver
+  update is not the way out. The launcher recognises the branch from the Vulkan `driverVersion` of the game's
+  Intel integrated GPU, not from a device-ID list: Intel packs it as `(major << 14) | minor` (0x194857 =
+  101.2135), and the legacy branch is 101.2114 to 101.2999, the releases that exist only on it. Older versions
+  (30.0.100.9xxx, 30.0.101.1xxx, 31.0.101.2111) were one shared driver for 6th generation up to Xe, so they are
+  not treated as legacy; Xe and Arc moved to 101.3xxx after Intel split the drivers in 2022
+  (`gpu.legacy_intel_driver`, `gpu.intel_vulkan_problem`). It is handled like the Vulkan 1.2 case (a new launcher.json starts on Direct3D 12, an existing Vulkan choice is kept with the warning and "Use
+  Direct3D 12"), with its own text that says the Intel Vulkan driver for this GPU crashes when the game starts and
+  to use Direct3D 12; it never advises a driver update. Windows only (Linux Mesa is untouched); an unknown driver
+  version changes nothing. Tests: `launcher/test_intel_vulkan.py`.
 
 | Card | Preset | Marked as a known problem |
 |---|---|---|
