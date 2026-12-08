@@ -1,7 +1,8 @@
 """tools/run_regpu_wine.sh run, against a stub Wine (no Proton, no game): Unix paths reach the
-game as Wine Z: paths in both flag forms and in the test variables, and a relative
-REGPU_WINE_DIR, REGPU_WINE_LOG_DIR or FORZA_DIST still works after the script changes into the
-game folder. Run: python tools/test_run_regpu_wine.py"""
+game as Wine Z: paths in both flag forms and in the test variables; relative values of path flags
+and variables are read from the folder the script was started in; Windows paths and other flags
+pass unchanged; and a relative REGPU_WINE_DIR, REGPU_WINE_LOG_DIR or FORZA_DIST still works after
+the script changes into the game folder. Run: python tools/test_run_regpu_wine.py"""
 import os
 import pathlib
 import shutil
@@ -71,6 +72,25 @@ class RunRegpuWine(unittest.TestCase):
         i = args.index("--user_data_root")
         self.assertEqual(args[i + 1], "Z:\\sample profile\\data")
         self.assertIn("--vsync=false", args)
+
+    def test_relative_path_flags_are_read_from_the_start_folder(self):
+        start = self.tmp / "start"
+        start.mkdir()
+        seen = self.run_script(["--user_data_root", "my profile", "--game_data_root=rel/game",
+                                "--log_level", "info", "--gpu_plugin=regpu"], cwd=start)
+        args = seen["arg"]
+        self.assertEqual(args[args.index("--user_data_root") + 1], win(start / "my profile"))
+        self.assertIn("--game_data_root=" + win(start / "rel/game"), args)
+        self.assertEqual(args[args.index("--log_level") + 1], "info")
+        self.assertEqual(args.count("--gpu_plugin=regpu"), 2)
+
+    def test_windows_paths_pass_unchanged(self):
+        seen = self.run_script(["--user_data_root=C:\\profile", "--log_file", "Z:\\x\\forza.log"],
+                               FORZA_AUTOPRESS_FIFO="Z:\\run\\in.txt")
+        args = seen["arg"]
+        self.assertIn("--user_data_root=C:\\profile", args)
+        self.assertEqual(args[args.index("--log_file") + 1], "Z:\\x\\forza.log")
+        self.assertEqual(seen["FORZA_AUTOPRESS_FIFO"], "Z:\\run\\in.txt")
 
     def test_relative_wine_dir_and_logs(self):
         seen = self.run_script([], cwd=self.tmp, REGPU_WINE_DIR="wine dir",
