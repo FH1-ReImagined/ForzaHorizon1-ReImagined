@@ -82,6 +82,7 @@ REXCVAR_DECLARE(bool, forza_minimap_camera);
 #include "../platform/creator_replay.h"
 #include "../platform/creator_replay_camera.h"
 #include "../platform/drone_camera.h"
+#include "../platform/drone_hud.h"
 #include "../platform/driving_gate.h"
 #include "../platform/online_photo.h"
 #ifndef _WIN32
@@ -350,7 +351,7 @@ unsigned ReplayTestKeys() {
 }
 
 // Both director readers run on the main loop. Advance only on presentation.
-bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]) {
+bool PromoView(PPCContext& ctx, uint8_t* base, uint32_t director, bool advance, float (&view)[16]) {
   using Clock = std::chrono::steady_clock;
   static thread_local uint32_t owner = 0;
   static thread_local bool active = false, was_down = false;
@@ -510,6 +511,7 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
       forza::drone::SetTelemetry({eye[1] - start_eye[1],
                                   forza::replay::Distance(eye, start_eye), speed});
     }
+    forza::drone_hud::Request(active && !replay.active);
     forza::drone::SetActive(active && !replay.active);
     // Free-roam drone: hide the driving HUD while flying (an opt-in pass deletion, so the
     // game's pass marks run from launch). Photo Mode keeps its own UI.
@@ -536,13 +538,13 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
 // aspect) into the director for the length of one guest call.
 class PosedView {
  public:
-  PosedView(uint8_t* base, uint32_t director, const char* hook) {
+  PosedView(PPCContext& ctx, uint8_t* base, uint32_t director, const char* hook) {
     const bool xr = forza::xr::CockpitActive();
     const bool view_hook = std::strcmp(hook, "view") == 0;
     const bool trace = view_hook && forza::xr::Tracing();
     if (forza::replay::CameraEnabled() && !xr && !REXCVAR_GET(vr_head_pose_test)) {
       float view[16];
-      if (PromoView(base, director, view_hook, view)) {
+      if (PromoView(ctx, base, director, view_hook, view)) {
         matrix_ = forza::GuestPtr(base, director + kViewMatrix);
         std::memcpy(original_, matrix_, sizeof(original_));
         for (int i = 0; i < 16; ++i) PutFloat(posed_ + 4 * i, view[i]);
@@ -743,7 +745,7 @@ extern "C" REX_FUNC(sub_8284EF98) {
 extern "C" REX_FUNC(__imp__sub_825A9D20);
 extern "C" REX_FUNC(sub_825A9D20) {
   const uint32_t view = ctx.r3.u32;
-  PosedView posed(base, Valid(view) ? Load32(base, view + 8) : 0, "view");
+  PosedView posed(ctx, base, Valid(view) ? Load32(base, view + 8) : 0, "view");
   // Capture the exact submitted gameplay view, including native look-around
   // and blends, on its owning thread. Never read that matrix from render.
   if (REXCVAR_GET(forza_minimap_camera) && !REXCVAR_GET(vr_head_pose_test) &&
@@ -764,7 +766,7 @@ extern "C" REX_FUNC(sub_825A9D20) {
 extern "C" REX_FUNC(__imp__sub_829A4860);
 extern "C" REX_FUNC(sub_829A4860) {
   const bool posing = forza::replay::CameraEnabled() || REXCVAR_GET(vr_head_pose_test) || forza::xr::CockpitActive();
-  PosedView posed(base, posing ? FirstViewDirector(base) : 0, "frustum");
+  PosedView posed(ctx, base, posing ? FirstViewDirector(base) : 0, "frustum");
   __imp__sub_829A4860(ctx, base);
 }
 
