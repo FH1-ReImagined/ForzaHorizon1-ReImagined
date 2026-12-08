@@ -18,10 +18,12 @@
 # no shader model 5.1.)
 #
 # run passes the game data and a user data root of your choice through forza flags, as on Windows
-# (--game_data_root, --update_data_root, --user_data_root, ...); Unix paths in those flags are turned
-# into Wine's Z: paths. ReGPU's log (regpu.log) goes to $REGPU_WINE_LOG_DIR. The game's own scripted
-# input (FORZA_AUTOPRESS_FIFO, a plain file the game tails on Windows) and RECOMP_PERF work as on Linux;
-# Unix paths in those variables are converted too.
+# (--game_data_root, --update_data_root, --user_data_root, ...); absolute Unix paths in those flags,
+# as --flag=/path or --flag /path, are turned into Wine's Z: paths (a relative flag value is read
+# from the game folder, as when forza.exe is started there on Windows). ReGPU's log (regpu.log) goes
+# to $REGPU_WINE_LOG_DIR. The game's own scripted input (FORZA_AUTOPRESS_FIFO, a plain file the game
+# tails on Windows; LF or CRLF lines) and RECOMP_PERF work as on Linux; paths in those variables are
+# converted too, relative ones from the folder the script was started in.
 #
 # Environment:
 #   REGPU_WINE_DIR      prefix, Proton copy and Wine's XDG dirs (default ~/.cache/forza-regpu-wine)
@@ -29,10 +31,14 @@
 #   FORZA_DIST          the Windows build (default forza-recomp/out/dist/windows)
 set -euo pipefail
 
+# A relative path made absolute from the folder the script was started in: run changes into the
+# game folder before starting Wine.
+abspath() { if [[ "$1" == /* ]]; then echo "$1"; else echo "$PWD/$1"; fi; }
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-DIR="${REGPU_WINE_DIR:-$HOME/.cache/forza-regpu-wine}"
-DIST="${FORZA_DIST:-$ROOT/forza-recomp/out/dist/windows}"
-LOGS="${REGPU_WINE_LOG_DIR:-$DIR/logs}"
+DIR="$(abspath "${REGPU_WINE_DIR:-$HOME/.cache/forza-regpu-wine}")"
+DIST="$(abspath "${FORZA_DIST:-$ROOT/forza-recomp/out/dist/windows}")"
+LOGS="$(abspath "${REGPU_WINE_LOG_DIR:-$DIR/logs}")"
 P="$DIR/proton/files"
 
 # The Windows SDK 10.0.26100 cab that holds Redist\D3D\x64\d3dcompiler_47.dll (10.0.26100.7705).
@@ -94,11 +100,13 @@ run() {
     export REGPU_LOG_DIR; REGPU_LOG_DIR="$(winpath "$LOGS")"
     local v
     for v in FORZA_AUTOPRESS_FIFO FORZA_SCREENSHOT_TRIGGER FORZA_FRAMEDUMP_DIR RECOMP_PERF_CSV; do
-        [ -n "${!v:-}" ] && export "$v=$(winpath "${!v}")"
+        [ -n "${!v:-}" ] && export "$v=$(winpath "$(abspath "${!v}")")"
     done
+    # --flag=/path and a separate /path argument (--flag /path) both become Z: paths.
     local args=() a
     for a in "$@"; do
-        if [[ "$a" == --*=/* ]]; then a="${a%%=*}=$(winpath "${a#*=}")"; fi
+        if [[ "$a" == --*=/* ]]; then a="${a%%=*}=$(winpath "${a#*=}")"
+        elif [[ "$a" == /* ]]; then a="$(winpath "$a")"; fi
         args+=("$a")
     done
     cd "$DIST"
