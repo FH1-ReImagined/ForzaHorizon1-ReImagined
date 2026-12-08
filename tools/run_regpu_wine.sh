@@ -18,12 +18,13 @@
 # no shader model 5.1.)
 #
 # run passes the game data and a user data root of your choice through forza flags, as on Windows
-# (--game_data_root, --update_data_root, --user_data_root, ...); absolute Unix paths in those flags,
-# as --flag=/path or --flag /path, are turned into Wine's Z: paths (a relative flag value is read
-# from the game folder, as when forza.exe is started there on Windows). ReGPU's log (regpu.log) goes
-# to $REGPU_WINE_LOG_DIR. The game's own scripted input (FORZA_AUTOPRESS_FIFO, a plain file the game
-# tails on Windows; LF or CRLF lines) and RECOMP_PERF work as on Linux; paths in those variables are
-# converted too, relative ones from the folder the script was started in.
+# (--game_data_root, --update_data_root, --user_data_root, ...). Unix paths in those flags, as
+# --flag=/path or --flag /path, are turned into Wine's Z: paths. A relative value of a flag whose
+# name ends in _root, _dir, _path, _file or _csv is read from the folder the script was started in,
+# like the variables below, not from the game folder; Windows paths (C:\..., Z:\...) pass unchanged.
+# ReGPU's log (regpu.log) goes to $REGPU_WINE_LOG_DIR. The game's own scripted input
+# (FORZA_AUTOPRESS_FIFO, a plain file the game tails on Windows; ASCII, LF or CRLF lines) and
+# RECOMP_PERF work as on Linux; paths in those variables are converted the same way.
 #
 # Environment:
 #   REGPU_WINE_DIR      prefix, Proton copy and Wine's XDG dirs (default ~/.cache/forza-regpu-wine)
@@ -32,8 +33,10 @@
 set -euo pipefail
 
 # A relative path made absolute from the folder the script was started in: run changes into the
-# game folder before starting Wine.
-abspath() { if [[ "$1" == /* ]]; then echo "$1"; else echo "$PWD/$1"; fi; }
+# game folder before starting Wine. Absolute and Windows paths (C:\..., \\server\...) pass unchanged.
+abspath() {
+    if [[ "$1" == /* || "$1" == [A-Za-z]:* || "$1" == \\* ]]; then echo "$1"; else echo "$PWD/$1"; fi
+}
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIR="$(abspath "${REGPU_WINE_DIR:-$HOME/.cache/forza-regpu-wine}")"
@@ -62,6 +65,9 @@ wine_env() {
 
 # /a/b -> Z:\a\b; anything else unchanged.
 winpath() { if [[ "$1" == /* ]]; then local p="${1//\//\\}"; echo "Z:$p"; else echo "$1"; fi; }
+
+# A forza flag that takes a folder or a file (--user_data_root, --log_file, --perf_log_csv, ...).
+is_path_flag() { [[ "$1" =~ ^--[a-z0-9_]+_(root|dir|path|file|csv)$ ]]; }
 
 setup() {
     local proton="${1:?usage: $0 setup PROTON_DIR}"
@@ -102,11 +108,16 @@ run() {
     for v in FORZA_AUTOPRESS_FIFO FORZA_SCREENSHOT_TRIGGER FORZA_FRAMEDUMP_DIR RECOMP_PERF_CSV; do
         [ -n "${!v:-}" ] && export "$v=$(winpath "$(abspath "${!v}")")"
     done
-    # --flag=/path and a separate /path argument (--flag /path) both become Z: paths.
-    local args=() a
+    # --flag=/path and a separate /path argument (--flag /path) both become Z: paths; a relative
+    # value of a path flag, in either form, is made absolute first.
+    local args=() a prev=
     for a in "$@"; do
-        if [[ "$a" == --*=/* ]]; then a="${a%%=*}=$(winpath "${a#*=}")"
+        local orig="$a" name="${a%%=*}" val="${a#*=}"
+        if [[ "$a" == --*=?* ]] && is_path_flag "$name"; then a="$name=$(winpath "$(abspath "$val")")"
+        elif [[ "$a" == --*=/* ]]; then a="$name=$(winpath "$val")"
+        elif [[ -n "$a" && "$a" != -* ]] && is_path_flag "$prev"; then a="$(winpath "$(abspath "$a")")"
         elif [[ "$a" == /* ]]; then a="$(winpath "$a")"; fi
+        prev="$orig"
         args+=("$a")
     done
     cd "$DIST"
