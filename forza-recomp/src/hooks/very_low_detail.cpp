@@ -47,8 +47,8 @@
 // swizzle of its first use baked in (its texture cache is keyed by address, format and size), so
 // the white texture would keep one swizzle for all its uses: there shadow detail "very_low" is
 // not applied (logged).
-// Reflection detail "very_low" replaces what the EnvMapFrequencyScale getter returns
-// (world_detail::kVeryLowReflectionScale).
+// Reflection detail "very_low" caps what the EnvMapFrequencyScale getter returns at
+// world_detail::kVeryLowReflectionScale (a lower value of the game's is kept).
 // Disc build: getters sub_82407A08 and sub_823F4010; shadow update sub_823ECFB0, shadow pass
 // sub_823FA1C8, cascades sub_82403C38, mask binding sub_82442060, device getter sub_82436588
 // (the global it reads: disc 0x832DF03C, TU4 0x833CAAFC). The offsets are the same in both.
@@ -269,13 +269,15 @@ extern "C" REX_FUNC(ShadowCascades) {
 extern "C" REX_FUNC(EnvMapFrequencyScale) {
   OriginalEnvMapFrequencyScale(ctx, base);
   ReadOptions();
-  const float scale = reflection_scale;
-  if (!(scale >= 0.0f)) return;
+  if (!(reflection_scale >= 0.0f)) return;
+  // Never raise the rate: a scenario that already lowers it below Very low keeps its own value.
+  const float game = float(ctx.f1.f64);
+  const float scale = game < reflection_scale ? game : reflection_scale;
   if (!scale_logged.exchange(true)) {
     REXLOG_INFO(
         "world_reflection_detail very_low (below the console's picture): EnvMapFrequencyScale {} "
         "(the game's {}), the car reflection cube updates {} of its 6 faces a frame",
-        scale, float(ctx.f1.f64), wd::CubeFacesPerFrame(scale));
+        scale, game, wd::CubeFacesPerFrame(scale));
   }
   ctx.f1.f64 = double(scale);
 }
