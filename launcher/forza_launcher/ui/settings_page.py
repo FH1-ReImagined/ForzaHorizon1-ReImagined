@@ -961,6 +961,9 @@ class SettingsPage(QWidget):
         for w in specs.warnings(self.cfg.pc_specs(), warning_settings):
             if w.key and w.key not in vendor_keys:
                 found.setdefault(w.key, []).append(w.text)
+        shadows = regpu.shadow_detail_warning(warning_settings)
+        if shadows:
+            found.setdefault("world_shadow_detail", []).append(shadows)
         saver = power.setting_warning(self.cfg.settings.get("battery_saver", power.OFF))
         if saver:
             found.setdefault("battery_saver", []).append(saver)

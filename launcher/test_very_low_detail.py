@@ -8,10 +8,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from forza_launcher import config, crash_report, gpu, online_features, schema, specs  # noqa: E402
+from forza_launcher import config, crash_report, gpu, online_features, regpu, schema, specs  # noqa: E402
 from forza_launcher.config import Config  # noqa: E402
 from forza_launcher.specs import Specs  # noqa: E402
 
@@ -109,7 +111,7 @@ class VeryLowDetailTests(unittest.TestCase):
                     c.apply_intel_vulkan_default()
                     self.assertNotVeryLow(c.settings)
 
-    def test_presets_recommendations_and_reset_never_choose_it(self):
+    def test_presets_and_recommendations_never_choose_it(self):
         for vendor in VENDORS:
             for problem in (False, True):
                 self.assertNotVeryLow(gpu.preset_settings(vendor, problem), f"preset {vendor}")
@@ -123,17 +125,31 @@ class VeryLowDetailTests(unittest.TestCase):
                     console = {**schema.defaults(), **config.FIRST_RUN}
                     self.assertNotVeryLow(specs.recommended(machine, console, vendor))
                     self.assertNotVeryLow(specs.world_detail_offer(machine, console, vendor))
-                    # Reset all settings (ui/window.py reset_settings): the defaults, the card's preset and the
-                    # recommendation for this PC.
+
+    def test_reset_never_chooses_it(self):
+        # Settings > Reset (ui/window.py MainWindow.reset_settings) itself, with its question answered Yes.
+        try:
+            from PySide6.QtWidgets import QMessageBox
+        except ImportError:
+            self.skipTest("PySide6 is not installed")
+        from forza_launcher.ui import window
+        for machine in MACHINES:
+            for vendor in VENDORS:
+                with self.subTest(gpu=machine.gpu_name, vendor=vendor):
                     c = self.cfg({"gpu": {"vendor": vendor, "checked": True},
                                   "specs": {"checked": True, "fingerprint": "x", "values": machine.__dict__},
                                   "settings": {"world_shadow_detail": "very_low", "world_reflection_detail": "very_low"}})
-                    c.d["settings"] = {**schema.defaults(), **config.FIRST_RUN}
-                    c.apply_preset(c.gpu_vendor())
-                    c.apply_intel_vulkan_default()
-                    c.settings.update(specs.recommended(c.pc_specs(), c.settings, c.gpu_vendor()))
-                    online_features.keep_off_after_reset(c)
+                    page = mock.Mock()
+                    with mock.patch.object(window.QMessageBox, "question", return_value=QMessageBox.Yes):
+                        window.MainWindow.reset_settings(SimpleNamespace(cfg=c, settings=page))
+                    page.flush.assert_called_once()
                     self.assertNotVeryLow(c.settings, "after Reset")
+
+    def test_regpu_warns_that_shadow_detail_very_low_is_not_used(self):
+        self.assertEqual(regpu.shadow_detail_warning({"gpu_backend": "regpu", "world_shadow_detail": "console"}), "")
+        self.assertEqual(regpu.shadow_detail_warning({"gpu_backend": "d3d12", "world_shadow_detail": "very_low"}), "")
+        self.assertIn("not used with ReGPU",
+                      regpu.shadow_detail_warning({"gpu_backend": "regpu", "world_shadow_detail": "very_low"}))
 
     def test_the_players_choice_stays_through_the_recommendations(self):
         for machine in MACHINES:

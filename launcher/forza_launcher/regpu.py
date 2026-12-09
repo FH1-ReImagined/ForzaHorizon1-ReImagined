@@ -27,6 +27,13 @@ def backend_from_toml(flat: dict):
     return None
 
 
+def shadow_detail_warning(settings: dict) -> str:
+    """The Shadow detail row's warning: the game does not apply Very low with ReGPU (#1046, very_low_detail.cpp)."""
+    if selected(settings) and settings.get("world_shadow_detail") == "very_low":
+        return "Very low is not used with ReGPU (experimental): the game draws the console's shadows."
+    return ""
+
+
 def available(game_dir: Path) -> bool:
     return (Path(game_dir) / PLUGIN).is_file()
 

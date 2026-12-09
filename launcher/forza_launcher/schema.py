@@ -265,8 +265,9 @@ add("world_shadow_detail", "Shadow detail", "Display", "choice", "console",
     "hundred more shadow draws a frame; see docs/graphics-detail.md for the measured cost. "
     "Very low is below the console's picture, only for weak integrated graphics that cannot hold "
     "30 FPS at Console: no sun shadows outside the cockpit view by day, and from dusk to dawn only the "
-    "cars cast shadows (the headlights still light the road). On a 10th-generation Intel UHD it took the benchmark "
-    "from 9 to 16 FPS. Nothing sets it for you; not used with ReGPU (experimental).",
+    "cars cast shadows (the headlights still light the road). On a 10th-generation Intel UHD it made the "
+    "built-in benchmark 71% faster (9 to 16 FPS with a 540p scene, Direct3D 12 and anti-aliasing off). "
+    "Nothing sets it for you; not used with ReGPU (experimental).",
     "World detail",
     choices=[("very_low", "Very low (below console)"), ("console", "Console"), ("high", "High"),
              ("ultra", "Ultra")], restart=True)

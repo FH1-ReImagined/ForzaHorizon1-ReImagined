@@ -1659,7 +1659,7 @@ Steam Deck, whose preset sets Shadow detail back to Console as for every value i
 say that the picture is below the console's, what is lost and who they are for. Both apply from the next start.
 They are game options (forza.toml), so they work the same with Vulkan and Direct3D 12; with ReGPU (experimental)
 the game ignores Shadow detail Very low and logs it (ReGPU bakes a texture's swizzle in at its first use, which
-the option needs per binding; `src/hooks/very_low_detail.cpp`). An older game build reads
+the option needs per binding; `src/hooks/very_low_detail.cpp`), and the setting shows a warning that says so. An older game build reads
 `world_shadow_detail = "very_low"` as Console and logs `world_reflection_detail` as an unknown cvar, so it simply
 draws the console's picture. The measurements and the cause of each change are in
 [perf.md](perf.md#very-low-shadow-and-reflection-detail-for-weak-integrated-graphics-1046-2026-12-08) and
