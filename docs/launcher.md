@@ -1714,6 +1714,12 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   `.exe`, the Windows files list `ForzaHorizon1-ReImagined-windows-files-<version>.json`, the portable
   `ForzaHorizon1-ReImagined-<version>-Windows-x64.zip` (below), the Linux `.tar.gz`, the `.flatpak` and
   `SHA256SUMS`.
+  Only a `vX.Y.Z` tag makes a normal release. Any other `v*` tag makes a pre-release, which GitHub never
+  shows as "latest", so installed launchers (they read only the latest release), the website's download links
+  and the README's badge never see it (`launcher/packaging/release_kind.py`). A test tag `vX.Y.Z-test.N` builds
+  every release file the same way, for trying them before a release (for example with RecompLauncher, #1012):
+  a pre-release whose notes say it is a test, with no Discord post (`discord-release.yml` skips it). Delete the
+  test release and its tag when the test is over.
   The portable zip (`launcher/packaging/make_zip.py`, step "Portable zip" of `launcher-windows`, right after
   the Installer step) is the folder Setup installs, the same bytes (the signed launcher on a signed run, and
   `windows-build-manifest.json`), inside one top folder `ForzaHorizon1-ReImagined/`, plus
