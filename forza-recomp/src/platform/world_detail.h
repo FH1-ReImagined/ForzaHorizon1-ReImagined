@@ -22,6 +22,24 @@ inline Level ParseLevel(std::string_view value) {
   return Level::kConsole;
 }
 
+// world_shadow_detail "very_low" (src/hooks/very_low_detail.cpp, #1046), below the console's
+// picture: no sun shadows outside the cockpit view. It keeps the console's caster distance
+// (ParseLevel gives kConsole), which the cockpit view and the night still use.
+inline bool SunShadowsCockpitOnly(std::string_view value) { return value == "very_low"; }
+
+// world_reflection_detail "very_low": the game's EnvMapFrequencyScale for it, or a negative
+// value for the game's own (console). The car reflection cube then updates
+// CubeFacesPerFrame(scale) of its six faces a frame, as the game computes it.
+constexpr float kVeryLowReflectionScale = 0.25f;
+inline float ReflectionScale(std::string_view value) {
+  return value == "very_low" ? kVeryLowReflectionScale : -1.0f;
+}
+inline int CubeFacesPerFrame(float scale) {
+  if (!(scale > 0.0f)) return 0;
+  const int faces = int(scale * 6.0f);
+  return faces < 1 ? 1 : faces > 6 ? 6 : faces;
+}
+
 // The shadow pass draws an object only within distance * sqrt(size / k) of the camera
 // (the size test sub_8246FE78, with the track's "depth" screen-area distance): small and far
 // objects (trees up the hill, posts, rocks) cast no shadow. Console 60 m; the levels scale it.

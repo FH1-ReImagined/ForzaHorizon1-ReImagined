@@ -1,5 +1,7 @@
-// forza - test switches for two of the game's own render settings (#1046, test only; docs/perf.md
-// "Render setting test switches").
+// forza - "Very low" shadow and reflection detail, below the console's picture, for PCs with weak
+// integrated graphics (#1046; docs/perf.md "Very low shadow and reflection detail",
+// docs/graphics-detail.md). world_shadow_detail = "very_low" and world_reflection_detail =
+// "very_low", read once at start; any other value leaves the game's settings alone.
 //
 // The game's render settings ("DynamicRenderSettings": the executable's defaults, then the
 // render scenario files in media/renderscenarios.zip, src/hooks/car_detail.cpp) are read
@@ -26,8 +28,8 @@
 // sub_82472280 bind the game's 32x32 white texture instead.
 // The skipped pass is not only the sun: without it the cars' headlights light nothing right (a
 // uniform wash over the scene, whatever constant the mask holds), so the full skip is only
-// usable while the car lights are off. fh1_test_skip_shadow_map_unless_cockpit therefore does,
-// outside the cockpit view:
+// usable while the car lights are off. Shadow detail "very_low" therefore does, outside the
+// cockpit view:
 // - while no car has its lights on (SetHeadLightAmount, cockpit_gauges.cpp): the game's setting
 //   for the shadow update's read only (no shadow maps, depth pre-pass or mask), and on the
 //   frames it skips the pass, fetch constant 13 bound lit: the game's white texture (+4002
@@ -39,8 +41,13 @@
 // - while they are on: the whole shadow pass as the game draws it, without the sun's shadow
 //   casters (the shadow system's +4007, read only by the cascade function sub_82433BE8, cleared
 //   around it): empty shadow maps and a mask the game computes, the headlights included.
-// fh1_test_env_map_frequency_scale replaces what its getter returns. Off (false, a negative
-// scale: the defaults) both leave the game's values. For measuring only: no launcher option.
+// The swizzle goes through the guest's own fetch constant, which the Vulkan and Direct3D 12
+// backends apply at each binding. ReGPU (gpu_plugin "regpu") decodes a texture once, with the
+// swizzle of its first use baked in (its texture cache is keyed by address, format and size), so
+// the white texture would keep one swizzle for all its uses: there shadow detail "very_low" is
+// not applied (logged).
+// Reflection detail "very_low" replaces what the EnvMapFrequencyScale getter returns
+// (world_detail::kVeryLowReflectionScale).
 // Disc build: getters sub_82407A08 and sub_823F4010; shadow update sub_823ECFB0, shadow pass
 // sub_823FA1C8, cascades sub_82403C38, mask binding sub_82442060, device getter sub_82436588
 // (the global it reads: disc 0x832DF03C, TU4 0x833CAAFC). The offsets are the same in both.
@@ -49,6 +56,7 @@
 #include "../platform/cockpit_gauges.h"
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
+#include "../platform/world_detail.h"
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -57,18 +65,13 @@
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 
-REXCVAR_DEFINE_BOOL(fh1_test_skip_shadow_map_unless_cockpit, false, "Display",
-                    "Testing (#1046): no sun shadows outside the cockpit view (car lights off: "
-                    "the game's SkipShadowMapUnlessCockpit with the shadow mask kept lit; car "
-                    "lights on: the shadow pass without the sun's shadow casters)")
-    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_DOUBLE(fh1_test_env_map_frequency_scale, -1.0, "Display",
-                      "Testing (#1046): the game's EnvMapFrequencyScale in every scenario (1: "
-                      "all six faces of the car reflection cube each frame, 0.5: three, 0: no "
-                      "updates); negative: the game's own")
-    .range(-1, 3)
-    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_STRING(world_reflection_detail, "console", "Display",
+                      "How often the car reflections are redrawn: console (the game's: the whole "
+                      "reflection every frame), very_low (below the console's: a sixth of it a "
+                      "frame)");
+REXCVAR_DECLARE(std::string, world_shadow_detail);  // world_detail.cpp
 
 #if FORZA_TU4
 #define SkipShadowMapUnlessCockpit sub_824379B8
@@ -125,10 +128,11 @@ constexpr uint32_t kFetchWord3 = (kShadowMaskSlot + 48) * 24 + 12;
 constexpr uint32_t kSwizzleBits = 0x1FFE;
 constexpr uint32_t kSwizzleLit = (5u << 1) | (5u << 4) | (4u << 7) | (4u << 10);  // 1, 1, 0, 0
 
-// The first override of each kind is logged, so a run's log shows that the switch was on and
-// reached the renderer.
-std::atomic<bool> skip_logged{false};
-std::atomic<bool> casters_logged{false};
+namespace wd = forza::world_detail;
+
+// The first time each option takes effect it is logged, so a player's log shows that it was on
+// and reached the renderer.
+std::atomic<bool> shadows_logged{false};
 std::atomic<bool> scale_logged{false};
 
 // Render thread only. Inside the shadow update; whether it read the setting (it does only when
@@ -153,16 +157,34 @@ void Store32(uint8_t* base, uint32_t address, uint32_t value) {
   p[3] = uint8_t(value);
 }
 
-bool SwitchOn() { return REXCVAR_GET(fh1_test_skip_shadow_map_unless_cockpit); }
+// The options, read once (a change needs a restart, as the launcher says).
+bool sun_shadows_cockpit_only = false;
+float reflection_scale = -1.0f;
+void ReadOptions() {
+  static std::once_flag once;
+  std::call_once(once, [] {
+    sun_shadows_cockpit_only = wd::SunShadowsCockpitOnly(REXCVAR_GET(world_shadow_detail));
+    if (sun_shadows_cockpit_only && rex::cvar::GetFlagByName("gpu_plugin") == "regpu") {
+      sun_shadows_cockpit_only = false;
+      REXLOG_INFO("world_shadow_detail very_low: not applied with ReGPU (the console's shadows)");
+    }
+    reflection_scale = wd::ReflectionScale(REXCVAR_GET(world_reflection_detail));
+  });
+}
+bool ShadowsVeryLow() {
+  ReadOptions();
+  return sun_shadows_cockpit_only;
+}
 bool CarLightsOn() {
   return forza::cockpit_gauges::car_lights_on.load(std::memory_order_relaxed);
 }
-
-// The faces the cube updates a frame for a scale, as the game computes them (for the log).
-int CubeFacesPerFrame(float scale) {
-  if (scale <= 0.0f) return 0;
-  const int faces = int(scale * 6.0f);
-  return faces < 1 ? 1 : faces > 6 ? 6 : faces;
+void LogShadows() {
+  if (!shadows_logged.exchange(true)) {
+    REXLOG_INFO(
+        "world_shadow_detail very_low (below the console's picture): no sun shadows outside the "
+        "cockpit view; car lights off: no shadow maps, the shadow mask bound lit; car lights on: "
+        "the shadow pass without the sun's shadow casters");
+  }
 }
 }  // namespace
 
@@ -174,19 +196,13 @@ extern "C" REX_FUNC(SkipShadowMapUnlessCockpit) {
   if (!in_shadow_update) return;
   setting_read = true;
   if (CarLightsOn()) return;
-  if (!skip_logged.exchange(true)) {
-    REXLOG_WARN(
-        "Test switch fh1_test_skip_shadow_map_unless_cockpit: SkipShadowMapUnlessCockpit 1 "
-        "(the game's {}) while the car lights are off, the shadow mask bound lit: no sun "
-        "shadows outside the cockpit view (#1046, test only)",
-        ctx.r3.u32 & 0xFF);
-  }
+  LogShadows();
   ctx.r3.u64 = 1;
 }
 
 // r3 the renderer, r5 the scene view: notes whether this frame's shadow pass was skipped.
 extern "C" REX_FUNC(ShadowUpdate) {
-  if (!SwitchOn()) {
+  if (!ShadowsVeryLow()) {
     OriginalShadowUpdate(ctx, base);
     return;
   }
@@ -201,7 +217,7 @@ extern "C" REX_FUNC(ShadowUpdate) {
 // r3 the shadow system. After a skipped shadow pass, binds the shadow mask lit.
 extern "C" REX_FUNC(BindShadowMask) {
   const uint32_t shadows = ctx.r3.u32;
-  if (!SwitchOn() || !shadow_pass_skipped || !Load8(base, shadows + kShadowsOn)) {
+  if (!ShadowsVeryLow() || !shadow_pass_skipped || !Load8(base, shadows + kShadowsOn)) {
     OriginalBindShadowMask(ctx, base);
     return;
   }
@@ -215,10 +231,10 @@ extern "C" REX_FUNC(BindShadowMask) {
   Store32(base, word, (Load32(base, word) & ~kSwizzleBits) | kSwizzleLit);
 }
 
-// r3 the renderer, r4 the scene view. With the switch on, the pass runs outside the cockpit
+// r3 the renderer, r4 the scene view. With the option on, the pass runs outside the cockpit
 // view only while the car lights are on; it then leaves out the sun's casters.
 extern "C" REX_FUNC(ShadowPass) {
-  if (!SwitchOn()) {
+  if (!ShadowsVeryLow()) {
     OriginalShadowPass(ctx, base);
     return;
   }
@@ -242,12 +258,7 @@ extern "C" REX_FUNC(ShadowCascades) {
     OriginalShadowCascades(ctx, base);
     return;
   }
-  if (!casters_logged.exchange(true)) {
-    REXLOG_WARN(
-        "Test switch fh1_test_skip_shadow_map_unless_cockpit: the car lights are on, the "
-        "shadow pass runs without the sun's shadow casters outside the cockpit view (#1046, "
-        "test only)");
-  }
+  LogShadows();
   Store8(base, shadows + kSunCasters, 0);
   OriginalShadowCascades(ctx, base);
   Store8(base, shadows + kSunCasters, casters);
@@ -256,13 +267,14 @@ extern "C" REX_FUNC(ShadowCascades) {
 // r3 the settings, r4 the scenario layer; returns the setting (float) in f1.
 extern "C" REX_FUNC(EnvMapFrequencyScale) {
   OriginalEnvMapFrequencyScale(ctx, base);
-  const double scale = REXCVAR_GET(fh1_test_env_map_frequency_scale);
-  if (!(scale >= 0.0)) return;
+  ReadOptions();
+  const float scale = reflection_scale;
+  if (!(scale >= 0.0f)) return;
   if (!scale_logged.exchange(true)) {
-    REXLOG_WARN(
-        "Test switch fh1_test_env_map_frequency_scale: EnvMapFrequencyScale {} (the game's {}): "
-        "the car reflection cube updates {} of its 6 faces a frame (#1046, test only)",
-        float(scale), float(ctx.f1.f64), CubeFacesPerFrame(float(scale)));
+    REXLOG_INFO(
+        "world_reflection_detail very_low (below the console's picture): EnvMapFrequencyScale {} "
+        "(the game's {}), the car reflection cube updates {} of its 6 faces a frame",
+        scale, float(ctx.f1.f64), wd::CubeFacesPerFrame(scale));
   }
-  ctx.f1.f64 = double(float(scale));
+  ctx.f1.f64 = double(scale);
 }

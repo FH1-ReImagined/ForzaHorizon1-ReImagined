@@ -126,7 +126,8 @@ std::atomic<bool> forza::cockpit_gauges::car_lights_on{false};
 
 // Game thread, every car and frame: this = the car's deferred presentation, f1 = the amount.
 extern "C" REX_FUNC(SetHeadLightAmount) {
-  gauges::car_lights_on.store(ctx.f1.f64 > 0.0, std::memory_order_relaxed);
+  static gauges::CarLightsGate lights;  // game thread only
+  gauges::car_lights_on.store(lights.Call(float(ctx.f1.f64)), std::memory_order_relaxed);
   if (REXCVAR_GET(cockpit_gauges_lit)) {
     const uint32_t deferred = ctx.r3.u32;
     const uint32_t presentation = Plausible(deferred) ? Load32(base, deferred + 4) : 0;
