@@ -273,7 +273,8 @@ blur/footer layer. Above it, each card is drawn one layer below the text and
 lines on it (`tuning_layout::PieceLayer`): the performance card, then the setup
 card and the unselected tabs, then the rows, header text and selected tab. FH1
 keeps load order inside one layer, and that order differs between the Menu 2.0
-and stock pause entries, so text and its card never share a layer.
+and stock pause entries, so no text shares a layer with a card that another
+piece draws (a piece that draws its own background and text keeps a fixed order).
 The original footer controller renders the actual controller atlas icons and
 owns label spacing. Native context/layer sorting (`82F1F2B0`) establishes draw
 order; changing presentation-registry order is insufficient. No missing `COMPONENT_TUNING_MENU` resource,
@@ -384,9 +385,9 @@ six axes, clockwise from the top: top speed, 0-60, 0-100, 60-0 braking, and
 lateral G at 60 and 120. The 100-0 braking result is listed below the chart only.
 The saved setup is a fixed reference ring at 72% of the radius. Each draft
 vertex moves outward when the draft is better on that axis (higher speed or
-grip, shorter time or distance) and inward when it is worse. At plus or minus
-5% of the saved value it reaches 96% or 48% of the radius; larger differences
-stay at those limits. The chart uses the raw simulation values, not the formatted
+grip, shorter time or distance) and inward when it is worse. About 5% better
+than the saved value reaches 96% of the radius and about 5% worse reaches 48%;
+larger differences stay at those limits. The chart uses the raw simulation values, not the formatted
 text, so a change of display units cannot move it. The ring needs all six saved
 values and the draft shape all six draft values; otherwise that shape is
 omitted. The seven exact saved/draft results stay listed below the chart.
