@@ -8,9 +8,9 @@ project(utf8_paths LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# UTF8_TEST_NO_RC: forza's route without a resource compiler: no icon, and the linker merges
-# forza.manifest into its own (/MANIFESTINPUT), as forza-recomp/CMakeLists.txt does then.
-option(UTF8_TEST_NO_RC "Build as forza.exe is built without a resource compiler" OFF)
+# UTF8_TEST_NO_RC: forza's other route, taken when there is no resource compiler: no icon, and the
+# linker merges forza.manifest into its own (/MANIFESTINPUT).
+option(UTF8_TEST_NO_RC "Build as forza.exe does without a resource compiler" OFF)
 if(UTF8_TEST_NO_RC)
     add_executable(utf8_paths main.cpp)
     target_link_options(utf8_paths PRIVATE "/MANIFEST:EMBED"

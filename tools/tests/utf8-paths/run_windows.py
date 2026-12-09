@@ -20,7 +20,9 @@ out a data folder P (P/build/forza-recomp, P/build/toolchain).
   python tools/tests/utf8-paths/run_windows.py build WORK_DIR
     Builds it inside each folder with the toolchain as the launcher uses it (the build folder
     then has the folder's letters too): it must build, carry one manifest and the icon, have no
-    work left for a second build, and pass the path checks from there. As a control, the first
+    work left for a second build, and pass the path checks from there. When that fails or hangs,
+    it builds again the way forza-recomp/CMakeLists.txt does without a resource compiler (no
+    icon, the linker merges the manifest) and says whether that one builds and runs. As a control, the first
     folder is built once more without forza-recomp/cmake/LlvmRc.cmake: after a good configure its
     resource step must stall or fail (llvm-rc's own preprocessing, #1040), and nothing else counts,
     so the pass is that file's doing."""
@@ -224,6 +226,13 @@ def main():
             problems += found
             if exe is not None:
                 problems += run_checks(exe, work / folder / "launcher-way-run", True)
+            else:
+                other, again = build(work / folder / "no-rc", fixed, tools, env, timeout=120, no_rc=True)
+                if other is not None:
+                    again += run_checks(other, work / folder / "no-rc-run", True)
+                print(f"FINDING: in {folder} the launcher's way does not build; forza's route without a resource "
+                      "compiler (/MANIFESTINPUT) " + ("builds and runs" if other is not None and not again else
+                                                      "fails too: " + "; ".join(again)))
         outcome = Outcome()
         exe, _ = build(work / FOLDERS[0] / "control-preprocess", fixed, tools, env, timeout=90, llvm_rc_fix=False,
                        outcome=outcome)
