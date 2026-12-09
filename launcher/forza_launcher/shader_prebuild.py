@@ -42,7 +42,7 @@ class PrebuildError(Exception):
     pass
 
 
-# Not "switch to Vulkan": on 6th to 10th generation Intel graphics the Vulkan driver crashes (#1065).
+# Not "switch to Vulkan": on Intel's legacy drivers before 31.0.101.2141 the Vulkan driver crashes (#1065).
 PREBUILD_NEEDS_VULKAN = ("Shader prebuild works only with the Vulkan graphics API (#1074): with Direct3D 12 "
                          "or ReGPU the game compiles its shaders while it runs, so the first session is slower.")
 REBUILD_FIRST = "Rebuild the game first (Setup > Build): Prebuild shaders needs the current build."
