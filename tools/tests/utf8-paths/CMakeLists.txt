@@ -22,6 +22,7 @@ else()
         message(FATAL_ERROR "no resource compiler: this test needs llvm-rc, as forza.exe's icon and manifest do")
     endif()
     enable_language(RC)
+    include(cmake/LlvmRc.cmake)   # forza-recomp/cmake/LlvmRc.cmake, copied by run_windows.py
     set(FORZA_ICON_RC "${CMAKE_CURRENT_BINARY_DIR}/forza-icon.rc")
     configure_file(resources/app.rc.in "${FORZA_ICON_RC}" @ONLY)
     set_source_files_properties("${FORZA_ICON_RC}" PROPERTIES

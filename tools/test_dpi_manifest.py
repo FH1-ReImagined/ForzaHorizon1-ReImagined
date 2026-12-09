@@ -38,6 +38,15 @@ class DpiManifest(unittest.TestCase):
         # Anchored at the line's start: a commented-out line does not count.
         self.assertRegex(block.group(1), r'(?m)^\s*target_link_options\(forza PRIVATE "/MANIFEST:NO"\)')
 
+    def test_llvm_rc_skips_its_own_preprocessing(self):
+        # A build folder with letters outside ASCII stalled at the resource step without it (#1040).
+        text = (RES.parent / "CMakeLists.txt").read_text()
+        rc_branch = text[text.index("    if(CMAKE_RC_COMPILER)"):text.index("    add_executable(forza WIN32")]
+        # Anchored at the line's start: a commented-out line does not count.
+        self.assertRegex(rc_branch, r"(?m)^\s*include\(cmake/LlvmRc\.cmake\)")
+        fix = (RES.parent / "cmake" / "LlvmRc.cmake").read_text()
+        self.assertRegex(fix, r'(?m)^\s*string\(APPEND CMAKE_RC_FLAGS " -NO-PREPROCESS"\)')
+
 
 if __name__ == "__main__":
     unittest.main()
