@@ -149,9 +149,46 @@ class TableTests(unittest.TestCase):
         self.assertTrue(any("listed twice" in p for p in problems))
         self.assertTrue(any("engine" in p for p in problems))
 
+    def test_a_wheel_id_stays_under_65536(self):
+        """#925 review: 55000 + a five-digit wheel id is past 65535 (the Cayman R's 11137 was 66137,
+        whose low 16 bits are 601, the Renault 5 Turbo's), and a game id is 16 bits."""
+        w = car_ids.new_wheel_id
+        self.assertEqual(w(30), 55030)
+        self.assertEqual(w(11137), 56137)
+        self.assertEqual(w(10895, {10895}), 55895)
+        # 55895 taken, or 55000 + a known wheel 895: the highest free id from 65535 down
+        self.assertEqual(w(10895, {55895}), 65535)
+        self.assertEqual(w(10895, (), {895}), 65535)
+        self.assertEqual(w(10895, {65535}, {895}), 65534)
+        self.assertIsNone(w(10895, set(range(55000, 65536))))
+        fh1, fm4 = fh1_and_fm4(self)
+        fm4.execute("insert into Data_Car values (101, 'POR_CaymanR_11', 11137, 1)")
+        fm4.execute("insert into List_Wheels values (11137, 'POR_CaymanR_11')")
+        fh1.execute("insert into List_Wheels values (11137, 'OTHER_Wheel')")
+        t = car_ids.Table(car_ids.build({}, fh1, [("FM4", fm4)]))
+        self.assertEqual(t.part("FM4", "wheel", 11137), (56137, None))
+        self.assertIn("FM4 wheel 11137: new id 66137 is not under 65536",
+                      car_ids.check({"parts": {"FM4": {"wheel": [{"source_id": 11137, "id": 66137}]}}}))
+
+    def test_the_pin_catches_a_changed_or_missing_id(self):
+        """#925 review: the table only grows. A hand edit, or a rebuild that gives an entry another
+        id, fails against car_ids.pin; a new entry does not."""
+        fd, pin = tempfile.mkstemp(suffix=".pin")
+        os.close(fd)
+        self.addCleanup(os.unlink, pin)
+        with open(pin, "w", encoding="utf-8") as f:
+            f.write("# a comment\ncar AUD_A1_10 100\npart FM4 engine 36 55036\n")
+        good = {"cars": [{"id": 100, "name": "AUD_A1_10"}, {"id": 101, "name": "NEW_Car_12"}],
+                "parts": {"FM4": {"engine": [{"source_id": 36, "id": 55036}]}}}
+        self.assertEqual(car_ids.pinned(good, pin), [])
+        moved = {"cars": [{"id": 55100, "name": "AUD_A1_10"}], "parts": {"FM4": {"engine": [{"source_id": 36, "id": 56036}]}}}
+        self.assertEqual(len(car_ids.pinned(moved, pin)), 2)
+        self.assertEqual(len(car_ids.pinned({}, pin)), 2)  # rebuilt from nothing: both gone
+
     def test_the_table_in_the_repo_is_sound(self):
         t = car_ids.load()
         self.assertEqual(car_ids.check(t.data), [])
+        self.assertEqual(car_ids.pinned(t.data), [])
         self.assertEqual(t.car("VW_5_Beetle_04")["id"], 55282)
         self.assertEqual(t.car("MER_SLK55AMG_12")["id"], 51525)  # FH2's id for the same car
         self.assertGreater(len(t.cars), 500)

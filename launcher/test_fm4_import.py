@@ -411,11 +411,83 @@ class Fm4ImportTests(_Setup, unittest.TestCase):
         self.build()
         self.assertEqual(fm4cars.traffic_tuned(self.cfg), [])
 
+    def test_an_old_import_with_mirrored_hulls_says_so_once(self):
+        import json
+        self.build()
+        self.assertEqual(fm4cars.status(self.cfg)["hull"], 2)  # a new import's hulls face forward
+        self.assertFalse(fm4cars.mirrored_hull(self.cfg))
+        self.assertIsNone(fm4cars.hull_notice(self.cfg, log=lambda m: None))
+        marker = mods.mods_dir(self.cfg) / fm4cars.MOD / fm4cars.MARKER
+        info = json.loads(marker.read_text())
+        del info["hull"]  # an import made before #931
+        marker.write_text(json.dumps(info))
+        self.assertTrue(fm4cars.mirrored_hull(self.cfg))
+        self.assertIn("Import them again", fm4cars.hull_notice(self.cfg, log=lambda m: None))
+        self.assertIsNone(fm4cars.hull_notice(self.cfg, log=lambda m: None))  # once
+        self.assertTrue(fm4cars.mirrored_hull(self.cfg))  # the Mods page still says it
+        self.assertEqual(fm4cars.status(self.cfg)["cars"], ["BUG_Veyron_09"])
+        self.build()
+        self.assertFalse(fm4cars.mirrored_hull(self.cfg))
+
     def test_stale_after_dlc_changes(self):
         self.build()
         d = Path(self.cfg.data_home()) / "0000000000000000/4D5309C9/00000002/PACK"
         d.mkdir(parents=True)
         self.assertTrue(fm4cars.stale(self.cfg))
+
+    def _db(self, path, *tables):
+        import sqlite3
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).unlink(missing_ok=True)
+        db = sqlite3.connect(path)
+        for t in tables:
+            db.execute("CREATE TABLE [%s] (Id INTEGER, XP INTEGER)" % t)
+        db.commit()
+        db.close()
+
+    def _mod_db(self, *tables):
+        self._db(mods.mods_dir(self.cfg) / fm4cars.MOD / "media/db/gamedb.slt", *tables)
+
+    def _forza_mods(self, leave_out=()):
+        return [a for a in mods.launch_args(self.cfg, leave_out=leave_out) if a.startswith("--forza_mods=")][0]
+
+    def test_an_import_for_the_same_game_files_is_kept(self):
+        self.build()
+        self._db(Path(self.cfg.game_files()) / "media/db/gamedb.slt", "Data_Car", "CareerWristbandLevels")
+        self._mod_db("Data_Car", "CareerWristbandLevels")
+        self.assertEqual(fm4cars.missing_tables(self.cfg), [])
+        self.assertIn(fm4cars.MOD, self._forza_mods())
+
+    def test_an_import_made_before_the_title_update_is_left_out_1053(self):
+        """The import copied the disc's database; the build now has Title Update 4, whose database
+        has tables (RallyWristbandLevels) its code reads at start: the game would stop."""
+        import zipfile
+        self.build()
+        self._mod_db("Data_Car", "CareerWristbandLevels")
+        update = Path(self.tmp.name) / "tu4"
+        update.mkdir()
+        self._db(update / "gamedb.slt", "Data_Car", "CareerWristbandLevels", "RallyWristbandLevels")
+        with zipfile.ZipFile(update / "media.zip", "w") as z:
+            z.write(update / "gamedb.slt", "db/gamedb.slt")
+        with patch.object(fm4cars, "_update_root", lambda cfg: update):
+            self.assertEqual(fm4cars.missing_tables(self.cfg), ["RallyWristbandLevels"])
+            (update / "media.zip").rename(update / "moved.zip")  # no handle left open on the zip
+            (update / "moved.zip").rename(update / "media.zip")
+            # imported again with the title update: kept
+            self._mod_db("Data_Car", "CareerWristbandLevels", "RallyWristbandLevels")
+            self.assertEqual(fm4cars.missing_tables(self.cfg), [])
+        self.assertNotIn(fm4cars.MOD, self._forza_mods(leave_out=(fm4cars.MOD,)))
+        self.assertIn(fm4cars.MOD, self._forza_mods())
+
+    def test_an_unreadable_database_never_stops_play(self):
+        self.build()
+        self.assertEqual(fm4cars.missing_tables(self.cfg), [])  # the stand-in import has no database
+        self._mod_db("Data_Car")
+        (Path(self.cfg.game_files()) / "media/db").mkdir(parents=True, exist_ok=True)
+        (Path(self.cfg.game_files()) / "media/db/gamedb.slt").write_bytes(b"not a database")
+        self.assertEqual(fm4cars.missing_tables(self.cfg), [])
+        fm4cars.remove(self.cfg)
+        self.assertEqual(fm4cars.missing_tables(self.cfg), [])
 
 
 class Fm4ChoiceTests(unittest.TestCase):

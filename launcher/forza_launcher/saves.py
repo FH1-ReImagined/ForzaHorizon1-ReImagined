@@ -98,7 +98,9 @@ def profile_for(cfg, root=None):
         args = game.split_args(cfg.advanced.get('extra_args', ''))
         root = data_root_arg(args, expected)
         override = any(a == '--user_data_root' or a.startswith('--user_data_root=') for a in args)
-        if not override and root == home and paths.IS_WINDOWS and not (home / game.LOCAL_PROFILE / TITLE_ID / '00000001').exists():
+        # (a data folder of its own never plays on Documents\forza: it had its carry-over instead)
+        if not override and root == home and paths.IS_WINDOWS and not game._portable(cfg) \
+                and not (home / game.LOCAL_PROFILE / TITLE_ID / '00000001').exists():
             from . import datafolder
             legacy = datafolder.game_default_data_home().resolve()
             if (legacy / game.LOCAL_PROFILE / TITLE_ID / '00000001').is_dir():

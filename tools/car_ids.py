@@ -38,6 +38,8 @@ import sqlite3
 import sys
 
 TABLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "car_ids.json")
+# every id the table gave, one per line: test_car_ids fails when one of them changes or goes
+PIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "car_ids.pin")
 BASE = 55000
 CAR_ID_LIMIT = 65536
 PART_KINDS = ("engine", "drivetrain", "wheel")
@@ -59,6 +61,23 @@ class TableError(Exception):
 def new_id(n):
     """The id of something an import needs a copy of: 55000 + its id (#924)."""
     return BASE + n
+
+
+def new_wheel_id(n, taken=(), known=()):
+    """The new id of a wheel (#925 review): a game id is 16 bits, so it stays under 65536 like a
+    car's. 55000 + its id when that fits and is free (30 -> 55030); else 55000 + its last four
+    digits when that is free and is not 55000 + another known wheel's id (10895 -> 55895, 11137 ->
+    56137); else the highest free id from 65535 down. taken: the wheel ids in use (the games' and
+    the table's); known: every wheel id of the games. None when nothing is free."""
+    taken = set(taken)
+    want = new_id(n)
+    if want < CAR_ID_LIMIT and want not in taken:
+        return want
+    reserved = {new_id(w) for w in set(known) | taken if isinstance(w, int) and new_id(w) < CAR_ID_LIMIT}
+    short = new_id(n % 10000)
+    if short not in taken and short not in reserved:
+        return short
+    return next((i for i in range(CAR_ID_LIMIT - 1, BASE - 1, -1) if i not in taken and i not in reserved), None)
 
 
 def twin_name(name):
@@ -110,9 +129,31 @@ def load(path=None):
         return Table(json.load(f))
 
 
+def pinned(data, path=PIN):
+    """Problems of a table against the pin (car_ids.pin): a pinned car or part whose id changed or
+    that is gone. The table only grows (#924); a new entry is appended to the pin with it. [] when
+    none."""
+    t = Table(data)
+    problems = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            w = line.split()
+            if not w or w[0].startswith("#"):
+                continue
+            if w[0] == "car":
+                c = t.car(w[1])
+                if c is None or c["id"] != int(w[2]):
+                    problems.append("car %s: pinned %s, table %s" % (w[1], w[2], c and c["id"]))
+            elif w[0] == "part":
+                got = t.part(w[1], w[2], int(w[3]))
+                if got is None or got[0] != int(w[4]):
+                    problems.append("%s %s %s: pinned %s, table %s" % (w[1], w[2], w[3], w[4], got and got[0]))
+    return problems
+
+
 def check(data):
-    """Problems of a table that need no game file to see: ids or names used twice, car ids out of
-    range. [] when none."""
+    """Problems of a table that need no game file to see: ids or names used twice, car and part ids
+    out of range (a game id is 16 bits). [] when none."""
     problems, seen = [], {}
     for c in data.get("cars", []):
         if c["id"] in seen:
@@ -128,6 +169,8 @@ def check(data):
             ids = [r["id"] for r in rows]
             if len(ids) != len(set(ids)):
                 problems.append("%s %s: a new id is used twice" % (source, kind))
+            problems += ["%s %s %d: new id %d is not under %d" % (source, kind, r["source_id"], r["id"], CAR_ID_LIMIT)
+                         for r in rows if not 0 < r["id"] < CAR_ID_LIMIT]
     return problems
 
 
@@ -257,13 +300,14 @@ def fm4_parts(data, fh1db, fm4db):
                              ("wheel", "List_Wheels", "ID")):
         taken[kind] |= {r[0] for r in _rows(fh1db, "select [%s] from [%s]" % (col, table))}
     traffic = set(_traffic(fh1db))
+    known_wheels = taken["wheel"] | {r[0] for r in _rows(fm4db, "select ID from List_Wheels")}
 
     def add(kind, sid, name=None):
         if sid in have[kind]:
             return
-        want = new_id(sid)
-        if want in taken[kind]:
-            raise TableError("FM4 %s %d: its new id %d is taken" % (kind, sid, want))
+        want = new_wheel_id(sid, taken[kind], known_wheels) if kind == "wheel" else new_id(sid)
+        if want is None or want in taken[kind] or want >= CAR_ID_LIMIT:
+            raise TableError("FM4 %s %d: no free new id (%s)" % (kind, sid, want))
         r = {"source_id": sid, "id": want}
         if name:
             r["name"] = name

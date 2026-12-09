@@ -4,16 +4,16 @@ from pathlib import Path
 from PySide6.QtCore import QPoint, QRegularExpression, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QIntValidator, QRegularExpressionValidator
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog,
-                               QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QTabBar, QPlainTextEdit,
+                               QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QMessageBox, QPushButton, QRadioButton, QScrollArea, QSlider, QStackedWidget,
                                QToolButton, QToolTip, QVBoxLayout, QWidget)
 
-from .. import (PUBLIC_SERVER, browser, display, dlss, fsr3, game, gamertag, gpu, power, regpu, schema, server_list,
+from .. import (PUBLIC_SERVER, browser, display, dlss, fsr3, game, gamertag, gpu, native_scene, power, regpu, schema, server_list,
                specs, vr)
 from ..config import Config, render_toml, validate_extras
 from . import file_dialogs, theme
 from .settings_search import SettingsSearch
-from .widgets import Disclosure, DoubleSpinBox, SpinBox, Switch, card, label
+from .widgets import Disclosure, DoubleSpinBox, SpinBox, Switch, card, label, page_tabs
 
 NO_WHEEL = Qt.StrongFocus
 
@@ -301,15 +301,27 @@ class SettingRow(QWidget):
         col.addWidget(self.dependency)
         lay.addLayout(col, 1)
         vendor = cfg.gpu_vendor()
+        self.note = lambda v, s=s: cfg.choice_note(vendor, s.key, v)
         self.control = make_control(s, cfg.settings.get(s.key, s.default),
                                     lambda v, s=s: changed(s.key, v),
-                                    note=lambda v, s=s: gpu.choice_note(vendor, s.key, v),
+                                    note=self.note,
                                     monitor=cfg.settings.get("monitor", 0))
         tip = f"{s.key}" + (f" (default {s.default!r})" if s.default != "" else "")
         self.control.setToolTip(tip)
         self.control.setAccessibleName(s.label)
         title.setToolTip(tip)
         lay.addWidget(self.control, 0, Qt.AlignRight | Qt.AlignVCenter)
+
+    def refresh_choice_notes(self):
+        """Read the choices' notes again (the Vulkan probe's result can change them after the page was built)."""
+        if self.s.kind != "choice":
+            return
+        texts = dict(self.s.choices)
+        for i in range(self.control.count()):
+            v = self.control.itemData(i)
+            if v in texts:
+                extra = self.note(v)
+                self.control.setItemText(i, f"{texts[v]} ({extra})" if extra else str(texts[v]))
 
     def set_warning(self, text):
         self.warning.setText(text)
@@ -400,12 +412,9 @@ class SettingsPage(QWidget):
         self.search.chosen.connect(self._show_search_result)
         root.addWidget(self.search)
         self._specs_banner(root)
-        self.tabs = QTabBar()
-        self.tabs.setExpanding(False)
-        self.tabs.setDrawBase(False)
-        self.tabs.setAccessibleName("Settings categories")
+        self.tabs = page_tabs("Settings categories")
         self.stack = QStackedWidget()
-        root.addWidget(self.tabs)
+        root.addWidget(self.tabs, 0, Qt.AlignLeft)
         root.addWidget(self.stack, 1)
         for g in TABS:
             self.tabs.addTab(g)
@@ -617,6 +626,16 @@ class SettingsPage(QWidget):
         for key, dep in DEPENDS.items():
             states[key] = (bool(self.cfg.settings.get(dep)), "")
         scaling = self.cfg.settings.get("fh1_upscaler", "off") != "off" or self.cfg.settings.get("present_effect") == "fsr3"
+        install, _ = game.find_game(self.cfg)
+        saver_active = power.decide(self.cfg.effective_settings()).active
+        capable = native_scene.available(self.cfg, install)
+        native_ok = (capable and not scaling and not ultrawide and not saver_active and
+                     str(self.cfg.settings.get("scene_resolution", "720")) == "720" and
+                     self.cfg.settings.get("forza_antialiasing", "game") == "game")
+        for key in (native_scene.WIDTH, native_scene.HEIGHT):
+            if key in self.rows:
+                self.rows[key].setVisible(capable)
+            states[key] = (native_ok, "Requires a compatible Vulkan renderer and the 720p guest scene with Game MSAA, without reconstruction, ultrawide or active battery saver. Play in VR uses the default scene size.")
         supported = self.cfg.settings.get("gpu_backend", "vulkan") == "vulkan" and not ultrawide
         aa_reason = ("Upscaling includes anti-aliasing; turn it off to choose a separate method." if scaling else
                      "Separate scene AA currently requires Vulkan and standard 16:9 output." if not supported else "")
@@ -882,7 +901,7 @@ class SettingsPage(QWidget):
         found = (f"Detected: {self.cfg.gpu.get('name') or gpu.label(detected)}. " if detected else "Not detected. ")
         self.gpu_summary.setText(found + "Known problems of a card are marked on the options below; "
                                  "your own choices are never changed behind your back.")
-        lines = ([f"Recommended: {p.summary}"] if p else
+        lines = ([f"Recommended: {self.cfg.preset_summary(vendor)}"] if p else
                  ["No recommendation for this card: the launcher's general defaults apply."])
         for text, issue in (p.notes if p else []):
             lines.append(f"{text}{gpu.issue_text(issue)}")
@@ -896,10 +915,11 @@ class SettingsPage(QWidget):
         p = gpu.preset(vendor)
         apply_ = force_apply
         if not force_apply and p is not None:
-            names = [schema.BY_KEY[k].label for k in gpu.settings_for(vendor)
+            names = [schema.BY_KEY[k].label for k in self.cfg.preset_settings(vendor)
                      if k in schema.BY_KEY and schema.BY_KEY[k].applies()]
             apply_ = QMessageBox.question(
-                self, "Graphics card", f"Use the recommended settings for {p.label} now?\n\n{p.summary}\n\n"
+                self, "Graphics card", f"Use the recommended settings for {p.label} now?\n\n"
+                f"{self.cfg.preset_summary(vendor)}\n\n"
                 f"This changes {', '.join(names)}; every other setting stays as it is.") == QMessageBox.Yes
         self.cfg.set_gpu_vendor(vendor, apply_)
         if self.cfg.settings.get("fh1_upscaler", "off") != "off":
@@ -908,6 +928,16 @@ class SettingsPage(QWidget):
         self.rebuild()
         self.window.status(f"Graphics card: {gpu.label(vendor)}" +
                            (" (recommended settings applied)" if apply_ else ""), False)
+
+    def refresh_intel_vulkan_texts(self):
+        """After the Vulkan probe or "Use Direct3D 12": the "Recommended:" line, the Graphics API choices and
+        the warnings follow the Intel Vulkan driver's state without a rebuild (#672, #1065)."""
+        if getattr(self, "gpu_notes", None) is not None:
+            self._gpu_texts()
+        row = self.rows.get("gpu_backend")
+        if row is not None:
+            row.refresh_choice_notes()
+        self._refresh_gpu_warnings()
 
     def _refresh_gpu_warnings(self):
         vendor = self.cfg.gpu_vendor()
@@ -1230,6 +1260,10 @@ class SettingsPage(QWidget):
                 b.clicked.connect(change)
                 h.addWidget(e)
                 h.addWidget(b)
+                if self.cfg.portable():   # a data folder of its own: set where this copy starts (Setup says how)
+                    b.hide()
+                    from .pages import portable_folder_text
+                    body.addWidget(label(portable_folder_text(self.cfg), "help"))
                 return w
             e.editingFinished.connect(lambda e=e: self._adv(key, e.text().strip()))
             h.addWidget(e)

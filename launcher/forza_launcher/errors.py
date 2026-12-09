@@ -1,6 +1,7 @@
 """Actionable summaries without replacing the original exception or guessing its cause."""
 import errno
 import html
+import os
 import socket
 import ssl
 from urllib.error import HTTPError, URLError
@@ -19,8 +20,15 @@ def title(operation):
 
 
 def dialog_text(text):
-    """Keep raw tool output literal in Qt's static AutoText message boxes."""
-    return "<p>" + html.escape(text).replace("\n", "<br>") + "</p>"
+    """Keep raw tool output literal in Qt's static AutoText message boxes.
+
+    One exception: the Microsoft Visual C++ runtime download address becomes a link, in
+    every dialog that uses this (today only the missing-runtime message holds it)."""
+    body = html.escape(text)
+    # The Microsoft runtime download is a link (its address stays as the link text, to copy).
+    from .vcruntime import REDIST_URL
+    body = body.replace(REDIST_URL, f'<a href="{REDIST_URL}">{REDIST_URL}</a>')
+    return "<p>" + body.replace("\n", "<br>") + "</p>"
 
 
 def next_step(error, operation):
@@ -101,7 +109,21 @@ def message(error, operation, log, stage=""):
     extra = getattr(error, "detail", "")
     if isinstance(extra, str) and extra and extra not in detail:
         detail += "\n" + extra
+    download = isinstance(resource, str) and bool(resource)
+    if download:
+        detail += ("\nThis is a download problem, not a problem with your game files: they need no change, "
+                   "and other downloads already made are kept.")
+        saved = getattr(error, "resource_path", "")
+        if isinstance(saved, str) and saved:
+            detail += f"\nThe launcher looks for this file at {saved} and uses it there without downloading."
     if len(detail) > 4000:
         detail = detail[:4000] + "\n[Full details are in the launcher/build log.]"
     step = f"\nStep: {stage}" if stage else ""
-    return f"{title(operation)}{step}\n{detail}\n\nNext: {next_step(error, operation)}\nLauncher log: {log}"
+    # The folder as the "Launcher log" line spells it (the same separators and drive on every OS).
+    folder = os.path.dirname(str(log))
+    where = f"\nLog folder: {folder}" if download and folder else ""
+    from .builder import BuildBusy
+    # A busy build says what to do in its own text (the same line in the window and on the command line).
+    nxt = "" if isinstance(error, BuildBusy) else f"\nNext: {next_step(error, operation)}"
+    return f"{title(operation)}{step}\n{detail}\n{nxt}\nLauncher log: {log}{where}" if nxt else \
+        f"{title(operation)}{step}\n{detail}\n\nLauncher log: {log}{where}"

@@ -20,6 +20,7 @@ target_include_directories(forza_host_check PRIVATE
     "${FORZA_ROOT}/forza-recomp/thirdparty/discord-rpc/include"
     "${FORZA_ROOT}/forza-recomp/thirdparty/discord-rpc/src"
     "${FORZA_ROOT}/forza-recomp/thirdparty/openxr/include")
+target_include_directories(forza_host_check SYSTEM PRIVATE "${FORZA_ROOT}/forza-recomp/thirdparty/rapidjson/include")
 target_link_libraries(forza_host_check PRIVATE rex::runtime rex::renderdoc)
 target_compile_definitions(forza_host_check PRIVATE FORZA_TITLE_UPDATE=${FORZA_TITLE_UPDATE})
 forza_apply_native_pause(forza_host_check)

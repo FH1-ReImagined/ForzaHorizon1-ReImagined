@@ -17,6 +17,24 @@ SOURCE = "ui/scenes/ui4/test_donor"
 ALIAS = "ui/scenes/ui4/native_menu_test"
 
 
+class SponsorMarkTests(unittest.TestCase):
+    def test_white_plate_becomes_transparent_and_black_ink_stays_visible(self):
+        marks = menu.native_sponsor_marks
+        data = bytearray(52 + 16384)
+        struct.pack_into(">II", data, 32, 0x75, 127 | (63 << 13))
+        for y in range(16):
+            for x in range(32):
+                color = 0 if 12 <= x < 20 and 4 <= y < 12 else 0xffff
+                block = bytearray(struct.pack("<BB6xHHI", 255, 0, color, color, 0))
+                block[::2], block[1::2] = block[1::2], block[::2]
+                at = 52 + marks.tiled_offset(x, y, 32, 4)
+                data[at:at+16] = block
+        art = marks.make_mark(data)[52:]
+        center = marks.tiled_offset(64, 32, 128)
+        self.assertEqual(art[:4], bytes(4))
+        self.assertEqual(art[center:center+4], bytes((255, 248, 248, 248)))
+
+
 def declaration(source=SOURCE, alias=ALIAS):
     return {"schema": 1, "scenes": [{"source": source, "alias": alias}]}
 
@@ -113,9 +131,9 @@ class ManifestTests(unittest.TestCase):
             ("ui/scenes/ui4/925_pause_menu", "ui/scenes/ui4/native_menu_pause"),
         ]
         expected += [("ui/scenes/ui4/108_c_buy_carselect", f"ui/scenes/ui4/native_menu_tab_{i}")
-                     for i in range(4)]
-        expected += [("ui/scenes/ui4/108_c_buy_carselect", f"ui/scenes/ui4/native_menu_tile_{i}")
                      for i in range(6)]
+        expected += [("ui/scenes/ui4/108_c_buy_carselect", f"ui/scenes/ui4/native_menu_tile_{i}")
+                     for i in range(7)]
         expected += [("ui/scenes/ui4/108_c_buy_carselect", f"ui/scenes/ui4/native_menu_tuning_{i}")
                      for i in sorted(range(22), key=str)]
         self.assertEqual([(scene.source, scene.alias) for scene in scenes], expected)
@@ -217,6 +235,10 @@ class ArchiveContracts(Fixture):
     def test_attributed_action_art_is_staged_with_native_offsets(self):
         report = self.stage()
         with zipfile.ZipFile(self.output / "media.zip") as archive:
+            panel = archive.read("ui/textures/ui4/native_menu/panel_solid.xds")
+            _, _, dimensions = struct.unpack_from(">3I", panel, 28)
+            self.assertEqual((dimensions & 8191, dimensions >> 13), (31, 31))
+            self.assertEqual(panel[52:], b"\xff" * (32 * 32 * 4))
             for name, record in zip(menu.ACTION_ICONS, report["action_icons"]):
                 info = archive.getinfo(record["entry"])
                 expected = (menu.DEFAULT_MANIFEST.parent / "icons" / (name + ".xds")).read_bytes()
@@ -280,7 +302,7 @@ class ArchiveContracts(Fixture):
         two_output = self.root / "output-two"
         two = self.stage(two_output)
         self.assertEqual(one, two)
-        self.assertEqual(len(one["entries"]), 105)
+        self.assertEqual(len(one["entries"]), 3 * len(aliases))
         with zipfile.ZipFile(self.output / "media.zip") as archive:
             for scene in aliases:
                 for suffix in menu.SUFFIXES:
@@ -302,7 +324,7 @@ class ArchiveContracts(Fixture):
         self.assertEqual(self.source_snapshot(), before)
 
     def test_modified_or_unknown_archive_rejected_before_output(self):
-        with self.assertRaisesRegex(ValueError, "original extracted FH1 title-update 4"):
+        with self.assertRaisesRegex(ValueError, "is not the one the native menu supports"):
             menu.stage(self.update, self.output, self.manifest)
         self.assertFalse(self.output.exists())
         expected = menu.digest(self.archive)
@@ -310,7 +332,7 @@ class ArchiveContracts(Fixture):
             archive.writestr("modified", b"unexpected")
         before = self.source_snapshot()
         with patch.object(menu, "ORIGINAL_ARCHIVE_SHA256", expected):
-            with self.assertRaisesRegex(ValueError, "Unsupported or modified"):
+            with self.assertRaisesRegex(ValueError, "is not the one the native menu supports"):
                 menu.stage(self.update, self.output, self.manifest)
         self.assertEqual(self.source_snapshot(), before)
         self.assertFalse(self.output.exists())
@@ -370,7 +392,7 @@ class ArchiveContracts(Fixture):
 
         def changed_copy(source, destination):
             result = original_copy(source, destination)
-            if Path(source) == self.archive:
+            if Path(source).samefile(self.archive):
                 with Path(destination).open("ab") as stream:
                     stream.write(b"changed during copy")
             return result
@@ -480,12 +502,35 @@ class ExecutableContracts(Fixture):
         menu.verify_executable(self.update / "default.xex")
 
     def test_other_game_or_update_rejected_without_output(self):
-        for title, version in ((0x12345678, menu.TU4_VERSION), (menu.TITLE_ID, 0x40A)):
+        for title, version in ((0x12345678, menu.TU4_VERSION), (menu.TITLE_ID, 0x30C)):
             with self.subTest(title=title, version=version):
                 (self.update / "default.xex").write_bytes(xex(title, version))
                 with self.assertRaisesRegex(ValueError, "Forza Horizon 1 TU4"):
                     self.stage()
                 self.assertFalse(self.output.exists())
+
+    def test_every_printing_of_title_update_4_is_accepted(self):
+        for version in (0x40C, 0x407, 0x40B, 0x40A):
+            with self.subTest(version=version):
+                (self.update / "default.xex").write_bytes(xex(menu.TITLE_ID, version))
+                menu.verify_executable(self.update / "default.xex")
+                self.stage(self.root / f"out-{version:x}")
+
+    def test_refusal_names_the_found_title_and_version(self):
+        for title, version in ((menu.TITLE_ID, 0x00C), (menu.TITLE_ID, 0x30C), (menu.TITLE_ID, 0x50C), (0x12345678, 0x40B)):
+            with self.subTest(title=title, version=version):
+                (self.update / "default.xex").write_bytes(xex(title, version))
+                with self.assertRaises(ValueError) as caught:
+                    menu.verify_executable(self.update / "default.xex")
+                self.assertIn(f"found {title:08X}/{version:08X}", str(caught.exception))
+
+    def test_media_zip_mismatch_names_the_found_hash(self):
+        found = menu.digest(self.archive)
+        with self.assertRaises(ValueError) as caught:
+            menu.stage(self.update, self.output, self.manifest)
+        self.assertIn(found, str(caught.exception))
+        self.assertIn(menu.ORIGINAL_ARCHIVE_SHA256, str(caught.exception))
+        self.assertFalse(self.output.exists())
 
     def test_truncated_ambiguous_and_unbounded_xex_headers_rejected(self):
         cases = [b"XEX2", b"OTHER" + bytes(123)]

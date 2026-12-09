@@ -1,4 +1,5 @@
 """Synthetic tests of the FM4 car converter (#648): no game file is read or included."""
+import math
 import os
 import sqlite3
 import struct
@@ -20,6 +21,16 @@ def _string(s):
     return struct.pack(">I", len(s)) + s.encode()
 
 
+def scaled_position(p, c, h):
+    """A vertex's first 4 x s16 for the point p in a section centred at c with half extents h, as
+    the games store it: the unit direction from c, then the distance as a share of |h|."""
+    v = [p[k] - c[k] for k in range(3)]
+    d = math.sqrt(sum(x * x for x in v))
+    if not d:
+        return struct.pack(">4h", 32767, 0, 0, 0)
+    return struct.pack(">4h", *[round(x / d * 32767) for x in v], round(d / math.sqrt(sum(x * x for x in h)) * 32767))
+
+
 def fm4_carbin_file(vertices, sections=None, morphs=None):
     """An FM4 car model (root 2, base 16, buffers v2/v3, 32-byte vertices): one "body" section
     with one mesh of the given vertices, or sections [(name, [(material, [(x, y, z)...])...])]
@@ -33,8 +44,7 @@ def fm4_carbin_file(vertices, sections=None, morphs=None):
             pts = [p for _, ps in meshes for p in ps]
             c = [(min(p[k] for p in pts) + max(p[k] for p in pts)) / 2 for k in range(3)]
             h = [max(abs(p[k] - c[k]) for p in pts) or 1.0 for k in range(3)]
-            enc = [(m, [struct.pack(">4h", *[round((p[k] - c[k]) / h[k] * 32767) for k in range(3)], 0) +
-                        bytes(16) + bytes(8) for p in ps]) for m, ps in meshes]
+            enc = [(m, [scaled_position(p, c, h) + bytes(16) + bytes(8) for p in ps]) for m, ps in meshes]
             out.append((name, enc, c, h))
         sections = out
     out = struct.pack(">I", 2) + bytes(0x150)
@@ -171,6 +181,52 @@ class CarbinTests(unittest.TestCase):
             fm4_carbin.convert(src[:-40], "x")
 
 
+class PositionTests(unittest.TestCase):
+    """A vertex is a unit direction from its section's centre and the distance along it (#931);
+    read per axis, a vertex lands on an ellipsoid around the centre instead."""
+
+    def box(self):
+        return [(x, y, z) for x in (-0.9, 0.9) for y in (0.0, 1.2) for z in (-2.1, 2.2)]
+
+    def test_vertex_position_round_trip(self):
+        import random
+        rnd = random.Random(931)
+        pts = self.box() + [(rnd.uniform(-0.9, 0.9), rnd.uniform(0, 1.2), rnd.uniform(-2.1, 2.2)) for _ in range(60)]
+        data = fm4_carbin.convert(fm4_carbin_file(None, [("body", [("body", pts)])]), "pos/rt")
+        s = carbin_dump.parse(data)["sections"][0]
+        for i, p in enumerate(pts):
+            self.assertLess(math.dist(carbin_dump.vertex_position(data, s, i), p), 1e-4)
+
+    def test_hull_points_are_the_vertices_forward_z(self):
+        pts = self.box() + [(0.05, 0.6, 0.05), (0.3, 0.2, -1.0), (-0.5, 1.0, 1.5)]  # and inside the box
+        data = fm4_carbin.convert(fm4_carbin_file(None, [("body", [("body", pts)])]), "pos/hull")
+        got = fm4_cars.model_points(data)
+        self.assertEqual(len(got), len(pts))
+        for x, y, z in pts:  # physicsdefinition.bin's forward is +z, the model's front -z
+            self.assertLess(min(math.dist((x, y, -z), q) for q in got), 1e-3)
+        # the fallback reading (as before #931): each axis on its own as a share of the half
+        # extents, z negated too: inside the section's box, but not the vertices themselves
+        old = fm4_cars.model_points(data, per_axis=True)
+        self.assertEqual(len(old), len(pts))
+        for x, y, z in old:
+            self.assertTrue(-0.9 - 1e-3 <= x <= 0.9 + 1e-3 and -1e-3 <= y <= 1.2 + 1e-3 and -2.2 - 1e-3 <= z <= 2.1 + 1e-3)
+        self.assertGreater(max(min(math.dist(p, q) for q in got) for p in old), 0.1)
+
+    def test_lamp_inside_a_large_section(self):
+        bumper = [(x, y, z) for x in (-0.9, 0.9) for y in (0.0, 0.6) for z in (-2.2, -1.6)]
+        data = fm4_carbin.convert(fm4_carbin_file(None, [
+            ("body", [("body", self.box())]),
+            ("bumperFa", [("body", bumper), ("head_light", lamp(-0.45, 0.35, -2.1))]),
+        ]), "pos/lamp")
+        recs = LightTests.records(None, fm4_carbin.set_lights(data, fm4_cars.car_lights(data, 2012)))
+        head = [r for r in recs if r[21] == 1 and r[19] == 2]
+        self.assertEqual(len(head), 1)
+        x, y, z = struct.unpack_from(">3f", head[0])
+        self.assertAlmostEqual(x, -0.45, places=3)
+        self.assertAlmostEqual(y, 0.35, places=3)
+        self.assertAlmostEqual(z, 2.11 - fm4_cars.LIGHT_INSET, places=3)  # the list's z is forward
+
+
 class LightTests(unittest.TestCase):
     def model(self):
         return fm4_carbin.convert(fm4_carbin_file(None, [
@@ -276,6 +332,28 @@ class PhysdefTests(unittest.TestCase):
         self.assertEqual(r["shapes"][-1]["type"], "hull")
         self.assertEqual((r["ndefs"], r["version"], r["type"], r["children"]), (1, 13, 1, 0))
         self.assertGreater(r["half_extents"][0], 1.3)
+
+
+    def test_a_mirrored_build_is_the_hull_flipped_front_to_back(self):
+        xml = ('<MAXData><Collision><CollSpheres PosOffsetX="0" PosOffsetY="0" PosOffsetZ="0" PosScale="1" '
+               'RadiusScale="1"><Sphere0 Radius="0.5" PosX="0" PosY="0.5" PosZ="1" Flags="2"/></CollSpheres>'
+               '</Collision></MAXData>')
+        donor_hull = fm4_physdef.hull_from_points(self.box())
+        donor = fm4_physdef.parse(fm4_physdef.write(
+            {"mass": 0.01, "inertia": [2, 0, 0, 0, 3, 0, 0, 0, 1], "inverse_inertia": [0.5, 0, 0, 0, 1 / 3, 0, 0, 0, 1],
+             "half_extents": [1.3, 0.7, 3.2], "bounding_radius": 4.5, "graphics_offset": [-0.5, -0.1, 1.4],
+             "aabb_offset": [0.3, 0.6, -0.9]}, [], fm4_physdef.hull_blob(*donor_hull)))
+        body = self.box()[:-1] + [(0, 1.3, 1.5)]                     # a roof peak towards +z
+        plain = fm4_physdef.parse(fm4_physdef.build(xml, body, [donor])[0])["shapes"][-1]["hull"]
+        mirrored = fm4_physdef.parse(fm4_physdef.build(xml, body, [donor], mirror_z=True)[0])["shapes"][-1]["hull"]
+        self.assertEqual(sorted((round(x, 6), round(y, 6), round(-z, 6)) for x, y, z in plain["vertices"]),
+                         sorted((round(x, 6), round(y, 6), round(z, 6)) for x, y, z in mirrored["vertices"]))
+        v = mirrored["vertices"]
+        c = [sum(p[i] for p in v) / len(v) for i in range(3)]
+        for f in mirrored["faces"]:                                  # still clockwise from outside
+            a, b, d = (v[i] for i in f[:3])
+            n = fm4_physdef._cross(fm4_physdef._sub(b, a), fm4_physdef._sub(d, a))
+            self.assertLess(fm4_physdef._dot(n, fm4_physdef._sub(a, c)), 1e-9)
 
 
 class ManifestTests(unittest.TestCase):
@@ -549,6 +627,8 @@ class TrafficTwinTests(unittest.TestCase):
             db.execute("insert into List_UpgradeCarBody values (282000, 282, 0, 282000)")
             db.execute("create table Data_CarBody (Id INTEGER, Mass REAL)")
             db.execute("insert into Data_CarBody values (282000, 1270.0)")
+            db.execute("create table List_UpgradeCarBodyWeight (Id INTEGER, CarBodyId INT, Level INT, Mass REAL)")
+            db.execute("insert into List_UpgradeCarBodyWeight values (282000, 282000, 0, 1363.0)")
             db.execute("create table List_UpgradeDrivetrain (Id INTEGER, Ordinal INT, Level INT, DrivetrainID INT)")
             db.execute("insert into List_UpgradeDrivetrain values (282000, 282, 0, 35)")
             db.execute("create table Data_Drivetrain (DrivetrainID INTEGER, DrivetypeID INT)")
@@ -559,6 +639,11 @@ class TrafficTwinTests(unittest.TestCase):
             db.execute("insert into List_UpgradeDrivetrainDriveline values (35000, 35, 0, 0.0)")
         fh1.execute("insert into List_UpgradeEngine values (283000, 283, 0, 37, 1)")
         fm4.execute("insert into List_UpgradeEngine values (282001, 282, 1, 690, 0)")  # a swap FH1 lacks
+        fm4.execute("insert into Data_Car values (635, 'REN_Clio197_07', 530, 'x', 52, 635)")
+        fm4.execute("insert into List_UpgradeEngine values (635000, 635, 0, 282, 1)")
+        fm4.execute("insert into Data_Engine values (282, 'REN_Clio197_07')")
+        fm4.execute("insert into List_UpgradeEngineCamshaft values (282000, 282, 1, 282000)")
+        fm4.execute("insert into List_TorqueCurve values (282000, 2.0)")
         fm4.execute("insert into Data_Engine values (690, 'VW_Golf_R32_03')")
         # FH1 cut the traffic car's parts down: its torque curve and gearbox are not FM4's
         fm4.execute("insert into List_TorqueCurve values (36000, 1.0)")
@@ -574,9 +659,9 @@ class TrafficTwinTests(unittest.TestCase):
         fm4, fh1 = self.dbs()
         t = self.table(fm4, fh1)
         # the Beetle: FH1's 282 is the traffic car of that name; 1530: FH1's RAV4 has the id. Not
-        # NUL_Car_00 (a placeholder), 414 (FH1's own car), 100 (keeps its id)
+        # NUL_Car_00 (a placeholder), 414 (FH1's own car), 100 and 635 (keep their ids)
         self.assertEqual(fm4_cars.table_cars(t, fm4), {282: (55282, "VW_5_Beetle_04"), 1530: (56530, "FOR_Coupe_40")})
-        self.assertEqual(sorted(t.source_cars("FM4")), [100, 282, 1530])
+        self.assertEqual(sorted(t.source_cars("FM4")), [100, 282, 635, 1530])
         self.assertEqual(fm4_cars.table_parts(t), {"engine": {36: (55036, "VW_Beetle_04_FM4")},
                                                    "drivetrain": {35: (55035, None)},
                                                    "wheel": {30: (55030, "VW_5_Beetle_04")}})
@@ -601,6 +686,8 @@ class TrafficTwinTests(unittest.TestCase):
         self.assertEqual(table("List_AntiSwayPhysics"), [(55282001, 55282, 5.97)])
         self.assertEqual(table("List_UpgradeCarBody"), [(55282000, 55282, 0, 55282000)])
         self.assertEqual(table("Data_CarBody"), [(55282000, 1270.0)])
+        # reached through its body (CarBodyId, FH1's spelling in that table)
+        self.assertEqual(table("List_UpgradeCarBodyWeight"), [(55282000, 55282000, 0, 1363.0)])
         self.assertEqual(table("List_Wheels"), [(55030, "VW_5_Beetle_04")])
         # its engine (36) and drivetrain (35) are FH1's traffic car's only: FM4's own copies under
         # 55000 + their ids, the engine named for its own EngineTuning; FH1's rows stay as they are
@@ -620,16 +707,14 @@ class TrafficTwinTests(unittest.TestCase):
 
     def test_an_engine_id_in_a_renumbered_cars_range_stays(self):
         """Engine 282's rows are 282000 + n, the Beetle's range: renumbering the Beetle leaves them."""
-        fm4, fh1 = self.dbs()
-        fm4.execute("insert into Data_Engine values (282, 'OTHER_Engine')")
+        fm4, fh1 = self.dbs()  # engine 282 is the Clio 197's (as FM4's engine 414 is)
         fm4.execute("insert into List_UpgradeEngine values (282003, 282, 2, 282, 0)")
-        fm4.execute("insert into List_UpgradeEngineCamshaft values (282000, 282, 1, null)")
         t = self.table(fm4, fh1)
         with mock.patch.object(fm4_cars, "Retune", _NoRetune):
             db = fm4_cars.Database(fm4, fh1, renumber=fm4_cars.table_cars(t, fm4), parts=fm4_cars.table_parts(t))
         db.collect([282])
         rows = db.finish({})
-        self.assertIn((282000, 282, 1, None), [tuple(r.values()) for r in rows["List_UpgradeEngineCamshaft"]])
+        self.assertIn((282000, 282, 1, 282000), [tuple(r.values()) for r in rows["List_UpgradeEngineCamshaft"]])
         self.assertIn((55282003, 55282, 2, 282, 0), [tuple(r.values()) for r in rows["List_UpgradeEngine"]])
 
     def test_a_renumbered_car_leaves_nothing_in_its_fm4_range(self):
@@ -651,6 +736,58 @@ class TrafficTwinTests(unittest.TestCase):
         self.assertEqual((car["Id"], car["ModelId"]), (56530, 56530))  # not FH1's car 1530
         self.assertEqual([tuple(r.values()) for r in rows["List_UpgradeRearWing"]], [(56530000, 56530, 1, 56530900)])
         self.assertEqual([tuple(r.values()) for r in rows["List_AeroPhysics"]], [(56530900, 0.3)])
+
+    def test_another_cars_rows_in_a_renumbered_cars_range_stay(self):
+        """#918 and #925 reviews: a renumbered car takes only the rows reached from its own car rows.
+        FM4's Clio 197 (here 635) has engine 414, the PT Cruiser's car id, so its engine and torque
+        curve rows are keyed 414000 + n; and a car keeping its id can have a colour row whose key
+        falls in another car's range. Both keep their keys whatever else is imported with them."""
+        fm4, fh1 = self.dbs()
+        fm4.execute("create table Combo_Colors (Id INTEGER, Ordinal INT, Color INT)")
+        fh1.execute("create table Combo_Colors (Id INTEGER, Ordinal INT, Color INT)")
+        fm4.execute("insert into Combo_Colors values (1530610, 100, 7)")
+        t = self.table(fm4, fh1)
+
+        def run(cars):
+            with mock.patch.object(fm4_cars, "Retune", _NoRetune):
+                db = fm4_cars.Database(fm4, fh1, renumber=fm4_cars.table_cars(t, fm4), parts=fm4_cars.table_parts(t))
+            db.collect(cars)
+            report = {}
+            rows = db.finish(report)
+            self.assertNotIn("conflicts", report)
+            return {name: sorted(tuple(r.values()) for r in got) for name, got in rows.items()}
+        rows = run([282, 635])
+        self.assertEqual(rows["List_UpgradeEngineCamshaft"], [(282000, 282, 1, 282000), (55036000, 55036, 1, 55036000)])
+        self.assertEqual(rows["List_TorqueCurve"], [(282000, 2.0), (55036000, 1.0)])
+        self.assertIn((635000, 635, 0, 282, 1), rows["List_UpgradeEngine"])
+        self.assertIn((282, "REN_Clio197_07"), rows["Data_Engine"])
+        self.assertEqual(run([100])["Combo_Colors"], [(1530610, 100, 7)])
+        self.assertEqual(run([100, 1530])["Combo_Colors"], [(1530610, 100, 7)])
+
+    def test_a_part_id_or_name_an_installed_dlc_uses(self):
+        """#918 review: the installed DLC's patches merge over the game's database, so a car whose
+        engine, drivetrain or wheel takes an id or name of the table that a pack's patch uses for
+        something else is left out; the pack's own row of the same part is no clash."""
+        fm4, fh1 = self.dbs()
+        conv = fm4_cars.Converter.__new__(fm4_cars.Converter)
+        conv.fm4db, conv._table = fm4, self.table(fm4, fh1)
+
+        class Fh1:
+            keys = {}
+
+            def dlc_keys(self):
+                return self.keys
+        conv.fh1 = Fh1()
+        self.assertIsNone(conv.dlc_part_clash(282))
+        for keys, kind in (({"Data_Engine": {"EngineID": {55036}}}, "engine"),
+                           ({"Data_Engine": {"MediaName": {"VW_Beetle_04_FM4"}}}, "engine"),
+                           ({"Data_Drivetrain": {"DrivetrainID": {55035}}}, "drivetrain"),
+                           ({"List_Wheels": {"ID": {55030}}}, "wheel"),
+                           ({"List_Wheels": {"MediaName": {"vw_5_beetle_04"}}}, "wheel")):
+            conv.fh1.keys = keys
+            self.assertEqual(conv.dlc_part_clash(282), kind, keys)
+        conv.fh1.keys = {"Data_Engine": {"EngineID": {37}}}  # a part the table leaves its id
+        self.assertIsNone(conv.dlc_part_clash(282))
 
     def test_an_electric_car_without_an_engine_row(self):
         """FM4's Leaf has an electric motor and no engine row; FH1 needs one (the Leaf twin is
@@ -1364,7 +1501,7 @@ class DlcPackTests(unittest.TestCase):
         conv.fh1db = sqlite3.connect(":memory:")
         for name, cols in DB_TABLES.items():
             conv.fh1db.execute("create table [%s] (%s)" % (name, cols))
-        conv.fh1 = mock.Mock(dlc_car_names=lambda: (set(), set()), has_wheel=lambda name: False)
+        conv.fh1 = mock.Mock(dlc_car_names=lambda: (set(), set()), dlc_keys=lambda: {}, has_wheel=lambda name: False)
         # the id table of these files (#924), made when first asked for, after a test's own rows
         built = {}
         conv.table = lambda: built.setdefault("t", car_ids.Table(car_ids.build({}, conv.fh1db, [("FM4", conv.fm4db)])))

@@ -21,6 +21,70 @@ class UpdateError(Exception):
     pass
 
 
+# A copy that another launcher manages (RecompLauncher, #1012) is updated there: this launcher never checks,
+# downloads or installs an update of its own then.
+MANAGED_TEXT = ("Updates come from RecompLauncher: update this copy there. This launcher does not check for, download "
+                "or install updates itself.")
+# What Windows Setup (Inno Setup, installer.iss) always leaves beside the program it installs, and a copy unpacked
+# from a zip or tar never has: the uninstaller and its log.
+SETUP_UNINSTALLER = ("unins000.exe", "unins000.dat")
+
+
+def installed_by_setup(folder=None, windows=None) -> bool:
+    """This copy was installed by our Windows Setup (its uninstaller is beside the program). Such a copy is never
+    managed, whatever the variables or its data folder say: RecompLauncher cannot update it, so it keeps its own
+    updates (DESIGN 4, 5.1)."""
+    windows = paths.IS_WINDOWS if windows is None else windows
+    if not windows or (folder is None and not paths.FROZEN):
+        return False
+    folder = Path(paths.app_dir() if folder is None else folder)
+    return all((folder / name).is_file() for name in SETUP_UNINSTALLER)
+
+
+def managed(environ=None, root=None, setup=None) -> bool:
+    """This copy is managed by RecompLauncher (DESIGN 3.1): started by it (RECOMPLAUNCHER=1 and an absolute
+    RECOMPLAUNCHER_DATA), or its data folder of its own recorded that once (record_managed, --prepare): "managed":
+    true in P/config/prepare-state.json or P/prepared.json, so a later start from a shortcut or a double click
+    counts too. Nothing clears it (docs/launcher.md says the way back). A copy installed by Setup is never managed
+    (`setup`: installed_by_setup()); an installer copy that RecompLauncher only starts (RECOMPLAUNCHER=1, no data
+    folder) is not either. With no data folder of its own nothing is read."""
+    from . import prepare
+    if installed_by_setup() if setup is None else setup:
+        return False
+    if prepare.managed(environ):
+        return True
+    root = paths.portable_root() if root is None else root
+    if root is None:
+        return False
+    root = Path(root)
+    return any(prepare.read_json(f).get("managed") is True for f in (root / prepare.PREPARED, root / prepare.STATE))
+
+
+def record_managed(environ=None, root=None, source=None, setup=None) -> bool:
+    """At a start with both RecompLauncher variables, whose data folder comes from RECOMPLAUNCHER_DATA: "managed":
+    true is written once into P/config/prepare-state.json, so the same copy started later from a shortcut is
+    managed too, also when --prepare never ran (RecompLauncher's Skip Easy Setup). Never for a copy installed by
+    Setup; errors are swallowed. Returns True when it is recorded now or was already."""
+    from . import prepare
+    if (installed_by_setup() if setup is None else setup) or not prepare.managed(environ):
+        return False
+    if (paths.portable_source() if source is None else source) != paths.SOURCE_ENV:
+        return False
+    root = paths.portable_root() if root is None else root
+    if root is None:
+        return False
+    state_path = Path(root) / prepare.STATE
+    state = prepare.read_json(state_path)
+    if state.get("managed") is True:
+        return True
+    state["managed"] = True
+    try:
+        prepare.write_json(state_path, state)
+    except OSError:
+        return False
+    return True
+
+
 def version_key(value):
     """Only stable three-part release versions. Development builds are not comparable."""
     match = re.fullmatch(r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z.-]+)?", value)
@@ -86,6 +150,8 @@ def parse_release(data):
 
 
 def check():
+    if managed():
+        raise UpdateError(MANAGED_TEXT)
     request = urllib.request.Request(API_URL, headers={
         "User-Agent": "forza-reimagined-launcher/" + __version__,
         "Accept": "application/vnd.github+json",
