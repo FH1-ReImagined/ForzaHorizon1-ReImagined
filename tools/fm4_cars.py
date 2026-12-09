@@ -1995,6 +1995,8 @@ class Converter:
             reason = None
             if entry["name"].lower() in dlc_names or entry["id"] in dlc_ids:
                 reason = "an installed DLC pack has it"  # UDLC's FH2 cars, for one
+            elif self.dlc_part_clash(cid):
+                reason = "an installed DLC pack uses the id or name its %s takes" % self.dlc_part_clash(cid)
             elif name in FH1_DLC_CARS or low in {n.lower() for n in FH1_DLC_CARS}:
                 reason = "an FH1 DLC car"
             elif low not in files:
@@ -2008,6 +2010,39 @@ class Converter:
                 reason = self.needs(cid)
             out.append((cid, name, reason))
         return out
+
+    def dlc_part_clash(self, cid):
+        """The kind of the car's part ("engine", "drivetrain", "wheel") whose new id or name in the
+        id table an installed DLC pack's DB patch uses for something else, or None (#918 review).
+        The game merges the patches over its database, so the pack's row would replace the part's.
+        Its own row of the same part (the same id and name) is no clash."""
+        dlc = self.fh1.dlc_keys()
+        parts = table_parts(self.table())
+        uses = {
+            "engine": ["select EngineID from List_UpgradeEngine where Ordinal=?",
+                       "select EngineID from Combo_Engines where Ordinal=?"],
+            "drivetrain": ["select DrivetrainID from List_UpgradeDrivetrain where Ordinal=?"],
+            "wheel": ["select StockWheelID from Data_Car where Id=?"],
+        }
+        where = {"engine": ("Data_Engine", "EngineID"), "drivetrain": ("Data_Drivetrain", "DrivetrainID"),
+                 "wheel": ("List_Wheels", "ID")}
+        for kind, queries in uses.items():
+            ids = set()
+            for q in queries:
+                try:
+                    ids |= {r[0] for r in self.fm4db.execute(q, (cid,))}
+                except sqlite3.Error:
+                    pass
+            table, col = where[kind]
+            taken_ids = dlc.get(table, {}).get(col, set())
+            taken_names = {str(n).lower() for n in dlc.get(table, {}).get("MediaName", ())}
+            for sid in ids:
+                new = parts.get(kind, {}).get(sid)
+                if new is None:
+                    continue
+                if new[0] in taken_ids or (new[1] and new[1].lower() in taken_names):
+                    return kind
+        return None
 
     def _have(self, table, col, value):
         """True when FM4's database (with the DLC patches) or FH1's has a row of table with col = value."""

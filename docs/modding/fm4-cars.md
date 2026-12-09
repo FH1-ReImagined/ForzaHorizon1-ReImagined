@@ -324,7 +324,9 @@ id out from the player's files. It takes it from `tools/car_ids.json`, one table
 import can bring, the same for everyone. `tools/car_ids.py build` makes it from the games
 themselves: FH1 with its title update and all of its official DLC packs, Forza Horizon 2, Fast &
 Furious, and FM4 with its DLC. The table is committed, and a new build only adds to it: an id in
-it never changes.
+it never changes. `tools/car_ids.pin` lists every id the table gives, one per line, and
+`test_car_ids.py` (run by CI) fails when one of them changes or goes: a hand edit, or a rebuild
+that numbers an entry otherwise. A new car or part is appended to the pin with it.
 
 | Rule | Example |
 |---|---|
@@ -338,14 +340,29 @@ it never changes.
 FM4's parts go by the same rule (`car_ids.fm4_parts`). An engine, drivetrain or stock wheel takes
 55000 + its id when FH1 or its DLC has that id for another part (an engine or wheel of another
 `MediaName`, a drivetrain that only other cars use), or has it only on its traffic cars, which FH1
-cut down. FM4's engine 999, the Porsche 911 GT2 RS's, is 55999, as FH1's 999 is the Camry's. An
+cut down. FM4's engine 999, the Porsche 911 GT2 RS's, is 55999, as FH1's 999 is the Camry's. A
+wheel's new id stays under 65536 too (`car_ids.new_wheel_id`): a game id is 16 bits, and 55000 +
+a five-digit wheel id is past that (the Cayman R's 11137 gave 66137, whose low 16 bits are 601,
+the Renault 5 Turbo's wheel). It is 55000 + the id when that fits, else 55000 + the id's last four
+digits when no wheel has that and it is not 55000 + another wheel's id (11137 is 56137, the Prius'
+10895 is 55895), else the highest free id from 65535 down. `check` refuses a part id out of range. An
 engine whose `MediaName` FH1 has gets `_FM4` after it (`VW_Beetle_04_FM4`), as the game finds an
 engine's `EngineTuning` by that name and the disc's file would win. A part FH1 keeps with no car of
 its own using it stays shared, as before, so an imported car's parts keep their ids. The table
 moves 26 engines, 30 drivetrains and 35 wheels of FM4's. The import moves the part's rows with it
 (`Database._move_parts`: those keyed by the part's id, or by id × 1000 + n, and the torque curves
 in that range), and a car the table renumbers takes its rows along (`Database._renumber_cars`:
-the rows keyed by its id, or by id × 1000 + n, and the references between them).
+the rows keyed by its id, or by id × 1000 + n, and the references between them). Those rows are
+the car's own (`Database._renumbered_rows`): its rows in the car tables, found by their car column,
+and its body's rows. A row of another car whose id only falls in the range stays as it is: car
+100's colour row 1530610 is car 100's whether or not 1530 is imported with it, and FM4's Clio 197
+has engine 414, the PT Cruiser's car id.
+
+The game merges the installed DLC packs' DB patches over its database, so a pack's row with the
+key of a part's new id would replace the part's. A car whose engine, drivetrain or wheel takes an
+id or name of the table that an installed pack's patch uses for something else is left out and
+listed with the reason (`Converter.dlc_part_clash`, reading every patch with `FH1.dlc_keys`, those
+in the packs' zips and the loose ones). With FH1's official DLC and UDLC installed, none is.
 
 The table also lists, under `renumbered`, every id an older import gave a car or part that the
 table gives another, for the launcher to move a save's cars to their new ids (not done yet: it is
@@ -361,8 +378,8 @@ drivetrains 946 and 947, and engine 36) and the 158 cars of Forza Imported DLC M
 
 `build` needs all of those games, and only who maintains the table runs it; `FH1_DLC` is a folder
 holding all of FH1's official DLC packs (named by their 42-digit hash; other packs there are left
-out). `check` finds a table's own errors: an id or `MediaName` used twice, a car id out of range,
-a part id used twice.
+out). `check` finds a table's own errors: an id or `MediaName` used twice, a car or part id out
+of range, a part id used twice.
 
 ### FH1's traffic cars (#841)
 
@@ -377,7 +394,7 @@ beside each one as a car of its own, as the [id table](#the-id-table-924) number
 |---|---|---|
 | id | 282 | 55282: 55000 + the id (`car_ids.new_id`), a 55 in front of a three-digit id (the 1241 Taurus SHO is 56241) |
 | `MediaName`, files | `VW_Beetle_04` | `VW_5_Beetle_04`: its models, gauge and wheel files under that name (`twin_name`, `twin_file`). Files under the traffic car's name would lose to the disc's |
-| rows keyed by the car | 282000 + n | 55282000 + n, with the references between them kept. The engine combos get new keys. Only rows reached from the twin's own car rows move (`Database._twin_rows`): FM4's Clio 197 has engine 414, the PT Cruiser's car id, and its 56 engine rows keyed 414000 + n stay the Clio's |
+| rows keyed by the car | 282000 + n | 55282000 + n, with the references between them kept. The engine combos get new keys. Only the car's own rows move ([above](#the-id-table-924)) |
 | stock wheel | 30 `VW_Beetle_04`, cut down too | its own: 55030 `VW_5_Beetle_04` |
 | engine, drivetrain | FH1's, cut down for traffic | its own copy of FM4's: 55000 + the id (55036, 55035), engine `VW_Beetle_04_FM4` (below) |
 | picture, `CarModelTuning` | FH1's | FM4's, as `Thumbnail_55282.xds` and `VW_5_Beetle_04_CMT.xml` |
@@ -389,19 +406,10 @@ FH1. A car id has to stay under 65536. With the Taurus SHO and the Prius at 5512
 car, the Corrado. With 55282 and 56340, they load. Engine and drivetrain ids above 32767 work
 (the Prius' 55800 and 55744 below, and UDLC's engines up to 51038).
 
-A wheel id stays under 65536 too (`twin_wheel_id`). The game sends ids as 16 bits, and the
-Prius' wheel at 65895 was never checked on screen: 65895 & 0xFFFF is 359, which is no wheel, so
-a cut id would not have shown. A twin's wheel is 55000 + its id when that fits and is free
-(the Beetle's 30 is 55030). Otherwise it is 55000 + the id's last four digits, if no wheel has
-that and it is not another wheel's 55000 + id (the Taurus SHO's 10794 is 55794, the Prius'
-10895 is 55895). Failing both, it is the highest free id from 65535 down.
-
-The new ids and names are checked against the installed FH1 DLC too (`FH1.dlc_keys`, every
-id and name in the packs' DB patches). The game merges those patches over its database, so a
-pack row with the same key would replace the twin's. This covers the twin's car id and
-`MediaName`, its wheel id and name, and its own engine, drivetrain, body and motor ids and
-names. A clash drops that copy rather than sharing a key. None of the installed DLC clashes
-today.
+A wheel id stays under 65536 too ([above](#the-id-table-924)). The Prius' wheel at
+65895 was never checked on screen: 65895 & 0xFFFF is 359, which is no wheel, so a cut id would
+not have shown. The twins' wheels are 55030, 55153, 55794 (the Taurus SHO's 10794), 55895 and
+55986.
 
 FH1 cut down these cars' parts too. FH1's `EngineTuning` of each of their four engines is a
 traffic one ([`traffic_tuning`](#traffic-car-tunings-840)); FM4's is not. FH1's Prius gearbox is
@@ -673,6 +681,7 @@ Windows, the 0.3.7 release runtime, a copy of a save, offline.
 | What | Result |
 |---|---|
 | Table | `tools/car_ids.py build` with FH1 (title update 4, all of its official DLC), FH2, Fast & Furious, FM4 Disc 1 and 16 FM4 DLC packs: 555 cars (88 of FH2's, 9 of Fast & Furious', 458 of FM4's, 5 of them copies of FH1's traffic cars), 26 engines, 30 drivetrains and 35 wheels of FM4's under ids of their own, 163 ids under `renumbered`. `check`: no problem. Against a database of FH1 with all of its DLC and UDLC: every FH1 and official DLC car is FH1's in the table, and the 97 FH2 and Fast & Furious cars all have UDLC's ids |
+| Wheel ids | after the review of #925, `car_ids.fm4_parts` again with FH1 (title update 4, its 17 official DLC packs) and FM4 with its DLC: the 33 wheels that were past 65535 are now 55794 to 56165 (the Cayman R's 11137 is 56137); every car, engine, drivetrain and other wheel kept its id. `check` and the pin: no problem. `fm4_cars.py list` with FH1's DLC and UDLC installed: 527 cars, 455 to convert, the July Car Pack's Spyker C8 Aileron among them as 56527 (FH1's 1527 is the Corvette Grand Sport), and no car left out by the DLC part check |
 | List | `tools/fm4_cars.py list` with FM4's discs and DLC: 524 cars to convert (385 from the discs, 139 from the DLC), 29 of them under an id other than FM4's: the four traffic cars' copies, 4 under FH2's ids (51525, 51535, 51549, 51558) and 21 under 55000 + their id (56519 to 56637). Left out: the Leaf ([above](#fh1s-traffic-cars-841)) and two cars without a model in the files |
 | Import | six cars, their files in the package: the Beetle's and the Prius' copies (55282, 56340, as before), the Cayman R (56541), the Sprite (56574), the SLK55 AMG (51525) and the 997 GT3 (263, its own id; its swap to the GT2 RS engine names 55999). Every row of FH1's database is in the import unchanged. Every id the new cars' rows name is a row of the import, none is an FM4 part id the table moves, and nothing is left under a renumbered car's FM4 id or in its range. Each moved engine and drivetrain has all of FM4's rows under its new id. `check` finds nothing missing |
 | Drive | the Cayman R, the SLK55 AMG and the Sprite, each the save's current car (in every garage slot of a copy of the save), spawned at the festival and drove off (9 to 19 mph). The game read their engines' own tunings (`por_caymanr_12_et.xml`, `mer_slk55amg_12_et.xml`, `ah_sprite_58_et.xml`) |

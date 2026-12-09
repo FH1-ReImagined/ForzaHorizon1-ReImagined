@@ -764,6 +764,31 @@ class TrafficTwinTests(unittest.TestCase):
         self.assertEqual(run([100])["Combo_Colors"], [(1530610, 100, 7)])
         self.assertEqual(run([100, 1530])["Combo_Colors"], [(1530610, 100, 7)])
 
+    def test_a_part_id_or_name_an_installed_dlc_uses(self):
+        """#918 review: the installed DLC's patches merge over the game's database, so a car whose
+        engine, drivetrain or wheel takes an id or name of the table that a pack's patch uses for
+        something else is left out; the pack's own row of the same part is no clash."""
+        fm4, fh1 = self.dbs()
+        conv = fm4_cars.Converter.__new__(fm4_cars.Converter)
+        conv.fm4db, conv._table = fm4, self.table(fm4, fh1)
+
+        class Fh1:
+            keys = {}
+
+            def dlc_keys(self):
+                return self.keys
+        conv.fh1 = Fh1()
+        self.assertIsNone(conv.dlc_part_clash(282))
+        for keys, kind in (({"Data_Engine": {"EngineID": {55036}}}, "engine"),
+                           ({"Data_Engine": {"MediaName": {"VW_Beetle_04_FM4"}}}, "engine"),
+                           ({"Data_Drivetrain": {"DrivetrainID": {55035}}}, "drivetrain"),
+                           ({"List_Wheels": {"ID": {55030}}}, "wheel"),
+                           ({"List_Wheels": {"MediaName": {"vw_5_beetle_04"}}}, "wheel")):
+            conv.fh1.keys = keys
+            self.assertEqual(conv.dlc_part_clash(282), kind, keys)
+        conv.fh1.keys = {"Data_Engine": {"EngineID": {37}}}  # a part the table leaves its id
+        self.assertIsNone(conv.dlc_part_clash(282))
+
     def test_an_electric_car_without_an_engine_row(self):
         """FM4's Leaf has an electric motor and no engine row; FH1 needs one (the Leaf twin is
         left out for now). The Prius has both."""
@@ -1301,7 +1326,7 @@ class DlcPackTests(unittest.TestCase):
         conv.fh1db = sqlite3.connect(":memory:")
         for name, cols in DB_TABLES.items():
             conv.fh1db.execute("create table [%s] (%s)" % (name, cols))
-        conv.fh1 = mock.Mock(dlc_car_names=lambda: (set(), set()), has_wheel=lambda name: False)
+        conv.fh1 = mock.Mock(dlc_car_names=lambda: (set(), set()), dlc_keys=lambda: {}, has_wheel=lambda name: False)
         # the id table of these files (#924), made when first asked for, after a test's own rows
         built = {}
         conv.table = lambda: built.setdefault("t", car_ids.Table(car_ids.build({}, conv.fh1db, [("FM4", conv.fm4db)])))
