@@ -11,6 +11,10 @@ option above the console's, or offers it once to an existing launcher; see
 | Shadow detail | `world_shadow_detail` | small objects cast shadows up to 60 m x their size factor | 3x as far (180) | 10x (600) |
 | Distant texture detail | `world_texture_detail` | the track's texture LOD bias, 0 | -0.5 | -1 |
 
+Shadow detail also has **Very low (below console)**, and **Reflection detail** (`world_reflection_detail`)
+has only Console and Very low: both are below the console's picture, for weak integrated graphics,
+and nothing sets them for the player; see [Very low shadow and reflection detail](#very-low-shadow-and-reflection-detail-1046).
+
 **Car detail** (`world_car_detail`) keeps other cars' detailed models farther away and on more
 cars (High 2x, Ultra 4x the game's distances and counts); it applies live and is also in the
 in-game Graphics screen, see [Car detail](#car-detail-361).
@@ -558,3 +562,39 @@ its passes. (They do report `VUID-vkCmdEndQuery-None-07007` once per host screen
 `FORZA_SCREENSHOT_TRIGGER`, with the occlusion off as well.) The seven shadow-pass shaders are
 byte-identical in the disc's executable (`tools/fxobj_shaders.py` finds the same hashes), but
 the disc build was not run.
+
+## Very low shadow and reflection detail (#1046)
+
+**Settings > Graphics > World detail > Shadow detail** and **Reflection detail** each have a
+value below the console's picture, **Very low (below console)**, for PCs with weak integrated
+graphics that cannot hold 30 FPS with everything at Console. Both are off unless the player
+chooses them: no graphics card preset, PC-specs recommendation, Reset or welcome preset sets
+them. They are read once at start (`src/hooks/very_low_detail.cpp`); the cause of each change
+and every measurement are in [perf.md](perf.md#very-low-shadow-and-reflection-detail-for-weak-integrated-graphics-1046-2026-12-08).
+
+| Launcher | cvar | Console | Very low |
+| --- | --- | --- | --- |
+| Shadow detail | `world_shadow_detail` | the game's sun and moon shadows | no sun shadows outside the cockpit view by day; from dusk to dawn only the cars cast shadows |
+| Reflection detail | `world_reflection_detail` | all six faces of the car reflection cube redrawn every frame | one face a frame (the game's `EnvMapFrequencyScale` 0.25) |
+
+**What Shadow detail Very low loses.** In every view but the cockpit there are no sun shadows by
+day: no shadow under the car, and trees, poles, rails and buildings cast none on the road; the
+world stays sunlit. The cockpit view keeps its shadows. From dusk to dawn, while any car has its
+lights on, the game's shadow pass runs without the world's shadow casters, so the headlight
+beams light the road as on the console, the world casts no moon shadows (hillsides that are in
+shadow at Console are dimly lit), and only the cars keep their shadows. The game turns the car
+lights on between 18:30 and 19:00 game time, and off between 07:30 and 08:30, each car at its
+own moment over about two seconds; the option switches with the first car light at dusk and the
+last one at dawn, so at dawn the car's long shadow disappears about two seconds after the step,
+in one frame (a stated trade-off: no flash and no unlit frame was seen at either switch). This
+is the game's own `SkipShadowMapUnlessCockpit`, the setting the console's split-screen races
+use, with the shadow mask kept lit; on a 10th-generation Intel UHD (one memory module, single
+channel, Direct3D 12) it took the built-in benchmark from 9.3 to 15.8 FPS. With ReGPU
+(experimental) the game ignores it (perf.md has why).
+
+**What Reflection detail Very low loses.** The reflections on the cars are redrawn one cube face
+a frame, so each part of them is up to six frames old: at 30 FPS, a fifth of a second. Driving
+by day (chase and cockpit views, 75 to 130 km/h) and at night (chase view, about 80 km/h),
+consecutive frames of the paint showed no seams or jumps between the cube's faces against the
+game's own rate; the lag itself is not visible in single frames. Not checked: the night cockpit
+view while driving. It saves little (perf.md).

@@ -1631,11 +1631,40 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
 |---|---|---|
 | NVIDIA | Vulkan, render scale 1, AMD FSR 1, 60 fps, shader cache and background shader compilation on (scale 2 is the most you should need) | Direct3D 12 (Windows): flicker, green reflections on glass and paint (#46). Render scale 3 and above: flicker and coloured artifacts across the map (#47). Background compilation or the shader cache off: Vulkan stutter (#49, open: warm-cache stutter unmeasured). Traffic car glow in the distance (#48): no setting avoids it |
 | AMD (Linux and Windows) | Vulkan, render scale 1, AMD FSR 1, 60 fps | none; render scale 3 and 4 are clean on Radeon (Vulkan/RADV, and Direct3D 12 under vkd3d-proton at 3) |
-| Intel | Vulkan, render scale 1, AMD FSR 1, 30 fps (Direct3D 12 on Windows where the iGPU's driver is below Vulkan 1.3 or on the legacy branch, above) | a driver below Vulkan 1.3 or on the legacy branch (#669, #640, #1065); Direct3D 12 is marked as the slower render target path on Intel (the SDK puts Intel on its ROV path), ReGPU as untested and render scale 2 and up as slow. A note gives the measured speed: on Windows a 10th-generation UHD on Direct3D 12 runs free roam at about 7 fps even at the 540p scene with Scene anti-aliasing Off (#640, [perf.md](perf.md#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09)); newer Intel graphics and Linux are not measured |
+| Intel | Vulkan, render scale 1, AMD FSR 1, 30 fps (Direct3D 12 on Windows where the iGPU's driver is below Vulkan 1.3 or on the legacy branch, above) | a driver below Vulkan 1.3 or on the legacy branch (#669, #640, #1065); Direct3D 12 is marked as the slower render target path on Intel (the SDK puts Intel on its ROV path), ReGPU as untested and render scale 2 and up as slow. A note gives the measured speed: on Windows a 10th-generation UHD on Direct3D 12 runs free roam at about 7 fps even at the 540p scene with Scene anti-aliasing Off (#640, [perf.md](perf.md#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09)); newer Intel graphics and Linux are not measured. A second note points to Shadow detail Very low for a PC that cannot hold 30 fps (#1046, below); the preset never sets it |
 | Steam Deck | Vulkan, render scale 1, AMD FSR 1, 30 fps, Scene anti-aliasing Off, Console shadow and texture detail, 3D scene at 720p, Letterbox on, shader cache and background shader compilation on; Battery saver (above) stays off, as on every PC ([steam_deck.md](steam_deck.md)) | render scale above 1 and a frame rate above 40: the Deck ran 17 to 25 fps (#45); 40 suits its screen at 40 Hz (LCD) or 80 Hz (OLED) |
 
 Tests: `python3 -m unittest launcher/test_gpu.py` (detection from a fake sysfs and PowerShell / wmic output, presets
 valid for the schema, warnings, the first-run / existing-settings / player-choice flows, the `--gpu_vendor` argument).
+
+### Very low shadow and reflection detail (#1046)
+
+Settings > Graphics > World detail has two values below the console's picture, for PCs with weak integrated
+graphics that cannot hold 30 FPS with everything at Console:
+
+* **Shadow detail: Very low (below console)** (`world_shadow_detail = "very_low"`): no sun shadows outside the
+  cockpit view by day, and from dusk to dawn (while car lights are on) only the cars cast shadows; the headlights
+  still light the road, and the cockpit view keeps its shadows. On a 10th-generation Intel UHD (one memory module, single channel, Direct3D 12, 540p scene,
+  anti-aliasing off) the built-in benchmark went from 9.3 to 15.8 FPS (+71%).
+* **Reflection detail: Very low (below console)** (`world_reflection_detail = "very_low"`): the reflections on the
+  cars are redrawn a sixth at a time, one face of the game's reflection cube a frame instead of all six, so while
+  driving they follow the world a few frames late. It saves little: on the same laptop, no reflection updates at
+  all were within the noise on their own (9.3 to 9.4 FPS) and took the benchmark from 15.8 to 17.0 FPS together
+  with Shadow detail Very low.
+
+Both are opt-in: off by default, and nothing the launcher does by itself chooses them: not the first-run
+defaults, a graphics card's preset ("Use the recommended settings for this card"), the PC-specs banner's "Use
+recommended", Reset settings or the welcome presets. A value the player chose stays through them, except on a
+Steam Deck, whose preset sets Shadow detail back to Console as for every value it differs on. Their help texts
+say that the picture is below the console's, what is lost and who they are for. Both apply from the next start.
+They are game options (forza.toml), so they work the same with Vulkan and Direct3D 12; with ReGPU (experimental)
+the game ignores Shadow detail Very low and logs it (ReGPU bakes a texture's swizzle in at its first use, which
+the option needs per binding; `src/hooks/very_low_detail.cpp`). An older game build reads
+`world_shadow_detail = "very_low"` as Console and logs `world_reflection_detail` as an unknown cvar, so it simply
+draws the console's picture. The measurements and the cause of each change are in
+[perf.md](perf.md#very-low-shadow-and-reflection-detail-for-weak-integrated-graphics-1046-2026-12-08) and
+[graphics-detail.md](graphics-detail.md#very-low-shadow-and-reflection-detail-1046). Tests:
+`launcher/test_very_low_detail.py`.
 
 ## Release and CI (`.github/workflows/`)
 

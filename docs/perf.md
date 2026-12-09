@@ -4382,17 +4382,29 @@ conditional bit draws), and none of the 7 runs faulted.
 one with the switch on and one with it off, both at a draw with the vertex shader `0CBC533419F61E0D` (the GPU
 breadcrumbs, 0438). It comes from neither path. None of the 540p runs lost the device.
 
-## Render setting test switches for weak GPUs (#1046, 2026-12-08)
+## Very low shadow and reflection detail for weak integrated graphics (#1046, 2026-12-08)
 
 Two of the game's own render settings are what the console's split-screen scenario lowers and every other scenario
 leaves at the default (`media/renderscenarios.zip`, `Splitscreen_Race.xml` against `Horizon_Race.xml` and the race
-scenarios). `src/hooks/render_settings_test.cpp` lets a run force them, so their cost can be measured on integrated
-GPUs before anything is offered to players. Test only: no launcher option, no default changes, off unless set.
+scenarios). `src/hooks/very_low_detail.cpp` forces them for players who choose **Very low (below console)** in
+Settings > Graphics > World detail: an opt-in for PCs with weak integrated graphics that cannot hold 30 fps at
+Console. Off by default, and no preset, recommendation or Reset sets them (launcher.md, "Very low shadow and
+reflection detail").
 
-| Cvar | The game's setting | Off (default) |
-| --- | --- | --- |
-| `fh1_test_skip_shadow_map_unless_cockpit=true` | `SkipShadowMapUnlessCockpit` (setting 35, bool, default 0), with the shadow mask kept lit (below) | `false`: the game's value |
-| `fh1_test_env_map_frequency_scale=S` | `EnvMapFrequencyScale` (setting 30, float, default 1.0; the game's debug range 0-3) | negative (-1): the game's value |
+| Launcher | cvar | The game's setting | Very low |
+| --- | --- | --- | --- |
+| Shadow detail: Very low | `world_shadow_detail = "very_low"` | `SkipShadowMapUnlessCockpit` (setting 35, bool, default 0) | on, with the shadow mask kept lit and the car lights gate (below) |
+| Reflection detail: Very low | `world_reflection_detail = "very_low"` | `EnvMapFrequencyScale` (setting 30, float, default 1.0; the game's debug range 0-3) | 0.25: one cube face a frame |
+
+Any other value leaves the game's settings alone; `world_shadow_detail` Very low keeps the console's shadow caster
+distance (`world_detail.h`), which the cockpit view and the night path still use. Both are read once at start. Each
+logs one line, at info level, the first time it takes effect:
+`world_shadow_detail very_low (below the console's picture): no sun shadows outside the cockpit view; car lights off:
+no shadow maps, the shadow mask bound lit; car lights on: the shadow pass without the sun's shadow casters` and
+`world_reflection_detail very_low (below the console's picture): EnvMapFrequencyScale 0.25 (the game's 1), the car
+reflection cube updates 1 of its 6 faces a frame`. The start's `Performance settings at guest launch` line names both
+values. An older game build reads `world_shadow_detail = "very_low"` as Console and ignores the unknown
+`world_reflection_detail` (the SDK logs `Config: unknown cvar`).
 
 **Where the game reads them.** Each render setting has one getter, which returns the override set's value, the
 scenario's, or the executable's default (the same pattern as the car LOD getters, "Car detail" in
@@ -4408,17 +4420,15 @@ docs/graphics-detail.md). Title Update 4 / disc:
   0.25: one), none while it is 0 (`sub_82424168` / `sub_823F4118`), and a third caller (`sub_8241A458` / `sub_823EA398`)
   treats 0 as no dynamic reflection unless another flag asks for one.
 
-Both are read once at start. When one is on, the log has a line the first time it takes effect, for example
-`Test switch fh1_test_env_map_frequency_scale: EnvMapFrequencyScale 0.5 (the game's 1): the car reflection cube
-updates 3 of its 6 faces a frame (#1046, test only)`. A data-side change (a mod's copy of the scenario files) would
-need every scenario file the game loads, and `Horizon_Race.xml` and the race files set `EnvMapFrequencyScale` 1.0
-themselves; the getters cover all scenarios with one hook each.
+A data-side change (a mod's copy of the scenario files) would need every scenario file the game loads, and
+`Horizon_Race.xml` and the race files set `EnvMapFrequencyScale` 1.0 themselves; the getters cover all scenarios with
+one hook each.
 
-### The game's shadow setting alone: an unlit world (fixed in the switch)
+### The game's shadow setting alone: an unlit world (fixed)
 
-Forced on its own (the switch's first version), `SkipShadowMapUnlessCockpit` left free roam without sun light in the
-chase camera until the cockpit camera had been used once, and after that with the cockpit's shadows frozen on the
-screen. The cause, from the code and checked in the game:
+Forced on its own (the first version of the test switch this option grew from), `SkipShadowMapUnlessCockpit` left
+free roam without sun light in the chase camera until the cockpit camera had been used once, and after that with the
+cockpit's shadows frozen on the screen. The cause, from the code and checked in the game:
 
 - The world and car materials take the sun's light from the screen-space shadow mask (`ShadowMaskSamp`, fetch constant
   13; docs/graphics-detail.md, "How the game filters its shadows"). `sub_82472280` / `sub_82442060` binds it for every
@@ -4437,65 +4447,156 @@ screen. The cause, from the code and checked in the game:
   constant 11 or the game's texture there, a night scene showed no headlight beams, or a cyan or purple wash over
   everything. The beams come back only with the pass drawn.
 
-So the switch now does, outside the cockpit view:
+So Shadow detail Very low does, outside the cockpit view:
 
-- **While no car has its lights on** (the game's `SetHeadLightAmount`, which `cockpit_gauges.cpp` already hooks): the
-  game's setting for the shadow update's read only (no shadow maps, depth pre-pass or mask), and on each frame whose
-  pass was skipped, the mask bound lit: +4002 cleared around `sub_82472280` so that it binds the white texture, then
-  the fetch constant's swizzle set to (1, 1, 0, 0), the drawn mask's value where the sun reaches (all 1 lights the car
-  paint wrong; Pinyon Shift saw that in its garage, #700 there). The cockpit view draws its shadows as before. The idea
-  of a mask kept lit while the game skips its passes, and of limiting the cut to the hours without car lights, is
-  Pinyon Shift's (`src/native_renderer/graphics_hooks.cpp`, BSD-3-Clause; it fills the mask's memory with `00 FF FF 00`
-  through its Vulkan executor and allows the cut from 08:02 to 18:50 game time). No code is shared; ours sets the
-  binding, so it needs no renderer support.
+- **While no car has its lights on** (the game's `SetHeadLightAmount`, which `cockpit_gauges.cpp` already hooks; the
+  gate below): the game's setting for the shadow update's read only (no shadow maps, depth pre-pass or mask), and on
+  each frame whose pass was skipped, the mask bound lit: +4002 cleared around `sub_82472280` so that it binds the
+  white texture, then the fetch constant's swizzle set to (1, 1, 0, 0), the drawn mask's value where the sun reaches
+  (all 1 lights the car paint wrong; Pinyon Shift saw that in its garage, #700 there). The cockpit view draws its
+  shadows as before. The idea of a mask kept lit while the game skips its passes, and of limiting the cut to the hours
+  without car lights, is Pinyon Shift's (`src/native_renderer/graphics_hooks.cpp`, BSD-3-Clause; it fills the mask's
+  memory with `00 FF FF 00` through its Vulkan executor and allows the cut from 08:02 to 18:50 game time). No code is
+  shared; ours sets the binding, so it needs no renderer support.
 - **While the lights are on** (dusk, night): the whole shadow pass as the game draws it, without the sun's shadow
   casters: the shadow system's +4007, which only the cascade function (`sub_82433BE8` / `sub_82403C38`) reads, cleared
-  around it. The shadow maps stay empty and the game computes the mask, headlights included. This cuts much less (the
-  benchmark scene forced onto this path: 4,228 -> 3,884 executed draws a frame at 30 fps, against 3,105 on the day path).
+  around it. The game computes the mask, headlights included; the cars still draw their own shadows into the maps
+  (seen at dawn: the car's long shadow stayed until the last car turned its lights off). This cuts much less (the
+  benchmark scene forced onto this path: 4,228 -> 3,884 executed draws a frame at 30 fps, against 3,105 on the day
+  path).
 
-The log names the path the first time each one is taken (`... while the car lights are off, the shadow mask bound
-lit ...` and `... the car lights are on, the shadow pass runs without the sun's shadow casters ...`).
+### The car lights gate
 
-**Pictures (RX 9060 XT, RADV, TU4, 1280x720; probe sessions of the render tests, the switch on).** Free roam at
-12:00 in the chase camera is lit from the first frame, with no sun shadows (the car's own shadow under it is gone too);
-the cockpit keeps its shadows; the chase camera and photo mode after a cockpit visit show no frozen shadows; dawn and
-23:00 have the headlight beams on the road; the race start is lit. At night the moonlight is not shadowed either, so
-hillsides the off picture has in shadow are dimly lit.
+The day path is only right while no car has its lights on: a night frame drawn with the lit mask has no headlight
+beams and a colored wash (cyan) over the scene. The test switch followed the latest `SetHeadLightAmount` call, but the
+game calls it once a frame for every car (about 24 calls a frame in free roam), with 0 or 1, and the cars do not agree:
 
-**Render tests.** Switch off: 6 of 6 scenes pass against baselines recorded from main (title, free roam at 12:00 and
-07:47, cockpit, photo mode, race start). Switch on: the title, the cockpit and 07:47 pass (at dawn the lights are on
-and the change is only the missing sun shadows, within its tolerance); 12:00 (dssim 0.097, was 0.193 before the
-fix), photo mode (0.047, was 0.227) and the race start (0.046) differ by the missing shadows only.
+- Logged once a second in free roam at the spawn (RX 9060 XT, Title Update 4, 60 fps): at the step from 18:30 to 19:00
+  the calls of the next two seconds mixed lit and dark cars (237 lit, 1,203 dark; then 1,203 lit, 191 dark), and the
+  flag flipped 248 and 339 times a second; at night, a car that had just appeared reported 0 for a frame now and then
+  (13 dark calls among 1,420 lit, 26 flips). The frame captured in that second at 21:00 was the cyan wash.
+- By day (17:00 to 18:30 and in a race at 12:00) every call was 0, traffic included: no car drives with its lights on
+  by day there.
 
-### What the switches cost and save
+So the gate (`cockpit_gauges::CarLightsGate`) turns on at the first lit call and off only after 128 dark calls in a row
+(no car lit for about five frames); without calls (the game paused) it keeps its value. With it the flag changed once
+at each switch (below).
 
-- `fh1_test_env_map_frequency_scale=0.5`: the pass ledger counts 3.00 reflection cube segments a frame (`p1 #0`-`#2`)
-  against 6.00 without the switch (30 fps, the measured minute, 1,800 frames each); `0.25`: one face a frame, and the
-  render tests all pass (they have the car standing); `0`: no cube updates, so the reflections on the car stop following
-  the world (the render tests' car paint differs; 0.5 passes all of them).
-- `fh1_test_skip_shadow_map_unless_cockpit=true` by day: in the chase camera the shadow maps' render targets disappear
-  from the GPU profile, and the executed draws fall from 4,228 to 3,105 a frame (benchmark, 30 fps, measured minute;
-  the switch's first version: 3,074). The pass ledger cannot be used with it: it switches on at the first shadow mask,
-  which the chase camera then never draws.
+### Pictures and checks (RX 9060 XT, RADV, Title Update 4, 1280x720, 60 fps; render test probe sessions)
+
+Shadow detail Very low on, the lights gate above; the clock held by the render tests' tool, the car driven straight
+ahead with the throttle held:
+
+- **Time of day.** Free roam at the spawn from 17:00 to 21:00 and from 04:00 to 07:30 in 30-minute steps: lit, no sun
+  shadows by day; the headlight beams on the road from 19:30; the game's car lights come on between 18:30 and 19:00 and
+  were still on at 07:30. The same scan with the test switch's gate had the cyan night frame at 21:00 (above).
+- **Dusk and dawn while driving.** 60 frames, every second frame over two seconds, after a step from 18:30 to 19:00
+  and from 07:30 to 08:30: no flash, no unlit or tinted frame, the picture's mean brightness smooth from frame to frame
+  at dusk. The gate changed once at each step, once more for about a fifth of a second at 18:30 when a single traffic
+  car switched its lights on early. At dawn the player's car kept its long sun shadow until the last car had turned
+  its lights off, about two seconds after the step, and lost it in one frame: on the lights-on path the cars still
+  draw their own shadows. A stated trade-off of the option.
+- **Night.** Driving at 22:00: the headlight beams on the road in every frame. In two runs, about 170 seconds with
+  the lights on, the gate changed only at the steps above, although some car reported 0 in 21 of those seconds.
+- **Photo mode** at 22:00 (the game paused, no `SetHeadLightAmount` calls): the lights and beams as before, and
+  driving on after it. At 12:00 the render tests' photo mode scene (below).
+- **A race** (GoPro Millennia Masters at 12:00): the start, the countdown and driving lit with no sun shadows; no car
+  had its lights on (0 lit calls in 121 seconds). **Rewind** (Y): the rewound frames and driving on after "Resume
+  from here" lit, no flash; the cockpit view in the race keeps its shadows. **Restart** (pause menu, Restart, Yes): the race's start menu, the countdown and GO lit, no flash. The race's pause menu
+  has no replay (Restart, Map, Photo mode, Sponsor challenges, My profile, Graphics, Quit race); a replay, offered
+  after a finished race, was not reached.
+- **Cockpit view**: its shadows kept, by day and at 08:30.
+- **Traffic with its lights on by day**: none seen; every call was 0 from 17:00 to 18:30 and in the race, except the
+  one car at 18:30.
+- **Reflection detail Very low** (the test switch at 0.25, and 0.5 for comparison, against the game's 1.0): consecutive
+  frames of the car paint driving by day in the chase view (75 to 80 km/h) and the cockpit view (124 to 130 km/h) and
+  at night in the chase view (76 to 82 km/h) showed no seams or jumps between the cube's faces; the lag (each face up
+  to six frames old) is not visible in single frames. The night cockpit view was only seen with the car standing.
+  0.25 is the lowest rate that still updates the reflections (0 freezes them, which the render tests show on the car
+  paint), so Very low uses it.
+
+**Render tests (the 6 scenes against baselines recorded from main: title, free roam at 12:00 and 07:47, cockpit, photo
+mode, race start).** This branch's build with both options off: 6 of 6 pass. With both on (Shadow and Reflection
+detail Very low): the title, the cockpit and 07:47 pass (at 07:47 the car lights are on, and the change is within its
+tolerance); 12:00 (dssim 0.066), photo mode (0.045) and the race start (0.046) differ by the missing sun shadows only:
+the car's shadow on the road, the trees' on the hillside, the shade inside the cabin in photo mode. The car stands in
+these scenes, so the reflection rate shows nothing there (0.25 alone passed all six). The fixed test switch scored
+0.097, 0.047 and 0.046 in those three scenes, its first version 0.193 at 12:00 and 0.227 in photo mode (the unlit
+world).
+
+### What they cost and save
+
+- `EnvMapFrequencyScale` 0.5: the pass ledger counts 3.00 reflection cube segments a frame (`p1 #0`-`#2`) against 6.00
+  without the switch (30 fps, the measured minute, 1,800 frames each); 0.25 (Reflection detail Very low): one face a
+  frame, and the render tests all pass (they have the car standing); 0: no cube updates, so the reflections on the car
+  stop following the world (the render tests' car paint differs; 0.5 passes all of them).
+- `SkipShadowMapUnlessCockpit` with the lit mask, by day: in the chase camera the shadow maps' render targets
+  disappear from the GPU profile, and the executed draws fall from 4,228 to 3,105 a frame (benchmark, 30 fps, measured
+  minute; the test switch's first version: 3,074). The pass ledger cannot be used with it: it switches on at the first
+  shadow mask, which the chase camera then never draws.
 
 **Benchmark GPU frame time (this GPU only).** The built-in benchmark (by day, so the switch takes its day path), its
 measured minute, uncapped (`--frame_rate=240`), resolution scale 1, `--fh1_gpu_profile=5` (the median of its 5 s
-windows), the pass ledger off, warm caches, 3 rounds with the arms rotated, BENCH lock held, other load 0.2 cores. Off and
-the fixed switch are this branch's build; "first version" is the earlier build of the switch without the fix:
+windows), the pass ledger off, warm caches, 3 rounds with the arms rotated, BENCH lock held, other load 0.2 cores.
+These runs used the test switch builds (2026-12-09); "first version" is the switch before the lit-mask fix:
 
 | Arm | GPU ms a frame | fps | 1% low | p99 ms | Executed draws a frame |
 | --- | --- | --- | --- | --- | --- |
 | off | 4.49 (4.12-5.00) | 179.1 | 123.6 | 7.31 | 4,501 |
-| switch, first version | 3.50 (3.41-3.54) | 222.9 | 137.4 | 6.64 | 3,141 |
-| switch, fixed | 3.51 (3.44-3.60) | 222.9 | 138.8 | 6.58 | 3,152 |
+| test switch, first version | 3.50 (3.41-3.54) | 222.9 | 137.4 | 6.64 | 3,141 |
+| test switch, fixed | 3.51 (3.44-3.60) | 222.9 | 138.8 | 6.58 | 3,152 |
 
 Paired by round, against off: the fixed switch -0.97 ms of GPU time a frame (-0.69, -0.83, -1.40; every run below every
 off run), +44 fps; the first version -0.99 ms (-0.58, -0.92, -1.46). The fix keeps the whole gain. An earlier session
 (2026-12-08, same setup, first version) measured -1.15 ms against off, with env map 0 at -0.36 ms (within the
 benchmark's noise, its content varies from race to race) and both switches at -1.27 ms.
 
-Not measured: the night path's GPU time (the benchmark is by day), weak GPUs (the next step, an Intel UHD on Direct3D
-12), and whether Direct3D 12 and ReGPU honour the fetch constant's swizzle that keeps the mask lit (Vulkan here does).
+**After the rename (2026-12-09, the options as players get them).** The same setup, this branch's build with both
+options: off against Shadow detail and Reflection detail Very low together (`--world_shadow_detail=very_low
+--world_reflection_detail=very_low`), one unmeasured warm-up pair, then 3 rounds alternated (off on, on off, off on),
+other load 0.22 to 0.96 cores, every run valid (both option lines in every on run, none in the off runs):
+
+| Arm | GPU ms a frame | fps | 1% low | p99 ms | Executed draws a frame |
+| --- | --- | --- | --- | --- | --- |
+| off | 4.99 (4.78-5.10) | 161.7 | 101.6 | 8.88 | 5,056 |
+| both Very low | 3.46 (3.34-3.61) | 222.8 | 131.9 | 6.66 | 3,060 |
+
+Paired by round: -1.53 ms of GPU time a frame (-1.44, -1.49, -1.67), every on run below every off run, +61 fps. The
+off arm's third run had the most other load (0.96 cores) and the lowest 1% low (79.6). The gain is still there after
+the rename. It is larger than the shadow switch's alone in the session above (-0.97 ms), but that session's off arm
+was faster (4.49 ms) and the reflections were not changed there, so the two sessions do not split the gain between
+the two options; Reflection detail alone was not timed at 0.25.
+
+**Intel UHD (the target hardware).** A Windows 11 laptop with an Intel UHD Graphics (10th generation, i5-10300H,
+Intel driver 31.0.101.2141, one memory module, single channel), Direct3D 12 on its render target view path, the 540p
+scene, anti-aliasing off, no frame cap, the built-in benchmark, 3 alternated rounds per arm after one warm-up run;
+the test switch builds of this branch (head bc5f4791), so the reflection arm is no cube updates at all (0), not
+Reflection detail Very low (0.25):
+
+| Arm | fps (3 runs) | mean | 1% low | p99 ms |
+| --- | --- | --- | --- | --- |
+| off | 9.35 / 9.04 / 9.44 | 9.3 | 5.76 / 5.65 / 5.56 | 142 / 144 / 141 |
+| no sun shadow maps outside the cockpit (Shadow detail Very low) | 16.01 / 15.58 / 15.89 | 15.8 (+71%) | 11.29 / 10.94 / 10.93 | 77 / 78 / 76 |
+| no reflection cube updates | 9.67 / 9.06 / 9.39 | 9.4 (+1%, within the spread) | 5.67 / 5.10 / 5.97 | 143 / 150 / 139 |
+| both | 16.97 / 17.06 / 16.93 | 17.0 (+83%) | 12.14 / 11.81 / 11.80 | 73 / 76 / 72 |
+
+On this chip the sun shadow maps are the big cost; the reflection cube alone is within the noise, and adds about 7% on
+top of the shadow option. All runs of this test used a bumper camera (a camera choice an earlier picture session had
+saved in the test profile), the same in every arm: the gains between arms hold, the absolute fps are a bit higher than
+in the chase camera. The lit mask is right on Direct3D 12 on this chip, on both render target paths (no tint, the
+headlights on the road at night).
+
+**ReGPU.** The lit mask is the game's white texture with the fetch constant's swizzle set to (1, 1, 0, 0) for that one
+binding. Vulkan and Direct3D 12 apply a fetch constant's swizzle at each binding. ReGPU (experimental) decodes a
+texture on the CPU with the swizzle of its first use baked in and caches it by address, format and size
+(`TextureKey` in its `renderer.cpp`), so one binding cannot have its own swizzle there; with `gpu_plugin = "regpu"`
+the game ignores Shadow detail Very low and logs `world_shadow_detail very_low: not applied with ReGPU`. Reflection
+detail Very low only changes the game's own setting and does not depend on the GPU backend (not run on ReGPU).
+
+Not measured: the night path's GPU time (the benchmark is by day; the benchmark scene forced onto it executed 3,884
+draws a frame here against 3,105 on the day path); Reflection detail Very low (0.25) on the Intel UHD, where only 0 was
+timed; Intel graphics on Vulkan, integrated graphics on Linux, and ReGPU; a replay; the disc build in the game (it
+compiles and links, with the same offsets).
 
 ## The Intel UHD on Intel's legacy driver (#640, #1065, #725, 2026-12-09)
 
