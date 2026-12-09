@@ -426,6 +426,10 @@ def prebuild(cfg, game, status_cb=None, progress=None, cancelled=None, log=print
     from . import game as game_mod
     if build_problem(cfg):
         raise PrebuildError(REBUILD_FIRST)
+    from . import datafolder
+    unreadable = datafolder.play_blocker(cfg, game)    # Windows (#1040): the game would stop at once, as at Play
+    if unreadable:
+        raise PrebuildError(unreadable)
     plan = game_mod.build_plan(cfg, game, write=True, log=log, battery_saver=False)
     if not uses_vulkan(plan):
         raise PrebuildError("Shader prebuild needs the Vulkan graphics API (Settings > Graphics > Graphics API).")
