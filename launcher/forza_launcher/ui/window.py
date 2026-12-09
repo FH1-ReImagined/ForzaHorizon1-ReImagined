@@ -462,10 +462,11 @@ class MainWindow(QMainWindow):
         self.refresh_intel_driver_notices()
 
     def refresh_intel_driver_notices(self):
-        """The old Intel Vulkan driver's notice on Play and Setup and next to Graphics API (#672)."""
+        """The old Intel Vulkan driver's notice on Play and Setup and next to Graphics API (#672), and the
+        Intel preset's texts on Settings (#1065)."""
         self.play.intel_driver.refresh()
         self.setup.intel_driver.refresh()
-        self.settings._refresh_gpu_warnings()
+        self.settings.refresh_intel_vulkan_texts()
 
     def refresh_all(self):
         self.play.refresh()
@@ -638,9 +639,10 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self, "Reset settings", "Reset every setting on the Settings page to its default?") \
                 != QMessageBox.Yes:
             return
-        from .. import config, gpu, schema, specs
+        from .. import config, schema, specs
         self.cfg.d["settings"] = {**schema.defaults(), **config.FIRST_RUN}
-        gpu.apply_preset(self.cfg.settings, self.cfg.gpu_vendor())
+        self.cfg.apply_preset(self.cfg.gpu_vendor())
+        self.cfg.apply_intel_vulkan_default()   # Direct3D 12 where a new launcher.json gets it (#1065)
         self.cfg.settings.update(specs.recommended(self.cfg.pc_specs(), self.cfg.settings, self.cfg.gpu_vendor()))
         self.cfg.d["online"] = {"mode": "public", "custom_server": ""}
         self.cfg.d["profile"] = {"mode": "own", "xenia_content": "", "xenia_xuid": ""}
