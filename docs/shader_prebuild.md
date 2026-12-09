@@ -744,11 +744,12 @@ Intel default.
 **The launcher step** (`shader_prebuild.py`, `prebuild_d3d12`). Offered with Direct3D 12, not with
 ReGPU (`gpu_backend = "d3d12"` with `gpu_plugin = "regpu"`), which has no use for this store.
 
-**Not available yet.** The step needs a game build made with a newer SDK, one that has ReIGlue
-#98 and #99. The SDK this project pins does not have them yet, so no released build has them: on
-every released build the card shows the step as unavailable ("This game build cannot prebuild
-shaders on Direct3D 12"), and the game is never started for it. A game rebuilt after the SDK
-update gets the step without a launcher change (item 1).
+**Needs a game build newer than 0.4.4.** The step needs a game built with ReIGlue #98 and #99
+(SDK patches 1290 and 1300, [sdk_patches.md](sdk_patches.md)), which the SDK pin has since this
+change; no release up to 0.4.4 has them. On a game build without them the card shows the step as
+unavailable ("This game build cannot prebuild shaders on Direct3D 12") and the game is never
+started for it (item 1). A launcher of this version first asks to rebuild an older game build
+("Rebuild first"), and the rebuilt game has them.
 
 1. **The game build must support it.** Before ReIGlue #99 the Direct3D 12 renderer ignores
    `--shader_prebuild_only`: the run starts the game and never ends. The launcher reads the GPU
