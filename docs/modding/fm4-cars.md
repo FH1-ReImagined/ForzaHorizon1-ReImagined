@@ -319,7 +319,7 @@ beside each one as a car of its own (`traffic_twins`):
 |---|---|---|
 | id | 282 | 55282: 55000 + the id (`twin_id`), a 55 in front of a three-digit id (the 1241 Taurus SHO is 56241) |
 | `MediaName`, files | `VW_Beetle_04` | `VW_5_Beetle_04`: its models, gauge and wheel files under that name (`twin_name`, `twin_file`). Files under the traffic car's name would lose to the disc's |
-| rows keyed by the car | 282000 + n | 55282000 + n, with the references between them kept. The engine combos get new keys |
+| rows keyed by the car | 282000 + n | 55282000 + n, with the references between them kept. The engine combos get new keys. Only rows reached from the twin's own car rows move (`Database._twin_rows`): FM4's Clio 197 has engine 414, the PT Cruiser's car id, and its 56 engine rows keyed 414000 + n stay the Clio's |
 | stock wheel | 30 `VW_Beetle_04`, cut down too | its own: 55030 `VW_5_Beetle_04` |
 | engine, drivetrain | FH1's, cut down for traffic | its own copy of FM4's: 55000 + the id (55036, 55035), engine `VW_Beetle_04_FM4` (below) |
 | picture, `CarModelTuning` | FH1's | FM4's, as `Thumbnail_55282.xds` and `VW_5_Beetle_04_CMT.xml` |
@@ -329,8 +329,21 @@ which have a 5 in front (FM4's 1525, the SLK55 AMG, is FH2's 51525), and which U
 FH1. A car id has to stay under 65536. With the Taurus SHO and the Prius at 551241 and 551340 (a
 55 in front of a four-digit id), no imported car loaded at all: the game spawned its default
 car, the Corrado. With 55282 and 56340, they load. Engine and drivetrain ids above 32767 work
-(the Prius' 55800 and 55744 below, and UDLC's engines up to 51038), and so do wheel ids above
-65535 (the Prius' 65895).
+(the Prius' 55800 and 55744 below, and UDLC's engines up to 51038).
+
+A wheel id stays under 65536 too (`twin_wheel_id`). The game sends ids as 16 bits, and the
+Prius' wheel at 65895 was never checked on screen: 65895 & 0xFFFF is 359, which is no wheel, so
+a cut id would not have shown. A twin's wheel is 55000 + its id when that fits and is free
+(the Beetle's 30 is 55030). Otherwise it is 55000 + the id's last four digits, if no wheel has
+that and it is not another wheel's 55000 + id (the Taurus SHO's 10794 is 55794, the Prius'
+10895 is 55895). Failing both, it is the highest free id from 65535 down.
+
+The new ids and names are checked against the installed FH1 DLC too (`FH1.dlc_keys`, every
+id and name in the packs' DB patches). The game merges those patches over its database, so a
+pack row with the same key would replace the twin's. This covers the twin's car id and
+`MediaName`, its wheel id and name, and its own engine, drivetrain, body and motor ids and
+names. A clash drops that copy rather than sharing a key. None of the installed DLC clashes
+today.
 
 FH1 cut down these cars' parts too. FH1's `EngineTuning` of each of their four engines is a
 traffic one ([`traffic_tuning`](#traffic-car-tunings-840)); FM4's is not. FH1's Prius gearbox is
@@ -590,7 +603,7 @@ the five cars, with their files in the package:
 
 | What | Result |
 |---|---|
-| Import | four added (55282 `VW_5_Beetle_04`, 55414 `CHR_5_PTCruiser_04`, 56241 `FOR_5_TaurusSHO_10`, 56340 `TOY_5_Prius_11`) and the Leaf listed as left out. Every id the twins' rows name is a row of the import. Their own engines are 55036, 55168, 55701 and 55800 (`<name>_FM4`), their own drivetrains 55035, 55167, 55645 and 55744, their wheels 55030, 55153, 65794 and 65895. The Prius gearbox is FM4's CVT and its torque curves are FM4's. FH1's rows of the five traffic cars and their parts are unchanged, and `check` finds nothing missing. `list` with FM4's discs and DLC offers the four as cars to convert |
+| Import | four added (55282 `VW_5_Beetle_04`, 55414 `CHR_5_PTCruiser_04`, 56241 `FOR_5_TaurusSHO_10`, 56340 `TOY_5_Prius_11`) and the Leaf listed as left out. Every id the twins' rows name is a row of the import. Their own engines are 55036, 55168, 55701 and 55800 (`<name>_FM4`), their own drivetrains 55035, 55167, 55645 and 55744, their wheels 55030, 55153, 55794 and 55895 (65794 and 65895 when this was driven, before the review of #918). The Prius gearbox is FM4's CVT and its torque curves are FM4's. FH1's rows of the five traffic cars and their parts are unchanged, and `check` finds nothing missing. `list` with FM4's discs and DLC offers the four as cars to convert |
 | Change Car | the Beetle, added with the launcher's garage code, is listed as "Beetle, 2004 Volkswagen, D 209" with its picture, and Get In Car loaded it (seen with an earlier version of this change, which numbered it 5282 and shared FH1's engine) |
 | Drive | the Prius and then the Beetle, each the save's current car (in every garage slot of a copy of the save), spawned at the festival and drove off (16 mph and a turn). The game read `toy_prius_11_fm4_et.xml` and `vw_beetle_04_fm4_et.xml`, their own engines' tunings. The PT Cruiser and the Taurus SHO were not driven |
 | Car ids | with the Taurus SHO and the Prius at 551241 and 551340, not even the Beetle loaded, and the game spawned its default car instead. With every car id under 65536, it loaded. Moving only the Beetle's car (55282), wheel (5530), engine (5536) or drivetrain (5535) to a new id did not stop it loading |

@@ -634,6 +634,8 @@ class TrafficTwinTests(unittest.TestCase):
             db.execute("insert into List_UpgradeCarBody values (282000, 282, 0, 282000)")
             db.execute("create table Data_CarBody (Id INTEGER, Mass REAL)")
             db.execute("insert into Data_CarBody values (282000, 1270.0)")
+            db.execute("create table List_UpgradeCarBodyWeight (Id INTEGER, CarBodyId INT, Level INT, Mass REAL)")
+            db.execute("insert into List_UpgradeCarBodyWeight values (282000, 282000, 0, 1363.0)")
             db.execute("create table List_UpgradeDrivetrain (Id INTEGER, Ordinal INT, Level INT, DrivetrainID INT)")
             db.execute("insert into List_UpgradeDrivetrain values (282000, 282, 0, 35)")
             db.execute("create table Data_Drivetrain (DrivetrainID INTEGER, DrivetypeID INT)")
@@ -641,6 +643,11 @@ class TrafficTwinTests(unittest.TestCase):
             db.execute("create table List_UpgradeDrivetrainTransmission (Id INTEGER, DrivetrainID INT, NumGears INT)")
         fh1.execute("insert into List_UpgradeEngine values (283000, 283, 0, 37, 1)")
         fm4.execute("insert into List_UpgradeEngine values (282001, 282, 1, 690, 0)")  # a swap FH1 lacks
+        fm4.execute("insert into Data_Car values (635, 'REN_Clio197_07', 530, 'x', 52, 635)")
+        fm4.execute("insert into List_UpgradeEngine values (635000, 635, 0, 282, 1)")
+        fm4.execute("insert into Data_Engine values (282, 'REN_Clio197_07')")
+        fm4.execute("insert into List_UpgradeEngineCamshaft values (282000, 282, 1, 282000)")
+        fm4.execute("insert into List_TorqueCurve values (282000, 2.0)")
         fm4.execute("insert into Data_Engine values (690, 'VW_Golf_R32_03')")
         # FH1 cut the traffic car's parts down: its torque curve and gearbox are not FM4's
         fm4.execute("insert into List_TorqueCurve values (36000, 1.0)")
@@ -657,6 +664,26 @@ class TrafficTwinTests(unittest.TestCase):
         self.assertEqual(fm4_cars.traffic_twins(fm4, fh1, skip={"vw_beetle_04"}), {})  # an FH1 DLC car
         # an installed DLC's car has 55282: no copy rather than two cars of one id
         self.assertEqual(fm4_cars.traffic_twins(fm4, fh1, taken={55282}), {})
+        # an installed DLC with the twin's name, id or wheel (FH1.dlc_keys)
+        self.assertEqual(fm4_cars.traffic_twins(fm4, fh1, dlc={"Data_Car": {"MediaName": {"VW_5_Beetle_04"}}}), {})
+        self.assertEqual(fm4_cars.traffic_twins(fm4, fh1, dlc={"Data_Car": {"Id": {55282}}}), {})
+        self.assertEqual(fm4_cars.traffic_twins(fm4, fh1, dlc={"List_Wheels": {"ID": {55030}}}),
+                         {282: (55282, "VW_5_Beetle_04", (65535, "VW_5_Beetle_04"))})
+        self.assertEqual(fm4_cars.traffic_twins(fm4, fh1, dlc={"List_Wheels": {"MediaName": {"vw_5_beetle_04"}}}),
+                         {282: (55282, "VW_5_Beetle_04", None)})
+
+    def test_a_wheel_id_stays_under_65536(self):
+        """#918 review: 55000 + a five-digit wheel id is past 65535 (the Taurus SHO's 10794, the
+        Prius' 10895), and a game id is 16 bits."""
+        w = fm4_cars.twin_wheel_id
+        self.assertEqual(w(30), 55030)
+        self.assertEqual(w(10794), 55794)
+        self.assertEqual(w(10895, {10895}), 55895)
+        # 55895 is taken, or is wheel 895's own 55000 + id: the highest free id from 65535 down
+        self.assertEqual(w(10895, {55895}), 65535)
+        self.assertEqual(w(10895, {895}), 65535)
+        self.assertEqual(w(10895, {895, 65535}), 65534)
+        self.assertIsNone(w(10895, set(range(55000, 65536))))
 
     def test_a_twin_is_a_car_of_its_own(self):
         fm4, fh1 = self.dbs()
@@ -678,6 +705,8 @@ class TrafficTwinTests(unittest.TestCase):
         self.assertEqual(table("List_AntiSwayPhysics"), [(55282001, 55282, 5.97)])
         self.assertEqual(table("List_UpgradeCarBody"), [(55282000, 55282, 0, 55282000)])
         self.assertEqual(table("Data_CarBody"), [(55282000, 1270.0)])
+        # reached through its body (CarBodyId, FH1's spelling in that table)
+        self.assertEqual(table("List_UpgradeCarBodyWeight"), [(55282000, 55282000, 0, 1363.0)])
         self.assertEqual(table("List_Wheels"), [(55030, "VW_5_Beetle_04")])
         # its engine (36) and drivetrain (35) are FH1's traffic car's only: FM4's own copies under
         # 55000 + their ids, the engine named for its own EngineTuning; FH1's rows stay as they are
@@ -693,6 +722,37 @@ class TrafficTwinTests(unittest.TestCase):
         self.assertEqual(table("List_UpgradeDrivetrainTransmission"), [(55035000, 55035, 2)])  # FM4's gearbox
         self.assertEqual(db.part_names, {(55282, "VW_Beetle_04"): "VW_Beetle_04_FM4"})
         self.assertNotIn("conflicts", report)  # nothing of FH1's traffic car is left out or changed
+
+    def test_another_cars_rows_in_a_twins_range_stay(self):
+        """#918 review: FM4's Clio 197 has engine 414, the PT Cruiser's car id, so its engine rows
+        are keyed 414000 + n. They are the Clio's: a twin takes only the rows reached from its own
+        car rows, and the Clio's keep their keys beside the twin's."""
+        fm4, fh1 = self.dbs()
+        twins = fm4_cars.traffic_twins(fm4, fh1)
+        with mock.patch.object(fm4_cars, "Retune", _NoRetune):
+            db = fm4_cars.Database(fm4, fh1, twins=twins)
+        db.collect([282, 635])
+        report = {}
+        rows = db.finish(report)
+
+        def table(name):
+            return sorted(tuple(r.values()) for r in rows[name])
+        self.assertEqual(table("List_UpgradeEngineCamshaft"), [(282000, 282, 1, 282000), (55036000, 55036, 1, 55036000)])
+        self.assertEqual(table("List_TorqueCurve"), [(282000, 2.0), (55036000, 1.0)])
+        self.assertIn((635000, 635, 0, 282, 1), table("List_UpgradeEngine"))
+        self.assertIn((282, "REN_Clio197_07"), table("Data_Engine"))
+        self.assertNotIn("conflicts", report)
+
+    def test_a_twins_part_ids_and_names_are_checked_against_the_dlc(self):
+        """#918 review: the installed DLC's patches merge over the game's database, so the twin's
+        own engine copy needs an id and a name none of them has; without one it shares FM4's."""
+        fm4, fh1 = self.dbs()
+        twins = fm4_cars.traffic_twins(fm4, fh1)
+        for dlc in ({"Data_Engine": {"EngineID": {55036}}}, {"Data_Engine": {"MediaName": {"VW_Beetle_04_FM4"}}}):
+            with mock.patch.object(fm4_cars, "Retune", _NoRetune):
+                db = fm4_cars.Database(fm4, fh1, twins=twins, dlc=dlc)
+            db.collect([282])
+            self.assertNotIn((55282, "VW_Beetle_04"), db.part_names, dlc)
 
     def test_an_electric_car_without_an_engine_row(self):
         """FM4's Leaf has an electric motor and no engine row; FH1 needs one (the Leaf twin is
