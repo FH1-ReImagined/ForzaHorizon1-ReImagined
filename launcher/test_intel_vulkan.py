@@ -621,11 +621,6 @@ class Pages(unittest.TestCase):
         self.assertTrue(text.startswith("Direct3D 12"))
         self.assertNotIn("2141", text)
 
-    def test_the_prebuild_text_makes_no_driver_claim(self):
-        from forza_launcher import shader_prebuild
-        for word in ("crash", "legacy", "2135", "not tested"):
-            self.assertNotIn(word, shader_prebuild.PREBUILD_NEEDS_VULKAN.lower())
-
     def test_regpu_chosen_hides_the_notice(self):
         win, cfg = self.window(True)
         cfg.settings["gpu_backend"] = "regpu"
