@@ -220,9 +220,9 @@ class ConfigFlow(unittest.TestCase):
             c.detect_vulkan([HD520])
             self.assertEqual(c.settings.get("gpu_backend", "vulkan"), "vulkan")
             text = c.intel_vulkan_warning()
-            for words in ("HD Graphics 520", "Vulkan 1.2.203", "Direct3D 12", "a driver update does not help"):
+            for words in ("HD Graphics 520", "Vulkan 1.2.203", "Direct3D 12", "31.0.101.2135", "not tested yet"):
                 self.assertIn(words, text)
-            self.assertNotIn("intel.com", text)   # on 6th-10th generation the newest driver crashes (#1065)
+            self.assertNotIn("intel.com", text)   # on 6th-10th generation the legacy drivers crash (#1065)
             self.assertEqual(c.intel_vulkan_fix(), {"gpu_backend": "d3d12"})
             c.settings.update(c.intel_vulkan_fix())
             self.assertEqual((c.intel_vulkan_warning(), c.intel_vulkan_fix()), ("", {}))

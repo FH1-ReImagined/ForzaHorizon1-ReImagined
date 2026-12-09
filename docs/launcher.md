@@ -1596,8 +1596,8 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   1 fps, #640). At each start the launcher asks the Vulkan driver in a process of its own
   (`forza-launcher --vulkan-devices`, `launcher/forza_launcher/vulkan_probe.py`) and, when the GPU the game would use
   is such an iGPU, Setup and Play say so and advise Direct3D 12 ("Use Direct3D 12" switches Settings > Graphics >
-  Graphics API); on Windows they add that a driver update does not help on 6th to 10th generation Intel graphics,
-  whose newest driver is the legacy one below. A new launcher.json on Windows starts on Direct3D 12 there; an
+  Graphics API); on Windows they add that on 6th to 10th generation Intel graphics the legacy drivers up to
+  31.0.101.2135 crash on Vulkan and that newer ones are not tested yet. A new launcher.json on Windows starts on Direct3D 12 there; an
   existing one is never switched by itself. ReGPU (experimental) is a Direct3D 12 renderer too, so with it chosen there
   is no warning either; it is never the advice, as it was not tested on Intel graphics (the Intel preset marks it
   untested). On Linux, which has no Direct3D 12, the warning asks to update Mesa. No
@@ -1605,10 +1605,10 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   current drivers, #268).
   **Legacy driver branch (#1065):** on Windows, Intel HD/UHD 5xx-6xx graphics (6th to 10th generation) only get
   Intel's legacy driver, which reports Vulkan 1.3.215 and crashes in `igvk64.dll` 2 to 3 seconds after the game
-  starts (#1064, #903, #481, #375). On a 10th-generation UHD with the newest legacy release (31.0.101.2115) it crashed
+  starts (#1064, #903, #481, #375). On a 10th-generation UHD with the legacy driver 31.0.101.2115 it crashed
   in every start, in the first menu frames after all pipelines were created, and no switch the game has
   avoided it (the GPU breadcrumbs, dynamic rendering, the submission thread, resolve readback, the initial render
-  target fill), nor did leaving out NVIDIA's Optimus layer on that hybrid laptop (#640). So a driver update is not the way out. The launcher recognises the branch from the Vulkan `driverVersion` of the game's
+  target fill), nor did leaving out NVIDIA's Optimus layer on that hybrid laptop (#640). Legacy drivers from 31.0.101.2111 to 2135 crash for the players who reported it too; 31.0.101.2140 and newer exist and have not been tested with the game yet. The launcher recognises the branch from the Vulkan `driverVersion` of the game's
   Intel integrated GPU, not from a device-ID list: Intel packs it as `(major << 14) | minor` (0x194857 =
   101.2135), and the legacy branch is 101.2114 to 101.2999, the releases that exist only on it. Older versions
   (30.0.100.9xxx, 30.0.101.1xxx, 31.0.101.2111) were one shared driver for 6th generation up to Xe, so they are

@@ -4386,8 +4386,8 @@ breadcrumbs, 0438). It comes from neither path. None of the 540p runs lost the d
 
 **Setup.** The laptop of the sections above (i5-10300H, 4 cores and 8 threads; one 8 GB memory module, so the memory
 runs single channel; GeForce GTX 1650 Ti on driver 555.97), Windows 11, on mains power with the Balanced plan. Its
-Intel UHD Graphics (10th generation, device 0x9BC4) now has Intel's newest driver for it, the legacy branch's
-31.0.101.2115 (Vulkan 1.3.215). Offline, `--gpu_vendor=intel`, AMD FSR 1, a 1280x720 window, no frame cap
+Intel UHD Graphics (10th generation, device 0x9BC4) has the legacy branch's driver
+31.0.101.2115 (Vulkan 1.3.215). Drivers from 31.0.101.2140 on exist and were not tested here. Offline, `--gpu_vendor=intel`, AMD FSR 1, a 1280x720 window, no frame cap
 (`--frame_rate=240`), warm shader caches unless said. The fps are guest swaps (the benchmark's own counter; in free
 roam from `FORZA_FPSLOG`); free roam is a 2-minute drive. `FORZA_FRAMETIME_CSV` counts the main loop's frames,
 not the frames shown (32.4 and 19.6 "fps" for drives that showed 6.7 and 8.5), so it was not used for fps.

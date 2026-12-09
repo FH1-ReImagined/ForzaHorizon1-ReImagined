@@ -256,7 +256,7 @@ INTEL_VULKAN_MIN = (1, 3)
 # Intel's Windows driverVersion packs as (major << 14) | minor: 0x194857 = 101.2135. Graphics of the 6th to
 # 10th generation (HD/UHD 5xx-6xx) end up on the legacy branch, which reports Vulkan 1.3.215 and crashes in
 # igvk64.dll about 2 s after start, in the first menu frames once every pipeline is created (#1065), also
-# on its newest release (101.2115), whatever switch the game has (#640). Before Intel split
+# on 101.2115 (ours), whatever switch the game has (#640). Drivers from 101.2140 on are not tested. Before Intel split
 # its drivers (2022) one shared driver covered 6th generation up to Xe (30.0.100.9xxx, 30.0.101.1xxx,
 # 31.0.101.2111), so those versions say nothing about the GPU; only 31.0.101.2114 up to 101.2999 exist solely
 # on the legacy branch (Xe and Arc moved to 101.3xxx). The lowest reported crash is 101.2114 (#903).
@@ -383,7 +383,7 @@ def old_intel_vulkan_text(device, windows=None) -> str:
             "and the game needs 1.3 (on 1.2 it closes before the title screen or runs at about 1 fps). ")
     if windows:
         return text + ("Use Direct3D 12 (Settings > Graphics > Graphics API). On 6th to 10th generation Intel "
-                       "graphics a driver update does not help: Intel's newest driver for them crashes on Vulkan.")
+                       "graphics, Intel's legacy drivers up to 31.0.101.2135 crash on Vulkan; newer ones are not tested yet.")
     return text + ("Update Mesa: install your distribution's updates (with the Flatpak launcher, run "
                    "flatpak update).")
 
