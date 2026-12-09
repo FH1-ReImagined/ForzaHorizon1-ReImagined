@@ -14,10 +14,22 @@ it off). The game uses a pack only when it was written by its own build for its 
 It is offered again when the result no longer fits: another graphics driver (the driver cache files
 of the last prebuild are gone: the SDK deletes those of an earlier driver), another launcher, list or
 GPU plugin, or a graphics setting that selects other pipeline stores (split scene/HUD rendering,
-output size, render scale, render target path, API), or the shader pack it wrote is gone."""
+output size, render scale, render target path, API), or the shader pack it wrote is gone.
+
+Direct3D 12 (#1074, docs/shader_prebuild.md "Direct3D 12"), not with ReGPU: the game's own pipeline
+store (<cache root>/shaders/shareable/<title>.{rov|rtv}.d3d12.xpso) is what every start replays, so the
+step adds the shipped list's records for the render target path the game will use to that store (with
+their shaders rebuilt from the player's files, pipeline_list.d3d12_seed), then starts the game with
+--shader_prebuild_only: it creates every stored pipeline, so the graphics driver caches them, and
+exits. Without a shipped list it does the same for the pipelines the player's game already stored.
+Only offered when the game's GPU plugin was built with the Direct3D 12 prebuild exit (ReIGlue #99):
+an older one ignores the flag and starts the game. Its own stamp (STAMP_NAMES), offered again after a
+change of render target path, graphics adapter or its driver, game build or list, or when Windows
+cleared the driver's shader cache folder the run wrote to."""
 import hashlib
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -27,7 +39,29 @@ from . import TITLE_ID, __version__, cleanenv, paths
 
 LIST_NAME = f"pipelines-{TITLE_ID}.json"
 STAMP_NAME = "launcher.json"
+# One stamp per backend: a Vulkan prebuild says nothing about Direct3D 12's pipelines, and back.
+STAMP_NAMES = {"vulkan": STAMP_NAME, "d3d12": "launcher.d3d12.json"}
 DONE_LINE = "SHADER_PREBUILD: complete"
+# The shipped Direct3D 12 list of a render target path (raw store records), and the recipes of the
+# shaders it uses that the Vulkan list (LIST_NAME) has none for.
+D3D12_LIST_NAME = "pipelines-" + TITLE_ID + ".{path}.d3d12.xpso"
+D3D12_RECIPES_NAME = f"pipelines-{TITLE_ID}.d3d12.json"
+D3D12_PATHS = ("rov", "rtv")
+# The Direct3D 12 prebuild exit (ReIGlue #99, rex/graphics/shader_prebuild.h): its refusal line exists only
+# in a GPU plugin built with it, which also ends a prebuild run after the replay. An older plugin ignores
+# --shader_prebuild_only on Direct3D 12 and starts the game, so the step is offered only when the plugin
+# the game loads holds this text.
+D3D12_PREBUILD_MARK = b"SHADER_PREBUILD: store_shaders is off"
+D3D12_CREATED = re.compile(r"Created ([0-9]+) graphics pipelines \(not including reading the descriptions\) "
+                           r"from the storage")
+# Time limits of a Direct3D 12 run (seconds), so it can never run on forever: in all, a base plus a
+# share per stored pipeline (the 10th-generation UHD took 80 s for 456 ROV pipelines, 0.18 s each);
+# without a new progress line once they started; and to exit once the replay is complete (the exit
+# follows at once with ReIGlue #99: a game that keeps running ignored the flag).
+D3D12_LIMIT_BASE = 15 * 60
+D3D12_LIMIT_PER_PIPELINE = 2.0
+D3D12_STALL_LIMIT = 10 * 60
+D3D12_EXIT_LIMIT = 120
 PACK_SETTING = "vulkan_shader_pack"
 PACK_LINE = "Vulkan shader pack: wrote "
 # Arguments that choose which pipeline stores the game uses (and so what a prebuild built).
@@ -42,9 +76,22 @@ class PrebuildError(Exception):
     pass
 
 
-# Not "switch to Vulkan": on 6th to 10th generation Intel graphics the Vulkan driver crashes (#1065).
-PREBUILD_NEEDS_VULKAN = ("Shader prebuild works only with the Vulkan graphics API (#1074): with Direct3D 12 "
-                         "or ReGPU the game compiles its shaders while it runs, so the first session is slower.")
+# Never "switch to Vulkan": on 6th to 10th generation Intel graphics the Vulkan driver crashes (#1065).
+PREBUILD_NOT_REGPU = ("Shader prebuild does not work with ReGPU (experimental): it compiles its shaders while "
+                      "the game runs, so the first session is slower.")
+PREBUILD_OTHER_API = "Shader prebuild works with the Vulkan and Direct3D 12 graphics APIs only."
+D3D12_NOT_IN_BUILD = ("This game build cannot prebuild shaders on Direct3D 12 (#1074): it would start the game "
+                      "instead. The game compiles its shaders while it runs, so the first session is slower.")
+D3D12_PATH_UNKNOWN = ("Shader prebuild on Direct3D 12 needs to know your graphics card: choose it in Settings > "
+                      "Graphics > Graphics card.")
+D3D12_NOTHING_YET = ("Nothing to prebuild on Direct3D 12 yet: this launcher has no Direct3D 12 pipeline list for "
+                     "your render target path ({path}), and your game has stored no pipelines for it. The game "
+                     "stores those it builds while you play; after that, this step can build them before a start, "
+                     "for example after a graphics driver update.")
+D3D12_DID_NOT_EXIT = ("The game built the pipelines but did not exit, so this build does not support the prebuild "
+                      "on Direct3D 12 (#1074). It was stopped; nothing is lost.")
+D3D12_STORE_OFF = ("The game refused the prebuild because its shader cache is off. Turn on Settings > Advanced > "
+                   "Keep a shader cache, then prebuild again.")
 REBUILD_FIRST = "Rebuild the game first (Setup > Build): Prebuild shaders needs the current build."
 STOPPED_NO_LOG = ("The game stopped right away without writing a log; rebuilding the game "
                   "(Setup > Build) usually fixes this.")
@@ -150,12 +197,143 @@ def pack_files(plan, since=None) -> list:
     return out
 
 
+def _setting(plan, name):
+    """A game setting for this plan as a string: the command line's, else forza.toml's, else None."""
+    value = _arg(plan.argv, "--" + name)
+    if value is None:
+        value = _toml_setting(plan, name)
+        if isinstance(value, bool):
+            value = "true" if value else "false"
+    return None if value is None else str(value).strip()
+
+
 def uses_vulkan(plan) -> bool:
     """The Direct3D 12 backends (and ReGPU) are chosen in forza.toml, the command line can override it."""
-    backend = _arg(plan.argv, "--gpu_backend")
-    if backend is None:
-        backend = _toml_setting(plan, "gpu_backend")
-    return (backend or "vulkan") == "vulkan"
+    return (_setting(plan, "gpu_backend") or "vulkan") == "vulkan"
+
+
+def backend(plan) -> str:
+    """'vulkan', 'd3d12', 'regpu' (the d3d12 backend with the ReGPU plugin, regpu.toml_entries) or another
+    value the player set."""
+    from . import regpu
+    value = _setting(plan, "gpu_backend") or "vulkan"
+    if value == "d3d12" and _setting(plan, "gpu_plugin") == regpu.CHOICE:
+        return regpu.CHOICE
+    return value
+
+
+def plugin_file(plan) -> Path:
+    """The GPU plugin the game loads (rexgpu-xenos), beside the executable."""
+    return plan.cwd / ("rexgpu-xenos.dll" if paths.IS_WINDOWS else "librexgpu-xenos.so")
+
+
+_MARK_MEMO = {}
+
+
+def d3d12_supported(plan) -> bool:
+    """The game's GPU plugin was built with the Direct3D 12 prebuild exit (D3D12_PREBUILD_MARK). Read
+    again only when the plugin's size or time changed. A plugin without it (any build before ReIGlue
+    #99, or a Linux build, which has no Direct3D 12) cannot hold the text, so it is never offered there."""
+    f = plugin_file(plan)
+    key = (str(f), _file_id(f))
+    if key not in _MARK_MEMO:
+        found, tail = False, b""
+        try:
+            with open(f, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    if D3D12_PREBUILD_MARK in tail + chunk:
+                        found = True
+                        break
+                    tail = chunk[-len(D3D12_PREBUILD_MARK):]
+        except OSError:
+            found = False
+        _MARK_MEMO[key] = found
+    return _MARK_MEMO[key]
+
+
+def render_target_path(plan, vendor="") -> str | None:
+    """The Direct3D 12 render target path the game will take ('rov' or 'rtv'), as the SDK decides it
+    (render_target_cache.cpp Initialize): render_target_path_d3d12 when set, else ROV on Intel and RTV
+    on the others. The vendor: the game's gpu_vendor setting, else the graphics card chosen in Settings
+    (vendor). None when neither is known (another adapter or "Other")."""
+    path = (_setting(plan, "render_target_path_d3d12") or "").lower()
+    if path in D3D12_PATHS:
+        return path
+    from . import gpu
+    found = (_setting(plan, "gpu_vendor") or "").lower() or vendor
+    if found == gpu.INTEL:
+        return "rov"
+    if found in (gpu.NVIDIA, gpu.AMD):
+        return "rtv"
+    return None
+
+
+def d3d12_list_path(path) -> Path | None:
+    for base in (paths.LAUNCHER_ROOT / "forza_launcher" / "data", paths.PKG_DIR / "data"):
+        f = base / D3D12_LIST_NAME.format(path=path)
+        if f.is_file():
+            return f
+    return None
+
+
+def d3d12_recipe_files() -> list:
+    """The lists whose shader recipes rebuild the Direct3D 12 list's shaders: the Vulkan list's and the
+    Direct3D 12 one's own (D3D12_RECIPES_NAME), when shipped."""
+    out = [list_path()]
+    for base in (paths.LAUNCHER_ROOT / "forza_launcher" / "data", paths.PKG_DIR / "data"):
+        if (base / D3D12_RECIPES_NAME).is_file():
+            out.append(base / D3D12_RECIPES_NAME)
+            break
+    return [f for f in out if f is not None]
+
+
+def d3d12_store_dir(plan) -> Path:
+    return cache_root(plan) / "shaders" / "shareable"
+
+
+_RECORDS_MEMO = {}
+
+
+def d3d12_store_records(plan, path) -> int:
+    """How many valid records the player's own store of this path holds (0 when none or unreadable).
+    Read again only when the file's size or time changed (the Setup page asks at every refresh)."""
+    paths.ensure_tools_importable()
+    import pipeline_list
+    f = d3d12_store_dir(plan) / pipeline_list.d3d12_store_name(path)
+    key = (str(f), _file_id(f))
+    if key not in _RECORDS_MEMO:
+        try:
+            _RECORDS_MEMO[key] = len(pipeline_list.read_d3d12(str(f))["records"])
+        except (OSError, ValueError):
+            _RECORDS_MEMO[key] = 0
+    return _RECORDS_MEMO[key]
+
+
+def d3dscache_root() -> Path | None:
+    """Windows' Direct3D shader cache folder (the graphics driver's cache, D3DSCache), else None."""
+    base = os.environ.get("LOCALAPPDATA") if paths.IS_WINDOWS else None
+    return Path(base) / "D3DSCache" if base else None
+
+
+def d3dscache_dirs(since) -> list:
+    """The D3DSCache folders the graphics driver wrote to since that time (a little slack): the run's
+    driver cache. Disk Cleanup's "DirectX Shader Cache" deletes them."""
+    root, out = d3dscache_root(), []
+    if root is None:
+        return out
+    try:
+        for d in sorted(root.iterdir())[:256]:
+            if not d.is_dir():
+                continue
+            try:
+                times = [d.stat().st_mtime] + [f.stat().st_mtime for f in list(d.iterdir())[:64]]
+            except OSError:
+                continue
+            if max(times) >= since - 2.0:
+                out.append(d.name)
+    except OSError:
+        pass
+    return out
 
 
 def _file_id(path: Path) -> str:
@@ -197,29 +375,90 @@ def identity(plan, list_file=None) -> dict:
     """What a prebuild depends on, apart from the driver."""
     list_file = list_file or list_path()
     return {"launcher": __version__, "list": _sha1(list_file) if list_file else "",
-            "plugin": _file_id(plan.cwd / ("rexgpu-xenos.dll" if paths.IS_WINDOWS else "librexgpu-xenos.so")),
-            "stores": store_key(plan)}
+            "plugin": _file_id(plugin_file(plan)), "stores": store_key(plan)}
 
 
-def read_stamp(plan) -> dict | None:
+def d3d12_identity(plan, path, vendor="") -> dict:
+    """What a Direct3D 12 prebuild depends on: the launcher, the game's GPU plugin, the shipped list of
+    the path, the render target path (from the command line and forza.toml, as the game reads it), the
+    settings that pick the adapter, the adapter's driver (the registry's DriverVersion of the vendor's
+    display adapters: the Direct3D 12 renderer logs none) and the settings that change the translated
+    shaders (store_key: render scale)."""
+    from . import gpu
+    lst = d3d12_list_path(path)
+    found = (_setting(plan, "gpu_vendor") or "").lower() or vendor
+    return {"launcher": __version__, "plugin": _file_id(plugin_file(plan)),
+            "list": _sha1(lst) if lst else "", "path": path, "stores": store_key(plan),
+            "adapter": {"gpu_vendor": found or "", "d3d12_adapter": _setting(plan, "d3d12_adapter") or ""},
+            "drivers": gpu.display_drivers(found)}
+
+
+def read_stamp(plan, which="vulkan") -> dict | None:
     try:
-        with open(prebuild_dir(plan) / STAMP_NAME, encoding="utf-8") as f:
+        with open(prebuild_dir(plan) / STAMP_NAMES[which], encoding="utf-8") as f:
             stamp = json.load(f)
         return stamp if isinstance(stamp, dict) else None
     except (OSError, ValueError):
         return None
 
 
-def status(plan, build_problem_text="") -> tuple:
+def _paths_given_twice(plan) -> str:
+    name = ambiguous_paths(plan)
+    return f"{name} is given twice (Advanced > extra arguments): the game would not use either." if name else ""
+
+
+def d3d12_status(plan, vendor="") -> tuple:
+    """status() on Direct3D 12."""
+    if _paths_given_twice(plan):
+        return "unavailable", _paths_given_twice(plan)
+    if not d3d12_supported(plan):
+        return "unavailable", D3D12_NOT_IN_BUILD
+    path = render_target_path(plan, vendor)
+    if path is None:
+        return "unavailable", D3D12_PATH_UNKNOWN
+    lst = d3d12_list_path(path)
+    own = d3d12_store_records(plan, path)
+    if lst is None and not own:
+        return "unavailable", D3D12_NOTHING_YET.format(path=path.upper())
+    stamp = read_stamp(plan, "d3d12")
+    if not stamp:
+        if lst is not None:
+            return "none", ("Adds this launcher's Direct3D 12 pipeline list to the pipelines your game stores "
+                            f"({path.upper()}), then builds them all into the graphics driver's cache.")
+        return "none", (f"Builds the {own:,} pipelines your game stored on Direct3D 12 ({path.upper()}) into the "
+                        "graphics driver's cache, so a start after a driver update does not wait for them.")
+    now = d3d12_identity(plan, path, vendor)
+    if stamp.get("path") != now["path"] or stamp.get("stores") != now["stores"] \
+            or stamp.get("adapter") != now["adapter"]:
+        return "stale", "Your graphics settings changed since the last prebuild."
+    if stamp.get("drivers") != now["drivers"]:
+        return "stale", "Your graphics driver changed since the last prebuild."
+    if stamp.get("list") != now["list"] or stamp.get("launcher") != now["launcher"] \
+            or stamp.get("plugin") != now["plugin"]:
+        return "stale", "The launcher or the game was updated since the last prebuild."
+    if stamp.get("pipelines") and not own:
+        return "stale", "The stored pipelines of the last prebuild were deleted."
+    caches, root = stamp.get("d3dscache") or [], d3dscache_root()
+    if caches and root is not None and not any((root / d).is_dir() for d in caches):
+        return "stale", "Windows cleared the graphics driver's shader cache since the last prebuild."
+    return "done", (f"{stamp.get('pipelines', 0):,} pipelines ready"
+                    + (f", built in {stamp['seconds']:.0f} s" if stamp.get("seconds") else "") + ".")
+
+
+def status(plan, build_problem_text="", vendor="") -> tuple:
     """(state, text): 'unavailable', 'none' (never prebuilt here), 'stale' (offer it again: the text
-    says why) or 'done'. 'rebuild' when the game's build is missing or out of date (build_problem)."""
+    says why) or 'done'. 'rebuild' when the game's build is missing or out of date (build_problem).
+    vendor: the graphics card chosen in Settings (Direct3D 12's render target path depends on it)."""
     if build_problem_text:
         return "rebuild", build_problem_text
+    which = backend(plan)
+    if which == "d3d12":
+        return d3d12_status(plan, vendor)
+    if which != "vulkan":
+        return "unavailable", PREBUILD_NOT_REGPU if which == "regpu" else PREBUILD_OTHER_API
     lst = list_path()
     if lst is None:
         return "unavailable", "This launcher has no pipeline list."
-    if not uses_vulkan(plan):
-        return "unavailable", PREBUILD_NEEDS_VULKAN
     if ambiguous_paths(plan):
         return "unavailable", (f"{ambiguous_paths(plan)} is given twice (Advanced > extra arguments): the game "
                                "would not use either.")
@@ -293,18 +532,33 @@ def write_files(cfg, game, plan, status_cb=None, cancelled=None, log=print) -> d
         raise PrebuildError(f"Could not write the shader prebuild: {e}") from e
 
 
-def prebuild_command(plan) -> list:
+def prebuild_command(plan, store_shaders=False) -> list:
     """The game in prebuild-only mode. The run is judged by its SHADER_WARMUP progress lines and
     the SHADER_PREBUILD done line, which the game logs at info level: a player's lower log level
     (Advanced > Log level, forza.toml) would hide them and turn a finished prebuild into a
-    failure (#295), so this run always logs at info."""
-    args = [a for a in plan.argv if not (a == "--log_level" or a.startswith("--log_level="))]
-    return args + ["--log_level=info", "--shader_prebuild_only=true"]
+    failure (#295), so this run always logs at info. store_shaders (Direct3D 12): the stored
+    pipelines are what the run builds, and without the store the game refuses the run."""
+    names = ("--log_level",) + (("--store_shaders",) if store_shaders else ())
+    args = [a for a in plan.argv if not any(a == n or str(a).startswith(n + "=") for n in names)]
+    return args + ["--log_level=info"] + (["--store_shaders=true"] if store_shaders else []) \
+        + ["--shader_prebuild_only=true"]
 
 
-def run_game(plan, progress=None, cancelled=None, log=print, poll=0.25) -> dict:
+def _stop(proc):
+    proc.terminate()
+    try:
+        proc.wait(10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+def run_game(plan, progress=None, cancelled=None, log=print, poll=0.25, d3d12=None) -> dict:
     """Start the game in prebuild-only mode and wait for it. progress(done, total, part) follows the
-    SHADER_WARMUP lines; part counts the pipeline caches (two with split scene/HUD rendering)."""
+    SHADER_WARMUP lines; part counts the pipeline caches (two with split scene/HUD rendering).
+    d3d12: a Direct3D 12 run, {"limit": s, "stall": s, "exit": s} (D3D12_*_LIMIT): it is stopped
+    when it takes longer in all, when its progress stops for `stall` once it started, or when it
+    has not exited `exit` after the replay was complete (a game that ignored the flag)."""
     from .game import clean_shm, log_is_current, log_path_of, prepare_log
     from .shader_warmup import Monitor
     log_file = log_path_of(plan)
@@ -318,30 +572,48 @@ def run_game(plan, progress=None, cancelled=None, log=print, poll=0.25) -> dict:
     started_at = time.time()
     out = tempfile.TemporaryFile()
     try:
-        proc = subprocess.Popen(prebuild_command(plan), cwd=plan.cwd, env=env, stdin=subprocess.DEVNULL,
-                                stdout=out, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(prebuild_command(plan, store_shaders=d3d12 is not None), cwd=plan.cwd,
+                                env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
     except BaseException:
         out.close()
         raise
     part, last, seen_active = 0, None, False
+    moved_at, complete_at, counted = None, None, False
     try:
         while proc.poll() is None:
             if cancelled and cancelled():
-                proc.terminate()
-                try:
-                    proc.wait(10)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
+                _stop(proc)
+                out.close()
                 raise InterruptedError
             st = monitor.poll()
+            now = time.monotonic()
             if st is not None and st != last:
                 if st.active and (last is None or not last.active):
                     part += 1
                 last = st
                 seen_active = seen_active or st.active
+                counted = counted or st.total > 0
+                moved_at = now
+                if seen_active and not st.active and complete_at is None:
+                    complete_at = now
                 if progress and st.active:
                     progress(st.done, st.total, part)
+            if d3d12 is not None:
+                why = ""
+                if now - start > d3d12["limit"]:
+                    why = (f"The prebuild did not finish in {d3d12['limit'] / 60:.0f} minutes and was stopped. "
+                           "Try again; if it stops again, please report it (#1074).")
+                elif counted and complete_at is None and moved_at is not None \
+                        and now - moved_at > d3d12["stall"]:
+                    why = (f"The prebuild made no progress for {d3d12['stall'] / 60:.0f} minutes and was stopped. "
+                           "Try again; if it stops again, please report it (#1074).")
+                elif complete_at is not None and now - complete_at > d3d12["exit"]:
+                    why = D3D12_DID_NOT_EXIT
+                if why:
+                    _stop(proc)
+                    out.close()
+                    log(f"Shader prebuild stopped: {why}")
+                    raise PrebuildError(why)
             time.sleep(poll)
     finally:
         if not paths.IS_WINDOWS:
@@ -355,6 +627,8 @@ def run_game(plan, progress=None, cancelled=None, log=print, poll=0.25) -> dict:
     fresh = log_is_current(plan) and _written_since(log_file, started_at)
     tail = _log_tail(log_file) if fresh else []
     if proc.returncode != 0 or not any(DONE_LINE in line for line in tail):
+        if d3d12 is not None and any("SHADER_PREBUILD: store_shaders is off" in line for line in tail):
+            raise PrebuildError(D3D12_STORE_OFF)
         if not tail:
             low = console.lower()
             if ("unknown" in low or "unrecognized" in low or "unrecognised" in low) and \
@@ -368,7 +642,10 @@ def run_game(plan, progress=None, cancelled=None, log=print, poll=0.25) -> dict:
     created = translated = 0
     for line in tail:
         try:
-            if "graphics pipelines from Vulkan storage" in line:
+            m = D3D12_CREATED.search(line)
+            if m:   # Direct3D 12's replay; an empty store logs none
+                created += int(m.group(1))
+            elif "graphics pipelines from Vulkan storage" in line:
                 created += int(line.split("Created ", 1)[1].split(" ", 1)[0])
             elif PACK_LINE in line:  # "... wrote <file> (1489 translations, ..."
                 translated += int(line.split(PACK_LINE, 1)[1].split("(", 1)[1].split(" ", 1)[0])
@@ -424,6 +701,87 @@ def write_stamp(plan, result: dict, files: dict):
     os.replace(tmp, d / STAMP_NAME)
 
 
+def write_d3d12_stamp(plan, path, vendor, result: dict, seeded: dict):
+    stamp = dict(d3d12_identity(plan, path, vendor), pipelines=result.get("pipelines", 0),
+                 added=seeded.get("added", 0), seconds=round(result.get("seconds", 0), 1),
+                 time=int(time.time()), d3dscache=d3dscache_dirs(result.get("started", time.time())))
+    d = prebuild_dir(plan)
+    d.mkdir(parents=True, exist_ok=True)
+    tmp = d / (STAMP_NAMES["d3d12"] + ".new")
+    tmp.write_text(json.dumps(stamp, indent=1, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, d / STAMP_NAMES["d3d12"])
+
+
+def seed_d3d12(cfg, game, plan, path, status_cb=None, cancelled=None, log=print) -> dict:
+    """Add the shipped Direct3D 12 list of the path to the player's own store (pipeline_list.d3d12_seed),
+    with its shaders rebuilt from the player's files. Nothing when no list is shipped."""
+    lst = d3d12_list_path(path)
+    if lst is None:
+        return {}
+    paths.ensure_tools_importable()
+    import pipeline_list
+    try:
+        shipped = pipeline_list.read_d3d12(str(lst))
+        recipes = [pipeline_list.load_list(str(f)) for f in d3d12_recipe_files()]
+    except (OSError, ValueError, SystemExit) as e:
+        raise PrebuildError(f"The Direct3D 12 pipeline list is damaged ({e}): reinstall the launcher.") from None
+    if shipped["path"] != path:
+        raise PrebuildError("The Direct3D 12 pipeline list is damaged (wrong render target path): reinstall "
+                            "the launcher.")
+    srcs = game_sources(cfg, game, plan)
+    try:
+        built, lost = pipeline_list.d3d12_build_shaders(shipped["records"], recipes, srcs, status_cb, cancelled)
+        seeded = pipeline_list.d3d12_seed(str(d3d12_store_dir(plan)), shipped, built, path=path,
+                                          replace_mismatched=True)
+    except InterruptedError:
+        raise
+    except (OSError, ValueError) as e:
+        raise PrebuildError(f"Could not add the Direct3D 12 pipeline list to your shader cache: {e}") from e
+    log(f"Shader prebuild (Direct3D 12, {path.upper()}): {seeded['added']} of {seeded['listed']} listed "
+        f"pipelines added to the {seeded['kept']} your game stored, {seeded['shaders_added']} shaders rebuilt "
+        f"from your game files" + (f"; {seeded['without_shaders']} listed pipelines without their shaders left out"
+                    if seeded["without_shaders"] else "")
+        + (f"; not rebuilt: {dict(lost)}" if lost else ""))
+    for name in seeded["moved_aside"]:
+        log(f"Shader prebuild: a cache file of another game version was kept as {name}")
+    return seeded
+
+
+def prebuild_d3d12(cfg, game, plan, status_cb=None, progress=None, cancelled=None, log=print) -> str:
+    """The step on Direct3D 12: seed the store from the shipped list, then the prebuild-only run, which
+    creates every stored pipeline and exits (ReIGlue #99), under D3D12_*_LIMIT."""
+    if ambiguous_paths(plan):
+        raise PrebuildError(f"{ambiguous_paths(plan)} is given twice (Advanced > extra arguments): the game "
+                            "would ignore both. Keep one.")
+    if not d3d12_supported(plan):
+        raise PrebuildError(D3D12_NOT_IN_BUILD)
+    vendor = cfg.gpu_vendor()
+    path = render_target_path(plan, vendor)
+    if path is None:
+        raise PrebuildError(D3D12_PATH_UNKNOWN)
+    if status_cb:
+        status_cb("Reading the shaders in your game files")
+
+    def files_progress(i, n, name):
+        if progress:
+            progress(0.08 * i / max(n, 1), os.path.basename(str(name)))
+    seeded = seed_d3d12(cfg, game, plan, path, files_progress, cancelled, log)
+    stored = d3d12_store_records(plan, path)
+    if not stored:
+        raise PrebuildError(D3D12_NOTHING_YET.format(path=path.upper()))
+    if status_cb:
+        status_cb(f"Building {stored:,} pipelines (the game window stays black meanwhile)")
+
+    def game_progress(done, total, part):
+        if progress and total:
+            progress(0.1 + 0.9 * done / total, f"{done:,} of {total:,} pipelines")
+    limits = {"limit": D3D12_LIMIT_BASE + D3D12_LIMIT_PER_PIPELINE * stored, "stall": D3D12_STALL_LIMIT,
+              "exit": D3D12_EXIT_LIMIT}
+    result = run_game(plan, game_progress, cancelled, log, d3d12=limits)
+    write_d3d12_stamp(plan, path, vendor, result, seeded)
+    return f"{result['pipelines']:,} pipelines built in {result['seconds']:.0f} s."
+
+
 def prebuild(cfg, game, status_cb=None, progress=None, cancelled=None, log=print) -> str:
     """The whole step. status_cb(text); progress(fraction 0..1, detail)."""
     from . import game as game_mod
@@ -434,8 +792,11 @@ def prebuild(cfg, game, status_cb=None, progress=None, cancelled=None, log=print
     if unreadable:
         raise PrebuildError(unreadable)
     plan = game_mod.build_plan(cfg, game, write=True, log=log, battery_saver=False)
-    if not uses_vulkan(plan):
-        raise PrebuildError(PREBUILD_NEEDS_VULKAN)
+    which = backend(plan)
+    if which == "d3d12":
+        return prebuild_d3d12(cfg, game, plan, status_cb, progress, cancelled, log)
+    if which != "vulkan":
+        raise PrebuildError(PREBUILD_NOT_REGPU if which == "regpu" else PREBUILD_OTHER_API)
     if ambiguous_paths(plan):
         raise PrebuildError(f"{ambiguous_paths(plan)} is given twice (Advanced > extra arguments): the game "
                             "would ignore both. Keep one.")
