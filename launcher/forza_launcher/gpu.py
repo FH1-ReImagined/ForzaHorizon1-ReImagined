@@ -255,7 +255,8 @@ PCI_INTEL = 0x8086
 INTEL_VULKAN_MIN = (1, 3)
 # Intel's Windows driverVersion packs as (major << 14) | minor: 0x194857 = 101.2135. Graphics of the 6th to
 # 10th generation (HD/UHD 5xx-6xx) end up on the legacy branch, which reports Vulkan 1.3.215 and crashes in
-# igvk64.dll while the game creates its first pipelines (#1065), also on its newest release. Before Intel split
+# igvk64.dll about 2 s after start, in the first menu frames once every pipeline is created (#1065), also
+# on 101.2115 (ours), whatever switch the game has (#640). Drivers from 101.2140 on are not tested. Before Intel split
 # its drivers (2022) one shared driver covered 6th generation up to Xe (30.0.100.9xxx, 30.0.101.1xxx,
 # 31.0.101.2111), so those versions say nothing about the GPU; only 31.0.101.2114 up to 101.2999 exist solely
 # on the legacy branch (Xe and Arc moved to 101.3xxx). The lowest reported crash is 101.2114 (#903).
@@ -381,8 +382,8 @@ def old_intel_vulkan_text(device, windows=None) -> str:
     text = (f"The Intel graphics driver is too old for the game's Vulkan renderer: {name} reports Vulkan {api}, "
             "and the game needs 1.3 (on 1.2 it closes before the title screen or runs at about 1 fps). ")
     if windows:
-        return text + ("Update the Intel graphics driver from intel.com, or use Direct3D 12 "
-                       "(Settings > Graphics > Graphics API).")
+        return text + ("Use Direct3D 12 (Settings > Graphics > Graphics API). On 6th to 10th generation Intel "
+                       "graphics, Intel's legacy drivers up to 31.0.101.2135 crash on Vulkan; newer ones are not tested yet.")
     return text + ("Update Mesa: install your distribution's updates (with the Flatpak launcher, run "
                    "flatpak update).")
 
@@ -449,16 +450,20 @@ PRESETS = {
     INTEL: Preset(
         "Intel",
         {**_FSR, "frame_rate": 30, "gpu_backend": "vulkan"},
-        "Vulkan, render scale 1 with AMD FSR 1, the console's 30 fps. Not tested on Intel graphics.",
+        "Vulkan, render scale 1 with AMD FSR 1, the console's 30 fps.",
         [Known("resolution_scale", lambda v: int(v) >= 2,
                "Integrated Intel graphics are slow at render scale 2 and above (not measured).", 0),
          Known("gpu_backend", lambda v: v == "d3d12",
-               "Direct3D 12 takes a different render target path on Intel and was never tested.", 0,
-               "untested on Intel", "d3d12"),
+               "Direct3D 12 uses a slower render target path on Intel graphics. It runs on a 10th-generation "
+               "UHD; newer Intel graphics are not measured on it.", 0,
+               "slower render path on Intel", "d3d12"),
          Known("gpu_backend", lambda v: v == "regpu",
-               "ReGPU (experimental) was never tested on Intel graphics; with an old Intel driver Direct3D 12 "
-               "is the advice.", 0, "untested on Intel", "regpu")],
-        [("Nobody has reported a run on Intel graphics yet; please say how it goes (GitHub issues).", 0)]),
+               "ReGPU (experimental) was never tested on Intel graphics; where the Intel Vulkan driver can't run "
+               "the game, Direct3D 12 is the advice.", 0, "untested on Intel", "regpu")],
+        [("On Windows, a 10th-generation Intel UHD runs free roam at about 7 fps on Direct3D 12, even with the "
+          "540p 3D scene and Scene anti-aliasing Off. Newer Intel graphics and Linux are not measured; please "
+          "report how yours runs.",
+          640)]),
     DECK: Preset(
         "Steam Deck",
         {**_FSR, **DECK_SETTINGS, "gpu_backend": "vulkan"},

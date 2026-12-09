@@ -1976,7 +1976,8 @@ the per-draw work does not. Two runs each at scale 3, alternating; mean of stand
 - At render scale 1 uncapped the frame rate rises 33-40% (145-158 to 203-210 fps).
 - At 30 fps the GPU clocks down with the load, so its time a frame says nothing here (an integrated
   GPU that cannot hold 30 is the case above).
-- Not measured on a real integrated GPU (none here; this PC's CPU graphics are off) or a Steam Deck,
+- Not measured on a real integrated GPU (none here; this PC's CPU graphics are off; measured later on an Intel UHD
+  laptop, [below](#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09), #640) or a Steam Deck,
   which is limited by the command processor's per-draw work (#45): one pass instead of three tiles
   also takes most of the tiles' CPU work away (as `scene_msaa = off` does), which may help it more
   than the pixels.
@@ -3359,8 +3360,9 @@ benchmark at 1.4 fps: 3,500 `Failed to submit Vulkan sparse binds`, then upload 
 private bytes up to 6.1 GB, the system commit at its limit (Windows grew the page file from 10.3 to 13.4 GB) and
 314 MB of RAM free. Two more starts never showed a frame (`FORZA_STALL: no frame for 59 s`). With
 `--vulkan_sparse_shared_memory=false` the device was lost after 20 s. The driver is from 2020 (Vulkan
-1.2.131); the game needs a current Intel driver there, and the launcher already
-sends this laptop to the GeForce (#89). Not measured: a current Intel driver.
+1.2.131), and the launcher already sends this laptop to the GeForce (#89). The current driver for this 10th-generation
+chip is Intel's legacy branch (31.0.101.2115), whose Vulkan driver crashes about 2 s after the game starts (#1065),
+so the launcher uses Direct3D 12 there: [The Intel UHD on Intel's legacy driver](#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09) below.
 
 **For #607.** On this CPU the command processor costs 3.7-4.6 us a draw (12-18 ms a frame at 3,000-4,400 draws)
 and is 65-77% busy; with the GPU relieved it is the next limit at 54-55 fps in the benchmark.
@@ -3452,7 +3454,7 @@ without running out of memory.
   not happen.
 - **Device lost on Direct3D 12 (#725).** Vulkan ends a submission after 1000 draws on integrated GPUs
   (`vulkan_submission_draw_limit`, #268) so that none runs past Windows' 2 s GPU timeout; the Direct3D 12 path had
-  no such limit. ReIGlue 0441 (its own PR; not yet in the pinned SDK) adds `d3d12_submission_draw_limit` (-1 = 1000 on UMA GPUs).
+  no such limit. ReIGlue 0441 (now in the pinned SDK) adds `d3d12_submission_draw_limit` (-1 = 1000 on UMA GPUs).
   Benchmark race starts on the Intel UHD, warm caches, the SDK DLLs of one toolchain with and without it,
   alternated: without the limit 1 of 10 lost the device, with it 0 of 10 (4.8-5.1 fps either way). With the earlier
   runs without it (5 of 36) that is 6 of 46 without and 0 of 10 with: a hint, not proof. On the GeForce (not UMA, so
@@ -4379,3 +4381,53 @@ conditional bit draws), and none of the 7 runs faulted.
 **A device loss at render scale 2.** In 2 of the 24 render scale 2 runs the driver lost the device mid-benchmark,
 one with the switch on and one with it off, both at a draw with the vertex shader `0CBC533419F61E0D` (the GPU
 breadcrumbs, 0438). It comes from neither path. None of the 540p runs lost the device.
+
+## The Intel UHD on Intel's legacy driver (#640, #1065, #725, 2026-12-09)
+
+**Setup.** The laptop of the sections above (i5-10300H, 4 cores and 8 threads; one 8 GB memory module, so the memory
+runs single channel; GeForce GTX 1650 Ti on driver 555.97), Windows 11, on mains power with the Balanced plan. Its
+Intel UHD Graphics (10th generation, device 0x9BC4) has the legacy branch's driver
+31.0.101.2115 (Vulkan 1.3.215). Drivers from 31.0.101.2140 on exist and were not tested here. Offline, `--gpu_vendor=intel`, AMD FSR 1, a 1280x720 window, no frame cap
+(`--frame_rate=240`), warm shader caches unless said. The fps are guest swaps (the benchmark's own counter; in free
+roam from `FORZA_FPSLOG`); free roam is a 2-minute drive. `FORZA_FRAMETIME_CSV` counts the main loop's frames,
+not the frames shown (32.4 and 19.6 "fps" for drives that showed 6.7 and 8.5), so it was not used for fps.
+
+**Vulkan crashes in every start.** All 10 starts ended 2 to 3 s after the guest launch (3 to 4 s after the process
+started); with the defaults: `Unhandled read fault at host
+0xF0A (pc igvk64.dll+0x56BCBA)`, on the submission thread inside `vkCmdDraw`. Device and swapchain creation work, all 318
+pipelines are created, and the menu draws about 60 frames first; the fault follows the second resolve readback. One
+switch at a time changed nothing: `--gpu_device_lost_breadcrumbs=false`, `--vulkan_dynamic_rendering=false`,
+`--vulkan_threaded_submission=false` (the crash moves to the command processor thread, same driver address),
+`--vulkan_render_target_initial_fill=1`, and the loader's `DISABLE_LAYER_NV_OPTIMUS_1=1` (NVIDIA's Optimus layer,
+which Windows puts in the Intel device's chain on this hybrid laptop). `--readback_resolve=none` only moves the fault
+to `vkCmdBeginRendering` (host 0x68, `igvk64.dll+0x5CFAB9`); with dynamic rendering off as well it is back in
+`vkCmdDraw`. With this driver no setting the game has today runs Vulkan on this chip, which is why the launcher picks
+Direct3D 12 for the legacy branch (#1065).
+
+**Direct3D 12, built-in benchmark and free roam (warm).** Without `--render_target_path_d3d12` the SDK puts every
+Intel GPU on its ROV path (a 2021 workaround for broken stencil clears on a UHD 630); the launcher does not change
+it. The RTV rows were run with `--render_target_path_d3d12=rtv`.
+
+| GPU, path | 3D scene, Scene anti-aliasing | Benchmark fps (1% low) | Free roam fps |
+|---|---|---|---|
+| UHD, RTV | 720p, game (4x) | 5.7 (2.2) | |
+| UHD, RTV | 720p, Off | 6.8 (3.0) | |
+| UHD, RTV | 540p, Off | 8.0 (4.7); again 8.1 (4.8) | 8.5 (7.8-9.3) |
+| UHD, ROV (the default) | 540p, Off | the race never loads (#725) | 6.7 (5.7-7.6) |
+| GTX 1650 Ti, RTV | 540p, Off | 46.6 (32.6) | |
+| GTX 1650 Ti, RTV | 720p, game (4x) | 37.2 (26.5), possibly not fully warm | |
+
+- **The chip is the limit.** The same Direct3D 12 settings run 5.8 times faster on the GeForce of the same laptop,
+  and the UHD keeps fewer cores busy (1.9 against 2.3 of 8), so it waits on the GPU. Scene anti-aliasing Off gives
+  21% and the 540p scene 17% more on the UHD. Shadow and world detail are already at their lowest (Console) by
+  default, and `--gpu_split_command_processor` is ignored on Direct3D 12. Even the best setting stays under 10 fps.
+- **RTV against ROV:** in free roam RTV is 27% faster, and the ranges do not overlap. With ROV the benchmark's race
+  still never loads with warm caches (quit 200 s after the request; the loading screen stays), so #725 is not only
+  a cold-cache problem. In the 540p race screenshots on RTV, dark blocky patches show on the road near the camera
+  (not at 720p, not in free roam at 540p on either path): to check before RTV could become Intel's default.
+- **The first runs after the driver update, caches cold or partly warm, at the Intel preset** (Direct3D 12, 30 fps
+  cap, the 720p scene with the game's anti-aliasing): the benchmark on RTV 5.6 fps (1% low 1.8), on ROV no frame for
+  42 s at the event start and no race (#725). In free roam ROV had two 10 s stretches without a frame; the free-roam
+  figures of those runs (about 1.8 fps on ROV, 5.5 on RTV) come from the frame CSV, which counts main-loop frames
+  (above), so they are not comparable with the table. No device was lost.
+- Newer Intel graphics (Iris Xe, Arc) were not measured on Direct3D 12.

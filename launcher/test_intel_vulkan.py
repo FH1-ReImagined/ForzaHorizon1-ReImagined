@@ -220,8 +220,9 @@ class ConfigFlow(unittest.TestCase):
             c.detect_vulkan([HD520])
             self.assertEqual(c.settings.get("gpu_backend", "vulkan"), "vulkan")
             text = c.intel_vulkan_warning()
-            for words in ("HD Graphics 520", "Vulkan 1.2.203", "intel.com", "Direct3D 12"):
+            for words in ("HD Graphics 520", "Vulkan 1.2.203", "Direct3D 12", "31.0.101.2135", "not tested yet"):
                 self.assertIn(words, text)
+            self.assertNotIn("intel.com", text)   # on 6th-10th generation the legacy drivers crash (#1065)
             self.assertEqual(c.intel_vulkan_fix(), {"gpu_backend": "d3d12"})
             c.settings.update(c.intel_vulkan_fix())
             self.assertEqual((c.intel_vulkan_warning(), c.intel_vulkan_fix()), ("", {}))
@@ -319,7 +320,7 @@ class RecommendedSettings(unittest.TestCase):
             self.assertEqual(c.choice_note(gpu.INTEL, "gpu_backend", "regpu"), "untested on Intel")
         with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
             c = self.new(t, [XE_CURRENT])
-            self.assertEqual(c.choice_note(gpu.INTEL, "gpu_backend", "d3d12"), "untested on Intel")
+            self.assertEqual(c.choice_note(gpu.INTEL, "gpu_backend", "d3d12"), "slower render path on Intel")
         with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
             c = self.new(t, [UHD620, GTX1650TI], vendor=gpu.NVIDIA)
             self.assertEqual(c.choice_note(gpu.NVIDIA, "gpu_backend", "d3d12"), "flickers on NVIDIA, #46")
@@ -422,7 +423,7 @@ class Pages(unittest.TestCase):
         win, cfg = self.window(True)
         for notice in (win.play.intel_driver, win.setup.intel_driver):
             self.assertFalse(notice.isHidden())
-            self.assertIn("intel.com", notice.text.text())
+            self.assertIn("Use Direct3D 12", notice.text.text())
             self.assertFalse(notice.use_d3d12.isHidden())
         self.assertEqual(cfg.settings.get("gpu_backend", "vulkan"), "vulkan")      # nothing changed by itself
         win.setup.intel_driver.use_d3d12.click()
@@ -442,7 +443,7 @@ class Pages(unittest.TestCase):
         return row.set_warning.call_args[0][0]
 
     def test_settings_row_drops_the_intel_note_on_a_legacy_driver(self):
-        # D3D12 chosen on a legacy-driver Intel: the vendor's "untested on Intel" note goes, as with
+        # D3D12 chosen on a legacy-driver Intel: the vendor's "slower render path" note goes, as with
         # Vulkan 1.2 (Direct3D 12 is the advice); on a current Intel driver it stays.
         win, cfg = self.window(True, device=UHD620, backend="d3d12")
         self.assertNotIn("render target path on Intel", self.gpu_backend_note(win, "d3d12"))
@@ -484,14 +485,14 @@ class Pages(unittest.TestCase):
             self.addCleanup(row.deleteLater)
             win.settings.rows["gpu_backend"] = row
             self.assertIn("Recommended: " + gpu.preset(gpu.INTEL).summary, win.settings.gpu_notes.text())
-            self.assertEqual(row.control.itemText(1), "Direct3D 12 (untested on Intel)")
+            self.assertEqual(row.control.itemText(1), "Direct3D 12 (slower render path on Intel)")
             win._vulkan_result([UHD620])
             self.assertIn("Recommended: Direct3D 12", win.settings.gpu_notes.text())
             self.assertEqual(row.control.itemText(1), "Direct3D 12")
             self.assertEqual(row.control.itemText(2), "ReGPU (experimental) (untested on Intel)")
             win._vulkan_result([XE_CURRENT])                  # a driver update: back to the usual texts
             self.assertIn("Recommended: " + gpu.preset(gpu.INTEL).summary, win.settings.gpu_notes.text())
-            self.assertEqual(row.control.itemText(1), "Direct3D 12 (untested on Intel)")
+            self.assertEqual(row.control.itemText(1), "Direct3D 12 (slower render path on Intel)")
 
     def test_recommended_settings_on_a_current_intel_driver_stay_vulkan(self):
         xe = legacy("Intel(R) Arc(TM) Graphics", 0x7D55, (101 << 14) | 8135)

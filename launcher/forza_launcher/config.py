@@ -384,8 +384,9 @@ class Config:
     # --- the Vulkan driver (#672) ---
     def detect_vulkan(self, devices=None) -> bool:
         """Ask the Vulkan driver which API version it has (each launcher start: a driver update changes it).
-        A new launcher.json on Windows whose Intel iGPU has a driver below Vulkan 1.3 gets Direct3D 12;
-        an existing one keeps its Graphics API (Setup and Play warn and offer "Use Direct3D 12").
+        A new launcher.json on Windows whose Intel iGPU has a driver below Vulkan 1.3 or on the legacy branch
+        (#1065) gets Direct3D 12; an existing one keeps its Graphics API (Setup and Play warn and offer
+        "Use Direct3D 12").
         Returns True when what is known changed."""
         found = gpu.vulkan_devices() if devices is None else devices
         if not found:
@@ -448,8 +449,8 @@ class Config:
         return gpu.apply_preset(self.settings, vendor, self.intel_vulkan_problem(vendor) is not None)
 
     def choice_note(self, vendor: str, key: str, value) -> str:
-        """gpu.choice_note, without the "untested on Intel" mark on Direct3D 12 where it is the advice (the
-        Intel Vulkan driver can't run the game, #672, #1065), as the setting's warning line already drops it.
+        """gpu.choice_note, without the "slower render path on Intel" mark on Direct3D 12 where it is the advice
+        (the Intel Vulkan driver can't run the game, #672, #1065), as the setting's warning line already drops it.
         Other vendors' notes stay, also when Vulkan is pinned to such an Intel iGPU."""
         if key == "gpu_backend" and value == "d3d12" and vendor == gpu.INTEL and gpu.IS_WINDOWS \
                 and self.intel_vulkan_problem(vendor):
