@@ -73,7 +73,7 @@ class VeryLowDetailTests(unittest.TestCase):
     def test_the_help_says_what_is_lost_and_who_it_is_for(self):
         shadow = schema.BY_KEY["world_shadow_detail"].help
         for words in ("below the console's picture", "weak integrated graphics", "30 FPS",
-                      "no sun shadows outside the cockpit view", "no moon shadows", "Nothing sets it for you",
+                      "no sun shadows outside the cockpit view", "only the cars cast shadows", "Nothing sets it for you",
                       "ReGPU"):
             self.assertIn(words, shadow)
         reflection = schema.BY_KEY["world_reflection_detail"].help

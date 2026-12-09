@@ -40,7 +40,8 @@
 //   (src/native_renderer/graphics_hooks.cpp, BSD-3-Clause, LICENSE-Pinyon-Shift; no code shared).
 // - while they are on: the whole shadow pass as the game draws it, without the sun's shadow
 //   casters (the shadow system's +4007, read only by the cascade function sub_82433BE8, cleared
-//   around it): empty shadow maps and a mask the game computes, the headlights included.
+//   around it): only the cars in the shadow maps, and a mask the game computes, the headlights
+//   included.
 // The swizzle goes through the guest's own fetch constant, which the Vulkan and Direct3D 12
 // backends apply at each binding. ReGPU (gpu_plugin "regpu") decodes a texture once, with the
 // swizzle of its first use baked in (its texture cache is keyed by address, format and size), so
