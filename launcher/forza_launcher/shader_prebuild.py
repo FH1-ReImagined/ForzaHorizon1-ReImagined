@@ -42,6 +42,9 @@ class PrebuildError(Exception):
     pass
 
 
+# Not "switch to Vulkan": on 6th to 10th generation Intel graphics the Vulkan driver crashes (#1065).
+PREBUILD_NEEDS_VULKAN = ("Shader prebuild works only with the Vulkan graphics API (#1074): with Direct3D 12 "
+                         "or ReGPU the game compiles its shaders while it runs, so the first session is slower.")
 REBUILD_FIRST = "Rebuild the game first (Setup > Build): Prebuild shaders needs the current build."
 STOPPED_NO_LOG = ("The game stopped right away without writing a log; rebuilding the game "
                   "(Setup > Build) usually fixes this.")
@@ -216,7 +219,7 @@ def status(plan, build_problem_text="") -> tuple:
     if lst is None:
         return "unavailable", "This launcher has no pipeline list."
     if not uses_vulkan(plan):
-        return "unavailable", "Shader prebuild needs the Vulkan graphics API."
+        return "unavailable", PREBUILD_NEEDS_VULKAN
     if ambiguous_paths(plan):
         return "unavailable", (f"{ambiguous_paths(plan)} is given twice (Advanced > extra arguments): the game "
                                "would not use either.")
@@ -432,7 +435,7 @@ def prebuild(cfg, game, status_cb=None, progress=None, cancelled=None, log=print
         raise PrebuildError(unreadable)
     plan = game_mod.build_plan(cfg, game, write=True, log=log, battery_saver=False)
     if not uses_vulkan(plan):
-        raise PrebuildError("Shader prebuild needs the Vulkan graphics API (Settings > Graphics > Graphics API).")
+        raise PrebuildError(PREBUILD_NEEDS_VULKAN)
     if ambiguous_paths(plan):
         raise PrebuildError(f"{ambiguous_paths(plan)} is given twice (Advanced > extra arguments): the game "
                             "would ignore both. Keep one.")
