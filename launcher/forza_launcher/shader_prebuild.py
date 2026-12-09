@@ -32,7 +32,8 @@ PACK_SETTING = "vulkan_shader_pack"
 PACK_LINE = "Vulkan shader pack: wrote "
 # Arguments that choose which pipeline stores the game uses (and so what a prebuild built).
 STORE_ARGS = ("--gpu_backend", "--render_target_path_vulkan", "--fh1_upscaler",
-              "--fh1_scene_720p_native_hud", "--fh1_native_scene_scale", "--fh1_output_width",
+              "--fh1_scene_720p_native_hud", "--fh1_native_scene_scale",
+              "--fh1_native_scene_width", "--fh1_native_scene_height", "--fh1_output_width",
               "--fh1_output_height", "--resolution_scale", "--draw_resolution_scale_x",
               "--draw_resolution_scale_y")
 
@@ -425,6 +426,10 @@ def prebuild(cfg, game, status_cb=None, progress=None, cancelled=None, log=print
     from . import game as game_mod
     if build_problem(cfg):
         raise PrebuildError(REBUILD_FIRST)
+    from . import datafolder
+    unreadable = datafolder.play_blocker(cfg, game)    # Windows (#1040): the game would stop at once, as at Play
+    if unreadable:
+        raise PrebuildError(unreadable)
     plan = game_mod.build_plan(cfg, game, write=True, log=log, battery_saver=False)
     if not uses_vulkan(plan):
         raise PrebuildError("Shader prebuild needs the Vulkan graphics API (Settings > Graphics > Graphics API).")
