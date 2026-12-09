@@ -159,6 +159,14 @@ jobs:
           g++ -std=c++20 -O2 -I forza-recomp/src/kernel forza-recomp/tests/gamertag_text_test.cpp -o "$RUNNER_TEMP/gamertag-test"
           "$RUNNER_TEMP/gamertag-test"
       - if: runner.os == 'Linux'
+        name: Scripted input lines (LF and CRLF, a tailed file)
+        run: |
+          g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror -I forza-recomp/src/kernel forza-recomp/tests/autopress_line_test.cpp -o "$RUNNER_TEMP/autopress-line-test"
+          TMPDIR="$RUNNER_TEMP" "$RUNNER_TEMP/autopress-line-test"
+      - if: runner.os == 'Linux'
+        name: Wine wrapper paths (stub Wine)
+        run: python tools/test_run_regpu_wine.py -v
+      - if: runner.os == 'Linux'
         name: Content manifest text
         run: |
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src/kernel forza-recomp/tests/content_manifest_test.cpp -o "$RUNNER_TEMP/content-manifest-test"
