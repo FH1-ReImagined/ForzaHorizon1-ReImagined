@@ -721,9 +721,9 @@ there first.
 - `d3d12-seed LIST.xpso --recipes LIST.json... --sources SRC... --store DIR [--path rov|rtv]`:
   what the launcher does, below.
 
-**Capturing a list** (not done yet). On Windows with the release build, the same scripted routes
-as the Vulkan list ("The shipped list" above), started with `--render_target_path_d3d12=rov` (the
-path Intel graphics take). Then, with the captured `shareable` folders:
+**Capturing a list.** On Windows with the release build, the same scripted routes as the Vulkan
+list ("The shipped list" above), started with `--render_target_path_d3d12=rov` (the path Intel
+graphics take). Then, with the captured `shareable` folders:
 
 ```sh
 pipeline_list.py d3d12-recipes run*/4D5309C9.rov.d3d12.xpso --xsh run1/4D5309C9.xsh ... \
@@ -738,8 +738,37 @@ pipeline_list.py check launcher/forza_launcher/data/pipelines-4D5309C9.d3d12.jso
 
 The recipes file is only needed for shaders the Vulkan list has no recipe for. The Windows
 package takes every `pipelines-4D5309C9.*d3d12*` file in `data/` (`forza-launcher.spec`). Only a
-ROV list is planned: RTV shows a wrong picture on the 10th-generation UHD, and ROV stays the
+ROV list is shipped: RTV shows a wrong picture on the 10th-generation UHD, and ROV stays the
 Intel default.
+
+**The shipped ROV list** (`pipelines-4D5309C9.rov.d3d12.xpso`): 1234 pipelines, 421 vertex and 519
+pixel shaders, 88,860 bytes (28 KB gzip). Its recipes file (`pipelines-4D5309C9.d3d12.json`, 2 KB)
+holds the 15 shaders of 10 pipelines that the Vulkan list has no recipe for (8 from the game files,
+6 bound at draw time, 1 missing); 4 pipelines whose shaders have no recipe at all were left out.
+Captured on a laptop with an i5-10300H, 8 GB of RAM as one module (single channel), a GeForce GTX
+1650 Ti (driver 32.0.15.5597) and a 10th-generation Intel UHD (driver 31.0.101.2141), Windows 11,
+a game built by the launcher with this SDK pin, the 540p scene, offline, one cache root per run:
+
+| Run | GPU | Scene anti-aliasing | Pipelines stored |
+| --- | --- | --- | --- |
+| The map tour of [Windows, NVIDIA](#windows-nvidia-276) (by day and at 23:00), 8 festival races and the Bi-Plane Showcase from the sign-up, photo mode, the Autoshow | GeForce | Game (the launcher's Intel default) | 674 |
+| The same route | GeForce | Off | 835 |
+| The benchmark | GeForce | Game / Off | 338 / 329 |
+| A shorter check route: 8 places of the tour by day, 3 at 23:00, GoPro Millennia Masters | UHD | Game | 515 |
+
+Merged with `d3d12-merge --recipes` (the Vulkan list's and the new recipes): the GeForce runs give
+1210 pipelines, the UHD check route adds 24.
+
+- **The GeForce capture covers the UHD.** Within one path a record has no vendor input, and the
+  numbers agree: of the 601 pipelines the UHD stored with Scene anti-aliasing Off in earlier
+  sessions (free roam, a race, the benchmark), 595 (99.0%) are in the GeForce part of the list.
+  Of the check route's 515 (anti-aliasing Game), 489 (95.0%); the 26 others are coverage, not the
+  vendor: 10 use a shader no GeForce run met, 1 a new pair of listed shaders, and 15 are listed
+  shader pairs drawn with another strip cut, primitive type or sample count. None differs in a
+  field that depends on the GPU.
+- **Scene anti-aliasing changes most pipelines.** The Game and Off captures share 300 of their
+  676 and 836 pipelines: the host sample count (4 or 1) and the pixel shader's modification differ.
+  The list holds both: 568 pipelines with 4 samples, 666 with 1.
 
 **The launcher step** (`shader_prebuild.py`, `prebuild_d3d12`). Offered with Direct3D 12, not with
 ReGPU (`gpu_backend = "d3d12"` with `gpu_plugin = "regpu"`), which has no use for this store.
@@ -800,7 +829,7 @@ started for it (item 1). A launcher of this version first asks to rebuild an old
    driver update, a launcher, list or game update, when the store was deleted, or when Windows
    cleared those cache folders (Disk Cleanup's DirectX Shader Cache).
 
-**Without a shipped list** (none is shipped yet) the step builds the pipelines the player's own
+**Without a shipped list** (RTV has none) the step builds the pipelines the player's own
 game stored for that path: useful after a driver update or a cleared driver cache, when the next start would wait
 for all of them. With nothing stored either, the card says there is nothing to prebuild yet and
 the button stays off: a run would build nothing.

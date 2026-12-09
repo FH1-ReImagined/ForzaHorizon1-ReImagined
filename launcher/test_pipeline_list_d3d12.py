@@ -324,5 +324,30 @@ class SeedTests(unittest.TestCase):
         self.assertNotIn(self.u[9].hex(), out.read_text())   # no microcode in a list
 
 
+class ShippedList(unittest.TestCase):
+    """The shipped Direct3D 12 list (launcher/forza_launcher/data): a ROV store of the SDK's version whose every
+    record has recipes for its shaders, so the launcher's seeding can add all of them, and a recipes list that
+    `check` accepts (hashes and recipes only)."""
+    DATA = HERE / "forza_launcher" / "data"
+
+    def test_rov_list_and_its_recipes(self):
+        f = self.DATA / "pipelines-4D5309C9.rov.d3d12.xpso"
+        if not f.is_file():
+            self.skipTest("no shipped Direct3D 12 list")
+        lst = P.read_d3d12(str(f), path="rov")
+        self.assertEqual(lst["path"], "rov")
+        self.assertGreater(len(lst["records"]), 0)
+        self.assertEqual(len({bytes(r) for r in lst["records"]}), len(lst["records"]))   # each record once
+        self.assertEqual(f.stat().st_size, 12 + 72 * len(lst["records"]))                 # nothing after them
+        lists = [P.load_list(str(self.DATA / "pipelines-4D5309C9.json"))]
+        recipes = self.DATA / "pipelines-4D5309C9.d3d12.json"
+        if recipes.is_file():
+            lists.append(P.load_list(str(recipes)))
+            self.assertEqual(P.check_list(lists[-1]), [])
+        have = P.recipe_hashes(lists)
+        without = [r for r in lst["records"] if any(h and h not in have for h in P.record_shaders(r))]
+        self.assertEqual(without, [])
+
+
 if __name__ == "__main__":
     unittest.main()
