@@ -323,6 +323,12 @@ class RecommendedSettings(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
             c = self.new(t, [UHD620, GTX1650TI], vendor=gpu.NVIDIA)
             self.assertEqual(c.choice_note(gpu.NVIDIA, "gpu_backend", "d3d12"), "flickers on NVIDIA, #46")
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+            # NVIDIA chosen but Vulkan pinned by hand to the legacy-driver iGPU: NVIDIA's note stays.
+            c = ConfigFlow.cfg(self, t, {"settings": {"vulkan_device": 0}}, vendor=gpu.NVIDIA)
+            c.detect_vulkan([UHD620, GTX1650TI])
+            self.assertIsNotNone(c.intel_vulkan_problem(gpu.NVIDIA))
+            self.assertEqual(c.choice_note(gpu.NVIDIA, "gpu_backend", "d3d12"), "flickers on NVIDIA, #46")
 
     def test_choosing_intel_without_the_preset_changes_nothing(self):
         with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
@@ -463,6 +469,29 @@ class Pages(unittest.TestCase):
             self.assertNotIn("Vulkan,", ask.call_args[0][2])
             self.assertEqual(cfg.settings.get("gpu_backend", "vulkan"), "d3d12")
             self.assertTrue(win.play.intel_driver.isHidden() or not cfg.intel_vulkan_warning())
+
+    def test_a_driver_change_updates_the_recommendation_and_the_choice_label(self):
+        # The Vulkan probe reports another driver after the page was built: the "Recommended:" line and
+        # the Graphics API choices follow it without a rebuild (#1065).
+        from forza_launcher import schema
+        from forza_launcher.ui.settings_page import SettingRow
+        win, cfg = self.window(True, device=XE_CURRENT, backend="d3d12")
+        with mock.patch.object(gpu, "IS_WINDOWS", True):
+            setting = schema.Setting("gpu_backend", "Graphics API", "Display", "choice", "vulkan",
+                                     choices=[("vulkan", "Vulkan"), ("d3d12", "Direct3D 12"),
+                                              ("regpu", "ReGPU (experimental)")])
+            row = SettingRow(setting, cfg, lambda *_: None)   # the Windows-only row, built on any host
+            self.addCleanup(row.deleteLater)
+            win.settings.rows["gpu_backend"] = row
+            self.assertIn("Recommended: " + gpu.preset(gpu.INTEL).summary, win.settings.gpu_notes.text())
+            self.assertEqual(row.control.itemText(1), "Direct3D 12 (untested on Intel)")
+            win._vulkan_result([UHD620])
+            self.assertIn("Recommended: Direct3D 12", win.settings.gpu_notes.text())
+            self.assertEqual(row.control.itemText(1), "Direct3D 12")
+            self.assertEqual(row.control.itemText(2), "ReGPU (experimental) (untested on Intel)")
+            win._vulkan_result([XE_CURRENT])                  # a driver update: back to the usual texts
+            self.assertIn("Recommended: " + gpu.preset(gpu.INTEL).summary, win.settings.gpu_notes.text())
+            self.assertEqual(row.control.itemText(1), "Direct3D 12 (untested on Intel)")
 
     def test_recommended_settings_on_a_current_intel_driver_stay_vulkan(self):
         xe = legacy("Intel(R) Arc(TM) Graphics", 0x7D55, (101 << 14) | 8135)

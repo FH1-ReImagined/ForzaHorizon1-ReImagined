@@ -449,8 +449,10 @@ class Config:
 
     def choice_note(self, vendor: str, key: str, value) -> str:
         """gpu.choice_note, without the "untested on Intel" mark on Direct3D 12 where it is the advice (the
-        Intel Vulkan driver can't run the game, #672, #1065), as the setting's warning line already drops it."""
-        if key == "gpu_backend" and value == "d3d12" and gpu.IS_WINDOWS and self.intel_vulkan_problem(vendor):
+        Intel Vulkan driver can't run the game, #672, #1065), as the setting's warning line already drops it.
+        Other vendors' notes stay, also when Vulkan is pinned to such an Intel iGPU."""
+        if key == "gpu_backend" and value == "d3d12" and vendor == gpu.INTEL and gpu.IS_WINDOWS \
+                and self.intel_vulkan_problem(vendor):
             return ""
         return gpu.choice_note(vendor, key, value)
 

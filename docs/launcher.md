@@ -1577,7 +1577,9 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   (its question and the "Recommended:" line say Direct3D 12) and Reset settings keep or set Direct3D 12, as a new
   launcher.json gets (Reset also with "Other / not sure"). Elsewhere (Linux, a current Intel driver, other
   cards) the preset is unchanged (`gpu.preset_settings`, `Config.preset_settings`). The Graphics API choice
-  "Direct3D 12" then has no "untested on Intel" mark, as its warning line has none (`Config.choice_note`). The
+  "Direct3D 12" then has no "untested on Intel" mark when Intel is the chosen card, as its warning line has none
+  (`Config.choice_note`); other cards' marks stay. The "Recommended:" line and these marks follow the Vulkan
+  probe's result when it arrives after the page was built (`SettingsPage.refresh_intel_vulkan_texts`). The
   PC-specs banner's "Use recommended" never changes the Graphics API. Tests: `launcher/test_intel_vulkan.py`.
 
 | Card | Preset | Marked as a known problem |

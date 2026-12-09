@@ -301,15 +301,27 @@ class SettingRow(QWidget):
         col.addWidget(self.dependency)
         lay.addLayout(col, 1)
         vendor = cfg.gpu_vendor()
+        self.note = lambda v, s=s: cfg.choice_note(vendor, s.key, v)
         self.control = make_control(s, cfg.settings.get(s.key, s.default),
                                     lambda v, s=s: changed(s.key, v),
-                                    note=lambda v, s=s: cfg.choice_note(vendor, s.key, v),
+                                    note=self.note,
                                     monitor=cfg.settings.get("monitor", 0))
         tip = f"{s.key}" + (f" (default {s.default!r})" if s.default != "" else "")
         self.control.setToolTip(tip)
         self.control.setAccessibleName(s.label)
         title.setToolTip(tip)
         lay.addWidget(self.control, 0, Qt.AlignRight | Qt.AlignVCenter)
+
+    def refresh_choice_notes(self):
+        """Read the choices' notes again (the Vulkan probe's result can change them after the page was built)."""
+        if self.s.kind != "choice":
+            return
+        texts = dict(self.s.choices)
+        for i in range(self.control.count()):
+            v = self.control.itemData(i)
+            if v in texts:
+                extra = self.note(v)
+                self.control.setItemText(i, f"{texts[v]} ({extra})" if extra else str(texts[v]))
 
     def set_warning(self, text):
         self.warning.setText(text)
@@ -916,6 +928,16 @@ class SettingsPage(QWidget):
         self.rebuild()
         self.window.status(f"Graphics card: {gpu.label(vendor)}" +
                            (" (recommended settings applied)" if apply_ else ""), False)
+
+    def refresh_intel_vulkan_texts(self):
+        """After the Vulkan probe or "Use Direct3D 12": the "Recommended:" line, the Graphics API choices and
+        the warnings follow the Intel Vulkan driver's state without a rebuild (#672, #1065)."""
+        if getattr(self, "gpu_notes", None) is not None:
+            self._gpu_texts()
+        row = self.rows.get("gpu_backend")
+        if row is not None:
+            row.refresh_choice_notes()
+        self._refresh_gpu_warnings()
 
     def _refresh_gpu_warnings(self):
         vendor = self.cfg.gpu_vendor()
