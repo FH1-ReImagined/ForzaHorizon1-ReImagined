@@ -1654,8 +1654,9 @@ graphics that cannot hold 30 FPS with everything at Console:
 
 Both are opt-in: off by default, and nothing the launcher does by itself chooses them: not the first-run
 defaults, a graphics card's preset ("Use the recommended settings for this card"), the PC-specs banner's "Use
-recommended", Reset settings or the welcome presets. A value the player chose stays through them, except on a
-Steam Deck, whose preset sets Shadow detail back to Console as for every value it differs on. Their help texts
+recommended", Reset settings or the welcome presets. A value the player chose stays through the presets and
+recommendations, except on a Steam Deck, whose preset sets Shadow detail back to Console as for every value it
+differs on; Reset settings puts both back to Console like every other setting. Their help texts
 say that the picture is below the console's, what is lost and who they are for. Both apply from the next start.
 They are game options (forza.toml), so they work the same with Vulkan and Direct3D 12; with ReGPU (experimental)
 the game ignores Shadow detail Very low and logs it (ReGPU bakes a texture's swizzle in at its first use, which

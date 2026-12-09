@@ -276,7 +276,7 @@ add("world_reflection_detail", "Reflection detail", "Display", "choice", "consol
     "low is below the console's picture, only for weak integrated graphics that cannot hold 30 FPS at "
     "Console: it redraws a sixth of them a frame, so while driving they follow the world a few frames "
     "late. It saves little: on a 10th-generation Intel UHD, not redrawing them at all was within the "
-    "noise on its own and about 7% faster together with Shadow detail Very low. Nothing sets it for you.",
+    "noise on its own and about 8% faster together with Shadow detail Very low. Nothing sets it for you.",
     "World detail", choices=[("very_low", "Very low (below console)"), ("console", "Console")],
     restart=True)
 add("world_texture_detail", "Distant texture detail", "Display", "choice", "console",

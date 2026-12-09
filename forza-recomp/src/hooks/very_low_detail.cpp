@@ -5,8 +5,9 @@
 //
 // The game's render settings ("DynamicRenderSettings": the executable's defaults, then the
 // render scenario files in media/renderscenarios.zip, src/hooks/car_detail.cpp) are read
-// through one getter per setting. Two of them are what the console's split-screen scenario
-// (Splitscreen_Race.xml) lowers and every other scenario leaves at the default:
+// through one getter per setting. Two of them are what the split-screen render scenario
+// (Splitscreen_Race.xml, a file carried over from the engine: Forza Horizon has no split-screen
+// mode) lowers and every other scenario leaves at the default:
 // - SkipShadowMapUnlessCockpit (setting 35, bool, default 0; getter sub_824379B8, TU4 address):
 //   the scene's shadow update (sub_8241D070, the read at 0x8241D13C) skips the whole shadow
 //   pass (sub_8242A160: the sun's shadow maps, the depth pre-pass and the screen-space shadow

@@ -145,6 +145,22 @@ class VeryLowDetailTests(unittest.TestCase):
                     page.flush.assert_called_once()
                     self.assertNotVeryLow(c.settings, "after Reset")
 
+    def test_a_value_that_is_not_a_choice_shows_the_default_not_very_low(self):
+        # Very low is the first choice of both settings: a control built with an unknown value must not show it.
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PySide6 is not installed")
+        app = QApplication.instance() or QApplication([])  # noqa: F841 (kept alive for the widgets)
+        from forza_launcher.ui.settings_page import make_control
+        for key in ("world_shadow_detail", "world_reflection_detail"):
+            self.assertEqual(schema.BY_KEY[key].choices[0][0], "very_low")
+            for value in ("bogus", None, "Console", "low", 0):
+                with self.subTest(key=key, value=value):
+                    w = make_control(schema.BY_KEY[key], value, lambda _v: None)
+                    self.assertEqual(w.currentData(), "console")
+            self.assertEqual(make_control(schema.BY_KEY[key], "very_low", lambda _v: None).currentData(), "very_low")
+
     def test_regpu_warns_that_shadow_detail_very_low_is_not_used(self):
         self.assertEqual(regpu.shadow_detail_warning({"gpu_backend": "regpu", "world_shadow_detail": "console"}), "")
         self.assertEqual(regpu.shadow_detail_warning({"gpu_backend": "d3d12", "world_shadow_detail": "very_low"}), "")

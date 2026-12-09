@@ -4580,7 +4580,7 @@ Reflection detail Very low (0.25):
 | no reflection cube updates | 9.67 / 9.06 / 9.39 | 9.4 (+1%, within the spread) | 5.67 / 5.10 / 5.97 | 143 / 150 / 139 |
 | both | 16.97 / 17.06 / 16.93 | 17.0 (+83%) | 12.14 / 11.81 / 11.80 | 73 / 76 / 72 |
 
-On this chip the sun shadow maps are the big cost; the reflection cube alone is within the noise, and adds about 7% on
+On this chip the sun shadow maps are the big cost; the reflection cube alone is within the noise, and adds about 8% on
 top of the shadow option. All runs of this test used a bumper camera (a camera choice an earlier picture session had
 saved in the test profile), the same in every arm: the gains between arms hold, the absolute fps are a bit higher than
 in the chase camera. The lit mask is right on Direct3D 12 on this chip, on both render target paths (no tint, the

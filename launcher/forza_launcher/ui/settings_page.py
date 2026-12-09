@@ -196,6 +196,8 @@ def make_control(s: schema.Setting, value, on_change, note=None, monitor=0):
             extra = note(v) if note else ""
             w.addItem(f"{text} ({extra})" if extra else str(text), v)
         i = w.findData(value)
+        if i < 0:  # a value that is not a choice shows the default, not whatever choice is listed first
+            i = w.findData(s.default)
         w.setCurrentIndex(max(i, 0))
         w.setMinimumWidth(190)
         w.currentIndexChanged.connect(lambda _i, w=w: on_change(w.currentData()))
