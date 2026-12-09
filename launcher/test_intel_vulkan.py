@@ -168,9 +168,12 @@ class LegacyBranch(unittest.TestCase):
 
     def test_the_driver_hint_is_one_short_true_sentence_and_not_for_6th_generation(self):
         hint = gpu.intel_driver_hint(UHD620)
-        for words in ("31.0.101.2141 or newer", "Intel's website", "Windows Update may not offer it",
-                      "7th to 10th generation", "faster on our test laptop"):
+        for words in ("31.0.101.2141 (from", "Intel's website", "Windows Update may not offer it",
+                      "without a crash on our 10th generation test laptop", "default (ROV) path"):
             self.assertIn(words, hint)
+        # the measurement, not a promise for later builds or other generations
+        for words in ("or newer", "7th to 10th", "newest", "lets Vulkan"):
+            self.assertNotIn(words, hint)
         self.assertEqual(hint.count(". "), 0)      # one sentence
         self.assertTrue(gpu.intel_vulkan_text(UHD620, gpu.LEGACY_DRIVER, True).endswith(hint))
         for device in (HD520_L, {**UHD620, "device_id": 0x1912}, {**UHD620, "device_id": 0x191B}):
@@ -247,11 +250,12 @@ class ConfigFlow(unittest.TestCase):
             c.detect_vulkan([HD520])
             self.assertEqual(c.settings.get("gpu_backend", "vulkan"), "vulkan")
             text = c.intel_vulkan_warning()
-            for words in ("HD Graphics 520", "Vulkan 1.2.203", "Direct3D 12", "31.0.101.2114 up to 2140",
-                          "31.0.101.2141 or newer"):
+            for words in ("HD Graphics 520", "Vulkan 1.2.203", "Direct3D 12", "crash on Vulkan up to 31.0.101.2135",
+                          "treats builds up to 2140 as crashing", "31.0.101.2141 ran it on our 10th generation"):
                 self.assertIn(words, text)
             self.assertNotIn("not tested yet", text)
-            self.assertNotIn("2135", text)
+            self.assertNotIn("or newer", text)
+            self.assertNotIn("7th to 10th", text)
             self.assertNotIn("intel.com", text)
             self.assertEqual(c.intel_vulkan_fix(), {"gpu_backend": "d3d12"})
             c.settings.update(c.intel_vulkan_fix())
@@ -565,7 +569,7 @@ class Pages(unittest.TestCase):
                 self.assertEqual(c.settings.get("gpu_backend", "vulkan"), backend)
                 text = c.preset_summary(gpu.INTEL)
                 self.assertEqual(text.startswith("Direct3D 12"), backend == "d3d12", text)
-                self.assertEqual("2141 or newer" in text, backend == "d3d12", text)
+                self.assertEqual("31.0.101.2141" in text, backend == "d3d12", text)
                 self.assertEqual(c.old_intel_vulkan() is not None, backend == "d3d12")
             with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
                 c = ConfigFlow.cfg(self, t, {"settings": {}})   # an existing launcher.json on Vulkan
@@ -610,9 +614,25 @@ class Pages(unittest.TestCase):
             with mock.patch.object(gpu, "IS_WINDOWS", True):
                 win.settings._gpu_texts()
                 self.assertEqual("Recommended: Direct3D 12" in win.settings.gpu_notes.text(), want == "d3d12")
-                self.assertEqual("2141 or newer" in win.settings.gpu_notes.text(), want == "d3d12")
+                self.assertEqual("31.0.101.2141 (from" in win.settings.gpu_notes.text(), want == "d3d12")
                 win.settings.gpu_apply.click()
             self.assertEqual(cfg.settings.get("gpu_backend", "vulkan"), want, hex(device["driver"]))
+
+    def test_the_hint_only_where_the_6th_generation_mask_does_not_match(self):
+        # 0x19xx is 6th generation; another 0x1xxx id (or 0x9xxx) is not, and gets the hint
+        for device_id in (0x1900, 0x19FF, 0x1A84, 0x1000, 0x9BC4, 0x0000):
+            hint = gpu.intel_driver_hint({**UHD620, "device_id": device_id})
+            self.assertEqual(bool(hint), not 0x1900 <= device_id <= 0x19FF, hex(device_id))
+
+    def test_the_vulkan_1_2_recommendation_has_no_driver_hint(self):
+        old = {**HD520, "device_id": 0x5917}
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+            c = self.new(t, [old])
+            text = c.preset_summary(gpu.INTEL)
+        self.assertEqual(gpu.intel_vulkan_problem([old], gpu.INTEL, windows=True)[1], gpu.OLD_API)
+        self.assertTrue(text.startswith("Direct3D 12"))
+        self.assertNotIn("2141", text)
+        self.assertNotIn("2141", gpu.preset_summary(gpu.INTEL, True, old, gpu.OLD_API))
 
     def test_the_6th_generation_recommendation_has_no_hint(self):
         sky = {**HD520_L, "driver": (101 << 14) | 2125}

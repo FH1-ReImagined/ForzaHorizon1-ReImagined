@@ -256,13 +256,15 @@ INTEL_VULKAN_MIN = (1, 3)
 # Intel's Windows driverVersion packs as (major << 14) | minor: 0x194857 = 101.2135. Graphics of the 6th to
 # 10th generation (HD/UHD 5xx-6xx) end up on the legacy branch, which reports Vulkan 1.3.215 and crashes in
 # igvk64.dll about 2 s after start, in the first menu frames once every pipeline is created (#1065), also
-# on 101.2115 (ours), whatever switch the game has (#640). Intel's newest legacy driver, 31.0.101.2141, runs
-# Vulkan with a correct picture (10th generation UHD: 92 minutes of free roam and 14 short races without a
-# crash), so builds from 101.2141 on count as working; 101.2140 and below keep crashing as far as is known.
+# on 101.2115 (ours), whatever switch the game has (#640). The WHQL 31.0.101.2141 (April 2026) runs
+# Vulkan with a correct picture (10th generation UHD: 92 minutes of free roam and 14 benchmark sessions with a
+# race on Vulkan and Direct3D 12, no crash). The project owner decided that builds from 101.2141 on are treated
+# as working (Intel's website offers 2145 now, not tested here); 101.2114 up to 2140 are treated as crashing
+# (reports cover 2111 to 2135; one report says 2140 runs).
 # Before Intel split its drivers (2022) one shared driver covered 6th generation up to Xe (30.0.100.9xxx,
 # 30.0.101.1xxx, 31.0.101.2111), so those versions say nothing about the GPU; only 31.0.101.2114 up to 101.2999
 # exist solely on the legacy branch (Xe and Arc moved to 101.3xxx). The lowest reported crash is 101.2114 (#903).
-# INTEL_LEGACY_MINOR is the range of the legacy builds that crash: [first, first working build).
+# INTEL_LEGACY_MINOR is the range of the legacy builds treated as crashing: [first, first working build).
 INTEL_LEGACY_MINOR = (2114, 2141)
 # Intel's package of 31.0.101.2141 lists 7th to 10th generation devices only; 6th generation (Skylake) ids
 # are 0x19xx.
@@ -347,8 +349,8 @@ def old_intel_vulkan(devices, vendor: str, index: int = -1):
 
 
 def legacy_intel_driver(device) -> bool:
-    """True when this Intel iGPU's driverVersion is a legacy-branch release that crashes on Vulkan (101.2114 up
-    to 101.2140); False for the shared older range (it also covers Xe), 101.2141 and newer (they run Vulkan,
+    """True when this Intel iGPU's driverVersion is a legacy-branch release treated as crashing on Vulkan (101.2114 up
+    to 101.2140); False for the shared older range (it also covers Xe), 101.2141 and newer (treated as working,
     up to the 101.3xxx of Xe and Arc) or unknown (0)."""
     driver = device.get("driver")
     if not isinstance(driver, int) or driver <= 0:
@@ -363,8 +365,8 @@ def intel_driver_hint(device) -> str:
     if isinstance(device, dict) and isinstance(device.get("device_id"), int) \
             and device["device_id"] & INTEL_SKYLAKE_ID_MASK == INTEL_SKYLAKE_ID:
         return ""
-    return ("Intel's driver 31.0.101.2141 or newer (from Intel's website; Windows Update may not offer it) lets "
-            "Vulkan run on 7th to 10th generation graphics, and was faster on our test laptop.")
+    return ("Intel's driver 31.0.101.2141 (from Intel's website; Windows Update may not offer it) ran Vulkan "
+            "without a crash on our 10th generation test laptop, faster than Direct3D 12's default (ROV) path.")
 
 
 def intel_vulkan_problem(devices, vendor: str, index: int = -1, windows=None):
@@ -401,8 +403,8 @@ def old_intel_vulkan_text(device, windows=None) -> str:
             "and the game needs 1.3 (on 1.2 it closes before the title screen or runs at about 1 fps). ")
     if windows:
         return text + ("Use Direct3D 12 (Settings > Graphics > Graphics API). On 6th to 10th generation Intel "
-                       "graphics, Intel's legacy drivers 31.0.101.2114 up to 2140 crash on Vulkan; 31.0.101.2141 or newer "
-                       "runs it on 7th to 10th generation graphics.")
+                       "graphics, Intel's legacy drivers crash on Vulkan up to 31.0.101.2135 (the launcher treats builds "
+                       "up to 2140 as crashing); 31.0.101.2141 ran it on our 10th generation test laptop.")
     return text + ("Update Mesa: install your distribution's updates (with the Flatpak launcher, run "
                    "flatpak update).")
 
@@ -481,7 +483,7 @@ PRESETS = {
                "the game, Direct3D 12 is the advice.", 0, "untested on Intel", "regpu")],
         [("On Windows, a 10th-generation Intel UHD runs free roam at about 7 fps on Direct3D 12, even with the "
           "540p 3D scene and Scene anti-aliasing Off (with Intel's driver 31.0.101.2141, Vulkan ran the 540p "
-          "benchmark at 7.7 fps against 6.0 on Direct3D 12; one memory module). Newer Intel graphics and Linux are not measured; please "
+          "benchmark at 7.7 fps against 6.0 on Direct3D 12's default (ROV) path; one memory module). Newer Intel graphics and Linux are not measured; please "
           "report how yours runs.",
           640)]),
     DECK: Preset(

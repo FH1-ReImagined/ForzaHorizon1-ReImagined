@@ -4432,7 +4432,7 @@ it. The RTV rows were run with `--render_target_path_d3d12=rtv`.
   (above), so they are not comparable with the table. No device was lost.
 - Newer Intel graphics (Iris Xe, Arc) were not measured on Direct3D 12.
 
-**The same chip on Intel's driver 31.0.101.2141 (Vulkan runs).** Intel's newest legacy driver (WHQL, from Intel's
+**The same chip on Intel's driver 31.0.101.2141 (Vulkan runs).** The WHQL 31.0.101.2141 of April 2026 (from Intel's
 website; Windows Update did not offer it here) was installed on the laptop above (one memory module, so single
 channel). Its package lists 7th to 10th generation devices and no 6th generation ones (no HD 520/530 ids). The game
 logs the same Vulkan API (1.3.215) as on 2115; only the driver build differs (0x194843 = 2115, 0x19485D = 2141),
@@ -4451,7 +4451,7 @@ default; ROV is the only Direct3D 12 path with a correct picture, and Vulkan is 
 drive of 92 minutes (a 12.6 km loop through day and night, one game process) ended without a crash, device loss or
 Vulkan error (mean 8.3 fps, lowest 5-second window 6.3 fps), and 14 more benchmark sessions with a race (Vulkan and
 Direct3D 12, about 2.5 minutes of race each) did not crash. Not tested: a long session with races (running now),
-the builds 2140 and 2142 to 2145 (players of another project report 2140 and 2145 run Vulkan; a crash at a
-different address is reported on 2145), other Intel chips, 6th generation graphics (the 2141 package does not list
+the builds 2140 and 2142 to 2145 (Intel's website now offers 2145; players of another project report 2140 and 2145 run
+Vulkan, and four of them report a crash on 2145 after 4 to 80 minutes at a different address than on 2115), other Intel chips, 6th generation graphics (the 2141 package does not list
 them). From 31.0.101.2141 on the launcher treats the Intel driver as a working Vulkan driver: a new launcher.json,
 "Use the recommended settings" and Reset settings give Vulkan; on 2114 to 2140 they still give Direct3D 12.
