@@ -13,7 +13,7 @@ selections, displays the error and does not persist the failed request.
 
 Controls appear in this order: quality preset, output resolution, upscaling,
 anti-aliasing, MSAA scene resolution, texture filtering, shadow softness, ambient
-occlusion, car detail, motion blur, frame limit, VSync, and ultrawide HUD placement. Irrelevant rows dim immediately without requiring
+occlusion, car detail, lighting, motion blur, frame limit, VSync, and ultrawide HUD placement. Irrelevant rows dim immediately without requiring
 hover or selection, and restore when relevant. Inactive values are retained.
 The game's font cache is updated separately from native row input state.
 
@@ -47,7 +47,8 @@ Quality above it, according to available reconstruction features. It is not a
 benchmark. Without reconstruction, Low uses a 1x scene; the other presets use
 output-sized scene scaling. These presets do not change model, shadow or
 reflection quality. Shadow softness (Console, Soft, Softer) applies on Save; see
-[Shadow softness](graphics-detail.md#shadow-softness-380). Ambient occlusion (Off, Low, High)
+[Shadow softness](graphics-detail.md#shadow-softness-380). Lighting (Console, Realistic) applies live; see
+[World lighting](graphics-detail.md#world-lighting-1022). Ambient occlusion (Off, Low, High)
 also applies on Save (Vulkan; dimmed on Direct3D 12); see
 [Ambient occlusion](graphics-detail.md#ambient-occlusion-380). Car detail (Console, High,
 Ultra) also applies on Save; see [Car detail](graphics-detail.md#car-detail-361). Manual image-quality edits return the preset to Custom.
