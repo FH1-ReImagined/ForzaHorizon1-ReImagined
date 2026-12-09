@@ -125,6 +125,13 @@ itself is not changed: import them again and they are back).
 Import again after installing or removing DLC: the import carries FH1's car names table with
 the names of the DLC installed at the time (the page says when it is out of date).
 
+Import again after adding the title update (#1053). The import copies the game database the
+build had at the time (see below), and Title Update 4's has 9 tables the disc's lacks. TU4's
+code reads one of them, `RallyWristbandLevels`, at start (`CLevelsXP::Load`), so a copy made
+from the disc's database stopped the game with a null read at every start. Play now compares
+the tables of the mod's database with the build's. When the mod lacks some, Play leaves the
+mod out, logs `FM4 cars: left out: ...` and says why. The Mods page asks for a new import.
+
 The mod replaces `media/db/gamedb.slt` with a copy of your own game database that has the new
 cars in it (see [why](#the-database)). Another mod that replaces the database too wins or
 loses by its place in the load order: keep **FM4 cars** below it, or merge the two.
@@ -271,8 +278,10 @@ most of FH1's cars. Indicators are left out: only 18 of FH1's cars have indicato
 every one is a traffic car (`IsSelectable` 0).
 
 Checked on the 77 cars both games ship (FM4's model through the converter against FH1's own
-list): an FH1 headlight sprite is a median 4 cm (sideways), 1 cm (height) and 6 cm (depth)
-from the nearest generated one of its side, a brake sprite 5, 1 and 3 cm.
+list): an FH1 headlight sprite is a median 3.6 cm (sideways), 1.1 cm (height) and 4.1 cm (depth)
+from the nearest generated one of its side, a brake sprite 3.6, 0.3 and 2.4 cm. Before #931 the
+converter read the model's vertex positions per axis, which only approximates them ([the
+vertex](carbin-format.md#buffers)): 4, 1 and 6 cm, and 5, 1 and 3 cm.
 Of the 381 cars the import adds, 374 get headlight sprites and 375 brake sprites (4-24 records
 a car); the others have no lamp meshes the converter knows (the two NASCAR cars' lamps are
 decals, for example) and get fewer or none.
@@ -368,7 +377,7 @@ beside each one as a car of its own, as the [id table](#the-id-table-924) number
 |---|---|---|
 | id | 282 | 55282: 55000 + the id (`car_ids.new_id`), a 55 in front of a three-digit id (the 1241 Taurus SHO is 56241) |
 | `MediaName`, files | `VW_Beetle_04` | `VW_5_Beetle_04`: its models, gauge and wheel files under that name (`twin_name`, `twin_file`). Files under the traffic car's name would lose to the disc's |
-| rows keyed by the car | 282000 + n | 55282000 + n, with the references between them kept. The engine combos get new keys |
+| rows keyed by the car | 282000 + n | 55282000 + n, with the references between them kept. The engine combos get new keys. Only rows reached from the twin's own car rows move (`Database._twin_rows`): FM4's Clio 197 has engine 414, the PT Cruiser's car id, and its 56 engine rows keyed 414000 + n stay the Clio's |
 | stock wheel | 30 `VW_Beetle_04`, cut down too | its own: 55030 `VW_5_Beetle_04` |
 | engine, drivetrain | FH1's, cut down for traffic | its own copy of FM4's: 55000 + the id (55036, 55035), engine `VW_Beetle_04_FM4` (below) |
 | picture, `CarModelTuning` | FH1's | FM4's, as `Thumbnail_55282.xds` and `VW_5_Beetle_04_CMT.xml` |
@@ -378,8 +387,21 @@ which have a 5 in front (FM4's 1525, the SLK55 AMG, is FH2's 51525), and which U
 FH1. A car id has to stay under 65536. With the Taurus SHO and the Prius at 551241 and 551340 (a
 55 in front of a four-digit id), no imported car loaded at all: the game spawned its default
 car, the Corrado. With 55282 and 56340, they load. Engine and drivetrain ids above 32767 work
-(the Prius' 55800 and 55744 below, and UDLC's engines up to 51038), and so do wheel ids above
-65535 (the Prius' 65895).
+(the Prius' 55800 and 55744 below, and UDLC's engines up to 51038).
+
+A wheel id stays under 65536 too (`twin_wheel_id`). The game sends ids as 16 bits, and the
+Prius' wheel at 65895 was never checked on screen: 65895 & 0xFFFF is 359, which is no wheel, so
+a cut id would not have shown. A twin's wheel is 55000 + its id when that fits and is free
+(the Beetle's 30 is 55030). Otherwise it is 55000 + the id's last four digits, if no wheel has
+that and it is not another wheel's 55000 + id (the Taurus SHO's 10794 is 55794, the Prius'
+10895 is 55895). Failing both, it is the highest free id from 65535 down.
+
+The new ids and names are checked against the installed FH1 DLC too (`FH1.dlc_keys`, every
+id and name in the packs' DB patches). The game merges those patches over its database, so a
+pack row with the same key would replace the twin's. This covers the twin's car id and
+`MediaName`, its wheel id and name, and its own engine, drivetrain, body and motor ids and
+names. A clash drops that copy rather than sharing a key. None of the installed DLC clashes
+today.
 
 FH1 cut down these cars' parts too. FH1's `EngineTuning` of each of their four engines is a
 traffic one ([`traffic_tuning`](#traffic-car-tunings-840)); FM4's is not. FH1's Prius gearbox is
@@ -430,16 +452,36 @@ u32 NumCollisionShapes, each: u32 ShapeType and
   `24 + 16 × (F / 2)` zero bytes (filled at load), `V × f32[4]` vertices, per vertex
   `(u32, u32, u8 2k, u8 k, u16 0)` pointing at its `k` edge pairs and its `k` faces, the edges
   as vertex pairs, and the faces as vertex lists wound clockwise from outside (`V − E + F = 2`
-  in every file). The converter builds one of the same kind: the planes of 26 fixed directions
+  in every file). Forward is +z in the hull, as in `MAXData.xml`, while a car model's front is
+  at −z. The converter builds one of the same kind: the planes of 26 fixed directions
   (the box, the side profile every 22.5°, 45° corners) through the extreme points of the
-  body's vertices (glass, lights, mirrors, wheels and the optional race parts left out), a
-  little inside them as the game's hulls are (for the 8C the generated hull is 1-5% larger
-  than FH1's own in each direction).
+  body's vertices (glass, lights, mirrors, wheels and the optional race parts left out), their
+  z negated, a little inside them as the game's hulls are. Built from FH1's own 176 car models,
+  a hull's planes are a median 4.2 cm from the game's own hull's (the mean over the 26
+  directions; 72% of the directions within 5 cm). Before #931 the hull was mirrored front to
+  back and made from vertex positions read per axis: 9.9 cm, 39%.
 - **The rigid-body fields** (inertia, half extents, radius, offsets) are not the hull's mass
   properties and do not follow from the hull or the model in the game's files (a fit over the
   176 cars leaves most of their spread). A converted car gets the values of the FH1 car whose
   hull is closest in size, scaled axis by axis to the new hull (the inertia by the product of
-  the two axes' scales).
+  the two axes' scales). Because that donor follows the hull, the hulls of #931 change it for
+  210 of FM4's 381 disc cars (the 2000GT's from FH1 car 46 to 145, the 355's from 55 to 100, as
+  counted in the review of #932): a car imported again after #931 can handle differently
+  (inertia, half extents, offsets), not only collide differently.
+- **A body whose hull does not come out clean** from its vertex positions (more than three
+  planes meeting at a point that a few millimetres' nudge does not separate: the 1970 Camaro Z28
+  and `MAZ_16_B09_10` among the disc cars) gets the hull an import made before #931: from the
+  vertices read per axis, built in the model's own z, then mirrored to face forward. Without it
+  the import left such a car out.
+- An import made before #931 has its hulls mirrored front to back. The launcher's marker records
+  `"hull": 2` for an import with forward hulls; for an older one it says once at Play, and on
+  the Mods page until the next import, to import FM4 cars again. The notice says what a new import
+  changes: many cars get another rigid-body donor and handle a little differently. It doesn't promise
+  a different wall contact. In the game, contact with a wall comes from the car's collision spheres
+  (MAXData.xml, the same in both imports), not from the hull. Driven into a guardrail nose and tail
+  first, the Veyron, the 1970 Camaro and FH1's own Aventador touched within 3 cm of their spheres'
+  reach and 13-26 cm short of the hull's, and the old and new imports stopped within 6 mm of each
+  other (the review of #932). Car against car, where the hull may count, is not checked yet.
 
 ## FH1's handling retune
 
@@ -619,7 +661,7 @@ the five cars, with their files in the package:
 
 | What | Result |
 |---|---|
-| Import | four added (55282 `VW_5_Beetle_04`, 55414 `CHR_5_PTCruiser_04`, 56241 `FOR_5_TaurusSHO_10`, 56340 `TOY_5_Prius_11`) and the Leaf listed as left out. Every id the twins' rows name is a row of the import. Their own engines are 55036, 55168, 55701 and 55800 (`<name>_FM4`), their own drivetrains 55035, 55167, 55645 and 55744, their wheels 55030, 55153, 65794 and 65895. The Prius gearbox is FM4's CVT and its torque curves are FM4's. FH1's rows of the five traffic cars and their parts are unchanged, and `check` finds nothing missing. `list` with FM4's discs and DLC offers the four as cars to convert |
+| Import | four added (55282 `VW_5_Beetle_04`, 55414 `CHR_5_PTCruiser_04`, 56241 `FOR_5_TaurusSHO_10`, 56340 `TOY_5_Prius_11`) and the Leaf listed as left out. Every id the twins' rows name is a row of the import. Their own engines are 55036, 55168, 55701 and 55800 (`<name>_FM4`), their own drivetrains 55035, 55167, 55645 and 55744, their wheels 55030, 55153, 55794 and 55895 (65794 and 65895 when this was driven, before the review of #918). The Prius gearbox is FM4's CVT and its torque curves are FM4's. FH1's rows of the five traffic cars and their parts are unchanged, and `check` finds nothing missing. `list` with FM4's discs and DLC offers the four as cars to convert |
 | Change Car | the Beetle, added with the launcher's garage code, is listed as "Beetle, 2004 Volkswagen, D 209" with its picture, and Get In Car loaded it (seen with an earlier version of this change, which numbered it 5282 and shared FH1's engine) |
 | Drive | the Prius and then the Beetle, each the save's current car (in every garage slot of a copy of the save), spawned at the festival and drove off (16 mph and a turn). The game read `toy_prius_11_fm4_et.xml` and `vw_beetle_04_fm4_et.xml`, their own engines' tunings. The PT Cruiser and the Taurus SHO were not driven |
 | Car ids | with the Taurus SHO and the Prius at 551241 and 551340, not even the Beetle loaded, and the game spawned its default car instead. With every car id under 65536, it loaded. Moving only the Beetle's car (55282), wheel (5530), engine (5536) or drivetrain (5535) to a new id did not stop it loading |

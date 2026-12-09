@@ -1,5 +1,4 @@
-"""The "Online features" choice (#497, PRIVACY.md): the Windows installer's option, or the question
-the launcher asks the first time it opens where no installer ran (Linux, Flatpak, a source checkout).
+"""The Windows installer's "Online features" choice (#497, PRIVACY.md) and the launcher's presets.
 
 On (the default) changes nothing. Off turns off what sends data over the network by itself: online
 play (Server: Offline), shader-list sharing, the co-op results fetch, the Play page's challenges,
@@ -62,7 +61,6 @@ def take_installer_choice(cfg, new_config, seed=None) -> bool:
         return False
     on, stamp = found
     st["installer"] = stamp
-    st["ask"] = False
     if new_config or not on:   # ticked on an update: the player's own settings stay
         st["on"] = on
     if not on:
@@ -70,26 +68,14 @@ def take_installer_choice(cfg, new_config, seed=None) -> bool:
     return True
 
 
-def question_due(cfg, new_config) -> bool:
-    """Whether to ask the first-run question: a config the launcher just created that no installer
-    choice covers, or one whose question was not answered (the launcher closed before)."""
-    st = state(cfg)
-    if new_config and st.get("on") is None:
-        st["ask"] = True
-    return st.get("ask") is True
-
-
-def answer(cfg, on: bool):
-    """The player's answer to the first-run question."""
-    st = state(cfg)
-    st["on"], st["ask"] = bool(on), False
-    if not on:
-        turn_off(cfg)
+def welcome_pending(cfg) -> bool:
+    """A new profile still has to finish the welcome and preset editor."""
+    return state(cfg).get("ask") is True
 
 
 def offline_by_choice(cfg) -> bool:
     """Whether Play is Offline because "Online features" was turned off (the installer's option or
-    the first-run question): the game then never signs in, often without the player knowing. The
+    the preset editor): the game then never signs in, often without the player knowing. The
     Play and Servers pages show a banner with "Go online" (ui/offline_notice.py). Offline picked on
     the Servers page with the features on is the player's own choice: no banner."""
     return cfg.online.get("mode") == "offline" and state(cfg).get("on") is False

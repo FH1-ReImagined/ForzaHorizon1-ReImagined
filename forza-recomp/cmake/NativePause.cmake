@@ -13,9 +13,13 @@ function(forza_validate_native_pause)
 endfunction()
 
 function(forza_apply_native_pause target)
-    # Native screen layouts and addresses are validated only for TU4. The disc
-    # build retains its stock pause menu even when this option has its default.
+    # The donor-based renderer is TU4-specific. The disc's own pause list has a
+    # separate implementation and does not use this definition or TU4 donors.
     if(FORZA_NATIVE_PAUSE AND FORZA_TITLE_UPDATE STREQUAL "4")
         target_compile_definitions(${target} PRIVATE FORZA_NATIVE_PAUSE=1)
+    elseif(FORZA_NATIVE_PAUSE AND FORZA_TITLE_UPDATE STREQUAL "0")
+        set(disc_home "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/disc/pause_home.cpp")
+        target_sources(${target} PRIVATE "${disc_home}")
+        set_source_files_properties("${disc_home}" PROPERTIES COMPILE_DEFINITIONS FORZA_DISC_PAUSE_HOME=1)
     endif()
 endfunction()

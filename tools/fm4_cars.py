@@ -708,19 +708,33 @@ class FH1:
             self._patches += self.dlc_loose_patches
         return self._patches
 
+    def dlc_keys(self):
+        """{table: {column: set of values}} of the installed DLC packs' DB patches (dlc_patches),
+        read once. The game merges the patches over its database, so an id or name an import gives
+        a row must not be one of theirs either (#841, #918 review)."""
+        if getattr(self, "_dlc_keys", None) is None:
+            keys = {}
+            for p in self.dlc_patches():
+                try:
+                    c = sqlite3.connect("file:%s?mode=ro" % p, uri=True)
+                    try:
+                        for (table,) in c.execute("select name from sqlite_master where type='table'"):
+                            cols = [r[1] for r in c.execute("pragma table_info([%s])" % table)]
+                            have = keys.setdefault(table, {})
+                            for row in c.execute("select * from [%s]" % table):
+                                for col, v in zip(cols, row):
+                                    have.setdefault(col, set()).add(v)
+                    finally:
+                        c.close()
+                except sqlite3.Error:
+                    pass
+            self._dlc_keys = keys
+        return self._dlc_keys
+
     def dlc_car_names(self):
         """MediaNames and ids of the installed DLC packs' cars (their DB patches)."""
-        names, ids = set(), set()
-        for p in self.dlc_patches():
-            try:
-                c = sqlite3.connect("file:%s?mode=ro" % p, uri=True)
-                for cid, name in c.execute("select Id, MediaName from Data_Car"):
-                    ids.add(cid)
-                    names.add(str(name).lower())
-                c.close()
-            except sqlite3.Error:
-                pass
-        return names, ids
+        cars = self.dlc_keys().get("Data_Car", {})
+        return {str(n).lower() for n in cars.get("MediaName", ())}, set(cars.get("Id", ()))
 
     def logos(self):
         """Lowercase member names of the make logos FH1 has (ui/Textures.zip, UI4/Logos/...)."""
@@ -1471,6 +1485,36 @@ class Database:
         self._next_key[table] += 1
         return self._next_key[table] - 1
 
+    def _renumbered_rows(self):
+        """{(table, key): FM4 car id} of the rows a renumbered car owns: its rows in the car tables
+        (by their car column only), then the body its rows name when the body's id is made from the
+        car id (CarBodyID = id x 1000) with that body's rows. Another car's row whose id only falls
+        in the range keeps its key: car 100's colour row 1530610 is car 100's, whether or not 1530
+        is imported beside it (#925 review), and FM4's Clio 197 has engine 414, the PT Cruiser's car
+        id (#918 review; the engine tables are left alone anyway)."""
+        owner = {}
+        for c in self.renumber:
+            own = set()
+            for t, col in CAR_TABLES:
+                own |= {(t, k) for k, r in self.rows.get(t, {}).items() if r.get(col) == c}
+            bodies = {self.rows[t][k].get(sc) for t, sc in FAMILIES["body"] for (tt, k) in list(own) if tt == t}
+            bodies = {v for v in bodies if made_from(v, c)}
+            for t, pc in self._part_columns("body"):
+                own |= {(t, k) for k, r in self.rows.get(t, {}).items() if r.get(pc) in bodies}
+            for x in own:
+                owner.setdefault(x, c)
+        return owner
+
+    def _part_columns(self, fam):
+        """(table, column) of family fam's own rows (FAMILY_TABLES, then the FAMILY_PREFIX tables
+        collected), the column matched without regard to case (List_UpgradeCarBodyChassisStiffness
+        has CarbodyId)."""
+        part, prefix = PART_COLUMN[fam], FAMILY_PREFIX.get(fam)
+        tabs = [(t, c) for t, c in FAMILY_TABLES.get(fam, []) if c in columns(self.fh1, t)]
+        tabs += [(t, c) for t in sorted(self.rows) if prefix and t.startswith(prefix) and t != prefix
+                 for c in columns(self.fh1, t) if c.lower() == part.lower()]
+        return tabs
+
     def _renumber_cars(self):
         """The cars the id table renumbers (table_cars): the car id and every id made from it (car
         id x 1000 + n: its upgrade, physics, part, colour and body rows, and the references between
@@ -1482,6 +1526,7 @@ class Database:
         if not self.renumber:
             return
         car_col = dict(CAR_TABLES)
+        owner = self._renumbered_rows()
         parts = {t for fam in ("engine", "drivetrain", "motor") for t in self._part_tables(fam)}
         refs = {rt for _, rt, _ in REFS}
         copies = []
@@ -1491,10 +1536,7 @@ class Database:
             pk = columns(self.fh1, table)[0]
             rekeyed = {}
             for key, row in rows.items():
-                c = row.get(car_col[table]) if table in car_col else None
-                if c not in self.renumber:
-                    c = next((t for t in self.renumber for col, v in row.items()
-                              if col.lower().endswith("id") and made_from(v, t)), None)
+                c = owner.get((table, key))
                 if c is None:
                     rekeyed[key] = row
                     continue
@@ -1511,7 +1553,7 @@ class Database:
                         row["Thumbnail"] = re.sub(r"(?i)(thumbnail_)%d(\.xds)$" % c, r"\g<1>%d\2" % n, row["Thumbnail"])
                     # every car's ModelId is its id; the game's car view (Restrictions_Data_Car) finds
                     # a car's parts and whether it is installed by it: FM4's 1541 is FH1's Explorer
-                    if row.get("ModelId") == c:
+                    if "ModelId" in row:
                         row["ModelId"] = n
                 if table in car_col and row.get(pk) == key and pk != car_col[table]:
                     row[pk] = self._fresh_key(table)  # a key not made from the car id: a new one
@@ -1642,8 +1684,13 @@ def write_full_db(source_path, fh1db, rows, path):
 
 # ============================================================================= car files
 
-def model_points(data):
-    """Body vertex positions of an FH1 .carbin (for the collision hull)."""
+def model_points(data, per_axis=False):
+    """Body vertex positions of an FH1 .carbin for the collision hull, in physicsdefinition.bin's
+    space: the model's x and y, its z negated. Forward is +z there, as in MAXData.xml, while a
+    model's front is at -z (#931: of FH1's 176 cars, 174 have their own hull closer to one built
+    this way than to one built from the model's z). per_axis: each axis read on its own as a
+    share of the half extents, as before #931 (close to the positions, not them): the fallback
+    for a body whose hull will not come out clean (convert_car)."""
     import carbin_dump
     m = carbin_dump.parse(data)
     pts = []
@@ -1656,8 +1703,12 @@ def model_points(data):
         c, h = s["center"], s["bounds_max"]
         step = max(1, vb["count"] // 400)
         for i in range(0, vb["count"], step):
-            x, y, z = struct.unpack_from(">3h", data, vb["data_at"] + vb["stride"] * i)
-            pts.append((c[0] + x / 32767.0 * h[0], c[1] + y / 32767.0 * h[1], c[2] + z / 32767.0 * h[2]))
+            if per_axis:
+                x, y, z = struct.unpack_from(">3h", data, vb["data_at"] + vb["stride"] * i)
+                x, y, z = c[0] + x / 32767.0 * h[0], c[1] + y / 32767.0 * h[1], c[2] + z / 32767.0 * h[2]
+            else:
+                x, y, z = carbin_dump.vertex_position(data, s, i)
+            pts.append((x, y, -z))
     if len(pts) < 8:
         raise ConvertError("no body vertices for the collision hull")
     return pts
@@ -1752,7 +1803,6 @@ def car_lights(data, year):
         name = name.decode("latin-1") if isinstance(name, bytes) else name
         if not vb["count"] or not vb["has_data"] or LIGHT_SKIP_SECTION.search(name):
             continue
-        c, h = s["center"], s["bounds_max"]
         glass = re.match(r"(?i)glass[LR]([HT])L$", name)
         for me in s["meshes"]:
             mat = me["material"]
@@ -1769,8 +1819,7 @@ def car_lights(data, year):
             for i in set(struct.unpack_from(fmt, data, ib["data_at"])):
                 if i >= vb["count"]:
                     continue
-                x, y, z = struct.unpack_from(">3h", data, vb["data_at"] + vb["stride"] * i)
-                p = (c[0] + x / 32767.0 * h[0], c[1] + y / 32767.0 * h[1], c[2] + z / 32767.0 * h[2])
+                p = carbin_dump.vertex_position(data, s, i)
                 if (lamp == "head") == (p[2] < 0) and abs(p[0]) > 0.01:  # the model's front is -z
                     pts.setdefault((lamp, 1 if p[0] < 0 else 2), {}).setdefault(rank, []).append(p)
     kind = 3 if year < 2000 else 1 if year < 2010 else 2
@@ -2194,8 +2243,16 @@ class Converter:
                 self.put(base + out_rel, carattribs_v21(m.read(), self.donor_attribs))
             else:
                 self.put(base + out_rel, member=m)
-        pts = model_points(main_fh1)
-        phys, donor = fm4_physdef.build(maxdata[1].read(), pts, self.donors)
+        maxdata_xml = maxdata[1].read()
+        try:
+            phys, donor = fm4_physdef.build(maxdata_xml, model_points(main_fh1), self.donors)
+        except fm4_physdef.PhysdefError:
+            # a body whose hull does not come out clean from its positions (the 1970 Camaro Z28
+            # and MAZ_16_B09_10 in the review of #932): the hull made as before #931, from the
+            # points read per axis in the model's own z (which gave every disc car a clean hull),
+            # then mirrored to face forward.
+            old = [(x, y, -z) for x, y, z in model_points(main_fh1, per_axis=True)]
+            phys, donor = fm4_physdef.build(maxdata_xml, old, self.donors, mirror_z=True)
         self.put(base + "physicsdefinition.bin", phys)
         thumb = self.fm4.thumbnail(cid)
         if thumb:

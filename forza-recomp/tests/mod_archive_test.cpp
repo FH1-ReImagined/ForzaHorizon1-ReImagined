@@ -178,6 +178,46 @@ void TestArchive() {
   CHECK(!m::BuildArchive(&base_dir, 0, twice, &layout, &replaced, &error));
 }
 
+void TestSocialCanvasAliases() {
+  const std::string payload = "fixture";
+  const auto crc = m::Crc32(payload.data(), payload.size());
+  const std::vector<m::AddedFile> originals = {
+      {"Scenes/UI4/FontTest.bgf", 7, crc, 0, 0, 2},
+      {"Scenes/UI4/FontTest.bsg", 19, 123, 0, 21, 2, 7},
+      {"Scenes/UI4/FontTest.fbf", 7, crc, 0, 0, 2},
+  };
+  Sources sources;
+  sources.files = {"__" + payload};
+  m::Layout layout;
+  std::vector<bool> replaced;
+  std::string error;
+  CHECK(m::BuildArchive(nullptr, 0, originals, &layout, &replaced, &error));
+  const auto original = Materialize(layout, sources);
+  m::ZipDirectory directory;
+  CHECK(m::ReadZipDirectory(ReaderOf(original), original.size(), &directory, &error));
+  const auto aliases = m::SocialCanvasFiles(directory, 1);
+  CHECK(aliases.size() == 3);
+  sources.files.push_back(original);
+  CHECK(m::BuildArchive(nullptr, 0, aliases, &layout, &replaced, &error));
+  const auto copy = Materialize(layout, sources);
+  m::ZipDirectory copied;
+  CHECK(m::ReadZipDirectory(ReaderOf(copy), copy.size(), &copied, &error));
+  const auto* stored = Find(copied, "ui/scenes/ui4/fontkeys.bgf");
+  const auto* compressed = Find(copied, "ui/scenes/ui4/fontkeys.bsg");
+  CHECK(stored && stored->method == 0 && MemberData(copy, *stored) == payload);
+  CHECK(compressed && compressed->method == 21 && compressed->crc == 123 &&
+        compressed->size == 19 && compressed->compressed == 7 && MemberData(copy, *compressed) == payload);
+  for (auto variant : {0, 1, 2, 3}) {
+    auto invalid = directory;
+    auto& entry = invalid.entries.front();
+    if (variant == 0) invalid.entries.pop_back();
+    if (variant == 1) entry.record.resize(32);
+    if (variant == 2) entry.record[46 + entry.name.size()] = 0;
+    if (variant == 3) invalid.directory_offset = 1;
+    CHECK(m::SocialCanvasFiles(invalid, 1).empty());
+  }
+}
+
 void TestShortSource() {
   Sources src;
   src.files = {"", "abcdef"};
@@ -339,6 +379,7 @@ int main() {
   TestCrc();
   TestGamePath();
   TestArchive();
+  TestSocialCanvasAliases();
   TestShortSource();
   TestManifest();
   TestList();

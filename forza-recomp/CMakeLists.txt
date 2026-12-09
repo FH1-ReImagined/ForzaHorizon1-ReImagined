@@ -146,6 +146,7 @@ set(FORZA_SOURCES
     src/hooks/crowd_anim.cpp
     src/hooks/movie_texture.cpp
     src/hooks/movie_memory.cpp
+    src/hooks/fixed_gpu_heap.cpp
     src/hooks/map_alpha.cpp
     src/hooks/minimap_icons.cpp
     src/hooks/minimap_camera.cpp
@@ -162,12 +163,12 @@ set(FORZA_SOURCES
     src/hooks/graphics_menu.cpp
     src/hooks/pause_menu.cpp
     src/hooks/native_pause_scene.cpp
-    src/hooks/native_pause_edges.cpp
     src/hooks/fh1_map_preview.cpp
     src/hooks/offline_cars.cpp
     src/hooks/festival_travel.cpp
     src/hooks/car_recovery.cpp
     src/hooks/car_part_fallback.cpp
+    src/hooks/car_livery_fallback.cpp
     src/hooks/native_car_tuning.cpp
     src/hooks/native_car_tuning_menu.cpp
     src/hooks/gpu_wait.cpp
@@ -180,6 +181,8 @@ set(FORZA_SOURCES
     src/hooks/livery_bake.cpp
     src/hooks/shadow_filter.cpp
     src/hooks/native_device.cpp
+    src/hooks/native_lists.cpp
+    src/hooks/pass_ledger.cpp
     src/hooks/ai_catchup.cpp
     src/hooks/physics_loader_check.cpp
     src/hooks/emergency_zones.cpp
@@ -199,6 +202,7 @@ set(FORZA_SOURCES
     src/hooks/coop_map_event.cpp
     src/hooks/smashables_lookup.cpp
     src/hooks/challenge_hud.cpp
+    src/hooks/native_social_hud.cpp
     src/hooks/car_placeholder.cpp
     src/hooks/lobby_buckets.cpp
     src/hooks/world_drop_in.cpp
@@ -211,6 +215,7 @@ set(FORZA_SOURCES
     src/kernel/file_size_refresh.cpp
     src/kernel/input_autopress.cpp
     src/kernel/identity.cpp
+    src/kernel/live_festival.cpp
     src/kernel/live_lsp.cpp
     src/kernel/live_tcp.cpp
     src/kernel/live_auth.cpp
@@ -288,6 +293,7 @@ if(WIN32)
     set(FORZA_ICON_RC "")
     if(CMAKE_RC_COMPILER)
         enable_language(RC)
+        include(cmake/LlvmRc.cmake)   # a build folder with letters outside ASCII (#1040)
         set(FORZA_ICON_RC "${CMAKE_CURRENT_BINARY_DIR}/forza-icon.rc")
         configure_file(resources/app.rc.in "${FORZA_ICON_RC}" @ONLY)
         set_source_files_properties("${FORZA_ICON_RC}" PROPERTIES
@@ -298,7 +304,8 @@ if(WIN32)
     add_executable(forza WIN32 ${FORZA_SOURCES} ${FORZA_ICON_RC})
     target_compile_definitions(forza PRIVATE _CRT_SECURE_NO_WARNINGS)
     target_link_libraries(forza PRIVATE ws2_32)
-    # Per-monitor-v2 DPI awareness from the first instruction (#418), from resources/forza.manifest.
+    # Per-monitor-v2 DPI awareness (#418) and the UTF-8 code page (#1040) from the first instruction,
+    # from resources/forza.manifest.
     # With a resource compiler it is the exe's RT_MANIFEST resource (app.rc.in) and the linker's own
     # default manifest is off (it would collide); without one the linker merges the file itself.
     if(FORZA_ICON_RC)
@@ -311,6 +318,15 @@ else()
     add_executable(forza ${FORZA_SOURCES})
 endif()
 
+if(APPLE)
+    enable_language(OBJCXX)
+    set_target_properties(forza PROPERTIES OBJCXX_STANDARD 23 OBJCXX_STANDARD_REQUIRED YES)
+    target_sources(forza PRIVATE src/platform/macos_system_ui.mm)
+    set_source_files_properties(src/platform/macos_system_ui.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(forza PRIVATE "-framework AppKit")
+endif()
+
+target_include_directories(forza SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rapidjson/include")
 rexglue_setup_target(forza GPU_PLUGINS xenos)
 
 # ReGPU's Direct3D 12 renderer as a GPU plugin beside forza.exe (--gpu_plugin=regpu), Windows only.

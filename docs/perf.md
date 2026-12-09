@@ -1773,10 +1773,20 @@ the current screen's, so a list can run for pass 4 later in the session (changin
 free roam switched the tiling from the next frame; a race after that drew as in `game`). The
 list's first window write being a NOP marks it as done (one loaded again at the same address
 has its packets back). The direct path is not used any more. Pass 4, the game's 4x scenario, is
-unchanged. Disc build: `sub_82D7DD68`, `sub_82D80DD8`, `sub_82436468`, `sub_824365B0`,
-`sub_82DEA700`, `sub_82417BC0`, `sub_82DEBA08`, `sub_824167F8`.
-`forza-recomp/tests/scene_tiling_test.cpp` checks the scenario choice, the pass rule and which
-packets of a list are skipped.
+unchanged. The night sky's stars (one list of 9,096 points) are drawn by a function of the sky
+(`sub_823FA680`, TU4 `sub_8242A618`; its only caller is the sky's renderer, `sub_82D756A8`, TU4
+`sub_82E37A18`) that tests `cmpwi r6,4` first, so passes 3 and 5 drew no stars at night (#994;
+this also hit `scene_resolution` below 720p, whose scene is always one pass). It is now given
+pass 4 for the pass of the scenario our settings chose (`StarPass`); every other pass, and
+everything with `game` at full size, stays as it was. The scene reads only the lowered copy of
+the scenario, so the game's own two-tile scenes (its 12- and 16-car races and Autocross, no
+stars in the original) show the stars too while `2x`, `off` or the smaller scene is on. The
+sky's renderer hands the pass to seven other parts; they compare it only with 1, so these
+settings drop nothing else of the sky. Disc build:
+`sub_82D7DD68`, `sub_82D80DD8`, `sub_82436468`, `sub_824365B0`, `sub_82DEA700`, `sub_82417BC0`,
+`sub_82DEBA08`, `sub_824167F8`, `sub_823FA680`.
+`forza-recomp/tests/scene_tiling_test.cpp` checks the scenario choice, the pass rule, the stars'
+pass and which packets of a list are skipped.
 
 **Screenshots** (TU4, scratch copy of the Xenia save, kept out of Git): the benchmark race every 2 s
 from its start, and an 18.8 km free-roam loop south of the festival (County Route 203 from the save's

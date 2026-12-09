@@ -101,6 +101,14 @@ class UpdateCard(QWidget):
             row.addWidget(button)
         row.addStretch()
         lay.addLayout(row)
+        # RecompLauncher manages this copy (updater.managed): updates come from RecompLauncher, so this card says so
+        # and offers nothing to check, download or install. Every other copy: the card as it always was.
+        updater.record_managed()        # a start by RecompLauncher: kept in its data folder for later starts
+        self.managed = updater.managed()
+        if self.managed:
+            self.message.setText(updater.MANAGED_TEXT)
+            for widget in (self.automatic, self.check_button, self.action):
+                widget.hide()
 
     def _save_preference(self, checked):
         self.cfg.d["check_updates"] = checked
@@ -112,8 +120,20 @@ class UpdateCard(QWidget):
     def busy(self):
         return self.task is not None
 
+    def data_in_launcher_folder(self):
+        """This copy keeps its data in a folder inside the launcher's own (portable.txt or recompdata next to
+        it): an update in place would replace that folder, so the new release is unpacked over it by hand."""
+        root = paths.portable_root()
+        if root is None:
+            return False
+        try:
+            return Path(root).resolve().is_relative_to(Path(paths.app_dir()).resolve())
+        except OSError:
+            return True
+
     def automatic_install_supported(self):
-        return sys.platform.startswith("linux") and paths.FROZEN and not paths.IN_FLATPAK
+        return (sys.platform.startswith("linux") and paths.FROZEN and not paths.IN_FLATPAK
+                and not self.data_in_launcher_folder())
 
     def cancel_task(self):
         if self.task:
@@ -159,7 +179,7 @@ class UpdateCard(QWidget):
                 QTimer.singleShot(0, self.install)
 
     def check(self):
-        if self.busy():
+        if self.busy() or self.managed:
             return
         self.release = self.asset = self.downloaded = None
         self.available.emit("")
@@ -191,7 +211,7 @@ class UpdateCard(QWidget):
         browser.open_url(QUrl(self.release.url if self.release else GITHUB_URL + "/releases/latest"))
 
     def act(self):
-        if self.busy() or not self.asset:
+        if self.busy() or not self.asset or self.managed:
             return
         if self.downloaded:
             self.install()
@@ -207,7 +227,8 @@ class UpdateCard(QWidget):
         self.bar.show()
         self.cancel.setEnabled(True)
         self.cancel.show()
-        if paths.IN_FLATPAK:
+        # (a copy whose data is inside its own folder: not into that folder, which gets unpacked over)
+        if paths.IN_FLATPAK or (sys.platform != "win32" and self.data_in_launcher_folder()):
             downloads = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
             directory = Path(downloads or Path.home() / "Downloads") / "ForzaHorizon1-ReImagined" / self.release.tag
         else:
@@ -226,7 +247,11 @@ class UpdateCard(QWidget):
                             "Install and restart" if self.automatic_install_supported() else "Open download")
         self.message.setText("Download verified. " + ("Open the installer to update the launcher."
                              if sys.platform == "win32" else "Ready to install and restart."
-                             if self.automatic_install_supported() else "Open the downloaded package to install it."))
+                             if self.automatic_install_supported() else "Open the downloaded package to install it.")
+                             + (f" It is {self.downloaded}. Unpack it so that the files of its ForzaHorizon1-ReImagined "
+                                f"folder replace those in {paths.app_dir()}; the {paths.PORTABLE_DIR} folder there, "
+                                "with your data, stays." if sys.platform != "win32" and self.data_in_launcher_folder()
+                                else ""))
 
     def _enable_other_pages(self, enabled):
         for page in (self.window.play, self.window.setup, self.window.settings):
@@ -242,7 +267,7 @@ class UpdateCard(QWidget):
                 + command + "\nOpen the launcher again after installation finishes.")
 
     def install(self):
-        if self.busy() or self.downloaded is None:
+        if self.busy() or self.downloaded is None or self.managed:
             return
         if paths.IN_FLATPAK:
             self.message.setText(self.flatpak_instructions())

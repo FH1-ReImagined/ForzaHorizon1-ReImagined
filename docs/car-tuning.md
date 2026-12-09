@@ -3,8 +3,8 @@
 The current executable feature is an experimental local tuning form covering
 the nine categories below through an original FH1 native component workspace,
 garage, physics and save operations. It needs
-only the player's FH1 files. `forza_car_tuning` defaults to false. The base-game
-build supplies inert stubs; the native addresses below are for Title Update 4.
+only the player's FH1 files. `forza_car_tuning` defaults to false. The
+full form and its native addresses below are for Title Update 4.
 
 The SDK-independent field schema describes 35 possible controls; the adapter
 grants access only when the current car's native upgrade gates and ranges allow
@@ -15,7 +15,22 @@ qualified for normal saves. Named setup files and parameter-only file sharing ar
 browser or public publishing service is not implemented; its native tab is
 unavailable and marked Coming soon.
 
-## Standalone integration
+## Base-disc preview
+
+The base-disc build has an experimental pressure editor using the stock pause
+list. Enable **Native car tuning** in the launcher and restart the game. Open
+**Car Tuning** from the pause list with an owned car in offline Colorado free roam.
+Select an axle to advance its pressure. The sequence starts with the loaded stock value, steps
+through the native range in 1 PSI increments, then returns to stock. Select
+Apply Tire Pressure to request the game's native garage and physics update.
+Leaving the pause screen discards pending edits.
+
+The disc preview covers front and rear pressures. The full catalog, performance
+preview and named setups use the TU4 form. In the Windows Vulkan test on an
+RTX 5060 Ti, a stock Corrado saved at 15 PSI front and 16 PSI rear. The native
+readback matched all four wheels, and the same pressures appeared after restart.
+
+## TU4 standalone integration
 
 This feature is independent of the tabbed pause-menu work in #235. Enable
 **Settings > Gameplay > Native car tuning** in the launcher and restart the game.
@@ -27,9 +42,11 @@ again on entry and Apply. Missing donor aliases keep the stock pause screen
 available. Discard/Back and teardown restore its native list and focus through
 the existing FH1 refresh callback.
 
-Set **Online > Online > Sign in to Xbox LIVE: off** before launching. The current gate also
-excludes solo free roam while signed in to Forza Live: network-enabled mode is
-broader than active multiplayer participation. This conservative restriction
+Before launching, choose **Offline** under **Online > Servers** (select the Offline row,
+then click **Use this server**). Turning off **Sign in to Xbox LIVE** is not enough: any
+server (Public, This PC or one added by address) keeps the game's network on, and the
+gate refuses whenever the network is on. The gate also excludes solo free roam while
+connected to Forza Live: network-enabled mode is broader than active multiplayer participation. This conservative restriction
 remains in place because current presence and session records do not reliably
 distinguish solo play from joining or leaving a live session. Supporting signed-in
 solo play needs a reliable session lifecycle snapshot and transition tests;
