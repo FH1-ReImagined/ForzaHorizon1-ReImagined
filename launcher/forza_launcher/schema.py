@@ -262,9 +262,22 @@ add("forza_pause_on_controller_disconnect", "Pause when the controller disconnec
 add("world_shadow_detail", "Shadow detail", "Display", "choice", "console",
     "How far away small objects (trees on a hillside, posts, rocks, bushes) still cast a shadow. "
     "Console is the game's own range; High casts them 3 times as far, Ultra 10 times. A few "
-    "hundred more shadow draws a frame; see docs/graphics-detail.md for the measured cost.",
+    "hundred more shadow draws a frame; see docs/graphics-detail.md for the measured cost. "
+    "Very low is below the console's picture, only for weak integrated graphics that cannot hold "
+    "30 FPS at Console: no sun shadows outside the cockpit view by day, and no moon shadows at night "
+    "(the headlights still light the road). On a 10th-generation Intel UHD it took the benchmark "
+    "from 9 to 16 FPS. Nothing sets it for you; not used with ReGPU (experimental).",
     "World detail",
-    choices=[("console", "Console"), ("high", "High"), ("ultra", "Ultra")], restart=True)
+    choices=[("very_low", "Very low (below console)"), ("console", "Console"), ("high", "High"),
+             ("ultra", "Ultra")], restart=True)
+add("world_reflection_detail", "Reflection detail", "Display", "choice", "console",
+    "How often the reflections on the cars are redrawn. Console redraws all of them every frame. Very "
+    "low is below the console's picture, only for weak integrated graphics that cannot hold 30 FPS at "
+    "Console: it redraws a sixth of them a frame, so while driving they follow the world a few frames "
+    "late. It saves little: on a 10th-generation Intel UHD, not redrawing them at all was within the "
+    "noise on its own and about 7% faster together with Shadow detail Very low. Nothing sets it for you.",
+    "World detail", choices=[("very_low", "Very low (below console)"), ("console", "Console")],
+    restart=True)
 add("world_texture_detail", "Distant texture detail", "Display", "choice", "console",
     "Sharper terrain, road and scenery textures in the distance (the track's texture LOD bias: "
     "Console 0, High -0.5, Ultra -1). Best with 8x or 16x anisotropic filtering; Ultra can "

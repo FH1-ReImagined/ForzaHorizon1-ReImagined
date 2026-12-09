@@ -463,7 +463,11 @@ PRESETS = {
         [("On Windows, a 10th-generation Intel UHD runs free roam at about 7 fps on Direct3D 12, even with the "
           "540p 3D scene and Scene anti-aliasing Off. Newer Intel graphics and Linux are not measured; please "
           "report how yours runs.",
-          640)]),
+          640),
+         ("If the game cannot hold 30 fps, World detail > Shadow detail Very low (below the console's picture: no "
+          "sun shadows outside the cockpit view) took the built-in benchmark on that UHD from 9 to 16 fps. It is "
+          "your choice; the recommended settings never set it.",
+          1046)]),
     DECK: Preset(
         "Steam Deck",
         {**_FSR, **DECK_SETTINGS, "gpu_backend": "vulkan"},
