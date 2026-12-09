@@ -180,6 +180,7 @@ set(FORZA_SOURCES
     src/hooks/car_detail.cpp
     src/hooks/livery_bake.cpp
     src/hooks/shadow_filter.cpp
+    src/hooks/render_settings_test.cpp
     src/hooks/native_device.cpp
     src/hooks/native_lists.cpp
     src/hooks/pass_ledger.cpp

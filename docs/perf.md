@@ -4379,3 +4379,53 @@ conditional bit draws), and none of the 7 runs faulted.
 **A device loss at render scale 2.** In 2 of the 24 render scale 2 runs the driver lost the device mid-benchmark,
 one with the switch on and one with it off, both at a draw with the vertex shader `0CBC533419F61E0D` (the GPU
 breadcrumbs, 0438). It comes from neither path. None of the 540p runs lost the device.
+
+## Render setting test switches for weak GPUs (#1046, 2026-12-08)
+
+Two of the game's own render settings are what the console's split-screen scenario lowers and every other scenario
+leaves at the default (`media/renderscenarios.zip`, `Splitscreen_Race.xml` against `Horizon_Race.xml` and the race
+scenarios). `src/hooks/render_settings_test.cpp` lets a run force each of them, so their cost can be measured on
+integrated GPUs before anything is offered to players. Test only: no launcher option, no default changes, off unless set.
+
+| Cvar | The game's setting | Off (default) |
+| --- | --- | --- |
+| `fh1_test_skip_shadow_map_unless_cockpit=true` | `SkipShadowMapUnlessCockpit` (setting 35, bool, default 0) | `false`: the game's value |
+| `fh1_test_env_map_frequency_scale=S` | `EnvMapFrequencyScale` (setting 30, float, default 1.0; the game's debug range 0-3) | negative (-1): the game's value |
+
+**Where the game reads them.** Each render setting has one getter, which returns the override set's value, the
+scenario's, or the executable's default (the same pattern as the car LOD getters, "Car detail" in
+docs/graphics-detail.md). Title Update 4 / disc:
+
+- `SkipShadowMapUnlessCockpit`: getter `sub_824379B8` / `sub_82407A08`. The scene's caller (`sub_8241D13C` /
+  `sub_823ED07C`) skips the sun's shadow maps and the shadow mask when it is set and the camera is not the cockpit
+  one; a second caller (`sub_8246A4A4` / `sub_8243A4FC`) reads it too.
+- `EnvMapFrequencyScale`: getter `sub_82424060` / `sub_823F4010`. The car reflection cube updates
+  clamp(int(scale x 6), 1, 6) of its six faces a frame (`sub_82429CC4` / `sub_823F9D2C`; 1.0: all six, 0.5: three),
+  none while it is 0 (`sub_82424168` / `sub_823F4118`), and a third caller (`sub_8241A458` / `sub_823EA398`) treats 0
+  as no dynamic reflection unless another flag asks for one.
+
+The two cvars replace what the getters return; off they return the game's value unchanged. Both are read once at start.
+When one is on, the log has one line the first time the renderer reads it, with the game's own value, for example
+`Test switch fh1_test_env_map_frequency_scale: EnvMapFrequencyScale 0.5 (the game's 1): the car reflection cube
+updates 3 of its 6 faces a frame (#1046, test only)`. A data-side change (a mod's copy of the scenario files) would
+need every scenario file the game loads, and `Horizon_Race.xml` and the race files set `EnvMapFrequencyScale` 1.0 themselves;
+the getters cover all scenarios with one hook each.
+
+**What they do (RX 9060 XT, RADV, TU4, 1280x720, the built-in benchmark).**
+
+- `fh1_test_env_map_frequency_scale=0.5`: the pass ledger counts 3.00 reflection cube segments a frame (`p1 #0`-`#2`)
+  against 6.00 without the switch (30 fps, the measured minute, 1,800 frames each); `0`: no cube updates, so the
+  reflections on the car stop following the world (the render tests' car paint differs; 0.5 passes all of them).
+- `fh1_test_skip_shadow_map_unless_cockpit=true`: in the chase camera three render targets disappear from the GPU
+  profile (1040x2528 depth, the shadow maps' 1040-wide target; 160x8192; 1280x2048 depth), and the executed draws
+  fall from 4,206 to 3,327 a frame (30 fps, measured minute). The cockpit camera keeps its shadows (the render tests'
+  cockpit scene passes). The pass ledger cannot be used with it: it switches on at the first shadow mask, which the
+  chase camera then never draws.
+- **Picture cost of the shadow switch: not only the shadows.** In the render tests' free roam (the session starts in the
+  chase camera), the world loses its sun light until the cockpit camera has been used once: at 12:00 everything is drawn
+  as if in shadow, and at 07:47 the exposure has brightened it to a washed-out picture. After the cockpit scene, photo
+  mode and the race start look as expected: lit, with no sun shadows. Whether the console's split-screen does the same
+  (the shadow mask read before anything wrote it) or the emulator differs there is not known; a player preset would need
+  this fixed or explained first.
+- Both off: the render tests of this build against baselines recorded from main pass, 6 of 6 scenes.
+
