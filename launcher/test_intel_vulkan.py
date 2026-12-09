@@ -516,7 +516,8 @@ class Pages(unittest.TestCase):
         win, cfg = self.window(False, device=UHD620)
         with mock.patch("forza_launcher.ui.window.QMessageBox.question", return_value=QMessageBox.Yes):
             win.reset_settings()
-        self.assertNotIn("gpu_backend", cfg.settings)      # Linux: no Graphics API setting at all
+        # Linux: never Direct3D 12 (the key is absent there; a Windows host's schema keeps its Vulkan default)
+        self.assertEqual(cfg.settings.get("gpu_backend", "vulkan"), "vulkan")
 
     def test_regpu_chosen_hides_the_notice(self):
         win, cfg = self.window(True)
