@@ -460,8 +460,9 @@ PRESETS = {
          Known("gpu_backend", lambda v: v == "regpu",
                "ReGPU (experimental) was never tested on Intel graphics; where the Intel Vulkan driver can't run "
                "the game, Direct3D 12 is the advice.", 0, "untested on Intel", "regpu")],
-        [("A 10th-generation Intel UHD runs free roam at about 7 fps on Direct3D 12, even with the 540p 3D scene "
-          "and Scene anti-aliasing Off. Newer Intel graphics are not measured; please report how yours runs.",
+        [("On Windows, a 10th-generation Intel UHD runs free roam at about 7 fps on Direct3D 12, even with the "
+          "540p 3D scene and Scene anti-aliasing Off. Newer Intel graphics and Linux are not measured; please "
+          "report how yours runs.",
           640)]),
     DECK: Preset(
         "Steam Deck",

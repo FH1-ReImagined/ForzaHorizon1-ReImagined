@@ -4392,7 +4392,8 @@ Intel UHD Graphics (10th generation, device 0x9BC4) now has Intel's newest drive
 roam from `FORZA_FPSLOG`); free roam is a 2-minute drive. `FORZA_FRAMETIME_CSV` counts the main loop's frames,
 not the frames shown (32.4 and 19.6 "fps" for drives that showed 6.7 and 8.5), so it was not used for fps.
 
-**Vulkan crashes in every start.** All 10 starts ended 2 to 3 s in; with the defaults: `Unhandled read fault at host
+**Vulkan crashes in every start.** All 10 starts ended 2 to 3 s after the guest launch (3 to 4 s after the process
+started); with the defaults: `Unhandled read fault at host
 0xF0A (pc igvk64.dll+0x56BCBA)`, on the submission thread inside `vkCmdDraw`. Device and swapchain creation work, all 318
 pipelines are created, and the menu draws about 60 frames first; the fault follows the second resolve readback. One
 switch at a time changed nothing: `--gpu_device_lost_breadcrumbs=false`, `--vulkan_dynamic_rendering=false`,
@@ -4424,7 +4425,9 @@ it. The RTV rows were run with `--render_target_path_d3d12=rtv`.
   still never loads with warm caches (quit 200 s after the request; the loading screen stays), so #725 is not only
   a cold-cache problem. In the 540p race screenshots on RTV, dark blocky patches show on the road near the camera
   (not at 720p, not in free roam at 540p on either path): to check before RTV could become Intel's default.
-- **Cold caches, at the Intel preset (30 fps cap, Direct3D 12):** free roam about 1.8 fps on ROV with two 10 s
-  stretches without a frame, about 5.5 on RTV; the benchmark on RTV 5.6 fps (1% low 1.8), on ROV no frame for 42 s
-  at the event start and no race (#725). No device was lost.
+- **The first runs after the driver update, caches cold or partly warm, at the Intel preset** (Direct3D 12, 30 fps
+  cap, the 720p scene with the game's anti-aliasing): the benchmark on RTV 5.6 fps (1% low 1.8), on ROV no frame for
+  42 s at the event start and no race (#725). In free roam ROV had two 10 s stretches without a frame; the free-roam
+  figures of those runs (about 1.8 fps on ROV, 5.5 on RTV) come from the frame CSV, which counts main-loop frames
+  (above), so they are not comparable with the table. No device was lost.
 - Newer Intel graphics (Iris Xe, Arc) were not measured on Direct3D 12.
