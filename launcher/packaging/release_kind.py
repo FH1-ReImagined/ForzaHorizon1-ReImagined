@@ -19,7 +19,7 @@ The publish job of .github/workflows/release.yml asks this before it creates a r
 import re
 import sys
 
-_NUMBER = r"(?:0|[1-9]\d*)"
+_NUMBER = r"(?:0|[1-9][0-9]*)"  # ASCII digits only: \d would also take other scripts' digits
 STABLE = re.compile(rf"v{_NUMBER}\.{_NUMBER}\.{_NUMBER}")
 TEST = re.compile(rf"v{_NUMBER}\.{_NUMBER}\.{_NUMBER}-test\.{_NUMBER}")
 

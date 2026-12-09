@@ -24,8 +24,9 @@ permissions:
 jobs:
   post:
     # Game releases only (v* tags): not the CI toolchain's pre-release (ci-toolchain-mirror.yml), and not a
-    # test build of the release files (vX.Y.Z-test.N, launcher/packaging/release_kind.py).
-    if: github.event_name == 'workflow_dispatch' || (startsWith(github.event.release.tag_name, 'v') && !contains(github.event.release.tag_name, '-test.'))
+    # test build of the release files (vX.Y.Z-test.N, launcher/packaging/release_kind.py; any tag with
+    # "-test" in it is skipped, so a mistyped test tag is not announced either).
+    if: github.event_name == 'workflow_dispatch' || (startsWith(github.event.release.tag_name, 'v') && !contains(github.event.release.tag_name, '-test'))
     runs-on: ubuntu-24.04
     # The webhook secret lives in this environment, usable only from v* tags and main.
     environment: announcements

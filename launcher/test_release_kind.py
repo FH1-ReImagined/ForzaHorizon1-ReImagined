@@ -101,12 +101,12 @@ class Workflows(unittest.TestCase):
     def test_discord_skips_test_releases(self):
         text = workflow("discord-release.yml")
         condition = re.search(r"\n    if: (.+)\n", text).group(1)
-        self.assertIn("!contains(github.event.release.tag_name, '-test.')", condition)
+        self.assertIn("!contains(github.event.release.tag_name, '-test')", condition)
         # the words the condition looks for are in every test tag and in no release tag
-        for tag in TESTS:
-            self.assertIn("-test.", tag)
+        for tag in TESTS + ("v0.4.5-test",):
+            self.assertIn("-test", tag)
         for tag in RELEASES:
-            self.assertNotIn("-test.", tag)
+            self.assertNotIn("-test", tag)
         self.assertIn("types: [published]", text)
 
 
