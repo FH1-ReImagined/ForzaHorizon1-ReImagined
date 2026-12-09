@@ -750,6 +750,7 @@ void Tick(const PPCContext& context, uint8_t* base) {
 }
 } // namespace forza::car_tuning_menu
 #else
+#include "../disc/pause_hooks.h"
 #include "../platform/guest_memory.h"
 #include "../kernel/live.h"
 #include <rex/logging.h>
@@ -762,8 +763,6 @@ void Tick(const PPCContext& context, uint8_t* base) {
 #include <string>
 #include <string_view>
 
-extern "C" REX_FUNC(__imp__sub_8271B408);
-extern "C" REX_FUNC(__imp__sub_82739D00);
 extern "C" REX_FUNC(__imp__sub_82720BF8);
 
 namespace forza::car_tuning_menu {
@@ -1005,16 +1004,12 @@ bool TryNotify(PPCContext&, uint8_t*) { return false; }
 bool TryDestroy(PPCContext&, uint8_t*) { return false; }
 bool TryInput(PPCContext&, uint8_t*) { return false; }
 void Tick(const PPCContext&, uint8_t*) {}
+// The pause screen's bind and select hooks are shared with the disc Home rows:
+// src/disc/pause_hooks.cpp calls these.
+void DiscBind(const PPCContext& ctx, uint8_t* base) { Bind(ctx, base); }
+bool DiscSelect(const PPCContext& ctx, uint8_t* base) { return Select(ctx, base); }
 } // namespace forza::car_tuning_menu
 
-extern "C" REX_FUNC(sub_8271B408) {
-  forza::car_tuning_menu::Bind(ctx, base);
-  __imp__sub_8271B408(ctx, base);
-}
-extern "C" REX_FUNC(sub_82739D00) {
-  if (forza::car_tuning_menu::Select(ctx, base)) return;
-  __imp__sub_82739D00(ctx, base);
-}
 extern "C" REX_FUNC(sub_82720BF8) {
   using namespace forza::car_tuning_menu;
   const auto source = TakeSource(ctx.r3.u32);

@@ -240,7 +240,7 @@ machine from their own copy:
    "Recommended" again after a graphics driver change (the driver cache files of the last prebuild are
    gone), a launcher, list or GPU plugin update, or a graphics setting that selects other pipeline
    stores (split scene/HUD rendering, output size, render scale, render target path, API). Every later
-   start also warms the listed pipelines. The step refuses to start the game while the Build step says "Rebuild needed" or "Not built" (a game built by an older launcher does not know `--shader_prebuild_only`): it shows "Rebuild first" and asks for Setup > Build. Before it builds, the step also fetches the server's list (below) and merges it with the shipped one; offline or on any failure it uses the shipped list alone. [Shader prebuild](shader_prebuild.md).
+   start also warms the listed pipelines. The step refuses to start the game while the Build step says "Rebuild needed" or "Not built" (a game built by an older launcher does not know `--shader_prebuild_only`): it shows "Rebuild first" and asks for Setup > Build. Before it builds, the step also fetches the server's list (below) and merges it with the shipped one; offline or on any failure it uses the shipped list alone. With Direct3D 12 or ReGPU the card says the step works only with Vulkan (#1074) and that the game then compiles its shaders while it runs; it does not send the player to Vulkan, which crashes on 6th to 10th generation Intel graphics (#1065). [Shader prebuild](shader_prebuild.md).
    **Share shader list (#276, Online > Online, on by default):** after a game session the launcher uploads the pipeline descriptions of your own pipeline cache that it has not sent before to the server you play on: shader hashes and render settings, plus how to rebuild each shader from game files (no shader code, no game data, nothing personal). The server publishes entries that at least 3 different players reported. Only the public server and your own server are used, never offline or "This PC"; the upload runs in the background with short timeouts, failures only go to the launcher log, and the launcher keeps a record of what was sent (`shader_share.json` in the data folder). The setting is launcher-only and is not written to `forza.toml`.
    **Co-op campaign results (#309):** after a game session the launcher asks the server you play on (the public one or your own, never offline or "This PC") for your results of the Co-op Festival events you raced, as the world's host or as a guest (a guest's place counts when the host's game saw the same place), and applies each to the save of the session it was earned in (the launcher keeps which save each session used; another save's results wait for that save's next session, and a game started outside the launcher gets none), when that save has the event unlocked and the result beats its place for the event: the event's and race's result, the wristband XP of the improvement, the event's prize at that place less the online winnings that race already paid (you get the larger of the two once; no prize when that amount is not known, for example after races in another save), and the event's own unlock rewards, with a backup ("Before co-op results") and the save editor's checks. The wristband level and the unlocks by XP are left to the game (Race Central and your next race). The Play page lists what was added and each result that waits for an event your career has not unlocked yet (a guest behind the host's wristband): it is added at the first session after you unlock the event. Results it settled are confirmed to the server; results of a game it did not start can never go to a save and are dropped with a note; the others, and failures, wait on the server (30 days, at most 20 a player; results earned as a guest go first, then the oldest) for a later session, and failures only go to the launcher log (`coop_grant.py`, `docs/coop_campaign.md`).
    **Daily and weekly challenges (forza-live #1, Online > Online, on by default):** the Play page's Challenges card shows the main Forza Live server's three objectives of the day (00:00 to 00:00 UTC) and three of the week (from Monday 00:00 UTC), the same for every player, with your progress and the time left. The server counts progress from the results your game sends it while you play signed in: races won, on the podium or finished (in a class, or against other players), speed traps and zones at a speed (different ones count), 1000 Club medals and Big Shots (server `forza_live/competition/objectives.py`, `docs/website-data.md` there). The main server may also send a weekly credits gift through the game's Message Center for finished challenges (server `--daily-challenges-gifts`); the card then says how many of the week's challenges you finished toward it, or that this week's gift was sent. A community server may run challenges of its own, but the card shows only the main server's. The card asks `GET /challenges/progress` of the main server, signed like the co-op results, two seconds after it shows, then at most every 5 minutes while the launcher is open, and after each game session; only with Server set to Public server and a Forza Live identity on this PC (the game makes it at its first online start). With "My own server" it directs you to the in-game Festival Playlist for that server’s objectives, with "This PC" and "Offline" it is hidden, and with the setting off (the "Online features" choice turns it off) it sends nothing and says how to turn it on (`challenges.py`, `ui/challenges_card.py`).
@@ -266,33 +266,75 @@ open at that instant is tried again for up to 0.2 s; a file that stays unreadabl
 There is no lock: two saves within the same few milliseconds can still lose one of them. The pages that show a
 setting are not redrawn when the window takes a newer value.
 
-**Windows: a data folder whose path the build tools cannot read** (#1040). On a PC whose system code page is not
-UTF-8 (the default; Windows' "Beta: Use Unicode UTF-8 for worldwide language support" makes it UTF-8), the build's
-code generator cannot open files in a folder whose path has a character outside plain ASCII: an accented letter,
-another alphabet, or a sign such as ’ – €; and the game does not start from game files in such a folder. So such a
-data folder, or a folder of game files kept outside it, is refused for every build (with or without Title Update 4)
-before anything is written, locked or downloaded, and **Play** shows the same message instead of starting the game
-(a copy already built never builds again). Setup's folder card, the folder picker of **Change folder**, Build and
-Play name the characters (each once) and suggest another folder, never one with such characters: under an account
-whose own folders have them, `C:\ForzaReImagined` (a build there works also when the launcher, TEMP and APPDATA are
-under such an account). When the game files' old folder has such characters, Change folder says so and copies them
-by default, and choosing such a folder of game files with **Use this folder** is refused with the same message.
-When the data folder has such characters, **Use this folder** and **Extract game files** name the data folder
-first and extract or keep nothing (`--extract` refuses such a data folder too), so that neither way out ends in a
-second refusal. With a data folder of its own (`--data`, `RECOMPLAUNCHER_DATA`, `portable.txt` or a `recompdata`
-folder) whose path has such characters, the
-window says so and closes at start, before it copies the player's saves or writes anything there (as `--prepare`
-ends with 5, below); the message says how to use a folder without them. Play shows its refusal before it asks
-about saves (Play in VR shows its first-time checklist before it). A player whose game already ran from such a data folder may find its saves in a folder with a garbled
-version of that name beside it (the game read the name in the wrong code page). The test also looks at the folder's real path,
-so a short 8.3 name of such a folder, or a folder reached through a plain one (a subst drive, a junction or
-a mapped drive), is refused too; the message then names both folders, as
-`<folder> (that is <its real path>)`. The system code page is read from the registry
-(`HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage`, `ACP`); when it cannot be read the folder is refused. Linux
-and macOS never refuse. In the build log, a program's line that is not UTF-8 is read in the PC's code page, and the
-launcher's own tools write UTF-8, so the log shows the real letters. A command-line mode (a bundled tool started
-with `--run-script`, `--build`, `--extract`, ...) that fails prints its error to stderr and ends with exit code 1
-(`--prepare`: 70) instead of a dialog nobody may see.
+**Windows: a data folder whose path has letters outside ASCII** (#1040). The build's code generator (`rexglue.exe`)
+and the game (`forza.exe`) keep paths in the process's ANSI code page. In a folder whose path has a character outside
+plain ASCII (an accented letter, another alphabet, or a sign such as ’ – €) they failed on a PC whose system code
+page is not UTF-8 (the default): the code generator could not open its own files, and the game did not start from
+game files there. Both now ask for the UTF-8 code page in their application manifest (`activeCodePage`; `forza.exe`
+from `forza-recomp/resources/forza.manifest`, `rexglue.exe` from the SDK pin), and the resource step of the build
+runs `llvm-rc -NO-PREPROCESS`, so such a folder is allowed wherever Windows honours that setting (full builds in
+such folders were tested on Windows 11). The rule (`datafolder.unbuildable_chars`, the same for the build and for
+Play: narrowing it narrows both):
+
+| This PC | A data folder or game files folder with such characters |
+|---|---|
+| Linux, macOS | allowed (never checked) |
+| Windows whose system code page is UTF-8 ("Beta: Use Unicode UTF-8 for worldwide language support", 65001) | allowed, as before |
+| Windows 10 version 1903 (build 18362) or newer | allowed |
+| Windows older than that (Windows 10 1809 and earlier, 8.1, 7; Windows Server 2019 and LTSC 2019, which never get 1903) | refused: such a Windows ignores the setting |
+| Wine or Proton 7.7 or newer | allowed |
+| Wine or Proton older than 7.7 | refused |
+| Windows or Wine whose version cannot be read | refused |
+| any Windows: a path with half of a UTF-16 pair (U+D800 to U+DFFF alone, which a file name may have) | refused: no code page, UTF-8 included, can carry it |
+
+The Windows build number is `sys.getwindowsversion().platform_version`, read from kernel32.dll's file version, so a
+compatibility mode ("Run this program in compatibility mode for Windows 7") or the launcher's own manifest cannot
+lower it as they lower `GetVersionEx`'s. Under Wine that number is the Windows version Wine plays, so Wine is found
+first (ntdll's `wine_get_version`, or the `HKCU\Software\Wine` key when that export is hidden: version unknown; a
+real Windows with such a key left behind is refused with the Wine sentence, as it was refused before).
+The system code page is read from the registry (`HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage`, `ACP`); one
+that cannot be read counts as not UTF-8, and the Windows version decides.
+
+Where a folder is refused, it is refused for every build (with or without Title Update 4) before anything is
+written, locked or downloaded, and **Play** shows the same message instead of starting the game. Setup's folder
+card, the folder picker of **Change folder**, Build and Play name the characters (each once), say why in one
+sentence (for example "Such a path needs Windows 10 version 1903 or newer, and this PC runs an older Windows (build
+17763).") and suggest another folder, never one with such characters: under an
+account whose own folders have them, `C:\ForzaReImagined` (a build there works also when the launcher, TEMP and
+APPDATA are under such an account). When the game files' old folder has such characters, Change folder says so and
+copies them by default, and choosing such a folder of game files with **Use this folder** is refused with the same
+message. When the data folder has such characters, **Use this folder** and **Extract game files** name the data
+folder first and extract or keep nothing (`--extract` refuses such a data folder too), so that neither way out ends
+in a second refusal. With a data folder of its own (`--data`, `RECOMPLAUNCHER_DATA`, `portable.txt` or a
+`recompdata` folder) whose path has such characters, the window says so and closes at start, before it copies the
+player's saves or writes anything there (as `--prepare` ends with 5, below); the message says how to use a folder
+without them. Play shows its refusal before it asks about saves (Play in VR shows its first-time checklist before
+it). The test also looks at the folder's real path, so a short 8.3 name of such a folder, or a folder reached through
+a plain one (a subst drive, a junction or a mapped drive), counts as such a folder too; a refusal then names both
+folders, as `<folder> (that is <its real path>)`.
+
+**A game built before the manifest.** A `forza.exe` built by an earlier launcher has no UTF-8 code page in its
+manifest (`pe_manifest` counts only an `activeCodePage` of the `http://schemas.microsoft.com/SMI/2019/WindowsSettings`
+namespace, the one Windows reads), and on a PC where such folders are allowed only through that setting (the Windows 10 1903+ and Wine 7.7+
+rows above, not a UTF-8 system code page) it still fails from them. After a launcher update the build is stale
+(`builder.current_build_id` holds the launcher version, the project sources with `forza.manifest`, and the SDK pin),
+so Setup offers Build and Play asks first; but "Play anyway", a game set in Advanced settings or a checkout's build
+could still start such an exe. So when the data folder, the game files folder or the game's own folder (one set in
+Advanced settings, where `forza.toml` is) has such characters, Play (and Prebuild shaders) reads the manifest of the
+exe it would start (`pe_manifest.utf8_code_page`: only the resource directory, a few kilobytes) and, when it lacks
+the setting (or cannot be read), says "This build of the game cannot start from <folder>: ... and <exe> does not ask
+for it (or could not be read). Rebuild the game in Setup > Build, then press Play." instead of starting it. The account's
+own folders are not part of the rule, as before: with a plain data folder, an earlier build started with the
+launcher, TEMP, APPDATA and LOCALAPPDATA under a folder with such letters (#1040, on code page 1252).
+
+A player whose game already ran from such a data folder with an earlier build may find its saves in a folder with a
+garbled version of that name beside it (the game read the name in the wrong code page). In the build log, a
+program's line that is not UTF-8 is read in the PC's code page, and the launcher's own tools write UTF-8 (the
+frozen launcher's `--run-script` and `--live-server` set it; from source, `PYTHONIOENCODING=utf-8`), so the log
+shows the real letters. A command-line mode (a bundled tool started with `--run-script`, `--build`, `--extract`,
+...) that fails prints its error to stderr and ends with exit code 1 (`--prepare`: 70) instead of a dialog nobody
+may see. Tests: `launcher/test_non_ascii_folder.py` (every row of the table with Windows, Wine and the code page
+played; a real exe's manifest on the Windows CI job) and `launcher/test_pe_manifest.py`.
 
 ### One data folder (portable mode, #786)
 
@@ -316,7 +358,7 @@ that is set picks P (`paths.portable_root`):
    command line, on Windows and Linux).
 
 Before anything else the window checks that P can be used: on Windows, first that its path has no character the
-build tools cannot read (#1040, above); then that P or the folder that holds it exists (a
+build tools cannot read on this PC (#1040, above); then that P or the folder that holds it exists (a
 missing drive letter or an unplugged USB drive is not made again as an empty folder) and a file can be
 written in `P/config`. If not, it says so, names P and what chose it, and closes instead of starting
 as a new copy with default settings. It writes nothing then (not even `launcher.log`, which would make
@@ -423,7 +465,7 @@ What it does, in order (`launcher/forza_launcher/prepare.py`):
 
 1. Every line in UTF-8, from the first one (also the `--data` error and tracebacks).
 2. Checks P as the window does. On Windows, a P whose path has characters the build tools cannot read ends with
-   5 first (see "a data folder whose path the build tools cannot read" above). Then: P or the folder that holds it
+   5 first (see "a data folder whose path has letters outside ASCII" above). Then: P or the folder that holds it
    exists, and a file can be written in `P/config`. Nothing is made in P before that.
 3. Takes P's build lock (`P/build.lock`), trying again for 10 seconds (Windows frees the lock of a killed
    process after a short delay); the build inside it uses the same lock. Opens `P/logs/prepare.log` (the run
@@ -477,7 +519,7 @@ first, so the reason stays last (a P that cannot be used gets no log, and bad ar
 | 2 | the copy or Title Update 4 cannot be used | `wrong-input game <reason>` or `wrong-input update <reason>`, then the reason alone |
 | 3 | not enough free space | `Not enough free space on <drive or folder>: the setup needs about <n> GB, <m> GB are free.` |
 | 4 | Windows: Microsoft's license is needed | `Tick "Microsoft C++ runtime and Windows SDK" (--accept-microsoft-license), or install Visual Studio 2022 with C++, then set up again.` |
-| 5 | P cannot be used or written | `The data folder <P> (<what set it>) cannot be used: <why>. Connect its drive or make it writable, then set up again.`; on Windows, for a path the build tools cannot read (below), `The data folder <P> (<what set it>) cannot be used: its path has characters that the build tools cannot read on this PC: <characters>. To use another folder, <how>, then set up again.`, where `<P>` is followed by ` (that is <its real path>)` when only its real path has them; or the build's message for a folder it cannot write |
+| 5 | P cannot be used or written | `The data folder <P> (<what set it>) cannot be used: <why>. Connect its drive or make it writable, then set up again.`; on Windows, for a path the build tools cannot read (below), `The data folder <P> (<what set it>) cannot be used: its path has characters that the build tools cannot read on this PC: <characters>. <why> To use another folder, <how>, then set up again.`, where `<why>` says which Windows (or Wine) version such a path needs and what this PC runs, where `<P>` is followed by ` (that is <its real path>)` when only its real path has them; or the build's message for a folder it cannot write |
 | 6 | Windows: the Microsoft VC++ runtime is missing and could not be placed | `The game needs the Microsoft Visual C++ runtime. Install it from https://aka.ms/vc14/vc_redist.x64.exe, then set up again.` |
 | 7 | another build, or the window's copy from the usual folders, runs in P | `Another build of the game is running in <P>. Wait for it to finish, then try again.` |
 | 64 | bad arguments (`--help` too), or no data folder of its own | the argument error (on stderr), or `--prepare needs a data folder of its own: --data DIR, RECOMPLAUNCHER_DATA, or portable.txt next to the launcher. It never sets up the usual folders.` |
@@ -1553,17 +1595,20 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   the Vulkan renderer (an HD 520 on Vulkan 1.2.203 closed before the title screen, #669; a UHD on 1.2.131 ran at about
   1 fps, #640). At each start the launcher asks the Vulkan driver in a process of its own
   (`forza-launcher --vulkan-devices`, `launcher/forza_launcher/vulkan_probe.py`) and, when the GPU the game would use
-  is such an iGPU, Setup and Play say so: update the Intel driver from intel.com, or use Direct3D 12 ("Use Direct3D
-  12" switches Settings > Graphics > Graphics API). A new launcher.json on Windows starts on Direct3D 12 there; an
+  is such an iGPU, Setup and Play say so and advise Direct3D 12 ("Use Direct3D 12" switches Settings > Graphics >
+  Graphics API); on Windows they add that on 6th to 10th generation Intel graphics the legacy drivers up to
+  31.0.101.2135 crash on Vulkan and that newer ones are not tested yet. A new launcher.json on Windows starts on Direct3D 12 there; an
   existing one is never switched by itself. ReGPU (experimental) is a Direct3D 12 renderer too, so with it chosen there
   is no warning either; it is never the advice, as it was not tested on Intel graphics (the Intel preset marks it
   untested). On Linux, which has no Direct3D 12, the warning asks to update Mesa. No
   warning when the version is unknown, and never from the Vulkan version on AMD (Vega iGPUs report 1.3.2xx on
   current drivers, #268).
   **Legacy driver branch (#1065):** on Windows, Intel HD/UHD 5xx-6xx graphics (6th to 10th generation) only get
-  Intel's legacy driver, which reports Vulkan 1.3.215 and crashes in `igvk64.dll` about 3 seconds after Play, while
-  the first pipelines are created (#1064, #903, #481, #375); the newest legacy release still crashes, so a driver
-  update is not the way out. The launcher recognises the branch from the Vulkan `driverVersion` of the game's
+  Intel's legacy driver, which reports Vulkan 1.3.215 and crashes in `igvk64.dll` 2 to 3 seconds after the game
+  starts (#1064, #903, #481, #375). On a 10th-generation UHD with the legacy driver 31.0.101.2115 it crashed
+  in every start, in the first menu frames after all pipelines were created, and no switch the game has
+  avoided it (the GPU breadcrumbs, dynamic rendering, the submission thread, resolve readback, the initial render
+  target fill), nor did leaving out NVIDIA's Optimus layer on that hybrid laptop (#640). Legacy drivers from 31.0.101.2111 to 2135 crash for the players who reported it too; 31.0.101.2140 and newer exist and have not been tested with the game yet. The launcher recognises the branch from the Vulkan `driverVersion` of the game's
   Intel integrated GPU, not from a device-ID list: Intel packs it as `(major << 14) | minor` (0x194857 =
   101.2135), and the legacy branch is 101.2114 to 101.2999, the releases that exist only on it. Older versions
   (30.0.100.9xxx, 30.0.101.1xxx, 31.0.101.2111) were one shared driver for 6th generation up to Xe, so they are
@@ -1571,13 +1616,22 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   (`gpu.legacy_intel_driver`, `gpu.intel_vulkan_problem`). It is handled like the Vulkan 1.2 case (a new launcher.json starts on Direct3D 12, an existing Vulkan choice is kept with the warning and "Use
   Direct3D 12"), with its own text that says the Intel Vulkan driver for this GPU crashes when the game starts and
   to use Direct3D 12; it never advises a driver update. Windows only (Linux Mesa is untouched); an unknown driver
-  version changes nothing. Tests: `launcher/test_intel_vulkan.py`.
+  version changes nothing.
+  **The Intel preset there (#1065):** on Windows, when the game's Intel iGPU has either problem above, the Intel
+  preset recommends Direct3D 12 instead of Vulkan: "Use the recommended settings for this card", choosing Intel
+  (its question and the "Recommended:" line say Direct3D 12) and Reset settings keep or set Direct3D 12, as a new
+  launcher.json gets (Reset also with "Other / not sure"). Elsewhere (Linux, a current Intel driver, other
+  cards) the preset is unchanged (`gpu.preset_settings`, `Config.preset_settings`). The Graphics API choice
+  "Direct3D 12" then has no "slower render path on Intel" mark when Intel is the chosen card, as its warning line has none
+  (`Config.choice_note`); other cards' marks stay. The "Recommended:" line and these marks follow the Vulkan
+  probe's result when it arrives after the page was built (`SettingsPage.refresh_intel_vulkan_texts`). The
+  PC-specs banner's "Use recommended" never changes the Graphics API. Tests: `launcher/test_intel_vulkan.py`.
 
 | Card | Preset | Marked as a known problem |
 |---|---|---|
 | NVIDIA | Vulkan, render scale 1, AMD FSR 1, 60 fps, shader cache and background shader compilation on (scale 2 is the most you should need) | Direct3D 12 (Windows): flicker, green reflections on glass and paint (#46). Render scale 3 and above: flicker and coloured artifacts across the map (#47). Background compilation or the shader cache off: Vulkan stutter (#49, open: warm-cache stutter unmeasured). Traffic car glow in the distance (#48): no setting avoids it |
 | AMD (Linux and Windows) | Vulkan, render scale 1, AMD FSR 1, 60 fps | none; render scale 3 and 4 are clean on Radeon (Vulkan/RADV, and Direct3D 12 under vkd3d-proton at 3) |
-| Intel | Vulkan, render scale 1, AMD FSR 1, 30 fps (Direct3D 12 on a new Windows install whose iGPU driver is below Vulkan 1.3, above) | a driver below Vulkan 1.3 (#669, #640); Direct3D 12 (a different render target path on Intel), ReGPU and render scale 2 and up are marked as untested / slow |
+| Intel | Vulkan, render scale 1, AMD FSR 1, 30 fps (Direct3D 12 on Windows where the iGPU's driver is below Vulkan 1.3 or on the legacy branch, above) | a driver below Vulkan 1.3 or on the legacy branch (#669, #640, #1065); Direct3D 12 is marked as the slower render target path on Intel (the SDK puts Intel on its ROV path), ReGPU as untested and render scale 2 and up as slow. A note gives the measured speed: on Windows a 10th-generation UHD on Direct3D 12 runs free roam at about 7 fps even at the 540p scene with Scene anti-aliasing Off (#640, [perf.md](perf.md#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09)); newer Intel graphics and Linux are not measured |
 | Steam Deck | Vulkan, render scale 1, AMD FSR 1, 30 fps, Scene anti-aliasing Off, Console shadow and texture detail, 3D scene at 720p, Letterbox on, shader cache and background shader compilation on; Battery saver (above) stays off, as on every PC ([steam_deck.md](steam_deck.md)) | render scale above 1 and a frame rate above 40: the Deck ran 17 to 25 fps (#45); 40 suits its screen at 40 Hz (LCD) or 80 Hz (OLED) |
 
 Tests: `python3 -m unittest launcher/test_gpu.py` (detection from a fake sysfs and PowerShell / wmic output, presets
@@ -2159,6 +2213,12 @@ feature. The newest of these is `<expected>`: MSVC STL of Visual Studio 2022 **1
   `VCToolsVersion` >= 14.33, `<expected>`, `<span>`, `<bit>` and `windows.h` found on `INCLUDE` (a Visual Studio 2022
   can hold only the 2019 toolset 14.29, or no Windows SDK);
 * the first that passes is used; otherwise the downloaded runtime (xwin, the license tick) is used as before.
+
+`vcvars64.bat` runs as `cmd /u /c ""...vcvars64.bat" >nul && set"` and its output is read as UTF-16 (#1040): that
+environment becomes the build's whole environment, and `RECOMPLAUNCHER_DATA` names the data folder, which may now
+have letters outside ASCII. Without `/u`, cmd writes `set`'s output in the console's OEM code page (437 or 850): on a
+Windows 11 test PC with code page 1252, `C:\Spiele\Grüße` came out as the bytes `Gr\x81\xe1e`, which code page 1252
+cannot decode (the build stopped), and Cyrillic as `????`. With `/u` every value comes back as it is.
 
 The log says it, for example `MSVC: found ... 2022 ... ; ... 2017 ...`, `MSVC: skipping Visual Studio Professional 2017
 15.9.36 at ...: too old: its C++ standard library (MSVC 14.1x) lacks <expected> ...`, `MSVC: using Visual Studio Build Tools

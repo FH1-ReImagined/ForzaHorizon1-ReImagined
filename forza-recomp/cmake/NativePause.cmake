@@ -19,7 +19,10 @@ function(forza_apply_native_pause target)
         target_compile_definitions(${target} PRIVATE FORZA_NATIVE_PAUSE=1)
     elseif(FORZA_NATIVE_PAUSE AND FORZA_TITLE_UPDATE STREQUAL "0")
         set(disc_home "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/disc/pause_home.cpp")
+        # pause_hooks.cpp (in every disc build) then also calls the Home rows from its hooks.
+        set(disc_hooks "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/disc/pause_hooks.cpp")
         target_sources(${target} PRIVATE "${disc_home}")
-        set_source_files_properties("${disc_home}" PROPERTIES COMPILE_DEFINITIONS FORZA_DISC_PAUSE_HOME=1)
+        set_source_files_properties("${disc_home}" "${disc_hooks}" PROPERTIES
+            COMPILE_DEFINITIONS FORZA_DISC_PAUSE_HOME=1)
     endif()
 endfunction()

@@ -93,5 +93,54 @@ class MsvcSelection(unittest.TestCase):
         self.assertIn("no Visual Studio", logs[0])
 
 
+class VcvarsOutput(unittest.TestCase):
+    """#1040: RECOMPLAUNCHER_DATA (the data folder) is in the output of `set`; a folder with letters outside ASCII
+    must neither stop the build (cmd's OEM byte 0x81 for ü is no character of code page 1252) nor reach it garbled
+    (the vcvars environment becomes the build's whole environment). Checked on Windows 11 with ACP 1252 / OEM 437:
+    without /u `set` wrote C:\\Spiele\\Gr\\x81\\xe1e and Python stopped with UnicodeDecodeError."""
+    DATA = "C:\\Spiele\\Grüße É Å ì Ø Россия"
+
+    def vs(self, tmp):
+        bat = Path(tmp) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
+        bat.parent.mkdir(parents=True)
+        bat.write_text("")
+        return tmp
+
+    def lines(self):
+        return f"INCLUDE=C:\\inc\r\nLIB=C:\\lib\r\nVCToolsVersion=14.44.35207\r\nRECOMPLAUNCHER_DATA={self.DATA}\r\n"
+
+    def test_cmd_writes_utf16_and_every_value_comes_back_exactly(self):
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append((cmd, kw))
+            return be.subprocess.CompletedProcess(cmd, 0, self.lines().encode("utf-16-le"), b"")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = be.load_vcvars(self.vs(tmp), run=run)
+        self.assertEqual(env["RECOMPLAUNCHER_DATA"], self.DATA)
+        self.assertEqual((env["INCLUDE"], env["LIB"], env["VCToolsVersion"]), ("C:\\inc", "C:\\lib", "14.44.35207"))
+        cmd, kw = calls[0]
+        self.assertTrue(cmd.startswith("cmd /u /c "), cmd)          # UTF-16 output of the built-in set
+        self.assertNotIn("text", kw)                                 # bytes: never the ANSI code page's strict decode
+        self.assertNotIn("encoding", kw)
+
+    def test_output_without_utf16_is_read_in_the_oem_code_page_without_stopping(self):
+        oem = self.lines().encode("cp437", "replace")                # what cmd without /u writes (OEM 437)
+        self.assertIn(b"\x81", oem)                                  # the byte code page 1252 has no character for
+        text = be.set_output_text(oem)
+        self.assertIn("INCLUDE=C:\\inc", text)
+        self.assertIn("RECOMPLAUNCHER_DATA=C:\\Spiele\\", text)
+        self.assertEqual(be.set_output_text("already text"), "already text")
+        self.assertEqual(be.set_output_text(None), "")
+        self.assertEqual(be.set_output_text("\ufeffA=1".encode("utf-16-le")), "A=1")
+
+    def test_a_vcvars_that_cannot_run_gives_no_environment(self):
+        def run(cmd, **kw):
+            raise be.subprocess.TimeoutExpired(cmd, 120)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(be.load_vcvars(self.vs(tmp), run=run), {})
+            self.assertEqual(be.load_vcvars(str(Path(tmp) / "none"), run=lambda *a, **k: self.fail("ran")), {})
+
+
 if __name__ == "__main__":
     unittest.main()

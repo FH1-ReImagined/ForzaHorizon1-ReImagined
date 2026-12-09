@@ -37,6 +37,8 @@ def run_live_server(argv):
 def dry_run():
     from . import game
     from .config import Config
+    if sys.platform == "win32":
+        utf8_stdio()   # as --extract: its lines name the data folder, which may have any letters (#1040)
     cfg = Config()
     install, looked = game.find_game(cfg)
     if install is None:
@@ -251,6 +253,8 @@ def _prepare_last_line(e) -> str:
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["--live-server"]:
+        if sys.platform == "win32":
+            utf8_stdio()   # its log lines may name the data folder, which may have any letters now (#1040)
         return _guarded(run_live_server, argv[1:])
     if argv[:1] == ["--run-script"]:
         if sys.platform == "win32":

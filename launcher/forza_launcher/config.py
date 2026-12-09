@@ -378,14 +378,15 @@ class Config:
         self.gpu["vendor"] = found.vendor
         self.gpu["checked"] = True
         if found.vendor and not self.loaded:
-            gpu.apply_preset(self.settings, found.vendor)
+            self.apply_preset(found.vendor)
         return found.vendor
 
     # --- the Vulkan driver (#672) ---
     def detect_vulkan(self, devices=None) -> bool:
         """Ask the Vulkan driver which API version it has (each launcher start: a driver update changes it).
-        A new launcher.json on Windows whose Intel iGPU has a driver below Vulkan 1.3 gets Direct3D 12;
-        an existing one keeps its Graphics API (Setup and Play warn and offer "Use Direct3D 12").
+        A new launcher.json on Windows whose Intel iGPU has a driver below Vulkan 1.3 or on the legacy branch
+        (#1065) gets Direct3D 12; an existing one keeps its Graphics API (Setup and Play warn and offer
+        "Use Direct3D 12").
         Returns True when what is known changed."""
         found = gpu.vulkan_devices() if devices is None else devices
         if not found:
@@ -393,9 +394,15 @@ class Config:
         first = self.gpu.get("vulkan") is None
         changed = self.gpu.get("vulkan") != found
         self.gpu["vulkan"] = found
-        if first and not self.loaded and gpu.IS_WINDOWS and self.intel_vulkan_problem() is not None:
-            self.settings["gpu_backend"] = "d3d12"
+        if first and not self.loaded:
+            self.apply_intel_vulkan_default()
         return changed
+
+    def apply_intel_vulkan_default(self):
+        """Direct3D 12 on Windows when the Intel Vulkan driver can't run the game: what a new launcher.json and
+        Reset settings get (#672, #1065)."""
+        if gpu.IS_WINDOWS and self.intel_vulkan_problem() is not None:
+            self.settings["gpu_backend"] = "d3d12"
 
     def old_intel_vulkan(self):
         """The game's Vulkan device when it is an Intel iGPU the Vulkan renderer can't use (a driver below
@@ -403,8 +410,8 @@ class Config:
         problem = self.intel_vulkan_problem()
         return problem[0] if problem else None
 
-    def intel_vulkan_problem(self):
-        """(device, reason) for old_intel_vulkan, else None."""
+    def intel_vulkan_problem(self, vendor=None):
+        """(device, reason) for old_intel_vulkan, else None; for another vendor choice when given."""
         devices = self.gpu.get("vulkan")
         if not isinstance(devices, list):
             return None
@@ -412,7 +419,8 @@ class Config:
             index = int(self.settings.get("vulkan_device", -1))
         except (TypeError, ValueError):
             index = -1
-        return gpu.intel_vulkan_problem(devices, self.gpu_vendor(), index, gpu.IS_WINDOWS)
+        vendor = self.gpu_vendor() if vendor is None else vendor
+        return gpu.intel_vulkan_problem(devices, vendor, index, gpu.IS_WINDOWS)
 
     def intel_vulkan_warning(self) -> str:
         """The warning for Setup and Play: '' when the driver is fine or unknown, or when the game already
@@ -425,6 +433,29 @@ class Config:
     def intel_vulkan_fix(self) -> dict:
         """What "Use Direct3D 12" sets ({} where it does not apply: Linux, or nothing to warn about)."""
         return {"gpu_backend": "d3d12"} if gpu.IS_WINDOWS and self.intel_vulkan_warning() else {}
+
+    # --- the vendor's preset ---
+    def preset_settings(self, vendor: str) -> dict:
+        """What the vendor's preset sets on this PC: on Windows, Intel's takes Direct3D 12 when the Intel Vulkan
+        driver can't run the game, as a new launcher.json does (#1065)."""
+        return gpu.preset_settings(vendor, self.intel_vulkan_problem(vendor) is not None)
+
+    def preset_summary(self, vendor: str) -> str:
+        """The preset's line for Settings > Graphics card, as preset_settings applies it."""
+        return gpu.preset_summary(vendor, self.intel_vulkan_problem(vendor) is not None)
+
+    def apply_preset(self, vendor: str) -> list:
+        """Write preset_settings into the settings; returns the keys that changed."""
+        return gpu.apply_preset(self.settings, vendor, self.intel_vulkan_problem(vendor) is not None)
+
+    def choice_note(self, vendor: str, key: str, value) -> str:
+        """gpu.choice_note, without the "slower render path on Intel" mark on Direct3D 12 where it is the advice
+        (the Intel Vulkan driver can't run the game, #672, #1065), as the setting's warning line already drops it.
+        Other vendors' notes stay, also when Vulkan is pinned to such an Intel iGPU."""
+        if key == "gpu_backend" and value == "d3d12" and vendor == gpu.INTEL and gpu.IS_WINDOWS \
+                and self.intel_vulkan_problem(vendor):
+            return ""
+        return gpu.choice_note(vendor, key, value)
 
     # --- PC specs (#206) ---
     def pc_specs(self) -> specs.Specs:
@@ -540,7 +571,7 @@ class Config:
         """The player's choice ('' = other / not sure). Returns the settings the preset changed."""
         self.gpu["vendor"] = vendor if vendor in gpu.VENDORS else ""
         self.gpu["checked"] = True
-        return gpu.apply_preset(self.settings, vendor) if apply_defaults else []
+        return self.apply_preset(vendor) if apply_defaults else []
 
     # --- accessors ---
     def __getitem__(self, key):

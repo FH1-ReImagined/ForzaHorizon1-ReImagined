@@ -79,7 +79,7 @@ jobs:
         name: Forza Live server tests (the server/ submodule's pinned commit)
         working-directory: server
         run: python -m unittest discover -s tests -t .
-      - name: forza.exe DPI manifest (#418)
+      - name: forza.exe manifest, DPI awareness (#418) and UTF-8 code page (#1040)
         run: python tools/test_dpi_manifest.py -v
       - name: Livery codec tests
         run: python -m unittest discover -s tools -p 'test_livery_codec.py' -v
@@ -103,6 +103,11 @@ jobs:
         run: python -m unittest discover -s tools -p 'test_resource_data_hooks.py' -v
       - name: Wide world hook list (synthetic instructions, no game files)
         run: python -m unittest discover -s tools -p 'test_wide_world_hooks.py' -v
+      - if: runner.os == 'Linux'
+        name: No guest function hook defined twice in the disc or Title Update 4 build (#1080)
+        run: |
+          python -m unittest discover -s tools -p 'test_hook_duplicates.py' -v
+          python tools/hook_duplicates.py
       - name: FM4 circuits' road lines and edges (decals; synthetic models, no game files, #648)
         run: python -m unittest discover -s tools -p 'test_fm4_decals.py' -v
       - name: FM4 circuits' depth pre-pass scissor (synthetic models, no game files, #827)
@@ -158,6 +163,14 @@ jobs:
         run: |
           g++ -std=c++20 -O2 -I forza-recomp/src/kernel forza-recomp/tests/gamertag_text_test.cpp -o "$RUNNER_TEMP/gamertag-test"
           "$RUNNER_TEMP/gamertag-test"
+      - if: runner.os == 'Linux'
+        name: Scripted input lines (LF and CRLF, a tailed file)
+        run: |
+          g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror -I forza-recomp/src/kernel forza-recomp/tests/autopress_line_test.cpp -o "$RUNNER_TEMP/autopress-line-test"
+          TMPDIR="$RUNNER_TEMP" "$RUNNER_TEMP/autopress-line-test"
+      - if: runner.os == 'Linux'
+        name: Wine wrapper paths (stub Wine)
+        run: python tools/test_run_regpu_wine.py -v
       - if: runner.os == 'Linux'
         name: Content manifest text
         run: |
@@ -605,8 +618,7 @@ jobs:
         with:
           path: rexglue-overlay-windows-amd64.tar.gz
           key: sdk-overlay-windows-${{ hashFiles('tools/tests/auto-pause/**','forza-recomp/tests/auto_pause*','forza-recomp/src/platform/auto_pause*','forza-recomp/src/hooks/telemetry.cpp','forza-recomp/src/platform/camera_fov.h','forza-recomp/src/platform/driving_gate.h','forza-recomp/src/platform/guest_*.h','forza-recomp/src/platform/sdk_import.*','forza-recomp/src/platform/xr.h','forza-recomp/src/tu4_addresses.h','tools/test_presenter_reconnect.cpp', 'tools/build_rexglue_sdk.sh', 'tools/test_driver_pipeline_cache.cpp', 'tools/test_pipeline_store.cpp', 'tools/test_fh1_screen_raster.cpp', 'tools/test_pipeline_prebuild.cpp', 'tools/test_vfs_host_errors.cpp', 'tools/tests/sdk-filesystem/**', 'tools/cmake/windows-native-clang-cl.cmake', 'launcher/forza_launcher/pins.py') }}
-      - if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - if: steps.cache.outputs.cache-hit != 'true'
@@ -676,6 +688,12 @@ jobs:
           mkdir -p "$PREFIX/share/licenses/openxr-loader"
           cp "$RUNNER_TEMP/openxr/share/doc/openxr/LICENSE" "$PREFIX/share/licenses/openxr-loader/LICENSE.txt"
           tar -C "$PREFIX" -czf rexglue-overlay-windows-amd64.tar.gz .
+      # #1040: rexglue.exe (the overlay's, built or cached) carries one manifest with the UTF-8 code
+      # page, and codegen reads its includes in folders with non-ASCII letters; a copy without the
+      # setting must fail as #1040 did (tools/tests/utf8-paths/rexglue_codegen.py).
+      - name: rexglue.exe in folders with non-ASCII letters (#1040)
+        shell: bash
+        run: python tools/tests/utf8-paths/rexglue_codegen.py rexglue-overlay-windows-amd64.tar.gz "$RUNNER_TEMP/utf8-codegen"
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
