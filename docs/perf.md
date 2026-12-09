@@ -4384,9 +4384,9 @@ breadcrumbs, 0438). It comes from neither path. None of the 540p runs lost the d
 
 ## Very low shadow and reflection detail for weak integrated graphics (#1046, 2026-12-08)
 
-Two of the game's own render settings are what the console's split-screen scenario lowers and every other scenario
+Two of the game's own render settings are what the split-screen render scenario lowers and every other scenario
 leaves at the default (`media/renderscenarios.zip`, `Splitscreen_Race.xml` against `Horizon_Race.xml` and the race
-scenarios). `src/hooks/very_low_detail.cpp` forces them for players who choose **Very low (below console)** in
+scenarios; Forza Horizon has no split-screen mode, the scenario file is carried over from the engine). `src/hooks/very_low_detail.cpp` forces them for players who choose **Very low (below console)** in
 Settings > Graphics > World detail: an opt-in for PCs with weak integrated graphics that cannot hold 30 fps at
 Console. Off by default, and no preset, recommendation or Reset sets them (launcher.md, "Very low shadow and
 reflection detail").
@@ -4394,7 +4394,7 @@ reflection detail").
 | Launcher | cvar | The game's setting | Very low |
 | --- | --- | --- | --- |
 | Shadow detail: Very low | `world_shadow_detail = "very_low"` | `SkipShadowMapUnlessCockpit` (setting 35, bool, default 0) | on, with the shadow mask kept lit and the car lights gate (below) |
-| Reflection detail: Very low | `world_reflection_detail = "very_low"` | `EnvMapFrequencyScale` (setting 30, float, default 1.0; the game's debug range 0-3) | 0.25: one cube face a frame |
+| Reflection detail: Very low | `world_reflection_detail = "very_low"` | `EnvMapFrequencyScale` (setting 30, float, default 1.0; the game's debug range 0-3) | at most 0.25: one cube face a frame (a scenario's lower value is kept) |
 
 Any other value leaves the game's settings alone; `world_shadow_detail` Very low keeps the console's shadow caster
 distance (`world_detail.h`), which the cockpit view and the night path still use. Both are read once at start. Each

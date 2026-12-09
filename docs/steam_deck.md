@@ -123,7 +123,7 @@ The preset (Settings, Display):
 | Render scale | 1 | the game's own 1280x720 |
 | Upscaling filter | AMD FSR 1 | costs nothing on the Deck's screen (1:1, below); sharp when docked |
 | Scene anti-aliasing (MSAA) | Off | the scene in one pass instead of three: about a fifth less CPU work in the GPU emulation, the Deck's limit ([perf.md](perf.md#one-pass-scene-scene_msaa-45-2026-10-23)) |
-| Shadow detail, Distant texture detail, Car detail | Console | the game's own (Shadow and Reflection detail Very low, below the console's picture, save GPU time only; not measured on a Deck, which is limited by its CPU) |
+| Shadow detail, Distant texture detail, Car detail | Console | the game's own (Shadow and Reflection detail Very low are below the console's picture; together they took the built-in benchmark from about 5,000 to 3,000 draws a frame, which is GPU work and CPU work in the GPU emulation; not measured on a Deck) |
 | 3D scene resolution | 720p | 540p saves GPU time only, and the Deck is limited by its CPU |
 | Letterbox other aspect ratios | on | see Screen |
 
