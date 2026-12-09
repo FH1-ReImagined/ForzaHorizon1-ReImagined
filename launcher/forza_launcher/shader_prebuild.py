@@ -62,6 +62,7 @@ D3D12_LIMIT_BASE = 15 * 60
 D3D12_LIMIT_PER_PIPELINE = 2.0
 D3D12_STALL_LIMIT = 10 * 60
 D3D12_EXIT_LIMIT = 120
+STOP_GRACE = 10     # seconds between asking the game to end and killing it
 PACK_SETTING = "vulkan_shader_pack"
 PACK_LINE = "Vulkan shader pack: wrote "
 # Arguments that choose which pipeline stores the game uses (and so what a prebuild built).
@@ -84,14 +85,17 @@ D3D12_NOT_IN_BUILD = ("This game build cannot prebuild shaders on Direct3D 12 (#
                       "instead. The game compiles its shaders while it runs, so the first session is slower.")
 D3D12_PATH_UNKNOWN = ("Shader prebuild on Direct3D 12 needs to know your graphics card: choose it in Settings > "
                       "Graphics > Graphics card.")
+D3D12_PATH_ADAPTER = ("Shader prebuild on Direct3D 12 cannot tell which render target path the game takes on the "
+                      "graphics adapter set with d3d12_adapter. Choose it: add render_target_path_d3d12 = \"rov\" "
+                      "(Intel graphics) or render_target_path_d3d12 = \"rtv\" (NVIDIA or AMD) to Settings > "
+                      "Advanced > Other settings.")
 D3D12_NOTHING_YET = ("Nothing to prebuild on Direct3D 12 yet: this launcher has no Direct3D 12 pipeline list for "
-                     "your render target path ({path}), and your game has stored no pipelines for it. The game "
-                     "stores those it builds while you play; after that, this step can build them before a start, "
-                     "for example after a graphics driver update.")
+                     "your render target path ({path}), and your game has stored no pipelines for it. With "
+                     "Settings > Advanced > Keep a shader cache on (the default), the game stores those it builds "
+                     "while you play; after that, this step can build them before a start, for example after a "
+                     "graphics driver update.")
 D3D12_DID_NOT_EXIT = ("The game built the pipelines but did not exit, so this build does not support the prebuild "
                       "on Direct3D 12 (#1074). It was stopped; nothing is lost.")
-D3D12_STORE_OFF = ("The game refused the prebuild because its shader cache is off. Turn on Settings > Advanced > "
-                   "Keep a shader cache, then prebuild again.")
 REBUILD_FIRST = "Rebuild the game first (Setup > Build): Prebuild shaders needs the current build."
 STOPPED_NO_LOG = ("The game stopped right away without writing a log; rebuilding the game "
                   "(Setup > Build) usually fixes this.")
@@ -251,21 +255,45 @@ def d3d12_supported(plan) -> bool:
     return _MARK_MEMO[key]
 
 
+def fixed_adapter(plan) -> bool:
+    """d3d12_adapter picks the adapter itself (an index >= 0, or -2 for WARP): the SDK then ignores
+    gpu_vendor (d3d12_provider.cpp), and the launcher passes no --gpu_vendor (game.gpu_vendor_arg), so
+    the vendor chosen in Settings says nothing about the adapter the game takes."""
+    value = (_setting(plan, "d3d12_adapter") or "").strip()
+    return value not in ("", "-1")
+
+
+def d3d12_vendor(plan, vendor="") -> str:
+    """The vendor whose adapter the game takes on Direct3D 12: the game's gpu_vendor setting, else the
+    graphics card chosen in Settings (vendor). The Steam Deck counts as AMD: its GPU is AMD's (PCI vendor
+    0x1002, gpu.DECK_GPU_IDS) and the only one, which the SDK takes without a gpu_vendor. '' when unknown,
+    or when d3d12_adapter picks the adapter (fixed_adapter)."""
+    from . import gpu
+    if fixed_adapter(plan):
+        return ""
+    found = (_setting(plan, "gpu_vendor") or "").lower() or vendor or ""
+    return gpu.AMD if found == gpu.DECK else found
+
+
 def render_target_path(plan, vendor="") -> str | None:
     """The Direct3D 12 render target path the game will take ('rov' or 'rtv'), as the SDK decides it
     (render_target_cache.cpp Initialize): render_target_path_d3d12 when set, else ROV on Intel and RTV
-    on the others. The vendor: the game's gpu_vendor setting, else the graphics card chosen in Settings
-    (vendor). None when neither is known (another adapter or "Other")."""
+    on the others (d3d12_vendor). None when the vendor is not known (another adapter, "Other", or an
+    adapter set with d3d12_adapter, whose vendor the launcher does not know)."""
     path = (_setting(plan, "render_target_path_d3d12") or "").lower()
     if path in D3D12_PATHS:
         return path
     from . import gpu
-    found = (_setting(plan, "gpu_vendor") or "").lower() or vendor
+    found = d3d12_vendor(plan, vendor)
     if found == gpu.INTEL:
         return "rov"
     if found in (gpu.NVIDIA, gpu.AMD):
         return "rtv"
     return None
+
+
+def path_unknown_text(plan) -> str:
+    return D3D12_PATH_ADAPTER if fixed_adapter(plan) else D3D12_PATH_UNKNOWN
 
 
 def d3d12_list_path(path) -> Path | None:
@@ -295,15 +323,16 @@ _RECORDS_MEMO = {}
 
 
 def d3d12_store_records(plan, path) -> int:
-    """How many valid records the player's own store of this path holds (0 when none or unreadable).
-    Read again only when the file's size or time changed (the Setup page asks at every refresh)."""
+    """How many valid records the player's own store of this path holds (0 when none, unreadable, of
+    another version, or with another path's header: the game empties such a file). Read again only when
+    the file's size or time changed (the Setup page asks at every refresh)."""
     paths.ensure_tools_importable()
     import pipeline_list
     f = d3d12_store_dir(plan) / pipeline_list.d3d12_store_name(path)
     key = (str(f), _file_id(f))
     if key not in _RECORDS_MEMO:
         try:
-            _RECORDS_MEMO[key] = len(pipeline_list.read_d3d12(str(f))["records"])
+            _RECORDS_MEMO[key] = len(pipeline_list.read_d3d12(str(f), path=path)["records"])
         except (OSError, ValueError):
             _RECORDS_MEMO[key] = 0
     return _RECORDS_MEMO[key]
@@ -386,7 +415,7 @@ def d3d12_identity(plan, path, vendor="") -> dict:
     shaders (store_key: render scale)."""
     from . import gpu
     lst = d3d12_list_path(path)
-    found = (_setting(plan, "gpu_vendor") or "").lower() or vendor
+    found = d3d12_vendor(plan, vendor)
     return {"launcher": __version__, "plugin": _file_id(plugin_file(plan)),
             "list": _sha1(lst) if lst else "", "path": path, "stores": store_key(plan),
             "adapter": {"gpu_vendor": found or "", "d3d12_adapter": _setting(plan, "d3d12_adapter") or ""},
@@ -415,7 +444,7 @@ def d3d12_status(plan, vendor="") -> tuple:
         return "unavailable", D3D12_NOT_IN_BUILD
     path = render_target_path(plan, vendor)
     if path is None:
-        return "unavailable", D3D12_PATH_UNKNOWN
+        return "unavailable", path_unknown_text(plan)
     lst = d3d12_list_path(path)
     own = d3d12_store_records(plan, path)
     if lst is None and not own:
@@ -545,9 +574,10 @@ def prebuild_command(plan, store_shaders=False) -> list:
 
 
 def _stop(proc):
+    """Ask the game to end, kill it when it has not after STOP_GRACE seconds, and wait for it."""
     proc.terminate()
     try:
-        proc.wait(10)
+        proc.wait(STOP_GRACE)
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait()
@@ -627,8 +657,6 @@ def run_game(plan, progress=None, cancelled=None, log=print, poll=0.25, d3d12=No
     fresh = log_is_current(plan) and _written_since(log_file, started_at)
     tail = _log_tail(log_file) if fresh else []
     if proc.returncode != 0 or not any(DONE_LINE in line for line in tail):
-        if d3d12 is not None and any("SHADER_PREBUILD: store_shaders is off" in line for line in tail):
-            raise PrebuildError(D3D12_STORE_OFF)
         if not tail:
             low = console.lower()
             if ("unknown" in low or "unrecognized" in low or "unrecognised" in low) and \
@@ -702,9 +730,15 @@ def write_stamp(plan, result: dict, files: dict):
 
 
 def write_d3d12_stamp(plan, path, vendor, result: dict, seeded: dict):
+    caches = d3dscache_dirs(result.get("started", time.time()))
+    if not caches:
+        # A run on a warm driver cache may write no folder ("Prebuild again"): keep the previous
+        # stamp's folders that are still there, so a later Disk Cleanup is still noticed.
+        root, before = d3dscache_root(), (read_stamp(plan, "d3d12") or {}).get("d3dscache") or []
+        caches = [d for d in before if root is not None and isinstance(d, str) and (root / d).is_dir()]
     stamp = dict(d3d12_identity(plan, path, vendor), pipelines=result.get("pipelines", 0),
                  added=seeded.get("added", 0), seconds=round(result.get("seconds", 0), 1),
-                 time=int(time.time()), d3dscache=d3dscache_dirs(result.get("started", time.time())))
+                 time=int(time.time()), d3dscache=caches)
     d = prebuild_dir(plan)
     d.mkdir(parents=True, exist_ok=True)
     tmp = d / (STAMP_NAMES["d3d12"] + ".new")
@@ -758,7 +792,7 @@ def prebuild_d3d12(cfg, game, plan, status_cb=None, progress=None, cancelled=Non
     vendor = cfg.gpu_vendor()
     path = render_target_path(plan, vendor)
     if path is None:
-        raise PrebuildError(D3D12_PATH_UNKNOWN)
+        raise PrebuildError(path_unknown_text(plan))
     if status_cb:
         status_cb("Reading the shaders in your game files")
 

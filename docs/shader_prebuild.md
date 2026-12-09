@@ -744,6 +744,12 @@ Intel default.
 **The launcher step** (`shader_prebuild.py`, `prebuild_d3d12`). Offered with Direct3D 12, not with
 ReGPU (`gpu_backend = "d3d12"` with `gpu_plugin = "regpu"`), which has no use for this store.
 
+**Not available yet.** The step needs a game build made with a newer SDK, one that has ReIGlue
+#98 and #99. The SDK this project pins does not have them yet, so no released build has them: on
+every released build the card shows the step as unavailable ("This game build cannot prebuild
+shaders on Direct3D 12"), and the game is never started for it. A game rebuilt after the SDK
+update gets the step without a launcher change (item 1).
+
 1. **The game build must support it.** Before ReIGlue #99 the Direct3D 12 renderer ignores
    `--shader_prebuild_only`: the run starts the game and never ends. The launcher reads the GPU
    plugin the game loads (`rexgpu-xenos.dll` beside `forza.exe`) for the line #99 added for its
@@ -753,8 +759,12 @@ ReGPU (`gpu_backend = "d3d12"` with `gpu_plugin = "regpu"`), which has no use fo
    plugin's size or time changes.
 2. **The render target path**: `render_target_path_d3d12` (command line, else `forza.toml`) when
    set, else ROV for Intel and RTV for NVIDIA and AMD, as the SDK decides. The vendor is the
-   game's `gpu_vendor`, else the graphics card chosen in Settings > Graphics > Graphics card.
-   Neither known: not offered (the card says to choose the card).
+   game's `gpu_vendor`, else the graphics card chosen in Settings > Graphics > Graphics card (the
+   Steam Deck counts as AMD: its only GPU is AMD's). Neither known: not offered (the card says to
+   choose the card). With `d3d12_adapter` set to an index (or -2, WARP) the SDK takes that adapter
+   and ignores `gpu_vendor`, and the launcher does not know that adapter's vendor, so without
+   `render_target_path_d3d12` the step is not offered and the card asks to add
+   `render_target_path_d3d12 = "rov"` or `"rtv"` in Settings > Advanced > Other settings.
 3. **Seed** (PATH S, with a shipped list of that path): rebuild the list's shaders from the
    player's files with the recipes of `pipelines-4D5309C9.json` and `pipelines-4D5309C9.d3d12.json`,
    then `d3d12_seed`: add the missing shaders to `4D5309C9.xsh`, then the list's missing records
@@ -762,13 +772,14 @@ ReGPU (`gpu_backend = "d3d12"` with `gpu_plugin = "regpu"`), which has no use fo
    byte and in their order (only bytes after the last valid one, which the game cuts off anyway,
    go). Each file is written to a temporary file in the same folder and renamed over the old one.
    A list is refused for another path's store, so a ROV list never lands in the RTV store. A store
-   of another version (another SDK, which the game would empty) is kept as `<name>.old` and
-   started anew. Every later start replays the seeded store (measured on the UHD: 2-4 s warm for
+   of another version (another SDK), or whose header is of another path than its file name (the
+   game empties both), is kept as `<name>.old` (`<name>.old.2` and so on when an earlier backup is
+   there: none is overwritten) and started anew; such a store never counts as stored pipelines. Every later start replays the seeded store (measured on the UHD: 2-4 s warm for
    ROV, about 1 s for RTV).
 4. **The run**: the launch plan plus `--log_level=info --store_shaders=true
-   --shader_prebuild_only=true` (without the store there is nothing to build and the game refuses
-   the run with exit code 1; the card then says to turn on Settings > Advanced > Keep a shader
-   cache). The game creates every stored pipeline, so the driver caches them, logs
+   --shader_prebuild_only=true` (without the store there is nothing to build and the game would
+   refuse the run with exit code 1; the command line wins over `forza.toml`, so the player's
+   Settings > Advanced > Keep a shader cache does not matter here). The game creates every stored pipeline, so the driver caches them, logs
    `SHADER_PREBUILD: complete, exiting` and exits with 0. The bar follows
    `SHADER_WARMUP: D3D12 progress <done>/<total>` (ReIGlue #98); the count comes from
    `Created <n> graphics pipelines (not including reading the descriptions) from the storage`.
@@ -776,18 +787,20 @@ ReGPU (`gpu_backend = "d3d12"` with `gpu_plugin = "regpu"`), which has no use fo
    all; 10 minutes without a new progress line once they started; 2 minutes to exit after the
    replay is complete (a game still running then ignored the flag: "The game built the pipelines
    but did not exit, so this build does not support the prebuild on Direct3D 12 (#1074).").
+   When a limit fires, the game is asked to end and killed when it has not after 10 s.
 5. **The stamp**: `shaders/prebuild/launcher.d3d12.json`, separate from Vulkan's
    `launcher.json`, so neither counts for the other (Vulkan's `.vkpc` driver cache files never
    make the Direct3D 12 step "Done"). It holds the launcher version, the plugin's size and time,
    the shipped list's SHA-1, the path, the render scale arguments, `gpu_vendor` and `d3d12_adapter`,
    the driver versions of the vendor's display adapters (registry `DriverVersion`, the value WMI
    reports; the Direct3D 12 renderer logs none), and the `%LOCALAPPDATA%\D3DSCache` folders the
-   run wrote to. The card says Recommended again after a change of path or adapter settings, a
+   run wrote to (when a run on a warm driver cache writes none, the previous stamp's folders that
+   are still there). The card says Recommended again after a change of path or adapter settings, a
    driver update, a launcher, list or game update, when the store was deleted, or when Windows
    cleared those cache folders (Disk Cleanup's DirectX Shader Cache).
 
-**Without a shipped list** (today) the step builds the pipelines the player's own game stored for
-that path: useful after a driver update or a cleared driver cache, when the next start would wait
+**Without a shipped list** (none is shipped yet) the step builds the pipelines the player's own
+game stored for that path: useful after a driver update or a cleared driver cache, when the next start would wait
 for all of them. With nothing stored either, the card says there is nothing to prebuild yet and
 the button stays off: a run would build nothing.
 

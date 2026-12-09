@@ -237,6 +237,39 @@ class SeedTests(unittest.TestCase):
         self.assertEqual((self.dir / (self.xpso().name + ".old")).read_bytes(), old)
         self.assertEqual(self.xpso().read_bytes(), store("rov", self.r(1, 2)))
 
+    def test_a_header_of_another_path_is_like_another_version(self):
+        """The game empties a ROV-named file with an RTV header: never seed into it, as with a version."""
+        self.dir.mkdir()
+        wrong = store("rtv", self.r(6, 7))
+        self.xpso("rov").write_bytes(wrong)
+        with self.assertRaises(P.D3D12StoreError):
+            P.read_d3d12(str(self.xpso("rov")), path="rov")
+        self.assertEqual(P.read_d3d12(str(self.xpso("rov")))["path"], "rtv")   # no path asked: read as it is
+        shipped = P.parse_d3d12(store("rov", self.r(1, 2)))
+        with self.assertRaises(P.D3D12StoreError):
+            P.d3d12_seed(str(self.dir), shipped, self.built, path="rov")
+        self.assertEqual(self.xpso("rov").read_bytes(), wrong)
+        s = P.d3d12_seed(str(self.dir), shipped, self.built, path="rov", replace_mismatched=True)
+        self.assertEqual((s["kept"], s["added"]), (0, 1))
+        self.assertEqual(s["moved_aside"], [self.xpso("rov").name + ".old"])
+        self.assertEqual(self.xpso("rov").read_bytes(), store("rov", self.r(1, 2)))
+
+    def test_an_earlier_backup_is_never_overwritten(self):
+        self.dir.mkdir()
+        first = self.dir / (self.xpso().name + ".old")
+        first.write_bytes(b"the first backup")
+        shipped = P.parse_d3d12(store("rov", self.r(1, 2)))
+        names = []
+        for year in ("20240101", "20250101"):
+            old = store("rov", self.r(6, 7))
+            self.xpso().write_bytes(old[:8] + bytes.fromhex(year) + old[12:])
+            names += P.d3d12_seed(str(self.dir), shipped, self.built, path="rov",
+                                  replace_mismatched=True)["moved_aside"]
+        self.assertEqual(names, [self.xpso().name + ".old.2", self.xpso().name + ".old.3"])
+        self.assertEqual(first.read_bytes(), b"the first backup")
+        self.assertIn(bytes.fromhex("20240101"), (self.dir / names[0]).read_bytes())
+        self.assertIn(bytes.fromhex("20250101"), (self.dir / names[1]).read_bytes())
+
     def test_a_failed_write_leaves_the_old_file(self):
         self.dir.mkdir()
         mine = store("rov", self.r(6, 7))

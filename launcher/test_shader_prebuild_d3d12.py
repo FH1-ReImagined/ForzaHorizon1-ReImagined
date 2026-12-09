@@ -5,7 +5,9 @@ never done from Vulkan's leftovers), the run (its Direct3D 12 log lines, its tim
 and the whole step with a shipped list. No GPU: the game is a stand-in script."""
 import importlib
 import os
+import signal
 import struct
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -135,6 +137,10 @@ class OfferTests(Base):
         # The other path's store does not count: the game would replay this path's.
         write_store(plan, "rtv", record(1, 2))
         self.assertEqual(SP.status(plan)[0], "unavailable")
+        # A ROV-named file with an RTV header is emptied by the game: it does not count either.
+        (SP.d3d12_store_dir(plan) / P.d3d12_store_name("rov")).write_bytes(P.d3d12_header("rtv") + record(1, 2))
+        self.assertEqual(SP.d3d12_store_records(plan, "rov"), 0)
+        self.assertEqual(SP.status(plan)[0], "unavailable")
         write_store(plan, "rov", record(1, 2), record(3, 4))
         self.assertEqual(SP.status(plan)[0], "none")
         # With a shipped list, offered on an empty store too.
@@ -143,6 +149,13 @@ class OfferTests(Base):
         state, text = SP.status(other)
         self.assertEqual(state, "none")
         self.assertIn("pipeline list", text)
+
+    def test_nothing_yet_names_the_shader_cache_setting(self):
+        """Players who turned the shader cache off store nothing: the text names the setting as the UI does."""
+        from forza_launcher import schema
+        setting = schema.BY_KEY["store_shaders"]
+        self.assertTrue(setting.default)
+        self.assertIn(f"Settings > {setting.group} > {setting.label} on (the default)", SP.D3D12_NOTHING_YET)
 
     def test_render_target_path(self):
         self.assertEqual(SP.render_target_path(plan_in(self.tmp, "--gpu_vendor=intel")), "rov")
@@ -156,6 +169,43 @@ class OfferTests(Base):
         toml = 'gpu_backend = "d3d12"\nrender_target_path_d3d12 = "rtv"\n'
         self.assertEqual(SP.render_target_path(plan_in(self.tmp, "--gpu_vendor=intel", toml=toml)), "rtv")
         self.assertEqual(SP.render_target_path(plan_in(self.tmp, "--render_target_path_d3d12=rov", toml=toml)), "rov")
+
+    def test_an_adapter_index_is_not_guessed(self):
+        """With d3d12_adapter >= 0 the SDK ignores gpu_vendor and the launcher passes none: a laptop with
+        Intel graphics and a GeForce, Settings = Intel and d3d12_adapter = 1 (the GeForce) runs RTV. The
+        launcher does not know that adapter's vendor, so it asks for the path instead of guessing ROV."""
+        cfg = SimpleNamespace(gpu_vendor=lambda: "intel")
+        for plan in (plan_in(self.sub("a"), "--d3d12_adapter=1"),
+                     plan_in(self.sub("b"), "--gpu_vendor=intel", "--d3d12_adapter=0"),
+                     plan_in(self.sub("c"), toml='gpu_backend = "d3d12"\nd3d12_adapter = 1\n'),
+                     plan_in(self.sub("w"), "--d3d12_adapter=-2")):
+            write_store(plan, "rov", record(1, 2))
+            self.assertIsNone(SP.render_target_path(plan, "intel"))
+            self.assertEqual(SP.status(plan, vendor="intel"), ("unavailable", SP.D3D12_PATH_ADAPTER))
+            with mock.patch.object(SP.subprocess, "Popen", side_effect=AssertionError("started")):
+                with self.assertRaises(SP.PrebuildError) as cm:
+                    SP.prebuild_d3d12(cfg, None, plan)
+            self.assertEqual(str(cm.exception), SP.D3D12_PATH_ADAPTER)
+        self.assertIn("render_target_path_d3d12", SP.D3D12_PATH_ADAPTER)
+        # The default (-1) picks by vendor as before; an explicit path works with any adapter.
+        self.assertEqual(SP.render_target_path(plan_in(self.tmp, "--d3d12_adapter=-1"), "intel"), "rov")
+        self.assertEqual(SP.render_target_path(plan_in(self.tmp, "--d3d12_adapter=1",
+                                                       "--render_target_path_d3d12=rtv"), "intel"), "rtv")
+        toml = 'gpu_backend = "d3d12"\nd3d12_adapter = 1\nrender_target_path_d3d12 = "rov"\n'
+        plan = plan_in(self.sub("t"), toml=toml)
+        write_store(plan, "rov", record(1, 2))
+        self.assertEqual(SP.status(plan, vendor="nvidia")[0], "none")
+
+    def test_steam_deck_is_amd(self):
+        """The Deck's only GPU is AMD's (gpu.DECK_GPU_IDS, PCI vendor 0x1002): RTV, AMD's drivers."""
+        self.assertEqual(gpu.PCI_VENDOR[0x1002], gpu.AMD)
+        plan = plan_in(self.tmp)
+        self.assertEqual(SP.render_target_path(plan, gpu.DECK), "rtv")
+        write_store(plan, "rtv", record(1, 2))
+        self.assertEqual(SP.status(plan, vendor=gpu.DECK)[0], "none")
+        self.drivers = [("AMD Custom GPU 0405", r"PCI\VEN_1002&DEV_163F", "31.0.21001.45002")] + DRIVERS
+        self.assertEqual(SP.d3d12_identity(plan, "rtv", gpu.DECK)["drivers"],
+                         ["AMD Custom GPU 0405|pci\\ven_1002&dev_163f|31.0.21001.45002"])
 
     def test_offered_to_players_moved_to_direct3d_12(self):
         """A new launcher.json on a Windows PC whose Intel Vulkan driver is on the legacy branch gets
@@ -205,7 +255,9 @@ class StaleTests(Base):
                          "done")
 
     def test_adapter_change(self):
-        self.assertEqual(SP.status(plan_in(self.tmp, "--gpu_vendor=intel", "--d3d12_adapter=1"))[0], "stale")
+        self.assertEqual(SP.status(plan_in(self.tmp, "--gpu_vendor=intel", "--d3d12_adapter=1",
+                                           "--render_target_path_d3d12=rov")),
+                         ("stale", "Your graphics settings changed since the last prebuild."))
         self.assertEqual(SP.status(plan_in(self.tmp, toml='gpu_backend = "d3d12"\ngpu_vendor = "intel"\n'))[0], "done")
         self.assertEqual(SP.status(plan_in(self.tmp), vendor="intel")[0], "done")
 
@@ -248,6 +300,29 @@ class StaleTests(Base):
         self.assertEqual(SP.status(self.plan),
                          ("stale", "Windows cleared the graphics driver's shader cache since the last prebuild."))
 
+    def test_a_run_on_a_warm_driver_cache_keeps_the_folders(self):
+        """Prebuild again with a warm driver cache may write no D3DSCache folder: the folders of the last
+        stamp that are still there stay recorded, so a later Disk Cleanup is still noticed."""
+        root = Path(self.tmp) / "D3DSCache"
+        (root / "696df4488fa72e63").mkdir(parents=True)
+        (root / "gone").mkdir()
+        self.d3dscache = root
+        self.stamp(self.plan)
+        self.assertEqual(SP.read_stamp(self.plan, "d3d12")["d3dscache"], ["696df4488fa72e63", "gone"])
+        for d in root.iterdir():
+            os.utime(d, (1000, 1000))
+        __import__("shutil").rmtree(root / "gone")
+        self.stamp(self.plan)     # nothing written during this run
+        self.assertEqual(SP.read_stamp(self.plan, "d3d12")["d3dscache"], ["696df4488fa72e63"])
+        self.assertEqual(SP.status(self.plan)[0], "done")
+        __import__("shutil").rmtree(root / "696df4488fa72e63")
+        self.assertEqual(SP.status(self.plan),
+                         ("stale", "Windows cleared the graphics driver's shader cache since the last prebuild."))
+        # A run after the cleanup writes its folders again; none written and none left: nothing recorded.
+        self.stamp(self.plan)
+        self.assertEqual(SP.read_stamp(self.plan, "d3d12")["d3dscache"], [])
+        self.assertEqual(SP.status(self.plan)[0], "done")
+
     def test_vulkan_leftovers_never_count(self):
         """A Vulkan prebuild's stamp and driver cache files say nothing about Direct3D 12."""
         other = plan_in(self.sub("v"), "--gpu_vendor=intel")
@@ -266,15 +341,13 @@ FAKE_GAME = textwrap.dedent('''
     import sys, time
     log = [a.split("=", 1)[1] for a in sys.argv if a.startswith("--log_file=")][0]
     MODE = MODE_VALUE
+    if "--ignore_term" in sys.argv:
+        import signal
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
     def w(f, s):
         f.write("[2026-12-09 08:35:22.937] [info] [gpu] [t9272] " + s + "\\n"); f.flush()
     with open(log, "a") as f:
         f.write("[2026-12-09 08:35:22.930] [info] [core] [t1] Initializing shader storage for title 4D5309C9...\\n")
-        if MODE == "store_off":
-            f.write("[2026-12-09 08:39:07.177] [error] [gpu] [t7848] SHADER_PREBUILD: store_shaders is off, so no "
-                    "pipelines are stored to prebuild and the run would never end; start it with "
-                    "--store_shaders=true. Exiting\\n")
-            sys.exit(1)
         w(f, "SHADER_WARMUP: D3D12 begin")
         w(f, "Translated 525 shaders from the storage in 23 milliseconds")
         for done in (0, 22, 44, 711) if MODE != "silent" else ():
@@ -298,16 +371,33 @@ FAKE_GAME = textwrap.dedent('''
 class RunTests(Base):
     LIMITS = {"limit": 30, "stall": 30, "exit": 30}
 
-    def run_fake(self, mode, **limits):
+    def run_fake(self, mode, *extra, **limits):
         script = Path(self.tmp) / "fake.py"
         script.write_text(FAKE_GAME.replace("MODE_VALUE", repr(mode)))
         plan = plan_in(self.tmp, "--store_shaders=false")
-        plan.argv = [sys.executable, str(script), f"--log_file={self.tmp}/forza.log", "--store_shaders=false"]
-        seen = []
-        with mock.patch("forza_launcher.game.clean_shm"):
+        plan.argv = [sys.executable, str(script), f"--log_file={self.tmp}/forza.log", "--store_shaders=false", *extra]
+        seen, real = [], subprocess.Popen
+
+        def start(*a, **k):
+            proc = real(*a, **k)
+            self.procs.append(proc)
+            self.addCleanup(lambda: proc.poll() is None and (proc.kill(), proc.wait()))
+            return proc
+        self.procs = []
+        with mock.patch("forza_launcher.game.clean_shm"), mock.patch.object(SP.subprocess, "Popen", side_effect=start):
             result = SP.run_game(plan, lambda d, t, part: seen.append((d, t, part)), log=lambda _t: None, poll=0.02,
                                  d3d12=dict(self.LIMITS, **limits))
         return result, seen
+
+    def assert_stopped(self, sig=signal.SIGTERM):
+        """The game process is gone, ended by run_game (not left running behind the error)."""
+        self.assertEqual(len(self.procs), 1)
+        proc = self.procs[0]
+        self.assertIsNotNone(proc.returncode, "the game was left running")
+        if not paths.IS_WINDOWS:
+            self.assertEqual(proc.returncode, -sig)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(proc.pid, 0)
 
     def test_counts_from_the_direct3d_12_lines(self):
         result, seen = self.run_fake("ok")
@@ -323,28 +413,51 @@ class RunTests(Base):
         self.assertEqual(SP.prebuild_command(plan)[-3:], ["--store_shaders=false", "--log_level=info",
                                                           "--shader_prebuild_only=true"])
 
-    def test_exit_code_1_is_explained(self):
-        with self.assertRaises(SP.PrebuildError) as cm:
-            self.run_fake("store_off")
-        self.assertEqual(str(cm.exception), SP.D3D12_STORE_OFF)
-
     def test_a_game_that_does_not_exit_is_stopped(self):
         t = time.monotonic()
         with self.assertRaises(SP.PrebuildError) as cm:
             self.run_fake("old_sdk", exit=0.5)
         self.assertEqual(str(cm.exception), SP.D3D12_DID_NOT_EXIT)
         self.assertLess(time.monotonic() - t, 30)
+        self.assert_stopped()
 
     def test_stalled_progress_is_stopped(self):
         with self.assertRaises(SP.PrebuildError) as cm:
             self.run_fake("stall", stall=0.6)
         self.assertIn("no progress", str(cm.exception))
+        self.assert_stopped()
 
     def test_the_total_limit(self):
         # Without progress lines (no stall check) only the total limit ends it.
         with self.assertRaises(SP.PrebuildError) as cm:
             self.run_fake("silent", limit=1.0, stall=0.1)
         self.assertIn("did not finish", str(cm.exception))
+        self.assert_stopped()
+
+    @unittest.skipIf(paths.IS_WINDOWS, "terminate() is TerminateProcess on Windows: nothing can ignore it")
+    def test_a_game_that_ignores_terminate_is_killed(self):
+        t = time.monotonic()
+        with mock.patch.object(SP, "STOP_GRACE", 0.5), self.assertRaises(SP.PrebuildError):
+            self.run_fake("old_sdk", "--ignore_term", exit=0.5)
+        self.assert_stopped(signal.SIGKILL)
+        self.assertLess(time.monotonic() - t, 30)
+
+    def test_stop_terminates_then_kills(self):
+        calls = []
+
+        class Proc:
+            def terminate(self):
+                calls.append("terminate")
+
+            def wait(self, timeout=None):
+                calls.append(("wait", timeout))
+                if timeout is not None:
+                    raise subprocess.TimeoutExpired("forza", timeout)
+
+            def kill(self):
+                calls.append("kill")
+        SP._stop(Proc())
+        self.assertEqual(calls, ["terminate", ("wait", SP.STOP_GRACE), "kill", ("wait", None)])
 
 
 class WholeStepTests(Base):

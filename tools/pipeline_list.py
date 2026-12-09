@@ -707,17 +707,21 @@ def d3d12_record(description):
     return struct.pack("<Q", xxh3_64(bytes(description))) + bytes(description)
 
 
-def parse_d3d12(data, name="store"):
+def parse_d3d12(data, name="store", path=None):
     """A Direct3D 12 store's bytes, read the way the SDK reads them: {"path", "records" (72-byte
     records up to the first whose hash does not match: the SDK stops there), "tail" (the bytes after
-    them, which the SDK cuts off)}. D3D12StoreError for another magic, path or version."""
+    them, which the SDK cuts off)}. D3D12StoreError for another magic, path or version, and, when
+    path is given, for a header of another render target path (the game checks the header against
+    the path of the file it opens and empties a file that does not match)."""
     if len(data) < D3D12_HEADER:
         raise D3D12StoreError(f"{name}: no Direct3D 12 store header ({len(data)} bytes)")
     magic, api = struct.unpack_from("<II", data, 0)
     version = struct.unpack_from(">I", data, 8)[0]
-    path = next((p for p, m in D3D12_PATH_MAGIC.items() if m == api), None)
-    if magic != XPSO_MAGIC or path is None:
+    found = next((p for p, m in D3D12_PATH_MAGIC.items() if m == api), None)
+    if magic != XPSO_MAGIC or found is None:
         raise D3D12StoreError(f"{name}: not a Direct3D 12 pipeline store")
+    if path is not None and found != path:
+        raise D3D12StoreError(f"{name}: a {found.upper()} store, not {path.upper()}")
     if version != D3D12_VERSION:
         raise D3D12StoreError(f"{name}: store version {version:08X}, this SDK writes {D3D12_VERSION:08X}")
     records, o = [], D3D12_HEADER
@@ -727,12 +731,23 @@ def parse_d3d12(data, name="store"):
             break
         records.append(rec)
         o += D3D12_RECORD
-    return {"path": path, "records": records, "tail": len(data) - o}
+    return {"path": found, "records": records, "tail": len(data) - o}
 
 
-def read_d3d12(file):
+def read_d3d12(file, path=None):
     with open(file, "rb") as f:
-        return parse_d3d12(f.read(), file)
+        return parse_d3d12(f.read(), file, path)
+
+
+def keep_aside(file):
+    """Rename file to <file>.old, or <file>.old.2, .old.3, ... when that is taken: an earlier backup is
+    never overwritten. Returns the new name."""
+    n, aside = 1, file + ".old"
+    while os.path.lexists(aside):
+        n += 1
+        aside = f"{file}.old.{n}"
+    os.rename(file, aside)
+    return aside
 
 
 def record_shaders(rec):
@@ -853,8 +868,10 @@ def d3d12_seed(store_dir, shipped, built, path=None, replace_mismatched=False, t
     - The player's records and shaders are kept byte for byte and in their order; only the bytes after
       the last valid one are left out (the game cuts them off at its next start anyway, and nothing
       after a damaged entry can be read).
-    - A store of another version (another SDK) raises D3D12StoreError, or with replace_mismatched is
-      moved aside to <name>.old and started anew (the game would empty it at its next start).
+    - A store of another version (another SDK), or whose header is of another path than its file name,
+      raises D3D12StoreError, or with replace_mismatched is moved aside (keep_aside: <name>.old, or
+      <name>.old.2 and so on when an earlier backup is there) and started anew (the game would empty it
+      at its next start).
     - Each file is written whole to a temporary file beside it and renamed over the old one; a file
       with nothing to add is not touched.
     Returns counts."""
@@ -880,11 +897,10 @@ def d3d12_seed(store_dir, shipped, built, path=None, replace_mismatched=False, t
         except D3D12StoreError:
             if not replace_mismatched:
                 raise
-            os.replace(file, file + ".old")
-            stats["moved_aside"].append(os.path.basename(file) + ".old")
+            stats["moved_aside"].append(os.path.basename(keep_aside(file)))
             return None, b""
 
-    store, store_data = load(xpso, parse_d3d12)
+    store, store_data = load(xpso, lambda data, name: parse_d3d12(data, name, path))
     shaders, shader_data = load(xsh, parse_xsh)
     old_shaders, xsh_valid = shaders if shaders else ({}, 0)
     old_records = store["records"] if store else []
