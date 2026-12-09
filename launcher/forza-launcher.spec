@@ -62,7 +62,7 @@ for _tool in ("apply_title_update.py", "fm4_cars.py", "fm4_carbin.py", "fm4_phys
     if (repo / "tools" / _tool).is_file():
         datas.append((str(repo / "tools" / _tool), "tools"))
 datas.append((str(repo / "tools" / "native_menu" / "fh1_donors.json"), "tools/native_menu"))
-for name in ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection", "social_search", "social_block", "message_center", "playlist_brand"):
+for name in ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection", "social_search", "social_block", "message_center", "playlist_brand", "tuning_lock"):
     datas.append((str(repo / "tools" / "native_menu" / "icons" / (name + ".xds")), "tools/native_menu/icons"))
 for name in ("ATTRIBUTION.md", "FONT-AWESOME-LICENSE.txt"):
     datas.append((str(repo / "tools" / "native_menu" / "icons" / name), "tools/native_menu/icons"))

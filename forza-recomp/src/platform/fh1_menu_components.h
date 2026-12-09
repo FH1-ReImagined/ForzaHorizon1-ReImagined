@@ -32,8 +32,6 @@ inline std::optional<size_t> SliderNeighbor(std::span<const float> choices,
   return next==first?selected:size_t((next-1)-choices.begin());
 }
 struct Rect { float x=0,y=0,w=0,h=0; };
-// Tuning retains its separately authored angled heading and tab bar.
-inline constexpr float kTuningTabShear = .1227845609f;
 inline constexpr float kPauseFocusBorder = 4;
 inline Rect BackdropBounds(uint32_t width,uint32_t height) {
   if(!width||!height){width=1280;height=720;}
@@ -47,7 +45,7 @@ struct Tab {
   std::string unavailable_label="LOCKED";
 };
 struct TabCell { size_t index=0; Rect bounds; bool selected=false,focused=false; };
-struct TabSpacing { float gap = 3, max_width = 220; };
+struct TabSpacing { float gap = 3, max_width = 220, min_width = 120; };
 struct TabColors {
   uint32_t selected, paper, selected_text, text, muted;
 };
@@ -61,7 +59,8 @@ inline constexpr uint32_t paper_white=0xffffff, secondary=0xd4d4d4, muted=0xa5a5
 inline constexpr uint32_t gold=0xb5882e;
 // Material input for the native pink. The lit color also depends on the stock mask.
 inline constexpr uint32_t focus=0xad0042;
-inline constexpr uint32_t tab_focus=0xb30044;
+inline constexpr uint32_t tab_focus=0xb30044, selected_panel=0x481625;
+inline constexpr uint32_t pink_text=0xff83bf;
 inline constexpr TabColors tabs{tab_focus,ink,paper_white,paper_white,muted};
 }
 class TabBar {
@@ -118,7 +117,7 @@ public:
   // A bounded viewport supports variable page counts; focus scrolls into view.
   std::vector<TabCell> Layout(Rect bounds,size_t capacity=9,TabSpacing spacing={})const {
     if(tabs_.empty()||!capacity||!std::isfinite(bounds.w)||bounds.w<=0){visible_count_=0;return {};}
-    const auto fitting=size_t(std::max(0.f,std::floor((bounds.w+spacing.gap)/(120.f+spacing.gap))));
+    const auto fitting=size_t(std::max(0.f,std::floor((bounds.w+spacing.gap)/(spacing.min_width+spacing.gap))));
     auto count=std::min({capacity,tabs_.size(),fitting});
     if(!count){visible_count_=0;return {};}
     auto focused=Index(focused_);
@@ -158,17 +157,62 @@ public:
   }
 };
 
-struct Header {
-  std::string title,status;
-  bool changed=false;
-  Rect bounds{42,25,1196,82};
-  template<class Paper,class Label,class CarIdentity>
-  void Paint(Paper paper,Label label,CarIdentity identity)const {
-    paper(bounds,0x302b30u);
-    label(0,{bounds.x+22,bounds.y+3,735,45},31.f,title,0xffffffu,0u);
-    label(1,{bounds.x+bounds.w-420,bounds.y+10,396,33},18.f,status,changed?0xff83bfu:0xffffffu,2u);
-    identity({bounds.x+22,bounds.y+51,154,26},{bounds.x+188,bounds.y+51,bounds.w-524,26},15.f);
+namespace tuning_layout {
+inline constexpr Rect car_card{746,34,470,72};
+inline constexpr Rect setup_card{64,180,720,372};
+inline constexpr Rect preview_card{800,180,416,448};
+inline constexpr float help_height=64;
+inline constexpr size_t max_rows=9;
+inline constexpr float row_pitch=33;
+inline constexpr float row_height=29;
+inline constexpr Rect SetupRow(size_t index) {
+  return {setup_card.x+14,setup_card.y+65+float(index)*row_pitch,setup_card.w-28,row_height};
+}
+inline constexpr Rect SetupCard(size_t rows, bool keyboard) {
+  auto card = setup_card;
+  if (!keyboard) {
+    const auto row_count = std::min(rows, max_rows);
+    card.h = std::max(142.f, 74.f + float(row_count) * row_pitch);
   }
-  Rect CurrentClassBounds()const{return {bounds.x+bounds.w-260,bounds.y+51,236,26};}
-};
+  return card;
+}
+inline constexpr Rect HelpCard(Rect setup) {
+  return {setup.x, setup.y + setup.h + 12, setup.w, help_height};
+}
+// Clockwise from top: speed, acceleration, braking, then lateral grip.
+inline constexpr std::array<size_t,6> radar_metrics{2,0,1,3,5,6};
+struct ChartPoint { float x,y; };
+inline constexpr std::array<ChartPoint,6> radar_spokes{{
+    {0,-1},{.8660254f,-.5f},{.8660254f,.5f},{0,1},{-.8660254f,.5f},{-.8660254f,-.5f}
+}};
+// Chart center and radius, and one label box per spoke in the same order.
+inline constexpr ChartPoint radar_center{1008,334};
+inline constexpr float radar_radius=66;
+inline constexpr std::array<Rect,6> radar_labels{{
+    {955,251,106,18},{1072,285,119,20},{1072,362,119,20},
+    {955,402,106,18},{825,362,119,20},{825,285,119,20}
+}};
+inline constexpr float radar_baseline=.72f;
+// The workspace draws from 22 donor pieces: 0-8 category tabs, 9-17 setting
+// rows, 18 the setup card, 19 the performance card, 20 the header and 21 the
+// backdrop. FH1 sorts donors by layer but keeps load order inside one layer,
+// and that order differs between the Menu 2.0 and stock pause entries. Give
+// every card its own layer below the text drawn on it.
+inline constexpr size_t tab_pieces=9, setup_piece=18, preview_piece=19,
+                        header_piece=20, backdrop_piece=21;
+inline constexpr int32_t PieceLayer(size_t piece) {
+  if(piece==backdrop_piece)return -1;
+  if(piece==preview_piece)return 1;   // performance card
+  if(piece==setup_piece)return 2;     // setup card; its text sits on the performance card
+  if(piece<tab_pieces)return 2;       // the selected tab moves to SelectedTabLayer
+  return 3;                           // rows and header text, over the setup card
+}
+inline constexpr int32_t SelectedTabLayer=3;
+inline std::optional<float> RadarRadius(float saved, float draft, size_t metric) {
+  if(!std::isfinite(saved)||!std::isfinite(draft)||saved<=0||draft<=0)return {};
+  const bool lower_is_better=metric==0||metric==1||metric==3||metric==4;
+  const double ratio=lower_is_better ? double(saved)/draft : double(draft)/saved;
+  return radar_baseline + .24f*float(std::clamp((ratio-1.)/.05,-1.,1.));
+}
+}
 }
