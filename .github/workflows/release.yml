@@ -103,6 +103,11 @@ jobs:
         run: python -m unittest discover -s tools -p 'test_resource_data_hooks.py' -v
       - name: Wide world hook list (synthetic instructions, no game files)
         run: python -m unittest discover -s tools -p 'test_wide_world_hooks.py' -v
+      - if: runner.os == 'Linux'
+        name: No guest function hook defined twice in the disc or Title Update 4 build (#1080)
+        run: |
+          python -m unittest discover -s tools -p 'test_hook_duplicates.py' -v
+          python tools/hook_duplicates.py
       - name: FM4 circuits' road lines and edges (decals; synthetic models, no game files, #648)
         run: python -m unittest discover -s tools -p 'test_fm4_decals.py' -v
       - name: FM4 circuits' depth pre-pass scissor (synthetic models, no game files, #827)
