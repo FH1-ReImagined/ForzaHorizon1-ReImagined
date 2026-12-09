@@ -185,7 +185,29 @@ struct ChartPoint { float x,y; };
 inline constexpr std::array<ChartPoint,6> radar_spokes{{
     {0,-1},{.8660254f,-.5f},{.8660254f,.5f},{0,1},{-.8660254f,.5f},{-.8660254f,-.5f}
 }};
+// Chart center and radius, and one label box per spoke in the same order.
+inline constexpr ChartPoint radar_center{1008,334};
+inline constexpr float radar_radius=66;
+inline constexpr std::array<Rect,6> radar_labels{{
+    {955,251,106,18},{1072,285,119,20},{1072,362,119,20},
+    {955,402,106,18},{825,362,119,20},{825,285,119,20}
+}};
 inline constexpr float radar_baseline=.72f;
+// The workspace draws from 22 donor pieces: 0-8 category tabs, 9-17 setting
+// rows, 18 the setup card, 19 the performance card, 20 the header and 21 the
+// backdrop. FH1 sorts donors by layer but keeps load order inside one layer,
+// and that order differs between the Menu 2.0 and stock pause entries. Give
+// every card its own layer below the text drawn on it.
+inline constexpr size_t tab_pieces=9, setup_piece=18, preview_piece=19,
+                        header_piece=20, backdrop_piece=21;
+inline constexpr int32_t PieceLayer(size_t piece) {
+  if(piece==backdrop_piece)return -1;
+  if(piece==preview_piece)return 1;   // performance card
+  if(piece==setup_piece)return 2;     // setup card; its text sits on the performance card
+  if(piece<tab_pieces)return 2;       // the selected tab moves to SelectedTabLayer
+  return 3;                           // rows and header text, over the setup card
+}
+inline constexpr int32_t SelectedTabLayer=3;
 inline std::optional<float> RadarRadius(float saved, float draft, size_t metric) {
   if(!std::isfinite(saved)||!std::isfinite(draft)||saved<=0||draft<=0)return {};
   const bool lower_is_better=metric==0||metric==1||metric==3||metric==4;

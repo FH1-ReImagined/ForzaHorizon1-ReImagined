@@ -191,10 +191,11 @@ public:
     if(!ready){
       bool loaded=true;for(unsigned i=0;i<pieces.size();++i){auto& p=pieces[i];
         // Native 82F1F2B0 sorts context*100 + owner layer. Separate the
-        // backdrop below the original blur/footer layer, then panel and foreground.
+        // backdrop below the original blur/footer layer, then each card below
+        // the text drawn on it (grid::PieceLayer).
         loaded=p.donor.Poll(ui,screen,[i,&ui](uint32_t,uint32_t controller){
-          return i==20 && controller && Read(ui.base,controller)==0x8207513C;
-        },i==21?-1:i==19?1:2)&&loaded;
+          return i==grid::header_piece && controller && Read(ui.base,controller)==0x8207513C;
+        },grid::PieceLayer(i))&&loaded;
         failed|=p.donor.status==Donor::Status::Failed;}
       if(failed||std::chrono::steady_clock::now()-started>std::chrono::seconds(12)){failed=true;Release(ui);failed=true;return;}
       if(!loaded)return;
@@ -264,7 +265,8 @@ public:
       [&](size_t slot,Rect r,uint32_t color){
         auto& p=pieces[slot];
         const auto& cell=cells[slot];
-        p.donor.Layer(ui,Read(ui.base,screen+0x110)+(cell.selected?3:2));
+        p.donor.Layer(ui,Read(ui.base,screen+0x110)+
+                      (cell.selected?grid::SelectedTabLayer:grid::PieceLayer(slot)));
         Mesh(ui,p,p.paper,r,cell.selected?colors::selected_panel:color,p.ink);
         const auto& bounds=cell.bounds;
         const float height=cell.selected?5.f:2.f;
@@ -344,12 +346,8 @@ public:
     label(pieces[17],7,{1056,228,139,24},12,"+/-5% VS SAVED",colors::secondary,2);
     // The saved setup is the reference ring. Use the unformatted simulation
     // values so a display-unit change cannot move the chart.
-    constexpr grid::ChartPoint center{1008,334};
-    constexpr float radius=66;
-    constexpr std::array<Rect,6> axis_labels{{
-        {955,251,106,18},{1072,285,119,20},{1072,362,119,20},
-        {955,402,106,18},{825,362,119,20},{825,285,119,20}
-    }};
+    constexpr auto center=grid::radar_center;
+    constexpr auto radius=grid::radar_radius;
     const auto point=[&](size_t axis,float fraction){
       const auto spoke=grid::radar_spokes[axis];
       return grid::ChartPoint{center.x+spoke.x*radius*fraction,center.y+spoke.y*radius*fraction};
@@ -373,7 +371,7 @@ public:
       if(draft_ready)
         ChartLine(ui,p,p.thumb,"Material90",point(i,*draft_radii[i]),
                   point(next,*draft_radii[next]),2.5f,0xff007a,-4);
-      label(pieces[16],unsigned(3+i),axis_labels[i],12,view.metrics[grid::radar_metrics[i]].label,colors::secondary,1);
+      label(pieces[16],unsigned(3+i),grid::radar_labels[i],12,view.metrics[grid::radar_metrics[i]].label,colors::secondary,1);
     }
     label(pieces[17],8,{955,430,110,23},14,"SAVED",colors::secondary,2);
     label(pieces[17],9,{1082,430,113,23},14,"DRAFT",colors::pink_text,2);

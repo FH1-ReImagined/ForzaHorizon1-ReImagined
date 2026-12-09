@@ -80,8 +80,10 @@ preparation error in their build log. Original game/update inputs remain unchang
 The isolation starts on current main and carries tuning from the combined
 `d877a127cc301c9bcc23e06f64d5427c9e0519de` checkpoint, including its native footer,
 class/PI comparison, manufacturer logo, painted panels, simulation status and
-tab-transition fixes. Shared components are limited to the tuning workspace,
-car identity/logo layout and FH1 widget primitives. No tabbed pause controller,
+tab-transition fixes. The Menu 2.0 restyle (#1052) later replaced that
+checkpoint's angled shared header, class/PI comparison and tape tabs; the current
+layout is described under UI integration below. Shared components are limited to
+the tuning workspace, car identity/logo layout and FH1 widget primitives. No tabbed pause controller,
 Social page or Bucket List is required. Named setup paths and the `.fh1tune`
 schema are unchanged.
 
@@ -213,14 +215,22 @@ requires the paused, primary-user, offline Colorado free-roam context and a
 matching owned car. Activity observations occur before the Live sign-in gate.
 
 The tuning workspace composes independently loaded FH1 garage paper, tape and
-text nodes through `fh1_menu_widgets.h` and `native_tuning_components.h`. The
-nine horizontal tabs show the active and locked categories. Only the selected
-category's available rows appear, with graphical ranges, a saved marker, and
-separate saved/draft values formatted in the player's native units. Left/right
-changes the selected setting; LB/RB changes category. Seven standalone native
-performance results occupy aligned saved/draft columns, with calculating and
-unavailable states. Contextual help and Apply Setup / Discard / Reset All have
-separate anchors. Reset All affects every editable category, not just the tab.
+text nodes through `fh1_menu_components.h`, `fh1_menu_widgets.h` and
+`native_tuning_components.h`, in the card layout of the Menu 2.0 pause menu. The
+same layout opens from Menu 2.0's **Cars > Tune Car** and, with the native pause
+menu off, from the stock pause list's **Car Tuning** row. The page title and its
+SAVED SETUP / UNSAVED DRAFT state sit at the top left; a separate card at the top
+right shows FH1's localized manufacturer and model and the current class badge.
+The nine category tabs fit between Menu 2.0's LB and RB controller artwork; once
+that artwork binds, the footer drops its PREV/NEXT CATEGORY hints. Only the
+selected category's available rows appear in the setup card, with graphical
+ranges, a saved marker, and separate saved/draft values formatted in the
+player's native units. A locked category shows ADJUSTABLE PARTS REQUIRED inside
+that card, with a padlock when the optional lock artwork is present. Left/right
+changes the selected setting; LB/RB changes category. The performance card on
+the right holds the Saved vs Draft radar and the seven exact results below it
+(see Native performance preview). Contextual help sits in its own card under the
+setup card, and Apply Setup / Discard / Reset All are footer actions. Reset All affects every editable category, not just the tab.
 The underlying stock screen retains native dispatcher and datasource ownership;
 its presentation and the parent pause presentation are suppressed only after
 the dedicated component donors validate, then restored on teardown.
@@ -234,24 +244,36 @@ compressed scene payloads without modification, and records provenance. It does
 not patch pause flow or embed game resources in source control. The launcher
 selects `runtime/update-native` for standalone tuning. If the full native pause
 menu is enabled, it selects `runtime/update-menu`, which also contains the tuning
-aliases. With both options off, it selects the unmodified `runtime/update`. Before requesting any donor, native
-preflight requires all 66 alias members and rejects unsupported directory,
-encryption and compression layouts. Native binding validates required nodes
+aliases. With both options off, it selects the unmodified `runtime/update`. Both
+preparation tools also add one optional member,
+`ui/textures/ui4/native_menu/tuning_lock.xds`: the padlock, original project
+artwork from `tools/native_menu/icons/tuning_lock.xds`, stored uncompressed. Before
+requesting any donor, native preflight requires all 66 alias members and rejects
+unsupported directory, encryption and compression layouts. The lock member is
+not required: it is used only when the archive is otherwise complete and the
+entry is stored, unencrypted and exactly 262,196 bytes. Without it (an overlay
+prepared by an older launcher, for example) the locked-category text is shown
+without the padlock. Native binding validates required nodes
 and isolates original controllers. `fh1_menu_components.h` supplies reusable stable-ID tabs, independent focus and
 activation, wrapping bumper selection, locked explanations and a variable-count
-viewport, plus a shared header layout. The workspace owns directional field
+viewport, plus the tuning card layout and radar geometry. The workspace owns directional field
 selection and value stepping with release arming and bounded repeat; bumpers
 select tabs. Hidden native spinners are lifetime-owned data, not input authority.
-The header binds FH1's localized manufacturer/model fields. Both the workspace
-and named library also retain the
-native `CLASS_SM` badge/`TEXT_PI` binding in the shared header, beside a CURRENT
-CLASS label. This reads the current loaded car through the PlayerBar's native
+The car card binds FH1's localized manufacturer/model fields. Both the workspace
+and named library also retain the native `CLASS_SM` badge/`TEXT_PI` binding in
+that card. This reads the current loaded car through the PlayerBar's native
 `825E6518` / `825E6620` class/PI getters and the original class-badge renderer;
 it is refreshed once per second and rebound on reopen. FH1 supplies the class
-image/color and numeric display-PI conversion. No draft PI is invented, and
-these values are not compatibility gates or serialized into shared setup files.
-A missing/mismatched current-car readout is shown as unavailable. The full-screen
-paper lies below the original native blur/footer layer; the single metric paper and foreground lie above it.
+image/color and numeric display-PI conversion. There is no saved/draft class or
+PI comparison: setup changes keep the installed parts, so the class and PI stay
+the same. No draft PI is invented, and these values are not compatibility gates
+or serialized into shared setup files. A missing/mismatched current-car readout
+hides the badge. The full-screen paper lies below the original native
+blur/footer layer. Above it, each card is drawn one layer below the text and
+lines on it (`tuning_layout::PieceLayer`): the performance card, then the setup
+card and the unselected tabs, then the rows, header text and selected tab. FH1
+keeps load order inside one layer, and that order differs between the Menu 2.0
+and stock pause entries, so text and its card never share a layer.
 The original footer controller renders the actual controller atlas icons and
 owns label spacing. Native context/layer sorting (`82F1F2B0`) establishes draw
 order; changing presentation-registry order is insufficient. No missing `COMPONENT_TUNING_MENU` resource,
@@ -357,6 +379,18 @@ tests. Each pair carries calculating, unavailable, or completed status; no
 fabricated fallback values are shown. A saved baseline and unsaved draft are
 distinguished explicitly.
 
+The radar in the performance card compares the saved setup with the draft on
+six axes, clockwise from the top: top speed, 0-60, 0-100, 60-0 braking, and
+lateral G at 60 and 120. The 100-0 braking result is listed below the chart only.
+The saved setup is a fixed reference ring at 72% of the radius. Each draft
+vertex moves outward when the draft is better on that axis (higher speed or
+grip, shorter time or distance) and inward when it is worse. At plus or minus
+5% of the saved value it reaches 96% or 48% of the radius; larger differences
+stay at those limits. The chart uses the raw simulation values, not the formatted
+text, so a change of display units cannot move it. The ring needs all six saved
+values and the draft shape all six draft values; otherwise that shape is
+omitted. The seven exact saved/draft results stay listed below the chart.
+
 A private copied-profile probe completed all seven metrics on the stock Lancer
 and confirmed unchanged garage/live/definition payloads, identity, parts and disk
 save hashes. The first probe recalculated the current payload on the clone.
@@ -377,7 +411,11 @@ sentinel and opaque-word preservation, range errors, cancel/reset, concurrent
 writers, changed car/definition/parts, unavailable fields, reversed display
 directions, sport-differential coupling, ordered gears and capability changes.
 Targeted SDK compilation has passed TU4 and
-base for the adapter, form and shared hook/accessor files.
+base for the adapter, form and shared hook/accessor files. The same target also
+checks the card layout, the radar's direction and limits, that each radar label
+sits at the end of its own spoke, the draw layers of the cards and their text,
+and the optional lock member's preflight (stored, exact size, ignored in an
+incomplete archive).
 
 A copied offline TU4 profile runtime check on 2026-10-22 passed pressure
 Cancel/reopen, Reset, unchanged Apply, and edited Apply (front 15.0 PSI, rear

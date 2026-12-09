@@ -170,6 +170,26 @@ int main(){
         *tuning::RadarRadius(100,98,3)>tuning::radar_baseline &&
         *tuning::RadarRadius(100,102,3)<tuning::radar_baseline,
         "Higher speeds and shorter distances must move the draft outward");
+  for(size_t axis=0;axis<tuning::radar_spokes.size();++axis){
+    const auto spoke=tuning::radar_spokes[axis];
+    const auto box=tuning::radar_labels[axis];
+    const float dx=box.x+box.w/2-tuning::radar_center.x,dy=box.y+box.h/2-tuning::radar_center.y;
+    const float length=std::hypot(dx,dy);
+    // Each label lies beyond the tip of its own spoke, in the spoke's direction.
+    Check(length>tuning::radar_radius && (dx*spoke.x+dy*spoke.y)/length>.9f,
+          "Every radar label must sit at the end of its own spoke");
+  }
+  for(size_t piece=0;piece<=tuning::backdrop_piece;++piece){
+    const auto layer=tuning::PieceLayer(piece);
+    Check(piece==tuning::backdrop_piece?layer<tuning::PieceLayer(tuning::preview_piece):
+          piece==tuning::preview_piece||layer>tuning::PieceLayer(tuning::preview_piece),
+          "The performance card must stay behind the text and lines drawn on it");
+    if(piece>=tuning::tab_pieces&&piece!=tuning::setup_piece&&piece!=tuning::preview_piece&&
+       piece!=tuning::backdrop_piece)
+      Check(layer>tuning::PieceLayer(tuning::setup_piece),
+            "Rows and header text must draw in front of the setup card in both entries");
+  }
+  Check(tuning::SelectedTabLayer>tuning::PieceLayer(0),"The selected tab must overlap its neighbors");
   Check(!tuning::RadarRadius(0,100,2) && !tuning::RadarRadius(100,NAN,2) &&
         *tuning::RadarRadius(1,100,2)<=1.f,
         "Missing or invalid comparisons must not create vertices outside the plot");
