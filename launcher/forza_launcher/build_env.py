@@ -586,14 +586,36 @@ def msvc_env_problem(env: dict) -> str | None:
     return None
 
 
+def set_output_text(data) -> str:
+    """The text of `set` as load_vcvars runs it. `cmd /u` writes the output of its built-in commands to a pipe in
+    UTF-16 (little-endian, no BOM), so every value comes back as it is, whatever its letters: RECOMPLAUNCHER_DATA
+    names the data folder, which may have any (#1040). Without /u, cmd writes them in the console's OEM code page
+    (850 or 437), which Python's default (the ANSI code page, 1252) cannot always decode: an ü there is the byte
+    0x81, which code page 1252 does not have, and the build stopped with UnicodeDecodeError. A cmd that ignored /u
+    (no NUL byte in its output) is read in the OEM code page, with a mark for what it cannot carry."""
+    if isinstance(data, str):
+        return data
+    data = data or b""
+    if b"\0" in data:
+        return data.decode("utf-16-le", "replace").lstrip("﻿")
+    try:
+        return data.decode("oem", "replace")
+    except LookupError:              # not Windows (tests): no "oem" codec
+        return data.decode("utf-8", "replace")
+
+
 def load_vcvars(vs_path: str, run=subprocess.run) -> dict:
-    """The environment after vcvars64.bat of the installation (empty when it fails)."""
+    """The environment after vcvars64.bat of the installation (empty when it fails). It becomes the build's whole
+    environment, so each value must come back exactly: see set_output_text."""
     vcvars = Path(vs_path) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
     if not vcvars.is_file():
         return {}
-    res = run(f'cmd /c ""{vcvars}" >nul && set"', capture_output=True, text=True, shell=True, timeout=120)
+    try:
+        res = run(f'cmd /u /c ""{vcvars}" >nul && set"', capture_output=True, shell=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return {}
     env = {}
-    for line in res.stdout.splitlines():
+    for line in set_output_text(res.stdout).splitlines():
         if "=" in line:
             k, v = line.split("=", 1)
             env[k] = v

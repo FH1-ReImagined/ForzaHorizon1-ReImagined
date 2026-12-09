@@ -532,10 +532,30 @@ def issue_text(issue: int) -> str:
     return f" (#{issue})" if issue else ""
 
 
-def apply_preset(settings: dict, vendor: str) -> list:
-    """Write the vendor's preset into settings; returns the keys that changed."""
+def preset_settings(vendor: str, intel_vulkan_problem=False) -> dict:
+    """settings_for, except that Intel's preset takes Direct3D 12 instead of Vulkan on Windows when the game's
+    Intel iGPU can't run the Vulkan renderer (intel_vulkan_problem: a driver below Vulkan 1.3, or the legacy
+    branch, #1065), as a new launcher.json there does."""
+    out = settings_for(vendor)
+    if intel_vulkan_problem and vendor == INTEL and IS_WINDOWS and out.get("gpu_backend") == "vulkan":
+        out["gpu_backend"] = "d3d12"
+    return out
+
+
+def preset_summary(vendor: str, intel_vulkan_problem=False) -> str:
+    """The preset's one line for the player, naming Direct3D 12 when preset_settings takes it."""
+    p = PRESETS.get(vendor)
+    if p is None:
+        return ""
+    if preset_settings(vendor, intel_vulkan_problem).get("gpu_backend") == "d3d12" and p.summary.startswith("Vulkan"):
+        return "Direct3D 12 (the Intel Vulkan driver of this PC can't run the game)" + p.summary[len("Vulkan"):]
+    return p.summary
+
+
+def apply_preset(settings: dict, vendor: str, intel_vulkan_problem=False) -> list:
+    """Write the vendor's preset (preset_settings) into settings; returns the keys that changed."""
     changed = []
-    for key, value in settings_for(vendor).items():
+    for key, value in preset_settings(vendor, intel_vulkan_problem).items():
         if settings.get(key) != value:
             settings[key] = value
             changed.append(key)
