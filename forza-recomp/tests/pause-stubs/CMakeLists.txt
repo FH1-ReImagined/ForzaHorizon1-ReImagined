@@ -10,7 +10,6 @@ foreach(tu IN ITEMS 0 4)
         ../../src/platform/native_quit.cpp
         ../../src/hooks/pause_menu.cpp
         ../../src/hooks/native_pause_scene.cpp
-        ../../src/hooks/native_pause_edges.cpp
         ../../src/hooks/fh1_map_preview.cpp)
     target_include_directories(${target} PRIVATE ../../src)
     target_compile_features(${target} PRIVATE cxx_std_23)

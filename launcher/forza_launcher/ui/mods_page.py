@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFileDialog, QHBoxL
                                QMessageBox, QProgressBar, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
-from .. import GITHUB_URL, drag_tires, fm4cars, mods
+from .. import GITHUB_URL, builder, drag_tires, fm4cars, mods
 from .pages import open_folder, scroll_page
 from .widgets import card, label
 from . import theme
@@ -511,6 +511,9 @@ class ModsPage(FolderListPage):
                     text += (f", {len(dlc.get('cars', []))} of them from {len(dlc.get('packs', []))} "
                              "FM4 DLC pack(s)")
                 text += "."
+                if fm4cars.missing_tables(self.cfg):
+                    text += (" They were imported before your game's title update was added, and the game "
+                             "cannot start with them: Play leaves them out until you import them again.")
                 if fm4cars.stale(self.cfg):
                     text += " Your DLC changed since: import again so the DLC cars keep their names."
                 if info.get("sound_fallback"):
@@ -519,6 +522,9 @@ class ModsPage(FolderListPage):
                 if fm4cars.traffic_tuned(self.cfg):
                     text += (" Some of them (such as the 2006 Ford Focus ST) have a cut-down traffic car's "
                              "engine sound: import again to give them FM4's.")
+                if fm4cars.mirrored_hull(self.cfg):
+                    text += (" They were imported with an older version: import again to update their "
+                             "collision shape (many cars will handle a little differently).")
                 self.fm4_message.setText(text)
             else:
                 self.fm4_message.setText("")
@@ -610,6 +616,8 @@ class ModsPage(FolderListPage):
         self.fm4_progress.hide()
         self.refresh()
         self._fm4_state()
+        if ok and builder.stale_build(self.cfg.data_home(), self.cfg["tu_package"]):
+            message = f"{message}\n{builder.STALE_IMPORT_NOTE}".strip()
         self.fm4_message.setText(message)
 
     def _fm4_remove(self):

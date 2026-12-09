@@ -23,6 +23,7 @@ target_include_directories(forza_host_check PRIVATE
     "${FORZA_ROOT}/forza-recomp/thirdparty/discord-rpc/include"
     "${FORZA_ROOT}/forza-recomp/thirdparty/discord-rpc/src"
     "${FORZA_ROOT}/forza-recomp/thirdparty/openxr/include")
+target_include_directories(forza_host_check SYSTEM PRIVATE "${FORZA_ROOT}/forza-recomp/thirdparty/rapidjson/include")
 # As in forza-recomp/CMakeLists.txt: the Vulkan hooks and OpenXR see the WSI stub headers.
 set_source_files_properties("${FORZA_ROOT}/forza-recomp/src/platform/vulkan_hooks.cpp"
     "${FORZA_ROOT}/forza-recomp/src/platform/xr.cpp"

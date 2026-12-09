@@ -146,7 +146,7 @@ void WorkerWaitBegin();
 void WorkerWaitEnd();
 }  // namespace forza::render_hold
 
-// The render thread's waits for the HUD worker: the slot wait above and (TU4) the render pass's
+// The render thread's waits for the HUD worker: the slot wait above and the render pass's
 // wait for the event at render object +0x1A10, which the worker sets once per main frame. The
 // main loop must not wait for a render pass that is itself waiting for the main loop.
 extern "C" REX_FUNC(SlotWait) {
@@ -154,7 +154,7 @@ extern "C" REX_FUNC(SlotWait) {
 #if FORZA_TU4
   const bool worker = lr == kSlotWaitReturn || lr == 0x82616B9C || lr == 0x82616C28;
 #else
-  const bool worker = lr == kSlotWaitReturn;
+  const bool worker = lr == kSlotWaitReturn || lr == 0x8259FAB4 || lr == 0x8259FB40;
 #endif
   if (worker) forza::render_hold::WorkerWaitBegin();
   SlotWaitBody(ctx, base);

@@ -86,6 +86,32 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual((data / "save").read_text(), "career")
         self.assertTrue(Path(job["result"]).read_text().startswith("success:"))
 
+    def test_the_restart_keeps_the_data_folder_given_with_data(self):
+        data = self.root / "data folder"
+        with patch.object(linux_update.paths, "relaunch_args", return_value=["--data", str(data)]):
+            _, _, job = self.prepare()
+        self.assertEqual(job["args"], ["--data", str(data)])
+        with patch.object(update_helper, "restart") as restart:
+            update_helper.apply_archive(job)
+        restart.assert_called_once_with(self.dest, ["--data", str(data)])
+        real_restart = self.restart.temp_original
+        with patch.object(update_helper.os, "execve") as execve, patch.object(update_helper.os, "chdir"):
+            real_restart(self.dest, ["--data", str(data)])
+        exe = str(self.dest / "forza-launcher")
+        self.assertEqual(execve.call_args.args[:2], (exe, [exe, "--data", str(data)]))
+
+    def test_a_restart_without_data_starts_the_launcher_alone(self):
+        _, _, job = self.prepare()
+        self.assertEqual(job["args"], [])
+        with patch.object(update_helper, "restart") as restart:
+            update_helper.apply_archive(job)
+        restart.assert_called_once_with(self.dest)
+        real_restart = self.restart.temp_original
+        with patch.object(update_helper.os, "execve") as execve, patch.object(update_helper.os, "chdir"):
+            real_restart(self.dest)
+        exe = str(self.dest / "forza-launcher")
+        self.assertEqual(execve.call_args.args[:2], (exe, [exe]))
+
     def test_failure_after_swap_restores_and_restarts_old_launcher(self):
         _, _, job = self.prepare(fail_at_install=True)
         with self.assertRaisesRegex(RuntimeError, "startup check"):

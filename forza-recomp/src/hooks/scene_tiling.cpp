@@ -29,9 +29,15 @@
 //   while they run for pass 3 or 5 and put back before they run for another pass (D3D's
 //   RunCommandBuffer caller, sub_824167F8, TU4 sub_824467A8; src/platform/scene_tiling.h
 //   TileBoundPackets). Pass 4, the game's 4x scenario, is unchanged.
+// - The sky's star function (sub_823FA680, TU4 sub_8242A618: sky + 1408, device, view, pass;
+//   its only caller is the sky's renderer, sub_82D756A8, TU4 sub_82E37A18) draws the stars only
+//   for pass 4 (cmpwi r6,4 at +0x1C, its only use of the pass). For the pass of the scenario our
+//   settings chose it is given pass 4 (#994; src/platform/scene_tiling.h StarPass).
 // tu_address_map: TU4 addresses
 
 #include "../debug/list_trace.h"
+#include "native_lists.h"
+#include "pass_ledger.h"
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
 #include "../platform/scene_resolution.h"
@@ -69,6 +75,8 @@ REXCVAR_DEFINE_STRING(scene_msaa, "game", "Display",
 #define OriginalResetPassFixups __imp__sub_82EADC80
 #define RunRecordedList sub_824467A8
 #define OriginalRunRecordedList __imp__sub_824467A8
+#define DrawStars sub_8242A618
+#define OriginalDrawStars __imp__sub_8242A618
 constexpr uint32_t kTilingScenarioName = 0x82E42F98;
 #else
 #define ReadIntSetting sub_82D7DD68
@@ -84,6 +92,8 @@ constexpr uint32_t kTilingScenarioName = 0x82E42F98;
 #define OriginalResetPassFixups __imp__sub_82DEBA08
 #define RunRecordedList sub_824167F8
 #define OriginalRunRecordedList __imp__sub_824167F8
+#define DrawStars sub_823FA680
+#define OriginalDrawStars __imp__sub_823FA680
 constexpr uint32_t kTilingScenarioName = 0x82D80DD8;
 #endif
 extern "C" REX_FUNC(OriginalReadIntSetting);
@@ -93,6 +103,7 @@ extern "C" REX_FUNC(OriginalHasRecordedList);
 extern "C" REX_FUNC(OriginalProceduralDrawPass);
 extern "C" REX_FUNC(OriginalResetPassFixups);
 extern "C" REX_FUNC(OriginalRunRecordedList);
+extern "C" REX_FUNC(OriginalDrawStars);
 
 namespace forza::scene_resolution {
 bool Active();  // src/hooks/scene_resolution.cpp: the scene is drawn below 720p
@@ -257,6 +268,16 @@ void RetileList(uint8_t* base, uint32_t cb) {
 
 }  // namespace
 
+// The headers list cb's untiling replaced (guest address, header), for native_lists.cpp: a list
+// first seen untiled is converted from a copy with them put back.
+namespace forza::scene_tiling_hooks {
+std::vector<std::pair<uint32_t, uint32_t>> SavedHeaders(uint32_t cb) {
+  std::lock_guard<std::mutex> lock(g_untiled_mutex);
+  const auto found = g_untiled.find(cb);
+  return found == g_untiled.end() ? std::vector<std::pair<uint32_t, uint32_t>>{} : found->second;
+}
+}  // namespace forza::scene_tiling_hooks
+
 // Whether lists r3 hold a recorded list for pass r4 and layer r5 (r3); the track presentation
 // skips items without one. Passes 3 and 5 have pass 4's.
 extern "C" REX_FUNC(HasRecordedList) {
@@ -275,8 +296,9 @@ extern "C" REX_FUNC(HasRecordedList) {
 // its last argument (r10) picks the recorded lists (TrackDrawLists: presentation, pass, r5,
 // layer, item, r9) over the direct path. For passes 3 and 5 the function does the pass's own
 // work and finds no list; pass 4's are drawn after it.
-extern "C" REX_FUNC(TrackDrawPass) {
-  FORZA_LIST_TRACE_CONTEXT(kTrack, ctx.r4.u32, ctx.r6.u32);
+namespace {
+[[gnu::always_inline]] inline void TrackDrawPassBody(PPCContext& ctx, uint8_t* base) {
+  const forza::native_lists::GroupScope native_lists_group(ctx.r4.u32, ctx.r6.u32);
   const uint32_t pass = ctx.r4.u32;
   const uint32_t list_pass = tiling::RecordedListPass(pass);
   if (list_pass == pass || !(ctx.r10.u32 & 0xFF)) {
@@ -303,14 +325,31 @@ extern "C" REX_FUNC(TrackDrawPass) {
   ListsForFewerTiles scope;
   TrackDrawLists(ctx, base);
 }
+// The pass ledger: the track's lists of pass r4, layer r6 (out of line, so that the hook keeps
+// its tail calls while the ledger is off).
+[[gnu::noinline, gnu::cold]] void TrackDrawPassLedger(PPCContext& ctx, uint8_t* base) {
+  const forza::pass_ledger::ClassScope ledger_scope(forza::pass_ledger::kClassTrack, ctx.r4.u32,
+                                                    ctx.r6.u32);
+  TrackDrawPassBody(ctx, base);
+}
+}  // namespace
+
+extern "C" REX_FUNC(TrackDrawPass) {
+  FORZA_LIST_TRACE_CONTEXT(kTrack, ctx.r4.u32, ctx.r6.u32);
+  if (forza::pass_ledger::Scoped()) [[unlikely]] {
+    TrackDrawPassLedger(ctx, base);
+    return;
+  }
+  TrackDrawPassBody(ctx, base);
+}
 
 // proceduralGeometry::CProceduralModels (vtable +164): draws the instances of one scene pass
 // (its ninth argument, r1 + 84) and layer (r9) from each model's recorded lists, skipping
 // models without one; it has no direct path. Passes 3 and 5 are drawn as pass 4.
-extern "C" REX_FUNC(ProceduralDrawPass) {
-  const uint32_t at = ctx.r1.u32 + 84;
-  const uint32_t pass = Load32(base, at);
-  FORZA_LIST_TRACE_CONTEXT(kProcedural, pass, ctx.r9.u32);
+namespace {
+[[gnu::always_inline]] inline void ProceduralDrawPassBody(PPCContext& ctx, uint8_t* base,
+                                                          uint32_t at, uint32_t pass) {
+  const forza::native_lists::GroupScope native_lists_group(pass, ctx.r9.u32);
   const uint32_t list_pass = tiling::RecordedListPass(pass);
   if (list_pass == pass) {
     OriginalProceduralDrawPass(ctx, base);
@@ -322,6 +361,24 @@ extern "C" REX_FUNC(ProceduralDrawPass) {
     OriginalProceduralDrawPass(ctx, base);
   }
   Store32(base, at, pass);
+}
+[[gnu::noinline, gnu::cold]] void ProceduralDrawPassLedger(PPCContext& ctx, uint8_t* base,
+                                                           uint32_t at, uint32_t pass) {
+  const forza::pass_ledger::ClassScope ledger_scope(forza::pass_ledger::kClassProcedural, pass,
+                                                    ctx.r9.u32);
+  ProceduralDrawPassBody(ctx, base, at, pass);
+}
+}  // namespace
+
+extern "C" REX_FUNC(ProceduralDrawPass) {
+  const uint32_t at = ctx.r1.u32 + 84;
+  const uint32_t pass = Load32(base, at);
+  FORZA_LIST_TRACE_CONTEXT(kProcedural, pass, ctx.r9.u32);
+  if (forza::pass_ledger::Scoped()) [[unlikely]] {
+    ProceduralDrawPassLedger(ctx, base, at, pass);
+    return;
+  }
+  ProceduralDrawPassBody(ctx, base, at, pass);
 }
 
 // The view of pass r4 changed (CTrackPresentation vtable +352): every model's lists of that
@@ -349,4 +406,14 @@ extern "C" REX_FUNC(RunRecordedList) {
     RetileList(base, ctx.r4.u32);
   }
   OriginalRunRecordedList(ctx, base);
+}
+
+// The sky's stars (r3: the sky + 1408, r4 device, r5 view, r6 the scene pass): drawn only for
+// pass 4. The pass of the scenario our settings chose is given pass 4 (StarPass).
+extern "C" REX_FUNC(DrawStars) {
+  const uint32_t pass = ctx.r6.u32;
+  const uint32_t star_pass = tiling::StarPass(tiling::ParseMode(REXCVAR_GET(scene_msaa)),
+                                              forza::scene_resolution::Active(), pass);
+  if (star_pass != pass) ctx.r6.u64 = star_pass;
+  OriginalDrawStars(ctx, base);
 }

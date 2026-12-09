@@ -11,6 +11,7 @@ bool IsOurs(uint32_t handle);
 
 // Each returns what the Winsock call returns to the guest (handle or 0/-1, byte counts)
 // and sets the guest's last error on failure.
+void Disconnect();  // interrupt outstanding IO; the guest still owns its socket handles
 uint32_t Socket();
 int32_t Connect(uint32_t handle, uint32_t ip, uint16_t port);
 int32_t Ioctl(uint32_t handle, uint32_t cmd, uint8_t* arg);  // arg: guest memory (big-endian)

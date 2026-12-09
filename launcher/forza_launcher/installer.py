@@ -5,6 +5,7 @@ import io
 import os
 import re
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -16,7 +17,7 @@ import install_dlc  # noqa: E402
 import xcontent_extract  # noqa: E402
 import xiso_extract  # noqa: E402
 
-from . import dlccheck, dlcscan, xex_reference, xexcheck  # noqa: E402
+from . import dlccheck, dlcscan, fan_dlc, xex_reference, xexcheck  # noqa: E402
 
 GOD = 0x7000
 # Not copied from a disc image: the console system update the disc carries (tools/xiso_extract.py).
@@ -72,11 +73,11 @@ def free_space(path: Path) -> int:
     return shutil.disk_usage(p).free
 
 
-def extract_game(package: str, dest: Path, progress, cancelled=lambda: False, note=lambda text: None):
-    """Extract a Games on Demand package to dest (default.xex ends up in dest). progress(done,
-    total, name) is called per file. Extracts to a sibling folder first so a failed or
-    cancelled run never leaves a half game behind. note(text) gets the verdict on the
-    executable (a different printing of the game is accepted and said so)."""
+def open_game(package: str):
+    """(package file, opened package or disc, its entries) of the player's copy of the base game: a Games on
+    Demand package or a disc image. Raises InstallError for another title, a DLC or title update package, a
+    disc without default.xex (disc 2), or a file that cannot be read. Reads only the headers and the file
+    list, nothing is extracted."""
     pkg_path = resolve_package(package)
     if is_disc_image(pkg_path):   # a disc image (ISO): the same XDVDFS tree, at the disc's offset
         try:
@@ -99,6 +100,15 @@ def extract_game(package: str, dest: Path, progress, cancelled=lambda: False, no
     if not any(e.path.lower() == "default.xex" for e in entries):
         raise InstallError("There is no default.xex here: this is not the base game. For a disc, "
                            "choose Disc 1, the one with default.xex.")
+    return pkg_path, pkg, entries
+
+
+def extract_game(package: str, dest: Path, progress, cancelled=lambda: False, note=lambda text: None):
+    """Extract a Games on Demand package to dest (default.xex ends up in dest). progress(done,
+    total, name) is called per file. Extracts to a sibling folder first so a failed or
+    cancelled run never leaves a half game behind. note(text) gets the verdict on the
+    executable (a different printing of the game is accepted and said so)."""
+    _pkg_path, pkg, entries = open_game(package)
     total = sum(e.size for e in entries if not e.is_dir)
     part = dest.with_name(dest.name + ".part")
     if free_space(dest.parent) < total + (1 << 28):
@@ -154,17 +164,22 @@ _NO_DLC = ("No DLC found in that folder or its subfolders. Pick the folder of yo
 
 
 def _dlc_key(folder: str):
-    """The folder plus the names and modification times of the folders and zips the scan visits
-    (the same bounded walk, directory listings only; extracted package folders are not entered)."""
+    """The folder plus the names, modification times and sizes of the folders and files the scan
+    visits: the same bounded walk from the same start (resolve_root, so in a Xenia content folder the
+    00000002 folder that holds the packages), directory listings only; extracted package folders are
+    not entered. Times and sizes come from os.stat, not from the listing: on Windows a listing's copy
+    of an entry's time (DirEntry.stat) can still be the old one and change later without anything
+    being written, so the key read before a scan would not match the one read after it."""
     p = Path(folder).expanduser()
+    root = install_dlc.resolve_root(os.path.abspath(str(p)))
     parts = []
 
     def walk(d, depth):
         try:
             st = os.stat(d)
             entries = sorted(os.scandir(d), key=lambda e: e.name)
-            # Directory timestamps may be coarse or settle after a Windows scan.
-            # Names must participate even when adding a file leaves the time equal.
+            # Directory timestamps may be coarse: names must participate even when adding a file
+            # leaves the time equal.
             parts.append((str(d), st.st_mtime_ns, tuple(e.name for e in entries)))
         except OSError:
             return
@@ -173,43 +188,65 @@ def _dlc_key(folder: str):
                 if e.is_symlink() or e.name.startswith(".") or e.name.lower() in dlcscan.SYSTEM_NAMES:
                     continue
                 if e.is_file():
-                    s = e.stat()
+                    s = os.stat(e.path)
                     parts.append((e.path, s.st_mtime_ns, s.st_size))
                 elif e.is_dir() and depth < dlcscan.MAX_DEPTH and not install_dlc.NAME_RE.fullmatch(e.name):
                     walk(e.path, depth + 1)
                 elif e.is_dir():
-                    parts.append((e.path, e.stat().st_mtime_ns))
+                    parts.append((e.path, os.stat(e.path).st_mtime_ns))
             except OSError:
                 continue
 
-    walk(p, 0)
-    return (str(p), tuple(parts))
+    walk(root, 0)
+    return (str(p), root, tuple(parts))
 
 
 def dlc_cached(folder: str):
     """describe_dlc_folder's result if this folder was read already (and did not change), else None.
     Reads directory listings only (see _dlc_key)."""
-    return dlc_snapshot(folder)[1]
+    got = dlc_snapshot(folder)[1]
+    return got[:2] if got else None
 
 
 def dlc_snapshot(folder: str):
-    """Current directory snapshot and its cached result, for asynchronous UI probes."""
+    """Current directory snapshot and its cached result (found, skipped, names of the packages with
+    offer 1975), for asynchronous UI probes."""
     key = _dlc_key(folder)
     return key, _DLC_CACHE.get(key)
 
 
-def dlc_warning(found) -> str:
-    """Advisory for [(package filename, display name)], using the known package-name table.
-    This is recognition, not a check of the package's contents or authenticity. No file I/O."""
-    unknown = [(name, display) for name, display in found if name.upper() not in install_dlc.KNOWN_NAMES]
+def dlc_warning(found, fan=()) -> str:
+    """Advisory for [(package filename, display name)], using the known package-name table; `fan` names
+    the packages that have offer 1975 (the fan-made unicorn cars pack, fan_dlc), named first with what
+    it does. This is recognition, not a check of the package's contents or authenticity. No file I/O."""
+    fan = {n.upper() for n in fan}
+    unknown = [(name, display) for name, display in found
+               if not fan_dlc.canonical(name) or name.upper() in fan]
     if not unknown:
         return ""
+    unknown.sort(key=lambda item: item[0].upper() not in fan)
     names = "\n".join(f"- {display or name} ({name})" if display and display != name else f"- {name}"
                       for name, display in unknown)
+    pack = [fan_dlc.Package(name, display or name, frozenset()) for name, display in unknown if name.upper() in fan]
     return ("Unrecognized DLC packages:\n" + names +
+            (f"\n{fan_dlc.fan_text(pack, installed=False)} Leave it out. {fan_dlc.UNICORNS}" if pack else "") +
             "\nThese are not in the launcher's known official package list. You can still install them, "
             "but unofficial or modified packs may cause endless loading. If the game hangs after "
             "installing DLC, try removing these packages first.")
+
+
+def _fan_names(packages, dirs):
+    """Names of the opened STFS packages [(path, display, package)] and extracted package folders
+    [(path, name, display, header)] that have offer 1975."""
+    out = set()
+    for f, _n, pkg in packages:
+        try:
+            if fan_dlc.is_fan_entries(e.path for e in pkg.entries()):
+                out.add(f.name)
+        except (SystemExit, Exception):
+            pass
+    out |= {name for d, name, _disp, _h in dirs if fan_dlc.is_fan_folder(d)}
+    return out
 
 
 def scan_dlc(folder: Path):
@@ -295,8 +332,11 @@ def describe_dlc_folder(folder: str):
     if key not in _DLC_CACHE:
         dirs, files, zips, skipped = scan_dlc(p)
         packages, dirs = _dedupe(_open_dlc_files(files, skipped), dirs, skipped)
-        for _f, _n, pkg in packages:
-            _close(pkg)
+        try:
+            fan = _fan_names(packages, dirs)
+        finally:
+            for _f, _n, pkg in packages:
+                _close(pkg)
         found = [(f.name, name) for f, name, _ in packages]
         found += [(n, disp) for _p, n, disp, _h in dirs]
         seen = {n.upper() for n, _ in found}
@@ -309,8 +349,8 @@ def describe_dlc_folder(folder: str):
                 else:
                     seen.add(n.upper())
                     found.append((n, f"{n} (in {os.path.basename(z)})"))
-        _DLC_CACHE[key] = (found, skipped)
-    return _DLC_CACHE[key]
+        _DLC_CACHE[key] = (found, skipped, fan)
+    return _DLC_CACHE[key][:2]
 
 
 def damaged_note(damaged) -> str:
@@ -363,7 +403,7 @@ def install_dlc_folder(folder: str, user_data: Path, progress, cancelled=lambda:
 
 def _install_found(found, dirs, skipped, user_data, progress, cancelled, log, damaged):
     warning = dlc_warning([(f.name, name) for f, name, _ in found] +
-                          [(name, display) for _, name, display, _ in dirs])
+                          [(name, display) for _, name, display, _ in dirs], _fan_names(found, dirs))
     if warning:
         log(warning)
     for n, why in skipped:
@@ -600,18 +640,156 @@ def inspect_title_update(path: str):
     return _TU_CACHE[key]
 
 
+TU_TEMP_PREFIX = "forza-tu-"
+# What tempfile.mkdtemp(prefix=TU_TEMP_PREFIX) names a folder: the prefix and 8 random characters.
+_TU_TEMP_NAME = re.compile(re.escape(TU_TEMP_PREFIX) + r"[a-z0-9_]{8}")
+_tu_temp_swept = False
+_tu_temp_lock = __import__("threading").Lock()
+
+
+def _remove_tu_temp(tmp: str):
+    """Removes the folder a zipped title update was unpacked into. A failure is written to the
+    launcher log (one entry for the folder, not one per file); a later start removes what is left
+    (sweep_tu_temp)."""
+    failed = []
+
+    def note(_function, path, exc):
+        if not failed:
+            failed.append((path, exc if isinstance(exc, BaseException) else exc[1]))
+    try:
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(tmp, onexc=note)
+        else:
+            shutil.rmtree(tmp, onerror=note)
+    except OSError as e:                     # rmtree itself (not one of the entries)
+        failed.append((tmp, e))
+    if failed:
+        path, exc = failed[0]
+        paths.log_error(f"Could not remove the title update's temporary folder {tmp} ({path}): {exc}")
+
+
+def sweep_tu_temp(older_than: float = 3600.0, now: float | None = None, root: str | None = None) -> int:
+    """Removes the forza-tu-* folders left in the temporary folder on Windows by every release since
+    0.2.4 (#1035: the package was still open when its folder was removed); tools/apply_title_update.py
+    uses the same prefix for its own temporary folder, whose leftovers are ours too. Only folders
+    directly in the temporary folder, named as tempfile names ours, that hold nothing but regular files
+    and folders (no link, junction or other reparse point anywhere; on Linux and macOS, owned by this
+    user), with at most 64 entries, and in which nothing changed for `older_than` seconds (another
+    launcher may be using a fresh one). On Windows only when the temporary folder is inside the user's
+    own profile (_private_temp): elsewhere other users may write there. Each folder is looked at again
+    right before anything in it is removed, and the removal stops at any change. Nothing is followed and
+    failures are ignored. Returns the number removed."""
+    import stat
+    import time
+    root = root or tempfile.gettempdir()
+    if not _private_temp(root):
+        return 0
+    now = time.time() if now is None else now
+    removed = 0
+    try:
+        with os.scandir(root) as it:
+            candidates = [e.path for e in it if _TU_TEMP_NAME.fullmatch(e.name)]
+    except OSError:
+        return 0
+    for top in candidates:
+        try:
+            files, dirs, newest, seen = [], [], 0.0, {}
+            pending = [top]
+            while pending:
+                d = pending.pop()
+                st = os.lstat(d)
+                if not _plain(st, stat.S_ISDIR):
+                    raise OSError("not a plain folder")
+                newest = max(newest, st.st_mtime)
+                dirs.append(d)
+                seen[d] = (st.st_dev, st.st_ino)
+                with os.scandir(d) as it:
+                    for e in it:
+                        if len(files) + len(dirs) + len(pending) > 64:
+                            raise OSError("too many entries for a title update folder")
+                        est = os.lstat(e.path)
+                        if _plain(est, stat.S_ISDIR):
+                            pending.append(e.path)
+                        elif _plain(est, stat.S_ISREG):
+                            newest = max(newest, est.st_mtime)
+                            files.append(e.path)
+                        else:
+                            raise OSError("a link or special file")
+            if now - newest < older_than:
+                continue
+            for f in files:
+                _unchanged(os.path.dirname(f), seen)     # a folder swapped for a link meanwhile: stop
+                os.remove(f)
+            for d in reversed(dirs):          # the deepest first; a folder that is not empty stays
+                _unchanged(d, seen)
+                if os.path.dirname(d) in seen:
+                    _unchanged(os.path.dirname(d), seen)
+                os.rmdir(d)
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def _unchanged(d, seen):
+    """Raises OSError unless the folder `d` is still the plain folder the walk saw (same device and file id)."""
+    import stat
+    st = os.lstat(d)
+    if not _plain(st, stat.S_ISDIR) or (st.st_dev, st.st_ino) != seen[d]:
+        raise OSError(f"{d} changed while it was being removed")
+
+
+def _private_temp(root, windows: bool | None = None, env=None) -> bool:
+    """The temporary folder `root` is only the user's own: always outside Windows (there the owner of each
+    folder is checked, and mkdtemp makes it private), on Windows when its real path is inside
+    %LOCALAPPDATA% or %USERPROFILE% (a TEMP set to a shared folder, such as D:\\Temp, is left alone)."""
+    windows = os.name == "nt" if windows is None else windows
+    if not windows:
+        return True
+    env = os.environ if env is None else env
+    try:
+        real = os.path.normcase(os.path.realpath(root))
+        for name in ("LOCALAPPDATA", "USERPROFILE"):
+            base = env.get(name)
+            if base:
+                b = os.path.normcase(os.path.realpath(base)).rstrip("\\/")
+                if real == b or real.startswith(b + os.sep):
+                    return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
+def _plain(st, kind) -> bool:
+    """st (from lstat) is of `kind` and is no link, junction or other reparse point, and (outside
+    Windows) belongs to this user."""
+    if not kind(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:   # FILE_ATTRIBUTE_REPARSE_POINT
+        return False
+    return not hasattr(os, "getuid") or st.st_uid == os.getuid()
+
+
+def _sweep_tu_temp_once():
+    global _tu_temp_swept
+    with _tu_temp_lock:
+        if _tu_temp_swept:
+            return
+        _tu_temp_swept = True
+        with contextlib.suppress(Exception):
+            sweep_tu_temp()
+
+
 def _inspect_title_update(path: str):
-    import tempfile
     import zipfile
-    tmp = None
+    tmp = pkg = None
     try:
         p = Path(path).expanduser()
         if p.is_file() and zipfile.is_zipfile(p):   # a zip holding the package (apply_title_update reads it too)
+            _sweep_tu_temp_once()
             with zipfile.ZipFile(p) as z:
                 members = [i for i in z.infolist() if not i.is_dir() and i.file_size > 0x1000]
                 if len(members) != 1:
                     return False, "This zip does not hold a single title update package."
-                tmp = tempfile.mkdtemp(prefix="forza-tu-")
+                tmp = tempfile.mkdtemp(prefix=TU_TEMP_PREFIX)
                 p = Path(z.extract(members[0], tmp))
         elif p.is_dir():
             files = [f for f in p.rglob("*") if f.is_file()]
@@ -622,8 +800,12 @@ def _inspect_title_update(path: str):
     except (InstallError, OSError, zipfile.BadZipFile) as e:
         return False, str(e)
     finally:
+        # Only the header is needed. The package keeps its file open (xcontent_extract), and on
+        # Windows an open file cannot be deleted: closed first, or the folder stays (#1035).
+        if pkg is not None:
+            _close(pkg)
         if tmp:
-            shutil.rmtree(tmp, ignore_errors=True)
+            _remove_tu_temp(tmp)
     if f"{hdr.title_id:08X}" != TITLE_ID:
         return False, f"This package is for title {hdr.title_id:08X}, not Forza Horizon."
     if hdr.content_type != TITLE_UPDATE:

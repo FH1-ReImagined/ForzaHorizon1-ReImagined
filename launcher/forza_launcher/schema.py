@@ -19,6 +19,10 @@ LOW_FRAME_RATES = (20, 30, 40)
 # The rates the launcher's Frame rate list and the in-game Graphics menu offer (#783; the game's
 # copy is forza-recomp/src/platform/frame_rate_choices.h, test_frame_rate_presets.py keeps them equal).
 FRAME_RATE_PRESETS = (*LOW_FRAME_RATES, 60, 75, 90, 100, 120, 144, 165, 180, 200, 240)
+# Vulkan's current seven-times-per-axis scaled-resolve envelope. The device
+# and the combined scene/HUD backing still decide whether a pair can run.
+NATIVE_SCENE_MAX_WIDTH = 8960
+NATIVE_SCENE_MAX_HEIGHT = 5040
 
 
 @dataclass
@@ -156,6 +160,14 @@ add("scene_resolution", "3D scene resolution", "Display", "choice", "720",
     "MSAA (Scene anti-aliasing Off removes it). Not with AMD FSR 3, NVIDIA DLSS, a separate "
     "anti-aliasing method or Ultrawide gameplay, which keep 720p.", "Picture",
     choices=[("720", "720p (game)"), ("540", "540p")], restart=True)
+add("fh1_native_scene_width", "Custom 3D scene width", "Display", "int", 0,
+    "Scene pixels, independent of the output and HUD. Set both dimensions, or both to 0 for the "
+    "default. Experimental. With scene MSAA enabled, tiled world draws may use a larger backing and cost more. Select Scene anti-aliasing Off to avoid tiled MSAA.",
+    "Picture", lo=0, hi=NATIVE_SCENE_MAX_WIDTH, restart=True)
+add("fh1_native_scene_height", "Custom 3D scene height", "Display", "int", 0,
+    "Scene pixels, independent of the output and HUD. Set both dimensions, or both to 0 for the "
+    "default. Experimental. With scene MSAA enabled, tiled world draws may use a larger backing and cost more. Select Scene anti-aliasing Off to avoid tiled MSAA.",
+    "Picture", lo=0, hi=NATIVE_SCENE_MAX_HEIGHT, restart=True)
 add("anisotropic_override", "Anisotropic filtering", "Display", "choice", 3,
     "Texture sharpness at oblique angles.", "Picture",
     choices=[(-1, "Game default"), (0, "Off"), (1, "1x"), (2, "2x"), (3, "4x"), (4, "8x"),
@@ -273,7 +285,8 @@ add("livery_bake_scale", "Paint job detail", "Display", "choice", 1,
     "where small decals and text blur. 2x draws it at 2048x2048. It costs about 50 MB more of the "
     "game's memory and some graphics memory for each car with a paint job (in single player only "
     "yours); cars without one cost nothing. Photos keep the game's size (photo mode draws the paint "
-    "job uncompressed). See docs/graphics-detail.md.",
+    "job uncompressed). Without Title Update 4, 2x can crash the game after the Race Central "
+    "wristband cutscene. See docs/graphics-detail.md.",
     "World detail",
     choices=[(1, "Console"), (2, "2x")], restart=True)
 add("world_shadow_filter", "Shadow softness", "Display", "choice", "console",
@@ -366,9 +379,15 @@ add("mnk_passthrough", "Raw keyboard to the game", "Controls", "bool", False,
 add("vibration", "Controller vibration", "Controls", "bool", True, "", "Controller")
 add("guide_button", "Guide button pass-through", "Controls", "bool", False, "", "Controller")
 add("left_stick_deadzone_percentage", "Left stick deadzone", "Controls", "float", 0.0,
-    "Fraction of the stick's range, 0 to 1.", "Controller", lo=0, hi=1, step=0.01)
+    "The stick reads as centred within this fraction of its full range (edge to edge), in every "
+    "direction: 0.1 is about the first 20 percent of its travel from the centre. Gamepads only: "
+    "a racing wheel is not affected.",
+    "Controller", lo=0, hi=1, step=0.01)
 add("right_stick_deadzone_percentage", "Right stick deadzone", "Controls", "float", 0.0,
-    "Fraction of the stick's range, 0 to 1.", "Controller", lo=0, hi=1, step=0.01)
+    "The stick reads as centred within this fraction of its full range (edge to edge), in every "
+    "direction: 0.1 is about the first 20 percent of its travel from the centre. Gamepads only: "
+    "a racing wheel is not affected.",
+    "Controller", lo=0, hi=1, step=0.01)
 add("input_backend", "Input backend", "Controls", "choice", "sdl",
     "SDL works with any pad; XInput is Windows only.", "Controller",
     choices=[("sdl", "SDL"), ("xinput", "XInput")])
@@ -568,16 +587,18 @@ add("ai_rubber_banding", "Rubber banding", "Gameplay", "choice", "game",
 
 add("forza_car_tuning", "Native car tuning", "Gameplay", "bool", False,
     "Add Car Tuning to the stock pause menu for your owned car in Colorado free roam. "
-    "Requires Online > Online > Sign in to Xbox LIVE: off, including when playing solo while signed in to Forza Live. "
-    "Supports named setups "
-    "and tune file export/import. Requires FH1 Title Update 4 resources prepared "
-    "by the launcher during a build. Applies on the next game launch.", "Car tuning", restart=True)
+    "Offline only: go to Online > Servers, select Offline and click Use this server. "
+    "Turning off Sign in to Xbox LIVE is not enough. "
+    "The base-disc build offers tire pressure. A Title Update 4 build prepared by the launcher "
+    "offers the full form, named setups and tune file export/import. Applies on the next game launch.",
+    "Car tuning", restart=True)
 
 add("custom_race", "Custom Race", "Gameplay", "bool", False,
     "Replay a festival or street race you have already won with your own settings: press "
     "Select on the event's title card to choose the car class, laps (circuits), opponents "
-    "(1-7) and time of day. Rewards are paid as usual. Offline only: requires "
-    "Online > Online > Sign in to Xbox LIVE: off. Title Update 4 only. Applies on the next game launch.",
+    "(1-7) and time of day. Rewards are paid as usual. Offline only: go to "
+    "Online > Servers, select Offline and click Use this server. Turning off Sign in to Xbox LIVE "
+    "is not enough. Title Update 4 only. Applies on the next game launch.",
     "Custom Race", restart=True)
 
 add("fast_travel_anywhere", "Fast Travel Anywhere", "Gameplay", "bool", True,
@@ -693,9 +714,9 @@ add("license_mask", "DLC license mask", "Profile", "int", 0,
 
 # --- Advanced --------------------------------------------------------------------------
 add("forza_native_pause", "Native pause menu (experimental)", "Advanced", "bool", False,
-    "Use Home, Cars, Social and Settings pages. Requires FH1 Title Update 4 and menu resources "
-    "prepared by the launcher during a build. The original pause menu remains available "
-    "if these resources are missing. Applies on the next game launch.", "Menu", restart=True)
+    "Adds Friends, Chat and Social to the pause menu. The base game reorders the original list. "
+    "Title Update 4 uses tabs with Festival Playlist and installed expansions. If menu resources "
+    "are unavailable, the original pause menu is used. Applies on the next game launch.", "Menu", restart=True)
 add("log_level", "Log level", "Advanced", "choice", "info",
     "Keep info unless a bug report asks for more: trace and debug write millions of lines and "
     "lower the frame rate a lot (#174).", "Log",
@@ -704,6 +725,12 @@ add("log_noisy", "Noisy logging", "Advanced", "bool", False,
     "High-frequency log messages.", "Log")
 add("log_flush_interval", "Log flush interval (s)", "Advanced", "int", 0,
     "0 flushes at exit only.", "Log", lo=0, hi=60, restart=True)
+# ReIGlue 1100 (#913): the marker before a draw's own work; off in the SDK too (its GPU time).
+add("gpu_device_lost_setup_breadcrumbs", "Detailed GPU reset report", "Advanced", "bool", False,
+    "For a game that stops with a GPU reset (\"device lost\" in forza.log): on, the log of the "
+    "next reset also says whether the graphics card stopped in a draw or in the work before it. "
+    "AMD graphics cards with Vulkan only. Costs a little GPU time, so leave it off unless a bug "
+    "report asks for it. Applies on the next game launch.", "Log", restart=True)
 add("vulkan_device", "Vulkan device", "Advanced", "int", -1,
     "-1 picks the best GPU. Use another index on multi-GPU systems.", "GPU", lo=-1, hi=16,
     restart=True)
@@ -762,9 +789,10 @@ add("coop_results", "Co-op campaign results", "Online", "bool", True,
     "ones you earned to the save you played with. The request carries your player ID and a signature "
     "made with your signing key (not the key itself). "
     "Nothing is asked offline or of a server on this PC.", "Co-op campaign")
-# Launcher only: see challenges.py, forza-live #1.
+# The launcher passes this preference to the native Festival Playlist.
 add("challenges", "Daily and weekly challenges", "Online", "bool", True,
-    "Show the main server's daily and weekly challenges and your progress on the Play page. The "
+    "Show daily and weekly challenges in the in-game Festival Playlist on your connected server. "
+    "With This PC, a newly started local server also runs challenges. The Play page shows the main server. The "
     "launcher asks the main server for them when the Play page is open (at most every 5 minutes) "
     "and after a game session, only with Server set to Public server. The request carries your "
     "player ID and a signature made with your signing key (not the key itself).", "Challenges"),

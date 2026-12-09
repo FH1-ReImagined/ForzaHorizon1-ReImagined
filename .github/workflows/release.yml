@@ -79,7 +79,7 @@ jobs:
         name: Forza Live server tests (the server/ submodule's pinned commit)
         working-directory: server
         run: python -m unittest discover -s tests -t .
-      - name: forza.exe DPI manifest (#418)
+      - name: forza.exe manifest, DPI awareness (#418) and UTF-8 code page (#1040)
         run: python tools/test_dpi_manifest.py -v
       - name: Livery codec tests
         run: python -m unittest discover -s tools -p 'test_livery_codec.py' -v
@@ -87,6 +87,8 @@ jobs:
         run: python -m unittest discover -s tools -p 'test_trigger_harness.py' -v
       - name: FM4 car converter tests (synthetic models, no game files, #648)
         run: python -m unittest discover -s tools -p 'test_fm4_cars.py' -v
+      - name: The one car id table, its check and its append-only pin (#924)
+        run: python -m unittest discover -s tools -p 'test_car_ids.py' -v
       - name: FM4 circuits' road network and race route (synthetic AI lines, no game files, #648)
         run: python -m unittest discover -s tools -p 'test_fm4_routes.py' -v
       - name: FM4 circuits' lap timing data (#648)
@@ -95,6 +97,8 @@ jobs:
         run: python -m unittest discover -s tools -p 'test_fm4_stream_lead.py' -v
       - name: FM4 circuit command-buffer fixups (#648)
         run: python -m unittest discover -s tools -p 'test_fm4_pvs.py' -v
+      - name: FM4 circuits' CAFF textures as .bix pairs (made-up textures, no game files)
+        run: python -m unittest discover -s tools -p 'test_fm4_caff.py' -v
       - name: FM4 circuits' collision (made-up cells and surface lists, no game files, #876)
         run: python -m unittest discover -s tools -p 'test_fm4_col.py' -v
       - name: Resource hook audit tests (synthetic images)
@@ -129,6 +133,9 @@ jobs:
         run: |
           python -m pip install Pillow
           python -m unittest discover -s tools -p 'test_render*.py' -v
+      - if: runner.os == 'Linux'
+        name: Release checks' games never read the build folder's forza.toml (#846, no game)
+        run: python -m unittest discover -s tools -p 'test_prerelease_game.py' -v
       - if: runner.os == 'Linux'
         name: FFCB slot wait regression (synthetic events, base and TU4)
         run: python tools/test_ffcb_wake.py --compiler g++ --output "$RUNNER_TEMP/ffcb-wake"
@@ -209,6 +216,11 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/car_part_fallback_test.cpp -o "$RUNNER_TEMP/car-part-fallback-test"
           "$RUNNER_TEMP/car-part-fallback-test"
       - if: runner.os == 'Linux'
+        name: Garage cars whose paint job file can't be loaded get their factory paint
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/car_livery_fallback_test.cpp -o "$RUNNER_TEMP/car-livery-fallback-test"
+          "$RUNNER_TEMP/car-livery-fallback-test"
+      - if: runner.os == 'Linux'
         name: Title service request header and its nonblocking stream
         run: |
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src tools/test_lsp_request_header.cpp -o "$RUNNER_TEMP/lsp-request-header-test"
@@ -285,6 +297,11 @@ jobs:
           cmake --build "$RUNNER_TEMP/fm4-stream-textures" --config Release --parallel 2
           ctest --test-dir "$RUNNER_TEMP/fm4-stream-textures" -C Release --output-on-failure
       - if: runner.os == 'Linux'
+        name: The heap a request ends in, for the fixedGPU heap's overflow (#857)
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/fixed_gpu_heap_test.cpp -o "$RUNNER_TEMP/fixed-gpu-heap-test"
+          "$RUNNER_TEMP/fixed-gpu-heap-test"
+      - if: runner.os == 'Linux'
         name: Native renderer shadow mode records
         run: |
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/native_shadow_record_test.cpp -o "$RUNNER_TEMP/native-shadow-record-test"
@@ -297,6 +314,21 @@ jobs:
           # Once more unoptimized and under the sanitizers: -O2 drops a read whose value goes unused, and with it a read past a list's end
           g++ -std=c++20 -O0 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -D_GLIBCXX_SANITIZE_VECTOR -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/native_list_test.cpp -o "$RUNNER_TEMP/native-list-test-checked"
           "$RUNNER_TEMP/native-list-test-checked"
+      - if: runner.os == 'Linux'
+        name: Native renderer model list registry
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/native_list_registry_test.cpp -o "$RUNNER_TEMP/native-list-registry-test"
+          "$RUNNER_TEMP/native-list-registry-test"
+          g++ -std=c++20 -O0 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -D_GLIBCXX_SANITIZE_VECTOR -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/native_list_registry_test.cpp -o "$RUNNER_TEMP/native-list-registry-test-checked"
+          "$RUNNER_TEMP/native-list-registry-test-checked"
+      - if: runner.os == 'Linux'
+        name: Native renderer pass ledger (the marks, the labels, the report and its checks)
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/pass_ledger_test.cpp -o "$RUNNER_TEMP/pass-ledger-test"
+          "$RUNNER_TEMP/pass-ledger-test"
+          g++ -std=c++20 -O0 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/pass_ledger_test.cpp -o "$RUNNER_TEMP/pass-ledger-test-checked"
+          "$RUNNER_TEMP/pass-ledger-test-checked"
+          python3 -m unittest discover -s tools -p 'test_pass_cost_report.py' -v
       - if: runner.os == 'Linux'
         name: CPU drivers without rubber banding
         run: |
@@ -508,6 +540,13 @@ jobs:
             -DFORZA_PATCHED_SDK_SOURCE="$HOME/rexglue-sdk-src-forza/sdk"
           "$HOME/cmake/bin/cmake" --build "$RUNNER_TEMP/overlay-sdk" --parallel 2
           "$HOME/cmake/bin/ctest" --test-dir "$RUNNER_TEMP/overlay-sdk" --output-on-failure
+      - name: SDK-backed social, playlist and reconnect tests
+        run: |
+          "$HOME/cmake/bin/cmake" -S forza-recomp/tests/live-connection -B "$RUNNER_TEMP/live-connection" \
+            -DFORZA_REQUIRE_LIVE_SDK=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$HOME/llvm/bin/clang++" \
+            -DCMAKE_PREFIX_PATH="$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64"
+          "$HOME/cmake/bin/cmake" --build "$RUNNER_TEMP/live-connection" --parallel 2
+          "$HOME/cmake/bin/ctest" --test-dir "$RUNNER_TEMP/live-connection" --output-on-failure
       - name: Minimap camera native adapter regressions
         run: |
           "$HOME/cmake/bin/cmake" -S forza-recomp/tests/minimap-camera -B "$RUNNER_TEMP/minimap-camera-tests" \
@@ -568,8 +607,7 @@ jobs:
         with:
           path: rexglue-overlay-windows-amd64.tar.gz
           key: sdk-overlay-windows-${{ hashFiles('tools/tests/auto-pause/**','forza-recomp/tests/auto_pause*','forza-recomp/src/platform/auto_pause*','forza-recomp/src/hooks/telemetry.cpp','forza-recomp/src/platform/camera_fov.h','forza-recomp/src/platform/driving_gate.h','forza-recomp/src/platform/guest_*.h','forza-recomp/src/platform/sdk_import.*','forza-recomp/src/platform/xr.h','forza-recomp/src/tu4_addresses.h','tools/test_presenter_reconnect.cpp', 'tools/build_rexglue_sdk.sh', 'tools/test_driver_pipeline_cache.cpp', 'tools/test_pipeline_store.cpp', 'tools/test_fh1_screen_raster.cpp', 'tools/test_pipeline_prebuild.cpp', 'tools/test_vfs_host_errors.cpp', 'tools/tests/sdk-filesystem/**', 'tools/cmake/windows-native-clang-cl.cmake', 'launcher/forza_launcher/pins.py') }}
-      - if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - if: steps.cache.outputs.cache-hit != 'true'
@@ -639,6 +677,12 @@ jobs:
           mkdir -p "$PREFIX/share/licenses/openxr-loader"
           cp "$RUNNER_TEMP/openxr/share/doc/openxr/LICENSE" "$PREFIX/share/licenses/openxr-loader/LICENSE.txt"
           tar -C "$PREFIX" -czf rexglue-overlay-windows-amd64.tar.gz .
+      # #1040: rexglue.exe (the overlay's, built or cached) carries one manifest with the UTF-8 code
+      # page, and codegen reads its includes in folders with non-ASCII letters; a copy without the
+      # setting must fail as #1040 did (tools/tests/utf8-paths/rexglue_codegen.py).
+      - name: rexglue.exe in folders with non-ASCII letters (#1040)
+        shell: bash
+        run: python tools/tests/utf8-paths/rexglue_codegen.py rexglue-overlay-windows-amd64.tar.gz "$RUNNER_TEMP/utf8-codegen"
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
@@ -905,6 +949,9 @@ jobs:
   # The Linux Flatpak: the launcher run by the freedesktop SDK 26.08 (which also builds the game on
   # the player's machine, with the SDK's LLVM extension), the project sources and the patched SDK
   # pieces of sdk-linux. Also holds no game code. Built with flatpak-builder in the flathub image.
+  # Every source the manifest downloads has a copy in the pre-release ci-flatpak-sources
+  # (flatpak-sources-mirror.yml), its mirror-urls entry: flatpak-builder takes it when the source's
+  # own host fails, with the same sha256 check.
   flatpak:
     needs: sdk-linux
     runs-on: ubuntu-24.04
@@ -931,8 +978,11 @@ jobs:
       - name: Stage the files the Flatpak installs
         run: |
           v="${GITHUB_REF_NAME#v}"; [ "$GITHUB_REF_TYPE" = tag ] || v="0.0.0-dev.$(echo "$GITHUB_SHA" | cut -c1-7)"
-          # the SDK's license (BSD-3-Clause), reproduced with its patched pieces; the pinned commit of pins.SDK_TAG
-          curl -fsSL -o rexglue-sdk-LICENSE https://raw.githubusercontent.com/rexglue/rexglue-sdk/bd833a2ab69d305f99ddf57418fc38ffec8af93d/LICENSE
+          # the SDK's license (BSD-3-Clause), reproduced with its patched pieces; the pinned commit of pins.SDK_TAG,
+          # else the project's copy next to the SDK archive (release sdk-base-0.10.0.24, #981); either must be that text
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o rexglue-sdk-LICENSE https://raw.githubusercontent.com/rexglue/rexglue-sdk/bd833a2ab69d305f99ddf57418fc38ffec8af93d/LICENSE ||
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o rexglue-sdk-LICENSE https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/releases/download/sdk-base-0.10.0.24/LICENSE-rexglue-sdk.txt
+          echo "8e065be1da2ff9a16b1f063d4636d8b67e6a654bb90583ea4332e66ac421bb18  rexglue-sdk-LICENSE" | sha256sum -c -
           python3 flatpak/stage.py --overlay overlay/rexglue-overlay-linux-amd64.tar.gz \
             --sdk-license rexglue-sdk-LICENSE --version "$v"
       - uses: flatpak/flatpak-github-actions/flatpak-builder@aa777012a985fe1b1fd3e66ea2173609cf0c9a70 # v6.8

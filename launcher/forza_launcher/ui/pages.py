@@ -8,14 +8,15 @@ from PySide6.QtCore import QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
-                               QTabBar, QStackedWidget, QVBoxLayout, QWidget)
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import (GITHUB_URL, PRIVACY_URL, PUBLIC_SERVER, __version__, browser, build_env, builder, datafolder, errors,
-               game, installer, paths, pins, shader_prebuild, vr)
+               fan_dlc, game, installer, paths, pins, shader_prebuild, vcruntime, vr)
 from ..config import Config
 from . import theme, workers
 from .challenges_card import ChallengesCard
-from .widgets import Disclosure, Hero, SpinBox, StatusRow, card, label
+from .fan_dlc_notice import FanDlcNotice
+from .widgets import Disclosure, Hero, SpinBox, StatusRow, card, label, page_tabs
 
 
 def scroll_page(title, lead):
@@ -40,6 +41,12 @@ def scroll_page(title, lead):
 def open_folder(path: Path):
     path.mkdir(parents=True, exist_ok=True)
     browser.open_url(QUrl.fromLocalFile(str(path)))
+
+
+def build_button_text(state):
+    """The text of the Build button for a build_status() state (the one place it is spelled; the
+    sentence under a build error names the button with it)."""
+    return {"stale": "Rebuild", "partial": "Resume build", "built": "Rebuild"}.get(state, "Build")
 
 
 def human_time(seconds):
@@ -95,6 +102,7 @@ class IntelDriverNotice(QFrame):
 # ================================================================== Play ==================
 
 class PlayPage(QWidget):
+    preset_requested = Signal()
     goto_setup = Signal()
     play_requested = Signal()
     play_vr_requested = Signal()
@@ -120,6 +128,10 @@ class PlayPage(QWidget):
         from .offline_notice import OfflineNotice
         self.offline_notice = OfflineNotice(cfg)   # Offline because Online features is off
         lay.addWidget(self.offline_notice)
+        # The fan-made unicorn cars pack (offer 1975) is installed: Single Player never loads (#771).
+        self.fan_dlc = FanDlcNotice(cfg, window)
+        self.fan_dlc.moved.connect(self.show_message)
+        lay.addWidget(self.fan_dlc)
         self.warn = label("", "warn")
         self.warn.hide()
         lay.addWidget(self.warn)
@@ -158,6 +170,9 @@ class PlayPage(QWidget):
         self.play.setCursor(Qt.PointingHandCursor)
         self.play.clicked.connect(self._clicked)
         row.addWidget(self.play)
+        self.preset = QPushButton("Play preset")
+        self.preset.clicked.connect(self.preset_requested.emit)
+        row.addWidget(self.preset, 0, Qt.AlignVCenter)
         self.play_vr = QPushButton("Play in VR")
         self.play_vr.setCursor(Qt.PointingHandCursor)
         self.play_vr.setToolTip("Experimental: starts the game in your VR headset.")
@@ -286,8 +301,11 @@ class PlayPage(QWidget):
         else:
             self.r_build.set(False if state != "partial" else None, detail + " Open Setup and press Build.")
         n = game.installed_dlc(cfg)
-        self.r_dlc.set(True if n else None, f"{n} DLC package(s) installed" if n else
-                       "None installed (optional): add them in Setup.")
+        self.fan_dlc.refresh()
+        self.r_dlc.set(None if self.fan_dlc.packages or not n else True,
+                       f"{n} DLC package(s) installed" +
+                       (" · a fan-made pack that stops Single Player loading" if self.fan_dlc.packages else "")
+                       if n else "None installed (optional): add them in Setup.")
         mode = cfg.online["mode"]
         self.r_online.set(True, {
             "public": "Public server",
@@ -450,6 +468,14 @@ def path_row(placeholder, on_file=None, on_dir=None, file_title="Choose a file")
     return row, edit, btns
 
 
+def portable_folder_text(cfg) -> str:
+    """Setup's and Settings' line for a data folder of its own (paths.portable_root): where it is, what set
+    it, and how to use another one (the folder picker is not offered then)."""
+    how = datafolder.portable_reason()
+    return (f"This copy keeps everything in its own data folder ({how}): settings, game files, downloads, build "
+            f"and saves. Allow at least 15 GB of free space. To use another folder, {datafolder.own_folder_fix()}.")
+
+
 class SetupPage(QWidget):
     changed = Signal()   # something finished: pages should refresh
 
@@ -470,10 +496,7 @@ class SetupPage(QWidget):
                               "No game code or data is included with the launcher.", "pageLead"))
         self.intel_driver = IntelDriverNotice(cfg, window)
         outer.addWidget(self.intel_driver)
-        self.tabs = QTabBar()
-        self.tabs.setExpanding(False)
-        self.tabs.setDrawBase(False)
-        self.tabs.setAccessibleName("Setup stages")
+        self.tabs = page_tabs("Setup stages")
         self.stack = QStackedWidget()
         sections = []
         for title in ("Game files", "Updates && DLC", "Build"):
@@ -483,7 +506,7 @@ class SetupPage(QWidget):
             self.stack.addWidget(scroll)
             sections.append(content)
         self.tabs.currentChanged.connect(self.stack.setCurrentIndex)
-        outer.addWidget(self.tabs)
+        outer.addWidget(self.tabs, 0, Qt.AlignLeft)
         outer.addWidget(self.stack, 1)
         lay = sections[0]
 
@@ -493,7 +516,9 @@ class SetupPage(QWidget):
         t0.setObjectName("cardTitle")
         l0.addWidget(t0)
         folder_help = "Your game files, downloads, build and saves live here. Allow at least 15 GB of free space."
-        if sys.platform == "win32":
+        if cfg.portable():
+            folder_help = portable_folder_text(cfg)
+        elif sys.platform == "win32":
             folder_help += " Choose a folder outside Documents, Desktop and OneDrive to avoid sync and permission problems."
         l0.addWidget(label(folder_help, "help"))
         frow = QHBoxLayout()
@@ -503,6 +528,8 @@ class SetupPage(QWidget):
         frow.addWidget(self.folder, 1)
         self.change_btn = QPushButton("Change folder")
         self.change_btn.clicked.connect(lambda: self.change_folder())
+        if cfg.portable():   # a data folder of its own is set where this copy starts (never show() a parentless button)
+            self.change_btn.hide()
         frow.addWidget(self.change_btn)
         ob = QPushButton("Open")
         ob.clicked.connect(lambda: open_folder(self.cfg.data_home()))
@@ -563,6 +590,10 @@ class SetupPage(QWidget):
                            "The folder with your DLC: packages (4D5309C9/00000002), .zip archives of them, or a Xenia content folder (or its "
                            "00000002 folder). They are installed for the game to find; you can add more later. "
                            "Without DLC the extra cars and events are missing.")
+        if cfg.portable():
+            self.c2.lay.addWidget(label("Keep your own game copy and DLC files: the copies kept in this copy's data "
+                                        f"folder ({cfg.data_home()}) are deleted with it, for example when the game "
+                                        "is removed from the program that installed it.", "help"))
         row, self.dlc, _ = path_row("Folder of DLC", None, self._pick_dlc)
         self.dlc.setText(cfg["dlc_dir"])
         self.dlc.editingFinished.connect(self._dlc_changed)
@@ -575,6 +606,19 @@ class SetupPage(QWidget):
         self.dlcwarning.setStyleSheet(f"color: {theme.ORANGE};")
         self.dlcwarning.hide()
         self.c2.lay.addWidget(self.dlcwarning)
+        # What is already installed (not only the folder above): the fan-made unicorn cars pack with
+        # its button, and other packages that are not the game's (#771).
+        self.fan_dlc = FanDlcNotice(cfg, window)
+        self.c2.lay.addWidget(self.fan_dlc)
+        self.dlcinstalled = label("")
+        self.dlcinstalled.setTextFormat(Qt.PlainText)
+        self.dlcinstalled.setStyleSheet(f"color: {theme.ORANGE};")
+        self.dlcinstalled.hide()
+        self.c2.lay.addWidget(self.dlcinstalled)
+        self.dlcnote = label("", "muted")
+        self.dlcnote.setTextFormat(Qt.PlainText)
+        self.dlcnote.hide()
+        self.c2.lay.addWidget(self.dlcnote)
         self.go2 = QPushButton("Install DLC")
         self.go2.clicked.connect(self._install_dlc)
         brow = QHBoxLayout()
@@ -585,6 +629,7 @@ class SetupPage(QWidget):
         self.bar2.hide()
         self.c2.lay.addWidget(self.bar2)
         self.msg2 = label("", "muted")
+        self.fan_dlc.moved.connect(self.msg2.setText)
         self.c2.lay.addWidget(self.msg2)
         lay.addWidget(self.c2.frame)
         lay.addStretch(1)
@@ -654,6 +699,12 @@ class SetupPage(QWidget):
         self.c3.lay.addWidget(self.bar3)
         self.status3 = label("", "muted")
         self.c3.lay.addWidget(self.status3)
+        # Shown under a "runtime is missing" failure: the address in the red line cannot be clicked.
+        self.runtime_link = QPushButton("Open the Microsoft Visual C++ runtime download")
+        self.runtime_link.setObjectName("link")
+        self.runtime_link.clicked.connect(lambda: browser.open_url(QUrl(vcruntime.REDIST_URL)))
+        self.runtime_link.hide()
+        self.c3.lay.addWidget(self.runtime_link, 0, Qt.AlignLeft)
         self.logview = QPlainTextEdit()
         self.logview.setReadOnly(True)
         self.logview.setMaximumBlockCount(3000)
@@ -705,7 +756,7 @@ class SetupPage(QWidget):
         cfg = self.cfg
         home = cfg.data_home()
         self.folder.setText(str(home))
-        self.change_btn.setEnabled(not self.busy())
+        self.change_btn.setEnabled(not self.busy() and not cfg.portable())
         notes = []
         if cfg.advanced.get("blocked_root") == str(home):
             notes.append((True, "The last build could not use this folder (access denied). "
@@ -766,14 +817,25 @@ class SetupPage(QWidget):
                 self.dlclist.setText("Reading the DLC folder...")
                 self._probe("dlc:" + d, lambda: self._read_dlc(d))
             else:
-                self.dlclist.setText(self._dlc_text(*got))
-                warning = installer.dlc_warning(got[0])
+                self.dlclist.setText(self._dlc_text(got[0], got[1]))
+                warning = installer.dlc_warning(got[0], got[2])
         else:
             self.dlclist.setText("")
         self.dlcwarning.setText(warning)
         self.dlcwarning.setVisible(bool(warning))
         n = game.installed_dlc(cfg)
-        self.c2.set_badge(f"{n} installed" if n else "Optional", True if n else None)
+        odd = fan_dlc.unrecognized(cfg.data_home())
+        self.fan_dlc.refresh([p for p in odd if p.fan])
+        home = cfg.data_home()
+        wrong = fan_dlc.header_mismatches(home)
+        other = "\n\n".join(t for t in (fan_dlc.unknown_text([p for p in odd if not p.fan]),
+                                        fan_dlc.mismatch_text(wrong, home)) if t)
+        self.dlcinstalled.setText(other)
+        self.dlcinstalled.setVisible(bool(other))
+        note = fan_dlc.short_text(fan_dlc.short_names(home))
+        self.dlcnote.setText(note)
+        self.dlcnote.setVisible(bool(note))
+        self.c2.set_badge(f"{n} installed" if n else "Optional", True if n and not odd and not wrong else None)
         state, detail = builder.build_status(cfg.data_home(), cfg["tu_package"])
         label_for = {"built": ("Built", True), "stale": ("Rebuild needed", None), "partial": ("Unfinished", None),
                      "none": ("Not built", None), "nosource": ("Missing sources", False)}[state]
@@ -782,7 +844,8 @@ class SetupPage(QWidget):
             label_for = ("In use", True)
             detail = game.outside_build_text(outside) + (f" {detail}" if state == "partial" else "")
         self.c3.set_badge(*label_for)
-        self.go3.setText({"stale": "Rebuild", "partial": "Resume build", "built": "Rebuild"}.get(state, "Build"))
+        self.go3.setText(build_button_text(state))
+        self.runtime_link.setVisible(vcruntime.REDIST_URL in (self.fail.get("status3") or ""))
         self.status3.setText(self.fail.get("status3") or detail)
         st = builder.read_state(cfg.data_home())
         if state == "built" and outside is None and st.get("seconds") and not self.fail.get("status3"):
@@ -914,7 +977,7 @@ class SetupPage(QWidget):
     def change_folder(self, preset=None):
         """Choose the folder the game is built in (Discussion #31). Checks it (writable, space, OneDrive),
         offers to copy the saves and files of the current folder, then switches. Nothing is deleted."""
-        if self.busy():
+        if self.busy() or self.cfg.portable():
             return
         cfg = self.cfg
         cur = cfg.data_home()
@@ -949,14 +1012,23 @@ class SetupPage(QWidget):
             box2 = QMessageBox(self)
             box2.setWindowTitle("Game files")
             box2.setText(f"The extracted game files ({game_bytes / 2**30:.1f} GB) are in {game_dir}.")
-            box2.setInformativeText("Copy them to the new folder too, or leave them there and use them from there?")
+            odd = datafolder.unbuildable_chars(game_dir)     # (#1040) left there, a build could refuse them
+            box2.setInformativeText("Copy them to the new folder too, or leave them there and use them from there?"
+                                    + (f" Their folder's path has characters that the build tools cannot read on "
+                                       f"this PC ({odd}): copy them." if odd else ""))
             cg = box2.addButton("Copy them", QMessageBox.AcceptRole)
             box2.addButton("Leave them there", QMessageBox.RejectRole)
+            if odd:
+                box2.setDefaultButton(cg)
             cancel2 = box2.addButton(QMessageBox.Cancel)
             box2.exec()
             if box2.clickedButton() in (cancel2, None):
                 return
             copy_game = box2.clickedButton() is cg
+        overlap = datafolder.overlap_message(cur, new) if copy_user or copy_game else ""
+        if overlap:      # the copy only reads the old folder: never into it, or into a folder that holds it
+            QMessageBox.warning(self, "This folder will not do", overlap + "\n\nChoose another folder.")
+            return
         extra = (user_bytes if copy_user else 0) + (game_bytes if copy_game else 0)
         checks = datafolder.check_folder(new, game_files_ready=cfg.game_files_ready(), extra_gb=extra / 2**30)
         errors = [t for lvl, t in checks if lvl == "error"]
@@ -997,6 +1069,8 @@ class SetupPage(QWidget):
         """Once, at start (Windows): the v0.1.x folder Documents\\forza is still in use and looks risky
         (OneDrive, not writable, or the last build was denied access): offer the new default."""
         cfg = self.cfg
+        if cfg.portable():   # a data folder of its own: not Documents\forza, and not moved from here
+            return
         cur = cfg.data_home()
         if self.busy() or cfg.advanced.get("data_root") or cfg.advanced.get("data_root_asked") \
                 or not datafolder.is_legacy_default(cur):
@@ -1010,12 +1084,16 @@ class SetupPage(QWidget):
         if not why:
             return
         new = datafolder.local_data_home()
+        target = f"The new default is {new}."
+        if datafolder.unbuildable_chars(new):     # (#1040) never offer a folder the build would refuse
+            new = Path(datafolder._other_than(new))
+            target = f"A safer folder is {new}."
         box = QMessageBox(self)
         box.setWindowTitle("Move the game's folder?")
         box.setText(f"The game's data folder is {cur}, and that is a risky place: {why}.")
         box.setInformativeText(
             f"OneDrive, antivirus software or Windows Controlled folder access can block a build there (\"access "
-            f"denied\"). The new default is {new}. Your saves and files can be copied; nothing in the old folder "
+            f"denied\"). {target} Your saves and files can be copied; nothing in the old folder "
             "is changed or deleted.")
         move = box.addButton("Choose what to move", QMessageBox.AcceptRole)
         keep = box.addButton("Keep this folder", QMessageBox.RejectRole)
@@ -1049,9 +1127,18 @@ class SetupPage(QWidget):
     def _use_game_files(self):
         p = Path(self.pkg.text().strip()).expanduser()
         self.cfg["game_package"] = str(p)
+        home = self.cfg.data_home()
+        odd = datafolder.unbuildable_chars(home)       # (#1040) the data folder first, in play_blocker's order:
+        if odd:                                         # nothing is extracted into it, and no game files are
+            self._show_fail("msg1", self.msg1, datafolder.unbuildable_message(home, odd))   # kept for it
+            return
         if p.is_file() and p.suffix.lower() == ".xex" or (p.is_dir() and (p / "default.xex").is_file()
                                                          and not p.name.endswith(".data")):
             folder = p.parent if p.is_file() else p
+            odd = datafolder.unbuildable_chars(folder)      # (#1040) the build and the game could not use it
+            if odd:
+                self._show_fail("msg1", self.msg1, datafolder.game_files_unbuildable_message(folder, odd))
+                return
 
             def use(ok, msg, folder=folder):   # runs before _finished, which refreshes
                 if ok:
@@ -1193,6 +1280,7 @@ class SetupPage(QWidget):
         self.tabs.setCurrentIndex(2 if bar in (self.bar3, self.bar4) else 1 if bar is self.bar2 else 0)
         self.task = task
         self.fail.clear()
+        self.runtime_link.hide()   # it belongs to the failure just cleared; refresh() does not run during a task
         self._bar, self._cancel_btn, self._msg = bar, cancel_btn, msg
         bar.show()
         bar.setValue(0)
@@ -1234,14 +1322,20 @@ class SetupPage(QWidget):
         failed = not ok and message != "Cancelled."
         warn = ok and bool(getattr(self.task, "warning", False))
         blocked = bool(getattr(self.task, "blocked", False))
-        if blocked:
+        unbuildable = bool(getattr(self.task, "unbuildable", False))   # (read now: self.task is cleared below)
+        busy = bool(getattr(self.task, "busy", False))
+        # a path the build tools cannot read (#1040) is not "access denied": nothing is kept for the card or the
+        # move offer, but the "Choose another folder now?" question below is asked all the same
+        if blocked and not unbuildable:
             self.cfg.advanced["blocked_root"] = str(self.cfg.data_home())
             self.cfg.save()
         elif ok and self._bar is self.bar3 and self.cfg.advanced.get("blocked_root"):
             self.cfg.advanced["blocked_root"] = ""
             self.cfg.save()
-        if failed and self._bar is self.bar3 and not blocked:
-            message += "\nAfter addressing the error, use Resume build to retry."
+        if failed and self._bar is self.bar3 and not blocked and not busy:
+            # The button after this failure (refresh() below sets it from the same state).
+            label = build_button_text(builder.build_status(self.cfg.data_home(), self.cfg["tu_package"])[0])
+            message += f"\nAfter addressing the error, use {label} to retry."
         if failed:
             self.tabs.setCurrentIndex(2 if self._bar in (self.bar3, self.bar4) else 1 if self._bar is self.bar2 else 0)
             self._show_fail(key, self._msg, message)
@@ -1260,7 +1354,8 @@ class SetupPage(QWidget):
         self.refresh()
         self.changed.emit()
         if failed and blocked:
-            if QMessageBox.question(self, "The folder is blocked", errors.dialog_text(message + "\n\nChoose another folder now?")) \
+            title = "The folder cannot be used" if unbuildable else "The folder is blocked"   # (#1040)
+            if QMessageBox.question(self, title, errors.dialog_text(message + "\n\nChoose another folder now?")) \
                     == QMessageBox.Yes:
                 self.change_folder()
         elif failed:
