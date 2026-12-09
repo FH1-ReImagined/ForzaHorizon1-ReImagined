@@ -4429,3 +4429,20 @@ the getters cover all scenarios with one hook each.
   this fixed or explained first.
 - Both off: the render tests of this build against baselines recorded from main pass, 6 of 6 scenes.
 
+**Benchmark GPU frame time (first numbers, this GPU only).** The built-in benchmark's measured minute, uncapped
+(`--frame_rate=240`), resolution scale 1, `--fh1_gpu_profile=5` (the median of its 5 s windows), the pass ledger off in
+every arm (it would not start in the shadow arm), warm caches, 3 rounds with the arms rotated, BENCH lock held, other load
+0.2-0.4 cores:
+
+| Arm | GPU ms a frame | fps | 1% low | p99 ms | Executed draws a frame |
+| --- | --- | --- | --- | --- | --- |
+| off | 4.74 (4.28-4.99) | 169.7 | 117.9 | 7.65 | 4,723 |
+| shadow switch | 3.60 (3.51-3.72) | 215.8 | 135.0 | 6.75 | 3,300 |
+| env map 0 | 4.38 (3.99-4.97) | 186.8 | 125.2 | 7.31 | 4,481 |
+| both | 3.48 (3.39-3.55) | 218.0 | 138.0 | 6.74 | 3,194 |
+
+Paired by round, against off: the shadow switch -1.15 ms of GPU time a frame (-0.77, -1.27, -1.40; every run below every
+off run), +46 fps; both -1.27 ms, +48 fps; env map 0 -0.36 ms (-0.09, -0.02, -0.97), within the benchmark's noise (its
+content varies from race to race; the off runs spread over 0.7 ms). The shadow arm's picture is not the same picture
+(above), so its number is an upper bound for "no sun shadows".
+
