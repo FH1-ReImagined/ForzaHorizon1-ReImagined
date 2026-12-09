@@ -303,7 +303,7 @@ class SettingRow(QWidget):
         vendor = cfg.gpu_vendor()
         self.control = make_control(s, cfg.settings.get(s.key, s.default),
                                     lambda v, s=s: changed(s.key, v),
-                                    note=lambda v, s=s: gpu.choice_note(vendor, s.key, v),
+                                    note=lambda v, s=s: cfg.choice_note(vendor, s.key, v),
                                     monitor=cfg.settings.get("monitor", 0))
         tip = f"{s.key}" + (f" (default {s.default!r})" if s.default != "" else "")
         self.control.setToolTip(tip)
@@ -889,7 +889,7 @@ class SettingsPage(QWidget):
         found = (f"Detected: {self.cfg.gpu.get('name') or gpu.label(detected)}. " if detected else "Not detected. ")
         self.gpu_summary.setText(found + "Known problems of a card are marked on the options below; "
                                  "your own choices are never changed behind your back.")
-        lines = ([f"Recommended: {p.summary}"] if p else
+        lines = ([f"Recommended: {self.cfg.preset_summary(vendor)}"] if p else
                  ["No recommendation for this card: the launcher's general defaults apply."])
         for text, issue in (p.notes if p else []):
             lines.append(f"{text}{gpu.issue_text(issue)}")
@@ -903,10 +903,11 @@ class SettingsPage(QWidget):
         p = gpu.preset(vendor)
         apply_ = force_apply
         if not force_apply and p is not None:
-            names = [schema.BY_KEY[k].label for k in gpu.settings_for(vendor)
+            names = [schema.BY_KEY[k].label for k in self.cfg.preset_settings(vendor)
                      if k in schema.BY_KEY and schema.BY_KEY[k].applies()]
             apply_ = QMessageBox.question(
-                self, "Graphics card", f"Use the recommended settings for {p.label} now?\n\n{p.summary}\n\n"
+                self, "Graphics card", f"Use the recommended settings for {p.label} now?\n\n"
+                f"{self.cfg.preset_summary(vendor)}\n\n"
                 f"This changes {', '.join(names)}; every other setting stays as it is.") == QMessageBox.Yes
         self.cfg.set_gpu_vendor(vendor, apply_)
         if self.cfg.settings.get("fh1_upscaler", "off") != "off":

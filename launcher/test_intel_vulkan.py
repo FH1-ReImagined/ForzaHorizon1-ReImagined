@@ -1,6 +1,7 @@
 """Intel integrated graphics on a Vulkan driver below 1.3 (#672): detection, the Direct3D 12 default of a new
 launcher.json on Windows, the warning on Setup and Play and its "Use Direct3D 12". Run:
 python3 -m unittest launcher/test_intel_vulkan.py"""
+import dataclasses
 import json
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -13,13 +14,13 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from forza_launcher import build_env, gpu, vulkan_probe  # noqa: E402
+from forza_launcher import build_env, gpu, specs, vulkan_probe  # noqa: E402
 from forza_launcher.config import Config  # noqa: E402
 
 try:
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QMessageBox
 except ImportError:
-    QApplication = None
+    QApplication = QMessageBox = None
 
 # What the probe reported, or would, on the PCs of #669, #640 and #268
 HD520 = {"name": "Intel(R) HD Graphics 520", "vendor_id": 0x8086, "device_id": 0x1916, "type": 1,
@@ -268,6 +269,113 @@ class ConfigFlow(unittest.TestCase):
             self.assertEqual(c.intel_vulkan_warning(), "")
 
 
+XE_CURRENT = legacy("Intel(R) Iris(R) Xe Graphics", 0x9A49, (101 << 14) | 6732, api="1.3.289")
+
+
+class RecommendedSettings(unittest.TestCase):
+    """The Intel preset ("Use the recommended settings for this card", choosing Intel, Reset settings) on a
+    Windows PC whose Intel Vulkan driver can't run the game recommends Direct3D 12, as a new launcher.json
+    gets (#1065); elsewhere the preset is unchanged."""
+
+    def new(self, tmp, devices, windows=True, vendor=gpu.INTEL):
+        with mock.patch.object(gpu, "IS_WINDOWS", windows):
+            c = ConfigFlow.cfg(self, tmp, vendor=vendor)
+            c.detect_vulkan(devices)
+        return c
+
+    def test_recommended_settings_keep_direct3d_12(self):
+        for device in (UHD620, HD630, HD520):      # the legacy branch (#1065) and a driver below 1.3 (#669)
+            with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+                c = self.new(t, [device])
+                self.assertEqual(c.settings.get("gpu_backend", "vulkan"), "d3d12")
+                c.set_gpu_vendor(gpu.INTEL, True)
+                self.assertEqual(c.settings.get("gpu_backend", "vulkan"), "d3d12", device["name"])
+                self.assertEqual(c.intel_vulkan_warning(), "")
+                self.assertEqual(c.preset_settings(gpu.INTEL)["gpu_backend"], "d3d12")
+
+    def test_recommended_settings_move_a_vulkan_choice_to_direct3d_12(self):
+        # An existing launcher.json still on Vulkan: the recommendation is what "Use Direct3D 12" sets.
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+            c = ConfigFlow.cfg(self, t, {"settings": {"gpu_backend": "vulkan", "frame_rate": 60}})
+            c.detect_vulkan([UHD620])
+            self.assertEqual(c.settings.get("gpu_backend", "vulkan"), "vulkan")
+            changed = c.set_gpu_vendor(gpu.INTEL, True)
+            self.assertIn("gpu_backend", changed)
+            self.assertEqual((c.settings.get("gpu_backend", "vulkan"), c.settings["frame_rate"]), ("d3d12", 30))
+            self.assertEqual(c.intel_vulkan_warning(), "")
+
+    def test_the_summary_says_direct3d_12(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+            c = self.new(t, [UHD620])
+            text = c.preset_summary(gpu.INTEL)
+            self.assertTrue(text.startswith("Direct3D 12"), text)
+            self.assertNotIn("Vulkan,", text)
+            self.assertIn("render scale 1 with AMD FSR 1, the console's 30 fps", text)
+
+    def test_the_direct3d_12_choice_is_not_marked_untested_where_it_is_the_advice(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+            c = self.new(t, [UHD620])
+            self.assertEqual(c.choice_note(gpu.INTEL, "gpu_backend", "d3d12"), "")
+            self.assertEqual(c.choice_note(gpu.INTEL, "gpu_backend", "regpu"), "untested on Intel")
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+            c = self.new(t, [XE_CURRENT])
+            self.assertEqual(c.choice_note(gpu.INTEL, "gpu_backend", "d3d12"), "untested on Intel")
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+            c = self.new(t, [UHD620, GTX1650TI], vendor=gpu.NVIDIA)
+            self.assertEqual(c.choice_note(gpu.NVIDIA, "gpu_backend", "d3d12"), "flickers on NVIDIA, #46")
+
+    def test_choosing_intel_without_the_preset_changes_nothing(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+            c = ConfigFlow.cfg(self, t, {"settings": {"gpu_backend": "vulkan"}})
+            c.detect_vulkan([UHD620])
+            self.assertEqual(c.set_gpu_vendor(gpu.INTEL, False), [])
+            self.assertEqual(c.settings.get("gpu_backend", "vulkan"), "vulkan")
+
+    def test_unchanged_on_a_current_intel_driver_on_linux_and_on_other_cards(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+            c = ConfigFlow.cfg(self, t, {"settings": {"gpu_backend": "d3d12"}})
+            c.detect_vulkan([XE_CURRENT])
+            c.set_gpu_vendor(gpu.INTEL, True)
+            self.assertEqual(c.settings.get("gpu_backend", "vulkan"), "vulkan")
+            self.assertEqual(c.preset_settings(gpu.INTEL), gpu.settings_for(gpu.INTEL))
+            self.assertEqual(c.preset_summary(gpu.INTEL), gpu.preset(gpu.INTEL).summary)
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+            # the #640 laptop on its GeForce: the Intel iGPU is not the game's device
+            c = ConfigFlow.cfg(self, t, {"settings": {"gpu_backend": "d3d12"}}, vendor=gpu.NVIDIA)
+            c.detect_vulkan([UHD620, GTX1650TI])
+            c.set_gpu_vendor(gpu.NVIDIA, True)
+            self.assertEqual(c.settings.get("gpu_backend", "vulkan"), "vulkan")
+            self.assertEqual(c.preset_summary(gpu.NVIDIA), gpu.preset(gpu.NVIDIA).summary)
+        for device in (UHD620, HD520):
+            with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", False):
+                c = self.new(t, [device], windows=False)
+                before = dict(c.settings)
+                self.assertEqual(c.preset_settings(gpu.INTEL), gpu.settings_for(gpu.INTEL))
+                self.assertNotIn("gpu_backend", c.preset_settings(gpu.INTEL))
+                self.assertEqual(c.preset_summary(gpu.INTEL), gpu.preset(gpu.INTEL).summary)
+                c.set_gpu_vendor(gpu.INTEL, True)
+                self.assertEqual(c.settings, before)
+
+    def test_specs_recommendation_and_a_new_card_never_touch_the_graphics_api(self):
+        # "Use recommended" on the specs banner sets only the warnings' fixes; a re-detection of the PC or
+        # of the Vulkan driver keeps the player's Graphics API.
+        weak = specs.Specs(cpu_name="Intel(R) Core(TM) i5-8250U", cpu_threads=8, ram_gb=8,
+                           gpu_name="Intel(R) UHD Graphics 620", integrated=True)
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+            c = ConfigFlow.cfg(self, t, {"settings": {"resolution_scale": 3, "frame_rate": 120}})
+            c.settings["gpu_backend"] = "d3d12"   # the Windows schema keeps it on load; this host's has no such key
+            c.detect_vulkan([UHD620])
+            c.detect_specs(weak)
+            self.assertTrue(c.specs_banner_due())
+            changed = c.use_recommended()
+            self.assertTrue(changed)
+            self.assertNotIn("gpu_backend", changed)
+            self.assertEqual(c.settings.get("gpu_backend", "vulkan"), "d3d12")
+            c.detect_specs(dataclasses.replace(weak, gpu_name="Intel(R) UHD Graphics 630"))
+            c.detect_vulkan([HD630])
+            self.assertEqual(c.settings.get("gpu_backend", "vulkan"), "d3d12")
+
+
 @unittest.skipIf(QApplication is None, "PySide6 is not installed")
 class Pages(unittest.TestCase):
     @classmethod
@@ -337,6 +445,49 @@ class Pages(unittest.TestCase):
         self.assertIn("render target path on Intel", self.gpu_backend_note(win2, "d3d12"))
         win3, _ = self.window(True, device=UHD620, backend="vulkan")
         self.assertIn("crashes when the game starts", self.gpu_backend_note(win3, "vulkan"))
+
+    def test_recommended_settings_button_keeps_direct3d_12(self):
+        # Settings > Graphics card on the #1065 PC: the line, the button and the vendor dialog all recommend
+        # Direct3D 12, and applying the preset keeps it (#1065).
+        win, cfg = self.window(True, device=UHD620, backend="d3d12")
+        with mock.patch.object(gpu, "IS_WINDOWS", True):
+            win.settings._gpu_texts()
+            self.assertIn("Recommended: Direct3D 12", win.settings.gpu_notes.text())
+            win.settings.gpu_apply.click()
+            self.assertEqual(cfg.settings.get("gpu_backend", "vulkan"), "d3d12")
+            cfg.settings["gpu_backend"] = "vulkan"
+            with mock.patch("forza_launcher.ui.settings_page.QMessageBox.question",
+                            return_value=QMessageBox.Yes) as ask:
+                win.settings._gpu_chosen(gpu.INTEL, False)
+            self.assertIn("Direct3D 12", ask.call_args[0][2])
+            self.assertNotIn("Vulkan,", ask.call_args[0][2])
+            self.assertEqual(cfg.settings.get("gpu_backend", "vulkan"), "d3d12")
+            self.assertTrue(win.play.intel_driver.isHidden() or not cfg.intel_vulkan_warning())
+
+    def test_recommended_settings_on_a_current_intel_driver_stay_vulkan(self):
+        xe = legacy("Intel(R) Arc(TM) Graphics", 0x7D55, (101 << 14) | 8135)
+        win, cfg = self.window(True, device=xe, backend="d3d12")
+        with mock.patch.object(gpu, "IS_WINDOWS", True):
+            win.settings._gpu_texts()
+            self.assertIn("Recommended: " + gpu.preset(gpu.INTEL).summary, win.settings.gpu_notes.text())
+            win.settings.gpu_apply.click()
+        self.assertEqual(cfg.settings.get("gpu_backend", "vulkan"), "vulkan")
+
+    def test_reset_settings_keeps_direct3d_12(self):
+        # Reset settings starts over like a new launcher.json, which gets Direct3D 12 on this PC.
+        for device, vendor, want in ((UHD620, gpu.INTEL, "d3d12"), (HD520, gpu.INTEL, "d3d12"),
+                                     (UHD620, "", "d3d12"), (XE_CURRENT, gpu.INTEL, "vulkan"),
+                                     (XE_CURRENT, "", "vulkan")):
+            win, cfg = self.window(True, device=device, backend="d3d12")
+            cfg.gpu["vendor"] = vendor          # "" = Other / not sure: no preset, the new launcher.json rule
+            with mock.patch.object(gpu, "IS_WINDOWS", True), \
+                    mock.patch("forza_launcher.ui.window.QMessageBox.question", return_value=QMessageBox.Yes):
+                win.reset_settings()
+            self.assertEqual(cfg.settings.get("gpu_backend", "vulkan"), want, (device["name"], vendor))
+        win, cfg = self.window(False, device=UHD620)
+        with mock.patch("forza_launcher.ui.window.QMessageBox.question", return_value=QMessageBox.Yes):
+            win.reset_settings()
+        self.assertNotIn("gpu_backend", cfg.settings)      # Linux: no Graphics API setting at all
 
     def test_regpu_chosen_hides_the_notice(self):
         win, cfg = self.window(True)

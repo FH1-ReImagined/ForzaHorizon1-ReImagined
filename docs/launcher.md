@@ -1571,7 +1571,14 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   (`gpu.legacy_intel_driver`, `gpu.intel_vulkan_problem`). It is handled like the Vulkan 1.2 case (a new launcher.json starts on Direct3D 12, an existing Vulkan choice is kept with the warning and "Use
   Direct3D 12"), with its own text that says the Intel Vulkan driver for this GPU crashes when the game starts and
   to use Direct3D 12; it never advises a driver update. Windows only (Linux Mesa is untouched); an unknown driver
-  version changes nothing. Tests: `launcher/test_intel_vulkan.py`.
+  version changes nothing.
+  **The Intel preset there (#1065):** on Windows, when the game's Intel iGPU has either problem above, the Intel
+  preset recommends Direct3D 12 instead of Vulkan: "Use the recommended settings for this card", choosing Intel
+  (its question and the "Recommended:" line say Direct3D 12) and Reset settings keep or set Direct3D 12, as a new
+  launcher.json gets (Reset also with "Other / not sure"). Elsewhere (Linux, a current Intel driver, other
+  cards) the preset is unchanged (`gpu.preset_settings`, `Config.preset_settings`). The Graphics API choice
+  "Direct3D 12" then has no "untested on Intel" mark, as its warning line has none (`Config.choice_note`). The
+  PC-specs banner's "Use recommended" never changes the Graphics API. Tests: `launcher/test_intel_vulkan.py`.
 
 | Card | Preset | Marked as a known problem |
 |---|---|---|

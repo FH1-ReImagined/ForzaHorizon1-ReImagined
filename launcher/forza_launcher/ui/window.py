@@ -638,9 +638,10 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self, "Reset settings", "Reset every setting on the Settings page to its default?") \
                 != QMessageBox.Yes:
             return
-        from .. import config, gpu, schema, specs
+        from .. import config, schema, specs
         self.cfg.d["settings"] = {**schema.defaults(), **config.FIRST_RUN}
-        gpu.apply_preset(self.cfg.settings, self.cfg.gpu_vendor())
+        self.cfg.apply_preset(self.cfg.gpu_vendor())
+        self.cfg.apply_intel_vulkan_default()   # Direct3D 12 where a new launcher.json gets it (#1065)
         self.cfg.settings.update(specs.recommended(self.cfg.pc_specs(), self.cfg.settings, self.cfg.gpu_vendor()))
         self.cfg.d["online"] = {"mode": "public", "custom_server": ""}
         self.cfg.d["profile"] = {"mode": "own", "xenia_content": "", "xenia_xuid": ""}
