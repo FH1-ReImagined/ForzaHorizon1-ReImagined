@@ -1,5 +1,6 @@
 // forza - the cockpit gauge backlight's pieces that need no game (src/hooks/cockpit_gauges.cpp).
 #pragma once
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 
@@ -25,4 +26,8 @@ constexpr uint32_t kHeadlightAmountOffset = PixelConstantOffset(kDynamicLights2)
 inline float LitHeadlightAmount(float game) {
   return std::isfinite(game) && game > 1.0f ? game : 1.0f;
 }
+
+// Whether the latest headlight amount the game gave a car was above 0 (the car lights are on:
+// night, dusk), written on the game thread by cockpit_gauges.cpp for render_settings_test.cpp.
+extern std::atomic<bool> car_lights_on;
 }  // namespace forza::cockpit_gauges

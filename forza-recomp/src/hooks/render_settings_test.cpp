@@ -6,21 +6,49 @@
 // through one getter per setting. Two of them are what the console's split-screen scenario
 // (Splitscreen_Race.xml) lowers and every other scenario leaves at the default:
 // - SkipShadowMapUnlessCockpit (setting 35, bool, default 0; getter sub_824379B8, TU4 address):
-//   the scene's caller (sub_8241D13C) skips the sun's shadow maps when it is set and the camera
-//   is not the cockpit one; a second caller (sub_8246A4A4) reads it too.
+//   the scene's shadow update (sub_8241D070, the read at 0x8241D13C) skips the whole shadow
+//   pass (sub_8242A160: the sun's shadow maps, the depth pre-pass and the screen-space shadow
+//   mask) when it is set and the camera is not the cockpit one (camera virtual +116); the scene
+//   setup (sub_82469B18, the read at 0x8246A4A4) then binds a white texture to fetch constant 11.
 // - EnvMapFrequencyScale (setting 30, float, default 1.0, the game's debug range 0 to 3; getter
 //   sub_82424060): the car reflection cube updates clamp(int(scale * 6), 1, 6) of its six faces
 //   a frame (sub_82429CC4), none at all while it is 0 (sub_82424168), and a third caller
 //   (sub_8241A458) treats 0 as no dynamic reflection unless another flag asks for one.
 // The renderer's passes call the getters with the current scenario, so an override applies in
 // every scenario (free roam, races, the benchmark).
-// fh1_test_skip_shadow_map_unless_cockpit and fh1_test_env_map_frequency_scale replace what the
-// getters return. Off (false, a negative scale: the defaults) they return the game's value
-// unchanged. For measuring only: no launcher option, no default changes.
-// Disc build: the same getters, sub_82407A08 and sub_823F4010.
+//
+// The game's SkipShadowMapUnlessCockpit alone leaves the world unlit. The world and car
+// materials take the sun's light through the shadow mask (ShadowMaskSamp, fetch constant 13),
+// which sub_82472280 binds whenever the shadow system's +4002 ("shadows on") is set, whether or
+// not the mask was drawn that frame. With the pass skipped nothing resolves into the mask's
+// memory: until the cockpit view has drawn it once it reads 0 (no sun), afterwards it keeps the
+// last cockpit frame's mask (its shadows, frozen on the screen). Only with +4002 clear does
+// sub_82472280 bind the game's 32x32 white texture instead.
+// The skipped pass is not only the sun: without it the cars' headlights light nothing right (a
+// uniform wash over the scene, whatever constant the mask holds), so the full skip is only
+// usable while the car lights are off. fh1_test_skip_shadow_map_unless_cockpit therefore does,
+// outside the cockpit view:
+// - while no car has its lights on (SetHeadLightAmount, cockpit_gauges.cpp): the game's setting
+//   for the shadow update's read only (no shadow maps, depth pre-pass or mask), and on the
+//   frames it skips the pass, fetch constant 13 bound lit: the game's white texture (+4002
+//   clear for the call) with the fetch constant's swizzle set to (1, 1, 0, 0), the value the
+//   game's mask passes write where nothing shadows the sun (red the sun, green 1, blue and alpha
+//   0; all 1 lights the car paint wrong). The same idea, a mask kept lit while the game skips
+//   its passes and the cut limited to the hours without car lights, is Pinyon Shift's
+//   (src/native_renderer/graphics_hooks.cpp, BSD-3-Clause, LICENSE-Pinyon-Shift; no code shared).
+// - while they are on: the whole shadow pass as the game draws it, without the sun's shadow
+//   casters (the shadow system's +4007, read only by the cascade function sub_82433BE8, cleared
+//   around it): empty shadow maps and a mask the game computes, the headlights included.
+// fh1_test_env_map_frequency_scale replaces what its getter returns. Off (false, a negative
+// scale: the defaults) both leave the game's values. For measuring only: no launcher option.
+// Disc build: getters sub_82407A08 and sub_823F4010; shadow update sub_823ECFB0, shadow pass
+// sub_823FA1C8, cascades sub_82403C38, mask binding sub_82442060, device getter sub_82436588
+// (the global it reads: disc 0x832DF03C, TU4 0x833CAAFC). The offsets are the same in both.
 // tu_address_map: TU4 addresses
 
+#include "../platform/cockpit_gauges.h"
 #include "../platform/guest_addr.h"
+#include "../platform/guest_memory.h"
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -31,8 +59,9 @@
 #include <cstdint>
 
 REXCVAR_DEFINE_BOOL(fh1_test_skip_shadow_map_unless_cockpit, false, "Display",
-                    "Testing (#1046): the game's SkipShadowMapUnlessCockpit on in every scenario "
-                    "(no sun shadow maps outside the cockpit view)")
+                    "Testing (#1046): no sun shadows outside the cockpit view (car lights off: "
+                    "the game's SkipShadowMapUnlessCockpit with the shadow mask kept lit; car "
+                    "lights on: the shadow pass without the sun's shadow casters)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_DOUBLE(fh1_test_env_map_frequency_scale, -1.0, "Display",
                       "Testing (#1046): the game's EnvMapFrequencyScale in every scenario (1: "
@@ -46,20 +75,88 @@ REXCVAR_DEFINE_DOUBLE(fh1_test_env_map_frequency_scale, -1.0, "Display",
 #define OriginalSkipShadowMapUnlessCockpit __imp__sub_824379B8
 #define EnvMapFrequencyScale sub_82424060
 #define OriginalEnvMapFrequencyScale __imp__sub_82424060
+#define ShadowUpdate sub_8241D070
+#define OriginalShadowUpdate __imp__sub_8241D070
+#define ShadowPass sub_8242A160
+#define OriginalShadowPass __imp__sub_8242A160
+#define ShadowCascades sub_82433BE8
+#define OriginalShadowCascades __imp__sub_82433BE8
+#define BindShadowMask sub_82472280
+#define OriginalBindShadowMask __imp__sub_82472280
+#define GetDevice sub_82466538
+constexpr uint32_t kDeviceOwner = 0x833CAAFC;
 #else
 #define SkipShadowMapUnlessCockpit sub_82407A08
 #define OriginalSkipShadowMapUnlessCockpit __imp__sub_82407A08
 #define EnvMapFrequencyScale sub_823F4010
 #define OriginalEnvMapFrequencyScale __imp__sub_823F4010
+#define ShadowUpdate sub_823ECFB0
+#define OriginalShadowUpdate __imp__sub_823ECFB0
+#define ShadowPass sub_823FA1C8
+#define OriginalShadowPass __imp__sub_823FA1C8
+#define ShadowCascades sub_82403C38
+#define OriginalShadowCascades __imp__sub_82403C38
+#define BindShadowMask sub_82442060
+#define OriginalBindShadowMask __imp__sub_82442060
+#define GetDevice sub_82436588
+constexpr uint32_t kDeviceOwner = 0x832DF03C;
 #endif
 extern "C" REX_FUNC(OriginalSkipShadowMapUnlessCockpit);
 extern "C" REX_FUNC(OriginalEnvMapFrequencyScale);
+extern "C" REX_FUNC(OriginalShadowUpdate);
+extern "C" REX_FUNC(OriginalShadowPass);
+extern "C" REX_FUNC(OriginalShadowCascades);
+extern "C" REX_FUNC(OriginalBindShadowMask);
+extern "C" REX_FUNC(GetDevice);
 
 namespace {
-// The first override of each setting is logged with the game's own value, so a run's log shows
-// that the switch was on and reached the renderer.
+// The renderer (the shadow update's r3): +8256 is 1 after the update drew the shadow pass, 0
+// after it skipped it. The shadow system (sub_82472280's r3): +4002 shadows on, +4007 draw the
+// sun's shadow casters. The scene view (the shadow pass's r4): +400 the camera.
+constexpr uint32_t kShadowsDrawn = 8256;
+constexpr uint32_t kShadowsOn = 4002;
+constexpr uint32_t kSunCasters = 4007;
+constexpr uint32_t kViewCamera = 400;
+constexpr uint32_t kCameraIsCockpit = 116;  // the camera's virtual the game's setting asks
+// The D3D device's fetch constants: slot n at (n + 48) * 24, six words (sub_82472748); the
+// swizzle in bits 1-12 of word 3, three bits per component (4: 0, 5: 1).
+constexpr uint32_t kShadowMaskSlot = 13;
+constexpr uint32_t kFetchWord3 = (kShadowMaskSlot + 48) * 24 + 12;
+constexpr uint32_t kSwizzleBits = 0x1FFE;
+constexpr uint32_t kSwizzleLit = (5u << 1) | (5u << 4) | (4u << 7) | (4u << 10);  // 1, 1, 0, 0
+
+// The first override of each kind is logged, so a run's log shows that the switch was on and
+// reached the renderer.
 std::atomic<bool> skip_logged{false};
+std::atomic<bool> casters_logged{false};
 std::atomic<bool> scale_logged{false};
+
+// Render thread only. Inside the shadow update; whether it read the setting (it does only when
+// there is a pass to draw); whether this frame's update skipped the pass; the shadow pass's
+// casters to be left out.
+bool in_shadow_update = false;
+bool setting_read = false;
+bool shadow_pass_skipped = false;
+bool leave_out_casters = false;
+
+uint32_t Load8(uint8_t* base, uint32_t address) { return *forza::GuestPtr(base, address); }
+void Store8(uint8_t* base, uint32_t address, uint32_t value) {
+  *forza::GuestPtr(base, address) = uint8_t(value);
+}
+uint32_t Load32(uint8_t* base, uint32_t address) {
+  const uint8_t* p = forza::GuestPtr(base, address);
+  return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
+}
+void Store32(uint8_t* base, uint32_t address, uint32_t value) {
+  uint8_t* p = forza::GuestPtr(base, address);
+  p[0] = uint8_t(value >> 24), p[1] = uint8_t(value >> 16), p[2] = uint8_t(value >> 8);
+  p[3] = uint8_t(value);
+}
+
+bool SwitchOn() { return REXCVAR_GET(fh1_test_skip_shadow_map_unless_cockpit); }
+bool CarLightsOn() {
+  return forza::cockpit_gauges::car_lights_on.load(std::memory_order_relaxed);
+}
 
 // The faces the cube updates a frame for a scale, as the game computes them (for the log).
 int CubeFacesPerFrame(float scale) {
@@ -69,17 +166,91 @@ int CubeFacesPerFrame(float scale) {
 }
 }  // namespace
 
-// r3 the settings, r4 the scenario layer; returns the setting (bool) in r3.
+// r3 the settings, r4 the scenario layer; returns the setting (bool) in r3. Forced for the
+// shadow update's read only, while the car lights are off; the scene setup's read (fetch
+// constant 11) keeps the game's value.
 extern "C" REX_FUNC(SkipShadowMapUnlessCockpit) {
   OriginalSkipShadowMapUnlessCockpit(ctx, base);
-  if (!REXCVAR_GET(fh1_test_skip_shadow_map_unless_cockpit)) return;
+  if (!in_shadow_update) return;
+  setting_read = true;
+  if (CarLightsOn()) return;
   if (!skip_logged.exchange(true)) {
     REXLOG_WARN(
         "Test switch fh1_test_skip_shadow_map_unless_cockpit: SkipShadowMapUnlessCockpit 1 "
-        "(the game's {}): no sun shadow maps outside the cockpit view (#1046, test only)",
+        "(the game's {}) while the car lights are off, the shadow mask bound lit: no sun "
+        "shadows outside the cockpit view (#1046, test only)",
         ctx.r3.u32 & 0xFF);
   }
   ctx.r3.u64 = 1;
+}
+
+// r3 the renderer, r5 the scene view: notes whether this frame's shadow pass was skipped.
+extern "C" REX_FUNC(ShadowUpdate) {
+  if (!SwitchOn()) {
+    OriginalShadowUpdate(ctx, base);
+    return;
+  }
+  const uint32_t renderer = ctx.r3.u32;
+  in_shadow_update = true;
+  setting_read = false;
+  OriginalShadowUpdate(ctx, base);
+  in_shadow_update = false;
+  shadow_pass_skipped = setting_read && Load8(base, renderer + kShadowsDrawn) == 0;
+}
+
+// r3 the shadow system. After a skipped shadow pass, binds the shadow mask lit.
+extern "C" REX_FUNC(BindShadowMask) {
+  const uint32_t shadows = ctx.r3.u32;
+  if (!SwitchOn() || !shadow_pass_skipped || !Load8(base, shadows + kShadowsOn)) {
+    OriginalBindShadowMask(ctx, base);
+    return;
+  }
+  Store8(base, shadows + kShadowsOn, 0);  // the game binds its white texture to fetch 13
+  OriginalBindShadowMask(ctx, base);
+  Store8(base, shadows + kShadowsOn, 1);
+  ctx.r3.u64 = Load32(base, kDeviceOwner);
+  GetDevice(ctx, base);
+  const uint32_t word = ctx.r3.u32 + kFetchWord3;
+  // The binding has marked the fetch constant dirty; the next draw uploads it with this.
+  Store32(base, word, (Load32(base, word) & ~kSwizzleBits) | kSwizzleLit);
+}
+
+// r3 the renderer, r4 the scene view. With the switch on, the pass runs outside the cockpit
+// view only while the car lights are on; it then leaves out the sun's casters.
+extern "C" REX_FUNC(ShadowPass) {
+  if (!SwitchOn()) {
+    OriginalShadowPass(ctx, base);
+    return;
+  }
+  const uint32_t camera = Load32(base, ctx.r4.u32 + kViewCamera);  // the pass reads it too
+  const uint64_t r3 = ctx.r3.u64, r4 = ctx.r4.u64, lr = ctx.lr;
+  ctx.r3.u64 = camera;
+  rex::runtime::ResolveIndirectFunction(Load32(base, Load32(base, camera) + kCameraIsCockpit))(
+      ctx, base);
+  leave_out_casters = (ctx.r3.u32 & 0xFF) == 0;
+  ctx.r3.u64 = r3, ctx.r4.u64 = r4, ctx.lr = lr;
+  OriginalShadowPass(ctx, base);
+  leave_out_casters = false;
+}
+
+// r3 the shadow system: the cascades' clears, matrices and resolves, and their casters while
+// +4007 is set.
+extern "C" REX_FUNC(ShadowCascades) {
+  const uint32_t shadows = ctx.r3.u32;
+  const uint32_t casters = Load8(base, shadows + kSunCasters);
+  if (!leave_out_casters || !casters) {
+    OriginalShadowCascades(ctx, base);
+    return;
+  }
+  if (!casters_logged.exchange(true)) {
+    REXLOG_WARN(
+        "Test switch fh1_test_skip_shadow_map_unless_cockpit: the car lights are on, the "
+        "shadow pass runs without the sun's shadow casters outside the cockpit view (#1046, "
+        "test only)");
+  }
+  Store8(base, shadows + kSunCasters, 0);
+  OriginalShadowCascades(ctx, base);
+  Store8(base, shadows + kSunCasters, casters);
 }
 
 // r3 the settings, r4 the scenario layer; returns the setting (float) in f1.
