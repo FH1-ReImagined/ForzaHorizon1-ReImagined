@@ -888,6 +888,16 @@ def ensure_sdk(opts: Options, rep: Reporter, lo, hi) -> Path:
     return prefix
 
 
+def script_environment() -> dict:
+    """The environment of a bundled Python tool the build runs (Title Update 4, native tuning and menu): as the
+    player's, with its output in UTF-8. The frozen launcher's --run-script makes it UTF-8 itself (cli.utf8_stdio);
+    a launcher run from source starts a plain Python, which would write the PC's code page and stop on a folder
+    name with letters outside it (#1040)."""
+    env = cleanenv.clean_environment()
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
 def title_update_script() -> Path | None:
     for d in (paths.LAUNCHER_ROOT / "tools", paths.app_dir() / "project" / "tools", paths.REPO_ROOT / "tools"):
         if (d / "apply_title_update.py").is_file():
@@ -923,7 +933,7 @@ def apply_title_update(opts: Options, rep: Reporter, game_files: Path) -> Path |
     rep.status("Applying your title update")
     cmd = [sys.executable] + (["--run-script"] if paths.FROZEN else []) + [
         script, game_files / "default.xex", pkg, out]
-    run(cmd, opts.root, cleanenv.clean_environment(), rep, low_priority=opts.low_priority)
+    run(cmd, opts.root, script_environment(), rep, low_priority=opts.low_priority)
     missing = [n for n in TU_EXECUTABLES if not (out.parent / n).is_file()]
     if missing:
         raise BuildError("The title update step did not produce " + ", ".join(missing) + ".")
@@ -1051,7 +1061,7 @@ def stage_runtime_update(opts: Options, rep: Reporter, tu: Path | None) -> bool:
         try:
             cmd = [sys.executable] + (["--run-script"] if paths.FROZEN else []) + [
                 script, tu, "--output", prepared]
-            run(cmd, opts.root, cleanenv.clean_environment(), rep, low_priority=opts.low_priority,
+            run(cmd, opts.root, script_environment(), rep, low_priority=opts.low_priority,
                 on_line=preparation_line)
             required = (*TU_EXECUTABLES, "media.zip", "native-tuning-provenance.json")
             missing = [name for name in required if not (prepared / name).is_file()]
@@ -1104,7 +1114,7 @@ def stage_native_menu_update(opts: Options, rep: Reporter, tu: Path | None, game
                 script, tu, "--output", prepared]
             if game_files is not None:
                 cmd.extend(["--game", game_files])
-            run(cmd, opts.root, cleanenv.clean_environment(), rep, low_priority=opts.low_priority)
+            run(cmd, opts.root, script_environment(), rep, low_priority=opts.low_priority)
             required = (*TU_EXECUTABLES, "media.zip", "native-menu-provenance.json")
             missing = [name for name in required if not (prepared / name).is_file()]
             if missing:

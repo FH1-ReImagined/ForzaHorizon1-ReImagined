@@ -1,5 +1,6 @@
 """The main window: a sidebar of sections (Play, Library, Mods, Online, Controls, Settings, Setup, About),
 each section's title and page tabs, and starting the game."""
+import os
 import sys
 import threading
 import time
@@ -461,10 +462,11 @@ class MainWindow(QMainWindow):
         self.refresh_intel_driver_notices()
 
     def refresh_intel_driver_notices(self):
-        """The old Intel Vulkan driver's notice on Play and Setup and next to Graphics API (#672)."""
+        """The old Intel Vulkan driver's notice on Play and Setup and next to Graphics API (#672), and the
+        Intel preset's texts on Settings (#1065)."""
         self.play.intel_driver.refresh()
         self.setup.intel_driver.refresh()
-        self.settings._refresh_gpu_warnings()
+        self.settings.refresh_intel_vulkan_texts()
 
     def refresh_all(self):
         self.play.refresh()
@@ -637,9 +639,10 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self, "Reset settings", "Reset every setting on the Settings page to its default?") \
                 != QMessageBox.Yes:
             return
-        from .. import config, gpu, schema, specs
+        from .. import config, schema, specs
         self.cfg.d["settings"] = {**schema.defaults(), **config.FIRST_RUN}
-        gpu.apply_preset(self.cfg.settings, self.cfg.gpu_vendor())
+        self.cfg.apply_preset(self.cfg.gpu_vendor())
+        self.cfg.apply_intel_vulkan_default()   # Direct3D 12 where a new launcher.json gets it (#1065)
         self.cfg.settings.update(specs.recommended(self.cfg.pc_specs(), self.cfg.settings, self.cfg.gpu_vendor()))
         self.cfg.d["online"] = {"mode": "public", "custom_server": ""}
         self.cfg.d["profile"] = {"mode": "own", "xenia_content": "", "xenia_xuid": ""}
@@ -686,14 +689,19 @@ class MainWindow(QMainWindow):
         """After a carry-over ran in this open window (Retry): its settings were loaded before, so the Title Update 4
         that carry-over named in P's launcher.json (`named`, from the copy itself: never read back from the file,
         which a save of this window during the copy may have written over) is taken when they name none, saved
-        (which also puts it back in the file) and shown in Setup and Play. Nothing else is taken."""
-        if not named or str(self.cfg["tu_package"] or "").strip():
+        (which also puts it back in the file) and shown in Setup and Play. Nothing else is taken. A save of this
+        window during the copy may have taken it already (Config.save keeps what another launcher wrote, #1062):
+        then it is only shown."""
+        current = str(self.cfg["tu_package"] or "").strip()
+        if not named or (current and os.path.normcase(os.path.abspath(current))
+                         != os.path.normcase(os.path.abspath(named))):
             return
-        self.cfg["tu_package"] = named
-        try:
-            self.cfg.save()
-        except OSError:
-            pass
+        if not current:
+            self.cfg["tu_package"] = named
+            try:
+                self.cfg.save()
+            except OSError:
+                pass
         setup = getattr(self, "setup", None)
         if setup is not None and hasattr(setup, "tu"):
             setup.tu.setText(self.cfg["tu_package"])
@@ -735,8 +743,8 @@ class MainWindow(QMainWindow):
         return False
 
     def start_game(self, vr=None, stale_ok=False):
-        unreadable = datafolder.play_blocker(self.cfg)   # Windows (#1040): the game would stop at once; before
-        if unreadable:                                   # any question (a new career is final for that folder)
+        unreadable = datafolder.folder_blocker(self.cfg)  # Windows (#1040): the game would stop at once; before
+        if unreadable:                                    # any question (a new career is final for that folder)
             self.play.show_message(unreadable, True)
             return
         if not self.carry_failure_cleared():
@@ -755,6 +763,10 @@ class MainWindow(QMainWindow):
         install, looked = game.find_game(self.cfg)
         if install is None:
             self.play.show_message(game.missing_message(looked), True)
+            return
+        old_game = datafolder.play_blocker(self.cfg, install)   # Windows (#1040): a game built before it asked for
+        if old_game:                                            # the UTF-8 code page, in a folder that needs it
+            self.play.show_message(old_game, True)
             return
         too_old = builder.cpu_blocker(self.cfg.data_home(), install.dir)
         if too_old:
@@ -1134,6 +1146,7 @@ def data_folder_unusable(root) -> str:
         return (f"This copy of the launcher keeps its settings and saves in {datafolder.shown_path(root)} "
                 f"({datafolder.portable_reason()}), "
                 f"but its path has characters that the build tools and the game cannot read on this PC: {chars}. "
+                f"{datafolder.reason_words(chars)}"
                 f"To use another folder, {datafolder.own_folder_fix(plain=True)}, then start the launcher again. "
                 "The launcher closes now, so that nothing is copied or written there.")
     why = datafolder.portable_problem(root)

@@ -253,6 +253,15 @@ def detect() -> Detected:
 VK_INTEGRATED, VK_DISCRETE = 1, 2
 PCI_INTEL = 0x8086
 INTEL_VULKAN_MIN = (1, 3)
+# Intel's Windows driverVersion packs as (major << 14) | minor: 0x194857 = 101.2135. Graphics of the 6th to
+# 10th generation (HD/UHD 5xx-6xx) end up on the legacy branch, which reports Vulkan 1.3.215 and crashes in
+# igvk64.dll about 2 s after start, in the first menu frames once every pipeline is created (#1065), also
+# on 101.2115 (ours), whatever switch the game has (#640). Drivers from 101.2140 on are not tested. Before Intel split
+# its drivers (2022) one shared driver covered 6th generation up to Xe (30.0.100.9xxx, 30.0.101.1xxx,
+# 31.0.101.2111), so those versions say nothing about the GPU; only 31.0.101.2114 up to 101.2999 exist solely
+# on the legacy branch (Xe and Arc moved to 101.3xxx). The lowest reported crash is 101.2114 (#903).
+INTEL_LEGACY_MINOR = (2114, 3000)
+OLD_API, LEGACY_DRIVER = "old_api", "legacy_driver"
 _vk_devices = []
 
 
@@ -331,6 +340,40 @@ def old_intel_vulkan(devices, vendor: str, index: int = -1):
     return d if api is not None and api[:2] < INTEL_VULKAN_MIN else None
 
 
+def legacy_intel_driver(device) -> bool:
+    """True when this Intel iGPU's driverVersion is a release that exists only on the legacy Windows branch
+    (101.2114 to 101.2999); False for the shared older range (it also covers Xe), newer or unknown (0)."""
+    driver = device.get("driver")
+    if not isinstance(driver, int) or driver <= 0:
+        return False
+    major, minor = driver >> 14, driver & 0x3FFF
+    return major == 101 and INTEL_LEGACY_MINOR[0] <= minor < INTEL_LEGACY_MINOR[1]
+
+
+def intel_vulkan_problem(devices, vendor: str, index: int = -1, windows=None):
+    """(device, reason) when the game's Vulkan device is an Intel integrated GPU the Vulkan renderer can't
+    use, else None. reason is OLD_API (a Vulkan API below 1.3) or, on Windows only, LEGACY_DRIVER (the
+    legacy driver branch, #1065)."""
+    windows = IS_WINDOWS if windows is None else windows
+    d = old_intel_vulkan(devices, vendor, index)
+    if d is not None:
+        return d, OLD_API
+    d = game_vulkan_device(devices, vendor, index)
+    if windows and d is not None and d.get("vendor_id") == PCI_INTEL and d.get("type") == VK_INTEGRATED \
+            and legacy_intel_driver(d):
+        return d, LEGACY_DRIVER
+    return None
+
+
+def intel_vulkan_text(device, reason=OLD_API, windows=None) -> str:
+    """What the player reads on Setup, Play and next to Graphics API."""
+    if reason == LEGACY_DRIVER:
+        name = device.get("name") or "Your Intel graphics"
+        return (f"The Intel Vulkan driver for this GPU crashes when the game starts: {name} can't run the game's "
+                "Vulkan renderer. Use Direct3D 12 (Settings > Graphics > Graphics API).")
+    return old_intel_vulkan_text(device, windows)
+
+
 def old_intel_vulkan_text(device, windows=None) -> str:
     """What the player reads on Setup, Play and next to Graphics API."""
     windows = IS_WINDOWS if windows is None else windows
@@ -339,8 +382,8 @@ def old_intel_vulkan_text(device, windows=None) -> str:
     text = (f"The Intel graphics driver is too old for the game's Vulkan renderer: {name} reports Vulkan {api}, "
             "and the game needs 1.3 (on 1.2 it closes before the title screen or runs at about 1 fps). ")
     if windows:
-        return text + ("Update the Intel graphics driver from intel.com, or use Direct3D 12 "
-                       "(Settings > Graphics > Graphics API).")
+        return text + ("Use Direct3D 12 (Settings > Graphics > Graphics API). On 6th to 10th generation Intel "
+                       "graphics, Intel's legacy drivers up to 31.0.101.2135 crash on Vulkan; newer ones are not tested yet.")
     return text + ("Update Mesa: install your distribution's updates (with the Flatpak launcher, run "
                    "flatpak update).")
 
@@ -407,16 +450,20 @@ PRESETS = {
     INTEL: Preset(
         "Intel",
         {**_FSR, "frame_rate": 30, "gpu_backend": "vulkan"},
-        "Vulkan, render scale 1 with AMD FSR 1, the console's 30 fps. Not tested on Intel graphics.",
+        "Vulkan, render scale 1 with AMD FSR 1, the console's 30 fps.",
         [Known("resolution_scale", lambda v: int(v) >= 2,
                "Integrated Intel graphics are slow at render scale 2 and above (not measured).", 0),
          Known("gpu_backend", lambda v: v == "d3d12",
-               "Direct3D 12 takes a different render target path on Intel and was never tested.", 0,
-               "untested on Intel", "d3d12"),
+               "Direct3D 12 uses a slower render target path on Intel graphics. It runs on a 10th-generation "
+               "UHD; newer Intel graphics are not measured on it.", 0,
+               "slower render path on Intel", "d3d12"),
          Known("gpu_backend", lambda v: v == "regpu",
-               "ReGPU (experimental) was never tested on Intel graphics; with an old Intel driver Direct3D 12 "
-               "is the advice.", 0, "untested on Intel", "regpu")],
-        [("Nobody has reported a run on Intel graphics yet; please say how it goes (GitHub issues).", 0)]),
+               "ReGPU (experimental) was never tested on Intel graphics; where the Intel Vulkan driver can't run "
+               "the game, Direct3D 12 is the advice.", 0, "untested on Intel", "regpu")],
+        [("On Windows, a 10th-generation Intel UHD runs free roam at about 7 fps on Direct3D 12, even with the "
+          "540p 3D scene and Scene anti-aliasing Off. Newer Intel graphics and Linux are not measured; please "
+          "report how yours runs.",
+          640)]),
     DECK: Preset(
         "Steam Deck",
         {**_FSR, **DECK_SETTINGS, "gpu_backend": "vulkan"},
@@ -490,10 +537,30 @@ def issue_text(issue: int) -> str:
     return f" (#{issue})" if issue else ""
 
 
-def apply_preset(settings: dict, vendor: str) -> list:
-    """Write the vendor's preset into settings; returns the keys that changed."""
+def preset_settings(vendor: str, intel_vulkan_problem=False) -> dict:
+    """settings_for, except that Intel's preset takes Direct3D 12 instead of Vulkan on Windows when the game's
+    Intel iGPU can't run the Vulkan renderer (intel_vulkan_problem: a driver below Vulkan 1.3, or the legacy
+    branch, #1065), as a new launcher.json there does."""
+    out = settings_for(vendor)
+    if intel_vulkan_problem and vendor == INTEL and IS_WINDOWS and out.get("gpu_backend") == "vulkan":
+        out["gpu_backend"] = "d3d12"
+    return out
+
+
+def preset_summary(vendor: str, intel_vulkan_problem=False) -> str:
+    """The preset's one line for the player, naming Direct3D 12 when preset_settings takes it."""
+    p = PRESETS.get(vendor)
+    if p is None:
+        return ""
+    if preset_settings(vendor, intel_vulkan_problem).get("gpu_backend") == "d3d12" and p.summary.startswith("Vulkan"):
+        return "Direct3D 12 (the Intel Vulkan driver of this PC can't run the game)" + p.summary[len("Vulkan"):]
+    return p.summary
+
+
+def apply_preset(settings: dict, vendor: str, intel_vulkan_problem=False) -> list:
+    """Write the vendor's preset (preset_settings) into settings; returns the keys that changed."""
     changed = []
-    for key, value in settings_for(vendor).items():
+    for key, value in preset_settings(vendor, intel_vulkan_problem).items():
         if settings.get(key) != value:
             settings[key] = value
             changed.append(key)

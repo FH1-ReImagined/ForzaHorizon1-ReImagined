@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 from dataclasses import asdict
 from pathlib import Path
 
@@ -80,13 +81,103 @@ def _merge(base, over):
     return base
 
 
+_MISSING = object()
+
+
+def _same(a, b) -> bool:
+    """JSON values equal and of the same type (False is not 0, 1 is not 1.0)."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_same(v, b[k]) for k, v in a.items())
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def _merge3(base, mine, theirs):
+    """Three-way merge of launcher.json (#1062): `base` as this launcher last read or wrote it, `mine` what it
+    holds now, `theirs` the file as another launcher left it since. What this launcher changed (a value, a key
+    added or removed) goes onto theirs; the rest is theirs. Dicts are merged key by key, any other value (a list
+    too) is one value. Both changed it: this save, the later one, wins. _MISSING: no such key."""
+    if _same(mine, base):
+        return theirs
+    if _same(theirs, base) or _same(theirs, mine):
+        return mine
+    if isinstance(mine, dict) and isinstance(theirs, dict):
+        base = base if isinstance(base, dict) else {}
+        out = {}
+        for k in [*mine, *(k for k in theirs if k not in mine), *(k for k in base if k not in mine and k not in theirs)]:
+            v = _merge3(base.get(k, _MISSING), mine.get(k, _MISSING), theirs.get(k, _MISSING))
+            if v is not _MISSING:
+                out[k] = v
+        return out
+    return mine
+
+
+def _update_in_place(d: dict, new: dict, skeleton):
+    """`d` made equal to `new`, keeping its dicts (pages hold references to cfg.settings and the like). A key of
+    the defaults (`skeleton`) that `new` lacks stays: the launcher reads it everywhere, as does a section of the
+    defaults that `new` holds as something else than a dict (a file edited by hand)."""
+    skeleton = skeleton if isinstance(skeleton, dict) else {}
+    for k in [k for k in d if k not in new and k not in skeleton]:
+        del d[k]
+    for k, v in new.items():
+        if isinstance(d.get(k), dict) and isinstance(v, dict):
+            _update_in_place(d[k], v, skeleton.get(k))
+        elif isinstance(skeleton.get(k), dict) and isinstance(d.get(k), dict):
+            continue
+        else:
+            d[k] = json.loads(json.dumps(v))
+
+
+# Windows: opening or replacing launcher.json fails (a sharing violation, PermissionError) at the instant another
+# launcher replaces or reads it (#1062); tried again this many times, _RETRY_DELAY seconds apart. A rename there
+# never fails that way on Linux and macOS.
+_RETRIES = 10 if os.name == "nt" else 0
+_RETRY_DELAY = 0.02
+
+
+def _read_bytes(path: Path):
+    """The file's bytes, or None when it is missing or cannot be read. A read error other than a missing file is
+    first tried again (_RETRIES): on Windows another launcher may be replacing the file at that instant, and taking
+    that for a missing file would make save() write its whole copy over the newer file."""
+    for attempt in range(_RETRIES + 1):
+        try:
+            return path.read_bytes()
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+            return None
+        except OSError:
+            if attempt == _RETRIES:
+                return None
+            time.sleep(_RETRY_DELAY)
+
+
+def _parse(raw):
+    """launcher.json's dict from its bytes, or None (missing, not valid, not a dict)."""
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def _atomic_write(path: Path, text: str):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
-        os.replace(tmp, path)
+        for attempt in range(_RETRIES + 1):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:   # Windows: another launcher reads or replaces `path` at this instant
+                if attempt == _RETRIES:
+                    raise
+                time.sleep(_RETRY_DELAY)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -152,12 +243,18 @@ class Config:
 
     # --- persistence ---
     def load(self):
+        # What save() merges onto when another launcher wrote the file since (#1062): the file's bytes as read,
+        # and the settings as loaded (after the fixes below: those are not this launcher's changes).
+        self._disk = _read_bytes(self.path)
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if self._disk is None:
+                raise OSError("launcher.json is missing or cannot be read")
+            data = json.loads(self._disk.decode("utf-8"))
         except (OSError, ValueError):
             # A new launcher.json starts with today's defaults: nothing to migrate later.
             self.d["migrated"].update(discord_application_id=True, gpu_wait_blocking=True,
                                       nvidia_pipeline_cache=True, scene_540=True, paint_job_2x=True)
+            self._base = self._stored()
             return
         if isinstance(data, dict):
             _merge(self.d, data)
@@ -225,12 +322,41 @@ class Config:
         online = self.d["online"]
         if online.get("mode") == "custom" and online.get("custom_server", "").strip() in OLD_PUBLIC_SERVERS:
             online["mode"], online["custom_server"] = "public", ""
+        self._base = self._stored()
         from . import ingame
         ingame.import_pending(self)
 
+    def _stored(self) -> dict:
+        """A copy of the settings as launcher.json holds them (paths inside the data folder relative)."""
+        return json.loads(json.dumps(self.d if self.root is None else relative_paths(self.d, self.root)))
+
     def save(self):
-        d = self.d if self.root is None else relative_paths(self.d, self.root)
-        _atomic_write(self.path, json.dumps(d, indent=2) + "\n")
+        """Write launcher.json. When another launcher wrote it since this one read or wrote it (a window left open
+        while --prepare or a second window saved, #1062), only what this launcher changed since is written over
+        that newer file, and this launcher takes the rest of it; a file that is missing or not valid is written
+        whole, as is the file of a launcher alone."""
+        mine = self._stored()
+        now = _read_bytes(self.path)
+        theirs = _parse(now) if now != self._disk else None
+        if theirs is None:
+            text = json.dumps(mine, indent=2) + "\n"
+            _atomic_write(self.path, text)
+            self._disk, self._base = text.encode("utf-8"), mine
+            return
+        merged = _merge3(self._base, mine, theirs)
+        if _same(merged, theirs):
+            self._disk = now                      # nothing of this launcher's to add: the file stays as it is
+        else:
+            text = json.dumps(merged, indent=2) + "\n"
+            _atomic_write(self.path, text)
+            self._disk = text.encode("utf-8")
+        held = json.loads(json.dumps(merged))
+        if self.root is not None:
+            resolve_paths(held, self.root)
+        _update_in_place(self.d, held, _default())
+        # What this launcher holds now, taken from the file: a key of the defaults the file lacks, which
+        # _update_in_place kept, is not this launcher's change either, so a later merge leaves the file without it.
+        self._base = self._stored()
 
     # --- GPU (#52) ---
     @property
@@ -252,14 +378,15 @@ class Config:
         self.gpu["vendor"] = found.vendor
         self.gpu["checked"] = True
         if found.vendor and not self.loaded:
-            gpu.apply_preset(self.settings, found.vendor)
+            self.apply_preset(found.vendor)
         return found.vendor
 
     # --- the Vulkan driver (#672) ---
     def detect_vulkan(self, devices=None) -> bool:
         """Ask the Vulkan driver which API version it has (each launcher start: a driver update changes it).
-        A new launcher.json on Windows whose Intel iGPU has a driver below Vulkan 1.3 gets Direct3D 12;
-        an existing one keeps its Graphics API (Setup and Play warn and offer "Use Direct3D 12").
+        A new launcher.json on Windows whose Intel iGPU has a driver below Vulkan 1.3 or on the legacy branch
+        (#1065) gets Direct3D 12; an existing one keeps its Graphics API (Setup and Play warn and offer
+        "Use Direct3D 12").
         Returns True when what is known changed."""
         found = gpu.vulkan_devices() if devices is None else devices
         if not found:
@@ -267,12 +394,24 @@ class Config:
         first = self.gpu.get("vulkan") is None
         changed = self.gpu.get("vulkan") != found
         self.gpu["vulkan"] = found
-        if first and not self.loaded and gpu.IS_WINDOWS and self.old_intel_vulkan() is not None:
-            self.settings["gpu_backend"] = "d3d12"
+        if first and not self.loaded:
+            self.apply_intel_vulkan_default()
         return changed
 
+    def apply_intel_vulkan_default(self):
+        """Direct3D 12 on Windows when the Intel Vulkan driver can't run the game: what a new launcher.json and
+        Reset settings get (#672, #1065)."""
+        if gpu.IS_WINDOWS and self.intel_vulkan_problem() is not None:
+            self.settings["gpu_backend"] = "d3d12"
+
     def old_intel_vulkan(self):
-        """The game's Vulkan device when it is an Intel iGPU on a driver below Vulkan 1.3, else None."""
+        """The game's Vulkan device when it is an Intel iGPU the Vulkan renderer can't use (a driver below
+        Vulkan 1.3, or on Windows the legacy driver branch, #1065), else None."""
+        problem = self.intel_vulkan_problem()
+        return problem[0] if problem else None
+
+    def intel_vulkan_problem(self, vendor=None):
+        """(device, reason) for old_intel_vulkan, else None; for another vendor choice when given."""
         devices = self.gpu.get("vulkan")
         if not isinstance(devices, list):
             return None
@@ -280,19 +419,43 @@ class Config:
             index = int(self.settings.get("vulkan_device", -1))
         except (TypeError, ValueError):
             index = -1
-        return gpu.old_intel_vulkan(devices, self.gpu_vendor(), index)
+        vendor = self.gpu_vendor() if vendor is None else vendor
+        return gpu.intel_vulkan_problem(devices, vendor, index, gpu.IS_WINDOWS)
 
     def intel_vulkan_warning(self) -> str:
         """The warning for Setup and Play: '' when the driver is fine or unknown, or when the game already
         uses Direct3D 12 or ReGPU (Windows): neither needs the Vulkan driver."""
-        device = self.old_intel_vulkan()
-        if device is None or (gpu.IS_WINDOWS and self.settings.get("gpu_backend", "vulkan") != "vulkan"):
+        problem = self.intel_vulkan_problem()
+        if problem is None or (gpu.IS_WINDOWS and self.settings.get("gpu_backend", "vulkan") != "vulkan"):
             return ""
-        return gpu.old_intel_vulkan_text(device, gpu.IS_WINDOWS)
+        return gpu.intel_vulkan_text(problem[0], problem[1], gpu.IS_WINDOWS)
 
     def intel_vulkan_fix(self) -> dict:
         """What "Use Direct3D 12" sets ({} where it does not apply: Linux, or nothing to warn about)."""
         return {"gpu_backend": "d3d12"} if gpu.IS_WINDOWS and self.intel_vulkan_warning() else {}
+
+    # --- the vendor's preset ---
+    def preset_settings(self, vendor: str) -> dict:
+        """What the vendor's preset sets on this PC: on Windows, Intel's takes Direct3D 12 when the Intel Vulkan
+        driver can't run the game, as a new launcher.json does (#1065)."""
+        return gpu.preset_settings(vendor, self.intel_vulkan_problem(vendor) is not None)
+
+    def preset_summary(self, vendor: str) -> str:
+        """The preset's line for Settings > Graphics card, as preset_settings applies it."""
+        return gpu.preset_summary(vendor, self.intel_vulkan_problem(vendor) is not None)
+
+    def apply_preset(self, vendor: str) -> list:
+        """Write preset_settings into the settings; returns the keys that changed."""
+        return gpu.apply_preset(self.settings, vendor, self.intel_vulkan_problem(vendor) is not None)
+
+    def choice_note(self, vendor: str, key: str, value) -> str:
+        """gpu.choice_note, without the "slower render path on Intel" mark on Direct3D 12 where it is the advice
+        (the Intel Vulkan driver can't run the game, #672, #1065), as the setting's warning line already drops it.
+        Other vendors' notes stay, also when Vulkan is pinned to such an Intel iGPU."""
+        if key == "gpu_backend" and value == "d3d12" and vendor == gpu.INTEL and gpu.IS_WINDOWS \
+                and self.intel_vulkan_problem(vendor):
+            return ""
+        return gpu.choice_note(vendor, key, value)
 
     # --- PC specs (#206) ---
     def pc_specs(self) -> specs.Specs:
@@ -408,7 +571,7 @@ class Config:
         """The player's choice ('' = other / not sure). Returns the settings the preset changed."""
         self.gpu["vendor"] = vendor if vendor in gpu.VENDORS else ""
         self.gpu["checked"] = True
-        return gpu.apply_preset(self.settings, vendor) if apply_defaults else []
+        return self.apply_preset(vendor) if apply_defaults else []
 
     # --- accessors ---
     def __getitem__(self, key):

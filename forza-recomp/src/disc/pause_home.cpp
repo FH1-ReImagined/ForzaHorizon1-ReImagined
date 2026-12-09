@@ -7,6 +7,7 @@
 #include "../kernel/live.h"
 #include "../kernel/identity.h"
 #include "pause_home_order.h"
+#include "pause_hooks.h"
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -21,7 +22,6 @@
 REXCVAR_DEFINE_BOOL(forza_native_pause, false, "Interface",
                     "Put Home destinations first in the disc pause menu");
 
-extern "C" REX_FUNC(__imp__sub_8271B408);
 extern "C" REX_FUNC(__imp__sub_82739D00);
 extern "C" REX_FUNC(sub_826DBEB0);
 extern "C" REX_FUNC(sub_82CABB80);
@@ -117,19 +117,19 @@ void ArrangeHome(const PPCContext& context, uint8_t* base, uint32_t screen) {
 }
 }  // namespace
 
-extern "C" REX_FUNC(sub_8271B408) {
+// The pause screen's hooks are shared with the disc tire pressure rows: pause_hooks.cpp.
+void forza::disc_pause::BindHome(const PPCContext& ctx, uint8_t* base) {
   if (rex::cvar::GetFlagByName("forza_native_pause") == "true")
     ArrangeHome(ctx, base, ctx.r3.u32);
-  __imp__sub_8271B408(ctx, base);
 }
 
-extern "C" REX_FUNC(sub_82739D00) {
+bool forza::disc_pause::SelectHome(PPCContext& ctx, uint8_t* base) {
   if (ctx.r4.u32 == 2 && ctx.r6.u32 == kSocial &&
       ReadRows(base,ctx.r3.u32).Has(kSocial)) {
     if (forza::LiveSignin())
       forza::LiveOpenFriendsPage(forza::LiveFriendsPage::Friends);
     else forza::HudShow("Social","Connect to Forza Live to use Friends and Chat",3);
-    return;
+    return true;
   }
   if (ctx.r4.u32 == 2 && ctx.r6.u32 == kStatistics &&
       ReadRows(base, ctx.r3.u32).Has(kStatistics)) {
@@ -140,8 +140,8 @@ extern "C" REX_FUNC(sub_82739D00) {
     __imp__sub_82739D00(selection, base);
     ctx.r6.u64 = 1;
     sub_826DBEB0(ctx, base);
-    return;
+    return true;
   }
-  __imp__sub_82739D00(ctx, base);
+  return false;
 }
 #endif

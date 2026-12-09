@@ -230,8 +230,10 @@ driver; it needs a capture from an affected machine first to see which draw.
   have 1 memory types"), so compare screenshots of the same place instead.
 - **Direct3D 12 without Windows:** `tools/build_windows.sh`, then from the package folder
   `WINEPREFIX=<scratch prefix> GAMEID=0 PROTONPATH=GE-Proton11-1 umu-run ./forza.exe
-  --gpu_backend=d3d12 --game_data_root=Z:\...` (Windows paths under `Z:`). The input FIFO is
-  POSIX-only: use the `FORZA_AUTOPRESS="8:START,10:START,...,95:RT:40"` schedule. Set
+  --gpu_backend=d3d12 --game_data_root=Z:\...` (Windows paths under `Z:`), or
+  `tools/run_regpu_wine.sh`, which converts the paths itself. On Windows,
+  `FORZA_AUTOPRESS_FIFO` is a plain file the game tails (a `Z:` path, ASCII lines ending in LF
+  or CRLF); the `FORZA_AUTOPRESS="8:START,10:START,...,95:RT:40"` schedule works too. Set
   `FORZA_FRAMEDUMP_DIR` (a `Z:` path) or screenshots land in `/tmp`.
 - **Uninitialized render targets:** `--vulkan_render_target_initial_fill=2` (SDK patch 0042)
   fills every new color render target with magenta (64, 0, 64, 1) before its first use; any
@@ -1186,8 +1188,8 @@ Not reproduced on Linux (TU4, RX 9060 XT on RADV, the reporter's settings, a new
 driven to the festival): FMV_01 played clean under RenderDoc, with render sync on (122 fps
 during the video) and with `FORZA_RENDER_SYNC=0` (main loop 240, render thread 122). Both
 machines enable the same Vulkan extensions (fragment shader interlock included). Not tried:
-the Windows build under Proton (its input FIFO is POSIX-only, and the video is 13 minutes of
-driving in). FMV_01 copied over a boot video (`T10_MS_Combined.wmv`) stays black, and over
+the Windows build under Proton (its input FIFO was POSIX-only at the time, and the video is
+13 minutes of driving in). FMV_01 copied over a boot video (`T10_MS_Combined.wmv`) stays black, and over
 the new-game intro (`Forza_Tone.wmv`) it is skipped, so it only plays in its own place.
 
 Reaching the video: a new `--user_data_root`, START through the boot videos and the title,

@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import paths
+from . import paths, pe_manifest
 from .own_files import _is_link, remove_own
 
 GB = 1 << 30
@@ -234,16 +234,25 @@ def plain_folder() -> str:
 
 
 # ---- a path the Windows build tools cannot read (#1040) -------------------------------------------------------
-# The SDK's code generator (and the game itself) turn such a path into the PC's ANSI code page and read it back as
-# UTF-8: the build fails at code generation, after the downloads. A PC whose system code page is UTF-8 (65001,
-# "Beta: Use Unicode UTF-8") does not have that mismatch. Read from the registry, not GetACP(): this launcher's own
-# manifest could set a code page of its own (PyInstaller's has none today).
+# The SDK's code generator and the game keep paths in narrow strings, in the process's ANSI code page. In a folder
+# whose path has a character outside that code page they fail (the code generator at its first include, the game
+# with "--game_data_root does not exist"). Both programs ask for the UTF-8 code page in their application manifest
+# (rexglue.exe from the SDK pin, forza.exe from forza-recomp/resources/forza.manifest), which Windows honours from
+# Windows 10 version 1903 (build 18362) on and Wine from 7.7 on; older ones ignore it. A PC whose system code page is
+# UTF-8 (65001, "Beta: Use Unicode UTF-8") has no mismatch for any program. So such a folder is refused only where
+# neither helps: an older Windows or Wine, or one whose version cannot be read. Characters that are no text at all
+# (half of a UTF-16 pair) are refused everywhere: no code page can carry them.
 CODEPAGE_KEY = r"SYSTEM\CurrentControlSet\Control\Nls\CodePage"
 UTF8_CODE_PAGE = 65001
+UTF8_MANIFEST_BUILD = 18362        # Windows 10 version 1903: the first that honours activeCodePage
+UTF8_MANIFEST_WINE = (7, 7)        # Wine 7.7: the same (Wine bug 52223)
+SYSTEM_UTF8, MANIFEST_UTF8 = "system", "manifest"
 
 
 def system_code_page(read=None):
-    """The PC's system ANSI code page (CODEPAGE_KEY in HKLM, value ACP), or None when it cannot be read."""
+    """The PC's system ANSI code page (CODEPAGE_KEY in HKLM, value ACP), or None when it cannot be read. Read from
+    the registry, not GetACP(): this launcher's own manifest could set a code page of its own (PyInstaller's has
+    none today)."""
     try:
         if read is None:
             import winreg
@@ -256,36 +265,148 @@ def system_code_page(read=None):
         return None
 
 
-def non_ascii_chars(path) -> str:
-    """The characters above 0x7F in `path` as given and in its real path (a junction, link or short name of such
-    a folder is no help: the tools resolve it), each once, in order, separated by spaces."""
-    import unicodedata
-    seen = []
+def windows_build(read=None):
+    """The build number of the Windows this PC runs (18362 for Windows 10 version 1903), or None when it cannot be
+    read. sys.getwindowsversion().platform_version comes from kernel32.dll's file version, so neither a
+    compatibility mode ("Run this program in compatibility mode for Windows 7") nor a program's manifest lowers it,
+    as they lower GetVersionEx's. Under Wine it is the Windows version Wine plays: see wine_version."""
+    try:
+        value = sys.getwindowsversion().platform_version[2] if read is None else read()
+        build = int(value)
+    except (AttributeError, IndexError, TypeError, ValueError, OSError):
+        return None
+    return build if build > 0 else None
+
+
+def wine_version(read=None):
+    """None when this is not Wine or Proton; else its version ("9.0") from ntdll's wine_get_version, or '' when
+    it cannot be read (a Wine that hides that export, seen only by its HKCU\\Software\\Wine key)."""
+    if read is not None:
+        return read()
+    try:
+        get = ctypes.WinDLL("ntdll").wine_get_version
+    except (OSError, AttributeError):
+        get = None
+    if get is not None:
+        try:
+            get.restype, get.argtypes = ctypes.c_char_p, []
+            return (get() or b"").decode("ascii", "replace").strip()
+        except (OSError, ValueError, ctypes.ArgumentError):
+            return ""
+    try:
+        import winreg
+        winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Wine"))
+        return ""
+    except (OSError, ImportError):
+        return None
+
+
+def _version_tuple(text):
+    m = re.match(r"\s*(\d+)\.(\d+)", text or "")
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+# "needs ... or newer", not "update Windows": Windows Server 2019 and LTSC 2019 (build 17763) never get version 1903
+WINDOWS_TOO_OLD = ("Such a path needs Windows 10 version 1903 or newer, and this PC runs an older Windows (build "
+                   "{build}).")
+WINDOWS_UNKNOWN = ("Such a path needs Windows 10 version 1903 or newer, and the launcher could not read which Windows "
+                   "version this PC runs.")
+WINE_TOO_OLD = ("Under Wine or Proton such a path needs Wine 7.7 or newer, and this is Wine {version}: update Wine or "
+                "Proton to use this folder.")
+WINE_UNKNOWN = ("Under Wine or Proton such a path needs Wine 7.7 or newer, and the launcher could not read which Wine "
+                "version runs it.")
+NOT_TEXT = ("{chars} {are} half of a character, not text that any program can be given: rename the folder that has "
+            "{it}.")
+
+
+def utf8_reach(code_page=None):
+    """Windows: (how, why). how is SYSTEM_UTF8 when the system code page is UTF-8 (every program reads any path),
+    MANIFEST_UTF8 when Windows (10 version 1903 and newer) or Wine (7.7 and newer) honours the UTF-8 code page that
+    rexglue.exe and forza.exe ask for, else '' with why, in plain words. A code page that cannot be read counts as
+    not UTF-8; a Windows or Wine version that cannot be read counts as too old."""
+    code_page = system_code_page() if code_page is None else code_page
+    if code_page == UTF8_CODE_PAGE:
+        return SYSTEM_UTF8, ""
+    wine = wine_version()
+    if wine is not None:
+        version = _version_tuple(wine)
+        if version is None:
+            return "", WINE_UNKNOWN
+        if version < UTF8_MANIFEST_WINE:
+            return "", WINE_TOO_OLD.format(version=wine)
+        return MANIFEST_UTF8, ""
+    build = windows_build()
+    if build is None:
+        return "", WINDOWS_UNKNOWN
+    if build < UTF8_MANIFEST_BUILD:
+        return "", WINDOWS_TOO_OLD.format(build=build)
+    return MANIFEST_UTF8, ""
+
+
+def _texts(path) -> list:
     texts = [str(path)]
     try:
         texts.append(os.path.realpath(str(path)))
     except (OSError, ValueError):
         pass
-    for text in texts:
+    return texts
+
+
+def _shown_char(c) -> str:
+    import unicodedata
+    # a space, a control or a combining mark would not be seen in the message: its code instead (U+00A0)
+    return f"U+{ord(c):04X}" if unicodedata.category(c)[0] in "ZCM" else c
+
+
+def non_ascii_chars(path) -> str:
+    """The characters above 0x7F in `path` as given and in its real path (a junction, link or short name of such
+    a folder is no help: the tools resolve it), each once, in order, separated by spaces."""
+    seen = []
+    for text in _texts(path):
         for c in text:
             if ord(c) > 0x7F and c not in seen:
                 seen.append(c)
-    # a space, a control or a combining mark would not be seen in the message: its code instead (U+00A0)
-    return " ".join(f"U+{ord(c):04X}" if unicodedata.category(c)[0] in "ZCM" else c for c in seen)
+    return " ".join(_shown_char(c) for c in seen)
+
+
+def not_text_chars(path) -> str:
+    """The halves of a UTF-16 pair (U+D800 to U+DFFF) in `path` or its real path, as non_ascii_chars shows them: a
+    Windows file name may have one alone, and no code page, UTF-8 included, can carry it."""
+    seen = []
+    for text in _texts(path):
+        for c in text:
+            if 0xD800 <= ord(c) <= 0xDFFF and c not in seen:
+                seen.append(c)
+    return " ".join(_shown_char(c) for c in seen)
 
 
 def unbuildable_chars(path, windows=None, code_page=None) -> str:
-    """Windows: the characters of `path` that the build tools cannot read on this PC ('' when it can be built
-    in): any character above 0x7F, unless the system code page is UTF-8. A code page that cannot be read counts as
-    not UTF-8. Never anything outside Windows, and nothing is read for a plain path."""
+    """Windows: the characters of `path` that the build tools and the game cannot read on this PC ('' when it can
+    be built in and played from): those above 0x7F, unless the system code page is UTF-8 or this Windows (or Wine)
+    honours the UTF-8 code page the tools ask for (utf8_reach); halves of a UTF-16 pair always. Never anything
+    outside Windows, and nothing is read for a plain path."""
     windows = IS_WINDOWS if windows is None else windows
     if not windows:
         return ""
     chars = non_ascii_chars(path)
     if not chars:
         return ""
-    code_page = system_code_page() if code_page is None else code_page
-    return "" if code_page == UTF8_CODE_PAGE else chars
+    halves = not_text_chars(path)
+    if halves:
+        return halves
+    how, _why = utf8_reach(code_page)
+    return "" if how else chars
+
+
+def refusal_reason(chars, code_page=None) -> str:
+    """Why `chars` (what unbuildable_chars returned) cannot be used on this PC, and what to do, in one or two
+    sentences."""
+    halves = [c for c in chars.split() if re.fullmatch(r"U\+D[89A-F][0-9A-F]{2}", c)]
+    if halves:
+        return NOT_TEXT.format(chars=" ".join(halves), are="is" if len(halves) == 1 else "are",
+                               it="it" if len(halves) == 1 else "them")
+    _how, why = utf8_reach(code_page)
+    return why
 
 
 UNBUILDABLE_START = "The game cannot be built in "
@@ -304,10 +425,17 @@ def shown_path(path) -> str:
     return f"{text} (that is {real})" if any(ord(c) > 0x7F for c in real) else text
 
 
+def reason_words(chars) -> str:
+    """refusal_reason with the space that the next sentence of a message needs ('' when there is none)."""
+    why = refusal_reason(chars)
+    return why + " " if why else ""
+
+
 def unbuildable_message(path, chars) -> str:
-    """What to tell the player about a data folder whose path the build tools cannot read on this PC."""
+    """What to tell the player about a data folder whose path the build tools cannot read on this PC: the
+    characters, why (this Windows), and how to choose another folder."""
     return (f"{UNBUILDABLE_START}{shown_path(path)}: its path has characters that the build tools cannot read on "
-            f"this PC: {chars}. " + _choose_other(path, windows=True, plain=True))
+            f"this PC: {chars}. " + reason_words(chars) + _choose_other(path, windows=True, plain=True))
 
 
 GAME_FILES_WAY_OUT = ("In Setup > Game files, choose your Games on Demand package or disc and press Extract game "
@@ -319,20 +447,73 @@ def game_files_unbuildable_message(folder, chars) -> str:
     """The same for game files kept in a folder of their own, outside the data folder: neither the build (with or
     without Title Update 4) nor the game can use them (Build and Play say the same)."""
     return (f"The game files in {shown_path(folder)} cannot be used: their path has characters that the build "
-            f"tools and the game cannot read on this PC: {chars}. {GAME_FILES_WAY_OUT}")
+            f"tools and the game cannot read on this PC: {chars}. " + reason_words(chars) + GAME_FILES_WAY_OUT)
 
 
-def play_blocker(cfg) -> str:
-    """Windows (#1040): why the game cannot start from this copy's folders ('' when it can), the same rule as
-    the build's (unbuildable_chars), so narrowing it narrows both: the data folder, then game files kept in a
-    folder of their own. A copy already built never builds again, so Play says it instead of a crashed game."""
+OLD_GAME_START = "This build of the game cannot start from "
+OLD_GAME = (OLD_GAME_START + "{folder}: its path has characters that only a game that asks for the UTF-8 code page "
+            "can read on this PC ({chars}), and {exe} does not ask for it (or could not be read). ")
+OLD_GAME_REBUILD = "Rebuild the game in Setup > Build, then press Play."
+OLD_GAME_OUTSIDE = ("Build it again from this version of the project, or clear the game folder set in Advanced "
+                    "settings so that Play starts the launcher's own build (Setup > Build).")
+
+
+def old_game_message(exe, folder, chars, outside=False) -> str:
+    """Play with a game whose forza.exe does not ask for the UTF-8 code page (built by an earlier launcher, or set in
+    Advanced settings and built elsewhere) or could not be read, and a folder that only such a game can use: rebuild
+    first. The text does not guess which of these it is."""
+    return (OLD_GAME.format(folder=shown_path(folder), chars=chars, exe=exe)
+            + (OLD_GAME_OUTSIDE if outside else OLD_GAME_REBUILD))
+
+
+def folder_blocker(cfg) -> str:
+    """The folders' part of play_blocker, which looks for no game: the data folder, then game files kept in a
+    folder of their own, refused as the build refuses them ('' when both can be used). Play asks this first,
+    before any question and before it looks for the game."""
     home = cfg.data_home()
     chars = unbuildable_chars(home)
     if chars:
         return unbuildable_message(home, chars)
-    game = cfg.game_files()
-    chars = unbuildable_chars(game)
-    return game_files_unbuildable_message(game, chars) if chars else ""
+    game_files = cfg.game_files()
+    chars = unbuildable_chars(game_files)
+    if chars:
+        return game_files_unbuildable_message(game_files, chars)
+    return ""
+
+
+def play_blocker(cfg, install=None) -> str:
+    """Windows (#1040): why the game cannot start from this copy's folders ('' when it can), the same rule as
+    the build's (unbuildable_chars), so narrowing it narrows both: the data folder, then game files kept in a
+    folder of their own. Where the folders are allowed only because Windows honours the UTF-8 code page that
+    forza.exe asks for (utf8_reach: MANIFEST_UTF8), the game Play would start (`install`, else game.find_game's)
+    must ask for it too: one built by an earlier launcher has no such manifest and would fail at once, so Play asks
+    for the rebuild (also after "Play anyway" for an older build). That counts the game's own folder too (forza.toml
+    is there): a game folder set in Advanced settings may have such letters when the data folder has none. No game
+    found: '' (Play says it is not built)."""
+    refused = folder_blocker(cfg)
+    if refused:
+        return refused
+    if not IS_WINDOWS:
+        return ""
+    home, game_files = cfg.data_home(), cfg.game_files()
+    from . import game
+    if install is None:
+        install, _looked = game.find_game(cfg)      # only looks which forza.exe exists; read below only if needed
+        if install is None:
+            return ""
+    folders = [home, game_files]
+    if getattr(install, "dir", None) is not None:
+        folders.append(install.dir)
+    needing = [(folder, non_ascii_chars(folder)) for folder in folders]
+    needing = [(folder, chars) for folder, chars in needing if chars]
+    if not needing or utf8_reach()[0] != MANIFEST_UTF8:
+        return ""
+    exe = getattr(install, "exe", None)
+    if exe is None or pe_manifest.utf8_code_page(exe):
+        return ""
+    folder, chars = needing[0]
+    return old_game_message(exe, folder, chars, getattr(install, "source", "") in (game.SET_IN_ADVANCED,
+                                                                                    game.CHECKOUT_BUILD))
 
 
 def system() -> str:
