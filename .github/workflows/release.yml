@@ -79,7 +79,7 @@ jobs:
         name: Forza Live server tests (the server/ submodule's pinned commit)
         working-directory: server
         run: python -m unittest discover -s tests -t .
-      - name: forza.exe DPI manifest (#418)
+      - name: forza.exe manifest, DPI awareness (#418) and UTF-8 code page (#1040)
         run: python tools/test_dpi_manifest.py -v
       - name: Livery codec tests
         run: python -m unittest discover -s tools -p 'test_livery_codec.py' -v
