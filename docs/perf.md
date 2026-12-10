@@ -4463,8 +4463,8 @@ Two arms, each from the game's own store and the game's driver cache folder (`D3
 | Private bytes, peak, benchmark starts | 1.6-2.5 GB | 2.6-2.8 GB |
 | Private bytes, peak, the race session | 2.7 GB | 2.9 GB |
 
-- **The prebuild fixes #725 on this chip.** Without it the first two benchmark starts after an empty cache never got
-  their race; the game kept drawing (about 13 fps in the menu world) and waited. With the step every race started
+- **The prebuild avoided #725 in these runs.** Without it the first two benchmark starts after an empty cache never got
+  their race; the game kept drawing (about 11 to 13 fps in the menu world) and waited. With the step every race started
   at once, and no frame took over 0.6 s in any session.
 - **What the list does not remove:** a start after Windows or the driver cleared the shader cache waits for every
   stored pipeline again: with the seeded store of 1249 pipelines and the driver cache set aside, the next start was

@@ -763,9 +763,9 @@ Merged with `d3d12-merge --recipes` (the Vulkan list's and the new recipes): the
   numbers agree: of the 601 pipelines the UHD stored with Scene anti-aliasing Off in earlier
   sessions (free roam, a race, the benchmark), 595 (99.0%) are in the GeForce part of the list.
   Of the check route's 515 (anti-aliasing Game), 489 (95.0%); the 26 others are coverage, not the
-  vendor: 10 use a shader no GeForce run met, 1 a new pair of listed shaders, and 15 are listed
-  shader pairs drawn with another strip cut, primitive type or sample count. None differs in a
-  field that depends on the GPU.
+  vendor: 15 use a shader or a shader variant no GeForce run met (8 of them a new shader), 1 a
+  new pair of listed shaders, and 10 are listed pipelines drawn with another strip cut, sample
+  count, cull mode or winding. None differs in a field that depends on the GPU.
 - **Scene anti-aliasing changes most pipelines.** The Game and Off captures share 300 of their
   676 and 836 pipelines: the host sample count (4 or 1) and the pixel shader's modification differ.
   The list holds both: 568 pipelines with 4 samples, 666 with 1.
