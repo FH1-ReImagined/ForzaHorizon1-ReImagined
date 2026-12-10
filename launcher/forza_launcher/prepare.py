@@ -881,7 +881,7 @@ def carry_over(root: Path, console):
 
 
 def run(a, root: Path, console) -> int:
-    from . import builder, build_env, datafolder, installer
+    from . import builder, build_env, datafolder, installer, online_features
     from .config import Config
 
     # 3. a moved P: the CMake tree holds the old absolute paths. Leftovers of a run cut short go (by name).
@@ -913,6 +913,7 @@ def run(a, root: Path, console) -> int:
     console.at(0.0, "Checking your copy of the game")
     copy = check_game(a.game, root) if a.game else None
     cfg = Config(root / "config" / "launcher.json", root=root)
+    online_features.ask_at_first_window(cfg)     # a new launcher.json: the window's first start still asks
     current, current_is_kept = kept_title_update(cfg, root)
     if a.base:
         want = None

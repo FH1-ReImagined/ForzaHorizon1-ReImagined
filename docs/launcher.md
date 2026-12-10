@@ -488,6 +488,13 @@ What it does, in order (`launcher/forza_launcher/prepare.py`):
     kept copy, `game_root` empty). A launcher window open on P meanwhile keeps both when it saves or closes
     (see "Two launchers on one `launcher.json`"). When `game_root` was already empty when `--prepare` read
     `launcher.json`, a game folder chosen in such a window while it ran is kept (it is the later change).
+    When `--prepare` creates `launcher.json` (P had none and the one-time copy brought none), it marks the
+    "Online features" welcome as still to answer (`online_features.ask_at_first_window`, #1058): the window's
+    first start asks the question as on any new profile, and nothing goes online before the answer (no
+    challenges, update check or server list; Play waits behind the welcome). It is asked once. A
+    `launcher.json` that was already there (a player's settings, carried or from an earlier window, answered or
+    not) is never marked, so a later `--prepare` (an update's rebuild) neither asks again nor changes the answer;
+    a window that made the file and got its answer while this run went on keeps that answer.
 11. Extracts the copy into `P/game.new` (through `game.new.part`), or brings an extracted folder into it (hard
     links where the disk allows, through `game.new.carrying`), then puts it in place of `P/game` by renames
     (the old one goes to `game.old`, then is removed), so `P/game` is never half deleted. `P/game` is kept as it
@@ -610,7 +617,8 @@ still updates itself from them.
 - Done when `recompdata/prepared.json` exists; the build folder RecompLauncher may rebuild from is
   `recompdata/game` (`keeps_copy`).
 - Play starts `forza-launcher.exe` (`forza-launcher` on Linux) with no arguments: the window opens in this
-  copy's data folder.
+  copy's data folder. Its first start asks "Online features" (Classic offline or ReImagined online) before anything
+  goes online, as on any new profile, unless the settings came from the usual folders (step 10 of `--prepare`).
 - Saves: `recompdata/B13EBABEBABEBABE/4D5309C9`, the game's save folder and nothing else. RecompLauncher backs it
   up after each session and can sync it to your RecompLauncher account.
 
@@ -985,7 +993,8 @@ this copy there. Such a copy is one started by RecompLauncher with `RECOMPLAUNCH
 `--data`), and every `--prepare` run with both that gets past the folder check and the lock (runs that end at the
 folder check (exit 5), at the lock (exit 7) or with exit 64 record nothing), record `"managed": true` in the data
 folder (`config/prepare-state.json`, and `prepared.json` after a setup), so the same copy started later from a
-shortcut or a double click is managed too.
+shortcut or a double click is managed too. Started that way (`portable.txt` chooses P then), Setup's data folder
+text still says to move the game to another folder in RecompLauncher, never to delete `portable.txt` (#1058).
 It is true once recorded and never cleared. Its About > Launcher updates card says "Updates come from
 RecompLauncher: update this copy there. This launcher does not check for, download or install updates itself." and
 has no **Check for updates** button, no start-up check and nothing to download or install; **Releases** still
@@ -1819,7 +1828,7 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   each stamp once: off sets Server to Offline and turns off shader-list sharing, co-op campaign results,
   challenges, the update check and Discord activity; on keeps the settings (a new config has them on).
   A new `launcher.json` gets the welcome (`ui/online_features.py`) before the update or challenge
-  checks run. With an installer choice the welcome opens directly at the preset editor, with that
+  checks run; so does one that `--prepare` created before the window's first start (#1058). With an installer choice the welcome opens directly at the preset editor, with that
   choice applied. Otherwise it starts with an introduction. Selecting a preset fills the editor;
   Continue saves the settings. Returning players can open the editor from Play > Play preset.
   *Reset settings* keeps those features off for a player who chose off. `test_installer.ps1` installs
