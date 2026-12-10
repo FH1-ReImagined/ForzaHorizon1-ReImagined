@@ -4598,6 +4598,43 @@ draws a frame here against 3,105 on the day path); Reflection detail Very low (0
 timed; Intel graphics on Vulkan, integrated graphics on Linux, and ReGPU; a replay; the disc build in the game (it
 compiles and links, with the same offsets).
 
+### The Windows laptop check of 2026-12-10 (#1046)
+
+The same laptop (Core i5-10300H with its Intel UHD Graphics, 10th generation; 8 GB as one memory module, single
+channel; Windows 11, mains power), the built-in benchmark (60 s measured), 540p 3D scene, Scene anti-aliasing Off,
+no frame cap, offline, **chase camera**, warm shader caches, one unmeasured warm-up run per graphics API, then 3
+rounds with the order of the three settings rotated each round. "Shadow" is Shadow detail Very low, "Both" adds
+Reflection detail Very low. These are the paths players really get: Direct3D 12 on its default ROV path with Intel
+driver 26.20.100.7985 (that driver cannot run Vulkan), and Vulkan with Intel driver 31.0.101.2141.
+
+Direct3D 12 (ROV, driver 26.20.100.7985):
+
+| Setting | Round 1 | Round 2 | Round 3 | Mean FPS | Mean 1% low | Mean p99 frame time | FPS vs Off |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Off (Console) | 6.18 | 6.22 | 6.13 | 6.18 | 3.37 | 223 ms | - |
+| Shadow Very low | 9.31 | 9.36 | 9.67 | 9.45 | 6.17 | 128 ms | +53% |
+| Both Very low | 10.35 | 10.33 | 10.33 | 10.34 | 7.10 | 118 ms | +67% |
+
+Vulkan (driver 31.0.101.2141):
+
+| Setting | Round 1 | Round 2 | Round 3 | Mean FPS | Mean 1% low | Mean p99 frame time | FPS vs Off |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Off (Console) | 7.74 | 7.63 | 7.74 | 7.70 | 4.91 | 183 ms | - |
+| Shadow Very low | 12.92 | 13.44 | 13.46 | 13.27 | 10.53 | 92 ms | +72% |
+| Both Very low | 14.05 | 13.89 | 13.71 | 13.88 | 10.91 | 89 ms | +80% |
+
+Reflection detail Very low on top of Shadow detail Very low added 9% FPS (15% on the 1% low) on Direct3D 12 and 5%
+(4% on the 1% low) on Vulkan. The pictures were checked on both APIs, each shot next to the same shot with the options
+off, and were fine.
+
+The earlier figure of 9.3 to 15.8 FPS (+71%) above was measured under other conditions: Direct3D 12 on its render
+target view path, with a bumper camera, and with no cube updates at all for the reflection arm (not Reflection detail
+Very low). The launcher texts and launcher.md now quote the 2026-12-10 numbers, which are for the paths players get;
+the earlier tables stay as the record.
+
+On Direct3D 12 with driver 26.20.100.7985 the graphics device hung in 3 of 8 drives of the picture route, one of them
+with both options off, and never in the benchmark (issue #1093); the options do not cause it.
+
 ## The Intel UHD on Intel's legacy driver (#640, #1065, #725, 2026-12-09)
 
 **Setup.** The laptop of the sections above (i5-10300H, 4 cores and 8 threads; one 8 GB memory module, so the memory

@@ -265,8 +265,9 @@ add("world_shadow_detail", "Shadow detail", "Display", "choice", "console",
     "hundred more shadow draws a frame; see docs/graphics-detail.md for the measured cost. "
     "Very low is below the console's picture, only for weak integrated graphics that cannot hold "
     "30 FPS at Console: no sun shadows outside the cockpit view by day, and from dusk to dawn only the "
-    "cars cast shadows (the headlights still light the road). On a 10th-generation Intel UHD it made the "
-    "built-in benchmark 71% faster (9 to 16 FPS with a 540p scene, Direct3D 12 and anti-aliasing off). "
+    "cars cast shadows (the headlights still light the road). On a 10th-generation Intel UHD with one "
+    "memory module it made the built-in benchmark 72% faster on Vulkan (7.7 to 13.3 FPS) and 53% faster on "
+    "Direct3D 12 (6.2 to 9.5 FPS), with a 540p scene and anti-aliasing off. "
     "Nothing sets it for you; not used with ReGPU (experimental).",
     "World detail",
     choices=[("very_low", "Very low (below console)"), ("console", "Console"), ("high", "High"),
@@ -275,8 +276,8 @@ add("world_reflection_detail", "Reflection detail", "Display", "choice", "consol
     "How often the reflections on the cars are redrawn. Console redraws all of them every frame. Very "
     "low is below the console's picture, only for weak integrated graphics that cannot hold 30 FPS at "
     "Console: it redraws a sixth of them a frame, so while driving they follow the world a few frames "
-    "late. It saves little: on a 10th-generation Intel UHD, not redrawing them at all was within the "
-    "noise on its own and about 8% faster together with Shadow detail Very low. Nothing sets it for you.",
+    "late. It saves little: on a 10th-generation Intel UHD, on top of Shadow detail Very low, it was 5% "
+    "faster on Vulkan and 9% faster on Direct3D 12. Nothing sets it for you.",
     "World detail", choices=[("very_low", "Very low (below console)"), ("console", "Console")],
     restart=True)
 add("world_texture_detail", "Distant texture detail", "Display", "choice", "console",

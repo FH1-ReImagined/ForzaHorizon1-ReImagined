@@ -1726,13 +1726,13 @@ graphics that cannot hold 30 FPS with everything at Console:
 
 * **Shadow detail: Very low (below console)** (`world_shadow_detail = "very_low"`): no sun shadows outside the
   cockpit view by day, and from dusk to dawn (while car lights are on) only the cars cast shadows; the headlights
-  still light the road, and the cockpit view keeps its shadows. On a 10th-generation Intel UHD (one memory module, single channel, Direct3D 12, 540p scene,
-  anti-aliasing off) the built-in benchmark went from 9.3 to 15.8 FPS (+71%).
+  still light the road, and the cockpit view keeps its shadows. On a 10th-generation Intel UHD (one memory module, single channel, 540p scene,
+  anti-aliasing off, chase camera) the built-in benchmark went from 7.7 to 13.3 FPS on Vulkan (+72%, Intel driver
+  31.0.101.2141) and from 6.2 to 9.5 FPS on Direct3D 12 (+53%, Intel driver 26.20.100.7985).
 * **Reflection detail: Very low (below console)** (`world_reflection_detail = "very_low"`): the reflections on the
   cars are redrawn a sixth at a time, one face of the game's reflection cube a frame instead of all six, so while
-  driving they follow the world a few frames late. It saves little: on the same laptop, no reflection updates at
-  all were within the noise on their own (9.3 to 9.4 FPS) and took the benchmark from 15.8 to 17.0 FPS together
-  with Shadow detail Very low.
+  driving they follow the world a few frames late. It saves little: on the same laptop, on top of Shadow detail Very low, it
+  took the benchmark from 13.3 to 13.9 FPS on Vulkan (+5%) and from 9.5 to 10.3 FPS on Direct3D 12 (+9%).
 
 Both are opt-in: off by default, and nothing the launcher does by itself chooses them: not the first-run
 defaults, a graphics card's preset ("Use the recommended settings for this card"), the PC-specs banner's "Use
