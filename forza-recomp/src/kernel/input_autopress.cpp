@@ -35,6 +35,7 @@
 #include "../platform/guest_memory.h"
 #include "../platform/benchmark.h"
 #include "../platform/auto_pause.h"
+#include "../platform/drone_camera.h"
 
 #include "../platform/telemetry.h"
 #include "../platform/wheel_bridge.h"
@@ -480,6 +481,9 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
       state.buttons |= shift;
     }
   }
+  if (user == 0)
+    forza::drone::ObservePad({state.buttons, state.sticks[0], state.sticks[1], state.sticks[2],
+                              state.sticks[3], state.triggers[0], state.triggers[1]});
   if (user == 0 && forza::benchmark::WantsPad()) connected = true;
   const bool auto_pause = user == 0 && forza::auto_pause::Poll(
       base, state.buttons, PadPerUser() ? 1u : 15u);
