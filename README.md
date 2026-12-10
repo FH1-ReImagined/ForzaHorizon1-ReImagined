@@ -307,7 +307,7 @@ Support pays for the public server and hosting costs. It never buys builds, game
 
 ## Privacy
 
-The launcher and the game have no analytics or telemetry. With the default settings, the game plays online on the project's public server, the launcher shares shader lists with that server and asks it for your co-op campaign results after you play, checks GitHub for launcher updates, and the game shows your activity in Discord. The Windows installer's **Online features** option, or the question the launcher asks the first time it opens on Linux, turns all of that off, and each feature can be turned off on its own in the launcher. What each one sends, what the public server keeps and for how long, and what is public: [`PRIVACY.md`](PRIVACY.md).
+The launcher and the game have no analytics or telemetry. With the default settings, the game plays online on the project's public server, the launcher shares shader lists with that server and asks it for your co-op campaign results after you play, checks GitHub for launcher updates, and the game shows your activity in Discord. The Windows installer's **Online features** option, or the question the launcher asks the first time it opens on Linux or from the Windows portable zip, turns all of that off, and each feature can be turned off on its own in the launcher. What each one sends, what the public server keeps and for how long, and what is public: [`PRIVACY.md`](PRIVACY.md).
 
 ## Code signing policy
 

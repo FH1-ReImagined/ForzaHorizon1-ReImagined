@@ -333,7 +333,7 @@ data folder says what happened, in the lines that start with `FORZA_LIVE`:
   Allow the name or switch to a public DNS; `nslookup <name>` checks it.
 - **No `FORZA_LIVE` lines at all**: Online is off, so the game never tries to sign in.
   Unticking "Online features" in the installer (an update's installer too) or answering no
-  to the launcher's first-start question on Linux sets it to Offline. Open **Online >
+  to the launcher's first-start question (Linux, or the Windows portable zip) sets it to Offline. Open **Online >
   Servers**, select **Forza Live (main server)** (the public server) and press **Use this
   server**.
 - **Back as a new player, or friends and chat off**: the identity is `live_identity.txt`
