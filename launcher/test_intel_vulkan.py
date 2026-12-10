@@ -125,9 +125,11 @@ class LegacyBranch(unittest.TestCase):
                          (UHD620, gpu.LEGACY_DRIVER))
 
     def test_the_branch_comes_from_the_driver_version(self):
-        for packed in ((101 << 14) | 2114, (101 << 14) | 2135, (101 << 14) | 2999):
+        for packed in ((101 << 14) | 2114, (101 << 14) | 2115, (101 << 14) | 2135, (101 << 14) | 2140):
             self.assertTrue(gpu.legacy_intel_driver({"driver": packed}), hex(packed))
-        for packed in ((100 << 14) | 9466, (101 << 14) | 1660, (101 << 14) | 1994, (101 << 14) | 2111,
+        # 2141 runs Vulkan (measured on a 10th generation UHD): from there on nothing is flagged
+        for packed in ((101 << 14) | 2141, (101 << 14) | 2145, (101 << 14) | 2999,
+                       (100 << 14) | 9466, (101 << 14) | 1660, (101 << 14) | 1994, (101 << 14) | 2111,
                        (101 << 14) | 2113, (101 << 14) | 3000, (101 << 14) | 5000, (101 << 14) | 6732, (101 << 14) | 8135,
                        (102 << 14) | 1, (102 << 14) | 2135, (100 << 14) | 2135):   # 101.3xxx up; 32.0.101.xxxx packs the same way
             self.assertFalse(gpu.legacy_intel_driver({"driver": packed}), hex(packed))
@@ -161,8 +163,36 @@ class LegacyBranch(unittest.TestCase):
         for words in ("UHD Graphics 620", "crashes when the game starts", "Direct3D 12",
                       "Settings > Graphics > Graphics API"):
             self.assertIn(words, text)
-        for bad in ("update", "old", "intel.com", "mesa", "outdated"):
+        for bad in ("outdated", "mesa", "too old"):
             self.assertNotIn(bad, text.lower())
+
+    def test_the_driver_hint_is_one_short_true_sentence_and_not_for_6th_generation(self):
+        hint = gpu.intel_driver_hint(UHD620)
+        for words in ("31.0.101.2141 (from", "Intel's website", "Windows Update may not offer it",
+                      "without a crash on our 10th generation test laptop", "default (ROV) path"):
+            self.assertIn(words, hint)
+        # the measurement, not a promise for later builds or other generations
+        for words in ("or newer", "7th to 10th", "newest", "lets Vulkan"):
+            self.assertNotIn(words, hint)
+        self.assertEqual(hint.count(". "), 0)      # one sentence
+        self.assertTrue(gpu.intel_vulkan_text(UHD620, gpu.LEGACY_DRIVER, True).endswith(hint))
+        for device in (HD520_L, {**UHD620, "device_id": 0x1912}, {**UHD620, "device_id": 0x191B}):
+            self.assertEqual(gpu.intel_driver_hint(device), "")
+            self.assertNotIn("2141", gpu.intel_vulkan_text(device, gpu.LEGACY_DRIVER, True))
+        # an id the launcher can't place (0) or a 7th to 10th generation one: the hint, worded for both
+        for device in (HD630, HD620_L, {**UHD620, "device_id": 0x9BC4}, {**UHD620, "device_id": 0}):
+            self.assertEqual(gpu.intel_driver_hint(device), hint)
+
+    def test_the_boundary_2113_to_3000(self):
+        for tail, bad in {2113: False, 2114: True, 2115: True, 2135: True, 2140: True, 2141: False, 2145: False,
+                          2999: False, 3000: False}.items():
+            d = {**UHD620, "driver": (101 << 14) | tail}
+            expected = (d, gpu.LEGACY_DRIVER) if bad else None
+            self.assertEqual(gpu.intel_vulkan_problem([d], gpu.INTEL, windows=True), expected, tail)
+            self.assertEqual(gpu.intel_vulkan_problem([d], "", windows=True), expected, tail)
+        self.assertIsNone(gpu.intel_vulkan_problem([{**UHD620, "driver": 0}], gpu.INTEL, windows=True))
+        self.assertIsNone(gpu.intel_vulkan_problem([{**UHD620, "driver": (101 << 14) | 2141}], gpu.INTEL,
+                                                   windows=False))
 
     def test_config_new_json_gets_d3d12_and_existing_vulkan_is_kept(self):
         with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
@@ -175,7 +205,7 @@ class LegacyBranch(unittest.TestCase):
             c.detect_vulkan([UHD620])
             self.assertEqual(c.settings.get("gpu_backend", "vulkan"), "vulkan")
             self.assertIn("crashes when the game starts", c.intel_vulkan_warning())
-            self.assertNotIn("update", c.intel_vulkan_warning().lower())
+            self.assertNotIn("too old", c.intel_vulkan_warning().lower())
             self.assertEqual(c.intel_vulkan_fix(), {"gpu_backend": "d3d12"})
 
     def test_config_on_linux_is_untouched(self):
@@ -220,9 +250,13 @@ class ConfigFlow(unittest.TestCase):
             c.detect_vulkan([HD520])
             self.assertEqual(c.settings.get("gpu_backend", "vulkan"), "vulkan")
             text = c.intel_vulkan_warning()
-            for words in ("HD Graphics 520", "Vulkan 1.2.203", "Direct3D 12", "31.0.101.2135", "not tested yet"):
+            for words in ("HD Graphics 520", "Vulkan 1.2.203", "Direct3D 12", "crash on Vulkan up to 31.0.101.2135",
+                          "treats builds up to 2140 as crashing", "31.0.101.2141 ran it on our 10th generation"):
                 self.assertIn(words, text)
-            self.assertNotIn("intel.com", text)   # on 6th-10th generation the legacy drivers crash (#1065)
+            self.assertNotIn("not tested yet", text)
+            self.assertNotIn("or newer", text)
+            self.assertNotIn("7th to 10th", text)
+            self.assertNotIn("intel.com", text)
             self.assertEqual(c.intel_vulkan_fix(), {"gpu_backend": "d3d12"})
             c.settings.update(c.intel_vulkan_fix())
             self.assertEqual((c.intel_vulkan_warning(), c.intel_vulkan_fix()), ("", {}))
@@ -385,6 +419,8 @@ class RecommendedSettings(unittest.TestCase):
 
 @unittest.skipIf(QApplication is None, "PySide6 is not installed")
 class Pages(unittest.TestCase):
+    new = RecommendedSettings.new
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
@@ -519,6 +555,91 @@ class Pages(unittest.TestCase):
             win.reset_settings()
         # Linux: never Direct3D 12 (the key is absent there; a Windows host's schema keeps its Vulkan default)
         self.assertEqual(cfg.settings.get("gpu_backend", "vulkan"), "vulkan")
+
+    def test_the_driver_boundary_on_both_sides(self):
+        # 2140 (crashing, Direct3D 12, hint) against 2141 (working, Vulkan, no warning) on the same chip.
+        bad = {**UHD620, "driver": (101 << 14) | 2140}
+        good = {**UHD620, "driver": (101 << 14) | 2141}
+        for device, backend in ((bad, "d3d12"), (good, "vulkan")):
+            with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+                c = self.new(t, [device])
+                self.assertEqual(c.settings.get("gpu_backend", "vulkan"), backend)       # a new launcher.json
+                self.assertEqual(c.preset_settings(gpu.INTEL)["gpu_backend"], backend)
+                c.set_gpu_vendor(gpu.INTEL, True)                                       # recommended settings
+                self.assertEqual(c.settings.get("gpu_backend", "vulkan"), backend)
+                text = c.preset_summary(gpu.INTEL)
+                self.assertEqual(text.startswith("Direct3D 12"), backend == "d3d12", text)
+                self.assertEqual("31.0.101.2141" in text, backend == "d3d12", text)
+                self.assertEqual(c.old_intel_vulkan() is not None, backend == "d3d12")
+            with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+                c = ConfigFlow.cfg(self, t, {"settings": {}})   # an existing launcher.json on Vulkan
+                c.settings["gpu_backend"] = "vulkan"   # (the key is Windows-only in the schema, set by hand here)
+                c.detect_vulkan([device])
+                self.assertEqual(c.settings["gpu_backend"], "vulkan")
+                self.assertEqual(bool(c.intel_vulkan_warning()), backend == "d3d12")
+                self.assertEqual(c.intel_vulkan_fix(), {"gpu_backend": "d3d12"} if backend == "d3d12" else {})
+        # Intel preset's other values stay the same on both sides
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+            a = {k: v for k, v in self.new(t, [bad]).preset_settings(gpu.INTEL).items() if k != "gpu_backend"}
+            b = {k: v for k, v in self.new(t, [good]).preset_settings(gpu.INTEL).items() if k != "gpu_backend"}
+            self.assertEqual(a, b)
+            self.assertEqual(b, {k: v for k, v in gpu.settings_for(gpu.INTEL).items() if k != "gpu_backend"})
+
+    def test_a_saved_direct3d_12_choice_on_2141_is_not_changed_but_the_recommendation_moves_it(self):
+        good = {**UHD620, "driver": (101 << 14) | 2141}
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+            c = ConfigFlow.cfg(self, t, {"settings": {}})
+            c.settings["gpu_backend"] = "d3d12"   # (the key is Windows-only in the schema, set by hand here)
+            c.detect_vulkan([UHD620])                       # moved to Direct3D 12 on the old driver
+            self.assertTrue(c.detect_vulkan([good]))        # the driver was updated
+            self.assertEqual(c.settings["gpu_backend"], "d3d12")            # nothing changed by itself
+            c.apply_intel_vulkan_default()                  # what the start-up path calls
+            self.assertEqual(c.settings["gpu_backend"], "d3d12")
+            self.assertEqual((c.intel_vulkan_warning(), c.intel_vulkan_fix()), ("", {}))
+            self.assertTrue(c.preset_summary(gpu.INTEL).startswith("Vulkan"))
+            self.assertEqual(c.choice_note(gpu.INTEL, "gpu_backend", "d3d12"), "slower render path on Intel")
+            c.set_gpu_vendor(gpu.INTEL, True)               # "Use the recommended settings"
+            self.assertEqual(c.settings["gpu_backend"], "vulkan")
+
+    def test_reset_and_recommended_on_the_2141_page(self):
+        good = {**UHD620, "driver": (101 << 14) | 2141}
+        bad = {**UHD620, "driver": (101 << 14) | 2140}
+        for device, want in ((good, "vulkan"), (bad, "d3d12")):
+            win, cfg = self.window(True, device=device, backend="d3d12")
+            with mock.patch.object(gpu, "IS_WINDOWS", True), \
+                    mock.patch("forza_launcher.ui.window.QMessageBox.question", return_value=QMessageBox.Yes):
+                win.reset_settings()
+            self.assertEqual(cfg.settings.get("gpu_backend", "vulkan"), want, hex(device["driver"]))
+            cfg.settings["gpu_backend"] = "d3d12"
+            with mock.patch.object(gpu, "IS_WINDOWS", True):
+                win.settings._gpu_texts()
+                self.assertEqual("Recommended: Direct3D 12" in win.settings.gpu_notes.text(), want == "d3d12")
+                self.assertEqual("31.0.101.2141 (from" in win.settings.gpu_notes.text(), want == "d3d12")
+                win.settings.gpu_apply.click()
+            self.assertEqual(cfg.settings.get("gpu_backend", "vulkan"), want, hex(device["driver"]))
+
+    def test_the_hint_only_where_the_6th_generation_mask_does_not_match(self):
+        # 0x19xx is 6th generation; another 0x1xxx id (or 0x9xxx) is not, and gets the hint
+        for device_id in (0x1900, 0x19FF, 0x1A84, 0x1000, 0x9BC4, 0x0000):
+            hint = gpu.intel_driver_hint({**UHD620, "device_id": device_id})
+            self.assertEqual(bool(hint), not 0x1900 <= device_id <= 0x19FF, hex(device_id))
+
+    def test_the_vulkan_1_2_recommendation_has_no_driver_hint(self):
+        old = {**HD520, "device_id": 0x5917}
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+            c = self.new(t, [old])
+            text = c.preset_summary(gpu.INTEL)
+        self.assertEqual(gpu.intel_vulkan_problem([old], gpu.INTEL, windows=True)[1], gpu.OLD_API)
+        self.assertTrue(text.startswith("Direct3D 12"))
+        self.assertNotIn("2141", text)
+        self.assertNotIn("2141", gpu.preset_summary(gpu.INTEL, True, old, gpu.OLD_API))
+
+    def test_the_6th_generation_recommendation_has_no_hint(self):
+        sky = {**HD520_L, "driver": (101 << 14) | 2125}
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+            text = self.new(t, [sky]).preset_summary(gpu.INTEL)
+        self.assertTrue(text.startswith("Direct3D 12"))
+        self.assertNotIn("2141", text)
 
     def test_regpu_chosen_hides_the_notice(self):
         win, cfg = self.window(True)

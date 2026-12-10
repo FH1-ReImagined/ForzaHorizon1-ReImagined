@@ -11,7 +11,8 @@ namespace forza::native_tuning_assets {
 // A missing native scene may stall inside FH1's request function before the UI
 // can enforce a timeout. Check the staged archive directory before requesting
 // any donor. This reads names/metadata only, including native method21 entries.
-inline bool DonorsAvailable(const std::filesystem::path& archive) {
+inline bool DonorsAvailable(const std::filesystem::path& archive, bool* has_lock_icon = nullptr) {
+  if (has_lock_icon) *has_lock_icon = false;
   std::ifstream file(archive, std::ios::binary);
   if (!file) return false;
   file.seekg(0, std::ios::end);
@@ -51,6 +52,7 @@ inline bool DonorsAvailable(const std::filesystem::path& archive) {
   };
   for (unsigned i = 0; i < 22; ++i) require("native_menu_tuning_" + std::to_string(i));
   size_t position = 0;
+  bool lock_icon = false;
   for (uint32_t i = 0; i < count; ++i) {
     if (position > directory.size() || directory.size() - position < 46) return false;
     const auto* entry = directory.data() + position;
@@ -69,8 +71,15 @@ inline bool DonorsAvailable(const std::filesystem::path& archive) {
           !dword(entry+20) || !dword(entry+24) || dword(entry+20)>64*1024*1024 || dword(entry+24)>64*1024*1024) return false;
       required.erase(name);
     }
+    if (name == "ui/textures/ui4/native_menu/tuning_lock.xds") {
+      constexpr uint32_t size = 52 + 256 * 256 * 4;
+      lock_icon = !word(entry + 8) && !word(entry + 10) && !word(entry + 34) &&
+                  dword(entry + 20) == size && dword(entry + 24) == size;
+    }
     position += length;
   }
-  return position == directory.size() && required.empty();
+  const bool ready = position == directory.size() && required.empty();
+  if (has_lock_icon) *has_lock_icon = ready && lock_icon;
+  return ready;
 }
 } // namespace forza::native_tuning_assets

@@ -385,8 +385,8 @@ class Config:
     def detect_vulkan(self, devices=None) -> bool:
         """Ask the Vulkan driver which API version it has (each launcher start: a driver update changes it).
         A new launcher.json on Windows whose Intel iGPU has a driver below Vulkan 1.3 or on the legacy branch
-        (#1065) gets Direct3D 12; an existing one keeps its Graphics API (Setup and Play warn and offer
-        "Use Direct3D 12").
+        before 31.0.101.2141 (#1065) gets Direct3D 12; an existing one keeps its Graphics API (Setup and Play warn
+        and offer "Use Direct3D 12").
         Returns True when what is known changed."""
         found = gpu.vulkan_devices() if devices is None else devices
         if not found:
@@ -442,7 +442,8 @@ class Config:
 
     def preset_summary(self, vendor: str) -> str:
         """The preset's line for Settings > Graphics card, as preset_settings applies it."""
-        return gpu.preset_summary(vendor, self.intel_vulkan_problem(vendor) is not None)
+        problem = self.intel_vulkan_problem(vendor)
+        return gpu.preset_summary(vendor, problem is not None, *(problem or (None, None)))
 
     def apply_preset(self, vendor: str) -> list:
         """Write preset_settings into the settings; returns the keys that changed."""
