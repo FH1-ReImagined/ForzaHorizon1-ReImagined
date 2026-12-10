@@ -488,13 +488,18 @@ What it does, in order (`launcher/forza_launcher/prepare.py`):
     kept copy, `game_root` empty). A launcher window open on P meanwhile keeps both when it saves or closes
     (see "Two launchers on one `launcher.json`"). When `game_root` was already empty when `--prepare` read
     `launcher.json`, a game folder chosen in such a window while it ran is kept (it is the later change).
-    When `--prepare` creates `launcher.json` (P had none and the one-time copy brought none), it marks the
-    "Online features" welcome as still to answer (`online_features.ask_at_first_window`, #1058): the window's
-    first start asks the question as on any new profile, and nothing goes online before the answer (no
-    challenges, update check or server list; Play waits behind the welcome). It is asked once. A
-    `launcher.json` that was already there (a player's settings, carried or from an earlier window, answered or
-    not) is never marked, so a later `--prepare` (an update's rebuild) neither asks again nor changes the answer;
-    a window that made the file and got its answer while this run went on keeps that answer.
+    When `--prepare` creates `launcher.json` (P had none and the one-time copy brought none), it marks it as a
+    new profile (`"new_profile": true`, `Config.mark_new_profile`, #1058) and the "Online features" welcome as
+    still to answer (`online_features.ask_at_first_window`). The window's first start then runs as on any new
+    profile, with the same result as a first start without `--prepare`: the graphics card's preset, the
+    recommended settings for the PC, Direct3D 12 on Windows for an Intel Vulkan driver that can't run the game
+    (#672, #1065), the import of a `forza.toml` next to the game, and the question, with nothing online before
+    the answer (no challenges, update check or server list; Play waits behind the welcome). That first start
+    sets `new_profile` back to false, so all of this happens once. `--prepare` itself detects nothing and asks
+    no server. A `launcher.json` that was already there (a player's settings, carried or from an earlier
+    window, answered or not) is never marked, so a later `--prepare` (an update's rebuild) neither asks again
+    nor changes the answer or a setting; a window that made the file and got its answer while this run went on
+    keeps that answer. A `launcher.json` written by an older `--prepare` has no mark and stays as it is.
 11. Extracts the copy into `P/game.new` (through `game.new.part`), or brings an extracted folder into it (hard
     links where the disk allows, through `game.new.carrying`), then puts it in place of `P/game` by renames
     (the old one goes to `game.old`, then is removed), so `P/game` is never half deleted. `P/game` is kept as it
@@ -617,8 +622,10 @@ still updates itself from them.
 - Done when `recompdata/prepared.json` exists; the build folder RecompLauncher may rebuild from is
   `recompdata/game` (`keeps_copy`).
 - Play starts `forza-launcher.exe` (`forza-launcher` on Linux) with no arguments: the window opens in this
-  copy's data folder. Its first start asks "Online features" (Classic offline or ReImagined online) before anything
-  goes online, as on any new profile, unless the settings came from the usual folders (step 10 of `--prepare`).
+  copy's data folder. Its first start is a new profile's: the graphics card's preset and the settings recommended
+  for the PC, then "Online features" (Classic offline or ReImagined online) before anything goes online. Not when
+  the settings came from the usual folders (step 5 of `--prepare`) or were already in `recompdata` (a rebuild):
+  those stay as they are (step 10).
 - Saves: `recompdata/B13EBABEBABEBABE/4D5309C9`, the game's save folder and nothing else. RecompLauncher backs it
   up after each session and can sync it to your RecompLauncher account.
 
@@ -1666,7 +1673,8 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   (`forza-launcher --vulkan-devices`, `launcher/forza_launcher/vulkan_probe.py`) and, when the GPU the game would use
   is such an iGPU, Setup and Play say so and advise Direct3D 12 ("Use Direct3D 12" switches Settings > Graphics >
   Graphics API); on Windows they add that on 6th to 10th generation Intel graphics the legacy drivers crash on Vulkan up to
-  31.0.101.2135 (the launcher treats builds up to 2140 as crashing) and that 31.0.101.2141 ran it on a 10th generation test laptop. A new launcher.json on Windows starts on Direct3D 12 there; an
+  31.0.101.2135 (the launcher treats builds up to 2140 as crashing) and that 31.0.101.2141 ran it on a 10th generation test laptop. A new launcher.json on Windows starts on Direct3D 12 there (also one
+  that `--prepare` created before the window's first start, #1058); an
   existing one is never switched by itself. ReGPU (experimental) is a Direct3D 12 renderer too, so with it chosen there
   is no warning either; it is never the advice, as it was not tested on Intel graphics (the Intel preset marks it
   untested). On Linux, which has no Direct3D 12, the warning asks to update Mesa. No

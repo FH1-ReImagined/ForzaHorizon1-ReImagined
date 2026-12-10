@@ -40,7 +40,8 @@ ALL_OFF = ("offline", False, False, False, False)
 
 
 @unittest.skipIf(QApplication is None, "PySide6 is not installed")
-class PreparedFirstStart(PrepareFixture):
+class PreparedWindow(PrepareFixture):
+    """--prepare, then the real window, with every request to our server recorded."""
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
@@ -152,6 +153,8 @@ class PreparedFirstStart(PrepareFixture):
         self.assertEqual(s["online"], [])
         self.assertEqual(s["updates"], [])
 
+
+class PreparedFirstStart(PreparedWindow):
     # ---- the prepared first start ----------------------------------------------------------------------------
     def test_a_config_made_by_prepare_asks_at_the_first_window(self):
         self.first_setup()
@@ -278,6 +281,155 @@ class PreparedFirstStart(PrepareFixture):
                 self.assertEqual(self.window(), [])
                 self.assertEqual(features(Config()), expected_state[1])
                 self.assertEqual(Config().d["online_features"], expected_state[2])
+
+
+REAL_DETECT_GPU = Config.detect_gpu      # PreparedFirstStart's setUp fakes it
+
+
+def _vk(name, vendor_id, device_id, typ, api, driver=0):
+    return {"name": name, "vendor_id": vendor_id, "device_id": device_id, "type": typ, "api": api, "driver": driver}
+
+
+INTEL_LEGACY = _vk("Intel(R) UHD Graphics 620", 0x8086, 0x3EA0, 1, "1.3.215", 0x194857)   # 31.0.101.2135 (#1065)
+INTEL_VK12 = _vk("Intel(R) HD Graphics 520", 0x8086, 0x1916, 1, "1.2.203", 0x19453A)       # below Vulkan 1.3 (#672)
+NVIDIA_CARD = _vk("NVIDIA GeForce GTX 1650 Ti", 0x10DE, 0x1F95, 2, "1.3.278")
+DECK_APU = _vk("AMD Custom GPU 0405 (RADV VANGOGH)", 0x1002, 0x163F, 1, "1.3.289")
+
+
+def _specs(cpu, gpu_name, vram, integrated):
+    from forza_launcher import specs
+    return specs.Specs(cpu_name=cpu, cpu_cores=4, cpu_threads=8, avx2=True, ram_gb=8.0, gpu_name=gpu_name,
+                       vram_gb=vram, integrated=integrated, source="test")
+
+
+class PreparedFirstStartSteps(PreparedWindow):
+    """The other one-time steps of a new launcher.json (#1058): after --prepare the first window gets the same
+    settings as a first window without --prepare on the same PC: the graphics card's preset, the recommended
+    settings for the PC (#206), Direct3D 12 on Windows for an Intel Vulkan driver that can't run the game (#672,
+    #1065) and the import of a forza.toml next to the game. The real Config.detect_gpu, detect_specs and
+    detect_vulkan run; only what they read is faked."""
+
+    PCS = {   # windows, vendor, card, its Vulkan devices, the PC's specs
+        "intel legacy driver, Windows": (True, "intel", "Intel(R) UHD Graphics 620", [INTEL_LEGACY],
+                                         ("Intel(R) Core(TM) i5-10210U", "Intel(R) UHD Graphics 620", 0.0, True)),
+        "intel Vulkan 1.2, Windows": (True, "intel", "Intel(R) HD Graphics 520", [INTEL_VK12],
+                                      ("Intel(R) Core(TM) i5-6200U", "Intel(R) HD Graphics 520", 0.0, True)),
+        "nvidia, Windows": (True, "nvidia", "NVIDIA GeForce GTX 1650 Ti", [NVIDIA_CARD],
+                            ("AMD Ryzen 5 5600X", "NVIDIA GeForce GTX 1650 Ti", 4.0, False)),
+        "Steam Deck, Linux": (False, "deck", "Steam Deck", [DECK_APU],
+                              ("AMD Custom APU 0405", "AMD Custom GPU 0405", 1.0, True)),
+    }
+    KEYS = ("settings", "gpu", "specs", "online", "online_features", "advanced", "migrated", "check_updates")
+
+    def on_pc(self, name):
+        from forza_launcher import gpu, specs
+        windows, vendor, card, devices, pc_specs = self.PCS[name]
+        patches = [mock.patch.object(Config, "detect_gpu", REAL_DETECT_GPU),
+                   mock.patch.object(gpu, "detect", lambda: gpu.Detected(vendor, card, "test")),
+                   mock.patch.object(gpu, "vulkan_devices", lambda: list(devices)),
+                   mock.patch.object(specs, "detect", lambda: _specs(*pc_specs)),
+                   mock.patch.object(gpu, "IS_WINDOWS", windows)]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def saved(self):
+        d = self.settings()
+        return {k: d.get(k) for k in self.KEYS}
+
+    def first_window_without_prepare(self):
+        (self.p / "config" / "launcher.json").unlink()
+        self.assertEqual(len(self.window("classic")), 1)
+        return self.saved()
+
+    def test_the_first_window_after_prepare_gets_a_new_profiles_settings(self):
+        for name in self.PCS:
+            with self.subTest(pc=name):
+                self.on_pc(name)
+                self.fresh_folder()
+                self.first_setup()
+                self.assertEqual(len(self.window("classic")), 1)
+                prepared = self.saved()
+                self.assertIs(self.settings().get("new_profile", False), False, "the first window's steps are done")
+                self.assertEqual(prepared, self.first_window_without_prepare())
+
+    def test_an_intel_driver_that_cannot_run_the_game_gets_direct3d_12_before_play(self):
+        for name in ("intel legacy driver, Windows", "intel Vulkan 1.2, Windows"):
+            with self.subTest(pc=name):
+                self.on_pc(name)
+                self.fresh_folder()
+                self.first_setup()
+                self.window("classic")
+                self.assertEqual(self.win.cfg.settings.get("gpu_backend", "vulkan"), "d3d12")
+                self.assertEqual(self.settings()["settings"].get("gpu_backend"), "d3d12")
+                self.assertEqual(self.win.cfg.intel_vulkan_warning(), "", "Play has nothing to warn about")
+
+    def test_the_steps_run_once(self):
+        """The player's choices after the first window stay: a later window and RecompLauncher's update keep them.
+        (gpu_backend is a setting on Windows only, so the settings checked here are of every platform.)"""
+        self.on_pc("intel legacy driver, Windows")
+        self.first_setup()
+        self.window("classic")
+        self.win.cfg.settings.update(resolution_scale=3, world_shadow_detail="ultra", scene_resolution="720")
+        self.win.cfg.save()
+
+        def saved():   # gpu_backend: Windows only (here a test on Linux loads without it)
+            d = self.saved()
+            d["settings"].pop("gpu_backend", None)
+            return d
+        before = saved()
+        self.assertEqual(self.window(), [])
+        self.rebuild()
+        self.assertEqual(self.window(), [])
+        self.assertEqual(saved(), before)
+        self.assertIs(self.win.cfg.loaded, True)
+
+    def test_a_players_settings_stay_as_without_prepare(self):
+        """Existing settings (carried over or already in the data folder) on the PC whose Intel driver gets
+        Direct3D 12 on a new profile: the window does with them what it does without --prepare."""
+        shape = {"settings": {"resolution_scale": 3, "world_shadow_detail": "console", "scene_resolution": "720"},
+                 "online_features": {"on": True, "ask": False, "installer": ""}}
+        self.on_pc("intel legacy driver, Windows")
+        touch(self.p / "config" / "launcher.json", json.dumps(shape).encode())
+        self.assertEqual(self.window(), [])
+        expected = self.saved()
+        for where in ("usual folders", "data folder"):
+            with self.subTest(where=where):
+                self.fresh_folder()
+                target = self.std_config if where == "usual folders" else self.p / "config"
+                touch(target / "launcher.json", json.dumps(shape).encode())
+                self.first_setup()
+                self.assertIs(self.settings().get("new_profile"), False)
+                self.assertEqual(self.window(), [])
+                self.assertIs(self.win.cfg.loaded, True)
+                self.assertEqual(self.saved(), expected)
+                self.assertNotEqual(self.win.cfg.settings.get("gpu_backend"), "d3d12")
+                (self.std_config / "launcher.json").unlink(missing_ok=True)
+
+    def test_a_forza_toml_next_to_the_game_is_imported(self):
+        self.on_pc("nvidia, Windows")
+        self.first_setup()
+        toml = self.p / "runtime" / "forza.toml"
+        self.assertTrue(toml.parent.is_dir())
+        text = "motion_blur = false\nmy_extra_key = 7\n"
+        toml.write_text(text, encoding="utf-8")
+        self.window("classic")
+        prepared = self.saved()
+        toml.write_text(text, encoding="utf-8")
+        self.assertEqual(prepared, self.first_window_without_prepare())
+        self.assertIn("my_extra_key = 7", prepared["advanced"]["extras_toml"])
+
+    def test_a_config_from_an_older_prepare_stays_as_it_is(self):
+        """A launcher.json of 0.4.4's --prepare has no mark: it cannot be told from a player's, so it is not new."""
+        self.on_pc("intel legacy driver, Windows")
+        self.first_setup()
+        d = self.settings()
+        d.pop("new_profile", None)
+        d["online_features"]["ask"] = False
+        (self.p / "config" / "launcher.json").write_text(json.dumps(d), encoding="utf-8")
+        self.assertEqual(self.window(), [])
+        self.assertIs(self.win.cfg.loaded, True)
+        self.assertNotEqual(self.settings()["settings"].get("gpu_backend"), "d3d12")
 
 
 class ManagedFolderWords(unittest.TestCase):

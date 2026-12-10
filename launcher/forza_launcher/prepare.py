@@ -913,7 +913,8 @@ def run(a, root: Path, console) -> int:
     console.at(0.0, "Checking your copy of the game")
     copy = check_game(a.game, root) if a.game else None
     cfg = Config(root / "config" / "launcher.json", root=root)
-    online_features.ask_at_first_window(cfg)     # a new launcher.json: the window's first start still asks
+    cfg.mark_new_profile()                      # a new launcher.json: the window's first start is a new profile's
+    online_features.ask_at_first_window(cfg)     # and asks the question, with nothing online before the answer
     current, current_is_kept = kept_title_update(cfg, root)
     if a.base:
         want = None
