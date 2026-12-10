@@ -1,5 +1,6 @@
 // world_shadow_detail / world_texture_detail (src/hooks/world_detail.cpp): the track settings
-// values each level gives (src/platform/world_detail.h).
+// values each level gives (src/platform/world_detail.h); the Very low levels of shadow and
+// reflection detail (src/hooks/very_low_detail.cpp).
 //   g++ -std=c++20 -I forza-recomp/src forza-recomp/tests/world_detail_test.cpp
 #include "platform/world_detail.h"
 
@@ -52,6 +53,21 @@ int main() {
   CHECK(w::ExposureAdaptation(0.075f, 1.0f) == 0.075f);
   CHECK(w::ExposureAdaptation(0.075f, 0.0f) == 0.075f);
   CHECK(w::kToneMapDelay == 416);
+  // Very low (#1046): below the console's picture. Its caster distance stays the console's; only
+  // the launcher's spelling turns it on.
+  CHECK(w::ParseLevel("very_low") == w::Level::kConsole);
+  CHECK(w::SunShadowsCockpitOnly("very_low"));
+  CHECK(!w::SunShadowsCockpitOnly("console") && !w::SunShadowsCockpitOnly("") &&
+        !w::SunShadowsCockpitOnly("Very low") && !w::SunShadowsCockpitOnly("ultra"));
+  CHECK(w::ReflectionScale("console") < 0.0f && w::ReflectionScale("") < 0.0f &&
+        w::ReflectionScale("high") < 0.0f);
+  CHECK(w::ReflectionScale("very_low") == w::kVeryLowReflectionScale);
+  CHECK(w::kVeryLowReflectionScale > 0.0f && w::kVeryLowReflectionScale < 1.0f);
+  // The faces of the car reflection cube a frame, as the game computes them.
+  CHECK(w::CubeFacesPerFrame(1.0f) == 6 && w::CubeFacesPerFrame(0.5f) == 3);
+  CHECK(w::CubeFacesPerFrame(0.25f) == 1 && w::CubeFacesPerFrame(0.1f) == 1);
+  CHECK(w::CubeFacesPerFrame(0.0f) == 0 && w::CubeFacesPerFrame(-1.0f) == 0);
+  CHECK(w::CubeFacesPerFrame(3.0f) == 6);
   std::printf("world detail: ok\n");
   return 0;
 }

@@ -537,7 +537,11 @@ PRESETS = {
           "540p 3D scene and Scene anti-aliasing Off (with Intel's driver 31.0.101.2141, Vulkan ran the 540p "
           "benchmark at 7.7 fps against 6.0 on Direct3D 12's default (ROV) path; one memory module). Newer Intel graphics and Linux are not measured; please "
           "report how yours runs.",
-          640)]),
+          640),
+         ("If the game cannot hold 30 fps, World detail > Shadow detail Very low (below the console's picture: no "
+          "sun shadows outside the cockpit view) took the built-in benchmark on that UHD from 7.7 to 13.3 fps on Vulkan and from 6.2 to 9.5 fps on Direct3D 12. It is "
+          "your choice; the recommended settings never set it.",
+          1046)]),
     DECK: Preset(
         "Steam Deck",
         {**_FSR, **DECK_SETTINGS, "gpu_backend": "vulkan"},
