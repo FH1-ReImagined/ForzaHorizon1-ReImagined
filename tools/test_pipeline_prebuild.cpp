@@ -3,10 +3,22 @@
 // declarations (packed bit fields, enums of uint32_t): ToDescription must produce exactly the bytes
 // of the descriptions the game stored, in this compiler's layout (58 bytes with Clang/GCC, 60 with
 // MSVC and clang-cl), from the same compiler-independent list.
+//
+// Also the Direct3D 12 store records that tools/pipeline_list.py's d3d12-* commands read and write
+// (#1074): a copy of the SDK's d3d12::PipelineCache::PipelineDescription (private there, and its header
+// needs the Windows SDK) must be 64 bytes, its stored record 72, with the shader hashes where the tool
+// reads them. Run with the SDK's source folder as the argument (CI does), it also checks that the SDK
+// declares the same fields, versions and file headers, and that tools/pipeline_list.py (read from the
+// current folder, the repository root) uses the same numbers.
 #include <rex/graphics/pipeline_prebuild_file.h>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <iostream>
+#include <iterator>
+#include <regex>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -212,14 +224,201 @@ void TestSelect() {
   r = Select(list, ui_target);
   CHECK(r.entries.size() == 1 && r.entries[0].vertex_shader_hash == 2);
 }
+
+// d3d12::PipelineCache's PipelineRenderTarget, PipelineDescription and PipelineStoredDescription
+// (REXPACKEDSTRUCT: packed), with E for its enums (all uint32_t underneath; checked below).
+namespace d3d12 {
+#pragma pack(push, 1)
+struct RenderTarget {
+  uint32_t used : 1;
+  E format : 4;
+  E src_blend : 4;
+  E dest_blend : 4;
+  E blend_op : 3;
+  E src_blend_alpha : 4;
+  E dest_blend_alpha : 4;
+  E blend_op_alpha : 3;
+  uint32_t write_mask : 4;
+};
+struct Description {
+  uint64_t vertex_shader_hash;
+  uint64_t vertex_shader_modification;
+  uint64_t pixel_shader_hash;
+  uint64_t pixel_shader_modification;
+  int32_t depth_bias;
+  float depth_bias_slope_scaled;
+  E strip_cut_index : 2;
+  uint32_t primitive_topology_type_or_tessellation_mode : 2;
+  E geometry_shader : 2;
+  uint32_t fill_mode_wireframe : 1;
+  E cull_mode : 2;
+  uint32_t front_counter_clockwise : 1;
+  uint32_t depth_clip : 1;
+  E host_msaa_samples : 2;
+  E depth_format : 1;
+  E depth_func : 3;
+  uint32_t depth_write : 1;
+  uint32_t stencil_enable : 1;
+  uint32_t stencil_read_mask : 8;
+  uint32_t stencil_write_mask : 8;
+  E stencil_front_fail_op : 3;
+  E stencil_front_depth_fail_op : 3;
+  E stencil_front_pass_op : 3;
+  E stencil_front_func : 3;
+  E stencil_back_fail_op : 3;
+  E stencil_back_depth_fail_op : 3;
+  E stencil_back_pass_op : 3;
+  E stencil_back_func : 3;
+  RenderTarget render_targets[4];
+};
+struct StoredDescription {
+  uint64_t description_hash;
+  Description description;
+};
+#pragma pack(pop)
+// pipeline_list.py D3D12_RECORD, D3D12_VS_AT and D3D12_PS_AT.
+static_assert(sizeof(RenderTarget) == 4);
+static_assert(sizeof(Description) == 64);
+static_assert(sizeof(StoredDescription) == 72);
+static_assert(offsetof(StoredDescription, description) + offsetof(Description, vertex_shader_hash) == 8);
+static_assert(offsetof(StoredDescription, description) + offsetof(Description, pixel_shader_hash) == 24);
+
+std::string ReadFile(const std::string& path) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) throw std::runtime_error("cannot read " + path);
+  std::ostringstream out;
+  out << f.rdbuf();
+  return out.str();
+}
+
+// The declarations of a REXPACKEDSTRUCT(name, { ... }) block: one per line, comments and spaces
+// around them removed.
+std::vector<std::string> Block(const std::string& text, const std::string& name) {
+  const std::string open = "REXPACKEDSTRUCT(" + name + ", {";
+  const size_t begin = text.find(open);
+  if (begin == std::string::npos) throw std::runtime_error("no " + name + " in the SDK header");
+  const size_t end = text.find("});", begin);
+  std::istringstream lines(text.substr(begin + open.size(), end - begin - open.size()));
+  std::vector<std::string> out;
+  for (std::string line; std::getline(lines, line);) {
+    line = line.substr(0, line.find("//"));
+    line = std::regex_replace(line, std::regex("^\\s+|\\s+$"), "");
+    if (!line.empty()) out.push_back(line);
+  }
+  return out;
+}
+
+uint32_t Number(const std::string& text, const std::string& pattern, const std::string& what) {
+  std::smatch m;
+  if (!std::regex_search(text, m, std::regex(pattern))) throw std::runtime_error("no " + what);
+  return uint32_t(std::stoul(m[1].str(), nullptr, 0));
+}
+
+void TestD3D12Layout() {
+  StoredDescription r;
+  std::memset(static_cast<void*>(&r), 0, sizeof(r));
+  r.description.stencil_back_func = E(7);
+  r.description.render_targets[3].write_mask = 0xF;
+  const auto* b = reinterpret_cast<const uint8_t*>(&r);
+#if defined(_WIN32)
+  // clang-cl (MSVC layout), the only compiler Direct3D 12 is built with: the second state word is a
+  // u32 of its own (record bytes 52-55).
+  CHECK(b[55] == 0xE0);
+#else
+  // GCC and Clang pack the 27 bits of the first state word and the 32 of the second back to back. The
+  // size is the same, but no Direct3D 12 build uses this layout.
+  CHECK(b[55] == 0x07);
+#endif
+  CHECK(b[71] == 0x78);  // write_mask: bits 27-30 of render target 3
+  std::cout << "Direct3D 12 store record: " << sizeof(StoredDescription) << " bytes\n";
+}
+
+void TestD3D12AgainstSdk(const std::string& sdk) {
+  const std::string header = ReadFile(sdk + "/include/rex/graphics/d3d12/pipeline_cache.h");
+  const std::vector<std::string> description{
+      "uint64_t vertex_shader_hash;", "uint64_t vertex_shader_modification;",
+      "uint64_t pixel_shader_hash;", "uint64_t pixel_shader_modification;", "int32_t depth_bias;",
+      "float depth_bias_slope_scaled;", "PipelineStripCutIndex strip_cut_index : 2;",
+      "uint32_t primitive_topology_type_or_tessellation_mode : 2;",
+      "PipelineGeometryShader geometry_shader : 2;", "uint32_t fill_mode_wireframe : 1;",
+      "PipelineCullMode cull_mode : 2;", "uint32_t front_counter_clockwise : 1;",
+      "uint32_t depth_clip : 1;", "xenos::MsaaSamples host_msaa_samples : 2;",
+      "xenos::DepthRenderTargetFormat depth_format : 1;", "xenos::CompareFunction depth_func : 3;",
+      "uint32_t depth_write : 1;", "uint32_t stencil_enable : 1;", "uint32_t stencil_read_mask : 8;",
+      "uint32_t stencil_write_mask : 8;", "xenos::StencilOp stencil_front_fail_op : 3;",
+      "xenos::StencilOp stencil_front_depth_fail_op : 3;", "xenos::StencilOp stencil_front_pass_op : 3;",
+      "xenos::CompareFunction stencil_front_func : 3;", "xenos::StencilOp stencil_back_fail_op : 3;",
+      "xenos::StencilOp stencil_back_depth_fail_op : 3;", "xenos::StencilOp stencil_back_pass_op : 3;",
+      "xenos::CompareFunction stencil_back_func : 3;",
+      "PipelineRenderTarget render_targets[xenos::kMaxColorRenderTargets];",
+      "static constexpr uint32_t kVersion = 0x20210425;"};
+  CHECK(Block(header, "PipelineDescription") == description);
+  const std::vector<std::string> render_target{
+      "uint32_t used : 1;", "xenos::ColorRenderTargetFormat format : 4;",
+      "PipelineBlendFactor src_blend : 4;", "PipelineBlendFactor dest_blend : 4;",
+      "xenos::BlendOp blend_op : 3;", "PipelineBlendFactor src_blend_alpha : 4;",
+      "PipelineBlendFactor dest_blend_alpha : 4;", "xenos::BlendOp blend_op_alpha : 3;",
+      "uint32_t write_mask : 4;"};
+  CHECK(Block(header, "PipelineRenderTarget") == render_target);
+  CHECK(Block(header, "PipelineStoredDescription") ==
+        (std::vector<std::string>{"uint64_t description_hash;", "PipelineDescription description;"}));
+  CHECK(Block(header, "ShaderStoredHeader") ==
+        (std::vector<std::string>{"uint64_t ucode_data_hash;", "uint32_t ucode_dword_count : 31;",
+                                  "xenos::ShaderType type : 1;",
+                                  "static constexpr uint32_t kVersion = 0x20201219;"}));
+  for (const char* e : {"PipelineStripCutIndex", "PipelineGeometryShader", "PipelineCullMode",
+                        "PipelineBlendFactor"}) {
+    CHECK(header.find(std::string("enum class ") + e + " : uint32_t {") != std::string::npos);
+  }
+  const std::string xenos = ReadFile(sdk + "/include/rex/graphics/xenos.h");
+  for (const char* e : {"MsaaSamples", "DepthRenderTargetFormat", "CompareFunction", "StencilOp",
+                        "ColorRenderTargetFormat", "BlendOp", "ShaderType"}) {
+    CHECK(xenos.find(std::string("enum class ") + e + " : uint32_t {") != std::string::npos);
+  }
+  CHECK(xenos.find("constexpr uint32_t kMaxColorRenderTargets = 4;") != std::string::npos);
+  const std::string dxbc = ReadFile(sdk + "/include/rex/graphics/pipeline/shader/dxbc_translator.h");
+  const uint32_t modification =
+      Number(dxbc, "static constexpr uint32_t kVersion = (0x[0-9A-Fa-f]+);", "Modification::kVersion");
+  const std::regex any_version("kVersion = 0x");
+  CHECK(std::distance(std::sregex_iterator(dxbc.begin(), dxbc.end(), any_version), std::sregex_iterator()) == 1);
+  // The file header: 'XEPS', 'DXRO' or 'DXRT', max(description, modification) byte-swapped.
+  const std::string cpp = ReadFile(sdk + "/src/graphics/d3d12/pipeline_cache.cpp");
+  for (const char* line :
+       {"\"{:08X}.{}.d3d12.xpso\", title_id, edram_rov_used ? \"rov\" : \"rtv\"",
+        "const uint32_t pipeline_storage_magic = 0x53504558;",
+        "edram_rov_used ? 0x4F525844 : 0x54525844;",
+        "std::max(PipelineDescription::kVersion, DxbcShaderTranslator::Modification::kVersion)",
+        "const uint32_t shader_storage_magic = 0x48534558;",
+        "sizeof(PipelineStoredDescription)"}) {
+    if (cpp.find(line) == std::string::npos) throw std::runtime_error(std::string("SDK lacks: ") + line);
+  }
+  // tools/pipeline_list.py's numbers.
+  const std::string tool = ReadFile("tools/pipeline_list.py");
+  CHECK(Number(tool, "\\nD3D12_DESCRIPTION_VERSION = (0x[0-9A-Fa-f]+)", "D3D12_DESCRIPTION_VERSION") ==
+        0x20210425);
+  CHECK(Number(tool, "\\nD3D12_MODIFICATION_VERSION = (0x[0-9A-Fa-f]+)", "D3D12_MODIFICATION_VERSION") ==
+        modification);
+  CHECK(Number(tool, "\\nD3D12_RECORD = ([0-9]+)", "D3D12_RECORD") == sizeof(StoredDescription));
+  CHECK(Number(tool, "\\nD3D12_HEADER = ([0-9]+)", "D3D12_HEADER") == 12);
+  CHECK(Number(tool, "\\nXSH_VERSION = (0x[0-9A-Fa-f]+)", "XSH_VERSION") == 0x20201219);
+  CHECK(Number(tool, "\\nXSH_MAGIC = (0x[0-9A-Fa-f]+)", "XSH_MAGIC") == 0x48534558);
+  CHECK(Number(tool, "\\nXPSO_MAGIC = (0x[0-9A-Fa-f]+)", "XPSO_MAGIC") == 0x53504558);
+  CHECK(Number(tool, "\"rov\": (0x[0-9A-Fa-f]+)", "rov magic") == 0x4F525844);
+  CHECK(Number(tool, "\"rtv\": (0x[0-9A-Fa-f]+)", "rtv magic") == 0x54525844);
+  std::cout << "Direct3D 12 store: the SDK's declarations and versions match pipeline_list.py (modification "
+            << std::hex << modification << std::dec << ")\n";
+}
+}  // namespace d3d12
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
   try {
     TestDescriptionLayout();
     TestRoundTrip();
     TestRefused();
     TestSelect();
+    d3d12::TestD3D12Layout();
+    if (argc > 1) d3d12::TestD3D12AgainstSdk(argv[1]);
   } catch (const std::exception& e) {
     std::cerr << "FAILED: " << e.what() << "\n";
     return 1;
