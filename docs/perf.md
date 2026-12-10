@@ -4458,3 +4458,49 @@ the builds 2140 and 2142 to 2145 (Intel's website now offers 2145; players of an
 Vulkan, and four of them report a crash on 2145 after 4 to 80 minutes at a different address than on 2115), other Intel chips, 6th generation graphics (the 2141 package does not list
 them). From 31.0.101.2141 on the launcher treats the Intel driver as a working Vulkan driver: a new launcher.json,
 "Use the recommended settings" and Reset settings give Vulkan; on 2114 to 2140 they still give Direct3D 12.
+
+## Direct3D 12 shader prebuild on the Intel UHD, end to end (#1074, #725, 2026-12-09)
+
+**Setup.** The laptop above (i5-10300H; 8 GB of RAM as one module, so single channel), its 10th-generation Intel
+UHD on the legacy driver 31.0.101.2141, Windows 11, on mains power. A game built by the launcher with ReIGlue
+a3d8a64 (#98, #99) and the shipped ROV list ([shader_prebuild.md](shader_prebuild.md#direct3d-12-1074)). Direct3D 12
+on the ROV path (the Intel default), the 540p scene, Scene anti-aliasing Off, the launcher's 30 fps cap, offline. The
+saved camera was the cockpit view in all these benchmark runs, so the fps are lower than in chase-camera runs.
+"Frames over 2 s" are frames the game's own stall check (`FORZA_STALL`) logged as taking over 2 s, counted in the
+first 3 minutes of game time. "Built in play" is the growth of the game's own ROV store during the session.
+
+Two arms, each from the game's own store and the game's driver cache folder (`D3DSCache`) set aside:
+
+- **Without prebuild:** 6 benchmark starts in a row, then a session with 3 race sign-ups (GoPro Millennia Masters,
+  Goodyear Mountain Blast, Rockstar Cliff Run, with drives at Red Rock Heights at 12:00 and Finley Dam at 23:00).
+- **With the launcher's prebuild:** Setup > Prebuild shaders first (it adds the list's 1234 pipelines to the empty
+  store, then builds them), then the same 6 benchmark starts and the same session.
+
+| | Without prebuild | With the launcher's prebuild |
+| --- | --- | --- |
+| Before the first start | nothing | the step: about 189 s (adding the list to the store about 3 s, then the game's run 186 s, of which 181 s creating the 1234 pipelines) |
+| Benchmark race started (6 starts) | 4 of 6: in the first two the race never started (still waiting 600 s after the event's request, #725) | 6 of 6 |
+| Frames over 2 s in the first 3 minutes | 0, 0, 12 (longest 8.8 s), 0, 0, 0 | 0 in every start (longest frame 0.36-0.44 s) |
+| Benchmark fps (1% low), starts 3 to 6 / 1 to 6 | 3.3 (0.3), 6.0 (0.9), 6.8 (2.9), 6.4 (1.9) | 5.4 (2.3), 5.7 (2.3), 5.8 (2.4), 6.7 (2.9), 6.5 (2.8), 6.7 (2.9) |
+| Pipelines built in play, the 6 starts | 96, 46, 320, 19, 2, 1 | 3, 0, 0, 0, 0, 0 |
+| The race session: pipelines built in play | 135 | 12 |
+| The race session: longest frame | 1.9 s (10 frames over 1 s) | 0.6 s |
+| Warm-up at later starts (stored pipelines) | 0.1-3.2 s (96 to 484) | 0.3 s right after the step, then 5.8-6.8 s (1237) |
+| Devices lost | 0 | 0 |
+| Private bytes, peak, benchmark starts | 1.6-2.5 GB | 2.6-2.8 GB |
+| Private bytes, peak, the race session | 2.7 GB | 2.9 GB |
+
+- **The prebuild avoided #725 in these runs.** Without it the first two benchmark starts after an empty cache never got
+  their race; the game kept drawing (about 11 to 13 fps in the menu world) and waited. With the step every race started
+  at once, and no frame took over 0.6 s in any session.
+- **What the list does not remove:** a start after Windows or the driver cleared the shader cache waits for every
+  stored pipeline again: with the seeded store of 1249 pipelines and the driver cache set aside, the next start was
+  black for 190 s before the title (the launcher's card says "Recommended" again in that case). The list also makes
+  every start create 1237 pipelines from the driver's cache (about 6 s), against 1-3 s for the 480 a player had
+  stored after six benchmarks.
+- **Memory:** the larger store costs about 0.3-0.4 GB of private bytes on this chip (2.6-2.8 GB peak in the
+  benchmark against 2.2-2.4 GB in the last starts without the list).
+- **On the GeForce of the same laptop** nothing changes: the game of this build, 540p, anti-aliasing Off, no frame
+  cap, chase camera, one benchmark each after all the runs above: 46.9 fps (1% low 32.0) on Direct3D 12 (RTV, which
+  has no list) and 59.9 (37.3) on Vulkan, against 48.2 (33.2) and 61.7 (34.4) in the first runs of the day, within
+  3%.

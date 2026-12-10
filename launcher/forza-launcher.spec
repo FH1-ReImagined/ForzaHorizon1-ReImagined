@@ -70,6 +70,9 @@ for name in ("ATTRIBUTION.md", "FONT-AWESOME-LICENSE.txt"):
 datas.append((str(root / "forza_launcher" / "RFC8032-LICENSE.txt"), "forza_launcher"))
 # The shipped pipeline list (hashes and render state only).
 datas.append((str(root / "forza_launcher" / "data" / "pipelines-4D5309C9.json"), "forza_launcher/data"))
+# The Direct3D 12 lists (store records per render target path) and their shader recipes, when shipped (#1074).
+for _d3d12 in sorted((root / "forza_launcher" / "data").glob("pipelines-4D5309C9.*d3d12*")):
+    datas.append((str(_d3d12), "forza_launcher/data"))
 # The known-good DLC files (sizes and SHA-1 only, forza_launcher/dlccheck.py, #422).
 datas.append((str(root / "forza_launcher" / "data" / "dlc-4D5309C9.json"), "forza_launcher/data"))
 # The ReImagined loading-screen tips (forza_launcher/loading_tips.py).

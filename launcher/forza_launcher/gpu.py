@@ -245,6 +245,58 @@ def detect() -> Detected:
         return Detected()
 
 
+# --- display drivers (Windows): what a Direct3D 12 shader prebuild was built for (#1074) ----------------
+DISPLAY_CLASS_KEY = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+
+
+def display_driver_entries() -> list:
+    """[(DriverDesc, MatchingDeviceId, DriverVersion)] of the display adapters' driver keys in the registry
+    (Windows; [] elsewhere or when unreadable). The same values as WMI's Win32_VideoController.DriverVersion,
+    read in milliseconds without starting PowerShell, so the Setup page can ask at every refresh."""
+    if not IS_WINDOWS:
+        return []
+    try:
+        import winreg
+        out = []
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, DISPLAY_CLASS_KEY) as cls:
+            for i in range(256):
+                try:
+                    name = winreg.EnumKey(cls, i)
+                except OSError:
+                    break
+                if not re.fullmatch(r"[0-9]{4}", name):
+                    continue
+                try:
+                    with winreg.OpenKey(cls, name) as k:
+                        values = []
+                        for v in ("DriverDesc", "MatchingDeviceId", "DriverVersion"):
+                            try:
+                                values.append(str(winreg.QueryValueEx(k, v)[0]))
+                            except OSError:
+                                values.append("")
+                except OSError:
+                    continue
+                out.append(tuple(values))
+        return out
+    except Exception:  # never stop the launcher
+        return []
+
+
+def display_drivers(vendor: str = "", entries=None) -> list:
+    """Sorted 'description|device id|driver version' of this PC's display adapters, only the given vendor's
+    when it is one of ours (another vendor's driver update says nothing about this GPU's cache)."""
+    out = []
+    for desc, device, version in (display_driver_entries() if entries is None else entries):
+        if not version or any(s in desc.lower() for s in _IGNORED):
+            continue
+        m = re.search(r"VEN_([0-9A-F]{4})", device.upper())
+        found = vendor_from_pci_id(int(m.group(1), 16)) if m else vendor_from_text(desc)
+        if vendor in SDK_VENDORS and found != vendor:
+            continue
+        out.append(f"{desc}|{device.lower()}|{version}")
+    return sorted(set(out))
+
+
 # --- the Vulkan driver (#672) ----------------------------------------------------------------------
 # Intel integrated graphics on a Vulkan 1.2 driver can't run the game's Vulkan renderer: an HD 520 on
 # Vulkan 1.2.203 lost the device before the title screen (#669), a UHD on 1.2.131 ran at about 1 fps
