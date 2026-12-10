@@ -682,8 +682,8 @@ took 7.2 s for 867 pipelines: that is where Windows and NVIDIA measurements are 
 
 ## Direct3D 12 (#1074)
 
-Older Intel graphics (6th to 10th generation) cannot use the Vulkan renderer, and the launcher
-moves them to Direct3D 12 (#1065). There the first start after the graphics driver's cache was
+Older Intel graphics (6th to 10th generation) on Intel's legacy drivers before 31.0.101.2141
+cannot use the Vulkan renderer, and the launcher moves them to Direct3D 12 (#1065). There the first start after the graphics driver's cache was
 lost waits for every stored pipeline: on a 10th-generation UHD, 80 s for 456 ROV pipelines
 (9.5 s for 711 RTV ones), with a black window. The Direct3D 12 step moves that wait into Setup.
 
