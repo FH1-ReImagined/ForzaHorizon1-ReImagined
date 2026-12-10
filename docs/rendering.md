@@ -1385,8 +1385,9 @@ compiles it (`-DFORZA_REGPU_PLUGIN=ON`). When only the plugin fails to compile, 
 builds the game without it. Players turn it on in Settings > Graphics > Picture > Graphics API >
 ReGPU (experimental) (`launcher/forza_launcher/regpu.py`). forza.toml then gets
 `gpu_backend = "d3d12"` and `gpu_plugin = "regpu"`. A build without the plugin plays with Vulkan
-and shows a note. The Vulkan-only features (DLSS, FSR 3, SMAA, HDR, VR, ultrawide, shader prebuild)
-are off with it, as on the SDK's own Direct3D 12 backend.
+and shows a note. The Vulkan-only features (DLSS, FSR 3, SMAA, HDR, VR, ultrawide) are off with it, as on the
+SDK's own Direct3D 12 backend. Shader prebuild is off with it too; the SDK's own Direct3D 12
+backend has it since ReIGlue 1300 (#1074).
 
 - **GPU:** ReGPU uses the first adapter in DXGI's high-performance order. Laptops with an integrated
   GPU and a GeForce (Optimus) otherwise drew on the integrated one: `forza.exe` exports no

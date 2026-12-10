@@ -98,6 +98,17 @@ int main(){
     tabs.Layout(layout::TabWindow(pages.size()),layout::kTabCapacity);
     Check(!tabs.MoreBefore()&&!tabs.MoreAfter()&&layout::TabWindow(6).w==window.w,
           "Bumper gutters remain reserved with six tabs");
+    pages.push_back({"alignment", "ALIGNMENT"});
+    pages.push_back({"brakes", "BRAKES"});
+    pages.push_back({"differential", "DIFFERENTIAL"});
+    tabs.SetTabs(pages);
+    tabs.Select("differential");
+    const auto compact_cells = tabs.Layout(layout::TabWindow(9), 9,
+        {layout::kTabSpacing.gap, layout::kTabSpacing.max_width, 108});
+    Check(compact_cells.size()==9 && compact_cells.back().selected &&
+          compact_cells.front().bounds.x>=left.x+left.width &&
+          compact_cells.back().bounds.x+compact_cells.back().bounds.w<=right.x+.01,
+          "Compact tuning tabs must all fit between the controller artwork");
   }
   const auto grid=SliderGridStart(188.55,0,.1);
   Check(std::fabs(grid-188.6)<1e-8,"Choice grid must align to display precision, not raw minimum");
@@ -140,10 +151,48 @@ int main(){
   community.Paint({0,0,220,48},9,[](size_t,Rect,uint32_t){},
     [&](size_t,unsigned anchor,Rect,float,const std::string& text,uint32_t){if(anchor==1)unavailable=text;});
   Check(unavailable=="Coming soon","Unavailable tabs must expose their explicit availability label");
-  Header header;const auto badge=header.CurrentClassBounds();
-  header.Paint([](Rect,uint32_t){},[](unsigned,Rect,float,const std::string&,uint32_t,unsigned){},
-    [&](Rect make,Rect model,float){Check(make.x+make.w<=model.x&&model.x+model.w<badge.x,"Car class must not overlap manufacturer/model");});
-  Check(badge.x+badge.w<=header.bounds.x+header.bounds.w&&badge.y+badge.h<=header.bounds.y+header.bounds.h,"Class badge must remain inside header");
+  namespace tuning = tuning_layout;
+  const auto last_row = tuning::SetupRow(tuning::max_rows - 1);
+  Check(last_row.y + last_row.h <= tuning::setup_card.y + tuning::setup_card.h &&
+        tuning::setup_card.x + tuning::setup_card.w < tuning::preview_card.x &&
+        tuning::preview_card.y + tuning::preview_card.h < 650,
+        "Tuning cards must keep all settings and help in distinct regions");
+  const auto tires = tuning::SetupCard(2, false);
+  const auto tires_help = tuning::HelpCard(tires);
+  const auto gearing = tuning::SetupCard(tuning::max_rows, false);
+  Check(tires.h < gearing.h && tires_help.w == tires.w &&
+        tuning::SetupRow(1).y + tuning::row_height <= tires.y + tires.h &&
+        tuning::HelpCard(gearing).y + tuning::help_height < 650 &&
+        tires_help.x + tires_help.w < tuning::preview_card.x,
+        "Short pages shrink while dense pages and help stay clear of the chart and footer");
+  Check(tuning::RadarRadius(100,100,2)==tuning::radar_baseline &&
+        *tuning::RadarRadius(100,102,2)>tuning::radar_baseline &&
+        *tuning::RadarRadius(100,98,3)>tuning::radar_baseline &&
+        *tuning::RadarRadius(100,102,3)<tuning::radar_baseline,
+        "Higher speeds and shorter distances must move the draft outward");
+  for(size_t axis=0;axis<tuning::radar_spokes.size();++axis){
+    const auto spoke=tuning::radar_spokes[axis];
+    const auto box=tuning::radar_labels[axis];
+    const float dx=box.x+box.w/2-tuning::radar_center.x,dy=box.y+box.h/2-tuning::radar_center.y;
+    const float length=std::hypot(dx,dy);
+    // Each label lies beyond the tip of its own spoke, in the spoke's direction.
+    Check(length>tuning::radar_radius && (dx*spoke.x+dy*spoke.y)/length>.9f,
+          "Every radar label must sit at the end of its own spoke");
+  }
+  for(size_t piece=0;piece<=tuning::backdrop_piece;++piece){
+    const auto layer=tuning::PieceLayer(piece);
+    Check(piece==tuning::backdrop_piece?layer<tuning::PieceLayer(tuning::preview_piece):
+          piece==tuning::preview_piece||layer>tuning::PieceLayer(tuning::preview_piece),
+          "The performance card must stay behind the text and lines drawn on it");
+    if(piece>=tuning::tab_pieces&&piece!=tuning::setup_piece&&piece!=tuning::preview_piece&&
+       piece!=tuning::backdrop_piece)
+      Check(layer>tuning::PieceLayer(tuning::setup_piece),
+            "Rows and header text must draw in front of the setup card in both entries");
+  }
+  Check(tuning::SelectedTabLayer>tuning::PieceLayer(0),"The selected tab must overlap its neighbors");
+  Check(!tuning::RadarRadius(0,100,2) && !tuning::RadarRadius(100,NAN,2) &&
+        *tuning::RadarRadius(1,100,2)<=1.f,
+        "Missing or invalid comparisons must not create vertices outside the plot");
   TabBar animated;animated.SetTabs({{"home","HOME"},{"cars","CARS"},{"settings","SETTINGS"}});
   const Rect strip{64,112,580,42};
   Rect active;

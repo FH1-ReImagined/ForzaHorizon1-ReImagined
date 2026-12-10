@@ -35,12 +35,34 @@ Usage:
                                           player's files and write SDK storage files
                                           (.xsh, .xpso) that the warm-up loads as is
 --xsh and --sources (game data directories, executable image) enable shader recipes.
+
+Direct3D 12 (#1074, docs/shader_prebuild.md "Direct3D 12"). Its stores are
+<cache root>/shaders/shareable/<title>.{rov|rtv}.d3d12.xpso: a 12-byte header, then fixed 72-byte
+records (the XXH3 of the 64-byte description, then the description). Within one render target
+path a record has no vendor input, so the lists ship the raw records (no decoding):
+  pipeline_list.py d3d12-stats XPSO... [--recipes LIST.json]...
+                                          path, version, records, distinct shaders, and with
+                                          --recipes how many records have all their recipes
+  pipeline_list.py d3d12-merge XPSO... [--recipes LIST.json]... -o OUT.xpso
+                                          union of stores of one path and version, without
+                                          duplicates; with --recipes only the records whose
+                                          shaders can be rebuilt from game files
+  pipeline_list.py d3d12-recipes XPSO... --xsh XSH... --sources SRC... -o LIST.json
+                                          recipes for the stores' shaders (a list with no
+                                          pipelines, checked like any list)
+  pipeline_list.py d3d12-seed LIST.xpso --recipes LIST.json... --sources SRC... --store DIR
+                                          what the launcher's "Prebuild shaders" does on
+                                          Direct3D 12: rebuild the listed shaders from the
+                                          player's files and add the missing ones and the
+                                          missing records to the player's own store in DIR
+                                          (<cache root>/shaders/shareable), keeping theirs
 """
 import argparse
 import json
 import os
 import re
 import struct
+import tempfile
 import sys
 from collections import Counter
 
@@ -94,6 +116,24 @@ XPL_MAGIC = 0x4C504558  # 'XEPL'
 XPL_FORMAT = 1
 XPL_RECORD = 96
 PARTITION_FLAGS = {"main": 1, "ui": 2, "scene": 4}
+
+# Direct3D 12 stores (#1074), as the SDK's d3d12/pipeline_cache.cpp InitializeShaderStorage reads and
+# writes them: 'XEPS', the render target path ('DXRO' ROV, 'DXRT' RTV), then the larger of
+# PipelineDescription::kVersion and DxbcShaderTranslator::Modification::kVersion, byte-swapped. Each
+# record is a PipelineStoredDescription: the XXH3 of the description, then the 64-byte
+# PipelineDescription (one layout: Direct3D 12 is built only with clang-cl). Its vertex and pixel
+# shader hashes sit at fixed offsets, so records are filtered without decoding them.
+# tools/test_pipeline_prebuild.cpp checks these numbers against the SDK's headers.
+D3D12_DESCRIPTION_VERSION = 0x20210425
+D3D12_MODIFICATION_VERSION = 0x20260226
+D3D12_VERSION = max(D3D12_DESCRIPTION_VERSION, D3D12_MODIFICATION_VERSION)
+D3D12_PATH_MAGIC = {"rov": 0x4F525844, "rtv": 0x54525844}  # 'DXRO', 'DXRT'
+D3D12_HEADER = 12
+D3D12_RECORD = 72
+D3D12_VS_AT, D3D12_PS_AT = 8, 24  # offsets in a record
+# The shader store <title>.xsh (ShaderStoredHeader), the same for Vulkan and Direct3D 12.
+XSH_MAGIC = 0x48534558  # 'XESH'
+XSH_VERSION = 0x20201219
 
 
 def unpack_bits(value, fields):
@@ -162,6 +202,8 @@ def read_xpso_header(d):
     magic, api = struct.unpack_from("<II", d, 0)
     if magic != XPSO_MAGIC:
         raise ValueError("not a pipeline storage file")
+    if api in D3D12_PATH_MAGIC.values():
+        raise ValueError("a Direct3D 12 store (use the d3d12-* commands)")
     word = struct.unpack_from(">I", d, 8)[0]
     if word == XPSO_FORMAT2 and len(d) >= 20:
         desc, mod = struct.unpack_from(">II", d, 12)
@@ -175,8 +217,8 @@ def read_xpso(path):
         d = f.read()
     try:
         api, version, size = read_xpso_header(d)
-    except ValueError:
-        raise ValueError(f"{path}: not a pipeline storage file") from None
+    except (ValueError, struct.error) as e:
+        raise ValueError(f"{path}: {e if isinstance(e, ValueError) else 'not a pipeline storage file'}") from None
     header = {"api": api, "version": version}
     body = d[size:]
     best = None
@@ -539,11 +581,15 @@ def build_shaders(lst, shaders, images=()):
     return built, lost
 
 
+XSH_HEADER = struct.pack("<I", XSH_MAGIC) + struct.pack(">I", XSH_VERSION)
+
+
+def xsh_entry(h, t, u):
+    return struct.pack("<QI", h, (len(u) // 4) | (t << 31)) + bytes(u)
+
+
 def xsh_bytes(built):
-    out = [struct.pack("<I", 0x48534558) + struct.pack(">I", 0x20201219)]
-    for h, (t, u) in sorted(built.items()):
-        out.append(struct.pack("<QI", h, (len(u) // 4) | (t << 31)) + u)
-    return b"".join(out)
+    return XSH_HEADER + b"".join(xsh_entry(h, t, u) for h, (t, u) in sorted(built.items()))
 
 
 def _replace(path, data):
@@ -553,13 +599,10 @@ def _replace(path, data):
     os.replace(tmp, path)
 
 
-def write_prebuild(lst, sources, out_dir, status=None, cancelled=None):
-    """The shader prebuild for the SDK (<cache root>/shaders/prebuild): <title>.xsh, the listed
-    shaders rebuilt from the player's own files (`sources`: paths, or (name, bytes) pairs for
-    an executable image), and <title>.<api>.vk.xpl, the listed pipelines whose shaders are
-    there. Local only: the .xsh holds the game's microcode. Returns counts."""
+def collect_shaders(sources, status=None, cancelled=None):
+    """fxobj_shaders.collect of the sources one by one: status(i, n, name) before each, and
+    InterruptedError when cancelled() says so."""
     import fxobj_shaders as F
-    api, desc_version, mod_version = list_versions(lst)
     shaders = {}
     for i, src in enumerate(sources):
         if cancelled and cancelled():
@@ -569,6 +612,16 @@ def write_prebuild(lst, sources, out_dir, status=None, cancelled=None):
         found, _ = F.collect([src])
         for h, s in found.items():
             shaders.setdefault(h, s)
+    return shaders
+
+
+def write_prebuild(lst, sources, out_dir, status=None, cancelled=None):
+    """The shader prebuild for the SDK (<cache root>/shaders/prebuild): <title>.xsh, the listed
+    shaders rebuilt from the player's own files (`sources`: paths, or (name, bytes) pairs for
+    an executable image), and <title>.<api>.vk.xpl, the listed pipelines whose shaders are
+    there. Local only: the .xsh holds the game's microcode. Returns counts."""
+    api, desc_version, mod_version = list_versions(lst)
+    shaders = collect_shaders(sources, status, cancelled)
     built, lost = build_shaders(lst, shaders, image_sources(sources))
     pipelines = [split_partitions(p) for p in lst["pipelines"]
                  if int(p["vs"], 16) in built and (not int(p["ps"], 16) or int(p["ps"], 16) in built)]
@@ -635,6 +688,312 @@ def cmd_stats(a):
               f"{fans} triangle-fan (rejected at load)")
 
 
+# --- Direct3D 12 (#1074) ------------------------------------------------------------------------
+
+class D3D12StoreError(ValueError):
+    """Not a Direct3D 12 store of this SDK's version, or not of the render target path asked for."""
+
+
+def d3d12_store_name(path, title="4D5309C9"):
+    return f"{title}.{path}.d3d12.xpso"
+
+
+def d3d12_header(path):
+    return struct.pack("<II", XPSO_MAGIC, D3D12_PATH_MAGIC[path]) + struct.pack(">I", D3D12_VERSION)
+
+
+def d3d12_record(description):
+    """The store record of a 64-byte description."""
+    return struct.pack("<Q", xxh3_64(bytes(description))) + bytes(description)
+
+
+def parse_d3d12(data, name="store", path=None):
+    """A Direct3D 12 store's bytes, read the way the SDK reads them: {"path", "records" (72-byte
+    records up to the first whose hash does not match: the SDK stops there), "tail" (the bytes after
+    them, which the SDK cuts off)}. D3D12StoreError for another magic, path or version, and, when
+    path is given, for a header of another render target path (the game checks the header against
+    the path of the file it opens and empties a file that does not match)."""
+    if len(data) < D3D12_HEADER:
+        raise D3D12StoreError(f"{name}: no Direct3D 12 store header ({len(data)} bytes)")
+    magic, api = struct.unpack_from("<II", data, 0)
+    version = struct.unpack_from(">I", data, 8)[0]
+    found = next((p for p, m in D3D12_PATH_MAGIC.items() if m == api), None)
+    if magic != XPSO_MAGIC or found is None:
+        raise D3D12StoreError(f"{name}: not a Direct3D 12 pipeline store")
+    if path is not None and found != path:
+        raise D3D12StoreError(f"{name}: a {found.upper()} store, not {path.upper()}")
+    if version != D3D12_VERSION:
+        raise D3D12StoreError(f"{name}: store version {version:08X}, this SDK writes {D3D12_VERSION:08X}")
+    records, o = [], D3D12_HEADER
+    while o + D3D12_RECORD <= len(data):
+        rec = bytes(data[o:o + D3D12_RECORD])
+        if struct.unpack_from("<Q", rec)[0] != xxh3_64(rec[8:]):
+            break
+        records.append(rec)
+        o += D3D12_RECORD
+    return {"path": found, "records": records, "tail": len(data) - o}
+
+
+def read_d3d12(file, path=None):
+    with open(file, "rb") as f:
+        return parse_d3d12(f.read(), file, path)
+
+
+def keep_aside(file):
+    """Rename file to <file>.old, or <file>.old.2, .old.3, ... when that is taken: an earlier backup is
+    never overwritten. Returns the new name."""
+    n, aside = 1, file + ".old"
+    while os.path.lexists(aside):
+        n += 1
+        aside = f"{file}.old.{n}"
+    os.rename(file, aside)
+    return aside
+
+
+def record_shaders(rec):
+    """(vertex shader hash, pixel shader hash or 0) of a store record."""
+    return struct.unpack_from("<Q", rec, D3D12_VS_AT)[0], struct.unpack_from("<Q", rec, D3D12_PS_AT)[0]
+
+
+def recipe_hashes(lists):
+    """The shaders the lists' recipes rebuild from game files (any recipe but "missing")."""
+    return {int(h, 16) for lst in lists for h, r in lst.get("shaders", {}).items()
+            if r.get("from") != "missing"}
+
+
+def has_shaders(rec, hashes):
+    vs, ps = record_shaders(rec)
+    return vs in hashes and (not ps or ps in hashes)
+
+
+def d3d12_stats(file, recipe_lists=None):
+    s = read_d3d12(file)
+    vs = {record_shaders(r)[0] for r in s["records"]}
+    ps = {record_shaders(r)[1] for r in s["records"]} - {0}
+    out = {"path": s["path"], "version": f"{D3D12_VERSION:08X}", "records": len(s["records"]),
+           "tail": s["tail"], "vs": len(vs), "ps": len(ps)}
+    if recipe_lists is not None:
+        hashes = recipe_hashes(recipe_lists)
+        out["with_recipes"] = sum(has_shaders(r, hashes) for r in s["records"])
+        out["shaders_without_recipes"] = len((vs | ps) - hashes)
+    return out
+
+
+def d3d12_merge(stores, recipe_lists=None):
+    """(store bytes, counts): the records of parsed stores of one render target path, each once, in
+    the order first seen; with recipe_lists only those whose shaders have a recipe. Stores of another
+    version never get here (parse_d3d12 refuses them); stores of different paths raise."""
+    paths = sorted({s["path"] for s in stores})
+    if len(paths) != 1:
+        raise D3D12StoreError(f"stores of different render target paths {paths}")
+    hashes = recipe_hashes(recipe_lists) if recipe_lists is not None else None
+    seen, out, duplicates, no_recipe = set(), [], 0, 0
+    for s in stores:
+        for r in s["records"]:
+            if r in seen:
+                duplicates += 1
+                continue
+            seen.add(r)
+            if hashes is not None and not has_shaders(r, hashes):
+                no_recipe += 1
+                continue
+            out.append(r)
+    return d3d12_header(paths[0]) + b"".join(out), {"path": paths[0], "records": len(out),
+                                                    "duplicates": duplicates, "without_recipes": no_recipe}
+
+
+def parse_xsh(data, name="shader store"):
+    """A shader store's bytes (<title>.xsh), read the way the SDK reads them: ({hash: (type, ucode)},
+    the length of the valid part: up to the first entry that is cut short or whose hash does not
+    match). D3D12StoreError for another magic or version."""
+    if len(data) < 8 or struct.unpack_from("<I", data)[0] != XSH_MAGIC or \
+            struct.unpack_from(">I", data, 4)[0] != XSH_VERSION:
+        raise D3D12StoreError(f"{name}: not a shader store of version {XSH_VERSION:08X}")
+    out, o = {}, 8
+    while o + 12 <= len(data):
+        h, w = struct.unpack_from("<QI", data, o)
+        n, t = w & 0x7FFFFFFF, w >> 31
+        u = bytes(data[o + 12:o + 12 + 4 * n])
+        if len(u) < 4 * n or xxh3_64(u) != h:
+            break
+        out.setdefault(h, (t, u))
+        o += 12 + 4 * n
+    return out, o
+
+
+def replace_file(file, data):
+    """Write data to a temporary file in the same folder, flush it to the disk, then put it in place
+    with one rename: a crash or a full disk leaves the old file or the new one, never a part."""
+    folder = os.path.dirname(os.path.abspath(file))
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(file) + ".", suffix=".new", dir=folder)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, file)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def d3d12_build_shaders(records, recipe_lists, sources, status=None, cancelled=None):
+    """The shaders the records use that the lists' recipes rebuild from the player's files (`sources`,
+    as write_prebuild): ({hash: (type, ucode)}, Counter of the others by reason)."""
+    needed = {f"{h:016X}" for r in records for h in record_shaders(r) if h}
+    recipes = {}
+    for lst in recipe_lists:
+        for h, r in lst.get("shaders", {}).items():
+            if h in needed and (h not in recipes or recipes[h]["from"] == "missing"):
+                recipes[h] = r
+    shaders = collect_shaders(sources, status, cancelled)
+    built, lost = build_shaders({"shaders": recipes}, shaders, image_sources(sources))
+    if len(needed) > len(recipes):
+        lost["no recipe"] += len(needed) - len(recipes)
+    return built, lost
+
+
+def d3d12_seed(store_dir, shipped, built, path=None, replace_mismatched=False, title="4D5309C9"):
+    """Add a shipped list's records (parse_d3d12) to the player's own Direct3D 12 store in store_dir
+    (<cache root>/shaders/shareable), which every start replays (#1074, PATH S).
+
+    - path: the render target path the store is for; a list of another path is refused, so a ROV list
+      never lands in the RTV store (and the store file is named by the list's own header).
+    - Only records whose shaders are there (`built`, rebuilt from the player's files, or already in the
+      player's <title>.xsh) are added; their missing shaders are added to the .xsh first, so a record
+      never points to a shader that is not stored yet.
+    - The player's records and shaders are kept byte for byte and in their order; only the bytes after
+      the last valid one are left out (the game cuts them off at its next start anyway, and nothing
+      after a damaged entry can be read).
+    - A store of another version (another SDK), or whose header is of another path than its file name,
+      raises D3D12StoreError, or with replace_mismatched is moved aside (keep_aside: <name>.old, or
+      <name>.old.2 and so on when an earlier backup is there) and started anew (the game would empty it
+      at its next start).
+    - Each file is written whole to a temporary file beside it and renamed over the old one; a file
+      with nothing to add is not touched.
+    Returns counts."""
+    if path is not None and shipped["path"] != path:
+        raise D3D12StoreError(f"a {shipped['path'].upper()} list cannot go into the {path.upper()} store")
+    path = shipped["path"]
+    os.makedirs(store_dir, exist_ok=True)
+    xpso = os.path.join(store_dir, d3d12_store_name(path, title))
+    xsh = os.path.join(store_dir, f"{title}.xsh")
+    stats = {"path": path, "listed": len(shipped["records"]), "added": 0, "kept": 0,
+             "without_shaders": 0, "shaders_added": 0, "dropped_bytes": 0, "moved_aside": []}
+
+    def load(file, parse):
+        try:
+            with open(file, "rb") as f:
+                data = f.read()
+        except FileNotFoundError:
+            return None, b""
+        if not data:
+            return None, data
+        try:
+            return parse(data, file), data
+        except D3D12StoreError:
+            if not replace_mismatched:
+                raise
+            stats["moved_aside"].append(os.path.basename(keep_aside(file)))
+            return None, b""
+
+    store, store_data = load(xpso, lambda data, name: parse_d3d12(data, name, path))
+    shaders, shader_data = load(xsh, parse_xsh)
+    old_shaders, xsh_valid = shaders if shaders else ({}, 0)
+    old_records = store["records"] if store else []
+    available = set(built) | set(old_shaders)
+    present, add = set(old_records), []
+    for r in shipped["records"]:
+        if r in present:
+            continue
+        if not has_shaders(r, available):
+            stats["without_shaders"] += 1
+            continue
+        present.add(r)
+        add.append(r)
+    needed = {h for r in add for h in record_shaders(r) if h}
+    new_shaders = sorted(needed - set(old_shaders))
+    if new_shaders:
+        head = shader_data[:xsh_valid] if shaders else XSH_HEADER
+        stats["dropped_bytes"] += len(shader_data) - xsh_valid if shaders else 0
+        replace_file(xsh, head + b"".join(xsh_entry(h, *built[h]) for h in new_shaders))
+    if add:
+        valid = D3D12_HEADER + D3D12_RECORD * len(old_records)
+        head = store_data[:valid] if store else d3d12_header(path)
+        stats["dropped_bytes"] += len(store_data) - valid if store else 0
+        replace_file(xpso, head + b"".join(add))
+    stats.update(added=len(add), kept=len(old_records), shaders_added=len(new_shaders),
+                 records=len(old_records) + len(add))
+    return stats
+
+
+def cmd_d3d12_stats(a):
+    lists = [load_list(p) for p in a.recipes] if a.recipes else None
+    for path in a.xpso:
+        try:
+            s = d3d12_stats(path, lists)
+        except D3D12StoreError as e:
+            raise SystemExit(str(e)) from None
+        line = (f"{path}: {s['path']} v{s['version']} {s['records']} records, {s['vs']} vertex and "
+                f"{s['ps']} pixel shaders")
+        if s["tail"]:
+            line += f", {s['tail']} bytes after the last valid record (the game cuts them off)"
+        if "with_recipes" in s:
+            line += (f"; {s['with_recipes']} records with all their recipes, "
+                     f"{s['shaders_without_recipes']} shaders without one")
+        print(line)
+
+
+def cmd_d3d12_merge(a):
+    lists = [load_list(p) for p in a.recipes] if a.recipes else None
+    try:
+        data, s = d3d12_merge([read_d3d12(p) for p in a.xpso], lists)
+    except D3D12StoreError as e:
+        raise SystemExit(str(e)) from None
+    replace_file(a.output, data)
+    print(f"{s['records']} {s['path']} records ({s['duplicates']} duplicates, {s['without_recipes']} "
+          f"without recipes left out) -> {a.output}")
+
+
+def cmd_d3d12_recipes(a):
+    hashes = {}
+    for path in a.xpso:
+        try:
+            records = read_d3d12(path)["records"]
+        except D3D12StoreError as e:
+            raise SystemExit(str(e)) from None
+        for r in records:
+            vs, ps = record_shaders(r)
+            hashes[vs] = 0
+            if ps:
+                hashes[ps] = 1
+    out = {"format": LIST_FORMAT, "title": "4D5309C9", "storage_versions": [], "pipelines": [],
+           "shaders": make_shader_recipes(hashes, a.xsh, a.sources or [], images=True)}
+    problems = check_list(out)
+    if problems:
+        raise SystemExit("PROBLEM: " + problems[0])
+    write_list(a.output, out)
+    print(f"{len(out['shaders'])} shaders -> {a.output}:", dict(Counter(r["from"] for r in out["shaders"].values())))
+
+
+def cmd_d3d12_seed(a):
+    try:
+        shipped = read_d3d12(a.list)
+        built, lost = d3d12_build_shaders(shipped["records"], [load_list(p) for p in a.recipes], a.sources)
+        s = d3d12_seed(a.store, shipped, built, a.path, a.replace_mismatched)
+    except D3D12StoreError as e:
+        raise SystemExit(str(e)) from None
+    print(f"{s['path']}: {s['added']} of {s['listed']} records added ({s['kept']} of yours kept, "
+          f"{s['without_shaders']} without their shaders), {s['shaders_added']} shaders added -> {a.store}")
+    if lost:
+        print("shaders not rebuilt:", dict(lost))
+    for name in s["moved_aside"]:
+        print(f"another version's file kept as {name}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -664,9 +1023,31 @@ def main():
     p.add_argument("--version", default="20260228/20261018",
                    help="PipelineDescription::kVersion/Modification::kVersion of the SDK (a "
                         "single value writes the original 12-byte header)")
+    p = sub.add_parser("d3d12-stats")
+    p.add_argument("xpso", nargs="+")
+    p.add_argument("--recipes", action="append")
+    p = sub.add_parser("d3d12-merge")
+    p.add_argument("xpso", nargs="+")
+    p.add_argument("--recipes", action="append")
+    p.add_argument("-o", "--output", required=True)
+    p = sub.add_parser("d3d12-recipes")
+    p.add_argument("xpso", nargs="+")
+    p.add_argument("--xsh", action="append", required=True)
+    p.add_argument("--sources", action="append")
+    p.add_argument("-o", "--output", required=True)
+    p = sub.add_parser("d3d12-seed")
+    p.add_argument("list")
+    p.add_argument("--recipes", action="append", required=True)
+    p.add_argument("--sources", action="append", required=True)
+    p.add_argument("--store", required=True, help="<cache root>/shaders/shareable")
+    p.add_argument("--path", choices=sorted(D3D12_PATH_MAGIC), help="refuse a list of another path")
+    p.add_argument("--replace-mismatched", action="store_true",
+                   help="move a store of another version aside (.old) instead of stopping")
     a = ap.parse_args()
     {"make": cmd_make, "merge": cmd_merge, "check": cmd_check, "stats": cmd_stats,
-     "prebuild": cmd_prebuild, "write-storage": cmd_write_storage}[a.cmd](a)
+     "prebuild": cmd_prebuild, "write-storage": cmd_write_storage, "d3d12-stats": cmd_d3d12_stats,
+     "d3d12-merge": cmd_d3d12_merge, "d3d12-recipes": cmd_d3d12_recipes,
+     "d3d12-seed": cmd_d3d12_seed}[a.cmd](a)
 
 
 if __name__ == "__main__":
