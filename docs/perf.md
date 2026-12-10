@@ -4450,7 +4450,10 @@ still shows its defects (black HUD bars, missing headlight pools at night, dark 
 default; ROV is the only Direct3D 12 path with a correct picture, and Vulkan is 29% faster than it. A free-roam
 drive of 92 minutes (a 12.6 km loop through day and night, one game process) ended without a crash, device loss or
 Vulkan error (mean 8.3 fps, lowest 5-second window 6.3 fps), and 14 more benchmark sessions with a race (Vulkan and
-Direct3D 12, about 2.5 minutes of race each) did not crash. Not tested: a long session with races (running now),
+Direct3D 12, about 2.5 minutes of race each) did not crash. A second long session, 93.5 minutes in one game process
+at 540p with a 30 fps cap, held three whole festival races from the sign-up to the finish (two of about 13 minutes,
+one of about 14) and 40 minutes of free roam by day and night: no crash, device loss or Vulkan error either (mean 9.7
+fps over its 93 per-minute readings, lowest minute 8.4, longest frame 467 ms). Not tested:
 the builds 2140 and 2142 to 2145 (Intel's website now offers 2145; players of another project report 2140 and 2145 run
 Vulkan, and four of them report a crash on 2145 after 4 to 80 minutes at a different address than on 2115), other Intel chips, 6th generation graphics (the 2141 package does not list
 them). From 31.0.101.2141 on the launcher treats the Intel driver as a working Vulkan driver: a new launcher.json,

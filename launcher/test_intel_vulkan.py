@@ -127,7 +127,7 @@ class LegacyBranch(unittest.TestCase):
     def test_the_branch_comes_from_the_driver_version(self):
         for packed in ((101 << 14) | 2114, (101 << 14) | 2115, (101 << 14) | 2135, (101 << 14) | 2140):
             self.assertTrue(gpu.legacy_intel_driver({"driver": packed}), hex(packed))
-        # 2141 is Intel's newest legacy driver and runs Vulkan (measured): from there on nothing is flagged
+        # 2141 runs Vulkan (measured on a 10th generation UHD): from there on nothing is flagged
         for packed in ((101 << 14) | 2141, (101 << 14) | 2145, (101 << 14) | 2999,
                        (100 << 14) | 9466, (101 << 14) | 1660, (101 << 14) | 1994, (101 << 14) | 2111,
                        (101 << 14) | 2113, (101 << 14) | 3000, (101 << 14) | 5000, (101 << 14) | 6732, (101 << 14) | 8135,
