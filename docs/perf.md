@@ -4474,5 +4474,6 @@ Two arms, each from the game's own store and the game's driver cache folder (`D3
 - **Memory:** the larger store costs about 0.3-0.4 GB of private bytes on this chip (2.6-2.8 GB peak in the
   benchmark against 2.2-2.4 GB in the last starts without the list).
 - **On the GeForce of the same laptop** nothing changes: the game of this build, 540p, anti-aliasing Off, no frame
-  cap, chase camera, gives 51.6 fps (1% low 31.9) on Direct3D 12 (RTV, which has no list) and 65.0 (41.7) on Vulkan,
-  against 48.2 (33.2) and 61.7 (34.4) before the list was added.
+  cap, chase camera, one benchmark each after all the runs above: 46.9 fps (1% low 32.0) on Direct3D 12 (RTV, which
+  has no list) and 59.9 (37.3) on Vulkan, against 48.2 (33.2) and 61.7 (34.4) in the first runs of the day, within
+  3%.
