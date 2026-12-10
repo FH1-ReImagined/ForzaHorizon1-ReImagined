@@ -3361,8 +3361,8 @@ private bytes up to 6.1 GB, the system commit at its limit (Windows grew the pag
 314 MB of RAM free. Two more starts never showed a frame (`FORZA_STALL: no frame for 59 s`). With
 `--vulkan_sparse_shared_memory=false` the device was lost after 20 s. The driver is from 2020 (Vulkan
 1.2.131), and the launcher already sends this laptop to the GeForce (#89). The current driver for this 10th-generation
-chip is Intel's legacy branch (31.0.101.2115), whose Vulkan driver crashes about 2 s after the game starts (#1065),
-so the launcher uses Direct3D 12 there: [The Intel UHD on Intel's legacy driver](#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09) below.
+chip is Intel's legacy branch; its driver 31.0.101.2115 crashes on Vulkan about 2 s after the game starts (#1065), so the
+launcher uses Direct3D 12 on the legacy builds up to 31.0.101.2140, while 31.0.101.2141 runs Vulkan: [The Intel UHD on Intel's legacy driver](#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09) below.
 
 **For #607.** On this CPU the command processor costs 3.7-4.6 us a draw (12-18 ms a frame at 3,000-4,400 draws)
 and is 65-77% busy; with the GPU relieved it is the next limit at 54-55 fps in the benchmark.
@@ -4387,7 +4387,7 @@ breadcrumbs, 0438). It comes from neither path. None of the 540p runs lost the d
 **Setup.** The laptop of the sections above (i5-10300H, 4 cores and 8 threads; one 8 GB memory module, so the memory
 runs single channel; GeForce GTX 1650 Ti on driver 555.97), Windows 11, on mains power with the Balanced plan. Its
 Intel UHD Graphics (10th generation, device 0x9BC4) has the legacy branch's driver
-31.0.101.2115 (Vulkan 1.3.215). Drivers from 31.0.101.2140 on exist and were not tested here. Offline, `--gpu_vendor=intel`, AMD FSR 1, a 1280x720 window, no frame cap
+31.0.101.2115 (Vulkan 1.3.215); the last section below is the same chip on 31.0.101.2141. Offline, `--gpu_vendor=intel`, AMD FSR 1, a 1280x720 window, no frame cap
 (`--frame_rate=240`), warm shader caches unless said. The fps are guest swaps (the benchmark's own counter; in free
 roam from `FORZA_FPSLOG`); free roam is a 2-minute drive. `FORZA_FRAMETIME_CSV` counts the main loop's frames,
 not the frames shown (32.4 and 19.6 "fps" for drives that showed 6.7 and 8.5), so it was not used for fps.
@@ -4402,7 +4402,7 @@ switch at a time changed nothing: `--gpu_device_lost_breadcrumbs=false`, `--vulk
 which Windows puts in the Intel device's chain on this hybrid laptop). `--readback_resolve=none` only moves the fault
 to `vkCmdBeginRendering` (host 0x68, `igvk64.dll+0x5CFAB9`); with dynamic rendering off as well it is back in
 `vkCmdDraw`. With this driver no setting the game has today runs Vulkan on this chip, which is why the launcher picks
-Direct3D 12 for the legacy branch (#1065).
+Direct3D 12 for the legacy builds up to 31.0.101.2140 (#1065; the next section is 31.0.101.2141).
 
 **Direct3D 12, built-in benchmark and free roam (warm).** Without `--render_target_path_d3d12` the SDK puts every
 Intel GPU on its ROV path (a 2021 workaround for broken stencil clears on a UHD 630); the launcher does not change
@@ -4431,3 +4431,30 @@ it. The RTV rows were run with `--render_target_path_d3d12=rtv`.
   figures of those runs (about 1.8 fps on ROV, 5.5 on RTV) come from the frame CSV, which counts main-loop frames
   (above), so they are not comparable with the table. No device was lost.
 - Newer Intel graphics (Iris Xe, Arc) were not measured on Direct3D 12.
+
+**The same chip on Intel's driver 31.0.101.2141 (Vulkan runs).** The WHQL 31.0.101.2141 of April 2026 (from Intel's
+website; Windows Update did not offer it here) was installed on the laptop above (one memory module, so single
+channel). Its package lists 7th to 10th generation devices and no 6th generation ones (no HD 520/530 ids). The game
+logs the same Vulkan API (1.3.215) as on 2115; only the driver build differs (0x194843 = 2115, 0x19485D = 2141),
+which is why the launcher reads the build. Vulkan no longer crashes after 2 to 4 s and draws a correct picture.
+The 540p scene with Scene anti-aliasing Off, three runs each:
+
+| API | Benchmark fps (mean of 3) | 1% low |
+|---|---|---|
+| Vulkan | 7.7 (7.76 / 7.71 / 7.75) | 5.4 |
+| Direct3D 12, ROV (Intel's default there) | 6.0 | 2.3 |
+| Direct3D 12, RTV | 7.8 to 8.1 | 4.3 to 4.9 |
+
+At 720p Vulkan ran 6.5 fps with Scene anti-aliasing Off and 5.4 with the game's anti-aliasing. RTV on this driver
+still shows its defects (black HUD bars, missing headlight pools at night, dark road blocks), so it is not the
+default; ROV is the only Direct3D 12 path with a correct picture, and Vulkan is 29% faster than it. A free-roam
+drive of 92 minutes (a 12.6 km loop through day and night, one game process) ended without a crash, device loss or
+Vulkan error (mean 8.3 fps, lowest 5-second window 6.3 fps), and 14 more benchmark sessions with a race (Vulkan and
+Direct3D 12, about 2.5 minutes of race each) did not crash. A second long session, 93.5 minutes in one game process
+at 540p with a 30 fps cap, held three whole festival races from the sign-up to the finish (two of about 13 minutes,
+one of about 14) and 40 minutes of free roam by day and night: no crash, device loss or Vulkan error either (mean 9.7
+fps over its 93 per-minute readings, lowest minute 8.4, longest frame 467 ms). Not tested:
+the builds 2140 and 2142 to 2145 (Intel's website now offers 2145; players of another project report 2140 and 2145 run
+Vulkan, and four of them report a crash on 2145 after 4 to 80 minutes at a different address than on 2115), other Intel chips, 6th generation graphics (the 2141 package does not list
+them). From 31.0.101.2141 on the launcher treats the Intel driver as a working Vulkan driver: a new launcher.json,
+"Use the recommended settings" and Reset settings give Vulkan; on 2114 to 2140 they still give Direct3D 12.
