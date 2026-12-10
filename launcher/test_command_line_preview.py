@@ -1,8 +1,10 @@
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from forza_launcher import game
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from forza_launcher import game  # noqa: E402
 
 
 def _plan(argv):
