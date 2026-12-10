@@ -65,6 +65,9 @@ def _default():
         # Online > Online > Website account (web_account.py): this launcher linked the game to a
         # website account, so the card asks the service for the link's state.
         "web_account": {"linked": False},
+        # Made by --prepare with the defaults, before any window opened it (#1058): the window's first start
+        # still runs a new launcher.json's one-time steps on it, then sets this false (Config.mark_new_profile).
+        "new_profile": False,
         # One-time fixes of values an older launcher saved: done once, so a later choice sticks.
         "migrated": {"discord_application_id": False, "gpu_wait_blocking": False,
                      "nvidia_pipeline_cache": False, "scene_540": False,
@@ -264,7 +267,8 @@ class Config:
                 self.d["custom_radio"]["stations"] = custom["stations"]
             if self.root is not None:
                 resolve_paths(self.d, self.root)
-            self.loaded = True
+            # a file --prepare made with the defaults is new until a window ran its first start on it (#1058)
+            self.loaded = self.d["new_profile"] is not True
         # Migrate the former combined AA/upscaling selectors before choice coercion.
         if self.d["settings"].get("fh1_upscaler") == "dlaa":
             self.d["settings"].update(fh1_upscaler="off", forza_antialiasing="dlaa")
@@ -325,6 +329,16 @@ class Config:
         self._base = self._stored()
         from . import ingame
         ingame.import_pending(self)
+
+    def mark_new_profile(self):
+        """--prepare is about to create this launcher.json with the defaults (no usable file in the data folder,
+        none carried over): the window's first start treats it as new all the same, as a first start without
+        --prepare (#1058): the graphics card's preset, the recommended settings, Direct3D 12 for an Intel Vulkan
+        driver that can't run the game, the forza.toml import and the "Online features" question. A player's
+        file (loaded) is never marked. The mark is part of the new file's defaults, also for save's merge (#1062):
+        a window that made launcher.json meanwhile and already ran its first start keeps its result."""
+        if not self.loaded:
+            self.d["new_profile"] = self._base["new_profile"] = True
 
     def _stored(self) -> dict:
         """A copy of the settings as launcher.json holds them (paths inside the data folder relative)."""

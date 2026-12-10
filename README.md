@@ -57,7 +57,8 @@ TODO(trailer): there is no trailer yet. When one exists, add a "## Trailer" sect
 > **Official links.** The only official sources are this GitHub organization
 > ([FH1-ReImagined](https://github.com/FH1-ReImagined)), [forza.dyotson.dev](https://forza.dyotson.dev) and the
 > [Discord](https://discord.gg/yu7zScdcWw). ReImagined never ships prebuilt game files or zip downloads of the
-> game, from this repository or from any other. A download that claims to be the game is not from the project.
+> game, from this repository or from any other. The only zip we upload to a launcher release is the
+> portable launcher, with no game files in it. A download that claims to be the game is not from the project.
 > Check the launcher you downloaded against `SHA256SUMS` ([how](#install-with-the-launcher)).
 
 **Forza Horizon 1: ReImagined** runs **Forza Horizon (Xbox 360)** natively on Windows and Linux.
@@ -178,6 +179,8 @@ This is the way to install. The launcher builds the game on your machine from yo
 Details: [`docs/launcher.md`](docs/launcher.md).
 
 To keep a copy's settings, saves and game files all in one folder next to the launcher (on a USB drive, for example), put an empty `portable.txt` next to `forza-launcher`: they go into a `recompdata` folder there, and the first start copies your saves and settings from the usual folders ([details](docs/launcher.md#one-data-folder-portable-mode-786)).
+
+On Windows, each release also has a portable zip, `ForzaHorizon1-ReImagined-<version>-Windows-x64.zip`: the same launcher, with `portable.txt` already in it. Unpack it anywhere and start `forza-launcher.exe`. [RecompLauncher](https://github.com/elripalda/RecompLauncher) can install and update this zip for you ([details](docs/launcher.md#recomplauncher-and-portable-mode-1012)).
 
 To verify a download when its release includes `SHA256SUMS`, download that file from the
 same release. On Windows, run `certutil -hashfile .\YourDownloadedSetup.exe SHA256` or, in
@@ -304,7 +307,7 @@ Support pays for the public server and hosting costs. It never buys builds, game
 
 ## Privacy
 
-The launcher and the game have no analytics or telemetry. With the default settings, the game plays online on the project's public server, the launcher shares shader lists with that server and asks it for your co-op campaign results after you play, checks GitHub for launcher updates, and the game shows your activity in Discord. The Windows installer's **Online features** option, or the question the launcher asks the first time it opens on Linux, turns all of that off, and each feature can be turned off on its own in the launcher. What each one sends, what the public server keeps and for how long, and what is public: [`PRIVACY.md`](PRIVACY.md).
+The launcher and the game have no analytics or telemetry. With the default settings, the game plays online on the project's public server, the launcher shares shader lists with that server and asks it for your co-op campaign results after you play, checks GitHub for launcher updates, and the game shows your activity in Discord. The Windows installer's **Online features** option, or the question the launcher asks the first time it opens on Linux or from the Windows portable zip, turns all of that off, and each feature can be turned off on its own in the launcher. What each one sends, what the public server keeps and for how long, and what is public: [`PRIVACY.md`](PRIVACY.md).
 
 ## Code signing policy
 

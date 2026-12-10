@@ -379,7 +379,8 @@ Windows always names it). Setup and Settings show P and say what set it, without
 folder** button, and the start-up offer to leave `Documents\forza` is not made. A Linux copy whose P
 is inside its own folder (`portable.txt`, `recompdata`) is not updated in place, which would replace
 that folder: **Download update** saves the new archive in the Downloads folder and names the folder to
-unpack it over (`recompdata` stays). The Setup page's DLC card warns that the copies kept in P go with it: keep your
+unpack it over (`recompdata` stays). On Windows such a copy (the portable zip) gets **Open Releases**
+instead of Setup, with the same folder named: download the new zip and unpack it over the folder. The Setup page's DLC card warns that the copies kept in P go with it: keep your
 own game copy and DLC files.
 
 **The first start with P** copies, once, what the player already has in the usual folders, so their
@@ -487,6 +488,18 @@ What it does, in order (`launcher/forza_launcher/prepare.py`):
     kept copy, `game_root` empty). A launcher window open on P meanwhile keeps both when it saves or closes
     (see "Two launchers on one `launcher.json`"). When `game_root` was already empty when `--prepare` read
     `launcher.json`, a game folder chosen in such a window while it ran is kept (it is the later change).
+    When `--prepare` creates `launcher.json` (P had none and the one-time copy brought none), it marks it as a
+    new profile (`"new_profile": true`, `Config.mark_new_profile`, #1058) and the "Online features" welcome as
+    still to answer (`online_features.ask_at_first_window`). The window's first start then runs as on any new
+    profile, with the same result as a first start without `--prepare`: the graphics card's preset, the
+    recommended settings for the PC, Direct3D 12 on Windows for an Intel Vulkan driver that can't run the game
+    (#672, #1065), the import of a `forza.toml` next to the game, and the question, with nothing online before
+    the answer (no challenges, update check or server list; Play waits behind the welcome). That first start
+    sets `new_profile` back to false, so all of this happens once. `--prepare` itself detects nothing and asks
+    no server. A `launcher.json` that was already there (a player's settings, carried or from an earlier
+    window, answered or not) is never marked, so a later `--prepare` (an update's rebuild) neither asks again
+    nor changes the answer or a setting; a window that made the file and got its answer while this run went on
+    keeps that answer. A `launcher.json` written by an older `--prepare` has no mark and stays as it is.
 11. Extracts the copy into `P/game.new` (through `game.new.part`), or brings an extracted folder into it (hard
     links where the disk allows, through `game.new.carrying`), then puts it in place of `P/game` by renames
     (the old one goes to `game.old`, then is removed), so `P/game` is never half deleted. `P/game` is kept as it
@@ -580,6 +593,66 @@ characters below P, xwin 122, the toolchain 116, the SDK 106 and the game 76. Th
 and xwin's download cache went to 260-267 characters in all in that run and worked: those tools use extended paths
 themselves. The launcher's own DLC copies go through `\\?\` paths; the game opens DLC files up to about 180
 characters below P without them, which this count does not cover.
+
+### RecompLauncher and portable mode (#1012)
+
+[RecompLauncher](https://github.com/elripalda/RecompLauncher) installs recomps from their GitHub releases. Each
+release of ours has a portable zip for it, `ForzaHorizon1-ReImagined-<version>-Windows-x64.zip`, next to the Setup
+`.exe`. The zip holds the same launcher and files that Setup installs, in one folder `ForzaHorizon1-ReImagined`,
+plus two files:
+
+- `recomplauncher.json`: how RecompLauncher sets up and starts this copy (below). The Linux `.tar.gz` has it too.
+- `portable.txt`: this copy keeps everything in the `recompdata` folder next to it (rule 3 of "One data folder"
+  above). Only the Windows zip has it. So a zip you unpack yourself never shares folders with an installed copy.
+
+There is no game in it: the game is still built on your PC from your own copy. Setup, the Linux `.tar.gz` and the
+Flatpak keep their names and their contents (the `.tar.gz` gains `recomplauncher.json`), and an installed launcher
+still updates itself from them.
+
+**What `recomplauncher.json` says** (`launcher/packaging/recomplauncher.json`, RecompLauncher's format 1):
+
+- Two things to pick: your copy of the game (`game`: the Games on Demand package, the disc 1 image or an extracted
+  folder, checked by title id 4D5309C9) and, optionally, Title Update 4 (`update`, role `update`).
+- The setup step: `forza-launcher --prepare --game=<your copy> --title-update=<Title Update 4>` ("Setting up
+  without the window" above). Each file is one argument, so when you no longer have your copy, or picked no Title
+  Update 4, RecompLauncher leaves that argument out and `--prepare` uses what it kept: the extracted game in
+  `recompdata/game` and the copy of Title Update 4 in `recompdata/title-update`. On Windows, the setup screen
+  asks you to tick "Microsoft C++ runtime and Windows SDK" (Microsoft's license), which adds
+  `--accept-microsoft-license`. With Visual Studio 2022 and its C++ tools installed, nothing is downloaded.
+- Done when `recompdata/prepared.json` exists; the build folder RecompLauncher may rebuild from is
+  `recompdata/game` (`keeps_copy`).
+- Play starts `forza-launcher.exe` (`forza-launcher` on Linux) with no arguments: the window opens in this
+  copy's data folder. Its first start is a new profile's: the graphics card's preset and the settings recommended
+  for the PC, then "Online features" (Classic offline or ReImagined online) before anything goes online. Not when
+  the settings came from the usual folders (step 5 of `--prepare`) or were already in `recompdata` (a rebuild):
+  those stay as they are (step 10).
+- Saves: `recompdata/B13EBABEBABEBABE/4D5309C9`, the game's save folder and nothing else. RecompLauncher backs it
+  up after each session and can sync it to your RecompLauncher account.
+
+**Your online identity is not in it.** `live_identity.txt` (your driver: XUID, gamertag and signing key) stays where
+the game writes it, `Documents\forza\4D5309C9` on Windows and `~/.local/share/forza/4D5309C9` on Linux, outside the
+copy's folder. It is never in the zip, never in `recompdata` and never in RecompLauncher's backups. The other
+copies of the launcher on the PC use the same one (the Flatpak has its own), and removing a copy does not remove it.
+
+**What RecompLauncher does with the copy:**
+
+- Install: it unpacks the zip into its library folder and sets `RECOMPLAUNCHER_DATA` to the `recompdata` folder
+  there. The first setup copies your saves, settings, Title Update 4, DLC and extracted game from the usual folders
+  once ("The first start with P" above), so a player who already plays keeps their career.
+- Update: it unpacks the new release over the folder; `recompdata` stays. The next setup builds the game again with
+  the kept game files and Title Update 4: no extraction, no copy needed.
+- Remove: it deletes the whole folder, `recompdata` included, after keeping a copy of the saves. The extracted game,
+  the kept Title Update 4, the installed DLC, the build and the settings go with it. Keep your game copy and DLC
+  files.
+
+**A zip you unpack yourself** (without RecompLauncher) works the same way: `portable.txt` puts everything in
+`recompdata` next to `forza-launcher.exe`. When a new release is out, the About page's update button reads
+**Open Releases** instead of **Download update**: it opens the release page, and the card names the folder to
+unpack the new zip over (`recompdata` stays). The launcher never runs Setup over this folder, which holds your
+data. To move the copy, move the whole folder.
+
+**An installed copy** (Setup) is not changed by any of this: no `portable.txt`, no `recompdata`, the same folders
+and updates as before. If you also play an installed copy, the two keep separate saves after the first copy.
 
 ## Settings search
 
@@ -881,7 +954,7 @@ detection and calibration math, and drives the editor with SDL virtual joysticks
 ## Verify your download
 
 Each release carries a `SHA256SUMS` file with the SHA-256 checksum of every download (the Windows
-installer, the Linux archive, the Flatpak bundle and the Windows file list). To check that your
+installer, the portable Windows zip, the Linux archive, the Flatpak bundle and the Windows file list). To check that your
 download is the file the release published:
 
 1. Download `SHA256SUMS` from the same release page as the installer.
@@ -927,7 +1000,8 @@ this copy there. Such a copy is one started by RecompLauncher with `RECOMPLAUNCH
 `--data`), and every `--prepare` run with both that gets past the folder check and the lock (runs that end at the
 folder check (exit 5), at the lock (exit 7) or with exit 64 record nothing), record `"managed": true` in the data
 folder (`config/prepare-state.json`, and `prepared.json` after a setup), so the same copy started later from a
-shortcut or a double click is managed too.
+shortcut or a double click is managed too. Started that way (`portable.txt` chooses P then), Setup's data folder
+text still says to move the game to another folder in RecompLauncher, never to delete `portable.txt` (#1058).
 It is true once recorded and never cleared. Its About > Launcher updates card says "Updates come from
 RecompLauncher: update this copy there. This launcher does not check for, download or install updates itself." and
 has no **Check for updates** button, no start-up check and nothing to download or install; **Releases** still
@@ -958,6 +1032,8 @@ Installation behavior:
 
 * **Windows:** after downloading, choose **Open installer**, close the launcher and follow
   the installer. Packaged launchers pass their current install directory, including custom locations.
+  A copy that keeps its data in its own folder (the portable zip) never runs Setup: its button is
+  **Open Releases**, and the new zip is unpacked over the folder by hand.
   The installer is saved as `%APPDATA%\ForzaReImagined\updates\<tag>\ForzaHorizon1-ReImagined-Setup-<version>.exe`.
   The updated launcher deletes it when it opens (and again when it closes, in case Setup was still
   open), together with any older Setup it downloaded there, and removes the emptied `<tag>` folder.
@@ -1597,7 +1673,8 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   (`forza-launcher --vulkan-devices`, `launcher/forza_launcher/vulkan_probe.py`) and, when the GPU the game would use
   is such an iGPU, Setup and Play say so and advise Direct3D 12 ("Use Direct3D 12" switches Settings > Graphics >
   Graphics API); on Windows they add that on 6th to 10th generation Intel graphics the legacy drivers crash on Vulkan up to
-  31.0.101.2135 (the launcher treats builds up to 2140 as crashing) and that 31.0.101.2141 ran it on a 10th generation test laptop. A new launcher.json on Windows starts on Direct3D 12 there; an
+  31.0.101.2135 (the launcher treats builds up to 2140 as crashing) and that 31.0.101.2141 ran it on a 10th generation test laptop. A new launcher.json on Windows starts on Direct3D 12 there (also one
+  that `--prepare` created before the window's first start, #1058); an
   existing one is never switched by itself. ReGPU (experimental) is a Direct3D 12 renderer too, so with it chosen there
   is no warning either; it is never the advice, as it was not tested on Intel graphics (the Intel preset marks it
   untested). On Linux, which has no Direct3D 12, the warning asks to update Mesa. No
@@ -1685,7 +1762,34 @@ draws the console's picture. The measurements and the cause of each change are i
   redistributable installed when missing or older than 14.40, the game's floor (#1028; `pins.VC_RUNTIME_FLOOR`,
   the launcher's own floor too, which `build_installer.ps1` passes to the script; it also checks that the bundled
   file is `pins.VC_REDIST_VERSION` and not below the floor), after a page that says so), `flatpak` (flatpak-builder in the Flathub image, see
-  "Flatpak" below) and `publish` (tags only) creating the release and uploading all three.
+  "Flatpak" below) and `publish` (tags only) creating the release and uploading its six files: the Setup
+  `.exe`, the Windows files list `ForzaHorizon1-ReImagined-windows-files-<version>.json`, the portable
+  `ForzaHorizon1-ReImagined-<version>-Windows-x64.zip` (below), the Linux `.tar.gz`, the `.flatpak` and
+  `SHA256SUMS`.
+  Only a `vX.Y.Z` tag makes a normal release. Any other `v*` tag makes a pre-release, which GitHub never
+  shows as "latest", so installed launchers (they read only the latest release), the website's download links
+  and the README's badge never see it (`launcher/packaging/release_kind.py`). A test tag `vX.Y.Z-test.N` builds
+  every release file the same way, for trying them before a release (for example with RecompLauncher, #1012):
+  a pre-release whose notes say it is a test, with no Discord post (`discord-release.yml` skips it). Delete the
+  test release and its tag when the test is over.
+  The portable zip (`launcher/packaging/make_zip.py`, step "Portable zip" of `launcher-windows`, right after
+  the Installer step) is the folder Setup installs, the same bytes (the signed launcher on a signed run, and
+  `windows-build-manifest.json`), inside one top folder `ForzaHorizon1-ReImagined/`, plus
+  `recomplauncher.json` and `portable.txt` (`launcher/packaging/`), which only the zip gets: Setup's payload
+  does not change. Everything but the compressed data is fixed: names sorted, every entry dated 2000-01-01, fixed
+  permissions, the same "made on" system. With the same Python and zlib it comes out the same byte for
+  byte; the job makes it twice and compares. `installer-test` unpacks it into a
+  folder whose path has a space and letters outside ASCII and runs `launcher/packaging/test_portable_zip.ps1`:
+  one top folder; `recomplauncher.json` and `portable.txt` at its top; every file of the published files list
+  there with the same SHA-256 and no other file; no `live_identity.txt`, `recompdata`, `install_options.json`
+  or uninstaller; on a signed run the launcher signed by the same certificate as Setup; `--version`; and
+  `--prepare` with no game, once with `--data` and once with RecompLauncher's variables, read through a pipe
+  as UTF-8: exit 2, a `wrong-input game` line, then the reason. Where the launcher refuses a data folder with
+  such letters (#1040), those two runs must end with exit 5 and that reason, still in UTF-8 and naming the
+  folder, and a third run with `--data` in a plain folder shows the exit 2 answer. `launcher/test_release_zip.py` checks the
+  manifest against RecompLauncher's format and `--prepare`, the zip's layout and that it comes out the same
+  twice, and that the Windows stage holds neither file. The Linux `.tar.gz` gets `recomplauncher.json`
+  (never `portable.txt`); its name does not change.
   Before upload, `launcher/packaging/release_checksums.py` hashes the final asset bytes
   and writes `SHA256SUMS`, uploaded alongside them (#354). The manifest uses sorted,
   download-relative filenames and excludes itself; reruns replace it. SDK overlays are
@@ -1762,7 +1866,7 @@ draws the console's picture. The measurements and the cause of each change are i
   each stamp once: off sets Server to Offline and turns off shader-list sharing, co-op campaign results,
   challenges, the update check and Discord activity; on keeps the settings (a new config has them on).
   A new `launcher.json` gets the welcome (`ui/online_features.py`) before the update or challenge
-  checks run. With an installer choice the welcome opens directly at the preset editor, with that
+  checks run; so does one that `--prepare` created before the window's first start (#1058). With an installer choice the welcome opens directly at the preset editor, with that
   choice applied. Otherwise it starts with an introduction. Selecting a preset fills the editor;
   Continue saves the settings. Returning players can open the editor from Play > Play preset.
   *Reset settings* keeps those features off for a player who chose off. `test_installer.ps1` installs
