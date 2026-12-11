@@ -414,7 +414,7 @@ class CatalogsPage(QWidget):
         try:
             self.window.settings.flush()
             target = catalog_import.target_for(self.cfg)
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             self._error(str(exc))
             return
         text = (f'Import “{item.title}” by {", ".join(item.creators) or "Unknown creator"}?\n\n'
