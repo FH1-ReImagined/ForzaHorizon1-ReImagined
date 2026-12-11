@@ -5,25 +5,12 @@ description: Use when the user asks for a screenshot of Forza Horizon 1: ReImagi
 
 # FHR screenshot
 
-Capture what Forza Horizon 1: ReImagined shows and save it as a PNG. Works on Windows,
-Linux and macOS.
+Capture Forza Horizon 1: ReImagined as a PNG. Install Pillow with
+`python3 -m pip install Pillow` (use `python` on Windows).
 
-## Quick use: the game is already running
+## Quick use: exact game output
 
-```sh
-python .agents/skills/fhr-screenshot/scripts/fhr_shot.py --name drift
-```
-
-It grabs the game window when its bounds are known (Windows client area, Linux X11 via
-xdotool) and the whole screen otherwise, and writes
-`screenshots/<date>_drift.png`, then prints the path. `--match <text>` changes the
-window title it looks for (default `forza`), and `--out-dir` the destination.
-
-Keep the game on screen and unobscured: the window path captures the visible desktop.
-
-## Exact guest output: the in-engine shot
-
-Preferred for rendering checks and headless runs. The game must be started with:
+Use this path for visual checks and headless runs on any platform. Start the game with:
 
 ```
 FORZA_FRAMEDUMP_DIR=<run dir>  FORZA_SCREENSHOT_TRIGGER=<run dir>/shot.trigger
@@ -32,21 +19,33 @@ FORZA_FRAMEDUMP_DIR=<run dir>  FORZA_SCREENSHOT_TRIGGER=<run dir>/shot.trigger
 `tools/live_session.sh` sets this on Linux.
 
 ```sh
-python .agents/skills/fhr-screenshot/scripts/fhr_shot.py --run-dir <run dir> --name title
+python3 .agents/skills/fhr-screenshot/scripts/fhr_shot.py --run-dir "<run dir>" --name title
 ```
 
-It touches `shot.trigger`, waits for the next `forza_shot_*.ppm`, converts it with Pillow
-and removes the PPM. `FORZA_SCREENSHOT_BURST=N[:K]` in the game's environment saves a burst
-instead of one frame. The same pipeline on Linux is `tools/live_shot.sh <run dir> [name]`.
+The script requests the next frame, converts it to PNG and removes the temporary
+PPM. Leave `FORZA_SCREENSHOT_BURST` unset for this single-frame tool. On Linux,
+`tools/live_shot.sh <run dir> [name]` uses the same pipeline. The capture uses the
+presenter's output and does not require window focus.
 
-This path reads the presenter's output at the draw resolution scale, independent of window
-focus.
+## Game window or desktop
+
+```sh
+python3 .agents/skills/fhr-screenshot/scripts/fhr_shot.py --name drift
+```
+
+Window capture finds the game by process on Windows and X11 (requires
+`xdotool` and `xwininfo`) and captures its client area. Keep the game in the
+foreground and unobscured. `--match <text>` can narrow the selection by title
+within game-owned windows. Use `--run-dir` on Wayland and macOS or when the game
+window cannot be found. Pass `--screen` only to capture the whole desktop.
+
+Output goes under `screenshots/` by default. Set `--out-dir` to choose another
+folder. Inspect window and desktop captures for unrelated content before
+attaching one to an issue or PR.
 
 ## Rules
 
-- Game screenshots are gitignored (`.gitignore`) and are never committed
-  (`AGENTS.md`, `CONTRIBUTING.md`). They may be attached to an issue or PR.
-- If the game is not running, say so. Do not start or kill it for a shot unless the user
-  asked: a run needs 10 GB of free RAM and a game copy.
-- A black picture from the window path means the window was obscured or minimized;
-  restore it and retry, or use the in-engine shot.
+- Game screenshots are gitignored and never committed. See `AGENTS.md` and `CONTRIBUTING.md`.
+- Start or stop the game only for an authorized gameplay test. A run needs 10 GB of free RAM
+  and a game copy.
+- If a window capture is blank, bring the game to the foreground or use an in-engine shot.
