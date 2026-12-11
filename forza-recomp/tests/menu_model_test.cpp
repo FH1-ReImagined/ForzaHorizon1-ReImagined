@@ -510,6 +510,23 @@ void DefaultPausePages() {
     }
     AssertReachable(menu, page);
   }
+  auto replay = all;
+  replay.instant_replay = true;
+  replay.live_competition = true;
+  const auto replay_pages = MakePausePages(replay);
+  assert(forza::native_pause_layout::Supports(replay_pages));
+  const auto& replay_home = PageById(replay_pages, "home");
+  assert(replay_home.tiles.size() == forza::native_pause_layout::kTileCapacity);
+  assert(replay_home.tiles[3].id == "message_center" && replay_home.tiles[4].id == "photo_mode");
+  assert(replay_home.tiles[5].id == "instant_replay" && replay_home.tiles[6].id == "forza_live");
+  Controller replay_menu;
+  replay_menu.SetPages(replay_pages);
+  assert(replay_menu.page_id() == "home");
+  assert(replay_menu.FocusTile("instant_replay"));
+  const auto replay_action = replay_menu.Activate();
+  assert(replay_action == "instant_replay");
+  used_actions.insert(*replay_action);
+  assert(replay_menu.SelectPage("settings"));
   assert(used_actions == binding_ids);
   menu.SelectPage("cars");
   assert(!menu.FocusTile("current_car"));
@@ -529,6 +546,7 @@ void DefaultPausePages() {
   const auto gated_pages = MakePausePages(no_free_roam);
   menu.SetPages(gated_pages);
   menu.SelectPage("home");
+  assert(!menu.FocusTile("instant_replay"));
   assert(!menu.FocusTile("my_cars") && !menu.FocusTile("world_map"));
   assert(menu.SelectPage("cars"));
   assert(!menu.focused_tile_id());

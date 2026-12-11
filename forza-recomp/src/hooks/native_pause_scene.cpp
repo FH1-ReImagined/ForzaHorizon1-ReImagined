@@ -1,3 +1,4 @@
+#include "../platform/creator_replay.h"
 // FH1 TU4 pause composition: original native donor widgets, repository-owned
 // page geometry and controller. No second game's assets or translated code.
 // tu_address_map: TU4 addresses
@@ -241,6 +242,7 @@ menu::PauseCapabilities Capabilities(Native& ui) {
     if (const auto row = fh1_pause_actions::FindRow(ui.base,state.screen,action))
       caps.native[action] = {true,row->enabled,NativeRowLabel(ui,row->text)};
   }
+  caps.instant_replay = caps.photo_mode && replay::CameraEnabled() && replay::CanOpenFromPause();
   // TU4's action list includes marketplace offers. The original Rally and
   // Club entry guards each query the mounted content database before entry.
   const auto content = Read(ui.base, 0x833D23E0);
@@ -454,6 +456,7 @@ std::string Description(std::string_view id, bool enabled) {
   if (id == "garage") return "Fast travel for car upgrades";
   if (id == "autoshow") return "Fast travel to buy cars";
   if (id == "settings") return "Audio, graphics, controls and difficulty";
+  if (id == "instant_replay") return "Rewind your drive";
   if (id == "photo_mode") return forza::online_photo::Active() ?
       "Single frame\nSession stays live" : "Frame your shot";
   if (id == "car_tuning") return "Adjust your current car setup";
@@ -1729,6 +1732,14 @@ void Activate(Native& ui, const std::string& id) {
       (*action == menu::PauseAction::CreateGame && !caps.create_game)) return;
   if(*action==menu::PauseAction::LeaveSession&&!caps.leave_session)return;
   if(*action==menu::PauseAction::HorizonSolo&&!caps.can_go_solo)return;
+  if (*action == menu::PauseAction::InstantReplay) {
+    if (caps.instant_replay && replay::UpdatePlayback(true, false, 0, 0).active) {
+      Resume(ui);
+      if (state.screen) replay::UpdatePlayback(true, false, 0, 0);
+      else REXLOG_INFO("Creator replay: opened from native pause");
+    }
+    return;
+  }
   if (*action == menu::PauseAction::TuneCar && !caps.car_tuning) return;
   if (*action == menu::PauseAction::ChangeCar && !caps.change_car) return;
   if ((*action == menu::PauseAction::WorldMap || *action == menu::PauseAction::ChangeCar ||

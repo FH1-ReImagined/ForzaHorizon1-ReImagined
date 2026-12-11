@@ -124,6 +124,10 @@ extern "C" REX_FUNC(__imp__sub_82739190) { Unexpected(); }
 extern "C" REX_FUNC(__imp__sub_827142C0) { Unexpected(); }
 extern "C" REX_FUNC(__imp__sub_82736B08) { Unexpected(); }
 extern "C" REX_FUNC(__imp__sub_8283CB68) { Unexpected(); }
+namespace forza::replay {
+bool CameraEnabled() { return false; }
+}
+
 namespace forza::benchmark {
 void Show() { ++benchmark_calls; }
 void TitleReady(uint32_t, uint32_t) { Unexpected(); }
@@ -180,6 +184,7 @@ bool Page(PPCContext&, uint8_t* base, uint32_t screen, bool) {
 }
 }
 namespace forza {
+void ApplyPresentOnSubmissionDefault(std::string_view) { Unexpected(); }
 void UpdatePerformanceOverlay() { Check(graphics_snapshot, "title layout tick only"); }
 }
 

@@ -371,6 +371,13 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/mod_archive_test.cpp -o "$RUNNER_TEMP/mod-archive-test"
           "$RUNNER_TEMP/mod-archive-test"
       - if: runner.os == 'Linux'
+        name: Creator replay timeline and camera
+        run: |
+          for test in creator_replay_timeline creator_replay_camera creator_replay_session; do
+            g++ -std=c++20 -O2 -Wall -Wextra -Werror "forza-recomp/tests/${test}_test.cpp" -o "$RUNNER_TEMP/$test"
+            "$RUNNER_TEMP/$test"
+          done
+      - if: runner.os == 'Linux'
         name: VR head pose, OpenXR maths and frame pairing
         run: |
           g++ -std=c++20 -O2 -Wall -Wextra -Werror forza-recomp/tests/vr_head_pose_math_test.cpp -o "$RUNNER_TEMP/vr-head-pose-test"
