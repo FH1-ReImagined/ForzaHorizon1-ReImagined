@@ -28,3 +28,4 @@ Issues are the backlog, and their `priority: N` label (1 is highest) sets the or
 - Every fix says how it was verified: the test, the measurement, or the before/after in the
   game.
 - Never commit game files, extracted data, or screenshots of the game.
+- For FH1 captures, see the [screenshot skill](.agents/skills/fhr-screenshot/SKILL.md).
