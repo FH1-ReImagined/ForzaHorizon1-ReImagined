@@ -1,8 +1,8 @@
 #pragma once
 #include "guest_addr.h"
 #include "fh1_menu_components.h"
+#include "native_pause_backdrop.h"
 
-#if FORZA_TU4
 #include "guest_memory.h"
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
@@ -19,9 +19,10 @@
 #include <vector>
 #include <utility>
 
-// FH1 TU4 presentation bindings. No visual nodes are manufactured here: every
+// FH1 disc and TU4 presentation bindings. No visual nodes are manufactured here: every
 // handle refers to a node owned by a separately loaded FH1 authored scene.
 namespace forza::fh1_menu_widgets {
+constexpr uint32_t UiAddr(uint32_t disc,uint32_t tu4) { return FORZA_TU4 ? tu4 : disc; }
 inline uint32_t Read(uint8_t* base, uint32_t address) {
   const auto* p = GuestPtr(base, address);
   return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
@@ -29,6 +30,15 @@ inline uint32_t Read(uint8_t* base, uint32_t address) {
 inline void Write(uint8_t* base, uint32_t address, uint32_t value) {
   auto* p = GuestPtr(base, address);
   for (int i = 3; i >= 0; --i) { p[i] = uint8_t(value); value >>= 8; }
+}
+// FH1 aggregates BACKGROUND_EFFECT from visible presentation owners. Changing
+// only our own owner lets overlapping stock screens keep their blur requests.
+inline void SetOwnerSceneBlur(uint8_t* base, uint32_t owner,
+                              native_pause_backdrop::SceneBlurRequest& request, bool show) {
+  if (!owner || (!show && !request.previous)) return;
+  const bool eligible = show && !GuestPtr(base,owner+0x4D)[0] && !Read(base,owner+0x11C);
+  request.SetVisible(eligible, [&]{ return Read(base,owner+0x50); },
+                     [&](uint32_t effect){ Write(base,owner+0x50,effect); });
 }
 inline float Float(uint8_t* base, uint32_t address) { return std::bit_cast<float>(Read(base, address)); }
 inline uint32_t Hash(std::string_view text) {
@@ -128,15 +138,15 @@ public:
   }
   uint32_t Find(uint32_t access, uint32_t root, std::string_view path) {
     const auto text = String(path);
-    return access && root && text ? Call(0x82F348B8, {access, root, text, 0}) : 0;
+    return access && root && text ? Call(UiAddr(0x82E72E68, 0x82F348B8), {access, root, text, 0}) : 0;
   }
   uint32_t PropertyHash(std::string_view name) {
     const auto text = String(name);
-    return text ? Call(0x82F354E0, {text}) : 0;
+    return text ? Call(UiAddr(0x82E73AB0, 0x82F354E0), {text}) : 0;
   }
   uint32_t Binding(uint32_t presentation, uint32_t node) {
     if (!scratch || !presentation || !node) return 0;
-    Write(base, scratch + 768, 0x820307A4);
+    Write(base, scratch + 768, UiAddr(0x82026B38, 0x820307A4));
     Write(base, scratch + 772, node); Write(base, scratch + 776, presentation);
     return scratch + 768;
   }
@@ -148,19 +158,19 @@ public:
       p[2*i]=uint8_t(decoded[i]>>8); p[2*i+1]=uint8_t(decoded[i]);
     }
     p[2*decoded.size()]=p[2*decoded.size()+1]=0;
-    const auto object = Call(0x824265C8, {16});
+    const auto object = Call(UiAddr(0x82C0F6C0, 0x824265C8), {16});
     if (!object) return 0;
-    Write(base, object, 0x82001674);
+    Write(base, object, UiAddr(0x82001684, 0x82001674));
     for (unsigned i = 4; i < 16; i += 4) Write(base, object + i, 0);
-    Call(0x82D6DE20, {object, scratch + 32, uint32_t(decoded.size())});
-    Call(0x82555B90, {scratch, object});
+    Call(UiAddr(0x82CAC2C8, 0x82D6DE20), {object, scratch + 32, uint32_t(decoded.size())});
+    Call(UiAddr(0x82D35328, 0x82555B90), {scratch, object});
     return scratch;
   }
   // Caller must resolve an authored TEXT node, never a group or material.
   bool Text(uint32_t presentation, uint32_t node, std::string_view text) {
     if (!node || !presentation || !TextRef(text)) return false;
-    Call(0x82F3A728, {Binding(presentation, node), scratch});
-    Call(0x824CEAB0, {scratch}); return true;
+    Call(UiAddr(0x82E78BA0, 0x82F3A728), {Binding(presentation, node), scratch});
+    Call(UiAddr(0x82DE7330, 0x824CEAB0), {scratch}); return true;
   }
   // Mirror native localized text without adopting its controller's layout.
   // 82F3A490 owns the UTF-16 string at text-object+84 (8-unit small buffer).
@@ -173,24 +183,24 @@ public:
     const auto chars=capacity<8?object+0x84:Read(base,object+0x84);if(!chars)return false;
     uint64_t hash=14695981039346656037ull;
     for(unsigned i=0;i<length*2;++i){hash^=GuestPtr(base,chars+i)[0];hash*=1099511628211ull;}
-    if(hash!=last){Call(0x82F3A490,{Binding(presentation,target),chars});last=hash;}
+    if(hash!=last){Call(UiAddr(0x82E78980, 0x82F3A490),{Binding(presentation,target),chars});last=hash;}
     return true;
   }
   bool Scalar(uint32_t presentation, uint32_t node, std::string_view name, float value) {
     if (!node || !presentation || !std::isfinite(value)) return false;
     const auto hash = PropertyHash(name);
-    if (!Call(0x82FEF130, {node, hash})) return false;
-    ctx.f1.f64 = value; Call(0x82F34DE0, {presentation, node, hash}); return true;
+    if (!Call(UiAddr(0x82F2DDC8, 0x82FEF130), {node, hash})) return false;
+    ctx.f1.f64 = value; Call(UiAddr(0x82E73390, 0x82F34DE0), {presentation, node, hash}); return true;
   }
   void Dirty(uint32_t presentation, uint32_t node) {
     if (!presentation || !node || !scratch) return;
     const auto queue = Virtual(presentation, 0x7C, {presentation});
     Write(base, scratch + 800, node);
-    if (queue) Call(0x82FE57F0, {queue, scratch + 800});
+    if (queue) Call(UiAddr(0x82F2EA38, 0x82FE57F0), {queue, scratch + 800});
   }
   void Show(uint32_t presentation, uint32_t node, bool visible) {
     if (const auto binding = Binding(presentation, node)) {
-      Call(0x82F35B48, {binding, uint32_t(visible)}); Dirty(presentation, node);
+      Call(UiAddr(0x82E74118, 0x82F35B48), {binding, uint32_t(visible)}); Dirty(presentation, node);
     }
   }
   bool Transform(uint32_t presentation, uint32_t node, float x, float y, bool scale) {
@@ -223,52 +233,6 @@ public:
     }
     return true;
   }
-  // FH1 82FE6238 builds the node-local matrix at +3C before combining it
-  // with its ancestors. Supply a 2D shear there; leave the label nodes alone.
-  bool TabShear(uint32_t presentation,uint32_t node,float width,float height) {
-    const auto instance=node?Read(base,node+4):0;
-    if(!instance||Read(base,instance+4)!=node||!std::isfinite(width)||
-        !std::isfinite(height)||width<=0||height<=0)return false;
-    for(unsigned axis=0;axis<3;++axis)Write(base,instance+0x18+axis*4,0);
-    Scale(presentation,node,width/100,height/100);
-    Call(0x82FE4368,{instance+0x3C,instance+0xC,instance+0x18,
-        instance+0x24,instance+0x30,GuestPtr(base,instance+0xF9)[0],GuestPtr(base,instance+0xF8)[0]});
-    Write(base,instance+0x3C+0x10,std::bit_cast<uint32_t>(fh1_menu_components::kMenuShear*height/100));
-    // Keep our local matrix; request only the native world-matrix update.
-    GuestPtr(base,instance+0xFB)[0]=(GuestPtr(base,instance+0xFB)[0]&~0x20)|0x10;
-    Dirty(presentation,node);return true;
-  }
-  bool MenuShear(uint32_t presentation,uint32_t node) {
-    const auto instance=node?Read(base,node+4):0;
-    if(!instance||Read(base,instance+4)!=node)return false;
-    using namespace fh1_menu_components;
-    Call(0x82FE4368,{instance+0x3C,instance+0xC,instance+0x18,
-        instance+0x24,instance+0x30,GuestPtr(base,instance+0xF9)[0],GuestPtr(base,instance+0xF8)[0]});
-    // Compose with the authored local transform. Layer (kind 8) is a render
-    // boundary, so its matrix does not propagate to its drawable children.
-    for(unsigned column=0;column<4;++column){
-      const auto address=instance+0x3C+column*16;
-      const float x=kMenuScaleX*Float(base,address)+kMenuShear*Float(base,address+4)
-          +(column==3?kMenuTranslateX:0.f);
-      Write(base,address,std::bit_cast<uint32_t>(x));
-    }
-    GuestPtr(base,instance+0xFB)[0]=(GuestPtr(base,instance+0xFB)[0]&~0x20)|0x10;
-    Dirty(presentation,node);return true;
-  }
-  void MenuComposition(uint32_t presentation,uint32_t root,uint32_t preserve=0) {
-    std::vector<uint32_t> pending;
-    unsigned siblings=0;
-    if(root)for(auto child=Read(base,root+20);child&&siblings++<1024;child=Read(base,child+16))pending.push_back(child);
-    for(unsigned count=0;!pending.empty()&&count<8192;++count){
-      const auto node=pending.back();pending.pop_back();
-      if(node==preserve)continue;
-      const auto name=Read(base,node),instance=Read(base,node+4);
-      if(name==Hash("Camera")||name==Hash("Light")||!instance)continue;
-      if(GuestPtr(base,instance+0xA)[0]!=8&&!IsDescendant(base,preserve,node)){MenuShear(presentation,node);continue;}
-      unsigned siblings=0;
-      for(auto child=Read(base,node+20);child&&siblings++<1024;child=Read(base,child+16))pending.push_back(child);
-    }
-  }
   void Opacity(uint32_t presentation, uint32_t node, float percent) {
     if (!node || !std::isfinite(percent) || Scalar(presentation,node,"opacity",percent)) return;
     const auto instance = Read(base,node+4);
@@ -289,7 +253,7 @@ public:
           Write(base,material+0xA0+channel*4,std::bit_cast<uint32_t>(value));
         }
       }
-      Call(text ? 0x82F37BE0 : 0x82F37C40,{binding,rgb});
+      Call(text ? UiAddr(0x82E760D0, 0x82F37BE0) : UiAddr(0x82E76130, 0x82F37C40),{binding,rgb});
     }
   }
   bool CropImage(uint32_t material_node,float u,float v,float width,float height) {
@@ -304,8 +268,22 @@ public:
     Write(base,image+0xBC,std::bit_cast<uint32_t>(width));Write(base,image+0xC0,std::bit_cast<uint32_t>(height));
     ctx.f1.f64=Float(base,image+0xB0);ctx.f2.f64=pu;ctx.f3.f64=pv;
     ctx.f4.f64=width;ctx.f5.f64=height;ctx.f6.f64=Float(base,image+0xC4);ctx.f7.f64=Float(base,image+0xC8);
-    Call(0x82F1C600,{scratch+640,Read(base,image+0xCC)});
+    Call(UiAddr(0x82E5A9D8, 0x82F1C600),{scratch+640,Read(base,image+0xCC)});
     std::copy_n(GuestPtr(base,scratch+640),64,GuestPtr(base,image+0x70));return true;
+  }
+  void SetMaterialTexture(uint32_t presentation, uint32_t material, std::string_view path) {
+    if (!presentation || !material || path.empty()) return;
+    const auto binding = scratch + 832;
+    Call(UiAddr(0x825D4C60, 0x82664A38), {binding});
+    Write(base, binding + 4, material);
+    Write(base, binding + 8, presentation);
+    Call(UiAddr(0x82E773F0, 0x82F38E80), {binding, String(path), 0, 8});
+  }
+  void BindTabBumper(uint32_t presentation, uint32_t material, bool right) {
+    const auto* path = right ? R"(GAME:\Media\UI\Textures\Horizon\Controller\RBumper.tga)"
+                             : R"(GAME:\Media\UI\Textures\Horizon\Controller\LBumper.tga)";
+    SetMaterialTexture(presentation, material, path);
+    CropImage(material,0,0,1,1);
   }
   // Width/height are native normalized text-box units, not screen pixels.
   // The caller must use a text node and an access interface for this presentation.
@@ -317,15 +295,15 @@ public:
     complete=Scalar(presentation,node,"boxwidth",width) && complete;
     complete=Scalar(presentation,node,"boxheight",height) && complete;
     const auto integer=[&](const char* name,uint32_t value) {
-      const auto property=Call(0x82FEF130,{node,PropertyHash(name)});
+      const auto property=Call(UiAddr(0x82F2DDC8, 0x82FEF130),{node,PropertyHash(name)});
       if (!property || (Read(base,property)&0x1C)!=4) return false;
-      Call(0x82FF2748,{access,node,property,value}); return true;
+      Call(UiAddr(0x82F316B8, 0x82FF2748),{access,node,property,value}); return true;
     };
     complete=integer("horzalign",alignment) && complete;
     complete=integer("texttype",1) && complete;
     // wordwrap is a native boolean property, a different tagged type.
-    const auto wrap=Call(0x82FEF130,{node,PropertyHash("wordwrap")});
-    if (wrap && (Read(base,wrap)&0x1C)==8) Call(0x82FF2748,{access,node,wrap,0});
+    const auto wrap=Call(UiAddr(0x82F2DDC8, 0x82FEF130),{node,PropertyHash("wordwrap")});
+    if (wrap && (Read(base,wrap)&0x1C)==8) Call(UiAddr(0x82F316B8, 0x82FF2748),{access,node,wrap,0});
     const auto instance=Read(base,node+4), text=instance ? Read(base,instance) : 0;
     if (text && Read(base,instance+4)==node) {
       // Constant FH1 text nodes can omit authored properties. Match the
@@ -349,14 +327,14 @@ struct FooterButton { uint32_t glyph; std::string_view label; };
 // Glyph IDs are native model IDs, not texture coordinates.
 inline bool FooterButtons(Native& ui, uint32_t screen,
                           std::initializer_list<FooterButton> buttons) {
-  const auto footer=ui.Call(0x82746638,{screen});
+  const auto footer=ui.Call(UiAddr(0x8269BE78, 0x82746638),{screen});
   if (!footer) return false;
-  ui.Call(0x8289A908,{footer});
+  ui.Call(UiAddr(0x827E7988, 0x8289A908),{footer});
   for (const auto& button:buttons) if (!button.label.empty()) {
     const auto text=ui.TextRef(button.label);
     if (!text) return false;
-    ui.Call(0x8289E2B0,{footer,button.glyph,text});
-    ui.Call(0x824CEAB0,{text});
+    ui.Call(UiAddr(0x827EABF8, 0x8289E2B0),{footer,button.glyph,text});
+    ui.Call(UiAddr(0x82DE7330, 0x824CEAB0),{text});
   }
   ui.Call(Read(ui.base,Read(ui.base,footer+0x6C)+0x28),{footer+0x6C});
   return true;
@@ -385,21 +363,38 @@ struct Donor {
   bool Ready() const { return status == Status::Ready; }
   bool Start(Native& ui, std::string_view alias_path) {
     if (!ui || status != Status::Idle || alias_path.empty() || alias_path.size()>240) return false;
-    preloader=ui.Call(0x824265C8,{0x54});
+    preloader=ui.Call(UiAddr(0x82C0F6C0, 0x824265C8),{0x54});
     if (!preloader) { status=Status::Failed; return false; }
-    ui.Call(0x82F273B0,{preloader}); Write(ui.base,preloader+0x50,0);
-    ui.Call(0x8243D4D8,{preloader+4,ui.String(alias_path),uint32_t(alias_path.size())});
-    ui.Call(0x82CC2450,{preloader+4}); ui.Call(0x82F30490,{preloader,0x60000});
+    ui.Call(UiAddr(0x82E655C0, 0x82F273B0),{preloader}); Write(ui.base,preloader+0x50,0);
+    ui.Call(UiAddr(0x8240D528, 0x8243D4D8),{preloader+4,ui.String(alias_path),uint32_t(alias_path.size())});
+    ui.Call(UiAddr(0x82C03188, 0x82CC2450),{preloader+4}); ui.Call(UiAddr(0x82E6E758, 0x82F30490),{preloader,0x60000});
     status=Status::Loading; return true;
   }
-  bool Poll(Native& ui, uint32_t parent_screen, const KeepController& keep = {}, int32_t layer_offset = 1) {
+  bool Poll(Native& ui, uint32_t parent_screen, const KeepController& keep = {}, int32_t layer_offset = 1,
+            std::string_view scene_name = "108_C_BUY_CARSELECT", bool require_unowned = false) {
     if (Ready()) return true;
     if (!ui || status != Status::Loading || !parent_screen) return false;
     const auto ref=preloader+0x50;
-    if (!Read(ui.base,ref)) ui.Call(0x82D0CAD0,{ref,preloader+0x20});
+    if (!Read(ui.base,ref)) ui.Call(UiAddr(0x82E61748, 0x82D0CAD0),{ref,preloader+0x20});
     const auto resource=Read(ui.base,ref);
     presentation=resource ? Read(ui.base,resource+0x74) : 0;
     if (!presentation) return false;
+    if (require_unowned) {
+      // A stock screen can already have this exact instance registered. Its
+      // controllers and visibility belong to that screen, even if it is hidden.
+      const auto manager = Read(ui.base, UiAddr(0x832DF000, 0x833CAAC0));
+      const auto head = manager ? Read(ui.base, manager + 0x24) : 0;
+      unsigned visits = 0;
+      for (auto item = head ? Read(ui.base, head) : 0; item && item != head && visits++ < 256;
+           item = Read(ui.base, item)) {
+        const auto screen = Read(ui.base, item + 8);
+        if (screen && Read(ui.base, screen + 8) == presentation) {
+          presentation = 0;
+          status = Status::Failed;
+          return false;
+        }
+      }
+    }
     const auto manager=ui.Virtual(presentation,0x54,{presentation});
     if (!Drain(ui,manager)) { status=Status::Failed; return false; }
     access=ui.Virtual(presentation,0x1C,{presentation});
@@ -411,25 +406,25 @@ struct Donor {
     // Both borrowed dispatch arrays are validated before either is modified.
     // The ownership map remains untouched, including rejected controllers.
     if (!Filter(ui,keep)) { status=Status::Failed; return false; }
-    const auto ui_manager=Read(ui.base,0x833CAAC0);
+    const auto ui_manager=Read(ui.base,UiAddr(0x832DF000, 0x833CAAC0));
     if (!ui_manager || !Read(ui.base,ui_manager+0x0C)) return false;
-    owner=ui.Call(0x824265C8,{0x148});
+    owner=ui.Call(UiAddr(0x82C0F6C0, 0x824265C8),{0x148});
     if (!owner) { status=Status::Failed; return false; }
     const auto root_name=Read(ui.base,parent_screen+0x44)>=16 ? Read(ui.base,parent_screen+0x30) : parent_screen+0x30;
-    ui.Call(0x82F2F398,{owner,presentation,ui.String("108_C_BUY_CARSELECT"),root_name});
+    ui.Call(UiAddr(0x82E6D660, 0x82F2F398),{owner,presentation,ui.String(scene_name),root_name});
     Write(ui.base,owner+0x10C,Read(ui.base,parent_screen+0x10C));
     const auto parent_layer=Read(ui.base,parent_screen+0x110);
     Write(ui.base,owner+0x110,uint32_t(int64_t(parent_layer)+layer_offset));
     Write(ui.base,owner+0x11C,Read(ui.base,parent_screen+0x11C));
     Write(ui.base,metadata,owner);
-    ui.Call(0x82F219E8,{owner}); GuestPtr(ui.base,owner+0x4C)[0]=1;
-    ui.Call(0x82700700,{owner+0x5C,preloader+0x20});
+    ui.Call(UiAddr(0x82E5FD88, 0x82F219E8),{owner}); GuestPtr(ui.base,owner+0x4C)[0]=1;
+    ui.Call(UiAddr(0x826574D8, 0x82700700),{owner+0x5C,preloader+0x20});
     Write(ui.base,ui.scratch+800,owner);
-    ui.Call(0x82985560,{ui_manager+0x24,Read(ui.base,ui_manager+0x24),ui.scratch+800});
+    ui.Call(UiAddr(0x82C03B90, 0x82985560),{ui_manager+0x24,Read(ui.base,ui_manager+0x24),ui.scratch+800});
     GuestPtr(ui.base,ui_manager+0x5D)[0]=1;
-    ui.Call(0x82F293E0,{Read(ui.base,ui_manager+0x0C),runtime});
-    ui.Call(0x82F1EA48,{owner,1}); ui.Call(0x82F21950,{owner});
-    ui.Call(0x82F1EC20,{owner,Hash("INTRO") & 0x7FFFFFFF});
+    ui.Call(UiAddr(0x82E67720, 0x82F293E0),{Read(ui.base,ui_manager+0x0C),runtime});
+    ui.Call(UiAddr(0x82E5CE00, 0x82F1EA48),{owner,1}); ui.Call(UiAddr(0x82E5FCF0, 0x82F21950),{owner});
+    ui.Call(UiAddr(0x82E5CFD8, 0x82F1EC20),{owner,Hash("INTRO") & 0x7FFFFFFF});
     // Queue every authored node once, including static paper/material leaves.
     // Loading/Init can leave their world caches unbuilt until explicitly dirty.
     if (!DirtyTree(ui)) { status=Status::Failed; SetVisible(ui,false); return false; }
@@ -439,7 +434,7 @@ struct Donor {
   void Layer(Native& ui,uint32_t layer) {
     if(!owner||Read(ui.base,owner+0x110)==layer)return;
     Write(ui.base,owner+0x110,layer);
-    const auto manager=Read(ui.base,0x833CAAC0);
+    const auto manager=Read(ui.base,UiAddr(0x832DF000, 0x833CAAC0));
     if(manager)GuestPtr(ui.base,manager+0x5D)[0]=1;
   }
   void SetVisible(Native& ui, bool show) {
@@ -447,8 +442,8 @@ struct Donor {
     if (render_root) GuestPtr(ui.base,render_root+0xFC)[0]=uint8_t(visible);
     if (owner) GuestPtr(ui.base,owner+0x144)[0]=uint8_t(visible);
     if (presentation) {
-      ui.Call(0x82FEB480,{presentation,uint32_t(!visible)});
-      ui.Call(0x82FEB488,{presentation,uint32_t(!visible)});
+      ui.Call(UiAddr(0x82F2A298, 0x82FEB480),{presentation,uint32_t(!visible)});
+      ui.Call(UiAddr(0x82F2A2A0, 0x82FEB488),{presentation,uint32_t(!visible)});
       const auto manager=ui.Virtual(presentation,0x54,{presentation});
       const auto adapter=ui.Virtual(manager,0x3C,{manager});
       if (adapter) GuestPtr(ui.base,adapter+0x110)[0]=1;
@@ -500,22 +495,22 @@ struct Donor {
   }
   void Tick(Native& ui, const std::function<void()>& bind = {}) {
     if (!Ready() || !visible || !ui) return;
-    ui.Call(0x82FEE208,{presentation});
+    ui.Call(UiAddr(0x82F2CEE8, 0x82FEE208),{presentation});
     ApplyVisibility(ui);
     if (bind) bind();
-    ui.Call(0x82FE39A0,{runtime});
+    ui.Call(UiAddr(0x82F229F0, 0x82FE39A0),{runtime});
     const auto manager=Read(ui.base,presentation+0x14);
     if (manager) {
       const auto clock=ui.Virtual(manager+8,0x10,{manager+8});
-      ui.Call(0x82FECE38,{presentation,clock});
+      ui.Call(UiAddr(0x82F2BB18, 0x82FECE38),{presentation,clock});
     }
   }
   void Release(Native& ui) {
     if (!ui || !preloader) return;
     SetVisible(ui,false);
-    if (owner) ui.Call(0x82F2F828,{Read(ui.base,0x833CAAC0),owner,0});
-    ui.Call(0x82EB2C98,{preloader+0x50}); ui.Call(0x824CEAB0,{preloader+0x50});
-    ui.Call(0x82F27400,{preloader}); ui.Call(0x8242D1A0,{preloader});
+    if (owner) ui.Call(UiAddr(0x82E6DAF0, 0x82F2F828),{Read(ui.base,UiAddr(0x832DF000, 0x833CAAC0)),owner,0});
+    ui.Call(UiAddr(0x82C40DA0, 0x82EB2C98),{preloader+0x50}); ui.Call(UiAddr(0x82DE7330, 0x824CEAB0),{preloader+0x50});
+    ui.Call(UiAddr(0x82E65610, 0x82F27400),{preloader}); ui.Call(UiAddr(0x823FD208, 0x8242D1A0),{preloader});
     preloader=presentation=access=root=runtime=owner=render_root=0;
     visible=false; status=Status::Idle; retained_ancestry.clear(); hidden.clear();
   }
@@ -565,7 +560,7 @@ private:
   static bool Drain(Native& ui, uint32_t manager) {
     if (!manager) return false;
     if (!Read(ui.base,manager+0x27C)) return true;
-    ui.Call(0x82FE3F28,{manager+0x284});
+    ui.Call(UiAddr(0x82F22F78, 0x82FE3F28),{manager+0x284});
     unsigned drained=0;
     bool valid=true;
     while (const auto count=Read(ui.base,manager+0x27C)) {
@@ -575,16 +570,15 @@ private:
       const auto p=Read(ui.base,pair), r=Read(ui.base,pair+4);
       Write(ui.base,manager+0x27C,count-1);
       if (p && r && ui.Virtual(p,8,{p})) {
-        ui.Call(0x82FF2DD8,{manager+0x28,p});
+        ui.Call(UiAddr(0x82F31D48, 0x82FF2DD8),{manager+0x28,p});
         const auto adapter=Read(ui.base,manager+0x20C);
         if (adapter) ui.Virtual(adapter,8,{adapter,r});
       }
     }
-    ui.Call(0x82FE3F50,{manager+0x284});
+    ui.Call(UiAddr(0x82F22FA0, 0x82FE3F50),{manager+0x284});
     if (valid) if (const auto callback=Read(ui.base,manager+0x248))
       ui.Call(callback,{3,0,0,Read(ui.base,manager+0x24C)});
     return valid;
   }
 };
 } // namespace forza::fh1_menu_widgets
-#endif

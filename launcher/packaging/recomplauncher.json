@@ -1,0 +1,44 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Forza Horizon 1: ReImagined",
+  "repo": "FH1-ReImagined/ForzaHorizon1-ReImagined",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Forza Horizon (Xbox 360) copy: the Games on Demand package, the disc 1 image (.iso) or the extracted folder with default.xex",
+      "help": "The game is built on your PC from your own copy. Nothing from the game is downloaded. Pick your package or disc image, or a folder of your own: Free Up Space here removes the copy you picked, so do not pick the game folder that another copy of our launcher extracted.",
+      "formats": [{ "type": "file" }, { "type": "folder" }],
+      "check": { "ids": ["4D5309C9"] }
+    },
+    {
+      "id": "update",
+      "role": "update",
+      "optional": true,
+      "label": "Title Update 4 (optional, recommended: Horizon Rally and the 1000 Club)",
+      "help": "A copy is kept with the game, so later updates keep it.",
+      "formats": [{ "type": "file" }, { "type": "folder" }]
+    }
+  ],
+  "start": { "program": ["forza-launcher.exe", "forza-launcher"] },
+  "prepare": {
+    "program": ["forza-launcher.exe", "forza-launcher"],
+    "args": ["--prepare", "--game={input:game}", "--title-update={input:update}"],
+    "label": "Building the game from your copy (about 13 GB of space, 10 to 60 minutes)",
+    "done": ["{data}/prepared.json"],
+    "keeps_copy": true,
+    "options": [
+      {
+        "id": "microsoft_sdk",
+        "os": ["windows"],
+        "required": true,
+        "label": "Microsoft C++ runtime and Windows SDK",
+        "note": "Downloaded to build the game. Nothing is downloaded if Visual Studio 2022 with C++ is installed.",
+        "args": ["--accept-microsoft-license"],
+        "license": { "name": "Microsoft Visual Studio license terms", "url": "https://go.microsoft.com/fwlink/?LinkId=2086102" }
+      }
+    ]
+  },
+  "folders": { "game": [{ "path": "{data}/game" }] },
+  "saves": ["{data}/B13EBABEBABEBABE/4D5309C9"]
+}

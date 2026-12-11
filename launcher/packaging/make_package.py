@@ -7,7 +7,11 @@
     server/                                the Forza Live server (the server/ submodule, FH1-ReImagined/forza-live)
     sdk-overlay/rexglue-overlay-<os>-amd64.tar.gz   the patched ReXGlue SDK pieces (built by CI)
     licenses/ (with PRIVACY.txt, the privacy policy), README.txt
-  (Linux also: install.sh, uninstall.sh, forza-reimagined.desktop, forza-reimagined.png)
+  (Linux also: install.sh, uninstall.sh, forza-reimagined.desktop, forza-reimagined.png, and
+  recomplauncher.json, which tells RecompLauncher how to set up and start this copy)
+
+The Windows folder is exactly the installer's payload. The portable Windows zip adds recomplauncher.json and
+portable.txt to it in make_zip.py, so neither file is ever installed by Setup.
 
 It never contains game code or data, and no built game: the player's machine builds that.
 
@@ -20,6 +24,7 @@ import tarfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+RECOMPLAUNCHER_JSON = "recomplauncher.json"   # RecompLauncher reads it at the top of the release folder (#1012)
 REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE.parent))
 from forza_launcher import builder  # noqa: E402
@@ -95,7 +100,7 @@ def main():
     (stage / "README.txt").write_text(README + f"\nVersion {a.version}\n", encoding="utf-8")
 
     if a.platform == "linux":
-        for f in ("install.sh", "uninstall.sh", "forza-reimagined.desktop"):
+        for f in ("install.sh", "uninstall.sh", "forza-reimagined.desktop", RECOMPLAUNCHER_JSON):
             copy(HERE / f, stage / f)
         (stage / "install.sh").chmod(0o755)
         (stage / "uninstall.sh").chmod(0o755)

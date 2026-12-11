@@ -13,14 +13,24 @@ import shutil
 import struct
 import tempfile
 import zipfile
+import zlib
 
 TITLE_ID=0x4D5309C9
 TU4_VERSION=0x0000040C
-# Title Update 4 patches to the version of the printing it was made for: 0.0.4.12 for the
-# 0.0.0.12 printing (media id 4000D145), 0.0.4.7 for the 0.0.0.7 printing (media id 2B7A1346).
-TU4_VERSIONS=(0x0000040C,0x00000407)
+# Title Update 4 patches to the version of the printing it was made for (0.0.4.12 for the
+# 0.0.0.12 printing, 0.0.4.7 for the 0.0.0.7 printing, 0.0.4.11 for the 0.0.0.10 printing), so any
+# 0.0.4.x is accepted; the media.zip SHA-256 below pins the content that is actually read.
+TU4_VERSION_MASK = 0xFFFFFF00
+TU4_VERSION_BASE = 0x00000400
+
+
+def is_title_update_4(version):
+    return version & TU4_VERSION_MASK == TU4_VERSION_BASE
+
+
 ORIGINAL_ARCHIVE_SHA256="dfb31d11bf00153cfc5f3634681a41ea7e2a877d470230a148721ba3ccd5bab3"
 MAX_PAYLOAD_BYTES=64*1024*1024
+LOCK_ICON = "ui/textures/ui4/native_menu/tuning_lock.xds"
 
 class PreparationError(ValueError):
     def __init__(self, code, reason, action, detail=""):
@@ -74,10 +84,10 @@ def verify_executable(path):
             raise ValueError("Truncated XEX execution-info header")
         version = struct.unpack_from(">I", information, 4)[0]
         title = struct.unpack_from(">I", information, 12)[0]
-        if title != TITLE_ID or version not in TU4_VERSIONS:
+        if title != TITLE_ID or not is_title_update_4(version):
             raise PreparationError("wrong_title_update", "The selected executable is not FH1 Title Update 4.",
                                    "Select your original FH1 Title Update 4 package in Setup, then Build.",
-                                   f"Expected title 4D5309C9 with version 0000040C or 00000407; found {title:08X}/{version:08X}.")
+                                   f"Expected title 4D5309C9 with Title Update 4 version 0.0.4.x / 000004xx; found {title:08X}/{version:08X}.")
 
 def compressed_payload(archive, info):
     """Read a checked raw ZIP payload, including the game's opaque method 21."""
@@ -176,6 +186,13 @@ def stage(update,output):
         shutil.copyfile(source,staged/"media.zip")
         records=[]
         with zipfile.ZipFile(staged/"media.zip","a",allowZip64=False) as archive:
+            lock = (Path(__file__).parent / "native_menu/icons/tuning_lock.xds").read_bytes()
+            if len(lock) != 52 + 256 * 256 * 4 or lock[:8] != struct.pack(">II", 3, 1):
+                raise ValueError("Invalid tuning lock artwork")
+            texture = zipfile.ZipInfo(LOCK_ICON)
+            texture.file_size = texture.compress_size = len(lock)
+            texture.CRC = zlib.crc32(lock)
+            append_compressed(archive, LOCK_ICON, texture, lock)
             for i in range(22):
                 for info,extension,payload in payloads:
                     alias=f"ui/scenes/ui4/native_menu_tuning_{i}.{extension}"
@@ -184,7 +201,10 @@ def stage(update,output):
         for name in ("default.xex","XMediaFacade_default.xex","SpeechFacade_default.xex"):
             if (update/name).is_file(): shutil.copyfile(update/name,staged/name)
         if digest(source)!=ORIGINAL_ARCHIVE_SHA256: raise ValueError("Source changed during staging")
-        (staged/"native-tuning-provenance.json").write_text(json.dumps({"schema":1,"source_archive_sha256":ORIGINAL_ARCHIVE_SHA256,"entries":records},indent=2)+"\n")
+        (staged/"native-tuning-provenance.json").write_text(json.dumps({
+            "schema":1,"source_archive_sha256":ORIGINAL_ARCHIVE_SHA256,"entries":records,
+            "lock_icon":{"entry":LOCK_ICON,"sha256":hashlib.sha256(lock).hexdigest()},
+        },indent=2)+"\n")
         staged.rename(output)
 
 if __name__=="__main__":

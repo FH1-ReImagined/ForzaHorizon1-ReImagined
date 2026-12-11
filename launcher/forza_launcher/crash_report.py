@@ -15,9 +15,9 @@ SETTING_KEYS = (
     "window_width", "window_height", "resolution_scale", "present_mode",
     "internal_display_resolution", "draw_resolution_scale_x", "draw_resolution_scale_y",
     "present_effect", "swap_post_effect", "native_2x_msaa", "scene_msaa", "scene_resolution",
-    "anisotropic_override",
+    "fh1_native_scene_width", "fh1_native_scene_height", "anisotropic_override",
     "world_shadow_detail", "world_texture_detail", "world_car_detail", "livery_bake_scale",
-    "world_shadow_filter",
+    "world_shadow_filter", "world_reflection_detail",
     "world_ambient_occlusion",
     "motion_blur",
     "texture_dump", "texture_replace",
@@ -78,6 +78,10 @@ def launch_context(cfg, plan):
         settings = {**cfg.settings, **flatten(parse_toml(plan.toml_text))}
     except (ValueError, TypeError):
         settings = dict(cfg.settings)
+    # These two launcher preferences only take effect when the renderer gate
+    # passes. The argv scan below records exactly what the game received.
+    for key in ("fh1_native_scene_width", "fh1_native_scene_height"):
+        settings.pop(key, None)
     # Command-line flags override forza.toml. Never include arbitrary flags or their values.
     for i, arg in enumerate(plan.argv):
         key, sep, value = str(arg).lstrip("-").partition("=")

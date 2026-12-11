@@ -19,6 +19,10 @@ LOW_FRAME_RATES = (20, 30, 40)
 # The rates the launcher's Frame rate list and the in-game Graphics menu offer (#783; the game's
 # copy is forza-recomp/src/platform/frame_rate_choices.h, test_frame_rate_presets.py keeps them equal).
 FRAME_RATE_PRESETS = (*LOW_FRAME_RATES, 60, 75, 90, 100, 120, 144, 165, 180, 200, 240)
+# Vulkan's current seven-times-per-axis scaled-resolve envelope. The device
+# and the combined scene/HUD backing still decide whether a pair can run.
+NATIVE_SCENE_MAX_WIDTH = 8960
+NATIVE_SCENE_MAX_HEIGHT = 5040
 
 
 @dataclass
@@ -164,6 +168,14 @@ add("scene_resolution", "3D scene resolution", "Display", "choice", "720",
     "MSAA (Scene anti-aliasing Off removes it). Not with AMD FSR 3, NVIDIA DLSS, a separate "
     "anti-aliasing method or Ultrawide gameplay, which keep 720p.", "Picture",
     choices=[("720", "720p (game)"), ("540", "540p")], restart=True)
+add("fh1_native_scene_width", "Custom 3D scene width", "Display", "int", 0,
+    "Scene pixels, independent of the output and HUD. Set both dimensions, or both to 0 for the "
+    "default. Experimental. With scene MSAA enabled, tiled world draws may use a larger backing and cost more. Select Scene anti-aliasing Off to avoid tiled MSAA.",
+    "Picture", lo=0, hi=NATIVE_SCENE_MAX_WIDTH, restart=True)
+add("fh1_native_scene_height", "Custom 3D scene height", "Display", "int", 0,
+    "Scene pixels, independent of the output and HUD. Set both dimensions, or both to 0 for the "
+    "default. Experimental. With scene MSAA enabled, tiled world draws may use a larger backing and cost more. Select Scene anti-aliasing Off to avoid tiled MSAA.",
+    "Picture", lo=0, hi=NATIVE_SCENE_MAX_HEIGHT, restart=True)
 add("anisotropic_override", "Anisotropic filtering", "Display", "choice", 3,
     "Texture sharpness at oblique angles.", "Picture",
     choices=[(-1, "Game default"), (0, "Off"), (1, "1x"), (2, "2x"), (3, "4x"), (4, "8x"),
@@ -258,9 +270,24 @@ add("forza_pause_on_controller_disconnect", "Pause when the controller disconnec
 add("world_shadow_detail", "Shadow detail", "Display", "choice", "console",
     "How far away small objects (trees on a hillside, posts, rocks, bushes) still cast a shadow. "
     "Console is the game's own range; High casts them 3 times as far, Ultra 10 times. A few "
-    "hundred more shadow draws a frame; see docs/graphics-detail.md for the measured cost.",
+    "hundred more shadow draws a frame; see docs/graphics-detail.md for the measured cost. "
+    "Very low is below the console's picture, only for weak integrated graphics that cannot hold "
+    "30 FPS at Console: no sun shadows outside the cockpit view by day, and from dusk to dawn only the "
+    "cars cast shadows (the headlights still light the road). On a 10th-generation Intel UHD with one "
+    "memory module it made the built-in benchmark 72% faster on Vulkan (7.7 to 13.3 FPS) and 53% faster on "
+    "Direct3D 12 (6.2 to 9.5 FPS), with a 540p scene and anti-aliasing off. "
+    "Nothing sets it for you; not used with ReGPU (experimental).",
     "World detail",
-    choices=[("console", "Console"), ("high", "High"), ("ultra", "Ultra")], restart=True)
+    choices=[("very_low", "Very low (below console)"), ("console", "Console"), ("high", "High"),
+             ("ultra", "Ultra")], restart=True)
+add("world_reflection_detail", "Reflection detail", "Display", "choice", "console",
+    "How often the reflections on the cars are redrawn. Console redraws all of them every frame. Very "
+    "low is below the console's picture, only for weak integrated graphics that cannot hold 30 FPS at "
+    "Console: it redraws a sixth of them a frame, so while driving they follow the world a few frames "
+    "late. It saves little: on a 10th-generation Intel UHD, on top of Shadow detail Very low, it was 5% "
+    "faster on Vulkan and 9% faster on Direct3D 12. Nothing sets it for you.",
+    "World detail", choices=[("very_low", "Very low (below console)"), ("console", "Console")],
+    restart=True)
 add("world_texture_detail", "Distant texture detail", "Display", "choice", "console",
     "Sharper terrain, road and scenery textures in the distance (the track's texture LOD bias: "
     "Console 0, High -0.5, Ultra -1). Best with 8x or 16x anisotropic filtering; Ultra can "
@@ -583,16 +610,18 @@ add("ai_rubber_banding", "Rubber banding", "Gameplay", "choice", "game",
 
 add("forza_car_tuning", "Native car tuning", "Gameplay", "bool", False,
     "Add Car Tuning to the stock pause menu for your owned car in Colorado free roam. "
-    "Requires Online > Online > Sign in to Xbox LIVE: off, including when playing solo while signed in to Forza Live. "
-    "Supports named setups "
-    "and tune file export/import. Requires FH1 Title Update 4 resources prepared "
-    "by the launcher during a build. Applies on the next game launch.", "Car tuning", restart=True)
+    "Offline only: go to Online > Servers, select Offline and click Use this server. "
+    "Turning off Sign in to Xbox LIVE is not enough. "
+    "The base-disc build offers tire pressure. A Title Update 4 build prepared by the launcher "
+    "offers the full form, named setups and tune file export/import. Applies on the next game launch.",
+    "Car tuning", restart=True)
 
 add("custom_race", "Custom Race", "Gameplay", "bool", False,
     "Replay a festival or street race you have already won with your own settings: press "
     "Select on the event's title card to choose the car class, laps (circuits), opponents "
-    "(1-7) and time of day. Rewards are paid as usual. Offline only: requires "
-    "Online > Online > Sign in to Xbox LIVE: off. Title Update 4 only. Applies on the next game launch.",
+    "(1-7) and time of day. Rewards are paid as usual. Offline only: go to "
+    "Online > Servers, select Offline and click Use this server. Turning off Sign in to Xbox LIVE "
+    "is not enough. Title Update 4 only. Applies on the next game launch.",
     "Custom Race", restart=True)
 
 add("fast_travel_anywhere", "Fast Travel Anywhere", "Gameplay", "bool", True,
@@ -708,9 +737,9 @@ add("license_mask", "DLC license mask", "Profile", "int", 0,
 
 # --- Advanced --------------------------------------------------------------------------
 add("forza_native_pause", "Native pause menu (experimental)", "Advanced", "bool", False,
-    "Use Home, Cars, Social and Settings pages. Requires FH1 Title Update 4 and menu resources "
-    "prepared by the launcher during a build. The original pause menu remains available "
-    "if these resources are missing. Applies on the next game launch.", "Menu", restart=True)
+    "Adds Friends, Chat and Social to the pause menu. The base game reorders the original list. "
+    "Title Update 4 uses tabs with Festival Playlist and installed expansions. If menu resources "
+    "are unavailable, the original pause menu is used. Applies on the next game launch.", "Menu", restart=True)
 add("log_level", "Log level", "Advanced", "choice", "info",
     "Keep info unless a bug report asks for more: trace and debug write millions of lines and "
     "lower the frame rate a lot (#174).", "Log",
@@ -783,9 +812,10 @@ add("coop_results", "Co-op campaign results", "Online", "bool", True,
     "ones you earned to the save you played with. The request carries your player ID and a signature "
     "made with your signing key (not the key itself). "
     "Nothing is asked offline or of a server on this PC.", "Co-op campaign")
-# Launcher only: see challenges.py, forza-live #1.
+# The launcher passes this preference to the native Festival Playlist.
 add("challenges", "Daily and weekly challenges", "Online", "bool", True,
-    "Show the main server's daily and weekly challenges and your progress on the Play page. The "
+    "Show daily and weekly challenges in the in-game Festival Playlist on your connected server. "
+    "With This PC, a newly started local server also runs challenges. The Play page shows the main server. The "
     "launcher asks the main server for them when the Play page is open (at most every 5 minutes) "
     "and after a game session, only with Server set to Public server. The request carries your "
     "player ID and a signature made with your signing key (not the key itself).", "Challenges"),

@@ -25,6 +25,9 @@ extern "C" REX_FUNC(sub_827D6248) {
 extern "C" REX_FUNC(__imp__sub_827DADC8);
 extern "C" REX_FUNC(__imp__sub_827DDC50);
 extern "C" REX_FUNC(__imp__sub_82790EF8);
+extern "C" REX_FUNC(__imp__sub_827D1300);
+extern "C" REX_FUNC(__imp__sub_827E57C0);
+extern "C" REX_FUNC(__imp__sub_827B1848);
 
 extern "C" REX_FUNC(sub_827DADC8) {
   if (!forza::native_pause_scene::Input(ctx, base))
@@ -38,5 +41,18 @@ extern "C" REX_FUNC(sub_827DDC50) {
 extern "C" REX_FUNC(sub_82790EF8) {
   forza::native_pause_scene::PartyInput(ctx,base,ctx.r3.u32,ctx.r4.u32);
   __imp__sub_82790EF8(ctx,base);
+}
+extern "C" REX_FUNC(sub_827D1300) {
+  forza::native_pause_scene::PartyDialogResult(base,ctx.r3.u32,ctx.r4.u32,ctx.r6.u32);
+  __imp__sub_827D1300(ctx,base);
+}
+extern "C" REX_FUNC(sub_827E57C0) {
+  if (!forza::native_pause_scene::SelectWorldPlaylist(ctx,base,ctx.r3.u32))
+    __imp__sub_827E57C0(ctx,base);
+}
+extern "C" REX_FUNC(sub_827B1848) {
+  const auto screen=ctx.r3.u32;
+  __imp__sub_827B1848(ctx,base);
+  forza::native_pause_scene::GameLobbyTick(ctx,base,screen);
 }
 #endif

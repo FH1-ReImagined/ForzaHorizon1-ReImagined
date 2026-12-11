@@ -3,7 +3,6 @@
 #include "../platform/native_car_tuning.h"
 #include "../platform/guest_addr.h"
 
-#if FORZA_TU4
 #include "../platform/guest_memory.h"
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -17,6 +16,18 @@ REXCVAR_DEFINE_BOOL(forza_car_tuning, false, "Game",
 
 namespace forza::car_tuning {
 namespace {
+// The base executable has the same normalized garage payload, but different
+// native entry points and wheel physics layout.
+constexpr uint32_t NativeAddress(uint32_t tu4, uint32_t disc) {
+  return FORZA_TU4 ? tu4 : disc;
+}
+constexpr auto kAllocate = NativeAddress(0x824265C8, 0x82C0F6C0);
+constexpr auto kFree = NativeAddress(0x8242D1A0, 0x823FD208);
+constexpr auto kRelease = NativeAddress(0x824CEAB0, 0x82DE7330);
+// The disc wheel object is 16 bytes smaller than TU4's.
+constexpr auto kColdPressureOffset = NativeAddress(0x1DC0, 0x1DB0);
+constexpr auto kWheelStride = NativeAddress(0x410, 0x400);
+
 uint32_t Read(uint8_t* base, uint32_t address) {
   const auto* p = GuestPtr(base, address);
   return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
@@ -65,19 +76,20 @@ struct Model {
   Native& native;
   uint32_t address = 0;
   explicit Model(Native& calls) : native(calls) {
-    address = native.Call(0x824265C8, {0x940});
-    if (address) native.Call(0x8271D6E8, {address});
+    address = native.Call(kAllocate, {0x940});
+    if (address) native.Call(NativeAddress(0x8271D6E8, 0x82672E78), {address});
   }
   ~Model() {
     if (!address) return;
-    native.Call(0x82658570, {address});
-    native.Call(0x8242D1A0, {address});
+    native.Call(NativeAddress(0x82658570, 0x825C9800), {address});
+    native.Call(kFree, {address});
   }
 };
 
 // Native interfaces, not reimplementations of the game's tuning calculations.
 // A field's endpoints are sampled through its own scalar getter so spring,
 // height and aero ranges use the installed car's physics definition.
+#if FORZA_TU4
 struct FieldBinding { uint32_t scalar, gate; uint32_t argument = 0; };
 constexpr std::array<FieldBinding, kFieldCount> kBindings{{
   {0x82656EF0, 0}, {0x82656F10, 0}, {0x82656F68, 0x826564B8},
@@ -98,9 +110,11 @@ constexpr std::array<FieldBinding, kFieldCount> kBindings{{
   {0x82656458, 0x826565B8}, {0x82656488, 0x826565D8}, {0x826564A0, 0x826565D8},
 }};
 
+#endif
+
 bool InitializeModel(Native& native, uint32_t model, const Identity& id) {
   auto* base = native.base;
-  native.Call(0x8265CA18, {model});
+  native.Call(NativeAddress(0x8265CA18, 0x825CD9F0), {model});
   if (Read(base, model + 4) != id.definition || Read(base, model + 0x46C) != id.model_id ||
       Read(base, model + 0x934) != 2 || !Read(base, model + 0x938)) return false;
   for (size_t i = 0; i < id.parts.size(); ++i)
@@ -108,6 +122,7 @@ bool InitializeModel(Native& native, uint32_t model, const Identity& id) {
   return true;
 }
 
+#if FORZA_TU4
 FieldSchema Catalog(Native& native, uint32_t model) {
   FieldSchema schema{};
   auto* base = native.base;
@@ -145,12 +160,14 @@ FieldSchema Catalog(Native& native, uint32_t model) {
   return schema;
 }
 
+#endif
+
 bool Inspect(Native& native, Snapshot& snapshot) {
   auto* base = native.base;
   if (!base) return false;
-  const auto services = Read(base, 0x833CAAE4);
+  const auto services = Read(base, NativeAddress(0x833CAAE4, 0x832DF024));
   if (!services) return false;
-  const auto player = native.Call(0x82915BE0, {});
+  const auto player = native.Call(NativeAddress(0x82915BE0, 0x828653D8), {});
   const auto garage = native.Virtual(player, 0x64);
   const auto profile = native.Virtual(player, 0x78);
   if (!garage || !profile) return false;
@@ -162,11 +179,11 @@ bool Inspect(Native& native, Snapshot& snapshot) {
     Native& native;
     uint32_t address;
     ~Reference() {
-      native.Call(0x824CEAB0, {address});
+      native.Call(kRelease, {address});
       REX_KERNEL_MEMORY()->SystemHeapFree(address);
     }
   } reference{native, scratch};
-  native.Call(0x825A3250, {scratch, garage});
+  native.Call(NativeAddress(0x825A3250, 0x82551708), {scratch, garage});
   const auto car = Read(base, scratch);
   if (!car || !Read(base, car + 0x898)) return false;
   snapshot.identity.owned_id = Read(base, car + 0x28C);
@@ -176,14 +193,14 @@ bool Inspect(Native& native, Snapshot& snapshot) {
 
   // The live-car reference is owned by the current game context. No raw pointer
   // is retained across callbacks: Apply inspects it again before constructing.
-  const auto local_ref = native.Call(0x824AF1E8, {services, 0});
+  const auto local_ref = native.Call(NativeAddress(0x824AF1E8, 0x8247FC10), {services, 0});
   const auto local = local_ref ? Read(base, local_ref) : 0;
   if (!local) return false;
-  const auto live_ref = native.Call(0x824BB8F8, {local});
+  const auto live_ref = native.Call(NativeAddress(0x824BB8F8, 0x8248BAE8), {local});
   const auto live = live_ref ? Read(base, live_ref) : 0;
   if (!live || Read(base, live + 0x2E50) != snapshot.identity.model_id) return false;
   snapshot.identity.live_car = live;
-  snapshot.identity.definition = native.Call(0x8250B250, {live});
+  snapshot.identity.definition = native.Call(NativeAddress(0x8250B250, 0x8249E770), {live});
   if (!snapshot.identity.definition) return false;
   // 82C9E6D8 initializes these 45 IDs; 82C9E700 compares their entire 0xB4
   // bytes. This is the stable parts block, not live physics or reference data.
@@ -193,8 +210,10 @@ bool Inspect(Native& native, Snapshot& snapshot) {
     snapshot.payload[i] = Read(base, car + 0xF4 + uint32_t(i * 4));
   // CarTuning settings registration: 82CA386C / 82CA38B0. Stock pressure is
   // the native default passed by 82DF67C0. Read all three from the loaded title.
-  snapshot.limits = {ReadFloat(base, 0x8359FD18), ReadFloat(base, 0x8359FD1C),
-                     ReadFloat(base, 0x82145560)};
+  snapshot.limits = {
+      ReadFloat(base, NativeAddress(0x8359FD18, 0x834AA488)),
+      ReadFloat(base, NativeAddress(0x8359FD1C, 0x834AA48C)),
+      ReadFloat(base, NativeAddress(0x82145560, 0x82004CF0))};
   return snapshot.limits.Valid();
 }
 
@@ -204,11 +223,10 @@ bool MatchesLivePressure(uint8_t* base, uint32_t model, const EditSession& edit)
     if (Read(base, id.live_car + 0x2F0C + uint32_t(i * 4)) != edit.pending()[i]) return false;
   const auto physics = Read(base, model + 0x938);
   if (!physics) return false;
-  // 82DF6510 writes each wheel's cold pressure at +0x1DC0, stride 0x410.
   // Check physics as well as the garage payload: storage alone is insufficient.
   for (unsigned wheel = 0; wheel < 4; ++wheel) {
     const auto expected = edit.Pressure(wheel < 2 ? Axle::Front : Axle::Rear);
-    const auto actual = ReadFloat(base, physics + 0x1DC0 + wheel * 0x410);
+    const auto actual = ReadFloat(base, physics + kColdPressureOffset + wheel * kWheelStride);
     if (!expected || !std::isfinite(actual) || std::fabs(actual - *expected) > 0.001f) return false;
   }
   return true;
@@ -229,6 +247,7 @@ NativeResult BeginNative(const PPCContext& context, uint8_t* base, Access access
              ? NativeResult::Ready : NativeResult::InvalidData;
 }
 
+#if FORZA_TU4
 NativeResult BeginCatalogNative(const PPCContext& context, uint8_t* base, Access access,
                                 EditSession& edit) {
   edit.Close();
@@ -248,6 +267,8 @@ NativeResult BeginCatalogNative(const PPCContext& context, uint8_t* base, Access
              ? NativeResult::Ready : NativeResult::InvalidData;
 }
 
+#endif
+
 NativeResult ApplyNative(const PPCContext& context, uint8_t* base, Access access,
                          EditSession& edit) {
   if (!NativeEnabled()) return NativeResult::Disabled;
@@ -259,6 +280,11 @@ NativeResult ApplyNative(const PPCContext& context, uint8_t* base, Access access
   if (check == CommitCheck::Unchanged) return NativeResult::Unchanged;
   if (check != CommitCheck::Ready) return NativeResult::StaleSession;
 
+  const bool pressure_only = edit.schema() == PressureSchema(edit.limits());
+#if !FORZA_TU4
+  if (!pressure_only) return NativeResult::UnsupportedBuild;
+#endif
+
   Model owned(native);
   const auto model = owned.address;
   if (!model) return NativeResult::AllocationFailed;
@@ -267,8 +293,11 @@ NativeResult ApplyNative(const PPCContext& context, uint8_t* base, Access access
 
   // The pressure-only entry point keeps its original minimal read path; the
   // full catalog additionally rechecks every native upgrade gate and endpoint.
-  const bool pressure_only = edit.schema() == PressureSchema(edit.limits());
+#if FORZA_TU4
   const auto schema = pressure_only ? PressureSchema(current.limits) : Catalog(native, model);
+#else
+  const auto schema = PressureSchema(current.limits);
+#endif
 
   Snapshot rechecked;
   if (!Inspect(native, rechecked) ||
@@ -280,7 +309,7 @@ NativeResult ApplyNative(const PPCContext& context, uint8_t* base, Access access
   // original payload plus only the player's edits before asking FH1 to commit.
   for (size_t i = 0; i < edit.pending().size(); ++i)
     Write(base, model + 0xC0 + uint32_t(i * 4), edit.pending()[i]);
-  native.Call(0x82659028, {model});
+  native.Call(NativeAddress(0x82659028, 0x825CA318), {model});
   Snapshot after;
   if (!Inspect(native, after) || after.identity != edit.identity() ||
       !MatchesLivePressure(base, model, edit) || !edit.AcknowledgeApplied(after.identity, after.payload)) {
@@ -295,6 +324,7 @@ NativeResult ApplyNative(const PPCContext& context, uint8_t* base, Access access
   return NativeResult::Applied;
 }
 
+#if FORZA_TU4
 void ReleasePreviewNative(const PPCContext& context, uint8_t* base, NativePreview& preview) {
   const auto model = preview.model;
   preview.model = 0;
@@ -410,23 +440,13 @@ bool AdvancePreviewNative(const PPCContext& context, uint8_t* base, Access acces
   return changed || complete || preview.failed;
 }
 
-} // namespace forza::car_tuning
 #else
-namespace forza::car_tuning {
-bool NativeEnabled() { return false; }
-NativeResult BeginNative(const PPCContext&, uint8_t*, Access, EditSession& edit) {
-  edit.Close();
-  return NativeResult::UnsupportedBuild;
-}
 NativeResult BeginCatalogNative(const PPCContext&, uint8_t*, Access, EditSession& edit) {
   edit.Close();
-  return NativeResult::UnsupportedBuild;
-}
-NativeResult ApplyNative(const PPCContext&, uint8_t*, Access, EditSession&) {
   return NativeResult::UnsupportedBuild;
 }
 bool BeginPreviewNative(const PPCContext&, uint8_t*, Access, const EditSession&, NativePreview&) { return false; }
 bool AdvancePreviewNative(const PPCContext&, uint8_t*, Access, NativePreview&) { return false; }
 void ReleasePreviewNative(const PPCContext&, uint8_t*, NativePreview& preview) { preview = {}; }
-} // namespace forza::car_tuning
 #endif
+} // namespace forza::car_tuning

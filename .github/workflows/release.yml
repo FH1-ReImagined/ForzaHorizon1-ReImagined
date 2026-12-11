@@ -79,7 +79,7 @@ jobs:
         name: Forza Live server tests (the server/ submodule's pinned commit)
         working-directory: server
         run: python -m unittest discover -s tests -t .
-      - name: forza.exe DPI manifest (#418)
+      - name: forza.exe manifest, DPI awareness (#418) and UTF-8 code page (#1040)
         run: python tools/test_dpi_manifest.py -v
       - name: Livery codec tests
         run: python -m unittest discover -s tools -p 'test_livery_codec.py' -v
@@ -103,6 +103,11 @@ jobs:
         run: python -m unittest discover -s tools -p 'test_resource_data_hooks.py' -v
       - name: Wide world hook list (synthetic instructions, no game files)
         run: python -m unittest discover -s tools -p 'test_wide_world_hooks.py' -v
+      - if: runner.os == 'Linux'
+        name: No guest function hook defined twice in the disc or Title Update 4 build (#1080)
+        run: |
+          python -m unittest discover -s tools -p 'test_hook_duplicates.py' -v
+          python tools/hook_duplicates.py
       - name: FM4 circuits' road lines and edges (decals; synthetic models, no game files, #648)
         run: python -m unittest discover -s tools -p 'test_fm4_decals.py' -v
       - name: FM4 circuits' depth pre-pass scissor (synthetic models, no game files, #827)
@@ -158,6 +163,14 @@ jobs:
         run: |
           g++ -std=c++20 -O2 -I forza-recomp/src/kernel forza-recomp/tests/gamertag_text_test.cpp -o "$RUNNER_TEMP/gamertag-test"
           "$RUNNER_TEMP/gamertag-test"
+      - if: runner.os == 'Linux'
+        name: Scripted input lines (LF and CRLF, a tailed file)
+        run: |
+          g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror -I forza-recomp/src/kernel forza-recomp/tests/autopress_line_test.cpp -o "$RUNNER_TEMP/autopress-line-test"
+          TMPDIR="$RUNNER_TEMP" "$RUNNER_TEMP/autopress-line-test"
+      - if: runner.os == 'Linux'
+        name: Wine wrapper paths (stub Wine)
+        run: python tools/test_run_regpu_wine.py -v
       - if: runner.os == 'Linux'
         name: Content manifest text
         run: |
@@ -273,6 +286,11 @@ jobs:
         run: |
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/world_detail_test.cpp -o "$RUNNER_TEMP/world-detail-test"
           "$RUNNER_TEMP/world-detail-test"
+      - if: runner.os == 'Linux'
+        name: Cockpit gauges and the car-lights gate
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/cockpit_gauges_test.cpp -o "$RUNNER_TEMP/cockpit-gauges-test"
+          "$RUNNER_TEMP/cockpit-gauges-test"
       - if: runner.os == 'Linux'
         name: Car detail levels
         run: |
@@ -402,7 +420,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: rexglue-overlay-linux-amd64.tar.gz
-          key: sdk-overlay-linux-${{ github.event_name == 'pull_request' && 'noble' || 'jammy' }}-${{ hashFiles('tools/tests/auto-pause/**','forza-recomp/tests/auto_pause*','forza-recomp/src/platform/auto_pause*','forza-recomp/src/hooks/telemetry.cpp','forza-recomp/src/platform/camera_fov.h','forza-recomp/src/platform/driving_gate.h','forza-recomp/src/platform/guest_*.h','forza-recomp/src/platform/sdk_import.*','forza-recomp/src/platform/xr.h','forza-recomp/src/tu4_addresses.h','tools/test_presenter_reconnect.cpp', 'tools/build_rexglue_sdk.sh', 'tools/test_readback_history.cpp', 'tools/test_frame_cost.cpp', 'tools/test_world_ao.cpp', 'tools/test_vr_stereo.cpp', 'tools/test_texture_pack_dds.cpp', 'tools/test_shader_load_memo.cpp', 'tools/test_descriptor_memo.cpp', 'tools/test_pipeline_lookahead.cpp', 'forza-recomp/tests/wheel_ff_log_test.cpp', 'forza-recomp/tests/wheel_ff_reject_test.cpp', 'forza-recomp/tests/wheel_thrustmaster_test.cpp', 'forza-recomp/tests/wheel_rumble_test.cpp', 'forza-recomp/tests/wheel_rumble_pace_test.cpp', 'forza-recomp/tests/wheel_ff_test.cpp', 'forza-recomp/tests/wheel_devices_test.cpp', 'forza-recomp/tests/wheel_buttons_test.cpp', 'forza-recomp/tests/wheel_shifter_test.cpp', 'forza-recomp/tests/wheel_min_force_test.cpp', 'forza-recomp/tests/wheel_gear_request_test.cpp', 'forza-recomp/tests/wheel_handbrake_test.cpp', 'forza-recomp/tests/wheel_primary_test.cpp', 'tools/test_wait_wakeups.cpp', 'tools/test_driver_pipeline_cache.cpp', 'tools/test_pipeline_store.cpp', 'tools/test_fh1_screen_raster.cpp', 'tools/test_render_target_trim.cpp', 'tools/test_vulkan_memory_placement.cpp', 'tools/test_submission_watch.cpp', 'tools/test_device_lost_trail.cpp', 'tools/test_gamepad_remap.cpp', 'tools/test_pipeline_prebuild.cpp', 'tools/test_vfs_host_errors.cpp', 'tools/test_xma_invalid_input.cpp', 'launcher/packaging/ci_linux_sdk_setup.sh', 'launcher/packaging/ci_toolchain_debs.txt', 'launcher/packaging/ci_toolchain_sha256sums.txt', 'launcher/forza_launcher/pins.py') }}
+          key: sdk-overlay-linux-${{ github.event_name == 'pull_request' && 'noble' || 'jammy' }}-${{ hashFiles('tools/tests/auto-pause/**','forza-recomp/tests/auto_pause*','forza-recomp/src/platform/auto_pause*','forza-recomp/src/hooks/telemetry.cpp','forza-recomp/src/platform/camera_fov.h','forza-recomp/src/platform/driving_gate.h','forza-recomp/src/platform/guest_*.h','forza-recomp/src/platform/sdk_import.*','forza-recomp/src/platform/xr.h','forza-recomp/src/tu4_addresses.h','tools/test_presenter_reconnect.cpp', 'tools/build_rexglue_sdk.sh', 'tools/test_readback_history.cpp', 'tools/test_frame_cost.cpp', 'tools/test_world_ao.cpp', 'tools/test_vr_stereo.cpp', 'tools/test_texture_pack_dds.cpp', 'tools/test_shader_load_memo.cpp', 'tools/test_descriptor_memo.cpp', 'tools/test_pipeline_lookahead.cpp', 'forza-recomp/tests/wheel_ff_log_test.cpp', 'forza-recomp/tests/wheel_ff_reject_test.cpp', 'forza-recomp/tests/wheel_thrustmaster_test.cpp', 'forza-recomp/tests/wheel_rumble_test.cpp', 'forza-recomp/tests/wheel_rumble_pace_test.cpp', 'forza-recomp/tests/wheel_ff_test.cpp', 'forza-recomp/tests/wheel_devices_test.cpp', 'forza-recomp/tests/wheel_buttons_test.cpp', 'forza-recomp/tests/wheel_shifter_test.cpp', 'forza-recomp/tests/wheel_min_force_test.cpp', 'forza-recomp/tests/wheel_gear_request_test.cpp', 'forza-recomp/tests/wheel_handbrake_test.cpp', 'forza-recomp/tests/wheel_primary_test.cpp', 'tools/test_wait_wakeups.cpp', 'tools/test_driver_pipeline_cache.cpp', 'tools/test_pipeline_store.cpp', 'tools/test_fh1_screen_raster.cpp', 'tools/test_render_target_trim.cpp', 'tools/test_vulkan_memory_placement.cpp', 'tools/test_submission_watch.cpp', 'tools/test_device_lost_trail.cpp', 'tools/test_gamepad_remap.cpp', 'tools/test_pipeline_prebuild.cpp', 'tools/pipeline_list.py', 'tools/test_vfs_host_errors.cpp', 'tools/test_xma_invalid_input.cpp', 'launcher/packaging/ci_linux_sdk_setup.sh', 'launcher/packaging/ci_toolchain_debs.txt', 'launcher/packaging/ci_toolchain_sha256sums.txt', 'launcher/forza_launcher/pins.py') }}
       - if: steps.cache.outputs.cache-hit != 'true'
         name: Build dependencies, LLVM, CMake and the pinned SDK nightly
         run: |
@@ -496,7 +514,8 @@ jobs:
           "$RUNNER_TEMP/wheel-ff-test"
           clang++ -std=c++20 -I"$HOME/rexglue-sdk-src-forza/sdk/include" \
             tools/test_pipeline_prebuild.cpp -o "$RUNNER_TEMP/pipeline-prebuild-test"
-          "$RUNNER_TEMP/pipeline-prebuild-test"
+          # With the SDK's source folder: its Direct3D 12 store declarations against tools/pipeline_list.py (#1074).
+          "$RUNNER_TEMP/pipeline-prebuild-test" "$HOME/rexglue-sdk-src-forza/sdk"
           overlay="$HOME/rexglue-sdk-patched-forza/0.10.0.24/linux-amd64"
           clang++ -std=c++23 -pthread -I"$overlay/include" tools/test_vfs_host_errors.cpp \
             -L"$overlay/lib" -lrexruntime -Wl,-rpath,"$overlay/lib" -o "$RUNNER_TEMP/vfs-host-errors-test"
@@ -545,6 +564,13 @@ jobs:
             -DFORZA_PATCHED_SDK_SOURCE="$HOME/rexglue-sdk-src-forza/sdk"
           "$HOME/cmake/bin/cmake" --build "$RUNNER_TEMP/overlay-sdk" --parallel 2
           "$HOME/cmake/bin/ctest" --test-dir "$RUNNER_TEMP/overlay-sdk" --output-on-failure
+      - name: SDK-backed social, playlist and reconnect tests
+        run: |
+          "$HOME/cmake/bin/cmake" -S forza-recomp/tests/live-connection -B "$RUNNER_TEMP/live-connection" \
+            -DFORZA_REQUIRE_LIVE_SDK=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$HOME/llvm/bin/clang++" \
+            -DCMAKE_PREFIX_PATH="$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64"
+          "$HOME/cmake/bin/cmake" --build "$RUNNER_TEMP/live-connection" --parallel 2
+          "$HOME/cmake/bin/ctest" --test-dir "$RUNNER_TEMP/live-connection" --output-on-failure
       - name: Minimap camera native adapter regressions
         run: |
           "$HOME/cmake/bin/cmake" -S forza-recomp/tests/minimap-camera -B "$RUNNER_TEMP/minimap-camera-tests" \
@@ -604,9 +630,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: rexglue-overlay-windows-amd64.tar.gz
-          key: sdk-overlay-windows-${{ hashFiles('tools/tests/auto-pause/**','forza-recomp/tests/auto_pause*','forza-recomp/src/platform/auto_pause*','forza-recomp/src/hooks/telemetry.cpp','forza-recomp/src/platform/camera_fov.h','forza-recomp/src/platform/driving_gate.h','forza-recomp/src/platform/guest_*.h','forza-recomp/src/platform/sdk_import.*','forza-recomp/src/platform/xr.h','forza-recomp/src/tu4_addresses.h','tools/test_presenter_reconnect.cpp', 'tools/build_rexglue_sdk.sh', 'tools/test_driver_pipeline_cache.cpp', 'tools/test_pipeline_store.cpp', 'tools/test_fh1_screen_raster.cpp', 'tools/test_pipeline_prebuild.cpp', 'tools/test_vfs_host_errors.cpp', 'tools/tests/sdk-filesystem/**', 'tools/cmake/windows-native-clang-cl.cmake', 'launcher/forza_launcher/pins.py') }}
-      - if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/setup-python@v5
+          key: sdk-overlay-windows-${{ hashFiles('tools/tests/auto-pause/**','forza-recomp/tests/auto_pause*','forza-recomp/src/platform/auto_pause*','forza-recomp/src/hooks/telemetry.cpp','forza-recomp/src/platform/camera_fov.h','forza-recomp/src/platform/driving_gate.h','forza-recomp/src/platform/guest_*.h','forza-recomp/src/platform/sdk_import.*','forza-recomp/src/platform/xr.h','forza-recomp/src/tu4_addresses.h','tools/test_presenter_reconnect.cpp', 'tools/build_rexglue_sdk.sh', 'tools/test_driver_pipeline_cache.cpp', 'tools/test_pipeline_store.cpp', 'tools/test_fh1_screen_raster.cpp', 'tools/test_pipeline_prebuild.cpp', 'tools/pipeline_list.py', 'tools/test_vfs_host_errors.cpp', 'tools/tests/sdk-filesystem/**', 'tools/cmake/windows-native-clang-cl.cmake', 'launcher/forza_launcher/pins.py') }}
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - if: steps.cache.outputs.cache-hit != 'true'
@@ -656,7 +681,8 @@ jobs:
           "$RUNNER_TEMP/fh1-screen-raster-test.exe"
           clang++ -std=c++20 -I"$SRC/include" tools/test_pipeline_prebuild.cpp \
             -o "$RUNNER_TEMP/pipeline-prebuild-test.exe"
-          "$RUNNER_TEMP/pipeline-prebuild-test.exe"
+          # clang-cl's layout, the one Direct3D 12 is built with, and the SDK's declarations (#1074).
+          "$RUNNER_TEMP/pipeline-prebuild-test.exe" "$SRC"
           cmake --install "$SRC/out/build/win"
           cmake -S tools/tests/sdk-filesystem -B "$RUNNER_TEMP/sdk-filesystem" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PREFIX" \
@@ -676,6 +702,12 @@ jobs:
           mkdir -p "$PREFIX/share/licenses/openxr-loader"
           cp "$RUNNER_TEMP/openxr/share/doc/openxr/LICENSE" "$PREFIX/share/licenses/openxr-loader/LICENSE.txt"
           tar -C "$PREFIX" -czf rexglue-overlay-windows-amd64.tar.gz .
+      # #1040: rexglue.exe (the overlay's, built or cached) carries one manifest with the UTF-8 code
+      # page, and codegen reads its includes in folders with non-ASCII letters; a copy without the
+      # setting must fail as #1040 did (tools/tests/utf8-paths/rexglue_codegen.py).
+      - name: rexglue.exe in folders with non-ASCII letters (#1040)
+        shell: bash
+        run: python tools/tests/utf8-paths/rexglue_codegen.py rexglue-overlay-windows-amd64.tar.gz "$RUNNER_TEMP/utf8-codegen"
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
@@ -881,6 +913,20 @@ jobs:
           launcher/packaging/build_installer.ps1 -Version $env:VERSION -Stage out/ForzaHorizon1-ReImagined `
             -Redist vc_redist.x64.exe -Out installer @signed
           Copy-Item -LiteralPath out/ForzaHorizon1-ReImagined/windows-build-manifest.json -Destination "installer/ForzaHorizon1-ReImagined-windows-files-$env:VERSION.json"
+      # The portable zip for RecompLauncher (#1012, #786): the folder Setup installs (with the signed launcher on a
+      # signed run, and windows-build-manifest.json) plus recomplauncher.json and portable.txt, which Setup never
+      # installs (launcher/packaging/make_zip.py). Its name is fixed: RecompLauncher's listing finds the file by it.
+      # Made twice: the two zips must be the same bytes.
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          $zip = "installer/ForzaHorizon1-ReImagined-$env:VERSION-Windows-x64.zip"
+          foreach ($out in @($zip, "$env:RUNNER_TEMP/again.zip")) {
+            python launcher/packaging/make_zip.py out/ForzaHorizon1-ReImagined $out --json launcher/packaging/recomplauncher.json --portable launcher/packaging/portable.txt
+            if ($LASTEXITCODE -ne 0) { throw 'Could not write the portable zip' }
+          }
+          if ((Get-FileHash -LiteralPath $zip).Hash -ne (Get-FileHash -LiteralPath "$env:RUNNER_TEMP/again.zip").Hash) { throw 'The portable zip is not the same when made twice' }
+          Get-Item -LiteralPath $zip | Format-Table Name, Length
       # Code signing, part 2 (#354): the installer, which now holds the signed launcher and uninstaller.
       - name: Upload the installer to sign
         if: env.SIGN == 'true'
@@ -920,6 +966,7 @@ jobs:
           path: |
             installer/*.exe
             installer/*-windows-files-*.json
+            installer/*-Windows-x64.zip
 
   # The installer on a clean Windows machine: silent install, files and shortcuts, the launcher's
   # --version and --dry-run, silent uninstall (launcher/packaging/test_installer.ps1).
@@ -938,6 +985,19 @@ jobs:
           # Signed builds: the installer, the installed launcher and the uninstaller pass verify_signature.ps1 too.
           $signature = if ($env:SIGN -eq 'true') { $env:SIGN_MODE } else { 'none' }
           launcher\packaging\test_installer.ps1 -Setup $exe -Signature $signature
+      # The portable zip (#1012): unpacked into a path with a space and a letter outside ASCII, it is the installer's
+      # payload plus recomplauncher.json and portable.txt; its launcher starts, and --prepare with no game ends
+      # with 2 and a "wrong-input game" line in UTF-8; on a signed run its launcher has Setup's signer
+      # (launcher/packaging/test_portable_zip.ps1).
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          $zip = @(Get-ChildItem installer\*-Windows-x64.zip)
+          if ($zip.Count -ne 1) { throw "Expected one portable zip, found $($zip.Count)" }
+          $setup = (Get-ChildItem installer\*Setup*.exe | Select-Object -First 1).FullName
+          $files = (Get-ChildItem installer\*-windows-files-*.json | Select-Object -First 1).FullName
+          $signature = if ($env:SIGN -eq 'true') { $env:SIGN_MODE } else { 'none' }
+          launcher\packaging\test_portable_zip.ps1 -Zip $zip[0].FullName -Setup $setup -Files $files -Signature $signature
 
   # The Linux Flatpak: the launcher run by the freedesktop SDK 26.08 (which also builds the game on
   # the player's machine, with the SDK's LLVM extension), the project sources and the patched SDK
@@ -1013,9 +1073,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          notes="Installers for the Forza Horizon 1: ReImagined launcher. They contain no game code and no game data: the launcher builds the game on your computer from your own copy of Forza Horizon (Games on Demand package). See https://dyotson.github.io/ForzaHorizon1-ReImagined/. Code signing policy: https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined#code-signing-policy. Privacy policy: https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/blob/main/PRIVACY.md"
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "$notes"
+          notes="Installers for the Forza Horizon 1: ReImagined launcher, and the same launcher as a portable Windows zip (ForzaHorizon1-ReImagined-${GITHUB_REF_NAME#v}-Windows-x64.zip, for RecompLauncher or to unzip anywhere). They contain no game code and no game data: the launcher builds the game on your computer from your own copy of Forza Horizon (Games on Demand package). See https://dyotson.github.io/ForzaHorizon1-ReImagined/. Code signing policy: https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined#code-signing-policy. Privacy policy: https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/blob/main/PRIVACY.md"
+          # Only a vX.Y.Z tag makes a normal release. Any other tag, and a test tag vX.Y.Z-test.N, makes a
+          # pre-release, which GitHub never shows as "latest": installed launchers (they read only the latest
+          # release), the website's download links and the README's badge never see it
+          # (launcher/packaging/release_kind.py). A release this job creates starts no other workflow, so
+          # there is no Discord post; discord-release.yml also skips test tags.
+          kind=$(python3 launcher/packaging/release_kind.py "$GITHUB_REF_NAME")
+          echo "Tag $GITHUB_REF_NAME: $kind"
+          pre=()
+          if [ "$kind" != release ]; then pre=(--prerelease --latest=false); fi
+          if [ "$kind" = test ]; then
+            notes="A test build of the release files, not for players. It is deleted when the test is over. $notes"
+          fi
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # A release made by hand first (a draft with the notes): one that must be a pre-release becomes one.
+            if [ "$kind" != release ] &&
+               [ "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease)" != true ]; then
+              gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "${pre[@]}"
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "$notes" "${pre[@]}"
+          fi
           # The SDK overlays are artifacts only for the packaging jobs; every package carries its own.
           rm -f assets/rexglue-overlay-*.tar.gz
           python3 launcher/packaging/release_checksums.py assets

@@ -1976,7 +1976,8 @@ the per-draw work does not. Two runs each at scale 3, alternating; mean of stand
 - At render scale 1 uncapped the frame rate rises 33-40% (145-158 to 203-210 fps).
 - At 30 fps the GPU clocks down with the load, so its time a frame says nothing here (an integrated
   GPU that cannot hold 30 is the case above).
-- Not measured on a real integrated GPU (none here; this PC's CPU graphics are off) or a Steam Deck,
+- Not measured on a real integrated GPU (none here; this PC's CPU graphics are off; measured later on an Intel UHD
+  laptop, [below](#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09), #640) or a Steam Deck,
   which is limited by the command processor's per-draw work (#45): one pass instead of three tiles
   also takes most of the tiles' CPU work away (as `scene_msaa = off` does), which may help it more
   than the pixels.
@@ -3359,8 +3360,9 @@ benchmark at 1.4 fps: 3,500 `Failed to submit Vulkan sparse binds`, then upload 
 private bytes up to 6.1 GB, the system commit at its limit (Windows grew the page file from 10.3 to 13.4 GB) and
 314 MB of RAM free. Two more starts never showed a frame (`FORZA_STALL: no frame for 59 s`). With
 `--vulkan_sparse_shared_memory=false` the device was lost after 20 s. The driver is from 2020 (Vulkan
-1.2.131); the game needs a current Intel driver there, and the launcher already
-sends this laptop to the GeForce (#89). Not measured: a current Intel driver.
+1.2.131), and the launcher already sends this laptop to the GeForce (#89). The current driver for this 10th-generation
+chip is Intel's legacy branch; its driver 31.0.101.2115 crashes on Vulkan about 2 s after the game starts (#1065), so the
+launcher uses Direct3D 12 on the legacy builds up to 31.0.101.2140, while 31.0.101.2141 runs Vulkan: [The Intel UHD on Intel's legacy driver](#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09) below.
 
 **For #607.** On this CPU the command processor costs 3.7-4.6 us a draw (12-18 ms a frame at 3,000-4,400 draws)
 and is 65-77% busy; with the GPU relieved it is the next limit at 54-55 fps in the benchmark.
@@ -3452,7 +3454,7 @@ without running out of memory.
   not happen.
 - **Device lost on Direct3D 12 (#725).** Vulkan ends a submission after 1000 draws on integrated GPUs
   (`vulkan_submission_draw_limit`, #268) so that none runs past Windows' 2 s GPU timeout; the Direct3D 12 path had
-  no such limit. ReIGlue 0441 (its own PR; not yet in the pinned SDK) adds `d3d12_submission_draw_limit` (-1 = 1000 on UMA GPUs).
+  no such limit. ReIGlue 0441 (now in the pinned SDK) adds `d3d12_submission_draw_limit` (-1 = 1000 on UMA GPUs).
   Benchmark race starts on the Intel UHD, warm caches, the SDK DLLs of one toolchain with and without it,
   alternated: without the limit 1 of 10 lost the device, with it 0 of 10 (4.8-5.1 fps either way). With the earlier
   runs without it (5 of 36) that is 6 of 46 without and 0 of 10 with: a hint, not proof. On the GeForce (not UMA, so
@@ -4379,3 +4381,379 @@ conditional bit draws), and none of the 7 runs faulted.
 **A device loss at render scale 2.** In 2 of the 24 render scale 2 runs the driver lost the device mid-benchmark,
 one with the switch on and one with it off, both at a draw with the vertex shader `0CBC533419F61E0D` (the GPU
 breadcrumbs, 0438). It comes from neither path. None of the 540p runs lost the device.
+
+## Very low shadow and reflection detail for weak integrated graphics (#1046, 2026-12-08)
+
+Two of the game's own render settings are what the split-screen render scenario lowers and every other scenario
+leaves at the default (`media/renderscenarios.zip`, `Splitscreen_Race.xml` against `Horizon_Race.xml` and the race
+scenarios; Forza Horizon has no split-screen mode, the scenario file is carried over from the engine). `src/hooks/very_low_detail.cpp` forces them for players who choose **Very low (below console)** in
+Settings > Graphics > World detail: an opt-in for PCs with weak integrated graphics that cannot hold 30 fps at
+Console. Off by default, and no preset, recommendation or Reset sets them (launcher.md, "Very low shadow and
+reflection detail").
+
+| Launcher | cvar | The game's setting | Very low |
+| --- | --- | --- | --- |
+| Shadow detail: Very low | `world_shadow_detail = "very_low"` | `SkipShadowMapUnlessCockpit` (setting 35, bool, default 0) | on, with the shadow mask kept lit and the car lights gate (below) |
+| Reflection detail: Very low | `world_reflection_detail = "very_low"` | `EnvMapFrequencyScale` (setting 30, float, default 1.0; the game's debug range 0-3) | at most 0.25: one cube face a frame (a scenario's lower value is kept) |
+
+Any other value leaves the game's settings alone; `world_shadow_detail` Very low keeps the console's shadow caster
+distance (`world_detail.h`), which the cockpit view and the night path still use. Both are read once at start. Each
+logs one line, at info level, the first time it takes effect:
+`world_shadow_detail very_low (below the console's picture): no sun shadows outside the cockpit view; car lights off:
+no shadow maps, the shadow mask bound lit; car lights on: the shadow pass without the sun's shadow casters` and
+`world_reflection_detail very_low (below the console's picture): EnvMapFrequencyScale 0.25 (the game's 1), the car
+reflection cube updates 1 of its 6 faces a frame`. The start's `Performance settings at guest launch` line names both
+values. An older game build reads `world_shadow_detail = "very_low"` as Console and ignores the unknown
+`world_reflection_detail` (the SDK logs `Config: unknown cvar`).
+
+**Where the game reads them.** Each render setting has one getter, which returns the override set's value, the
+scenario's, or the executable's default (the same pattern as the car LOD getters, "Car detail" in
+docs/graphics-detail.md). Title Update 4 / disc:
+
+- `SkipShadowMapUnlessCockpit`: getter `sub_824379B8` / `sub_82407A08`. The scene's shadow update (`sub_8241D070` /
+  `sub_823ECFB0`, its read at `sub_8241D13C` / `sub_823ED07C`) skips the whole shadow pass (`sub_8242A160` /
+  `sub_823FA1C8`: the sun's shadow maps, the depth pre-pass and the screen-space shadow mask) when it is set and the
+  camera is not the cockpit one (the camera's virtual at +116); the scene setup's read (`sub_8246A4A4` /
+  `sub_8243A4FC`) then binds a white texture to fetch constant 11.
+- `EnvMapFrequencyScale`: getter `sub_82424060` / `sub_823F4010`. The car reflection cube updates
+  clamp(int(scale x 6), 1, 6) of its six faces a frame (`sub_82429CC4` / `sub_823F9D2C`; 1.0: all six, 0.5: three,
+  0.25: one), none while it is 0 (`sub_82424168` / `sub_823F4118`), and a third caller (`sub_8241A458` / `sub_823EA398`)
+  treats 0 as no dynamic reflection unless another flag asks for one.
+
+A data-side change (a mod's copy of the scenario files) would need every scenario file the game loads, and
+`Horizon_Race.xml` and the race files set `EnvMapFrequencyScale` 1.0 themselves; the getters cover all scenarios with
+one hook each.
+
+### The game's shadow setting alone: an unlit world (fixed)
+
+Forced on its own (the first version of the test switch this option grew from), `SkipShadowMapUnlessCockpit` left
+free roam without sun light in the chase camera until the cockpit camera had been used once, and after that with the
+cockpit's shadows frozen on the screen. The cause, from the code and checked in the game:
+
+- The world and car materials take the sun's light from the screen-space shadow mask (`ShadowMaskSamp`, fetch constant
+  13; docs/graphics-detail.md, "How the game filters its shadows"). `sub_82472280` / `sub_82442060` binds it for every
+  scene setup whenever the shadow system's +4002 ("shadows on") is set, whether or not the mask was drawn that frame;
+  only with +4002 clear does it bind the game's 32x32 white texture (made at start by `sub_82CEAEA8`).
+- With the pass skipped nothing resolves into the mask (a 1280x720 `k_8_8_8_8` texture, its header a static at TU4
+  `833D58D4`). Before any cockpit frame its memory is 0, so every material's sun term is 0: the unlit world, and at
+  07:47 an exposure pushed to a washed-out picture. After a cockpit frame it holds that frame's mask, which then stays:
+  the pole and tree shadows seen from the driver's seat drawn over the chase view and photo mode (the render tests'
+  "after the cockpit" pictures, which looked lit, had them), and at night a cyan cast.
+- Read back from the game (`readback_resolve=full`, the mask after its resolve, every 300th frame), a drawn mask is
+  bytes `00 FF FF 00` where the sun reaches (red the sun, green 1, blue and alpha 0), `00 00 FF 00` in shadow and
+  `FF FF FF FF` (its clear) where no pass drew, by day and at 23:00 alike.
+- The skipped pass is more than the sun: without it the cars' headlights light nothing right. Bound to a constant
+  mask (white; or 1, 1, 0, 0 or 0, 1, 1, 0 through the fetch constant's swizzle), with the scene setup's white fetch
+  constant 11 or the game's texture there, a night scene showed no headlight beams, or a cyan or purple wash over
+  everything. The beams come back only with the pass drawn.
+
+So Shadow detail Very low does, outside the cockpit view:
+
+- **While no car has its lights on** (the game's `SetHeadLightAmount`, which `cockpit_gauges.cpp` already hooks; the
+  gate below): the game's setting for the shadow update's read only (no shadow maps, depth pre-pass or mask), and on
+  each frame whose pass was skipped, the mask bound lit: +4002 cleared around `sub_82472280` so that it binds the
+  white texture, then the fetch constant's swizzle set to (1, 1, 0, 0), the drawn mask's value where the sun reaches
+  (all 1 lights the car paint wrong; Pinyon Shift saw that in its garage, #700 there). The cockpit view draws its
+  shadows as before. The idea of a mask kept lit while the game skips its passes, and of limiting the cut to the hours
+  without car lights, is Pinyon Shift's (`src/native_renderer/graphics_hooks.cpp`, BSD-3-Clause; it fills the mask's
+  memory with `00 FF FF 00` through its Vulkan executor and allows the cut from 08:02 to 18:50 game time). No code is
+  shared; ours sets the binding, so it needs no renderer support.
+- **While the lights are on** (dusk, night): the whole shadow pass as the game draws it, without the sun's shadow
+  casters: the shadow system's +4007, which only the cascade function (`sub_82433BE8` / `sub_82403C38`) reads, cleared
+  around it. The game computes the mask, headlights included; the cars still draw their own shadows into the maps
+  (seen at dawn: the car's long shadow stayed until the last car turned its lights off). This cuts much less (the
+  benchmark scene forced onto this path: 4,228 -> 3,884 executed draws a frame at 30 fps, against 3,105 on the day
+  path).
+
+### The car lights gate
+
+The day path is only right while no car has its lights on: a night frame drawn with the lit mask has no headlight
+beams and a colored wash (cyan) over the scene. The test switch followed the latest `SetHeadLightAmount` call, but the
+game calls it once a frame for every car (about 24 calls a frame in free roam), with 0 or 1, and the cars do not agree:
+
+- Logged once a second in free roam at the spawn (RX 9060 XT, Title Update 4, 60 fps): at the step from 18:30 to 19:00
+  the calls of the next two seconds mixed lit and dark cars (237 lit, 1,203 dark; then 1,203 lit, 191 dark), and the
+  flag flipped 248 and 339 times a second; at night, a car that had just appeared reported 0 for a frame now and then
+  (13 dark calls among 1,420 lit, 26 flips). The frame captured in that second at 21:00 was the cyan wash.
+- By day (17:00 to 18:30 and in a race at 12:00) every call was 0, traffic included: no car drives with its lights on
+  by day there.
+
+So the gate (`cockpit_gauges::CarLightsGate`) turns on at the first lit call and off only after 128 dark calls in a row
+(no car lit for about five frames); without calls (the game paused) it keeps its value. With it the flag changed once
+at each switch (below).
+
+### Pictures and checks (RX 9060 XT, RADV, Title Update 4, 1280x720, 60 fps; render test probe sessions)
+
+Shadow detail Very low on, the lights gate above; the clock held by the render tests' tool, the car driven straight
+ahead with the throttle held:
+
+- **Time of day.** Free roam at the spawn from 17:00 to 21:00 and from 04:00 to 07:30 in 30-minute steps: lit, no sun
+  shadows by day; the headlight beams on the road from 19:30; the game's car lights come on between 18:30 and 19:00 and
+  were still on at 07:30. The same scan with the test switch's gate had the cyan night frame at 21:00 (above).
+- **Dusk and dawn while driving.** 60 frames, every second frame over two seconds, after a step from 18:30 to 19:00
+  and from 07:30 to 08:30: no flash, no unlit or tinted frame, the picture's mean brightness smooth from frame to frame
+  at dusk. The gate changed once at each step, once more for about a fifth of a second at 18:30 when a single traffic
+  car switched its lights on early. At dawn the player's car kept its long sun shadow until the last car had turned
+  its lights off, about two seconds after the step, and lost it in one frame: on the lights-on path the cars still
+  draw their own shadows. A stated trade-off of the option.
+- **Night.** Driving at 22:00: the headlight beams on the road in every frame. In two runs, about 170 seconds with
+  the lights on, the gate changed only at the steps above, although some car reported 0 in 21 of those seconds.
+- **Photo mode** at 22:00 (the game paused, no `SetHeadLightAmount` calls): the lights and beams as before, and
+  driving on after it. At 12:00 the render tests' photo mode scene (below).
+- **A race** (GoPro Millennia Masters at 12:00): the start, the countdown and driving lit with no sun shadows; no car
+  had its lights on (0 lit calls in 121 seconds). **Rewind** (Y): the rewound frames and driving on after "Resume
+  from here" lit, no flash; the cockpit view in the race keeps its shadows. **Restart** (pause menu, Restart, Yes): the race's start menu, the countdown and GO lit, no flash. The race's pause menu
+  has no replay (Restart, Map, Photo mode, Sponsor challenges, My profile, Graphics, Quit race); a replay, offered
+  after a finished race, was not reached.
+- **Cockpit view**: its shadows kept, by day and at 08:30.
+- **Traffic with its lights on by day**: none seen; every call was 0 from 17:00 to 18:30 and in the race, except the
+  one car at 18:30.
+- **Reflection detail Very low** (the test switch at 0.25, and 0.5 for comparison, against the game's 1.0): consecutive
+  frames of the car paint driving by day in the chase view (75 to 80 km/h) and the cockpit view (124 to 130 km/h) and
+  at night in the chase view (76 to 82 km/h) showed no seams or jumps between the cube's faces; the lag (each face up
+  to six frames old) is not visible in single frames. The night cockpit view was only seen with the car standing.
+  0.25 is the lowest rate that still updates the reflections (0 freezes them, which the render tests show on the car
+  paint), so Very low uses it.
+
+**Render tests (the 6 scenes against baselines recorded from main: title, free roam at 12:00 and 07:47, cockpit, photo
+mode, race start).** This branch's build with both options off: 6 of 6 pass. With both on (Shadow and Reflection
+detail Very low): the title, the cockpit and 07:47 pass (at 07:47 the car lights are on, and the change is within its
+tolerance); 12:00 (dssim 0.066), photo mode (0.045) and the race start (0.046) differ by the missing sun shadows only:
+the car's shadow on the road, the trees' on the hillside, the shade inside the cabin in photo mode. The car stands in
+these scenes, so the reflection rate shows nothing there (0.25 alone passed all six). The fixed test switch scored
+0.097, 0.047 and 0.046 in those three scenes, its first version 0.193 at 12:00 and 0.227 in photo mode (the unlit
+world).
+
+### What they cost and save
+
+- `EnvMapFrequencyScale` 0.5: the pass ledger counts 3.00 reflection cube segments a frame (`p1 #0`-`#2`) against 6.00
+  without the switch (30 fps, the measured minute, 1,800 frames each); 0.25 (Reflection detail Very low): one face a
+  frame, and the render tests all pass (they have the car standing); 0: no cube updates, so the reflections on the car
+  stop following the world (the render tests' car paint differs; 0.5 passes all of them).
+- `SkipShadowMapUnlessCockpit` with the lit mask, by day: in the chase camera the shadow maps' render targets
+  disappear from the GPU profile, and the executed draws fall from 4,228 to 3,105 a frame (benchmark, 30 fps, measured
+  minute; the test switch's first version: 3,074). The pass ledger cannot be used with it: it switches on at the first
+  shadow mask, which the chase camera then never draws.
+
+**Benchmark GPU frame time (this GPU only).** The built-in benchmark (by day, so the switch takes its day path), its
+measured minute, uncapped (`--frame_rate=240`), resolution scale 1, `--fh1_gpu_profile=5` (the median of its 5 s
+windows), the pass ledger off, warm caches, 3 rounds with the arms rotated, BENCH lock held, other load 0.2 cores.
+These runs used the test switch builds (2026-12-09); "first version" is the switch before the lit-mask fix:
+
+| Arm | GPU ms a frame | fps | 1% low | p99 ms | Executed draws a frame |
+| --- | --- | --- | --- | --- | --- |
+| off | 4.49 (4.12-5.00) | 179.1 | 123.6 | 7.31 | 4,501 |
+| test switch, first version | 3.50 (3.41-3.54) | 222.9 | 137.4 | 6.64 | 3,141 |
+| test switch, fixed | 3.51 (3.44-3.60) | 222.9 | 138.8 | 6.58 | 3,152 |
+
+Paired by round, against off: the fixed switch -0.97 ms of GPU time a frame (-0.69, -0.83, -1.40; every run below every
+off run), +44 fps; the first version -0.99 ms (-0.58, -0.92, -1.46). The fix keeps the whole gain. An earlier session
+(2026-12-08, same setup, first version) measured -1.15 ms against off, with env map 0 at -0.36 ms (within the
+benchmark's noise, its content varies from race to race) and both switches at -1.27 ms.
+
+**After the rename (2026-12-09, the options as players get them).** The same setup, this branch's build with both
+options: off against Shadow detail and Reflection detail Very low together (`--world_shadow_detail=very_low
+--world_reflection_detail=very_low`), one unmeasured warm-up pair, then 3 rounds alternated (off on, on off, off on),
+other load 0.22 to 0.96 cores, every run valid (both option lines in every on run, none in the off runs):
+
+| Arm | GPU ms a frame | fps | 1% low | p99 ms | Executed draws a frame |
+| --- | --- | --- | --- | --- | --- |
+| off | 4.99 (4.78-5.10) | 161.7 | 101.6 | 8.88 | 5,056 |
+| both Very low | 3.46 (3.34-3.61) | 222.8 | 131.9 | 6.66 | 3,060 |
+
+Paired by round: -1.53 ms of GPU time a frame (-1.44, -1.49, -1.67), every on run below every off run, +61 fps. The
+off arm's third run had the most other load (0.96 cores) and the lowest 1% low (79.6). The gain is still there after
+the rename. It is larger than the shadow switch's alone in the session above (-0.97 ms), but that session's off arm
+was faster (4.49 ms) and the reflections were not changed there, so the two sessions do not split the gain between
+the two options; Reflection detail alone was not timed at 0.25.
+
+**Intel UHD (the target hardware).** A Windows 11 laptop with an Intel UHD Graphics (10th generation, i5-10300H,
+Intel driver 31.0.101.2141, one memory module, single channel), Direct3D 12 on its render target view path, the 540p
+scene, anti-aliasing off, no frame cap, the built-in benchmark, 3 alternated rounds per arm after one warm-up run;
+the test switch builds of this branch (head bc5f4791), so the reflection arm is no cube updates at all (0), not
+Reflection detail Very low (0.25):
+
+| Arm | fps (3 runs) | mean | 1% low | p99 ms |
+| --- | --- | --- | --- | --- |
+| off | 9.35 / 9.04 / 9.44 | 9.3 | 5.76 / 5.65 / 5.56 | 142 / 144 / 141 |
+| no sun shadow maps outside the cockpit (Shadow detail Very low) | 16.01 / 15.58 / 15.89 | 15.8 (+71%) | 11.29 / 10.94 / 10.93 | 77 / 78 / 76 |
+| no reflection cube updates | 9.67 / 9.06 / 9.39 | 9.4 (+1%, within the spread) | 5.67 / 5.10 / 5.97 | 143 / 150 / 139 |
+| both | 16.97 / 17.06 / 16.93 | 17.0 (+83%) | 12.14 / 11.81 / 11.80 | 73 / 76 / 72 |
+
+On this chip the sun shadow maps are the big cost; the reflection cube alone is within the noise, and adds about 8% on
+top of the shadow option. All runs of this test used a bumper camera (a camera choice an earlier picture session had
+saved in the test profile), the same in every arm: the gains between arms hold, the absolute fps are a bit higher than
+in the chase camera. The lit mask is right on Direct3D 12 on this chip, on both render target paths (no tint, the
+headlights on the road at night).
+
+**ReGPU.** The lit mask is the game's white texture with the fetch constant's swizzle set to (1, 1, 0, 0) for that one
+binding. Vulkan and Direct3D 12 apply a fetch constant's swizzle at each binding. ReGPU (experimental) decodes a
+texture on the CPU with the swizzle of its first use baked in and caches it by address, format and size
+(`TextureKey` in its `renderer.cpp`), so one binding cannot have its own swizzle there; with `gpu_plugin = "regpu"`
+the game ignores Shadow detail Very low and logs `world_shadow_detail very_low: not applied with ReGPU`. Reflection
+detail Very low only changes the game's own setting and does not depend on the GPU backend (not run on ReGPU).
+
+Not measured: the night path's GPU time (the benchmark is by day; the benchmark scene forced onto it executed 3,884
+draws a frame here against 3,105 on the day path); Reflection detail Very low (0.25) on the Intel UHD, where only 0 was
+timed; Intel graphics on Vulkan, integrated graphics on Linux, and ReGPU; a replay; the disc build in the game (it
+compiles and links, with the same offsets).
+
+### The Windows laptop check of 2026-12-10 (#1046)
+
+The same laptop (Core i5-10300H with its Intel UHD Graphics, 10th generation; 8 GB as one memory module, single
+channel; Windows 11, mains power), the built-in benchmark (60 s measured), 540p 3D scene, Scene anti-aliasing Off,
+no frame cap, offline, **chase camera**, warm shader caches, one unmeasured warm-up run per graphics API, then 3
+rounds with the order of the three settings rotated each round. "Shadow" is Shadow detail Very low, "Both" adds
+Reflection detail Very low. These are the paths players really get: Direct3D 12 on its default ROV path with Intel
+driver 26.20.100.7985 (that driver cannot run Vulkan), and Vulkan with Intel driver 31.0.101.2141.
+
+Direct3D 12 (ROV, driver 26.20.100.7985):
+
+| Setting | Round 1 | Round 2 | Round 3 | Mean FPS | Mean 1% low | Mean p99 frame time | FPS vs Off |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Off (Console) | 6.18 | 6.22 | 6.13 | 6.18 | 3.37 | 223 ms | - |
+| Shadow Very low | 9.31 | 9.36 | 9.67 | 9.45 | 6.17 | 128 ms | +53% |
+| Both Very low | 10.35 | 10.33 | 10.33 | 10.34 | 7.10 | 118 ms | +67% |
+
+Vulkan (driver 31.0.101.2141):
+
+| Setting | Round 1 | Round 2 | Round 3 | Mean FPS | Mean 1% low | Mean p99 frame time | FPS vs Off |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Off (Console) | 7.74 | 7.63 | 7.74 | 7.70 | 4.91 | 183 ms | - |
+| Shadow Very low | 12.92 | 13.44 | 13.46 | 13.27 | 10.53 | 92 ms | +72% |
+| Both Very low | 14.05 | 13.89 | 13.71 | 13.88 | 10.91 | 89 ms | +80% |
+
+Reflection detail Very low on top of Shadow detail Very low added 9% FPS (15% on the 1% low) on Direct3D 12 and 5%
+(4% on the 1% low) on Vulkan. The pictures were checked on both APIs, each shot next to the same shot with the options
+off, and were fine.
+
+The earlier figure of 9.3 to 15.8 FPS (+71%) above was measured under other conditions: Direct3D 12 on its render
+target view path, with a bumper camera, and with no cube updates at all for the reflection arm (not Reflection detail
+Very low). The launcher texts and launcher.md now quote the 2026-12-10 numbers, which are for the paths players get;
+the earlier tables stay as the record.
+
+On Direct3D 12 with driver 26.20.100.7985 the graphics device hung in 3 of 8 drives of the picture route, one of them
+with both options off, and never in the benchmark (issue #1093); the options do not cause it.
+
+## The Intel UHD on Intel's legacy driver (#640, #1065, #725, 2026-12-09)
+
+**Setup.** The laptop of the sections above (i5-10300H, 4 cores and 8 threads; one 8 GB memory module, so the memory
+runs single channel; GeForce GTX 1650 Ti on driver 555.97), Windows 11, on mains power with the Balanced plan. Its
+Intel UHD Graphics (10th generation, device 0x9BC4) has the legacy branch's driver
+31.0.101.2115 (Vulkan 1.3.215); the last section below is the same chip on 31.0.101.2141. Offline, `--gpu_vendor=intel`, AMD FSR 1, a 1280x720 window, no frame cap
+(`--frame_rate=240`), warm shader caches unless said. The fps are guest swaps (the benchmark's own counter; in free
+roam from `FORZA_FPSLOG`); free roam is a 2-minute drive. `FORZA_FRAMETIME_CSV` counts the main loop's frames,
+not the frames shown (32.4 and 19.6 "fps" for drives that showed 6.7 and 8.5), so it was not used for fps.
+
+**Vulkan crashes in every start.** All 10 starts ended 2 to 3 s after the guest launch (3 to 4 s after the process
+started); with the defaults: `Unhandled read fault at host
+0xF0A (pc igvk64.dll+0x56BCBA)`, on the submission thread inside `vkCmdDraw`. Device and swapchain creation work, all 318
+pipelines are created, and the menu draws about 60 frames first; the fault follows the second resolve readback. One
+switch at a time changed nothing: `--gpu_device_lost_breadcrumbs=false`, `--vulkan_dynamic_rendering=false`,
+`--vulkan_threaded_submission=false` (the crash moves to the command processor thread, same driver address),
+`--vulkan_render_target_initial_fill=1`, and the loader's `DISABLE_LAYER_NV_OPTIMUS_1=1` (NVIDIA's Optimus layer,
+which Windows puts in the Intel device's chain on this hybrid laptop). `--readback_resolve=none` only moves the fault
+to `vkCmdBeginRendering` (host 0x68, `igvk64.dll+0x5CFAB9`); with dynamic rendering off as well it is back in
+`vkCmdDraw`. With this driver no setting the game has today runs Vulkan on this chip, which is why the launcher picks
+Direct3D 12 for the legacy builds up to 31.0.101.2140 (#1065; the next section is 31.0.101.2141).
+
+**Direct3D 12, built-in benchmark and free roam (warm).** Without `--render_target_path_d3d12` the SDK puts every
+Intel GPU on its ROV path (a 2021 workaround for broken stencil clears on a UHD 630); the launcher does not change
+it. The RTV rows were run with `--render_target_path_d3d12=rtv`.
+
+| GPU, path | 3D scene, Scene anti-aliasing | Benchmark fps (1% low) | Free roam fps |
+|---|---|---|---|
+| UHD, RTV | 720p, game (4x) | 5.7 (2.2) | |
+| UHD, RTV | 720p, Off | 6.8 (3.0) | |
+| UHD, RTV | 540p, Off | 8.0 (4.7); again 8.1 (4.8) | 8.5 (7.8-9.3) |
+| UHD, ROV (the default) | 540p, Off | the race never loads (#725) | 6.7 (5.7-7.6) |
+| GTX 1650 Ti, RTV | 540p, Off | 46.6 (32.6) | |
+| GTX 1650 Ti, RTV | 720p, game (4x) | 37.2 (26.5), possibly not fully warm | |
+
+- **The chip is the limit.** The same Direct3D 12 settings run 5.8 times faster on the GeForce of the same laptop,
+  and the UHD keeps fewer cores busy (1.9 against 2.3 of 8), so it waits on the GPU. Scene anti-aliasing Off gives
+  21% and the 540p scene 17% more on the UHD. Shadow and world detail are already at their lowest (Console) by
+  default, and `--gpu_split_command_processor` is ignored on Direct3D 12. Even the best setting stays under 10 fps.
+- **RTV against ROV:** in free roam RTV is 27% faster, and the ranges do not overlap. With ROV the benchmark's race
+  still never loads with warm caches (quit 200 s after the request; the loading screen stays), so #725 is not only
+  a cold-cache problem. In the 540p race screenshots on RTV, dark blocky patches show on the road near the camera
+  (not at 720p, not in free roam at 540p on either path): to check before RTV could become Intel's default.
+- **The first runs after the driver update, caches cold or partly warm, at the Intel preset** (Direct3D 12, 30 fps
+  cap, the 720p scene with the game's anti-aliasing): the benchmark on RTV 5.6 fps (1% low 1.8), on ROV no frame for
+  42 s at the event start and no race (#725). In free roam ROV had two 10 s stretches without a frame; the free-roam
+  figures of those runs (about 1.8 fps on ROV, 5.5 on RTV) come from the frame CSV, which counts main-loop frames
+  (above), so they are not comparable with the table. No device was lost.
+- Newer Intel graphics (Iris Xe, Arc) were not measured on Direct3D 12.
+
+**The same chip on Intel's driver 31.0.101.2141 (Vulkan runs).** The WHQL 31.0.101.2141 of April 2026 (from Intel's
+website; Windows Update did not offer it here) was installed on the laptop above (one memory module, so single
+channel). Its package lists 7th to 10th generation devices and no 6th generation ones (no HD 520/530 ids). The game
+logs the same Vulkan API (1.3.215) as on 2115; only the driver build differs (0x194843 = 2115, 0x19485D = 2141),
+which is why the launcher reads the build. Vulkan no longer crashes after 2 to 4 s and draws a correct picture.
+The 540p scene with Scene anti-aliasing Off, three runs each:
+
+| API | Benchmark fps (mean of 3) | 1% low |
+|---|---|---|
+| Vulkan | 7.7 (7.76 / 7.71 / 7.75) | 5.4 |
+| Direct3D 12, ROV (Intel's default there) | 6.0 | 2.3 |
+| Direct3D 12, RTV | 7.8 to 8.1 | 4.3 to 4.9 |
+
+At 720p Vulkan ran 6.5 fps with Scene anti-aliasing Off and 5.4 with the game's anti-aliasing. RTV on this driver
+still shows its defects (black HUD bars, missing headlight pools at night, dark road blocks), so it is not the
+default; ROV is the only Direct3D 12 path with a correct picture, and Vulkan is 29% faster than it. A free-roam
+drive of 92 minutes (a 12.6 km loop through day and night, one game process) ended without a crash, device loss or
+Vulkan error (mean 8.3 fps, lowest 5-second window 6.3 fps), and 14 more benchmark sessions with a race (Vulkan and
+Direct3D 12, about 2.5 minutes of race each) did not crash. A second long session, 93.5 minutes in one game process
+at 540p with a 30 fps cap, held three whole festival races from the sign-up to the finish (two of about 13 minutes,
+one of about 14) and 40 minutes of free roam by day and night: no crash, device loss or Vulkan error either (mean 9.7
+fps over its 93 per-minute readings, lowest minute 8.4, longest frame 467 ms). Not tested:
+the builds 2140 and 2142 to 2145 (Intel's website now offers 2145; players of another project report 2140 and 2145 run
+Vulkan, and four of them report a crash on 2145 after 4 to 80 minutes at a different address than on 2115), other Intel chips, 6th generation graphics (the 2141 package does not list
+them). From 31.0.101.2141 on the launcher treats the Intel driver as a working Vulkan driver: a new launcher.json,
+"Use the recommended settings" and Reset settings give Vulkan; on 2114 to 2140 they still give Direct3D 12.
+
+## Direct3D 12 shader prebuild on the Intel UHD, end to end (#1074, #725, 2026-12-09)
+
+**Setup.** The laptop above (i5-10300H; 8 GB of RAM as one module, so single channel), its 10th-generation Intel
+UHD on the legacy driver 31.0.101.2141, Windows 11, on mains power. A game built by the launcher with ReIGlue
+a3d8a64 (#98, #99) and the shipped ROV list ([shader_prebuild.md](shader_prebuild.md#direct3d-12-1074)). Direct3D 12
+on the ROV path (the Intel default), the 540p scene, Scene anti-aliasing Off, the launcher's 30 fps cap, offline. The
+saved camera was the cockpit view in all these benchmark runs, so the fps are lower than in chase-camera runs.
+"Frames over 2 s" are frames the game's own stall check (`FORZA_STALL`) logged as taking over 2 s, counted in the
+first 3 minutes of game time. "Built in play" is the growth of the game's own ROV store during the session.
+
+Two arms, each from the game's own store and the game's driver cache folder (`D3DSCache`) set aside:
+
+- **Without prebuild:** 6 benchmark starts in a row, then a session with 3 race sign-ups (GoPro Millennia Masters,
+  Goodyear Mountain Blast, Rockstar Cliff Run, with drives at Red Rock Heights at 12:00 and Finley Dam at 23:00).
+- **With the launcher's prebuild:** Setup > Prebuild shaders first (it adds the list's 1234 pipelines to the empty
+  store, then builds them), then the same 6 benchmark starts and the same session.
+
+| | Without prebuild | With the launcher's prebuild |
+| --- | --- | --- |
+| Before the first start | nothing | the step: about 189 s (adding the list to the store about 3 s, then the game's run 186 s, of which 181 s creating the 1234 pipelines) |
+| Benchmark race started (6 starts) | 4 of 6: in the first two the race never started (still waiting 600 s after the event's request, #725) | 6 of 6 |
+| Frames over 2 s in the first 3 minutes | 0, 0, 12 (longest 8.8 s), 0, 0, 0 | 0 in every start (longest frame 0.36-0.44 s) |
+| Benchmark fps (1% low), starts 3 to 6 / 1 to 6 | 3.3 (0.3), 6.0 (0.9), 6.8 (2.9), 6.4 (1.9) | 5.4 (2.3), 5.7 (2.3), 5.8 (2.4), 6.7 (2.9), 6.5 (2.8), 6.7 (2.9) |
+| Pipelines built in play, the 6 starts | 96, 46, 320, 19, 2, 1 | 3, 0, 0, 0, 0, 0 |
+| The race session: pipelines built in play | 135 | 12 |
+| The race session: longest frame | 1.9 s (10 frames over 1 s) | 0.6 s |
+| Warm-up at later starts (stored pipelines) | 0.1-3.2 s (96 to 484) | 0.3 s right after the step, then 5.8-6.8 s (1237) |
+| Devices lost | 0 | 0 |
+| Private bytes, peak, benchmark starts | 1.6-2.5 GB | 2.6-2.8 GB |
+| Private bytes, peak, the race session | 2.7 GB | 2.9 GB |
+
+- **The prebuild avoided #725 in these runs.** Without it the first two benchmark starts after an empty cache never got
+  their race; the game kept drawing (about 11 to 13 fps in the menu world) and waited. With the step every race started
+  at once, and no frame took over 0.6 s in any session.
+- **What the list does not remove:** a start after Windows or the driver cleared the shader cache waits for every
+  stored pipeline again: with the seeded store of 1249 pipelines and the driver cache set aside, the next start was
+  black for 190 s before the title (the launcher's card says "Recommended" again in that case). The list also makes
+  every start create 1237 pipelines from the driver's cache (about 6 s), against 1-3 s for the 480 a player had
+  stored after six benchmarks.
+- **Memory:** the larger store costs about 0.3-0.4 GB of private bytes on this chip (2.6-2.8 GB peak in the
+  benchmark against 2.2-2.4 GB in the last starts without the list).
+- **On the GeForce of the same laptop** nothing changes: the game of this build, 540p, anti-aliasing Off, no frame
+  cap, chase camera, one benchmark each after all the runs above: 46.9 fps (1% low 32.0) on Direct3D 12 (RTV, which
+  has no list) and 59.9 (37.3) on Vulkan, against 48.2 (33.2) and 61.7 (34.4) in the first runs of the day, within
+  3%.

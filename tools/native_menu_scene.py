@@ -4,7 +4,7 @@
 This is resource preparation, not a BGF/BSG/FBF scene compiler. The
 runtime owns layout, text, input and controller isolation. Whole scene triplets
 are copied without decoding or changing geometry, fonts, textures or animation.
-Ten attributed monochrome action textures are staged separately.
+The attributed menu textures and an opaque panel surface are staged separately.
 The existing FH1 pause flow is patched to support native offline car changes.
 Only a recognized original FH1 TU4 archive is accepted; an old modified overlay
 is not an input. No other game's files or preparation modules are required.
@@ -34,25 +34,66 @@ import zlib
 
 import lzx_delta
 import offline_cars_flow
+import native_sponsor_marks
+from itertools import chain
 
 
 TITLE_ID = 0x4D5309C9
 TU4_VERSION = 0x0000040C
-# Title Update 4 patches to the version of the printing it was made for: 0.0.4.12 for the
-# 0.0.0.12 printing (media id 4000D145), 0.0.4.7 for the 0.0.0.7 printing (media id 2B7A1346).
-TU4_VERSIONS = (0x0000040C, 0x00000407)
+# Title Update 4 patches to the version of the printing it was made for (0.0.4.12 for the
+# 0.0.0.12 printing, 0.0.4.7 for the 0.0.0.7 printing, 0.0.4.11 for the 0.0.0.10 printing), so any
+# 0.0.4.x is accepted; the media.zip SHA-256 below pins the content that is actually read.
+TU4_VERSION_MASK = 0xFFFFFF00
+TU4_VERSION_BASE = 0x00000400
+
+
+def is_title_update_4(version):
+    return version & TU4_VERSION_MASK == TU4_VERSION_BASE
+
+
 ORIGINAL_ARCHIVE_SHA256 = "dfb31d11bf00153cfc5f3634681a41ea7e2a877d470230a148721ba3ccd5bab3"
 DEFAULT_MANIFEST = Path(__file__).parent / "native_menu" / "fh1_donors.json"
-ACTION_ICONS = ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection")
+ACTION_ICONS = ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection", "social_search", "social_block", "message_center", "playlist_brand", "tuning_lock")
 
 
-def append_action_icons(archive):
-    """Stage attributed SVG-derived art, not borrowed game textures."""
-    records = []
+def menu_textures():
     for name in ACTION_ICONS:
         data = (DEFAULT_MANIFEST.parent / "icons" / (name + ".xds")).read_bytes()
         if len(data) != 52 + 256 * 256 * 4 or data[:8] != struct.pack(">II", 3, 1):
             raise ValueError(f"Invalid menu artwork: {name}")
+        yield name, data
+    # One 32x32 Xbox texture tile. Every channel is opaque white regardless of
+    # which UVs or mask channel the original garage and header materials use.
+    side = 32
+    header = struct.pack(">13I", 3, 1, 0, 0, 0, 0xFFFF0000, 0xFFFF0000,
+                         0x804000FE, 0xB2, (side - 1) << 13 | (side - 1), 0xC14, 0, 0xA00)
+    yield "panel_solid", header + b"\xff" * (side * side * 4)
+
+
+def sponsor_textures(game):
+    if game is None:
+        return
+    path = Path(game)
+    for part in ("media", "ui", "textures", "horizon.zip"):
+        if not path.is_dir():
+            return
+        path = next((item for item in path.iterdir() if item.name.lower() == part), path / part)
+    if not path.is_file():
+        return
+    with zipfile.ZipFile(path) as source:
+        for info in source.infolist():
+            name = info.filename.lower()
+            if re.fullmatch(r"sponsorlogotile/[a-z0-9]+\.xds", name) and info.file_size == 16436:
+                # Several retail "logos" contain only placeholder lettering.
+                if Path(name).stem not in {"adidas", "bondurant", "bose", "edefice", "gopro", "gshock", "krashmax", "oakley", "rockstar"}:
+                    continue
+                raw = decode_flow(info, compressed_payload(source, info))
+                yield "sponsor_" + Path(name).stem, native_sponsor_marks.make_mark(raw, Path(name).stem)
+
+
+def append_action_icons(archive, game=None):
+    records = []
+    for name, data in chain(menu_textures(), sponsor_textures(game)):
         entry = f"ui/textures/ui4/native_menu/{name}.xds"
         if entry in archive.namelist():
             raise ValueError(f"Menu artwork already exists: {entry}")
@@ -164,9 +205,9 @@ def verify_executable(path):
             raise ValueError("Truncated XEX execution-info header")
         version = struct.unpack_from(">I", information, 4)[0]
         title = struct.unpack_from(">I", information, 12)[0]
-        if title != TITLE_ID or version not in TU4_VERSIONS:
+        if title != TITLE_ID or not is_title_update_4(version):
             raise ValueError("Expected original Forza Horizon 1 TU4 default.xex (title 4D5309C9 with version "
-                             f"0000040C or 00000407); found {title:08X}/{version:08X}.")
+                             f"0.0.4.x / 000004xx, Title Update 4); found {title:08X}/{version:08X}.")
 
 
 def compressed_payload(archive, info):
@@ -294,7 +335,7 @@ def decode_flow(info, payload):
     return bytes(data)
 
 
-def stage(update, output, manifest=DEFAULT_MANIFEST):
+def stage(update, output, manifest=DEFAULT_MANIFEST, game=None):
     """Create a new private overlay; return deterministic provenance metadata."""
     update, output, manifest = (Path(path).resolve() for path in (update, output, manifest))
     if output == update or update in output.parents or output in update.parents:
@@ -382,7 +423,7 @@ def stage(update, output, manifest=DEFAULT_MANIFEST):
                 })
             flow_report["payload_offset"] = append_compressed(
                 archive, offline_cars_flow.ENTRY, flow_info, patched_flow)
-            artwork = append_action_icons(archive)
+            artwork = append_action_icons(archive, game)
         executables = {}
         for name in EXECUTABLES:
             executable = update / name
@@ -419,9 +460,10 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="New private overlay directory")
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST,
                         help="Original JSON scene-alias declaration")
+    parser.add_argument("--game", type=Path, help="Extracted game directory containing the sponsor textures")
     args = parser.parse_args()
     try:
-        stage(args.update, args.output, args.manifest)
+        stage(args.update, args.output, args.manifest, args.game)
     except (OSError, ValueError, zipfile.BadZipFile) as error:
         parser.exit(1, f"{error}\n")
     print(f"Prepared FH1 donor aliases and offline car flow in {args.output}; runtime integration is separate")

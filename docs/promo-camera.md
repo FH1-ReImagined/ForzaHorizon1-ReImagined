@@ -24,9 +24,8 @@ the car. You can keep driving with a controller while the camera is detached.
 
 In an exterior chase view, press **F6** or choose **Instant Replay** from the pause menu. It
 opens paused at the newest pose in up to 30 seconds of the player's car body and four wheel
-poses. The stock menu lists Instant Replay after **Photo Mode**. With the native pause menu,
-Instant Replay takes the **Settings** tile's place on Home when a replay is available. The
-**Settings** tab remains available.
+poses. The stock menu lists Instant Replay after **Photo Mode**. In Menu 2.0, **Instant Replay**
+appears beside **Photo Mode** on Home when a replay is available.
 
 | Keyboard | Controller | Replay control |
 | --- | --- | --- |

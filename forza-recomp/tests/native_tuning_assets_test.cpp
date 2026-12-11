@@ -13,7 +13,9 @@ void Word(std::vector<uint8_t>& b, uint32_t n, unsigned bytes) {
 }
 // Only metadata is inspected by preflight. These describe 66 independently
 // authored, nonempty members, without purporting to be native scene data.
-std::vector<uint8_t> Directory(unsigned count=66, unsigned codec=0, unsigned flags=0) {
+std::vector<uint8_t> Directory(unsigned count=66, unsigned codec=0, unsigned flags=0,
+                               uint32_t lock_size=0, unsigned lock_codec=0,
+                               unsigned lock_flags=0) {
   std::vector<uint8_t> b;
   for (unsigned i=0;i<count;++i) {
     const char* ext[]={".bgf", ".bsg", ".fbf"};
@@ -23,6 +25,15 @@ std::vector<uint8_t> Directory(unsigned count=66, unsigned codec=0, unsigned fla
     Word(b,1,4); Word(b,1,4); Word(b,uint32_t(name.size()),2);
     Word(b,0,2);Word(b,0,2);Word(b,0,2);Word(b,0,2);Word(b,0,4);Word(b,0,4);
     b.insert(b.end(),name.begin(),name.end());
+  }
+  if (lock_size) {
+    const std::string name = "ui/textures/ui4/native_menu/tuning_lock.xds";
+    Word(b,0x02014b50,4); Word(b,20,2); Word(b,20,2);
+    Word(b,lock_flags,2); Word(b,lock_codec,2); Word(b,0,4); Word(b,0,4);
+    Word(b,lock_size,4); Word(b,lock_size,4); Word(b,uint32_t(name.size()),2);
+    Word(b,0,2); Word(b,0,2); Word(b,0,2); Word(b,0,2); Word(b,0,4); Word(b,0,4);
+    b.insert(b.end(),name.begin(),name.end());
+    ++count;
   }
   const auto size=uint32_t(b.size());
   Word(b,0x06054b50,4);Word(b,0,2);Word(b,0,2);
@@ -35,13 +46,25 @@ int main() {
       ("fh1-tuning-preflight-"+std::to_string(std::random_device{}()));
   std::filesystem::create_directory(root);
   const auto file=root/"media.zip";
-  const auto accepts=[&](const std::vector<uint8_t>& bytes) {
+  const auto accepts=[&](const std::vector<uint8_t>& bytes, bool* lock_icon=nullptr) {
     { std::ofstream out(file,std::ios::binary|std::ios::trunc);
       out.write(reinterpret_cast<const char*>(bytes.data()),std::streamsize(bytes.size())); }
-    return forza::native_tuning_assets::DonorsAvailable(file);
+    return forza::native_tuning_assets::DonorsAvailable(file, lock_icon);
   };
   Check(!forza::native_tuning_assets::DonorsAvailable(file),"missing archive");
   Check(accepts(Directory()),"complete directory");
+  bool lock_icon = true;
+  Check(accepts(Directory(), &lock_icon) && !lock_icon,"legacy overlays keep text");
+  Check(accepts(Directory(66,0,0,52+256*256*4), &lock_icon) && lock_icon,"staged lock icon");
+  Check(accepts(Directory(66,0,0,52), &lock_icon) && !lock_icon,"invalid lock size keeps text");
+  constexpr uint32_t kLockSize = 52+256*256*4;
+  // The game reads the lock texture straight from the archive: stored only.
+  Check(accepts(Directory(66,0,0,kLockSize,8), &lock_icon) && !lock_icon,"compressed lock keeps text");
+  Check(accepts(Directory(66,0,0,kLockSize,0,1), &lock_icon) && !lock_icon,"encrypted lock keeps text");
+  // A valid lock entry never makes an incomplete archive usable.
+  lock_icon = true;
+  Check(!accepts(Directory(65,0,0,kLockSize), &lock_icon) && !lock_icon,
+        "incomplete archive with a valid lock");
   Check(accepts(Directory(66,21)),"native codec metadata");
   Check(!accepts(Directory(65)),"missing donor member");
   Check(!accepts(Directory(66,99)),"unsupported codec");

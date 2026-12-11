@@ -35,7 +35,8 @@
 
 REXCVAR_DEFINE_STRING(world_shadow_detail, "console", "Display",
                       "Shadows of small and distant objects: console (the game's), high (3x as far), "
-                      "ultra (10x as far)");
+                      "ultra (10x as far); very_low: below the console's, no sun shadows outside "
+                      "the cockpit view (very_low_detail.cpp)");
 REXCVAR_DEFINE_STRING(world_texture_detail, "console", "Display",
                       "Texture sharpness in the distance (terrain, road, scenery): console (the "
                       "game's), high (LOD bias -0.5), ultra (-1)");

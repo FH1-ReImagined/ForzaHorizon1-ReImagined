@@ -1,6 +1,8 @@
-// forza - the friends, chat and invite overlay; see hud_overlay.h.
+// Input routing for FH1 social screens and optional host-side performance diagnostics.
 
 #include "hud_overlay.h"
+#include "native_text_input.h"
+#include "social_hint_input.h"
 #include "performance_history.h"
 #include "sdk_import.h"
 #include "benchmark.h"
@@ -45,143 +47,64 @@ void AddPassiveDialog(rex::ui::ImGuiDrawer* drawer, rex::ui::ImGuiDialog* dialog
   if (set_repaint) set_repaint(dialog, false);
 }
 
-class HudDialog final : public rex::ui::ImGuiDialog {
+// Menu and system prompts all use the same window listener. A guest keyboard
+// opened from a pause scene temporarily owns it above the global social HUD.
+class HudInput final : public rex::ui::WindowListener {
  public:
-  HudDialog(rex::ui::ImGuiDrawer* drawer, rex::ui::WindowedAppContext& app_context,
-            rex::ui::Window* window)
-      : ImGuiDialog(drawer), drawer_(drawer), app_context_(app_context), window_(window) {
-    drawer_->RemoveDialog(this);  // the constructor registered it; registered while shown
+  static constexpr size_t kPauseKeyboard = size_t(SocialHudOwner::Keyboard) + 1;
+  HudInput(rex::ui::WindowedAppContext& context, rex::ui::Window& window)
+      : context_(context), window_(&window) {
+    window.AddListener(this);
+    window.AddInputListener(&input_, SIZE_MAX);
   }
 
-  void Show(const std::string& title, const std::string& body, double seconds) {
+  bool Want(size_t owner, bool on) {
     {
       std::lock_guard lock(mutex_);
-      title_ = title;
-      body_ = body;
-      until_ = Clock::now() + std::chrono::milliseconds(int64_t(seconds * 1000));
+      if (!window_) return false;
+      requested_[owner] = on;
+      auto next = std::find(requested_.rbegin(), requested_.rend(), true);
+      const size_t active = next == requested_.rend() ? SIZE_MAX :
+          size_t(next.base() - requested_.begin() - 1);
+      if (active_ == active) return true;
+      active_ = active;
+      input_.Enable(active_ != SIZE_MAX);
     }
-    if (!registered_.exchange(true)) {
-      app_context_.CallInUIThread([this] { drawer_->AddDialog(this); });
-    }
-  }
-
-  void Clear() {
-    std::lock_guard lock(mutex_);
-    until_ = Clock::time_point{};
-  }
-
-  void WantKeys(bool on) {
-    {
-      std::lock_guard lock(mutex_);
-      if (want_keys_ == on) return;
-      want_keys_ = on;
-      keys_ = {};
-    }
-    // SDL text input: UI thread only. Without it no text arrives, keys still do.
-    if (window_) app_context_.CallInUIThread([w = window_, on] { w->SetTextInputActive(on); });
-  }
-
-  HudKeys TakeKeys() {
-    std::lock_guard lock(mutex_);
-    HudKeys keys = keys_;
-    keys_.typed.clear();
-    keys_.backspace = 0;
-    keys_.enter = keys_.escape = keys_.up = keys_.down = keys_.left = keys_.right = false;
-    return keys;
-  }
-
- protected:
-  void OnDraw(ImGuiIO& io) override {
-    std::string title, body;
-    {
-      std::lock_guard lock(mutex_);
-      if (Clock::now() >= until_) {
-        // The drawer detaches from the presenter once its last dialog is gone.
-        registered_ = false;
-        drawer_->RemoveDialog(this);
-        return;
+    context_.CallInUIThread([this] {
+      rex::ui::Window* window;
+      bool active;
+      {
+        std::lock_guard lock(mutex_);
+        window = window_;
+        active = active_ != SIZE_MAX;
       }
-      title = title_;
-      body = body_;
-      if (want_keys_) CollectKeys(io);
-    }
-    const float scale = std::clamp(io.DisplaySize.y / 720.0f, 1.0f, 2.5f);
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.06f),
-                            ImGuiCond_Always, ImVec2(0.5f, 0.0f));
-    ImGui::SetNextWindowBgAlpha(0.72f);
-    const ImGuiWindowFlags flags =
-        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove |
-        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoInputs |
-        ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing;
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0f * scale);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f * scale, 10.0f * scale));
-    if (ImGui::Begin("##forza_hud", nullptr, flags)) {
-      ImGui::SetWindowFontScale(1.5f * scale);
-      ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.62f, 0.1f, 1.0f));
-      ImGui::TextUnformatted(title.c_str());
-      ImGui::PopStyleColor();
-      ImGui::SetWindowFontScale(1.25f * scale);
-      size_t start = 0;
-      while (start < body.size()) {
-        size_t end = body.find('\n', start);
-        if (end == std::string::npos) end = body.size();
-        if (body[start] == kHudHighlight) {
-          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.85f, 0.3f, 1.0f));
-          ImGui::TextUnformatted(body.data() + start + 1, body.data() + end);
-          ImGui::PopStyleColor();
-        } else {
-          ImGui::TextUnformatted(body.data() + start, body.data() + end);
-        }
-        start = end + 1;
-      }
-    }
-    ImGui::End();
-    ImGui::PopStyleVar(2);
+      if (window) window->SetTextInputActive(active);
+    });
+    return true;
   }
 
+  HudKeys Take(size_t owner) {
+    std::lock_guard lock(mutex_);
+    return active_ == owner ? input_.Take() : HudKeys{};
+  }
+  void OnLostFocus(rex::ui::UISetupEvent&) override {
+    std::lock_guard lock(mutex_);
+    input_.Enable(active_ != SIZE_MAX);
+  }
+  void OnClosing(rex::ui::UIEvent&) override {
+    std::lock_guard lock(mutex_);
+    window_ = nullptr;
+    requested_.fill(false);
+    active_ = SIZE_MAX;
+    input_.Enable(false);
+  }
  private:
-  // This frame's keyboard input (mutex_ held). The drawer feeds ImGui the window's key and
-  // text events while any dialog is registered.
-  void CollectKeys(ImGuiIO& io) {
-    for (int i = 0; i < io.InputQueueCharacters.Size; ++i) {
-      const unsigned c = io.InputQueueCharacters[i];
-      if (c < 0x20 || c == 0x7F) continue;
-      if (c < 0x80) {
-        keys_.typed += char(c);
-      } else if (c < 0x800) {
-        keys_.typed += char(0xC0 | c >> 6);
-        keys_.typed += char(0x80 | (c & 0x3F));
-      } else {
-        keys_.typed += char(0xE0 | c >> 12);
-        keys_.typed += char(0x80 | (c >> 6 & 0x3F));
-        keys_.typed += char(0x80 | (c & 0x3F));
-      }
-    }
-    if (ImGui::IsKeyPressed(ImGuiKey_Backspace, true)) ++keys_.backspace;
-    keys_.enter |= ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
-                   ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
-    keys_.escape |= ImGui::IsKeyPressed(ImGuiKey_Escape, false);
-    keys_.up |= ImGui::IsKeyPressed(ImGuiKey_UpArrow, true);
-    keys_.down |= ImGui::IsKeyPressed(ImGuiKey_DownArrow, true);
-    keys_.left |= ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true);
-    keys_.right |= ImGui::IsKeyPressed(ImGuiKey_RightArrow, true);
-    for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_GamepadStart; ++k) {  // keyboard keys
-      if (ImGui::IsKeyDown(ImGuiKey(k))) {
-        ++keys_.key_frames;
-        break;
-      }
-    }
-  }
-
-  rex::ui::ImGuiDrawer* drawer_;
-  rex::ui::WindowedAppContext& app_context_;
+  rex::ui::WindowedAppContext& context_;
   rex::ui::Window* window_;
   std::mutex mutex_;
-  bool want_keys_ = false;
-  HudKeys keys_;
-  std::string title_, body_;
-  Clock::time_point until_{};
-  std::atomic<bool> registered_{false};
+  std::array<bool, kPauseKeyboard + 1> requested_{};
+  size_t active_ = SIZE_MAX;
+  NativeTextInput input_;
 };
 
 class ReplayDialog final : public rex::ui::ImGuiDialog {
@@ -491,8 +414,9 @@ private:
 };
 BenchmarkDialog *benchmark_dialog = nullptr;
 
-// Lives for the whole run (the drawer keeps a raw pointer while it is registered).
-HudDialog* hud = nullptr;
+SocialHudMailbox social_mailbox;
+// The window owns its listener registrations for the lifetime of the game.
+std::atomic<HudInput*> hud_input{nullptr};
 
 }  // namespace
 
@@ -519,9 +443,10 @@ void ConfigurePerformanceFont(ImFontAtlas* atlas) {
 
 void InstallHud(rex::ui::ImGuiDrawer* drawer, rex::ui::WindowedAppContext& app_context,
                 rex::ui::Window* window) {
-  if (!drawer || hud) return;
+  if (!window || hud_input.load()) return;
+  hud_input.store(new HudInput(app_context, *window));
+  if (!drawer) return;
   replay_dialog = new ReplayDialog(drawer, app_context);
-  hud = new HudDialog(drawer, app_context, window);
   performance = new PerformanceDialog(drawer, app_context);
   performance->Update();
   benchmark_dialog=new BenchmarkDialog(drawer,app_context);
@@ -533,8 +458,21 @@ void ReplayHud(bool visible, bool paused, double age, double duration, double ju
 }
 
 void HudShow(const std::string& title, const std::string& body, double seconds, bool log) {
-  if (log) REXLOG_INFO("HUD: {} | {}", title, body);
-  if (hud) hud->Show(title, body, seconds);
+  SocialHudFrame frame;
+  frame.title = title;
+  frame.body = body;
+  HudShow(std::move(frame), seconds, log);
+}
+
+void HudShow(SocialHudFrame frame, double seconds, bool log, SocialHudOwner owner) {
+  frame.keyboard_hints = !frame.hints.empty() && SocialKeyboardHintsActive();
+  if (log) REXLOG_INFO("HUD: {} | {}", frame.title, frame.body);
+  social_mailbox.Show(owner, std::move(frame), Clock::now(),
+                      std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(seconds)));
+}
+
+std::shared_ptr<const SocialHudFrame> NativeSocialHudSnapshot() {
+  return social_mailbox.Read(Clock::now());
 }
 
 void PerformanceOverlayFrame() { if (performance) performance->Frame(); }
@@ -543,16 +481,23 @@ void UpdatePerformanceOverlay() {
   if (benchmark_dialog) benchmark_dialog->Update();
 }
 
-void HudClear() {
-  if (hud) hud->Clear();
+void HudClear(SocialHudOwner owner) { social_mailbox.Clear(owner); }
+
+bool HudReady() { return hud_input.load() && NativeSocialRendererReady(); }
+
+bool NativeTextKeys(bool active) {
+  auto* input = hud_input.load();
+  return input && input->Want(HudInput::kPauseKeyboard, active);
 }
-
-bool HudReady() { return hud != nullptr; }
-
-void HudWantKeys(bool on) {
-  if (hud) hud->WantKeys(on);
+HudKeys TakeNativeTextKeys() {
+  auto* input = hud_input.load();
+  return input ? input->Take(HudInput::kPauseKeyboard) : HudKeys{};
 }
-
-HudKeys HudTakeKeys() { return hud ? hud->TakeKeys() : HudKeys{}; }
-
-}  // namespace forza
+void HudWantKeys(SocialHudOwner owner, bool on) {
+  if (auto* input = hud_input.load()) input->Want(size_t(owner), on);
+}
+HudKeys HudTakeKeys(SocialHudOwner owner) {
+  auto* input = hud_input.load();
+  return input ? input->Take(size_t(owner)) : HudKeys{};
+}
+} // namespace forza
