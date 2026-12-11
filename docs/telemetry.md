@@ -33,12 +33,13 @@ FORZA_DATA_OUT_RATE and FORZA_DATA_OUT_FORMAT (horizon or fm7).
   angles, wheel rotation speeds, and suspension displacement from spring rest.
 - Tire temperature in Fahrenheit, averaged over the same three zones per tire
   that the disc and TU4 HUDs read.
-- Position and heading; velocity and acceleration derived from position and
-  monotonic time, using the horizontal heading, with reset on car changes,
+- Position and heading, and velocity derived from position and monotonic time
+  using the horizontal heading, with reset on car changes,
   teleports and gaps. Pitch is from the forward vector; roll is not traced.
 
 The encoder supports every standard field, but fields without a qualified FH1
-source remain zero: angular velocity, roll, normalized suspension limits,
+source remain zero: acceleration on all three axes, angular velocity, roll,
+normalized suspension limits,
 per-tire rumble-strip/puddle flags and per-tire surface rumble,
 car ordinal/class/PI/drivetrain/cylinders/group, smashable details, power/torque/
 boost/fuel/distance, lap/race statistics and driving-line/AI-braking indicators.

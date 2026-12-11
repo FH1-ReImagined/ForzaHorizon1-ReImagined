@@ -296,7 +296,6 @@ void Physics(uint8_t* base) {
           [base](uint32_t a, void* p, size_t n) { return Read(base, a, p, n); });
     }
     sample.position = position;
-    sample.acceleration = acceleration;
     const float horizontal = std::hypot(forward[0], forward[2]);
     if ((flags & 4) && horizontal > .1f) {
       sample.velocity = {(velocity[0] * forward[2] - velocity[2] * forward[0]) / horizontal,

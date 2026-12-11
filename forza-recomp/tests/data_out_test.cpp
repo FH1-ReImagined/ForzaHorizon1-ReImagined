@@ -67,6 +67,7 @@ int main() {
   sample.car.speed = -20; sample.car.gear = 0; sample.car.slip[0] = -2;
   sample.car.slip_angle[0] = 1.5f; sample.car.controls = {1, .5f, -1, .25f, 0};
   sample.position = {123, -4, 55}; sample.ordinal = 456; sample.car_class = 5;
+  sample.velocity = {2, -3, 4};
   sample.pi = 789; sample.cylinders = 6; sample.group = 0x12345678;
   sample.smash_velocity = 12; sample.smash_mass = 42; sample.laps = 258;
   sample.temperature = std::array<float, 4>{32, 68, 104, 140};
@@ -81,6 +82,8 @@ int main() {
     const size_t dash = horizon ? 244 : 232;
     assert(word(0) == 1 && word(4) == 0xfedcba98);
     assert(number(8) == 7500 && number(12) == 800 && number(16) == 4321.5f);
+    assert(word(20) == 0 && word(24) == 0 && word(28) == 0);
+    assert(number(32) == 2 && number(36) == -3 && number(40) == 4);
     assert(number(84) == 2 && number(180) == 2.5f);
     assert(word(212) == 456 && word(220) == 789);
     if (horizon) assert(word(232) == 0x12345678 && number(236) == 12 && number(240) == 42);

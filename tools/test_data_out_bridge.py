@@ -37,6 +37,7 @@ def main():
             assert any(struct.unpack_from('<i', p)[0] == 0 for p in frames)
             for p in active:
                 assert abs(struct.unpack_from('<f', p, 16)[0] - 4774.648) < .1
+                assert p[20:32] == bytes(12)  # Acceleration is unavailable in both formats.
                 assert struct.unpack_from('<4f', p, 84) == (.25, 1.25, 2.25, 3.25)
                 assert p[offset + 71:offset + 73] == bytes([128, 128])
                 assert p[offset + 75] == 3
