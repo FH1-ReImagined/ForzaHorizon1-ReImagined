@@ -1399,6 +1399,11 @@ no list when nothing else is left. Tests: `launcher/test_game_exit.py`.
 
 ## Settings
 
+On a new profile, the launcher imports an existing `forza.toml` beside the game before
+asking how to play. If the launcher cannot read or parse the file, it closes and leaves
+the file untouched. Fix the reported problem and restart to retry the import. To start
+with defaults instead, move the file to a backup folder before restarting.
+
 `launcher/forza_launcher/schema.py` lists every key (about 70) with its group, type, default,
 range and help text: Display (frame rate, vsync, fullscreen, window, resolution preset, render
 scale, filtering, FSR/CAS, FXAA, ...), Controls (keyboard and mouse `mnk_*` with the steering ramp, 25 keybinds,
