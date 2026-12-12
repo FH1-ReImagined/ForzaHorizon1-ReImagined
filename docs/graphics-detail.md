@@ -590,8 +590,9 @@ in one frame (a stated trade-off: no flash and no unlit frame was seen at either
 is the game's own `SkipShadowMapUnlessCockpit`, a render setting that only its split-screen
 render scenario turns on (`Splitscreen_Race.xml`, a file carried over from the engine; Forza
 Horizon has no split-screen mode), with the shadow mask kept lit; on a 10th-generation Intel
-UHD (one memory module, single channel) it took the built-in benchmark from 7.7 to 13.3 FPS on Vulkan and from 6.2 to 9.5 FPS on Direct3D 12. With ReGPU
-(experimental) the game ignores it (perf.md has why).
+UHD (one memory module, single channel) it took the built-in benchmark from 7.7 to 13.3 FPS on
+Vulkan and from 6.2 to 9.4 FPS on Direct3D 12. With ReGPU (experimental) the game ignores it
+(perf.md has why).
 
 **What Reflection detail Very low loses.** The reflections on the cars are redrawn one cube face
 a frame, so each part of them is up to six frames old: at 30 FPS, a fifth of a second. Driving
