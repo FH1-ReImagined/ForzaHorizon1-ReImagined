@@ -327,8 +327,9 @@ class Config:
         if online.get("mode") == "custom" and online.get("custom_server", "").strip() in OLD_PUBLIC_SERVERS:
             online["mode"], online["custom_server"] = "public", ""
         self._base = self._stored()
+        self.ingame_import_error = ""
         from . import ingame
-        ingame.import_pending(self)
+        ingame.import_pending(self, on_error=lambda msg: setattr(self, "ingame_import_error", msg))
 
     def mark_new_profile(self):
         """--prepare is about to create this launcher.json with the defaults (no usable file in the data folder,
