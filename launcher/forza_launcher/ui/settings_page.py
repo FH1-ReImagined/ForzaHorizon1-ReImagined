@@ -496,6 +496,16 @@ class SettingsPage(QWidget):
                     control.blockSignals(True)
                     control.setCurrentIndex(control.findData(fixed))
                     control.blockSignals(False)
+        if key in ("present_effect", "forza_antialiasing") and fsr3.enabled(self.cfg):
+            if self.cfg.settings.get("gpu_backend", "vulkan") != "vulkan":
+                self.cfg.settings["gpu_backend"] = "vulkan"
+                row = self.rows.get("gpu_backend")
+                if row:
+                    control = row.control
+                    control.blockSignals(True)
+                    control.setCurrentIndex(control.findData("vulkan"))
+                    control.blockSignals(False)
+                self.window.status("Switched Graphics API to Vulkan (required by AMD FSR 3).", False)
         # Scene reconstruction already includes AA. Keep the selectors exclusive.
         if key in ("fh1_upscaler", "present_effect") and value not in ("off", "bilinear", "fsr", "cas"):
             self.cfg.settings["forza_antialiasing"] = "game"

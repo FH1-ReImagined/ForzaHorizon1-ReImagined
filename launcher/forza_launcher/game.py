@@ -608,7 +608,12 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     toml_path = game.dir / "forza.toml"
     # (cfg.d["settings"] is this start's copy, build_plan: launcher.json keeps the player's choice)
     from . import regpu
-    regpu_note = regpu.fall_back(cfg.d["settings"], game.dir)
+    if (fsr3.enabled(cfg) or dlss.enabled(cfg)) and regpu.selected(cfg.d["settings"]):
+        cfg.d["settings"]["gpu_backend"] = "vulkan"
+        who = "AMD FSR 3" if fsr3.enabled(cfg) else "NVIDIA DLSS / DLAA"
+        regpu_note = f"{who} requires Vulkan: switched Graphics API from ReGPU (experimental) to Vulkan for this start."
+    else:
+        regpu_note = regpu.fall_back(cfg.d["settings"], game.dir)
     toml_text = write_toml(cfg, toml_path) if write else render_toml(cfg)
 
     args = [f"--game_data_root={data}"]
