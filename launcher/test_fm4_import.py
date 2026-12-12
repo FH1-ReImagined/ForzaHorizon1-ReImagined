@@ -789,6 +789,31 @@ class Fm4FormTests(unittest.TestCase):
         (self.t / "split.7z.001").unlink()
         self.assertIn("its first part (split.7z.001) is not next to it", self.refused(self.t / "split.7z.002"))
 
+    def test_tool_size_handles_non_utf8_and_accented_paths(self):
+        # #1070: on Windows 7-Zip can emit OEM bytes (e.g. 0x81, 0x90, 0x8F, 0x8D, 0x9D) for accented
+        # paths; _tool_size must request UTF-8 (-sccUTF-8) and decode with errors="replace" so it never
+        # raises UnicodeDecodeError.
+        import subprocess
+        real_run = subprocess.run
+        seen = {}
+        child = (
+            "import sys; sys.stdout.buffer.write("
+            r"b'Path = C:\\Users\\J\x81rgen\\\x90lodie\\fm4.7z\r\nSize = 1024\r\n\r\n"
+            r"Path = \x8f\x8d\x9d.iso\r\nSize = 2048\r\n')"
+        )
+
+        def fake_run(cmd, **kw):
+            seen["cmd"] = list(cmd)
+            seen["kw"] = dict(kw)
+            return real_run([sys.executable, "-c", child], **kw)
+
+        with patch.object(subprocess, "run", side_effect=fake_run):
+            size = fm4cars._tool_size("7z.exe", Path("Jürgen/Élodie/fm4.7z"))
+        self.assertIn("-sccUTF-8", seen["cmd"])
+        self.assertEqual(seen["kw"].get("encoding"), "utf-8")
+        self.assertEqual(seen["kw"].get("errors"), "replace")
+        self.assertEqual(size, 3072)
+
     def test_links_an_extractor_makes_are_refused(self):
         if not fm4cars._tool_paths("tar") or sys.platform == "win32":
             self.skipTest("no 7-Zip or bsdtar here (on Windows they write links as plain files)")

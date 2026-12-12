@@ -546,7 +546,8 @@ def _tool_size(exe, p: Path):
     if Path(exe).name.lower().removesuffix(".exe") not in ("7zz", "7z", "7za", "7zr"):
         return None
     try:
-        r = subprocess.run([exe, "l", "-slt", "-ba", str(p)], capture_output=True, text=True, timeout=120,
+        r = subprocess.run([exe, "l", "-slt", "-ba", "-sccUTF-8", str(p)], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=120,
                            creationflags=0x08000000 if paths.IS_WINDOWS else 0)
     except (OSError, subprocess.SubprocessError):
         return None
