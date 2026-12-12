@@ -943,6 +943,8 @@ def exit_is_crash(plan: "LaunchPlan", code, stopped=False) -> bool:
 # The game exits with this code when it was built for a newer CPU than this one (x86-64-v3,
 # forza-recomp/src/platform/cpu_target.cpp): it starts nothing, so there is no crash to report.
 CPU_EXIT_CODE = 76
+# The game's own fatal-error halt routine (TU4 sub_82CC9750, forza-recomp/src/hooks/fatal_error.cpp, #1094).
+FATAL_ERROR_EXIT_CODE = 77
 
 
 def heap_failure_summary(tail):
@@ -999,6 +1001,15 @@ def crash_reason(plan: "LaunchPlan", code) -> str:
     log = log_path_of(plan)
     tail = _log_tail(plan)
     errors = last_errors(tail)
+    if code == FATAL_ERROR_EXIT_CODE:
+        text = (f"The game stopped with an internal fatal error (exit code {code}). "
+                "One known cause is a save made under another profile ID (XUID), for example a save "
+                "copied by hand from another profile: put back the save that belongs to this profile, "
+                "or start with a fresh one.")
+        if errors:
+            text += "\nLast errors in the log:\n" + "\n".join(errors)
+        text += f"\nLog: {log}" if log is not None else "\nOpen the log folder: forza.log has the details."
+        return text
     text = f"The game stopped (exit code {code})."
     joined = " ".join(errors)
     heap_failure = heap_failure_summary(tail)
