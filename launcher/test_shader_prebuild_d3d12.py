@@ -376,15 +376,18 @@ class RunTests(Base):
         script.write_text(FAKE_GAME.replace("MODE_VALUE", repr(mode)))
         plan = plan_in(self.tmp, "--store_shaders=false")
         plan.argv = [sys.executable, str(script), f"--log_file={self.tmp}/forza.log", "--store_shaders=false", *extra]
-        seen, real = [], subprocess.Popen
+        seen = []
 
         def start(*a, **k):
-            proc = real(*a, **k)
+            proc = subprocess.Popen(*a, **k)
             self.procs.append(proc)
             self.addCleanup(lambda: proc.poll() is None and (proc.kill(), proc.wait()))
             return proc
         self.procs = []
-        with mock.patch("forza_launcher.game.clean_shm"), mock.patch.object(SP.subprocess, "Popen", side_effect=start):
+        # Tool checks can run in other launcher threads. Only watch the prebuild's game process.
+        process = SimpleNamespace(Popen=start, DEVNULL=subprocess.DEVNULL, STDOUT=subprocess.STDOUT,
+                                  TimeoutExpired=subprocess.TimeoutExpired)
+        with mock.patch("forza_launcher.game.clean_shm"), mock.patch.object(SP, "subprocess", process):
             result = SP.run_game(plan, lambda d, t, part: seen.append((d, t, part)), log=lambda _t: None, poll=0.02,
                                  d3d12=dict(self.LIMITS, **limits))
         return result, seen
