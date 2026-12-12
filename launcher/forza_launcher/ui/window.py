@@ -256,6 +256,9 @@ class MainWindow(QMainWindow):
         self.refresh_all()
         if cfg.notices:   # one-time changes to the saved settings, e.g. the 540p scene on an entry card (#640)
             self.play.show_message(" ".join(cfg.notices))
+        if getattr(cfg, "ingame_import_error", ""):
+            self.status(cfg.ingame_import_error, True)
+            self.play.show_message(cfg.ingame_import_error, True, keep=True)
         if cfg.loaded:
             from .. import gpu
             from .workers import Probe
@@ -799,6 +802,7 @@ class MainWindow(QMainWindow):
                 if choice != "play":
                     return
         self.settings.flush()
+        self._import_ingame_graphics()
         preparation = (self.cfg.data_home(), install.dir, self.cfg.settings.get("fh1_upscaler"))
         if (dlss.enabled(self.cfg) or dlss.menu_runtime_enabled(self.cfg)) and self._dlss_prepared != preparation:
             self._prepare_dlss(install.dir)
@@ -973,6 +977,19 @@ class MainWindow(QMainWindow):
         if self.session:
             self.session.update_haptics(settings)
 
+    def _import_ingame_graphics(self):
+        """Read pending in-game Graphics changes, refresh the Settings page, and surface any error (#1092)."""
+        from .. import ingame
+        problems = []
+        applied = ingame.import_pending(self.cfg, log=lambda t: self.status(t), on_error=problems.append)
+        if applied:
+            self.settings.rebuild()
+            self.write_toml()
+        error = problems[-1] if problems else ""
+        if error:
+            self.status(error, True)
+        return applied, error
+
     def _poll(self):
         if self.session is None:
             self.poll.stop()
@@ -1024,8 +1041,12 @@ class MainWindow(QMainWindow):
         self.play.set_shader_warmup(None)
         plan = self.session_plan
         self.play.clear_message()
+        _, import_error = self._import_ingame_graphics()
         if not game.exit_is_crash(plan, code, stopped):
-            self.play.show_message("The game closed.")
+            if import_error:
+                self.play.show_message(import_error, True, keep=True)
+            else:
+                self.play.show_message("The game closed.")
         else:
             self.play.show_message(game.crash_reason(plan, code), True, keep=True)
             if code != game.CPU_EXIT_CODE:
