@@ -42,7 +42,9 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 import xml.etree.ElementTree as ET
+from contextlib import ExitStack
 from pathlib import Path
 
 from . import cleanenv, mods, paths
@@ -642,29 +644,23 @@ def _publish(cfg, key, staged: Path, db_mod: Path):
             raise Fm4TrackError(f"{t} is a link, not made by Import FM4 tracks. Move it first.")
     if target.exists() and not (target / MARKER).is_file():
         raise Fm4TrackError(f"{target} already exists and was not made by Import FM4 tracks. Move it first.")
-    old, mold = target.with_name("." + key + ".previous"), mtarget.with_name(mtarget.name + ".previous")
-    for p in (old, mold):
-        if p.exists():
-            fm4cars._remove(p)
-    had, mhad = target.exists(), mtarget.exists()
-    try:
-        if had:
-            fm4cars._retry(target.rename, old)
-        if mhad:
-            fm4cars._retry(mtarget.rename, mold)
-        fm4cars._move(str(staged), str(target))
-        fm4cars._move(str(db_mod), str(mtarget))
-    except BaseException:
-        for t in (target, mtarget):
-            if t.exists():
-                fm4cars._remove(t)
-        if had and old.exists():
-            old.rename(target)
-        if mhad and mold.exists():
-            mold.rename(mtarget)
-        raise
-    fm4cars._remove(old)
-    fm4cars._remove(mold)
+    # A backup left by an interrupted import may be the only copy. Give this pair its own names.
+    suffix = ".previous-" + uuid.uuid4().hex
+    backups = []
+    with ExitStack() as rollback:
+        for dest in (target, mtarget):
+            if dest.exists():
+                backup = dest.with_name("." + dest.name.lstrip(".") + suffix)
+                fm4cars._retry(dest.rename, backup)
+                rollback.callback(fm4cars._retry, backup.rename, dest)
+                backups.append(backup)
+        for src, dest in ((staged, target), (db_mod, mtarget)):
+            # Both originals are safe now. A cross-drive move can leave a partial copy on failure.
+            rollback.callback(fm4cars._remove, dest)
+            fm4cars._move(str(src), str(dest))
+        rollback.pop_all()
+    for backup in backups:
+        fm4cars._remove(backup)
 
 
 # ---- Starting the game on a circuit ---------------------------------------------------------------

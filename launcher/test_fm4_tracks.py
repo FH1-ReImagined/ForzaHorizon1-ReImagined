@@ -296,6 +296,99 @@ class Import(Base):
         self.assertIn("no PVS", str(e.exception))
 
 
+class Publish(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.cfg = Config(root / "launcher.json")
+        self.cfg.advanced["data_root"] = str(root / "home")
+        self.track = fm4tracks.store(self.cfg) / "suzuka"
+        self.mod = mods.mods_dir(self.cfg) / fm4tracks.mod_folder("suzuka")
+        self.staged, self.db = root / "staged", root / "db"
+        for folder in (self.track, self.mod, self.staged, self.db):
+            folder.mkdir(parents=True)
+            (folder / "sentinel").write_text(folder.name)
+        (self.track / fm4tracks.MARKER).write_text("{}")
+
+    def publish(self):
+        fm4tracks._publish(self.cfg, "suzuka", self.staged, self.db)
+
+    def check_originals(self):
+        for folder in (self.track, self.mod):
+            self.assertEqual((folder / "sentinel").read_text(), folder.name)
+            self.assertEqual(list(folder.parent.iterdir()), [folder])
+
+    def check_failed_backup(self, held):
+        rename = Path.rename
+
+        def fail_backup(src, dst):
+            if src == held:
+                raise OSError("backup failed")
+            return rename(src, dst)
+
+        with mock.patch.object(Path, "rename", fail_backup), self.assertRaisesRegex(OSError, "backup failed"):
+            self.publish()
+        self.check_originals()
+        self.assertTrue(self.staged.exists() and self.db.exists())
+
+    def test_failed_track_backup_keeps_both_originals(self):
+        self.check_failed_backup(self.track)
+
+    def test_failed_mod_backup_restores_track_and_keeps_mod(self):
+        self.check_failed_backup(self.mod)
+
+    def check_failed_move(self, held):
+        move = fm4tracks.fm4cars._move
+
+        def fail_move(src, dst):
+            if Path(dst) == held:
+                Path(dst).mkdir()  # a cross-drive copy can leave a partial folder
+                (Path(dst) / "partial").touch()
+                raise OSError("copy failed")
+            move(src, dst)
+
+        with mock.patch.object(fm4tracks.fm4cars, "_move", fail_move), self.assertRaisesRegex(OSError, "copy failed"):
+            self.publish()
+        self.check_originals()
+
+    def test_partial_track_move_restores_both_originals(self):
+        self.check_failed_move(self.track)
+
+    def test_partial_mod_move_restores_both_originals(self):
+        self.check_failed_move(self.mod)
+
+    def test_failed_mod_restore_keeps_its_backup_and_still_restores_track(self):
+        rename = Path.rename
+
+        def fail_restore(src, dst):
+            if dst == self.mod:
+                raise OSError("restore failed")
+            return rename(src, dst)
+
+        with mock.patch.object(Path, "rename", fail_restore), \
+                mock.patch.object(fm4tracks.fm4cars, "_move", side_effect=OSError("move failed")):
+            with self.assertRaisesRegex(OSError, "restore failed"):
+                self.publish()
+        self.assertEqual((self.track / "sentinel").read_text(), self.track.name)
+        backup, = self.mod.parent.iterdir()
+        self.assertFalse(self.mod.exists())
+        self.assertEqual((backup / "sentinel").read_text(), self.mod.name)
+        self.publish()  # a retry must leave the earlier backup alone
+        self.assertEqual((backup / "sentinel").read_text(), self.mod.name)
+
+    def test_previous_backups_are_left_alone(self):
+        previous = (self.track.with_name(".suzuka.previous"), self.mod.with_name(self.mod.name + ".previous"))
+        for folder in previous:
+            folder.mkdir()
+            (folder / "sentinel").write_text("older")
+        self.publish()
+        for folder in previous:
+            self.assertEqual((folder / "sentinel").read_text(), "older")
+        self.assertEqual((self.track / "sentinel").read_text(), "staged")
+        self.assertEqual((self.mod / "sentinel").read_text(), "db")
+
+
 class Start(Base):
     def test_colorado_changes_nothing(self):
         before = self.plan()
