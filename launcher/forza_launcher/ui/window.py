@@ -503,6 +503,14 @@ class MainWindow(QMainWindow):
             self.subnav.setTabEnabled(i, not locked or self.subnav.tabData(i) == RADIO_PAGE_ID)
 
     def closeEvent(self, e):
+        # Cancel before another task can defer closing. The thread may already have
+        # stopped with its finished signal still waiting to resume Play.
+        if getattr(self, "_dlss_task", None) is not None:
+            self._close_after_dlss = True
+            self._dlss_task.cancel()
+            self.status("Cancelling the DLSS download…")
+            e.ignore()
+            return
         if self.about.steam is not None and self.about.steam.busy():
             self.status("Finishing the Steam shortcut before closing. Keep Steam closed…")
             QTimer.singleShot(100, self.close)
@@ -531,12 +539,6 @@ class MainWindow(QMainWindow):
             self.about.updates.closing = True
             self.about.updates.cancel_task()
             self.status("Stopping the update request before closing…")
-            e.ignore()
-            return
-        if self._dlss_task is not None and self._dlss_task.isRunning():
-            self._close_after_dlss = True
-            self._dlss_task.cancel()
-            self.status("Cancelling the DLSS download…")
             e.ignore()
             return
         if self.setup.busy():
@@ -923,11 +925,20 @@ class MainWindow(QMainWindow):
 
     def _dlss_download_finished(self):
         task, self._dlss_task = self._dlss_task, None
+        # Cancel can arrive after the worker reported success or an ordinary failure.
+        cancelled = task.cancelled()
         task.deleteLater()
         self.play.play.setEnabled(True)
         self.play.refresh()
         if self._close_after_dlss:
+            self._close_after_dlss = False
+            self._dlss_prepared = None
             self.close()
+            return
+        if cancelled:
+            self._dlss_prepared = None
+            self.status("Launch cancelled.")
+            self.play.show_message("Launch cancelled.")
             return
         ok, message = self._dlss_result
         self.status(message, not ok)
