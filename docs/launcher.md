@@ -1869,7 +1869,8 @@ draws the console's picture. The measurements and the cause of each change are i
   checks run; so does one that `--prepare` created before the window's first start (#1058). With an installer choice the welcome opens directly at the preset editor, with that
   choice applied. Otherwise it starts with an introduction. Selecting a preset fills the editor;
   Continue saves the settings. Returning players can open the editor from Play > Play preset.
-  *Reset settings* keeps those features off for a player who chose off. `test_installer.ps1` installs
+  *Reset settings* keeps those features off for a player who chose off, and always leaves the server
+  choice and added servers alone (#1091). `test_installer.ps1` installs
   twice (default, then `/ONLINE=no`) and checks the file, and that the uninstaller removes it.
 * The Ubuntu 22.04 toolchain (`sdk-linux` on pushes and tags). The overlay is built on 22.04 so it
   needs glibc 2.35 only, but 22.04's g++ is 12, without C++23's library. The SDK is compiled by the
