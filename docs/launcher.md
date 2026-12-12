@@ -1105,6 +1105,19 @@ override is honoured too. Backups preserve the game's files without changing the
 format. The entire `B13EBABEBABEBABE/4D5309C9/00000001` directory is included,
 including photos stored there; DLC, caches and game files are excluded.
 
+**Continue a Xenia Canary save** copies `content/<XUID>/4D5309C9` into the launcher's
+`xenia-<XUID>/B13EBABEBABEBABE` folder. Close Xenia before importing. The launcher
+expects both `ForzaProfile` and `PlayerDatabase` under `00000001/ForzaProfile/`.
+It checks their `cmss` headers and declared lengths, then compares both files' SHA-256
+hashes and the save folder's file names and sizes with the staged copy and the source
+again. These checks detect incomplete copies without decrypting the career.
+
+The launcher holds the save lock and publishes the staged title folder only after those
+checks pass. A failed first import can be retried. A failed refresh keeps the working
+copy or restores it on the next start if rollback was interrupted. With a selected XUID,
+ordinary Play reuses that copy even if the Xenia drive is disconnected. Automatic
+profile discovery still needs the Xenia content folder. DLC is shared separately.
+
 * **Create backup** accepts an optional name. Backups live under
   `<launcher data folder>/save-backups/<profile>/`, with a file list and SHA-256 hashes.
 * **Back up before Play** is enabled by default. Play waits for the backup to finish;

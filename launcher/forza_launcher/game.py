@@ -1,5 +1,6 @@
 """Finding the game binary and starting it the way tools/play.sh and play.bat do."""
 import glob
+import hashlib
 import os
 import re
 import shlex
@@ -203,12 +204,39 @@ def _link_dir(link: Path, target: Path):
             pass
 
 
+def _xenia_save_state(title: Path):
+    """Check both career containers without needing game keys. Include companion file sizes."""
+    from . import saves
+    folder = title / "00000001"
+    if not folder.is_dir():
+        raise saves.SaveError(f"No Forza Horizon save folder at {folder}.")
+    files = dict(saves._files(folder, lambda: False))
+    digests = []
+    for name in ("ForzaProfile/ForzaProfile", "ForzaProfile/PlayerDatabase"):
+        size = files.get(name, 0)
+        if size < 76:
+            raise saves.SaveError(f"Missing or incomplete Xenia save file: {folder / name}")
+        with (folder / name).open("rb") as stream:
+            # Both cmss streams have an eight-byte header and at least 68 used bytes.
+            # Older garages can overstate the used size within their allocated file.
+            header = stream.read(8)
+            if header[:4] != b"cmss" or not 68 <= int.from_bytes(header[4:], "big") <= size - 8:
+                raise saves.SaveError(f"Invalid or truncated Xenia save file: {folder / name}")
+            stream.seek(0)
+            digests.append(hashlib.file_digest(stream, "sha256").digest())
+    return files, digests
+
+
 def _copy_xenia(src: Path, dest: Path, previous: Path):
     """Publish a complete title folder on the same volume. Caller holds the save lock."""
+    from . import saves
+    expected = _xenia_save_state(src)
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".xenia-", ignore_cleanup_errors=True) as tmp:
         staged = Path(tmp) / "new"
         shutil.copytree(src, staged)
+        if _xenia_save_state(staged) != expected or _xenia_save_state(src) != expected:
+            raise saves.SaveError("The Xenia save changed during import. Close Xenia and try again.")
         # Keep the player's progress outside the temporary folder even if rollback fails.
         replacing = dest.is_dir()
         if replacing:
@@ -237,8 +265,6 @@ def prepare_xenia(cfg: Config, refresh=False, log=print):
     if not re.fullmatch(r"[0-9A-F]{16}", xuid):
         raise RuntimeError("The Xenia XUID must be 16 hex digits.")
     src = content / xuid / TITLE_ID
-    if not src.is_dir():
-        raise RuntimeError(f"No Forza Horizon save at {src}")
     home = cfg.data_home()
     root = home / f"xenia-{xuid}"
     profile = saves.Profile(home.resolve(), root, root.name, xuid)
