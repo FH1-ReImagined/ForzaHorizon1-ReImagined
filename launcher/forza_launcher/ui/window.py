@@ -98,6 +98,10 @@ class MainWindow(QMainWindow):
     def __init__(self, cfg: Config):
         super().__init__()
         self.cfg = cfg
+        # Hardware detection can save launcher.json before _first_run. Keep the import and
+        # welcome pending across an interrupted first start, just as --prepare does.
+        cfg.mark_new_profile()
+        online_features.ask_at_first_window(cfg)
         if not cfg.gpu.get("vendor") and not cfg.gpu.get("checked"):
             cfg.detect_gpu()   # once: preselects the GPU's choice in Settings > Graphics (#52)
             try:
@@ -597,8 +601,7 @@ class MainWindow(QMainWindow):
                     pass
         applied = online_features.take_installer_choice(self.cfg, new)
         if new:
-            online_features.state(self.cfg)["ask"] = True
-            self.cfg.d["new_profile"] = False     # --prepare's mark (#1058): this first start is done
+            self.cfg.d["new_profile"] = False     # only the welcome is still pending
         if new or applied:
             # These pages were created before the import and installer choice were applied.
             self.settings.rebuild()

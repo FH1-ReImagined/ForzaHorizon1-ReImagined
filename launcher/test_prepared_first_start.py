@@ -342,6 +342,25 @@ class PreparedFirstStartSteps(PreparedWindow):
         self.assertEqual(len(self.window("classic")), 1)
         return self.saved()
 
+    def test_interrupted_first_window_retries_import_and_welcome(self):
+        from forza_launcher.ui.window import MainWindow
+        self.on_pc("nvidia, Windows")
+        touch(self.p / "runtime" / ("forza" + builder.EXE), b"game")
+        touch(self.p / "runtime" / "forza.toml", b"my_extra_key = 7\n")
+        cfg = Config()
+        self.assertFalse(cfg.path.exists())
+        with mock.patch.object(cfg, "detect_specs", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            MainWindow(cfg)
+
+        pending = Config()
+        self.assertTrue(pending.gpu["checked"])  # the first save reached disk
+        self.assertFalse(pending.loaded)
+        self.assertTrue(online_features.welcome_pending(pending))
+        self.assert_nothing_online_before_the_answer(self.window("classic"))
+        self.assertIn("my_extra_key = 7", self.settings()["advanced"]["extras_toml"])
+        self.assertEqual(features(Config()), ALL_OFF)
+        self.assertEqual(self.window(), [], "asked once")
+
     def test_the_first_window_after_prepare_gets_a_new_profiles_settings(self):
         for name in self.PCS:
             with self.subTest(pc=name):
