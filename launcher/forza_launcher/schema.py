@@ -267,7 +267,7 @@ add("world_shadow_detail", "Shadow detail", "Display", "choice", "console",
     "30 FPS at Console: no sun shadows outside the cockpit view by day, and from dusk to dawn only the "
     "cars cast shadows (the headlights still light the road). On a 10th-generation Intel UHD with one "
     "memory module it made the built-in benchmark 72% faster on Vulkan (7.7 to 13.3 FPS) and 53% faster on "
-    "Direct3D 12 (6.2 to 9.5 FPS), with a 540p scene and anti-aliasing off. "
+    "Direct3D 12 (6.2 to 9.4 FPS), with a 540p scene and anti-aliasing off. "
     "Nothing sets it for you; not used with ReGPU (experimental).",
     "World detail",
     choices=[("very_low", "Very low (below console)"), ("console", "Console"), ("high", "High"),
