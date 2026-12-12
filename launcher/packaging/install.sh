@@ -13,9 +13,12 @@ if [ "$#" -ne 0 ]; then
     [ "$#" -eq 2 ] && [ "$1" = --prefix ] && [ -n "$2" ] || die "Usage: ./install.sh [--prefix DIR]"
     dest=$2
 fi
-case "$dest" in *'
-'*) die "Choose a folder without line breaks." ;; esac
+# Double quotes protect spaces and shell metacharacters in Exec, but these
+# characters require further escaping or have a special meaning in desktop files.
 path=$(realpath -m -- "$dest")
+case "$dest$path" in
+    *[[:cntrl:]]*|*'"'*|*'\'*|*'$'*|*'`'*|*'%'*|*'='*) die "Choose a folder suitable for a desktop shortcut." ;;
+esac
 [ "$path" = "$(realpath -ms -- "$dest")" ] || die "Choose a folder without symbolic links: $dest"
 dest=$path
 for keep in / "$here" "$apps" "$(pwd -P)" "$(realpath -m -- "$HOME")"; do
@@ -23,14 +26,7 @@ for keep in / "$here" "$apps" "$(pwd -P)" "$(realpath -m -- "$HOME")"; do
 done
 case "$dest/" in "$here/"*) die "Choose a folder outside the extracted package." ;; esac
 
-# Only replace a folder installed here by this script. Record names and types, including
-# hidden files, so adding saves or other files anywhere in the tree stops replacement.
-receipt=.forza-reimagined-install
-write_receipt() {
-    find "$1" -mindepth 1 -printf '%y %P\0' > "$work/files"
-    printf '%s\0' "$dest"
-    LC_ALL=C sort -z "$work/files"
-}
+. "$here/install_files.sh"
 
 parent=$(dirname -- "$dest")
 mkdir -p -- "$parent"
@@ -55,24 +51,21 @@ trap 'exit 1' HUP INT TERM
 check_folder() {
     [ -d "$1" ] && [ ! -L "$1" ] || die "Not a directory: $dest"
     occupied=$(find "$1" -mindepth 1 -printf x -quit)
-    [ -n "$occupied" ] || return 0
-    [ -f "$1/$receipt" ] && [ ! -L "$1/$receipt" ] && [ -f "$1/forza-launcher" ] ||
-        die "Not an installation made here by install.sh. Choose an empty folder: $dest"
-    write_receipt "$1" > "$work/check"
-    cmp -s "$work/check" "$1/$receipt" || die "The folder contents changed. Choose an empty folder: $dest"
+    if [ -n "$occupied" ]; then verify_app "$1"; fi
 }
 if [ -e "$dest" ]; then check_folder "$dest"; fi
 
 cp -a -- "$here" "$work/new"
 [ -f "$work/new/forza-launcher" ] && [ -x "$work/new/forza-launcher" ] || die "Missing launcher executable."
-rm -f -- "$work/new/install.sh" "$work/new/forza-reimagined.desktop" "$work/new/$receipt"
-write_receipt "$work/new" > "$work/new/$receipt"
+rm -f -- "$work/new/install.sh" "$work/new/forza-reimagined.desktop" "$work/new/$receipt" "$work/new/$menu_copy"
 mkdir -p -- "$apps"
 entry=$(mktemp "$apps/.forza-desktop-XXXXXXXX")
 escaped=$(printf '%s' "$dest" | sed 's/[\\&|]/\\&/g')
-sed -e "s|@EXEC@|\"$escaped/forza-launcher\"|" -e "s|@ICON@|$escaped/forza-reimagined.png|" \
+sed -e "/^Exec=/s|@EXEC@|\"$escaped/forza-launcher\"|" -e "/^Icon=/s|@ICON@|$escaped/forza-reimagined.png|" \
     "$here/forza-reimagined.desktop" > "$entry"
 chmod 644 "$entry"
+cp -- "$entry" "$work/new/$menu_copy"
+write_receipt "$work/new" > "$work/new/$receipt"
 
 switching=true
 if [ -d "$dest" ]; then
