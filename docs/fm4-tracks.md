@@ -39,6 +39,11 @@ game behave exactly as before.
 The list on the Mods page shows the imported circuits with their size, the date and your best
 lap.
 
+**Re-importing a circuit.** The launcher keeps the old circuit and its database mod until both
+replacements are in place. If replacement fails, it tries to put back any folders it moved.
+If that also fails, close the game, keep any hidden backup folders with `.previous-` in their
+names under `fm4-tracks/` and `mods/`, and retry the import before driving that circuit.
+
 ## Driving a circuit
 
 Once a circuit is imported, the **Play** page shows **Drive in**: **FH1's Colorado (default)**,
