@@ -213,4 +213,89 @@ class SaveTests(unittest.TestCase):
         self.assertEqual(Config(self.cfg.path).d['save_manager'], {'automatic': False, 'keep_automatic': 1})
 
 
+class XeniaImportTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name).resolve()
+        self.cfg = Config(base/'launcher.json')
+        self.cfg.advanced['data_root'] = str(base/'data')
+        self.xuid = '1000000000000000'
+        self.cfg.profile.update(mode='xenia', xenia_xuid=self.xuid, xenia_content=str(base/'content'))
+        self.source = base/'content'/self.xuid/TITLE_ID
+        (self.source/'00000001').mkdir(parents=True)
+        (self.source/'00000001/career').write_bytes(b'original')
+        (self.source/'header').write_bytes(b'header')
+        self.profile = saves.profile_for(self.cfg)
+        self.dest = self.profile.folder.parent
+        share = patch.object(game, 'share_dlc')
+        self.share = share.start()
+        self.addCleanup(share.stop)
+
+    def prepare(self, refresh=False):
+        return game.prepare_xenia(self.cfg, refresh, log=lambda _: None)
+
+    def partial_copy(self, src, dst):
+        dst.mkdir()
+        game.shutil.copy2(src/'header', dst/'header')
+        raise OSError('interrupted copy')
+
+    def test_interrupted_first_copy_is_retried(self):
+        with patch.object(game.shutil, 'copytree', self.partial_copy):
+            with self.assertRaisesRegex(OSError, 'interrupted copy'):
+                self.prepare()
+        self.share.assert_not_called()
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(self.prepare(), (self.profile.root, self.xuid))
+        self.assertEqual((self.dest/'header').read_bytes(), b'header')
+        self.assertEqual((self.dest/'00000001/career').read_bytes(), b'original')
+        self.assertEqual(list(self.dest.parent.iterdir()), [self.dest])
+
+    def test_refresh_keeps_progress_until_the_whole_copy_is_ready(self):
+        self.prepare()
+        career = self.dest/'00000001/career'
+        career.write_bytes(b'progress')
+        (self.dest/'extra').touch()
+        with patch.object(game.shutil, 'copytree', self.partial_copy):
+            with self.assertRaisesRegex(OSError, 'interrupted copy'):
+                self.prepare(refresh=True)
+        self.prepare()
+        self.assertEqual(career.read_bytes(), b'progress')
+        self.assertTrue((self.dest/'extra').exists())
+        self.prepare(refresh=True)
+        self.assertEqual(career.read_bytes(), b'original')
+        self.assertFalse((self.dest/'extra').exists())
+        self.assertEqual((self.source/'00000001/career').read_bytes(), b'original')
+        self.assertEqual(list(self.dest.parent.iterdir()), [self.dest])
+
+    def test_refresh_respects_the_session_lock(self):
+        self.prepare()
+        career = self.dest/'00000001/career'
+        career.write_bytes(b'progress')
+        with saves.locked(self.profile), self.assertRaisesRegex(saves.SaveError, 'Close the game'):
+            self.prepare(refresh=True)
+        self.assertEqual(career.read_bytes(), b'progress')
+
+    def test_failed_refresh_rename_rolls_back_or_recovers_on_next_start(self):
+        self.prepare()
+        career = self.dest/'00000001/career'
+        career.write_bytes(b'progress')
+        replace = os.replace
+
+        def fail_publish(src, dst):
+            if dst == self.dest and (fail_rollback or (src/'00000001/career').read_bytes() == b'original'):
+                raise OSError('publish failed')
+            replace(src, dst)
+
+        for fail_rollback in (False, True):
+            with self.subTest(fail_rollback=fail_rollback):
+                with patch.object(os, 'replace', fail_publish):
+                    with self.assertRaisesRegex(OSError, 'publish failed'):
+                        self.prepare(refresh=True)
+                if fail_rollback:
+                    self.prepare()
+                self.assertEqual(career.read_bytes(), b'progress')
+                self.assertEqual(list(self.dest.parent.iterdir()), [self.dest])
+
+
 if __name__ == '__main__': unittest.main()
