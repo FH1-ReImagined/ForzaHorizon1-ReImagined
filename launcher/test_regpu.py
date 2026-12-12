@@ -3,6 +3,8 @@ the launch plan's fallback when the build has no plugin, the shader prebuild's c
 build's fallback when only the plugin fails to compile
 (python3 -m unittest launcher/test_regpu.py from the repository root)."""
 import importlib
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import sys
 import tempfile
 import types
@@ -14,6 +16,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from forza_launcher import builder, config, paths, regpu, schema, shader_prebuild  # noqa: E402
 from forza_launcher.config import Config  # noqa: E402
+
+try:
+    from PySide6.QtWidgets import QApplication
+except ImportError:
+    QApplication = None
 
 
 def windows_schema(test):
@@ -119,6 +126,21 @@ class RegpuLaunchPlanTests(unittest.TestCase):
         self.assertTrue([n for n in plan.notes if "ReGPU" in n and "Vulkan" in n])
         self.assertEqual(self.cfg.settings["gpu_backend"], "regpu")   # the player's choice stays
 
+    def test_fsr3_overrides_regpu_in_toml_and_notes(self):
+        # #1078: FSR 3 requires Vulkan; forza.toml must not keep gpu_plugin = "regpu".
+        (self.install.dir / regpu.PLUGIN).write_bytes(b"MZ")
+        for extra in ({"present_effect": "fsr3"}, {"forza_antialiasing": "fsr3_native", "resolution": "1440p"}):
+            with self.subTest(**extra):
+                self.cfg.settings.update({"gpu_backend": "regpu", "present_effect": "bilinear",
+                                          "forza_antialiasing": "game", **extra})
+                plan = self.plan()
+                flat = config.parse_toml(plan.toml_text)
+                self.assertNotIn("gpu_plugin", flat)
+                self.assertNotIn("gpu_backend", flat)   # Vulkan, the default
+                self.assertTrue(any(a.startswith("--fh1_upscaler=fsr3_") for a in plan.argv))
+                self.assertTrue([n for n in plan.notes if "AMD FSR 3" in n and "ReGPU" in n and "Vulkan" in n])
+                self.assertEqual(self.cfg.settings["gpu_backend"], "regpu")   # the player's choice stays
+
 
 class PrebuildBackendTests(unittest.TestCase):
     def plan(self, argv=(), toml=""):
@@ -157,6 +179,31 @@ class PluginBuildFailureTests(unittest.TestCase):
             "FAILED: regpu-plugin/CMakeFiles/rexgpu-regpu.dir/src/plugin_main.cpp.obj ",
             "FAILED: forza.exe ",
         ]))
+
+
+class RegpuSettingsPageTests(unittest.TestCase):
+    @unittest.skipIf(QApplication is None, "PySide6 is not installed")
+    def test_choosing_fsr3_switches_regpu_to_vulkan_and_notifies(self):
+        windows_schema(self)
+        from forza_launcher.ui.settings_page import SettingsPage
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Config(Path(tmp) / "launcher.json")
+            cfg.settings.update(gpu_backend="regpu", present_effect="bilinear", fh1_upscaler="off")
+            window = mock.MagicMock()
+            window.preview_text.return_value = ""
+            page = SettingsPage(cfg, window)
+            self.addCleanup(page.close)
+            page.set_value("present_effect", "fsr3")
+            self.assertEqual(cfg.settings["gpu_backend"], "vulkan")
+            self.assertEqual(page.rows["gpu_backend"].control.currentData(), "vulkan")
+            self.assertFalse(page.rows["gpu_backend"].control.isEnabled())
+            window.status.assert_called_with("Switched Graphics API to Vulkan (required by AMD FSR 3).", False)
+            window.status.reset_mock()
+            page.set_value("present_effect", "bilinear")
+            page.set_value("present_effect", "fsr3")
+            window.status.assert_not_called()
+            app.processEvents()
 
 
 if __name__ == "__main__":
