@@ -645,7 +645,7 @@ class MainWindow(QMainWindow):
         self.cfg.apply_preset(self.cfg.gpu_vendor())
         self.cfg.apply_intel_vulkan_default()   # Direct3D 12 where a new launcher.json gets it (#1065)
         self.cfg.settings.update(specs.recommended(self.cfg.pc_specs(), self.cfg.settings, self.cfg.gpu_vendor()))
-        self.cfg.d["online"] = {"mode": "public", "custom_server": ""}
+        # Leave cfg.online (the Servers page's choice: Offline, Local, Custom, Public) alone (#1091).
         self.cfg.d["profile"] = {"mode": "own", "xenia_content": "", "xenia_xuid": ""}
         for k in ("extra_args", "extra_env", "extras_toml"):
             self.cfg.advanced[k] = ""

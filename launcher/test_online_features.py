@@ -400,7 +400,26 @@ class FirstRunWindowTests(Base):
         self.assertTrue(win.play.offline_notice.isHidden())
         with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
             win.reset_settings()
-        self.assertEqual(features(self.cfg), ("public", True, True, True, True, False))
+        self.assertEqual(features(self.cfg), ("offline", True, True, True, True, False))
+
+    def test_reset_settings_preserves_server_choice(self):
+        # #1091: Reset puts Settings-page options back to defaults, but leaves the Servers page's choice alone.
+        from PySide6.QtWidgets import QMessageBox
+        for online in (
+            {"mode": "offline", "custom_server": "", "added_servers": []},
+            {"mode": "local", "custom_server": "", "added_servers": []},
+            {"mode": "custom", "custom_server": "private.example:21200", "added_servers": ["private.example:21200"]},
+        ):
+            with self.subTest(mode=online["mode"]):
+                self.cfg.d["online"] = dict(online)
+                self.cfg.settings["world_shadow_detail"] = "very_low"
+                self.cfg.save()
+                self.cfg = Config(self.cfg.path)
+                win, _, _ = self.window()
+                with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+                    win.reset_settings()
+                self.assertEqual(self.cfg.online, online)
+                self.assertEqual(self.cfg.settings["world_shadow_detail"], "console")
 
     def test_customized_preset_survives_reopening_and_cancel(self):
         from forza_launcher.ui.online_features import PlayPresetDialog
