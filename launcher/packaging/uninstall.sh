@@ -25,9 +25,13 @@ trap 'exit 1' HUP INT TERM
 verify_app "$dest"
 mv -T -- "$dest" "$work/app"
 verify_app "$work/app"   # check the exact tree we are about to remove
+# Until the desktop operation succeeds, cleanup can restore the intact app.
+# Once removal starts, never put partially deleted files back at the live path.
+trap '' HUP INT TERM
 if [ -f "$desktop" ] && [ ! -L "$desktop" ] && cmp -s "$desktop" "$work/app/$menu_copy"; then
     rm -f -- "$desktop"
 fi
-rm -rf -- "$work/app"
+trap - EXIT HUP INT TERM
+rm -rf -- "$work" || die "Launcher removed from $dest. Could not finish cleaning up $work."
 echo "Launcher removed from $dest. Game data is kept."
 REMOVE

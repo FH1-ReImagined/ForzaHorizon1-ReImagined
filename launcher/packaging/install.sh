@@ -56,6 +56,9 @@ check_folder() {
 if [ -e "$dest" ]; then check_folder "$dest"; fi
 
 cp -a -- "$here" "$work/new"
+# A read-only package can be copied, but we must be able to clean up our copy.
+find "$work/new" -type d ! -writable -exec chmod u+w -- {} +
+check_removable "$work/new"
 [ -f "$work/new/forza-launcher" ] && [ -x "$work/new/forza-launcher" ] || die "Missing launcher executable."
 rm -f -- "$work/new/install.sh" "$work/new/forza-reimagined.desktop" "$work/new/$receipt" "$work/new/$menu_copy"
 mkdir -p -- "$apps"
@@ -73,8 +76,12 @@ if [ -d "$dest" ]; then
     check_folder "$work/old"   # a file may have arrived during the copy
 fi
 mv -T -- "$work/new" "$dest"
+# Commit the desktop entry and launcher together. A signal between the rename
+# and clearing switching would otherwise restore just the old launcher.
+trap '' HUP INT TERM
 mv -T -- "$entry" "$apps/forza-reimagined.desktop"
 switching=false
+trap 'exit 1' HUP INT TERM
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$apps" >/dev/null 2>&1 || true
 echo "Installed to $dest"
 echo "Start it from your application menu (Forza Horizon 1: ReImagined) or run $dest/forza-launcher"

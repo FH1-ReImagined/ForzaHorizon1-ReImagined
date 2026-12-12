@@ -1,4 +1,5 @@
 """Exercise the Linux tarball installer with a fake package and private desktop folders."""
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -46,7 +47,7 @@ class LinuxInstallTests(unittest.TestCase):
     def uninstall(self, folder, success=True):
         self.run_script(folder / "uninstall.sh", success=success)
 
-    def run_script(self, script, *args, success):
+    def run_script(self, script, *args, success, uninstall_remnants=0):
         result = subprocess.run(["/bin/sh", script, *args], cwd=self.package,
                                 env={"HOME": str(self.home), "XDG_DATA_HOME": str(self.data),
                                      "PATH": f"{self.bin}:/usr/bin:/bin"},
@@ -54,7 +55,8 @@ class LinuxInstallTests(unittest.TestCase):
         self.assertEqual(result.returncode == 0, success, result)
         self.assertFalse(list(self.root.rglob(".forza-install-*")))
         self.assertFalse(list(self.root.rglob(".forza-desktop-*")))
-        self.assertFalse(list(self.root.rglob(".forza-uninstall-*")))
+        self.assertEqual(len(list(self.root.rglob(".forza-uninstall-*"))), uninstall_remnants)
+        return result
 
     def test_default_install_and_replacement(self):
         obsolete = self.package / "_internal" / "old"
@@ -175,6 +177,89 @@ class LinuxInstallTests(unittest.TestCase):
         saved.write_text("mine")
         self.install(success=False)
         self.assertEqual(saved.read_text(), "mine")
+
+    def test_receipt_binds_each_symlink_to_its_target(self):
+        # PyInstaller bundles include links. Swapping two targets preserves
+        # the set of link names and the set of target names.
+        targets = [self.root / "one\nfile", self.root / "two file"]
+        for i, target in enumerate(targets):
+            target.write_text("mine")
+            (self.package / "_internal" / f"link {i}").symlink_to(target)
+        self.install()
+        self.install()
+        for i, target in enumerate(reversed(targets)):
+            link = self.dest / "_internal" / f"link {i}"
+            link.unlink()
+            link.symlink_to(target)
+        self.install(success=False)
+        self.uninstall(self.dest, success=False)
+        self.assertEqual((self.dest / "_internal" / "link 0").readlink(), targets[1])
+        self.assertTrue(all(target.read_text() == "mine" for target in targets))
+
+    def test_changed_directory_permissions_keep_the_whole_installation(self):
+        (self.package / "_internal" / "library").write_text("old library")
+        self.install()
+        self.launcher.write_text("new")
+        for folder in (self.dest, self.dest / "_internal"):
+            with self.subTest(folder=folder):
+                original = folder.stat().st_mode
+                folder.chmod(original ^ 0o010 if folder == self.dest else 0o555)
+                try:
+                    self.install(success=False)
+                    result = self.run_script(self.dest / "uninstall.sh", success=False)
+                    if not os.access(folder, os.W_OK):
+                        self.assertIn("Check permissions.", result.stderr)
+                    self.assertEqual((self.dest / "forza-launcher").read_text(), "old")
+                    self.assertEqual((self.dest / "_internal" / "library").read_text(), "old library")
+                    self.assertTrue((self.dest / ".forza-reimagined-install").is_file())
+                    self.assertTrue(self.desktop.is_file())
+                finally:
+                    folder.chmod(original)
+        self.uninstall(self.dest)
+
+    def test_read_only_source_directory_can_be_installed_and_removed(self):
+        folder = self.package / "_internal"
+        (folder / "library").touch()
+        folder.chmod(0o555)
+        try:
+            self.install()
+            self.uninstall(self.dest)
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o555)
+        finally:
+            folder.chmod(0o755)
+
+    def test_signal_after_desktop_rename_keeps_both_new_files(self):
+        self.install()
+        self.launcher.write_text("new")
+        template = self.package / DESKTOP
+        template.write_text(template.read_text() + "X-Release=new\n")
+        self.stub("mv", '/usr/bin/mv "$@" || exit 1\n'
+                        'case "$4" in */applications/forza-reimagined.desktop) kill -TERM "$PPID" ;; esac')
+        self.install()
+        self.assertEqual((self.dest / "forza-launcher").read_text(), "new")
+        self.assertIn("X-Release=new", self.desktop.read_text())
+
+    def test_desktop_removal_failure_restores_intact_app(self):
+        self.install()
+        self.stub("rm", 'case "$3" in */applications/forza-reimagined.desktop) exit 1 ;; esac\n'
+                        'exec /usr/bin/rm "$@"')
+        self.uninstall(self.dest, success=False)
+        self.assertTrue(self.desktop.is_file())
+        self.assertEqual((self.dest / "forza-launcher").read_text(), "old")
+        (self.bin / "rm").unlink()
+        self.uninstall(self.dest)
+
+    def test_partial_cleanup_never_restores_broken_launcher(self):
+        self.install()
+        self.stub("rm", 'if [ "$1" = -rf ] && [ -d "$3/app" ]; then\n'
+                        '  /usr/bin/rm -f -- "$3/app/forza-launcher"\n  exit 1\nfi\n'
+                        'exec /usr/bin/rm "$@"')
+        result = self.run_script(self.dest / "uninstall.sh", success=False, uninstall_remnants=1)
+        self.assertFalse(self.dest.exists())
+        self.assertFalse(self.desktop.exists())
+        work, = self.dest.parent.glob(".forza-uninstall-*")
+        self.assertIn(str(work), result.stderr)
+        self.assertTrue((work / "app" / "uninstall.sh").is_file())
 
     def test_file_added_during_staging_is_preserved(self):
         self.install()
