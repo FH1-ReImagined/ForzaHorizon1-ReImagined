@@ -741,6 +741,17 @@ package takes every `pipelines-4D5309C9.*d3d12*` file in `data/` (`forza-launche
 ROV list is shipped: RTV shows a wrong picture on the 10th-generation UHD, and ROV stays the
 Intel default.
 
+**Scene anti-aliasing (#1090).** The launcher first looks for a list captured with the selected
+setting, for example `pipelines-4D5309C9.rov.off.d3d12.xpso`. The mode after the render target
+path is `game`, `2x` or `off`. If that file is absent, it uses the combined list for the same path.
+The current bundle contains only the combined ROV list. Changing the setting or the selected
+list's contents offers prebuild again. The player's existing records stay in the store.
+
+To make a mode-specific list, start with empty stores for each capture, repeat the same routes
+with that mode, and run the merge command above with only those stores and the corresponding
+output name. Keep shared draws in every capture that uses them. The host MSAA counts printed by
+`d3d12-stats` describe individual draws. They cannot recover capture membership from a merged list.
+
 **The shipped ROV list** (`pipelines-4D5309C9.rov.d3d12.xpso`): 1234 pipelines, 421 vertex and 519
 pixel shaders, 88,860 bytes (28 KB gzip). Its recipes file (`pipelines-4D5309C9.d3d12.json`, 2 KB)
 holds the 15 shaders of 10 pipelines that the Vulkan list has no recipe for (8 from the game files,

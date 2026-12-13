@@ -297,11 +297,23 @@ def path_unknown_text(plan) -> str:
     return D3D12_PATH_ADAPTER if fixed_adapter(plan) else D3D12_PATH_UNKNOWN
 
 
-def d3d12_list_path(path) -> Path | None:
-    for base in (paths.LAUNCHER_ROOT / "forza_launcher" / "data", paths.PKG_DIR / "data"):
-        f = base / D3D12_LIST_NAME.format(path=path)
-        if f.is_file():
-            return f
+def d3d12_scene_msaa(plan) -> str:
+    """The player's Scene anti-aliasing setting for this plan ('game', '2x' or 'off')."""
+    value = (_setting(plan, "scene_msaa") or "game").lower()
+    return value if value in ("game", "2x", "off") else "game"
+
+
+def d3d12_list_path(path, scene_msaa=None) -> Path | None:
+    """Use a capture for this scene setting when shipped, else the combined list.
+    A draw's host sample count cannot identify the scene setting that recorded it (#1090)."""
+    names = [D3D12_LIST_NAME.format(path=path)]
+    if scene_msaa in ("game", "2x", "off"):
+        names.insert(0, D3D12_LIST_NAME.format(path=f"{path}.{scene_msaa}"))
+    for name in names:
+        for base in (paths.LAUNCHER_ROOT / "forza_launcher" / "data", paths.PKG_DIR / "data"):
+            f = base / name
+            if f.is_file():
+                return f
     return None
 
 
@@ -408,26 +420,6 @@ def identity(plan, list_file=None) -> dict:
             "plugin": _file_id(plugin_file(plan)), "stores": store_key(plan)}
 
 
-def d3d12_scene_msaa(plan) -> str:
-    """The player's Scene anti-aliasing setting for this plan ('game', '2x' or 'off')."""
-    value = (_setting(plan, "scene_msaa") or "game").lower()
-    return value if value in ("game", "2x", "off") else "game"
-
-
-def d3d12_msaa_samples(plan, records=None):
-    """Seed only the 1x records (0) when Scene anti-aliasing is Off: Off never draws at 4x.
-    "4x (game)" also draws some passes at 1x (the Game and Off captures share 300 pipelines,
-    docs/shader_prebuild.md), and a record does not say which, so Game and 2x seed everything (#1090)."""
-    if d3d12_scene_msaa(plan) != "off":
-        return None
-    if records is not None:
-        paths.ensure_tools_importable()
-        import pipeline_list
-        if not any(pipeline_list.record_msaa_samples(r) == 0 for r in records):
-            return None
-    return 0
-
-
 def d3d12_identity(plan, path, vendor="") -> dict:
     """What a Direct3D 12 prebuild depends on: the launcher, the game's GPU plugin, the shipped list of
     the path, the render target path (from the command line and forza.toml, as the game reads it), the
@@ -435,11 +427,12 @@ def d3d12_identity(plan, path, vendor="") -> dict:
     display adapters: the Direct3D 12 renderer logs none), the Scene anti-aliasing setting (#1090),
     and the settings that change the translated shaders (store_key: render scale)."""
     from . import gpu
-    lst = d3d12_list_path(path)
+    mode = d3d12_scene_msaa(plan)
+    lst = d3d12_list_path(path, mode)
     found = d3d12_vendor(plan, vendor)
     return {"launcher": __version__, "plugin": _file_id(plugin_file(plan)),
             "list": _sha1(lst) if lst else "", "path": path, "stores": store_key(plan),
-            "scene_msaa": d3d12_scene_msaa(plan),
+            "scene_msaa": mode, "list_file": lst.name if lst else "",
             "adapter": {"gpu_vendor": found or "", "d3d12_adapter": _setting(plan, "d3d12_adapter") or ""},
             "drivers": gpu.display_drivers(found)}
 
@@ -467,7 +460,7 @@ def d3d12_status(plan, vendor="") -> tuple:
     path = render_target_path(plan, vendor)
     if path is None:
         return "unavailable", path_unknown_text(plan)
-    lst = d3d12_list_path(path)
+    lst = d3d12_list_path(path, d3d12_scene_msaa(plan))
     own = d3d12_store_records(plan, path)
     if lst is None and not own:
         return "unavailable", D3D12_NOTHING_YET.format(path=path.upper())
@@ -481,10 +474,13 @@ def d3d12_status(plan, vendor="") -> tuple:
     now = d3d12_identity(plan, path, vendor)
     if stamp.get("path") != now["path"] or stamp.get("stores") != now["stores"] \
             or stamp.get("adapter") != now["adapter"] \
-            or stamp.get("scene_msaa") != now["scene_msaa"]:
+            or stamp.get("scene_msaa", "game") != now["scene_msaa"]:
         return "stale", "Your graphics settings changed since the last prebuild."
     if stamp.get("drivers") != now["drivers"]:
         return "stale", "Your graphics driver changed since the last prebuild."
+    # An earlier Off build stamped the combined list's hash after seeding only its 1x draws.
+    if stamp.get("scene_msaa") == "off" and now["list_file"] and "list_file" not in stamp:
+        return "stale", "The Direct3D 12 pipeline selection changed since the last prebuild."
     if stamp.get("list") != now["list"] or stamp.get("launcher") != now["launcher"] \
             or stamp.get("plugin") != now["plugin"]:
         return "stale", "The launcher or the game was updated since the last prebuild."
@@ -772,7 +768,7 @@ def write_d3d12_stamp(plan, path, vendor, result: dict, seeded: dict):
 def seed_d3d12(cfg, game, plan, path, status_cb=None, cancelled=None, log=print) -> dict:
     """Add the shipped Direct3D 12 list of the path to the player's own store (pipeline_list.d3d12_seed),
     with its shaders rebuilt from the player's files. Nothing when no list is shipped."""
-    lst = d3d12_list_path(path)
+    lst = d3d12_list_path(path, d3d12_scene_msaa(plan))
     if lst is None:
         return {}
     paths.ensure_tools_importable()
@@ -786,12 +782,10 @@ def seed_d3d12(cfg, game, plan, path, status_cb=None, cancelled=None, log=print)
         raise PrebuildError("The Direct3D 12 pipeline list is damaged (wrong render target path): reinstall "
                             "the launcher.")
     srcs = game_sources(cfg, game, plan)
-    msaa = d3d12_msaa_samples(plan, shipped["records"])
-    records = pipeline_list.filter_d3d12_msaa(shipped["records"], msaa)
     try:
-        built, lost = pipeline_list.d3d12_build_shaders(records, recipes, srcs, status_cb, cancelled)
+        built, lost = pipeline_list.d3d12_build_shaders(shipped["records"], recipes, srcs, status_cb, cancelled)
         seeded = pipeline_list.d3d12_seed(str(d3d12_store_dir(plan)), shipped, built, path=path,
-                                          replace_mismatched=True, msaa_samples=msaa)
+                                          replace_mismatched=True)
     except InterruptedError:
         raise
     except (OSError, ValueError) as e:

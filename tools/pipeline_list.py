@@ -763,13 +763,6 @@ def record_msaa_samples(rec):
     return (struct.unpack_from("<I", rec, D3D12_STATE_AT)[0] >> D3D12_MSAA_SHIFT) & D3D12_MSAA_MASK
 
 
-def filter_d3d12_msaa(records, msaa_samples):
-    """Records whose host_msaa_samples matches msaa_samples (or all records when msaa_samples is None)."""
-    if msaa_samples is None:
-        return list(records)
-    return [r for r in records if record_msaa_samples(r) == msaa_samples]
-
-
 def recipe_hashes(lists):
     """The shaders the lists' recipes rebuild from game files (any recipe but "missing")."""
     return {int(h, 16) for lst in lists for h, r in lst.get("shaders", {}).items()
@@ -787,6 +780,7 @@ def d3d12_stats(file, recipe_lists=None):
     ps = {record_shaders(r)[1] for r in s["records"]} - {0}
     out = {"path": s["path"], "version": f"{D3D12_VERSION:08X}", "records": len(s["records"]),
            "tail": s["tail"], "vs": len(vs), "ps": len(ps)}
+    out["host_msaa"] = Counter(record_msaa_samples(r) for r in s["records"])
     if recipe_lists is not None:
         hashes = recipe_hashes(recipe_lists)
         out["with_recipes"] = sum(has_shaders(r, hashes) for r in s["records"])
@@ -871,15 +865,12 @@ def d3d12_build_shaders(records, recipe_lists, sources, status=None, cancelled=N
     return built, lost
 
 
-def d3d12_seed(store_dir, shipped, built, path=None, replace_mismatched=False, title="4D5309C9",
-               msaa_samples=None):
+def d3d12_seed(store_dir, shipped, built, path=None, replace_mismatched=False, title="4D5309C9"):
     """Add a shipped list's records (parse_d3d12) to the player's own Direct3D 12 store in store_dir
     (<cache root>/shaders/shareable), which every start replays (#1074, PATH S).
 
     - path: the render target path the store is for; a list of another path is refused, so a ROV list
       never lands in the RTV store (and the store file is named by the list's own header).
-    - msaa_samples: when set (0 = 1x, 1 = 2x, 2 = 4x), seed only records whose host_msaa_samples
-      matches (#1090).
     - Only records whose shaders are there (`built`, rebuilt from the player's files, or already in the
       player's <title>.xsh) are added; their missing shaders are added to the .xsh first, so a record
       never points to a shader that is not stored yet.
@@ -899,8 +890,7 @@ def d3d12_seed(store_dir, shipped, built, path=None, replace_mismatched=False, t
     os.makedirs(store_dir, exist_ok=True)
     xpso = os.path.join(store_dir, d3d12_store_name(path, title))
     xsh = os.path.join(store_dir, f"{title}.xsh")
-    source_records = filter_d3d12_msaa(shipped["records"], msaa_samples)
-    stats = {"path": path, "listed": len(source_records), "added": 0, "kept": 0,
+    stats = {"path": path, "listed": len(shipped["records"]), "added": 0, "kept": 0,
              "without_shaders": 0, "shaders_added": 0, "dropped_bytes": 0, "moved_aside": []}
 
     def load(file, parse):
@@ -925,7 +915,7 @@ def d3d12_seed(store_dir, shipped, built, path=None, replace_mismatched=False, t
     old_records = store["records"] if store else []
     available = set(built) | set(old_shaders)
     present, add = set(old_records), []
-    for r in source_records:
+    for r in shipped["records"]:
         if r in present:
             continue
         if not has_shaders(r, available):
@@ -958,6 +948,9 @@ def cmd_d3d12_stats(a):
             raise SystemExit(str(e)) from None
         line = (f"{path}: {s['path']} v{s['version']} {s['records']} records, {s['vs']} vertex and "
                 f"{s['ps']} pixel shaders")
+        if s["host_msaa"]:
+            labels = ("1x", "2x", "4x", "unknown")
+            line += ", host MSAA " + ", ".join(f"{labels[k]}: {v}" for k, v in sorted(s["host_msaa"].items()))
         if s["tail"]:
             line += f", {s['tail']} bytes after the last valid record (the game cuts them off)"
         if "with_recipes" in s:

@@ -113,6 +113,16 @@ class StatsMergeTests(unittest.TestCase):
         self.assertEqual((s["path"], s["records"], s["vs"], s["ps"], s["tail"]), ("rov", 3, 2, 2, 5))
         self.assertEqual((s["with_recipes"], s["shaders_without_recipes"]), (1, 2))   # 3 missing, 4 absent
 
+    def test_stats_reports_host_samples_without_filtering_draws(self):
+        records = []
+        for value in (0, 1, 2, 2):
+            description = bytearray(desc(1, 2, salt=len(records)))
+            struct.pack_into("<I", description, 40, value << 11)
+            records.append(P.d3d12_record(description))
+        stats = P.d3d12_stats(self.write("samples.xpso", store("rov", *records)))
+        self.assertEqual(stats["host_msaa"], {0: 1, 1: 1, 2: 2})
+        self.assertEqual(stats["records"], 4)
+
     def test_union_without_duplicates(self):
         a, b, c = rec(1, 2), rec(1, 3), rec(5)
         data, s = P.d3d12_merge([P.parse_d3d12(store("rov", a, b)), P.parse_d3d12(store("rov", b, c, a))])
@@ -322,20 +332,6 @@ class SeedTests(unittest.TestCase):
         self.assertEqual(lst["shaders"][f"{xxh3_64(ps):016X}"]["from"], "file")
         self.assertEqual(lst["shaders"][f"{self.h[9]:016X}"]["from"], "missing")
         self.assertNotIn(self.u[9].hex(), out.read_text())   # no microcode in a list
-
-    def test_seed_filters_by_msaa_samples(self):
-        # #1090: host_msaa_samples sits at bit 11..12 of state word 0 (record offset 48).
-        r1x = P.d3d12_record(struct.pack("<QQQQ", self.h[1], 0, self.h[2], 0) + struct.pack("<8I", 0, 0, 0, 0, 0, 0, 0, 0))
-        r4x = P.d3d12_record(struct.pack("<QQQQ", self.h[3], 0, self.h[4], 0) + struct.pack("<8I", 0, 0, 2 << 11, 0, 0, 0, 0, 0))
-        self.assertEqual(P.record_msaa_samples(r1x), 0)
-        self.assertEqual(P.record_msaa_samples(r4x), 2)
-        shipped = P.parse_d3d12(store("rov", r1x, r4x))
-        s = P.d3d12_seed(str(self.dir), shipped, self.built, path="rov", msaa_samples=0)
-        self.assertEqual((s["listed"], s["added"]), (1, 1))
-        self.assertEqual(P.read_d3d12(str(self.xpso()), path="rov")["records"], [r1x])
-        s2 = P.d3d12_seed(str(self.dir), shipped, self.built, path="rov", msaa_samples=2)
-        self.assertEqual((s2["listed"], s2["added"], s2["kept"]), (1, 1, 1))
-        self.assertEqual(P.read_d3d12(str(self.xpso()), path="rov")["records"], [r1x, r4x])
 
 
 class ShippedList(unittest.TestCase):
