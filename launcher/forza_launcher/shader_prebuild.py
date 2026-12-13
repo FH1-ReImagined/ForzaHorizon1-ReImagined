@@ -408,17 +408,38 @@ def identity(plan, list_file=None) -> dict:
             "plugin": _file_id(plugin_file(plan)), "stores": store_key(plan)}
 
 
+def d3d12_scene_msaa(plan) -> str:
+    """The player's Scene anti-aliasing setting for this plan ('game', '2x' or 'off')."""
+    value = (_setting(plan, "scene_msaa") or "game").lower()
+    return value if value in ("game", "2x", "off") else "game"
+
+
+def d3d12_msaa_samples(plan, records=None):
+    """Seed only the 1x records (0) when Scene anti-aliasing is Off: Off never draws at 4x.
+    "4x (game)" also draws some passes at 1x (the Game and Off captures share 300 pipelines,
+    docs/shader_prebuild.md), and a record does not say which, so Game and 2x seed everything (#1090)."""
+    if d3d12_scene_msaa(plan) != "off":
+        return None
+    if records is not None:
+        paths.ensure_tools_importable()
+        import pipeline_list
+        if not any(pipeline_list.record_msaa_samples(r) == 0 for r in records):
+            return None
+    return 0
+
+
 def d3d12_identity(plan, path, vendor="") -> dict:
     """What a Direct3D 12 prebuild depends on: the launcher, the game's GPU plugin, the shipped list of
     the path, the render target path (from the command line and forza.toml, as the game reads it), the
     settings that pick the adapter, the adapter's driver (the registry's DriverVersion of the vendor's
-    display adapters: the Direct3D 12 renderer logs none) and the settings that change the translated
-    shaders (store_key: render scale)."""
+    display adapters: the Direct3D 12 renderer logs none), the Scene anti-aliasing setting (#1090),
+    and the settings that change the translated shaders (store_key: render scale)."""
     from . import gpu
     lst = d3d12_list_path(path)
     found = d3d12_vendor(plan, vendor)
     return {"launcher": __version__, "plugin": _file_id(plugin_file(plan)),
             "list": _sha1(lst) if lst else "", "path": path, "stores": store_key(plan),
+            "scene_msaa": d3d12_scene_msaa(plan),
             "adapter": {"gpu_vendor": found or "", "d3d12_adapter": _setting(plan, "d3d12_adapter") or ""},
             "drivers": gpu.display_drivers(found)}
 
@@ -459,7 +480,8 @@ def d3d12_status(plan, vendor="") -> tuple:
                         "graphics driver's cache, so a start after a driver update does not wait for them.")
     now = d3d12_identity(plan, path, vendor)
     if stamp.get("path") != now["path"] or stamp.get("stores") != now["stores"] \
-            or stamp.get("adapter") != now["adapter"]:
+            or stamp.get("adapter") != now["adapter"] \
+            or stamp.get("scene_msaa") != now["scene_msaa"]:
         return "stale", "Your graphics settings changed since the last prebuild."
     if stamp.get("drivers") != now["drivers"]:
         return "stale", "Your graphics driver changed since the last prebuild."
@@ -764,10 +786,12 @@ def seed_d3d12(cfg, game, plan, path, status_cb=None, cancelled=None, log=print)
         raise PrebuildError("The Direct3D 12 pipeline list is damaged (wrong render target path): reinstall "
                             "the launcher.")
     srcs = game_sources(cfg, game, plan)
+    msaa = d3d12_msaa_samples(plan, shipped["records"])
+    records = pipeline_list.filter_d3d12_msaa(shipped["records"], msaa)
     try:
-        built, lost = pipeline_list.d3d12_build_shaders(shipped["records"], recipes, srcs, status_cb, cancelled)
+        built, lost = pipeline_list.d3d12_build_shaders(records, recipes, srcs, status_cb, cancelled)
         seeded = pipeline_list.d3d12_seed(str(d3d12_store_dir(plan)), shipped, built, path=path,
-                                          replace_mismatched=True)
+                                          replace_mismatched=True, msaa_samples=msaa)
     except InterruptedError:
         raise
     except (OSError, ValueError) as e:

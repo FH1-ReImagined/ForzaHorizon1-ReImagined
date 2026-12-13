@@ -323,6 +323,20 @@ class SeedTests(unittest.TestCase):
         self.assertEqual(lst["shaders"][f"{self.h[9]:016X}"]["from"], "missing")
         self.assertNotIn(self.u[9].hex(), out.read_text())   # no microcode in a list
 
+    def test_seed_filters_by_msaa_samples(self):
+        # #1090: host_msaa_samples sits at bit 11..12 of state word 0 (record offset 48).
+        r1x = P.d3d12_record(struct.pack("<QQQQ", self.h[1], 0, self.h[2], 0) + struct.pack("<8I", 0, 0, 0, 0, 0, 0, 0, 0))
+        r4x = P.d3d12_record(struct.pack("<QQQQ", self.h[3], 0, self.h[4], 0) + struct.pack("<8I", 0, 0, 2 << 11, 0, 0, 0, 0, 0))
+        self.assertEqual(P.record_msaa_samples(r1x), 0)
+        self.assertEqual(P.record_msaa_samples(r4x), 2)
+        shipped = P.parse_d3d12(store("rov", r1x, r4x))
+        s = P.d3d12_seed(str(self.dir), shipped, self.built, path="rov", msaa_samples=0)
+        self.assertEqual((s["listed"], s["added"]), (1, 1))
+        self.assertEqual(P.read_d3d12(str(self.xpso()), path="rov")["records"], [r1x])
+        s2 = P.d3d12_seed(str(self.dir), shipped, self.built, path="rov", msaa_samples=2)
+        self.assertEqual((s2["listed"], s2["added"], s2["kept"]), (1, 1, 1))
+        self.assertEqual(P.read_d3d12(str(self.xpso()), path="rov")["records"], [r1x, r4x])
+
 
 class ShippedList(unittest.TestCase):
     """The shipped Direct3D 12 list (launcher/forza_launcher/data): a ROV store of the SDK's version whose every
@@ -332,18 +346,19 @@ class ShippedList(unittest.TestCase):
 
     def test_rov_list_and_its_recipes(self):
         f = self.DATA / "pipelines-4D5309C9.rov.d3d12.xpso"
-        if not f.is_file():
-            self.skipTest("no shipped Direct3D 12 list")
+        self.assertTrue(f.is_file(), f"missing shipped Direct3D 12 list: {f}")
         lst = P.read_d3d12(str(f), path="rov")
         self.assertEqual(lst["path"], "rov")
         self.assertGreater(len(lst["records"]), 0)
         self.assertEqual(len({bytes(r) for r in lst["records"]}), len(lst["records"]))   # each record once
         self.assertEqual(f.stat().st_size, 12 + 72 * len(lst["records"]))                 # nothing after them
+        samples = {P.record_msaa_samples(r) for r in lst["records"]}
+        self.assertEqual(samples, {0, 2})
         lists = [P.load_list(str(self.DATA / "pipelines-4D5309C9.json"))]
         recipes = self.DATA / "pipelines-4D5309C9.d3d12.json"
-        if recipes.is_file():
-            lists.append(P.load_list(str(recipes)))
-            self.assertEqual(P.check_list(lists[-1]), [])
+        self.assertTrue(recipes.is_file(), f"missing shipped Direct3D 12 recipes: {recipes}")
+        lists.append(P.load_list(str(recipes)))
+        self.assertEqual(P.check_list(lists[-1]), [])
         have = P.recipe_hashes(lists)
         without = [r for r in lst["records"] if any(h and h not in have for h in P.record_shaders(r))]
         self.assertEqual(without, [])
