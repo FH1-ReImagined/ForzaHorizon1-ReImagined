@@ -834,7 +834,8 @@ class MainWindow(QMainWindow):
             return
         self._dlss_prepared = None
         try:
-            plan = game.build_plan(self.cfg, install, write=True, log=lambda t: self.status(t),
+            plan = game.build_plan(self.cfg, install, write=True, import_graphics=False,
+                                   log=lambda t: self.status(t),
                                    vr=getattr(self, "_vr_start", False))
         except (RuntimeError, OSError) as e:
             self._start_failed(e)

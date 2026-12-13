@@ -424,11 +424,11 @@ def gpu_vendor_arg(cfg: Config, extra_args=()) -> str:
 
 
 def build_plan(cfg: Config, game: GameInstall, write=True, refresh_xenia=False, log=print,
-               battery_saver=True, vr=False) -> LaunchPlan:
+               battery_saver=True, vr=False, import_graphics=True) -> LaunchPlan:
     """battery_saver=False plans with the player's settings even when battery saver would apply
     (the shader prebuild, which builds for them). vr=True is "Play in VR": the VR values as arguments."""
     from . import ingame
-    if write:
+    if write and import_graphics:
         ingame.import_pending(cfg, log)
     saver = power.decide(cfg.effective_settings()) if battery_saver else power.Saver()
     if write and battery_saver:

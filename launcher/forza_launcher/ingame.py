@@ -1,4 +1,5 @@
 """Import graphics choices saved by the game's native pause menu."""
+import hashlib
 import json
 
 from . import display, power, schema
@@ -142,63 +143,79 @@ def translate(document, current, pc=None):
     return changes
 
 
+def _read_pending(path):
+    # A later Save can have the same values. Distinguish it by its write time as well.
+    stamp = path.stat().st_mtime_ns
+    with path.open("rb") as stream:
+        raw = stream.read(16385)
+    if len(raw) > 16384:
+        raise ValueError("graphics settings file is too large")
+    return raw, f"{stamp}:{hashlib.sha256(raw).hexdigest()}"
+
+
 def import_pending(cfg, log=print, on_error=None):
+    from .config import _atomic_write
+
+    def warn(message):
+        log(message)
+        if on_error:
+            on_error(message)
+
     pending = cfg.data_home() / FILENAME
     try:
-        if pending.stat().st_size > 16384:
-            raise ValueError("graphics settings file is too large")
-        document = json.loads(pending.read_text(encoding="utf-8"))
+        raw, stamp = _read_pending(pending)
+        document = json.loads(raw.decode("utf-8"))
         changes, rejected = translate_partial(
             document, cfg.settings,
             cfg.pc_specs() if cfg.d["specs"].get("values") else None)
     except FileNotFoundError:
         return False
     except (OSError, ValueError, TypeError) as error:
-        msg = f"Could not load in-game graphics settings: {error}"
-        log(msg)
-        if on_error:
-            on_error(msg)
+        warn(f"Could not load in-game graphics settings: {error}")
         return False
-    if not changes:
-        if rejected:
-            msg = f"Could not load in-game graphics settings: {_format_rejected(rejected)}"
-            log(msg)
-            if on_error:
-                on_error(msg)
-            return False
+
+    values = document["settings"]
+    if (values.keys() <= {"upscaler", "anti_aliasing"} and
+            values.get("upscaler") in ("fsr1_quality", "fsr1_balanced", "fsr1_performance") and
+            values.get("anti_aliasing", "integrated") == "integrated"):
+        # ReGPU reads these itself. Do not report the same skipped rows on every Play.
+        log("FSR 1 settings kept for ReGPU.")
+        return False
+    if not changes and rejected:
+        warn(f"Could not load in-game graphics settings: {_format_rejected(rejected)}")
+        return False
+
+    previous_stamp = cfg.d["last_graphics_import"]
+    applied = bool(changes) and stamp != previous_stamp
+    if applied:
+        previous = dict(cfg.settings)
+        cfg.settings.update(power.without_forced(changes, cfg.d["power"].get("applied") or {}))
+        cfg.d["last_graphics_import"] = stamp
         try:
-            pending.unlink()
+            cfg.save()
         except OSError as error:
-            log(f"Graphics settings unchanged, but the pending file could not be removed: {error}")
-        return False
-    changes = power.without_forced(changes, cfg.d["power"].get("applied") or {})
-    previous = dict(cfg.settings)
-    cfg.settings.update(changes)
+            cfg.settings.clear()
+            cfg.settings.update(previous)
+            cfg.d["last_graphics_import"] = previous_stamp
+            warn(f"Could not save in-game graphics settings: {error}")
+            return False
+
+    # Retry only the cleanup for an already imported save. Never truncate the game file.
+    kept = {key: values[key] for key, _ in rejected}
     try:
-        cfg.save()
-    except OSError as error:
-        cfg.settings.clear()
-        cfg.settings.update(previous)
-        msg = f"Could not save in-game graphics settings: {error}"
-        log(msg)
-        if on_error:
-            on_error(msg)
-        return False
-    raw_values = document["settings"]
-    kept = {key: raw_values[key] for key, _ in rejected if key in raw_values}
-    try:
+        if _read_pending(pending)[1] != stamp:
+            return applied  # another Save arrived during the import
         if kept:
-            # Keep skipped settings (e.g. ReGPU's FSR 1 upscaler) in the file so the game still reads them.
-            pending.write_text(json.dumps({"version": 1, "settings": kept}), encoding="utf-8")
+            _atomic_write(pending, json.dumps({"version": 1, "settings": kept}))
         else:
             pending.unlink()
-    except OSError as error:
-        log(f"Graphics settings saved, but the pending file could not be updated: {error}")
+    except FileNotFoundError:
+        return applied
+    except (OSError, ValueError) as error:
+        warn(f"Could not update the pending in-game graphics settings: {error}")
+        return applied
     if rejected:
-        msg = f"Applied in-game graphics settings, but skipped: {_format_rejected(rejected)}"
-        log(msg)
-        if on_error:
-            on_error(msg)
-    else:
+        warn(f"Applied in-game graphics settings, but skipped: {_format_rejected(rejected)}")
+    elif applied:
         log("Applied the graphics settings saved in the game's pause menu.")
-    return True
+    return applied

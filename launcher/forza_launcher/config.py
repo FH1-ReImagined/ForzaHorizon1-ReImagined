@@ -57,6 +57,8 @@ def _default():
         "specs": {"checked": False, "fingerprint": "", "dismissed": "", "world_detail": "", "values": None},
         # Battery saver (#140): the settings it forced at the last start (power.py); None: none.
         "power": {"applied": None},
+        # Saved with the imported settings so a locked file cannot replay them on restart.
+        "last_graphics_import": "",
         # Play in VR (vr.py): the first-time checklist was answered with "Don't show again".
         "vr": {"checklist_hidden": False},
         # The "Online features" choice (online_features.py, PRIVACY.md): on (None until made), the

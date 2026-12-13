@@ -273,6 +273,69 @@ class InGameGraphicsTests(unittest.TestCase):
         self.assertEqual(json.loads(self.pending.read_text(encoding="utf-8")),
                          {"version": 1, "settings": {"upscaler": "fsr1_quality", "anti_aliasing": "smaa"}})
 
+    def test_locked_pending_file_does_not_replay_after_restart(self):
+        errors = []
+        self.request(frame_rate="120")
+        stamp = self.pending.stat().st_mtime_ns
+        with patch.object(Path, "unlink", side_effect=PermissionError("locked")):
+            self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, errors.append))
+        self.assertIn("locked", errors[-1])
+        self.cfg.settings["frame_rate"] = 90
+        self.cfg.save()
+        loaded = Config(self.cfg.path)
+        self.assertEqual(loaded.settings["frame_rate"], 90)
+        self.assertFalse(self.pending.exists())
+        # A genuinely new save with identical contents must still apply.
+        self.request(frame_rate="120")
+        os.utime(self.pending, ns=(stamp, stamp + 2_000_000_000))
+        self.assertTrue(ingame.import_pending(loaded, lambda _: None))
+        self.assertEqual(loaded.settings["frame_rate"], 120)
+
+    def test_failed_partial_rewrite_retries_only_cleanup(self):
+        errors = []
+        self.request(frame_rate="120", upscaler="fsr1_quality", anti_aliasing="integrated")
+        original = self.pending.read_bytes()
+        replace = os.replace
+
+        def locked(src, dst):
+            if Path(dst) == self.pending:
+                raise PermissionError("locked")
+            replace(src, dst)
+
+        with patch("os.replace", side_effect=locked):
+            self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, errors.append))
+        self.assertIn("locked", errors[-1])
+        self.assertEqual(self.pending.read_bytes(), original)
+        self.cfg.settings["frame_rate"] = 90
+        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None))
+        self.assertEqual(self.cfg.settings["frame_rate"], 90)
+        self.assertEqual(json.loads(self.pending.read_text())["settings"],
+                         {"upscaler": "fsr1_quality", "anti_aliasing": "integrated"})
+        errors.clear()
+        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, errors.append))
+        self.assertFalse(errors)
+        self.assertTrue(self.pending.exists())
+
+    def test_new_save_during_import_survives_cleanup(self):
+        self.request(frame_rate="120")
+        save = self.cfg.save
+
+        def save_again():
+            save()
+            self.request(frame_rate="90")
+
+        with patch.object(self.cfg, "save", side_effect=save_again):
+            self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        self.assertEqual(self.cfg.settings["frame_rate"], 90)
+
+    def test_play_can_skip_second_import_but_prebuild_still_imports(self):
+        with patch.object(ingame, "import_pending") as read, patch.object(game, "_build_plan"):
+            game.build_plan(self.cfg, None, write=True, battery_saver=False, import_graphics=False)
+            read.assert_not_called()
+            game.build_plan(self.cfg, None, write=True, battery_saver=False)
+            read.assert_called_once_with(self.cfg, print)
+
     def test_failed_config_save_keeps_the_request_for_retry(self):
         previous = dict(self.cfg.settings)
         self.request(frame_rate="120")
