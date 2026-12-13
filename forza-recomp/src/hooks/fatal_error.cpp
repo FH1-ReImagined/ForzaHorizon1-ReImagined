@@ -86,7 +86,7 @@ extern "C" REX_FUNC(sub_82CC9750) {
   REXLOG_ERROR("FORZA: game stopped with a fatal error (sub_82CC9750): "
                "r3={:08X} r4={:08X} r5={:08X} r6={:08X} lr={:08X}{}",
                r3, r4, r5, r6, lr, chain.empty() ? "" : (" chain:" + chain));
-  if (auto logger = rex::GetLogger()) logger->flush();
+  rex::FlushLogging();
 
   const std::string msg = forza::fatal_error::StopMessage(r3, r4, r5, r6, lr);
   std::fputs(msg.c_str(), stderr);
