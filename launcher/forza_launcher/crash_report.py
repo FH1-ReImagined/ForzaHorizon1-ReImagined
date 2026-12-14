@@ -17,7 +17,7 @@ SETTING_KEYS = (
     "present_effect", "swap_post_effect", "native_2x_msaa", "scene_msaa", "scene_resolution",
     "fh1_native_scene_width", "fh1_native_scene_height", "anisotropic_override",
     "world_shadow_detail", "world_texture_detail", "world_car_detail", "livery_bake_scale",
-    "world_shadow_filter",
+    "world_shadow_filter", "world_reflection_detail",
     "world_ambient_occlusion",
     "motion_blur",
     "texture_dump", "texture_replace",

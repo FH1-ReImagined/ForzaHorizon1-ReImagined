@@ -865,7 +865,8 @@ class SetupPage(QWidget):
         if g is not None:
             try:
                 state, text = shader_prebuild.status(game.build_plan(self.cfg, g, write=False),
-                                                           shader_prebuild.build_problem(self.cfg))
+                                                     shader_prebuild.build_problem(self.cfg),
+                                                     vendor=self.cfg.gpu_vendor())
             except Exception as e:  # a settings combination the plan refuses: say so, do not break the page
                 state, text = "unavailable", str(e)
         badge = {"none": ("Optional", None), "stale": ("Recommended", None), "done": ("Done", True),

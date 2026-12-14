@@ -596,24 +596,39 @@ def portable_problem(root) -> str:
     return f"it cannot be written ({err})"
 
 
+def _managed() -> bool:
+    from . import updater
+    try:
+        return updater.managed()
+    except Exception:          # words only: an unreadable state file never stops the text
+        return False
+
+
 def own_folder_fix(plain=False) -> str:
     """With a data folder of its own (paths.portable_root), how the player uses another one: the folder
     picker is not offered then. `plain` (#1040): the folder's path has characters the build tools cannot read, so
     only a folder without them helps (never the usual folders, which have the same characters under such an
     account)."""
     source = paths.portable_source()
+    # A copy RecompLauncher manages, started from a shortcut (portable.txt chose the folder, #1058): moved in
+    # RecompLauncher too, never out of its hands by deleting portable.txt
+    managed = source not in (paths.SOURCE_ARG, paths.SOURCE_ENV) and _managed()
     if plain:
         if source == paths.SOURCE_ARG:
             return f"start the launcher with --data and a folder whose path has none of them, such as {plain_folder()}"
         if source == paths.SOURCE_ENV:
             return ("move the game in the program that starts this launcher (RecompLauncher) to a folder whose path "
                     "has none of them")
+        if managed:
+            return "move the game in RecompLauncher to a folder whose path has none of them"
         return (f"move this launcher's whole folder, with its {paths.PORTABLE_DIR} folder, to a folder whose path has "
                 f"none of them, such as {plain_folder()}, and rename it if its own name has one of them")
     if source == paths.SOURCE_ARG:
         return "start the launcher with another folder after --data"
     if source == paths.SOURCE_ENV:
         return "move the game to another folder in the program that starts this launcher (RecompLauncher)"
+    if managed:
+        return "move the game to another folder in RecompLauncher"
     return (f"move this launcher's whole folder, with its {paths.PORTABLE_DIR} folder, to another place, or delete "
             f"{paths.PORTABLE_FILE} and rename {paths.PORTABLE_DIR} to use the usual folders")
 

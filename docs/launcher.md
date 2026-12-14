@@ -231,7 +231,7 @@ machine from their own copy:
    game files again."; `--prepare` waits up to 10 seconds, then ends with exit code 7 (see `--prepare`). The holder
    writes who it is in `build.lock.holder` beside the lock and removes it when it lets go; when that is not known
    (a holder that ended), the text is "Another build of the game is running in <folder>. ..." as before.
-4. **Prebuild shaders** (optional, Vulkan, #226): rebuilds the shaders of the shipped pipeline list
+4. **Prebuild shaders** (optional, Vulkan, #226; Direct3D 12 with a game build newer than 0.4.4, #1074): on Vulkan it rebuilds the shaders of the shipped pipeline list
    (`forza_launcher/data/pipelines-4D5309C9.json`: hashes and decoded render state, no game data) from
    the player's `media/shaders`, track `bin.zip`s, the update's `media.zip` and the executable image,
    writes them with the list to `<cache root>/shaders/prebuild/`, and starts the game with
@@ -240,7 +240,7 @@ machine from their own copy:
    "Recommended" again after a graphics driver change (the driver cache files of the last prebuild are
    gone), a launcher, list or GPU plugin update, or a graphics setting that selects other pipeline
    stores (split scene/HUD rendering, output size, render scale, render target path, API). Every later
-   start also warms the listed pipelines. The step refuses to start the game while the Build step says "Rebuild needed" or "Not built" (a game built by an older launcher does not know `--shader_prebuild_only`): it shows "Rebuild first" and asks for Setup > Build. Before it builds, the step also fetches the server's list (below) and merges it with the shipped one; offline or on any failure it uses the shipped list alone. [Shader prebuild](shader_prebuild.md).
+   start also warms the listed pipelines. The step refuses to start the game while the Build step says "Rebuild needed" or "Not built" (a game built by an older launcher does not know `--shader_prebuild_only`): it shows "Rebuild first" and asks for Setup > Build. Before it builds, the step also fetches the server's list (below) and merges it with the shipped one; offline or on any failure it uses the shipped list alone. On Direct3D 12 (not ReGPU, whose card says it does not work there) the step adds the shipped Direct3D 12 list of the render target path the game takes (ROV on Intel) to the game's own pipeline store, with its shaders rebuilt from the player's files, and runs the game with `--shader_prebuild_only --store_shaders=true`, which creates every stored pipeline so the driver caches them, and exits; without a shipped list it does this for the pipelines the game already stored, and with none stored the card says there is nothing to prebuild yet. It is offered only when the game's GPU plugin was built with the Direct3D 12 prebuild exit (ReIGlue #99; an older one would start the game and never end): otherwise the card says this game build cannot prebuild shaders on Direct3D 12 and the game compiles its shaders while it runs. No release up to 0.4.4 has it; a game built with this version's SDK pin does. It never sends the player to Vulkan, which crashes on 6th to 10th generation Intel graphics with Intel's legacy drivers before 31.0.101.2141 (#1065). The run has time limits, and the card says "Recommended" again after a change of render target path, graphics adapter or its driver, a launcher, list or game update, or when Windows cleared the driver's shader cache. [Shader prebuild](shader_prebuild.md), "Direct3D 12".
    **Share shader list (#276, Online > Online, on by default):** after a game session the launcher uploads the pipeline descriptions of your own pipeline cache that it has not sent before to the server you play on: shader hashes and render settings, plus how to rebuild each shader from game files (no shader code, no game data, nothing personal). The server publishes entries that at least 3 different players reported. Only the public server and your own server are used, never offline or "This PC"; the upload runs in the background with short timeouts, failures only go to the launcher log, and the launcher keeps a record of what was sent (`shader_share.json` in the data folder). The setting is launcher-only and is not written to `forza.toml`.
    **Co-op campaign results (#309):** after a game session the launcher asks the server you play on (the public one or your own, never offline or "This PC") for your results of the Co-op Festival events you raced, as the world's host or as a guest (a guest's place counts when the host's game saw the same place), and applies each to the save of the session it was earned in (the launcher keeps which save each session used; another save's results wait for that save's next session, and a game started outside the launcher gets none), when that save has the event unlocked and the result beats its place for the event: the event's and race's result, the wristband XP of the improvement, the event's prize at that place less the online winnings that race already paid (you get the larger of the two once; no prize when that amount is not known, for example after races in another save), and the event's own unlock rewards, with a backup ("Before co-op results") and the save editor's checks. The wristband level and the unlocks by XP are left to the game (Race Central and your next race). The Play page lists what was added and each result that waits for an event your career has not unlocked yet (a guest behind the host's wristband): it is added at the first session after you unlock the event. Results it settled are confirmed to the server; results of a game it did not start can never go to a save and are dropped with a note; the others, and failures, wait on the server (30 days, at most 20 a player; results earned as a guest go first, then the oldest) for a later session, and failures only go to the launcher log (`coop_grant.py`, `docs/coop_campaign.md`).
    **Daily and weekly challenges (forza-live #1, Online > Online, on by default):** the Play page's Challenges card shows the main Forza Live server's three objectives of the day (00:00 to 00:00 UTC) and three of the week (from Monday 00:00 UTC), the same for every player, with your progress and the time left. The server counts progress from the results your game sends it while you play signed in: races won, on the podium or finished (in a class, or against other players), speed traps and zones at a speed (different ones count), 1000 Club medals and Big Shots (server `forza_live/competition/objectives.py`, `docs/website-data.md` there). The main server may also send a weekly credits gift through the game's Message Center for finished challenges (server `--daily-challenges-gifts`); the card then says how many of the week's challenges you finished toward it, or that this week's gift was sent. A community server may run challenges of its own, but the card shows only the main server's. The card asks `GET /challenges/progress` of the main server, signed like the co-op results, two seconds after it shows, then at most every 5 minutes while the launcher is open, and after each game session; only with Server set to Public server and a Forza Live identity on this PC (the game makes it at its first online start). With "My own server" it directs you to the in-game Festival Playlist for that server’s objectives, with "This PC" and "Offline" it is hidden, and with the setting off (the "Online features" choice turns it off) it sends nothing and says how to turn it on (`challenges.py`, `ui/challenges_card.py`).
@@ -379,7 +379,8 @@ Windows always names it). Setup and Settings show P and say what set it, without
 folder** button, and the start-up offer to leave `Documents\forza` is not made. A Linux copy whose P
 is inside its own folder (`portable.txt`, `recompdata`) is not updated in place, which would replace
 that folder: **Download update** saves the new archive in the Downloads folder and names the folder to
-unpack it over (`recompdata` stays). The Setup page's DLC card warns that the copies kept in P go with it: keep your
+unpack it over (`recompdata` stays). On Windows such a copy (the portable zip) gets **Open Releases**
+instead of Setup, with the same folder named: download the new zip and unpack it over the folder. The Setup page's DLC card warns that the copies kept in P go with it: keep your
 own game copy and DLC files.
 
 **The first start with P** copies, once, what the player already has in the usual folders, so their
@@ -487,6 +488,18 @@ What it does, in order (`launcher/forza_launcher/prepare.py`):
     kept copy, `game_root` empty). A launcher window open on P meanwhile keeps both when it saves or closes
     (see "Two launchers on one `launcher.json`"). When `game_root` was already empty when `--prepare` read
     `launcher.json`, a game folder chosen in such a window while it ran is kept (it is the later change).
+    When `--prepare` creates `launcher.json` (P had none and the one-time copy brought none), it marks it as a
+    new profile (`"new_profile": true`, `Config.mark_new_profile`, #1058) and the "Online features" welcome as
+    still to answer (`online_features.ask_at_first_window`). The window's first start then runs as on any new
+    profile, with the same result as a first start without `--prepare`: the graphics card's preset, the
+    recommended settings for the PC, Direct3D 12 on Windows for an Intel Vulkan driver that can't run the game
+    (#672, #1065), the import of a `forza.toml` next to the game, and the question, with nothing online before
+    the answer (no challenges, update check or server list; Play waits behind the welcome). That first start
+    sets `new_profile` back to false, so all of this happens once. `--prepare` itself detects nothing and asks
+    no server. A `launcher.json` that was already there (a player's settings, carried or from an earlier
+    window, answered or not) is never marked, so a later `--prepare` (an update's rebuild) neither asks again
+    nor changes the answer or a setting; a window that made the file and got its answer while this run went on
+    keeps that answer. A `launcher.json` written by an older `--prepare` has no mark and stays as it is.
 11. Extracts the copy into `P/game.new` (through `game.new.part`), or brings an extracted folder into it (hard
     links where the disk allows, through `game.new.carrying`), then puts it in place of `P/game` by renames
     (the old one goes to `game.old`, then is removed), so `P/game` is never half deleted. `P/game` is kept as it
@@ -580,6 +593,66 @@ characters below P, xwin 122, the toolchain 116, the SDK 106 and the game 76. Th
 and xwin's download cache went to 260-267 characters in all in that run and worked: those tools use extended paths
 themselves. The launcher's own DLC copies go through `\\?\` paths; the game opens DLC files up to about 180
 characters below P without them, which this count does not cover.
+
+### RecompLauncher and portable mode (#1012)
+
+[RecompLauncher](https://github.com/elripalda/RecompLauncher) installs recomps from their GitHub releases. Each
+release of ours has a portable zip for it, `ForzaHorizon1-ReImagined-<version>-Windows-x64.zip`, next to the Setup
+`.exe`. The zip holds the same launcher and files that Setup installs, in one folder `ForzaHorizon1-ReImagined`,
+plus two files:
+
+- `recomplauncher.json`: how RecompLauncher sets up and starts this copy (below). The Linux `.tar.gz` has it too.
+- `portable.txt`: this copy keeps everything in the `recompdata` folder next to it (rule 3 of "One data folder"
+  above). Only the Windows zip has it. So a zip you unpack yourself never shares folders with an installed copy.
+
+There is no game in it: the game is still built on your PC from your own copy. Setup, the Linux `.tar.gz` and the
+Flatpak keep their names and their contents (the `.tar.gz` gains `recomplauncher.json`), and an installed launcher
+still updates itself from them.
+
+**What `recomplauncher.json` says** (`launcher/packaging/recomplauncher.json`, RecompLauncher's format 1):
+
+- Two things to pick: your copy of the game (`game`: the Games on Demand package, the disc 1 image or an extracted
+  folder, checked by title id 4D5309C9) and, optionally, Title Update 4 (`update`, role `update`).
+- The setup step: `forza-launcher --prepare --game=<your copy> --title-update=<Title Update 4>` ("Setting up
+  without the window" above). Each file is one argument, so when you no longer have your copy, or picked no Title
+  Update 4, RecompLauncher leaves that argument out and `--prepare` uses what it kept: the extracted game in
+  `recompdata/game` and the copy of Title Update 4 in `recompdata/title-update`. On Windows, the setup screen
+  asks you to tick "Microsoft C++ runtime and Windows SDK" (Microsoft's license), which adds
+  `--accept-microsoft-license`. With Visual Studio 2022 and its C++ tools installed, nothing is downloaded.
+- Done when `recompdata/prepared.json` exists; the build folder RecompLauncher may rebuild from is
+  `recompdata/game` (`keeps_copy`).
+- Play starts `forza-launcher.exe` (`forza-launcher` on Linux) with no arguments: the window opens in this
+  copy's data folder. Its first start is a new profile's: the graphics card's preset and the settings recommended
+  for the PC, then "Online features" (Classic offline or ReImagined online) before anything goes online. Not when
+  the settings came from the usual folders (step 5 of `--prepare`) or were already in `recompdata` (a rebuild):
+  those stay as they are (step 10).
+- Saves: `recompdata/B13EBABEBABEBABE/4D5309C9`, the game's save folder and nothing else. RecompLauncher backs it
+  up after each session and can sync it to your RecompLauncher account.
+
+**Your online identity is not in it.** `live_identity.txt` (your driver: XUID, gamertag and signing key) stays where
+the game writes it, `Documents\forza\4D5309C9` on Windows and `~/.local/share/forza/4D5309C9` on Linux, outside the
+copy's folder. It is never in the zip, never in `recompdata` and never in RecompLauncher's backups. The other
+copies of the launcher on the PC use the same one (the Flatpak has its own), and removing a copy does not remove it.
+
+**What RecompLauncher does with the copy:**
+
+- Install: it unpacks the zip into its library folder and sets `RECOMPLAUNCHER_DATA` to the `recompdata` folder
+  there. The first setup copies your saves, settings, Title Update 4, DLC and extracted game from the usual folders
+  once ("The first start with P" above), so a player who already plays keeps their career.
+- Update: it unpacks the new release over the folder; `recompdata` stays. The next setup builds the game again with
+  the kept game files and Title Update 4: no extraction, no copy needed.
+- Remove: it deletes the whole folder, `recompdata` included, after keeping a copy of the saves. The extracted game,
+  the kept Title Update 4, the installed DLC, the build and the settings go with it. Keep your game copy and DLC
+  files.
+
+**A zip you unpack yourself** (without RecompLauncher) works the same way: `portable.txt` puts everything in
+`recompdata` next to `forza-launcher.exe`. When a new release is out, the About page's update button reads
+**Open Releases** instead of **Download update**: it opens the release page, and the card names the folder to
+unpack the new zip over (`recompdata` stays). The launcher never runs Setup over this folder, which holds your
+data. To move the copy, move the whole folder.
+
+**An installed copy** (Setup) is not changed by any of this: no `portable.txt`, no `recompdata`, the same folders
+and updates as before. If you also play an installed copy, the two keep separate saves after the first copy.
 
 ## Settings search
 
@@ -881,7 +954,7 @@ detection and calibration math, and drives the editor with SDL virtual joysticks
 ## Verify your download
 
 Each release carries a `SHA256SUMS` file with the SHA-256 checksum of every download (the Windows
-installer, the Linux archive, the Flatpak bundle and the Windows file list). To check that your
+installer, the portable Windows zip, the Linux archive, the Flatpak bundle and the Windows file list). To check that your
 download is the file the release published:
 
 1. Download `SHA256SUMS` from the same release page as the installer.
@@ -927,7 +1000,8 @@ this copy there. Such a copy is one started by RecompLauncher with `RECOMPLAUNCH
 `--data`), and every `--prepare` run with both that gets past the folder check and the lock (runs that end at the
 folder check (exit 5), at the lock (exit 7) or with exit 64 record nothing), record `"managed": true` in the data
 folder (`config/prepare-state.json`, and `prepared.json` after a setup), so the same copy started later from a
-shortcut or a double click is managed too.
+shortcut or a double click is managed too. Started that way (`portable.txt` chooses P then), Setup's data folder
+text still says to move the game to another folder in RecompLauncher, never to delete `portable.txt` (#1058).
 It is true once recorded and never cleared. Its About > Launcher updates card says "Updates come from
 RecompLauncher: update this copy there. This launcher does not check for, download or install updates itself." and
 has no **Check for updates** button, no start-up check and nothing to download or install; **Releases** still
@@ -958,6 +1032,8 @@ Installation behavior:
 
 * **Windows:** after downloading, choose **Open installer**, close the launcher and follow
   the installer. Packaged launchers pass their current install directory, including custom locations.
+  A copy that keeps its data in its own folder (the portable zip) never runs Setup: its button is
+  **Open Releases**, and the new zip is unpacked over the folder by hand.
   The installer is saved as `%APPDATA%\ForzaReImagined\updates\<tag>\ForzaHorizon1-ReImagined-Setup-<version>.exe`.
   The updated launcher deletes it when it opens (and again when it closes, in case Setup was still
   open), together with any older Setup it downloaded there, and removes the emptied `<tag>` folder.
@@ -1595,31 +1671,40 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   the Vulkan renderer (an HD 520 on Vulkan 1.2.203 closed before the title screen, #669; a UHD on 1.2.131 ran at about
   1 fps, #640). At each start the launcher asks the Vulkan driver in a process of its own
   (`forza-launcher --vulkan-devices`, `launcher/forza_launcher/vulkan_probe.py`) and, when the GPU the game would use
-  is such an iGPU, Setup and Play say so: update the Intel driver from intel.com, or use Direct3D 12 ("Use Direct3D
-  12" switches Settings > Graphics > Graphics API). A new launcher.json on Windows starts on Direct3D 12 there; an
+  is such an iGPU, Setup and Play say so and advise Direct3D 12 ("Use Direct3D 12" switches Settings > Graphics >
+  Graphics API); on Windows they add that on 6th to 10th generation Intel graphics the legacy drivers crash on Vulkan up to
+  31.0.101.2135 (the launcher treats builds up to 2140 as crashing) and that 31.0.101.2141 ran it on a 10th generation test laptop. A new launcher.json on Windows starts on Direct3D 12 there (also one
+  that `--prepare` created before the window's first start, #1058); an
   existing one is never switched by itself. ReGPU (experimental) is a Direct3D 12 renderer too, so with it chosen there
   is no warning either; it is never the advice, as it was not tested on Intel graphics (the Intel preset marks it
   untested). On Linux, which has no Direct3D 12, the warning asks to update Mesa. No
   warning when the version is unknown, and never from the Vulkan version on AMD (Vega iGPUs report 1.3.2xx on
   current drivers, #268).
   **Legacy driver branch (#1065):** on Windows, Intel HD/UHD 5xx-6xx graphics (6th to 10th generation) only get
-  Intel's legacy driver, which reports Vulkan 1.3.215 and crashes in `igvk64.dll` about 3 seconds after Play, while
-  the first pipelines are created (#1064, #903, #481, #375); the newest legacy release still crashes, so a driver
-  update is not the way out. The launcher recognises the branch from the Vulkan `driverVersion` of the game's
+  Intel's legacy driver, which reports Vulkan 1.3.215 and, up to 31.0.101.2135 at least, crashes in `igvk64.dll` 2 to 3 seconds after the game
+  starts (#1064, #903, #481, #375). On a 10th-generation UHD with the legacy driver 31.0.101.2115 it crashed
+  in every start, in the first menu frames after all pipelines were created, and no switch the game has
+  avoided it (the GPU breadcrumbs, dynamic rendering, the submission thread, resolve readback, the initial render
+  target fill), nor did leaving out NVIDIA's Optimus layer on that hybrid laptop (#640). Legacy drivers from 31.0.101.2111 to 2135 crash for the players who reported it too. The WHQL 31.0.101.2141 of April 2026 (from Intel's website; Windows Update did not offer it on the test laptop) ran Vulkan with a correct picture on that laptop: 92 minutes of free roam and 14 benchmark sessions with a race on Vulkan and Direct3D 12, without a crash ([perf.md](perf.md#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09)). Builds 2140 and 2142 to 2145 were not tested here (Intel's website now offers 2145, and a crash at a different place is reported on it elsewhere); 2141 is where the launcher draws the line. The launcher recognises the branch from the Vulkan `driverVersion` of the game's
   Intel integrated GPU, not from a device-ID list: Intel packs it as `(major << 14) | minor` (0x194857 =
-  101.2135), and the legacy branch is 101.2114 to 101.2999, the releases that exist only on it. Older versions
+  101.2135); the releases that exist only on the legacy branch are 101.2114 to 101.2999, and of those 101.2114 to
+  101.2140 are treated as crashing and 101.2141 and newer as working (`gpu.INTEL_LEGACY_MINOR`). Older versions
   (30.0.100.9xxx, 30.0.101.1xxx, 31.0.101.2111) were one shared driver for 6th generation up to Xe, so they are
   not treated as legacy; Xe and Arc moved to 101.3xxx after Intel split the drivers in 2022
   (`gpu.legacy_intel_driver`, `gpu.intel_vulkan_problem`). It is handled like the Vulkan 1.2 case (a new launcher.json starts on Direct3D 12, an existing Vulkan choice is kept with the warning and "Use
   Direct3D 12"), with its own text that says the Intel Vulkan driver for this GPU crashes when the game starts and
-  to use Direct3D 12; it never advises a driver update. Windows only (Linux Mesa is untouched); an unknown driver
+  to use Direct3D 12, and adds one sentence that Intel's driver 31.0.101.2141 (Intel's website; Windows
+  Update may not offer it) ran Vulkan without a crash on the 10th generation test laptop, faster than Direct3D 12's default path (`gpu.intel_driver_hint`; left out on
+  6th generation ids, 0x19xx, which the 2141 package does not list). Windows only (Linux Mesa is untouched); an unknown driver
   version changes nothing.
-  **The Intel preset there (#1065):** on Windows, when the game's Intel iGPU has either problem above, the Intel
-  preset recommends Direct3D 12 instead of Vulkan: "Use the recommended settings for this card", choosing Intel
+  **The Intel preset there (#1065):** on Windows, when the game's Intel iGPU has either problem above (so not on
+  31.0.101.2141 or newer, where the preset recommends Vulkan like the other cards, also to a player who was moved to
+  Direct3D 12 earlier: a saved Graphics API is never changed by itself, "Use the recommended settings" is how it
+  moves), the Intel preset recommends Direct3D 12 instead of Vulkan: "Use the recommended settings for this card", choosing Intel
   (its question and the "Recommended:" line say Direct3D 12) and Reset settings keep or set Direct3D 12, as a new
   launcher.json gets (Reset also with "Other / not sure"). Elsewhere (Linux, a current Intel driver, other
   cards) the preset is unchanged (`gpu.preset_settings`, `Config.preset_settings`). The Graphics API choice
-  "Direct3D 12" then has no "untested on Intel" mark when Intel is the chosen card, as its warning line has none
+  "Direct3D 12" then has no "slower render path on Intel" mark when Intel is the chosen card, as its warning line has none
   (`Config.choice_note`); other cards' marks stay. The "Recommended:" line and these marks follow the Vulkan
   probe's result when it arrives after the page was built (`SettingsPage.refresh_intel_vulkan_texts`). The
   PC-specs banner's "Use recommended" never changes the Graphics API. Tests: `launcher/test_intel_vulkan.py`.
@@ -1628,11 +1713,41 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
 |---|---|---|
 | NVIDIA | Vulkan, render scale 1, AMD FSR 1, 60 fps, shader cache and background shader compilation on (scale 2 is the most you should need) | Direct3D 12 (Windows): flicker, green reflections on glass and paint (#46). Render scale 3 and above: flicker and coloured artifacts across the map (#47). Background compilation or the shader cache off: Vulkan stutter (#49, open: warm-cache stutter unmeasured). Traffic car glow in the distance (#48): no setting avoids it |
 | AMD (Linux and Windows) | Vulkan, render scale 1, AMD FSR 1, 60 fps | none; render scale 3 and 4 are clean on Radeon (Vulkan/RADV, and Direct3D 12 under vkd3d-proton at 3) |
-| Intel | Vulkan, render scale 1, AMD FSR 1, 30 fps (Direct3D 12 on a new Windows install whose iGPU driver is below Vulkan 1.3, above) | a driver below Vulkan 1.3 (#669, #640); Direct3D 12 (a different render target path on Intel), ReGPU and render scale 2 and up are marked as untested / slow |
+| Intel | Vulkan, render scale 1, AMD FSR 1, 30 fps (Direct3D 12 on Windows where the iGPU's driver is below Vulkan 1.3 or on Intel's legacy branch before 31.0.101.2141, above) | a driver below Vulkan 1.3 or on the legacy branch before 31.0.101.2141 (#669, #640, #1065); Direct3D 12 is marked as the slower render target path on Intel (the SDK puts Intel on its ROV path), ReGPU as untested and render scale 2 and up as slow. A note gives the measured speed: on Windows a 10th-generation UHD on Direct3D 12 runs free roam at about 7 fps even at the 540p scene with Scene anti-aliasing Off (#640, [perf.md](perf.md#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09)); newer Intel graphics and Linux are not measured. A second note points to Shadow detail Very low for a PC that cannot hold 30 fps (#1046, below); the preset never sets it |
 | Steam Deck | Vulkan, render scale 1, AMD FSR 1, 30 fps, Scene anti-aliasing Off, Console shadow and texture detail, 3D scene at 720p, Letterbox on, shader cache and background shader compilation on; Battery saver (above) stays off, as on every PC ([steam_deck.md](steam_deck.md)) | render scale above 1 and a frame rate above 40: the Deck ran 17 to 25 fps (#45); 40 suits its screen at 40 Hz (LCD) or 80 Hz (OLED) |
 
 Tests: `python3 -m unittest launcher/test_gpu.py` (detection from a fake sysfs and PowerShell / wmic output, presets
 valid for the schema, warnings, the first-run / existing-settings / player-choice flows, the `--gpu_vendor` argument).
+
+### Very low shadow and reflection detail (#1046)
+
+Settings > Graphics > World detail has two values below the console's picture, for PCs with weak integrated
+graphics that cannot hold 30 FPS with everything at Console:
+
+* **Shadow detail: Very low (below console)** (`world_shadow_detail = "very_low"`): no sun shadows outside the
+  cockpit view by day, and from dusk to dawn (while car lights are on) only the cars cast shadows; the headlights
+  still light the road, and the cockpit view keeps its shadows. On a 10th-generation Intel UHD (one memory module, single channel, 540p scene,
+  anti-aliasing off, chase camera) the built-in benchmark went from 7.7 to 13.3 FPS on Vulkan (+72%, Intel driver
+  31.0.101.2141) and from 6.2 to 9.5 FPS on Direct3D 12 (+53%, Intel driver 26.20.100.7985).
+* **Reflection detail: Very low (below console)** (`world_reflection_detail = "very_low"`): the reflections on the
+  cars are redrawn a sixth at a time, one face of the game's reflection cube a frame instead of all six, so while
+  driving they follow the world a few frames late. It saves little: on the same laptop, on top of Shadow detail Very low, it
+  took the benchmark from 13.3 to 13.9 FPS on Vulkan (+5%) and from 9.5 to 10.3 FPS on Direct3D 12 (+9%).
+
+Both are opt-in: off by default, and nothing the launcher does by itself chooses them: not the first-run
+defaults, a graphics card's preset ("Use the recommended settings for this card"), the PC-specs banner's "Use
+recommended", Reset settings or the welcome presets. A value the player chose stays through the presets and
+recommendations, except on a Steam Deck, whose preset sets Shadow detail back to Console as for every value it
+differs on; Reset settings puts both back to Console like every other setting. Their help texts
+say that the picture is below the console's, what is lost and who they are for. Both apply from the next start.
+They are game options (forza.toml), so they work the same with Vulkan and Direct3D 12; with ReGPU (experimental)
+the game ignores Shadow detail Very low and logs it (ReGPU bakes a texture's swizzle in at its first use, which
+the option needs per binding; `src/hooks/very_low_detail.cpp`), and the setting shows a warning that says so. An older game build reads
+`world_shadow_detail = "very_low"` as Console and logs `world_reflection_detail` as an unknown cvar, so it simply
+draws the console's picture. The measurements and the cause of each change are in
+[perf.md](perf.md#very-low-shadow-and-reflection-detail-for-weak-integrated-graphics-1046-2026-12-08) and
+[graphics-detail.md](graphics-detail.md#very-low-shadow-and-reflection-detail-1046). Tests:
+`launcher/test_very_low_detail.py`.
 
 ## Release and CI (`.github/workflows/`)
 
@@ -1647,7 +1762,34 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   redistributable installed when missing or older than 14.40, the game's floor (#1028; `pins.VC_RUNTIME_FLOOR`,
   the launcher's own floor too, which `build_installer.ps1` passes to the script; it also checks that the bundled
   file is `pins.VC_REDIST_VERSION` and not below the floor), after a page that says so), `flatpak` (flatpak-builder in the Flathub image, see
-  "Flatpak" below) and `publish` (tags only) creating the release and uploading all three.
+  "Flatpak" below) and `publish` (tags only) creating the release and uploading its six files: the Setup
+  `.exe`, the Windows files list `ForzaHorizon1-ReImagined-windows-files-<version>.json`, the portable
+  `ForzaHorizon1-ReImagined-<version>-Windows-x64.zip` (below), the Linux `.tar.gz`, the `.flatpak` and
+  `SHA256SUMS`.
+  Only a `vX.Y.Z` tag makes a normal release. Any other `v*` tag makes a pre-release, which GitHub never
+  shows as "latest", so installed launchers (they read only the latest release), the website's download links
+  and the README's badge never see it (`launcher/packaging/release_kind.py`). A test tag `vX.Y.Z-test.N` builds
+  every release file the same way, for trying them before a release (for example with RecompLauncher, #1012):
+  a pre-release whose notes say it is a test, with no Discord post (`discord-release.yml` skips it). Delete the
+  test release and its tag when the test is over.
+  The portable zip (`launcher/packaging/make_zip.py`, step "Portable zip" of `launcher-windows`, right after
+  the Installer step) is the folder Setup installs, the same bytes (the signed launcher on a signed run, and
+  `windows-build-manifest.json`), inside one top folder `ForzaHorizon1-ReImagined/`, plus
+  `recomplauncher.json` and `portable.txt` (`launcher/packaging/`), which only the zip gets: Setup's payload
+  does not change. Everything but the compressed data is fixed: names sorted, every entry dated 2000-01-01, fixed
+  permissions, the same "made on" system. With the same Python and zlib it comes out the same byte for
+  byte; the job makes it twice and compares. `installer-test` unpacks it into a
+  folder whose path has a space and letters outside ASCII and runs `launcher/packaging/test_portable_zip.ps1`:
+  one top folder; `recomplauncher.json` and `portable.txt` at its top; every file of the published files list
+  there with the same SHA-256 and no other file; no `live_identity.txt`, `recompdata`, `install_options.json`
+  or uninstaller; on a signed run the launcher signed by the same certificate as Setup; `--version`; and
+  `--prepare` with no game, once with `--data` and once with RecompLauncher's variables, read through a pipe
+  as UTF-8: exit 2, a `wrong-input game` line, then the reason. Where the launcher refuses a data folder with
+  such letters (#1040), those two runs must end with exit 5 and that reason, still in UTF-8 and naming the
+  folder, and a third run with `--data` in a plain folder shows the exit 2 answer. `launcher/test_release_zip.py` checks the
+  manifest against RecompLauncher's format and `--prepare`, the zip's layout and that it comes out the same
+  twice, and that the Windows stage holds neither file. The Linux `.tar.gz` gets `recomplauncher.json`
+  (never `portable.txt`); its name does not change.
   Before upload, `launcher/packaging/release_checksums.py` hashes the final asset bytes
   and writes `SHA256SUMS`, uploaded alongside them (#354). The manifest uses sorted,
   download-relative filenames and excludes itself; reruns replace it. SDK overlays are
@@ -1724,7 +1866,7 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   each stamp once: off sets Server to Offline and turns off shader-list sharing, co-op campaign results,
   challenges, the update check and Discord activity; on keeps the settings (a new config has them on).
   A new `launcher.json` gets the welcome (`ui/online_features.py`) before the update or challenge
-  checks run. With an installer choice the welcome opens directly at the preset editor, with that
+  checks run; so does one that `--prepare` created before the window's first start (#1058). With an installer choice the welcome opens directly at the preset editor, with that
   choice applied. Otherwise it starts with an introduction. Selecting a preset fills the editor;
   Continue saves the settings. Returning players can open the editor from Play > Play preset.
   *Reset settings* keeps those features off for a player who chose off. `test_installer.ps1` installs
