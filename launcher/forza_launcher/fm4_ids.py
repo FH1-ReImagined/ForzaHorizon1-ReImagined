@@ -14,13 +14,15 @@ one made with the table (its marker has "ids"):
   Shelby engine 1066 and drivetrain 1014, the Escalade drivetrain 1045), so parts alone cannot
   tell them apart. A row is taken for the old import's Viper only when all of these hold:
   one of its engine or drivetrain parts is made from the Viper's own engine or drivetrain (the
-  entry's "parts"); no FH1 DLC pack has a car of the old id (installed, in "DLC moved out", or
-  not readable: then it is left and named); the installed import has the car under the new id;
-  and its saved weight is one the import's Viper can have and the DLC car cannot. The game
-  rewrites a garage car's CurbWeight (mass / 100) whenever a part is installed, so the weight is
-  compared with the whole range each car can reach with any upgrade and rim (mass_range: the
-  Viper's from the installed import, the DLC cars' from DLC_CARS, read from the real packs),
-  MARGIN kg wider on both sides. A weight only the DLC car can have leaves the row as it is; one
+  entry's "parts"); the installed import has the car under the new id; its saved weight is one
+  the import's Viper can have and the DLC car cannot; and no FH1 DLC pack (installed or in "DLC
+  moved out") has a car of the old id other than the official one DLC_CARS names, and none is
+  unreadable (else it is left and named). The game rewrites a garage car's CurbWeight (mass /
+  100) whenever a part is installed, so the weight is compared with the whole range each car can
+  reach with any upgrade and rim (mass_range: the Viper's from the installed import, the DLC
+  cars' from DLC_CARS, read from the real packs), MARGIN kg wider on both sides. The weight is
+  looked at first: one only the DLC car can have leaves the row silently, its pack installed or
+  not (and so does one that fits the DLC car when the import has no Viper to compare with); one
   both or neither can have, or none, leaves it and says why (#925 review). The save editor runs
   the same check, so such a row is never moved from there either.
 - B. An engine or drivetrain part (PartEnum 12-33) of such a car, or of a car whose part moved
@@ -142,22 +144,27 @@ def installed(cfg):
 
 
 def _patch_car_ids(path):
-    """The Data_Car ids of one database patch (table and column names in any case)."""
+    """{Data_Car id: MediaName, None when it has none} of one database patch (table and column
+    names in any case)."""
     with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)) as c:
         tables = [t for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table'")
                   if t.lower() == 'data_car']
-        out = set()
+        out = {}
         for t in tables:
-            cols = [x[1] for x in c.execute(f'PRAGMA table_info("{t}")') if x[1].lower() == 'id']
-            for col in cols:
-                out |= {v for (v,) in c.execute(f'SELECT "{col}" FROM "{t}"')}
+            cols = {x[1].lower(): x[1] for x in c.execute(f'PRAGMA table_info("{t}")')}
+            if 'id' not in cols:
+                continue
+            media = f'"{cols["medianame"]}"' if 'medianame' in cols else 'NULL'
+            for v, m in c.execute(f'SELECT "{cols["id"]}", {media} FROM "{t}"'):
+                out[v] = m if isinstance(m, str) else out.get(v)
         return out
 
 
 def _dlc_car_ids(cfg):
-    """({car id: 'installed' or 'moved out'}, [packs or patches that could not be read]) of the FH1
-    DLC packs' database patches: those installed and those in "DLC moved out" (not the FM4 import's
-    own). Only Data_Car is read. A broken zip or patch is named, not raised (#925 review)."""
+    """({car id: ('installed' or 'moved out', {its MediaNames})}, [packs or patches that could not
+    be read]) of the FH1 DLC packs' database patches: those installed and those in "DLC moved out"
+    (not the FM4 import's own). Only Data_Car is read. A broken zip or patch is named, not raised
+    (#925 review)."""
     _, fm4_cars = _tools()
     base = Path(cfg.data_home()) / datafolder.DLC_DIR
     roots = [(base / '00000002', 'installed')]
@@ -191,8 +198,8 @@ def _dlc_car_ids(cfg):
                 except sqlite3.Error:
                     unreadable.append(label)
                     continue
-                for cid in found:
-                    ids.setdefault(cid, where)
+                for cid, media in found.items():
+                    ids.setdefault(cid, (where, set()))[1].add(media)
         finally:
             fh1.close()
     return ids, unreadable
@@ -293,8 +300,9 @@ def mass_range(source, cid):
 
 # FH1's official DLC cars under the ids the old FM4 import gave its Vipers: fixed content, read from
 # the real DLC packs (Data_Car, and mass_range over FH1's title update 4 database with every official
-# pack's patch merged in, rounded outwards). Used when the pack is not installed: its rows are then
-# nowhere to be read; with the pack installed or moved out the car is left anyway (#925 review).
+# pack's patch merged in, rounded outwards). Used whether the pack is installed, moved out or not
+# there at all; an installed or moved-out pack whose car of that id has another MediaName (not the
+# official car) leaves the row instead (#925 review).
 # id: (MediaName, stock CurbWeight, lightest and heaviest mass in kg)
 DLC_CARS = {
     1606: ('FOR_ShelbyGT500LCE_13', 17.68, 1334.0, 1907.1),   # weight reduction 3 at 1417.6 kg
@@ -305,10 +313,11 @@ DLC_CARS = {
 MARGIN = 10.0
 
 
-def _by_weight(source, row, entry, old):
+def _by_weight(source, row, entry, old, has_car):
     """Whether the row's saved weight says it is the old import's car of entry: True; False when it
-    can only be FH1's DLC car of id old; else why it cannot tell. The game recomputes a garage car's
-    CurbWeight, ClassID and PerformanceIndex whenever a part is installed (CCarInGarage::
+    can only be FH1's DLC car of id old (or fits that car and the installed import has no entry
+    car to compare with: has_car false); else why it cannot tell. The game recomputes a garage
+    car's CurbWeight, ClassID and PerformanceIndex whenever a part is installed (CCarInGarage::
     SetInstalledPart 0x825C0A58 -> CalculateStats 0x825B65A8, an UPDATE of the row), so it is
     compared with every mass the car can reach, not with its stock value."""
     dlc = DLC_CARS.get(old)
@@ -318,24 +327,31 @@ def _by_weight(source, row, entry, old):
     if isinstance(w, bool) or not isinstance(w, (int, float)) or w <= 0:
         return 'it has no saved weight to tell the FM4 car from FH1 DLC\'s ' + dlc[0]
     kg = w * 100
-    viper = mass_range(source, entry['new'])
+    other = dlc[2] - MARGIN <= kg <= dlc[3] + MARGIN
+    viper = mass_range(source, entry['new']) if has_car else None
     if viper is None:
+        if other:
+            return False
+        if not has_car:
+            return f'the installed FM4 import has no {entry["name"]} under id {entry["new"]}'
         return f'the installed FM4 import has no weight rows for {entry["name"]}'
     car = viper[0] - MARGIN <= kg <= viper[1] + MARGIN
-    other = dlc[2] - MARGIN <= kg <= dlc[3] + MARGIN
     if car != other:
         return car
     if car:
         return (f'its weight ({kg:.0f} kg) fits both the {entry["name"]} and FH1 DLC\'s {dlc[0]} '
-                'of that id')
+                f'of that id; below {dlc[2] - MARGIN:.0f} kg it would move (a lighter weight '
+                'reduction or fewer heavy parts, fitted with the old import)')
     return (f'its weight ({kg:.0f} kg) fits neither the {entry["name"]} ({viper[0]:.0f}-{viper[1]:.0f} kg) '
             f'nor FH1 DLC\'s {dlc[0]} ({dlc[2]:.0f}-{dlc[3]:.0f} kg)')
 
 
 def _old_import(row, entry):
-    """The row is the old import's car of entry: an engine or drivetrain part of it is made from
-    that car's own engine or drivetrain (a Shelby GT500 or Escalade of FH1's DLC under the same id
-    has other ones; a garage row always has its drivetrain's parts, as garage.add writes them)."""
+    """The row may be the old import's car of entry: an engine or drivetrain part of it is made
+    from that car's own engine or drivetrain (a garage row always has its drivetrain's parts, as
+    garage.add writes them). FH1 DLC's Shelby GT500 (1606, engine 1066, drivetrain 1014) and
+    Escalade (1637, drivetrain 1045) use the same engine and drivetrain ids as the old import's
+    Vipers, so their rows pass too; the saved weight tells them apart (_by_weight)."""
     for kind, (_, _, types) in SUB_TYPES.items():
         for s in entry.get('parts', {}).get(kind, {}):
             if any(_in(row[PARTS[t][0]], int(s)) for t in types):
@@ -398,26 +414,29 @@ def _work(cfg, db, source, renumbered):
             if not _old_import(row, r):
                 # nothing says it is the old import's car: an FH1 DLC car of that id, left as it is
                 continue
-            if dlc is None:
-                dlc = _dlc_car_ids(cfg)
-            if cid in dlc[0]:
-                where = 'an installed FH1 DLC pack' if dlc[0][cid] == 'installed' else \
-                    f'an FH1 DLC pack in “{datafolder.DLC_MOVED_OUT}”'
-                skipped.append((gid, cid, f'{where} has another car under id {cid}, '
-                                          'and a saved car does not say which one it is'))
-                continue
-            if dlc[1]:
-                skipped.append((gid, cid, f'an FH1 DLC pack could not be read ({", ".join(sorted(set(dlc[1])))}), '
-                                          f'so it is not known whether it has a car under id {cid}'))
-                continue
-            if name(r['new']).lower() != r['name'].lower():
-                skipped.append((gid, cid, f'the installed FM4 import has no {r["name"]} under id {r["new"]}'))
-                continue
-            verdict = _by_weight(source, row, r, cid)
+            # the weight first: a Shelby or Escalade of FH1's DLC (pack installed, moved out or
+            # missing) is left silently, so it never keeps a profile from being done (#925 review)
+            verdict = _by_weight(source, row, r, cid, name(r['new']).lower() == r['name'].lower())
             if verdict is False:
                 continue  # its weight is FH1 DLC's car of that id only: left as it is
             if verdict is not True:
                 skipped.append((gid, cid, verdict))
+                continue
+            # a Viper by its weight: a pack's car of that id must be the official one the weight
+            # was told from, and every pack must be readable
+            if dlc is None:
+                dlc = _dlc_car_ids(cfg)
+            official = DLC_CARS[cid][0].lower()
+            if cid in dlc[0] and any(not isinstance(m, str) or m.lower() != official for m in dlc[0][cid][1]):
+                where = 'an installed FH1 DLC pack' if dlc[0][cid][0] == 'installed' else \
+                    f'an FH1 DLC pack in “{datafolder.DLC_MOVED_OUT}”'
+                found = ', '.join(sorted(str(m) for m in dlc[0][cid][1]))
+                skipped.append((gid, cid, f'{where} has another car under id {cid} ({found}, not FH1 DLC\'s '
+                                          f'{DLC_CARS[cid][0]}), so its weight does not say which one it is'))
+                continue
+            if dlc[1]:
+                skipped.append((gid, cid, f'an FH1 DLC pack could not be read ({", ".join(sorted(set(dlc[1])))}), '
+                                          f'so it is not known whether it has a car under id {cid}'))
                 continue
             old, cid = cid, r['new']
             update['CarId'] = cid

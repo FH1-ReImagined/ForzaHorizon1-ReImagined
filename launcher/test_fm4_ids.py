@@ -125,13 +125,14 @@ class Fm4IdsTests(unittest.TestCase):
             bought = [tuple(r) for r in db.execute('SELECT * FROM Career_PurchasedParts ORDER BY rowid')]
         return garage_rows, bought
 
-    def dlc_patch(self, car_id, where='00000002'):
-        folder = (Path(self.cfg.data_home()) / datafolder.DLC_DIR / where / 'SOMEPACK'
+    def dlc_patch(self, car_id, where='00000002', name=None, pack='SOMEPACK'):
+        """An FH1 DLC pack's patch with car_id: the official car of that id (DLC_CARS), or name."""
+        folder = (Path(self.cfg.data_home()) / datafolder.DLC_DIR / where / pack
                   / 'Media/DLCZips/7_pri_99/Media/db/patch')
         folder.mkdir(parents=True)
         with closing(sqlite3.connect(folder / '700_merge.slt')) as db:
-            db.execute('CREATE TABLE Data_Car (ID INT, MediaName TEXT)')
-            db.execute('INSERT INTO Data_Car VALUES (?, ?)', (car_id, 'FOR_ShelbyGT500_13'))
+            db.execute('CREATE TABLE Data_Car (ID INT, medianame TEXT)')
+            db.execute('INSERT INTO Data_Car VALUES (?, ?)', (car_id, name or fm4_ids.DLC_CARS[car_id][0]))
             db.commit()
 
     def test_moves_cars_parts_and_bought_parts_once(self):
@@ -179,12 +180,44 @@ class Fm4IdsTests(unittest.TestCase):
         saves.restore(self.profile, result.backup)
         self.assertEqual(self.path.read_bytes(), self.original)
 
-    def test_a_dlc_pack_with_the_old_id_leaves_that_car(self):
+    def test_the_official_dlc_pack_installed_still_moves_the_viper(self):
+        # the Shelby's pack installed: the Viper's weight (1,245 kg) is not one a Shelby can have
         self.dlc_patch(1606)
+        self.dlc_patch(1637, pack='ESCALADEPACK')
+        result = fm4_ids.move(self.cfg, self.profile)
+        self.assertEqual([m[0] for m in result.moved], [1, 6])
+        self.assertEqual(result.skipped, ())
+        rows, _ = self.rows()
+        self.assertEqual((rows[1]['CarId'], rows[6]['CarId']), (56606, 56637))
+
+    def test_a_real_shelby_with_its_pack_installed_is_left_silently(self):
+        # FH1 DLC's own Shelby (engine 1066, drivetrain 1014), stock and lightened, its pack
+        # installed: left, nothing named, and the profile is done (#925 review)
+        self.dlc_patch(1606)
+        shelby = dict(CarId=1606, Engine=1606000, Drivetrain=1606000, CarBody=1606000, Camshaft=1066000,
+                      Clutch=1014000, Transmission=1014000)
+        self.assert_left({1: dict(shelby, CurbWeight=17.68), 2: dict(shelby, CurbWeight=14.18)})
+        self.assertIsNone(fm4_ids.pending(self.cfg, self.profile))
+        self.assertTrue(fm4_ids.done(self.cfg, self.profile))
+
+    def test_a_shelby_without_its_pack_and_an_import_without_the_viper_is_left_silently(self):
+        with closing(sqlite3.connect(self.mod / 'media/db/gamedb.slt')) as db:
+            db.execute('DELETE FROM Data_Car WHERE Id=56606')
+            db.commit()
+        shelby = dict(CarId=1606, Engine=1606000, Drivetrain=1606000, Camshaft=1066000, Clutch=1014000)
+        self.assert_left({1: dict(shelby, CurbWeight=17.68)})
+        self.assertIsNone(fm4_ids.pending(self.cfg, self.profile))
+        self.assertTrue(fm4_ids.done(self.cfg, self.profile))
+        # a Viper's weight on that import is still named: it cannot move until the import has it
+        result = self.assert_left({1: ROWS[1]}, skipped=[(1, 1606)])
+        self.assertEqual(result.skipped[0][2], 'the installed FM4 import has no VIP_91_Viper_13 under id 56606')
+
+    def test_a_dlc_pack_with_another_car_of_the_old_id_leaves_that_car(self):
+        self.dlc_patch(1606, name='MOD_OtherCar_13')
         result = fm4_ids.move(self.cfg, self.profile)
         self.assertEqual([m[0] for m in result.moved], [6])
         self.assertEqual([s[:2] for s in result.skipped], [(1, 1606)])
-        self.assertIn('FH1 DLC pack', result.skipped[0][2])
+        self.assertIn('FH1 DLC pack has another car under id 1606 (MOD_OtherCar_13', result.skipped[0][2])
         self.assertIn('Garage car 1 was left as it is', result.note())
         rows, bought = self.rows()
         self.assertEqual((rows[1]['CarId'], rows[1]['Engine'], rows[1]['Camshaft']), (1606, 1606000, 1066003))
@@ -199,9 +232,10 @@ class Fm4IdsTests(unittest.TestCase):
         self.assertEqual([m[0] for m in result.moved], [1])
         self.assertEqual(result.skipped, ((6, 1637, 'the installed FM4 import has no VIP_93_Viper_13 under id 56637'),))
 
-    def test_a_dlc_car_of_the_old_id_without_its_pack_is_left(self):
-        # the Shelby GT500 of FH1's DLC under 1606, its pack not installed now: its parts are not
-        # made from the Viper's engine or drivetrain, so the row is not the old import's (#925 review)
+    def test_a_row_without_the_viper_engine_or_drivetrain_parts_is_left(self):
+        # only a row with none of the Viper's engine or drivetrain parts (no weight at all): left by
+        # the part rule alone. A real Shelby or Escalade has the Viper's engine or drivetrain ids
+        # (1066/1014, 1045) and is left by its weight: the tests below (#925 review)
         shelby = dict(CarId=1606, Engine=1606000, Drivetrain=1606000, Brakes=1606001, Camshaft=1606000,
                       Clutch=1606000, Transmission=1606002)
         self.path.write_bytes(envelope(save({1: shelby}, [(1, 0, 1606001, -1, 10)])))
@@ -264,6 +298,7 @@ class Fm4IdsTests(unittest.TestCase):
             db.commit()
         result = self.assert_left({1: dict(ROWS[1], CurbWeight=13.3)}, skipped=[(1, 1606)])
         self.assertIn('fits both the VIP_91_Viper_13 and FH1 DLC\'s FOR_ShelbyGT500LCE_13', result.skipped[0][2])
+        self.assertIn('below 1324 kg it would move', result.skipped[0][2])
         self.assertIsNone(fm4_ids.pending(self.cfg, self.profile))
         self.assertFalse(fm4_ids.done(self.cfg, self.profile))  # left aside: looked at again
 
@@ -280,8 +315,15 @@ class Fm4IdsTests(unittest.TestCase):
             db.execute('UPDATE Data_Car SET StockWheelId=2 WHERE Id=56606')
             # lighter brakes and rims down to 25 kg (stock 30), rims up to 100 kg
             self.assertEqual(fm4_ids.mass_range(db, 56606), (1140.0, 1315.0))
+            # an engine sub-part (exhaust) 8 kg lighter and a drivetrain one (clutch) 6 kg heavier,
+            # on the Viper's engine 56066 and drivetrain 56014
+            db.execute('ALTER TABLE List_UpgradeEngineExhaust ADD COLUMN MassDiff REAL')
+            db.execute('INSERT INTO List_UpgradeEngineExhaust VALUES (56066005, 56066, 0, -8.0)')
+            db.execute('ALTER TABLE List_UpgradeDrivetrainClutch ADD COLUMN MassDiff REAL')
+            db.execute('INSERT INTO List_UpgradeDrivetrainClutch VALUES (56014001, 56014, 0, 6.0)')
+            self.assertEqual(fm4_ids.mass_range(db, 56606), (1132.0, 1321.0))
             db.execute('UPDATE Data_Car SET StockWheelId=NULL')  # stock rim unknown: both ways
-            self.assertEqual(fm4_ids.mass_range(db, 56606), (1070.0, 1320.0))
+            self.assertEqual(fm4_ids.mass_range(db, 56606), (1062.0, 1326.0))
 
     def test_dlc_cars_table_matches_the_id_table(self):
         import car_ids
@@ -291,8 +333,13 @@ class Fm4IdsTests(unittest.TestCase):
         for name, weight, lo, hi in fm4_ids.DLC_CARS.values():
             self.assertTrue(lo < weight * 100 < hi)
 
-    def test_a_pack_moved_out_or_not_readable_leaves_the_viper(self):
+    def test_a_pack_moved_out_or_not_readable(self):
+        # the official Shelby's pack moved out: the Viper's weight still decides, it moves
         self.dlc_patch(1606, datafolder.DLC_MOVED_OUT + ' (2)/00000002')
+        result = fm4_ids.check(self.cfg, self.profile)
+        self.assertEqual(([m[0] for m in result.moved], result.skipped), ([1, 6], ()))
+        # a moved-out pack with another car under 1606: the Viper is left and named
+        self.dlc_patch(1606, datafolder.DLC_MOVED_OUT + '/00000002', name='MOD_OtherCar_13')
         result = fm4_ids.check(self.cfg, self.profile)
         self.assertEqual([s[:2] for s in result.skipped], [(1, 1606)])
         self.assertIn(datafolder.DLC_MOVED_OUT, result.skipped[0][2])
@@ -355,7 +402,7 @@ class Fm4IdsTests(unittest.TestCase):
         # a car left aside is not remembered as done
         self.cfg.d['migrated']['fm4_ids_done'] = []
         self.path.write_bytes(self.original)
-        self.dlc_patch(1606)
+        self.dlc_patch(1606, name='MOD_OtherCar_13')  # another car under 1606: the Viper is left
         fm4_ids.move(self.cfg, self.profile)
         self.assertIsNone(fm4_ids.pending(self.cfg, self.profile))
         self.assertFalse(fm4_ids.done(self.cfg, self.profile))

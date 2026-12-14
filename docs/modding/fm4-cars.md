@@ -399,10 +399,13 @@ The launcher moves a save's cars of ReImagined's older import (`launcher/forza_l
   made from the Viper's own engine or drivetrain (a garage row always has its drivetrain's parts;
   a row without them is a DLC car and is left alone), but that alone does not tell a Shelby or an
   Escalade from a Viper, so its saved weight decides too (below).
-- A Viper row is still left as it is, and the launcher says why, when the installed import has no
-  car of that name under the new id, or when an FH1 DLC pack has a car of the old id: installed, in
-  "DLC moved out", or a pack whose zip or patch cannot be read. Only `Data_Car` ids are read from
-  the patches. Packs on another data root are not looked at.
+- A Viper row (by its weight) is still left as it is, and the launcher says why, when the installed
+  import has no car of that name under the new id, when an FH1 DLC pack (installed or in "DLC moved
+  out") has a car of the old id other than the official Shelby or Escalade (`MediaName` not the one
+  in `fm4_ids.DLC_CARS`), or when a pack's zip or patch cannot be read. Only `Data_Car` ids and
+  `MediaName`s are read from the patches. Packs on another data root are not looked at. The
+  official pack being installed or moved out does not stop a Viper: its weight already tells it
+  from that pack's car.
 - The weight. The game writes a garage car's `CurbWeight` (its mass / 100, as `Data_Car` has it),
   `ClassID` and `PerformanceIndex` again whenever a part is installed (TU4
   `CCarInGarage::SetInstalledPart` 0x825C0A58 calls `CalculateStats` 0x825B65A8, which runs
@@ -421,12 +424,15 @@ The launcher moves a save's cars of ReImagined's older import (`launcher/forza_l
   | FM4 `VIP_91_Viper_13`, `VIP_93_Viper_13` (in FH1, FH1's rims) | 1,245 kg | 1,233 to 1,326 |
 
   The Viper's range is worked out from the installed import; the two DLC cars' are kept in
-  `fm4_ids.DLC_CARS`, since their pack is not there to read when this matters (with the pack
-  installed the row is left anyway). Both ranges are widened by 10 kg (`MARGIN`). A row moves only
-  when its weight is in the Viper's range and not in the DLC car's; a weight only the DLC car can
-  have leaves it silently (a Shelby or Escalade whose pack is missing or moved); a weight both can
-  have (about 1,324 to 1,336 kg for the Shelby), neither can have, or no weight leaves it and says
-  why. The save editor's button runs the same check, so it never moves such a row either.
+  `fm4_ids.DLC_CARS` (fixed official content; the pack may not be there to read). Both ranges are
+  widened by 10 kg (`MARGIN`). The weight is checked before anything else. A row moves only when
+  its weight is in the Viper's range and not in the DLC car's; a weight only the DLC car can have
+  leaves it silently, its pack installed, moved out or missing (a real Shelby or Escalade never
+  keeps a profile from being done, and is not listed as left); so does a weight in the DLC car's
+  range when the import has no Viper under the new id. A weight both can have (about 1,324 to
+  1,336 kg for the Shelby; the reason says to bring it below 1,324 kg with the old import),
+  neither can have, or no weight leaves it and says why. The save editor's button runs the same
+  check, so it never moves such a row either.
 - The engine and drivetrain parts of those cars, and of the Beetle (drivetrain 946) and the 959
   (947), that are made from a moved part's old id take the new part's row of the same n. When the
   import has no such row (the Beetle's transmissions FH1 added), they take the new part's stock
