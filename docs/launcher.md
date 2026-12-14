@@ -20,10 +20,15 @@ SHA-256 values, and state which invalid partial file was removed; unrelated
 cached downloads remain. Certificate failures retain verification and describe
 clock/trust/proxy checks without asserting an unproven security-software cause.
 
-After fixing the reported problem, Resume build retries the build. Cancellation
-is shown separately from failure. These messages do not remove or re-import the
-player's original game files. See [car tuning](car-tuning.md) for the persisted
-diagnostics used when a game build succeeds but tuning preparation fails.
+After fixing the reported problem, the build button retries the build. The
+error ends with a sentence that names the button as it reads then (Build,
+Resume build or Rebuild). When the Microsoft Visual C++ runtime is missing, the
+error keeps its download address as text to copy and also offers it as a link:
+in the error dialog, and as a button under the red line on the Build card. The
+button hides when the next task starts. Cancellation is shown separately from
+failure. These messages do not remove or re-import the player's original game
+files. See [car tuning](car-tuning.md) for the persisted diagnostics used when
+a game build succeeds but tuning preparation fails.
 
 ## The idea
 
@@ -209,7 +214,8 @@ machine from their own copy:
    stages `build/tu` as `runtime/update`, which Play passes as `--update_data_root`
    (`--game_data_root` stays the disc's files). Without it the base manifest is built and
    `runtime/update` removed. `--build` takes `--title-update PATH` (default: the launcher's
-   setting) and `--base`.
+   setting) and `--base`. It prints `progress <0..1> <text>` lines (three decimals, never going down,
+   `1.000` only on the last) and writes stdout and stderr as UTF-8, so a program that starts it can follow it.
 3. **Build**: preflight (RAM for the chosen job count, disk, cores), toolchain, SDK, codegen from `default.xex`,
    CMake configure, ninja (progress parsed from `[n/m]`, log view, cancel, resume), then the
    result is staged into `<data>/runtime`. The generated code is compiled for x86-64-v3 (AVX2, FMA,
@@ -217,7 +223,15 @@ machine from their own copy:
    [CPU target](perf.md#cpu-target-x86-64-v3-220-2026-10-21)). The build is repeated only when the launcher or
    project version changes, the title update is added, removed or replaced, or the CPU target changes (a hash of
    `forza-recomp/` sources, the launcher version, the SDK pin, the TU4 package and the CPU target). "Free disk space" deletes the build tree (about 1 GB); the game keeps working.
-4. **Prebuild shaders** (optional, Vulkan, #226): rebuilds the shaders of the shipped pipeline list
+   One build or extraction at a time per data folder: **Build** and **Extract game files** in Setup, `--build`,
+   `--extract` and `--prepare` share an operating-system lock on `build.lock` in the data folder (the system frees
+   it when a process ends, also when it is killed). **Build** and **Extract game files** in Setup, `--build` and
+   `--extract` stop at once and say who holds it, for example "The data folder <folder> is in use by a setup started
+   by another program, such as RecompLauncher (forza-launcher --prepare). Wait for it to finish, then extract the
+   game files again."; `--prepare` waits up to 10 seconds, then ends with exit code 7 (see `--prepare`). The holder
+   writes who it is in `build.lock.holder` beside the lock and removes it when it lets go; when that is not known
+   (a holder that ended), the text is "Another build of the game is running in <folder>. ..." as before.
+4. **Prebuild shaders** (optional, Vulkan, #226; Direct3D 12 with a game build newer than 0.4.4, #1074): on Vulkan it rebuilds the shaders of the shipped pipeline list
    (`forza_launcher/data/pipelines-4D5309C9.json`: hashes and decoded render state, no game data) from
    the player's `media/shaders`, track `bin.zip`s, the update's `media.zip` and the executable image,
    writes them with the list to `<cache root>/shaders/prebuild/`, and starts the game with
@@ -226,10 +240,11 @@ machine from their own copy:
    "Recommended" again after a graphics driver change (the driver cache files of the last prebuild are
    gone), a launcher, list or GPU plugin update, or a graphics setting that selects other pipeline
    stores (split scene/HUD rendering, output size, render scale, render target path, API). Every later
-   start also warms the listed pipelines. The step refuses to start the game while the Build step says "Rebuild needed" or "Not built" (a game built by an older launcher does not know `--shader_prebuild_only`): it shows "Rebuild first" and asks for Setup > Build. Before it builds, the step also fetches the server's list (below) and merges it with the shipped one; offline or on any failure it uses the shipped list alone. [Shader prebuild](shader_prebuild.md).
+   start also warms the listed pipelines. The step refuses to start the game while the Build step says "Rebuild needed" or "Not built" (a game built by an older launcher does not know `--shader_prebuild_only`): it shows "Rebuild first" and asks for Setup > Build. Before it builds, the step also fetches the server's list (below) and merges it with the shipped one; offline or on any failure it uses the shipped list alone. On Direct3D 12 (not ReGPU, whose card says it does not work there) the step adds the shipped Direct3D 12 list of the render target path the game takes (ROV on Intel) to the game's own pipeline store, with its shaders rebuilt from the player's files, and runs the game with `--shader_prebuild_only --store_shaders=true`, which creates every stored pipeline so the driver caches them, and exits; without a shipped list it does this for the pipelines the game already stored, and with none stored the card says there is nothing to prebuild yet. It is offered only when the game's GPU plugin was built with the Direct3D 12 prebuild exit (ReIGlue #99; an older one would start the game and never end): otherwise the card says this game build cannot prebuild shaders on Direct3D 12 and the game compiles its shaders while it runs. No release up to 0.4.4 has it; a game built with this version's SDK pin does. It never sends the player to Vulkan, which crashes on 6th to 10th generation Intel graphics with Intel's legacy drivers before 31.0.101.2141 (#1065). The run has time limits, and the card says "Recommended" again after a change of render target path, graphics adapter or its driver, a launcher, list or game update, or when Windows cleared the driver's shader cache. [Shader prebuild](shader_prebuild.md), "Direct3D 12".
    **Share shader list (#276, Online > Online, on by default):** after a game session the launcher uploads the pipeline descriptions of your own pipeline cache that it has not sent before to the server you play on: shader hashes and render settings, plus how to rebuild each shader from game files (no shader code, no game data, nothing personal). The server publishes entries that at least 3 different players reported. Only the public server and your own server are used, never offline or "This PC"; the upload runs in the background with short timeouts, failures only go to the launcher log, and the launcher keeps a record of what was sent (`shader_share.json` in the data folder). The setting is launcher-only and is not written to `forza.toml`.
    **Co-op campaign results (#309):** after a game session the launcher asks the server you play on (the public one or your own, never offline or "This PC") for your results of the Co-op Festival events you raced, as the world's host or as a guest (a guest's place counts when the host's game saw the same place), and applies each to the save of the session it was earned in (the launcher keeps which save each session used; another save's results wait for that save's next session, and a game started outside the launcher gets none), when that save has the event unlocked and the result beats its place for the event: the event's and race's result, the wristband XP of the improvement, the event's prize at that place less the online winnings that race already paid (you get the larger of the two once; no prize when that amount is not known, for example after races in another save), and the event's own unlock rewards, with a backup ("Before co-op results") and the save editor's checks. The wristband level and the unlocks by XP are left to the game (Race Central and your next race). The Play page lists what was added and each result that waits for an event your career has not unlocked yet (a guest behind the host's wristband): it is added at the first session after you unlock the event. Results it settled are confirmed to the server; results of a game it did not start can never go to a save and are dropped with a note; the others, and failures, wait on the server (30 days, at most 20 a player; results earned as a guest go first, then the oldest) for a later session, and failures only go to the launcher log (`coop_grant.py`, `docs/coop_campaign.md`).
-   **Daily and weekly challenges (forza-live #1, Online > Online, on by default):** the Play page's Challenges card shows the main Forza Live server's three objectives of the day (00:00 to 00:00 UTC) and three of the week (from Monday 00:00 UTC), the same for every player, with your progress and the time left. The server counts progress from the results your game sends it while you play signed in: races won, on the podium or finished (in a class, or against other players), speed traps and zones at a speed (different ones count), 1000 Club medals and Big Shots (server `forza_live/competition/objectives.py`, `docs/website-data.md` there). The main server may also send a weekly credits gift through the game's Message Center for finished challenges (server `--daily-challenges-gifts`); the card then says how many of the week's challenges you finished toward it, or that this week's gift was sent. A community server may run challenges of its own, but the card shows only the main server's. The card asks `GET /challenges/progress` of the main server, signed like the co-op results, two seconds after it shows, then at most every 5 minutes while the launcher is open, and after each game session; only with Server set to Public server and a Forza Live identity on this PC (the game makes it at its first online start). With "My own server" it says challenges count on the main server only, with "This PC" and "Offline" it is hidden, and with the setting off (the "Online features" choice turns it off) it sends nothing and says how to turn it on (`challenges.py`, `ui/challenges_card.py`).
+   **Daily and weekly challenges (forza-live #1, Online > Online, on by default):** the Play page's Challenges card shows the main Forza Live server's three objectives of the day (00:00 to 00:00 UTC) and three of the week (from Monday 00:00 UTC), the same for every player, with your progress and the time left. The server counts progress from the results your game sends it while you play signed in: races won, on the podium or finished (in a class, or against other players), speed traps and zones at a speed (different ones count), 1000 Club medals and Big Shots (server `forza_live/competition/objectives.py`, `docs/website-data.md` there). The main server may also send a weekly credits gift through the game's Message Center for finished challenges (server `--daily-challenges-gifts`); the card then says how many of the week's challenges you finished toward it, or that this week's gift was sent. A community server may run challenges of its own, but the card shows only the main server's. The card asks `GET /challenges/progress` of the main server, signed like the co-op results, two seconds after it shows, then at most every 5 minutes while the launcher is open, and after each game session; only with Server set to Public server and a Forza Live identity on this PC (the game makes it at its first online start). With "My own server" it directs you to the in-game Festival Playlist for that server’s objectives, with "This PC" and "Offline" it is hidden, and with the setting off (the "Online features" choice turns it off) it sends nothing and says how to turn it on (`challenges.py`, `ui/challenges_card.py`).
+   With the TU4 native pause menu enabled, **Home → Forza Live → Festival Playlist** shows objectives from the server the game is connected to. The same launcher setting enables objectives when starting a new **This PC** server. Choose **Leaderboards** beside Festival Playlist for that server’s event standings.
 5. **Play**, **Settings**, log folders, versions. On Play, **Open log folder** opens the game data folder containing `forza.log` (the current or last session; each start moves the one before to `forza.previous.log`, #609); **Open launcher log folder** opens the separate configuration folder containing `launcher.log` (launcher errors and tracebacks). Start failures also show the full launcher log path.
 
 Data lives in the game's user folder (`~/.local/share/forza`; on Windows `%LOCALAPPDATA%\ForzaReImagined`, or
@@ -237,6 +252,407 @@ Data lives in the game's user folder (`~/.local/share/forza`; on Windows `%LOCAL
 `sdk/`, `build/`, `runtime/` (what Play runs, with `forza.toml`), saves, `forza.log`.
 The launcher's own config is `~/.config/forza-reimagined/launcher.json`
 (`%APPDATA%\ForzaReImagined\launcher.json`).
+
+**Two launchers on one `launcher.json`** (#1062). A window reads `launcher.json` when it opens and writes it at
+every change and when it closes. When another launcher wrote the file in the meantime (`--prepare`, which names
+the kept Title Update 4, a carry-over, or a second window), the window writes only what it changed itself since it
+last read or wrote the file onto that newer file (`config.Config.save`, a three-way merge key by key; a list is one
+value), and takes the rest of it, so its old copy never undoes those settings. What the launcher fixed or filled in
+when it read the file (a migration, the default of a setting the file lacks) is not its change. When both changed
+the same setting, the later save wins. A window that changed nothing does not write over such a file at all. A file
+that is missing or not valid JSON at that moment is written whole, as is the file of a launcher alone (the write
+itself is atomic as before). On Windows, a read or the rename that fails because the other launcher has the file
+open at that instant is tried again for up to 0.2 s; a file that stays unreadable is written whole, as before.
+There is no lock: two saves within the same few milliseconds can still lose one of them. The pages that show a
+setting are not redrawn when the window takes a newer value.
+
+**Windows: a data folder whose path has letters outside ASCII** (#1040). The build's code generator (`rexglue.exe`)
+and the game (`forza.exe`) keep paths in the process's ANSI code page. In a folder whose path has a character outside
+plain ASCII (an accented letter, another alphabet, or a sign such as ’ – €) they failed on a PC whose system code
+page is not UTF-8 (the default): the code generator could not open its own files, and the game did not start from
+game files there. Both now ask for the UTF-8 code page in their application manifest (`activeCodePage`; `forza.exe`
+from `forza-recomp/resources/forza.manifest`, `rexglue.exe` from the SDK pin), and the resource step of the build
+runs `llvm-rc -NO-PREPROCESS`, so such a folder is allowed wherever Windows honours that setting (full builds in
+such folders were tested on Windows 11). The rule (`datafolder.unbuildable_chars`, the same for the build and for
+Play: narrowing it narrows both):
+
+| This PC | A data folder or game files folder with such characters |
+|---|---|
+| Linux, macOS | allowed (never checked) |
+| Windows whose system code page is UTF-8 ("Beta: Use Unicode UTF-8 for worldwide language support", 65001) | allowed, as before |
+| Windows 10 version 1903 (build 18362) or newer | allowed |
+| Windows older than that (Windows 10 1809 and earlier, 8.1, 7; Windows Server 2019 and LTSC 2019, which never get 1903) | refused: such a Windows ignores the setting |
+| Wine or Proton 7.7 or newer | allowed |
+| Wine or Proton older than 7.7 | refused |
+| Windows or Wine whose version cannot be read | refused |
+| any Windows: a path with half of a UTF-16 pair (U+D800 to U+DFFF alone, which a file name may have) | refused: no code page, UTF-8 included, can carry it |
+
+The Windows build number is `sys.getwindowsversion().platform_version`, read from kernel32.dll's file version, so a
+compatibility mode ("Run this program in compatibility mode for Windows 7") or the launcher's own manifest cannot
+lower it as they lower `GetVersionEx`'s. Under Wine that number is the Windows version Wine plays, so Wine is found
+first (ntdll's `wine_get_version`, or the `HKCU\Software\Wine` key when that export is hidden: version unknown; a
+real Windows with such a key left behind is refused with the Wine sentence, as it was refused before).
+The system code page is read from the registry (`HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage`, `ACP`); one
+that cannot be read counts as not UTF-8, and the Windows version decides.
+
+Where a folder is refused, it is refused for every build (with or without Title Update 4) before anything is
+written, locked or downloaded, and **Play** shows the same message instead of starting the game. Setup's folder
+card, the folder picker of **Change folder**, Build and Play name the characters (each once), say why in one
+sentence (for example "Such a path needs Windows 10 version 1903 or newer, and this PC runs an older Windows (build
+17763).") and suggest another folder, never one with such characters: under an
+account whose own folders have them, `C:\ForzaReImagined` (a build there works also when the launcher, TEMP and
+APPDATA are under such an account). When the game files' old folder has such characters, Change folder says so and
+copies them by default, and choosing such a folder of game files with **Use this folder** is refused with the same
+message. When the data folder has such characters, **Use this folder** and **Extract game files** name the data
+folder first and extract or keep nothing (`--extract` refuses such a data folder too), so that neither way out ends
+in a second refusal. With a data folder of its own (`--data`, `RECOMPLAUNCHER_DATA`, `portable.txt` or a
+`recompdata` folder) whose path has such characters, the window says so and closes at start, before it copies the
+player's saves or writes anything there (as `--prepare` ends with 5, below); the message says how to use a folder
+without them. Play shows its refusal before it asks about saves (Play in VR shows its first-time checklist before
+it). The test also looks at the folder's real path, so a short 8.3 name of such a folder, or a folder reached through
+a plain one (a subst drive, a junction or a mapped drive), counts as such a folder too; a refusal then names both
+folders, as `<folder> (that is <its real path>)`.
+
+**A game built before the manifest.** A `forza.exe` built by an earlier launcher has no UTF-8 code page in its
+manifest (`pe_manifest` counts only an `activeCodePage` of the `http://schemas.microsoft.com/SMI/2019/WindowsSettings`
+namespace, the one Windows reads), and on a PC where such folders are allowed only through that setting (the Windows 10 1903+ and Wine 7.7+
+rows above, not a UTF-8 system code page) it still fails from them. After a launcher update the build is stale
+(`builder.current_build_id` holds the launcher version, the project sources with `forza.manifest`, and the SDK pin),
+so Setup offers Build and Play asks first; but "Play anyway", a game set in Advanced settings or a checkout's build
+could still start such an exe. So when the data folder, the game files folder or the game's own folder (one set in
+Advanced settings, where `forza.toml` is) has such characters, Play (and Prebuild shaders) reads the manifest of the
+exe it would start (`pe_manifest.utf8_code_page`: only the resource directory, a few kilobytes) and, when it lacks
+the setting (or cannot be read), says "This build of the game cannot start from <folder>: ... and <exe> does not ask
+for it (or could not be read). Rebuild the game in Setup > Build, then press Play." instead of starting it. The account's
+own folders are not part of the rule, as before: with a plain data folder, an earlier build started with the
+launcher, TEMP, APPDATA and LOCALAPPDATA under a folder with such letters (#1040, on code page 1252).
+
+A player whose game already ran from such a data folder with an earlier build may find its saves in a folder with a
+garbled version of that name beside it (the game read the name in the wrong code page). In the build log, a
+program's line that is not UTF-8 is read in the PC's code page, and the launcher's own tools write UTF-8 (the
+frozen launcher's `--run-script` and `--live-server` set it; from source, `PYTHONIOENCODING=utf-8`), so the log
+shows the real letters. A command-line mode (a bundled tool started with `--run-script`, `--build`, `--extract`,
+...) that fails prints its error to stderr and ends with exit code 1 (`--prepare`: 70) instead of a dialog nobody
+may see. Tests: `launcher/test_non_ascii_folder.py` (every row of the table with Windows, Wine and the code page
+played; a real exe's manifest on the Windows CI job) and `launcher/test_pe_manifest.py`.
+
+### One data folder (portable mode, #786)
+
+A copy of the launcher can keep everything in one folder of its own, called P here: its settings,
+saves, DLC, extracted game files, Title Update 4, downloads, tools and the build. The first of these
+that is set picks P (`paths.portable_root`):
+
+1. `--data DIR` on the command line (the window, `--dry-run`, `--extract`, `--build`, `--prepare`). Like a folder
+   chosen in Setup, a folder that is not empty and is not one of ours gets a `ForzaReImagined` folder
+   inside. A folder that holds any of the launcher's own files (`config/launcher.json`, `config/launcher.log`,
+   `config/carry-over.json`, `build.lock`, the saves folder `B13EBABEBABEBABE`, or a folder the build made
+   such as `game` or `build`), or only an empty `config` folder, is used as it is. A value that starts with `-` is refused. A restart after a Linux
+   update, and **Add to Steam**, keep the same `--data` (Add to Steam also names a `RECOMPLAUNCHER_DATA`
+   folder). The headless `--build` and `--extract` use P but copy nothing from the usual folders: only the
+   window and `--prepare` (below) do the first-start copy below.
+2. The environment variable `RECOMPLAUNCHER_DATA`, when it is an absolute path (RecompLauncher sets it, #1012).
+   It is used as it is, so it must name a folder used for nothing else.
+3. A file `portable.txt` or a folder `recompdata` next to the launcher: P is that `recompdata` folder.
+4. None of them: the usual folders, exactly as before (`test_portable_paths.py` runs today's code with
+   the earlier path functions put back and compares every path, `forza.toml`, `launcher.json` and Play's
+   command line, on Windows and Linux).
+
+Before anything else the window checks that P can be used: on Windows, first that its path has no character the
+build tools cannot read on this PC (#1040, above); then that P or the folder that holds it exists (a
+missing drive letter or an unplugged USB drive is not made again as an empty folder) and a file can be
+written in `P/config`. If not, it says so, names P and what chose it, and closes instead of starting
+as a new copy with default settings. It writes nothing then (not even `launcher.log`, which would make
+`P/config` again), and a failed check leaves no empty folder behind, so the next start refuses too. A check
+that passes keeps the `P/config` folder it made.
+
+| What | Usual folders | With P |
+|---|---|---|
+| `launcher.json`, `launcher.log`, update downloads | `%APPDATA%\ForzaReImagined`, `~/.config/forza-reimagined` | `P/config` |
+| Saves, save backups, DLC, `forza.log`, shader cache, mods, texture packs, website account profile | the data folder (Setup, or Advanced > Game data folder) | `P` (Advanced > Game data folder does not apply) |
+| Extracted game, toolchain, SDK, downloads, build, `runtime/` | the data folder | `P` |
+| Online identity `live_identity.txt` | `Documents\forza\4D5309C9`, `~/.local/share/forza/4D5309C9` | the same: the game writes it there whatever folder it is given |
+
+With P, the paths in `launcher.json` that point inside P (Title Update 4, game files, DLC folder and
+the other path settings) are saved relative to it, so the whole folder can be moved. On Linux the
+game is then always started with `--user_data_root=P` (as it is with a folder chosen in Settings;
+Windows always names it). Setup and Settings show P and say what set it, without the **Change
+folder** button, and the start-up offer to leave `Documents\forza` is not made. A Linux copy whose P
+is inside its own folder (`portable.txt`, `recompdata`) is not updated in place, which would replace
+that folder: **Download update** saves the new archive in the Downloads folder and names the folder to
+unpack it over (`recompdata` stays). On Windows such a copy (the portable zip) gets **Open Releases**
+instead of Setup, with the same folder named: download the new zip and unpack it over the folder. The Setup page's DLC card warns that the copies kept in P go with it: keep your
+own game copy and DLC files.
+
+**The first start with P** copies, once, what the player already has in the usual folders, so their
+progress comes along (`datafolder.carry_to_portable`, run by the window before it opens):
+
+- Where from: the folder whose saves Play uses today with the usual `launcher.json` (its data folder
+  when that has saves, a folder chosen in Setup too; else on Windows `Documents\forza` when that has
+  them, as the save manager decides). Only when that folder has none, the newest save of the usual data
+  folder and on Windows `%LOCALAPPDATA%\ForzaReImagined` and `Documents\forza`. A folder that holds P is
+  never a source. The window names the folder.
+- What: the profile `B13EBABEBABEBABE` and each Xenia save copy `xenia-<XUID>` (each copied whole into
+  a temporary folder, then renamed, so it is all or nothing), `save-backups`, the usual `launcher.json` without its folder settings, the Title
+  Update 4 file it names (kept in `P/title-update`), in-game graphics changes not read yet, the DLC
+  packages (one by one, each all or nothing; packages moved out because they hung the game stay
+  out), and the extracted game, with hard links where the disk allows (no space used on the same
+  drive), else copies when they fit; files with the Windows read-only attribute are always copied, so
+  that nothing done to P can change that attribute on the originals. With hard links, `P/game` and the
+  old game folder share the same files: changing a file in one (a mod copied over `media`, for example)
+  changes it in the other.
+  Built games, toolchains and downloads are made again; mods, texture packs and radio files are not copied.
+- Never moved, changed or deleted in the old folders; nothing already in P is replaced; links and
+  junctions are never followed (in the saves, the DLC packages and the game). A P that already has saves
+  gets nothing. One launcher at a time copies into P (a lock on `P/config/carry-over.lock`); a second one
+  started meanwhile says so and closes. The state is in `P/config/carry-over.json`: a run that was cut
+  short runs again at the next start and skips what is there, then it never runs again. In the game's
+  temporary folder a file under its own name is always whole (a copy is written under another name and
+  renamed when done), so a resume never keeps a copy cut short and never copies a file twice; a temporary
+  folder left by a test build before this, or made for another game folder, is made again. The temporary
+  folders are removed even when they hold read-only files, without clearing the attributes of the
+  player's files they are hard links to. What happened is in `P/config/launcher.log`.
+- When the saves (or a Xenia save copy) could not be copied, or are there but cannot be read (access
+  denied), or the usual `launcher.json` cannot be read (it names the folder of the saves), the state
+  keeps the reason and Play asks first, since the game would start a new career in P: **Retry the
+  copy**, **Start a new career here** (the old saves stay where they are) or **Quit**. The copy is also
+  tried again at each start; saves already in P are never replaced. Only a folder that does not exist
+  counts as one without saves. **Start a new career here** is final for those saves: they are never
+  copied into P later. When the reason was the `launcher.json` that could not be read, Title Update 4,
+  DLC and game files are still copied at the next start where it can be read (Title Update 4 is named in
+  P's settings when they name none). The settings themselves are not: the window has written P's own
+  `launcher.json` by then, and it is never written over (it may hold choices made in P), so they are set
+  again in this copy; the window says so.
+- What else could not be copied is named in the window after the copy. A Title Update 4 or DLC that
+  cannot be read is not tried again: choose it in Setup > **Title Update 4**, or add it with Setup >
+  **DLC** > **Install DLC**. Game files that do not fit on P's drive are tried again at later starts
+  until there is room (the window says how much is needed); a drive that fills up partway counts as no
+  room, and what was copied is removed. Game files that cannot be read are tried again at the next two
+  starts, each going on where the last stopped; or extract the game with Setup > **Your game files** >
+  **Extract game files**. Once P has a game folder, an unfinished copy next to it is removed.
+- Deleting P removes only P: nothing in the old folders changes. One exception on Windows: a game file
+  the player marks read-only after the copy shares that attribute with its link in `P\game`, and
+  `rmdir /s /q` or `Remove-Item -Recurse -Force` on P clears it on the original too. Explorer's delete
+  and `Remove-Item` stop at a DLC file whose path is longer than 260 characters; `rmdir /s` removes it.
+
+### Setting up without the window (`--prepare`, #1012)
+
+```
+forza-launcher --prepare [--game=PATH] [--title-update=PATH | --base] [--data=DIR]
+                         [--accept-microsoft-license] [--jobs=N] [--download-toolchain]
+```
+
+One command that sets up everything in the data folder of its own P and ends with a known exit code and a
+known last line, so another program (RecompLauncher) can run it, then start the launcher. It needs P (`--data`,
+`RECOMPLAUNCHER_DATA` or `portable.txt`); it never sets up the usual folders. It asks nothing and opens no
+window. A player who never runs it sees no change: the window, Play, `--build`, `--extract` and `--dry-run` do
+what they did (`launcher/test_prepare.py`, `NothingElseChanges`).
+
+- `--game`: the Games on Demand package (the file, its `.data` folder or the `00007000` folder), the disc 1
+  image, or a folder with `default.xex` and the two facade files (also the folder the launcher extracted
+  before). Optional when `P/game` holds a game that passes the check; without both, an extracted game in the
+  usual folders is used (hard links where the disk allows).
+- `--title-update`: Title Update 4 (the package, a zip holding it, or a folder with it). A copy is kept in
+  `P/title-update/<its own name>` and named in `P/config/launcher.json` (a folder that holds it, as the one-time
+  copy keeps it, is kept as a folder). **Without it, the kept copy is used** (a rebuild after an update needs
+  neither the player's file nor the argument). `--base` drops the kept copy. When the kept copy is gone and no
+  `--title-update` is given, the base game is set up (asking again would never end), the line
+  `Title Update 4 is missing: the base game was set up (no Horizon Rally, no 1000 Club). Choose Title Update 4
+  again.` is printed just before the last line of a run that ends with 0, and `"title_update_missing": "<its name>"` is written in
+  `prepared.json` and `P/config/prepare-state.json`. That stays, and the line comes again at every run that ends with 0, until
+  a run gets `--title-update` or `--base`.
+- `--accept-microsoft-license` is never implied. The other options are those of `--build`.
+
+What it does, in order (`launcher/forza_launcher/prepare.py`):
+
+1. Every line in UTF-8, from the first one (also the `--data` error and tracebacks).
+2. Checks P as the window does. On Windows, a P whose path has characters the build tools cannot read ends with
+   5 first (see "a data folder whose path has letters outside ASCII" above). Then: P or the folder that holds it
+   exists, and a file can be written in `P/config`. Nothing is made in P before that.
+3. Takes P's build lock (`P/build.lock`), trying again for 10 seconds (Windows frees the lock of a killed
+   process after a short delay); the build inside it uses the same lock. Opens `P/logs/prepare.log` (the run
+   before is kept as `prepare.old.log`); every line printed goes there too.
+4. When P was moved or copied (P recorded in `P/config/prepare-state.json`, or the CMake cache naming another
+   folder), deletes the CMake build folder `build/forza-recomp/out`, which holds absolute paths.
+5. Runs the one-time copy from the usual folders when it is due (the window's, above).
+6. Checks the copy without extracting it: the package's or disc's headers and file list, and its three XEX
+   files; a folder's files. Checks Title Update 4.
+7. When the game is built for these inputs, `P/prepared.json` exists (or the record an exit 6 held back for this
+   build id and P, below) and (Windows) the VC++ runtime is there, prints `progress 1.000 Already built` and ends
+   with 0.
+8. Deletes `P/prepared.json`; a VC++ runtime certainly missing ends here with 6 (below); then checks free space: the copy's game size when it must extract, or copy a folder
+   that cannot be hard linked (another drive, or a drive without hard links such as exFAT; an existing `P/game`
+   counts for nothing: it is replaced only when the new one is complete) plus 5 GB.
+9. Windows: with no Visual Studio, no `P/xwin` and no `--accept-microsoft-license`, stops before the 900 MB
+   LLVM download; refuses a P whose path leaves too little room under the 260-character limit.
+10. Keeps Title Update 4 (`<name>.part`, then renamed) and writes `P/config/launcher.json` (`tu_package` the
+    kept copy, `game_root` empty). A launcher window open on P meanwhile keeps both when it saves or closes
+    (see "Two launchers on one `launcher.json`"). When `game_root` was already empty when `--prepare` read
+    `launcher.json`, a game folder chosen in such a window while it ran is kept (it is the later change).
+    When `--prepare` creates `launcher.json` (P had none and the one-time copy brought none), it marks it as a
+    new profile (`"new_profile": true`, `Config.mark_new_profile`, #1058) and the "Online features" welcome as
+    still to answer (`online_features.ask_at_first_window`). The window's first start then runs as on any new
+    profile, with the same result as a first start without `--prepare`: the graphics card's preset, the
+    recommended settings for the PC, Direct3D 12 on Windows for an Intel Vulkan driver that can't run the game
+    (#672, #1065), the import of a `forza.toml` next to the game, and the question, with nothing online before
+    the answer (no challenges, update check or server list; Play waits behind the welcome). That first start
+    sets `new_profile` back to false, so all of this happens once. `--prepare` itself detects nothing and asks
+    no server. A `launcher.json` that was already there (a player's settings, carried or from an earlier
+    window, answered or not) is never marked, so a later `--prepare` (an update's rebuild) neither asks again
+    nor changes the answer or a setting; a window that made the file and got its answer while this run went on
+    keeps that answer. A `launcher.json` written by an older `--prepare` has no mark and stays as it is.
+11. Extracts the copy into `P/game.new` (through `game.new.part`), or brings an extracted folder into it (hard
+    links where the disk allows, through `game.new.carrying`), then puts it in place of `P/game` by renames
+    (the old one goes to `game.old`, then is removed), so `P/game` is never half deleted. `P/game` is kept as it
+    is when it was made from the same copy (recorded in `prepare-state.json`), or, once, when no setup recorded
+    where it came from (the one-time copy, the window's Extract) and it holds the same `default.xex` and the same
+    files with the same sizes as the copy. A different copy is extracted again. The record is removed before
+    `P/game` is touched and written again only once the `--game` copy is in place, so it never names a copy
+    `P/game` does not hold; a game brought from the usual folders is not recorded (`"game": null`).
+12. Builds (`builder.run_build`), then checks the Microsoft VC++ runtime (Windows).
+13. Writes `P/prepared.json` (through `prepared.json.part`): the launcher version, the build id, P's path, the
+    copy's path, size and time, the kept Title Update 4 (relative path and, for a file, its size, or `null`),
+    `title_update_missing` (above, or `null`) and `managed` (`true` once a run with `RECOMPLAUNCHER=1` and
+    `RECOMPLAUNCHER_DATA` recorded it in P, and never cleared: see "Launcher updates"). Prints
+    `progress 1.000 Ready to play`. A run that ends at step 7 ("Already built") brings `title_update_missing` and
+    `managed` in `prepared.json` up to date too (`managed` only from false to true).
+
+**Progress lines**: `progress <number with 3 decimals> <text>`, one line of at most 120 characters, printed when
+the number moves by 0.002 or the text changes, the last one repeated every 5 minutes. Checks and the copy from
+the usual folders: 0.000; extraction: 0.000 to 0.300 (`Extracting the game: 2.1 of 7.6 GB`); the build:
+0.300 + 0.700 x the build's own fraction; `1.000` only on the last line. The build's log lines are printed as
+plain lines in between.
+
+**Exit codes and last lines.** Every failure after the folder check prints `Full log: <P>/logs/prepare.log`
+first, so the reason stays last (a P that cannot be used gets no log, and bad arguments stop before P is known).
+
+| Code | Meaning | Last line |
+|---|---|---|
+| 0 | built, or already built | `progress 1.000 Ready to play` / `progress 1.000 Already built` |
+| 1 | the build, a download, the extraction or the copy of the game files failed | the build's (or the step's) message; for a path too long for Windows it starts with `The filename or extension is too long:` |
+| 2 | the copy or Title Update 4 cannot be used | `wrong-input game <reason>` or `wrong-input update <reason>`, then the reason alone |
+| 3 | not enough free space | `Not enough free space on <drive or folder>: the setup needs about <n> GB, <m> GB are free.` |
+| 4 | Windows: Microsoft's license is needed | `Tick "Microsoft C++ runtime and Windows SDK" (--accept-microsoft-license), or install Visual Studio 2022 with C++, then set up again.` |
+| 5 | P cannot be used or written | `The data folder <P> (<what set it>) cannot be used: <why>. Connect its drive or make it writable, then set up again.`; on Windows, for a path the build tools cannot read (below), `The data folder <P> (<what set it>) cannot be used: its path has characters that the build tools cannot read on this PC: <characters>. <why> To use another folder, <how>, then set up again.`, where `<why>` says which Windows (or Wine) version such a path needs and what this PC runs, where `<P>` is followed by ` (that is <its real path>)` when only its real path has them; or the build's message for a folder it cannot write |
+| 6 | Windows: the Microsoft VC++ runtime is missing and could not be placed | `The game needs the Microsoft Visual C++ runtime. Install it from https://aka.ms/vc14/vc_redist.x64.exe, then set up again.` |
+| 7 | another build, or the window's copy from the usual folders, runs in P | `Another build of the game is running in <P>. Wait for it to finish, then try again.` |
+| 64 | bad arguments (`--help` too), or no data folder of its own | the argument error (on stderr), or `--prepare needs a data folder of its own: --data DIR, RECOMPLAUNCHER_DATA, or portable.txt next to the launcher. It never sets up the usual folders.` |
+| 70 | anything else | `Unexpected error: <one line>. Details: <P>/config/launcher.log`; when P does not exist yet, `Unexpected error: <one line>. Details: the error printed above on standard error` |
+
+The label in the exit-4 line is the option RecompLauncher shows for `--accept-microsoft-license`. The exit-6
+line is the runtime step's own text for a setup (`vcruntime.message(None, "prepare")`, the same classifier as Build
+and Play, `vcruntime.py`). For 7, when the window is copying the saves into P, its own message comes first as a
+plain line, and the last line is the one above.
+
+**The Microsoft VC++ runtime (Windows).** A runtime that is certainly missing, with no Visual Studio runtime the
+build could use, ends the run with 6 right after the checks, before the extraction and any download (the build
+would stop at its start for the same reason). After the build, and on every run that would answer
+`Already built`, the folder `forza.exe` is in is checked once more (`vcruntime.ensure`, which places Visual
+Studio's runtime next to it when that is the way): missing ends with 6 and no `prepared.json`; a runtime that may
+be too old (an old version installed, or an old runtime DLL next to `forza.exe`) is said as a plain line,
+`Warning: ` followed by the runtime step's text, and the run ends as it would (0 and its last line). Outside
+Windows nothing is checked. With an old or doubtful runtime a real Windows build can print two such warning lines,
+one from the build step ("... build again.") and one from `--prepare` ("... set up again."); neither is ever the
+last line. Exit 6 removes `prepared.json` but keeps what it says in `P/config/prepare-state.json`
+(`prepared_held_back`): the first run once the runtime is installed writes it back and answers
+`progress 1.000 Already built` without the build step, when nothing else changed (the same build id, data folder,
+copy and Title Update 4); anything else goes through the steps above.
+
+Wrong input (2): another title; a DLC or title update package given as the game; disc 2; a folder without the
+three XEX files; a `default.xex` that is not the base game (patched, damaged, another printing's code); a path
+that does not exist; a copy inside P (except `P/game` itself), whose game folder the setup replaces; a folder that
+holds P; a folder with links or junctions; a Title Update 4 that is not one; no copy given, none in P and none in
+the usual folders: `Choose your copy of the game again: the extracted game files are missing.`
+
+**Cancel is a hard kill.** RecompLauncher ends the whole process tree with no grace. Everything is complete or
+absent afterwards: what a run cut short leaves (`game.new`, `game.new.part`, `game.new.carrying`, `game.old`,
+`.prepare-check`, `.prepare-link-test`, and `<name>.part` in `P/title-update`) is removed by name at the start of
+the next run and made again from the start, never resumed; the kept Title Update 4 and `prepared.json` are only
+renamed into place once whole; `P/game` is only ever replaced by renames; downloads are checked again, the build
+resumes, and the lock is freed by the system. The programs the build starts end with `--prepare` (Linux: `PR_SET_PDEATHSIG`,
+and ninja ends its compilers; Windows: a job object that ends every process in it when `--prepare` ends), so none
+keeps building in P after a cancel. The window and `--build` start them as before. A run reads only the files
+named in `P/config/launcher.json` or `P/config/prepare-state.json`, never what a listing of a folder finds.
+
+**What it never does**: move, change or delete the player's copy, title update, DLC or saves (the usual folders
+are only read; extracted games come over as hard links or copies); download anything Setup would not download.
+The kept Title Update 4 it replaces or drops with `--base` is its own copy in `P/title-update`. What it removes in
+P (an old `P/game`, a leftover) is only unlinked: a link or junction is never followed, and a hard link to the
+player's file is removed without clearing that file's read-only flag (Windows: a delete that ignores the flag;
+before Windows 10 1809, which does not have it, such a file is left in place rather than made writable). Game files
+with the read-only attribute are copied, never linked, as in the carry-over above.
+
+Keep your game copy and DLC files. Removing the game in RecompLauncher deletes the copies kept here.
+
+Windows paths: the launcher's manifest is long-path aware, but Windows honours that only when `LongPathsEnabled` is
+set (off by default), and CMake and ninja are counted as held to 259 characters. The room counted inside P is 140
+characters after P plus its separator, the measured value: a Windows build from a P of 118 characters passed. So a P
+of up to 118 characters is set up (an install folder of up to 107 characters plus `\recompdata`) and a longer one
+is refused before any download. That covers CMake's compiler check object while it configures (132 characters below
+P) and the depfile ninja reads and deletes beside it (134); in the measured build the deepest object files were 129
+characters below P, xwin 122, the toolchain 116, the SDK 106 and the game 76. The compiler's temporary object files
+and xwin's download cache went to 260-267 characters in all in that run and worked: those tools use extended paths
+themselves. The launcher's own DLC copies go through `\\?\` paths; the game opens DLC files up to about 180
+characters below P without them, which this count does not cover.
+
+### RecompLauncher and portable mode (#1012)
+
+[RecompLauncher](https://github.com/elripalda/RecompLauncher) installs recomps from their GitHub releases. Each
+release of ours has a portable zip for it, `ForzaHorizon1-ReImagined-<version>-Windows-x64.zip`, next to the Setup
+`.exe`. The zip holds the same launcher and files that Setup installs, in one folder `ForzaHorizon1-ReImagined`,
+plus two files:
+
+- `recomplauncher.json`: how RecompLauncher sets up and starts this copy (below). The Linux `.tar.gz` has it too.
+- `portable.txt`: this copy keeps everything in the `recompdata` folder next to it (rule 3 of "One data folder"
+  above). Only the Windows zip has it. So a zip you unpack yourself never shares folders with an installed copy.
+
+There is no game in it: the game is still built on your PC from your own copy. Setup, the Linux `.tar.gz` and the
+Flatpak keep their names and their contents (the `.tar.gz` gains `recomplauncher.json`), and an installed launcher
+still updates itself from them.
+
+**What `recomplauncher.json` says** (`launcher/packaging/recomplauncher.json`, RecompLauncher's format 1):
+
+- Two things to pick: your copy of the game (`game`: the Games on Demand package, the disc 1 image or an extracted
+  folder, checked by title id 4D5309C9) and, optionally, Title Update 4 (`update`, role `update`).
+- The setup step: `forza-launcher --prepare --game=<your copy> --title-update=<Title Update 4>` ("Setting up
+  without the window" above). Each file is one argument, so when you no longer have your copy, or picked no Title
+  Update 4, RecompLauncher leaves that argument out and `--prepare` uses what it kept: the extracted game in
+  `recompdata/game` and the copy of Title Update 4 in `recompdata/title-update`. On Windows, the setup screen
+  asks you to tick "Microsoft C++ runtime and Windows SDK" (Microsoft's license), which adds
+  `--accept-microsoft-license`. With Visual Studio 2022 and its C++ tools installed, nothing is downloaded.
+- Done when `recompdata/prepared.json` exists; the build folder RecompLauncher may rebuild from is
+  `recompdata/game` (`keeps_copy`).
+- Play starts `forza-launcher.exe` (`forza-launcher` on Linux) with no arguments: the window opens in this
+  copy's data folder. Its first start is a new profile's: the graphics card's preset and the settings recommended
+  for the PC, then "Online features" (Classic offline or ReImagined online) before anything goes online. Not when
+  the settings came from the usual folders (step 5 of `--prepare`) or were already in `recompdata` (a rebuild):
+  those stay as they are (step 10).
+- Saves: `recompdata/B13EBABEBABEBABE/4D5309C9`, the game's save folder and nothing else. RecompLauncher backs it
+  up after each session and can sync it to your RecompLauncher account.
+
+**Your online identity is not in it.** `live_identity.txt` (your driver: XUID, gamertag and signing key) stays where
+the game writes it, `Documents\forza\4D5309C9` on Windows and `~/.local/share/forza/4D5309C9` on Linux, outside the
+copy's folder. It is never in the zip, never in `recompdata` and never in RecompLauncher's backups. The other
+copies of the launcher on the PC use the same one (the Flatpak has its own), and removing a copy does not remove it.
+
+**What RecompLauncher does with the copy:**
+
+- Install: it unpacks the zip into its library folder and sets `RECOMPLAUNCHER_DATA` to the `recompdata` folder
+  there. The first setup copies your saves, settings, Title Update 4, DLC and extracted game from the usual folders
+  once ("The first start with P" above), so a player who already plays keeps their career.
+- Update: it unpacks the new release over the folder; `recompdata` stays. The next setup builds the game again with
+  the kept game files and Title Update 4: no extraction, no copy needed.
+- Remove: it deletes the whole folder, `recompdata` included, after keeping a copy of the saves. The extracted game,
+  the kept Title Update 4, the installed DLC, the build and the settings go with it. Keep your game copy and DLC
+  files.
+
+**A zip you unpack yourself** (without RecompLauncher) works the same way: `portable.txt` puts everything in
+`recompdata` next to `forza-launcher.exe`. When a new release is out, the About page's update button reads
+**Open Releases** instead of **Download update**: it opens the release page, and the card names the folder to
+unpack the new zip over (`recompdata` stays). The launcher never runs Setup over this folder, which holds your
+data. To move the copy, move the whole folder.
+
+**An installed copy** (Setup) is not changed by any of this: no `portable.txt`, no `recompdata`, the same folders
+and updates as before. If you also play an installed copy, the two keep separate saves after the first copy.
 
 ## Settings search
 
@@ -538,7 +954,7 @@ detection and calibration math, and drives the editor with SDL virtual joysticks
 ## Verify your download
 
 Each release carries a `SHA256SUMS` file with the SHA-256 checksum of every download (the Windows
-installer, the Linux archive, the Flatpak bundle and the Windows file list). To check that your
+installer, the portable Windows zip, the Linux archive, the Flatpak bundle and the Windows file list). To check that your
 download is the file the release published:
 
 1. Download `SHA256SUMS` from the same release page as the installer.
@@ -578,6 +994,31 @@ sidebar. Offline or rate-limited checks leave Play and Setup usable; retry under
 Checking does not start a download. On packaged Linux launchers, **Update and restart**
 downloads, verifies, installs and restarts in one action. Finish any task and close the game first.
 
+**A copy that RecompLauncher manages does not update itself** (#1012): RecompLauncher brings its updates: update
+this copy there. Such a copy is one started by RecompLauncher with `RECOMPLAUNCHER=1` and an absolute
+`RECOMPLAUNCHER_DATA`. A window start with both, whose data folder comes from `RECOMPLAUNCHER_DATA` (not from
+`--data`), and every `--prepare` run with both that gets past the folder check and the lock (runs that end at the
+folder check (exit 5), at the lock (exit 7) or with exit 64 record nothing), record `"managed": true` in the data
+folder (`config/prepare-state.json`, and `prepared.json` after a setup), so the same copy started later from a
+shortcut or a double click is managed too. Started that way (`portable.txt` chooses P then), Setup's data folder
+text still says to move the game to another folder in RecompLauncher, never to delete `portable.txt` (#1058).
+It is true once recorded and never cleared. Its About > Launcher updates card says "Updates come from
+RecompLauncher: update this copy there. This launcher does not check for, download or install updates itself." and
+has no **Check for updates** button, no start-up check and nothing to download or install; **Releases** still
+opens the release notes, and the Play preset editor (also at the first start) has no **Check for launcher
+updates** choice, its presets leave that setting as it is, and it does not say that updates contact GitHub. A copy
+installed by Setup is never managed (its uninstaller, `unins000.exe` and `unins000.dat`, is beside the program),
+whatever the variables or the data folder say, and an installer copy that RecompLauncher only starts
+(`RECOMPLAUNCHER=1` without `RECOMPLAUNCHER_DATA`) keeps its own updates too, since RecompLauncher cannot update
+it. To leave RecompLauncher and get updates from this launcher again, install the game from Releases. Your saves
+and settings stay in the managed copy's data folder P: start the Setup copy with `forza-launcher.exe --data <P>`
+every time, for example from a shortcut whose target ends with `--data <P>`, and it gets its updates again, since a
+copy installed by Setup is never managed. `--data` holds for that start only: Setup's "Start the launcher" box at
+the end of an install or of an update, and Setup's own Start menu and desktop shortcuts, start it without `--data`,
+in the usual folders. It shows what is there: nothing, or your saves and game from before RecompLauncher's copy,
+without the progress made since. Nothing in P is touched: start it again with `--data <P>`. (A fresh release unpacked by hand into another folder also uses other folders.) Every other copy updates as described
+here (`launcher/test_managed_updates.py`).
+
 Downloads go to `updates/<tag>/` under the launcher's configuration directory. The updater
 requires the release asset's GitHub SHA-256 digest and expected size, writes a partial file,
 and exposes the completed download only after both match. Failed or cancelled partial
@@ -591,6 +1032,8 @@ Installation behavior:
 
 * **Windows:** after downloading, choose **Open installer**, close the launcher and follow
   the installer. Packaged launchers pass their current install directory, including custom locations.
+  A copy that keeps its data in its own folder (the portable zip) never runs Setup: its button is
+  **Open Releases**, and the new zip is unpacked over the folder by hand.
   The installer is saved as `%APPDATA%\ForzaReImagined\updates\<tag>\ForzaHorizon1-ReImagined-Setup-<version>.exe`.
   The updated launcher deletes it when it opens (and again when it closes, in case Setup was still
   open), together with any older Setup it downloaded there, and removes the emptied `<tag>` folder.
@@ -861,6 +1304,45 @@ second address in `pins.py` (`_with_copy`).
   log (`cmake: skipped ...`). Order after that: a native program on PATH, the launcher's downloaded tool, the one bundled
   with Visual Studio (`Common7\IDE\CommonExtensions\Microsoft\CMake`), then the download. The PATH given to cmake and
   ninja has the MSYS2/Cygwin folders removed too (logged as `PATH: left out ...`). Tests: `launcher/test_tools_msys.py`.
+
+### Microsoft Visual C++ runtime (Windows, #1012)
+
+The game (`forza.exe`, its DLLs) and the SDK's code generator that every build runs (`rexglue.exe`) need
+Microsoft's Visual C++ runtime, version 14.40 or newer (they are built with Visual Studio 2022's C++ library,
+whose `std::mutex` crashes on older runtime DLLs). The Windows installer installs or updates it when it is
+missing or older than 14.40 (#1028). A copy of the launcher that Setup did not install (a zip, a copy from
+another PC) can run on a PC without it.
+
+What the player sees:
+- **The runtime is installed at 14.40 or newer** (the registry entry Setup reads,
+  `HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64`, `Installed` = 1, or the DLLs in `System32`),
+  **or the launcher runs under Wine or Proton** (their prefix's own runtime is used, never judged): nothing.
+- **It looks older than 14.40, or its version cannot be read, or its DLLs are found only through PATH**: the build
+  writes the message below into the build log and goes on as before; Play asks first, with "Play anyway" and
+  "Cancel" (remembered until the launcher is closed). Setup installs or updates the runtime when it is older than
+  14.40, so this appears where Setup did not run, or where its runtime update was declined or failed.
+- **It is missing, and Visual Studio or its Build Tools are installed**: the build uses the runtime of Visual
+  Studio's `VC\Redist\MSVC\<version>\x64\Microsoft.VC14x.CRT` folder (the version the installation names as its
+  default), and copies those DLLs, unmodified, next to `forza.exe` (`<data folder>\runtime`). A DLL already there
+  is never replaced. Nothing is downloaded, and nothing is ever copied from `System32` or a debug folder.
+  Microsoft's pages on this: [Distributable Code for Visual Studio 2022](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution),
+  [Choose a deployment method](https://learn.microsoft.com/en-us/cpp/windows/choosing-a-deployment-method),
+  [Redistribute Visual C++ files](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files).
+  The launcher records the SHA-256 of each copied DLL in `vc-runtime-placed.json`. Once the system runtime is
+  installed, cleanup removes the copies whose bytes still match; a file the player replaced stays in place.
+- **A runtime DLL next to `forza.exe` is older than 14.40 or has no readable version** (Windows loads it before
+  the one in `System32`), on Windows, Setup or not: Play asks as above and names the file, and the build log says
+  so. Update that DLL or move it aside.
+- **It is missing, and there is no Visual Studio**: Build stops at once, before any download, and Play does not
+  start the game. Both say: "The game needs the Microsoft Visual C++ runtime. Install it from
+  https://aka.ms/vc14/vc_redist.x64.exe, then build again." (Play: "then press Play again."). Install it (Windows
+  asks for administrator approval), then build again or press Play again. The launcher never runs Microsoft's
+  installer itself. "Missing" means: no registry entry, and one of the DLLs is not in the game folder, `System32`
+  or any PATH folder, so Windows could not start the program at all.
+
+Tests: `launcher/test_vcruntime.py` (registry, folders, PATH, Wine and Visual Studio given as fakes; with the
+runtime installed, and on Linux and macOS, the build's steps, its PATH and Play's command line are unchanged; the
+real registry is read on the Windows CI runner).
 
 ### HTTPS certificates (#68, #85)
 
@@ -1189,23 +1671,83 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   the Vulkan renderer (an HD 520 on Vulkan 1.2.203 closed before the title screen, #669; a UHD on 1.2.131 ran at about
   1 fps, #640). At each start the launcher asks the Vulkan driver in a process of its own
   (`forza-launcher --vulkan-devices`, `launcher/forza_launcher/vulkan_probe.py`) and, when the GPU the game would use
-  is such an iGPU, Setup and Play say so: update the Intel driver from intel.com, or use Direct3D 12 ("Use Direct3D
-  12" switches Settings > Graphics > Graphics API). A new launcher.json on Windows starts on Direct3D 12 there; an
+  is such an iGPU, Setup and Play say so and advise Direct3D 12 ("Use Direct3D 12" switches Settings > Graphics >
+  Graphics API); on Windows they add that on 6th to 10th generation Intel graphics the legacy drivers crash on Vulkan up to
+  31.0.101.2135 (the launcher treats builds up to 2140 as crashing) and that 31.0.101.2141 ran it on a 10th generation test laptop. A new launcher.json on Windows starts on Direct3D 12 there (also one
+  that `--prepare` created before the window's first start, #1058); an
   existing one is never switched by itself. ReGPU (experimental) is a Direct3D 12 renderer too, so with it chosen there
   is no warning either; it is never the advice, as it was not tested on Intel graphics (the Intel preset marks it
   untested). On Linux, which has no Direct3D 12, the warning asks to update Mesa. No
   warning when the version is unknown, and never from the Vulkan version on AMD (Vega iGPUs report 1.3.2xx on
-  current drivers, #268). Tests: `launcher/test_intel_vulkan.py`.
+  current drivers, #268).
+  **Legacy driver branch (#1065):** on Windows, Intel HD/UHD 5xx-6xx graphics (6th to 10th generation) only get
+  Intel's legacy driver, which reports Vulkan 1.3.215 and, up to 31.0.101.2135 at least, crashes in `igvk64.dll` 2 to 3 seconds after the game
+  starts (#1064, #903, #481, #375). On a 10th-generation UHD with the legacy driver 31.0.101.2115 it crashed
+  in every start, in the first menu frames after all pipelines were created, and no switch the game has
+  avoided it (the GPU breadcrumbs, dynamic rendering, the submission thread, resolve readback, the initial render
+  target fill), nor did leaving out NVIDIA's Optimus layer on that hybrid laptop (#640). Legacy drivers from 31.0.101.2111 to 2135 crash for the players who reported it too. The WHQL 31.0.101.2141 of April 2026 (from Intel's website; Windows Update did not offer it on the test laptop) ran Vulkan with a correct picture on that laptop: 92 minutes of free roam and 14 benchmark sessions with a race on Vulkan and Direct3D 12, without a crash ([perf.md](perf.md#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09)). Builds 2140 and 2142 to 2145 were not tested here (Intel's website now offers 2145, and a crash at a different place is reported on it elsewhere); 2141 is where the launcher draws the line. The launcher recognises the branch from the Vulkan `driverVersion` of the game's
+  Intel integrated GPU, not from a device-ID list: Intel packs it as `(major << 14) | minor` (0x194857 =
+  101.2135); the releases that exist only on the legacy branch are 101.2114 to 101.2999, and of those 101.2114 to
+  101.2140 are treated as crashing and 101.2141 and newer as working (`gpu.INTEL_LEGACY_MINOR`). Older versions
+  (30.0.100.9xxx, 30.0.101.1xxx, 31.0.101.2111) were one shared driver for 6th generation up to Xe, so they are
+  not treated as legacy; Xe and Arc moved to 101.3xxx after Intel split the drivers in 2022
+  (`gpu.legacy_intel_driver`, `gpu.intel_vulkan_problem`). It is handled like the Vulkan 1.2 case (a new launcher.json starts on Direct3D 12, an existing Vulkan choice is kept with the warning and "Use
+  Direct3D 12"), with its own text that says the Intel Vulkan driver for this GPU crashes when the game starts and
+  to use Direct3D 12, and adds one sentence that Intel's driver 31.0.101.2141 (Intel's website; Windows
+  Update may not offer it) ran Vulkan without a crash on the 10th generation test laptop, faster than Direct3D 12's default path (`gpu.intel_driver_hint`; left out on
+  6th generation ids, 0x19xx, which the 2141 package does not list). Windows only (Linux Mesa is untouched); an unknown driver
+  version changes nothing.
+  **The Intel preset there (#1065):** on Windows, when the game's Intel iGPU has either problem above (so not on
+  31.0.101.2141 or newer, where the preset recommends Vulkan like the other cards, also to a player who was moved to
+  Direct3D 12 earlier: a saved Graphics API is never changed by itself, "Use the recommended settings" is how it
+  moves), the Intel preset recommends Direct3D 12 instead of Vulkan: "Use the recommended settings for this card", choosing Intel
+  (its question and the "Recommended:" line say Direct3D 12) and Reset settings keep or set Direct3D 12, as a new
+  launcher.json gets (Reset also with "Other / not sure"). Elsewhere (Linux, a current Intel driver, other
+  cards) the preset is unchanged (`gpu.preset_settings`, `Config.preset_settings`). The Graphics API choice
+  "Direct3D 12" then has no "slower render path on Intel" mark when Intel is the chosen card, as its warning line has none
+  (`Config.choice_note`); other cards' marks stay. The "Recommended:" line and these marks follow the Vulkan
+  probe's result when it arrives after the page was built (`SettingsPage.refresh_intel_vulkan_texts`). The
+  PC-specs banner's "Use recommended" never changes the Graphics API. Tests: `launcher/test_intel_vulkan.py`.
 
 | Card | Preset | Marked as a known problem |
 |---|---|---|
 | NVIDIA | Vulkan, render scale 1, AMD FSR 1, 60 fps, shader cache and background shader compilation on (scale 2 is the most you should need) | Direct3D 12 (Windows): flicker, green reflections on glass and paint (#46). Render scale 3 and above: flicker and coloured artifacts across the map (#47). Background compilation or the shader cache off: Vulkan stutter (#49, open: warm-cache stutter unmeasured). Traffic car glow in the distance (#48): no setting avoids it |
 | AMD (Linux and Windows) | Vulkan, render scale 1, AMD FSR 1, 60 fps | none; render scale 3 and 4 are clean on Radeon (Vulkan/RADV, and Direct3D 12 under vkd3d-proton at 3) |
-| Intel | Vulkan, render scale 1, AMD FSR 1, 30 fps (Direct3D 12 on a new Windows install whose iGPU driver is below Vulkan 1.3, above) | a driver below Vulkan 1.3 (#669, #640); Direct3D 12 (a different render target path on Intel), ReGPU and render scale 2 and up are marked as untested / slow |
+| Intel | Vulkan, render scale 1, AMD FSR 1, 30 fps (Direct3D 12 on Windows where the iGPU's driver is below Vulkan 1.3 or on Intel's legacy branch before 31.0.101.2141, above) | a driver below Vulkan 1.3 or on the legacy branch before 31.0.101.2141 (#669, #640, #1065); Direct3D 12 is marked as the slower render target path on Intel (the SDK puts Intel on its ROV path), ReGPU as untested and render scale 2 and up as slow. A note gives the measured speed: on Windows a 10th-generation UHD on Direct3D 12 runs free roam at about 7 fps even at the 540p scene with Scene anti-aliasing Off (#640, [perf.md](perf.md#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09)); newer Intel graphics and Linux are not measured. A second note points to Shadow detail Very low for a PC that cannot hold 30 fps (#1046, below); the preset never sets it |
 | Steam Deck | Vulkan, render scale 1, AMD FSR 1, 30 fps, Scene anti-aliasing Off, Console shadow and texture detail, 3D scene at 720p, Letterbox on, shader cache and background shader compilation on; Battery saver (above) stays off, as on every PC ([steam_deck.md](steam_deck.md)) | render scale above 1 and a frame rate above 40: the Deck ran 17 to 25 fps (#45); 40 suits its screen at 40 Hz (LCD) or 80 Hz (OLED) |
 
 Tests: `python3 -m unittest launcher/test_gpu.py` (detection from a fake sysfs and PowerShell / wmic output, presets
 valid for the schema, warnings, the first-run / existing-settings / player-choice flows, the `--gpu_vendor` argument).
+
+### Very low shadow and reflection detail (#1046)
+
+Settings > Graphics > World detail has two values below the console's picture, for PCs with weak integrated
+graphics that cannot hold 30 FPS with everything at Console:
+
+* **Shadow detail: Very low (below console)** (`world_shadow_detail = "very_low"`): no sun shadows outside the
+  cockpit view by day, and from dusk to dawn (while car lights are on) only the cars cast shadows; the headlights
+  still light the road, and the cockpit view keeps its shadows. On a 10th-generation Intel UHD (one memory module, single channel, 540p scene,
+  anti-aliasing off, chase camera) the built-in benchmark went from 7.7 to 13.3 FPS on Vulkan (+72%, Intel driver
+  31.0.101.2141) and from 6.2 to 9.5 FPS on Direct3D 12 (+53%, Intel driver 26.20.100.7985).
+* **Reflection detail: Very low (below console)** (`world_reflection_detail = "very_low"`): the reflections on the
+  cars are redrawn a sixth at a time, one face of the game's reflection cube a frame instead of all six, so while
+  driving they follow the world a few frames late. It saves little: on the same laptop, on top of Shadow detail Very low, it
+  took the benchmark from 13.3 to 13.9 FPS on Vulkan (+5%) and from 9.5 to 10.3 FPS on Direct3D 12 (+9%).
+
+Both are opt-in: off by default, and nothing the launcher does by itself chooses them: not the first-run
+defaults, a graphics card's preset ("Use the recommended settings for this card"), the PC-specs banner's "Use
+recommended", Reset settings or the welcome presets. A value the player chose stays through the presets and
+recommendations, except on a Steam Deck, whose preset sets Shadow detail back to Console as for every value it
+differs on; Reset settings puts both back to Console like every other setting. Their help texts
+say that the picture is below the console's, what is lost and who they are for. Both apply from the next start.
+They are game options (forza.toml), so they work the same with Vulkan and Direct3D 12; with ReGPU (experimental)
+the game ignores Shadow detail Very low and logs it (ReGPU bakes a texture's swizzle in at its first use, which
+the option needs per binding; `src/hooks/very_low_detail.cpp`), and the setting shows a warning that says so. An older game build reads
+`world_shadow_detail = "very_low"` as Console and logs `world_reflection_detail` as an unknown cvar, so it simply
+draws the console's picture. The measurements and the cause of each change are in
+[perf.md](perf.md#very-low-shadow-and-reflection-detail-for-weak-integrated-graphics-1046-2026-12-08) and
+[graphics-detail.md](graphics-detail.md#very-low-shadow-and-reflection-detail-1046). Tests:
+`launcher/test_very_low_detail.py`.
 
 ## Release and CI (`.github/workflows/`)
 
@@ -1217,8 +1759,37 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   `ForzaHorizon1-ReImagined-linux-x86_64.tar.gz` with `install.sh`, `.desktop`, icon) and
   `launcher-windows` (PyInstaller, Inno Setup `launcher/packaging/installer.iss`: per-user
   install with Start menu and optional desktop shortcut, bundled VC++ 2015-2022 x64
-  redistributable installed when missing, after a page that says so), `flatpak` (flatpak-builder in the Flathub image, see
-  "Flatpak" below) and `publish` (tags only) creating the release and uploading all three.
+  redistributable installed when missing or older than 14.40, the game's floor (#1028; `pins.VC_RUNTIME_FLOOR`,
+  the launcher's own floor too, which `build_installer.ps1` passes to the script; it also checks that the bundled
+  file is `pins.VC_REDIST_VERSION` and not below the floor), after a page that says so), `flatpak` (flatpak-builder in the Flathub image, see
+  "Flatpak" below) and `publish` (tags only) creating the release and uploading its six files: the Setup
+  `.exe`, the Windows files list `ForzaHorizon1-ReImagined-windows-files-<version>.json`, the portable
+  `ForzaHorizon1-ReImagined-<version>-Windows-x64.zip` (below), the Linux `.tar.gz`, the `.flatpak` and
+  `SHA256SUMS`.
+  Only a `vX.Y.Z` tag makes a normal release. Any other `v*` tag makes a pre-release, which GitHub never
+  shows as "latest", so installed launchers (they read only the latest release), the website's download links
+  and the README's badge never see it (`launcher/packaging/release_kind.py`). A test tag `vX.Y.Z-test.N` builds
+  every release file the same way, for trying them before a release (for example with RecompLauncher, #1012):
+  a pre-release whose notes say it is a test, with no Discord post (`discord-release.yml` skips it). Delete the
+  test release and its tag when the test is over.
+  The portable zip (`launcher/packaging/make_zip.py`, step "Portable zip" of `launcher-windows`, right after
+  the Installer step) is the folder Setup installs, the same bytes (the signed launcher on a signed run, and
+  `windows-build-manifest.json`), inside one top folder `ForzaHorizon1-ReImagined/`, plus
+  `recomplauncher.json` and `portable.txt` (`launcher/packaging/`), which only the zip gets: Setup's payload
+  does not change. Everything but the compressed data is fixed: names sorted, every entry dated 2000-01-01, fixed
+  permissions, the same "made on" system. With the same Python and zlib it comes out the same byte for
+  byte; the job makes it twice and compares. `installer-test` unpacks it into a
+  folder whose path has a space and letters outside ASCII and runs `launcher/packaging/test_portable_zip.ps1`:
+  one top folder; `recomplauncher.json` and `portable.txt` at its top; every file of the published files list
+  there with the same SHA-256 and no other file; no `live_identity.txt`, `recompdata`, `install_options.json`
+  or uninstaller; on a signed run the launcher signed by the same certificate as Setup; `--version`; and
+  `--prepare` with no game, once with `--data` and once with RecompLauncher's variables, read through a pipe
+  as UTF-8: exit 2, a `wrong-input game` line, then the reason. Where the launcher refuses a data folder with
+  such letters (#1040), those two runs must end with exit 5 and that reason, still in UTF-8 and naming the
+  folder, and a third run with `--data` in a plain folder shows the exit 2 answer. `launcher/test_release_zip.py` checks the
+  manifest against RecompLauncher's format and `--prepare`, the zip's layout and that it comes out the same
+  twice, and that the Windows stage holds neither file. The Linux `.tar.gz` gets `recomplauncher.json`
+  (never `portable.txt`); its name does not change.
   Before upload, `launcher/packaging/release_checksums.py` hashes the final asset bytes
   and writes `SHA256SUMS`, uploaded alongside them (#354). The manifest uses sorted,
   download-relative filenames and excludes itself; reruns replace it. SDK overlays are
@@ -1279,15 +1850,25 @@ valid for the schema, warnings, the first-run / existing-settings / player-choic
   the job fails unless `Get-AuthenticodeSignature` says it is validly signed by Microsoft. When Microsoft
   ships a newer one, follow `https://aka.ms/vs/17/release/vc_redist.x64.exe` to the URL it redirects to
   and put that URL and the file's SHA-256 in the pin (the URL's path names the hash; `test_vc_redist_pin.py`
-  checks they agree).
+  checks they agree), and its file version in `VC_REDIST_VERSION` (the Windows build stops when they differ).
+  Setup runs it from its script (`InstallVCRedist`, right after unpacking it, `/install /quiet /norestart`), and
+  asks Windows for the elevation itself, so the administrator prompt comes up in front of Setup's window; when the
+  redistributable elevated itself from a windowless process, the prompt stayed behind as a flashing taskbar
+  button. Meanwhile Setup says "Windows asks for permission. If no prompt appears, click the flashing shield on
+  the taskbar." A declined prompt or a failure shows the "was not installed or updated" box (never in a silent
+  install). Setup offers to restart Windows only when the redistributable's exit code asks for it (3010, or 1641);
+  `RestartIfNeededByRun=no`, because every runtime update leaves the old version's cached installer queued for
+  deletion at the next restart without needing one (#1028).
 * Privacy (#497, [`PRIVACY.md`](../PRIVACY.md)): the installer shows the policy (`InfoBeforeFile`,
   `licenses/PRIVACY.txt` from `make_package.py`), then an "Online features" page, ticked by default.
   It writes the choice to `install_options.json` in the install folder with a stamp of that run;
   `/ONLINE=no` turns it off for a silent install. `launcher/forza_launcher/online_features.py` applies
   each stamp once: off sets Server to Offline and turns off shader-list sharing, co-op campaign results,
-  the update check and Discord activity; on keeps the settings (a new config has them on). Without an
-  installer (Linux, Flatpak, a checkout), a new `launcher.json` gets the same question in a dialog
-  (`ui/online_features.py`) before the update check runs; it is asked again until answered.
+  challenges, the update check and Discord activity; on keeps the settings (a new config has them on).
+  A new `launcher.json` gets the welcome (`ui/online_features.py`) before the update or challenge
+  checks run; so does one that `--prepare` created before the window's first start (#1058). With an installer choice the welcome opens directly at the preset editor, with that
+  choice applied. Otherwise it starts with an introduction. Selecting a preset fills the editor;
+  Continue saves the settings. Returning players can open the editor from Play > Play preset.
   *Reset settings* keeps those features off for a player who chose off. `test_installer.ps1` installs
   twice (default, then `/ONLINE=no`) and checks the file, and that the uninstaller removes it.
 * The Ubuntu 22.04 toolchain (`sdk-linux` on pushes and tags). The overlay is built on 22.04 so it
@@ -1771,6 +2352,12 @@ feature. The newest of these is `<expected>`: MSVC STL of Visual Studio 2022 **1
   `VCToolsVersion` >= 14.33, `<expected>`, `<span>`, `<bit>` and `windows.h` found on `INCLUDE` (a Visual Studio 2022
   can hold only the 2019 toolset 14.29, or no Windows SDK);
 * the first that passes is used; otherwise the downloaded runtime (xwin, the license tick) is used as before.
+
+`vcvars64.bat` runs as `cmd /u /c ""...vcvars64.bat" >nul && set"` and its output is read as UTF-16 (#1040): that
+environment becomes the build's whole environment, and `RECOMPLAUNCHER_DATA` names the data folder, which may now
+have letters outside ASCII. Without `/u`, cmd writes `set`'s output in the console's OEM code page (437 or 850): on a
+Windows 11 test PC with code page 1252, `C:\Spiele\Grüße` came out as the bytes `Gr\x81\xe1e`, which code page 1252
+cannot decode (the build stopped), and Cyrillic as `????`. With `/u` every value comes back as it is.
 
 The log says it, for example `MSVC: found ... 2022 ... ; ... 2017 ...`, `MSVC: skipping Visual Studio Professional 2017
 15.9.36 at ...: too old: its C++ standard library (MSVC 14.1x) lacks <expected> ...`, `MSVC: using Visual Studio Build Tools

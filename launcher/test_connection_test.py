@@ -165,11 +165,16 @@ class Base(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.cfg = Config(self.root / "launcher.json")
 
+    def installer_opt_out(self):
+        seed = self.root / online_features.SEED_NAME
+        seed.write_text('{"online_features": false}', encoding="utf-8")
+        online_features.take_installer_choice(self.cfg, True, seed)
+
 
 class Banner(Base):
     def test_shown_only_when_offline_because_online_features_is_off(self):
         self.assertFalse(online_features.offline_by_choice(self.cfg))       # the defaults
-        online_features.answer(self.cfg, False)
+        self.installer_opt_out()
         self.assertTrue(online_features.offline_by_choice(self.cfg))
         self.cfg.online["mode"] = "public"     # features off, a server picked by hand
         self.assertFalse(online_features.offline_by_choice(self.cfg))
@@ -178,7 +183,7 @@ class Banner(Base):
         self.assertFalse(online_features.offline_by_choice(other))
 
     def test_go_online_turns_online_features_on_and_picks_the_public_server(self):
-        online_features.answer(self.cfg, False)
+        self.installer_opt_out()
         online_features.go_online(self.cfg)
         self.assertEqual(self.cfg.online["mode"], "public")
         self.assertEqual(self.cfg.d["online_features"]["on"], True)
@@ -217,11 +222,11 @@ class Page(Base):
         self.assertIsNone(page._tester)
 
     def test_the_banner_and_go_online(self):
-        online_features.answer(self.cfg, False)
+        self.installer_opt_out()
         page = self.page()
         page.fill()
         self.assertFalse(page.offline_notice.isHidden())
-        self.assertIn("Online features", page.offline_notice.text.text())
+        self.assertIn("Play is set to Offline", page.offline_notice.text.text())
         page.offline_notice.go.click()
         self.assertTrue(page.offline_notice.isHidden())
         self.assertEqual([c["mode"] for c in self.changed], ["public"])
@@ -275,7 +280,7 @@ class Window(Base):
         from unittest.mock import patch
         from forza_launcher import build_env
         from forza_launcher.ui.window import MainWindow
-        online_features.answer(self.cfg, False)
+        self.installer_opt_out()
         self.cfg.loaded = True
         self.cfg.advanced["data_root"] = str(self.root)
         self.cfg.gpu.update(checked=True, vendor="nvidia")

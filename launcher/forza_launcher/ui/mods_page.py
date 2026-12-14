@@ -465,6 +465,9 @@ class ModsPage(FolderListPage):
                     text += (f", {len(dlc.get('cars', []))} of them from {len(dlc.get('packs', []))} "
                              "FM4 DLC pack(s)")
                 text += "."
+                if fm4cars.missing_tables(self.cfg):
+                    text += (" They were imported before your game's title update was added, and the game "
+                             "cannot start with them: Play leaves them out until you import them again.")
                 if fm4cars.stale(self.cfg):
                     text += " Your DLC changed since: import again so the DLC cars keep their names."
                 if info.get("sound_fallback"):

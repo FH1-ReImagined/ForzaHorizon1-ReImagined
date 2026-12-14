@@ -116,6 +116,13 @@ itself is not changed: import them again and they are back).
 Import again after installing or removing DLC: the import carries FH1's car names table with
 the names of the DLC installed at the time (the page says when it is out of date).
 
+Import again after adding the title update (#1053). The import copies the game database the
+build had at the time (see below), and Title Update 4's has 9 tables the disc's lacks. TU4's
+code reads one of them, `RallyWristbandLevels`, at start (`CLevelsXP::Load`), so a copy made
+from the disc's database stopped the game with a null read at every start. Play now compares
+the tables of the mod's database with the build's. When the mod lacks some, Play leaves the
+mod out, logs `FM4 cars: left out: ...` and says why. The Mods page asks for a new import.
+
 The mod replaces `media/db/gamedb.slt` with a copy of your own game database that has the new
 cars in it (see [why](#the-database)). Another mod that replaces the database too wins or
 loses by its place in the load order: keep **FM4 cars** below it, or merge the two.

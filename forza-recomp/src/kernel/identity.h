@@ -14,6 +14,8 @@ std::filesystem::path DataDir();
 
 // The Forza Live server, host[:port]: FORZA_SERVER, else the live_server setting.
 const std::string& LiveServerSpec();
+// Endpoint for an explicit Join, including an offline launcher’s dormant server.
+const std::string& LiveJoinServerSpec();
 
 // The room on the server: FORZA_ROOM, else the live_room setting.
 const std::string& LiveRoom();

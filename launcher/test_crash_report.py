@@ -68,6 +68,15 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Exit code: 134", report.body)
         self.assertIn("Not recorded", report.body)
 
+    def test_custom_scene_dimensions_only_report_effective_values(self):
+        self.cfg.settings.update(fh1_native_scene_width=1920, fh1_native_scene_height=1080)
+        selected = crash_report.launch_context(self.cfg, self.plan)["settings"]
+        self.assertNotIn("fh1_native_scene_width", selected)
+        self.plan.argv.extend(["--fh1_native_scene_width=1600", "--fh1_native_scene_height=900"])
+        selected = crash_report.launch_context(self.cfg, self.plan)["settings"]
+        self.assertEqual(selected["fh1_native_scene_width"], "1600")
+        self.assertEqual(selected["fh1_native_scene_height"], "900")
+
     def test_native_tuning_is_recorded_at_launch_and_cli_overrides_config(self):
         self.cfg.settings["forza_car_tuning"] = True
         self.plan.toml_text += "forza_car_tuning = true\n"

@@ -75,6 +75,86 @@ def stale(cfg):
     return _dlc(cfg) != sorted(info.get("dlc", []))
 
 
+# The import puts a whole copy of the player's game database, with the cars' rows added, in the
+# mod (tools/fm4_cars.py write_full_db): the title update's when the build had it at the time,
+# else the disc's. Title Update 4's has 9 tables the disc's lacks (RallyWristbandLevels among
+# them), and its code reads them at start: an import made before the title update was added stops
+# the game with a null read at every start (CLevelsXP::Load, #1053). Play leaves such an import
+# out until it is made again.
+_update_tables = {}  # (the update's media.zip, size, mtime) -> the tables of its database
+
+
+def _tables(path):
+    """The table names of the SQLite database at `path`, or None when it cannot be read."""
+    import sqlite3
+    if not os.path.isfile(path):
+        return None
+    try:
+        db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            return {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            db.close()  # Windows: no handle left on the file (#551)
+    except sqlite3.Error:
+        return None
+
+
+def _game_tables(cfg):
+    """The tables of the database the game reads without the mod: the title update's when the
+    build has it (the import's own rule, _update_root), else the game files'. None when unknown."""
+    tools = _tools()
+    update = _update_root(cfg)
+    if update:
+        zip_path = Path(update) / "media.zip"
+        try:
+            st = zip_path.stat()
+        except OSError:
+            return None
+        key = (os.path.normcase(str(zip_path)), st.st_size, st.st_mtime_ns)
+        if key not in _update_tables:
+            try:
+                data = tools.zip_member(str(zip_path), "db/gamedb.slt")
+            except Exception:
+                return None
+            finally:
+                tools.ZIPS.close(str(update))  # the build may replace the update's zip next
+            if not data:
+                return None
+            fd, tmp = tempfile.mkstemp(suffix=".slt")
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+                tables = _tables(tmp)
+            finally:
+                os.unlink(tmp)
+            if tables is None:
+                return None
+            _update_tables[key] = tables
+        return _update_tables[key]
+    path = tools.find_ci(str(cfg.game_files()), "media", "db", "gamedb.slt")
+    return _tables(path) if path else None
+
+
+def missing_tables(cfg):
+    """The game database's tables the import's copy lacks: a non-empty list when the import was
+    made for other game files than the build's now (before the title update was added, #1053).
+    Empty when there is no import or either database cannot be read: never in the way of Play."""
+    if not status(cfg):
+        return []
+    try:
+        mod_db = _tools().find_ci(str(mods.mods_dir(cfg) / MOD), "media", "db", "gamedb.slt")
+        have = _tables(mod_db) if mod_db else None
+        need = _game_tables(cfg) if have is not None else None
+    except Exception:
+        return []
+    return sorted(need - have) if need is not None else []
+
+
+OLD_DB_NOTICE = ("Your FM4 cars were imported before your game's title update was added, and the game "
+                 "cannot start with them, so they are left out. Import them again (Mods > Forza "
+                 "Motorsport 4 cars) to bring them back.")
+
+
 SOUND_NOTICE = ("Some imported FM4 DLC cars (such as the 1986 Audi Sport quattro S1) had no engine sound bank, "
                 "and the game stopped with a disc read error when one was bought or was your current car. "
                 "They now use the sound of a similar FH1 engine, and your save starts again. To give them "

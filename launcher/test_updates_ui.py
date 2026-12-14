@@ -164,6 +164,76 @@ class UpdateUITests(unittest.TestCase):
             self.assertFalse(self.card.installing)
             self.assertFalse(self.win.setup.isEnabled())  # stays disabled while handing off
 
+    def test_linux_copy_with_its_data_inside_its_folder_is_unpacked_by_hand(self):
+        # portable.txt next to the launcher: an update in place would replace the folder that holds recompdata
+        from forza_launcher import paths, updater, linux_update
+        app = Path(self.temp.name) / "ForzaHorizon1-ReImagined"
+        dest = Path(self.temp.name) / self.asset.name
+        with patch("forza_launcher.ui.updates.sys.platform", "linux"), \
+                patch.object(paths, "FROZEN", True), \
+                patch.object(paths, "IN_FLATPAK", False), \
+                patch.object(paths, "app_dir", lambda: app), \
+                patch.object(paths, "portable_root", lambda: app / "recompdata"), \
+                patch.object(updater, "downloads_dir", lambda: app / "recompdata" / "config" / "updates"), \
+                patch.object(updater, "download", return_value=dest) as download, \
+                patch.object(linux_update, "install_archive") as install, \
+                patch.object(self.win, "close") as close:
+            self.assertFalse(self.card.automatic_install_supported())
+            self.card._checked(self.release)
+            self.assertEqual(self.card.action.text(), "Download update")
+            self.card.action.click()
+            self.wait_done()
+            folder = Path(download.call_args.args[1])
+            self.assertFalse(folder.resolve().is_relative_to(app.resolve()))   # never into the folder unpacked over
+            self.assertIn("recompdata folder there, with your data, stays", self.card.message.text())
+            self.assertIn(f"replace those in {app}", self.card.message.text())
+            self.assertIn(str(dest), self.card.message.text())
+            install.assert_not_called()
+            close.assert_not_called()
+        with patch("forza_launcher.ui.updates.sys.platform", "linux"), \
+                patch.object(paths, "FROZEN", True), \
+                patch.object(paths, "IN_FLATPAK", False), \
+                patch.object(paths, "app_dir", lambda: app), \
+                patch.object(paths, "portable_root", lambda: Path(self.temp.name) / "elsewhere"):
+            self.assertTrue(self.card.automatic_install_supported())   # --data outside: updates in place
+
+    def test_windows_zip_copy_opens_releases_and_never_runs_setup_over_its_data(self):
+        # the portable zip unpacked by hand: its data is in recompdata inside the folder Setup would write over
+        from forza_launcher import paths, updater
+        from forza_launcher.browser import QDesktopServices
+        app = Path(self.temp.name) / "ForzaHorizon1-ReImagined"
+        with patch("forza_launcher.ui.updates.sys.platform", "win32"), \
+                patch.object(paths, "FROZEN", True), \
+                patch.object(paths, "IN_FLATPAK", False), \
+                patch.object(paths, "app_dir", lambda: app), \
+                patch.object(paths, "portable_root", lambda: app / "recompdata"), \
+                patch.object(updater, "download") as download, \
+                patch.object(QDesktopServices, "openUrl", return_value=True) as open_url, \
+                patch("subprocess.Popen") as spawn:
+            self.card._checked(self.release)
+            self.assertEqual(self.card.action.text(), "Open Releases")
+            self.assertIn(f"Windows zip of {self.release.tag} from Releases", self.card.message.text())
+            self.assertIn(f"replace those in {app}", self.card.message.text())
+            self.assertIn("recompdata folder there, with your data, stays", self.card.message.text())
+            self.card.action.click()
+            self.wait_done()
+            download.assert_not_called()
+            open_url.assert_called_once()
+            self.assertEqual(open_url.call_args.args[0].toString(), self.release.url)
+            self.card.downloaded = Path(self.temp.name) / "update.exe"     # even with a Setup already downloaded
+            self.card.install()
+            spawn.assert_not_called()
+            self.assertEqual(open_url.call_count, 2)
+        # a Windows copy whose data is elsewhere (Setup, or --data outside the folder): Setup as before
+        self.card.downloaded = None
+        with patch("forza_launcher.ui.updates.sys.platform", "win32"), \
+                patch.object(paths, "FROZEN", True), \
+                patch.object(paths, "app_dir", lambda: app), \
+                patch.object(paths, "portable_root", lambda: Path(self.temp.name) / "elsewhere"):
+            self.card._checked(self.release)
+            self.assertEqual(self.card.action.text(), "Download update")
+            self.assertFalse(self.card.windows_zip_copy())
+
     def test_flatpak_download_has_manual_instructions_without_host_execution(self):
         import shlex
         from forza_launcher import paths, updater

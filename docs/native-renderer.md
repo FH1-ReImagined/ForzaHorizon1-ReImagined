@@ -1002,9 +1002,9 @@ the plugin do what they did (below).
   the command buffer, its patch table and the pass group being drawn (a scope in the track and
   procedural models' pass hooks, `scene_tiling.cpp`). The **state word** (one of 65,536 in a
   guest table) holds the list's generation: the fixup dispatcher's hook (`sub_82D19210`, moved
-  here from the list trace, which keeps its counting) adds one before the fixup writes the list
-  and one after, so the generation is odd while a fixup is under way (with release fences around
-  the fixup's writes, a seqlock's writer; on x86 they only hold the compiler back).
+  here from the list trace, which keeps its counting) marks the generation odd when the first writer starts.
+  Every writer orders that mark before its guest writes. The last writer publishes an even
+  generation, and a retired slot stays reserved until its outstanding writers return.
 - **`kOpListDrop`**: when a command buffer object holds another list now (its segment, length or
   patch table changed), and when a model is unloaded: `sub_82D19668` frees a model's headers
   (`+4`, `+16` bytes) and its PM4 (`+8`, `+20`), and every list whose command buffer is in the

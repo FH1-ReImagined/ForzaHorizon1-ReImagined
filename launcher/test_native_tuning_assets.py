@@ -49,7 +49,7 @@ class TuningAssets(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def test_actual_build_preparation_adds_only_66_tuning_aliases_and_preserves_stock(self):
+    def test_actual_build_preparation_adds_tuning_aliases_and_lock_icon_and_preserves_stock(self):
         class Reporter(builder.Reporter):
             def log(self, text):
                 pass
@@ -68,7 +68,9 @@ class TuningAssets(unittest.TestCase):
         aliases = {f"ui/scenes/ui4/native_menu_tuning_{i}.{ext}"
                    for i in range(22) for ext in ("bgf", "bsg", "fbf")}
         with zipfile.ZipFile(runtime / "update-native/media.zip") as archive:
-            self.assertEqual(set(archive.namelist()), set(self.members) | aliases)
+            self.assertEqual(set(archive.namelist()), set(self.members) | aliases | {assets.LOCK_ICON})
+            icon = Path(assets.__file__).parent / "native_menu/icons/tuning_lock.xds"
+            self.assertEqual(archive.read(assets.LOCK_ICON), icon.read_bytes())
             self.assertIsNone(archive.testzip())
             for name, data in self.members.items():
                 self.assertEqual(archive.read(name), data)  # Includes every stock XML and scene.
@@ -116,8 +118,8 @@ class TuningAssets(unittest.TestCase):
             struct.pack_into(">I", header, 44, title)
         path.write_bytes(header)
 
-    def test_both_printings_of_title_update_4_are_accepted(self):
-        for version in (0x40C, 0x407):
+    def test_every_printing_of_title_update_4_is_accepted(self):
+        for version in (0x40C, 0x407, 0x40B, 0x40A):
             with self.subTest(version=version):
                 self.set_version(version)
                 output = self.root / f"prepared-{version:x}"
@@ -125,7 +127,7 @@ class TuningAssets(unittest.TestCase):
                 self.assertTrue((output / "native-tuning-provenance.json").is_file())
 
     def test_other_versions_and_titles_are_refused_with_the_found_values(self):
-        for title, version in ((assets.TITLE_ID, 0x406), (assets.TITLE_ID, 0x40D), (0x12345678, 0x407)):
+        for title, version in ((assets.TITLE_ID, 0x00C), (assets.TITLE_ID, 0x30C), (assets.TITLE_ID, 0x50C), (0x12345678, 0x40B)):
             with self.subTest(title=title, version=version):
                 self.set_version(version, title)
                 with self.assertRaises(assets.PreparationError) as caught:

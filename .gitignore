@@ -36,3 +36,6 @@ flatpak-build-dir/
 flatpak-repo/
 *.flatpak
 HorizonISO/
+# A source checkout started in portable mode keeps its data here (game files, saves: never committed)
+launcher/recompdata/
+launcher/portable.txt
