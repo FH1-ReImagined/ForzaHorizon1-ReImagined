@@ -367,6 +367,34 @@ class Fm1(Base):
         self.assertIn(("tsukuba", "Tsukuba (FM1) (experimental)"), fm4tracks.choices(self.cfg))
         self.assertFalse(list(fm4tracks.store(self.cfg).glob(".work-*")))
 
+    def test_builds_an_fm1_only_circuit(self):
+        """#933 review: an FM1-only circuit (no folder on FM4's Disc 1) is built under its own key and
+        name, and only the circuit chosen is installed."""
+        tokyo = self.fm1 / "media" / "Tracks" / "Tokyo"
+        tokyo.mkdir(parents=True)
+        (tokyo / "QuickPreview1.xb2").write_bytes(b"xb2")
+        (tokyo / "QuickPreview1.col").write_bytes(b"col")
+        (self.fm1 / "media" / "cabs").mkdir()
+        (self.fm1 / "media" / "cabs" / "Mega.ca2").write_bytes(b"ca2")
+        calls = []
+        stage = self.stand_in(calls)
+
+        def run(cmd, env, on_line, cancelled, cwd=None):
+            stage(cmd, env, on_line, cancelled, cwd)
+            if Path(cmd[1]).name == "fm1_tracks.py":  # FM1's own lap line, as fm4_line writes it
+                geo(Path(cmd[6]) / "Media" / "AI" / "Tracks" / "fm1tokyo_00.geo",
+                    [(0, 0, 10), (0, 100, 10)] + [(0, 200, 10)] * 6)
+        disc = fm4tracks.open_disc(str(self.disc), self.t / "work")
+        with mock.patch.object(fm4tracks, "tool_command", lambda s, *a: ["python", s] + [str(x) for x in a]):
+            msg = fm4tracks.build(self.cfg, disc, ["FM1Tokyo"], runner=run, fm1_dir=self.fm1)
+        self.assertIn("Tokyo (FM1)", msg)
+        stage = calls[0][0]
+        self.assertEqual(stage[2:6], ["stage", str(self.fm1), str(self.disc), "FM1Tokyo"])
+        info = fm4tracks.find(self.cfg, "fm1tokyo")
+        self.assertEqual((info["name"], info["source"]), ("Tokyo (FM1)", "FM1"))
+        self.assertIsNone(fm4tracks.find(self.cfg, "tsukuba"))
+        self.assertFalse(list(fm4tracks.store(self.cfg).glob(".work-*")))
+
     def fm1_image(self):
         """FM1's disc as a full original Xbox image: the game partition at XGD1's offset."""
         from test_fm4_import import iso
