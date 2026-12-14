@@ -710,8 +710,10 @@ class FH1:
 
     def dlc_keys(self):
         """{table: {column: set of values}} of the installed DLC packs' DB patches (dlc_patches),
-        read once. The game merges the patches over its database, so an id or name an import gives
-        a row must not be one of theirs either (#841, #918 review)."""
+        read once, the table and column names in lower case (SQL ignores their case: a pack may
+        spell Data_Car's id ID; dlc_values looks them up). The game merges the patches over its
+        database, so an id or name an import gives a row must not be one of theirs either (#841,
+        #918 review)."""
         if getattr(self, "_dlc_keys", None) is None:
             keys = {}
             for p in self.dlc_patches():
@@ -720,10 +722,10 @@ class FH1:
                     try:
                         for (table,) in c.execute("select name from sqlite_master where type='table'"):
                             cols = [r[1] for r in c.execute("pragma table_info([%s])" % table)]
-                            have = keys.setdefault(table, {})
+                            have = keys.setdefault(table.lower(), {})
                             for row in c.execute("select * from [%s]" % table):
                                 for col, v in zip(cols, row):
-                                    have.setdefault(col, set()).add(v)
+                                    have.setdefault(col.lower(), set()).add(v)
                     finally:
                         c.close()
                 except sqlite3.Error:
@@ -731,10 +733,41 @@ class FH1:
             self._dlc_keys = keys
         return self._dlc_keys
 
+    def dlc_pairs(self, table, col):
+        """{(col's value, lowercase MediaName or None)} of every row of table in the installed DLC
+        packs' DB patches (dlc_patches), the names matched without regard to case: what
+        part_clashes compares a part's new id and name with."""
+        cache = self.__dict__.setdefault("_dlc_pairs", {})
+        key = (table.lower(), col.lower())
+        if key not in cache:
+            out = set()
+            for p in self.dlc_patches():
+                try:
+                    c = sqlite3.connect("file:%s?mode=ro" % p, uri=True)
+                except sqlite3.Error:
+                    continue
+                try:
+                    tabs = {t.lower(): t for (t,) in c.execute("select name from sqlite_master where type='table'")}
+                    t = tabs.get(key[0])
+                    if t is None:
+                        continue
+                    cols = {x[1].lower(): x[1] for x in c.execute("pragma table_info([%s])" % t)}
+                    if key[1] not in cols:
+                        continue
+                    name = "[%s]" % cols["medianame"] if "medianame" in cols else "null"
+                    for v, n in c.execute("select [%s], %s from [%s]" % (cols[key[1]], name, t)):
+                        out.add((v, str(n).lower() if n is not None else None))
+                except sqlite3.Error:
+                    pass
+                finally:
+                    c.close()
+            cache[key] = out
+        return cache[key]
+
     def dlc_car_names(self):
         """MediaNames and ids of the installed DLC packs' cars (their DB patches)."""
-        cars = self.dlc_keys().get("Data_Car", {})
-        return {str(n).lower() for n in cars.get("MediaName", ())}, set(cars.get("Id", ()))
+        keys = self.dlc_keys()
+        return {str(n).lower() for n in dlc_values(keys, "Data_Car", "MediaName")}, dlc_values(keys, "Data_Car", "Id")
 
     def logos(self):
         """Lowercase member names of the make logos FH1 has (ui/Textures.zip, UI4/Logos/...)."""
@@ -1285,6 +1318,33 @@ def make_moves(fm4db, fh1db, fm4_names, fh1_names, merges):
     return out
 
 
+def dlc_values(dlc, table, col):
+    """The values of col in table of FH1.dlc_keys (or a dict like it), the names matched without
+    regard to case, as SQL matches them."""
+    out = set()
+    for t, cols in (dlc or {}).items():
+        if t.lower() == table.lower():
+            for c, vals in cols.items():
+                if c.lower() == col.lower():
+                    out |= set(vals)
+    return out
+
+
+def part_clashes(new, pairs):
+    """True when (new id, new MediaName or None), a part's in the id table, clashes with a DLC
+    pack's rows of its table: pairs, {(id, lowercase MediaName or None)} (FH1.dlc_pairs). A row with
+    the part's id and another name, or with its name and another id, is a clash; the pack's own row
+    of the same part (the same id and name) is not. A part without a name (a drivetrain) clashes on
+    its id alone."""
+    new_id, new_name = new[0], (new[1] or "").lower() or None
+    for rid, rname in pairs:
+        if rid == new_id and not (new_name and rname == new_name):
+            return True
+        if new_name and rname == new_name and rid != new_id:
+            return True
+    return False
+
+
 def made_from(v, key):
     """True for an id made from key, as the games key a car's or a part's rows: key x 1000 + n."""
     return isinstance(v, int) and not isinstance(v, bool) and key * 1000 <= v < (key + 1) * 1000
@@ -1336,6 +1396,13 @@ def table_parts(table):
     return {kind: dict(table.parts.get(("FM4", kind), {})) for kind in car_ids.PART_KINDS}
 
 
+def table_keep(table):
+    """{"engine" | ...: {FM4 part id: {car ids}}}: the cars that keep a moved part under its own id
+    ("keep" in the id table, #925 review: FM4's engine 36 is FH1's, and the Fox, Scirocco S and GTI
+    VR6 keep it; only the traffic Beetle's copy takes 55036)."""
+    return {kind: dict(table.keep.get(("FM4", kind), {})) for kind in car_ids.PART_KINDS}
+
+
 def engine_clash(fm4db, fh1db, engine_id):
     """True when FH1's database has an engine of that id that is not FM4's (another MediaName)."""
     try:
@@ -1351,7 +1418,8 @@ class Database:
     merges: {FM4 make id: FH1 make id} (make_merges), the cars of those makes join FH1's;
     moves: {FM4 make id: new id} (make_moves), those makes and their cars take the new id."""
 
-    def __init__(self, fm4db, fh1db, merges=None, moves=None, renumber=None, parts=None, released=None):
+    def __init__(self, fm4db, fh1db, merges=None, moves=None, renumber=None, parts=None, released=None,
+                 keep=None):
         self.fm4, self.fh1 = fm4db, fh1db
         # the cars (their ids in the import) the released import had: they keep FM4's level-4
         # tire (_drop_drag_tires)
@@ -1362,6 +1430,8 @@ class Database:
         # {kind: {FM4 part id: (new id, new MediaName or None)}} (table_parts)
         self.renumber = dict(renumber or {})
         self.parts = {kind: dict(v) for kind, v in (parts or {}).items()}
+        # {kind: {FM4 part id: {car ids}}} (table_keep): those cars' rows go on naming the part
+        self.keep = {kind: dict(v) for kind, v in (keep or {}).items()}
         # {FM4 engine MediaName: its MediaName in the import} for the engines the table renames
         self.part_names = {}
         self._copied = []  # (table, key) of the torque curve and aero rows copied under a new id
@@ -1723,10 +1793,11 @@ class Database:
         (table_parts, #924), for every car of the import that uses them: FM4's rows of the part
         under the new id (rows keyed id x 1000 + n too, and the torque curves in that range), the
         references to it, an engine's or wheel's MediaName as the table gives it (an engine whose
-        name FH1 has gets "_FM4": the game finds its EngineTuning by that name)."""
+        name FH1 has gets "_FM4": the game finds its EngineTuning by that name). A car the table
+        keeps the part for ("keep") goes on naming the old id; the part is then copied, not moved."""
         for fam in ("engine", "drivetrain"):
             for key, (new, name) in sorted(self.parts.get(fam, {}).items()):
-                self._move_part(fam, key, new, name)
+                self._move_part(fam, key, new, name, self.keep.get(fam, {}).get(key, ()))
         wheels = self.rows.get("List_Wheels", {})
         for key, (new, name) in sorted(self.parts.get("wheel", {}).items()):
             row = wheels.pop(key, None)
@@ -1737,10 +1808,16 @@ class Database:
                 if car.get("StockWheelID") == key:
                     car["StockWheelID"] = new
 
-    def _move_part(self, fam, key, new, name):
+    def _move_part(self, fam, key, new, name, keep=()):
         def move(v):
             return new * 1000 + (v - key * 1000)
 
+        keep = set(keep or ())
+        naming = [(row, c) for t, c in FAMILIES[fam] for row in self.rows.get(t, {}).values() if row.get(c) == key]
+        if naming and all(row.get("Ordinal") in keep for row, _ in naming):
+            return  # only cars that keep it: FH1's rows of it stay theirs
+        # a kept car's rows go on naming it: a copy under the new id, the old rows stay
+        copy = any(row.get("Ordinal") in keep for row, _ in naming)
         for t in self._part_tables(fam):
             rows = self.rows.get(t)
             if not rows:
@@ -1753,9 +1830,14 @@ class Database:
             out = {}
             for k, row in rows.items():
                 if row.get(col) == key:
+                    if copy:
+                        out[k] = row
+                        row = dict(row)
                     row[col] = new
                     if pk != col and made_from(row.get(pk), key):
                         row[pk] = move(row[pk])
+                    elif copy and pk != col:
+                        row[pk] = self._fresh_key(t)
                     if name and row.get("MediaName"):
                         self.part_names[row["MediaName"]] = name
                         row["MediaName"] = name
@@ -1769,10 +1851,9 @@ class Database:
                                     self._copied.append((rt, v))
                 out[row.get(pk)] = row
             self.rows[t] = out
-        for t, c in FAMILIES[fam]:  # the cars' rows naming the part
-            for row in self.rows.get(t, {}).values():
-                if row.get(c) == key:
-                    row[c] = new
+        for row, c in naming:  # the cars' rows naming the part, but those of the cars keeping it
+            if row.get("Ordinal") not in keep:
+                row[c] = new
 
     def finish(self, report):
         """Drop rows FH1 already has (same key); refuse rows whose key FH1 uses for something
@@ -2141,8 +2222,8 @@ class Converter:
             reason = None
             if entry["name"].lower() in dlc_names or entry["id"] in dlc_ids:
                 reason = "an installed DLC pack has it"  # UDLC's FH2 cars, for one
-            elif self.dlc_part_clash(cid):
-                reason = "an installed DLC pack uses the id or name its %s takes" % self.dlc_part_clash(cid)
+            elif (clash := self.dlc_part_clash(cid)):
+                reason = "an installed DLC pack uses the id or name its %s takes" % clash
             elif name in FH1_DLC_CARS or low in {n.lower() for n in FH1_DLC_CARS}:
                 reason = "an FH1 DLC car"
             elif low not in files:
@@ -2162,8 +2243,9 @@ class Converter:
         id table an installed DLC pack's DB patch uses for something else, or None (#918 review).
         The game merges the patches over its database, so the pack's row would replace the part's.
         Its own row of the same part (the same id and name) is no clash."""
-        dlc = self.fh1.dlc_keys()
-        parts = table_parts(self.table())
+        if getattr(self, "_table_parts", None) is None:
+            self._table_parts = table_parts(self.table())
+        parts = self._table_parts
         uses = {
             "engine": ["select EngineID from List_UpgradeEngine where Ordinal=?",
                        "select EngineID from Combo_Engines where Ordinal=?"],
@@ -2180,13 +2262,10 @@ class Converter:
                 except sqlite3.Error:
                     pass
             table, col = where[kind]
-            taken_ids = dlc.get(table, {}).get(col, set())
-            taken_names = {str(n).lower() for n in dlc.get(table, {}).get("MediaName", ())}
+            pairs = self.fh1.dlc_pairs(table, col)
             for sid in ids:
                 new = parts.get(kind, {}).get(sid)
-                if new is None:
-                    continue
-                if new[0] in taken_ids or (new[1] and new[1].lower() in taken_names):
+                if new is not None and part_clashes(new, pairs):
                     return kind
         return None
 
@@ -2562,7 +2641,7 @@ class Converter:
         released = {renumber.get(c, (c, n))[0] for c, n in chosen if self.released(c)}
         db = Database(self.fm4db, self.fh1db, merges,
                       make_moves(self.fm4db, self.fh1db, fm4_names, fh1_names, merges), renumber, parts,
-                      released)
+                      released, table_keep(self.table()))
         db.collect([c for c, _ in chosen])
         # rally parts, as Forza Imported DLC Maker adds them (#924), with or without FH1's Rally
         # Expansion: a part fitted in a save must not lose its row on a later import without it

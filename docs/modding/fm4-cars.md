@@ -409,7 +409,13 @@ the Renault 5 Turbo's wheel). It is 55000 + the id when that fits, else 55000 + 
 digits when no wheel has that and it is not 55000 + another wheel's id (11137 is 56137, the Prius'
 10895 is 55895), else the highest free id from 65535 down. `check` refuses a part id out of range. An
 engine whose `MediaName` FH1 has gets `_FM4` after it (`VW_Beetle_04_FM4`), as the game finds an
-engine's `EngineTuning` by that name and the disc's file would win. A part FH1 keeps with no car of
+engine's `EngineTuning` by that name and the disc's file would win. Such an engine is the same
+engine in both games, moved only for the traffic car's copy, so the cars an older import brought
+under their own ids keep it (#925 review): the table lists them under `keep` on the part. FM4's
+engine 36 is FH1's `VW_Beetle_04`; the Fox (1363), Scirocco S (1380) and GTI VR6 (1383) have it as
+a swap and keep 36, and only the Beetle's copy (55282) names 55036. The import then copies the
+part's rows under the new id and leaves the old ones (FH1 has them). `check` refuses a `keep` car
+that is not a car of its own id. A part FH1 keeps with no car of
 its own using it stays shared, as before, so an imported car's parts keep their ids. The table
 moves 26 engines, 30 drivetrains and 35 wheels of FM4's. The import moves the part's rows with it
 (`Database._move_parts`: those keyed by the part's id, or by id × 1000 + n, and the torque curves
@@ -423,15 +429,89 @@ has engine 414, the PT Cruiser's car id.
 The game merges the installed DLC packs' DB patches over its database, so a pack's row with the
 key of a part's new id would replace the part's. A car whose engine, drivetrain or wheel takes an
 id or name of the table that an installed pack's patch uses for something else is left out and
-listed with the reason (`Converter.dlc_part_clash`, reading every patch with `FH1.dlc_keys`, those
-in the packs' zips and the loose ones). With FH1's official DLC and UDLC installed, none is.
+listed with the reason (`Converter.dlc_part_clash`, reading every patch with `FH1.dlc_pairs`,
+those in the packs' zips and the loose ones, table and column names matched without regard to
+case). A pack's own row of the same part, the same id and name, is no clash (`part_clashes`). With
+FH1's official DLC and UDLC installed, none is.
 
 The table also lists, under `renumbered`, every id an older import gave a car or part that the
-table gives another, for the launcher to move a save's cars to their new ids (not done yet: it is
-to ask first and keep a backup). They are those of ReImagined's import before the table (the two
-2013 SRT Viper race cars, 1606 and 1637 when FH1's DLC was not installed, where FH1's DLC has the
-Shelby GT500 and the Escalade, now 56606 and 56637, and three parts of cars that kept their ids:
-drivetrains 946 and 947, and engine 36) and the 158 cars of Forza Imported DLC Maker that move.
+table gives another, for the launcher to move a save's cars to their new ids. They are those of
+ReImagined's import before the table (the two 2013 SRT Viper race cars, 1606 and 1637 when FH1's
+DLC was not installed, where FH1's DLC has the Shelby GT500 and the Escalade, now 56606 and 56637,
+and two parts of cars that kept their ids: drivetrains 946 and 947) and the 158 cars of Forza
+Imported DLC Maker that move. A moved car of
+ReImagined's import lists its own parts that move under `parts`, as a saved car's installed parts
+are rows made from their ids (id × 1000 + n): the Viper 91's engine 1066 and drivetrain 1014 go to
+56066 and 56014, the Viper 93's drivetrain 1045 to 56045. Engine 36 is not listed: its cars keep it.
+Wheels are not listed: a save keeps -1 for a car's stock wheel, not the wheel's id
+(`CCar::GetWheelMediaName` reads `StockWheelID` when the saved `WheelStyle` is -1), and the moved
+stock wheels cost nothing and have no maker, so the wheel shop (`Price != 0 AND
+PartManufacturerID != 0`) never offers them. `car_ids.pin` pins `renumbered` too.
+
+The launcher moves a save's cars of ReImagined's older import (`launcher/forza_launcher/fm4_ids.py`,
+#925). It does so only once the installed import is one made with the table (its marker has
+`"ids": 1`) and turned on, and only on the selected profile. In `Career_Garage`:
+
+- A row of a moved car (CarId 1606 or 1637) takes the new id. Its Thumbnail and every car-level and
+  car body part made from the old id (old × 1000 + n) follow: the new row of the same n when the
+  import has it, else the new car's stock part. FH1's DLC has the Shelby GT500
+  (`FOR_ShelbyGT500LCE_13`) and the Escalade (`CAD_Escalade_12`) under the same ids, and they use
+  the same engine and drivetrain ids as the old import's Vipers: the Shelby engine 1066 and
+  drivetrain 1014, the Escalade drivetrain 1045. A row needs one of its engine or drivetrain parts
+  made from the Viper's own engine or drivetrain (a garage row always has its drivetrain's parts;
+  a row without them is a DLC car and is left alone), but that alone does not tell a Shelby or an
+  Escalade from a Viper, so its saved weight decides too (below).
+- A Viper row (by its weight) is still left as it is, and the launcher says why, when the installed
+  import has no car of that name under the new id, when an FH1 DLC pack (installed or in "DLC moved
+  out") has a car of the old id other than the official Shelby or Escalade (`MediaName` not the one
+  in `fm4_ids.DLC_CARS`), or when a pack's zip or patch cannot be read. Only `Data_Car` ids and
+  `MediaName`s are read from the patches. Packs on another data root are not looked at. The
+  official pack being installed or moved out does not stop a Viper: its weight already tells it
+  from that pack's car.
+- The weight. The game writes a garage car's `CurbWeight` (its mass / 100, as `Data_Car` has it),
+  `ClassID` and `PerformanceIndex` again whenever a part is installed (TU4
+  `CCarInGarage::SetInstalledPart` 0x825C0A58 calls `CalculateStats` 0x825B65A8, which runs
+  `UPDATE ... SET ClassID, PerformanceIndex, ..., CurbWeight ...`), so a saved weight is the car's
+  upgraded one: a real save's upgraded Corrado has 12.713 where `Data_Car` has 12.40122. The mass is
+  the game's own sum (`InitCarDynInitFromDB` 0x82CB4500, `ReadWeightInitRecord` 0x82CA9A10): the
+  installed `List_UpgradeCarBodyWeight` row's `Mass`, plus the `MassDiff` of each installed part
+  of the 43 types, plus the installed rim's `List_Wheels` `Mass` less the stock rim's.
+  `fm4_ids.mass_range` takes every part type at its lightest and heaviest row on its own, so the
+  range is wider than any real car can reach. From the real data:
+
+  | Car | Stock | Range (kg) |
+  |---|---|---|
+  | FH1 DLC `FOR_ShelbyGT500LCE_13` (1606) | 1,768 kg | 1,334 to 1,907 (weight reduction 3: 1,417.6 kg) |
+  | FH1 DLC `CAD_Escalade_12` (1637) | 2,713 kg | 1,953 to 3,020 |
+  | FM4 `VIP_91_Viper_13`, `VIP_93_Viper_13` (in FH1, FH1's rims) | 1,245 kg | 1,233 to 1,326 |
+
+  The Viper's range is worked out from the installed import; the two DLC cars' are kept in
+  `fm4_ids.DLC_CARS` (fixed official content; the pack may not be there to read). Both ranges are
+  widened by 10 kg (`MARGIN`). The weight is checked before anything else. A row moves only when
+  its weight is in the Viper's range and not in the DLC car's; a weight only the DLC car can have
+  leaves it silently, its pack installed, moved out or missing (a real Shelby or Escalade never
+  keeps a profile from being done, and is not listed as left); so does a weight in the DLC car's
+  range when the import has no Viper under the new id. A weight both can have (about 1,324 to
+  1,336 kg for the Shelby; the reason says to bring it below 1,324 kg with the old import),
+  neither can have, or no weight leaves it and says why. The save editor's button runs the same
+  check, so it never moves such a row either.
+- The engine and drivetrain parts of those cars, and of the Beetle (drivetrain 946) and the 959
+  (947), that are made from a moved part's old id take the new part's row of the same n. When the
+  import has no such row (the Beetle's transmissions FH1 added), they take the new part's stock
+  part. FH1's own cars (the S65 AMG keeps 946) and the cars that keep engine 36 are not touched.
+- `Career_PurchasedParts` of those cars is mapped the same way by `PartEnum`; a bought part with no
+  row of the new part stays as it is.
+
+Before Play the launcher asks first, only when something would change, and lists the cars. Move
+keeps a "Before moving FM4 cars to their new ids" backup; Not now is not asked again for that
+profile until FM4 cars are imported again (the import is told by its marker's time and hash, so
+every import counts, with any launcher version). The check is best effort: when it fails, the
+error is logged and the game starts. A Move that fails or is cancelled leaves the save as it was
+and does not start the game; the next Play asks again. When a check finds nothing left to move,
+and no row left aside, that is remembered for the profile and import, and later starts do not
+decode the garage again. After restoring an older save, use Saves > Edit profile > FM4 car ids,
+which does the same at any time. A second run changes nothing. The cars of Forza Imported DLC
+Maker are not moved here.
 
     tools/car_ids.py build --fh1 GAME --update TU4 --dlc FH1_DLC --fh2 FH2 --ff FH2FF \
                            --fm4 FM4_DISC1 [--fm4-content FM4_PACKS] [--fm4-dlc FM4_DLC] \

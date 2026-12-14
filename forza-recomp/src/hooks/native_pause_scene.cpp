@@ -1016,7 +1016,7 @@ bool DrawPauseTabs(Native& ui,const menu::Page& page,double elapsed) {
           const bool selected = cells[slot].selected;
           const auto& bounds = cells[slot].bounds;
           const bool has_trim = tab.frame_material != 0;
-          const auto face_color = selected && has_trim ? 0x481625u : color;
+          const auto face_color = selected && has_trim ? colors::selected_panel : color;
           Face(ui,tab.donor,tab.paper,tab.material,{r.x,r.y,r.w,r.h},face_color,3,selected?100:91);
           if (has_trim) {
             const double height = selected ? 5 : 2;
@@ -2189,10 +2189,7 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t screen) {
       if (i==0 || i+1==state.tabs.size()) {
         if (!tab.icon || !tab.icon_material) { valid=false; break; }
         retained.push_back(tab.icon);
-        const auto* path = i==0 ? R"(GAME:\Media\UI\Textures\Horizon\Controller\LBumper.tga)"
-                                : R"(GAME:\Media\UI\Textures\Horizon\Controller\RBumper.tga)";
-        BindTexture(ui,tab.donor,tab.icon_material,path);
-        ui.CropImage(tab.icon_material,0,0,1,1);
+        ui.BindTabBumper(tab.donor.presentation, tab.icon_material, i != 0);
       }
       valid=tab.donor.Isolate(ui,retained) && valid;
     }

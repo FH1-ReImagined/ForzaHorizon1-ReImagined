@@ -598,6 +598,7 @@ class MainWindow(QMainWindow):
         applied = online_features.take_installer_choice(self.cfg, new)
         if new:
             online_features.state(self.cfg)["ask"] = True
+            self.cfg.d["new_profile"] = False     # --prepare's mark (#1058): this first start is done
         if new or applied:
             # These pages were created before the import and installer choice were applied.
             self.settings.rebuild()

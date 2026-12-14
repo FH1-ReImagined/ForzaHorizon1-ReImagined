@@ -80,6 +80,13 @@ struct Hooks {
     ++swaps;
     return la::End::kQueueEnd;
   }
+  // FH1 host packets (a NOP whose first word is "FH1N"; ReIGlue 0691 walks the scene marks).
+  std::vector<std::vector<uint32_t>> host_packets;
+  la::End host_packet_result = la::End::kQueueEnd;
+  la::End HostPacket(const uint32_t* words, uint32_t n) {
+    host_packets.emplace_back(words, words + n);
+    return host_packet_result;
+  }
   // The time limit: reached once Out() has been asked more than out_after times.
   uint32_t out_calls = 0;
   uint32_t out_after = UINT32_MAX;
@@ -182,6 +189,30 @@ int main() {
     call << Type3(la::pm4::kIndirectBuffer, 2) << 0x00500000 << 5;
     CHECK(WalkAll(loop_hooks, call) == la::End::kQueueEnd);
     CHECK(loop_hooks.draws.size() == la::kMaxDepth);
+  }
+
+  // FH1 host packets: a NOP with the magic reaches the hooks (at most kHostPacketWords words, the
+  // magic first), another NOP does not; a hook's stop ends the walk there.
+  {
+    Hooks hooks;
+    Words c;
+    c << Type3(la::pm4::kNop, 3) << la::kHostPacketMagic << 0x40 << 7;
+    c << Type3(la::pm4::kNop, 2) << 0x12345678 << 1;
+    c << Type3(la::pm4::kNop, 20) << la::kHostPacketMagic;
+    for (uint32_t i = 1; i < 20; ++i) c << i;
+    CHECK(WalkAll(hooks, c) == la::End::kQueueEnd);
+    CHECK(hooks.host_packets.size() == 2);
+    CHECK(hooks.host_packets[0] == (std::vector<uint32_t>{la::kHostPacketMagic, 0x40, 7}));
+    CHECK(hooks.host_packets[1].size() == la::kHostPacketWords && hooks.host_packets[1][15] == 15);
+
+    Hooks stop_hooks;
+    stop_hooks.host_packet_result = la::End::kPipelines;
+    Words d;
+    d << Type3(la::pm4::kNop, 1) << la::kHostPacketMagic;           // the magic alone: no packet
+    d << Type3(la::pm4::kNop, 2) << la::kHostPacketMagic << 0x41;
+    d << Type3(la::pm4::kDrawIndx2, 1) << ((3u << 16) | (2u << 6) | 4);
+    CHECK(WalkAll(stop_hooks, d) == la::End::kPipelines);
+    CHECK(stop_hooks.draws.empty() && stop_hooks.host_packets.size() == 1);
   }
 
   // Predication: bin masks set in the stream; a predicated draw runs only for selected bins,

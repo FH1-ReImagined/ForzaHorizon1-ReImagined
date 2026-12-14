@@ -117,14 +117,21 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # query, so the game's sum counts every tile: the night light glows show with the default 4x (#995).
 # and 0680 (while R0 PR 2 is a draft, on its branch; re-pinned to ReIGlue main once ReIGlue #83 merges):
 # the pass ledger's deletion switch, FORZA_TEST_SKIP_PASS (test only, nothing without it).
-# and 1230 (ReIGlue #93; 35bb8fd is on ReIGlue main through #93's merge commit, and is pinned on top
-# of the previous pin, without the rest of ReIGlue main): rexglue.exe carries an application manifest
-# with the UTF-8 code page, so codegen reads its includes in a data folder with non-ASCII letters on
-# Windows (#1040).
+# and 1230 (ReIGlue #93): rexglue.exe carries an application manifest with the UTF-8 code page, so
+# codegen reads its includes in a data folder with non-ASCII letters on Windows (#1040).
+# and 1290 (ReIGlue #98): the Direct3D 12 startup replay of stored pipelines uses its added creation
+# threads, waits for every one, and logs SHADER_WARMUP: D3D12 progress lines (#1074).
+# and 1300 (ReIGlue #99): shader_prebuild_only also ends the run on Direct3D 12, and a prebuild run
+# with store_shaders off is refused there (#1074).
+# The pin is ReIGlue main at #99's merge commit, so it also takes what main had gained since the
+# previous pin: 0681, 0690 and 0691 (native renderer R1 test aids, scene surface and scene marks,
+# off unless a test environment variable asks for them or the game sends the marks, which it does
+# not yet), 1201 (a Debug-build fix for the GPU profiler) and
+# 1210-1220 (macOS, kept to Apple builds by 1220).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=35bb8fd9d01a4417ea885e3e3725f70d3d3bf56b  # ReIGlue 5820a16 (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680) + 1230, on ReIGlue main
+REIGLUE_COMMIT=a3d8a64a2df4e68e1749c48d8caf7f4ccb26ad27  # ReIGlue main at #99's merge: 5820a16 (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680) + 1230, 0681, 0690, 0691, 1201, 1210-1220, 1290, 1300
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"

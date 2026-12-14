@@ -2,3 +2,6 @@
 patches/** -text
 *.patch -text
 *.sh text eol=lf
+# The portable zip's two extra files: the same LF bytes in the Windows zip and the Linux tar.gz.
+launcher/packaging/recomplauncher.json text eol=lf
+launcher/packaging/portable.txt text eol=lf

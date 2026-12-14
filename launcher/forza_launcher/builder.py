@@ -203,15 +203,15 @@ def build_root(root: Path, rep: Reporter) -> Path:
 
 
 EXCLUDE_DIRS = {"out", "__pycache__", ".git"}
-# Original preparation source only; no generated tuning assets are distributed.
-NATIVE_TUNING_FILES = ("native_tuning_assets.py",)
+# Tuning preparation ships its original lock artwork alongside the tool.
+NATIVE_TUNING_FILES = ("native_tuning_assets.py", "native_menu/icons/tuning_lock.xds")
 
 # Original resource preparation shipped with the project; no generated game assets.
 NATIVE_MENU_FILES = ("native_menu_scene.py", "native_sponsor_marks.py", "xdc_decode.py", "offline_cars_flow.py", "lzx_delta.py",
                      "native_menu/fh1_donors.json", "native_menu/icons/ATTRIBUTION.md",
                      "native_menu/icons/FONT-AWESOME-LICENSE.txt",
                      *(f"native_menu/icons/{name}.xds" for name in
-                       ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection", "social_search", "social_block", "message_center", "playlist_brand")))
+                       ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection", "social_search", "social_block", "message_center", "playlist_brand", "tuning_lock")))
 
 
 # ReGPU (the thirdparty/ReGPU submodule, FH1-ReImagined/ReGPU) is built only into the Windows GPU plugin

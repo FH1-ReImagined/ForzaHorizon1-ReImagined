@@ -1,6 +1,8 @@
 # Every id in car_ids.json, pinned (#924, #925): test_car_ids fails when one changes or
 # goes. A new car or part is appended here in the PR that adds it to the table.
 # car <MediaName> <id> | part <source> <kind> <source id> <id>
+# renumbered <kind> <old id> <new id> <by> | renumbered-part <car's old id> <kind> <old id> <new id> <by>
+# (renumbered: what the launcher's save migration moves, #925 review)
 car TOY_2000GT_69 247
 car FER_330P4_67 252
 car FER_355Berlinetta_94 253
@@ -647,3 +649,168 @@ part FM4 wheel 11159 56159
 part FM4 wheel 11161 56161
 part FM4 wheel 11163 56163
 part FM4 wheel 11165 56165
+renumbered car 1591 1629 Forza Imported DLC Maker
+renumbered car 50249 249 Forza Imported DLC Maker
+renumbered car 50282 55282 Forza Imported DLC Maker
+renumbered car 50289 289 Forza Imported DLC Maker
+renumbered car 50302 302 Forza Imported DLC Maker
+renumbered car 50306 306 Forza Imported DLC Maker
+renumbered car 50309 309 Forza Imported DLC Maker
+renumbered car 50312 312 Forza Imported DLC Maker
+renumbered car 50316 316 Forza Imported DLC Maker
+renumbered car 50323 323 Forza Imported DLC Maker
+renumbered car 50325 325 Forza Imported DLC Maker
+renumbered car 50333 333 Forza Imported DLC Maker
+renumbered car 50336 336 Forza Imported DLC Maker
+renumbered car 50338 338 Forza Imported DLC Maker
+renumbered car 50339 339 Forza Imported DLC Maker
+renumbered car 50340 340 Forza Imported DLC Maker
+renumbered car 50342 342 Forza Imported DLC Maker
+renumbered car 50343 343 Forza Imported DLC Maker
+renumbered car 50346 346 Forza Imported DLC Maker
+renumbered car 50348 348 Forza Imported DLC Maker
+renumbered car 50353 353 Forza Imported DLC Maker
+renumbered car 50355 355 Forza Imported DLC Maker
+renumbered car 50358 358 Forza Imported DLC Maker
+renumbered car 50363 363 Forza Imported DLC Maker
+renumbered car 50365 1626 Forza Imported DLC Maker
+renumbered car 50369 369 Forza Imported DLC Maker
+renumbered car 50375 375 Forza Imported DLC Maker
+renumbered car 50378 378 Forza Imported DLC Maker
+renumbered car 50404 404 Forza Imported DLC Maker
+renumbered car 50414 55414 Forza Imported DLC Maker
+renumbered car 50419 1631 Forza Imported DLC Maker
+renumbered car 50424 424 Forza Imported DLC Maker
+renumbered car 50426 426 Forza Imported DLC Maker
+renumbered car 50427 427 Forza Imported DLC Maker
+renumbered car 50432 432 Forza Imported DLC Maker
+renumbered car 50433 433 Forza Imported DLC Maker
+renumbered car 50441 441 Forza Imported DLC Maker
+renumbered car 50445 445 Forza Imported DLC Maker
+renumbered car 50447 447 Forza Imported DLC Maker
+renumbered car 50454 454 Forza Imported DLC Maker
+renumbered car 50455 1628 Forza Imported DLC Maker
+renumbered car 50458 458 Forza Imported DLC Maker
+renumbered car 50461 461 Forza Imported DLC Maker
+renumbered car 50513 513 Forza Imported DLC Maker
+renumbered car 50569 569 Forza Imported DLC Maker
+renumbered car 50633 633 Forza Imported DLC Maker
+renumbered car 50636 636 Forza Imported DLC Maker
+renumbered car 50637 637 Forza Imported DLC Maker
+renumbered car 50642 642 Forza Imported DLC Maker
+renumbered car 51006 1635 Forza Imported DLC Maker
+renumbered car 51009 1009 Forza Imported DLC Maker
+renumbered car 51011 1011 Forza Imported DLC Maker
+renumbered car 51020 1020 Forza Imported DLC Maker
+renumbered car 51022 1022 Forza Imported DLC Maker
+renumbered car 51023 1023 Forza Imported DLC Maker
+renumbered car 51032 1032 Forza Imported DLC Maker
+renumbered car 51042 1042 Forza Imported DLC Maker
+renumbered car 51051 1051 Forza Imported DLC Maker
+renumbered car 51062 1062 Forza Imported DLC Maker
+renumbered car 51069 1069 Forza Imported DLC Maker
+renumbered car 51071 1071 Forza Imported DLC Maker
+renumbered car 51081 1081 Forza Imported DLC Maker
+renumbered car 51090 1090 Forza Imported DLC Maker
+renumbered car 51103 1103 Forza Imported DLC Maker
+renumbered car 51107 1107 Forza Imported DLC Maker
+renumbered car 51108 1632 Forza Imported DLC Maker
+renumbered car 51110 1110 Forza Imported DLC Maker
+renumbered car 51115 1115 Forza Imported DLC Maker
+renumbered car 51130 1130 Forza Imported DLC Maker
+renumbered car 51131 1131 Forza Imported DLC Maker
+renumbered car 51171 1171 Forza Imported DLC Maker
+renumbered car 51173 1173 Forza Imported DLC Maker
+renumbered car 51175 1175 Forza Imported DLC Maker
+renumbered car 51181 1181 Forza Imported DLC Maker
+renumbered car 51187 1187 Forza Imported DLC Maker
+renumbered car 51202 1202 Forza Imported DLC Maker
+renumbered car 51215 1215 Forza Imported DLC Maker
+renumbered car 51220 1220 Forza Imported DLC Maker
+renumbered car 51231 1231 Forza Imported DLC Maker
+renumbered car 51237 1237 Forza Imported DLC Maker
+renumbered car 51241 56241 Forza Imported DLC Maker
+renumbered car 51247 1247 Forza Imported DLC Maker
+renumbered car 51251 1251 Forza Imported DLC Maker
+renumbered car 51253 1253 Forza Imported DLC Maker
+renumbered car 51255 1255 Forza Imported DLC Maker
+renumbered car 51260 1260 Forza Imported DLC Maker
+renumbered car 51267 1267 Forza Imported DLC Maker
+renumbered car 51269 1269 Forza Imported DLC Maker
+renumbered car 51271 1271 Forza Imported DLC Maker
+renumbered car 51272 1272 Forza Imported DLC Maker
+renumbered car 51276 1276 Forza Imported DLC Maker
+renumbered car 51282 1282 Forza Imported DLC Maker
+renumbered car 51293 1293 Forza Imported DLC Maker
+renumbered car 51295 1295 Forza Imported DLC Maker
+renumbered car 51300 1300 Forza Imported DLC Maker
+renumbered car 51304 1304 Forza Imported DLC Maker
+renumbered car 51309 1309 Forza Imported DLC Maker
+renumbered car 51314 1314 Forza Imported DLC Maker
+renumbered car 51322 1322 Forza Imported DLC Maker
+renumbered car 51323 1323 Forza Imported DLC Maker
+renumbered car 51328 1328 Forza Imported DLC Maker
+renumbered car 51340 56340 Forza Imported DLC Maker
+renumbered car 51365 56365 Forza Imported DLC Maker
+renumbered car 51369 1369 Forza Imported DLC Maker
+renumbered car 51385 1385 Forza Imported DLC Maker
+renumbered car 51388 1388 Forza Imported DLC Maker
+renumbered car 51389 1389 Forza Imported DLC Maker
+renumbered car 51392 1392 Forza Imported DLC Maker
+renumbered car 51397 1397 Forza Imported DLC Maker
+renumbered car 51398 1633 Forza Imported DLC Maker
+renumbered car 51399 1399 Forza Imported DLC Maker
+renumbered car 51416 1416 Forza Imported DLC Maker
+renumbered car 51419 1419 Forza Imported DLC Maker
+renumbered car 51422 1422 Forza Imported DLC Maker
+renumbered car 51427 1427 Forza Imported DLC Maker
+renumbered car 51428 1428 Forza Imported DLC Maker
+renumbered car 51432 1432 Forza Imported DLC Maker
+renumbered car 51434 1434 Forza Imported DLC Maker
+renumbered car 51451 1451 Forza Imported DLC Maker
+renumbered car 51455 1634 Forza Imported DLC Maker
+renumbered car 51459 1459 Forza Imported DLC Maker
+renumbered car 51460 1460 Forza Imported DLC Maker
+renumbered car 51477 1477 Forza Imported DLC Maker
+renumbered car 51483 1483 Forza Imported DLC Maker
+renumbered car 51496 1496 Forza Imported DLC Maker
+renumbered car 51500 1500 Forza Imported DLC Maker
+renumbered car 51510 1510 Forza Imported DLC Maker
+renumbered car 51515 1515 Forza Imported DLC Maker
+renumbered car 51516 1516 Forza Imported DLC Maker
+renumbered car 51517 1517 Forza Imported DLC Maker
+renumbered car 51519 56519 Forza Imported DLC Maker
+renumbered car 51522 1571 Forza Imported DLC Maker
+renumbered car 51527 56527 Forza Imported DLC Maker
+renumbered car 51528 56528 Forza Imported DLC Maker
+renumbered car 51530 56530 Forza Imported DLC Maker
+renumbered car 51531 1636 Forza Imported DLC Maker
+renumbered car 51532 1564 Forza Imported DLC Maker
+renumbered car 51538 56538 Forza Imported DLC Maker
+renumbered car 51539 56539 Forza Imported DLC Maker
+renumbered car 51541 56541 Forza Imported DLC Maker
+renumbered car 51542 56542 Forza Imported DLC Maker
+renumbered car 51544 56544 Forza Imported DLC Maker
+renumbered car 51546 56546 Forza Imported DLC Maker
+renumbered car 51547 56547 Forza Imported DLC Maker
+renumbered car 51548 1548 Forza Imported DLC Maker
+renumbered car 51550 56550 Forza Imported DLC Maker
+renumbered car 51559 56559 Forza Imported DLC Maker
+renumbered car 51560 56560 Forza Imported DLC Maker
+renumbered car 51561 56561 Forza Imported DLC Maker
+renumbered car 51562 1544 Forza Imported DLC Maker
+renumbered car 51563 56563 Forza Imported DLC Maker
+renumbered car 51564 56564 Forza Imported DLC Maker
+renumbered car 51566 56566 Forza Imported DLC Maker
+renumbered car 51567 1569 Forza Imported DLC Maker
+renumbered car 51569 1547 Forza Imported DLC Maker
+renumbered car 51574 56574 Forza Imported DLC Maker
+renumbered car 51606 56606 Forza Imported DLC Maker
+renumbered car 51637 56637 Forza Imported DLC Maker
+renumbered car 1606 56606 ReImagined FM4 import
+renumbered-part 1606 drivetrain 1014 56014 ReImagined FM4 import
+renumbered-part 1606 engine 1066 56066 ReImagined FM4 import
+renumbered car 1637 56637 ReImagined FM4 import
+renumbered-part 1637 drivetrain 1045 56045 ReImagined FM4 import
+renumbered drivetrain 946 55946 ReImagined FM4 import
+renumbered drivetrain 947 55947 ReImagined FM4 import
