@@ -19,8 +19,10 @@
 // CSplitView::Update (sub_825AA1B0) and the world update (sub_823E3218).
 // Both hooks put the posed matrix in place, run the original and put the game's matrix back
 // (unless the game wrote a new one meanwhile), so the camera's own state never carries the
-// pose and nothing drifts. The director's position/forward/up (+176/+208/+224) are left
-// alone: whatever reads them sees the car's camera.
+// pose and nothing drifts. The director's position/forward/up (+176/+208/+224) stay on the
+// car for streaming; when camera_audio_listener is on and the free camera is detached,
+// sub_825AA358 temporarily swaps those fields for the camera-setup call that posts the
+// FMOD listener (message id 7), then restores them.
 //
 // Pose source (yaw pitch roll in degrees, x y z in metres in camera space: x right, y up,
 // z forward; positive yaw looks left, pitch up, roll tilts the head left):
@@ -55,6 +57,7 @@
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
 #include "../platform/camera_fov.h"
+#include "../platform/camera_listener.h"
 #include "../platform/minimap_heading.h"
 #include "../platform/vr_head_pose_math.h"
 #include "../platform/world_detail.h"
@@ -92,6 +95,10 @@ REXCVAR_DECLARE(bool, forza_minimap_camera);
 #endif
 
 REXCVAR_DEFINE_BOOL(creator_camera, false, "Camera", "Enable the F8 free camera for filming");
+REXCVAR_DEFINE_BOOL(
+    camera_audio_listener, true, "Camera",
+    "While the creator camera or drone is detached, place the 3D sound listener at the "
+    "camera instead of the car (streaming still follows the car)");
 REXCVAR_DEFINE_STRING(
     drone_hide_hud_pass, "", "Camera",
     "Drone Mode in free roam hides these passes while flying (FH1 pass ledger kinds, e.g. "
@@ -123,6 +130,9 @@ using forza::vr::HeadPose;
 constexpr uint32_t kViewMatrix = 240;  // director: world-to-camera matrix, 4x4 floats
 constexpr uint32_t kFov = 304;  // director: vertical field of view, radians
 constexpr uint32_t kActiveCamera = 20;
+constexpr uint32_t kDirectorPosition = 176;  // world position (x, y, z, 1)
+constexpr uint32_t kDirectorForward = 208;
+constexpr uint32_t kDirectorUp = 224;
 constexpr uint32_t kRenderCameraMatrix = 16;  // CPresentationCamera: the view matrix
 constexpr uint32_t kLookAngle = 280;  // in-car cameras: the right stick's look-around yaw, radians
 
@@ -504,12 +514,24 @@ bool PromoView(PPCContext& ctx, uint8_t* base, uint32_t director, bool advance, 
             std::copy_n(candidate, 16, saved);
         }
       }
-      float eye[3];
+      float eye[3], right[3], up[3], forward[3];
       forza::replay::Eye(saved, eye);
+      forza::replay::Axes(saved, right, up, forward);
+      (void)right;
+      float velocity[3] = {};
+      if (dt > 0) {
+        for (int i = 0; i < 3; ++i) velocity[i] = (eye[i] - previous_eye[i]) / float(dt);
+      }
       const float speed = dt > 0 ? forza::replay::Distance(eye, previous_eye) / float(dt) : 0;
       std::copy_n(eye, 3, previous_eye);
       forza::drone::SetTelemetry({eye[1] - start_eye[1],
                                   forza::replay::Distance(eye, start_eye), speed});
+      if (REXCVAR_GET(camera_audio_listener))
+        forza::camera_listener::Publish(eye, forward, up, velocity);
+      else
+        forza::camera_listener::Clear();
+    } else {
+      forza::camera_listener::Clear();
     }
     forza::drone_hud::Request(active && !replay.active);
     forza::drone::SetActive(active && !replay.active);
@@ -768,6 +790,68 @@ extern "C" REX_FUNC(sub_829A4860) {
   const bool posing = forza::replay::CameraEnabled() || REXCVAR_GET(vr_head_pose_test) || forza::xr::CockpitActive();
   PosedView posed(ctx, base, posing ? FirstViewDirector(base) : 0, "frustum");
   __imp__sub_829A4860(ctx, base);
+}
+
+// Split-view camera setup (TU4 82622558): posts the listener pose (message id 7) from the
+// director's position/forward/up. While the free camera is detached, swap those fields for this
+// call only so FMOD hears the camera; leave them restored so streaming stays on the car.
+extern "C" REX_FUNC(__imp__sub_825AA358);
+extern "C" REX_FUNC(sub_825AA358) {
+  struct ListenerPose {
+    uint8_t* position = nullptr;
+    uint8_t* forward = nullptr;
+    uint8_t* up = nullptr;
+    uint8_t saved_position[16]{};
+    uint8_t saved_forward[12]{};
+    uint8_t saved_up[12]{};
+    bool armed = false;
+    ~ListenerPose() {
+      if (!armed) return;
+      std::memcpy(position, saved_position, sizeof(saved_position));
+      std::memcpy(forward, saved_forward, sizeof(saved_forward));
+      std::memcpy(up, saved_up, sizeof(saved_up));
+    }
+  } pose;
+  forza::camera_listener::Pose published;
+  if (REXCVAR_GET(camera_audio_listener) && forza::camera_listener::Snapshot(published)) {
+    const uint32_t director = FirstViewDirector(base);
+    if (Valid(director)) {
+      pose.position = forza::GuestPtr(base, director + kDirectorPosition);
+      pose.forward = forza::GuestPtr(base, director + kDirectorForward);
+      pose.up = forza::GuestPtr(base, director + kDirectorUp);
+      std::memcpy(pose.saved_position, pose.position, sizeof(pose.saved_position));
+      std::memcpy(pose.saved_forward, pose.forward, sizeof(pose.saved_forward));
+      std::memcpy(pose.saved_up, pose.up, sizeof(pose.saved_up));
+      for (int i = 0; i < 3; ++i) {
+        PutFloat(pose.position + 4 * i, published.eye[i]);
+        PutFloat(pose.forward + 4 * i, published.forward[i]);
+        PutFloat(pose.up + 4 * i, published.up[i]);
+      }
+      PutFloat(pose.position + 12, 1.f);
+      pose.armed = true;
+      static const bool trace = std::getenv("FORZA_CAMERA_LISTENER_TRACE") != nullptr;
+      if (trace) {
+        static std::atomic<uint32_t> samples{0};
+        if (samples.fetch_add(1, std::memory_order_relaxed) % 60 == 0) {
+          // Guest position now holds the camera; the saved bytes are the car.
+          float car_eye[3];
+          for (int i = 0; i < 3; ++i) {
+            const uint32_t bits = uint32_t(pose.saved_position[4 * i]) << 24 |
+                                  uint32_t(pose.saved_position[4 * i + 1]) << 16 |
+                                  uint32_t(pose.saved_position[4 * i + 2]) << 8 |
+                                  uint32_t(pose.saved_position[4 * i + 3]);
+            std::memcpy(&car_eye[i], &bits, 4);
+          }
+          REXLOG_INFO(
+              "Camera listener: eye {:.2f} {:.2f} {:.2f} (car was {:.2f} {:.2f} {:.2f}), "
+              "velocity {:.2f} {:.2f} {:.2f}",
+              published.eye[0], published.eye[1], published.eye[2], car_eye[0], car_eye[1],
+              car_eye[2], published.velocity[0], published.velocity[1], published.velocity[2]);
+        }
+      }
+    }
+  }
+  __imp__sub_825AA358(ctx, base);
 }
 
 // CPresentationCamera::SetViewTransform(camera, matrix by value) on the render thread: the

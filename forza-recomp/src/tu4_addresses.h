@@ -77,6 +77,8 @@
 #define __imp__sub_8259F3E8 __imp__sub_826164D0
 #define sub_825A9D20 sub_82621F20
 #define __imp__sub_825A9D20 __imp__sub_82621F20
+#define sub_825AA358 sub_82622558
+#define __imp__sub_825AA358 __imp__sub_82622558
 #define sub_8284EF90 sub_828FF260
 #define __imp__sub_8284EF90 __imp__sub_828FF260
 #define sub_825ADB30 sub_82633570  // check
