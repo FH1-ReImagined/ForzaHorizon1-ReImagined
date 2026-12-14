@@ -9,9 +9,14 @@ those of the FM4 cars import.
 
 The mod loads first, so a player's own mod with an upgrades.str wins. It is rebuilt only when the
 data file, the builder, the game's title update, the installed DLC or the FM4 cars import change.
-Off: no mod, no drag tire. A car with the drag tire fitted then does not load (the game gives
-another car), so the Mods page asks first (OFF_WARNING). A failure never stops the game from
-starting: it starts without them, and the log says why.
+Off: no mod, no drag tire. A car with the drag tire fitted then does not load (Car Select shows
+it as an empty card), but it stays in the garage and in the save, and is back with its tire when
+the mod is on again; the Mods page says so first (OFF_WARNING). A failure never stops the game
+from starting: it starts without them, and the log says why.
+
+The public boards: while the mod is loaded, the game gets --live_mods=drag-tires. A Forza Live
+server that takes it (its WELCOME says so) gets it signed with each call, and keeps those results
+off its ranked boards. Any other server gets the calls as before. Off: no --live_mods.
 """
 import hashlib
 import json
@@ -23,11 +28,15 @@ from . import datafolder, mods, paths
 
 MOD = ".reimagined-drag-tires"
 MARKER = "drag_tires.json"
-# What turning it off does to a car with the drag tire fitted (seen in the game: the save's car did
-# not load, and the game spawned another car); the Mods page asks with this first.
-OFF_WARNING = ("A car with the drag tire fitted does not load without it: the game gives you another car "
-               "instead. Fit another tire compound to those cars first (Custom Upgrade), or turn drag tires "
-               "back on to get them back.\n\nTurn drag tires off?")
+# Its name for the Forza Live server's boards (the game's live_mods setting, #924).
+LIVE_MODS = "drag-tires"
+# What turning it off does to a car with the drag tire fitted (checked in the game: it does not
+# load while the mod is off, but a save made then keeps the car and its tire); the Mods page asks
+# with this first.
+OFF_WARNING = ("A car with the drag tire fitted can't be driven while drag tires are off: Car Select shows "
+               "it as an empty card, and the game gives you another car. The car stays in your garage, "
+               "and it is back with its drag tire when you turn drag tires on again.\n\n"
+               "Turn drag tires off?")
 
 
 def enabled(cfg) -> bool:
@@ -124,9 +133,11 @@ def status(cfg):
         return None
 
 
-def launch_args(cfg, args: list, write=True, log=print):
-    """Puts the mod first in --forza_mods (the player's mods after it win). A plan that writes
-    nothing (a preview) names the mod only when it is already built."""
+def launch_args(cfg, args: list, write=True, log=print, named=()):
+    """Puts the mod first in --forza_mods (the player's mods after it win), and tells the game
+    with --live_mods (the server's boards, #924) unless the extra flags name it (`named`). A plan
+    that writes nothing (a preview) names the mod only when it is already built. With
+    --forza_mods in the extra flags the player's list stands: the mod is left out, and said so."""
     if write:
         folder = ensure_mod(cfg, log)
     else:
@@ -137,3 +148,11 @@ def launch_args(cfg, args: list, write=True, log=print):
         if a.startswith("--forza_mods="):
             have = [] if a == "--forza_mods=" + mods.NONE else [m for m in a.split("=", 1)[1].split("|") if m != MOD]
             args[i] = "--forza_mods=" + "|".join([folder] + have)
+            break
+    else:
+        if write:
+            log(f"Drag tires: left out: --forza_mods is set in the extra launch flags (add {MOD} "
+                "to it to keep them)")
+        return
+    if "live_mods" not in named:
+        args.append("--live_mods=" + LIVE_MODS)

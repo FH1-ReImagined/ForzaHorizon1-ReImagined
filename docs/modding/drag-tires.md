@@ -47,29 +47,40 @@ Every car means:
 - the cars of every DLC or fan pack you have installed;
 - the cars of your FM4 cars import.
 
-Untick the box to take the tire away again: the game then starts without the mod. **First fit another
-tire compound to every car that has the drag tire.** Without the mod, a car with the drag tire fitted
-does not load: the game gives you another car instead, as for any missing content. Tick the box
-again and the car is back with its drag tire. The launcher asks before turning the mod off. Not
-checked yet: whether such a car is still in the garage after the game saved while the mod was off.
+Untick the box to take the tire away again: the game then starts without the mod. While it is off,
+a car with the drag tire fitted can't be driven: Car Select shows it as an empty card (View Car is an
+empty screen), and the game gives you another car. The car is not lost. A save made with the mod
+off keeps the car and its tire, and with the mod on again the car loads with its drag tire. The
+launcher says so before turning the mod off. To drive the car while the mod is off, fit another
+tire compound to it first.
 
-Why the part fallback does not help here: ReImagined loads a car part the game's database doesn't
-have as the car's stock part (#836, #862, `forza-recomp/src/hooks/car_part_fallback.cpp`), and the
-tire compound is one of the parts it covers. But that fallback is in the car physics loader's five
-part creators. Before them, `CCar::CreateCarParams` (TU4 `0x8253F6D0`) reads the car with one query
-that joins `List_UpgradeTireCompound ON List_UpgradeTireCompound.Id = <the fitted tire>` (an inner
-join, whenever the car has a tire part): with no such row the query has no row at all, and the car
-is not made. Covering it needs a hook of its own in that function (the installed parts it is given
-and where the tire id sits in them), checked in the game; that is not part of this mod.
+What the part fallback covers: ReImagined loads a car part the game's database doesn't have as the
+car's stock part (#836, #862, `forza-recomp/src/hooks/car_part_fallback.cpp`), and the tire
+compound is one of the parts it covers.
+- **Another player's car: covered.** A game without the mod builds a remote car on drag tires on
+  its stock tires, and nothing crashes. Its log says so: `Car 1398: its TireCompound part 1398006
+  is not in the game's database: loaded with the stock part 1398000 instead (#862)`.
+- **Your own car with the mod off: not covered.** The fallback is in the car physics loader's five
+  part creators. Before them, `CCar::CreateCarParams` (TU4 `0x8253F6D0`) reads the car with one
+  query that joins `List_UpgradeTireCompound ON List_UpgradeTireCompound.Id = <the fitted tire>`
+  (an inner join, whenever the car has a tire part). With no such row the query has no row at all,
+  and the car is not made. That is the empty card above.
 
-Online, a player without the mod has no `car id × 1000 + 6` row. What their game shows of another
-player's car on drag tires has not been checked. [online_vision.md](../online_vision.md) has a
-remote car whose stock wheel row is missing shown normally, but the tire goes through the query
-above, so that case does not tell.
+Leaderboards: a score the game submits names only the car, its class and PI and the assists, so the
+score alone cannot tell a run on drag tires from one on Race tires (the tire also lowers the PI: the
+BRZ went from 500 to 452). So while the mod is loaded, the launcher starts the game with
+`--live_mods=drag-tires`, and:
+- A Forza Live server that takes it (its WELCOME has flag 0x10) gets the value with each call, in
+  `X-Forza-Mods`, signed: the call is signed as `FORZA-ED25519-V2`, whose string is V1's with the
+  mods value as one more line (`forza-recomp/src/kernel/live_signing.h`). That server keeps the
+  results of those calls off its ranked boards (unranked, with the reason `mod: drag-tires`).
+- Any other server (one before this, a volunteer's or your own on an older version) gets the calls
+  as before, signed V1, with nothing about mods. Its boards cannot tell.
+- With the box off there is no `--live_mods`, and every call is V1, byte for byte as before.
 
-Leaderboards: a score the game submits names only the car, its class and PI and the assists, so
-Forza Live's boards cannot tell a run on drag tires from one on Race tires (the tire also lowers
-the PI: the BRZ went from 500 to 452). Keeping such runs off the ranked boards is not done yet.
+This is the player's word, as `X-Forza-Build` is: it keeps honest runs apart, it is not
+anti-cheat. The server side is in forza-live, and has to be live on the public server before the
+public boards keep these runs off.
 
 The name and description are in English in every language.
 
@@ -116,6 +127,8 @@ files (FH1, its installed DLC and an FM4 cars import of six cars): drag tires fo
 | An FH1 car | a Subaru BRZ of the save: **Tire Compound** lists, after Race and Rally, **Drag Tire Compound** at 8,600 Cr (10,000 less the 14% discount), grip −0.06 against its race tires, PI 500 → 452 |
 | An imported FM4 car | the Cayman R, with the drag tire fitted in the save, spawned at the festival and drove off |
 | The mod turned off | the same save, with the drag tire fitted, started without the mod: the Cayman R did not load, and the game spawned another car. With the mod on again it loads |
+| A save made with it off (Dyotson, 29 Nov, TU4 on Linux) | an Aventador with the drag tire fitted: with the mod off, Car Select showed it as an empty card and the game saved in another car. The save still had the car and its tire (`1398006`), and with the mod on again it loaded with the drag tire and drove |
+| A player without the mod (Dyotson, 29 Nov, two games) | the stock ReImagined game showed the other player's Aventador on drag tires in a race on stock tires, through the #862 fallback (its log above), and did not crash |
 
 Not checked: a drag race with it, and runs on it against Race tires on the same car (the numbers
 above are the data, not measured runs).

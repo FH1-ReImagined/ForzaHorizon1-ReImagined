@@ -46,9 +46,9 @@ class DragTireModTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def args(self, write=True, mods_arg="--forza_mods=Mine"):
-        args = ["--game", mods_arg]
-        drag_tires.launch_args(self.cfg, args, write, log=lambda _t: None)
+    def args(self, write=True, mods_arg="--forza_mods=Mine", named=(), log=None):
+        args = ["--game", mods_arg] if mods_arg else ["--game"]
+        drag_tires.launch_args(self.cfg, args, write, log=log or (lambda _t: None), named=named)
         return args
 
     def test_off_by_default_no_mod(self):
@@ -63,7 +63,8 @@ class DragTireModTests(unittest.TestCase):
 
     def test_on_first_in_the_order_built_once(self):
         drag_tires.set_enabled(self.cfg, True)
-        self.assertEqual(self.args(), ["--game", "--forza_mods=.reimagined-drag-tires|Mine"])
+        self.assertEqual(self.args(), ["--game", "--forza_mods=.reimagined-drag-tires|Mine",
+                                       "--live_mods=drag-tires"])
         target = mods.mods_dir(self.cfg) / drag_tires.MOD
         self.assertTrue((target / "media" / "db" / "patch" / "924006_merge.slt").is_file())
         self.assertIn('name = "Drag tires"', (target / "mod.toml").read_text(encoding="utf-8"))
@@ -81,13 +82,15 @@ class DragTireModTests(unittest.TestCase):
 
     def test_with_no_other_mod(self):
         drag_tires.set_enabled(self.cfg, True)
-        self.assertEqual(self.args(mods_arg="--forza_mods=" + mods.NONE), ["--game", "--forza_mods=.reimagined-drag-tires"])
+        self.assertEqual(self.args(mods_arg="--forza_mods=" + mods.NONE), ["--game", "--forza_mods=.reimagined-drag-tires",
+                                                                    "--live_mods=drag-tires"])
 
     def test_a_preview_names_it_only_once_built(self):
         drag_tires.set_enabled(self.cfg, True)
         self.assertEqual(self.args(write=False), ["--game", "--forza_mods=Mine"])
         self.args()
-        self.assertEqual(self.args(write=False), ["--game", "--forza_mods=.reimagined-drag-tires|Mine"])
+        self.assertEqual(self.args(write=False), ["--game", "--forza_mods=.reimagined-drag-tires|Mine",
+                                                  "--live_mods=drag-tires"])
 
     def test_a_failure_starts_the_game_without_them(self):
         drag_tires.set_enabled(self.cfg, True)
@@ -101,6 +104,32 @@ class DragTireModTests(unittest.TestCase):
         self.assertEqual(args, ["--forza_mods=Mine"])
         self.assertTrue(any("upgrades.str" in m for m in logged))
         self.assertFalse((mods.mods_dir(self.cfg) / drag_tires.MOD).exists())
+
+    def test_the_boards_setting_only_with_the_box_on(self):
+        # --live_mods (the game signs it for a server that takes it, #924): only while the mod
+        # is loaded, never with the box off or when the tire could not be made
+        self.assertFalse(any(a.startswith("--live_mods") for a in self.args()))
+        drag_tires.set_enabled(self.cfg, True)
+        self.assertEqual([a for a in self.args() if a.startswith("--live_mods")], ["--live_mods=drag-tires"])
+        drag_tires.set_enabled(self.cfg, False)
+        self.assertFalse(any(a.startswith("--live_mods") for a in self.args()))
+        drag_tires.set_enabled(self.cfg, True)
+
+        def broken(*a, **k):
+            raise RuntimeError("no upgrades.str")
+        self.tools.build = broken
+        self.tools.DATA = self.tools.__file__  # a new fingerprint: it is built again, and fails
+        self.assertFalse(any(a.startswith("--live_mods") for a in self.args()))
+
+    def test_the_players_own_live_mods_flag_is_left_to_them(self):
+        drag_tires.set_enabled(self.cfg, True)
+        self.assertEqual(self.args(named={"live_mods"}), ["--game", "--forza_mods=.reimagined-drag-tires|Mine"])
+
+    def test_forza_mods_in_the_extra_flags_leaves_it_out_and_says_so(self):
+        drag_tires.set_enabled(self.cfg, True)
+        logged = []
+        self.assertEqual(self.args(mods_arg=None, named={"forza_mods"}, log=logged.append), ["--game"])
+        self.assertTrue(any("left out" in m and "--forza_mods" in m for m in logged))
 
 
 if __name__ == "__main__":

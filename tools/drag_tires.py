@@ -30,6 +30,7 @@ import os
 import re
 import sqlite3
 import sys
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -58,7 +59,8 @@ def load(path=None):
 
 
 def _connect(path):
-    return sqlite3.connect("file:%s?mode=ro" % path, uri=True)
+    # read only; as_uri() escapes a '#', '?' or '%' in a folder name (#924)
+    return sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
 
 
 def _tables(db):

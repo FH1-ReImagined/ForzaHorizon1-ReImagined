@@ -163,5 +163,23 @@ class DragTireTests(unittest.TestCase):
             self.assertTrue(s["ids"].startswith("IDS_") and s["text"])
 
 
+    def test_a_folder_name_with_uri_characters_opens(self):
+        """A '#' or '%' in a folder name (the raw path made a broken URI) still opens read only."""
+        folder = os.path.join(self.tmp, "a #1 100%")
+        os.makedirs(folder)
+        path = os.path.join(folder, "gamedb.slt")
+        db = sqlite3.connect(path)
+        db.execute("create table T (x)")
+        db.commit()
+        db.close()
+        ro = drag_tires._connect(path)
+        try:
+            self.assertEqual(drag_tires._tables(ro), {"T"})
+            with self.assertRaises(sqlite3.OperationalError):
+                ro.execute("insert into T values (1)")
+        finally:
+            ro.close()
+
+
 if __name__ == "__main__":
     unittest.main()

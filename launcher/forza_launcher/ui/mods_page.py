@@ -458,9 +458,10 @@ class ModsPage(FolderListPage):
                            "tires it has far more grip under acceleration, less under braking, and about 6% less "
                            "peak grip in corners, reached at a larger slip angle. Every car means FH1's own, "
                            "your DLC's and your imported FM4 cars. The tire is made from your game's files when "
-                           "you press Play, and again when your DLC or FM4 cars change. Before turning it off, "
-                           "fit another tire to the cars that have it: a car with the drag tire fitted does not "
-                           "load without it.", "muted"))
+                           "you press Play, and again when your DLC or FM4 cars change. While it is off, a car "
+                           "with the drag tire fitted can't be driven, but it stays in your garage and is back "
+                           "with its tire when you turn it on again. Results set with it are kept off the ranked "
+                           "boards of servers that support it.", "muted"))
         self.drag_box = QCheckBox("Drag tires for every car")
         self.drag_box.setChecked(drag_tires.enabled(self.cfg))
         self.drag_box.toggled.connect(self._drag_toggled)
@@ -471,7 +472,7 @@ class ModsPage(FolderListPage):
         return c
 
     def _drag_toggled(self, on):
-        # a car with the drag tire fitted does not load without the mod: the game gives another car
+        # a car with the drag tire fitted does not load without the mod; it stays in the garage
         if not on and not self._confirm("Turn off drag tires", drag_tires.OFF_WARNING):
             self.drag_box.blockSignals(True)
             self.drag_box.setChecked(True)
