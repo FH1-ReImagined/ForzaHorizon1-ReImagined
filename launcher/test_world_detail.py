@@ -23,13 +23,14 @@ class WorldDetailTests(unittest.TestCase):
         return next(s for s in schema.S if s.key == key)
 
     def test_options_default_to_the_console_and_offer_three_levels(self):
-        for key, label in (("world_shadow_detail", "Shadow detail"),
-                           ("world_texture_detail", "Distant texture detail")):
+        for key, label, below in (("world_shadow_detail", "Shadow detail", ["very_low"]),
+                                  ("world_texture_detail", "Distant texture detail", [])):
             with self.subTest(key=key):
                 s = self.setting(key)
                 self.assertEqual((s.label, s.group, s.section), (label, "Display", "World detail"))
                 self.assertEqual(s.default, "console")
-                self.assertEqual([v for v, _ in s.choices], ["console", "high", "ultra"])
+                # Shadow detail also has the opt-in Very low below the console (test_very_low_detail.py).
+                self.assertEqual([v for v, _ in s.choices], below + ["console", "high", "ultra"])
                 self.assertTrue(s.restart)
                 self.assertIn(key, crash_report.SETTING_KEYS)
 
@@ -110,8 +111,8 @@ class WorldDetailTests(unittest.TestCase):
     def test_the_section_is_one_card_after_picture(self):
         sections = [s.section for s in schema.S if s.group == "Display"]
         start = sections.index("World detail")
-        self.assertEqual(sections[start:start + 6], ["World detail"] * 6)
-        self.assertNotIn("World detail", sections[start + 6:])
+        self.assertEqual(sections[start:start + 7], ["World detail"] * 7)
+        self.assertNotIn("World detail", sections[start + 7:])
         self.assertNotIn("Picture", sections[start:])
 
 

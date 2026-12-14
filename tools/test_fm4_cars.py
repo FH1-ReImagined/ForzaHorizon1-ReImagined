@@ -705,6 +705,31 @@ class TrafficTwinTests(unittest.TestCase):
         self.assertEqual(db.part_names, {"VW_Beetle_04": "VW_Beetle_04_FM4"})
         self.assertNotIn("conflicts", report)  # nothing of FH1's traffic car is left out or changed
 
+    def test_a_car_that_keeps_the_engine_goes_on_naming_it(self):
+        """#925 review: FM4's engine 36 is FH1's, so the A1 with a swap to it (as the Fox, Scirocco S
+        and GTI VR6 in FM4) keeps 36 and FH1's rows of it; the twin gets the copy, 55036."""
+        fm4, fh1 = self.dbs()
+        fm4.execute("insert into List_UpgradeEngine values (100001, 100, 1, 36, 0)")
+        t = self.table(fm4, fh1)
+        self.assertEqual(fm4_cars.table_keep(t)["engine"], {36: {100}})
+
+        def run(cars):
+            with mock.patch.object(fm4_cars, "Retune", _NoRetune):
+                db = fm4_cars.Database(fm4, fh1, renumber=fm4_cars.table_cars(t, fm4), parts=fm4_cars.table_parts(t),
+                                       keep=fm4_cars.table_keep(t))
+            db.collect(cars)
+            return db.finish({})
+        rows = run([282, 100])
+        engines = {r["Ordinal"]: r["EngineID"] for r in rows["List_UpgradeEngine"] if r["Id"] in (100001, 55282000)}
+        self.assertEqual(engines, {100: 36, 55282: 55036})
+        self.assertEqual([r["EngineID"] for r in rows["Data_Engine"] if r["MediaName"] == "VW_Beetle_04_FM4"], [55036])
+        self.assertEqual([tuple(r.values()) for r in rows["List_UpgradeEngineCamshaft"]], [(55036000, 55036, 1, 55036000)])
+        # without the twin nothing is copied: FH1's rows of 36 are the A1's
+        rows = run([100])
+        self.assertEqual([r["EngineID"] for r in rows["List_UpgradeEngine"] if r["Id"] == 100001], [36])
+        self.assertNotIn(55036, [r["EngineID"] for r in rows.get("Data_Engine", [])])
+        self.assertNotIn("List_UpgradeEngineCamshaft", rows)
+
     def test_an_engine_id_in_a_renumbered_cars_range_stays(self):
         """Engine 282's rows are 282000 + n, the Beetle's range: renumbering the Beetle leaves them."""
         fm4, fh1 = self.dbs()  # engine 282 is the Clio 197's (as FM4's engine 414 is)
@@ -773,21 +798,43 @@ class TrafficTwinTests(unittest.TestCase):
         conv.fm4db, conv._table = fm4, self.table(fm4, fh1)
 
         class Fh1:
-            keys = {}
+            rows = {}  # table -> {(id, lowercase name or None)}, as FH1.dlc_pairs gives them
 
-            def dlc_keys(self):
-                return self.keys
+            def dlc_pairs(self, table, col):
+                return self.rows.get(table, set())
         conv.fh1 = Fh1()
         self.assertIsNone(conv.dlc_part_clash(282))
-        for keys, kind in (({"Data_Engine": {"EngineID": {55036}}}, "engine"),
-                           ({"Data_Engine": {"MediaName": {"VW_Beetle_04_FM4"}}}, "engine"),
-                           ({"Data_Drivetrain": {"DrivetrainID": {55035}}}, "drivetrain"),
-                           ({"List_Wheels": {"ID": {55030}}}, "wheel"),
-                           ({"List_Wheels": {"MediaName": {"vw_5_beetle_04"}}}, "wheel")):
-            conv.fh1.keys = keys
-            self.assertEqual(conv.dlc_part_clash(282), kind, keys)
-        conv.fh1.keys = {"Data_Engine": {"EngineID": {37}}}  # a part the table leaves its id
+        for rows, kind in (({"Data_Engine": {(55036, "other_engine")}}, "engine"),
+                           ({"Data_Engine": {(990, "vw_beetle_04_fm4")}}, "engine"),
+                           ({"Data_Drivetrain": {(55035, None)}}, "drivetrain"),
+                           ({"List_Wheels": {(55030, "other_wheel")}}, "wheel"),
+                           ({"List_Wheels": {(7, "vw_5_beetle_04")}}, "wheel")):
+            conv.fh1.rows = rows
+            self.assertEqual(conv.dlc_part_clash(282), kind, rows)
+        conv.fh1.rows = {"Data_Engine": {(37, "x")}}  # a part the table leaves its id
         self.assertIsNone(conv.dlc_part_clash(282))
+        # #925 review: the pack's own row of the same part (the same id and name) is no clash
+        conv.fh1.rows = {"Data_Engine": {(55036, "vw_beetle_04_fm4")}, "List_Wheels": {(55030, "vw_5_beetle_04")}}
+        self.assertIsNone(conv.dlc_part_clash(282))
+        self.assertTrue(fm4_cars.part_clashes((55036, "VW_Beetle_04_FM4"), {(55036, "vw_beetle_04_fm4x")}))
+        self.assertFalse(fm4_cars.part_clashes((55036, "VW_Beetle_04_FM4"), {(55036, "vw_beetle_04_fm4")}))
+
+    def test_dlc_names_are_matched_without_regard_to_case(self):
+        """#918 review: SQL ignores the case of table and column names, so a pack whose patch
+        spells data_car (ID, MEDIANAME) is found as FH1's own spelling is."""
+        self.assertEqual(fm4_cars.dlc_values({"data_car": {"ID": {55282}}, "Data_Car": {"id": {7}}}, "Data_Car", "Id"),
+                         {55282, 7})
+        fd, p = tempfile.mkstemp(suffix=".slt")
+        os.close(fd)
+        self.addCleanup(os.unlink, p)
+        c = sqlite3.connect(p)
+        c.execute("create table data_engine (ENGINEID INT, medianame TEXT)")
+        c.execute("insert into data_engine values (55036, 'VW_Beetle_04_FM4')")
+        c.commit()
+        c.close()
+        fh1 = fm4_cars.FH1.__new__(fm4_cars.FH1)
+        fh1._patches = [p]
+        self.assertEqual(fh1.dlc_pairs("Data_Engine", "EngineID"), {(55036, "vw_beetle_04_fm4")})
 
     def test_an_electric_car_without_an_engine_row(self):
         """FM4's Leaf has an electric motor and no engine row; FH1 needs one (the Leaf twin is
@@ -1501,7 +1548,7 @@ class DlcPackTests(unittest.TestCase):
         conv.fh1db = sqlite3.connect(":memory:")
         for name, cols in DB_TABLES.items():
             conv.fh1db.execute("create table [%s] (%s)" % (name, cols))
-        conv.fh1 = mock.Mock(dlc_car_names=lambda: (set(), set()), dlc_keys=lambda: {}, has_wheel=lambda name: False)
+        conv.fh1 = mock.Mock(dlc_car_names=lambda: (set(), set()), dlc_keys=lambda: {}, dlc_pairs=lambda table, col: set(), has_wheel=lambda name: False)
         # the id table of these files (#924), made when first asked for, after a test's own rows
         built = {}
         conv.table = lambda: built.setdefault("t", car_ids.Table(car_ids.build({}, conv.fh1db, [("FM4", conv.fm4db)])))

@@ -67,10 +67,16 @@ def _default():
         # Online > Online > Website account (web_account.py): this launcher linked the game to a
         # website account, so the card asks the service for the link's state.
         "web_account": {"linked": False},
+        # Made by --prepare with the defaults, before any window opened it (#1058): the window's first start
+        # still runs a new launcher.json's one-time steps on it, then sets this false (Config.mark_new_profile).
+        "new_profile": False,
         # One-time fixes of values an older launcher saved: done once, so a later choice sticks.
+        # fm4_ids_not_now: "profile key|FM4 import" where the player chose Not now for moving the
+        # save's FM4 cars to their new ids; fm4_ids_done: where a check found nothing left to move
+        # (fm4_ids.py, #925). The import is its marker's time and hash, so a new import asks again.
         "migrated": {"discord_application_id": False, "gpu_wait_blocking": False,
                      "nvidia_pipeline_cache": False, "scene_540": False,
-                     "paint_job_2x": False},
+                     "paint_job_2x": False, "fm4_ids_not_now": [], "fm4_ids_done": []},
     }
 
 
@@ -266,7 +272,8 @@ class Config:
                 self.d["custom_radio"]["stations"] = custom["stations"]
             if self.root is not None:
                 resolve_paths(self.d, self.root)
-            self.loaded = True
+            # a file --prepare made with the defaults is new until a window ran its first start on it (#1058)
+            self.loaded = self.d["new_profile"] is not True
         # Migrate the former combined AA/upscaling selectors before choice coercion.
         if self.d["settings"].get("fh1_upscaler") == "dlaa":
             self.d["settings"].update(fh1_upscaler="off", forza_antialiasing="dlaa")
@@ -328,6 +335,16 @@ class Config:
         from . import ingame
         ingame.import_pending(self)
 
+    def mark_new_profile(self):
+        """--prepare is about to create this launcher.json with the defaults (no usable file in the data folder,
+        none carried over): the window's first start treats it as new all the same, as a first start without
+        --prepare (#1058): the graphics card's preset, the recommended settings, Direct3D 12 for an Intel Vulkan
+        driver that can't run the game, the forza.toml import and the "Online features" question. A player's
+        file (loaded) is never marked. The mark is part of the new file's defaults, also for save's merge (#1062):
+        a window that made launcher.json meanwhile and already ran its first start keeps its result."""
+        if not self.loaded:
+            self.d["new_profile"] = self._base["new_profile"] = True
+
     def _stored(self) -> dict:
         """A copy of the settings as launcher.json holds them (paths inside the data folder relative)."""
         return json.loads(json.dumps(self.d if self.root is None else relative_paths(self.d, self.root)))
@@ -386,8 +403,9 @@ class Config:
     # --- the Vulkan driver (#672) ---
     def detect_vulkan(self, devices=None) -> bool:
         """Ask the Vulkan driver which API version it has (each launcher start: a driver update changes it).
-        A new launcher.json on Windows whose Intel iGPU has a driver below Vulkan 1.3 gets Direct3D 12;
-        an existing one keeps its Graphics API (Setup and Play warn and offer "Use Direct3D 12").
+        A new launcher.json on Windows whose Intel iGPU has a driver below Vulkan 1.3 or on the legacy branch
+        before 31.0.101.2141 (#1065) gets Direct3D 12; an existing one keeps its Graphics API (Setup and Play warn
+        and offer "Use Direct3D 12").
         Returns True when what is known changed."""
         found = gpu.vulkan_devices() if devices is None else devices
         if not found:
@@ -443,15 +461,16 @@ class Config:
 
     def preset_summary(self, vendor: str) -> str:
         """The preset's line for Settings > Graphics card, as preset_settings applies it."""
-        return gpu.preset_summary(vendor, self.intel_vulkan_problem(vendor) is not None)
+        problem = self.intel_vulkan_problem(vendor)
+        return gpu.preset_summary(vendor, problem is not None, *(problem or (None, None)))
 
     def apply_preset(self, vendor: str) -> list:
         """Write preset_settings into the settings; returns the keys that changed."""
         return gpu.apply_preset(self.settings, vendor, self.intel_vulkan_problem(vendor) is not None)
 
     def choice_note(self, vendor: str, key: str, value) -> str:
-        """gpu.choice_note, without the "untested on Intel" mark on Direct3D 12 where it is the advice (the
-        Intel Vulkan driver can't run the game, #672, #1065), as the setting's warning line already drops it.
+        """gpu.choice_note, without the "slower render path on Intel" mark on Direct3D 12 where it is the advice
+        (the Intel Vulkan driver can't run the game, #672, #1065), as the setting's warning line already drops it.
         Other vendors' notes stay, also when Vulkan is pinned to such an Intel iGPU."""
         if key == "gpu_backend" and value == "d3d12" and vendor == gpu.INTEL and gpu.IS_WINDOWS \
                 and self.intel_vulkan_problem(vendor):

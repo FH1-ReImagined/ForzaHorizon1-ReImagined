@@ -49,7 +49,7 @@ class TuningAssets(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def test_actual_build_preparation_adds_only_66_tuning_aliases_and_preserves_stock(self):
+    def test_actual_build_preparation_adds_tuning_aliases_and_lock_icon_and_preserves_stock(self):
         class Reporter(builder.Reporter):
             def log(self, text):
                 pass
@@ -68,7 +68,9 @@ class TuningAssets(unittest.TestCase):
         aliases = {f"ui/scenes/ui4/native_menu_tuning_{i}.{ext}"
                    for i in range(22) for ext in ("bgf", "bsg", "fbf")}
         with zipfile.ZipFile(runtime / "update-native/media.zip") as archive:
-            self.assertEqual(set(archive.namelist()), set(self.members) | aliases)
+            self.assertEqual(set(archive.namelist()), set(self.members) | aliases | {assets.LOCK_ICON})
+            icon = Path(assets.__file__).parent / "native_menu/icons/tuning_lock.xds"
+            self.assertEqual(archive.read(assets.LOCK_ICON), icon.read_bytes())
             self.assertIsNone(archive.testzip())
             for name, data in self.members.items():
                 self.assertEqual(archive.read(name), data)  # Includes every stock XML and scene.

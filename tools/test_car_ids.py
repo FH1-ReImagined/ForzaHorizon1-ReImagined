@@ -118,6 +118,25 @@ class TableTests(unittest.TestCase):
         self.assertEqual(t.part("FM4", "wheel", 41), (55041, None))
         self.assertIsNone(t.part("FM4", "wheel", 50))
 
+    def test_cars_that_had_the_same_engine_keep_it(self):
+        """#925 review: FM4's engine 36 is FH1's (both VW_Beetle_04), moved only for the traffic
+        Beetle's copy. A car the old import brought under its own id with a swap to it (the A1 here,
+        the Fox, Scirocco S and GTI VR6 in FM4) keeps 36, and the migration leaves it alone."""
+        fh1, fm4 = fh1_and_fm4(self)
+        fm4.execute("insert into List_UpgradeEngine values (100001, 100, 36, 0)")
+        data = car_ids.build({}, fh1, [("FM4", fm4)])
+        t = car_ids.Table(data)
+        self.assertEqual(t.part("FM4", "engine", 36), (55036, "VW_Beetle_04_FM4"))
+        self.assertEqual(t.kept("FM4", "engine", 36), {100})
+        self.assertEqual(t.kept("FM4", "engine", 990), set())  # another engine: nobody keeps it
+        self.assertEqual(car_ids.check(data), [])
+        rows = car_ids.renumbered(data, fh1, fm4)["renumbered"]
+        self.assertFalse([r for r in rows if r.get("kind") == "engine"])
+        # a kept car must be a car of its own id: not the twin, not one the table renumbers
+        for bad in (282, 1530, 7):
+            data["parts"]["FM4"]["engine"][0]["keep"] = [bad]
+            self.assertTrue(any("kept for %d" % bad in p for p in car_ids.check(data)), bad)
+
     def test_renumbered(self):
         fh1, fm4 = fh1_and_fm4(self)
         fh1.execute("delete from base_cars where Id=1530")  # the RAV4 as an FH1 DLC car, its engine too
@@ -139,6 +158,23 @@ class TableTests(unittest.TestCase):
         # an imported car that keeps its id but whose part moves: the A1's swap... none here; the
         # old import used drivetrain 504 for the A1, which stays shared
         self.assertFalse([r for r in rows if r.get("kind") == "drivetrain"])
+        # the Coupe's own parts that move, for the migration (the Vipers' engine 1066 and
+        # drivetrains 1014 and 1045 in FM4, #925 review); FH1 lacks engine 990 without the DLC
+        coupe = next(r for r in rows if r["old"] == 1530 and r["by"] == "ReImagined FM4 import")
+        self.assertEqual(coupe["parts"], {"drivetrain": {"937": 55937}, "engine": {"990": 55990}})
+
+    def test_a_part_of_a_car_that_keeps_its_id_moves_in_saves(self):
+        """The 1966 Beetle's drivetrain 946 and the 959's 947 (FH1's S65 AMG and Explorer have
+        those ids): the cars keep their ids, the part moves and is listed with them (#925 review)."""
+        fh1, fm4 = fh1_and_fm4(self)
+        fh1.execute("insert into Data_Car values (1540, 'MER_S65AMG_12', 70, 1)")
+        fh1.execute("insert into base_cars values (1540, 'MER_S65AMG_12', 1)")
+        fh1.execute("insert into List_UpgradeDrivetrain values (1540000, 1540, 946)")
+        fm4.execute("insert into List_UpgradeDrivetrain values (100001, 100, 946)")
+        data = car_ids.build({}, fh1, [("FM4", fm4)])
+        rows = car_ids.renumbered(data, fh1, fm4)["renumbered"]
+        self.assertIn({"kind": "drivetrain", "old": 946, "new": 55946, "cars": [100], "by": "ReImagined FM4 import"},
+                      rows)
 
     def test_check(self):
         bad = {"cars": [{"id": 5, "name": "A"}, {"id": 5, "name": "B"}, {"id": 70000, "name": "a"}],
@@ -179,11 +215,25 @@ class TableTests(unittest.TestCase):
         with open(pin, "w", encoding="utf-8") as f:
             f.write("# a comment\ncar AUD_A1_10 100\npart FM4 engine 36 55036\n")
         good = {"cars": [{"id": 100, "name": "AUD_A1_10"}, {"id": 101, "name": "NEW_Car_12"}],
-                "parts": {"FM4": {"engine": [{"source_id": 36, "id": 55036}]}}}
+                "parts": {"FM4": {"engine": [{"source_id": 36, "id": 55036}]}},
+                "renumbered": [{"old": 1606, "name": "VIP_91_Viper_13", "new": 56606, "by": "ReImagined FM4 import",
+                                "parts": {"engine": {"1066": 56066}}},
+                               {"kind": "drivetrain", "old": 946, "new": 55946, "cars": [1435],
+                                "by": "ReImagined FM4 import"}]}
+        with open(pin, "a", encoding="utf-8") as f:
+            f.write("\n".join(car_ids.pin_lines(good)) + "\n")
+        self.assertEqual(car_ids.pin_lines(good), [
+            "renumbered car 1606 56606 ReImagined FM4 import",
+            "renumbered-part 1606 engine 1066 56066 ReImagined FM4 import",
+            "renumbered drivetrain 946 55946 ReImagined FM4 import"])
         self.assertEqual(car_ids.pinned(good, pin), [])
-        moved = {"cars": [{"id": 55100, "name": "AUD_A1_10"}], "parts": {"FM4": {"engine": [{"source_id": 36, "id": 56036}]}}}
-        self.assertEqual(len(car_ids.pinned(moved, pin)), 2)
-        self.assertEqual(len(car_ids.pinned({}, pin)), 2)  # rebuilt from nothing: both gone
+        moved = {"cars": [{"id": 55100, "name": "AUD_A1_10"}], "parts": {"FM4": {"engine": [{"source_id": 36, "id": 56036}]}},
+                 "renumbered": [{"old": 1606, "name": "VIP_91_Viper_13", "new": 56606, "by": "ReImagined FM4 import",
+                                 "parts": {"engine": {"1066": 57066}}},
+                                {"kind": "drivetrain", "old": 946, "new": 56946, "cars": [1435],
+                                 "by": "ReImagined FM4 import"}]}
+        self.assertEqual(len(car_ids.pinned(moved, pin)), 4)
+        self.assertEqual(len(car_ids.pinned({}, pin)), 5)  # rebuilt from nothing: all gone
 
     def test_the_table_in_the_repo_is_sound(self):
         t = car_ids.load()
@@ -192,6 +242,13 @@ class TableTests(unittest.TestCase):
         self.assertEqual(t.car("VW_5_Beetle_04")["id"], 55282)
         self.assertEqual(t.car("MER_SLK55AMG_12")["id"], 51525)  # FH2's id for the same car
         self.assertGreater(len(t.cars), 500)
+        # #925 review: the Fox, Scirocco S and GTI VR6 keep engine 36; the Vipers' own parts move
+        self.assertEqual(t.kept("FM4", "engine", 36), {1363, 1380, 1383})
+        moved = {(r.get("kind", "car"), r["old"]): r for r in t.renumbered if r["by"] == car_ids.OLD_IMPORT}
+        self.assertNotIn(("engine", 36), moved)
+        self.assertEqual(moved[("car", 1606)]["parts"], {"drivetrain": {"1014": 56014}, "engine": {"1066": 56066}})
+        self.assertEqual(moved[("car", 1637)]["parts"], {"drivetrain": {"1045": 56045}})
+        self.assertEqual((moved[("drivetrain", 946)]["new"], moved[("drivetrain", 947)]["new"]), (55946, 55947))
 
 
 class LooseDlcPatchTests(unittest.TestCase):

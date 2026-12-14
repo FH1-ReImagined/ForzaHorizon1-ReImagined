@@ -73,6 +73,17 @@ def welcome_pending(cfg) -> bool:
     return state(cfg).get("ask") is True
 
 
+def ask_at_first_window(cfg):
+    """A launcher.json that a mode without the window (--prepare) is about to create: the window's first start
+    asks the question as on a new profile, with nothing online before the answer (#1058). Only a new file: a
+    player's existing settings (also those the carry-over brought) are never marked, so they are not asked."""
+    if not cfg.loaded:
+        state(cfg)["ask"] = True
+        # part of the new file's defaults, not a change of this run: when a window made launcher.json meanwhile
+        # and got its answer, Config.save's merge (#1062) keeps that answer
+        cfg._base["online_features"]["ask"] = True
+
+
 def offline_by_choice(cfg) -> bool:
     """Whether Play is Offline because "Online features" was turned off (the installer's option or
     the preset editor): the game then never signs in, often without the player knowing. The
