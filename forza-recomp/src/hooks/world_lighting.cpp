@@ -7,7 +7,8 @@
 // stack). It stores them in the presentation's settings, from which SetGlobalParams fills the
 // shaders' sunColor, ambient, hemisphere and fog constants. After it runs, "realistic" moves
 // those colours part of the way to neutral at the same brightness and lowers the shadow floor
-// (TrackSettings ShadowColor, read once per track: the value is remembered so it is scaled once).
+// (TrackSettings ShadowColor, read once per track: the value is remembered per presentation so
+// it is scaled once).
 // The colour grading (the zones' warm/teal lookup tables) is blended on the CPU each frame by
 // CDynamicPost::Update (disc sub_824F1AE0, TU4 sub_8255D848, `this` r3) with the day and night
 // amounts the time-of-day manager stored just before; "realistic" scales them for that call only
@@ -82,16 +83,14 @@ void StoreRgb(uint8_t* base, uint32_t address, wl::Rgb c) {
   StoreF(base, address + 4, c.g);
   StoreF(base, address + 8, c.b);
 }
-bool SameRgb(wl::Rgb a, wl::Rgb b) { return a.r == b.r && a.g == b.g && a.b == b.b; }
-
 struct State {
   std::atomic<int> mode{int(wl::Mode::kConsole)};
   wl::Tune tune;
   uint32_t logged = 0;
-  // The shadow floor this hook last wrote (any other value is the track's own: a new track) and
-  // the track's own, to put back when the option goes back to console.
-  wl::Rgb shadow_written{-1.0f, -1.0f, -1.0f};
-  wl::Rgb shadow_stock{-1.0f, -1.0f, -1.0f};
+  // Each presentation's own shadow floor and the one this hook last wrote (the world and the UI
+  // scenes each have one, #1022).
+  std::mutex shadow_mutex;
+  wl::ShadowFloors shadow_floors;
 };
 State state;
 
@@ -136,14 +135,15 @@ void Apply(uint8_t* base, uint32_t p) {
   // The shadow floor is read once per track: a value other than the one written last is the
   // track's own. It is recomputed from that every frame, since it follows the sky's hue.
   const wl::Rgb shadow = LoadRgb(base, p + wl::kShadowColour);
-  const bool new_track = !SameRgb(shadow, state.shadow_written);
-  if (new_track) state.shadow_stock = shadow;
-  state.shadow_written = wl::ShadowFloor(state.shadow_stock, sky, t);
-  StoreRgb(base, p + wl::kShadowColour, state.shadow_written);
-  if (new_track) {
+  wl::ShadowWrite floor;
+  {
+    std::lock_guard<std::mutex> lock(state.shadow_mutex);
+    floor = wl::UpdateShadowFloor(state.shadow_floors, p, wl::Mode::kRealistic, shadow, sky, t);
+  }
+  StoreRgb(base, p + wl::kShadowColour, floor.value);
+  if (floor.new_track) {
     REXLOG_INFO("world lighting: presentation {:08X}: shadow floor ({}, {}, {}) -> ({}, {}, {})", p,
-                shadow.r, shadow.g, shadow.b, state.shadow_written.r, state.shadow_written.g,
-                state.shadow_written.b);
+                shadow.r, shadow.g, shadow.b, floor.value.r, floor.value.g, floor.value.b);
   }
   // A few samples in the log, to compare runs (the sun's colour moves with the time of day).
   if (state.logged < 3 || (state.logged % 3600) == 0) {
@@ -165,12 +165,18 @@ extern "C" REX_FUNC(SetAnimatedSettings) {
   if (!presentation) return;
   if (Mode() == wl::Mode::kRealistic) {
     Apply(base, presentation);
-  } else if (SameRgb(LoadRgb(base, presentation + wl::kShadowColour), state.shadow_written)) {
-    // Back to console: the per-frame colours are the game's again from this call on; the shadow
-    // floor, read once per track, is put back here.
-    StoreRgb(base, presentation + wl::kShadowColour, state.shadow_stock);
-    state.shadow_written = {-1.0f, -1.0f, -1.0f};
+    return;
   }
+  // Console: the per-frame colours are the game's again from this call on; the shadow floor,
+  // read once per track, is put back here, for this presentation only.
+  wl::ShadowWrite floor;
+  {
+    std::lock_guard<std::mutex> lock(state.shadow_mutex);
+    if (state.shadow_floors.empty()) return;  // never realistic, or all put back: no read
+    floor = wl::UpdateShadowFloor(state.shadow_floors, presentation, wl::Mode::kConsole,
+                                  LoadRgb(base, presentation + wl::kShadowColour), {}, state.tune);
+  }
+  if (floor.write) StoreRgb(base, presentation + wl::kShadowColour, floor.value);
 }
 
 extern "C" REX_FUNC(DynamicPostUpdate) {

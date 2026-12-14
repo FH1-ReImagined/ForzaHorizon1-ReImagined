@@ -47,7 +47,7 @@ Quality above it, according to available reconstruction features. It is not a
 benchmark. Without reconstruction, Low uses a 1x scene; the other presets use
 output-sized scene scaling. These presets do not change model, shadow or
 reflection quality. Shadow softness (Console, Soft, Softer) applies on Save; see
-[Shadow softness](graphics-detail.md#shadow-softness-380). Lighting (Console, Realistic) applies live; see
+[Shadow softness](graphics-detail.md#shadow-softness-380). Lighting (Console, Realistic) also applies on Save; see
 [World lighting](graphics-detail.md#world-lighting-1022). Ambient occlusion (Off, Low, High)
 also applies on Save (Vulkan; dimmed on Direct3D 12); see
 [Ambient occlusion](graphics-detail.md#ambient-occlusion-380). Car detail (Console, High,

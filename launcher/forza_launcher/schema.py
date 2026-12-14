@@ -283,7 +283,7 @@ add("world_lighting", "Lighting", "Display", "choice", "console",
     "Console is the game's own look: a warm, yellow tint on the sun, the sky light and the haze, "
     "and light grey shadows. Realistic keeps each light's brightness but makes its colour closer "
     "to real daylight (the sun stays warm at sunrise and sunset) and makes shadows deeper. It "
-    "costs no frame rate. Also in the in-game Graphics screen, where it applies without a "
+    "adds no GPU work. Also in the in-game Graphics screen, where it applies without a "
     "restart. See docs/graphics-detail.md.",
     "World detail",
     choices=[("console", "Console"), ("realistic", "Realistic")])

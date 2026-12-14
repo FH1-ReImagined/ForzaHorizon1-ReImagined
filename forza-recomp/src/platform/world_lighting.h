@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <map>
 #include <string>
 #include <string_view>
 
@@ -108,6 +109,52 @@ inline float ColorGrade(float amount, const Tune& t) { return amount * t.grade; 
 inline Rgb Ambient(Rgb sky, Rgb ground) {
   return {0.7f * sky.r + 0.3f * ground.r, 0.7f * sky.g + 0.3f * ground.g,
           0.7f * sky.b + 0.3f * ground.b};
+}
+
+inline bool SameRgb(Rgb a, Rgb b) { return a.r == b.r && a.g == b.g && a.b == b.b; }
+
+// The shadow floor is read once per track (TrackSettings ShadowColor), so "realistic" keeps the
+// track's own value to scale it once and to put it back in Console. SetAnimatedSettings runs for
+// more than one presentation in a session: the world (colorado, 0.35) and the UI scenes (the
+// Autoshow, Workshop, Paint Shop and thumbnails, (0.30, 0.33, 0.36)), each with its own floor,
+// so it is kept per presentation address (#1022).
+struct ShadowKept {
+  Rgb stock;    // the track's own floor
+  Rgb written;  // what was written last (any other value is the track's own: a new track)
+};
+using ShadowFloors = std::map<uint32_t, ShadowKept>;
+
+struct ShadowWrite {
+  bool write = false;
+  Rgb value{};
+  bool new_track = false;  // a floor that was not ours: logged once
+};
+
+// One SetAnimatedSettings call for `presentation`, whose shadow floor reads `current`.
+// Realistic: the floor from the track's own value and this frame's sky. Console: the track's own
+// value back if ours is still there, and the entry is dropped. Only the presentation of this call
+// is touched: another one may have been freed, and it gets its own floor back when it is shown
+// again.
+inline ShadowWrite UpdateShadowFloor(ShadowFloors& floors, uint32_t presentation, Mode mode,
+                                     Rgb current, Rgb sky, const Tune& t) {
+  ShadowWrite out;
+  const auto it = floors.find(presentation);
+  if (mode == Mode::kConsole) {
+    if (it == floors.end()) return out;
+    if (SameRgb(current, it->second.written)) {
+      out.write = true;
+      out.value = it->second.stock;
+    }
+    floors.erase(it);
+    return out;
+  }
+  ShadowKept& kept = floors[presentation];
+  out.new_track = it == floors.end() || !SameRgb(current, kept.written);
+  if (out.new_track) kept.stock = current;
+  kept.written = ShadowFloor(kept.stock, sky, t);
+  out.write = true;
+  out.value = kept.written;
+  return out;
 }
 
 // FORZA_LIGHTING_TUNE="sun_sat=0.4,shadow=0.5" (a test aid for comparing values): names are

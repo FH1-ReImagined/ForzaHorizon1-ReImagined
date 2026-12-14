@@ -581,7 +581,12 @@ add a warm/teal tint on top. Realistic keeps each colour's brightness (Rec. 709 
 
 The per-frame colours are rewritten after `CTrackPresentation::SetAnimatedSettings` (TU4
 `sub_82E114D8`, disc `sub_82D4F258`); the shadow floor is read once per track, so the hook
-remembers the track's own value and puts it back when the option returns to Console. The
+remembers the track's own value and puts it back when the option returns to Console. It runs
+for more than one presentation: the world (colorado, floor 0.35) and the UI scenes (Autoshow,
+Workshop, Paint Shop, car thumbnails, floor (0.30, 0.33, 0.36)), so the value is kept per
+presentation address. Each presentation gets its own floor back the next time it is shown in
+Console. Realistic also applies in those UI scenes, so in the Paint Shop and Workshop a paint
+colour looks a little less warm than it does in Console. The
 grading amounts are scaled only for the `CDynamicPost::Update` call (TU4 `sub_8255D848`, disc
 `sub_824F1AE0`) and restored after it. The sun stays warm at sunrise and sunset because its
 tint is scaled, not removed. The math is in `src/platform/world_lighting.h`, checked by
@@ -594,7 +599,8 @@ lavender and the horizon milky. `FORZA_LIGHTING_TUNE="sun_sat=0.75,ground_sat=0.
 fog_sat=0.55,fog_hue=0.15,shadow=0.75,shadow_hue=0.25,sun=1,sky=1,grade=0.7"` (a test aid)
 overrides them for comparisons.
 
-Cost: none measurable (eight colours and two floats rewritten on the CPU per frame); the race
-benchmark gave 29.7 fps Console and 30.0 Realistic on an RX 9070 XT, within run-to-run spread.
+Cost: no GPU work (eight colours and two floats rewritten on the CPU per frame); the race
+benchmark at a 30 fps cap gave 29.7 fps Console and 30.0 Realistic on an RX 9070 XT, within
+run-to-run spread.
 Checked on Title Update 4 in a race; the disc addresses come from `tools/tu_address_map.py` and
 the disc build was not run.
