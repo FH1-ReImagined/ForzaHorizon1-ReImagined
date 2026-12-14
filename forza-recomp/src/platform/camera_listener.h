@@ -1,8 +1,8 @@
 // forza - free-camera pose for the 3D sound listener (creator camera / drone mode).
 //
-// PromoView publishes the flown eye while detached. The split-view camera-setup
-// hook (sub_825AA358) temporarily writes that pose into the director's listener
-// fields for that call only, then restores them so streaming stays on the car.
+// PromoView publishes the flown eye while detached and writes it into the
+// director's listener fields (+176/+208/+224) after each director update. The
+// rare camera-setup path (sub_825AA358) also swaps those fields for its call.
 #pragma once
 
 #include <atomic>

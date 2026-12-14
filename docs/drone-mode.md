@@ -41,9 +41,11 @@ skips the post-processing and HUD draws.
 ## Audio
 
 While the drone is detached, the 3D sound listener follows the camera (cvar
-`camera_audio_listener`, on by default). Streaming still uses the car, so the
-world loads around the parked vehicle. Set `FORZA_CAMERA_LISTENER_TRACE=1` to
-log the camera eye versus the car about once a second.
+`camera_audio_listener`, on by default): each frame after the director update,
+the flown eye is written into the director listener fields. The next director
+update puts the car back first. Stay within the 200 m clamp so streaming stays
+near the parked car. Set `FORZA_CAMERA_LISTENER_TRACE=1` to log the eye about
+once a second.
 
 ## Limits
 

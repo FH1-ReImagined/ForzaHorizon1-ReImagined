@@ -2166,12 +2166,14 @@ Numbers refer to the table above.
    player's Camera Effects option (Default / Vignette / Off) selects: not verified. Depth of
    field and motion blur are render-scenario switches (`DepthOfField`, `MotionBlur`).
 7. **Camera outside rendering.** The prototype poses only the matrix; the director's
-   position, forward and up (+176/+208/+224) stay the car's for streaming and distances.
-   Creator/drone audio is the exception: while detached, `camera_audio_listener` temporarily
-   swaps those fields inside `sub_825AA358` (the message-id-7 listener post) and restores
-   them before return (`camera_listener.h`). Changing the pose every frame is safe: nothing
-   integrates it, the matrix is put back after each reader, and 15 pose changes and 21
-   reader switches during a race left no trace in the log.
+   position, forward and up (+176/+208/+224) are filled from the car each director update.
+   Creator/drone audio is the exception: while detached, `camera_audio_listener` writes the
+   flown eye into those fields after each director update (`camera_listener.h` / PromoView)
+   so the listener follows the camera for the rest of the frame. `sub_825AA358` (TU4
+   `82622558`) also posts message id 7 from those fields, but that path is rare in free
+   roam. Changing the matrix pose every frame is safe: nothing integrates it, the matrix
+   is put back after each reader, and 15 pose changes and 21 reader switches during a race
+   left no trace in the log.
 8. **Kinect head tracking.** Present: the option `IDS_OptionHeadTracking` (On/Off),
    `ForzaProfileHeadTrackingSettings`, `ForzaUI::CHeadTrackingSetup`, `CNatalCameraManager`,
    and camera-physics input channels 27-31 (`HeadTrackingX/Y/Z/Yaw/Pitch`). In FH1's

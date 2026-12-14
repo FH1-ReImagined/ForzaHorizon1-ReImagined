@@ -19,10 +19,11 @@
 // CSplitView::Update (sub_825AA1B0) and the world update (sub_823E3218).
 // Both hooks put the posed matrix in place, run the original and put the game's matrix back
 // (unless the game wrote a new one meanwhile), so the camera's own state never carries the
-// pose and nothing drifts. The director's position/forward/up (+176/+208/+224) stay on the
-// car for streaming; when camera_audio_listener is on and the free camera is detached,
-// sub_825AA358 temporarily swaps those fields for the camera-setup call that posts the
-// FMOD listener (message id 7), then restores them.
+// pose and nothing drifts. When camera_audio_listener is on and the free camera is detached,
+// PromoView also writes the flown eye into the director's position/forward/up (+176/+208/+224)
+// after the director update each frame, so the 3D listener follows the camera. The next
+// director update restores the car first; streaming may briefly see the camera pose for the
+// rest of that frame (the 200 m clamp keeps the eye near the car).
 //
 // Pose source (yaw pitch roll in degrees, x y z in metres in camera space: x right, y up,
 // z forward; positive yaw looks left, pitch up, roll tilts the head left):
@@ -526,10 +527,34 @@ bool PromoView(PPCContext& ctx, uint8_t* base, uint32_t director, bool advance, 
       std::copy_n(eye, 3, previous_eye);
       forza::drone::SetTelemetry({eye[1] - start_eye[1],
                                   forza::replay::Distance(eye, start_eye), speed});
-      if (REXCVAR_GET(camera_audio_listener))
+      if (REXCVAR_GET(camera_audio_listener)) {
         forza::camera_listener::Publish(eye, forward, up, velocity);
-      else
+        // Director update (82908710) just wrote the car into +176/+208/+224. Overlay the
+        // flown eye for the rest of the frame so the listener (and anything else that reads
+        // those fields after CSplitView::Update) hears the camera. Next frame's director
+        // update puts the car back first; we overwrite again while detached. sub_825AA358
+        // (82622558) also posts message id 7 from these fields, but that path is rare in
+        // free roam — the per-frame write is what matters.
+        for (int i = 0; i < 3; ++i) {
+          PutFloat(forza::GuestPtr(base, director + kDirectorPosition + 4 * i), eye[i]);
+          PutFloat(forza::GuestPtr(base, director + kDirectorForward + 4 * i), forward[i]);
+          PutFloat(forza::GuestPtr(base, director + kDirectorUp + 4 * i), up[i]);
+        }
+        PutFloat(forza::GuestPtr(base, director + kDirectorPosition + 12), 1.f);
+        static const bool trace = std::getenv("FORZA_CAMERA_LISTENER_TRACE") != nullptr;
+        if (trace) {
+          static std::atomic<uint32_t> samples{0};
+          if (samples.fetch_add(1, std::memory_order_relaxed) % 60 == 0) {
+            REXLOG_INFO(
+                "Camera listener: eye {:.2f} {:.2f} {:.2f} (start {:.2f} {:.2f} {:.2f}), "
+                "velocity {:.2f} {:.2f} {:.2f}, distance {:.1f}",
+                eye[0], eye[1], eye[2], start_eye[0], start_eye[1], start_eye[2], velocity[0],
+                velocity[1], velocity[2], forza::replay::Distance(eye, start_eye));
+          }
+        }
+      } else {
         forza::camera_listener::Clear();
+      }
     } else {
       forza::camera_listener::Clear();
     }
