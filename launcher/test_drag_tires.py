@@ -151,6 +151,28 @@ class DragTireModTests(unittest.TestCase):
                                extra=["--forza_mods=Mine"])
         self.assertEqual(args, ["--game"])
 
+    def test_the_mod_in_the_players_own_forza_mods_tells_the_boards_with_the_box_off(self):
+        # the folder stays once built: the player's own list loads it with the box off too (#924)
+        drag_tires.set_enabled(self.cfg, True)
+        self.args()
+        drag_tires.set_enabled(self.cfg, False)
+        for write in (True, False):
+            args = ["--game"]
+            drag_tires.launch_args(self.cfg, args, write, log=lambda _t: None, named={"forza_mods"},
+                                   extra=["--forza_mods=Mine|" + drag_tires.MOD])
+            self.assertEqual(args, ["--game", "--live_mods=drag-tires"])
+        # not when they name --live_mods themselves, or the folder is not there
+        args = ["--game"]
+        drag_tires.launch_args(self.cfg, args, True, log=lambda _t: None, named={"forza_mods", "live_mods"},
+                               extra=["--forza_mods=" + drag_tires.MOD, "--live_mods="])
+        self.assertEqual(args, ["--game"])
+        import shutil
+        shutil.rmtree(mods.mods_dir(self.cfg) / drag_tires.MOD)
+        args = ["--game"]
+        drag_tires.launch_args(self.cfg, args, True, log=lambda _t: None, named={"forza_mods"},
+                               extra=["--forza_mods=" + drag_tires.MOD])
+        self.assertEqual(args, ["--game"])
+
 
 if __name__ == "__main__":
     unittest.main()

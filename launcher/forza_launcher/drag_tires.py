@@ -149,12 +149,15 @@ def launch_args(cfg, args: list, write=True, log=print, named=(), extra=()):
     with --live_mods (the server's boards, #924) unless the extra flags name it (`named`). A plan
     that writes nothing (a preview) names the mod only when it is already built. With
     --forza_mods in the extra flags the player's list stands: the mod is left out, and said so.
-    If the player's list names the mod itself, it is loaded, so --live_mods still goes (#924)."""
+    If the player's list names the mod itself, it is loaded, so --live_mods still goes (#924),
+    with the box off too while the folder is there (it stays once built)."""
     if write:
         folder = ensure_mod(cfg, log)
     else:
         folder = MOD if enabled(cfg) and (mods.mods_dir(cfg) / MOD / MARKER).is_file() else None
     if not folder:
+        if MOD in _extra_mods(extra) and (mods.mods_dir(cfg) / MOD).is_dir() and "live_mods" not in named:
+            args.append("--live_mods=" + LIVE_MODS)
         return
     for i, a in enumerate(args):
         if a.startswith("--forza_mods="):

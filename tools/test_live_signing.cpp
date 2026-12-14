@@ -143,7 +143,7 @@ int main() {
         ls::AuthHeaderLine(key, "my.server.example", xuid, 1700000000, nonce, kHead, kBody));
 
   // V2: the mods value one more line, under its own tag, and an X-Forza-Mods line first
-  // (server/tests/core/test_auth.py VECTOR_V2 on forza-live)
+  // (server/tests/core/test_auth.py VECTOR_V2_SIGS, forza-live after its V2 change)
   CHECK(ls::Canonical("POST", "/", "n", xuid, 1, nonce, "", "", body_hash, "drag-tires") ==
         "FORZA-ED25519-V2\nPOST\n/\nn\n0009000000000001\n1\n" + nonce + "\n\n\n" + body_hash +
             "\ndrag-tires");
