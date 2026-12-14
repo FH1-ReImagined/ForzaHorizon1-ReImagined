@@ -168,15 +168,28 @@ extern "C" REX_FUNC(SetAnimatedSettings) {
     return;
   }
   // Console: the per-frame colours are the game's again from this call on; the shadow floor,
-  // read once per track, is put back here, for this presentation only.
+  // read once per track, is put back here, for this presentation only. Other presentations get
+  // theirs the next time they are shown in Console: one may have been freed, so their memory
+  // is not written from here (#1022).
   wl::ShadowWrite floor;
+  wl::Rgb current{};
   {
     std::lock_guard<std::mutex> lock(state.shadow_mutex);
-    if (state.shadow_floors.empty()) return;  // never realistic, or all put back: no read
-    floor = wl::UpdateShadowFloor(state.shadow_floors, presentation, wl::Mode::kConsole,
-                                  LoadRgb(base, presentation + wl::kShadowColour), {}, state.tune);
+    // Never realistic, or every presentation shown in Console since: no read. Entries of
+    // presentations freed while in Realistic stay in the map, so this may not fire after that.
+    if (state.shadow_floors.empty()) return;
+    current = LoadRgb(base, presentation + wl::kShadowColour);
+    floor = wl::UpdateShadowFloor(state.shadow_floors, presentation, wl::Mode::kConsole, current,
+                                  {}, state.tune);
   }
-  if (floor.write) StoreRgb(base, presentation + wl::kShadowColour, floor.value);
+  if (floor.write) {
+    StoreRgb(base, presentation + wl::kShadowColour, floor.value);
+    // Once per presentation: its entry is dropped above.
+    REXLOG_INFO("world lighting: presentation {:08X}: shadow floor put back ({}, {}, {}) -> ({}, "
+                "{}, {})",
+                presentation, current.r, current.g, current.b, floor.value.r, floor.value.g,
+                floor.value.b);
+  }
 }
 
 extern "C" REX_FUNC(DynamicPostUpdate) {

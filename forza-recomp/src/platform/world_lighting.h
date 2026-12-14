@@ -122,6 +122,8 @@ struct ShadowKept {
   Rgb stock;    // the track's own floor
   Rgb written;  // what was written last (any other value is the track's own: a new track)
 };
+// An entry is dropped when its presentation is shown in Console. Entries of presentations freed
+// while in Realistic stay; a new presentation at the same address is a new track by value.
 using ShadowFloors = std::map<uint32_t, ShadowKept>;
 
 struct ShadowWrite {

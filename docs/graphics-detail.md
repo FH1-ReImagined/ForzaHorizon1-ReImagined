@@ -566,7 +566,8 @@ the disc build was not run.
 ## World lighting (#1022)
 
 **Settings > Graphics > World detail > Lighting** and the in-game **Graphics** screen offer
-Console (default) and Realistic (`world_lighting`, `console` or `realistic`). It changes live.
+Console (default) and Realistic (`world_lighting`, `console` or `realistic`). It applies live
+(Save in the in-game Graphics screen).
 
 FH1's sun, sky light, ground bounce and fog colours come from the track's time-of-day keys and
 are tinted warm: the midday sun has about 57% as much blue as red, the ground bounce and height
@@ -589,9 +590,10 @@ remembers the track's own value and puts it back when the option returns to Cons
 for more than one presentation: the world (colorado, floor 0.35) and the UI scenes (Autoshow,
 Workshop, Paint Shop, car thumbnails, floor (0.30, 0.33, 0.36)), so the value is kept per
 presentation address. Each presentation gets its own floor back the next time it is shown in
-Console. Realistic also applies in those UI scenes, so in the Paint Shop and Workshop a paint
-colour looks a little less warm than it does in Console. The
-grading amounts are scaled only for the `CDynamicPost::Update` call (TU4 `sub_8255D848`, disc
+Console (logged once as `shadow floor put back`). Other presentations are not written then,
+because one may have been freed. Realistic also applies in those UI scenes, so in the Paint
+Shop and Workshop a paint colour looks a little less warm than it does in Console. The grading
+amounts are scaled only for the `CDynamicPost::Update` call (TU4 `sub_8255D848`, disc
 `sub_824F1AE0`) and restored after it. The sun stays warm at sunrise and sunset because its
 tint is scaled, not removed. The math is in `src/platform/world_lighting.h`, checked by
 `tests/world_lighting_test.cpp`.
