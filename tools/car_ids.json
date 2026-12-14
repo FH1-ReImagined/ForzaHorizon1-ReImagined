@@ -3584,7 +3584,12 @@
     {
      "source_id": 36,
      "id": 55036,
-     "name": "VW_Beetle_04_FM4"
+     "name": "VW_Beetle_04_FM4",
+     "keep": [
+      1363,
+      1380,
+      1383
+     ]
     },
     {
      "source_id": 168,
@@ -4914,13 +4919,26 @@
    "old": 1606,
    "name": "VIP_91_Viper_13",
    "new": 56606,
-   "by": "ReImagined FM4 import"
+   "by": "ReImagined FM4 import",
+   "parts": {
+    "drivetrain": {
+     "1014": 56014
+    },
+    "engine": {
+     "1066": 56066
+    }
+   }
   },
   {
    "old": 1637,
    "name": "VIP_93_Viper_13",
    "new": 56637,
-   "by": "ReImagined FM4 import"
+   "by": "ReImagined FM4 import",
+   "parts": {
+    "drivetrain": {
+     "1045": 56045
+    }
+   }
   },
   {
    "kind": "drivetrain",
@@ -4937,17 +4955,6 @@
    "new": 55947,
    "cars": [
     269
-   ],
-   "by": "ReImagined FM4 import"
-  },
-  {
-   "kind": "engine",
-   "old": 36,
-   "new": 55036,
-   "cars": [
-    1363,
-    1380,
-    1383
    ],
    "by": "ReImagined FM4 import"
   }

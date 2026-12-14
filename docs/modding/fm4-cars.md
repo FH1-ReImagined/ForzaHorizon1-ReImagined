@@ -347,7 +347,13 @@ the Renault 5 Turbo's wheel). It is 55000 + the id when that fits, else 55000 + 
 digits when no wheel has that and it is not 55000 + another wheel's id (11137 is 56137, the Prius'
 10895 is 55895), else the highest free id from 65535 down. `check` refuses a part id out of range. An
 engine whose `MediaName` FH1 has gets `_FM4` after it (`VW_Beetle_04_FM4`), as the game finds an
-engine's `EngineTuning` by that name and the disc's file would win. A part FH1 keeps with no car of
+engine's `EngineTuning` by that name and the disc's file would win. Such an engine is the same
+engine in both games, moved only for the traffic car's copy, so the cars an older import brought
+under their own ids keep it (#925 review): the table lists them under `keep` on the part. FM4's
+engine 36 is FH1's `VW_Beetle_04`; the Fox (1363), Scirocco S (1380) and GTI VR6 (1383) have it as
+a swap and keep 36, and only the Beetle's copy (55282) names 55036. The import then copies the
+part's rows under the new id and leaves the old ones (FH1 has them). `check` refuses a `keep` car
+that is not a car of its own id. A part FH1 keeps with no car of
 its own using it stays shared, as before, so an imported car's parts keep their ids. The table
 moves 26 engines, 30 drivetrains and 35 wheels of FM4's. The import moves the part's rows with it
 (`Database._move_parts`: those keyed by the part's id, or by id × 1000 + n, and the torque curves
@@ -370,8 +376,15 @@ The table also lists, under `renumbered`, every id an older import gave a car or
 table gives another, for the launcher to move a save's cars to their new ids (not done yet: it is
 to ask first and keep a backup). They are those of ReImagined's import before the table (the two
 2013 SRT Viper race cars, 1606 and 1637 when FH1's DLC was not installed, where FH1's DLC has the
-Shelby GT500 and the Escalade, now 56606 and 56637, and three parts of cars that kept their ids:
-drivetrains 946 and 947, and engine 36) and the 158 cars of Forza Imported DLC Maker that move.
+Shelby GT500 and the Escalade, now 56606 and 56637, and two parts of cars that kept their ids:
+drivetrains 946 and 947) and the 158 cars of Forza Imported DLC Maker that move. A moved car of
+ReImagined's import lists its own parts that move under `parts`, as a saved car's installed parts
+are rows made from their ids (id × 1000 + n): the Viper 91's engine 1066 and drivetrain 1014 go to
+56066 and 56014, the Viper 93's drivetrain 1045 to 56045. Engine 36 is not listed: its cars keep it.
+Wheels are not listed: a save keeps -1 for a car's stock wheel, not the wheel's id
+(`CCar::GetWheelMediaName` reads `StockWheelID` when the saved `WheelStyle` is -1), and the moved
+stock wheels cost nothing and have no maker, so the wheel shop (`Price != 0 AND
+PartManufacturerID != 0`) never offers them. `car_ids.pin` pins `renumbered` too.
 
     tools/car_ids.py build --fh1 GAME --update TU4 --dlc FH1_DLC --fh2 FH2 --ff FH2FF \
                            --fm4 FM4_DISC1 [--fm4-content FM4_PACKS] [--fm4-dlc FM4_DLC] \

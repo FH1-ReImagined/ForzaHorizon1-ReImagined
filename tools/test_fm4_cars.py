@@ -705,6 +705,31 @@ class TrafficTwinTests(unittest.TestCase):
         self.assertEqual(db.part_names, {"VW_Beetle_04": "VW_Beetle_04_FM4"})
         self.assertNotIn("conflicts", report)  # nothing of FH1's traffic car is left out or changed
 
+    def test_a_car_that_keeps_the_engine_goes_on_naming_it(self):
+        """#925 review: FM4's engine 36 is FH1's, so the A1 with a swap to it (as the Fox, Scirocco S
+        and GTI VR6 in FM4) keeps 36 and FH1's rows of it; the twin gets the copy, 55036."""
+        fm4, fh1 = self.dbs()
+        fm4.execute("insert into List_UpgradeEngine values (100001, 100, 1, 36, 0)")
+        t = self.table(fm4, fh1)
+        self.assertEqual(fm4_cars.table_keep(t)["engine"], {36: {100}})
+
+        def run(cars):
+            with mock.patch.object(fm4_cars, "Retune", _NoRetune):
+                db = fm4_cars.Database(fm4, fh1, renumber=fm4_cars.table_cars(t, fm4), parts=fm4_cars.table_parts(t),
+                                       keep=fm4_cars.table_keep(t))
+            db.collect(cars)
+            return db.finish({})
+        rows = run([282, 100])
+        engines = {r["Ordinal"]: r["EngineID"] for r in rows["List_UpgradeEngine"] if r["Id"] in (100001, 55282000)}
+        self.assertEqual(engines, {100: 36, 55282: 55036})
+        self.assertEqual([r["EngineID"] for r in rows["Data_Engine"] if r["MediaName"] == "VW_Beetle_04_FM4"], [55036])
+        self.assertEqual([tuple(r.values()) for r in rows["List_UpgradeEngineCamshaft"]], [(55036000, 55036, 1, 55036000)])
+        # without the twin nothing is copied: FH1's rows of 36 are the A1's
+        rows = run([100])
+        self.assertEqual([r["EngineID"] for r in rows["List_UpgradeEngine"] if r["Id"] == 100001], [36])
+        self.assertNotIn(55036, [r["EngineID"] for r in rows.get("Data_Engine", [])])
+        self.assertNotIn("List_UpgradeEngineCamshaft", rows)
+
     def test_an_engine_id_in_a_renumbered_cars_range_stays(self):
         """Engine 282's rows are 282000 + n, the Beetle's range: renumbering the Beetle leaves them."""
         fm4, fh1 = self.dbs()  # engine 282 is the Clio 197's (as FM4's engine 414 is)

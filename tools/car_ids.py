@@ -18,7 +18,9 @@ Parts (FM4's). An engine, drivetrain or stock wheel of an FM4 car takes 55000 + 
 its DLC has that id for another one (an engine or wheel of another MediaName, a drivetrain that only
 other cars use) or has it only on traffic cars, which FH1 cut down. An engine whose MediaName FH1
 has keeps it with "_FM4" after it: the game finds the EngineTuning by that name, and FH1's file of
-the old name would win. A traffic car's wheel copy takes the car copy's name. A part FH1 keeps with
+the old name would win. Such an engine is the same engine in both games (FM4's engine 36 is FH1's
+VW_Beetle_04), so the cars the older import brought under their own ids keep it ("keep": the Fox,
+Scirocco S and GTI VR6 keep 36) and only the traffic car's copy takes the new one (#925 review). A traffic car's wheel copy takes the car copy's name. A part FH1 keeps with
 no car using it is shared, as the importer always did (an imported car's saved parts keep their ids).
 
     python tools/car_ids.py build --fh1 GAME --update TU4 --dlc FH1_DLC --fh2 FH2 --ff FH2FF
@@ -95,9 +97,11 @@ class Table:
         self.data = data
         self.cars = {c["name"].lower(): c for c in data.get("cars", [])}
         self.parts = {}  # (source, kind) -> {source id: (new id, new MediaName or None)}
+        self.keep = {}  # (source, kind) -> {source id: the cars that keep the part's own id}
         for source, kinds in data.get("parts", {}).items():
             for kind, rows in kinds.items():
                 self.parts[(source, kind)] = {r["source_id"]: (r["id"], r.get("name")) for r in rows}
+                self.keep[(source, kind)] = {r["source_id"]: set(r["keep"]) for r in rows if r.get("keep")}
         self.renumbered = list(data.get("renumbered", []))
 
     def car(self, name):
@@ -108,7 +112,7 @@ class Table:
         earlier source has too, its copies of FH1's traffic cars."""
         out = {}
         for c in self.cars.values():
-            if c["from"] == source:
+            if c.get("from") == source:
                 out[c["source_id"]] = c
             elif source in c.get("also", {}):
                 out[c["also"][source]] = c
@@ -117,6 +121,10 @@ class Table:
     def part(self, source, kind, sid):
         """(new id, new MediaName or None) of a source's part that takes a new id, else None."""
         return self.parts.get((source, kind), {}).get(sid)
+
+    def kept(self, source, kind, sid):
+        """The car ids that keep a source's part under its own id ("keep", #925 review): set()."""
+        return self.keep.get((source, kind), {}).get(sid, set())
 
 
 def load(path=None):
@@ -134,6 +142,7 @@ def pinned(data, path=PIN):
     that is gone. The table only grows (#924); a new entry is appended to the pin with it. [] when
     none."""
     t = Table(data)
+    moved = {(r["by"], r.get("kind", "car"), r["old"]): r for r in t.renumbered}
     problems = []
     with open(path, encoding="utf-8") as f:
         for line in f:
@@ -148,12 +157,36 @@ def pinned(data, path=PIN):
                 got = t.part(w[1], w[2], int(w[3]))
                 if got is None or got[0] != int(w[4]):
                     problems.append("%s %s %s: pinned %s, table %s" % (w[1], w[2], w[3], w[4], got and got[0]))
+            elif w[0] == "renumbered":  # renumbered <kind> <old> <new> <by...>
+                r = moved.get((" ".join(w[4:]), w[1], int(w[2])))
+                if r is None or r["new"] != int(w[3]):
+                    problems.append("renumbered %s %s (%s): pinned %s, table %s"
+                                    % (w[1], w[2], " ".join(w[4:]), w[3], r and r["new"]))
+            elif w[0] == "renumbered-part":  # renumbered-part <car's old id> <kind> <old> <new> <by...>
+                r = moved.get((" ".join(w[5:]), "car", int(w[1])))
+                got = r and r.get("parts", {}).get(w[2], {}).get(w[3])
+                if got != int(w[4]):
+                    problems.append("renumbered car %s's %s %s (%s): pinned %s, table %s"
+                                    % (w[1], w[2], w[3], " ".join(w[5:]), w[4], got))
     return problems
+
+
+def pin_lines(data):
+    """The pin's lines of a table's renumbered entries (#925 review: the save migration depends on
+    them, so they only grow too)."""
+    out = []
+    for r in data.get("renumbered", []):
+        out.append("renumbered %s %d %d %s" % (r.get("kind", "car"), r["old"], r["new"], r["by"]))
+        for kind, ids in sorted(r.get("parts", {}).items()):
+            out += ["renumbered-part %d %s %s %d %s" % (r["old"], kind, old, new, r["by"])
+                    for old, new in sorted(ids.items(), key=lambda kv: int(kv[0]))]
+    return out
 
 
 def check(data):
     """Problems of a table that need no game file to see: ids or names used twice, car and part ids
-    out of range (a game id is 16 bits). [] when none."""
+    out of range (a game id is 16 bits), a part kept for a car that does not keep its own id.
+    [] when none."""
     problems, seen = [], {}
     for c in data.get("cars", []):
         if c["id"] in seen:
@@ -171,6 +204,13 @@ def check(data):
                 problems.append("%s %s: a new id is used twice" % (source, kind))
             problems += ["%s %s %d: new id %d is not under %d" % (source, kind, r["source_id"], r["id"], CAR_ID_LIMIT)
                          for r in rows if not 0 < r["id"] < CAR_ID_LIMIT]
+            mine = Table(data).source_cars(source)
+            for r in rows:
+                for cid in r.get("keep", []):
+                    c = mine.get(cid)
+                    if c is None or c["id"] != cid or c.get("twin_of"):
+                        problems.append("%s %s %d: kept for %d, which is not a car of its own id"
+                                        % (source, kind, r["source_id"], cid))
     return problems
 
 
@@ -318,6 +358,9 @@ def fm4_parts(data, fh1db, fm4db):
     def traffic_only(users):
         return bool(users) and users <= traffic
 
+    # the cars an older import brought under their own ids (renumbered: the save migration)
+    released = {sid for sid, c in mine.items() if c["id"] == sid and not c.get("twin_of")}
+
     fh_engine_names = {str(n).lower() for (n,) in _rows(fh1db, "select MediaName from Data_Engine")}
     engines, drivetrains, wheels = set(), set(), {}
     for cid, c in mine.items():
@@ -336,6 +379,16 @@ def fm4_parts(data, fh1db, fm4db):
         users = _users(fh1db, "List_UpgradeEngine", "EngineID", e) | _users(fh1db, "Combo_Engines", "EngineID", e)
         if str(theirs[0][0]).lower() != name.lower() or traffic_only(users):
             add("engine", e, name + "_FM4" if name.lower() in fh_engine_names else None)
+            if str(theirs[0][0]).lower() == name.lower():
+                # the same engine in both games, moved only for the traffic car's copy: the cars
+                # that had it keep it (#925 review); their saved swaps keep their ids
+                keep = sorted(sid for sid in released if _rows(
+                    fm4db, "select 1 from List_UpgradeEngine where Ordinal=? and EngineID=? union "
+                           "select 1 from Combo_Engines where Ordinal=? and EngineID=?", (sid, e, sid, e)))
+                if keep:
+                    have["engine"][e]["keep"] = keep
+                else:
+                    have["engine"][e].pop("keep", None)
     fm4_drivetrains = {}  # FM4 car (lowercase MediaName) -> the drivetrains it has in FM4
     for name, d in _rows(fm4db, "select c.MediaName, u.DrivetrainID from List_UpgradeDrivetrain u "
                                 "join Data_Car c on c.Id=u.Ordinal"):
@@ -363,8 +416,13 @@ def renumbered(data, fh1db, fm4db=None, old=None):
     - cars ReImagined's FM4 import gave their FM4 id where FH1 itself left it free (so a player
       without the FH1 DLC pack that uses it got the car under that id), not those it left out for
       an engine id FH1 gives another engine;
-    - parts that move of the cars it imported under their own ids (a saved car's installed parts
-      are rows made from them: id x 1000 + n), with the cars that use them;
+    - with each of those cars, its own parts that move ("parts": {kind: {old: new}}; the Viper
+      91's engine 1066 is 56066), as a saved car's installed parts are rows made from them (id x
+      1000 + n);
+    - parts that move of the cars it imported under their own ids, with the cars that use them;
+      not a part those cars keep ("keep" on the part: FM4's engine 36, #925 review). A save's
+      stock wheel is -1, not the wheel's id (CCar::GetWheelMediaName), and the moved wheels are
+      no one's to buy (Price 0): wheels are not listed;
     - old: {release: Forza Imported DLC Maker's fm4_car_ids.json ({FM4 id: {"id", "media"}})}: each
       car goes to its id in the table, or to FH1's or its DLC's own id when the table leaves it out
       (an import brings no copy of FH1's cars but its traffic cars)."""
@@ -382,22 +440,43 @@ def renumbered(data, fh1db, fm4db=None, old=None):
                 return True
         return False
 
+    uses = (("engine", "List_UpgradeEngine", "EngineID"), ("engine", "Combo_Engines", "EngineID"),
+            ("drivetrain", "List_UpgradeDrivetrain", "DrivetrainID"))
+
+    def left_out(kind, part):
+        # an engine FH1 gives another engine: the old import left those rows out
+        return kind == "engine" and part in base_engines and bool(_rows(
+            fm4db, "select 1 from Data_Engine where EngineID=? and lower(MediaName)<>?", (part, base_engines[part])))
+
+    def own_parts(sid):
+        """{kind: {old id (str): new id}} of the FM4 parts car sid has that the table moves."""
+        got = {}
+        for kind, table, col in uses:
+            for (part,) in _rows(fm4db, "select distinct [%s] from [%s] where Ordinal=?" % (col, table), (sid,)):
+                new = t.part("FM4", kind, part)
+                if new is not None and not left_out(kind, part):
+                    got.setdefault(kind, {})[str(part)] = new[0]
+        return {k: dict(sorted(v.items(), key=lambda kv: int(kv[0]))) for k, v in sorted(got.items())}
+
     for sid, c in mine.items():
         if c["id"] != sid and not c.get("twin_of") and sid not in base_ids and not stock_engine_clash(sid):
-            out.setdefault((OLD_IMPORT, "car", sid), {"old": sid, "name": c["name"], "new": c["id"], "by": OLD_IMPORT})
+            r = out.setdefault((OLD_IMPORT, "car", sid), {"old": sid, "name": c["name"], "new": c["id"], "by": OLD_IMPORT})
+            if fm4db is not None:
+                r.pop("parts", None)
+                if own_parts(sid):
+                    r["parts"] = own_parts(sid)
     if fm4db is not None:
         kept = {sid: c for sid, c in mine.items() if c["id"] == sid and not c.get("twin_of")}
-        for kind, table, col in (("engine", "List_UpgradeEngine", "EngineID"),
-                                 ("drivetrain", "List_UpgradeDrivetrain", "DrivetrainID")):
+        for kind in ("engine", "drivetrain"):
             for part, (new, _) in sorted(t.parts.get(("FM4", kind), {}).items()):
-                if kind == "engine" and part in base_engines and _rows(
-                        fm4db, "select 1 from Data_Engine where EngineID=? and lower(MediaName)<>?", (part, base_engines[part])):
-                    continue  # an engine FH1 gives another engine: the import left those rows out
-                cars = sorted(sid for sid in kept if _rows(
-                    fm4db, "select 1 from [%s] where Ordinal=? and [%s]=?" % (table, col), (sid, part)))
+                out.pop((OLD_IMPORT, kind, part), None)  # worked out again: a part may be kept now
+                if left_out(kind, part):
+                    continue
+                cars = sorted(sid for sid in kept if sid not in t.kept("FM4", kind, part) and any(_rows(
+                    fm4db, "select 1 from [%s] where Ordinal=? and [%s]=?" % (table, col), (sid, part))
+                    for k, table, col in uses if k == kind))
                 if cars:
-                    out.setdefault((OLD_IMPORT, kind, part), {"kind": kind, "old": part, "new": new, "cars": cars,
-                                                             "by": OLD_IMPORT})
+                    out[(OLD_IMPORT, kind, part)] = {"kind": kind, "old": part, "new": new, "cars": cars, "by": OLD_IMPORT}
     for release, ids in (old or {}).items():
         for v in ids.values():
             low = str(v["media"]).lower()

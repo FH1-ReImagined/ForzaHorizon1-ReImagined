@@ -1380,6 +1380,13 @@ def table_parts(table):
     return {kind: dict(table.parts.get(("FM4", kind), {})) for kind in car_ids.PART_KINDS}
 
 
+def table_keep(table):
+    """{"engine" | ...: {FM4 part id: {car ids}}}: the cars that keep a moved part under its own id
+    ("keep" in the id table, #925 review: FM4's engine 36 is FH1's, and the Fox, Scirocco S and GTI
+    VR6 keep it; only the traffic Beetle's copy takes 55036)."""
+    return {kind: dict(table.keep.get(("FM4", kind), {})) for kind in car_ids.PART_KINDS}
+
+
 def engine_clash(fm4db, fh1db, engine_id):
     """True when FH1's database has an engine of that id that is not FM4's (another MediaName)."""
     try:
@@ -1395,7 +1402,7 @@ class Database:
     merges: {FM4 make id: FH1 make id} (make_merges), the cars of those makes join FH1's;
     moves: {FM4 make id: new id} (make_moves), those makes and their cars take the new id."""
 
-    def __init__(self, fm4db, fh1db, merges=None, moves=None, renumber=None, parts=None):
+    def __init__(self, fm4db, fh1db, merges=None, moves=None, renumber=None, parts=None, keep=None):
         self.fm4, self.fh1 = fm4db, fh1db
         self.merges = dict(merges or {})
         self.moves = dict(moves or {})
@@ -1403,6 +1410,8 @@ class Database:
         # {kind: {FM4 part id: (new id, new MediaName or None)}} (table_parts)
         self.renumber = dict(renumber or {})
         self.parts = {kind: dict(v) for kind, v in (parts or {}).items()}
+        # {kind: {FM4 part id: {car ids}}} (table_keep): those cars' rows go on naming the part
+        self.keep = {kind: dict(v) for kind, v in (keep or {}).items()}
         # {FM4 engine MediaName: its MediaName in the import} for the engines the table renames
         self.part_names = {}
         self._copied = []  # (table, key) of the torque curve and aero rows copied under a new id
@@ -1637,10 +1646,11 @@ class Database:
         (table_parts, #924), for every car of the import that uses them: FM4's rows of the part
         under the new id (rows keyed id x 1000 + n too, and the torque curves in that range), the
         references to it, an engine's or wheel's MediaName as the table gives it (an engine whose
-        name FH1 has gets "_FM4": the game finds its EngineTuning by that name)."""
+        name FH1 has gets "_FM4": the game finds its EngineTuning by that name). A car the table
+        keeps the part for ("keep") goes on naming the old id; the part is then copied, not moved."""
         for fam in ("engine", "drivetrain"):
             for key, (new, name) in sorted(self.parts.get(fam, {}).items()):
-                self._move_part(fam, key, new, name)
+                self._move_part(fam, key, new, name, self.keep.get(fam, {}).get(key, ()))
         wheels = self.rows.get("List_Wheels", {})
         for key, (new, name) in sorted(self.parts.get("wheel", {}).items()):
             row = wheels.pop(key, None)
@@ -1651,10 +1661,16 @@ class Database:
                 if car.get("StockWheelID") == key:
                     car["StockWheelID"] = new
 
-    def _move_part(self, fam, key, new, name):
+    def _move_part(self, fam, key, new, name, keep=()):
         def move(v):
             return new * 1000 + (v - key * 1000)
 
+        keep = set(keep or ())
+        naming = [(row, c) for t, c in FAMILIES[fam] for row in self.rows.get(t, {}).values() if row.get(c) == key]
+        if naming and all(row.get("Ordinal") in keep for row, _ in naming):
+            return  # only cars that keep it: FH1's rows of it stay theirs
+        # a kept car's rows go on naming it: a copy under the new id, the old rows stay
+        copy = any(row.get("Ordinal") in keep for row, _ in naming)
         for t in self._part_tables(fam):
             rows = self.rows.get(t)
             if not rows:
@@ -1667,9 +1683,14 @@ class Database:
             out = {}
             for k, row in rows.items():
                 if row.get(col) == key:
+                    if copy:
+                        out[k] = row
+                        row = dict(row)
                     row[col] = new
                     if pk != col and made_from(row.get(pk), key):
                         row[pk] = move(row[pk])
+                    elif copy and pk != col:
+                        row[pk] = self._fresh_key(t)
                     if name and row.get("MediaName"):
                         self.part_names[row["MediaName"]] = name
                         row["MediaName"] = name
@@ -1683,10 +1704,9 @@ class Database:
                                     self._copied.append((rt, v))
                 out[row.get(pk)] = row
             self.rows[t] = out
-        for t, c in FAMILIES[fam]:  # the cars' rows naming the part
-            for row in self.rows.get(t, {}).values():
-                if row.get(c) == key:
-                    row[c] = new
+        for row, c in naming:  # the cars' rows naming the part, but those of the cars keeping it
+            if row.get("Ordinal") not in keep:
+                row[c] = new
 
     def finish(self, report):
         """Drop rows FH1 already has (same key); refuse rows whose key FH1 uses for something
@@ -2450,7 +2470,8 @@ class Converter:
         twins = {c for c in self.twins() if c in ids}
         parts = table_parts(self.table())
         db = Database(self.fm4db, self.fh1db, merges,
-                      make_moves(self.fm4db, self.fh1db, fm4_names, fh1_names, merges), renumber, parts)
+                      make_moves(self.fm4db, self.fh1db, fm4_names, fh1_names, merges), renumber, parts,
+                      table_keep(self.table()))
         db.collect([c for c, _ in chosen])
         rows = db.finish(report)
         wheel_names = {}  # wheel id in the rows -> (FM4's wheel name, its name in the import)
