@@ -584,7 +584,7 @@ launcher's prebuild, then the game from the boot), now with the launcher's plan 
 ### Launcher: Prebuild shaders
 
 Setup > Build, step 5 (`forza_launcher/shader_prebuild.py`, `ui/pages.py`). Optional; the
-game must be built and use Vulkan.
+game must be built. This is the Vulkan step; Direct3D 12 has its own ([below](#direct3d-12-1074)).
 
 1. Rebuild the listed shaders from the player's files: `media/shaders`, the tracks'
    `bin.zip` (LZX), the update's `media.zip` and the executable image (decoded from
@@ -679,6 +679,179 @@ while the festival loaded included.
 
 The list costs about 170 ms per start here. On the Windows AMD driver of #167 the warm-up
 took 7.2 s for 867 pipelines: that is where Windows and NVIDIA measurements are needed.
+
+## Direct3D 12 (#1074)
+
+Older Intel graphics (6th to 10th generation) on Intel's legacy drivers before 31.0.101.2141
+cannot use the Vulkan renderer, and the launcher moves them to Direct3D 12 (#1065). There the first start after the graphics driver's cache was
+lost waits for every stored pipeline: on a 10th-generation UHD, 80 s for 456 ROV pipelines
+(9.5 s for 711 RTV ones), with a black window. The Direct3D 12 step moves that wait into Setup.
+
+**The store.** The Direct3D 12 renderer keeps
+`<cache root>/shaders/shareable/4D5309C9.{rov|rtv}.d3d12.xpso`, one file per render target path,
+next to the shared `4D5309C9.xsh`. It replays every record of the path's file, blocking, at each
+start before the game runs, and writes new ones as the game meets them
+(`d3d12/pipeline_cache.cpp` `InitializeShaderStorage`). Header: `XEPS`, then `DXRO` (ROV) or
+`DXRT` (RTV), then the larger of `PipelineDescription::kVersion` (`0x20210425`) and
+`DxbcShaderTranslator::Modification::kVersion` (`0x20260226`), big-endian: 12 bytes. Then fixed
+72-byte records: the XXH3 of the 64-byte description, then the description. The game stops
+reading at the first record whose hash does not match and cuts the file off there; a file with
+another header is emptied. Within one path a record has no vendor input, and Direct3D 12 is
+built only with clang-cl, so there is one layout: the lists ship the raw records. The vertex and
+pixel shader hashes sit at offsets 8 and 24 of a record, so the tools filter records without
+decoding them. (Deriving records from the Vulkan list does not work: it lacks the strip-cut
+index, the RTV stencil masks and depth bias, and the guest MSAA values.)
+
+`tools/test_pipeline_prebuild.cpp` (CI, Linux and Windows, run with the SDK's source folder)
+checks a copy of the description declarations for 64 and 72 bytes with the hashes at 8 and 24,
+checks the copy against the SDK's own declarations, versions and file header code, and checks
+that `tools/pipeline_list.py` uses the same numbers. An SDK update that changes the format fails
+there first.
+
+**Tools** (`tools/pipeline_list.py`, tests in `launcher/test_pipeline_list_d3d12.py`):
+
+- `d3d12-stats XPSO... [--recipes LIST.json]...`: path, version, records, distinct vertex and pixel
+  shaders, bytes after the last valid record; with `--recipes`, how many records have a recipe for
+  each of their shaders.
+- `d3d12-merge XPSO... [--recipes LIST.json]... -o OUT`: the union of stores of one path, each
+  record once (by its bytes, in the order first seen). A store of another version or path is
+  refused. With `--recipes`, only records whose shaders can be rebuilt from the game files.
+- `d3d12-recipes XPSO... --xsh XSH... --sources SRC... -o LIST.json`: recipes for the stores'
+  shaders, as `make` writes them (a list with no pipelines; `check` accepts it).
+- `d3d12-seed LIST.xpso --recipes LIST.json... --sources SRC... --store DIR [--path rov|rtv]`:
+  what the launcher does, below.
+
+**Capturing a list.** On Windows with the release build, the same scripted routes as the Vulkan
+list ("The shipped list" above), started with `--render_target_path_d3d12=rov` (the path Intel
+graphics take). Then, with the captured `shareable` folders:
+
+```sh
+pipeline_list.py d3d12-recipes run*/4D5309C9.rov.d3d12.xpso --xsh run1/4D5309C9.xsh ... \
+    --sources <game files> --sources default.xex -o launcher/forza_launcher/data/pipelines-4D5309C9.d3d12.json
+pipeline_list.py d3d12-merge run*/4D5309C9.rov.d3d12.xpso \
+    --recipes launcher/forza_launcher/data/pipelines-4D5309C9.json \
+    --recipes launcher/forza_launcher/data/pipelines-4D5309C9.d3d12.json \
+    -o launcher/forza_launcher/data/pipelines-4D5309C9.rov.d3d12.xpso
+pipeline_list.py d3d12-stats launcher/forza_launcher/data/pipelines-4D5309C9.rov.d3d12.xpso
+pipeline_list.py check launcher/forza_launcher/data/pipelines-4D5309C9.d3d12.json
+```
+
+The recipes file is only needed for shaders the Vulkan list has no recipe for. The Windows
+package takes every `pipelines-4D5309C9.*d3d12*` file in `data/` (`forza-launcher.spec`). Only a
+ROV list is shipped: RTV shows a wrong picture on the 10th-generation UHD, and ROV stays the
+Intel default.
+
+**The shipped ROV list** (`pipelines-4D5309C9.rov.d3d12.xpso`): 1234 pipelines, 421 vertex and 519
+pixel shaders, 88,860 bytes (28 KB gzip). Its recipes file (`pipelines-4D5309C9.d3d12.json`, 2 KB)
+holds the 15 shaders of 10 pipelines that the Vulkan list has no recipe for (8 from the game files,
+6 bound at draw time, 1 missing); 4 pipelines whose shaders have no recipe at all were left out.
+Captured on a laptop with an i5-10300H, 8 GB of RAM as one module (single channel), a GeForce GTX
+1650 Ti (driver 32.0.15.5597) and a 10th-generation Intel UHD (driver 31.0.101.2141), Windows 11,
+a game built by the launcher with this SDK pin, the 540p scene, offline, one cache root per run:
+
+| Run | GPU | Scene anti-aliasing | Pipelines stored |
+| --- | --- | --- | --- |
+| The map tour of [Windows, NVIDIA](#windows-nvidia-276) (by day and at 23:00), 8 festival races and the Bi-Plane Showcase from the sign-up, photo mode, the Autoshow | GeForce | Game (the launcher's Intel default) | 674 |
+| The same route | GeForce | Off | 835 |
+| The benchmark | GeForce | Game / Off | 338 / 329 |
+| A shorter check route: 8 places of the tour by day, 3 at 23:00, GoPro Millennia Masters | UHD | Game | 515 |
+
+Merged with `d3d12-merge --recipes` (the Vulkan list's and the new recipes): the GeForce runs give
+1210 pipelines, the UHD check route adds 24.
+
+- **The GeForce capture covers the UHD.** Within one path a record has no vendor input, and the
+  numbers agree: of the 601 pipelines the UHD stored with Scene anti-aliasing Off in earlier
+  sessions (free roam, a race, the benchmark), 595 (99.0%) are in the GeForce part of the list.
+  Of the check route's 515 (anti-aliasing Game), 489 (95.0%); the 26 others are coverage, not the
+  vendor: 15 use a shader or a shader variant no GeForce run met (8 of them a new shader), 1 a
+  new pair of listed shaders, and 10 are listed pipelines drawn with another strip cut, sample
+  count, cull mode or winding. None differs in a field that depends on the GPU.
+- **Scene anti-aliasing changes most pipelines.** The Game and Off captures share 300 of their
+  676 and 836 pipelines: the host sample count (4 or 1) and the pixel shader's modification differ.
+  The list holds both: 568 pipelines with 4 samples, 666 with 1.
+
+**The launcher step** (`shader_prebuild.py`, `prebuild_d3d12`). Offered with Direct3D 12, not with
+ReGPU (`gpu_backend = "d3d12"` with `gpu_plugin = "regpu"`), which has no use for this store.
+
+**Needs a game build newer than 0.4.4.** The step needs a game built with ReIGlue #98 and #99
+(SDK patches 1290 and 1300, [sdk_patches.md](sdk_patches.md)), which the SDK pin has since this
+change; no release up to 0.4.4 has them. On a game build without them the card shows the step as
+unavailable ("This game build cannot prebuild shaders on Direct3D 12") and the game is never
+started for it (item 1). A launcher of this version first asks to rebuild an older game build
+("Rebuild first"), and the rebuilt game has them.
+
+1. **The game build must support it.** Before ReIGlue #99 the Direct3D 12 renderer ignores
+   `--shader_prebuild_only`: the run starts the game and never ends. The launcher reads the GPU
+   plugin the game loads (`rexgpu-xenos.dll` beside `forza.exe`) for the line #99 added for its
+   refusal (`SHADER_PREBUILD: store_shaders is off`): a plugin built before #99 cannot contain it.
+   Without it the card says "This game build cannot prebuild shaders on Direct3D 12 (#1074): it
+   would start the game instead." and the step never starts the game. Read again only when the
+   plugin's size or time changes.
+2. **The render target path**: `render_target_path_d3d12` (command line, else `forza.toml`) when
+   set, else ROV for Intel and RTV for NVIDIA and AMD, as the SDK decides. The vendor is the
+   game's `gpu_vendor`, else the graphics card chosen in Settings > Graphics > Graphics card (the
+   Steam Deck counts as AMD: its only GPU is AMD's). Neither known: not offered (the card says to
+   choose the card). With `d3d12_adapter` set to an index (or -2, WARP) the SDK takes that adapter
+   and ignores `gpu_vendor`, and the launcher does not know that adapter's vendor, so without
+   `render_target_path_d3d12` the step is not offered and the card asks to add
+   `render_target_path_d3d12 = "rov"` or `"rtv"` in Settings > Advanced > Other settings.
+3. **Seed** (PATH S, with a shipped list of that path): rebuild the list's shaders from the
+   player's files with the recipes of `pipelines-4D5309C9.json` and `pipelines-4D5309C9.d3d12.json`,
+   then `d3d12_seed`: add the missing shaders to `4D5309C9.xsh`, then the list's missing records
+   whose shaders are there to the path's store. The player's records and shaders stay, byte for
+   byte and in their order (only bytes after the last valid one, which the game cuts off anyway,
+   go). Each file is written to a temporary file in the same folder and renamed over the old one.
+   A list is refused for another path's store, so a ROV list never lands in the RTV store. A store
+   of another version (another SDK), or whose header is of another path than its file name (the
+   game empties both), is kept as `<name>.old` (`<name>.old.2` and so on when an earlier backup is
+   there: none is overwritten) and started anew; such a store never counts as stored pipelines. Every later start replays the seeded store (measured on the UHD: 2-4 s warm for
+   ROV stores of 456-601 pipelines, about 1 s for RTV; 5.8-6.8 s for the 1237 of a store seeded with the list).
+4. **The run**: the launch plan plus `--log_level=info --store_shaders=true
+   --shader_prebuild_only=true` (without the store there is nothing to build and the game would
+   refuse the run with exit code 1; the command line wins over `forza.toml`, so the player's
+   Settings > Advanced > Keep a shader cache does not matter here). The game creates every stored pipeline, so the driver caches them, logs
+   `SHADER_PREBUILD: complete, exiting` and exits with 0. The bar follows
+   `SHADER_WARMUP: D3D12 progress <done>/<total>` (ReIGlue #98); the count comes from
+   `Created <n> graphics pipelines (not including reading the descriptions) from the storage`.
+   Time limits, so the run can never go on forever: 15 minutes plus 2 s per stored pipeline in
+   all; 10 minutes without a new progress line once they started; 2 minutes to exit after the
+   replay is complete (a game still running then ignored the flag: "The game built the pipelines
+   but did not exit, so this build does not support the prebuild on Direct3D 12 (#1074).").
+   When a limit fires, the game is asked to end and killed when it has not after 10 s.
+5. **The stamp**: `shaders/prebuild/launcher.d3d12.json`, separate from Vulkan's
+   `launcher.json`, so neither counts for the other (Vulkan's `.vkpc` driver cache files never
+   make the Direct3D 12 step "Done"). It holds the launcher version, the plugin's size and time,
+   the shipped list's SHA-1, the path, the render scale arguments, `gpu_vendor` and `d3d12_adapter`,
+   the driver versions of the vendor's display adapters (registry `DriverVersion`, the value WMI
+   reports; the Direct3D 12 renderer logs none), and the `%LOCALAPPDATA%\D3DSCache` folders the
+   run wrote to (when a run on a warm driver cache writes none, the previous stamp's folders that
+   are still there). The card says Recommended again after a change of path or adapter settings, a
+   driver update, a launcher, list or game update, when the store was deleted, or when Windows
+   cleared those cache folders (Disk Cleanup's DirectX Shader Cache).
+
+**Measured on the 10th-generation UHD** (driver 31.0.101.2141, 8 GB in one module, so single channel; ROV, the
+540p scene, Scene anti-aliasing Off, the launcher's 30 fps cap; [perf.md](perf.md#direct3d-12-shader-prebuild-on-the-intel-uhd-end-to-end-1074-725-2026-12-09)),
+from an empty store and driver cache:
+
+| | Without the step | With the step |
+| --- | --- | --- |
+| The step (Setup > Prebuild shaders) | | about 189 s: the list added in about 3 s, then the 1234 pipelines created in 181 s |
+| Benchmark race started, 6 starts | 4 (the first two waited over 600 s, #725) | 6 |
+| Frames over 2 s in the first 3 minutes, 6 starts | 12 (all in the third start, longest 8.8 s) | 0 |
+| Pipelines built in play: 6 benchmark starts / a session with 3 race sign-ups | 484 / 135 | 3 / 12 |
+| Warm-up of later starts | 0.1-3.2 s (up to 484 pipelines) | 5.8-6.8 s (1237) |
+| Private bytes, peak in the benchmark | 2.2-2.5 GB once the race ran | 2.6-2.8 GB |
+
+The race session goes to places and events the capture left out (Red Rock Heights, Goodyear Mountain Blast, Finley
+Dam at night, Rockstar Cliff Run): with the list it built 12 pipelines in play, about the same as the Vulkan list's
+6-9 on its held-out route at 540p. The step
+does not help a start after the driver's cache was cleared: that start waits for every stored pipeline (190 s for
+1249 here), which is why the card asks for the step again then.
+
+**Without a shipped list** (RTV has none) the step builds the pipelines the player's own
+game stored for that path: useful after a driver update or a cleared driver cache, when the next start would wait
+for all of them. With nothing stored either, the card says there is nothing to prebuild yet and
+the button stays off: a run would build nothing.
 
 ## Phase 3: lists from players (#276)
 

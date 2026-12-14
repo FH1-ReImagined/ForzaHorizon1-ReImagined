@@ -18,11 +18,31 @@ bool NetworkOn();
 // A validated server welcome arrived within the last 20 seconds. Unlike
 // NetworkOn/LiveSignin, this checks recent server contact, not configuration.
 bool LiveConnected();
+// Leave an active multiplayer session through the game before disconnecting.
+// An explicit connection is asynchronous. Until welcome, the player stays in solo.
+bool LiveCanDisconnect();
+bool LiveDisconnectedByPlayer();
+bool LiveDisconnect();
+bool LiveCanReconnect();
+bool LiveUsingJoinServer();
+bool LiveReconnecting();
+bool LiveReconnect();
+
+// Kernel connection lifecycle, shared by the transport, session and identity hooks.
+bool LiveStartedByPlayer();
+bool LiveConnectionEnabled();
+bool LiveReconnectPending(uint64_t attempt);
+void LiveReconnectWelcomed(uint64_t attempt);
+void LiveReconnectFailed(uint64_t attempt);
+void LiveStartTransport(uint64_t attempt);
+void LiveStopTransport();
 
 // The Forza Live server's IPv4 address (host order) and the TCP port of its title
 // servers (HTTP). False without FORZA_SERVER, or before the server welcomed us.
 // TCP connections the game opens to this address are sent to that port.
 bool LiveServerHttp(uint32_t& ip, uint16_t& port);
+// A fresh negotiated endpoint, without starting a transport or waiting for sign-in.
+bool LiveMenuServerHttp(uint32_t& ip, uint16_t& port);
 
 // Another player in our room on the Forza Live server: a "friend" of a Live player.
 struct LiveFriend {
@@ -68,11 +88,12 @@ void LiveInviteReceived(const LiveInvite& invite);
 // The invite picker (live_invites.cpp): the player searches the online players, picks
 // whom to invite to `session_info` (XSESSION_INFO) and sends. `from` names the caller in
 // the log.
-void LiveOpenInvitePicker(const uint8_t* session_info, const char* from);
+bool LiveStockInviteSession(uint8_t* session_info);
+void LiveOpenInvitePicker(const uint8_t* session_info, const char* from, bool stock = false);
 
 // Player 1's pad for the picker and the invite prompt (XamInputGetState): returns the
 // buttons to hide from the game; `block_all`: the game gets no input at all.
-uint16_t LiveInvitePad(uint16_t buttons, int left_y, bool& block_all);
+uint16_t LiveInvitePad(uint16_t buttons, int left_x, int left_y, bool& block_all);
 
 // Matchmaking sessions on the server (live_xmsg.cpp; RecompiledHaloReach's
 // docs/online_plan.md section 5.4): publish ours or search for a playlist's (bodies as
@@ -89,7 +110,10 @@ uint32_t LiveMatchPlaylist();
 // The playlists that run as a Horizon World (server/forza_live/title_services/lsp.py WORLD_HOPPERS): the
 // Horizon World (3) and the Co-op Festival (20, #309: the same world among friends, whose
 // host starts festival events with /event in World chat).
-inline bool LiveIsWorldPlaylist(uint32_t playlist) { return playlist == 3 || playlist == 20; }
+inline constexpr uint32_t kHorizonWorldPlaylist = 3;
+inline bool LiveIsWorldPlaylist(uint32_t playlist) {
+  return playlist == kHorizonWorldPlaylist || playlist == 20;
+}
 
 // Read the current title-published local activity and region together. False
 // until both XUser contexts have been received; no network request is made.
@@ -157,6 +181,8 @@ bool LiveIsBlocked(uint64_t xuid);
 bool LiveSendFriend(const std::vector<uint8_t>& body);
 void LiveFriendMessage(const uint8_t* body, size_t size);
 void LiveFriendsTick();
+void LiveResetFriendsConnection();
+void LiveResetInviteConnection();
 // A notice about online (the server refused us, net.cpp), shown over the game as the
 // friends notices are, when nothing else shows. Any thread.
 void LiveOnlineNotice(const std::string& text);
@@ -165,12 +191,14 @@ void LiveOnlineNotice(const std::string& text);
 // F9 (live_chat_key) opens it on the Chat tab.
 // Player 1's pad every XamInputGetState (after LiveInvitePad): returns the buttons to hide
 // from the game; `block_all`: the game gets no input.
-uint16_t LiveFriendsPad(uint16_t buttons, int left_x, int left_y, bool& block_all);
+uint16_t LiveFriendsPad(uint16_t buttons, int left_x, int left_y, bool& block_all,
+                        uint8_t* guest = nullptr, bool* open_pause = nullptr);
 bool LiveFriendsScreenOpen();
 // Queue the existing friends editor/chat through its input-thread request path.
 void LiveOpenFriends(bool chat = false);
 enum class LiveFriendsPage { Friends, Requests, AddFriend, Blocked, Chat };
 void LiveOpenFriendsPage(LiveFriendsPage page);
+std::optional<LiveFriendsPage> LiveTakePauseShortcut();
 struct LiveChatPreview {
   size_t unread = 0;
   std::string latest;
@@ -202,6 +230,7 @@ std::vector<uint64_t> LiveSessionIds();
 // the installed DLC offers (dlc_log.cpp) and the loaded mods that change cars or the database
 // (mod_overlay.cpp). The Chat message "content" (op 4) tells the server, which tells the
 // players of a session what they do not share.
+std::set<uint32_t> InstalledDlcOffers();
 void SetInstalledDlcOffers(const std::set<uint32_t>& offers);
 void NoteLoadedMod(const std::string& name, bool changes_cars);
 std::string CurrentContentManifest();
@@ -212,6 +241,7 @@ struct LiveSessionView {
   uint64_t id = 0;
   uint32_t flags = 0;
   bool hosted = false;
+  bool can_invite = false;
   uint32_t players = 0, capacity = 0;
   std::array<uint8_t, 0x3C> info{};
   std::vector<uint64_t> members;

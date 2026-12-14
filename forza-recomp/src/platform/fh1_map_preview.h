@@ -3,6 +3,7 @@
 #include "guest_addr.h"
 #include "menu_model.h"
 #include <cstdint>
+#include <string>
 struct PPCContext;
 
 namespace forza::fh1_map_preview {
@@ -17,10 +18,12 @@ void Update(const PPCContext&, uint8_t* base, uint32_t pause_screen, bool visibl
             bool selected = false);
 void Release(const PPCContext&, uint8_t* base);
 bool Ready();
+std::string CurrentRegion(const PPCContext&, uint8_t* base);
 #else
 inline bool SetBounds(const menu::Rect&, bool = true) { return false; }
 inline void Update(const PPCContext&, uint8_t*, uint32_t, bool, bool = false) {}
 inline void Release(const PPCContext&, uint8_t*) {}
+inline std::string CurrentRegion(const PPCContext&, uint8_t*) { return {}; }
 inline bool Ready() { return false; }
 #endif
 } // namespace forza::fh1_map_preview

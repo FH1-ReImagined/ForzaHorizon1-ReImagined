@@ -1396,3 +1396,75 @@ Render tests: `freeroam_dawn` (07:47) changes, by the tail-light glow (the light
 about 08:30); its baseline needs recording again. The other five default scenes are unchanged. The
 sun's glare was not measured: the sun's query (`sub_82469B18`, x 0.5 at 4x) was not issued at the
 spawn at any hour nor on the grid of the race there.
+
+## ReIGlue 1230: rexglue.exe runs with the UTF-8 code page (#1040)
+
+Refs #1040. On Windows the build failed at codegen when the data folder's path had a letter outside
+ASCII: `Failed to parse config file '...p-?and? ?t?...\hints_tu4\tail_targets.toml': File could not
+be opened for reading`. Codegen makes an included file's path absolute (`std::filesystem::canonical`),
+narrows it with `path::string()`, which Microsoft's STL converts to the PC's ANSI code page, and
+toml++ reads that name back as UTF-8, so it no longer names the file. (The `?` is how the launcher
+showed the single ANSI bytes it read as UTF-8.) Letters outside the ANSI code page make
+`path::string()` throw instead.
+
+1230 gives `rexglue.exe` its own application manifest (`src/rexglue/rexglue.manifest`: asInvoker,
+as the linker's default one said, and `activeCodePage` UTF-8) as its RT_MANIFEST resource through a
+resource script, with the linker's own manifest off (`/MANIFEST:NO`). With it the process's ANSI
+code page is UTF-8, so `path::string()`, the narrow command line and the -A APIs give and take
+UTF-8. Only Windows builds change. Windows 10 version 1903 and newer honour the setting; older
+Windows ignores it. forza.exe's own manifest has the same setting (#1044).
+
+First pinned at `35bb8fd`: 1230 on top of the previous pin `5820a16`. It is on ReIGlue main through
+#93's merge commit, and that pin left out the rest of ReIGlue main (1201, the 1210-1220 macOS
+series), which this change was not tested with. The pin is now ReIGlue main (`a3d8a64`, below).
+
+Test (CI, sdk-windows, on the overlay's `rexglue.exe` whether built or cached):
+`tools/tests/utf8-paths/rexglue_codegen.py` checks exactly one RT_MANIFEST with the setting, then
+runs `rexglue codegen` in `p-ñandú été` and `Привет`, laid out as the launcher does (exe in
+`P/sdk/bin`, project in `P/build/forza-recomp`, `file_path` an absolute UTF-8 path to a small file
+that is not an XEX), with the manifest's relative name and its absolute path. Codegen must read the
+include, find and read that file (`Unknown module magic: 4E4F5420`, its first bytes) and stop at
+`Failed to load entrypoint XEX`, not at "not found", in valid UTF-8. A copy of the exe with the
+setting blanked out of its manifest must stop before the lookup, after printing its banner. With
+the manifest's relative name (as the launcher runs it): in the first folder with the line of #1040,
+in the second by aborting (0xC0000409) or with that line. With its absolute name, in both folders
+with "is not a manifest" (in the second the folder name reaches it as `??????`). The resource
+check runs first; on a runner whose system ANSI code page is already UTF-8 the codegen runs are
+skipped with a warning.
+
+## ReIGlue 1290 and 1300: shader prebuild on Direct3D 12 (#1074)
+
+Refs #1074. The launcher's Prebuild shaders step on Direct3D 12 ([shader_prebuild.md](shader_prebuild.md),
+"Direct3D 12") needs both.
+
+1290 (ReIGlue #98), Direct3D 12's startup replay of stored pipelines (`InitializeShaderStorage`):
+the loop that adds creation threads for the replay counted up to the threads it already had
+(`creation_thread_original_count`), so it never added one, and the wait for busy creation threads
+was inside the branch for added threads, so it never ran either. As xenia-canary 64e51c544e: the
+replay adds threads up to one fewer than the logical processors (or the stored descriptions), shuts
+the added ones down after it, and when blocking always waits until no creation thread is busy, so
+every stored pipeline is created before the game starts. With
+`d3d12_pipeline_creation_threads=0` the replay uses temporary threads too; the serial path is left
+for one description or one logical processor. The replay reports
+`SHADER_WARMUP: D3D12 progress <done>/<total>` about 32 times (every 16 at most, as Vulkan's since
+0422), the total being the stored descriptions (`rex/graphics/shader_warmup_progress.h`,
+`tests/shader_warmup_progress_test.cpp`).
+
+1300 (ReIGlue #99): `shader_prebuild_only` ends the run on Direct3D 12 too; before, it started the
+game and never ended. The cvar moves from the Vulkan command processor to `command_processor.cpp`
+with the same name, help text and `kRequiresRestart` lifecycle (category `GPU`, was `GPU/Vulkan`),
+declared with `store_shaders` in `rex/graphics/flags.h`.
+`D3D12CommandProcessor::InitializeShaderStorage`, after the stored pipelines' replay, creates what
+is still queued and waits for the pipelines in flight (`PipelineCache::EndSubmission`), then logs
+Vulkan's line `SHADER_PREBUILD: complete, exiting` and exits with 0 the same way. A prebuild run
+with `store_shaders` off never reaches that code, so Direct3D 12 refuses it when its command
+processor is set up: an error line naming `--store_shaders=true` and exit code 1. Vulkan's prebuild
+is unchanged, and without the flag nothing changes on either backend (`rex/graphics/shader_prebuild.h`,
+`tests/shader_prebuild_test.cpp`, `scripts/tests/test_shader_prebuild_wiring.py`). The launcher
+offers the step only when the GPU plugin holds that refusal line.
+
+Pinned at `a3d8a64`, ReIGlue main at #99's merge commit (it contains #98's merge `3d583c6`). It
+also brings what ReIGlue main gained after the previous pin: 0681, 0690 and 0691 (the native
+renderer's R1 test aids, scene surface and scene marks; nothing changes unless a test environment
+variable asks for them or the game sends the scene marks, which this game does not yet), 1201 (a Debug SDK build fix for the GPU profiler's zone names) and
+1210-1220 (macOS; 1220 keeps them to Apple builds).

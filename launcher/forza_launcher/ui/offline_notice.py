@@ -9,8 +9,8 @@ from .. import online_features
 from . import theme
 from .widgets import label
 
-TEXT = ('You are offline: "Online features" was turned off when the game was installed or first '
-        "started, so the game does not connect to any server (no Horizon World, friends or leaderboards).")
+TEXT = ("Play is set to Offline. The game will not connect to a server for Horizon World, friends "
+        "or leaderboards.")
 
 
 class OfflineNotice(QFrame):

@@ -58,11 +58,11 @@ hidden += ["sdl2dll"]
 # The title update step (a Python tool the frozen app runs itself with --run-script), Import FM4 cars
 # (fm4_*, carbin_dump, #648), Import FM4 tracks (fm4_track_mod, fm4_pvs and what they import, #648), and the shader
 # prebuild (#226), which imports pipeline_list, fxobj_shaders, xxh3, lzx_delta and apply_title_update.
-for _tool in ("apply_title_update.py", "fm4_cars.py", "fm4_carbin.py", "fm4_physdef.py", "carbin_dump.py", "lzx_delta.py", "xdc_decode.py", "extract_map_points.py", "livery_codec.py", "pipeline_list.py", "fxobj_shaders.py", "xxh3.py", "native_menu_scene.py", "offline_cars_flow.py", "native_tuning_assets.py", "fm4_track_mod.py", "fm4_pvs.py", "fm4_caff.py", "fm4_col.py", "fm4_shaders.py", "fm4_spawn.py", "fm4_timing.py", "fm4_routes.py"):
+for _tool in ("apply_title_update.py", "fm4_cars.py", "fm4_carbin.py", "fm4_physdef.py", "carbin_dump.py", "lzx_delta.py", "xdc_decode.py", "extract_map_points.py", "livery_codec.py", "pipeline_list.py", "fxobj_shaders.py", "xxh3.py", "native_menu_scene.py", "native_sponsor_marks.py", "offline_cars_flow.py", "native_tuning_assets.py", "fm4_track_mod.py", "fm4_pvs.py", "fm4_caff.py", "fm4_col.py", "fm4_shaders.py", "fm4_spawn.py", "fm4_timing.py", "fm4_routes.py"):
     if (repo / "tools" / _tool).is_file():
         datas.append((str(repo / "tools" / _tool), "tools"))
 datas.append((str(repo / "tools" / "native_menu" / "fh1_donors.json"), "tools/native_menu"))
-for name in ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection"):
+for name in ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection", "social_search", "social_block", "message_center", "playlist_brand", "tuning_lock"):
     datas.append((str(repo / "tools" / "native_menu" / "icons" / (name + ".xds")), "tools/native_menu/icons"))
 for name in ("ATTRIBUTION.md", "FONT-AWESOME-LICENSE.txt"):
     datas.append((str(repo / "tools" / "native_menu" / "icons" / name), "tools/native_menu/icons"))
@@ -70,6 +70,9 @@ for name in ("ATTRIBUTION.md", "FONT-AWESOME-LICENSE.txt"):
 datas.append((str(root / "forza_launcher" / "RFC8032-LICENSE.txt"), "forza_launcher"))
 # The shipped pipeline list (hashes and render state only).
 datas.append((str(root / "forza_launcher" / "data" / "pipelines-4D5309C9.json"), "forza_launcher/data"))
+# The Direct3D 12 lists (store records per render target path) and their shader recipes, when shipped (#1074).
+for _d3d12 in sorted((root / "forza_launcher" / "data").glob("pipelines-4D5309C9.*d3d12*")):
+    datas.append((str(_d3d12), "forza_launcher/data"))
 # The known-good DLC files (sizes and SHA-1 only, forza_launcher/dlccheck.py, #422).
 datas.append((str(root / "forza_launcher" / "data" / "dlc-4D5309C9.json"), "forza_launcher/data"))
 # The ReImagined loading-screen tips (forza_launcher/loading_tips.py).

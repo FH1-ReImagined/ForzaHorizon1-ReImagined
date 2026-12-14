@@ -69,6 +69,14 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
   driver in the torque cut (down to 0.19 of their torque) and the first reached the finish,
   about 5 km on, after 182 s; Off had no cut, and six of seven finished after 150-159 s.
   Details in `src/hooks/ai_catchup.cpp`.
+- **Experimental TU4 passing styles (#156):** `ai_varied_driver_styles = true` varies the
+  existing CPU rivals' passing aggression, clearance and probability in career races and
+  single-player Horizon free roam. Patient, balanced and assertive styles are assigned by
+  the native controller slot and stay within the game's authored ranges. The option
+  defaults to off and requires no player telemetry or online service.
+  In shared Horizon World free roam, a Forza Live server can add up to two rivals with
+  `--world-free-roam-rivals 2`. TU4 clients apply the same native-slot styles to those
+  shared rivals automatically.
 - **Fast Travel Anywhere (#424, Title Update 4):** the map's Y offered it for Tokens, which were
   bought on Xbox LIVE and can no longer be bought (offline the offer ends at "You must have an
   Xbox LIVE enabled profile"). `fast_travel_anywhere = true` (the default; launcher: Gameplay,
@@ -231,7 +239,16 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
   bottom say what to do: START, **1000 CLUB**, select the challenge card, pick a car and
   **Begin challenges in this car**, then D-pad up for **Current car challenges** and B.
   The launcher's **Edit profile…** can also mark it finished.
-- **Saves** live in `~/.local/share/forza/B13EBABEBABEBABE/4D5309C9/`.
+- **Saves** live in `~/.local/share/forza/B13EBABEBABEBABE/4D5309C9/`. A launcher with a data
+  folder of its own (`--data`, `RECOMPLAUNCHER_DATA`, or `portable.txt` next to it: its
+  `recompdata` folder) keeps them in that folder instead, with everything else of that copy; the
+  online identity stays in `Documents\forza\4D5309C9` or `~/.local/share/forza/4D5309C9`
+  ([launcher.md](launcher.md#one-data-folder-portable-mode-786)). The portable Windows zip, and a copy
+  that RecompLauncher installed (Windows or Linux), keep their saves in
+  `recompdata/B13EBABEBABEBABE/4D5309C9` next to the launcher (`forza-launcher.exe` on Windows,
+  `forza-launcher` on Linux). RecompLauncher backs up that folder only, never the identity. Removing the game in
+  RecompLauncher deletes `recompdata` with the copies of the game, Title Update 4 and DLC kept there, so keep
+  your own files ([launcher.md](launcher.md#recomplauncher-and-portable-mode-1012)).
 - **Your Xenia save:** `tools/play.sh --xenia` copies your Xenia Canary profile's Forza
   Horizon save (`~/xenia_canary_windows/content/<XUID>/4D5309C9`, or
   `$FORZA_XENIA_CONTENT/<XUID>/4D5309C9`) into `~/.local/share/forza/xenia-<XUID>/` and
@@ -316,7 +333,7 @@ data folder says what happened, in the lines that start with `FORZA_LIVE`:
   Allow the name or switch to a public DNS; `nslookup <name>` checks it.
 - **No `FORZA_LIVE` lines at all**: Online is off, so the game never tries to sign in.
   Unticking "Online features" in the installer (an update's installer too) or answering no
-  to the launcher's first-start question on Linux sets it to Offline. Open **Online >
+  to the launcher's first-start question (Linux, or the Windows portable zip) sets it to Offline. Open **Online >
   Servers**, select **Forza Live (main server)** (the public server) and press **Use this
   server**.
 - **Back as a new player, or friends and chat off**: the identity is `live_identity.txt`
@@ -324,7 +341,8 @@ data folder says what happened, in the lines that start with `FORZA_LIVE`:
   (the Documents folder Windows names, which OneDrive may have moved), and in
   `$XDG_DATA_HOME/forza/4D5309C9` (`~/.local/share/forza/4D5309C9`) on Linux, which is
   `~/.var/app/io.github.dyotson.ForzaHorizon1ReImagined/data/forza/4D5309C9` in the Flatpak.
-  The launcher's game data folder setting does not move it. Without the file the game makes
+  The launcher's game data folder setting, and a data folder of its own (portable mode), do not
+  move it. Without the file the game makes
   a new XUID: the same save, but a new player with no friends list. Keep a copy when you
   reinstall, reset Documents or move to another PC, and put it back before you start the game
   there. A log line `has this XUID linked to another installation` means the file has the
