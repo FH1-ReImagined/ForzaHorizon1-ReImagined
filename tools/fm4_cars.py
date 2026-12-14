@@ -710,8 +710,10 @@ class FH1:
 
     def dlc_keys(self):
         """{table: {column: set of values}} of the installed DLC packs' DB patches (dlc_patches),
-        read once. The game merges the patches over its database, so an id or name an import gives
-        a row must not be one of theirs either (#841, #918 review)."""
+        read once, the table and column names in lower case (SQL ignores their case: a pack may
+        spell Data_Car's id ID; dlc_values looks them up). The game merges the patches over its
+        database, so an id or name an import gives a row must not be one of theirs either (#841,
+        #918 review)."""
         if getattr(self, "_dlc_keys", None) is None:
             keys = {}
             for p in self.dlc_patches():
@@ -720,10 +722,10 @@ class FH1:
                     try:
                         for (table,) in c.execute("select name from sqlite_master where type='table'"):
                             cols = [r[1] for r in c.execute("pragma table_info([%s])" % table)]
-                            have = keys.setdefault(table, {})
+                            have = keys.setdefault(table.lower(), {})
                             for row in c.execute("select * from [%s]" % table):
                                 for col, v in zip(cols, row):
-                                    have.setdefault(col, set()).add(v)
+                                    have.setdefault(col.lower(), set()).add(v)
                     finally:
                         c.close()
                 except sqlite3.Error:
@@ -731,10 +733,41 @@ class FH1:
             self._dlc_keys = keys
         return self._dlc_keys
 
+    def dlc_pairs(self, table, col):
+        """{(col's value, lowercase MediaName or None)} of every row of table in the installed DLC
+        packs' DB patches (dlc_patches), the names matched without regard to case: what
+        part_clashes compares a part's new id and name with."""
+        cache = self.__dict__.setdefault("_dlc_pairs", {})
+        key = (table.lower(), col.lower())
+        if key not in cache:
+            out = set()
+            for p in self.dlc_patches():
+                try:
+                    c = sqlite3.connect("file:%s?mode=ro" % p, uri=True)
+                except sqlite3.Error:
+                    continue
+                try:
+                    tabs = {t.lower(): t for (t,) in c.execute("select name from sqlite_master where type='table'")}
+                    t = tabs.get(key[0])
+                    if t is None:
+                        continue
+                    cols = {x[1].lower(): x[1] for x in c.execute("pragma table_info([%s])" % t)}
+                    if key[1] not in cols:
+                        continue
+                    name = "[%s]" % cols["medianame"] if "medianame" in cols else "null"
+                    for v, n in c.execute("select [%s], %s from [%s]" % (cols[key[1]], name, t)):
+                        out.add((v, str(n).lower() if n is not None else None))
+                except sqlite3.Error:
+                    pass
+                finally:
+                    c.close()
+            cache[key] = out
+        return cache[key]
+
     def dlc_car_names(self):
         """MediaNames and ids of the installed DLC packs' cars (their DB patches)."""
-        cars = self.dlc_keys().get("Data_Car", {})
-        return {str(n).lower() for n in cars.get("MediaName", ())}, set(cars.get("Id", ()))
+        keys = self.dlc_keys()
+        return {str(n).lower() for n in dlc_values(keys, "Data_Car", "MediaName")}, dlc_values(keys, "Data_Car", "Id")
 
     def logos(self):
         """Lowercase member names of the make logos FH1 has (ui/Textures.zip, UI4/Logos/...)."""
@@ -1267,6 +1300,33 @@ def make_moves(fm4db, fh1db, fm4_names, fh1_names, merges):
         out[mid] = new
         new += 1
     return out
+
+
+def dlc_values(dlc, table, col):
+    """The values of col in table of FH1.dlc_keys (or a dict like it), the names matched without
+    regard to case, as SQL matches them."""
+    out = set()
+    for t, cols in (dlc or {}).items():
+        if t.lower() == table.lower():
+            for c, vals in cols.items():
+                if c.lower() == col.lower():
+                    out |= set(vals)
+    return out
+
+
+def part_clashes(new, pairs):
+    """True when (new id, new MediaName or None), a part's in the id table, clashes with a DLC
+    pack's rows of its table: pairs, {(id, lowercase MediaName or None)} (FH1.dlc_pairs). A row with
+    the part's id and another name, or with its name and another id, is a clash; the pack's own row
+    of the same part (the same id and name) is not. A part without a name (a drivetrain) clashes on
+    its id alone."""
+    new_id, new_name = new[0], (new[1] or "").lower() or None
+    for rid, rname in pairs:
+        if rid == new_id and not (new_name and rname == new_name):
+            return True
+        if new_name and rname == new_name and rid != new_id:
+            return True
+    return False
 
 
 def made_from(v, key):
@@ -1995,8 +2055,8 @@ class Converter:
             reason = None
             if entry["name"].lower() in dlc_names or entry["id"] in dlc_ids:
                 reason = "an installed DLC pack has it"  # UDLC's FH2 cars, for one
-            elif self.dlc_part_clash(cid):
-                reason = "an installed DLC pack uses the id or name its %s takes" % self.dlc_part_clash(cid)
+            elif (clash := self.dlc_part_clash(cid)):
+                reason = "an installed DLC pack uses the id or name its %s takes" % clash
             elif name in FH1_DLC_CARS or low in {n.lower() for n in FH1_DLC_CARS}:
                 reason = "an FH1 DLC car"
             elif low not in files:
@@ -2016,8 +2076,9 @@ class Converter:
         id table an installed DLC pack's DB patch uses for something else, or None (#918 review).
         The game merges the patches over its database, so the pack's row would replace the part's.
         Its own row of the same part (the same id and name) is no clash."""
-        dlc = self.fh1.dlc_keys()
-        parts = table_parts(self.table())
+        if getattr(self, "_table_parts", None) is None:
+            self._table_parts = table_parts(self.table())
+        parts = self._table_parts
         uses = {
             "engine": ["select EngineID from List_UpgradeEngine where Ordinal=?",
                        "select EngineID from Combo_Engines where Ordinal=?"],
@@ -2034,13 +2095,10 @@ class Converter:
                 except sqlite3.Error:
                     pass
             table, col = where[kind]
-            taken_ids = dlc.get(table, {}).get(col, set())
-            taken_names = {str(n).lower() for n in dlc.get(table, {}).get("MediaName", ())}
+            pairs = self.fh1.dlc_pairs(table, col)
             for sid in ids:
                 new = parts.get(kind, {}).get(sid)
-                if new is None:
-                    continue
-                if new[0] in taken_ids or (new[1] and new[1].lower() in taken_names):
+                if new is not None and part_clashes(new, pairs):
                     return kind
         return None
 

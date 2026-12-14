@@ -361,8 +361,10 @@ has engine 414, the PT Cruiser's car id.
 The game merges the installed DLC packs' DB patches over its database, so a pack's row with the
 key of a part's new id would replace the part's. A car whose engine, drivetrain or wheel takes an
 id or name of the table that an installed pack's patch uses for something else is left out and
-listed with the reason (`Converter.dlc_part_clash`, reading every patch with `FH1.dlc_keys`, those
-in the packs' zips and the loose ones). With FH1's official DLC and UDLC installed, none is.
+listed with the reason (`Converter.dlc_part_clash`, reading every patch with `FH1.dlc_pairs`,
+those in the packs' zips and the loose ones, table and column names matched without regard to
+case). A pack's own row of the same part, the same id and name, is no clash (`part_clashes`). With
+FH1's official DLC and UDLC installed, none is.
 
 The table also lists, under `renumbered`, every id an older import gave a car or part that the
 table gives another, for the launcher to move a save's cars to their new ids (not done yet: it is

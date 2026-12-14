@@ -527,6 +527,10 @@ class WhereItIsSaid(unittest.TestCase):
     def test_linux_and_plain_paths_are_unchanged(self):
         """No Windows, or a plain path on Windows: check_folder, the build and --prepare see nothing new."""
         p = self.t / NANDU
+        # The test is about path characters: the free space of this PC's temporary folder must not matter.
+        enough = mock.patch("forza_launcher.build_env.free_disk", return_value=500 * datafolder.GB)
+        enough.start()
+        self.addCleanup(enough.stop)
         with mock.patch.object(datafolder, "IS_WINDOWS", False), \
                 mock.patch.object(datafolder, "system_code_page") as read:
             self.assertEqual(datafolder.unbuildable_chars(p), "")

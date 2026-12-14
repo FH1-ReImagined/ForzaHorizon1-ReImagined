@@ -171,6 +171,7 @@ set(FORZA_SOURCES
     src/hooks/car_livery_fallback.cpp
     src/hooks/native_car_tuning.cpp
     src/hooks/native_car_tuning_menu.cpp
+    src/disc/pause_hooks.cpp
     src/hooks/gpu_wait.cpp
     src/hooks/render_idle.cpp
     src/hooks/gamma_transition.cpp
@@ -180,6 +181,7 @@ set(FORZA_SOURCES
     src/hooks/car_detail.cpp
     src/hooks/livery_bake.cpp
     src/hooks/shadow_filter.cpp
+    src/hooks/very_low_detail.cpp
     src/hooks/native_device.cpp
     src/hooks/native_lists.cpp
     src/hooks/pass_ledger.cpp
