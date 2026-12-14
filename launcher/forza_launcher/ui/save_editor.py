@@ -6,7 +6,7 @@ from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QHBoxLayout, QProgressBar,
                                QPushButton, QSpinBox, QVBoxLayout)
 
-from .. import save_editor, garage
+from .. import fm4_ids, save_editor, garage
 from .widgets import Disclosure, label
 
 
@@ -72,6 +72,20 @@ class ProfileEditor(QDialog):
         self.repair_paint_button.clicked.connect(self.repair_unicorn_paint)
         unicorns.content.addWidget(self.repair_paint_button)
         layout.addWidget(unicorns)
+        self.fm4 = Disclosure('FM4 car ids')
+        self.fm4.content.addWidget(label(
+            'Cars of an older Import FM4 cars that the new import gives new ids (#925): the 2013 SRT '
+            'Viper race cars move to their new ids, and the upgrades of those and of the 1966 Beetle '
+            'and the Porsche 959 follow their new engine or drivetrain ids. Other cars are left as they are.',
+            'muted'))
+        self.fm4.content.addWidget(label(
+            f'A full backup (“{fm4_ids.LABEL}”) is kept before editing the garage.', 'muted'))
+        self.fm4_button = QPushButton('Move FM4 cars to their new ids')
+        self.fm4_button.clicked.connect(self.move_fm4_ids)
+        self.fm4.content.addWidget(self.fm4_button)
+        # only with an import made with the id table: before it, the new ids are missing content
+        self.fm4.setVisible(fm4_ids.installed(self.cfg) is not None)
+        layout.addWidget(self.fm4)
         self.tutorial = Disclosure('1000 CLUB tutorial')
         self.tutorial.content.addWidget(label(
             'This save has not finished the 1000 CLUB tutorial. Signed in to Forza Live, the game '
@@ -109,6 +123,7 @@ class ProfileEditor(QDialog):
         self.apply_button.setEnabled(not busy and self.document is not None)
         self.unicorn_button.setEnabled(not busy and self.document is not None)
         self.repair_paint_button.setEnabled(not busy and self.document is not None)
+        self.fm4_button.setEnabled(not busy and self.document is not None)
         self.tutorial_button.setEnabled(not busy and self._tutorial_pending())
         self.reload_button.setEnabled(not busy)
         self.close_button.setText('Cancel' if busy else 'Close')
@@ -213,6 +228,23 @@ class ProfileEditor(QDialog):
         self.page._run('Repairing unicorn factory paint…',
                        lambda t: garage.repair_factory_paint(self.cfg, self.profile,
                                  t.cancelled, self.page._copy_progress(t)), complete, failed=self._failed)
+
+    def move_fm4_ids(self):
+        if self.document is None or self.page.busy():
+            return
+        if self._changes():
+            self.message.setText('Apply your profile changes or reload before moving cars.')
+            return
+        document = self.document
+        self._set_busy(True)
+        self.message.setText('Checking the garage and backing up before moving FM4 cars…')
+
+        def complete(result):
+            self._loaded(document, result.note() if result is not None else
+                         'Import FM4 cars again first: this import was made before the id table.')
+
+        self.page._run('Moving FM4 cars…', lambda t: fm4_ids.move(self.cfg, self.profile,
+                       t.cancelled, self.page._copy_progress(t)), complete, failed=self._failed)
 
     def finish_tutorial(self):
         if not self._tutorial_pending() or self.page.busy():

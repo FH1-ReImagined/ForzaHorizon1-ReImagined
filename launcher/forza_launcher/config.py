@@ -69,9 +69,11 @@ def _default():
         # still runs a new launcher.json's one-time steps on it, then sets this false (Config.mark_new_profile).
         "new_profile": False,
         # One-time fixes of values an older launcher saved: done once, so a later choice sticks.
+        # fm4_ids_not_now: "profile key|FM4 import's launcher version" where the player chose Not now
+        # for moving the save's FM4 cars to their new ids (fm4_ids.py, #925).
         "migrated": {"discord_application_id": False, "gpu_wait_blocking": False,
                      "nvidia_pipeline_cache": False, "scene_540": False,
-                     "paint_job_2x": False},
+                     "paint_job_2x": False, "fm4_ids_not_now": []},
     }
 
 

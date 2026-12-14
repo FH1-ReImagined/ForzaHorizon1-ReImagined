@@ -373,8 +373,7 @@ case). A pack's own row of the same part, the same id and name, is no clash (`pa
 FH1's official DLC and UDLC installed, none is.
 
 The table also lists, under `renumbered`, every id an older import gave a car or part that the
-table gives another, for the launcher to move a save's cars to their new ids (not done yet: it is
-to ask first and keep a backup). They are those of ReImagined's import before the table (the two
+table gives another, for the launcher to move a save's cars to their new ids. They are those of ReImagined's import before the table (the two
 2013 SRT Viper race cars, 1606 and 1637 when FH1's DLC was not installed, where FH1's DLC has the
 Shelby GT500 and the Escalade, now 56606 and 56637, and two parts of cars that kept their ids:
 drivetrains 946 and 947) and the 158 cars of Forza Imported DLC Maker that move. A moved car of
@@ -385,6 +384,27 @@ Wheels are not listed: a save keeps -1 for a car's stock wheel, not the wheel's 
 (`CCar::GetWheelMediaName` reads `StockWheelID` when the saved `WheelStyle` is -1), and the moved
 stock wheels cost nothing and have no maker, so the wheel shop (`Price != 0 AND
 PartManufacturerID != 0`) never offers them. `car_ids.pin` pins `renumbered` too.
+
+The launcher moves a save's cars of ReImagined's older import (`launcher/forza_launcher/fm4_ids.py`,
+#925). It does so only once the installed import is one made with the table (its marker has
+`"ids": 1`) and turned on, and only on the selected profile. In `Career_Garage`:
+
+- A row of a moved car (CarId 1606 or 1637) takes the new id. Its Thumbnail and every car-level and
+  car body part made from the old id (old × 1000 + n) follow. This happens only when the installed
+  import has the new car under its name, and no installed FH1 DLC pack has a car of the old id:
+  nothing in a row tells a Viper from the DLC's Shelby GT500 or Escalade. Such a row is left as it
+  is, and the launcher says why.
+- The engine and drivetrain parts of those cars, and of the Beetle (drivetrain 946) and the 959
+  (947), that are made from a moved part's old id take the new part's row of the same n. When the
+  import has no such row (the Beetle's transmissions FH1 added), they take the new part's stock
+  part. FH1's own cars (the S65 AMG keeps 946) and the cars that keep engine 36 are not touched.
+- `Career_PurchasedParts` of those cars is mapped the same way by `PartEnum`; a bought part with no
+  row of the new part stays as it is.
+
+Before Play the launcher asks first, only when something would change, and lists the cars. Move
+keeps a "Before moving FM4 cars to their new ids" backup; Not now is not asked again for that
+profile until FM4 cars are imported again. Saves > Edit profile > FM4 car ids does the same at any
+time. A second run changes nothing. The cars of Forza Imported DLC Maker are not moved here.
 
     tools/car_ids.py build --fh1 GAME --update TU4 --dlc FH1_DLC --fh2 FH2 --ff FH2FF \
                            --fm4 FM4_DISC1 [--fm4-content FM4_PACKS] [--fm4-dlc FM4_DLC] \

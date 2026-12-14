@@ -1,0 +1,232 @@
+"""Moving a save's FM4 cars to the id table's ids (#925): synthetic saves and a tiny import database,
+no game rows. The renumbered entries are the real tools/car_ids.json's."""
+from contextlib import closing
+import json
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from forza_launcher import datafolder, fm4_ids, fm4cars, garage, mods, saves
+from forza_launcher.config import Config
+from test_garage import KEYS, database, envelope
+
+ENGINE_TABLES = [t for _, t in fm4_ids.PARTS[12:30]]
+DRIVETRAIN_TABLES = [t for _, t in fm4_ids.PARTS[30:34]]
+
+# garage id: the row's values (other parts NULL)
+ROWS = {
+    1: dict(CarId=1606, Thumbnail='Thumbnails/Thumbnail_1606.xds', Engine=1606000, Drivetrain=1606000,
+            CarBody=1606000, Brakes=1606003, FrontBumper=1606010, Camshaft=1066003, Valves=1066001,
+            Intake=1066002, Exhaust=-1, Clutch=1014000, Transmission=1014000, WheelStyle=-1),
+    2: dict(CarId=1435, Engine=1435000, Drivetrain=1435000, Clutch=946000, Transmission=946002,
+            Driveline=946003, Differential=946000),
+    3: dict(CarId=269, Engine=269000, Drivetrain=269001, Clutch=947000),
+    4: dict(CarId=1540, Drivetrain=1540000, Transmission=946001),
+    5: dict(CarId=1363, Engine=1363000, Camshaft=36004),
+    6: dict(CarId=1637, Thumbnail='Thumbnail_1637.xds'),
+}
+# (GarageId, PartEnum, PartId, ManufacturerId, PricePaid)
+PURCHASED = [(1, 0, 1606001, -1, 100), (1, 12, 1066003, -1, 100), (1, 13, 1066001, -1, 100),
+             (1, 30, 1014000, -1, 0), (2, 31, 946002, -1, 10), (2, 32, 946003, -1, 10),
+             (4, 31, 946001, -1, 10), (5, 12, 36004, -1, 10), (1, 43, 7, 3, 10)]
+
+
+def save(rows=ROWS, purchased=PURCHASED):
+    with closing(garage._open(database(()))) as db:
+        for gid, row in rows.items():
+            names = ['Id'] + list(row)
+            db.execute('INSERT INTO Career_Garage (' + ','.join(f'"{n}"' for n in names) + ') VALUES ('
+                       + ','.join('?' for _ in names) + ')', [gid] + list(row.values()))
+        db.execute('CREATE TABLE Career_PurchasedParts (GarageId INT, PartEnum INT, PartId INT, '
+                   'ManufacturerId INT, PricePaid INT)')
+        db.executemany('INSERT INTO Career_PurchasedParts VALUES (?,?,?,?,?)', purchased)
+        db.commit()
+        return db.serialize()
+
+
+def import_database(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute('CREATE TABLE Data_Car (Id INT, MediaName TEXT)')
+        db.executemany('INSERT INTO Data_Car VALUES (?,?)', [
+            (56606, 'VIP_91_Viper_13'), (56637, 'VIP_93_Viper_13'), (1435, 'VW_Beetle_63'),
+            (269, 'POR_959_87'), (1540, 'MER_S65AMG_09'), (1363, 'VW_Fox_06')])
+        db.execute('CREATE TABLE List_UpgradeEngine (Id INT, Ordinal INT, EngineID INT, IsStock INT)')
+        db.executemany('INSERT INTO List_UpgradeEngine VALUES (?,?,?,1)', [
+            (56606000, 56606, 56066), (1435000, 1435, 77), (269000, 269, 88), (1363000, 1363, 36)])
+        db.execute('CREATE TABLE List_UpgradeDrivetrain (Id INT, Ordinal INT, DrivetrainID INT, IsStock INT)')
+        db.executemany('INSERT INTO List_UpgradeDrivetrain VALUES (?,?,?,?)', [
+            (56606000, 56606, 56014, 1), (1435000, 1435, 55946, 1), (269000, 269, 269, 1),
+            (269001, 269, 55947, 0), (1540000, 1540, 946, 1)])
+        for table in ENGINE_TABLES:
+            db.execute(f'CREATE TABLE {table} (Id INT, EngineID INT, IsStock INT)')
+        for table in DRIVETRAIN_TABLES:
+            db.execute(f'CREATE TABLE {table} (Id INT, DrivetrainID INT, IsStock INT)')
+        rows = {'List_UpgradeEngineCamshaft': [(56066000, 56066, 1), (56066003, 56066, 0), (36000, 36, 1), (36004, 36, 0)],
+                'List_UpgradeEngineValves': [(56066000, 56066, 1)],  # no 56066001: the stock part
+                'List_UpgradeDrivetrainClutch': [(56014000, 56014, 1), (55946000, 55946, 1), (55947000, 55947, 1),
+                                                 (946000, 946, 1)],
+                'List_UpgradeDrivetrainTransmission': [(56014000, 56014, 1), (55946000, 55946, 1),
+                                                       (946000, 946, 1), (946001, 946, 0), (946002, 946, 0)],
+                'List_UpgradeDrivetrainDriveline': [(55946000, 55946, 1), (55946003, 55946, 0), (946003, 946, 0)],
+                'List_UpgradeDrivetrainDifferential': [(55946000, 55946, 1), (946000, 946, 1)]}
+        for table, values in rows.items():
+            db.executemany(f'INSERT INTO {table} VALUES (?,?,?)', values)
+        db.commit()
+
+
+class Fm4IdsTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.cfg = Config(self.root / 'launcher.json')
+        self.cfg.advanced['data_root'] = str(self.root / 'data')
+        self.cfg.d['game_root'] = str(self.root / 'game')
+        (self.cfg.game_files() / 'media').mkdir(parents=True)
+        self.profile = saves.profile_for(self.cfg)
+        self.path = self.profile.folder / 'ForzaProfile/PlayerDatabase'
+        self.path.parent.mkdir(parents=True)
+        self.original = envelope(save())
+        self.path.write_bytes(self.original)
+        self.mod = mods.mods_dir(self.cfg) / fm4cars.MOD
+        import_database(self.mod / 'media/db/gamedb.slt')
+        self.marker({'ids': 1, 'launcher': '0.9.0', 'cars': []})
+        p = patch.object(garage, '_keys', return_value=(KEYS,))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def marker(self, info):
+        (self.mod / fm4cars.MARKER).write_text(json.dumps(info), encoding='utf-8')
+
+    def rows(self, raw=None):
+        doc = garage.decode(self.profile, raw or self.path.read_bytes(), (KEYS,))
+        with closing(garage._open(doc.database)) as db:
+            garage_rows = {r['Id']: dict(r) for r in db.execute('SELECT * FROM Career_Garage')}
+            bought = [tuple(r) for r in db.execute('SELECT * FROM Career_PurchasedParts ORDER BY rowid')]
+        return garage_rows, bought
+
+    def dlc_patch(self, car_id):
+        folder = (Path(self.cfg.data_home()) / datafolder.DLC_DIR / '00000002' / 'SOMEPACK'
+                  / 'Media/DLCZips/7_pri_99/Media/db/patch')
+        folder.mkdir(parents=True)
+        with closing(sqlite3.connect(folder / '700_merge.slt')) as db:
+            db.execute('CREATE TABLE Data_Car (ID INT, MediaName TEXT)')
+            db.execute('INSERT INTO Data_Car VALUES (?, ?)', (car_id, 'FOR_ShelbyGT500_13'))
+            db.commit()
+
+    def test_moves_cars_parts_and_bought_parts_once(self):
+        found = fm4_ids.check(self.cfg, self.profile)
+        self.assertEqual(self.path.read_bytes(), self.original)  # a check writes nothing
+        self.assertTrue(found.changed())
+        result = fm4_ids.move(self.cfg, self.profile)
+        self.assertEqual(result.moved, ((1, 'VIP_91_Viper_13', 1606, 56606), (6, 'VIP_93_Viper_13', 1637, 56637)))
+        self.assertEqual(result.repaired, ((1, 'VIP_91_Viper_13', 5), (2, 'VW_Beetle_63', 4), (3, 'POR_959_87', 1)))
+        self.assertEqual(result.purchased, 4)
+        self.assertEqual(result.skipped, ())
+        self.assertEqual((result.backup.path / 'save/ForzaProfile/PlayerDatabase').read_bytes(), self.original)
+        self.assertEqual(result.backup.label, fm4_ids.LABEL)
+        rows, bought = self.rows()
+        viper = rows[1]
+        # A: the car and its car-level and car body parts; B: its engine and drivetrain parts
+        self.assertEqual((viper['CarId'], viper['Thumbnail'], viper['Engine'], viper['Drivetrain'], viper['CarBody'],
+                          viper['Brakes'], viper['FrontBumper']),
+                         (56606, 'Thumbnails/Thumbnail_56606.xds', 56606000, 56606000, 56606000, 56606003, 56606010))
+        self.assertEqual((viper['Camshaft'], viper['Valves'], viper['Intake'], viper['Exhaust'],
+                          viper['Clutch'], viper['Transmission'], viper['WheelStyle']),
+                         (56066003, 56066000, -1, -1, 56014000, 56014000, -1))
+        self.assertEqual((rows[6]['CarId'], rows[6]['Thumbnail']), (56637, 'Thumbnail_56637.xds'))
+        # the Beetle's 946 parts: those FM4 has keep their n, FH1's own go to the stock part
+        beetle = rows[2]
+        self.assertEqual((beetle['CarId'], beetle['Drivetrain'], beetle['Clutch'], beetle['Transmission'],
+                          beetle['Driveline'], beetle['Differential']),
+                         (1435, 1435000, 55946000, 55946000, 55946003, 55946000))
+        self.assertEqual((rows[3]['CarId'], rows[3]['Drivetrain'], rows[3]['Clutch']), (269, 269001, 55947000))
+        # FH1's S65 keeps FH1's drivetrain 946, the Fox keeps engine 36
+        self.assertEqual({k: v for k, v in rows[4].items() if v is not None}, {'Id': 4, **ROWS[4]})
+        self.assertEqual({k: v for k, v in rows[5].items() if v is not None}, {'Id': 5, **ROWS[5]})
+        self.assertEqual(bought, [(1, 0, 56606001, -1, 100), (1, 12, 56066003, -1, 100), (1, 13, 1066001, -1, 100),
+                                  (1, 30, 56014000, -1, 0), (2, 31, 946002, -1, 10), (2, 32, 55946003, -1, 10),
+                                  (4, 31, 946001, -1, 10), (5, 12, 36004, -1, 10), (1, 43, 7, 3, 10)])
+        self.assertIn('Moved 2 FM4 car(s)', result.note())
+        # a second run finds nothing, writes nothing and keeps no second backup
+        moved = self.path.read_bytes()
+        again = fm4_ids.move(self.cfg, self.profile)
+        self.assertFalse(again.changed())
+        self.assertIsNone(again.backup)
+        self.assertEqual(self.path.read_bytes(), moved)
+        self.assertEqual(len(saves.snapshots(self.profile)[0]), 1)
+        self.assertIsNone(fm4_ids.pending(self.cfg, self.profile))
+        saves.restore(self.profile, result.backup)
+        self.assertEqual(self.path.read_bytes(), self.original)
+
+    def test_a_dlc_pack_with_the_old_id_leaves_that_car(self):
+        self.dlc_patch(1606)
+        result = fm4_ids.move(self.cfg, self.profile)
+        self.assertEqual([m[0] for m in result.moved], [6])
+        self.assertEqual([s[:2] for s in result.skipped], [(1, 1606)])
+        self.assertIn('FH1 DLC pack', result.skipped[0][2])
+        self.assertIn('Garage car 1 was left as it is', result.note())
+        rows, bought = self.rows()
+        self.assertEqual((rows[1]['CarId'], rows[1]['Engine'], rows[1]['Camshaft']), (1606, 1606000, 1066003))
+        self.assertEqual(rows[2]['Transmission'], 55946000)  # the other cars still move
+        self.assertEqual(bought[:2], PURCHASED[:2])
+
+    def test_an_import_without_the_new_car_leaves_it(self):
+        with closing(sqlite3.connect(self.mod / 'media/db/gamedb.slt')) as db:
+            db.execute('DELETE FROM Data_Car WHERE Id=56637')
+            db.commit()
+        result = fm4_ids.move(self.cfg, self.profile)
+        self.assertEqual([m[0] for m in result.moved], [1])
+        self.assertEqual(result.skipped, ((6, 1637, 'the installed FM4 import has no VIP_93_Viper_13 under id 56637'),))
+
+    def test_only_an_import_made_with_the_id_table(self):
+        self.marker({'launcher': '0.8.0', 'cars': []})  # an import made before #925
+        self.assertIsNone(fm4_ids.check(self.cfg, self.profile))
+        self.assertIsNone(fm4_ids.move(self.cfg, self.profile))
+        self.marker({'ids': 1, 'launcher': '0.9.0', 'cars': []})
+        self.cfg.d['mods'] = {'order': [fm4cars.MOD], 'disabled': [fm4cars.MOD]}
+        self.assertIsNone(fm4_ids.pending(self.cfg, self.profile))
+        self.assertEqual(self.path.read_bytes(), self.original)
+        self.assertFalse(saves.snapshots(self.profile)[0])
+
+    def test_not_now_is_kept_per_profile_and_import(self):
+        found = fm4_ids.pending(self.cfg, self.profile)
+        self.assertTrue(found.changed())
+        self.assertIn('VIP_91_Viper_13 (garage car 1): id 1606 → 56606', found.question())
+        self.assertIn('VW_Beetle_63 (garage car 2): its upgrades follow', found.question())
+        self.assertIn(fm4_ids.LABEL, found.question())
+        fm4_ids.decline(self.cfg, self.profile)
+        self.assertIsNone(fm4_ids.pending(self.cfg, self.profile))
+        self.assertEqual(Config(self.root / 'launcher.json').d['migrated']['fm4_ids_not_now'],
+                         [self.profile.key + '|0.9.0'])
+        self.marker({'ids': 1, 'launcher': '0.9.1', 'cars': []})  # imported again: asked again
+        self.assertIsNotNone(fm4_ids.pending(self.cfg, self.profile))
+        self.assertEqual(self.path.read_bytes(), self.original)
+
+    def test_a_garage_over_the_file_capacity_is_refused_unchanged(self):
+        original = envelope(save(), spare=0)
+        self.path.write_bytes(original)
+        deflate = garage._deflate
+        with patch.object(garage, '_deflate', side_effect=lambda data, size: deflate(data, size) + bytes(64)):
+            with self.assertRaisesRegex(saves.SaveError, 'capacity'):
+                fm4_ids.move(self.cfg, self.profile)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertFalse(saves.snapshots(self.profile)[0])
+
+    def test_part_types_follow_the_game_order(self):
+        header = Path(__file__).resolve().parents[1] / 'forza-recomp/src/platform/car_part_fallback.h'
+        text = header.read_text()
+        tables = text[text.index('kTables = {'):text.index('};', text.index('kTables = {'))]
+        self.assertEqual([line.strip().strip('",') for line in tables.splitlines()[1:] if line.strip()][:42],
+                         [t for _, t in fm4_ids.PARTS])
+        self.assertEqual({c for c, _ in fm4_ids.PARTS} - garage.GARAGE_COLUMNS, set())
+
+
+if __name__ == '__main__':
+    unittest.main()
