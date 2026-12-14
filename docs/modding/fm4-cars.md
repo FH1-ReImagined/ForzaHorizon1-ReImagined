@@ -373,10 +373,11 @@ case). A pack's own row of the same part, the same id and name, is no clash (`pa
 FH1's official DLC and UDLC installed, none is.
 
 The table also lists, under `renumbered`, every id an older import gave a car or part that the
-table gives another, for the launcher to move a save's cars to their new ids. They are those of ReImagined's import before the table (the two
-2013 SRT Viper race cars, 1606 and 1637 when FH1's DLC was not installed, where FH1's DLC has the
-Shelby GT500 and the Escalade, now 56606 and 56637, and two parts of cars that kept their ids:
-drivetrains 946 and 947) and the 158 cars of Forza Imported DLC Maker that move. A moved car of
+table gives another, for the launcher to move a save's cars to their new ids. They are those of
+ReImagined's import before the table (the two 2013 SRT Viper race cars, 1606 and 1637 when FH1's
+DLC was not installed, where FH1's DLC has the Shelby GT500 and the Escalade, now 56606 and 56637,
+and two parts of cars that kept their ids: drivetrains 946 and 947) and the 158 cars of Forza
+Imported DLC Maker that move. A moved car of
 ReImagined's import lists its own parts that move under `parts`, as a saved car's installed parts
 are rows made from their ids (id × 1000 + n): the Viper 91's engine 1066 and drivetrain 1014 go to
 56066 and 56014, the Viper 93's drivetrain 1045 to 56045. Engine 36 is not listed: its cars keep it.
@@ -390,10 +391,16 @@ The launcher moves a save's cars of ReImagined's older import (`launcher/forza_l
 `"ids": 1`) and turned on, and only on the selected profile. In `Career_Garage`:
 
 - A row of a moved car (CarId 1606 or 1637) takes the new id. Its Thumbnail and every car-level and
-  car body part made from the old id (old × 1000 + n) follow. This happens only when the installed
-  import has the new car under its name, and no installed FH1 DLC pack has a car of the old id:
-  nothing in a row tells a Viper from the DLC's Shelby GT500 or Escalade. Such a row is left as it
-  is, and the launcher says why.
+  car body part made from the old id (old × 1000 + n) follow: the new row of the same n when the
+  import has it, else the new car's stock part. FH1's DLC has the Shelby GT500 and the Escalade
+  under the same ids, so a row is only taken as the old import's Viper when one of its engine or
+  drivetrain parts is made from the Viper's own engine or drivetrain (1066, 1014, 1045). A garage
+  row always has its drivetrain's parts. A row without them is a DLC car and is left alone, also
+  when its pack is not installed now.
+- A Viper row is still left as it is, and the launcher says why, when the installed import has no
+  car of that name under the new id, or when an FH1 DLC pack has a car of the old id: installed, in
+  "DLC moved out", or a pack whose zip or patch cannot be read. Only `Data_Car` ids are read from
+  the patches. Packs on another data root are not looked at.
 - The engine and drivetrain parts of those cars, and of the Beetle (drivetrain 946) and the 959
   (947), that are made from a moved part's old id take the new part's row of the same n. When the
   import has no such row (the Beetle's transmissions FH1 added), they take the new part's stock
@@ -403,8 +410,14 @@ The launcher moves a save's cars of ReImagined's older import (`launcher/forza_l
 
 Before Play the launcher asks first, only when something would change, and lists the cars. Move
 keeps a "Before moving FM4 cars to their new ids" backup; Not now is not asked again for that
-profile until FM4 cars are imported again. Saves > Edit profile > FM4 car ids does the same at any
-time. A second run changes nothing. The cars of Forza Imported DLC Maker are not moved here.
+profile until FM4 cars are imported again (the import is told by its marker's time and hash, so
+every import counts, with any launcher version). The check is best effort: when it fails, the
+error is logged and the game starts. A Move that fails or is cancelled leaves the save as it was
+and does not start the game; the next Play asks again. When a check finds nothing left to move,
+and no row left aside, that is remembered for the profile and import, and later starts do not
+decode the garage again. After restoring an older save, use Saves > Edit profile > FM4 car ids,
+which does the same at any time. A second run changes nothing. The cars of Forza Imported DLC
+Maker are not moved here.
 
     tools/car_ids.py build --fh1 GAME --update TU4 --dlc FH1_DLC --fh2 FH2 --ff FH2FF \
                            --fm4 FM4_DISC1 [--fm4-content FM4_PACKS] [--fm4-dlc FM4_DLC] \

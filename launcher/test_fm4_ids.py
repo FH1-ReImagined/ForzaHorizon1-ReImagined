@@ -2,6 +2,7 @@
 no game rows. The renumbered entries are the real tools/car_ids.json's."""
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -28,7 +29,7 @@ ROWS = {
     3: dict(CarId=269, Engine=269000, Drivetrain=269001, Clutch=947000),
     4: dict(CarId=1540, Drivetrain=1540000, Transmission=946001),
     5: dict(CarId=1363, Engine=1363000, Camshaft=36004),
-    6: dict(CarId=1637, Thumbnail='Thumbnail_1637.xds'),
+    6: dict(CarId=1637, Thumbnail='Thumbnail_1637.xds', Clutch=1045000),
 }
 # (GarageId, PartEnum, PartId, ManufacturerId, PricePaid)
 PURCHASED = [(1, 0, 1606001, -1, 100), (1, 12, 1066003, -1, 100), (1, 13, 1066001, -1, 100),
@@ -57,8 +58,16 @@ def import_database(path):
             (56606, 'VIP_91_Viper_13'), (56637, 'VIP_93_Viper_13'), (1435, 'VW_Beetle_63'),
             (269, 'POR_959_87'), (1540, 'MER_S65AMG_09'), (1363, 'VW_Fox_06')])
         db.execute('CREATE TABLE List_UpgradeEngine (Id INT, Ordinal INT, EngineID INT, IsStock INT)')
-        db.executemany('INSERT INTO List_UpgradeEngine VALUES (?,?,?,1)', [
-            (56606000, 56606, 56066), (1435000, 1435, 77), (269000, 269, 88), (1363000, 1363, 36)])
+        db.executemany('INSERT INTO List_UpgradeEngine VALUES (?,?,?,?)', [
+            (56606000, 56606, 56066, 1), (56606001, 56606, 56066, 0), (1435000, 1435, 77, 1),
+            (269000, 269, 88, 1), (1363000, 1363, 36, 1)])
+        db.execute('CREATE TABLE List_UpgradeCarBody (Id INT, Ordinal INT, CarBodyID INT, IsStock INT)')
+        db.execute('INSERT INTO List_UpgradeCarBody VALUES (56606000, 56606, 56606, 1)')
+        db.execute('CREATE TABLE List_UpgradeBrakes (Id INT, Ordinal INT, IsStock INT)')
+        db.executemany('INSERT INTO List_UpgradeBrakes VALUES (?,?,?)', [(56606000, 56606, 1), (56606003, 56606, 0)])
+        db.execute('CREATE TABLE List_UpgradeCarBodyFrontBumper (Id INT, CarBodyID INT, IsStock INT)')
+        db.executemany('INSERT INTO List_UpgradeCarBodyFrontBumper VALUES (?,?,?)',
+                       [(56606000, 56606, 1), (56606010, 56606, 0)])
         db.execute('CREATE TABLE List_UpgradeDrivetrain (Id INT, Ordinal INT, DrivetrainID INT, IsStock INT)')
         db.executemany('INSERT INTO List_UpgradeDrivetrain VALUES (?,?,?,?)', [
             (56606000, 56606, 56014, 1), (1435000, 1435, 55946, 1), (269000, 269, 269, 1),
@@ -111,8 +120,8 @@ class Fm4IdsTests(unittest.TestCase):
             bought = [tuple(r) for r in db.execute('SELECT * FROM Career_PurchasedParts ORDER BY rowid')]
         return garage_rows, bought
 
-    def dlc_patch(self, car_id):
-        folder = (Path(self.cfg.data_home()) / datafolder.DLC_DIR / '00000002' / 'SOMEPACK'
+    def dlc_patch(self, car_id, where='00000002'):
+        folder = (Path(self.cfg.data_home()) / datafolder.DLC_DIR / where / 'SOMEPACK'
                   / 'Media/DLCZips/7_pri_99/Media/db/patch')
         folder.mkdir(parents=True)
         with closing(sqlite3.connect(folder / '700_merge.slt')) as db:
@@ -185,6 +194,44 @@ class Fm4IdsTests(unittest.TestCase):
         self.assertEqual([m[0] for m in result.moved], [1])
         self.assertEqual(result.skipped, ((6, 1637, 'the installed FM4 import has no VIP_93_Viper_13 under id 56637'),))
 
+    def test_a_dlc_car_of_the_old_id_without_its_pack_is_left(self):
+        # the Shelby GT500 of FH1's DLC under 1606, its pack not installed now: its parts are not
+        # made from the Viper's engine or drivetrain, so the row is not the old import's (#925 review)
+        shelby = dict(CarId=1606, Engine=1606000, Drivetrain=1606000, Brakes=1606001, Camshaft=1606000,
+                      Clutch=1606000, Transmission=1606002)
+        self.path.write_bytes(envelope(save({1: shelby}, [(1, 0, 1606001, -1, 10)])))
+        original = self.path.read_bytes()
+        result = fm4_ids.move(self.cfg, self.profile)
+        self.assertEqual((result.moved, result.skipped, result.changed()), ((), (), False))
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertFalse(saves.snapshots(self.profile)[0])
+
+    def test_a_pack_moved_out_or_not_readable_leaves_the_viper(self):
+        self.dlc_patch(1606, datafolder.DLC_MOVED_OUT + ' (2)/00000002')
+        result = fm4_ids.check(self.cfg, self.profile)
+        self.assertEqual([s[:2] for s in result.skipped], [(1, 1606)])
+        self.assertIn(datafolder.DLC_MOVED_OUT, result.skipped[0][2])
+        self.assertEqual([m[0] for m in result.moved], [6])
+        # a broken zip of an installed pack: named, nothing raised, no Viper moved
+        broken = Path(self.cfg.data_home()) / datafolder.DLC_DIR / '00000002/OTHER/Media/DLCZips/8_pri_98.zip'
+        broken.parent.mkdir(parents=True)
+        broken.write_bytes(b'not a zip')
+        result = fm4_ids.check(self.cfg, self.profile)
+        self.assertEqual([s[:2] for s in result.skipped], [(1, 1606), (6, 1637)])
+        self.assertIn('could not be read (8_pri_98.zip)', result.skipped[1][2])
+        self.assertEqual(result.moved, ())
+        self.assertTrue(result.changed())  # the Beetle and the 959 still move
+
+    def test_a_car_level_part_the_import_lacks_takes_the_stock_part(self):
+        viper = dict(ROWS[1], Engine=1606002, Brakes=1606005, FrontBumper=1606011)
+        self.path.write_bytes(envelope(save({1: viper}, [(1, 4, 1606005, -1, 10)])))
+        fm4_ids.move(self.cfg, self.profile)
+        rows, bought = self.rows()
+        self.assertEqual((rows[1]['Engine'], rows[1]['Brakes'], rows[1]['FrontBumper']), (56606000, 56606000, 56606000))
+        # the engine parts still follow the stock engine's parent
+        self.assertEqual((rows[1]['Camshaft'], rows[1]['Valves']), (56066003, 56066000))
+        self.assertEqual(bought, [(1, 4, 1606005, -1, 10)])  # a bought part never becomes the stock one
+
     def test_only_an_import_made_with_the_id_table(self):
         self.marker({'launcher': '0.8.0', 'cars': []})  # an import made before #925
         self.assertIsNone(fm4_ids.check(self.cfg, self.profile))
@@ -204,10 +251,29 @@ class Fm4IdsTests(unittest.TestCase):
         fm4_ids.decline(self.cfg, self.profile)
         self.assertIsNone(fm4_ids.pending(self.cfg, self.profile))
         self.assertEqual(Config(self.root / 'launcher.json').d['migrated']['fm4_ids_not_now'],
-                         [self.profile.key + '|0.9.0'])
-        self.marker({'ids': 1, 'launcher': '0.9.1', 'cars': []})  # imported again: asked again
+                         [fm4_ids._key(self.cfg, self.profile)])
+        # imported again with the same launcher version: asked again (#925 review)
+        marker = self.mod / fm4cars.MARKER
+        stat = marker.stat()
+        self.marker({'ids': 1, 'launcher': '0.9.0', 'cars': ['VIP_91_Viper_13']})
+        os.utime(marker, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
         self.assertIsNotNone(fm4_ids.pending(self.cfg, self.profile))
         self.assertEqual(self.path.read_bytes(), self.original)
+
+    def test_nothing_left_to_move_is_remembered(self):
+        fm4_ids.move(self.cfg, self.profile)
+        with patch.object(fm4_ids, 'check', wraps=fm4_ids.check) as check:
+            self.assertIsNone(fm4_ids.pending(self.cfg, self.profile))
+            self.assertTrue(fm4_ids.done(self.cfg, self.profile))
+            self.assertIsNone(fm4_ids.pending(self.cfg, self.profile))
+        self.assertEqual(check.call_count, 1)  # the second start does not decode the garage
+        # a car left aside is not remembered as done
+        self.cfg.d['migrated']['fm4_ids_done'] = []
+        self.path.write_bytes(self.original)
+        self.dlc_patch(1606)
+        fm4_ids.move(self.cfg, self.profile)
+        self.assertIsNone(fm4_ids.pending(self.cfg, self.profile))
+        self.assertFalse(fm4_ids.done(self.cfg, self.profile))
 
     def test_a_garage_over_the_file_capacity_is_refused_unchanged(self):
         original = envelope(save(), spare=0)

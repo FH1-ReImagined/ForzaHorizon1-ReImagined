@@ -367,12 +367,13 @@ class SavesPage(QWidget):
             except (saves.SaveError, OSError, ValueError, struct.error) as exc:
                 paths.log_error('check the save profile before the start', exc)
                 trim = None
-            # FM4 cars of an older import under ids the id table changed (#925): asked about below
+            # FM4 cars of an older import under ids the id table changed (#925): asked about below.
+            # A best-effort check: any error is logged and the game starts (#925 review).
             try:
                 ids = fm4_ids.pending(self.cfg, profile, task.cancelled)
             except saves.Cancelled:
                 raise
-            except (saves.SaveError, OSError, ValueError, KeyError, TypeError) as exc:
+            except Exception as exc:
                 paths.log_error('check the garage for FM4 car ids before the start', exc)
                 ids = None
             return trim, ids
@@ -393,7 +394,9 @@ class SavesPage(QWidget):
 
     def _ask_fm4_ids(self, profile, found, launch):
         """Before Play: move the save's FM4 cars to their new ids (#925), or Not now (not asked
-        again for this profile until FM4 cars are imported again)."""
+        again for this profile until FM4 cars are imported again). A Move that fails or is
+        cancelled leaves the save as it was and does not start the game: the player sees why, and
+        the next Play asks again (Not now starts without moving)."""
         ask = QMessageBox(self)
         ask.setWindowTitle('Move FM4 cars to their new ids')
         ask.setText(found.question())
@@ -401,7 +404,10 @@ class SavesPage(QWidget):
         ask.addButton('Not now', QMessageBox.RejectRole)
         ask.exec()
         if ask.clickedButton() is not move:
-            fm4_ids.decline(self.cfg, profile)
+            try:
+                fm4_ids.decline(self.cfg, profile)
+            except OSError as exc:  # only means the player is asked again next time
+                paths.log_error('remember Not now for moving FM4 car ids', exc)
             launch()
             return
 
@@ -412,5 +418,11 @@ class SavesPage(QWidget):
                 self.window.play.show_message(note, False, keep=True)
             launch()
 
+        def failed(message):
+            note = (f'{message} The save was not changed and the game was not started. Press Play '
+                    'again to try once more, or choose Not now to start without moving.')
+            self.message.setText(note)
+            self.window.play.show_message(note, True, keep=True)
+
         self._run('Moving FM4 cars…', lambda t: fm4_ids.move(self.cfg, profile, t.cancelled,
-                  self._copy_progress(t)), moved, abort_on_cancel=True)
+                  self._copy_progress(t)), moved, abort_on_cancel=True, failed=failed)

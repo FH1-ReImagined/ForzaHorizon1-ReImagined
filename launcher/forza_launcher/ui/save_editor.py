@@ -83,9 +83,10 @@ class ProfileEditor(QDialog):
         self.fm4_button = QPushButton('Move FM4 cars to their new ids')
         self.fm4_button.clicked.connect(self.move_fm4_ids)
         self.fm4.content.addWidget(self.fm4_button)
-        # only with an import made with the id table: before it, the new ids are missing content
-        self.fm4.setVisible(fm4_ids.installed(self.cfg) is not None)
         layout.addWidget(self.fm4)
+        # only with an import made with the id table: before it, the new ids are missing content.
+        # Set once it is in the layout: a widget shown before it has a parent is hidden by addWidget.
+        self.fm4.setVisible(fm4_ids.installed(self.cfg) is not None)
         self.tutorial = Disclosure('1000 CLUB tutorial')
         self.tutorial.content.addWidget(label(
             'This save has not finished the 1000 CLUB tutorial. Signed in to Forza Live, the game '

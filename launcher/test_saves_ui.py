@@ -180,6 +180,42 @@ class SaveUITests(unittest.TestCase):
         box.assert_not_called()
         self.assertEqual(launched[-1], True)
 
+    def test_a_failing_fm4_car_id_check_still_starts_but_a_failed_move_does_not(self):
+        import zipfile
+        from forza_launcher import fm4_ids
+        plan = SimpleNamespace(save_profile=self.profile)
+        launched = []
+        # the check is best effort: any error is logged and the game starts (#925 review)
+        for error in (saves.SaveError('busy'), zipfile.BadZipFile('bad'), RuntimeError('odd')):
+            with patch.object(fm4_ids, 'pending', side_effect=error), \
+                    patch('forza_launcher.paths.log_error') as logged, patch.object(QMessageBox, 'exec') as box:
+                self.page.before_launch(plan, lambda: launched.append(True))
+                self.wait_done()
+            logged.assert_called_once()
+            box.assert_not_called()
+        self.assertEqual(launched, [True]*3)
+        # Move chosen but it fails: the save is as it was, the game is not started, the player is told
+        found = fm4_ids.Result(moved=((1, 'VIP_91_Viper_13', 1606, 56606),))
+        def move_it(box):
+            next(b for b in box.buttons() if b.text() == 'Move').click()
+        with patch.object(fm4_ids, 'pending', return_value=found), \
+                patch.object(fm4_ids, 'move', side_effect=saves.SaveError('Unsupported garage schema.')), \
+                patch.object(QMessageBox, 'exec', move_it):
+            self.page.before_launch(plan, lambda: launched.append('moved'))
+            self.wait_done()
+        self.assertEqual(launched, [True]*3)
+        self.assertIn('Unsupported garage schema.', self.win.play.warn.text())
+        self.assertIn('the game was not started', self.win.play.warn.text())
+        # Not now that cannot be saved still starts
+        def not_now(box):
+            next(b for b in box.buttons() if b.text() == 'Not now').click()
+        with patch.object(fm4_ids, 'pending', return_value=found), \
+                patch.object(fm4_ids, 'decline', side_effect=OSError('read only')), \
+                patch('forza_launcher.paths.log_error'), patch.object(QMessageBox, 'exec', not_now):
+            self.page.before_launch(plan, lambda: launched.append('not now'))
+            self.wait_done()
+        self.assertEqual(launched[-1], 'not now')
+
     def test_cancel_and_close_wait_for_worker_and_never_launch(self):
         gate, started = threading.Event(), threading.Event()
         launched = []
@@ -304,6 +340,12 @@ class SaveUITests(unittest.TestCase):
                 self.wait_done()
                 self.assertEqual(move.call_args.args[1], self.profile)
                 self.assertIn('Moved 1 FM4 car(s)', dialog.message.text())
+            # an import made with the id table installed: the section is there
+            from forza_launcher.ui.save_editor import ProfileEditor
+            with patch.object(fm4_ids, 'installed', return_value=({'ids': 1}, Path('gamedb.slt'))):
+                shown = ProfileEditor(self.page)
+            self.addCleanup(shown.deleteLater)
+            self.assertFalse(shown.fm4.isHidden())
 
     def test_editor_finishes_an_unfinished_1000_club_tutorial_after_a_backup(self):
         from forza_launcher import save_editor
