@@ -10,11 +10,19 @@ one made with the table (its marker has "ids"):
 - A. A moved car (CarId == old) takes the new id, its Thumbnail too, and every car-level and car
   body part id made from the old id (old x 1000 + n) is made from the new one, when the import has
   that row, else the new car's stock part. FH1's DLC has the Shelby GT500 and the Escalade under
-  1606 and 1637, so a row is only taken for the old import's Viper when one of its engine or
-  drivetrain parts is made from the Viper's own engine or drivetrain (1066, 1014, 1045: the
-  entry's "parts"). It is still left when the installed import has no car of that name under the
-  new id, or when an FH1 DLC pack has a car of the old id: installed, in "DLC moved out", or not
-  readable (#925 review).
+  1606 and 1637, and they use the same engine and drivetrain ids as the old import's Vipers (the
+  Shelby engine 1066 and drivetrain 1014, the Escalade drivetrain 1045), so parts alone cannot
+  tell them apart. A row is taken for the old import's Viper only when all of these hold:
+  one of its engine or drivetrain parts is made from the Viper's own engine or drivetrain (the
+  entry's "parts"); no FH1 DLC pack has a car of the old id (installed, in "DLC moved out", or
+  not readable: then it is left and named); the installed import has the car under the new id;
+  and its saved weight is one the import's Viper can have and the DLC car cannot. The game
+  rewrites a garage car's CurbWeight (mass / 100) whenever a part is installed, so the weight is
+  compared with the whole range each car can reach with any upgrade and rim (mass_range: the
+  Viper's from the installed import, the DLC cars' from DLC_CARS, read from the real packs),
+  MARGIN kg wider on both sides. A weight only the DLC car can have leaves the row as it is; one
+  both or neither can have, or none, leaves it and says why (#925 review). The save editor runs
+  the same check, so such a row is never moved from there either.
 - B. An engine or drivetrain part (PartEnum 12-33) of such a car, or of a car whose part moved
   (the Beetle's drivetrain 946, the 959's 947), made from the old part id (s x 1000 + n) is made
   from the new one when the import has that row, else it is the new part's stock row (-1 if none).
@@ -203,6 +211,127 @@ def _exists(source, table, part):
     return source.execute(f'SELECT 1 FROM "{table}" WHERE Id=?', (part,)).fetchone() is not None
 
 
+def _diffs(source, table, column, value):
+    """The MassDiff values of table's rows whose column is value, and 0 (no such part, or the stock
+    one): an empty table, or none with a MassDiff, gives (0,)."""
+    return [d for d, in _select(source, table, column, value, 'MassDiff') if _number(d)] + [0.0]
+
+
+def _number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _select(source, table, column, value, *wanted):
+    """The wanted columns of table's rows whose column is value; a column the table lacks reads as
+    None, a table that lacks column (or does not exist) has no rows."""
+    have = {c[1].lower() for c in source.execute(f'PRAGMA table_info("{table}")')}
+    if column.lower() not in have:
+        return []
+    names = ','.join(f'"{w}"' if w.lower() in have else 'NULL' for w in wanted)
+    return source.execute(f'SELECT {names} FROM "{table}" WHERE "{column}"=?', (value,)).fetchall()
+
+
+def mass_range(source, cid):
+    """(lightest, heaviest) mass in kg that car cid of database source can have, upgrades and rims
+    included, or None when it has no weight row. The game's own sum (InitCarDynInitFromDB
+    0x82CB4500, ReadWeightInitRecord 0x82CA9A10): the installed List_UpgradeCarBodyWeight row's
+    Mass, plus the MassDiff of every installed part of the 43 part types, plus the difference of
+    the stock rim's and the installed rim's List_Wheels Mass. Each part type is taken at its
+    lightest and heaviest row on its own (0 for none), so the range is wider than any real car."""
+    lo = hi = 0.0
+
+    def group(kind, column, parent, types):
+        # one row of the car-level table, with the sub-parts that hang on its parent id
+        best = None
+        for d, p in _select(source, f'List_Upgrade{kind}', column, cid, 'MassDiff', parent) or [(0.0, None)]:
+            d = d if _number(d) else 0.0
+            a = b = d
+            for t in types:
+                values = _diffs(source, PARTS[t][1], parent, p)
+                a, b = a + min(values), b + max(values)
+            best = (a, b) if best is None else (min(best[0], a), max(best[1], b))
+        return best
+
+    for t in range(4, 12):  # brakes to rims: one row of the car each
+        values = _diffs(source, PARTS[t][1], 'Ordinal', cid)
+        lo, hi = lo + min(values), hi + max(values)
+    for kind, parent, types in (('Engine', 'EngineID', range(12, 30)), ('Drivetrain', 'DrivetrainID', range(30, 34)),
+                                ('Motor', 'MotorID', ())):
+        a, b = group(kind, 'Ordinal', parent, types)
+        lo, hi = lo + a, hi + b
+    # the car body: its own MassDiff, its parts', and the weight row's Mass (weight reduction)
+    body = None
+    for d, b in _select(source, 'List_UpgradeCarBody', 'Ordinal', cid, 'MassDiff', 'CarBodyID'):
+        masses = [m for m, in _select(source, 'List_UpgradeCarBodyWeight', 'CarBodyID', b, 'Mass') if _number(m)]
+        if not masses:
+            continue
+        d = d if _number(d) else 0.0
+        a, z = d + min(masses), d + max(masses)
+        for t in range(34, 42):
+            if PARTS[t][0] == 'WeightReduction':
+                continue
+            values = _diffs(source, PARTS[t][1], 'CarBodyID', b)
+            a, z = a + min(values), z + max(values)
+        body = (a, z) if body is None else (min(body[0], a), max(body[1], z))
+    if body is None:
+        return None
+    lo, hi = lo + body[0], hi + body[1]
+    # rims: the installed wheel's Mass less the stock wheel's (any wheel of List_Wheels; both ways
+    # when the stock wheel is not known)
+    wheels = None
+    if 'mass' in {c[1].lower() for c in source.execute('PRAGMA table_info(List_Wheels)')}:
+        wheels = source.execute('SELECT min(Mass), max(Mass) FROM List_Wheels').fetchone()
+    stock = [w for s, in _select(source, 'Data_Car', 'Id', cid, 'StockWheelId')
+             for w, in _select(source, 'List_Wheels', 'Id', s, 'Mass') if _number(w)]
+    if wheels and _number(wheels[0]) and _number(wheels[1]):
+        if stock:
+            lo, hi = lo + min(0.0, wheels[0] - max(stock)), hi + max(0.0, wheels[1] - min(stock))
+        else:
+            lo, hi = lo - (wheels[1] - wheels[0]), hi + (wheels[1] - wheels[0])
+    return lo, hi
+
+
+# FH1's official DLC cars under the ids the old FM4 import gave its Vipers: fixed content, read from
+# the real DLC packs (Data_Car, and mass_range over FH1's title update 4 database with every official
+# pack's patch merged in, rounded outwards). Used when the pack is not installed: its rows are then
+# nowhere to be read; with the pack installed or moved out the car is left anyway (#925 review).
+# id: (MediaName, stock CurbWeight, lightest and heaviest mass in kg)
+DLC_CARS = {
+    1606: ('FOR_ShelbyGT500LCE_13', 17.68, 1334.0, 1907.1),   # weight reduction 3 at 1417.6 kg
+    1637: ('CAD_Escalade_12', 27.1339, 1953.5, 3020.5),
+}
+# kg either side of both ranges: what the sum above might leave out. The saved CurbWeight is the
+# mass / 100 as a float (CCarInGarage::CalculateStats 0x825B65A8), far finer than this.
+MARGIN = 10.0
+
+
+def _by_weight(source, row, entry, old):
+    """Whether the row's saved weight says it is the old import's car of entry: True; False when it
+    can only be FH1's DLC car of id old; else why it cannot tell. The game recomputes a garage car's
+    CurbWeight, ClassID and PerformanceIndex whenever a part is installed (CCarInGarage::
+    SetInstalledPart 0x825C0A58 -> CalculateStats 0x825B65A8, an UPDATE of the row), so it is
+    compared with every mass the car can reach, not with its stock value."""
+    dlc = DLC_CARS.get(old)
+    if dlc is None:
+        return f'no FH1 DLC car under id {old} is known to tell it from'
+    w = row.get('CurbWeight')
+    if isinstance(w, bool) or not isinstance(w, (int, float)) or w <= 0:
+        return 'it has no saved weight to tell the FM4 car from FH1 DLC\'s ' + dlc[0]
+    kg = w * 100
+    viper = mass_range(source, entry['new'])
+    if viper is None:
+        return f'the installed FM4 import has no weight rows for {entry["name"]}'
+    car = viper[0] - MARGIN <= kg <= viper[1] + MARGIN
+    other = dlc[2] - MARGIN <= kg <= dlc[3] + MARGIN
+    if car != other:
+        return car
+    if car:
+        return (f'its weight ({kg:.0f} kg) fits both the {entry["name"]} and FH1 DLC\'s {dlc[0]} '
+                'of that id')
+    return (f'its weight ({kg:.0f} kg) fits neither the {entry["name"]} ({viper[0]:.0f}-{viper[1]:.0f} kg) '
+            f'nor FH1 DLC\'s {dlc[0]} ({dlc[2]:.0f}-{dlc[3]:.0f} kg)')
+
+
 def _old_import(row, entry):
     """The row is the old import's car of entry: an engine or drivetrain part of it is made from
     that car's own engine or drivetrain (a Shelby GT500 or Escalade of FH1's DLC under the same id
@@ -258,7 +387,7 @@ def _work(cfg, db, source, renumbered):
             names[cid] = str(row[0]) if row else f'car {cid}'
         return names[cid]
 
-    columns = ['Id', 'CarId', 'Thumbnail'] + [c for c, _ in PARTS]
+    columns = ['Id', 'CarId', 'Thumbnail', 'CurbWeight'] + [c for c, _ in PARTS]
     moved, repaired, skipped, touched = [], [], [], {}
     for row in [dict(r) for r in db.execute(
             'SELECT ' + ','.join(f'"{c}"' for c in columns) + ' FROM Career_Garage ORDER BY Id')]:
@@ -283,6 +412,12 @@ def _work(cfg, db, source, renumbered):
                 continue
             if name(r['new']).lower() != r['name'].lower():
                 skipped.append((gid, cid, f'the installed FM4 import has no {r["name"]} under id {r["new"]}'))
+                continue
+            verdict = _by_weight(source, row, r, cid)
+            if verdict is False:
+                continue  # its weight is FH1 DLC's car of that id only: left as it is
+            if verdict is not True:
+                skipped.append((gid, cid, verdict))
                 continue
             old, cid = cid, r['new']
             update['CarId'] = cid

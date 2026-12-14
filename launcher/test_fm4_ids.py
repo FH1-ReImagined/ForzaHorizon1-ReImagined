@@ -21,7 +21,7 @@ DRIVETRAIN_TABLES = [t for _, t in fm4_ids.PARTS[30:34]]
 
 # garage id: the row's values (other parts NULL)
 ROWS = {
-    1: dict(CarId=1606, Thumbnail='Thumbnails/Thumbnail_1606.xds', Engine=1606000, Drivetrain=1606000,
+    1: dict(CarId=1606, CurbWeight=12.45, Thumbnail='Thumbnails/Thumbnail_1606.xds', Engine=1606000, Drivetrain=1606000,
             CarBody=1606000, Brakes=1606003, FrontBumper=1606010, Camshaft=1066003, Valves=1066001,
             Intake=1066002, Exhaust=-1, Clutch=1014000, Transmission=1014000, WheelStyle=-1),
     2: dict(CarId=1435, Engine=1435000, Drivetrain=1435000, Clutch=946000, Transmission=946002,
@@ -29,7 +29,7 @@ ROWS = {
     3: dict(CarId=269, Engine=269000, Drivetrain=269001, Clutch=947000),
     4: dict(CarId=1540, Drivetrain=1540000, Transmission=946001),
     5: dict(CarId=1363, Engine=1363000, Camshaft=36004),
-    6: dict(CarId=1637, Thumbnail='Thumbnail_1637.xds', Clutch=1045000),
+    6: dict(CarId=1637, CurbWeight=12.45, Thumbnail='Thumbnail_1637.xds', Clutch=1045000),
 }
 # (GarageId, PartEnum, PartId, ManufacturerId, PricePaid)
 PURCHASED = [(1, 0, 1606001, -1, 100), (1, 12, 1066003, -1, 100), (1, 13, 1066001, -1, 100),
@@ -62,7 +62,12 @@ def import_database(path):
             (56606000, 56606, 56066, 1), (56606001, 56606, 56066, 0), (1435000, 1435, 77, 1),
             (269000, 269, 88, 1), (1363000, 1363, 36, 1)])
         db.execute('CREATE TABLE List_UpgradeCarBody (Id INT, Ordinal INT, CarBodyID INT, IsStock INT)')
-        db.execute('INSERT INTO List_UpgradeCarBody VALUES (56606000, 56606, 56606, 1)')
+        db.executemany('INSERT INTO List_UpgradeCarBody VALUES (?,?,?,?)',
+                       [(56606000, 56606, 56606, 1), (56637000, 56637, 56637, 1)])
+        # the Vipers' weight rows (Mass in kg): 56606001 a weight reduction
+        db.execute('CREATE TABLE List_UpgradeCarBodyWeight (Id INT, CarBodyID INT, Mass REAL, IsStock INT)')
+        db.executemany('INSERT INTO List_UpgradeCarBodyWeight VALUES (?,?,?,?)', [
+            (56606000, 56606, 1245.0, 1), (56606001, 56606, 1150.0, 0), (56637000, 56637, 1245.0, 1)])
         db.execute('CREATE TABLE List_UpgradeBrakes (Id INT, Ordinal INT, IsStock INT)')
         db.executemany('INSERT INTO List_UpgradeBrakes VALUES (?,?,?)', [(56606000, 56606, 1), (56606003, 56606, 0)])
         db.execute('CREATE TABLE List_UpgradeCarBodyFrontBumper (Id INT, CarBodyID INT, IsStock INT)')
@@ -205,6 +210,86 @@ class Fm4IdsTests(unittest.TestCase):
         self.assertEqual((result.moved, result.skipped, result.changed()), ((), (), False))
         self.assertEqual(self.path.read_bytes(), original)
         self.assertFalse(saves.snapshots(self.profile)[0])
+
+    def assert_left(self, rows, purchased=(), skipped=()):
+        self.path.write_bytes(envelope(save(rows, list(purchased))))
+        original = self.path.read_bytes()
+        result = fm4_ids.move(self.cfg, self.profile)
+        self.assertEqual((result.moved, result.changed()), ((), False))
+        self.assertEqual([s[:2] for s in result.skipped], list(skipped))
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertFalse(saves.snapshots(self.profile)[0])
+        return result
+
+    def test_an_upgraded_shelby_with_the_viper_engine_parts_is_left(self):
+        # FH1 DLC's Shelby GT500 (1606) uses engine 1066 and drivetrain 1014, as the old import's
+        # Viper did; its pack is not installed. Stock (17.68) and with weight reduction 3 and more
+        # (the game rewrites CurbWeight when a part goes in): never a Viper (#925 review)
+        shelby = dict(CarId=1606, Engine=1606000, Drivetrain=1606000, CarBody=1606000, WeightReduction=1606003,
+                      ChassisStiffness=1606003, Camshaft=1066002, Exhaust=1066003, Clutch=1014001,
+                      Transmission=1014000)
+        self.assert_left({1: dict(shelby, CurbWeight=17.68), 2: dict(shelby, CurbWeight=14.0),
+                          3: dict(shelby, CurbWeight=13.4)},
+                         [(1, 40, 1606003, -1, 2700), (1, 12, 1066002, -1, 100)])
+
+    def test_an_escalade_with_the_viper_drivetrain_parts_is_left(self):
+        # FH1 DLC's Escalade (1637) uses drivetrain 1045, as the old import's Viper 93 did
+        escalade = dict(CarId=1637, Engine=1637000, Drivetrain=1637000, Clutch=1045000, Transmission=1045001)
+        self.assert_left({1: dict(escalade, CurbWeight=27.1339), 2: dict(escalade, CurbWeight=20.5)},
+                         [(1, 30, 1045000, -1, 0)])
+
+    def test_an_old_viper_with_weight_reduction_moves(self):
+        viper = dict(ROWS[1], CurbWeight=11.5, WeightReduction=1606001)
+        self.path.write_bytes(envelope(save({1: viper, 6: ROWS[6]}, [(1, 40, 1606001, -1, 500)])))
+        result = fm4_ids.move(self.cfg, self.profile)
+        self.assertEqual([m[:4] for m in result.moved], [(1, 'VIP_91_Viper_13', 1606, 56606),
+                                                         (6, 'VIP_93_Viper_13', 1637, 56637)])
+        self.assertEqual(result.skipped, ())
+        rows, bought = self.rows()
+        self.assertEqual((rows[1]['CarId'], rows[1]['WeightReduction'], rows[1]['CurbWeight']), (56606, 56606001, 11.5))
+        self.assertEqual(bought, [(1, 40, 56606001, -1, 500)])
+
+    def test_an_ambiguous_weight_is_left_and_named(self):
+        # 1,100 kg: lighter than the test import's Viper can be (1,150-1,245 kg, 10 kg margin) and the Shelby
+        result = self.assert_left({1: dict(ROWS[1], CurbWeight=11.0), 2: dict(ROWS[1], CurbWeight=None),
+                                   3: dict(ROWS[6], CurbWeight=0.0)}, skipped=[(1, 1606), (2, 1606), (3, 1637)])
+        self.assertIn('fits neither the VIP_91_Viper_13 (1150-1245 kg) nor FH1 DLC\'s FOR_ShelbyGT500LCE_13',
+                      result.skipped[0][2])
+        self.assertIn('no saved weight', result.skipped[1][2])
+        self.assertIn('Garage car 1 was left as it is', result.note())
+        # a Viper that could be as heavy as a lightened Shelby: 1,330 kg fits both, so it stays
+        with closing(sqlite3.connect(self.mod / 'media/db/gamedb.slt')) as db:
+            db.execute('CREATE TABLE List_UpgradeCarBodyChassisStiffness (Id INT, CarBodyID INT, MassDiff REAL, IsStock INT)')
+            db.execute('INSERT INTO List_UpgradeCarBodyChassisStiffness VALUES (56606003, 56606, 100.0, 0)')
+            db.commit()
+        result = self.assert_left({1: dict(ROWS[1], CurbWeight=13.3)}, skipped=[(1, 1606)])
+        self.assertIn('fits both the VIP_91_Viper_13 and FH1 DLC\'s FOR_ShelbyGT500LCE_13', result.skipped[0][2])
+        self.assertIsNone(fm4_ids.pending(self.cfg, self.profile))
+        self.assertFalse(fm4_ids.done(self.cfg, self.profile))  # left aside: looked at again
+
+    def test_mass_range_is_the_games_sum(self):
+        with closing(sqlite3.connect(self.mod / 'media/db/gamedb.slt')) as db:
+            self.assertEqual(fm4_ids.mass_range(db, 56606), (1150.0, 1245.0))
+            self.assertIsNone(fm4_ids.mass_range(db, 1435))  # no weight row
+            db.execute('CREATE TABLE List_UpgradeBrakes2 (x INT)')
+            db.execute('ALTER TABLE List_UpgradeBrakes ADD COLUMN MassDiff REAL')
+            db.execute('UPDATE List_UpgradeBrakes SET MassDiff=-5 WHERE Id=56606003')
+            db.execute('CREATE TABLE List_Wheels (Id INT, Mass REAL)')
+            db.executemany('INSERT INTO List_Wheels VALUES (?,?)', [(1, 25.0), (2, 30.0), (3, 100.0)])
+            db.execute('ALTER TABLE Data_Car ADD COLUMN StockWheelId INT')
+            db.execute('UPDATE Data_Car SET StockWheelId=2 WHERE Id=56606')
+            # lighter brakes and rims down to 25 kg (stock 30), rims up to 100 kg
+            self.assertEqual(fm4_ids.mass_range(db, 56606), (1140.0, 1315.0))
+            db.execute('UPDATE Data_Car SET StockWheelId=NULL')  # stock rim unknown: both ways
+            self.assertEqual(fm4_ids.mass_range(db, 56606), (1070.0, 1320.0))
+
+    def test_dlc_cars_table_matches_the_id_table(self):
+        import car_ids
+        entries = {r['old']: r for r in car_ids.load().renumbered
+                   if r.get('by') == fm4_ids.BY and r.get('kind', 'car') == 'car'}
+        self.assertEqual(set(entries), set(fm4_ids.DLC_CARS))
+        for name, weight, lo, hi in fm4_ids.DLC_CARS.values():
+            self.assertTrue(lo < weight * 100 < hi)
 
     def test_a_pack_moved_out_or_not_readable_leaves_the_viper(self):
         self.dlc_patch(1606, datafolder.DLC_MOVED_OUT + ' (2)/00000002')

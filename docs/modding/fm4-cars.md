@@ -392,15 +392,41 @@ The launcher moves a save's cars of ReImagined's older import (`launcher/forza_l
 
 - A row of a moved car (CarId 1606 or 1637) takes the new id. Its Thumbnail and every car-level and
   car body part made from the old id (old × 1000 + n) follow: the new row of the same n when the
-  import has it, else the new car's stock part. FH1's DLC has the Shelby GT500 and the Escalade
-  under the same ids, so a row is only taken as the old import's Viper when one of its engine or
-  drivetrain parts is made from the Viper's own engine or drivetrain (1066, 1014, 1045). A garage
-  row always has its drivetrain's parts. A row without them is a DLC car and is left alone, also
-  when its pack is not installed now.
+  import has it, else the new car's stock part. FH1's DLC has the Shelby GT500
+  (`FOR_ShelbyGT500LCE_13`) and the Escalade (`CAD_Escalade_12`) under the same ids, and they use
+  the same engine and drivetrain ids as the old import's Vipers: the Shelby engine 1066 and
+  drivetrain 1014, the Escalade drivetrain 1045. A row needs one of its engine or drivetrain parts
+  made from the Viper's own engine or drivetrain (a garage row always has its drivetrain's parts;
+  a row without them is a DLC car and is left alone), but that alone does not tell a Shelby or an
+  Escalade from a Viper, so its saved weight decides too (below).
 - A Viper row is still left as it is, and the launcher says why, when the installed import has no
   car of that name under the new id, or when an FH1 DLC pack has a car of the old id: installed, in
   "DLC moved out", or a pack whose zip or patch cannot be read. Only `Data_Car` ids are read from
   the patches. Packs on another data root are not looked at.
+- The weight. The game writes a garage car's `CurbWeight` (its mass / 100, as `Data_Car` has it),
+  `ClassID` and `PerformanceIndex` again whenever a part is installed (TU4
+  `CCarInGarage::SetInstalledPart` 0x825C0A58 calls `CalculateStats` 0x825B65A8, which runs
+  `UPDATE ... SET ClassID, PerformanceIndex, ..., CurbWeight ...`), so a saved weight is the car's
+  upgraded one: a real save's upgraded Corrado has 12.713 where `Data_Car` has 12.40122. The mass is
+  the game's own sum (`InitCarDynInitFromDB` 0x82CB4500, `ReadWeightInitRecord` 0x82CA9A10): the
+  installed `List_UpgradeCarBodyWeight` row's `Mass`, plus the `MassDiff` of each installed part
+  of the 43 types, plus the installed rim's `List_Wheels` `Mass` less the stock rim's.
+  `fm4_ids.mass_range` takes every part type at its lightest and heaviest row on its own, so the
+  range is wider than any real car can reach. From the real data:
+
+  | Car | Stock | Range (kg) |
+  |---|---|---|
+  | FH1 DLC `FOR_ShelbyGT500LCE_13` (1606) | 1,768 kg | 1,334 to 1,907 (weight reduction 3: 1,417.6 kg) |
+  | FH1 DLC `CAD_Escalade_12` (1637) | 2,713 kg | 1,953 to 3,020 |
+  | FM4 `VIP_91_Viper_13`, `VIP_93_Viper_13` (in FH1, FH1's rims) | 1,245 kg | 1,233 to 1,326 |
+
+  The Viper's range is worked out from the installed import; the two DLC cars' are kept in
+  `fm4_ids.DLC_CARS`, since their pack is not there to read when this matters (with the pack
+  installed the row is left anyway). Both ranges are widened by 10 kg (`MARGIN`). A row moves only
+  when its weight is in the Viper's range and not in the DLC car's; a weight only the DLC car can
+  have leaves it silently (a Shelby or Escalade whose pack is missing or moved); a weight both can
+  have (about 1,324 to 1,336 kg for the Shelby), neither can have, or no weight leaves it and says
+  why. The save editor's button runs the same check, so it never moves such a row either.
 - The engine and drivetrain parts of those cars, and of the Beetle (drivetrain 946) and the 959
   (947), that are made from a moved part's old id take the new part's row of the same n. When the
   import has no such row (the Beetle's transmissions FH1 added), they take the new part's stock
