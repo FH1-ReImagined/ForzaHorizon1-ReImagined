@@ -687,9 +687,11 @@ class FH1:
         return sqlite3.connect("file:%s?mode=ro" % path, uri=True)
 
     def dlc_keys(self):
-        """{table: {column: set of values}} of the installed DLC packs' DB patches, read once.
-        The game merges the patches over its database, so an id or name an import gives a row
-        must not be one of theirs either (#841: the twins' car, wheel and part ids and names)."""
+        """{table: {column: set of values}} of the installed DLC packs' DB patches, read once, the
+        table and column names in lower case (SQL ignores their case: a pack may spell Data_Car's
+        id ID; dlc_values looks them up). The game merges the patches over its database, so an id
+        or name an import gives a row must not be one of theirs either (#841: the twins' car,
+        wheel and part ids and names)."""
         if getattr(self, "_dlc_keys", None) is None:
             keys = {}
             for _, path in self.dlc_zips:
@@ -703,10 +705,10 @@ class FH1:
                         try:
                             for (table,) in c.execute("select name from sqlite_master where type='table'"):
                                 cols = [r[1] for r in c.execute("pragma table_info([%s])" % table)]
-                                have = keys.setdefault(table, {})
+                                have = keys.setdefault(table.lower(), {})
                                 for row in c.execute("select * from [%s]" % table):
                                     for col, v in zip(cols, row):
-                                        have.setdefault(col, set()).add(v)
+                                        have.setdefault(col.lower(), set()).add(v)
                         finally:
                             c.close()
                     except sqlite3.Error:
@@ -716,8 +718,8 @@ class FH1:
 
     def dlc_car_names(self):
         """MediaNames and ids of the installed DLC packs' cars (their DB patches)."""
-        cars = self.dlc_keys().get("Data_Car", {})
-        return {str(n).lower() for n in cars.get("MediaName", ())}, set(cars.get("Id", ()))
+        keys = self.dlc_keys()
+        return {str(n).lower() for n in dlc_values(keys, "Data_Car", "MediaName")}, dlc_values(keys, "Data_Car", "Id")
 
     def logos(self):
         """Lowercase member names of the make logos FH1 has (ui/Textures.zip, UI4/Logos/...)."""
@@ -1288,6 +1290,18 @@ def twin_wheel_id(wid, taken=()):
                  if n not in taken and n not in reserved), None)
 
 
+def dlc_values(dlc, table, col):
+    """The values of col in table of FH1.dlc_keys (or a dict like it), the names matched without
+    regard to case, as SQL matches them."""
+    out = set()
+    for t, cols in (dlc or {}).items():
+        if t.lower() == table.lower():
+            for c, vals in cols.items():
+                if c.lower() == col.lower():
+                    out |= set(vals)
+    return out
+
+
 def made_from(v, key):
     """True for an id made from key, as the games key a car's or a part's rows: key x 1000 + n."""
     return isinstance(v, int) and not isinstance(v, bool) and key * 1000 <= v < (key + 1) * 1000
@@ -1343,16 +1357,15 @@ def traffic_twins(fm4db, fh1db, skip=(), taken=(), dlc=None):
         "select Id, MediaName, IsSelectable from Data_Car")}
     ids = set(fh) | {r[0] for r in fm4db.execute("select Id from Data_Car")} | set(taken)
     names = {n for n, _ in fh.values()} | {str(r[0]).lower() for r in fm4db.execute("select MediaName from Data_Car")}
-    dlc = dlc or {}
-    ids |= set(dlc.get("Data_Car", {}).get("Id", ()))
-    names |= {str(n).lower() for n in dlc.get("Data_Car", {}).get("MediaName", ())}
+    ids |= dlc_values(dlc, "Data_Car", "Id")
+    names |= {str(n).lower() for n in dlc_values(dlc, "Data_Car", "MediaName")}
     wheels = {}
     for db in (fm4db, fh1db):
         for wid, wname in db.execute("select ID, MediaName from List_Wheels"):
             wheels[wid] = str(wname)
-    wheel_ids = set(wheels) | set(dlc.get("List_Wheels", {}).get("ID", ()))
+    wheel_ids = set(wheels) | dlc_values(dlc, "List_Wheels", "ID")
     wheel_names = {n.lower() for n in wheels.values()} | {
-        str(n).lower() for n in dlc.get("List_Wheels", {}).get("MediaName", ())}
+        str(n).lower() for n in dlc_values(dlc, "List_Wheels", "MediaName")}
     out = {}
     for cid, name, wid in fm4db.execute("select Id, MediaName, StockWheelID from Data_Car order by Id"):
         low = str(name).lower()
@@ -1394,6 +1407,9 @@ class Database:
     def __init__(self, fm4db, fh1db, merges=None, moves=None, twins=None, dlc=None):
         self.fm4, self.fh1 = fm4db, fh1db
         self.dlc = dlc or {}  # FH1.dlc_keys: ids and names the installed DLC's patches use
+        # (twin id, family, part id, why): parts FH1 has only on traffic cars that a twin keeps
+        # sharing because its own copy could not be made (_own_part); finish() reports them
+        self.kept_traffic_parts = []
         self.merges = dict(merges or {})
         self.moves = dict(moves or {})
         self.twins = dict(twins or {})  # traffic_twins: {FM4 car id: (new id, new name, wheel)}
@@ -1504,7 +1520,7 @@ class Database:
         """Every value of col in table, in either game's database, the installed DLC's patches
         and the rows collected."""
         out = {r.get(col) for r in self.rows.get(table, {}).values()}
-        out |= set(self.dlc.get(table, {}).get(col, ()))
+        out |= dlc_values(self.dlc, table, col)
         for db, have in ((self.fm4, self.fm4_tables), (self.fh1, self.fh1_tables)):
             if table in have and col in columns(db, table):
                 out |= {v for (v,) in db.execute("select [%s] from [%s]" % (col, table))}
@@ -1637,6 +1653,11 @@ class Database:
                 if users and not any(selectable[u] for u in users):
                     self._own_part(fam, key, owners[key], srcs, tabs)
 
+    def _kept(self, owners, fam, key, why):
+        """A twin keeps FH1's traffic part (_own_part could not copy it): said in the report."""
+        for o in sorted(owners):
+            self.kept_traffic_parts.append((o, fam, key, why))
+
     def _own_part(self, fam, key, owners, srcs, tabs):
         """The part key of family fam as the owners' (twins') own (_own_parts). Nothing changes
         when no new id is free or a key it needs is taken."""
@@ -1648,6 +1669,7 @@ class Database:
                 taken |= {v // 1000 for v in self._keys(t, pk) if isinstance(v, int)}
         new = twin_id(key, taken, CAR_ID_LIMIT)
         if new is None:
+            self._kept(owners, fam, key, "no free id")
             return
 
         def move(v):
@@ -1675,6 +1697,7 @@ class Database:
         if any(r[pk] in self._keys(t, pk) for t, pk, r in copies) or \
                 any(v in self._keys(rt, rc) for rt, rc, v in refs) or \
                 any(n in self._keys(t, "MediaName") for n in names.values() for t, _ in FAMILY_TABLES.get(fam, [])):
+            self._kept(owners, fam, key, "%d's id or name is taken (an installed DLC pack, for one)" % new)
             return
         for t, pk, r in copies:
             self.rows[t][r[pk]] = r
@@ -1702,6 +1725,8 @@ class Database:
     def finish(self, report):
         """Drop rows FH1 already has (same key); refuse rows whose key FH1 uses for something
         else. Returns {table: [rows]} in FH1's columns, with the retune applied to Data_Car."""
+        if self.kept_traffic_parts:
+            report.setdefault("kept_traffic_parts", []).extend(self.kept_traffic_parts)
         out = {}
         for table, rows in self.rows.items():
             fcols = columns(self.fh1, table)
@@ -2563,6 +2588,8 @@ def main(argv=None):
             print("engine sound banks from FM4: %d" % rep["banks"])
         if rep.get("conflicts"):
             print("rows whose key FH1 uses differently (left out):", rep["conflicts"][:20])
+        for car, fam, part, why in rep.get("kept_traffic_parts", []):
+            print("car %d keeps FH1's traffic %s %d: %s" % (car, fam, part, why))
         c.close()
         fh1.close()
         fm4.close()

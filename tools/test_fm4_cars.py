@@ -748,11 +748,25 @@ class TrafficTwinTests(unittest.TestCase):
         own engine copy needs an id and a name none of them has; without one it shares FM4's."""
         fm4, fh1 = self.dbs()
         twins = fm4_cars.traffic_twins(fm4, fh1)
-        for dlc in ({"Data_Engine": {"EngineID": {55036}}}, {"Data_Engine": {"MediaName": {"VW_Beetle_04_FM4"}}}):
+        for dlc in ({"Data_Engine": {"EngineID": {55036}}}, {"Data_Engine": {"MediaName": {"VW_Beetle_04_FM4"}}},
+                    {"data_engine": {"engineid": {55036}}}):  # a pack spelling the names otherwise
             with mock.patch.object(fm4_cars, "Retune", _NoRetune):
                 db = fm4_cars.Database(fm4, fh1, twins=twins, dlc=dlc)
             db.collect([282])
             self.assertNotIn((55282, "VW_Beetle_04"), db.part_names, dlc)
+            # the twin keeps FH1's traffic engine, and the report says so
+            report = {}
+            db.finish(report)
+            self.assertEqual([(c, f, k) for c, f, k, _ in report["kept_traffic_parts"]], [(55282, "engine", 36)], dlc)
+
+    def test_dlc_names_are_matched_without_regard_to_case(self):
+        """#918 review: SQL ignores the case of table and column names, so a pack whose patch
+        spells data_car (ID, MEDIANAME) is found as FH1's own spelling is."""
+        self.assertEqual(fm4_cars.dlc_values({"data_car": {"ID": {55282}}, "Data_Car": {"id": {7}}}, "Data_Car", "Id"),
+                         {55282, 7})
+        fm4, fh1 = self.dbs()
+        self.assertEqual(fm4_cars.traffic_twins(fm4, fh1, dlc={"data_car": {"ID": {55282}}}), {})
+        self.assertEqual(fm4_cars.traffic_twins(fm4, fh1, dlc={"DATA_CAR": {"medianame": {"VW_5_Beetle_04"}}}), {})
 
     def test_an_electric_car_without_an_engine_row(self):
         """FM4's Leaf has an electric motor and no engine row; FH1 needs one (the Leaf twin is

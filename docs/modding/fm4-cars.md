@@ -342,8 +342,12 @@ The new ids and names are checked against the installed FH1 DLC too (`FH1.dlc_ke
 id and name in the packs' DB patches). The game merges those patches over its database, so a
 pack row with the same key would replace the twin's. This covers the twin's car id and
 `MediaName`, its wheel id and name, and its own engine, drivetrain, body and motor ids and
-names. A clash drops that copy rather than sharing a key. None of the installed DLC clashes
-today.
+names, with table and column names matched without regard to case, as SQL matches them. A clash
+drops that copy rather than sharing a key: a twin whose wheel copy clashes keeps FM4's stock wheel
+id, which is FH1's cut-down traffic wheel, and a twin whose engine, drivetrain, body or motor copy
+clashes (or finds no free id) keeps FH1's traffic part. The import names each such part in its
+report (`kept_traffic_parts`, also in the launcher's import marker). None of the installed DLC
+clashes today.
 
 FH1 cut down these cars' parts too. FH1's `EngineTuning` of each of their four engines is a
 traffic one ([`traffic_tuning`](#traffic-car-tunings-840)); FM4's is not. FH1's Prius gearbox is
