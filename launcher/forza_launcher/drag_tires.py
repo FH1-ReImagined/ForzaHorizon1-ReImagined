@@ -133,11 +133,23 @@ def status(cfg):
         return None
 
 
-def launch_args(cfg, args: list, write=True, log=print, named=()):
+def _extra_mods(extra) -> list:
+    """The mods a --forza_mods in the extra flags names ("--forza_mods=a|b" or "--forza_mods a|b")."""
+    extra = list(extra)
+    for i, a in enumerate(extra):
+        if a.startswith("--forza_mods="):
+            return a.split("=", 1)[1].split("|")
+        if a == "--forza_mods":
+            return extra[i + 1].split("|") if i + 1 < len(extra) else []
+    return []
+
+
+def launch_args(cfg, args: list, write=True, log=print, named=(), extra=()):
     """Puts the mod first in --forza_mods (the player's mods after it win), and tells the game
     with --live_mods (the server's boards, #924) unless the extra flags name it (`named`). A plan
     that writes nothing (a preview) names the mod only when it is already built. With
-    --forza_mods in the extra flags the player's list stands: the mod is left out, and said so."""
+    --forza_mods in the extra flags the player's list stands: the mod is left out, and said so.
+    If the player's list names the mod itself, it is loaded, so --live_mods still goes (#924)."""
     if write:
         folder = ensure_mod(cfg, log)
     else:
@@ -150,9 +162,10 @@ def launch_args(cfg, args: list, write=True, log=print, named=()):
             args[i] = "--forza_mods=" + "|".join([folder] + have)
             break
     else:
-        if write:
-            log(f"Drag tires: left out: --forza_mods is set in the extra launch flags (add {MOD} "
-                "to it to keep them)")
-        return
+        if MOD not in _extra_mods(extra):
+            if write:
+                log(f"Drag tires: left out: --forza_mods is set in the extra launch flags (add {MOD} "
+                    "to it to keep them)")
+            return
     if "live_mods" not in named:
         args.append("--live_mods=" + LIVE_MODS)

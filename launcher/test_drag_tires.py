@@ -131,6 +131,26 @@ class DragTireModTests(unittest.TestCase):
         self.assertEqual(self.args(mods_arg=None, named={"forza_mods"}, log=logged.append), ["--game"])
         self.assertTrue(any("left out" in m and "--forza_mods" in m for m in logged))
 
+    def test_the_mod_in_the_players_own_forza_mods_still_tells_the_boards(self):
+        # the log line above says to add the mod to their list: then it is loaded, and the
+        # server's boards must hear of it (#924), in either flag form
+        drag_tires.set_enabled(self.cfg, True)
+        for extra in (["--forza_mods=Mine|" + drag_tires.MOD], ["--forza_mods", drag_tires.MOD + "|Mine"]):
+            logged = []
+            args = ["--game"]
+            drag_tires.launch_args(self.cfg, args, True, log=logged.append, named={"forza_mods"}, extra=extra)
+            self.assertEqual(args, ["--game", "--live_mods=drag-tires"])
+            self.assertFalse(any("left out" in m for m in logged))
+        # ... unless they name --live_mods too, or their list does not name the mod
+        args = ["--game"]
+        drag_tires.launch_args(self.cfg, args, True, log=lambda _t: None, named={"forza_mods", "live_mods"},
+                               extra=["--forza_mods=" + drag_tires.MOD, "--live_mods="])
+        self.assertEqual(args, ["--game"])
+        args = ["--game"]
+        drag_tires.launch_args(self.cfg, args, True, log=lambda _t: None, named={"forza_mods"},
+                               extra=["--forza_mods=Mine"])
+        self.assertEqual(args, ["--game"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -461,7 +461,7 @@ class ModsPage(FolderListPage):
                            "you press Play, and again when your DLC or FM4 cars change. While it is off, a car "
                            "with the drag tire fitted can't be driven, but it stays in your garage and is back "
                            "with its tire when you turn it on again. Results set with it are kept off the ranked "
-                           "boards of servers that support it.", "muted"))
+                           "boards of servers that support it (Forza Live, once updated).", "muted"))
         self.drag_box = QCheckBox("Drag tires for every car")
         self.drag_box.setChecked(drag_tires.enabled(self.cfg))
         self.drag_box.toggled.connect(self._drag_toggled)
