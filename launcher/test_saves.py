@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -211,6 +212,191 @@ class SaveTests(unittest.TestCase):
         self.cfg.d['save_manager'] = {'automatic': 'yes', 'keep_automatic': -3}
         self.cfg.save()
         self.assertEqual(Config(self.cfg.path).d['save_manager'], {'automatic': False, 'keep_automatic': 1})
+
+
+def write_xenia_save(title):
+    """A synthetic career and garage, with a companion outside the save container."""
+    from test_garage import database, envelope
+    from test_save_editor import profile_bytes
+    folder = title/'00000001/ForzaProfile'
+    folder.mkdir(parents=True)
+    (folder/'ForzaProfile').write_bytes(profile_bytes())
+    (folder/'PlayerDatabase').write_bytes(envelope(database()))
+    (title/'header').write_bytes(b'header')
+
+
+class XeniaImportTests(unittest.TestCase):
+    career = Path('00000001/ForzaProfile/ForzaProfile')
+    garage = Path('00000001/ForzaProfile/PlayerDatabase')
+
+    def setUp(self):
+        from test_save_editor import body, profile_bytes
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name).resolve()
+        self.cfg = Config(base/'launcher.json')
+        self.cfg.advanced['data_root'] = str(base/'data')
+        self.xuid = '1000000000000000'
+        self.cfg.profile.update(mode='xenia', xenia_xuid=self.xuid, xenia_content=str(base/'content'))
+        self.source = base/'content'/self.xuid/TITLE_ID
+        write_xenia_save(self.source)
+        self.original = (self.source/self.career).read_bytes()
+        self.progress = profile_bytes(body(tail=b'new progress'))
+        self.profile = saves.profile_for(self.cfg)
+        self.dest = self.profile.folder.parent
+        share = patch.object(game, 'share_dlc')
+        self.share = share.start()
+        self.addCleanup(share.stop)
+
+    def prepare(self, refresh=False):
+        return game.prepare_xenia(self.cfg, refresh, log=lambda _: None)
+
+    def partial_copy(self, src, dst):
+        dst.mkdir()
+        game.shutil.copy2(src/'header', dst/'header')
+        raise OSError('interrupted copy')
+
+    def test_interrupted_first_copy_is_retried(self):
+        with patch.object(game.shutil, 'copytree', self.partial_copy):
+            with self.assertRaisesRegex(OSError, 'interrupted copy'):
+                self.prepare()
+        self.share.assert_not_called()
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(self.prepare(), (self.profile.root, self.xuid))
+        self.assertEqual((self.dest/'header').read_bytes(), b'header')
+        self.assertEqual((self.dest/self.career).read_bytes(), self.original)
+        self.assertEqual((self.dest/self.garage).read_bytes(), (self.source/self.garage).read_bytes())
+        self.assertEqual(list(self.dest.parent.iterdir()), [self.dest])
+
+    def test_refresh_keeps_progress_until_the_whole_copy_is_ready(self):
+        self.prepare()
+        career = self.dest/self.career
+        career.write_bytes(self.progress)
+        (self.dest/'extra').touch()
+        with patch.object(game.shutil, 'copytree', self.partial_copy):
+            with self.assertRaisesRegex(OSError, 'interrupted copy'):
+                self.prepare(refresh=True)
+        self.prepare()
+        self.assertEqual(career.read_bytes(), self.progress)
+        self.assertTrue((self.dest/'extra').exists())
+        self.prepare(refresh=True)
+        self.assertEqual(career.read_bytes(), self.original)
+        self.assertFalse((self.dest/'extra').exists())
+        self.assertEqual((self.source/self.career).read_bytes(), self.original)
+        self.assertEqual(list(self.dest.parent.iterdir()), [self.dest])
+
+    def test_incomplete_source_cannot_start_an_import_or_replace_progress(self):
+        # Each title still has a header even when the save folder itself is missing.
+        database = (self.source/self.garage).read_bytes()
+        cases = {
+            'missing': None,
+            'empty': {},
+            'unrelated content': {'00000001/photo': b'photo'},
+            'no profile': {self.garage: database},
+            'no database': {self.career: self.original},
+            'empty database': {self.career: self.original, self.garage: b''},
+            'truncated database': {self.career: self.original, self.garage: database[:80]},
+            'bad profile header': {self.career: bytes(128), self.garage: database},
+        }
+        content = self.source.parent.parent
+        for name, files in cases.items():
+            title = content.parent/name/self.xuid/TITLE_ID
+            title.mkdir(parents=True)
+            (title/'header').touch()
+            if files is not None:
+                (title/'00000001').mkdir()
+                for path, data in files.items():
+                    (title/path).parent.mkdir(parents=True, exist_ok=True)
+                    (title/path).write_bytes(data)
+        for refresh in (False, True):
+            if refresh:
+                self.cfg.profile['xenia_content'] = str(content)
+                self.prepare()
+                (self.dest/self.career).write_bytes(self.progress)
+            for name in cases:
+                with self.subTest(refresh=refresh, case=name):
+                    self.cfg.profile['xenia_content'] = str(content.parent/name)
+                    with patch.object(shutil, 'copytree') as copy, self.assertRaises(saves.SaveError):
+                        self.prepare(refresh)
+                    copy.assert_not_called()
+                    if refresh:
+                        self.assertEqual((self.dest/self.career).read_bytes(), self.progress)
+                    else:
+                        self.assertFalse(self.dest.exists())
+
+    def test_disappearing_source_and_incomplete_staging_never_publish(self):
+        copytree = shutil.copytree
+
+        def incomplete(src, stage):
+            with patch.object(shutil, 'copytree', copytree):
+                copytree(src, stage)
+            if fault == 'missing staged container':
+                shutil.rmtree(stage/'00000001')
+            elif fault == 'missing staged garage':
+                (stage/self.garage).unlink()
+            elif fault == 'changed staged profile':
+                (stage/self.career).write_bytes(self.original[:-1]+b'!')
+            elif fault == 'missing companion':
+                (stage/'00000001/photo').unlink()
+            else:
+                (src/'00000001').rename(src/'moved')
+
+        (self.source/'00000001/photo').write_bytes(b'photo')
+        for refresh in (False, True):
+            if refresh:
+                self.prepare()
+                (self.dest/self.career).write_bytes(self.progress)
+            for fault in ('missing staged container', 'missing staged garage', 'changed staged profile',
+                          'missing companion', 'source gone'):
+                with self.subTest(refresh=refresh, fault=fault):
+                    with patch.object(shutil, 'copytree', incomplete), self.assertRaises(saves.SaveError):
+                        self.prepare(refresh)
+                    if (self.source/'moved').exists():
+                        (self.source/'moved').rename(self.source/'00000001')
+                    if refresh:
+                        self.assertEqual((self.dest/self.career).read_bytes(), self.progress)
+                    else:
+                        self.assertFalse(self.dest.exists())
+
+    def test_play_keeps_the_local_copy_when_xenia_is_unavailable(self):
+        self.prepare()
+        (self.dest/self.career).write_bytes(self.progress)
+        self.source.rename(self.source.with_name('offline'))
+        self.share.reset_mock()
+        self.assertEqual(self.prepare(), (self.profile.root, self.xuid))
+        self.share.assert_called_once()
+        with self.assertRaises(saves.SaveError):
+            self.prepare(refresh=True)
+        self.assertEqual((self.dest/self.career).read_bytes(), self.progress)
+
+    def test_refresh_respects_the_session_lock(self):
+        self.prepare()
+        career = self.dest/self.career
+        career.write_bytes(self.progress)
+        with saves.locked(self.profile), self.assertRaisesRegex(saves.SaveError, 'Close the game'):
+            self.prepare(refresh=True)
+        self.assertEqual(career.read_bytes(), self.progress)
+
+    def test_failed_refresh_rename_rolls_back_or_recovers_on_next_start(self):
+        self.prepare()
+        career = self.dest/self.career
+        career.write_bytes(self.progress)
+        replace = os.replace
+
+        def fail_publish(src, dst):
+            if dst == self.dest and (fail_rollback or (src/self.career).read_bytes() == self.original):
+                raise OSError('publish failed')
+            replace(src, dst)
+
+        for fail_rollback in (False, True):
+            with self.subTest(fail_rollback=fail_rollback):
+                with patch.object(os, 'replace', fail_publish):
+                    with self.assertRaisesRegex(OSError, 'publish failed'):
+                        self.prepare(refresh=True)
+                if fail_rollback:
+                    self.prepare()
+                self.assertEqual(career.read_bytes(), self.progress)
+                self.assertEqual(list(self.dest.parent.iterdir()), [self.dest])
 
 
 if __name__ == '__main__': unittest.main()

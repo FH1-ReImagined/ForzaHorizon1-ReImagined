@@ -1,5 +1,6 @@
 """Finding the game binary and starting it the way tools/play.sh and play.bat do."""
 import glob
+import hashlib
 import os
 import re
 import shlex
@@ -7,6 +8,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -202,8 +204,56 @@ def _link_dir(link: Path, target: Path):
             pass
 
 
+def _xenia_save_state(title: Path):
+    """Check both career containers without needing game keys. Include companion file sizes."""
+    from . import saves
+    folder = title / "00000001"
+    if not folder.is_dir():
+        raise saves.SaveError(f"No Forza Horizon save folder at {folder}.")
+    files = dict(saves._files(folder, lambda: False))
+    digests = []
+    for name in ("ForzaProfile/ForzaProfile", "ForzaProfile/PlayerDatabase"):
+        size = files.get(name, 0)
+        if size < 76:
+            raise saves.SaveError(f"Missing or incomplete Xenia save file: {folder / name}")
+        with (folder / name).open("rb") as stream:
+            # Both cmss streams have an eight-byte header and at least 68 used bytes.
+            # Older garages can overstate the used size within their allocated file.
+            header = stream.read(8)
+            if header[:4] != b"cmss" or not 68 <= int.from_bytes(header[4:], "big") <= size - 8:
+                raise saves.SaveError(f"Invalid or truncated Xenia save file: {folder / name}")
+            stream.seek(0)
+            digests.append(hashlib.file_digest(stream, "sha256").digest())
+    return files, digests
+
+
+def _copy_xenia(src: Path, dest: Path, previous: Path):
+    """Publish a complete title folder on the same volume. Caller holds the save lock."""
+    from . import saves
+    expected = _xenia_save_state(src)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".xenia-", ignore_cleanup_errors=True) as tmp:
+        staged = Path(tmp) / "new"
+        shutil.copytree(src, staged)
+        if _xenia_save_state(staged) != expected or _xenia_save_state(src) != expected:
+            raise saves.SaveError("The Xenia save changed during import. Close Xenia and try again.")
+        # Keep the player's progress outside the temporary folder even if rollback fails.
+        replacing = dest.is_dir()
+        if replacing:
+            os.replace(dest, previous)
+        try:
+            os.replace(staged, dest)
+        except OSError:
+            if replacing:
+                os.replace(previous, dest)
+            raise
+        if replacing:
+            shutil.rmtree(previous, ignore_errors=True)
+
+
 def prepare_xenia(cfg: Config, refresh=False, log=print):
     """Copies the Xenia save (once; again with refresh) and returns (root, xuid)."""
+    from . import saves
     content = Path(cfg.profile.get("xenia_content") or default_xenia_content())
     xuid = cfg.profile.get("xenia_xuid", "").strip().upper()
     if not xuid:
@@ -215,16 +265,20 @@ def prepare_xenia(cfg: Config, refresh=False, log=print):
     if not re.fullmatch(r"[0-9A-F]{16}", xuid):
         raise RuntimeError("The Xenia XUID must be 16 hex digits.")
     src = content / xuid / TITLE_ID
-    if not src.is_dir():
-        raise RuntimeError(f"No Forza Horizon save at {src}")
     home = cfg.data_home()
     root = home / f"xenia-{xuid}"
-    dest = root / LOCAL_PROFILE / TITLE_ID
-    if refresh or not dest.is_dir():
-        shutil.rmtree(dest, ignore_errors=True)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(src, dest)
-        log(f"Copied the Xenia save of {xuid} to {dest}")
+    profile = saves.Profile(home.resolve(), root, root.name, xuid)
+    with saves.locked(profile):
+        dest = saves._inside(profile.folder.parent, root)
+        previous = saves._inside(dest.with_name(".xenia-previous"), root)
+        # A refresh interrupted between the two renames must resume the working copy.
+        if previous.is_dir() and not dest.exists():
+            os.replace(previous, dest)
+        if refresh or not dest.is_dir():
+            if previous.exists():
+                raise saves.SaveError(f"Check the previous Xenia save at {previous} before replacing it.")
+            _copy_xenia(src, dest, previous)
+            log(f"Copied the Xenia save of {xuid} to {dest}")
     # Installed DLC lives with the normal profile; share it.
     share_dlc(home, root, log)
     return root, xuid

@@ -173,8 +173,9 @@ class ExtractedGameFolderDlc(unittest.TestCase):
         self.assertEqual(self.dlc_notes(plan), [])
 
     def test_xenia_profile_links_the_data_folders_dlc(self):
+        from test_saves import write_xenia_save
         xenia = Path(self.tmp.name) / "xenia" / "content"
-        touch(xenia / "E03000000FB1630A" / "4D5309C9" / "00000001" / "save")
+        write_xenia_save(xenia / "E03000000FB1630A" / "4D5309C9")
         self.cfg.d["profile"] = {"mode": "xenia", "xenia_content": str(xenia), "xenia_xuid": ""}
         plan = game.build_plan(self.cfg, self.install, write=True, log=lambda _t: None)
         root = self.home / "xenia-E03000000FB1630A"
