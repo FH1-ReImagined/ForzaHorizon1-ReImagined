@@ -65,6 +65,15 @@ D3D12_EXIT_LIMIT = 120
 STOP_GRACE = 10     # seconds between asking the game to end and killing it
 PACK_SETTING = "vulkan_shader_pack"
 PACK_LINE = "Vulkan shader pack: wrote "
+# SDK defaults for the settings that select the pipeline stores and the device that builds them.
+# Mac stamps record every store key (including toml defaults); Windows/Linux stamps only
+# explicit command-line store arguments (STORE_ARGS).
+STORE_DEFAULTS = {
+    "gpu_backend": "vulkan", "vulkan_device": "-1", "render_target_path_vulkan": "",
+    "fh1_upscaler": "off", "fh1_scene_720p_native_hud": "false", "fh1_native_scene_scale": "1",
+    "fh1_output_width": "2560", "fh1_output_height": "1440", "resolution_scale": "1",
+    "draw_resolution_scale_x": "1", "draw_resolution_scale_y": "1",
+}
 # Arguments that choose which pipeline stores the game uses (and so what a prebuild built).
 STORE_ARGS = ("--gpu_backend", "--render_target_path_vulkan", "--fh1_upscaler",
               "--fh1_scene_720p_native_hud", "--fh1_native_scene_scale",
@@ -169,13 +178,10 @@ def prebuild_dir(plan) -> Path:
 def store_key(plan) -> dict:
     if not paths.IS_MACOS:
         # Windows/Linux stamps record only explicit pipeline-store arguments.
-        key = {}
-        for name in STORE_DEFAULTS:
-            if name != "vulkan_device":
-                value = _arg(plan.argv, "--" + name)
-                if value is not None:
-                    key[name] = value
-        return key
+        return {name[2:]: _arg(plan.argv, name)
+                for name in STORE_ARGS if _arg(plan.argv, name) is not None}
+    # Mac stamps record every store key (including toml defaults), plus STORE_ARGS
+    # that are not in STORE_DEFAULTS (native scene size, etc.) when set.
     settings = _toml_settings(plan)
     key = {}
     for name, default in STORE_DEFAULTS.items():
@@ -183,6 +189,15 @@ def store_key(plan) -> dict:
         if value is None:
             value = settings.get(name, default)
         key[name] = str(value).lower() if isinstance(value, bool) else str(value)
+    for arg in STORE_ARGS:
+        name = arg[2:]
+        if name in key:
+            continue
+        value = _arg(plan.argv, arg)
+        if value is None:
+            value = settings.get(name)
+        if value is not None:
+            key[name] = str(value).lower() if isinstance(value, bool) else str(value)
     return key
 
 
@@ -193,6 +208,11 @@ def _toml_settings(plan):
         return flatten(settings) if paths.IS_MACOS else settings
     except ValueError:
         return {}
+
+
+def _toml_setting(plan, name):
+    """One forza.toml setting for this plan (Mac: flattened keys, else the top-level table)."""
+    return _toml_settings(plan).get(name)
 
 
 def shader_pack_on(plan) -> bool:

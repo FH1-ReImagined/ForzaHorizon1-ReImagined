@@ -247,7 +247,14 @@ class OfferAgainTests(unittest.TestCase):
         output = ("--fh1_output_width=1920", "--fh1_output_height=1080")
         default = plan_in(self.tmp, *output)
         base_key = shader_prebuild.store_key(default)
-        self.assertEqual(base_key, {"fh1_output_width": "1920", "fh1_output_height": "1080"})
+        # Windows/Linux stamps are sparse (explicit STORE_ARGS only); Mac stamps also
+        # fill STORE_DEFAULTS. Both omit native scene size until those args are set.
+        self.assertEqual(base_key.get("fh1_output_width"), "1920")
+        self.assertEqual(base_key.get("fh1_output_height"), "1080")
+        self.assertNotIn("fh1_native_scene_width", base_key)
+        self.assertNotIn("fh1_native_scene_height", base_key)
+        if not paths.IS_MACOS:
+            self.assertEqual(base_key, {"fh1_output_width": "1920", "fh1_output_height": "1080"})
         first = plan_in(self.tmp, *output, "--fh1_native_scene_width=1920",
                         "--fh1_native_scene_height=1080")
         wider = plan_in(self.tmp, *output, "--fh1_native_scene_width=2560",
