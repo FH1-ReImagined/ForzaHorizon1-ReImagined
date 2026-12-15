@@ -157,7 +157,10 @@ class InGameGraphicsTests(unittest.TestCase):
             self.request(upscaler="off", anti_aliasing=aa)
             self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
             self.assertEqual(Config(self.cfg.path).settings["forza_antialiasing"], aa)
-        for mode, aa in (("quality", "smaa"), ("fsr3_quality", "fsr3_native"), ("off", "integrated")):
+        pairs = [("fsr3_quality", "smaa"), ("fsr3_quality", "fsr3_native"), ("off", "integrated")]
+        if "fh1_upscaler" in schema.BY_KEY:
+            pairs.insert(0, ("quality", "smaa"))
+        for mode, aa in pairs:
             previous = dict(self.cfg.settings)
             errors = []
             self.request(upscaler=mode, anti_aliasing=aa)
@@ -165,10 +168,11 @@ class InGameGraphicsTests(unittest.TestCase):
             self.assertEqual(self.cfg.settings, previous)
             self.assertTrue(errors)
         # An invalid AA value paired with upscaler=off applies upscaler and preserves the existing AA.
-        self.cfg.settings["forza_antialiasing"] = "smaa"
+        self.cfg.settings.update(present_effect="fsr3", forza_antialiasing="smaa")
         errors = []
         self.request(upscaler="off", anti_aliasing="msaa8x")
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(self.cfg.settings["present_effect"], "bilinear")
         self.assertEqual(self.cfg.settings["forza_antialiasing"], "smaa")
         self.assertTrue(any("anti_aliasing" in e for e in errors))
         # When AA is rejected alongside an active upscaler, AA is forced to "game" so they stay exclusive.
@@ -177,6 +181,20 @@ class InGameGraphicsTests(unittest.TestCase):
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
         self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
         self.assertTrue(any("anti_aliasing" in e for e in errors))
+        # Legacy combined upscaler ("fsr3_native" / "dlaa") still remaps even when anti_aliasing is rejected.
+        errors = []
+        self.request(upscaler="fsr3_native", anti_aliasing="msaa8x")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(self.cfg.settings["present_effect"], "bilinear")
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "fsr3_native")
+        self.assertTrue(any("anti_aliasing" in e for e in errors))
+        if "fh1_upscaler" in schema.BY_KEY:
+            errors = []
+            self.request(upscaler="dlaa", anti_aliasing="msaa8x")
+            self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+            self.assertEqual(self.cfg.settings["fh1_upscaler"], "off")
+            self.assertEqual(self.cfg.settings["forza_antialiasing"], "dlaa")
+            self.assertTrue(any("anti_aliasing" in e for e in errors))
         self.cfg.settings.update(present_effect="fsr3", fsr3_mode="quality", fh1_upscaler="off")
         self.request(anti_aliasing="smaa")
         self.assertFalse(ingame.import_pending(self.cfg, lambda _: None))
@@ -383,11 +401,60 @@ class InGameGraphicsTests(unittest.TestCase):
         previous = dict(self.cfg.settings)
         for document in [{"version": True, "settings": {"frame_rate": "120"}},
                          {"version": 1, "settings": {"output": []}},
+                         {"version": 1, "settings": {"upscaler": []}},
                          {"version": 1, "settings": {"vsync": True}}]:
             with self.subTest(document=document):
                 self.pending.write_text(json.dumps(document))
                 self.assertFalse(ingame.import_pending(self.cfg, lambda _: None))
                 self.assertEqual(self.cfg.settings, previous)
+
+    def test_damaged_nested_and_markup_unknown_keys_never_crash_or_leak(self):
+        # Deeply nested JSON triggers RecursionError inside json.loads; import_pending catches and stamps it.
+        errors = []
+        self.pending.write_text("[" * 2000 + "]" * 2000, encoding="utf-8")
+        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertTrue(errors)
+        errors.clear()
+        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(errors, [])
+        # Unknown keys (including markup or surrogates) are counted, never echoed raw, and not kept on rewrite.
+        errors = []
+        self.pending.write_text(
+            '{"version":1,"settings":{"frame_rate":"120","<b>bad</b>":"1","\\ud800":"2"}}',
+            encoding="utf-8",
+        )
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(self.cfg.settings["frame_rate"], 120)
+        self.assertFalse(self.pending.exists())
+        self.assertTrue(any("2 unknown settings" in e for e in errors))
+        self.assertFalse(any("<b>" in e for e in errors))
+        # A surrogate inside a known key's value cannot be rewritten as UTF-8: unlink it so it reports once.
+        errors = []
+        self.pending.write_text(
+            '{"version":1,"settings":{"upscaler":"\\ud800","frame_rate":"120"}}',
+            encoding="utf-8",
+        )
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(self.cfg.settings["frame_rate"], 120)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("upscaler", errors[0])
+        self.assertFalse(self.pending.exists())
+        errors.clear()
+        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(errors, [])
+
+    def test_no_change_with_skipped_row_uses_accurate_message(self):
+        # Match display (0 -> 60 Hz) produces no settings change, while upscaler is skipped.
+        self.cfg.settings["frame_rate"] = 0
+        errors = []
+        with patch.object(ingame.display, "effective", return_value={"frame_rate": 60}):
+            self.request(frame_rate="60", upscaler="bogus_upscaler")
+            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertTrue(any(e.startswith("Some in-game graphics settings were skipped:") for e in errors))
+        # A second import with the rewritten kept file stays quiet.
+        errors.clear()
+        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(errors, [])
 
     def test_starting_launcher_imports_settings_before_showing_them(self):
         self.cfg.save()

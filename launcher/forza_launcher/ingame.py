@@ -11,6 +11,8 @@ KEYS = {"output", "upscaler", "resolution_scale", "frame_rate", "vsync",
 NVIDIA = {"quality", "balanced", "dlss", "dlaa"}
 FSR3 = {"fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_native"}
 FSR1 = {"fsr1_quality", "fsr1_balanced", "fsr1_performance"}
+MAX_FILE_BYTES = 16384
+MAX_ERROR_CHARS = 300
 
 
 from .antialiasing import configure_runtime
@@ -123,20 +125,32 @@ def translate_partial(document, current, pc=None):
                 rejected.append(("upscaler", "incompatible upscaling and anti-aliasing"))
             rejected.append(("anti_aliasing", "incompatible upscaling and anti-aliasing"))
     elif upscaler_ok:
-        if "anti_aliasing" not in values:
-            changes["forza_antialiasing"] = "game"
-            # Accept old version-1 requests from builds with the combined selector.
-            if values.get("upscaler") == "dlaa":
-                changes.update(fh1_upscaler="off", forza_antialiasing="dlaa")
-            elif values.get("upscaler") == "fsr3_native":
-                changes.update(present_effect="bilinear", forza_antialiasing="fsr3_native")
-        elif values.get("upscaler") != "off":
+        # Accept old version-1 requests from builds with the combined selector.
+        if values.get("upscaler") == "dlaa":
+            changes.update(fh1_upscaler="off", forza_antialiasing="dlaa")
+        elif values.get("upscaler") == "fsr3_native":
+            changes.update(present_effect="bilinear", forza_antialiasing="fsr3_native")
+        elif "anti_aliasing" not in values or values.get("upscaler") != "off":
             changes["forza_antialiasing"] = "game"
     return changes, rejected
 
 
+def _sanitize_text(text, limit=MAX_ERROR_CHARS):
+    clean = str(text).encode("utf-8", "replace").decode("utf-8")
+    return clean if len(clean) <= limit else clean[:limit - 3] + "..."
+
+
 def _format_rejected(rejected):
-    return "; ".join(f"{key} ({reason})" for key, reason in rejected)
+    parts = []
+    unknown = 0
+    for key, reason in rejected:
+        if key in KEYS:
+            parts.append(f"{key} ({reason})")
+        else:
+            unknown += 1
+    if unknown:
+        parts.append("1 unknown setting" if unknown == 1 else f"{unknown} unknown settings")
+    return _sanitize_text("; ".join(parts), 240)
 
 
 def translate(document, current, pc=None):
@@ -151,40 +165,56 @@ def _read_pending(path):
     # A later Save can have the same values. Distinguish it by its write time as well.
     stamp = path.stat().st_mtime_ns
     with path.open("rb") as stream:
-        raw = stream.read(16385)
-    if len(raw) > 16384:
+        raw = stream.read(MAX_FILE_BYTES + 1)
+    if len(raw) > MAX_FILE_BYTES:
         raise ValueError("graphics settings file is too large")
     return raw, f"{stamp}:{hashlib.sha256(raw).hexdigest()}"
 
 
 def _is_regpu_fsr1(values):
-    return (isinstance(values, dict) and
-            values.get("upscaler") in FSR1 and
-            values.get("anti_aliasing", "integrated") == "integrated")
+    if not isinstance(values, dict):
+        return False
+    upscaler = values.get("upscaler")
+    aa = values.get("anti_aliasing", "integrated")
+    return isinstance(upscaler, str) and upscaler in FSR1 and aa == "integrated"
 
 
-def _save_stamp(cfg, value):
+def _save_stamp(cfg, value, warn):
+    previous = cfg.d.get("last_graphics_import", "")
     cfg.d["last_graphics_import"] = value
     try:
         cfg.save()
-    except OSError:
-        pass
+    except OSError as error:
+        cfg.d["last_graphics_import"] = previous
+        warn(f"Could not save in-game graphics settings state: {error}")
+        return False
+    return True
 
 
 def import_pending(cfg, log=print, on_error=None):
     from .config import _atomic_write
 
     def warn(message):
-        log(message)
+        clean = _sanitize_text(message)
+        try:
+            log(clean)
+        except Exception:
+            pass
         if on_error:
-            on_error(message)
+            on_error(clean)
+
+    def safe_log(message):
+        try:
+            log(message)
+        except Exception:
+            pass
 
     pending = cfg.data_home() / FILENAME
     try:
         raw, stamp = _read_pending(pending)
     except FileNotFoundError:
         return False
-    except (OSError, ValueError) as error:
+    except Exception as error:
         warn(f"Could not load in-game graphics settings: {error}")
         return False
 
@@ -194,65 +224,90 @@ def import_pending(cfg, log=print, on_error=None):
     retry_cleanup = previous_stamp == f"cleanup:{stamp}"
 
     try:
-        document = json.loads(raw.decode("utf-8"))
-        changes, rejected = translate_partial(
-            document, cfg.settings,
-            cfg.pc_specs() if cfg.d["specs"].get("values") else None)
-    except (OSError, ValueError, TypeError) as error:
-        warn(f"Could not load in-game graphics settings: {error}")
-        _save_stamp(cfg, stamp)
-        return False
-
-    values = document["settings"]
-    fsr1_kept = {}
-    if _is_regpu_fsr1(values):
-        fsr1_kept = {k: values[k] for k in ("upscaler", "anti_aliasing") if k in values}
-        rejected = [(k, reason) for k, reason in rejected if k not in fsr1_kept]
-
-    kept = {**fsr1_kept, **{key: values[key] for key, _ in rejected}}
-    if not changes and not retry_cleanup and len(kept) == len(values):
-        if rejected:
-            warn(f"Could not load in-game graphics settings: {_format_rejected(rejected)}")
-        elif fsr1_kept:
-            log("FSR 1 settings kept for ReGPU.")
-        _save_stamp(cfg, stamp)
-        return False
-
-    applied = bool(changes) and not retry_cleanup
-    if applied:
-        previous = dict(cfg.settings)
-        cfg.settings.update(power.without_forced(changes, cfg.d["power"].get("applied") or {}))
-        cfg.d["last_graphics_import"] = f"cleanup:{stamp}"
         try:
-            cfg.save()
-        except OSError as error:
-            cfg.settings.clear()
-            cfg.settings.update(previous)
-            cfg.d["last_graphics_import"] = previous_stamp
-            warn(f"Could not save in-game graphics settings: {error}")
+            document = json.loads(raw.decode("utf-8"))
+            changes, rejected = translate_partial(
+                document, cfg.settings,
+                cfg.pc_specs() if cfg.d["specs"].get("values") else None)
+        except (OSError, ValueError, TypeError, RecursionError) as error:
+            warn(f"Could not load in-game graphics settings: {error}")
+            _save_stamp(cfg, stamp, warn)
             return False
 
-    # Retry only the cleanup for an already imported save. Never truncate the game file.
-    try:
-        if _read_pending(pending)[1] != stamp:
-            return applied  # another Save arrived during the import
-        if kept:
-            _atomic_write(pending, json.dumps({"version": 1, "settings": kept}))
-            _, new_stamp = _read_pending(pending)
-            _save_stamp(cfg, new_stamp)
-        else:
-            pending.unlink()
-    except FileNotFoundError:
+        values = document["settings"]
+        fsr1_kept = {}
+        if _is_regpu_fsr1(values):
+            fsr1_kept = {k: values[k] for k in ("upscaler", "anti_aliasing") if k in values}
+            rejected = [(k, reason) for k, reason in rejected if k not in fsr1_kept]
+
+        kept = {**fsr1_kept, **{key: values[key] for key, _ in rejected if key in KEYS}}
+        if (not changes and not retry_cleanup and
+                (len(kept) == len(values) or (rejected and len(rejected) + len(fsr1_kept) == len(values)))):
+            if rejected:
+                warn(f"Could not load in-game graphics settings: {_format_rejected(rejected)}")
+            elif fsr1_kept:
+                safe_log("FSR 1 settings kept for ReGPU.")
+            _save_stamp(cfg, stamp, warn)
+            return False
+
+        applied = bool(changes) and not retry_cleanup
+        if applied:
+            previous = dict(cfg.settings)
+            cfg.settings.update(power.without_forced(changes, cfg.d["power"].get("applied") or {}))
+            cfg.d["last_graphics_import"] = f"cleanup:{stamp}"
+            try:
+                cfg.save()
+            except OSError as error:
+                cfg.settings.clear()
+                cfg.settings.update(previous)
+                cfg.d["last_graphics_import"] = previous_stamp
+                warn(f"Could not save in-game graphics settings: {error}")
+                return False
+
+        # Retry only the cleanup for an already imported save. Never truncate the game file.
+        try:
+            if _read_pending(pending)[1] != stamp:
+                return applied  # another Save arrived during the import
+            if kept:
+                payload = json.dumps({"version": 1, "settings": kept},
+                                     separators=(",", ":"), ensure_ascii=False)
+                try:
+                    payload_bytes = payload.encode("utf-8")
+                except UnicodeEncodeError:
+                    payload_bytes = None
+                if payload_bytes is None or len(payload_bytes) > MAX_FILE_BYTES:
+                    pending.unlink()
+                else:
+                    expected_hash = hashlib.sha256(payload_bytes).hexdigest()
+                    _atomic_write(pending, payload)
+                    written_raw, new_stamp = _read_pending(pending)
+                    if written_raw == payload_bytes and new_stamp.endswith(":" + expected_hash):
+                        _save_stamp(cfg, new_stamp, warn)
+            else:
+                pending.unlink()
+        except FileNotFoundError:
+            return applied
+        except (OSError, ValueError) as error:
+            if not applied and not retry_cleanup:
+                _save_stamp(cfg, f"cleanup:{stamp}", warn)
+            if rejected and not retry_cleanup:
+                warn(f"Could not update the pending in-game graphics settings ({error}); "
+                     f"skipped: {_format_rejected(rejected)}")
+            else:
+                warn(f"Could not update the pending in-game graphics settings: {error}")
+            return applied
+        if not retry_cleanup:
+            if rejected:
+                prefix = ("Applied in-game graphics settings, but skipped" if applied
+                          else "Some in-game graphics settings were skipped")
+                warn(f"{prefix}: {_format_rejected(rejected)}")
+            else:
+                if fsr1_kept:
+                    safe_log("FSR 1 settings kept for ReGPU.")
+                if applied:
+                    safe_log("Applied the graphics settings saved in the game's pause menu.")
         return applied
-    except (OSError, ValueError) as error:
-        warn(f"Could not update the pending in-game graphics settings: {error}")
-        return applied
-    if not retry_cleanup:
-        if rejected:
-            warn(f"Applied in-game graphics settings, but skipped: {_format_rejected(rejected)}")
-        else:
-            if fsr1_kept:
-                log("FSR 1 settings kept for ReGPU.")
-            if applied:
-                log("Applied the graphics settings saved in the game's pause menu.")
-    return applied
+    except Exception as error:
+        warn(f"Could not load in-game graphics settings: {error}")
+        _save_stamp(cfg, stamp, warn)
+        return False
