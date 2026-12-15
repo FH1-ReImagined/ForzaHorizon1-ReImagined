@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout,
                                QHeaderView, QLabel, QListWidget, QListWidgetItem, QProgressBar, QPushButton,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
@@ -19,7 +19,7 @@ EXPERIMENTAL_TAG = "Experimental"
 class ChooseCircuits(QDialog):
     """Which of Disc 1's circuits to import, with the space they take."""
 
-    def __init__(self, parent, disc, have, free):
+    def __init__(self, parent, disc, have, free, all_layouts=False):
         super().__init__(parent)
         self.disc, self.free = disc, free
         self.setWindowTitle("Import FM4 tracks")
@@ -48,6 +48,14 @@ class ChooseCircuits(QDialog):
             row.addWidget(b)
         row.addStretch(1)
         lay.addLayout(row)
+        # every lap layout to race (#1127), or the main one only (the default)
+        self.layouts = QCheckBox("All layouts: race every lap layout of a circuit (CIRCUITS > LAYOUT)")
+        self.layouts.setChecked(bool(all_layouts))
+        self.layouts.setToolTip("Most FM4 circuits have several lap layouts (Suzuka: full, East and West). "
+                                "Off: you race the main layout only.")
+        lay.addWidget(self.layouts)
+        lay.addWidget(label("The layouts' track files come with every import; each other layout adds a "
+                            "race route and its database row, a few hundred KB.", "muted"))
         self.total = label("", "muted")
         lay.addWidget(self.total)
         self.buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
@@ -135,7 +143,8 @@ class Fm4TracksCard(QWidget):
         tracks = fm4tracks.installed(self.cfg)
         self.table.setRowCount(len(tracks))
         for r, info in enumerate(tracks):
-            name = QTableWidgetItem(info.get("name", info["key"]))
+            n = fm4tracks.layouts_of(Path(info["path"])) if info.get("path") else 0
+            name = QTableWidgetItem(info.get("name", info["key"]) + (f"  ({n} layouts)" if n > 1 else ""))
             name.setData(Qt.UserRole, info["key"])
             self.table.setItem(r, 0, name)
             self.table.setItem(r, 1, QTableWidgetItem(fm4tracks.size_text(int(info.get("size", 0)))))
@@ -245,12 +254,13 @@ class Fm4TracksCard(QWidget):
         except OSError:
             free = None
         have = {i["key"] for i in fm4tracks.installed(self.cfg)}
-        dialog = ChooseCircuits(self, self.disc, have, free)
+        dialog = ChooseCircuits(self, self.disc, have, free, fm4tracks.all_layouts(self.cfg))
         if dialog.exec() != QDialog.Accepted or not dialog.chosen():
             self._drop_work()
             self.refresh()
             return
         names, disc = dialog.chosen(), self.disc
+        fm4tracks.set_all_layouts(self.cfg, dialog.layouts.isChecked())
 
         def job(task):
             try:

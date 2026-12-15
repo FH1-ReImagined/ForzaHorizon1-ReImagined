@@ -473,9 +473,26 @@ def estimate(disc: Disc, names) -> tuple:
     return kept, kept + (max(sizes) * 7 if sizes else 0)
 
 
+def all_layouts(cfg) -> bool:
+    """Import every lap layout of a circuit to race (#1127), not only its main one: the import
+    page's choice, kept in the config. The layouts' track files are imported either way (each
+    FM4 ribbon folder); each other layout adds a race route and a database row, a few hundred KB."""
+    s = cfg.d.get("fm4_tracks")
+    return bool(isinstance(s, dict) and s.get("all_layouts"))
+
+
+def set_all_layouts(cfg, on: bool):
+    s = cfg.d.get("fm4_tracks")
+    if not isinstance(s, dict):
+        s = cfg.d["fm4_tracks"] = {"selected": ""}
+    s["all_layouts"] = bool(on)
+    cfg.save()
+
+
 def build(cfg, disc: Disc, names, progress=lambda f, text: None, cancelled=lambda: False, runner=run_tool):
     """Converts and installs the circuits `names` (FM4 folder names) of `disc`. A circuit imported
-    before is replaced once its new conversion is complete. Returns a message for the player."""
+    before is replaced once its new conversion is complete. Returns a message for the player.
+    With all_layouts(cfg), every lap layout of each circuit can be raced (CIRCUITS > LAYOUT)."""
     if not names:
         raise Fm4TrackError("Choose at least one circuit.")
     game = Path(cfg.game_files())
@@ -549,7 +566,7 @@ def _build_one(cfg, disc_root: Path, folder, game: Path, update: Path, work: Pat
     ai = fm4cars._find_ci(disc_root, "Media", "AI", "Tracks")
     runner(tool_command("fm4_track_mod.py", track_src, update / "media.zip", mod, "--fm4-db", db or "",
                         "--circuit", "--fh1-disc", game, "--loose", loose,
-                        *(("--fm4-ai", ai) if ai else ())),
+                        *(("--fm4-ai", ai) if ai else ()), *(("--all-layouts",) if all_layouts(cfg) else ())),
            env, say, cancelled)
     step(1, "converting the layout, zones and collision")
     runner(tool_command("fm4_pvs.py", "convert", mod, game, out), env, say, cancelled)
@@ -775,6 +792,21 @@ def ready(cfg) -> list:
     return [i for i in installed(cfg) if (Path(i["path"]) / CIRCUIT_FILE).is_file()]
 
 
+def layout_row(value) -> int:
+    """The race row of a circuit.txt race.NN line (row,length,reverse,cfg,name), or 0."""
+    try:
+        return int(str(value).split(",", 1)[0])
+    except ValueError:
+        return 0
+
+
+def layouts_of(folder: Path) -> int:
+    """How many layouts of an imported circuit can be raced (its circuit.txt race rows)."""
+    info = circuit_info(folder)
+    rows = {layout_row(v) for k, v in info.items() if k.startswith("race.")} - {0}
+    return len(rows) or (1 if int(info.get("race_row") or 0) else 0)
+
+
 def merge_db(base_db: Path, circuit_dbs, out_db: Path):
     """out_db: base_db (another mod's database, or the first circuit's) with every circuit's
     Environments row and own Tracks rows put in. circuit_dbs: [(gamedb.slt, circuit.txt dict)]."""
@@ -799,9 +831,14 @@ def merge_db(base_db: Path, circuit_dbs, out_db: Path):
                     env = src.execute("SELECT * FROM Environments WHERE Id=?", (env_id,)).fetchone()
                     tcols = [r[1] for r in src.execute("PRAGMA table_info(Tracks)")]
                     rows = []
-                    for k in ("free_row", "race_row"):
-                        rid = int(info.get(k) or 0)
-                        row = src.execute("SELECT * FROM Tracks WHERE id=?", (rid,)).fetchone() if rid else None
+                    # the free drive and main race rows, and each other layout's race row
+                    # (race.NN=row,... lines, #1127)
+                    ids = [int(info.get(k) or 0) for k in ("free_row", "race_row")]
+                    ids += [layout_row(v) for k, v in info.items() if k.startswith("race.")]
+                    for rid in dict.fromkeys(ids):
+                        if rid < 2000:  # none, or one of the game's own
+                            continue
+                        row = src.execute("SELECT * FROM Tracks WHERE id=?", (rid,)).fetchone()
                         if row:
                             rows.append((rid, dict(zip(tcols, row))))
                 finally:
