@@ -34,5 +34,6 @@ Picture > "Scene anti-aliasing (MSAA)" (`scene_msaa`) chooses `game` (4x, three 
 default), `2x` (two tiles, the game's own 2x scenario) or `off` (one pass without MSAA), with the
 least CPU and GPU time and the most jagged edges. It changes the game's render scenario and
 draws the static world, its trees and barriers from the lists the game recorded for the tiled
-pass, without their tile layout. See docs/perf.md "One-pass scene" for the measurements and
-screenshots.
+pass, without their tile layout. The night sky's stars, which the game draws only in the tiled
+pass, are drawn in the `2x` and `off` passes too (#994). See docs/perf.md "One-pass scene" for
+the measurements and screenshots.

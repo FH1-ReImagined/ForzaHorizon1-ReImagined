@@ -40,7 +40,26 @@ $stagePath = (Resolve-Path -LiteralPath $Stage).Path
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $outPath = (Resolve-Path -LiteralPath $Out).Path
 $defines = @("/DAppVersion=$Version", "/DVersionNumeric=$numeric", "/DStage=$stagePath", "/DOut=$outPath")
-if ($Redist) { $defines += "/DRedist=$((Resolve-Path -LiteralPath $Redist).Path)" }
+if ($Redist) {
+    $redistPath = (Resolve-Path -LiteralPath $Redist).Path
+    $defines += "/DRedist=$redistPath"
+    # Setup installs the bundled runtime when the PC's is older than the game's floor (#1028): the one number the
+    # launcher uses too, pins.py VC_RUNTIME_FLOOR. The bundled file must be the pinned version and not below it.
+    $pin = (python -c "import sys; sys.path.insert(0, sys.argv[1]); from forza_launcher import pins; print(pins.VC_REDIST_VERSION, '%d.%d' % pins.VC_RUNTIME_FLOOR)" (Split-Path -Parent $here) | Out-String).Trim()
+    $pinned, $floor = $pin -split ' '
+    if ($LASTEXITCODE -ne 0 -or $pinned -notmatch '^\d+\.\d+\.\d+\.\d+$' -or $floor -notmatch '^\d+\.\d+$') {
+        throw "Could not read VC_REDIST_VERSION and VC_RUNTIME_FLOOR from pins.py ($pin)"
+    }
+    $fileVersion = "$((Get-Item -LiteralPath $redistPath).VersionInfo.FileVersion)".Trim()
+    if (-not $fileVersion -or [version]$fileVersion -ne [version]$pinned) {
+        throw "$Redist has version '$fileVersion', but pins.py VC_REDIST_VERSION says ${pinned}; update the pin"
+    }
+    if ([version]$fileVersion -lt [version]$floor) {
+        throw "$Redist is version $fileVersion, below the game's runtime floor $floor (pins.py VC_RUNTIME_FLOOR)"
+    }
+    $floorParts = $floor.Split('.')
+    $defines += @("/DRuntimeFloorMajor=$($floorParts[0])", "/DRuntimeFloorMinor=$($floorParts[1])")
+}
 $uninstallerDir = $null
 if ($SignedUninstallerDir) {
     New-Item -ItemType Directory -Force -Path $SignedUninstallerDir | Out-Null

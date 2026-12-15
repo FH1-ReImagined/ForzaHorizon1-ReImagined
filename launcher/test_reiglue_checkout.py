@@ -343,6 +343,79 @@ class ReiglueCheckout(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.git(self.source, "rev-parse", "HEAD").stdout.strip(), self.base)
 
+    # The FFmpeg submodule's address moved (wmarti/FFmpeg -> FH1-ReImagined/FFmpeg): a clone that
+    # initialised it before has the old address in its own .git/config, so .gitmodules alone does not
+    # move it. The stand-ins are local repositories: self.ffmpeg is the old address, a copy of it with
+    # one more commit the new one, and the old one is deleted, as a vanished fork would be.
+    def move_ffmpeg(self, keep_sync=True):
+        new = self.root / "ffmpeg-fork"
+        self.git(self.root, "clone", "--quiet", str(self.ffmpeg), str(new))
+        for key, value in [("user.name", "Fixture"), ("user.email", "fixture@example.invalid"),
+                           ("commit.gpgsign", "false")]:
+            self.git(new, "config", key, value)
+        (new / "fork-only.txt").write_text("only the new address has this commit\n")
+        newest = self.commit(new, "FFmpeg, one commit more")
+        self.git(self.origin / "thirdparty/FFmpeg", "fetch", "--quiet", str(new), newest)
+        self.git(self.origin / "thirdparty/FFmpeg", "checkout", "--quiet", "--detach", newest)
+        self.git(self.origin, "config", "-f", ".gitmodules", "submodule.thirdparty/FFmpeg.url", str(new))
+        moved = self.commit(self.origin, "SDK: FFmpeg from its new address")
+        text = re.sub(r"(?m)^REIGLUE_TAG=.*", "REIGLUE_TAG=", SCRIPT.read_text())
+        text = re.sub(r"(?m)^SDK_COMMIT=[0-9a-f]+", "SDK_COMMIT=" + self.base, text)
+        text = re.sub(r"(?m)^REIGLUE_COMMIT=[0-9a-f]+", "REIGLUE_COMMIT=" + moved, text)
+        sync = '    git -C "$SRC" submodule sync --recursive --quiet\n'
+        self.assertIn(sync, text)  # the line this test is about
+        if not keep_sync:
+            text = text.replace(sync, "")
+        self.script.write_bytes(text.encode())
+
+        def writable(func, path, *_):
+            os.chmod(path, 0o700)
+            func(path)
+        shutil.rmtree(self.ffmpeg, onerror=writable)  # the old address is gone
+        return new, newest, moved
+
+    def stored_address(self, repo):
+        return self.git(repo, "config", "--get", "submodule.thirdparty/FFmpeg.url").stdout.strip()
+
+    def test_old_clone_takes_the_new_ffmpeg_address_when_the_old_one_is_gone(self):
+        if not self.with_ffmpeg:
+            self.skipTest("needs the FFmpeg submodule")
+        self.ready()  # initialises thirdparty/FFmpeg from the old address
+        self.assertEqual(self.stored_address(self.source), str(self.ffmpeg))
+        new, newest, moved = self.move_ffmpeg()
+        result = self.prepare()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git(self.source, "rev-parse", "HEAD").stdout.strip(), moved)
+        sub = self.source / "thirdparty/FFmpeg"
+        self.assertEqual(self.git(sub, "rev-parse", "HEAD").stdout.strip(), newest)
+        self.assertEqual((sub / "fork-only.txt").read_text(), "only the new address has this commit\n")
+        self.assertEqual((sub / "ffmpeg.txt").read_text(), "patched FFmpeg\n")  # 0413 still applies
+        self.assertEqual(self.stored_address(self.source), str(new))
+        self.assertEqual(self.git(sub, "config", "--get", "remote.origin.url").stdout.strip(), str(new))
+
+    def test_without_the_sync_the_old_address_is_still_used(self):
+        # the control: with the script's sync line removed the same steps fail, so the test above
+        # proves the line and not the fixture
+        if not self.with_ffmpeg:
+            self.skipTest("needs the FFmpeg submodule")
+        self.ready()
+        old = self.stored_address(self.source)
+        self.move_ffmpeg(keep_sync=False)
+        result = self.prepare()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not appear to be a git repository", result.stderr)  # it went to the old address
+        self.assertEqual(self.stored_address(self.source), old)
+
+    def test_dev_leaves_the_stored_ffmpeg_address_alone(self):
+        if not self.with_ffmpeg:
+            self.skipTest("needs the FFmpeg submodule")
+        self.ready()
+        self.move_ffmpeg()
+        before = self.stored_address(self.source)
+        result = self.prepare(dev=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.stored_address(self.source), before)
+
 
 if __name__ == "__main__":
     unittest.main()

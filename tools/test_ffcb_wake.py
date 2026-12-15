@@ -19,8 +19,12 @@ struct PPCContext { Reg r1,r3,r4,r31; uint64_t lr=0; };
 #define REX_FUNC(name) void name(PPCContext& ctx, uint8_t* base)
 #define REXLOG_INFO(...) ((void)0)
 namespace forza { uint8_t* GuestPtr(uint8_t* b,uint32_t a) { return b+a; } }
-// frame_time.cpp's held-pass clock (#725): not part of this fixture.
-namespace forza::render_hold { void WorkerWaitBegin() {} void WorkerWaitEnd() {} }
+// Observe the held-pass clock boundary while the guest wait actually runs.
+namespace forza::render_hold {
+  int begins = 0, ends = 0;
+  void WorkerWaitBegin() { ++begins; }
+  void WorkerWaitEnd() { ++ends; }
+}
 '''
 TESTS = r'''
 uint8_t memory[65536]{};
@@ -28,6 +32,7 @@ bool signaled[12]{};
 int failures=0, raw_calls=0, original_calls=0, native_consumes=0, wake_calls=0, taken=0;
 int forced_status=0, depth=0;
 bool worker=true, set_race=false, nested=false, throwing=false;
+bool observed_worker_wait=false;
 constexpr uint32_t object=0x1000, wakeptr=0x6000, wakehandle=0x4321;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %d: %s\n",__LINE__,#c); ++failures; } } while(false)
 void Store32(uint32_t a,uint32_t v) { for(int i=3;i>=0;--i) { memory[a+i]=uint8_t(v);v>>=8; } }
@@ -48,6 +53,7 @@ extern "C" REX_FUNC(RawWait) {
   ctx.r31.u64=0xbad; // Raw-call volatile/context changes must not leak into caller.
 }
 extern "C" REX_FUNC(OriginalSlotWait) {
+  observed_worker_wait = forza::render_hold::begins > forza::render_hold::ends;
   ++original_calls; int slot=int(Load32(base,ctx.r3.u32))-0x100;
   if(slot>=0 && slot<12 && signaled[slot]) { signaled[slot]=false;++taken;ctx.r3.u64=1; }
   else ctx.r3.u64=0; // Stand-in for an empty native wait; never hang the test.
@@ -101,6 +107,24 @@ int main(int argc,char** argv) {
       SlotWait(c,memory);
     }
     CHECK(original_calls==3 && raw_calls==0 && wake_calls==0);
+  } else if(!std::strcmp(mode,"held-pass")) {
+    struct Wait { uint32_t address; bool worker; };
+    const Wait waits[] = {
+      {0x8246E920, !FORZA_TU4}, {0x8259FAB4, !FORZA_TU4}, {0x8259FB40, !FORZA_TU4},
+      {0x8249E108, FORZA_TU4}, {0x82616B9C, FORZA_TU4}, {0x82616C28, FORZA_TU4},
+      {0x8259FAB8, false}, {0x82616BA0, false}, {0, false},
+    };
+    for (const Wait& wait : waits) {
+      const int before = forza::render_hold::begins;
+      c = Context(object + 0x1A10);
+      c.r4.u64 = 0xffffffff;
+      c.lr = wait.address;
+      SlotWait(c,memory);
+      CHECK(observed_worker_wait == wait.worker);
+      CHECK(forza::render_hold::begins == before + int(wait.worker));
+      CHECK(forza::render_hold::ends == forza::render_hold::begins);
+    }
+    CHECK(original_calls == 9 && raw_calls == 0 && wake_calls == 0);
   } else if(!std::strcmp(mode,"disabled")) {
     signaled[0]=true;FfcbConsume(c,memory);
     CHECK(native_consumes==1 && original_calls==1 && raw_calls==0 && wake_calls==0 && taken==1);
@@ -114,7 +138,7 @@ int main(int argc,char** argv) {
 }
 '''
 MODES = ('ready', 'missing', 'set-race', 'error', 'other-status', 'wrap-reuse',
-         'nested', 'throw', 'unrelated', 'disabled', 'deadline')
+         'nested', 'throw', 'unrelated', 'held-pass', 'disabled', 'deadline')
 
 def fixture(source):
     source = '\n'.join(line for line in source.splitlines()

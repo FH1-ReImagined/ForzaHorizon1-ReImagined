@@ -106,6 +106,7 @@ Access AccessFor(uint8_t* base, uint32_t parent) {
 }
 
 struct Form {
+  bool has_lock_icon = false;
   uint32_t parent = 0, screen = 0, parameters = 0, source = 0;
   uint32_t parent_component = 0, empty_parent_source = 0;
   std::array<uint32_t, kFieldCount> rows{};
@@ -238,13 +239,14 @@ setups::Library SetupLibrary(bool inbox=false,bool exports=false) {
 }
 void Footer(UI& ui) {
   const bool tune=form.page==Form::Page::Tune,name=form.page==Form::Page::Name;
+  const bool tab_hints=workspace.HasTabBumpers();
   fh1_menu_widgets::Native native(ui.ctx,ui.base);
   if (native) fh1_menu_widgets::FooterButtons(native,form.screen,
       {{0,tune?"APPLY SETUP":setups::LibraryActionEnabled(form.action)?"SELECT":""},
        {1,tune?"DISCARD":"BACK"},{2,tune?"SETUPS":""},
        {3,name?"BACKSPACE":tune?"RESET ALL":""},
-       {8,name?"":tune?"PREV CATEGORY":"PREV ACTION"},
-       {9,name?"":tune?"NEXT CATEGORY":"NEXT ACTION"}});
+       {8,name||tab_hints?"":tune?"PREV CATEGORY":"PREV ACTION"},
+       {9,name||tab_hints?"":tune?"NEXT CATEGORY":"NEXT ACTION"}});
 }
 void RefreshLibrary() {
   if(!setups::LibraryActionEnabled(form.action)){form.entries.clear();return;}
@@ -418,7 +420,8 @@ bool Open(const PPCContext& context, uint8_t* base, uint32_t parent) {
   if (form.opening || form.screen) return false;
   const auto* kernel=REX_KERNEL_STATE();
   const auto* runtime=kernel?kernel->emulator():nullptr;
-  if(!runtime || !native_tuning_assets::DonorsAvailable(runtime->update_data_root()/"media.zip")) {
+  bool has_lock_icon = false;
+  if(!runtime || !native_tuning_assets::DonorsAvailable(runtime->update_data_root()/"media.zip", &has_lock_icon)) {
     REXLOG_WARN("Native car tuning: dedicated workspace donor triplets unavailable");return false;
   }
   EditSession edit;
@@ -433,6 +436,7 @@ bool Open(const PPCContext& context, uint8_t* base, uint32_t parent) {
   ui.Call(0x82471820, {parameters + 0xC, title});
   ui.Call(0x824CEAB0, {title});
   form = {};
+  form.has_lock_icon = has_lock_icon;
   form.generation = ++next_generation;
   form.parent = parent;
   form.parameters = parameters;
@@ -488,7 +492,7 @@ bool TryBind(PPCContext& context, uint8_t* base) {
     RestartPreview(ui);
     ShowCategory(ui, 0);
     fh1_menu_widgets::Native native(context,base);
-    workspace.Start(native,screen,form.parent);
+    workspace.Start(native,screen,form.parent,form.has_lock_icon);
   }
   if (!rows_ok) ui.Call(0x827F20F0, {screen});
   return true;
@@ -596,7 +600,8 @@ std::string Utf8(const std::u16string& value) {
   }return out;
 }
 void DrawWorkspace(UI& ui) {
-  native_tuning_components::View view;view.category=form.category;view.dirty=form.edit.dirty();view.tabs=form.tabs;view.model_id=form.edit.identity().model_id;
+  native_tuning_components::View view;view.dirty=form.edit.dirty();view.tabs=form.tabs;view.model_id=form.edit.identity().model_id;
+  view.category_navigation=form.page==Form::Page::Tune||form.page==Form::Page::Library;
   EditSession saved;saved.BeginSchema(form.edit.identity(),form.edit.original(),form.edit.schema());
   for(unsigned position=0;position<form.visible.size();++position){
     auto index=form.visible[position];auto field=Field(index);
@@ -614,13 +619,18 @@ void DrawWorkspace(UI& ui) {
   constexpr std::array<Display,7> units{{{3,2},{3,2},{13,1},{9,1},{9,1},{0,2},{0,2}}};
   for(unsigned i=0;i<7;++i){
     auto format=[&](const PerformanceMetric& metric,bool failed){return failed?std::string("N/A"):metric.status==2?Utf8(FormatUnit(ui,units[i],metric.value)):metric.status==1?std::string("N/A"):std::string("...");};
-    view.metrics[i]={Utf8(labels[i]),format(form.saved_metrics_ready?form.saved_metrics[i]:form.preview_is_saved?form.preview.metrics[i]:form.saved_preview.metrics[i],!form.saved_metrics_ready && (form.preview_is_saved?form.preview.failed:form.saved_preview.failed)),format(form.preview.metrics[i],form.preview.failed)};
+    const auto& before=form.saved_metrics_ready?form.saved_metrics[i]:
+                       form.preview_is_saved?form.preview.metrics[i]:form.saved_preview.metrics[i];
+    const auto& after=form.preview.metrics[i];
+    const bool before_failed=!form.saved_metrics_ready&&(form.preview_is_saved?form.preview.failed:form.saved_preview.failed);
+    view.metrics[i]={Utf8(labels[i]),format(before,before_failed),format(after,form.preview.failed),
+                     !before_failed&&before.status==2?before.value:0.f,
+                     form.edit.open()&&!form.preview.failed&&after.status==2?after.value:0.f};
   }
   auto units_label=Utf8(FormatUnit(ui,{13,0},26.8224f));auto space=units_label.find(' ');
-  view.calculating=(!form.preview.complete&&!form.preview.failed)||
+  const bool calculating=(!form.preview.complete&&!form.preview.failed)||
       (!form.saved_metrics_ready&&form.saved_preview.model&&!form.saved_preview.complete&&!form.saved_preview.failed);
-  view.preview_failed=form.preview.failed||!form.edit.open();
-  view.status=std::string(form.preview.failed?"UNAVAILABLE":view.calculating?"CALCULATING":"READY")+"  |  Tests in "+(space==std::string::npos?units_label:units_label.substr(space+1));
+  view.status=std::string(form.preview.failed?"UNAVAILABLE":calculating?"CALCULATING":"READY")+"  |  Tests in "+(space==std::string::npos?units_label:units_label.substr(space+1));
   view.help=form.visible.empty()?"Install adjustable parts to unlock this category.":std::string(kFields[form.visible[std::min<size_t>(form.selected,form.visible.size()-1)]].label)+": "+kCategoryHelp[form.category];
   if(!form.visible.empty() && form.edit.open()){
     auto field=Field(form.visible[std::min<size_t>(form.selected,form.visible.size()-1)]);const auto& range=*form.edit.schema()[size_t(field)];
@@ -650,7 +660,9 @@ void DrawWorkspace(UI& ui) {
       if(!form.entries.empty())view.range="Setup "+std::to_string(form.library_selected+1)+" / "+std::to_string(form.entries.size())+". "+view.range;
     }
   }
+  const bool had_tab_bumpers=workspace.HasTabBumpers();
   fh1_menu_widgets::Native native(ui.ctx,ui.base);workspace.Tick(native,view);
+  if(!had_tab_bumpers&&workspace.HasTabBumpers())Footer(ui);
   // Preserve the shared component's displayed animation position across the
   // value snapshot, so interrupted tuning/library transitions stay continuous.
   if(form.page==Form::Page::Tune)form.tabs=view.tabs;else form.library_tabs=view.tabs;
@@ -750,13 +762,275 @@ void Tick(const PPCContext& context, uint8_t* base) {
 }
 } // namespace forza::car_tuning_menu
 #else
+#include "../disc/pause_hooks.h"
+#include "../platform/guest_memory.h"
+#include "../kernel/live.h"
+#include <rex/logging.h>
+#include <rex/ppc/context.h>
+#include <rex/ppc/func.h>
+#include <rex/system/kernel_state.h>
+#include <array>
+#include <cmath>
+#include <initializer_list>
+#include <string>
+#include <string_view>
+
+extern "C" REX_FUNC(__imp__sub_82720BF8);
+
 namespace forza::car_tuning_menu {
-bool Available(const PPCContext&, uint8_t*, uint32_t) { return false; }
-bool Open(const PPCContext&, uint8_t*, uint32_t) { return false; }
+namespace {
+using namespace car_tuning;
+
+// Disc CPause vtable starts with 82739D00. Its bind path presents the
+// list at +0x170; the native rows store their action and text at +8/+12.
+constexpr uint32_t kPauseVtable = 0x8205109C;
+constexpr uint32_t kSourceOffset = 0x170;
+constexpr uint32_t kFront = kMenuAction + 1;
+constexpr uint32_t kRear = kFront + 1;
+constexpr uint32_t kApply = kRear + 1;
+constexpr uint32_t kBack = kApply + 1;
+
+uint32_t Read(uint8_t* base, uint32_t address) {
+  const auto* p = GuestPtr(base, address);
+  return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
+}
+
+struct Page {
+  uint32_t screen = 0;
+  uint32_t source = 0;
+  EditSession edit;
+};
+Page page;
+
+uint32_t FindRow(uint8_t* base, uint32_t source, uint32_t action) {
+  const auto rows = source + 0x28;
+  const auto begin = Read(base, rows), end = Read(base, rows + 4);
+  if (!begin || end < begin || end - begin > 256 || (end - begin) % 4) return 0;
+  for (auto cursor = begin; cursor < end; cursor += 4) {
+    const auto row = Read(base, cursor);
+    if (row && Read(base, row + 8) == action) return row;
+  }
+  return 0;
+}
+
+Access AccessFor(uint8_t* base, uint32_t screen) {
+  if (!base || !screen || Read(base, screen) != kPauseVtable) return {};
+  if (NetworkOn() || LiveCurrentSession().has_value() ||
+      !FindRow(base, screen + kSourceOffset, 2)) return {};
+
+  // The disc does not publish TU4's offline presence pair. Use the same
+  // session-object chain as its stock pause builder (827290F8 → 824878D0)
+  // together with the active career event. The disc's Events table assigns
+  // ID 33 to FREE_ROAM, and its pause builder treats type 17 as free roam.
+  constexpr uint32_t kCareerEvent = 0x832FEBB8;
+  constexpr uint32_t kFreeRoamEvent = 33;
+  constexpr uint32_t kFreeRoamType = 17;
+  if (Read(base, kCareerEvent) != kFreeRoamEvent) return {};
+  const auto services = Read(base, 0x832DF024);
+  const auto session = services ? Read(base, services + 4) : 0;
+  const auto type_ref = session ? Read(base, session + 4) : 0;
+  const auto type_data = type_ref ? Read(base, type_ref + 124) : 0;
+  return {true, type_data && Read(base, type_data + 56) == kFreeRoamType, true};
+}
+
+class PauseText {
+ public:
+  PauseText(const PPCContext& context, uint8_t* base)
+      : context_(context), base_(base), scratch_(REX_KERNEL_MEMORY()->SystemHeapAlloc(256)) {}
+  ~PauseText() {
+    if (scratch_) REX_KERNEL_MEMORY()->SystemHeapFree(scratch_);
+  }
+  bool Set(uint32_t source, uint32_t action, std::string_view text, bool add) {
+    if (!scratch_ || text.size() > 100) return false;
+    const auto row = FindRow(base_, source, action);
+    if (!row && !add) return false;
+    auto* wide = GuestPtr(base_, scratch_ + 16);
+    for (size_t i = 0; i < text.size(); ++i) {
+      wide[i * 2] = 0;
+      wide[i * 2 + 1] = uint8_t(text[i]);
+    }
+    wide[text.size() * 2] = wide[text.size() * 2 + 1] = 0;
+    const auto string = Call(0x82C0F6C0, {16});
+    if (!string) return false;
+    auto* object = GuestPtr(base_, string);
+    constexpr std::array<uint8_t, 16> initial{0x82, 0, 0x16, 0x84};
+    for (size_t i = 0; i < initial.size(); ++i) object[i] = initial[i];
+    Call(0x82CAC2C8, {string, scratch_ + 16, uint32_t(text.size())});
+    Call(0x82D35328, {scratch_, string});
+    if (row) {
+      Call(0x826E1B10, {row + 12, scratch_});
+      Call(0x82DE7330, {scratch_});
+    } else {
+      // The disc list's Add function consumes the temporary text reference.
+      Call(0x8283AE80, {source, scratch_, action, 1, 0});
+    }
+    return true;
+  }
+
+  uint32_t Call(uint32_t function, std::initializer_list<uint32_t> args) {
+    std::array registers{&context_.r3, &context_.r4, &context_.r5, &context_.r6,
+                         &context_.r7};
+    size_t index = 0;
+    for (auto value : args) registers[index++]->u64 = value;
+    rex::runtime::ResolveIndirectFunction(function)(context_, base_);
+    return context_.r3.u32;
+  }
+ private:
+  PPCContext context_;
+  uint8_t* base_;
+  uint32_t scratch_;
+};
+
+std::string PressureLabel(const EditSession& edit, Axle axle) {
+  std::string label = axle == Axle::Front ? "FRONT TIRES" : "REAR TIRES";
+  if (const auto pressure = edit.Pressure(axle)) {
+    label += edit.IsStock(axle) ? "  STOCK (" : "  ";
+    const auto tenths = std::lround(*pressure * 10);
+    label += std::to_string(tenths / 10);
+    if (tenths % 10) label += "." + std::to_string(tenths % 10);
+    label += edit.IsStock(axle) ? " PSI)" : " PSI";
+  }
+  return label;
+}
+
+bool Labels(PauseText& ui, uint32_t source, const EditSession& edit,
+            bool add, std::string_view status) {
+  return ui.Set(source, kFront, PressureLabel(edit, Axle::Front), add) &&
+         ui.Set(source, kRear, PressureLabel(edit, Axle::Rear), add) &&
+         ui.Set(source, kApply, status, add);
+}
+
+void Show(PauseText& ui, uint8_t* base, uint32_t screen, uint32_t source, uint32_t action) {
+  const auto component = Read(base, screen + 0x16C);
+  if (!component) return;
+  ui.Call(0x82811478, {component, source});
+  ui.Call(0x82808828, {component, action});
+  const auto binder = component + 0x6C;
+  ui.Call(Read(base, Read(base, binder) + 0x28), {binder});
+}
+
+void Release(PauseText& ui, uint32_t source) {
+  ui.Call(0x82834600, {source});
+  ui.Call(0x823FD208, {source});
+}
+
+uint32_t TakeSource(uint32_t screen) {
+  if (page.screen != screen || !page.source) return 0;
+  const auto source = page.source;
+  page = {};
+  return source;
+}
+
+void Close(const PPCContext& ctx, uint8_t* base, uint32_t screen) {
+  const auto source = TakeSource(screen);
+  if (!source) return;
+  PauseText ui(ctx, base);
+  Show(ui, base, screen, screen + kSourceOffset, kMenuAction);
+  Release(ui, source);
+}
+
+void Bind(const PPCContext& ctx, uint8_t* base) {
+  const auto screen = ctx.r3.u32;
+  Close(ctx, base, screen);
+  if (!Available(ctx, base, screen)) return;
+  PauseText ui(ctx, base);
+  ui.Set(screen + kSourceOffset, kMenuAction, "CAR TUNING", true);
+}
+
+bool Select(const PPCContext& ctx, uint8_t* base) {
+  const auto screen = ctx.r3.u32;
+  const auto action = ctx.r6.u32;
+  if (ctx.r4.u32 != 2 || action < kMenuAction || action > kBack || !screen ||
+      Read(base, screen) != kPauseVtable)
+    return false;
+  if (action == kMenuAction) {
+    Open(ctx, base, screen);
+    return true;
+  }
+  if (page.screen != screen || !FindRow(base, page.source, action)) return true;
+  const auto access = AccessFor(base, screen);
+  if (action == kBack || !NativeEnabled() || !access.Allowed()) {
+    Close(ctx, base, screen);
+    return true;
+  }
+  if (!page.edit.open()) return true;
+  std::string_view status = "APPLY TIRE PRESSURE";
+  if (action == kApply) {
+    switch (ApplyNative(ctx, base, access, page.edit)) {
+      case NativeResult::Applied: status = "TIRE PRESSURE APPLIED"; break;
+      case NativeResult::Unchanged: status = "NO PRESSURE CHANGES"; break;
+      default:
+        status = "TIRE PRESSURE NOT CONFIRMED";
+        page.edit.Close();
+        break;
+    }
+  } else {
+    const auto axle = action == kFront ? Axle::Front : Axle::Rear;
+    const auto field = axle == Axle::Front ? Field::FrontPressure : Field::RearPressure;
+    const auto limits = page.edit.limits();
+    const auto current = page.edit.Pressure(axle).value();
+    if (page.edit.IsStock(axle)) {
+      page.edit.SetPressure(axle, limits.minimum);
+    } else if (current >= limits.maximum - 0.001f) {
+      page.edit.Reset(field);
+    } else {
+      page.edit.AdjustPressure(axle, 1);
+    }
+  }
+  PauseText ui(ctx, base);
+  Labels(ui, page.source, page.edit, false, status);
+  Show(ui, base, screen, page.source, action);
+  return true;
+}
+} // namespace
+
+bool Available(const PPCContext& ctx, uint8_t* base, uint32_t screen) {
+  if (page.source || !NativeEnabled()) return false;
+  EditSession probe;
+  return BeginNative(ctx, base, AccessFor(base, screen), probe) == NativeResult::Ready;
+}
+
+bool Open(const PPCContext& ctx, uint8_t* base, uint32_t screen) {
+  if (page.source || !base || !screen || !Read(base, screen + 0x16C)) return false;
+  EditSession edit;
+  if (BeginNative(ctx, base, AccessFor(base, screen), edit) != NativeResult::Ready)
+    return false;
+  PauseText ui(ctx, base);
+  const auto source = ui.Call(0x82C0F6C0, {0x38});
+  if (!source) return false;
+  ui.Call(0x828345A0, {source});
+  if (!Labels(ui, source, edit, true, "APPLY TIRE PRESSURE") ||
+      !ui.Set(source, kBack, "BACK TO PAUSE", true)) {
+    Release(ui, source);
+    return false;
+  }
+  page = {screen, source, edit};
+  Show(ui, base, screen, source, kFront);
+  REXLOG_INFO("Disc car tuning: owned car {} opened with front {} PSI, rear {} PSI",
+              edit.identity().owned_id, edit.Pressure(Axle::Front).value(),
+              edit.Pressure(Axle::Rear).value());
+  return true;
+}
 bool TryBind(PPCContext&, uint8_t*) { return false; }
 bool TryNotify(PPCContext&, uint8_t*) { return false; }
 bool TryDestroy(PPCContext&, uint8_t*) { return false; }
 bool TryInput(PPCContext&, uint8_t*) { return false; }
 void Tick(const PPCContext&, uint8_t*) {}
+// The pause screen's bind and select hooks are shared with the disc Home rows:
+// src/disc/pause_hooks.cpp calls these.
+void DiscBind(const PPCContext& ctx, uint8_t* base) { Bind(ctx, base); }
+bool DiscSelect(const PPCContext& ctx, uint8_t* base) { return Select(ctx, base); }
+} // namespace forza::car_tuning_menu
+
+extern "C" REX_FUNC(sub_82720BF8) {
+  using namespace forza::car_tuning_menu;
+  const auto source = TakeSource(ctx.r3.u32);
+  if (!source) {
+    __imp__sub_82720BF8(ctx, base);
+    return;
+  }
+  PauseText ui(ctx, base);
+  __imp__sub_82720BF8(ctx, base);
+  Release(ui, source);
 }
 #endif

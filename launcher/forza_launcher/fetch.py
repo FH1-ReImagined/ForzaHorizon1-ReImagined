@@ -1,5 +1,6 @@
 """Downloading and unpacking the pinned archives."""
 import hashlib
+import http.client
 import os
 import shutil
 import ssl
@@ -134,50 +135,122 @@ def sha256_of(path: Path, progress=None):
     return h.hexdigest()
 
 
+class ChecksumError(RuntimeError):
+    """A download whose bytes are not the pinned file (its SHA-256 differs)."""
+
+
+# Errors of the connection or the server, after which the next address of a file is tried. Others
+# (the download folder cannot be written, the disk is full) are raised at once.
+_NETWORK_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError,
+                   http.client.HTTPException, CertificateError, ChecksumError)
+
+
+def _reason(e: BaseException) -> str:
+    if isinstance(e, urllib.error.HTTPError):
+        return f"HTTP {e.code} {e.reason}".rstrip()
+    if isinstance(e, ChecksumError):
+        return "not the pinned file (SHA-256 differs)"
+    return f"{type(e).__name__}: {getattr(e, 'reason', None) or e}"
+
+
 def download(name: str, cache: Path, progress=lambda d, t: None, cancelled=lambda: False) -> Path:
     """Download a pinned archive into cache (kept: a second run needs no download); returns its
-    path after checking the sha256. Resumes a partial file."""
-    url, digest, _kind = pins.DOWNLOADS[name]
+    path after checking the sha256. Resumes a partial file. A file with several addresses
+    (pins.urls) is fetched from the first one that gives the pinned bytes; a connection error, an
+    HTTP error or a wrong checksum moves on to the next. When none works, the first address's error
+    is raised with resource_name, resource_host, resource_path and a detail that lists every address."""
+    urls = pins.urls(name)
+    digest = pins.DOWNLOADS[name][1]
     cache.mkdir(parents=True, exist_ok=True)
-    final = cache / url.rsplit("/", 1)[1]
+    final = cache / urls[0].rsplit("/", 1)[1]
     if final.is_file() and sha256_of(final) == digest:
         return final
+    failures = []
+    for i, url in enumerate(urls):
+        if i and cancelled():
+            raise Cancelled()
+        try:
+            path = _download_from(url, final, digest, progress, cancelled)
+        except _NETWORK_ERRORS as e:
+            failures.append((url, e))
+            if i and isinstance(e, urllib.error.HTTPError):
+                e.close()  # its code and reason stay readable for the message
+            continue
+        if failures and isinstance(failures[0][1], urllib.error.HTTPError):
+            failures[0][1].close()
+        return path
+    # The first address's error is raised: it is the main one, and its kind picks the advice (a
+    # timeout there is "retry", not the 404 of a later address that is known to be gone).
+    first = failures[0][1]
+    first.resource_name, first.resource_host, first.resource_path = final.name, _host(urls[0]), str(final)
+    first.detail = (f"Could not download {final.name} from "
+                    + (f"any of its {len(urls)} addresses:" if len(urls) > 1 else "its address:")
+                    + "".join(f"\n  {u}: {_reason(e)}" for u, e in failures))
+    raise first
+
+
+def _content_length(resp) -> int:
+    try:
+        return max(0, int(resp.headers.get("Content-Length") or 0))
+    except (TypeError, ValueError):
+        return 0  # only the progress bar uses it
+
+
+def _read(resp):
+    """The next chunk of the body. An OSError while reading the socket is a connection error,
+    whatever its errno (EHOSTUNREACH, ENETDOWN: not ConnectionError subclasses)."""
+    try:
+        return resp.read(1 << 20)
+    except _NETWORK_ERRORS:
+        raise
+    except OSError as e:
+        raise ConnectionError(e.errno, f"the connection failed during the download: {e}") from e
+
+
+def _download_from(url: str, final: Path, digest: str, progress, cancelled, resume=True) -> Path:
     part = final.with_name(final.name + ".part")
+    if not resume:
+        part.unlink(missing_ok=True)
     have = part.stat().st_size if part.exists() else 0
+    resumed = bool(have)
     req = urllib.request.Request(url, headers={"User-Agent": "forza-reimagined-launcher"})
     if have:
         req.add_header("Range", f"bytes={have}-")
     try:
         resp = urlopen(req, timeout=60)
     except urllib.error.HTTPError as e:
-        if e.code == 416:  # the partial file is already complete
-            resp, have = None, have
+        if e.code == 416 and have:  # the partial file is already complete
+            e.close()
+            resp = None
         else:
-            e.resource_name, e.resource_host = final.name, _host(req)
             raise
-    except OSError as e:
-        e.resource_name, e.resource_host = final.name, _host(req)
-        raise
     if resp is not None:
-        if resp.status == 200 and have:  # the server ignored Range: start over
-            have = 0
-        total = have + int(resp.headers.get("Content-Length") or 0)
-        mode = "ab" if have else "wb"
-        with open(part, mode) as f:
-            done = have
-            while chunk := resp.read(1 << 20):
-                if cancelled():
-                    raise Cancelled()
-                f.write(chunk)
-                done += len(chunk)
-                progress(done, total)
+        with resp:
+            if resp.status == 200 and have:  # the server ignored Range: start over
+                have, resumed = 0, False
+            total = have + _content_length(resp)
+            mode = "ab" if have else "wb"
+            with open(part, mode) as f:
+                done = have
+                while chunk := _read(resp):
+                    if cancelled():
+                        raise Cancelled()
+                    f.write(chunk)
+                    done += len(chunk)
+                    progress(done, total)
     actual_digest = sha256_of(part)
+    if actual_digest != digest and resumed:
+        # The kept part (from an earlier attempt, maybe another address) may be what is wrong:
+        # this address gets one whole download.
+        if cancelled():
+            raise Cancelled()
+        return _download_from(url, final, digest, progress, cancelled, resume=False)
     if actual_digest != digest:
         part.unlink(missing_ok=True)
-        raise RuntimeError(f"{final.name}: the download does not match its pinned checksum. "
-                           f"Expected SHA-256 {digest}; actual SHA-256 {actual_digest}. "
-                           f"The invalid partial file {part} was deleted; retry the download. "
-                           "Other cached downloads were kept.")
+        raise ChecksumError(f"{final.name}: the download does not match its pinned checksum. "
+                            f"Expected SHA-256 {digest}; actual SHA-256 {actual_digest}. "
+                            f"The invalid partial file {part} was deleted; retry the download. "
+                            "Other cached downloads were kept.")
     os.replace(part, final)
     return final
 

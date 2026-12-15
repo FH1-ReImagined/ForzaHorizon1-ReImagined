@@ -68,6 +68,15 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Exit code: 134", report.body)
         self.assertIn("Not recorded", report.body)
 
+    def test_custom_scene_dimensions_only_report_effective_values(self):
+        self.cfg.settings.update(fh1_native_scene_width=1920, fh1_native_scene_height=1080)
+        selected = crash_report.launch_context(self.cfg, self.plan)["settings"]
+        self.assertNotIn("fh1_native_scene_width", selected)
+        self.plan.argv.extend(["--fh1_native_scene_width=1600", "--fh1_native_scene_height=900"])
+        selected = crash_report.launch_context(self.cfg, self.plan)["settings"]
+        self.assertEqual(selected["fh1_native_scene_width"], "1600")
+        self.assertEqual(selected["fh1_native_scene_height"], "900")
+
     def test_native_tuning_is_recorded_at_launch_and_cli_overrides_config(self):
         self.cfg.settings["forza_car_tuning"] = True
         self.plan.toml_text += "forza_car_tuning = true\n"
@@ -77,6 +86,16 @@ class ReportTests(unittest.TestCase):
         self.assertIn("forza_car_tuning = True", crash_report.collect(self.plan, 134, context).body)
         self.plan.argv.append("--forza_car_tuning=false")
         self.assertEqual(crash_report.launch_context(self.cfg, self.plan)["settings"]["forza_car_tuning"], "false")
+
+    def test_native_pause_menu_is_recorded_at_launch(self):
+        # A crash with the opt-in pause menu open (#1098) must show that the menu was on.
+        self.assertIn("forza_native_pause", crash_report.SETTING_KEYS)
+        self.cfg.settings["forza_native_pause"] = True
+        self.plan.toml_text += "forza_native_pause = true\n"
+        context = crash_report.launch_context(self.cfg, self.plan)
+        self.cfg.settings["forza_native_pause"] = False
+        self.assertIs(context["settings"]["forza_native_pause"], True)
+        self.assertIn("forza_native_pause = True", crash_report.collect(self.plan, 134, context).body)
 
     def test_known_internal_heap_stop_is_explained_and_raw_evidence_is_preserved(self):
         from test_game_exit import HEAP_FAILURE
