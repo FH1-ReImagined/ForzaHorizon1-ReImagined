@@ -1,0 +1,31 @@
+{
+ "about": "FH1 Tracks ids of imported circuits (#1127). Append-only: never reorder, rename or remove an entry, only add new keys at the end. Circuit n (0-based) owns the ids first + block * n .. first + block * n + block - 1: its free-drive row is the first, its race rows (one per layout) follow. tools/circuit_ids.py reads it; tools/test_circuit_ids.py pins it.",
+ "first": 20000,
+ "block": 10,
+ "circuits": [
+  "alps",
+  "amalfigp",
+  "autopark",
+  "catalunya",
+  "crownjewel",
+  "fujimikaido",
+  "hockenheim",
+  "indi",
+  "infin",
+  "lagunaseca",
+  "lemans",
+  "maplevalley",
+  "motegi",
+  "mugello",
+  "nurburgring",
+  "nurburgringf1",
+  "roadamerica",
+  "roadatlanta",
+  "sebring",
+  "silverstone",
+  "sunsetinfield",
+  "suzuka",
+  "topgear",
+  "tsukuba"
+ ]
+}

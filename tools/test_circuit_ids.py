@@ -1,0 +1,116 @@
+"""tools/circuit_ids.py and tools/circuit_ids.json (#1127): an imported circuit's own Tracks
+rows, and tools/fm4_track_mod.py's rows and countdown. Synthetic databases only."""
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import circuit_ids  # noqa: E402
+import fm4_track_mod  # noqa: E402
+
+# Pinned: these circuits keep these ids for ever (saves and every PC's database name them).
+# Append new circuits to circuit_ids.json; never change a line of this table.
+PINNED = {
+    "alps": 20000, "amalfigp": 20010, "autopark": 20020, "catalunya": 20030, "crownjewel": 20040,
+    "fujimikaido": 20050, "hockenheim": 20060, "indi": 20070, "infin": 20080, "lagunaseca": 20090,
+    "lemans": 20100, "maplevalley": 20110, "motegi": 20120, "mugello": 20130, "nurburgring": 20140,
+    "nurburgringf1": 20150, "roadamerica": 20160, "roadatlanta": 20170, "sebring": 20180,
+    "silverstone": 20190, "sunsetinfield": 20200, "suzuka": 20210, "topgear": 20220,
+    "tsukuba": 20230,
+}
+FH1_MAX_TRACK = 1147      # TU4's gamedb and the Rally Expansion's merge database
+FH1TRACK_DLC = range(4000, 5000)
+
+
+class Table(unittest.TestCase):
+    def test_pinned_ids_never_move(self):
+        for key, base in PINNED.items():
+            self.assertEqual(circuit_ids.free_row(key), base, key)
+            self.assertEqual(circuit_ids.race_row(key), base + 1, key)
+            self.assertEqual(circuit_ids.owner_of(base + 5), key)
+
+    def test_the_block_is_free_in_fh1(self):
+        first, block, keys = circuit_ids.load()
+        self.assertGreater(first, FH1_MAX_TRACK)
+        self.assertNotIn(first, FH1TRACK_DLC)
+        self.assertLess(first + block * len(keys), 32768)   # a signed 16-bit id still holds it
+        self.assertIsNone(circuit_ids.owner_of(317))
+        self.assertIsNone(circuit_ids.owner_of(first + block * len(keys)))
+
+    def test_unknown_circuits_are_refused(self):
+        with self.assertRaises(circuit_ids.UnknownCircuit):
+            circuit_ids.free_row("nowhere")
+        with self.assertRaises(ValueError):
+            circuit_ids.race_row("suzuka", 9)
+
+    def test_keys_are_unique_and_lower_case(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = os.path.join(tmp, "ids.json")
+            with open(bad, "w") as f:
+                json.dump({"first": 20000, "block": 10, "circuits": ["a", "a"]}, f)
+            with self.assertRaises(ValueError):
+                circuit_ids.load(bad)
+
+
+def tu4_like(path):
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE Tracks (id INTEGER, MediaName TEXT, EnvironmentId INTEGER, RibbonIndex "
+               "INTEGER, ReverseIndex INTEGER, Length INTEGER, RibbonConfiguration INTEGER, "
+               "SurfaceTypeRibbonConfiguration INTEGER, StartLine REAL, FinishLine REAL, RouteId "
+               "INTEGER, DevName TEXT, DevOnly INTEGER, VisibleInMP INTEGER)")
+    db.execute("INSERT INTO Tracks VALUES (317,'Colorado',63,0,0,5809,-1,0,0.0,1.0,0,'ColoradoFreeRoam',0,0)")
+    db.execute("INSERT INTO Tracks VALUES (96,'Colorado',109,0,0,2467,0,2,0.0,1.0,96,'FESTIVAL_PLNS_006',0,1)")
+    db.commit()
+    return db
+
+
+class Rows(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = tu4_like(os.path.join(self.tmp.name, "gamedb.slt"))
+        self.addCleanup(self.db.close)
+
+    def rows(self):
+        return {r[0]: r for r in self.db.execute("SELECT * FROM Tracks")}
+
+    def test_colorado_stays_and_the_circuit_gets_its_own_rows(self):
+        out = fm4_track_mod.add_circuit_rows(self.db, "suzuka", "Suzuka", 20, 0, 5809.4)
+        self.assertEqual(out, {"free_row": 20210, "race_row": 20211, "race_dev": "FM4_SUZUKA_FULL"})
+        rows = self.rows()
+        self.assertEqual(rows[317], (317, "Colorado", 63, 0, 0, 5809, -1, 0, 0.0, 1.0, 0, "ColoradoFreeRoam", 0, 0))
+        self.assertEqual(rows[20210], (20210, "Suzuka", 20, 0, 0, 5809, -1, 0, 0.0, 1.0, 0, "ColoradoFreeRoam", 0, 0))
+        # the spike's race row: route 101, ribbon configuration 0, never in the MP lists
+        self.assertEqual(rows[20211], (20211, "Suzuka", 20, 0, 0, 5809, 0, 0, 0.0, 1.0, 101, "FM4_SUZUKA_FULL", 0, 0))
+
+    def test_without_a_race_route_only_free_drive(self):
+        fm4_track_mod.add_circuit_rows(self.db, "suzuka", "Suzuka", 20, 0, 5809)
+        out = fm4_track_mod.add_circuit_rows(self.db, "suzuka", "Suzuka", 20, 0, None)
+        self.assertEqual(out["race_row"], 0)
+        self.assertEqual(sorted(self.rows()), [96, 317, 20210])   # an earlier race row is gone
+
+    def test_countdown_under_the_race_rows_name(self):
+        gm = os.path.join(self.tmp.name, "gamemodes", "suzuka")
+        os.makedirs(os.path.join(gm, "cutscenes", "tracks"))
+        with open(os.path.join(gm, "cutscenes", "tracks", "cutscenes_festival_plns_006.xml"), "w") as f:
+            f.write('<CutsceneManager>\n<Cutscene name="intro_FESTIVAL_PLNS_006">a</Cutscene>\n'
+                    '<Cutscene name="prerace_countdown_FESTIVAL_PLNS_006"><Shot track="FESTIVAL_PLNS_006"/>'
+                    '</Cutscene>\n</CutsceneManager>\n')
+        out = fm4_track_mod.write_countdown(gm, "FM4_SUZUKA_FULL")
+        self.assertEqual(os.path.basename(out), "cutscenes_fm4_suzuka_full.xml")
+        text = open(out).read()
+        self.assertIn('<Cutscene name="prerace_countdown_FM4_SUZUKA_FULL">', text)
+        self.assertNotIn("PLNS", text)
+        self.assertNotIn("intro_", text)
+
+    def test_circuit_txt(self):
+        p = os.path.join(self.tmp.name, "circuit.txt")
+        fm4_track_mod.write_circuit_txt(p, {"key": "suzuka", "free_row": 20210})
+        self.assertEqual(open(p, newline="").read(), "key=suzuka\nfree_row=20210\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

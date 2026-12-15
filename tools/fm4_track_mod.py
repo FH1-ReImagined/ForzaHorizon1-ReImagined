@@ -4,7 +4,7 @@ own copies of both games (#648, "The Festival": FM4 tracks inside FH1).
 
 Usage:
   tools/fm4_track_mod.py FM4_TRACK_DIR FH1_UPDATE_MEDIA_ZIP OUT_MOD_DIR
-      [--fm4-db FM4_GAMEDB] [--free-roam TRACK_ID] [--layout N] [--fh1-disc DIR] [--loose DIR]
+      [--fm4-db FM4_GAMEDB] [--circuit] [--layout N] [--fh1-disc DIR] [--loose DIR]
       [--fm4-ai DIR]
 
   FM4_TRACK_DIR         the circuit's folder on the FM4 disc, e.g. <disc1>/Media/tracks/Suzuka
@@ -12,16 +12,21 @@ Usage:
   OUT_MOD_DIR           the mod folder to write (e.g. <user data>/mods/FM4Suzuka); replaced
   --fm4-db              FM4's media/db/gamedb.slt: copies the circuit's Environments row (FH1
                         still has FM4's Suzuka Tracks rows, 37-39, but not their environment)
-  --free-roam ID        dev test: the FH1 Tracks row the game loads for free roam (317 in TU4)
-                        is pointed at the circuit, so SINGLE PLAYER loads it in place of Colorado
-  --layout N            the circuit's ribbon (FM4 layout) for --free-roam, default 0
+  --circuit             the circuit's own world (#1127): its Tracks rows (ids from
+                        tools/circuit_ids.json, a free-drive row copied from Colorado's free
+                        roam row 317 and, with a race route, a race row copied from Colorado's
+                        race row 96), written beside FH1's rows: row 317 stays Colorado's. The
+                        title screen's CIRCUITS menu loads them. The layout becomes ribbon 0
+                        and circuit.txt (the rows, for the game) is written into OUT_MOD_DIR
+  --layout N            the circuit's ribbon (FM4 layout) for --circuit, default 0
   --fh1-disc DIR        FH1's disc folder (with media/gamemodes.zip): the FH1-only files of a
                         track are added (empty forms, Colorado's ambience settings) and, with
-                        --free-roam, FH1's Colorado game modes (cutscenes, activities...) as the
-                        circuit's own, which the open world needs to load at all
+                        --circuit, FH1's Colorado game modes (cutscenes, activities...) as the
+                        circuit's own, which the open world needs to load at all, and the
+                        race row's countdown (cutscenes_<DevName>.xml)
   --loose DIR           with --fh1-disc: where to write the files that must be loose files of
                         the game folder (the track's sound banks, FMOD opens them by path)
-  --fm4-ai DIR          with --fh1-disc and --free-roam: FM4's Media/AI/Tracks folder. The
+  --fm4-ai DIR          with --fh1-disc and --circuit: FM4's Media/AI/Tracks folder. The
                         circuit's road network and its race route are written from the
                         layout's AI line (tools/fm4_routes.py). The step is optional: whatever
                         goes wrong in it, the circuit is converted without them
@@ -34,7 +39,9 @@ What the mod holds, at the paths FH1 builds for a track (docs/modding.md):
   media/tracks/<name>/<name>.nav   (--fm4-ai) the road network, with <name>.owr and .oww, and
                                    ribbon_00/trackroute101.xml, the race route's places
   media/aiopenworld/<name>/ribbon_00/route_101.owt   (--fm4-ai) the race route's line
-  media/db/gamedb.slt              the update's database with the environment row added
+  media/db/gamedb.slt              the update's database with the environment row added (and,
+                                   with --circuit, the circuit's own Tracks rows)
+  circuit.txt                      (--circuit) the circuit's rows for the game: key=value lines
   media/gamemodes/<name>/...       (--fh1-disc) stand-ins: FH1's gamemodes/Colorado files
 
 The files are the player's own and stay on their PC: never share the mod.
@@ -105,7 +112,13 @@ def find_member(zip_path, name):
     raise SystemExit(f"{zip_path} has no {name}")
 
 
-def write_db(update_zip, out_db, track, fm4_db, free_roam, layout, tmp):
+COLORADO_FREE_ROAM = 317   # TU4's free-roam row: the template of a circuit's free-drive row
+COLORADO_RACE = 96         # FR02's race row (Colorado): the template of a circuit's race rows
+RACE_ROUTE = 101           # the race route the import writes (fm4_routes.RACE_ROUTE)
+
+
+def write_db(update_zip, out_db, track, fm4_db, tmp):
+    """The update's database with the circuit's Environments row; returns its environment id."""
     zf, info = find_member(update_zip, "db/gamedb.slt")
     with open(update_zip, "rb") as fh:
         data = member_data(update_zip, zf, info, fh, tmp)
@@ -113,6 +126,14 @@ def write_db(update_zip, out_db, track, fm4_db, free_roam, layout, tmp):
     with open(out_db, "wb") as f:
         f.write(data)
     db = sqlite3.connect(out_db)
+    try:
+        return add_environment(db, track, fm4_db)
+    finally:
+        db.commit()
+        db.close()
+
+
+def add_environment(db, track, fm4_db):
     cols = [r[1] for r in db.execute("PRAGMA table_info(Environments)")]
     env = None
     if fm4_db:
@@ -137,12 +158,82 @@ def write_db(update_zip, out_db, track, fm4_db, free_roam, layout, tmp):
     db.execute(f"INSERT OR REPLACE INTO Environments ({','.join(names)}) VALUES "
                f"({','.join('?' * len(names))})", [env[c] for c in names])
     print(f"Environments {env['Id']} = {track}")
-    if free_roam is not None:
-        db.execute("UPDATE Tracks SET MediaName=?, EnvironmentId=?, RibbonIndex=? WHERE id=?",
-                   (track, env["Id"], layout, free_roam))
-        print(f"Tracks {free_roam} (free roam) -> {track} ribbon {layout}")
-    db.commit()
-    db.close()
+    return env["Id"]
+
+
+def race_dev_name(key, source="FM4", layout=0):
+    """The race row's DevName; the game reads its countdown from cutscenes_<DevName>.xml."""
+    return f"{source}_{key.upper()}_{'FULL' if layout == 0 else f'LAYOUT{layout}'}"
+
+
+def _copy_row(db, template, changes):
+    cols = [r[1] for r in db.execute("PRAGMA table_info(Tracks)")]
+    row = db.execute("SELECT * FROM Tracks WHERE id=?", (template,)).fetchone()
+    if row is None:
+        raise SystemExit(f"the database has no Tracks row {template} to copy")
+    values = dict(zip(cols, row))
+    values.update({k: v for k, v in changes.items() if k in values})
+    db.execute("DELETE FROM Tracks WHERE id=?", (changes["id"],))
+    db.execute(f"INSERT INTO Tracks ({','.join('[' + c + ']' for c in cols)}) VALUES "
+               f"({','.join('?' * len(cols))})", [values[c] for c in cols])
+
+
+def add_circuit_rows(db, key, track, env_id, layout=0, race_length=None, source="FM4", ids=None):
+    """The circuit's own Tracks rows (#1127), never a change of FH1's: a free-drive row (row
+    317's columns on the circuit's world, as the #1127 spike loaded it) and, when the circuit
+    has a race route (race_length), a race row (FR02's Colorado race row 96 with the circuit's
+    world, route 101 and the lap's start and finish: the spike's proven race row; VisibleInMP 0,
+    so it never shows in the multiplayer lists). Returns {free_row, race_row, race_dev}."""
+    if ids is None:
+        import circuit_ids
+        ids = circuit_ids.block_of(key)
+    free, races = ids
+    _copy_row(db, COLORADO_FREE_ROAM, {"id": free, "MediaName": track, "EnvironmentId": env_id,
+                                       "RibbonIndex": layout})
+    out = {"free_row": free, "race_row": 0, "race_dev": ""}
+    print(f"Tracks {free} (free drive) = {track} ribbon {layout}")
+    for stale in races:
+        db.execute("DELETE FROM Tracks WHERE id=?", (stale,))
+    if race_length:
+        dev = race_dev_name(key, source)
+        _copy_row(db, COLORADO_RACE, {
+            "id": races[0], "MediaName": track, "EnvironmentId": env_id, "RouteId": RACE_ROUTE,
+            "RibbonIndex": layout, "ReverseIndex": 0, "RibbonConfiguration": 0,
+            "SurfaceTypeRibbonConfiguration": 0, "VisibleInMP": 0, "StartLine": 0.0,
+            "FinishLine": 1.0, "Length": int(round(race_length)), "DevName": dev, "DevOnly": 0})
+        out.update(race_row=races[0], race_dev=dev)
+        print(f"Tracks {races[0]} (race, route {RACE_ROUTE}) = {track}, {race_length:.0f} m, {dev}")
+    return out
+
+
+COUNTDOWN_SOURCE = "festival_plns_006"   # FR02's race (Colorado row 96): its cutscenes file
+
+
+def write_countdown(gamemodes_dir, dev):
+    """cutscenes/tracks/cutscenes_<dev>.xml in the circuit's game modes: FR02's pre-race
+    countdown under the race row's DevName (the race shows no countdown without it). The
+    source is the copy of Colorado's game modes the circuit already has. Returns the path."""
+    folder = os.path.join(gamemodes_dir, "cutscenes", "tracks")
+    src = os.path.join(folder, f"cutscenes_{COUNTDOWN_SOURCE}.xml")
+    with open(src, encoding="utf-8", errors="replace", newline="") as f:
+        text = f.read()
+    name = COUNTDOWN_SOURCE.upper()
+    m = re.search(r'<Cutscene name="prerace_countdown_' + name + r'".*?</Cutscene>', text, re.S)
+    if not m:
+        raise SystemExit(f"{src} has no countdown cutscene")
+    body = "<CutsceneManager>\n" + m.group(0).replace(name, dev) + "\n</CutsceneManager>\n"
+    out = os.path.join(folder, f"cutscenes_{dev.lower()}.xml")
+    with open(out, "w", encoding="utf-8", newline="") as f:
+        f.write(body)
+    print(f"countdown {os.path.basename(out)}")
+    return out
+
+
+def write_circuit_txt(path, fields):
+    """circuit.txt: the circuit's rows for the game (forza-recomp/src/platform/circuits.h)."""
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        for k, v in fields.items():
+            f.write(f"{k}={v}\n")
 
 
 def copy_gamemodes(fh1_disc, update_zip, out_dir, tmp):
@@ -362,16 +453,16 @@ def main():
     ap.add_argument("update_zip")
     ap.add_argument("out")
     ap.add_argument("--fm4-db")
-    ap.add_argument("--free-roam", type=int)
+    ap.add_argument("--circuit", action="store_true")
     ap.add_argument("--layout", type=int, default=0)
     ap.add_argument("--fh1-disc")
     ap.add_argument("--loose")
     ap.add_argument("--fm4-ai")
     a = ap.parse_args()
-    if a.fm4_ai and (not a.fh1_disc or a.free_roam is None):
-        # the route's files go in ribbon_00, the ribbon --free-roam makes the circuit's world
+    if a.fm4_ai and (not a.fh1_disc or not a.circuit):
+        # the route's files go in ribbon_00, the ribbon --circuit makes the circuit's world
         # (ribbon_as_zero), and the network's tag tables come from the FH1 disc
-        ap.error("--fm4-ai needs --fh1-disc and --free-roam")
+        ap.error("--fm4-ai needs --fh1-disc and --circuit")
     track = os.path.basename(os.path.normpath(a.track_dir))
     lower = track.lower()
     if os.path.exists(a.out):
@@ -391,7 +482,7 @@ def main():
                 files += 1
         print(f"{files} loose files")
         layout = a.layout
-        if a.free_roam is not None:
+        if a.circuit:
             layout = ribbon_as_zero(root, track, layout)
         bz = os.path.join(a.track_dir, "bin.zip")
         zf = zipfile.ZipFile(bz)
@@ -406,15 +497,38 @@ def main():
                     f.write(member_data(bz, zf, info, fh, tmp))
                 members += 1
         print(f"{members} bin.zip members")
-        write_db(a.update_zip, os.path.join(a.out, "media", "db", "gamedb.slt"), track,
-                 a.fm4_db, a.free_roam, layout, tmp)
+        out_db = os.path.join(a.out, "media", "db", "gamedb.slt")
+        env_id = write_db(a.update_zip, out_db, track, a.fm4_db, tmp)
         if a.fh1_disc:
             add_stand_ins(root, track, a.fh1_disc, a.loose)
+        lap = None
         if a.fh1_disc and a.fm4_ai:
-            add_routes(a.out, track, fm4_ribbon(a.track_dir, a.layout), a.fm4_ai, a.fh1_disc)
-        if a.fh1_disc and a.free_roam is not None:
-            copy_gamemodes(a.fh1_disc, a.update_zip,
-                           os.path.join(a.out, "media", "gamemodes", lower), tmp)
+            lap = add_routes(a.out, track, fm4_ribbon(a.track_dir, a.layout), a.fm4_ai, a.fh1_disc)
+        if a.circuit:
+            gamemodes = os.path.join(a.out, "media", "gamemodes", lower)
+            if a.fh1_disc:
+                copy_gamemodes(a.fh1_disc, a.update_zip, gamemodes, tmp)
+            db = sqlite3.connect(out_db)
+            try:
+                rows = add_circuit_rows(db, lower, track, env_id, layout,
+                                        lap if lap and a.fh1_disc else None)
+                db.commit()
+            finally:
+                db.close()
+            if rows["race_row"]:
+                try:
+                    write_countdown(gamemodes, rows["race_dev"])
+                except (OSError, SystemExit) as e:  # no countdown: no race row either
+                    print(f"no race: {e}")
+                    db = sqlite3.connect(out_db)
+                    db.execute("DELETE FROM Tracks WHERE id=?", (rows["race_row"],))
+                    db.commit()
+                    db.close()
+                    rows.update(race_row=0, race_dev="")
+            write_circuit_txt(os.path.join(a.out, "circuit.txt"), {
+                "key": lower, "source": "FM4", "track": lower, "environment": env_id,
+                "layout": layout, "free_row": rows["free_row"], "race_row": rows["race_row"],
+                "race_dev": rows["race_dev"]})
         with open(os.path.join(a.out, "mod.toml"), "w") as f:
             f.write(f'name = "FM4 {track} (from your own FM4 disc)"\n'
                     'description = "Made by tools/fm4_track_mod.py. Never share it."\n')
