@@ -610,6 +610,13 @@ world: luma in shadow at the Autoshow entrance was the same with the floor at x0
   already fully removed. What is left there is the sky and ground light (the same colours as
   in the table) and the baked lightmaps. Deeper shadows would need a change to those, which
   also changes lit areas, so it is not part of this option.
+- Two other shadow colours do reach the renderer and are left alone. `ApplyGlobalRenderSettings`
+  copies `StaticShadowColor` (settings +0x230) to `CPresentation` +0x2190 (`0x82418AC8` ->
+  `0x82418AD0`); no reader of +0x2190 was found, so it may be unused. It copies
+  `DropShadowColor` (settings +0x240) to +0x21A0 (`0x82418AD8` -> `0x82418AE0`), which
+  `CPresentationView::RenderDropShadows` (`sub_82423808`, `0x82423C94`) reads for the dark
+  patch under each car. Neither one deepens the world's shadows; they are possible later
+  levers only if the owner wants them.
 
 The (0.30, 0.33, 0.36) value seen in a log is `CTrackSettings::SetDefaults` (`sub_82E3B9F8`),
 the floor before the track's `TrackSettings.xml` is loaded. It is not a UI scene: in the review
@@ -617,7 +624,10 @@ run `SetAnimatedSettings` ran only for the world presentation, also in the Autos
 
 The values were chosen from three rounds of side-by-side captures of the Recaro Rush benchmark
 race (FR02) with two reviewers each: less sun tint left sunlit dirt grey under a low sun, and
-more sky hue in the fog made the horizon milky. `FORZA_LIGHTING_TUNE="sun_sat=0.75,
+more sky hue in the fog made the horizon milky. Those rounds also tuned a shadow floor (x0.75)
+and a sky hue in shadows. Their notes ("a darker floor lost the detail in shadows", "dirt looked
+lavender") are dropped: that write later proved to reach only the car shaders (c70), so those
+looks came from other changes or run-to-run spread. `FORZA_LIGHTING_TUNE="sun_sat=0.75,
 ground_sat=0.55,sky_sat=0.85,fog_sat=0.55,fog_hue=0.15,sun=1,sky=1,grade=0.7"` (a test aid)
 overrides them for comparisons.
 

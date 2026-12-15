@@ -36,7 +36,9 @@ constexpr uint32_t kFogScatter = 0x530;     // m_FogSettings.m_SunScatterColor (
 // 1 - m_ShadowIntensity (+0x184, written each frame by SetAnimatedSettings from the time-of-day
 // ShadowIntensity key; CPresentationView::PreRender, 0x8247EA68). That key is 1.0 all clear day
 // (TimeOfDayA.xml, 07:50 to 19:09), so the sun is already fully removed in shadow: what is left
-// there is the sky, ground and lightmap light (#1022).
+// there is the sky, ground and lightmap light (#1022). Also not written: StaticShadowColor
+// (settings +0x230 -> CPresentation +0x2190, no reader found) and DropShadowColor (+0x240 ->
+// +0x21A0, read by CPresentationView::RenderDropShadows at 0x82423C94 for the patch under cars).
 
 // The dynamic post-processing (CDynamicPost, one object): how much of the day and night colour
 // grading lookups is blended in. The time-of-day manager writes both every frame (from
@@ -61,6 +63,8 @@ struct Rgb {
 // the sun's and the sky's brightness; and the colour grading's strength (1 = the game's).
 // Chosen from three rounds of side-by-side race captures (docs/graphics-detail.md): less sun tint
 // left sunlit dirt grey under a low sun, and more sky hue in the fog turned the horizon milky.
+// (Those rounds also tuned a shadow floor that proved to reach only the car shaders, c70; its
+// notes were dropped.)
 struct Tune {
   float sun_saturation = 0.75f;
   float ground_saturation = 0.55f;
