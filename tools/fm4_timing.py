@@ -45,14 +45,16 @@ def _find_ci(root, *parts):
 
 
 def geo_path(disc, folder, ribbon):
-    """FM4's AI line of the layout (<track>_NN.geo, any case), else the first of the track's."""
+    """FM4's AI line of the layout (<track>_NN.geo, or <track>_NN_R.geo for a reverse one, any
+    case), else the first of the track's."""
     ai = _find_ci(disc, "Media", "AI", "Tracks")
     if not ai:
         return None
     geos = {n.lower(): os.path.join(ai, n) for n in os.listdir(ai) if n.lower().endswith(".geo")}
     want = f"{folder.lower()}_{ribbon:02d}.geo"
-    if want in geos:
-        return geos[want]
+    for name in (want, want[:-4] + "_r.geo"):
+        if name in geos:
+            return geos[name]
     same = sorted(n for n in geos if re.fullmatch(re.escape(folder.lower()) + r"_\d\d\.geo", n))
     return geos[same[0]] if same else None
 

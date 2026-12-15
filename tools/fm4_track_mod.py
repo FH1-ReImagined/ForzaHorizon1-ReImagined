@@ -5,7 +5,7 @@ own copies of both games (#648, "The Festival": FM4 tracks inside FH1).
 Usage:
   tools/fm4_track_mod.py FM4_TRACK_DIR FH1_UPDATE_MEDIA_ZIP OUT_MOD_DIR
       [--fm4-db FM4_GAMEDB] [--circuit] [--layout N] [--fh1-disc DIR] [--loose DIR]
-      [--fm4-ai DIR]
+      [--fm4-ai DIR] [--all-layouts]
 
   FM4_TRACK_DIR         the circuit's folder on the FM4 disc, e.g. <disc1>/Media/tracks/Suzuka
   FH1_UPDATE_MEDIA_ZIP  FH1's Title Update 4 media.zip (its db/gamedb.slt is the base)
@@ -30,6 +30,11 @@ Usage:
                         circuit's road network and its race route are written from the
                         layout's AI line (tools/fm4_routes.py). The step is optional: whatever
                         goes wrong in it, the circuit is converted without them
+  --all-layouts         with --fm4-ai and --fm4-db: every lap layout of the circuit (FM4's
+                        Tracks rows with RibbonConfiguration 0) gets a race too: its route 101
+                        in its own ribbon's folders, its race row (tools/circuit_ids.json, by
+                        FM4 ribbon) and countdown. Without it only the main layout races.
+                        circuit.txt lists each race as race.NN=row,length,reverse,cfg,name
 
 What the mod holds, at the paths FH1 builds for a track (docs/modding.md):
   media/tracks/<name>/bin/...      the members of the circuit's bin.zip (FH1 mounts a track's
@@ -39,6 +44,7 @@ What the mod holds, at the paths FH1 builds for a track (docs/modding.md):
   media/tracks/<name>/<name>.nav   (--fm4-ai) the road network, with <name>.owr and .oww, and
                                    ribbon_00/trackroute101.xml, the race route's places
   media/aiopenworld/<name>/ribbon_00/route_101.owt   (--fm4-ai) the race route's line
+  .../ribbon_NN/trackroute101.xml, route_101.owt    (--all-layouts) each more layout's route
   media/db/gamedb.slt              the update's database with the environment row added (and,
                                    with --circuit, the circuit's own Tracks rows)
   circuit.txt                      (--circuit) the circuit's rows for the game: key=value lines
@@ -216,6 +222,30 @@ def add_circuit_rows(db, key, track, env_id, layout=0, race_length=None, source=
     return out
 
 
+def add_layout_row(db, key, track, env_id, ribbon, race_length, source="FM4"):
+    """The race row of one more lap layout ("all layouts", #1127): FR02's row 96 as the main
+    layout's (add_circuit_rows) on FM4 ribbon `ribbon` (its id the ribbon's,
+    tools/circuit_ids.py race_row; RibbonIndex the ribbon, whose folders hold its route 101).
+    Returns {race_row, race_dev}; raises circuit_ids.UnknownCircuit for a ribbon whose
+    overflow key is not in the table."""
+    import circuit_ids
+    race_id = circuit_ids.race_row(key, ribbon)
+    dev = race_dev_name(key, source, ribbon)
+    _copy_row(db, COLORADO_RACE, {
+        "id": race_id, "MediaName": track, "EnvironmentId": env_id, "RouteId": RACE_ROUTE,
+        "RibbonIndex": ribbon, "ReverseIndex": 0, "RibbonConfiguration": 0,
+        "SurfaceTypeRibbonConfiguration": 0, "VisibleInMP": 0, "StartLine": 0.0,
+        "FinishLine": 1.0, "Length": int(round(race_length)), "DevName": dev, "DevOnly": 0})
+    print(f"Tracks {race_id} (race, FM4 ribbon {ribbon}, route {RACE_ROUTE}) = {track}, {race_length:.0f} m, {dev}")
+    return {"race_row": race_id, "race_dev": dev}
+
+
+def layout_line(row, length, reverse, cfg=0, name=""):
+    """circuit.txt's race.NN value: race row, lap length in metres, reverse 0/1, FM4's ribbon
+    configuration, name (FM4's own names are string ids: empty for now)."""
+    return f"{row},{int(round(length or 0))},{1 if reverse else 0},{cfg},{name}"
+
+
 COUNTDOWN_SOURCE = "festival_plns_006"   # FR02's race (Colorado row 96): its cutscenes file
 
 
@@ -336,6 +366,37 @@ def fm4_ribbon(track_dir, layout):
     return layout if not nums or 0 in nums or layout in nums else nums[0]
 
 
+def fm4_layouts(fm4_db, track):
+    """[(FM4 ribbon, reverse 0/1)] of the circuit's lap layouts in FM4's database (Tracks rows of
+    the circuit with RibbonConfiguration 0: a lap with a standing start; 1, 2 and 3 are rolling
+    starts, point to point stages and drag strips), by ribbon. [] without the database."""
+    if not fm4_db:
+        return []
+    try:
+        src = sqlite3.connect(f"file:{fm4_db}?mode=ro", uri=True)
+        try:
+            rows = src.execute("SELECT RibbonIndex, MAX(IsReverse) FROM Tracks WHERE MediaName LIKE ? AND "
+                               "RibbonConfiguration=0 GROUP BY RibbonIndex ORDER BY RibbonIndex", (track,)).fetchall()
+        finally:
+            src.close()
+    except sqlite3.Error as e:
+        print(f"no layouts from FM4's database: {e}")
+        return []
+    return [(int(r), 1 if rev else 0) for r, rev in rows if r is not None and 0 <= int(r) < 100]
+
+
+def layout_geo(ai_dir, track, ribbon):
+    """FM4's AI line of layout `ribbon`: <track>_NN.geo, or <track>_NN_R.geo for a reverse
+    layout (any case), or None."""
+    want = (f"{track.lower()}_{ribbon:02d}.geo", f"{track.lower()}_{ribbon:02d}_r.geo")
+    try:
+        names = os.listdir(ai_dir)
+    except OSError:
+        return None
+    found = {n.lower(): n for n in names}
+    return next((os.path.join(ai_dir, found[w]) for w in want if w in found), None)
+
+
 def ai_lines(ai_dir, track, ribbon):
     """(the AI line of the circuit's layout, its other layouts' lines) in FM4's Media/AI/Tracks:
     <track>_NN.geo, any case; without the layout's own, the track's first (tools/fm4_timing.py)."""
@@ -360,7 +421,7 @@ def _into(base, rel):
     return path
 
 
-def add_routes(out, track, ribbon, ai_dir, fh1_disc):
+def add_routes(out, track, ribbon, ai_dir, fh1_disc, layouts=None, written=None):
     """The circuit's road network (<track>.nav, with Colorado's two small headers beside it as
     the circuit's) and its race route, from the AI line of the circuit's layout
     (tools/fm4_routes.py; its other layouts' own roads are left out, see there), and the
@@ -370,7 +431,11 @@ def add_routes(out, track, ribbon, ai_dir, fh1_disc):
     tools/fm4_routes.py, a disk that fills) the circuit keeps the files it had and the import
     goes on. The files are written to a folder beside the mod's and moved in once every one
     of them is there; a move that fails takes the ones before it out again.
-    Returns the lap's length in metres when a race route was written."""
+    layouts: {FH1 ribbon: AI line} of more lap layouts to race ("all layouts", #1127): their
+    roads join the network and each gets its route in its own ribbon's folders
+    (fm4_routes.build); when the network with them would not load, it is made without them.
+    written: a dict that gets {FH1 ribbon: lap length in metres} of the layouts whose route was
+    written. Returns the lap's length in metres when a race route was written."""
     key = track.lower()
     colorado = os.path.join(fh1_disc, "media", "tracks", "colorado")
     media = os.path.join(out, "media")
@@ -383,13 +448,26 @@ def add_routes(out, track, ribbon, ai_dir, fh1_disc):
         if geo is None:
             print(f"no road network: FM4 has no AI line for {track}")
             return None
-        files = fm4_routes.build(track, geo, os.path.join(colorado, "colorado.nav"))
+        nav = os.path.join(colorado, "colorado.nav")
+        files = None
+        if layouts:
+            try:
+                files = fm4_routes.build(track, geo, nav, layouts=layouts)
+            except ValueError as e:
+                print(f"the other layouts' roads left out: {e}")
+        if files is None:
+            files = fm4_routes.build(track, geo, nav)
+        lengths = {}
+        for n, g in (layouts or {}).items():
+            if f"aiopenworld/{key}/ribbon_{n:02d}/route_{fm4_routes.RACE_ROUTE:03d}.owt" in files:
+                lengths[n] = fm4_routes.length(fm4_routes.ai_line(g))
         with open(os.path.join(colorado, "colorado.oww"), "rb") as f:
             files[f"tracks/{key}/{key}.oww"] = f.read()
         # FH1's two map profiles with the roads in their driven colour (a road not driven yet
         # is a grey the minimap loses on a circuit's tarmac): files of the circuit's mod
         files.update(fm4_routes.map_profiles(_into(os.path.join(fh1_disc, "media"), "ui")))
-        lap = fm4_routes.length(fm4_routes.ai_line(geo)) if any(n.endswith(".owt") for n in files) else None
+        main_owt = f"aiopenworld/{key}/ribbon_00/route_{fm4_routes.RACE_ROUTE:03d}.owt"
+        lap = fm4_routes.length(fm4_routes.ai_line(geo)) if main_owt in files else None
         net = fm4_routes.read_nav(files[f"tracks/{key}/{key}.nav"])
         stage = tempfile.mkdtemp(prefix="fm4routes-", dir=os.path.dirname(os.path.abspath(out)))
         staged = []
@@ -423,6 +501,10 @@ def add_routes(out, track, ribbon, ai_dir, fh1_disc):
             shutil.rmtree(stage, ignore_errors=True)
     print(f"road network: {len(net['nodes'])} nodes, {len(net['ways']) - 1} roads"
           + (f"; race route {fm4_routes.RACE_ROUTE}: {lap:.0f} m" if lap else "; no race route (not a lap)"))
+    for n, m in sorted(lengths.items()):
+        print(f"layout {n}: race route {fm4_routes.RACE_ROUTE} in ribbon {n}: {m:.0f} m")
+    if written is not None:
+        written.update(lengths)
     return lap
 
 
@@ -468,6 +550,7 @@ def main():
     ap.add_argument("--fh1-disc")
     ap.add_argument("--loose")
     ap.add_argument("--fm4-ai")
+    ap.add_argument("--all-layouts", action="store_true")
     a = ap.parse_args()
     if a.fm4_ai and (not a.fh1_disc or not a.circuit):
         # the route's files go in ribbon_00, the ribbon --circuit makes the circuit's world
@@ -512,8 +595,22 @@ def main():
         if a.fh1_disc:
             add_stand_ins(root, track, a.fh1_disc, a.loose)
         lap = None
+        main_ribbon = fm4_ribbon(a.track_dir, a.layout)
+        reverse = dict(fm4_layouts(a.fm4_db, track))
+        layouts = {}   # FH1 ribbon (FM4's: only the main layout moves, to 0): its AI line
+        if a.all_layouts and a.circuit and a.fh1_disc and a.fm4_ai:
+            have = {d.lower() for d in os.listdir(root)}
+            for n in sorted(reverse):
+                geo = layout_geo(a.fm4_ai, track, n)
+                if n == main_ribbon:
+                    continue
+                if f"ribbon_{n:02d}" not in have or geo is None:
+                    print(f"layout {n}: no Ribbon_{n:02d} or AI line: left out")
+                    continue
+                layouts[n] = geo
+        written = {}
         if a.fh1_disc and a.fm4_ai:
-            lap = add_routes(a.out, track, fm4_ribbon(a.track_dir, a.layout), a.fm4_ai, a.fh1_disc)
+            lap = add_routes(a.out, track, main_ribbon, a.fm4_ai, a.fh1_disc, layouts, written)
         if a.circuit:
             gamemodes = os.path.join(a.out, "media", "gamemodes", lower)
             if a.fh1_disc:
@@ -522,7 +619,15 @@ def main():
             try:
                 rows = add_circuit_rows(db, lower, track, env_id, layout,
                                         lap if lap and a.fh1_disc else None,
-                                        ribbon=fm4_ribbon(a.track_dir, a.layout))
+                                        ribbon=main_ribbon)
+                extra = {}
+                if rows["race_row"]:
+                    import circuit_ids
+                    for n, length in sorted(written.items()):
+                        try:
+                            extra[n] = add_layout_row(db, lower, track, env_id, n, length)
+                        except (circuit_ids.UnknownCircuit, ValueError) as e:
+                            print(f"layout {n}: no race row: {e}")
                 db.commit()
             finally:
                 db.close()
@@ -532,15 +637,33 @@ def main():
                 except (OSError, SystemExit) as e:  # no countdown: no race row either
                     print(f"no race: {e}")
                     db = sqlite3.connect(out_db)
-                    db.execute("DELETE FROM Tracks WHERE id=?", (rows["race_row"],))
+                    for rid in [rows["race_row"]] + [r["race_row"] for r in extra.values()]:
+                        db.execute("DELETE FROM Tracks WHERE id=?", (rid,))
                     db.commit()
                     db.close()
                     rows.update(race_row=0, race_dev="")
-            write_circuit_txt(os.path.join(a.out, "circuit.txt"), {
+                    extra = {}
+            for n, r in list(extra.items()):
+                try:
+                    write_countdown(gamemodes, r["race_dev"])
+                except (OSError, SystemExit) as e:  # no countdown: no race on that layout
+                    print(f"layout {n}: no race: {e}")
+                    db = sqlite3.connect(out_db)
+                    db.execute("DELETE FROM Tracks WHERE id=?", (r["race_row"],))
+                    db.commit()
+                    db.close()
+                    del extra[n]
+            fields = {
                 "key": lower, "source": "FM4", "track": lower, "environment": env_id,
-                "layout": layout, "ribbon": fm4_ribbon(a.track_dir, a.layout),
+                "layout": layout, "ribbon": main_ribbon,
                 "free_row": rows["free_row"], "race_row": rows["race_row"],
-                "race_dev": rows["race_dev"]})
+                "race_dev": rows["race_dev"]}
+            if rows["race_row"]:
+                # every layout to race, the main one first (#1127): race.<FM4 ribbon>
+                fields[f"race.{main_ribbon:02d}"] = layout_line(rows["race_row"], lap, reverse.get(main_ribbon, 0))
+                for n, r in sorted(extra.items()):
+                    fields[f"race.{n:02d}"] = layout_line(r["race_row"], written[n], reverse.get(n, 0))
+            write_circuit_txt(os.path.join(a.out, "circuit.txt"), fields)
         with open(os.path.join(a.out, "mod.toml"), "w") as f:
             f.write(f'name = "FM4 {track} (from your own FM4 disc)"\n'
                     'description = "Made by tools/fm4_track_mod.py. Never share it."\n')

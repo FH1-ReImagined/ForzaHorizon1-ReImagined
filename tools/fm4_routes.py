@@ -43,7 +43,11 @@ the day barriers go by route.
 
 A race row's RouteId is not 0 (free roam's own): RACE_ROUTE. FH1 loaded a track's world from
 ribbon 0 whatever the row's RibbonIndex was, and the route's files from the row's ribbon, so
-they go in ribbon_00. No Tracks row uses the route yet: nothing reads its two files.
+the main layout's go in ribbon_00. More lap layouts ("all layouts", #1127) race on rows with
+their own RibbonIndex: each has route RACE_ROUTE in its own ribbon's folders (ribbon_NN), and
+its road joins the network (build's layouts). A race started from the circuit's free drive
+keeps that world (ribbon 0's collision and scenery); the #1127 L1 spike raced Suzuka's ribbon 1
+this way.
 
 Usage:
   tools/fm4_routes.py write GEO COLORADO_NAV TRACK OUT_DIR [OTHER_GEO ...]
@@ -493,13 +497,18 @@ def map_profiles(ui_dir):
 
 # ---- A circuit's files ----------------------------------------------------------------------------
 
-def build(track, geo, colorado_nav, other_geos=(), route=RACE_ROUTE):
+def build(track, geo, colorado_nav, other_geos=(), route=RACE_ROUTE, layouts=None):
     """{path under media/: bytes} of the circuit's road network and, for a lap, its race route.
     geo: the AI line of the layout the circuit's world is (ribbon 0's); other_geos: its other
     layouts' lines, whose own stretches of road then join the network (the import passes none:
     see the top of this file); colorado_nav: the player's own
     media/tracks/colorado/colorado.nav, for the tag tables. Raises ValueError when a file is
-    not what it should be (checked) or the network would not load (check_network)."""
+    not what it should be (checked) or the network would not load (check_network).
+    layouts: {FH1 ribbon: AI line} of more lap layouts to race (#1127, "all layouts"): each
+    gets the same route (`route`) in its own ribbon's folders (ribbon_NN/trackroute101.xml and
+    aiopenworld/<track>/ribbon_NN/route_101.owt; the game reads a race's route from its row's
+    ribbon), and its road joins the network. A layout whose line is no lap, or whose route
+    the network would not carry, is left out (printed)."""
     pts = checked(ai_line(geo), os.path.basename(geo))
     lap = is_lap(pts)
     with open(colorado_nav, "rb") as f:
@@ -510,6 +519,18 @@ def build(track, geo, colorado_nav, other_geos=(), route=RACE_ROUTE):
         line = checked(ai_line(g), os.path.basename(g))
         if is_lap(line):
             others.append([p[0] for p in resample(line, NAV_SPACING)])
+    extra = {}
+    for ribbon, g in sorted((layouts or {}).items()):
+        try:
+            line = checked(ai_line(g), os.path.basename(g))
+        except (OSError, ValueError, KeyError, IndexError, struct.error) as e:
+            print(f"layout {ribbon}: {e}")
+            continue
+        if not lap or not is_lap(line):
+            print(f"layout {ribbon}: {os.path.basename(g)} is not a lap: no race route")
+            continue
+        extra[ribbon] = line
+        others.append([p[0] for p in resample(line, NAV_SPACING)])
     nodes = [p[0] for p in resample(pts, NAV_SPACING, closed=lap)]
     files = {f"tracks/{key}/{key}.nav": road_network(key, nodes, others, colorado["keys"], colorado["values"], lap),
              f"tracks/{key}/{key}.owr": struct.pack(">3I", NAV_MAGIC, 0, NAV_MAGIC)}
@@ -522,6 +543,14 @@ def build(track, geo, colorado_nav, other_geos=(), route=RACE_ROUTE):
     problems = check_network(files[f"tracks/{key}/{key}.nav"], waypoints)
     if problems:
         raise ValueError(f"{track}: " + "; ".join(problems))
+    for ribbon, line in extra.items():
+        xml = route_xml(line)
+        problems = check_network(files[f"tracks/{key}/{key}.nav"], waypoints_of(xml))
+        if problems:
+            print(f"layout {ribbon}: no race route: " + "; ".join(problems))
+            continue
+        files[f"tracks/{key}/ribbon_{ribbon:02d}/trackroute{route:03d}.xml"] = xml
+        files[f"aiopenworld/{key}/ribbon_{ribbon:02d}/route_{route:03d}.owt"] = owt(resample(line, OWT_SPACING))
     return files
 
 
