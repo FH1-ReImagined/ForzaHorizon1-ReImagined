@@ -1082,8 +1082,9 @@ Suzuka's road had no lines.
 The converter clears bits 0xF0 of every texture record (`fh1_texture_of`). An older comment
 called the 0x10 record a projected lightmap; it is the road-detail texture (#800):
 
-- On the disc (read offline): every circuit's ribbons have exactly one such record (73 version
-  27 ribbons of 24 circuits; the six HomeSpace scenes none), flags 0x14, UV 1,1,0,0, listed by 67 to 599
+- On the disc (read offline): every circuit ribbon read has exactly one such record (73 version
+  27 ribbons of 24 circuits; the six HomeSpace scenes none; Alps' version-26 Ribbon_03/04 and
+  the two UI tracks not read), flags 0x14, UV 1,1,0,0, listed by 67 to 599
   road, road-edge and shoulder models, as most models' first texture. Silverstone's
   (`_0x00000293`) is a 512 x 512 sRGB DXT5 tile of asphalt grain, average colour about 30/255.
   The pixel shaders of `ROAD_BLND_2` read `Blend_BSampler` (0), `Blend_ValueSampler` (1),
@@ -1095,13 +1096,20 @@ called the 0x10 record a projected lightmap; it is the road-detail texture (#800
 - FH1 (TU4): `InitializeTextureList` (0x82E23130) loads the first 0xF0 record at once into
   the road-detail slot. With type 0x10, the Unified renderer's `CreateRoadDetailTexture`
   (0x82EADB18) makes a speed-blurred copy (`CRoadDetailTextureArray`, the blitter's
-  `RoadDetailBlur`), and `UpdateInstanceTextures` binds that copy in every model slot that
-  lists the record. FH1's own Colorado has no such record, so FH1 never runs this path itself.
+  `RoadDetailBlur`). `UpdateInstanceTextures` (0x82EAEC00) takes the road-detail path for a
+  model slot only when the record has a 0xF0 type and the presentation's road-detail byte
+  (+0x563) is set. On that path it binds the blurred copy when the type is 0x10 and the copy
+  exists; otherwise the slot is left with no texture (state 0x40). FH1's own Colorado has no
+  such record, so FH1 never runs this path itself.
 
-Dropped (the default), the grain draws as the model's own texture, as FM4's road at a
-standstill; only the speed blur is lost. Kept (`FM4_PVS_ROAD_DETAIL=1`, old name
-`FM4_PVS_PROJLM=1`), the road drew flat dark grey, close to the grain's average colour; that
-the blurred copy is what was seen is a guess, not checked in the game.
+Dropped (the default), the normal path binds the record's own texture, so the grain draws as
+the model's own texture. This is expected to look like FM4's road at a standstill, with only
+the speed blur lost, but it has not been compared with FM4 (the blurred copy has its own
+format and FM4's shader may combine the two). Kept (`FM4_PVS_ROAD_DETAIL=1`, old name
+`FM4_PVS_PROJLM=1`, read only when the new name is unset), the road drew flat dark grey, close
+to the grain's average colour. Either the blurred copy or the no-texture fallback (byte
++0x563 clear, or no copy made) could explain it; which one is a guess, not checked in the
+game.
 
 ## Towards players: a plan
 
