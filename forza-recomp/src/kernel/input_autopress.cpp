@@ -30,6 +30,7 @@
 
 #include "autopress_line.h"
 #include "input_caps.h"
+#include "input_stall.h"
 #include "live.h"
 
 #include "../platform/guest_memory.h"
@@ -247,7 +248,7 @@ GuestFunc Sdk(const char* name) { return forza::SdkImport(name); }
 
 constexpr uint32_t kErrorDeviceNotConnected = 0x48F;
 constexpr uint32_t kFlagAnyUser = 1u << 30;
-constexpr uint32_t kSlots = 4;
+using forza::input_stall::kSlots;
 
 bool PadPerUser() {
   static const bool on = [] {
@@ -376,12 +377,12 @@ bool Scripted(uint32_t slot, PadState& s) {
 // run presents a connected, centred pad in slot 0 even without hardware (a disconnected
 // pad pauses gameplay).
 bool ReadSlot(GuestFunc sdk, PPCContext& ctx, uint8_t* base, uint32_t slot, uint32_t flags,
-              uint32_t buffer, PadState& out) {
+              uint32_t buffer, PadState& out, forza::input_stall::Call<>& timing) {
   const uint64_t r3 = ctx.r3.u64, r4 = ctx.r4.u64, r5 = ctx.r5.u64;
   ctx.r3.u64 = slot;
   ctx.r4.u64 = flags & ~kFlagAnyUser;
   ctx.r5.u64 = buffer;
-  if (sdk) sdk(ctx, base);
+  if (sdk) timing.ReadSdk(slot, [&] { sdk(ctx, base); });
   bool connected = sdk && ctx.r3.u32 == kErrorSuccess;
   ctx.r3.u64 = r3;
   ctx.r4.u64 = r4;
@@ -432,26 +433,32 @@ bool Drive(uint8_t* base, int16_t& steer, uint8_t& brake, uint8_t& throttle, uin
 }
 
 extern "C" REX_FUNC(__imp__XamInputGetState) {
+  forza::input_stall::Call<> timing([](const forza::input_stall::Sample& s) {
+    REXLOG_WARN("FORZA_INPUT: XamInputGetState {} us (SDK {} us, host {} us, "
+                "slots 0-3 [{} {} {} {}] us, direct {} us)",
+                s.total_us, s.sdk_us, s.host_us, s.reads_us[0], s.reads_us[1],
+                s.reads_us[2], s.reads_us[3], s.reads_us[forza::input_stall::kDirect]);
+  });
   static GuestFunc sdk = Sdk("__imp__XamInputGetState");
   InitScripting();
   forza::wheel::UpdateDriving();  // the wheel's forces fade while the player is not driving (#256)
   const uint32_t flags = ctx.r4.u32, buffer = ctx.r5.u32;
   uint32_t user;
   if (!RoutedUser(ctx.r3.u32, flags, user)) {
-    if (sdk) sdk(ctx, base);
+    if (sdk) timing.ReadSdk(forza::input_stall::kDirect, [&] { sdk(ctx, base); });
     return;
   }
   PadState state;
   bool connected;
   if (PadPerUser()) {
-    connected = ReadSlot(sdk, ctx, base, user, flags, buffer, state);
+    connected = ReadSlot(sdk, ctx, base, user, flags, buffer, state, timing);
   } else if (user != 0) {
     connected = false;  // every pad is player 1
   } else {
     connected = false;
     for (uint32_t slot = 0; slot < kSlots; ++slot) {
       PadState pad;
-      if (ReadSlot(sdk, ctx, base, slot, flags, buffer, pad)) {
+      if (ReadSlot(sdk, ctx, base, slot, flags, buffer, pad, timing)) {
         connected = true;
         Merge(state, pad);
       }
