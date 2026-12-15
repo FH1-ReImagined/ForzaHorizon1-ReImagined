@@ -1,5 +1,6 @@
 """Synthetic tests of the drag tire builder (#924): no game file is read or included."""
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -179,6 +180,57 @@ class DragTireTests(unittest.TestCase):
                 ro.execute("insert into T values (1)")
         finally:
             ro.close()
+
+
+def load_frozen(root):
+    """tools/drag_tires.py as the launcher's frozen build has it (forza-launcher.spec): the module in
+    the archive, its __file__ a .pyc in the bundle's root that is not on disk, its files in tools/."""
+    import types
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "drag_tires.py")
+    os.makedirs(os.path.join(root, "tools"))
+    for name in ("drag_tires.py", "drag_tire.json"):
+        shutil.copy(os.path.join(os.path.dirname(src), name), os.path.join(root, "tools", name))
+    m = types.ModuleType("drag_tires_frozen")
+    m.__file__ = os.path.join(root, "drag_tires.pyc")
+    with open(src, encoding="utf-8") as f:
+        code = compile(f.read(), m.__file__, "exec")
+    path = list(sys.path)
+    try:
+        exec(code, m.__dict__)
+    finally:
+        sys.path[:] = path
+    return m
+
+
+class PackagedTests(unittest.TestCase):
+    """#929 review: the frozen launcher keeps the tools' files in tools/, the modules elsewhere."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_next_to_the_script(self):
+        here = os.path.dirname(os.path.abspath(drag_tires.__file__))
+        self.assertEqual(drag_tires.DATA, os.path.join(here, "drag_tire.json"))
+        self.assertEqual(drag_tires.SOURCE, os.path.join(here, "drag_tires.py"))
+
+    def test_the_frozen_build_finds_its_files_in_tools(self):
+        m = load_frozen(self.tmp)
+        self.assertEqual(m.DATA, os.path.join(self.tmp, "tools", "drag_tire.json"))
+        self.assertEqual(m.SOURCE, os.path.join(self.tmp, "tools", "drag_tires.py"))
+        self.assertEqual(m.load()["part"]["Level"], 6)
+
+    def test_both_packages_ship_them_in_tools(self):
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(repo, "launcher", "forza-launcher.spec"), encoding="utf-8") as f:
+            spec = f.read()
+        with open(os.path.join(repo, "flatpak", "stage.py"), encoding="utf-8") as f:
+            stage = f.read()
+        for name in ("drag_tires.py", "drag_tire.json"):
+            self.assertRegex(spec, r'for _tool in \([^)]*"%s"' % re.escape(name))
+            self.assertRegex(stage, r'TOOLS = \([^)]*"%s"' % re.escape(name))
+        self.assertIn('datas.append((str(repo / "tools" / _tool), "tools"))', spec)
+        self.assertRegex(spec, r'hiddenimports=[^\]]*"drag_tires"')
 
 
 if __name__ == "__main__":

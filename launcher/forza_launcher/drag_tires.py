@@ -1,11 +1,12 @@
 """Drag tires for every car (Mods > Drag tires, off by default; #924).
 
-FH1's own cars have no drag tire, and the FM4 cars import leaves FM4's out. With this on, a start
-gets a hidden mod, mods/.reimagined-drag-tires. tools/drag_tires.py builds it from the game's own
-files: a database patch that gives every car a drag tire upgrade (tire compound 10, the sixth tire
-of Custom Upgrade, from warshack4874's drag tire mod), and upgrades.str with its name and
-description in every language. Every car means FH1's own, every installed DLC or fan pack's, and
-those of the FM4 cars import.
+FH1's own cars have no drag tire, and the FM4 cars import keeps FM4's only on the cars its
+released version had (#927, docs/modding/fm4-cars.md). With this on, a start gets a hidden mod,
+mods/.reimagined-drag-tires. tools/drag_tires.py builds it from the game's own files: a database
+patch that gives every car a drag tire upgrade (tire compound 10, the sixth tire of Custom Upgrade,
+from warshack4874's drag tire mod), and upgrades.str with its name and description in every
+language. Every car means FH1's own, every installed DLC or fan pack's, and those of the FM4 cars
+import.
 
 The mod loads first, so a player's own mod with an upgrades.str wins. It is rebuilt only when the
 data file, the builder, the game's title update, the installed DLC or the FM4 cars import change.
@@ -79,7 +80,7 @@ def _stat(p) -> str:
 
 def fingerprint(tools, cfg, game, update, dlc, fm4db) -> str:
     h = hashlib.sha256()
-    for f in (tools.DATA, tools.__file__):
+    for f in (tools.DATA, tools.SOURCE):  # (in the frozen build, its tools folder)
         h.update(Path(f).read_bytes())
     h.update(str(game).encode())
     for p in ((Path(update) / "media.zip") if update else None, fm4db):

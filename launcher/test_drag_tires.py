@@ -37,7 +37,7 @@ class DragTireModTests(unittest.TestCase):
             return {"cars": 3, "languages": ["en"], "keys": {}}
 
         fake_fh1 = mock.MagicMock()
-        self.tools = types.SimpleNamespace(DATA=str(data), __file__=str(code), build=build,
+        self.tools = types.SimpleNamespace(DATA=str(data), SOURCE=str(code), build=build,
                                            fm4_cars=types.SimpleNamespace(FH1=lambda *a: fake_fh1))
         patches = [mock.patch.object(drag_tires, "_tools", lambda: self.tools),
                    mock.patch.object(drag_tires, "sources",
@@ -118,7 +118,7 @@ class DragTireModTests(unittest.TestCase):
         def broken(*a, **k):
             raise RuntimeError("no upgrades.str")
         self.tools.build = broken
-        self.tools.DATA = self.tools.__file__  # a new fingerprint: it is built again, and fails
+        self.tools.DATA = self.tools.SOURCE  # a new fingerprint: it is built again, and fails
         self.assertFalse(any(a.startswith("--live_mods") for a in self.args()))
 
     def test_the_players_own_live_mods_flag_is_left_to_them(self):
@@ -172,6 +172,36 @@ class DragTireModTests(unittest.TestCase):
         drag_tires.launch_args(self.cfg, args, True, log=lambda _t: None, named={"forza_mods"},
                                extra=["--forza_mods=" + drag_tires.MOD])
         self.assertEqual(args, ["--game"])
+
+
+class PackagedFingerprintTests(unittest.TestCase):
+    """#929 review: the frozen launcher compiles tools/drag_tires.py into its archive (its __file__ is
+    not on disk) and keeps drag_tires.py and drag_tire.json in its tools folder. The stamp reads
+    those, so a packaged start builds the mod instead of logging a missing file."""
+
+    def test_the_stamp_reads_the_frozen_builds_tools_folder(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        tools_src = Path(__file__).resolve().parent.parent / "tools"
+        (root / "tools").mkdir()
+        for name in ("drag_tires.py", "drag_tire.json"):
+            (root / "tools" / name).write_bytes((tools_src / name).read_bytes())
+        m = types.ModuleType("drag_tires_frozen")
+        m.__file__ = str(root / "drag_tires.pyc")   # as PyInstaller sets it: not a file
+        path = list(sys.path)
+        sys.path.insert(0, str(tools_src))           # (fm4_cars, which the module imports)
+        try:
+            exec(compile((tools_src / "drag_tires.py").read_text(encoding="utf-8"), m.__file__, "exec"), m.__dict__)
+        finally:
+            sys.path[:] = path
+        self.assertEqual(Path(m.DATA), root / "tools" / "drag_tire.json")
+        self.assertEqual(Path(m.SOURCE), root / "tools" / "drag_tires.py")
+        cfg = Config(root / "launcher.json")
+        cfg.advanced["data_root"] = str(root / "home")
+        a = drag_tires.fingerprint(m, cfg, root / "game", None, None, None)
+        (root / "tools" / "drag_tire.json").write_text("{}", encoding="utf-8")
+        self.assertNotEqual(drag_tires.fingerprint(m, cfg, root / "game", None, None, None), a)
 
 
 if __name__ == "__main__":

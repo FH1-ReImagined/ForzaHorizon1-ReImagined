@@ -3,9 +3,9 @@
 tire mod.
 
 FH1's own cars have no drag tire. Their tires stop at level 3 (street, sport, race), apart from the
-Rally Expansion's rally tire (level 5, compound 9), and the FM4 import leaves FM4's level-4 drag
-tire out (docs/modding/fm4-cars.md). This gives every car of the game a drag tire upgrade, the way
-warshack4874's mod does (docs/modding/drag-tires.md):
+Rally Expansion's rally tire (level 5, compound 9), and the FM4 import keeps FM4's level-4 drag
+tire only on the cars its released version had (#927, docs/modding/fm4-cars.md). This gives every
+car of the game a drag tire upgrade, the way warshack4874's mod does (docs/modding/drag-tires.md):
 
 - drag_tire.json, next to this script, holds:
   - the compound (List_TireCompound 10) with its own friction values;
@@ -37,7 +37,19 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import fm4_cars  # noqa: E402  (FH1's files: its database, the DLC patches, the string tables)
 
-DATA = os.path.join(HERE, "drag_tire.json")
+
+def _beside(name):
+    """A file next to this script, or in a tools folder beside it: the launcher's frozen build
+    (forza-launcher.spec) compiles this module into its archive, so __file__ names a folder up from
+    where the spec puts the tools' files (tools/). The same fallback as car_ids.load."""
+    for p in (os.path.join(HERE, name), os.path.join(HERE, "tools", name)):
+        if os.path.isfile(p):
+            return p
+    return os.path.join(HERE, name)
+
+
+DATA = _beside("drag_tire.json")
+SOURCE = _beside("drag_tires.py")  # the builder's own code (the launcher's rebuild stamp)
 PATCH = "media/db/patch/924006_merge.slt"
 STRING_TABLE = "Upgrades"
 CURVES = ("List_TireFrictionCurve", "List_TireAffectCurve", "List_TireFrictionMultiCurve")
