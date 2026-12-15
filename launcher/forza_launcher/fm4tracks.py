@@ -1,8 +1,9 @@
 """Import Forza Motorsport 4's circuits into FH1 from the player's own FM4 Disc 1 (#648).
 
-Experimental and off unless chosen: an imported circuit takes the place of Colorado for one
-start (free drive and timed laps on the circuit, no events yet). Play with "FH1's Colorado"
-(the default) starts the game exactly as without any import.
+Experimental. Imported circuits are driven beside Colorado (#1127): every start mounts all of
+them, and the title screen's CIRCUITS entry loads one for Free Drive (timed laps) or a Race
+with CPU opponents (docs/circuits-menu.md). Colorado stays exactly as it is; with no circuit
+imported the game starts exactly as without this.
 
 The import runs the converter (tools/fm4_track_mod.py, then tools/fm4_pvs.py, as
 docs/festival_track_spike.md describes; docs/fm4-tracks.md is the players' page) for each
@@ -18,18 +19,19 @@ chosen circuit and keeps the result in the data folder:
       spawn.txt                         the start on the grid, from FM4's AI line (FORZA_TRACK_SPAWN)
       lap.txt                           the lap line and sectors for the game's lap timer
       track.json                        what was imported: name, size, start position
+      circuit.txt                       its own Tracks rows for the game (tools/circuit_ids.json)
   <data>/fm4-tracks/laps/<track>.jsonl  the laps the game timed there (kept when it is removed),
       <track>.ghost.txt                 and the best lap's trace, time attack's ghost
-  <data>/mods/.fm4-track-<track>/       its database (free roam loads the circuit), game modes
-                                        and race route, a mod the Mods page does not list
+  <data>/mods/.fm4-track-<track>/       its database (the circuit's rows), game modes and race
+                                        route, a mod the Mods page does not list
+  <data>/mods/.fm4-circuits-db/         every circuit's rows in one database (over another mod's
+                                        database, such as the FM4 cars'), made at the start
 
-A start on a circuit passes --fm4_track_dir=<data>/fm4-tracks/<track>: the game mounts the
-folder at game:\\media\\tracks\\<track> (with its sound banks and zip manifest) and gives the
-converted track's switches their defaults (forza-recomp/src/hooks/fm4_track_mount.cpp; a
-FORZA_* variable set in the extra environment still wins, for development). The track's mod
-loads last (with the database of a mod that changes it too, such as the FM4 cars, merged in),
-and the start is offline: other players are in Colorado. The game folder is never changed.
-Nothing is downloaded and nothing leaves this PC.
+Every start with circuits imported passes --fm4_tracks_root=<data>/fm4-tracks: the game mounts
+each circuit at game:\\media\\tracks\\<track> (with its sound banks; the zip manifest is made in
+the game, forza-recomp/src/hooks/fm4_track_mount.cpp) and its switches follow the world loaded.
+The circuits' mods load last. Online play, co-op and Discord are as without circuits. The game
+folder is never changed. Nothing is downloaded and nothing leaves this PC.
 """
 import json
 import math
@@ -57,11 +59,12 @@ LAPS = "laps"                     # <data>/fm4-tracks/laps/<track>.jsonl: the ga
 SPAWN_FILE = "spawn.txt"         # x,y,z,fx,fz for the game (fm4_track_mount.cpp)
 MARKER = "track.json"
 MOD_PREFIX = ".fm4-track-"
-MERGED_MOD = ".fm4-track-db"      # the track's database rows over another mod's database
-FORMAT = 1
-FREE_ROAM_TRACK = 317             # TU4's Tracks row free roam loads (fm4_track_mod.py --free-roam)
-DEFAULT = ""                      # the choice "FH1's Colorado"
-COLORADO = "FH1's Colorado (default)"
+MERGED_MOD = ".fm4-circuits-db"   # every circuit's rows in one database (#1127)
+OLD_MERGED_MOD = ".fm4-track-db"  # the single circuit's merge before #1127
+CIRCUIT_FILE = "circuit.txt"      # the circuit's rows for the game (fm4_track_mod.write_circuit_txt)
+FORMAT = 2
+FREE_ROAM_TRACK = 317             # TU4's free-roam row: Colorado's, never a circuit's since #1127
+COLORADO_317 = ("Colorado", 63, 0)  # TU4's row 317 (MediaName, EnvironmentId, RibbonIndex)
 SPAWN_BACK = 15.0                 # metres behind the start line (tools/fm4_spawn.py)
 
 # What players see. Folders not named here are shown split at their capitals.
@@ -75,17 +78,14 @@ NAMES = {
 }
 NOT_CIRCUITS = re.compile(r"(?i)^(homespace\d*|ui.*)$")  # FM4's garage sets and menu scenes
 
-EXPERIMENTAL = ("Experimental. What works: free driving on the circuit, with its buildings, stands "
-                "and collision, and timed laps (lap, sectors and best lap on the game's HUD, kept "
-                "per circuit), your car's shadow, the circuit's road on the minimap. Not yet: events "
-                "and races, a choice of car (you drive the car you last used in Colorado), the "
-                "circuit's own shadows, AI cars and traffic, the map screen and GPS. "
-                "Suzuka is the most tested circuit. "
-                "A start on a circuit plays offline, and your save is backed up first.")
-EXPERIMENTAL_SHORT = ("Experimental: free driving and timed laps on the circuit (no events "
-                      "yet). You drive the car you last used in Colorado, so choose it there "
-                      "first: there is no car choice on a circuit yet. It plays offline, and "
-                      "your save is backed up first.")
+EXPERIMENTAL = ("Experimental. Imported circuits are driven beside Colorado: choose CIRCUITS on "
+                "the game's title screen, then a circuit and Free Drive or Race. What works: free "
+                "driving with timed laps (lap, sectors and best lap on the game's HUD, kept per "
+                "circuit), races with 1 to 7 CPU opponents, the circuit's buildings, stands and "
+                "collision, the circuit's road on the minimap. You drive your current car. Not "
+                "yet: the circuit's own shadows, traffic, the map screen and GPS. Pause > Quit "
+                "takes you back to the title and Colorado. Suzuka is the most tested circuit. "
+                "Your save is backed up before every start while circuits are imported.")
 
 # Disc 1's files the converter reads besides the circuits' folders.
 DISC1_COMMON = ("default.xex", "Media/db", "Media/physics", "Media/AI/Tracks")
@@ -162,41 +162,14 @@ def total_size(cfg) -> int:
     return sum(int(i.get("size", 0)) for i in installed(cfg))
 
 
-def selected(cfg) -> str:
-    """The circuit chosen for Play ("" for Colorado). A choice whose import is gone is Colorado."""
-    s = cfg.d.get("fm4_tracks")
-    key = s.get("selected", "") if isinstance(s, dict) else ""
-    if not isinstance(key, str) or not key:
-        return DEFAULT
-    return key if find(cfg, key) else DEFAULT
-
-
-def select(cfg, key: str):
-    if key and not find(cfg, key):
-        raise Fm4TrackError(f"{key} is not imported.")
-    s = cfg.d.get("fm4_tracks")
-    if not isinstance(s, dict):
-        s = cfg.d["fm4_tracks"] = {}
-    s["selected"] = key or DEFAULT
-    cfg.save()
-
-
-def choices(cfg) -> list:
-    """[(key, label)] for the picker: Colorado first."""
-    return [(DEFAULT, COLORADO)] + [(i["key"], f"{i['name']} (FM4, experimental)") for i in installed(cfg)]
-
-
 def remove(cfg, key: str):
-    """Deletes an imported circuit (its folder and its database mod). Play goes back to Colorado
-    when it was the chosen one."""
+    """Deletes an imported circuit (its folder and its database mod)."""
     if not re.fullmatch(r"[a-z0-9_]+", key or ""):
         raise Fm4TrackError(f"{key!r} is not an imported circuit.")
     d = store(cfg) / key
     m = mods.mods_dir(cfg) / mod_folder(key)
     if d.exists() and not (d / MARKER).is_file():
         raise Fm4TrackError(f"{d} was not made by Import FM4 tracks: it is left alone.")
-    if selected(cfg) == key:
-        select(cfg, DEFAULT)
     for p in (m, d):
         if p.exists() and not fm4cars._remove(p):
             raise Fm4TrackError(f"{p} could not be deleted: a program has a file of it open.")
@@ -553,8 +526,8 @@ def build(cfg, disc: Disc, names, progress=lambda f, text: None, cancelled=lambd
         fm4cars._remove(work)  # when a program still holds a file of it, the next import deletes it
     if not imported:
         raise Fm4TrackError("No circuit could be imported. " + " ".join(failed[:3]))
-    msg = (f"Imported {len(imported)} Forza Motorsport 4 circuit(s): {', '.join(imported)}. Choose one "
-           "on the Play page to drive it (experimental).")
+    msg = (f"Imported {len(imported)} Forza Motorsport 4 circuit(s): {', '.join(imported)}. Choose "
+           "CIRCUITS on the game's title screen to drive them (experimental).")
     if failed:
         msg += f" {len(failed)} could not be converted: " + "; ".join(failed[:3])
     return msg
@@ -575,7 +548,7 @@ def _build_one(cfg, disc_root: Path, folder, game: Path, update: Path, work: Pat
     # FM4's AI lines: the circuit's road network and race route (tools/fm4_routes.py)
     ai = fm4cars._find_ci(disc_root, "Media", "AI", "Tracks")
     runner(tool_command("fm4_track_mod.py", track_src, update / "media.zip", mod, "--fm4-db", db or "",
-                        "--free-roam", FREE_ROAM_TRACK, "--fh1-disc", game, "--loose", loose,
+                        "--circuit", "--fh1-disc", game, "--loose", loose,
                         *(("--fm4-ai", ai) if ai else ())),
            env, say, cancelled)
     step(1, "converting the layout, zones and collision")
@@ -603,11 +576,12 @@ def _build_one(cfg, disc_root: Path, folder, game: Path, update: Path, work: Pat
         shutil.copyfile(f, staged / "stx" / f.name)
     if not (staged / "stx" / f"{key}_stx_numbers.bin").is_file():
         raise Fm4TrackError("The converter wrote no static texture numbers.")
-    # the database, game modes, race route and map profiles: a mod of their own (the cars' kind
-    # of files; the game reads a route from its aiopenworld archive, which a mod's files are
-    # laid over, and the map profiles are FH1's own with the roads in their driven colour)
+    # the database, game modes and race route: a mod of their own (the cars' kind of files; the
+    # game reads a route from its aiopenworld archive, which a mod's files are laid over). The
+    # map profiles the converter also writes (FH1's own with every road in its driven colour)
+    # stay out: the mod loads with Colorado too (#1127)
     db_mod = work / "dbmod"
-    for part in ("db", "gamemodes", "aiopenworld", "ui"):
+    for part in ("db", "gamemodes", "aiopenworld"):
         if (mod / "media" / part).is_dir():
             shutil.copytree(mod / "media" / part, db_mod / "media" / part)
     if not (db_mod / "media" / "db" / "gamedb.slt").is_file():
@@ -627,6 +601,9 @@ def _build_one(cfg, disc_root: Path, folder, game: Path, update: Path, work: Pat
     lap = lap_line(disc_root, folder, ribbon, name)
     if lap:
         (staged / LAP_FILE).write_text(lap, encoding="utf-8")
+    if not (mod / CIRCUIT_FILE).is_file():
+        raise Fm4TrackError("The converter wrote no circuit.txt (the circuit's rows).")
+    _write_circuit_file(staged / CIRCUIT_FILE, (mod / CIRCUIT_FILE).read_text(encoding="utf-8"), name)
     if cancelled():
         raise Cancelled()
     _publish(cfg, key, staged, db_mod)
@@ -667,7 +644,27 @@ def _publish(cfg, key, staged: Path, db_mod: Path):
     fm4cars._remove(mold)
 
 
-# ---- Starting the game on a circuit ---------------------------------------------------------------
+# ---- Every start: the circuits beside Colorado (#1127) ------------------------------------------
+
+def _write_circuit_file(path: Path, text: str, name: str):
+    """circuit.txt with the name players see (the converter writes the rest)."""
+    lines = [ln for ln in text.splitlines() if ln and not ln.startswith("name=")]
+    _atomic_write(path, "\n".join(lines + [f"name={name}"]) + "\n")
+
+
+def circuit_info(folder: Path) -> dict:
+    """circuit.txt as a dict ({} when there is none)."""
+    try:
+        text = (folder / CIRCUIT_FILE).read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    out = {}
+    for line in text.splitlines():
+        k, eq, v = line.partition("=")
+        if eq and k:
+            out[k.strip()] = v.strip()
+    return out
+
 
 def _gamedb_of(mod_dir: Path):
     db = mod_dir / "media" / "db"
@@ -676,54 +673,182 @@ def _gamedb_of(mod_dir: Path):
     return next((p for p in db.iterdir() if p.name.lower() == "gamedb.slt"), None)
 
 
-def merge_db(base_db: Path, track_db: Path, out_db: Path):
-    """out_db: base_db (another mod's database) with the track's rows (its Environments row and
-    free roam's Tracks row, tools/fm4_track_mod.write_db) put in."""
+def _race_length(folder: Path):
+    """The lap's length in metres from lap.txt ("length N"), or None."""
+    try:
+        for line in (folder / LAP_FILE).read_text(encoding="utf-8").splitlines()[:4]:
+            if line.startswith("length "):
+                return float(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def migrate(cfg, log=lambda _t: None) -> list:
+    """Brings circuits imported before #1127 up to date without the disc: their database mod
+    held a whole database whose row 317 (Colorado's free roam) was the circuit. Row 317 goes
+    back to Colorado's, the circuit gets its own rows (tools/circuit_ids.json; a race row and
+    its countdown when the import has a race route), the map profiles leave the mod (it loads
+    with Colorado now) and circuit.txt is written. Never an error: a circuit that cannot be
+    brought up to date is left out of the start (the game skips a folder without circuit.txt).
+    Returns the names of the circuits it updated."""
+    s = cfg.d.get("fm4_tracks")
+    if isinstance(s, dict) and s.get("selected"):
+        s["selected"] = ""  # "Drive in" is gone: nothing replaces Colorado any more
+        cfg.save()
+    done = []
+    for info in installed(cfg):
+        folder = Path(info["path"])
+        if (folder / CIRCUIT_FILE).is_file():
+            continue
+        key = info["key"]
+        mod_dir = mods.mods_dir(cfg) / mod_folder(key)
+        db_path = _gamedb_of(mod_dir)
+        try:
+            if db_path is None:
+                raise Fm4TrackError("no database mod")
+            paths.ensure_tools_importable()
+            import fm4_track_mod
+            db = sqlite3.connect(db_path)
+            try:
+                row = db.execute("SELECT MediaName, EnvironmentId, RibbonIndex FROM Tracks WHERE id=?",
+                                 (FREE_ROAM_TRACK,)).fetchone()
+                if row is None:
+                    raise Fm4TrackError("its database has no row 317")
+                if (row[0] or "").lower() == "colorado":
+                    env = db.execute("SELECT Id FROM Environments WHERE lower(MediaName)=?", (key,)).fetchone()
+                    if env is None:
+                        raise Fm4TrackError("its database has no environment of its own")
+                    track, env_id, layout = info.get("folder", key), env[0], 0
+                else:
+                    track, env_id, layout = row
+                    db.execute("UPDATE Tracks SET MediaName=?, EnvironmentId=?, RibbonIndex=? WHERE id=?",
+                               (*COLORADO_317, FREE_ROAM_TRACK))
+                route = mod_dir / "media" / "aiopenworld" / key / "ribbon_00" / "route_101.owt"
+                length = _race_length(folder) if route.is_file() else None
+                rows = fm4_track_mod.add_circuit_rows(db, key, track, env_id, layout, length)
+                gamemodes = mod_dir / "media" / "gamemodes" / key
+                if rows["race_row"]:
+                    try:
+                        fm4_track_mod.write_countdown(str(gamemodes), rows["race_dev"])
+                    except (OSError, SystemExit):
+                        db.execute("DELETE FROM Tracks WHERE id=?", (rows["race_row"],))
+                        rows.update(race_row=0, race_dev="")
+                db.commit()
+            finally:
+                db.close()
+            _clear_dir(mod_dir / "media" / "ui")
+            text = "".join(f"{k}={v}\n" for k, v in {
+                "key": key, "source": "FM4", "track": key, "environment": env_id, "layout": layout,
+                "free_row": rows["free_row"], "race_row": rows["race_row"],
+                "race_dev": rows["race_dev"]}.items())
+            _write_circuit_file(folder / CIRCUIT_FILE, text, info.get("name", key))
+            done.append(info.get("name", key))
+            log(f"FM4 circuit {key}: brought up to date for CIRCUITS (#1127)")
+        except (Exception, SystemExit) as e:  # never a reason not to start: the circuit is left out
+            log(f"FM4 circuit {key} could not be brought up to date: {e}")
+    _clear_dir(mods.mods_dir(cfg) / OLD_MERGED_MOD)
+    return done
+
+
+def ready(cfg) -> list:
+    """The imported circuits the game mounts: those with a circuit.txt."""
+    return [i for i in installed(cfg) if (Path(i["path"]) / CIRCUIT_FILE).is_file()]
+
+
+def merge_db(base_db: Path, circuit_dbs, out_db: Path):
+    """out_db: base_db (another mod's database, or the first circuit's) with every circuit's
+    Environments row and own Tracks rows put in. circuit_dbs: [(gamedb.slt, circuit.txt dict)]."""
     out_db.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(base_db, out_db)
-    src = sqlite3.connect(f"file:{track_db.as_posix()}?mode=ro", uri=True)
+    tmp = out_db.with_name(out_db.name + ".tmp")
+    shutil.copyfile(base_db, tmp)
+    db = sqlite3.connect(tmp)
     try:
-        row = src.execute("SELECT MediaName, EnvironmentId, RibbonIndex FROM Tracks WHERE id=?",
-                          (FREE_ROAM_TRACK,)).fetchone()
-        if not row:
-            raise Fm4TrackError("The circuit's database has no free roam row: import it again.")
-        cols = [r[1] for r in src.execute("PRAGMA table_info(Environments)")]
-        env = src.execute("SELECT * FROM Environments WHERE Id=?", (row[1],)).fetchone()
-    finally:
-        src.close()
-    db = sqlite3.connect(out_db)
-    try:
-        if env:
-            have = {r[1] for r in db.execute("PRAGMA table_info(Environments)")}
-            pairs = [(c, v) for c, v in zip(cols, env) if c in have]
-            db.execute(f"INSERT OR REPLACE INTO Environments ({','.join(c for c, _ in pairs)}) VALUES "
-                       f"({','.join('?' * len(pairs))})", [v for _, v in pairs])
+        # whatever the base had, 317 is Colorado's
         db.execute("UPDATE Tracks SET MediaName=?, EnvironmentId=?, RibbonIndex=? WHERE id=?",
-                   (*row, FREE_ROAM_TRACK))
+                   (*COLORADO_317, FREE_ROAM_TRACK))
+        env_have = {r[1] for r in db.execute("PRAGMA table_info(Environments)")}
+        track_have = [r[1] for r in db.execute("PRAGMA table_info(Tracks)")]
+        for track_db, info in circuit_dbs:
+            src = sqlite3.connect(f"file:{Path(track_db).as_posix()}?mode=ro", uri=True)
+            try:
+                env_id = int(info.get("environment") or 0)
+                cols = [r[1] for r in src.execute("PRAGMA table_info(Environments)")]
+                env = src.execute("SELECT * FROM Environments WHERE Id=?", (env_id,)).fetchone()
+                if env:
+                    pairs = [(c, v) for c, v in zip(cols, env) if c in env_have]
+                    db.execute(f"INSERT OR REPLACE INTO Environments ({','.join(c for c, _ in pairs)}) "
+                               f"VALUES ({','.join('?' * len(pairs))})", [v for _, v in pairs])
+                tcols = [r[1] for r in src.execute("PRAGMA table_info(Tracks)")]
+                for k in ("free_row", "race_row"):
+                    rid = int(info.get(k) or 0)
+                    if not rid:
+                        continue
+                    row = src.execute("SELECT * FROM Tracks WHERE id=?", (rid,)).fetchone()
+                    if not row:
+                        continue
+                    vals = dict(zip(tcols, row))
+                    use = [c for c in track_have if c in vals]
+                    db.execute("DELETE FROM Tracks WHERE id=?", (rid,))
+                    db.execute(f"INSERT INTO Tracks ({','.join('[' + c + ']' for c in use)}) VALUES "
+                               f"({','.join('?' * len(use))})", [vals[c] for c in use])
+            finally:
+                src.close()
         db.commit()
     finally:
         db.close()
+    os.replace(tmp, out_db)
 
 
-def mods_for(cfg, key, write=True) -> list:
-    """The mod folders to add after the player's mods for a start on circuit `key`: its own
-    database mod, then (when a mod of the player's changes the database too, such as the FM4
-    cars) that database with the circuit's rows merged in."""
-    out = [mod_folder(key)]
-    track_db = _gamedb_of(mods.mods_dir(cfg) / mod_folder(key))
-    other = None
+def _signature(paths_):
+    parts = []
+    for p in paths_:
+        try:
+            st = os.stat(p)
+            parts.append(f"{p}|{st.st_size}|{st.st_mtime_ns}")
+        except OSError:
+            parts.append(f"{p}|-")
+    return "\n".join(parts)
+
+
+def mods_for(cfg, write=True) -> list:
+    """The mod folders to add after the player's mods: each ready circuit's own mod (game modes,
+    race route), then .fm4-circuits-db: one database with every circuit's rows, over the
+    database of a mod of the player's that changes it too (such as the FM4 cars) or else over
+    the first circuit's own. Made again only when one of its sources changed."""
+    circuits = ready(cfg)
+    if not circuits:
+        if write:
+            _clear_dir(mods.mods_dir(cfg) / MERGED_MOD)
+        return []
+    out = [mod_folder(i["key"]) for i in circuits]
+    sources = []
+    for i in circuits:
+        db = _gamedb_of(mods.mods_dir(cfg) / mod_folder(i["key"]))
+        if db is not None:
+            sources.append((db, circuit_info(Path(i["path"]))))
+    if not sources:
+        return out
+    base = None
     for m in mods.enabled(cfg):
         if "db/gamedb.slt" in m.names:
-            other = mods.mods_dir(cfg) / m.folder
+            base = _gamedb_of(mods.mods_dir(cfg) / m.folder)
+    base = base or sources[0][0]
     merged = mods.mods_dir(cfg) / MERGED_MOD
-    if other is None or track_db is None:
-        if write:
-            _clear_dir(merged)
-        return out
+    out_db = merged / "media" / "db" / "gamedb.slt"
     if write:
-        _clear_dir(merged)
-        merge_db(_gamedb_of(other), track_db, merged / "media" / "db" / "gamedb.slt")
-        (merged / "mod.toml").write_text(f'name = "FM4 circuit database over {other.name}"\n', encoding="utf-8")
+        sig = _signature([base] + [p for p, _ in sources]) + "\n" + "\n".join(
+            json.dumps(i, sort_keys=True) for _, i in sources) + f"\nformat {FORMAT}"
+        stamp = merged / ".sources"
+        try:
+            current = stamp.read_text(encoding="utf-8") == sig and out_db.is_file()
+        except OSError:
+            current = False
+        if not current:
+            _clear_dir(merged)
+            merge_db(base, sources, out_db)
+            (merged / "mod.toml").write_text('name = "FM4 circuits: their database rows"\n', encoding="utf-8")
+            stamp.write_text(sig, encoding="utf-8")
     return out + [MERGED_MOD]
 
 
@@ -735,71 +860,51 @@ def _clear_dir(p: Path):
             shutil.rmtree(p, ignore_errors=True)
 
 
-def _ensure_map_profiles(cfg, key):
-    """A circuit imported before the import wrote them gets FH1's two map profiles with the
-    roads in their driven colour (tools/fm4_routes.py) in its mod, at its next start: the
-    minimap's grey for a road not driven yet is lost on a circuit's tarmac. Never an error:
-    without them the circuit starts as it did."""
-    ui = mods.mods_dir(cfg) / mod_folder(key) / "media" / "ui"
-    try:
-        if ui.is_dir() or not ui.parent.is_dir():
-            return
-        paths.ensure_tools_importable()
-        import fm4_routes
-        src = fm4cars._find_ci(Path(cfg.game_files()), "media", "ui")
-        files = fm4_routes.map_profiles(str(src)) if src else {}
-        if not files:
-            return
-        # all of them or none: written beside, then moved in as the folder
-        stage = Path(tempfile.mkdtemp(prefix=".ui-", dir=ui.parent))
-        try:
-            for rel, data in files.items():
-                (stage / Path(rel).name).write_bytes(data)
-            stage.rename(ui)
-        finally:
-            shutil.rmtree(stage, ignore_errors=True)
-    except Exception:  # the profiles are a help, never a reason not to start
-        pass
-
-
-def configure(cfg, env: dict, args: list, unset: list, notes: list, write=True):
-    """A start on the chosen circuit: the game mounts its folder (--fm4_track_dir, which also gives
-    the converted track's switches their defaults; a FORZA_* variable in the extra environment
-    still wins), its mod loads last, and it plays offline. Nothing at all for Colorado. Returns
-    the circuit's track.json, or None."""
-    key = selected(cfg)
-    if not key:
-        return None
-    info = find(cfg, key)
-    if info is None:
-        return None
-    folder = Path(info["path"])
+def configure(cfg, env: dict, args: list, unset: list, notes: list, write=True, log=lambda _t: None):
+    """Every start with circuits imported: the game mounts them all (--fm4_tracks_root) and their
+    mods load last; the title screen's CIRCUITS loads one. Nothing at all without circuits.
+    Returns the keys of the circuits passed (an empty list for none)."""
+    if write and installed(cfg):
+        migrate(cfg, log)
+    circuits = ready(cfg)
+    if not circuits:
+        if write:
+            _clear_dir(mods.mods_dir(cfg) / MERGED_MOD)
+        return []
     if write:
-        spawn_file = folder / SPAWN_FILE
-        try:
-            with spawn_file.open(encoding="utf-8") as f:
-                saved_spawn = f.readline().strip()
-        except FileNotFoundError:
-            saved_spawn = ""
-        spawn = saved_spawn or info.get("spawn")
-        _ensure_festival_node(folder / "media" / "tracks" / key, spawn)
-        if not saved_spawn and spawn:
-            _atomic_write(spawn_file, spawn + "\n")
-        _ensure_map_profiles(cfg, key)
-    extra = mods_for(cfg, key, write)
+        for info in circuits:
+            folder = Path(info["path"])
+            spawn_file = folder / SPAWN_FILE
+            try:
+                with spawn_file.open(encoding="utf-8") as f:
+                    saved_spawn = f.readline().strip()
+            except FileNotFoundError:
+                saved_spawn = ""
+            spawn = saved_spawn or info.get("spawn")
+            try:
+                _ensure_festival_node(folder / "media" / "tracks" / info["key"], spawn)
+            except Fm4TrackError as e:
+                log(f"FM4 circuit {info['key']}: {e}")
+            if not saved_spawn and spawn:
+                _atomic_write(spawn_file, spawn + "\n")
+    extra = mods_for(cfg, write)
     for i, a in enumerate(args):
         if a.startswith("--forza_mods="):
             have = [] if a == "--forza_mods=" + mods.NONE else a.split("=", 1)[1].split("|")
-            args[i] = "--forza_mods=" + "|".join([m for m in have if m not in extra] + extra)
-    args.append(f"--fm4_track_dir={folder}")
-    # Other players are in Colorado: a circuit plays offline, and nothing of it goes online. No
-    # server (so no online play, challenges or co-op results), no Discord activity (it would name
-    # an area of Colorado), and the window skips the session's shader-list upload (fm4_track).
-    env["FORZA_SERVER"] = ""
-    if "FORZA_SERVER" in unset:
-        unset.remove("FORZA_SERVER")
-    if not any(a.startswith("--discord_presence") for a in args):
-        args.append("--discord_presence=false")
-    notes.append(f"Starting on the Forza Motorsport 4 circuit {info['name']} (experimental, offline). "
-                 "Choose FH1's Colorado on the Play page to drive in Colorado again.")
-    return info
+            args[i] = "--forza_mods=" + "|".join([m for m in have if m and m not in extra] + extra)
+    args.append(f"--fm4_tracks_root={store(cfg)}")
+    return [i["key"] for i in circuits]
+
+
+def drove_circuit(log_path) -> bool:
+    """Whether the game's log of a session shows a circuit's world loaded (circuits.cpp)."""
+    if not log_path:
+        return False
+    try:
+        with open(log_path, "rb") as f:
+            for line in f:
+                if b"CIRCUITS: world " in line and b" loads (" in line:
+                    return True
+    except OSError:
+        pass
+    return False

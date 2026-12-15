@@ -1,12 +1,12 @@
 """Forza Motorsport 4 circuits (#648, experimental): the import on Mods > Mods, next to the FM4
-cars, and the choice of where Play starts (TrackPicker, on the Play page once a circuit is
-imported). fm4tracks.py does the work."""
+cars. The circuits are driven from the game's title screen (CIRCUITS, #1127). fm4tracks.py
+does the work."""
 import shutil
 import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout,
                                QHeaderView, QLabel, QListWidget, QListWidgetItem, QProgressBar, QPushButton,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
@@ -270,57 +270,6 @@ class Fm4TracksCard(QWidget):
         if ok and builder.stale_build(self.cfg.data_home(), self.cfg["tu_package"]):
             message = f"{message}\n{builder.STALE_IMPORT_NOTE}".strip()
         self.message.setText(message)
-
-
-class TrackPicker(QWidget):
-    """Play page: where Play starts. Shown only once an FM4 circuit is imported."""
-
-    def __init__(self, cfg):
-        super().__init__()
-        self.cfg = cfg
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(6)
-        row = QHBoxLayout()
-        row.setSpacing(10)
-        row.addWidget(QLabel("Drive in"))
-        self.combo = QComboBox()
-        self.combo.setAccessibleName("Where Play starts")
-        self.combo.setToolTip("FH1's own Colorado, or a Forza Motorsport 4 circuit you imported "
-                              "(Mods > Mods > Forza Motorsport 4 tracks).")
-        self.combo.currentIndexChanged.connect(self._chosen)
-        row.addWidget(self.combo, 1)
-        lay.addLayout(row)
-        self.note = label(fm4tracks.EXPERIMENTAL_SHORT, "warn")
-        self.note.setWordWrap(True)
-        lay.addWidget(self.note)
-        self._filling = False
-        self.refresh()
-
-    def refresh(self):
-        items = fm4tracks.choices(self.cfg)
-        current = fm4tracks.selected(self.cfg)
-        shown = [(self.combo.itemData(i), self.combo.itemText(i)) for i in range(self.combo.count())]
-        self._filling = True
-        if shown != items:  # the Play page refreshes often: an open list is left alone
-            self.combo.clear()
-            for key, text in items:
-                self.combo.addItem(text, key)
-        if self.combo.currentData() != current:
-            self.combo.setCurrentIndex(max(0, self.combo.findData(current)))
-        self._filling = False
-        self.setVisible(len(items) > 1)
-        self.note.setVisible(bool(current))
-
-    def _chosen(self, _index):
-        if self._filling:
-            return
-        key = self.combo.currentData() or ""
-        try:
-            fm4tracks.select(self.cfg, key)
-        except fm4tracks.Fm4Error:
-            key = ""
-        self.note.setVisible(bool(key))
 
 
 class Fm4LapsPage(QWidget):
