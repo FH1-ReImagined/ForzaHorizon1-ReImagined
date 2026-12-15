@@ -841,7 +841,7 @@ def prebuild(cfg, game, status_cb=None, progress=None, cancelled=None, log=print
     unreadable = datafolder.play_blocker(cfg, game)    # Windows (#1040): the game would stop at once, as at Play
     if unreadable:
         raise PrebuildError(unreadable)
-    plan = game_mod.build_plan(cfg, game, write=True, log=log, battery_saver=False)
+    plan = game_mod.build_plan(cfg, game, write=True, log=log, battery_saver=False, import_graphics=False)
     which = backend(plan)
     if which == "d3d12":
         return prebuild_d3d12(cfg, game, plan, status_cb, progress, cancelled, log)
