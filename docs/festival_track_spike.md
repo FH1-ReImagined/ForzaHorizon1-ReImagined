@@ -1295,10 +1295,10 @@ dry, so streaming was not the limit).
 - The cost is in the streaming pool: FH1 streams the camera's zone and the six around it, so a
   zone's need (`stream_blocks`) is now the files of the hexes two rings out.
   `fm4_stream_blocks.txt` stays under the hook's cap: a layout whose zones with their whole
-  neighbours would need more than 65536 blocks with the 1.25 margin (`MAX_STREAM_BLOCKS`,
-  `kMaxBlocks` in hooks/fm4_track.cpp) takes the neighbours' instances within 200 m, then 150 m
+  neighbours would need more than the cap with the 1.25 margin (`MAX_STREAM_BLOCKS`,
+  `kMaxBlocks` in hooks/fm4_track.cpp; 65536 then, 98,304 since #849, see below) takes the neighbours' instances within 200 m, then 150 m
   of the zone's centre (`NEIGHBOUR_NEAR`), else its own alone; the converter's line for the
-  layout says which. The file itself is never more than 65536 (with a warning when the margin
+  layout says which. The file itself is never more than the cap (with a warning when the margin
   does not fit: Crown Jewel's and Mugello's other layouts already needed more with their own
   zones, as before).
 - The padding zone (`FM4_PVS_POOL_ZONES`) follows the largest zone: Le Mans 522 -> 1269
