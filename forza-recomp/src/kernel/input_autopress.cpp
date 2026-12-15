@@ -31,6 +31,7 @@
 #include "autopress_line.h"
 #include "input_caps.h"
 #include "input_stall.h"
+#include "input_wheel_merge.h"
 #include "live.h"
 
 #include "../platform/guest_memory.h"
@@ -56,12 +57,13 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <algorithm>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -405,19 +407,15 @@ bool ReadSlot(GuestFunc sdk, PPCContext& ctx, uint8_t* base, uint32_t slot, uint
   return connected || pressed || (scripted && slot == 0);
 }
 
+// SDK slot of the leading racing wheel when Capabilities() finds one (-1: no wheel, #878).
+std::atomic<int> g_wheel_slot{-1};
+
 // Merges `in` into `acc`: buttons combined, the larger trigger and the stick pushed
-// furthest win.
-void Merge(PadState& acc, const PadState& in) {
+// furthest win (filtering resting sticks on non-wheel slots when a wheel leads, #878).
+void Merge(PadState& acc, const PadState& in, int slot, int wheel_slot) {
   acc.buttons |= in.buttons;
   for (int i = 0; i < 2; ++i) acc.triggers[i] = std::max(acc.triggers[i], in.triggers[i]);
-  for (int stick = 0; stick < 2; ++stick) {
-    const int x = in.sticks[2 * stick], y = in.sticks[2 * stick + 1];
-    const int ax = acc.sticks[2 * stick], ay = acc.sticks[2 * stick + 1];
-    if (x * x + y * y > ax * ax + ay * ay) {
-      acc.sticks[2 * stick] = int16_t(x);
-      acc.sticks[2 * stick + 1] = int16_t(y);
-    }
-  }
+  forza::input_wheel::MergeSlotSticks(acc.sticks, in.sticks, slot, wheel_slot);
 }
 
 bool RoutedUser(uint32_t user_index, uint32_t flags, uint32_t& user) {
@@ -456,11 +454,12 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
     connected = false;  // every pad is player 1
   } else {
     connected = false;
+    const int wheel_slot = g_wheel_slot.load(std::memory_order_relaxed);
     for (uint32_t slot = 0; slot < kSlots; ++slot) {
       PadState pad;
       if (ReadSlot(sdk, ctx, base, slot, flags, buffer, pad, timing)) {
         connected = true;
-        Merge(state, pad);
+        Merge(state, pad, static_cast<int>(slot), wheel_slot);
       }
     }
   }
@@ -556,7 +555,8 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
 }
 
 namespace {
-// Capabilities of user 0: the first connected slot's (a scripted run always has one).
+// Capabilities of user 0: the first connected wheel's, else the first connected slot's
+// (a scripted run always has one).
 void Capabilities(GuestFunc sdk, PPCContext& ctx, uint8_t* base, forza::input_caps::Args args) {
   InitScripting();
   uint32_t user;
@@ -568,7 +568,13 @@ void Capabilities(GuestFunc sdk, PPCContext& ctx, uint8_t* base, forza::input_ca
     ctx.r3.u64 = kErrorDeviceNotConnected;
     return;
   }
-  if (sdk && forza::input_caps::FirstSlot(sdk, ctx, base, args, kSlots)) return;
+  int found_wheel = -1;
+  uint8_t* caps_buf = base && args.caps.u32 ? GuestPtr(base, args.caps.u32) : nullptr;
+  if (sdk && forza::input_caps::FirstSlot(sdk, ctx, base, args, kSlots, caps_buf, &found_wheel)) {
+    g_wheel_slot.store(found_wheel, std::memory_order_relaxed);
+    return;
+  }
+  g_wheel_slot.store(-1, std::memory_order_relaxed);
   if (scripted || forza::benchmark::WantsPad()) {
     // A scripted run without hardware: the SDK's answer for slot 0 (its capabilities
     // struct is filled even when nothing is connected), reported as connected.
