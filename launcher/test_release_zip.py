@@ -259,6 +259,7 @@ class Packages(unittest.TestCase):
             names = set(t.getnames())
         self.assertIn(f"{TOP}/recomplauncher.json", names)
         self.assertIn(f"{TOP}/forza-launcher", names)
+        self.assertIn(f"{TOP}/install_files.sh", names)
         self.assertFalse(any(n.endswith(("/portable.txt", "/live_identity.txt")) or "/recompdata" in n
                              for n in names))
 
@@ -273,7 +274,7 @@ class Packages(unittest.TestCase):
         # stage's shared part, with no file of the RecompLauncher support in it.
         win = tree(package(self.base, "windows") / TOP)
         linux = tree(package(self.base, "linux") / TOP)
-        linux_only = {"install.sh", "uninstall.sh", "forza-reimagined.desktop", "forza-reimagined.png",
+        linux_only = {"install.sh", "uninstall.sh", "install_files.sh", "forza-reimagined.desktop", "forza-reimagined.png",
                       "recomplauncher.json", "forza-launcher"}
         self.assertEqual(set(win) - {"forza-launcher.exe", "sdk-overlay/rexglue-overlay-windows-amd64.tar.gz"},
                          set(linux) - linux_only - {"sdk-overlay/rexglue-overlay-linux-amd64.tar.gz"})
