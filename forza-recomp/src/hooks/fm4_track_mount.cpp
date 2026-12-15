@@ -230,7 +230,8 @@ void InstallRoot(rex::filesystem::VirtualFileSystem* vfs, const fs::path& root) 
   std::sort(dirs.begin(), dirs.end());
   std::vector<std::pair<std::string, std::string>> manifests;
   std::string insecure = "zipmanifest.xml";
-  int n = 0;
+  // listed for CIRCUITS only once the zip manifest with their archives is mounted
+  std::vector<forza::circuits::Circuit> found;
   for (const auto& dir : dirs) {
     const std::string key = Lower(mods::Utf8(dir.filename()));
     const fs::path media = dir / "media";
@@ -241,7 +242,9 @@ void InstallRoot(rex::filesystem::VirtualFileSystem* vfs, const fs::path& root) 
                   "launcher brings an older import up to date at its next start)", mods::Utf8(dir));
       continue;
     }
-    if (const auto* other = forza::circuits::ByTrack(track); other && other->info.key != info.key) {
+    if (std::any_of(found.begin(), found.end(), [&](const forza::circuits::Circuit& other) {
+          return Lower(other.info.track) == Lower(track) && other.info.key != info.key;
+        })) {
       REXLOG_WARN("FM4 track: {}: another circuit already uses media\\tracks\\{}", mods::Utf8(dir), track);
       continue;
     }
@@ -273,10 +276,9 @@ void InstallRoot(rex::filesystem::VirtualFileSystem* vfs, const fs::path& root) 
     if (fs::is_regular_file(stx, ec)) c.stx = stx;
     REXLOG_INFO("FM4 track: circuit {} ({}) mounted at game:\\media\\tracks\\{}: free drive row {}, race row {}",
                 info.key, info.name, Lower(track), info.free_row, info.race_row);
-    forza::circuits::Add(std::move(c));
-    ++n;
+    found.push_back(std::move(c));
   }
-  if (!n) return;
+  if (found.empty()) return;
   // the zip manifest: the game's own, with each circuit's archive
   const std::string game = GameFile(vfs, "game:\\media\\zipmanifest.xml");
   const std::string merged = forza::circuits::MergeManifest(game, manifests);
@@ -295,7 +297,9 @@ void InstallRoot(rex::filesystem::VirtualFileSystem* vfs, const fs::path& root) 
     return;
   }
   Default("FORZA_INSECURE_FILES", insecure);
-  REXLOG_INFO("FM4 track: {} circuit(s) mounted beside Colorado (CIRCUITS on the title screen)", n);
+  for (auto& c : found) forza::circuits::Add(std::move(c));
+  REXLOG_INFO("FM4 track: {} circuit(s) mounted beside Colorado (CIRCUITS on the title screen)",
+              forza::circuits::All().size());
 }
 
 void InstallOne(rex::filesystem::VirtualFileSystem* vfs, const std::string& setting) {

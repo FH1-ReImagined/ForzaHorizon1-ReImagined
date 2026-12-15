@@ -32,8 +32,10 @@
 
 #include "circuit_race.h"
 #include "circuits.h"
+#include "fm4_lap_timer.h"
 
 #include "../platform/guest_memory.h"
+#include "../platform/mod_archive.h"
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -217,7 +219,8 @@ class Ui {
 fs::path SettingsPath() {
   const std::string root = rex::cvar::GetFlagByName("fm4_tracks_root");
   if (root.empty()) return {};
-  return fs::path(root).parent_path() / "circuit-race.json";
+  // UTF-8, as the launcher passes it (a data folder under a non-ASCII user name)
+  return forza::mods::PathOf(root).parent_path() / "circuit-race.json";
 }
 
 circuits::Settings settings;
@@ -528,6 +531,15 @@ void Disarm(Ui& ui, const char* why) {
 
 void StartRace(Ui& ui) {
   const auto* circuit = circuits::Current();
+  // the free drive must be on the road: a race requested under its loading screen hung there
+  // (the loading screen never ended). Driving frames counted from this world's load on.
+  static uint32_t counted_world = 0;
+  static uint64_t frames_at_load = 0;
+  if (counted_world != circuits::WorldLoads()) {
+    counted_world = circuits::WorldLoads();
+    frames_at_load = forza::fm4_lap::DrivingFrames();
+  }
+  if (forza::fm4_lap::DrivingFrames() < frames_at_load + 30) return;
   uint32_t event = 0;
   const uint32_t activation = FindActivation(ui, event);
   if (!activation) return;  // not there yet (the world's activities load after it)
@@ -710,6 +722,7 @@ void Tick(PPCContext& ctx, uint8_t* base) {
     } else if (now - start_at > std::chrono::seconds(10)) {
       start_pending = false;
       REXLOG_WARN("CIRCUITS: the title list did not come back: Single Player not chosen");
+      circuits::EndSession("Single Player was not chosen");
     }
   }
   const auto* session = circuits::Session();
@@ -723,7 +736,10 @@ void Tick(PPCContext& ctx, uint8_t* base) {
     if (circuits::InRace()) race_seen = true;
     const bool back = race_seen && circuits::FreeDrive();
     const bool never = !race_seen && now - race_requested > std::chrono::seconds(90);
-    const bool gone = !current && !session;
+    // the session ends at the title (Pause > Quit, also in the middle of the race) and when
+    // another world loads: the shadows must not outlive it (Colorado's FR02 would be the
+    // circuit's race)
+    const bool gone = !session;
     if (back || never || gone) {
       Ui ui(ctx, base);
       if (ui) Disarm(ui, back ? "back in the circuit's free drive" : never ? "the race never loaded" : "the session ended");

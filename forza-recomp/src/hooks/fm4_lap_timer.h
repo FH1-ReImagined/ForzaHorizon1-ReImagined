@@ -20,4 +20,8 @@ void Clear();
 // game's rewind is on.
 void WorldFrame(PPCContext& ctx, uint8_t* base, bool driving, bool rewinding);
 
+// World frames so far that were loaded and not paused (any world): circuit_race.cpp starts its
+// race only once the circuit's free drive is really being driven, not under its loading screen.
+uint64_t DrivingFrames();
+
 }  // namespace forza::fm4_lap

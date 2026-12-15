@@ -22,6 +22,8 @@
 // FORZA_FM4_LAP=<lap.txt>[|<laps.jsonl>] times a circuit without the mount (development).
 #include "fm4_lap_timer.h"
 
+#include <atomic>
+
 #include "../platform/challenge_hud.h"
 #include "../platform/fm4_lap.h"
 #include "../platform/telemetry.h"
@@ -277,7 +279,13 @@ void Lead(State& s, PPCContext& ctx, uint8_t* base, double now) {
   }
 }
 
+namespace {
+std::atomic<uint64_t> driving_frames{0};
+}
+uint64_t DrivingFrames() { return driving_frames.load(); }
+
 void WorldFrame(PPCContext& ctx, uint8_t* base, bool driving, bool rewinding) {
+  if (driving) driving_frames.fetch_add(1);
   static const bool from_env = [] {
     const char* v = std::getenv("FORZA_FM4_LAP");
     if (!v || !*v) return false;

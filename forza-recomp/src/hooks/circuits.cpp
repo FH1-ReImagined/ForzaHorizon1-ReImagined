@@ -18,7 +18,8 @@
 // this way from the title (row 20317) and went back to Colorado after Pause > Quit.
 //
 // The session ends when the title's root list is built again (Pause > Quit to the title), and
-// when a world that is not the circuit's loads (the Rally Expansion, a multiplayer world).
+// when a world that is not the circuit's loads (the Rally Expansion, a multiplayer world), also
+// before the circuit loaded.
 // A session armed but never loaded (the Single Player start did not happen) ends after 2
 // minutes.
 // tu_address_map: TU4 addresses
@@ -155,12 +156,9 @@ void OnLoadTrack(int row) {
   } else {
     if (was >= 0) REXLOG_INFO("CIRCUITS: world row {} is not a circuit's: circuit switches off", row);
     if (!std::getenv("FORZA_FM4_LAP")) forza::fm4_lap::Clear();
-    bool ended = false;
-    {
-      std::lock_guard lock(session_mutex);
-      ended = session >= 0 && session_loaded;
-    }
-    if (ended) EndSession("another world loaded");
+    // a session armed but not loaded yet ends too (its Single Player start did not happen, and a
+    // later return to free roam, e.g. Exit Multiplayer, must be Colorado's)
+    EndSession("another world loaded");
   }
 }
 
