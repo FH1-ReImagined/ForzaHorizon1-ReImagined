@@ -379,7 +379,7 @@ bool Scripted(uint32_t slot, PadState& s) {
 // run presents a connected, centred pad in slot 0 even without hardware (a disconnected
 // pad pauses gameplay).
 bool ReadSlot(GuestFunc sdk, PPCContext& ctx, uint8_t* base, uint32_t slot, uint32_t flags,
-              uint32_t buffer, PadState& out, forza::input_stall::Call<>& timing) {
+              uint32_t buffer, PadState& out, forza::input_stall::Call<>& timing, int wheel_slot) {
   const uint64_t r3 = ctx.r3.u64, r4 = ctx.r4.u64, r5 = ctx.r5.u64;
   ctx.r3.u64 = slot;
   ctx.r4.u64 = flags & ~kFlagAnyUser;
@@ -390,6 +390,7 @@ bool ReadSlot(GuestFunc sdk, PPCContext& ctx, uint8_t* base, uint32_t slot, uint
   ctx.r4.u64 = r4;
   ctx.r5.u64 = r5;
   out = connected && buffer ? Decode(GuestPtr(base, buffer)) : PadState{};
+  const int16_t* recorded = nullptr;
   // (Once the recording has ended the pad, and the debug server's presses, take over again.)
   if (slot == 0 && !replay.empty() && Now() <= replay.back().t + 0.5) {
     const double now = Now();
@@ -400,9 +401,10 @@ bool ReadSlot(GuestFunc sdk, PPCContext& ctx, uint8_t* base, uint32_t slot, uint
       const Sample& s = *(it - 1);
       out.buttons = s.buttons;
       std::memcpy(out.triggers, s.triggers, 2);
-      std::memcpy(out.sticks, s.sticks, sizeof(out.sticks));
+      recorded = s.sticks;
     }
   }
+  forza::input_wheel::PrepareSlotSticks(out.sticks, static_cast<int>(slot), wheel_slot, recorded);
   const bool pressed = Scripted(slot, out);
   return connected || pressed || (scripted && slot == 0);
 }
@@ -411,11 +413,11 @@ bool ReadSlot(GuestFunc sdk, PPCContext& ctx, uint8_t* base, uint32_t slot, uint
 std::atomic<int> g_wheel_slot{-1};
 
 // Merges `in` into `acc`: buttons combined, the larger trigger and the stick pushed
-// furthest win (filtering resting sticks on non-wheel slots when a wheel leads, #878).
-void Merge(PadState& acc, const PadState& in, int slot, int wheel_slot) {
+// furthest win. ReadSlot has already filtered the live controller axes.
+void Merge(PadState& acc, const PadState& in) {
   acc.buttons |= in.buttons;
   for (int i = 0; i < 2; ++i) acc.triggers[i] = std::max(acc.triggers[i], in.triggers[i]);
-  forza::input_wheel::MergeSlotSticks(acc.sticks, in.sticks, slot, wheel_slot);
+  forza::input_wheel::MergeSticks(acc.sticks, in.sticks);
 }
 
 bool RoutedUser(uint32_t user_index, uint32_t flags, uint32_t& user) {
@@ -449,7 +451,7 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   PadState state;
   bool connected;
   if (PadPerUser()) {
-    connected = ReadSlot(sdk, ctx, base, user, flags, buffer, state, timing);
+    connected = ReadSlot(sdk, ctx, base, user, flags, buffer, state, timing, /*wheel_slot=*/-1);
   } else if (user != 0) {
     connected = false;  // every pad is player 1
   } else {
@@ -457,9 +459,9 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
     const int wheel_slot = g_wheel_slot.load(std::memory_order_relaxed);
     for (uint32_t slot = 0; slot < kSlots; ++slot) {
       PadState pad;
-      if (ReadSlot(sdk, ctx, base, slot, flags, buffer, pad, timing)) {
+      if (ReadSlot(sdk, ctx, base, slot, flags, buffer, pad, timing, wheel_slot)) {
         connected = true;
-        Merge(state, pad, static_cast<int>(slot), wheel_slot);
+        Merge(state, pad);
       }
     }
   }

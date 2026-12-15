@@ -24,8 +24,14 @@ inline void RestStick(int16_t& x, int16_t& y, int dead_zone) {
   if (dx * dx + dy * dy < dz * dz) x = y = 0;
 }
 
-// Filters both sticks [lx, ly, rx, ry] of a non-wheel pad while a wheel leads.
-inline void FilterNonWheelSticks(int16_t sticks[4]) {
+// Recorded sticks already contain the merged wheel axes, even when replayed on a pad slot.
+// Only apply the dead zones to live controller input, before scripted presses are overlaid.
+inline void PrepareSlotSticks(int16_t sticks[4], int slot, int wheel_slot, const int16_t* recorded) {
+  if (recorded) {
+    for (int i = 0; i < 4; ++i) sticks[i] = recorded[i];
+    return;
+  }
+  if (wheel_slot < 0 || slot == wheel_slot) return;
   RestStick(sticks[0], sticks[1], kLeftDeadZone);
   RestStick(sticks[2], sticks[3], kRightDeadZone);
 }
@@ -40,13 +46,6 @@ inline void MergeSticks(int16_t acc[4], const int16_t in[4]) {
       acc[2 * stick + 1] = int16_t(y);
     }
   }
-}
-
-// Filters `in` when a wheel leads and `slot` is not the wheel's slot, then merges into `acc`.
-inline void MergeSlotSticks(int16_t acc[4], const int16_t in[4], int slot, int wheel_slot) {
-  int16_t sticks[4] = {in[0], in[1], in[2], in[3]};
-  if (wheel_slot >= 0 && slot != wheel_slot) FilterNonWheelSticks(sticks);
-  MergeSticks(acc, sticks);
 }
 
 }  // namespace forza::input_wheel
