@@ -3,6 +3,7 @@
 //   g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/circuits_test.cpp
 #include "platform/circuits.h"
 
+#include <array>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -74,17 +75,109 @@ int main() {
   const auto empty = c::FromJson("");
   CHECK(empty.circuit.empty() && empty.opponents == 7 && empty.laps == 3);
 
+  // version 2: the opponents' field and cars; class 0 = your car's class
+  c::Settings v2 = s;
+  v2.class_id = c::kYourCarsClass;
+  v2.field = c::Field::kGarage;
+  v2.picks = {0, 249, 0, 0, 0, 0, 1201};
+  CHECK(c::ToJson(v2).find("\"version\": 2") != std::string::npos);
+  CHECK(c::ToJson(v2).find("\"opponent_cars\": [0, 249, 0, 0, 0, 0, 1201]") != std::string::npos);
+  const auto v2back = c::FromJson(c::ToJson(v2));
+  CHECK(v2back.class_id == 0 && v2back.field == c::Field::kGarage && v2back.picks == v2.picks);
+  CHECK(back.class_id == 6);  // an explicit class stays
+  CHECK(c::FromJson("{\"version\": 2, \"field\": \"any\"}").field == c::Field::kAny);
+  CHECK(c::FromJson("{\"version\": 2, \"field\": \"x\"}").field == c::Field::kClass);
+  CHECK(c::FromJson("{\"version\": 2, \"opponent_cars\": [1, 2, 3, 4, 5, 6, 7, 8, 9]}").picks[6] == 7);
+  CHECK(c::FromJson("{\"version\": 2, \"opponent_cars\": [99999999]}").picks[0] == 0);
+  CHECK(c::FromJson("{\"version\": 2, \"opponent_cars\": [5, -1, 6]}").picks[1] == 0);
+  // version 1 (#1129's file) still loads, and starts from your car's class with no picks
+  const auto v1 = c::FromJson("{\n  \"version\": 1,\n  \"circuit\": \"suzuka\",\n  \"mode\": \"race\",\n"
+                              "  \"opponents\": 3,\n  \"laps\": 1,\n  \"class\": 3,\n  \"difficulty\": 0,\n"
+                              "  \"time_of_day\": 0\n}\n");
+  CHECK(v1.circuit == "suzuka" && v1.mode == c::Mode::kRace && v1.opponents == 3 && v1.laps == 1);
+  CHECK(v1.class_id == 0 && v1.field == c::Field::kClass && v1.picks == (std::array<uint32_t, 7>{}));
+  CHECK(c::FromJson("{\"version\": 2, \"class\": 12}").class_id == 9);
+
+  // the class rules: your car's class, or an explicit class for the opponents only
+  CHECK(c::PoolClass(0, 5) == 5 && c::TargetClass(0, 5) == 5 && c::UpgradeAi(0));
+  CHECK(c::PoolClass(0, 0) == 4 && c::TargetClass(0, 0) == 4);  // unknown car: B
+  CHECK(c::PoolClass(3, 5) == 3 && c::TargetClass(3, 5) == 5 && !c::UpgradeAi(3));  // C opponents, A car
+  CHECK(c::PoolClass(7, 3) == 7 && c::TargetClass(7, 3) == 7);  // R3 opponents, C car
+  CHECK(c::TargetClass(3, 0) == 3);
+
+  // the field: your picks where they are in the pool, else the game's draw
+  const std::vector<uint32_t> pool{10, 11, 12, 13, 14};
+  std::array<uint32_t, 7> picks{0, 13, 0, 0, 99, 0, 0};  // 99 is not in the pool
+  const auto drawn = c::Draw(pool, {}, picks, 2);
+  for (size_t n = 0; n < 7; ++n) CHECK(n == 1 ? drawn[n] == 0 : c::InPool(pool, drawn[n]));
+  // 13 is yours; the other four cars once each before any repeats
+  std::vector<uint32_t> first4(drawn.begin(), drawn.begin() + 1);
+  first4.insert(first4.end(), drawn.begin() + 2, drawn.begin() + 5);
+  CHECK(!c::InPool(first4, 13));
+  for (uint32_t car : {10u, 11u, 12u, 14u}) CHECK(c::InPool(first4, car));
+  CHECK(c::Draw(pool, {}, picks, 2) == drawn);  // the same seed, the same draw
+  bool differs = false;
+  for (uint32_t seed = 3; seed < 40 && !differs; ++seed) differs = c::Draw(pool, {}, picks, seed) != drawn;
+  CHECK(differs);
+  const auto field = c::FieldCars(pool, picks, drawn);
+  CHECK(field[1] == 13 && field[4] == drawn[4]);
+  for (uint32_t car : field) CHECK(c::InPool(pool, car));
+  // a shuffle of the pool: every car once, garage cars (in the pool) first
+  for (uint32_t seed : {0u, 7u, 123456u}) {
+    const auto order = c::Shuffled(pool, {14, 50, 12}, seed);
+    CHECK(order.size() == 5 && c::InPool(order, 10) && c::InPool(order, 13));
+    CHECK((order[0] == 14 || order[0] == 12) && (order[1] == 14 || order[1] == 12) && order[0] != order[1]);
+  }
+  const auto garage = c::Draw(pool, {14, 50, 12}, {}, 0);
+  CHECK((garage[0] == 14 || garage[0] == 12) && (garage[1] == 14 || garage[1] == 12));
+  CHECK(c::Draw({}, {}, {}, 0)[0] == 0);
+  CHECK(c::Draw({7}, {}, {}, 3)[6] == 7);  // one car for everyone
+  CHECK(c::PoolSql(c::Field::kClass, 3).find("ClassID=3") != std::string::npos);
+  CHECK(c::PoolSql(c::Field::kAny, 3).find("ClassID=") == std::string::npos);
+  CHECK(c::PoolSql(c::Field::kAny, 3).find("IsUnicorn=0") != std::string::npos);
+  CHECK(c::GarageSql("Garage_View1", 12).find("IN (SELECT CarId FROM Garage_View1 WHERE Id<>12)") != std::string::npos);
+  CHECK(c::GarageSql("x; DROP TABLE y", 1).empty() && c::GarageSql("", 1).empty());
+
+  // names that fit the value column
+  CHECK(c::ShortName("2013", "HONDA", "CIVIC SI COUPE") == "HONDA CIVIC SI COUPE");  // 25: no year
+  CHECK(c::ShortName("1974", "LANCIA", "STRATOS HF STRADALE") == "LANCIA STRATOS HF STR.");
+  CHECK(c::ShortName("2004", "PEUGEOT", "206 RC") == "2004 PEUGEOT 206 RC");
+  CHECK(c::ShortName("1992", "FORD", "ESCORT RS COSWORTH") == "FORD ESCORT RS COSWOR.");
+  CHECK(c::ShortName("2013", "FORD", "SHELBY GT500 - ROCKSTAR ENERGY") == "FORD SHELBY GT500 - R.");
+  CHECK(c::ShortName("", "", "X") == "X");
+  // localized names are UTF-8: upper case and width by character
+  CHECK(c::Upper("Citro\xc3\xabn DS3 Racing") == "CITRO\xc3\x8bN DS3 RACING");
+  CHECK(c::CodePoints("\xc3\x8b").size() == 1 && c::CodePoints("\xc3\x8b")[0] == 0xCB);
+  CHECK(c::CodePoints("a\xff" "b").size() == 3 && c::CodePoints("a\xff" "b")[1] == '?');
+  CHECK(c::Utf8(c::CodePoints("\xe2\x82\xac x")) == "\xe2\x82\xac x");
+  CHECK(c::ShortName("2011", "CITRO\xc3\x8bN", "DS3 RACING") == "CITRO\xc3\x8bN DS3 RACING");  // 23 characters with the year
+  CHECK(c::CodePoints(c::ShortName("2011", "\xc3\x8b\xc3\x8b\xc3\x8b\xc3\x8b", "AAAAAAAAAAAAAAAAAAAAAAAA")).size() == c::kNameWidth);
+  for (const char* m : {"A VERY LONG MODEL NAME THAT GOES ON AND ON", "SHORT"})
+    CHECK(c::ShortName("1999", "MAKE", m).size() <= c::kNameWidth);
+
   // the race: FR02 (event 26) on the circuit's race row, 3 opponents, the player at the back
-  const auto sql = c::RaceStatements(s, 26, 20211);
+  const std::vector<uint32_t> cars{249, 1201, 300, 301, 302, 303, 304};
+  const auto sql = c::RaceStatements(s, 26, 20211, cars, 3, 5, false);
   CHECK(Has(sql, "CREATE TEMP TABLE Events AS SELECT * FROM Events"));
   CHECK(Has(sql, "UPDATE temp.Races SET TrackId=20211, NumLaps=2 WHERE EventId=26"));
-  CHECK(Has(sql, "UPDATE temp.Events SET PlayerGridPosition=4 WHERE Id=26"));
+  CHECK(Has(sql, "UPDATE temp.Events SET PlayerGridPosition=4, TargetClass=5, UpgradeAI=0 WHERE Id=26"));
   CHECK(Has(sql, "NumberOfDrivers=3"));
+  CHECK(Has(sql, "CREATE TEMP TABLE CustomRacePool AS SELECT Id FROM Data_Car WHERE ClassID=3 "));
   CHECK(Has(sql, "AISkillEasy=71, AITemperamentEasy=6, AISkillMed=71"));
   CHECK(Has(sql, "AISkillPro=71, AITemperamentPro=6 WHERE Id=26"));
   CHECK(!Has(sql, "UPDATE Events") && !Has(sql, "UPDATE Races") && !Has(sql, "UPDATE Tracks"));  // only the shadows
+  int placed = 0;
+  for (const auto& q : sql) placed += q.find("INSERT INTO temp.EventParticipants") != std::string::npos;
+  CHECK(placed == 3);
+  CHECK(Has(sql, "SELECT 900000,26,0,o.Id,") && Has(sql, "WHERE Id=249 AND IsCarInstalled(Id))"));
+  CHECK(Has(sql, "SELECT 900002,26,2,o.Id,") && Has(sql, "WHERE Id=300 AND IsCarInstalled(Id))"));
+  CHECK(!Has(sql, "WHERE Id=301 AND"));  // only 3 opponents
+  CHECK(Has(sql, "Combo_Colors WHERE Ordinal=o.Id"));
+  CHECK(Has(c::RaceStatements(s, 26, 20211, cars, 5, 5, true), "TargetClass=5, UpgradeAI=1"));
+  CHECK(Has(c::RaceStatements(s, 26, 20211, {}, 5, 5, true), "WHERE Id=0 AND IsCarInstalled(Id)"));  // the pool's
+  CHECK(c::CountSql(26).find("p.EventID=26 AND IsCarInstalled(c.Id)") != std::string::npos);
   s.difficulty = 0;  // the profile's own setting: the event's skill columns stay
-  CHECK(!Has(c::RaceStatements(s, 26, 20211), "AISkill"));
+  CHECK(!Has(c::RaceStatements(s, 26, 20211, cars, 3, 3, true), "AISkill"));
   const auto off = c::DisarmStatements();
   CHECK(Has(off, "DROP TABLE IF EXISTS temp.Events") && Has(off, "DROP TABLE IF EXISTS temp.Races"));
 
