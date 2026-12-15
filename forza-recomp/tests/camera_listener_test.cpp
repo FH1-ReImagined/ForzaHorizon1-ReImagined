@@ -44,6 +44,30 @@ int main() {
   forza::replay::Eye(view, eye);
   Check(Near(eye[0], 3) && Near(eye[1], 4) && Near(eye[2], 5), "translated eye");
 
+  // 90° yaw about world Y: looking along +X. A row-vector world-to-camera matrix with
+  // right=+Z, up=+Y, forward=+X. Identity Axes would still pass a transposed read; this
+  // catches reading columns instead of rows (or the other way around).
+  float rotated[16] = {};
+  rotated[0] = 0;
+  rotated[1] = 0;
+  rotated[2] = 1;  // right = +Z
+  rotated[4] = 0;
+  rotated[5] = 1;
+  rotated[6] = 0;  // up = +Y
+  rotated[8] = 1;
+  rotated[9] = 0;
+  rotated[10] = 0;  // forward = +X
+  rotated[15] = 1;
+  rotated[12] = -10;  // eye at (0, 0, 10) with right=+Z: -eye·right = -10
+  rotated[13] = 0;
+  rotated[14] = 0;
+  forza::replay::Eye(rotated, eye);
+  forza::replay::Axes(rotated, right, up, forward);
+  Check(Near(right[0], 0) && Near(right[1], 0) && Near(right[2], 1), "rotated right");
+  Check(Near(up[0], 0) && Near(up[1], 1) && Near(up[2], 0), "rotated up");
+  Check(Near(forward[0], 1) && Near(forward[1], 0) && Near(forward[2], 0), "rotated forward");
+  Check(Near(eye[0], 0) && Near(eye[1], 0) && Near(eye[2], 10), "rotated eye");
+
   forza::camera_listener::Clear();
   forza::camera_listener::Pose snapped{};
   Check(!forza::camera_listener::Snapshot(snapped), "cleared snapshot is empty");
@@ -51,9 +75,9 @@ int main() {
   float velocity[3] = {1, 0, 0};
   forza::camera_listener::Publish(eye, forward, up, velocity);
   Check(forza::camera_listener::Snapshot(snapped), "published snapshot is valid");
-  Check(Near(snapped.eye[0], 3) && Near(snapped.eye[1], 4) && Near(snapped.eye[2], 5),
+  Check(Near(snapped.eye[0], 0) && Near(snapped.eye[1], 0) && Near(snapped.eye[2], 10),
         "published eye");
-  Check(Near(snapped.forward[2], 1), "published forward z");
+  Check(Near(snapped.forward[0], 1), "published forward x");
   Check(Near(snapped.up[1], 1), "published up y");
   Check(Near(snapped.velocity[0], 1), "published velocity x");
 

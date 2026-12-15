@@ -1,8 +1,8 @@
 // forza - free-camera pose for the 3D sound listener (creator camera / drone mode).
 //
-// PromoView publishes the flown eye while detached and writes it into the
-// director's listener fields (+176/+208/+224) after each director update. The
-// rare camera-setup path (sub_825AA358) also swaps those fields for its call.
+// PromoView publishes the flown eye while detached and writes it into the director fields
+// the listener post reads: fixed-point position at +320 and float forward/up at +208/+224
+// (see vr_head_pose.cpp). This slot is the published pose for tests and optional tracing.
 #pragma once
 
 #include <atomic>
@@ -23,8 +23,7 @@ inline std::atomic<bool>& Published() {
   return on;
 }
 
-// One published pose; writers on the main loop, readers on the same thread in the
-// camera-setup hook a moment later. The atomic flag is the publish fence.
+// One published pose on the main loop thread (PromoView).
 inline Pose& Slot() {
   static Pose pose;
   return pose;

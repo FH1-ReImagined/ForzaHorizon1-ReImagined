@@ -42,7 +42,8 @@ skips the post-processing and HUD draws.
 
 While the drone is detached, the 3D sound listener follows the camera (cvar
 `camera_audio_listener`, on by default): each frame after the director update,
-the flown eye is written into the director listener fields. The next director
+the flown eye is written into the fields the listener post reads (fixed-point
+position at director +320, float forward/up at +208/+224). The next director
 update puts the car back first. Stay within the 200 m clamp so streaming stays
 near the parked car. Set `FORZA_CAMERA_LISTENER_TRACE=1` to log the eye about
 once a second.
@@ -59,8 +60,8 @@ The game streams the world around the car camera, so the drone stays within
 - `forza-recomp/src/platform/camera_listener.h`: free-camera pose published for
   the FMOD listener while detached.
 - `forza-recomp/src/hooks/vr_head_pose.cpp`: the camera override (the director
-  view matrix), the distance clamp, the activation requests, and the temporary
-  director listener swap in `sub_825AA358`.
+  view matrix), the distance clamp, the activation requests, and the per-frame
+  listener pose write while detached.
 - `forza-recomp/src/hooks/online_photo.cpp`: photo mode detection
   (`MarkPhotoMode`/`PhotoActive`), which starts the drone.
 - `forza-recomp/src/kernel/input_autopress.cpp`: parks the car while flying.
