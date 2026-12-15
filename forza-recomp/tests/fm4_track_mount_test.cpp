@@ -158,6 +158,7 @@ int main() {
   const std::string game_manifest = "<ZipFiles>\r\n<Zip name=\"\\tracks\\colorado\\bin.zip\" />\r\n</ZipFiles>\r\n";
   Put(game2 / "media" / "zipmanifest.xml", game_manifest);
   Put(game2 / "media" / "tracks" / "colorado" / "bin.zip", "colorado");
+  Put(game2 / "media" / "audio" / "tracks" / "colorado" / "amb.fev", "co");
   for (const char* name : {"Suzuka", "LeMans"}) {
     std::string lower = name;
     for (auto& ch : lower) ch = char(std::tolower(static_cast<unsigned char>(ch)));
