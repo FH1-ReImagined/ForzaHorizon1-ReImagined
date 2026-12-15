@@ -43,6 +43,7 @@ struct Info {
   std::string track;     // its folder under media\tracks (lower case)
   int environment = 0;
   int layout = 0;
+  int ribbon = 0;         // FM4 ribbon of the free-drive row (and of the main layout)
   int free_row = 0;      // Tracks id of its free-drive row
   int race_row = 0;      // Tracks id of its race row, 0: no race route
   std::string race_dev;  // the race row's DevName
@@ -78,6 +79,7 @@ inline Info ParseInfo(const std::string& text) {
   i.track = kv["track"].empty() ? i.key : kv["track"];
   i.environment = ToInt(kv["environment"]);
   i.layout = ToInt(kv["layout"]);
+  i.ribbon = ToInt(kv["ribbon"]);
   i.free_row = ToInt(kv["free_row"]);
   i.race_row = ToInt(kv["race_row"]);
   i.race_dev = kv["race_dev"];
@@ -112,7 +114,7 @@ inline Info ParseInfo(const std::string& text) {
   });
   if (i.race_row && (i.layouts.empty() || i.layouts.front().row != i.race_row)) {
     Layout main;
-    main.ribbon = ToInt(kv["ribbon"]);
+    main.ribbon = i.ribbon;
     main.row = i.race_row;
     i.layouts.insert(i.layouts.begin(), main);
   }
@@ -130,6 +132,16 @@ inline std::string LayoutLabel(const Layout& l, size_t n) {
   }
   if (l.reverse) out += " - REVERSE";
   return out;
+}
+
+// The FM4 ribbon (Ribbon_NN) a row of the circuit loads: its free drive's or a layout's race
+// row; -1 when the row is not this circuit's.
+inline int RibbonOfRow(const Info& i, int row) {
+  if (!row) return -1;
+  if (row == i.free_row) return i.ribbon;
+  for (const auto& l : i.layouts)
+    if (l.row == row) return l.ribbon;
+  return -1;
 }
 
 // The layout to race: the one of FM4 ribbon `ribbon`, else the first (the main layout).

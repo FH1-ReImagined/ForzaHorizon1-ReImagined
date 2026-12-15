@@ -17,6 +17,19 @@
 // its own; FORZA_CIRCUIT_TRAFFIC=1 keeps the game's value). The #1127 E2 spike loaded Suzuka
 // this way from the title (row 20317) and went back to Colorado after Pause > Quit.
 //
+// A world load keeps the loaded world when the new row's MediaName is the loaded track's
+// (CLoadingManager::LoadingGame_Enter, TU4 sub_825B4140): a race from the circuit's free drive
+// loads only its route. Every FM4 layout has its own collision, scenery and objects, which
+// CTrackManager::StartFullLoad (TU4 82662520) reads only when it builds the world:
+// Ribbon_NN\<track>_track_NN.col and <track>_NN.hex from the row's ReverseIndex
+// (CGameInit m_SourceRibbon; tools/fm4_track_mod.py add_layout_row writes the layout's world
+// ribbon there), GameObjs.xml and the collidable objects from its RibbonIndex. So a row of the
+// same circuit on another ribbon (a race on another layout, and the free drive after it) unloads
+// the world as a new track does: the layout's own barriers and closures (Suzuka East's chord is
+// walled off in the full circuit's collision, where its CPU drivers stopped). Rows on the loaded
+// ribbon (the main layout's race) keep the game's no-reload path. FORZA_CIRCUIT_RELOAD=0 keeps the world
+// (development: the behaviour before).
+//
 // The session ends when the title's root list is built again (Pause > Quit to the title), and
 // when a world that is not the circuit's loads (the Rally Expansion, a multiplayer world), also
 // before the circuit loaded.
@@ -25,6 +38,8 @@
 // tu_address_map: TU4 addresses
 #include "circuits.h"
 #include "fm4_lap_timer.h"
+
+#include "../platform/guest_memory.h"
 
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
@@ -142,6 +157,12 @@ int FreeRoamRow(int track, bool& traffic) {
   return row;
 }
 
+// The FM4 ribbon `row` loads when it is a circuit's row, else -1.
+int RibbonOfRow(int row) {
+  const int at = IndexOfRow(row);
+  return at >= 0 ? forza::circuits::RibbonOfRow(table[size_t(at)].info, row) : -1;
+}
+
 void OnLoadTrack(int row) {
   const int at = IndexOfRow(row);
   const int was = current.exchange(at);
@@ -180,6 +201,64 @@ extern "C" REX_FUNC(sub_825D3548) {
   ctx.r4.u64 = uint32_t(row);
   ctx.r5.u64 = traffic ? 1 : 0;
   __imp__sub_825D3548(ctx, base);
+}
+
+extern "C" REX_FUNC(__imp__sub_825B4140);  // CLoadingManager::LoadingGame_Enter
+extern "C" REX_FUNC(sub_8270C1F0);         // ForzaUI::CUI4ForzaUIManager::UnloadPregame
+extern "C" REX_FUNC(sub_8265F9A0);         // CTrackManager::StartUnloading(bool cleanup)
+
+namespace {
+constexpr uint32_t kTrackManager = 0x833ECF6C;  // TSingleton<CTrackManager>::ms_pInstance
+constexpr uint32_t kUiManager = 0x833CAACC;     // TSingleton<CUI4ForzaUIManager>::ms_pInstance
+constexpr uint32_t kRequestedTrack = 0x40;      // CLoadingManager: the request's Tracks row
+constexpr uint32_t kWaitForPreviousUnload = 0x13, kStartNewLoad = 0x14;  // its m_loadState (+0)
+
+uint32_t Load32(uint8_t* base, uint32_t address) {
+  const uint8_t* p = forza::GuestPtr(base, address);
+  return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
+}
+bool Valid(uint32_t p) { return p >= 0x100000 && p < 0xF0000000 && !(p & 3); }
+}  // namespace
+
+extern "C" REX_FUNC(sub_825B4140) {
+  const uint32_t manager = ctx.r3.u32;
+  __imp__sub_825B4140(ctx, base);
+  if (!forza::circuits::Any() || !Valid(manager)) return;
+  const int row = int(Load32(base, manager + kRequestedTrack));
+  const int ribbon = forza::circuits::RibbonOfRow(row);
+  // The ribbon of the world in memory: set by each load that builds the world (the world was
+  // not loaded, or the original or this hook unloads it), kept by the loads that keep it.
+  static int world_ribbon = -1;
+  const uint32_t tracks = Load32(base, kTrackManager);
+  const bool loaded = Valid(tracks) && *forza::GuestPtr(base, tracks + 0x6C);  // as the original reads it
+  const uint32_t state = Load32(base, manager);
+  static const bool trace = std::getenv("FORZA_CIRCUITS_TRACE") != nullptr;
+  if (trace)
+    REXLOG_INFO("CIRCUITS: game load of row {} (ribbon {}): state {}, world loaded {} (ribbon {})",
+                row, ribbon, state, loaded, world_ribbon);
+  if (state != kStartNewLoad || !loaded) {
+    world_ribbon = ribbon;
+    return;
+  }
+  // The same track stays: only a circuit's row on another ribbon of it loads it again.
+  if (ribbon < 0 || world_ribbon < 0 || ribbon == world_ribbon) return;
+  if (const char* v = std::getenv("FORZA_CIRCUIT_RELOAD"); v && *v == '0') {  // development
+    REXLOG_INFO("CIRCUITS: row {} is FM4 ribbon {}, the world's is {}: kept "
+                "(FORZA_CIRCUIT_RELOAD=0)", row, ribbon, world_ribbon);
+    return;
+  }
+  REXLOG_INFO("CIRCUITS: row {} is FM4 ribbon {}, the world's is {}: the world loads again", row,
+              ribbon, world_ribbon);
+  world_ribbon = ribbon;
+  // the original's unload branch
+  ctx.r3.u64 = Load32(base, kUiManager);
+  sub_8270C1F0(ctx, base);
+  ctx.r3.u64 = tracks;
+  ctx.r4.u64 = 1;
+  sub_8265F9A0(ctx, base);
+  uint8_t* p = forza::GuestPtr(base, manager);
+  p[0] = p[1] = p[2] = 0;
+  p[3] = kWaitForPreviousUnload;
 }
 
 extern "C" REX_FUNC(sub_82587B40) {

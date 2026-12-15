@@ -141,9 +141,13 @@ class Rows(unittest.TestCase):
         fm4_track_mod.add_circuit_rows(self.db, "suzuka", "Suzuka", 20, 0, 5809)
         out = fm4_track_mod.add_layout_row(self.db, "suzuka", "Suzuka", 20, 1, 2238.4)
         self.assertEqual(out, {"race_row": 20212, "race_dev": "FM4_SUZUKA_LAYOUT1"})
-        # its own ribbon (whose folders hold its route 101), the main race row's other columns
-        self.assertEqual(self.rows()[20212], (20212, "Suzuka", 20, 1, 0, 2238, 0, 0, 0.0, 1.0, 101,
+        # its own ribbon (whose folders hold its route 101) and world (ReverseIndex: FH1 reads
+        # the collision and scenery of that ribbon), the main race row's other columns
+        self.assertEqual(self.rows()[20212], (20212, "Suzuka", 20, 1, 1, 2238, 0, 0, 0.0, 1.0, 101,
                                               "FM4_SUZUKA_LAYOUT1", 0, 0))
+        # a reverse layout races on its forward layout's world
+        fm4_track_mod.add_layout_row(self.db, "suzuka", "Suzuka", 20, 2, 3468, source_ribbon=0)
+        self.assertEqual(self.rows()[20213][3:5], (2, 0))
         self.assertIn(20211, self.rows())
         out = fm4_track_mod.add_layout_row(self.db, "crownjewel", "CrownJewel", 4, 12, 2897)
         self.assertEqual(out["race_row"], 20243)                      # crownjewel~2's block
@@ -151,6 +155,17 @@ class Rows(unittest.TestCase):
             fm4_track_mod.add_layout_row(self.db, "suzuka", "Suzuka", 20, 9, 1000)
         self.assertEqual(fm4_track_mod.layout_line(20212, 2238.4, 0), "20212,2238,0,0,")
         self.assertEqual(fm4_track_mod.layout_line(20219, 1513, 1, 0, "x"), "20219,1513,1,0,x")
+
+    def test_source_ribbons_from_fm4(self):
+        fm4 = os.path.join(self.tmp.name, "fm4.slt")
+        db = sqlite3.connect(fm4)
+        db.execute("CREATE TABLE Tracks (id INTEGER, MediaName TEXT, RibbonIndex INTEGER, ReverseIndex INTEGER)")
+        db.executemany("INSERT INTO Tracks VALUES (?,?,?,?)",
+                       [(220, "TopGear", 0, 0), (221, "TopGear", 1, 1), (228, "TopGear", 8, 1), (37, "Suzuka", 0, 0)])
+        db.commit()
+        db.close()
+        self.assertEqual(fm4_track_mod.fm4_source_ribbons(fm4, "topgear"), {0: 0, 1: 1, 8: 1})
+        self.assertEqual(fm4_track_mod.fm4_source_ribbons(None, "topgear"), {})
 
     def test_countdown_under_the_race_rows_name(self):
         gm = os.path.join(self.tmp.name, "gamemodes", "suzuka")

@@ -63,6 +63,12 @@ int main() {
   const auto lemans_info = c::ParseInfo("key=lemans\nfree_row=20100\nrace_row=20102\nribbon=1\n"
                                    "race.02=20103,13586,0,0,\nrace.01=20102,13650,0,0,\n");
   CHECK(lemans_info.layouts.size() == 2 && lemans_info.layouts[0].row == 20102 && lemans_info.layouts[1].ribbon == 2);
+  // the FM4 ribbon a row loads (a layout race on another ribbon loads the world again)
+  CHECK(c::RibbonOfRow(all, 20210) == 0 && c::RibbonOfRow(all, 20211) == 0 &&
+        c::RibbonOfRow(all, 20212) == 1 && c::RibbonOfRow(all, 20213) == 2);
+  CHECK(c::RibbonOfRow(all, 317) == -1 && c::RibbonOfRow(all, 0) == -1);
+  CHECK(c::RibbonOfRow(lemans_info, 20100) == 1 && c::RibbonOfRow(lemans_info, 20102) == 1 &&
+        c::RibbonOfRow(lemans_info, 20103) == 2);
   // race lines without a race row: nothing to race
   CHECK(c::ParseInfo("key=x\nfree_row=20210\nrace.01=20212,1,0,0,\n").layouts.empty());
 

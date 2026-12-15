@@ -36,24 +36,28 @@
 // (LICENSE-Pinyon-Shift); the offsets were checked against both executables here.
 //
 // FORZA_AI_TRACE=1 logs each config fill (its rows, distances and factors) and, once a second
-// per driver, its gap to the player, rubber band mode, torque scale and catch-up.
+// per driver, its gap to the player, rubber band mode, torque scale and catch-up, and once a
+// second every car's world position.
 // tu_address_map: TU4 addresses
 
 #include "../kernel/live.h"
 #include "../platform/ai_catchup.h"
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
+#include "../platform/telemetry.h"
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <string>
 
 REXCVAR_DEFINE_STRING(ai_rubber_banding, "game", "Gameplay",
                       "CPU drivers' rubber banding in single-player races: game (as shipped: "
@@ -271,12 +275,24 @@ extern "C" REX_FUNC(UpdateRubberBand) {
   if (!car || !skill || !config) return;
   REXLOG_INFO(
       "AITRACE {:.2f} driver {:08X} skill {} rubber band {} place {} gap {:.1f} m mode {}{} cut "
-      "{:.2f} torque {:.3f} catch-up {} braking {:.3f} cornering {:.3f}",
+      "{:.2f} torque {:.3f} catch-up {} braking {:.3f} cornering {:.3f} car {:08X}",
       now, controller, Load32(base, config + ac::kSkillId),
       int32_t(Load32(base, config + ac::kRubberbandId)), Load32(base, car + kCarPlace),
       LoadFloat(base, controller + kGap), Load32(base, controller + kMode),
       *forza::GuestPtr(base, controller + kModeOn) ? " on" : "",
       LoadFloat(base, controller + kTorqueCut), LoadFloat(base, controller + kTorqueScale),
       int(*forza::GuestPtr(base, controller + kCatchingUp)), LoadFloat(base, skill + 128),
-      LoadFloat(base, skill + 132));
+      LoadFloat(base, skill + 132), car);
+  // Once a second, every car's world position (the vehicle list's car pointers are the driver
+  // lines' "car"; kind 0 is the player): where a driver stopped.
+  static std::atomic<double> cars_at{-1.0};
+  double was = cars_at.load();
+  if (now - was < 1.0 || !cars_at.compare_exchange_strong(was, now)) return;
+  forza::telemetry::CarSpot spots[16];
+  const int n = forza::telemetry::Cars(base, spots, 16);
+  std::string line;
+  for (int i = 0; i < n; ++i)
+    line += fmt::format(" {:08X}/{} ({:.1f}, {:.1f}, {:.1f})", spots[i].car, spots[i].kind,
+                        spots[i].position[0], spots[i].position[1], spots[i].position[2]);
+  REXLOG_INFO("AITRACE {:.2f} cars{}", now, line);
 }

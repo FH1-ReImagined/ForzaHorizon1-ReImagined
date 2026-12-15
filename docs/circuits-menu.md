@@ -110,9 +110,14 @@ Other players never see the circuit. A session that drove a circuit sends no sha
   written by `tools/fm4_routes.py`; its AI line joins the circuit's road network). `circuit.txt`
   lists every race as `race.NN=row,length,reverse,cfg,name` (NN = FM4 ribbon, the main one
   first); `platform/circuits.h` `ParseInfo` reads them, and the page's LAYOUT row lists those
-  whose rows are in the database. The race starts from the circuit's free drive, which does not
-  load the world again: the collision and scenery are the main layout's (FM4's layouts of a circuit
-  share its roads; only where a layout's barriers differ from the main one's does it show).
+  whose rows are in the database. Its `ReverseIndex` is the ribbon whose world it races on (the
+  layout's own, a reverse layout's forward one, as in FM4's rows): the game reads the collision
+  and scenery (`Ribbon_NN/<track>_track_NN.col`, `<track>_NN.hex`) from it. The race starts
+  from the circuit's free drive (the main layout's world); the game keeps a loaded world for a
+  row of the same track, so `src/hooks/circuits.cpp` (`CLoadingManager::LoadingGame_Enter`)
+  unloads it when the row is on another ribbon: the race loads its layout's world (its own
+  barriers: Suzuka East's chord is walled off in the full circuit's collision), and the free
+  drive after it loads the main layout's again. A main-layout race keeps the free drive's world.
 - The race request waits until the free drive's loading screen is gone
   (`ForzaUI::CDynamicTipLoadingScreen` OnInitialize/OnUninitialize, TU4 82769758/8274A798): a
   request under it left the game on "PLEASE WAIT".
@@ -154,8 +159,11 @@ Other players never see the circuit. A session that drove a circuit sends no sha
   not brought down to it.
 - Choosing an opponent in the game's own car picker (photos, stats; phase 4b), garage cars
   with their paint and upgrades (4d) and more than 7 opponents are not done yet.
-- A layout race uses the main layout's collision (see How it works). Free Drive on another
-  layout (its own spawn, lap timer and collision) is not done.
+- A layout race loads the world again (a few seconds more on the loading screen), and so does
+  the free drive after it. Free Drive on another layout (its own spawn, lap timer and
+  collision) is not done.
+- Circuits imported with All layouts before the layout's world fix have `ReverseIndex` 0 in
+  their layout rows (the main layout's collision): import them again.
 
 ## FM1 circuits (PR 933)
 

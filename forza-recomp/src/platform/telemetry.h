@@ -11,6 +11,13 @@ void Physics(uint8_t* base);
 bool LocalCarPosition(uint8_t* base, float& x, float& z);
 // The player's car position and forward vector (world, y up).
 bool LocalCarPose(uint8_t* base, float position[3], float forward[3]);
+// Every car of the vehicle list LocalCar reads (development traces): its car pointer, kind (0
+// the local player) and world position; returns how many were written (at most `max`).
+struct CarSpot {
+  uint32_t car, kind;
+  float position[3];
+};
+int Cars(uint8_t* base, CarSpot* out, int max);
 // The player's car's controls, wheels and gear (platform/car_physics.h), when it is loaded.
 struct CarPhysicsView {
   float rpm, redline, speed, controls[5], slip[4], slip_angle[4], wheel_speed[4], suspension[4];

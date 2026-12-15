@@ -222,21 +222,27 @@ def add_circuit_rows(db, key, track, env_id, layout=0, race_length=None, source=
     return out
 
 
-def add_layout_row(db, key, track, env_id, ribbon, race_length, source="FM4"):
+def add_layout_row(db, key, track, env_id, ribbon, race_length, source="FM4", source_ribbon=None):
     """The race row of one more lap layout ("all layouts", #1127): FR02's row 96 as the main
     layout's (add_circuit_rows) on FM4 ribbon `ribbon` (its id the ribbon's,
     tools/circuit_ids.py race_row; RibbonIndex the ribbon, whose folders hold its route 101).
+    ReverseIndex is `source_ribbon` (default the ribbon), as in FM4's own rows: FH1 loads the
+    layout's collision and scenery (Ribbon_NN\\<track>_track_NN.col, <track>_NN.hex) from that
+    ribbon (CTrackManager::StartFullLoad's m_SourceRibbon), its route and objects from RibbonIndex.
     Returns {race_row, race_dev}; raises circuit_ids.UnknownCircuit for a ribbon whose
     overflow key is not in the table."""
+    if source_ribbon is None:
+        source_ribbon = ribbon
     import circuit_ids
     race_id = circuit_ids.race_row(key, ribbon)
     dev = race_dev_name(key, source, ribbon)
     _copy_row(db, COLORADO_RACE, {
         "id": race_id, "MediaName": track, "EnvironmentId": env_id, "RouteId": RACE_ROUTE,
-        "RibbonIndex": ribbon, "ReverseIndex": 0, "RibbonConfiguration": 0,
+        "RibbonIndex": ribbon, "ReverseIndex": source_ribbon, "RibbonConfiguration": 0,
         "SurfaceTypeRibbonConfiguration": 0, "VisibleInMP": 0, "StartLine": 0.0,
         "FinishLine": 1.0, "Length": int(round(race_length)), "DevName": dev, "DevOnly": 0})
-    print(f"Tracks {race_id} (race, FM4 ribbon {ribbon}, route {RACE_ROUTE}) = {track}, {race_length:.0f} m, {dev}")
+    print(f"Tracks {race_id} (race, FM4 ribbon {ribbon}, world of ribbon {source_ribbon}, route {RACE_ROUTE}) = "
+          f"{track}, {race_length:.0f} m, {dev}")
     return {"race_row": race_id, "race_dev": dev}
 
 
@@ -383,6 +389,24 @@ def fm4_layouts(fm4_db, track):
         print(f"no layouts from FM4's database: {e}")
         return []
     return [(int(r), 1 if rev else 0) for r, rev in rows if r is not None and 0 <= int(r) < 100]
+
+
+def fm4_source_ribbons(fm4_db, track):
+    """{FM4 ribbon: the ribbon whose world (collision, scenery) it races on} from FM4's Tracks
+    ReverseIndex: the ribbon itself, a reverse layout's forward one. {} without the database."""
+    if not fm4_db:
+        return {}
+    try:
+        src = sqlite3.connect(f"file:{fm4_db}?mode=ro", uri=True)
+        try:
+            rows = src.execute("SELECT RibbonIndex, MIN(ReverseIndex) FROM Tracks WHERE MediaName LIKE ? "
+                               "GROUP BY RibbonIndex", (track,)).fetchall()
+        finally:
+            src.close()
+    except sqlite3.Error as e:
+        print(f"no source ribbons from FM4's database: {e}")
+        return {}
+    return {int(r): int(s) for r, s in rows if r is not None and s is not None and 0 <= int(s) < 100}
 
 
 def layout_geo(ai_dir, track, ribbon):
@@ -623,9 +647,17 @@ def main():
                 extra = {}
                 if rows["race_row"]:
                     import circuit_ids
+                    sources = fm4_source_ribbons(a.fm4_db, track)
+                    have = {d.lower() for d in os.listdir(root)}
                     for n, length in sorted(written.items()):
+                        world = sources.get(n, n)
+                        if world != main_ribbon and f"ribbon_{world:02d}" not in have:
+                            world = n
+                        if world == main_ribbon:
+                            world = 0  # the main layout's world is FH1's ribbon 0
                         try:
-                            extra[n] = add_layout_row(db, lower, track, env_id, n, length)
+                            extra[n] = add_layout_row(db, lower, track, env_id, n, length,
+                                                      source_ribbon=world)
                         except (circuit_ids.UnknownCircuit, ValueError) as e:
                             print(f"layout {n}: no race row: {e}")
                 db.commit()
