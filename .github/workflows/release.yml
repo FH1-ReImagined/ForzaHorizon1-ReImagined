@@ -359,6 +359,9 @@ jobs:
             g++ -std=c++20 -O2 -Wall -Wextra -Werror "forza-recomp/tests/${test}_test.cpp" -o "$RUNNER_TEMP/$test"
             "$RUNNER_TEMP/$test"
           done
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src \
+            forza-recomp/tests/camera_listener_test.cpp -o "$RUNNER_TEMP/camera-listener-test"
+          "$RUNNER_TEMP/camera-listener-test"
       - if: runner.os == 'Linux'
         name: VR head pose, OpenXR maths and frame pairing
         run: |

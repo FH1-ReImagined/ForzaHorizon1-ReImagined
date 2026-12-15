@@ -19,6 +19,15 @@ inline void Eye(const float (&view)[16], float eye[3]) {
                view[14] * view[j * 4 + 2]);
 }
 
+// World axes from the same matrix (docs/vr.md: rows 0-2 hold right, up, forward as columns).
+inline void Axes(const float (&view)[16], float right[3], float up[3], float forward[3]) {
+  for (int axis = 0; axis < 3; ++axis) {
+    right[axis] = view[4 * axis + 0];
+    up[axis] = view[4 * axis + 1];
+    forward[axis] = view[4 * axis + 2];
+  }
+}
+
 inline float Distance(const float* a, const float* b) {
   const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
   return std::sqrt(dx * dx + dy * dy + dz * dz);

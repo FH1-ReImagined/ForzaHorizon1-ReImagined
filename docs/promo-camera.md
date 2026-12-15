@@ -31,6 +31,8 @@ The pad mirrors the same actions, and is preferred when both are used:
 For a drive-by, park the camera looking across the road, release the camera
 keys, then drive using a controller. The game keeps simulating. Streaming
 and HUD behavior still follow the game, so stay near the car for filming.
+While detached, 3D audio follows the camera (`camera_audio_listener`, on by
+default). Stay near the car so streaming does too.
 
 ## Rewind a jump
 

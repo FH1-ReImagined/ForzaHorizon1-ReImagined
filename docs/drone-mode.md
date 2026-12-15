@@ -38,6 +38,16 @@ roam. The renderer's pass deletion switch is now a runtime cvar, `fh1_skip_pass`
 (ReIGlue), instead of only `FORZA_TEST_SKIP_PASS`: `fh1_skip_pass = "post"`
 skips the post-processing and HUD draws.
 
+## Audio
+
+While the drone is detached, the 3D sound listener follows the camera (cvar
+`camera_audio_listener`, on by default): each frame after the director update,
+the flown eye is written into the fields the listener post reads (fixed-point
+position at director +320, float forward/up at +208/+224). The next director
+update puts the car back first. Stay within the 200 m clamp so streaming stays
+near the parked car. Set `FORZA_CAMERA_LISTENER_TRACE=1` to log the eye about
+once a second.
+
 ## Limits
 
 The game streams the world around the car camera, so the drone stays within
@@ -47,8 +57,11 @@ The game streams the world around the car camera, so the drone stays within
 
 - `forza-recomp/src/platform/drone_camera.h`: shared activation state, the
   merged pad, the key mapping and the telemetry.
+- `forza-recomp/src/platform/camera_listener.h`: free-camera pose published for
+  the FMOD listener while detached.
 - `forza-recomp/src/hooks/vr_head_pose.cpp`: the camera override (the director
-  view matrix), the distance clamp and the activation requests.
+  view matrix), the distance clamp, the activation requests, and the per-frame
+  listener pose write while detached.
 - `forza-recomp/src/hooks/online_photo.cpp`: photo mode detection
   (`MarkPhotoMode`/`PhotoActive`), which starts the drone.
 - `forza-recomp/src/kernel/input_autopress.cpp`: parks the car while flying.
