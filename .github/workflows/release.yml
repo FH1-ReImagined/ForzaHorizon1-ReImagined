@@ -267,6 +267,11 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/cpu_cores_test.cpp -o "$RUNNER_TEMP/cpu-cores-test"
           "$RUNNER_TEMP/cpu-cores-test"
       - if: runner.os == 'Linux'
+        name: A restart keeps the CPUs the game started with (#475)
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/startup_affinity_test.cpp -o "$RUNNER_TEMP/startup-affinity-test"
+          "$RUNNER_TEMP/startup-affinity-test"
+      - if: runner.os == 'Linux'
         name: Scene MSAA and tiling choice
         run: |
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/scene_tiling_test.cpp -o "$RUNNER_TEMP/scene-tiling-test"
