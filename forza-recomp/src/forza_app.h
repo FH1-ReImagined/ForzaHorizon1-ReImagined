@@ -25,6 +25,7 @@
 #include <rex/cvar.h>
 #include <array>
 #include <atomic>
+#include <cstdlib>
 
 #include <string>
 
@@ -39,10 +40,14 @@
 #include <filesystem>
 #include <string>
 #ifdef __APPLE__
+#include "debug/macos_test_gamepad.h"
 #include <rex/filesystem.h>
 #endif
 
 namespace forza {
+#ifdef __APPLE__
+void ApplyMacGameIdentity(rex::ui::Window& window);
+#endif
 void InstallFaultGuard();  // src/debug/fault_guard.cpp
 void LogGuestThreads(const char* why);  // src/debug/fault_guard.cpp
 void PatchMotionBlurStencilThreshold();  // src/platform/motion_blur_fix.cpp
@@ -122,9 +127,17 @@ class ForzaApp : public rex::ReXApp {
     auto_pause_ = std::make_unique<forza::auto_pause::WindowObserver>(window());
   }
 
-  void OnPostSetup() override { forza::InstallVulkanHooks(runtime()->graphics_system()); }
+  void OnPostSetup() override {
+    forza::InstallVulkanHooks(runtime()->graphics_system());
+#ifdef __APPLE__
+    test_gamepad_.Start();
+#endif
+  }
   std::optional<rex::PathConfig> OnFinalizePaths(const rex::PathConfig& defaults,
       std::function<void(rex::PathConfig)> /*resume*/) override {
+#ifdef __APPLE__
+    if (window()) forza::ApplyMacGameIdentity(*window());
+#endif
     if (window()) forza::ultrawide::Prepare(window()->GetActualPhysicalWidth(), window()->GetActualPhysicalHeight());
     return defaults;
   }
@@ -243,7 +256,9 @@ class ForzaApp : public rex::ReXApp {
     const auto exe = rex::filesystem::GetExecutableFolder();
     if (exe.filename() == "MacOS" && exe.parent_path().filename() == "Contents") {
       // Settings must stay writable without changing the signed app bundle.
-      paths.config_path = paths.user_data_root / "forza.toml";
+      const char* launcher_config = std::getenv("FORZA_GAME_CONFIG");
+      paths.config_path = launcher_config && *launcher_config ? std::filesystem::path(launcher_config)
+                                                             : paths.user_data_root / "forza.toml";
     }
 #endif
 #if defined(FORZA_TITLE_UPDATE) && FORZA_TITLE_UPDATE == 4
@@ -279,6 +294,9 @@ class ForzaApp : public rex::ReXApp {
   std::shared_ptr<std::atomic_bool> quit_lifetime_;
   std::unique_ptr<forza::CursorIdle> cursor_idle_;
   std::unique_ptr<forza::auto_pause::WindowObserver> auto_pause_;
+#ifdef __APPLE__
+  forza::MacTestGamepad test_gamepad_;
+#endif
   forza::stall::Watchdog stall_watchdog_;
   forza::resume::Watcher resume_watcher_;
   uint64_t achievement_listener_ = 0;

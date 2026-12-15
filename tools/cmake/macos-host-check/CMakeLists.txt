@@ -4,6 +4,9 @@ project(forza_macos_host_check LANGUAGES CXX)
 if(NOT APPLE)
     message(FATAL_ERROR "This compile check targets macOS")
 endif()
+enable_language(OBJCXX)
+set(CMAKE_OBJCXX_STANDARD 23)
+set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(FORZA_TITLE_UPDATE 0 CACHE STRING "Game version: 0 or 4")
@@ -14,7 +17,9 @@ find_package(rexglue 0.10.0 REQUIRED CONFIG)
 # Compile host integration without game data, generated code, linking or launching.
 file(GLOB_RECURSE HOST_SOURCES CONFIGURE_DEPENDS "${FORZA_ROOT}/forza-recomp/src/*.cpp")
 list(FILTER HOST_SOURCES EXCLUDE REGEX "/(main|fiber_trace)\\.cpp$")
-add_library(forza_host_check OBJECT ${HOST_SOURCES} app_header_check.cpp)
+add_library(forza_host_check OBJECT ${HOST_SOURCES} app_header_check.cpp
+    "${FORZA_ROOT}/forza-recomp/src/platform/macos_identity.mm")
+target_compile_options(forza_host_check PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
 target_include_directories(forza_host_check PRIVATE
     "${FORZA_ROOT}/forza-recomp" "${FORZA_ROOT}/forza-recomp/src"
     "${FORZA_ROOT}/forza-recomp/thirdparty/discord-rpc/include"

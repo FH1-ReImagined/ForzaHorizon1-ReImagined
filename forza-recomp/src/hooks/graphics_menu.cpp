@@ -434,15 +434,17 @@ void Snapshot() {
     if (setting.key == "preset" || setting.key == "anti_aliasing") continue;
     setting.value = rex::cvar::GetFlagByName(setting.cvar);
 #ifdef __APPLE__
-    if (setting.key == "output" && setting.value.empty()) {
+    if (setting.key == "output") {
       const auto mode = rex::cvar::GetFlagByName("fh1_upscaler");
-      const bool split = mode != "off" ||
+      const bool split = (!mode.empty() && mode != "off") ||
           rex::cvar::GetFlagByName("fh1_scene_720p_native_hud") == "true";
-      const auto extent = split ? rex::cvar::GetFlagByName("fh1_output_height") :
-          rex::cvar::GetFlagByName("resolution_scale") == "3" ? "2160" :
-          rex::cvar::GetFlagByName("resolution_scale") == "2" ? "1440" : "720";
-      setting.value = extent == "2160" ? "4k" : extent == "1440" ? "1440p" :
-          extent == "1080" ? "1080p" : "720p";
+      if (split || setting.value.empty()) {
+        const auto extent = split ? rex::cvar::GetFlagByName("fh1_output_height") :
+            rex::cvar::GetFlagByName("resolution_scale") == "3" ? "2160" :
+            rex::cvar::GetFlagByName("resolution_scale") == "2" ? "1440" : "720";
+        setting.value = extent == "2160" ? "4k" : extent == "1440" ? "1440p" :
+            extent == "1080" ? "1080p" : "720p";
+      }
     }
 #endif
     if (setting.key == "output") setting.value = CurrentOutput(setting.value);
@@ -499,6 +501,12 @@ void Snapshot() {
 }
 
 bool Save() {
+#ifdef __APPLE__
+  // The launcher imports pending settings later. Carry an explicit output
+  // change into subsequent saves, while retaining Auto until the output changes.
+  static bool output_changed = false;
+  output_changed = output_changed || settings[0].value != saved_settings[0].value;
+#endif
   std::error_code ec;
   std::filesystem::create_directories(pending_path.parent_path(), ec);
   if (ec)
@@ -510,6 +518,9 @@ bool Save() {
   bool first = true;
   for (const auto &s : settings) {
     if (s.key == "preset") continue;
+#ifdef __APPLE__
+    if (s.key == "output" && !output_changed) continue;
+#endif
     if (s.key == "output" && s.value != "720p" && !LiveOutputSupported(s.value)) continue;
     if (forza::ultrawide::OutputSize().width &&
         (s.key == "output" || s.key == "upscaler" ||
@@ -540,7 +551,7 @@ bool SaveNativeConfig() {
   if (!input && std::filesystem::exists(native_config_path, ec)) return false;
   const std::string original((std::istreambuf_iterator<char>(input)), {});
   std::vector<std::pair<std::string, std::string>> updates;
-  for (const char* name : {"resolution", "frame_rate", "video_mode_refresh_rate",
+  for (const char* name : {"frame_rate", "video_mode_refresh_rate",
       "fh1_upscaler", "fh1_output_width", "fh1_output_height", "resolution_scale",
       "draw_resolution_scale_x", "draw_resolution_scale_y", "fh1_scene_720p_native_hud",
       "fh1_native_scene_scale", "swap_post_effect", "anisotropic_override", "vsync",
@@ -550,7 +561,7 @@ bool SaveNativeConfig() {
     auto value = rex::cvar::GetFlagByName(name);
     if (value.empty()) continue;
     const std::string key(name);
-    if (key == "resolution" || key == "fh1_upscaler" || key == "swap_post_effect" ||
+    if (key == "fh1_upscaler" || key == "swap_post_effect" ||
         key == "forza_performance_overlay" || key == "world_shadow_filter" ||
         key == "world_ambient_occlusion" || key == "world_car_detail")
       value = "\"" + value + "\"";
@@ -573,11 +584,18 @@ bool CommitSettings() {
   rex::cvar::SetFlagByName("frame_rate", settings[3].value);
   rex::cvar::SetFlagByName("video_mode_refresh_rate", std::to_string(frame_time::VblankHz()));
   if (rate_changed) frame_time::ResetRenderTiming();
+#ifndef __APPLE__
   if (!forza::ultrawide::OutputSize().width)
     rex::cvar::SetFlagByName("resolution", settings[0].value);
+#endif
+  // On Cocoa the renderer already applied the output. Writing the window's
+  // resolution cvar here resizes the window and can leave a zoomed Space.
   bool saved = Save();
 #ifdef __APPLE__
-  saved = saved && SaveNativeConfig();
+  // The launcher imports the pending JSON and regenerates its TOML, including custom tables.
+  // Standalone preset bundles own their flat native profile and can update it directly.
+  const char* launcher_config = std::getenv("FORZA_GAME_CONFIG");
+  if (!launcher_config || !*launcher_config) saved = saved && SaveNativeConfig();
 #endif
   saved_settings = settings;
   RememberPreview();

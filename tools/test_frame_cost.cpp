@@ -73,6 +73,32 @@ bool Has(const std::string& text, const char* part) { return text.find(part) != 
 }  // namespace
 
 int main() {
+#ifdef FH1_TEST_MACOS_WAIT_BREAKDOWN
+  // Both averages must describe the same slow frames as the original total.
+  {
+    Run run;
+    run.Feed(Typical(), 60);
+    auto slow = Typical(100);
+    slow.submission_thread_wait_ms = 4;
+    slow.device_fence_wait_ms = 48;
+    slow.gpu_wait_ms = 52;
+    run.One(slow);
+    slow.submission_thread_wait_ms = 22;
+    slow.device_fence_wait_ms = 34;
+    slow.gpu_wait_ms = 56;
+    run.One(slow);
+    auto fast = Typical();
+    fast.submission_thread_wait_ms = 8;
+    fast.device_fence_wait_ms = 8;
+    fast.gpu_wait_ms = 16;
+    run.One(fast);
+    const auto& window = run.report.slow();
+    CHECK(run.report.slow_count() == 2);
+    CHECK(window.submission_thread_wait_ms == 26 && window.device_fence_wait_ms == 82);
+    CHECK(window.gpu_wait_ms == 108);
+    CHECK(Has(run.report.Line(run.t), "54 ms GPU waits"));
+  }
+#endif
   // Steady frames: nothing to report.
   {
     Run run;

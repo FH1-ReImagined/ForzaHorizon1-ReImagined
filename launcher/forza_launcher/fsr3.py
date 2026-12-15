@@ -5,7 +5,7 @@ generation) as the reconstruction: any Vulkan GPU. The scene renders at the mode
 size, FSR 3 reconstructs it at the output resolution, and the HUD is drawn natively over it.
 On an NVIDIA GPU with DLSS on, DLSS wins.
 """
-from . import dlss, paths
+from . import dlss, paths, schema
 
 MODES = {"quality": "Quality", "balanced": "Balanced", "performance": "Performance",
          "native": "Native AA"}
@@ -14,6 +14,8 @@ SIZES = {"1080p": (1920, 1080, 2), "1440p": (2560, 1440, 2), "4k": (3840, 2160, 
 
 
 def enabled(cfg) -> bool:
+    if paths.IS_MACOS and cfg.settings.get("fh1_upscaler") in schema.METALFX_MODES:
+        return False
     return (cfg.settings.get("present_effect") == "fsr3" or
             cfg.settings.get("forza_antialiasing") == "fsr3_native") and not dlss.enabled(cfg)
 

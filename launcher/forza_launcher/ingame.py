@@ -22,26 +22,32 @@ def translate(document, current, pc=None):
     values = document.get("settings")
     if not isinstance(values, dict) or not values or values.keys() - KEYS:
         raise ValueError("unknown graphics settings")
+    mode = values.get("upscaler", current.get("fh1_upscaler", "off"))
     changes = {}
     for key, value in values.items():
         if not isinstance(value, str):
             raise ValueError(f"invalid {key}")
         if key == "output":
+            if mode in schema.METALFX_MODES and value not in schema.METALFX_OUTPUTS:
+                raise ValueError("MetalFX requires 1440p or 4K output")
             if value not in {"720p", "1080p", "1440p", "4k"}:
                 raise ValueError("unsupported output resolution")
             if value == "720p":
                 changes["resolution"] = value
                 continue  # Reconstruction output selectors start at 1080p.
             changes.update(resolution=value, fsr3_output_resolution=value)
-            if "fh1_output_resolution" in schema.BY_KEY:
+            output = schema.BY_KEY.get("fh1_output_resolution")
+            if output and value in dict(output.choices):
                 changes["fh1_output_resolution"] = value
         elif key == "upscaler":
-            if value not in {"off"} | NVIDIA | FSR3:
+            if value not in {"off"} | NVIDIA | FSR3 and value not in schema.METALFX_MODES:
                 raise ValueError("unsupported upscaler")
-            if value in NVIDIA and "fh1_upscaler" not in schema.BY_KEY:
+            if value in NVIDIA and not schema.IS_WINDOWS:
                 raise ValueError("NVIDIA reconstruction is unavailable on this platform")
+            if value in schema.METALFX_MODES and not schema.IS_MACOS:
+                raise ValueError("MetalFX is unavailable on this platform")
             if "fh1_upscaler" in schema.BY_KEY:
-                changes["fh1_upscaler"] = value if value in NVIDIA else "off"
+                changes["fh1_upscaler"] = "off" if value in FSR3 else value
             if value in FSR3:
                 changes.update(present_effect="fsr3", fsr3_mode=value[5:])
             elif current.get("present_effect") == "fsr3":
@@ -49,7 +55,7 @@ def translate(document, current, pc=None):
         elif key == "anti_aliasing":
             if value not in {"game", "integrated", "smaa", "dlaa", "fsr3_native"}:
                 raise ValueError("unsupported anti-aliasing")
-            if value == "dlaa" and "fh1_upscaler" not in schema.BY_KEY:
+            if value == "dlaa" and not schema.IS_WINDOWS:
                 raise ValueError("NVIDIA anti-aliasing is unavailable on this platform")
             changes["forza_antialiasing"] = "game" if value == "integrated" else value
         elif key == "forza_performance_overlay":

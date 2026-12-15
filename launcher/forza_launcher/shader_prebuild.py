@@ -65,6 +65,15 @@ D3D12_EXIT_LIMIT = 120
 STOP_GRACE = 10     # seconds between asking the game to end and killing it
 PACK_SETTING = "vulkan_shader_pack"
 PACK_LINE = "Vulkan shader pack: wrote "
+# SDK defaults for the settings that select the pipeline stores and the device that builds them.
+# Mac stamps record every store key (including toml defaults); Windows/Linux stamps only
+# explicit command-line store arguments (STORE_ARGS).
+STORE_DEFAULTS = {
+    "gpu_backend": "vulkan", "vulkan_device": "-1", "render_target_path_vulkan": "",
+    "fh1_upscaler": "off", "fh1_scene_720p_native_hud": "false", "fh1_native_scene_scale": "1",
+    "fh1_output_width": "2560", "fh1_output_height": "1440", "resolution_scale": "1",
+    "draw_resolution_scale_x": "1", "draw_resolution_scale_y": "1",
+}
 # Arguments that choose which pipeline stores the game uses (and so what a prebuild built).
 STORE_ARGS = ("--gpu_backend", "--render_target_path_vulkan", "--fh1_upscaler",
               "--fh1_scene_720p_native_hud", "--fh1_native_scene_scale",
@@ -167,22 +176,50 @@ def prebuild_dir(plan) -> Path:
 
 
 def store_key(plan) -> dict:
-    return {name[2:]: _arg(plan.argv, name) for name in STORE_ARGS if _arg(plan.argv, name) is not None}
+    if not paths.IS_MACOS:
+        # Windows/Linux stamps record only explicit pipeline-store arguments.
+        return {name[2:]: _arg(plan.argv, name)
+                for name in STORE_ARGS if _arg(plan.argv, name) is not None}
+    # Mac stamps record every store key (including toml defaults), plus STORE_ARGS
+    # that are not in STORE_DEFAULTS (native scene size, etc.) when set.
+    settings = _toml_settings(plan)
+    key = {}
+    for name, default in STORE_DEFAULTS.items():
+        value = _arg(plan.argv, "--" + name)
+        if value is None:
+            value = settings.get(name, default)
+        key[name] = str(value).lower() if isinstance(value, bool) else str(value)
+    for arg in STORE_ARGS:
+        name = arg[2:]
+        if name in key:
+            continue
+        value = _arg(plan.argv, arg)
+        if value is None:
+            value = settings.get(name)
+        if value is not None:
+            key[name] = str(value).lower() if isinstance(value, bool) else str(value)
+    return key
+
+
+def _toml_settings(plan):
+    from .config import flatten, parse_toml
+    try:
+        settings = parse_toml(getattr(plan, "toml_text", "") or "")
+        return flatten(settings) if paths.IS_MACOS else settings
+    except ValueError:
+        return {}
 
 
 def _toml_setting(plan, name):
-    from .config import parse_toml
-    try:
-        return parse_toml(getattr(plan, "toml_text", "") or "").get(name)
-    except ValueError:
-        return None
+    """One forza.toml setting for this plan (Mac: flattened keys, else the top-level table)."""
+    return _toml_settings(plan).get(name)
 
 
 def shader_pack_on(plan) -> bool:
     """The game's vulkan_shader_pack for this plan: on unless the command line or forza.toml turns it off."""
     value = _arg(plan.argv, "--" + PACK_SETTING)
     if value is None:
-        value = _toml_setting(plan, PACK_SETTING)
+        value = _toml_settings(plan).get(PACK_SETTING)
     if value is None or isinstance(value, bool):
         return value is not False
     return str(value).strip().lower() not in ("false", "0", "no", "off")
@@ -229,7 +266,11 @@ def backend(plan) -> str:
 
 def plugin_file(plan) -> Path:
     """The GPU plugin the game loads (rexgpu-xenos), beside the executable."""
-    return plan.cwd / ("rexgpu-xenos.dll" if paths.IS_WINDOWS else "librexgpu-xenos.so")
+    if paths.IS_WINDOWS:
+        return plan.cwd / "rexgpu-xenos.dll"
+    if paths.IS_MACOS:
+        return plan.cwd / "librexgpu-xenos.dylib"
+    return plan.cwd / "librexgpu-xenos.so"
 
 
 _MARK_MEMO = {}
@@ -415,10 +456,15 @@ def driver_files(plan) -> list:
 
 
 def identity(plan, list_file=None) -> dict:
-    """What a prebuild depends on, apart from the driver."""
+    """The launcher, graphics libraries and stores used for a prebuild."""
     list_file = list_file or list_path()
-    return {"launcher": __version__, "list": _sha1(list_file) if list_file else "",
+    result = {"launcher": __version__, "list": _sha1(list_file) if list_file else "",
             "plugin": _file_id(plugin_file(plan)), "stores": store_key(plan)}
+    if paths.IS_MACOS:
+        # The launcher stages MoltenVK alongside the game. Its old .vkpc can still be on
+        # disk when Setup checks, before the updated driver has run for the first time.
+        result["moltenvk"] = _file_id(plan.cwd / "vulkan" / "lib" / "libMoltenVK.dylib")
+    return result
 
 
 def d3d12_identity(plan, path, vendor="") -> dict:
@@ -511,14 +557,19 @@ def status(plan, build_problem_text="", vendor="") -> tuple:
     if not stamp:
         return "none", ""
     now = identity(plan, lst)
-    if stamp.get("stores") != now["stores"]:
+    # Older stamps stored only explicit command-line values.
+    saved_stores = stamp.get("stores")
+    if paths.IS_MACOS and isinstance(saved_stores, dict):
+        saved_stores = {**STORE_DEFAULTS, **saved_stores}
+    if saved_stores != now["stores"]:
         return "stale", "Your graphics settings changed since the last prebuild."
     if stamp.get("list") != now["list"] or stamp.get("launcher") != now["launcher"] \
             or stamp.get("plugin") != now["plugin"]:
         return "stale", "The launcher or the game was updated since the last prebuild."
     files = stamp.get("driver") or []
     root = cache_root(plan)
-    if files and not any((root / f).is_file() for f in files):
+    if (paths.IS_MACOS and stamp.get("moltenvk", "") != now["moltenvk"]) or (
+            files and not any((root / f).is_file() for f in files)):
         return "stale", "Your graphics driver changed since the last prebuild."
     packs = [f for f in stamp.get("packs") or [] if (root / f).is_file()]
     if shader_pack_on(plan) and stamp.get("packs") is not None:
