@@ -1,6 +1,6 @@
-// forza - hook for the game's fatal-error stop (sub_82CC9750 in Title Update 4, #1094).
+// forza - hook for the game's fatal-error stop (TU4 sub_82CC9750 / disc sub_82C09F00, #1094).
 //
-// On the console sub_82CC9750 stores four values and loops forever. In recompiled code the empty
+// On the console this routine stores four values and loops forever. In recompiled code the empty
 // endless loop is optimized away, so execution runs into padding and ends as a 0x80000003
 // breakpoint crash with nothing in forza.log. Known TU4 callers: sub_8255EF60 and sub_82CCA578.
 //
@@ -14,13 +14,19 @@
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
 
-#if FORZA_TU4
-
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/xmemory.h>
+
+#if FORZA_TU4
+#define FatalErrorStop sub_82CC9750
+constexpr const char* kFatalErrorName = "sub_82CC9750";
+#else
+#define FatalErrorStop sub_82C09F00
+constexpr const char* kFatalErrorName = "sub_82C09F00";
+#endif
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -61,7 +67,10 @@ std::string GuestChain(uint8_t* base, uint32_t frame) {
   std::string chain;
   for (int i = 0; i < 16 && StackAddr(frame) && GuestReadable(frame); ++i) {
     const uint32_t parent = Load32(base, frame);
-    if (parent <= frame || parent - frame > 0x100000u || !GuestReadable(parent - 8u)) break;
+    if (parent <= frame || parent - frame > 0x100000u || !StackAddr(parent) ||
+        !GuestReadable(parent - 8u)) {
+      break;
+    }
     chain += fmt::format(" {:08X}", Load32(base, parent - 8u));
     frame = parent;
   }
@@ -70,7 +79,7 @@ std::string GuestChain(uint8_t* base, uint32_t frame) {
 
 }  // namespace
 
-extern "C" REX_FUNC(sub_82CC9750) {
+extern "C" REX_FUNC(FatalErrorStop) {
   static std::atomic_flag stopping = ATOMIC_FLAG_INIT;
   if (stopping.test_and_set()) {
     for (;;) std::this_thread::sleep_for(std::chrono::hours(1));
@@ -83,9 +92,9 @@ extern "C" REX_FUNC(sub_82CC9750) {
   const uint32_t lr = uint32_t(ctx.lr);
   const std::string chain = GuestChain(base, ctx.r1.u32);
 
-  REXLOG_ERROR("FORZA: game stopped with a fatal error (sub_82CC9750): "
+  REXLOG_ERROR("FORZA: game stopped with a fatal error ({}): "
                "r3={:08X} r4={:08X} r5={:08X} r6={:08X} lr={:08X}{}",
-               r3, r4, r5, r6, lr, chain.empty() ? "" : (" chain:" + chain));
+               kFatalErrorName, r3, r4, r5, r6, lr, chain.empty() ? "" : (" chain:" + chain));
   rex::FlushLogging();
 
   const std::string msg = forza::fatal_error::StopMessage(r3, r4, r5, r6, lr);
@@ -99,5 +108,3 @@ extern "C" REX_FUNC(sub_82CC9750) {
 #endif
   std::_Exit(forza::fatal_error::kExitCode);
 }
-
-#endif  // FORZA_TU4

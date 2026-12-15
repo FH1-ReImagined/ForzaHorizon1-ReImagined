@@ -49,7 +49,7 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("private.example", report.body)
 
     def test_fatal_error_exit_code_explains_itself_and_includes_log_line(self):
-        # #1094: game's own fatal-error stop (sub_82CC9750) exits with FATAL_ERROR_EXIT_CODE (77).
+        # #1094: game's own fatal-error stop (TU4 sub_82CC9750 / disc sub_82C09F00) exits with FATAL_ERROR_EXIT_CODE (77).
         self.assertEqual(game.FATAL_ERROR_EXIT_CODE, 77)
         self.assertNotIn(game.FATAL_ERROR_EXIT_CODE, (game.RELAUNCH_EXIT_CODE, game.CPU_EXIT_CODE))
         self.log.write_text(
@@ -60,7 +60,8 @@ class ReportTests(unittest.TestCase):
         self.assertTrue(game.exit_is_crash(self.plan, game.FATAL_ERROR_EXIT_CODE))
         reason = game.crash_reason(self.plan, game.FATAL_ERROR_EXIT_CODE)
         self.assertIn("internal fatal error", reason)
-        self.assertIn("XUID", reason)
+        self.assertIn("forza.log", reason)
+        self.assertNotIn("XUID", reason)
         self.assertIn("sub_82CC9750", reason)
         self.assertIn("lr=8255EF60", reason)
 
