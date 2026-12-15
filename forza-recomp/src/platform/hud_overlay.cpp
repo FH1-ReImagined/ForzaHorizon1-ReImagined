@@ -87,8 +87,14 @@ class HudInput final : public rex::ui::WindowListener {
     std::lock_guard lock(mutex_);
     return active_ == owner ? input_.Take() : HudKeys{};
   }
+  bool Held(rex::ui::VirtualKey key) { return input_.Held(key); }
+  bool KeysActive() {
+    std::lock_guard lock(mutex_);
+    return active_ != SIZE_MAX;
+  }
   void OnLostFocus(rex::ui::UISetupEvent&) override {
     std::lock_guard lock(mutex_);
+    input_.ClearHeld();  // releases are lost while unfocused
     input_.Enable(active_ != SIZE_MAX);
   }
   void OnClosing(rex::ui::UIEvent&) override {
@@ -96,6 +102,7 @@ class HudInput final : public rex::ui::WindowListener {
     window_ = nullptr;
     requested_.fill(false);
     active_ = SIZE_MAX;
+    input_.ClearHeld();
     input_.Enable(false);
   }
  private:
@@ -427,5 +434,13 @@ void HudWantKeys(SocialHudOwner owner, bool on) {
 HudKeys HudTakeKeys(SocialHudOwner owner) {
   auto* input = hud_input.load();
   return input ? input->Take(size_t(owner)) : HudKeys{};
+}
+bool HudKeyHeld(rex::ui::VirtualKey key) {
+  auto* input = hud_input.load();
+  return input && input->Held(key);
+}
+bool HudKeysActive() {
+  auto* input = hud_input.load();
+  return input && input->KeysActive();
 }
 } // namespace forza

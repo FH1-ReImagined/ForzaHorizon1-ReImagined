@@ -2,6 +2,7 @@
 #pragma once
 
 #include "native_social_hud.h"
+#include <rex/ui/virtual_key.h>
 #include <string>
 
 struct ImFontAtlas;
@@ -39,6 +40,10 @@ struct HudKeys {
 };
 bool NativeTextKeys(bool active);  // Window input for a guest-rendered keyboard; never opens a host dialog.
 HudKeys TakeNativeTextKeys();
+// A physical key currently held, from the window's own key events (any platform).
+bool HudKeyHeld(rex::ui::VirtualKey key);
+// Whether a native editor owns the keyboard right now (its keys are text, not shortcuts).
+bool HudKeysActive();
 void HudWantKeys(SocialHudOwner owner, bool on);  // any thread
 HudKeys HudTakeKeys(SocialHudOwner owner);
 
