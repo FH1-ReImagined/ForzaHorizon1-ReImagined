@@ -32,10 +32,18 @@ layout) are not rebuilt from the plugin here but by this script (pack_*): the SD
 fh1.scene_band checks the plugin's own against the game's recorded tile resolves.
 
 The copy shaders are the SDK's own SPIR-V (src/graphics/shaders/vulkan_spirv). The dump shaders
-are built by the plugin at run time (VulkanRenderTargetCache::GetDumpPipeline): --dump-spirv is a
-folder of the modules Mesa wrote with MESA_SPIRV_DUMP_PATH during a game run with a fresh driver
-cache; the ones named xe_edram_dump_* are picked out by what they read (multisampled colour or
-depth and stencil) and the samples they decode.
+are built by the plugin at run time (VulkanRenderTargetCache::GetDumpPipeline), so they are not in
+the SDK's sources. tools/tests/scene-surface-resolve holds the four the scene surface uses (7e3
+colour and D24FS8 depth, 4x and 2x), as the plugin built them in a capture run (dump_modules.json
+says which); with no --dump-spirv-4x / --dump-spirv-2x the test uses that folder for both. A
+folder with a dump_modules.json is checked first: every module's sha256, and the sha256 of the
+SDK sources that generate the modules (GetDumpPipeline's body, the SPIR-V builder and translator
+helpers it calls, the glslang commit) against those of the capture's SDK. If any source differs,
+the modules may no longer be what the plugin builds: the run stops and new ones must be captured.
+--dump-spirv-4x / --dump-spirv-2x may also name a folder of the modules Mesa wrote with
+MESA_SPIRV_DUMP_PATH during a game run with a fresh driver cache; in any folder the ones named
+xe_edram_dump_* are picked out by what they read (multisampled colour or depth and stencil) and
+the samples they decode.
 
 --control wrap (the band's first tile wrapped into the EDRAM, as a dump that wrapped the source
 too would need), --control select (the colour average of sample 0 only) and --control rows (each
@@ -51,13 +59,21 @@ Each run prints the SDK checkout's commit, the seed, and the file name and sha25
 module it picked, so a result names what it ran.
 
 A required local check for a change to the scene surface's resolve (no workflow runs it: it needs
-a capture run's shaders). On Linux, after a 4x and a 2x run of the game with the switch set,
-MESA_SPIRV_DUMP_PATH=<folder> and a fresh driver cache:
+a Vulkan device). With a ReIGlue checkout (a git clone at the commit tools/build_rexglue_sdk.sh
+pins; no build needed):
 
   VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json python3 tools/test_scene_surface_resolve.py \\
-      --sdk <ReIGlue checkout> --dump-spirv-4x <4x folder> --dump-spirv-2x <2x folder> [--control wrap|select|rows]
+      --sdk <ReIGlue checkout> [--control wrap|select|rows]
 
-Needs the Python vulkan package and glslc (the fill shader).
+VK_ICD_FILENAMES picks the device (the first one the loader lists is used; the line "device:"
+names it). When the check of the committed modules fails, or for a change to the dump shaders
+themselves: on Linux, run the game once at 4x and once at 2x with FORZA_TEST_SCENE_SURFACE=4 or 2,
+--scene_msaa=off, MESA_SPIRV_DUMP_PATH=<folder> and a fresh driver cache (XDG_CACHE_HOME), give
+the folders with --dump-spirv-4x <4x folder> --dump-spirv-2x <2x folder>, and add --record "<what
+was run>" to replace the committed modules and dump_modules.json with the picked ones (the
+sources' sha256 then come from --sdk, which must be the capture's SDK).
+
+Needs the Python vulkan package, glslc (the fill shader) and a C++17 compiler (the band table).
 """
 
 from pathlib import Path
@@ -77,18 +93,87 @@ parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 parser.add_argument("--sdk", required=True, type=Path, help="ReIGlue checkout with 0690")
 parser.add_argument("--dump-spirv-4x", type=Path, help="SPIR-V modules of a 4x capture run")
 parser.add_argument("--dump-spirv-2x", type=Path, help="SPIR-V modules of a 2x capture run")
+parser.add_argument("--record", metavar="DESCRIPTION", help="replace the committed dump modules with the ones picked from the two capture folders")
 parser.add_argument("--control", choices=["wrap", "select", "rows"])
 parser.add_argument("--glslc", default="glslc")
 parser.add_argument("--cxx", default=os.environ.get("CXX", "c++"))
 parser.add_argument("--seed", type=int, default=690)
 args = parser.parse_args()
+COMMITTED = Path(__file__).resolve().parent / "tests" / "scene-surface-resolve"
+if args.record and not (args.dump_spirv_4x and args.dump_spirv_2x):
+    parser.error("--record needs --dump-spirv-4x and --dump-spirv-2x")
+if not args.dump_spirv_4x and not args.dump_spirv_2x:
+    args.dump_spirv_4x = args.dump_spirv_2x = COMMITTED
 sample_counts = [n for n, d in ((4, args.dump_spirv_4x), (2, args.dump_spirv_2x)) if d]
-if not sample_counts:
-    parser.error("give --dump-spirv-4x and/or --dump-spirv-2x")
 temporary = tempfile.TemporaryDirectory()
 temp = Path(temporary.name)
 _sdk_commit = subprocess.run(["git", "-C", str(args.sdk), "describe", "--always", "--abbrev=40", "--dirty"], capture_output=True, text=True)
 print("sdk %s: %s; seed %d" % (args.sdk, _sdk_commit.stdout.strip() or "not a git checkout", args.seed), flush=True)
+
+# --- the committed dump modules and the SDK sources that generate them --------------------------
+# (path, first line's text, the text that ends the part); None: the whole file.
+DUMP_SOURCES = [
+    ("src/graphics/vulkan/render_target_cache.cpp", "VkPipeline VulkanRenderTargetCache::GetDumpPipeline(", "\n}\n"),
+    ("include/rex/graphics/vulkan/render_target_cache.h", "  union DumpPipelineKey {", "kDumpPushConstantCount,"),
+    ("include/rex/graphics/pipeline/shader/spirv_builder.h", None, None),
+    ("src/graphics/pipeline/shader/spirv_builder.cpp", None, None),
+    ("include/rex/graphics/pipeline/shader/spirv_translator.h", None, None),
+    ("src/graphics/pipeline/shader/spirv_translator_rb.cpp", None, None),
+    ("include/rex/graphics/util/draw.h", None, None),
+]
+DUMP_MODULE_NAMES = {(4, False): "dump_color_7e3_4x.spv", (4, True): "dump_depth_d24fs8_4x.spv",
+                     (2, False): "dump_color_7e3_2x.spv", (2, True): "dump_depth_d24fs8_2x.spv"}
+
+
+def dump_source_digests():
+    digests = {}
+    for path, start, end in DUMP_SOURCES:
+        text = (args.sdk / path).read_bytes()
+        key = path
+        if start:
+            first = text.index(start.encode())
+            text = text[first : text.index(end.encode(), first) + len(end)]
+            key = "%s: %s" % (path, start.strip())
+        digests[key] = hashlib.sha256(text).hexdigest()
+    glslang = subprocess.run(["git", "-C", str(args.sdk), "rev-parse", "HEAD:thirdparty/glslang"], capture_output=True, text=True)
+    digests["thirdparty/glslang (submodule commit)"] = glslang.stdout.strip() if glslang.returncode == 0 else None
+    return digests
+
+
+def check_committed(folder):
+    manifest_path = folder / "dump_modules.json"
+    if not manifest_path.exists():
+        return
+    manifest = json.loads(manifest_path.read_text())
+    for name, digest in manifest["modules"].items():
+        if hashlib.sha256((folder / name).read_bytes()).hexdigest() != digest:
+            sys.exit("%s: %s is not the module dump_modules.json names (sha256)" % (folder, name))
+    now = dump_source_digests()
+    changed = []
+    for key, digest in manifest["sources"].items():
+        if now.get(key) is None:
+            print("%s: %s not checked (no git checkout)" % (folder, key), flush=True)
+        elif now[key] != digest:
+            changed.append(key)
+    if changed:
+        sys.exit(
+            "%s: the SDK sources that build the dump shaders differ from the capture's (%s): the committed modules may"
+            " not be what this SDK's plugin builds; capture new ones (see the top of this file)" % (folder, "; ".join(changed))
+        )
+    print("%s: committed dump modules of %s; the SDK sources that build them are the capture's" % (folder, manifest["captured"]), flush=True)
+
+
+def record_committed(picked):
+    COMMITTED.mkdir(parents=True, exist_ok=True)
+    modules = {}
+    for (samples, is_depth), code in sorted(picked.items()):
+        name = DUMP_MODULE_NAMES[(samples, is_depth)]
+        (COMMITTED / name).write_bytes(code)
+        modules[name] = hashlib.sha256(code).hexdigest()
+    manifest = {"captured": "%s (SDK %s)" % (args.record, _sdk_commit.stdout.strip()), "modules": modules, "sources": dump_source_digests()}
+    (COMMITTED / "dump_modules.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    print("recorded the dump modules in %s" % COMMITTED, flush=True)
+
 
 W, H = 1280, 720
 EDRAM_BYTES = 2048 * 80 * 16 * 4
@@ -615,9 +700,14 @@ def control_changes(control, samples, kind):
 
 failures = 0
 observed = 0  # outputs the control must change, run
+picked_modules = {}
+for folder in {args.dump_spirv_4x, args.dump_spirv_2x} - {None}:
+    if not args.record:
+        check_committed(folder)
 for samples in sample_counts:
     folder = args.dump_spirv_4x if samples == 4 else args.dump_spirv_2x
     for is_depth, code in find_dump_shaders(folder, samples).items():
+        picked_modules[(samples, is_depth)] = code
         dump_choice[(is_depth, samples)] = compute(code, dump_layout_depth if is_depth else dump_layout_color)
     results = run(samples, args.control)
     if not all(sound for same, sound, diff in results.values()):
@@ -647,4 +737,10 @@ if args.control:
     print("CONTROL SEEN" if not failures else "CONTROL NOT SEEN")
 else:
     print("ALL EQUAL" if not failures else "FAILED")
+if args.record:
+    if failures or args.control:
+        print("not recorded: only a plain run that passes records its modules", flush=True)
+        failures += 1
+    else:
+        record_committed(picked_modules)
 sys.exit(1 if failures else 0)
