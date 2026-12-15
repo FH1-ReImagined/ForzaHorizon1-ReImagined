@@ -1421,7 +1421,14 @@ In the game (launcher import, autopilot, a Radeon on Vulkan):
   made before its pack loads, the first time it runs dry adds what the circuit asks for (with
   a warning). A failed allocation is logged with its size, and the system part's free space
   and largest free run are logged each time the pool is made (with `FORZA_ZONE_TRACE`, also
-  on every zone made live or dropped). Not yet checked in the game.
+  on every zone made live or dropped). Checked in the game at 0711408 (all 24 disc 1 circuits
+  imported with this code, the Alps on the autopilot for a lap and a bit, then a Colorado
+  start): the first pool, made before any world, logs 255.4 MB free and no extra blocks (the
+  game's 22,440). After the Alps pack loads, the pool is made again with 91,370 blocks (the
+  game's 22,440 and 68,930 for the circuit), and 175.5 MB stays free (largest run 175.4 MB).
+  After the lap it is 175.2 MB. At most 72,773 blocks are in use, with no "ran out" and no
+  failed allocation. In Colorado no circuit is mounted, so no blocks are added: the pool stays
+  at 22,440, with 243.1 MB free.
 - **The blurred mountain** beside the road after the lake on the Alps is unchanged, and it is
   not motion blur (the same with `motion_blur = false`). Every placed instance near the path
   had its textures at full size, and the textures with no file there are flags and a few
