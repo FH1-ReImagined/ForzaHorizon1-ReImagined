@@ -425,6 +425,7 @@ bool picker_reopen = false;                    // the page opens again with thos
 size_t restore_row = 0;                        // the row to select once the page is built
 bool restore_pending = false;
 uint32_t picker_back_scene = 0;                // a car was chosen: this list goes back next frame
+uint32_t picker_world = 0;                     // circuits::WorldLoads() when it opened
 
 const char* ClassLabel(uint32_t id) {
   for (const auto& c : forza::custom_race::kClasses)
@@ -979,7 +980,11 @@ std::vector<uint32_t> ReadMakes(uint8_t* base, uint32_t storage) {
 }
 
 void WriteMakes(Ui& ui, uint32_t storage, const std::vector<uint32_t>& makes) {
-  if (makes.empty()) return;  // (never empty in a save seen so far: SetMfrID keeps one)
+  if (makes.empty()) {
+    // empty again (no dealer visit yet): the vector's end back at its begin, as erase leaves it
+    Write(ui.base(), storage + kUiStorageMakes + 4, Read(ui.base(), storage + kUiStorageMakes));
+    return;
+  }
   ui.Call(kSetMfrId, {storage + kUiStorageMakes, makes[0]});
   for (size_t i = 1; i < makes.size(); ++i) {
     Write(ui.base(), ui.scratch(), makes[i]);
@@ -1015,6 +1020,7 @@ void OpenPicker(Ui& ui) {
   picker_back_scene = 0;
   picker = Picker::kOpen;
   picker_since = Clock::now();
+  picker_world = circuits::WorldLoads();
   const uint32_t layer = Read(base, title_menu + 0x10C);
   std::string makes;
   for (uint32_t m : picker_saved_makes) makes += " " + std::to_string(int32_t(m));
@@ -1023,8 +1029,8 @@ void OpenPicker(Ui& ui) {
   ui.Virtual(instance, 0x4C, {instance, layer, kBuyCarSelectScene, 0, 0xFFFF, 0});
 }
 
-// Back at the title: the chosen car (if any) becomes the opponent's, and the page opens again.
-void ClosePicker(Ui& ui, uint32_t menu) {
+// The picker's TEMP shadows dropped and CUIStorage's buy-car event and makes put back.
+void RestoreBuyCar(Ui& ui) {
   uint8_t* base = ui.base();
   DropPickerShadows(ui);
   picker_back_scene = 0;
@@ -1039,6 +1045,11 @@ void ClosePicker(Ui& ui, uint32_t menu) {
     }
   }
   picker = Picker::kIdle;
+}
+
+// Back at the title: the chosen car (if any) becomes the opponent's, and the page opens again.
+void ClosePicker(Ui& ui, uint32_t menu) {
+  RestoreBuyCar(ui);
   if (picker_choice && picker_opponent < circuits::kMaxCars) {
     settings.picks[picker_opponent] = picker_choice;
     SaveSettings();
@@ -1048,12 +1059,15 @@ void ClosePicker(Ui& ui, uint32_t menu) {
   }
   picker_reopen = true;
   restore_row = picker_row;
-  Open(ui.context(), base, menu);
+  Open(ui.context(), ui.base(), menu);
 }
 
 }  // namespace
 
-bool PickerOpen() { return picker == Picker::kOpen; }
+// Only at the title it was opened from: a world load since (the title list never came back, e.g.
+// the scene did not open, and Single Player was chosen) ends it, so the dealership's and My
+// Cars' lists, their profile saves and event FR02 are never the picker's (Tick cleans up).
+bool PickerOpen() { return picker == Picker::kOpen && circuits::WorldLoads() == picker_world; }
 
 // CCarSelect::OnCarSelected (82755F68; CCareerEventBuyCarSelect's 82672198 ends in it): A on a
 // car. While the list is the CIRCUITS picker, the car (the data item's "ModelId" context,
@@ -1306,6 +1320,15 @@ void Tick(PPCContext& ctx, uint8_t* base) {
       REXLOG_WARN("CIRCUITS: the title list did not come back: the car list was not opened");
     }
   }
+  // a world loaded with the picker still marked open: it never came back to the title
+  if (picker == Picker::kOpen && circuits::WorldLoads() != picker_world) {
+    Ui ui(ctx, base);
+    if (ui) {
+      RestoreBuyCar(ui);
+      REXLOG_WARN("CIRCUITS: a world loads with the car list for opponent {} still open: it is closed",
+                  picker_opponent + 1);
+    }
+  }
   // the car list went back: the title's list is built again and idle
   if (picker == Picker::kOpen && picker_title && Read(base, picker_title + 0x260) == 12) {
     Ui ui(ctx, base);
@@ -1373,11 +1396,16 @@ extern "C" REX_FUNC(sub_82769FD0) {
 }
 
 // CCarSelect::PrepareToExit (8274EA40): leaving a car list saves the profile when the list
-// changed it (+0x2A6, set by browsing some cars; or +0x270 outside the rally intro). From the
-// title that save crashed in the rig (B or A with the FXX or the F40 Competizione highlighted in
-// the ANY CLASS list: SaveProfileOptionsAndDatabase -> CDrivingStatsComponent::
-// PrepareForDatabaseSave -> CGarage::GetCar -> ReadSpringDamperPhysicsInitRecord read guest 0),
-// and the CIRCUITS car list changes nothing worth saving: its leave skips the save.
+// changed it: +0x270 (outside the rally intro), set by CCarSelect::HandleDLCIcon (82745610)
+// when a highlighted car's content was new to the profile (MultiDiscHelpers::MarkContentAsSeen
+// inserted it into the profile's ContentSeen table: the "new" mark), or +0x2A6
+// (SetSaveOnExit, the barn finds). The FXX and the F40 Competizione were such cars in the rig
+// save. From the title that save crashed in the rig (SaveProfileOptionsAndDatabase ->
+// CDrivingStatsComponent::PrepareForDatabaseSave -> CGarage::GetCar of the player's current
+// stats car -> ReadSpringDamperPhysicsInitRecord: its List_SuspensionPhysicsType record set was
+// null, read of guest 0); the stock game never opens a car list at the title. Skipped while
+// the picker is open: the ContentSeen rows stay in the profile's database and go with the next
+// save in the world; nothing else of the profile changes in the picker.
 extern "C" REX_FUNC(__imp__sub_8274EA40);
 extern "C" REX_FUNC(sub_8274EA40) {
   if (forza::circuit_race::PickerOpen()) {
