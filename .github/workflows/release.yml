@@ -89,6 +89,8 @@ jobs:
         run: python -m unittest discover -s tools -p 'test_fm4_cars.py' -v
       - name: FM4 circuits' road network and race route (synthetic AI lines, no game files, #648)
         run: python -m unittest discover -s tools -p 'test_fm4_routes.py' -v
+      - name: FM4 circuits' own Tracks rows and ids (tools/circuit_ids.json, #1127)
+        run: python -m unittest discover -s tools -p 'test_circuit_ids.py' -v
       - name: FM4 circuits' lap timing data (#648)
         run: python -m unittest discover -s tools -p 'test_fm4_timing.py' -v
       - name: FM4 circuits' streaming trace reader (a synthetic trace, no game files, #824)
@@ -366,6 +368,11 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/fast_travel_anywhere_test.cpp -o "$RUNNER_TEMP/fast-travel-anywhere-test"
           "$RUNNER_TEMP/fast-travel-anywhere-test"
       - if: runner.os == 'Linux'
+        name: Circuits beside Colorado (circuit.txt, zip manifest, settings, race SQL, #1127)
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/circuits_test.cpp -o "$RUNNER_TEMP/circuits-test"
+          "$RUNNER_TEMP/circuits-test"
+      - if: runner.os == 'Linux'
         name: Custom Race statements
         run: |
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/custom_race_test.cpp -o "$RUNNER_TEMP/custom-race-test"
@@ -590,14 +597,15 @@ jobs:
             -DCMAKE_PREFIX_PATH="$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64"
           "$HOME/cmake/bin/cmake" --build "$RUNNER_TEMP/custom-race-tests" --parallel 2
           "$HOME/cmake/bin/ctest" --test-dir "$RUNNER_TEMP/custom-race-tests" --output-on-failure
-      - name: FM4 circuits mounted into the game folder (#648)
+      - name: FM4 circuits mounted into the game folder (#648, #1127)
         run: |
           # The mount against the SDK's own file system: the circuit's files listed and opened as
           # the game opens them, the game's own kept, the converted track's switch defaults.
           sdk="$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64"
           "$HOME/llvm/bin/clang++" -std=gnu++23 -msse4.1 -pthread -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL \
             -isystem "$sdk/include" forza-recomp/tests/fm4_track_mount_test.cpp \
-            forza-recomp/src/hooks/fm4_track_mount.cpp -L"$sdk/lib" -lrexruntime -Wl,-rpath,"$sdk/lib" \
+            forza-recomp/src/hooks/fm4_track_mount.cpp forza-recomp/src/hooks/circuits.cpp \
+            -L"$sdk/lib" -lrexruntime -Wl,-rpath,"$sdk/lib" \
             -fuse-ld=lld -o "$RUNNER_TEMP/fm4-track-mount-test"
           "$RUNNER_TEMP/fm4-track-mount-test"
       - name: Benchmark and title-modal regression tests

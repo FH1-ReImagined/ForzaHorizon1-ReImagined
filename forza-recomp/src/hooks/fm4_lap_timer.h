@@ -9,8 +9,11 @@
 namespace forza::fm4_lap {
 
 // Times the circuit of `lap_file` (lap.txt); counted laps are added to `laps_file` (none: not
-// kept). fm4_track_mount.cpp calls it for a mounted circuit.
+// kept). circuits.cpp calls it when a circuit's free drive loads (#1127).
 void Configure(const std::filesystem::path& lap_file, const std::filesystem::path& laps_file);
+
+// No circuit is timed (a world that is not a circuit's free drive, #1127).
+void Clear();
 
 // Once a world update (hooks/telemetry.cpp, on the game's own thread: the lap guide calls the
 // game's sat-nav with `ctx`): `driving` the world is loaded and not paused, `rewinding` the

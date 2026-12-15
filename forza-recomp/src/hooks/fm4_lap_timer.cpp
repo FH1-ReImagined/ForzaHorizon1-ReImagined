@@ -213,7 +213,15 @@ void Handle(State& s, const Event& e, double now) {
 
 }  // namespace
 
+void Clear() {
+  std::lock_guard lock(mutex);
+  if (state) REXLOG_INFO("FM4 lap: {} no longer timed (another world)", state->line.name);
+  delete state;
+  state = nullptr;
+}
+
 void Configure(const std::filesystem::path& lap_file, const std::filesystem::path& laps_file) {
+  Clear();  // a world without a lap line has no timer, never the previous circuit's
   std::ifstream in(lap_file, std::ios::binary);
   if (!in) {
     REXLOG_WARN("FM4 lap: no {} (import the circuit again for lap times)", lap_file.string());
