@@ -316,17 +316,27 @@ static void TestWaitingBlocks() {
     CHECK(o.Take(k1, f::kPage, 40) == parts[2]);
     CHECK(o.Take(k1, f::kPage, 50) == 0);
     CHECK(o.held() == f::kChunkBytes && o.blocks() == 8);
-    // A smaller block takes the start of a waiting one; the rest of it is free at once.
+    // A smaller block takes the start of a waiting one; the rest of it keeps waiting until the
+    // time the whole block had: not free for a request that may not use a waiting block, handed
+    // out early (and counted) to one that may.
     CHECK(o.Give(parts[0], 60));
+    const uint64_t early = o.early();
     CHECK(o.Take(4096, f::kPage, 70) == parts[0]);
+    CHECK(o.early() == early + 1 && o.held() == f::kChunkBytes - k1 + 4096);
+    CHECK(o.Take(4096, f::kPage, 70, false) == 0);
     CHECK(o.Take(4096, f::kPage, 70) == parts[0] + 4096);
+    CHECK(o.early() == early + 2 && o.blocks() == 9 && o.capacity() == f::kMaxBytes);
     // The cap still stops a real exhaustion: no waiting block holds 2 MB (two waiting 1 MB
-    // blocks side by side are not joined); then nothing is waiting and the free run left of
-    // parts[0] (1 MB less two pages) is too short for 1 MB.
+    // blocks side by side are not joined); then only the rest of parts[0] (1 MB less two pages)
+    // is waiting, too short for 1 MB.
     CHECK(o.Give(parts[3], 80) && o.Give(parts[4], 80));
     CHECK(o.Take(2 * k1, f::kPage, 90) == 0);
     CHECK(o.Take(k1, f::kPage, 90) == parts[3] && o.Take(k1, f::kPage, 90) == parts[4]);
     CHECK(o.Take(k1, f::kPage, 90) == 0);
+    // At the time parts[0] was due, its rest is free like any other run.
+    CHECK(o.Take(k1 - 8192, f::kPage, 60 + st::kReuseDelayMs - 1, false) == 0);
+    CHECK(o.Take(k1 - 8192, f::kPage, 60 + st::kReuseDelayMs, false) == parts[0] + 8192);
+    CHECK(o.early() == early + 4 && o.held() == f::kChunkBytes);
     // The large pool is untouched by any of this.
     CHECK(o.Take(56u << 20, f::kPage, 90) == 0x50000000);
   }
@@ -351,11 +361,41 @@ static void TestWaitingBlocks() {
     const uint32_t a = o.Take(k1, f::kPage, 0);
     CHECK(a == 0xE7F2F000 && o.Take(f::kChunkBytes - k1, f::kPage, 0));
     CHECK(o.Give(a, 10));
+    // A request it cannot hold leaves it waiting, uncounted.
     CHECK(o.Take(k1, 0x10000, 20) == 0);
     CHECK(o.Take(4096, 0x3000, 20) == 0);  // not a power of two
+    CHECK(o.early() == 0);
     const uint32_t aligned = o.Take(k1 - 4096, 0x10000, 20);
-    CHECK(aligned == 0xE7F30000);
-    CHECK(o.Take(4096, f::kPage, 20) == 0xE7F2F000);  // the page skipped is free
+    CHECK(aligned == 0xE7F30000 && o.early() == 1);
+    // The page skipped keeps waiting until the block's time.
+    CHECK(o.Take(4096, f::kPage, 20, false) == 0);
+    CHECK(o.Take(4096, f::kPage, 10 + st::kReuseDelayMs, false) == 0xE7F2F000);
+  }
+  {
+    // A waiting block joined with the free run before it: a is free (its delay over), b still
+    // waits, and 2 MB fits only in the two together.
+    f::Overflow o;
+    o.AddChunk(0x50000000, 56u << 20);
+    o.AddChunk(0x40000000, f::kChunkBytes);
+    const uint32_t a = o.Take(k1, f::kPage, 0), b = o.Take(k1, f::kPage, 0);
+    CHECK(a && b && o.Take(f::kChunkBytes - 2 * k1, f::kPage, 0));
+    CHECK(o.Give(a, 0) && o.Give(b, 10));
+    CHECK(o.Take(2 * k1, f::kPage, st::kReuseDelayMs + 5) == a);
+    CHECK(o.Take(4096, f::kPage, st::kReuseDelayMs + 5) == 0);
+    CHECK(o.held() == f::kChunkBytes && o.early() == 1);
+  }
+  {
+    // FORZA_FIXED_GPU_OVERFLOW=always (`waiting` false): at the cap a block given back moments
+    // ago is not handed out; Take gives 0 as before #1098 and the game's heap gets the request.
+    f::Overflow o;
+    o.AddChunk(0x50000000, 56u << 20);
+    o.AddChunk(0x40000000, f::kChunkBytes);
+    const uint32_t a = o.Take(k1, f::kPage, 0);
+    CHECK(a && o.Take(f::kChunkBytes - k1, f::kPage, 0));
+    CHECK(o.Give(a, 10));
+    CHECK(o.Take(k1, f::kPage, 20, false) == 0 && o.Take(4096, f::kPage, 20, false) == 0);
+    CHECK(o.early() == 0);
+    CHECK(o.Take(k1, f::kPage, 10 + st::kReuseDelayMs, false) == a);
   }
   {
     // A chunk the guest refused: for kChunkRetryMs no chunk is asked for, so a waiting block is

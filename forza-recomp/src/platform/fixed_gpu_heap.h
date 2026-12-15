@@ -119,13 +119,16 @@ constexpr uint64_t ChunkFor(uint64_t span) {
 // Native pause menu open the resource loader takes 3,768,320-byte blocks (1280x736x4) five or six
 // at a time and gives them back within a second, again and again: each burst found the last
 // one's blocks still waiting and took new chunks, 40 to 64 MB in 0.8 s with at most 18 MB in use.
-// While a chunk can be added, a waiting block is never handed out early.
+// While a chunk can be added, a waiting block is never handed out early, and the part of one
+// the block does not need keeps waiting. `waiting` false keeps the delay in every case: the hook
+// passes that when the game's own heap has not been tried yet (FORZA_FIXED_GPU_OVERFLOW=always).
 class Overflow {
  public:
-  uint32_t Take(uint32_t size, uint32_t alignment, uint64_t now_ms) {
+  uint32_t Take(uint32_t size, uint32_t alignment, uint64_t now_ms, bool waiting = true) {
     auto& pool = Pool(Span(size, alignment));
     if (const uint32_t block = pool.Take(size, alignment, now_ms)) return block;
-    return Grow(size, alignment, now_ms) ? 0 : pool.TakeWaiting(size, alignment, now_ms);
+    if (!waiting || Grow(size, alignment, now_ms)) return 0;
+    return pool.TakeWaiting(size, alignment, now_ms);
   }
   // The bytes of a chunk to allocate for a block that Take had no room for, or 0: the cap
   // reached, or a chunk of its pool refused less than kChunkRetryMs ago.

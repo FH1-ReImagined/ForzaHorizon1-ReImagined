@@ -34,7 +34,9 @@
 // the heap classes' allocations calls the allocation loop again (a same-thread call would be
 // passed straight to the game's own, see Allocate).
 // FORZA_FIXED_GPU_OVERFLOW=0 turns this off; =always takes every block it can serve from the
-// arena first, the game's heap only once the arena is full (a test of this path).
+// arena first, the game's heap only once the arena is full (a test of this path). Only in the
+// default mode, after the game's heap has failed, does the arena at its cap hand out a block
+// still in its reuse delay (#1098, fixed_gpu_heap.h Overflow); =always goes to the heap instead.
 // tu_address_map: TU4 addresses
 #include "../platform/fixed_gpu_heap.h"
 #include "../platform/guest_addr.h"
@@ -159,20 +161,22 @@ bool Allocate(PPCContext& ctx, uint8_t* base, Original original) {
   }
   const uint64_t now = NowMs();
   const uint64_t early_was = arena.early();
-  uint32_t block = arena.Take(size, alignment, now);
+  // A block still in its reuse delay only once the game's heap has failed (not with =always).
+  const bool waiting = mode != Mode::kAlways;
+  uint32_t block = arena.Take(size, alignment, now, waiting);
   bool added = false;
   if (!block) {
     if (const uint32_t bytes = arena.Grow(size, alignment, now)) {
       added = AddChunk(bytes);
       if (added) {
-        block = arena.Take(size, alignment, now);
+        block = arena.Take(size, alignment, now, waiting);
       } else {
         if (arena.Refused(size, alignment, now))
           REXLOG_WARN("FORZA: no {} MB left in one piece in the guest's memory for the fixedGPU heap's "
                       "overflow ({} MB taken, {} MB in use) (#857)",
                       bytes >> 20, arena.capacity() >> 20, arena.held() >> 20);
         // No chunk for a while now: a block still waiting out its reuse delay, if one holds it.
-        block = arena.Take(size, alignment, now);
+        block = arena.Take(size, alignment, now, waiting);
       }
     }
   }

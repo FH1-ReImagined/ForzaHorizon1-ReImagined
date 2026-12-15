@@ -101,9 +101,11 @@ class Arena {
     return found_start;
   }
   // A block cut from a block given back whose reuse delay is not over, or 0: the one given back
-  // first whose place (with the free runs next to it) holds `bytes` at `alignment`. The others
-  // keep waiting. Only for when there is no other room at all (the heap 0x21 overflow at its
-  // cap, src/platform/fixed_gpu_heap.h, #1098): a frame still queued may then read the new data.
+  // first whose place (with the free runs next to it) holds `bytes` at `alignment`, at the
+  // lowest address it fits. The others keep waiting, and so do the pages of that one the block
+  // does not cover, until their own time. Only for when there is no other room at all (the heap
+  // 0x21 overflow at its cap, src/platform/fixed_gpu_heap.h, #1098): a frame still queued may
+  // then read the new data.
   uint32_t TakeWaiting(uint32_t bytes, uint32_t alignment, uint64_t now_ms) {
     Settle(now_ms);
     if (bytes > UINT32_MAX - (kPage - 1)) return 0;
@@ -111,18 +113,40 @@ class Arena {
     if (alignment & (alignment - 1)) return 0;
     const uint64_t need = Rounded(bytes ? bytes : 1);
     for (auto it = cooling_.begin(); it != cooling_.end(); ++it) {
-      uint64_t start = it->address, end = start + it->bytes;
-      auto next = free_.lower_bound(it->address);
-      if (next != free_.end() && next->first == end) end += next->second;
-      if (next != free_.begin()) {
-        const auto before = std::prev(next);
-        if (uint64_t(before->first) + before->second == start) start = before->first;
-      }
-      if (((start + alignment - 1) & ~uint64_t(alignment - 1)) + need > end) continue;
-      Free(it->address, it->bytes);
-      cooling_.erase(it);
+      const uint64_t wait_start = it->address, wait_end = wait_start + it->bytes;
+      uint64_t start = wait_start, end = wait_end;
+      auto after = free_.lower_bound(it->address);
+      const bool run_after = after != free_.end() && after->first == wait_end;
+      if (run_after) end += after->second;
+      auto before = after;
+      const bool run_before = after != free_.begin() &&
+                              uint64_t(std::prev(after)->first) + std::prev(after)->second == wait_start;
+      if (run_before) start = (--before)->first;
+      const uint64_t low = (start + alignment - 1) & ~uint64_t(alignment - 1), high = low + need;
+      if (high > end) continue;
+      // The free runs next to it give up the part the block covers; the waiting block keeps
+      // waiting for the rest of it, with the time it had (cooling_ stays in that order).
+      const uint64_t ready_ms = it->ready_ms;
+      if (run_after) free_.erase(after);
+      if (run_before) free_.erase(before);
+      const auto pieces = [&](uint64_t from, uint64_t to, auto&& keep) {
+        if (from < low && from < to) keep(from, (low < to ? low : to) - from);
+        if (high < to && from < to) {
+          const uint64_t rest = high > from ? high : from;
+          keep(rest, to - rest);
+        }
+      };
+      pieces(start, wait_start, [&](uint64_t a, uint64_t n) { Free(uint32_t(a), uint32_t(n)); });
+      pieces(wait_end, end, [&](uint64_t a, uint64_t n) { Free(uint32_t(a), uint32_t(n)); });
+      it = cooling_.erase(it);
+      pieces(wait_start, wait_end, [&](uint64_t a, uint64_t n) {
+        it = std::next(cooling_.insert(it, {uint32_t(a), uint32_t(n), ready_ms}));
+      });
+      used_.emplace(uint32_t(low), uint32_t(need));
+      held_ += need;
+      if (held_ > peak_) peak_ = held_;
       ++early_;
-      return Take(bytes, alignment, now_ms);
+      return uint32_t(low);
     }
     return 0;
   }
