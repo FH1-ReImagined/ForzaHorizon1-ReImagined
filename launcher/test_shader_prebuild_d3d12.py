@@ -261,11 +261,25 @@ class StaleTests(Base):
         self.assertEqual(SP.status(plan_in(self.tmp), vendor="intel")[0], "done")
 
     def test_scene_msaa_change(self):
-        # #1090: changing Scene anti-aliasing invalidates the Direct3D 12 prebuild stamp.
+        # #1090: with no mode list shipped, changing Scene anti-aliasing selects the same list and stays done.
         off = plan_in(self.tmp, "--gpu_vendor=intel", toml='gpu_backend = "d3d12"\nscene_msaa = "off"\n')
-        self.assertEqual(SP.status(off), ("stale", "Your graphics settings changed since the last prebuild."))
-        self.assertEqual(SP.status(plan_in(self.tmp, "--gpu_vendor=intel", "--scene_msaa=off"))[0], "stale")
+        self.assertEqual(SP.status(off)[0], "done")
+        self.assertEqual(SP.status(plan_in(self.tmp, "--gpu_vendor=intel", "--scene_msaa=off"))[0], "done")
         self.assertEqual(SP.status(plan_in(self.tmp, "--gpu_vendor=intel", "--scene_msaa=game"))[0], "done")
+        # Once a distinct mode list ships, switching to that mode invalidates the stamp.
+        self.ship("rov", record(1), record(2))
+        self.stamp(self.plan)
+        self.assertEqual(SP.status(off)[0], "done")
+        self.ship("rov", record(1), mode="off")
+        self.assertEqual(SP.status(off)[0], "stale")
+        self.assertEqual(SP.status(self.plan)[0], "done")
+
+    def test_scene_msaa_is_case_sensitive(self):
+        # Matches scene_tiling.h ParseMode: only lowercase '2x' and 'off' are recognized; anything else is 'game'.
+        self.assertEqual(SP.d3d12_scene_msaa(plan_in(self.tmp, "--scene_msaa=Off")), "game")
+        self.assertEqual(SP.d3d12_scene_msaa(plan_in(self.tmp, "--scene_msaa=2X")), "game")
+        self.assertEqual(SP.d3d12_scene_msaa(plan_in(self.tmp, "--scene_msaa=off")), "off")
+        self.assertEqual(SP.d3d12_scene_msaa(plan_in(self.tmp, "--scene_msaa=2x")), "2x")
 
     def test_old_game_stamp_stays_valid_until_the_selected_list_changes(self):
         self.ship("rov", record(1), record(2))
@@ -278,16 +292,6 @@ class StaleTests(Base):
             self.assertEqual(SP.status(self.plan)[0], "done")
             self.ship("rov", record(2), mode="game")
             self.assertEqual(SP.status(self.plan)[0], "stale")
-
-    def test_off_stamp_from_sample_filter_needs_a_full_prebuild(self):
-        plan = plan_in(self.tmp, "--gpu_vendor=intel", "--scene_msaa=off")
-        self.ship("rov", record(1), record(2, msaa=2))
-        self.stamp(plan)
-        self.assertEqual(SP.status(plan)[0], "done")
-        stamp = SP.read_stamp(plan, "d3d12")
-        del stamp["list_file"]
-        with mock.patch.object(SP, "read_stamp", return_value=stamp):
-            self.assertEqual(SP.status(plan)[0], "stale")
 
     def test_explicit_2x_overrides_toml_and_selects_only_its_path(self):
         plan = plan_in(self.tmp, "--gpu_vendor=intel", "--scene_msaa=2x",

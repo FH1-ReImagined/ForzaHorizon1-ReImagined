@@ -744,8 +744,10 @@ Intel default.
 **Scene anti-aliasing (#1090).** The launcher first looks for a list captured with the selected
 setting, for example `pipelines-4D5309C9.rov.off.d3d12.xpso`. The mode after the render target
 path is `game`, `2x` or `off`. If that file is absent, it uses the combined list for the same path.
-The current bundle contains only the combined ROV list. Changing the setting or the selected
-list's contents offers prebuild again. The player's existing records stay in the store.
+The current bundle contains only the combined ROV list. Changing the setting offers prebuild
+again only when a different list is selected (or the selected list's contents change); with only
+the combined list shipped, switching Scene anti-aliasing keeps the prebuild done. The player's
+existing records stay in the store.
 
 To make a mode-specific list, start with empty stores for each capture, repeat the same routes
 with that mode, and run the merge command above with only those stores and the corresponding

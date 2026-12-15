@@ -298,9 +298,10 @@ def path_unknown_text(plan) -> str:
 
 
 def d3d12_scene_msaa(plan) -> str:
-    """The player's Scene anti-aliasing setting for this plan ('game', '2x' or 'off')."""
-    value = (_setting(plan, "scene_msaa") or "game").lower()
-    return value if value in ("game", "2x", "off") else "game"
+    """The player's Scene anti-aliasing setting for this plan ('game', '2x' or 'off').
+    Matches scene_tiling.h ParseMode: case-sensitive '2x' or 'off', anything else is 'game'."""
+    value = _setting(plan, "scene_msaa")
+    return value if value in ("2x", "off") else "game"
 
 
 def d3d12_list_path(path, scene_msaa=None) -> Path | None:
@@ -473,14 +474,10 @@ def d3d12_status(plan, vendor="") -> tuple:
                         "graphics driver's cache, so a start after a driver update does not wait for them.")
     now = d3d12_identity(plan, path, vendor)
     if stamp.get("path") != now["path"] or stamp.get("stores") != now["stores"] \
-            or stamp.get("adapter") != now["adapter"] \
-            or stamp.get("scene_msaa", "game") != now["scene_msaa"]:
+            or stamp.get("adapter") != now["adapter"]:
         return "stale", "Your graphics settings changed since the last prebuild."
     if stamp.get("drivers") != now["drivers"]:
         return "stale", "Your graphics driver changed since the last prebuild."
-    # An earlier Off build stamped the combined list's hash after seeding only its 1x draws.
-    if stamp.get("scene_msaa") == "off" and now["list_file"] and "list_file" not in stamp:
-        return "stale", "The Direct3D 12 pipeline selection changed since the last prebuild."
     if stamp.get("list") != now["list"] or stamp.get("launcher") != now["launcher"] \
             or stamp.get("plugin") != now["plugin"]:
         return "stale", "The launcher or the game was updated since the last prebuild."
