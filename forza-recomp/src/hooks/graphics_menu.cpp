@@ -1123,6 +1123,7 @@ extern "C" REX_FUNC(sub_8283CB68) {
   title_offsets.clear();
   __imp__sub_8283CB68(ctx, base);
   main_menu = menu;
+  forza::circuit_race::TitleBuilt(menu);  // back from the CIRCUITS car picker (#1127)
   forza::native_quit::Title(ctx,base,menu);
   forza::circuits::OnTitle();  // back at the title: a circuit session ends (#1127)
   const auto source = Read(base, menu + 0x174);

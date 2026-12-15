@@ -9,8 +9,13 @@
 //    Drive / Race), OPPONENTS (1-7: TrackRoute101's grid has 8 places), LAPS, CAR CLASS (your
 //    car's class, or one for the opponents only), OPPONENT CARS (same class / any class / your
 //    garage), AI DIFFICULTY, TIME OF DAY and OPPONENT 1..7 (each opponent's car by name: Left/
-//    Right chooses, X draws new ones for the game's choices); the race rows are disabled in Free
-//    Drive.
+//    Right chooses, X draws new ones for the game's choices, Y opens the game's car list); the
+//    race rows are disabled in Free Drive.
+//    Y on an OPPONENT row closes the page and opens the game's car list (scene 0x21 over the
+//    title, a CCarSelect) showing that row's pool through a TEMP EventRecommendedCars ("HORIZON
+//    RECOMMENDS"); A takes the car for the row instead of the buy flow, B leaves the row as it
+//    was, and either way the page comes back with that row selected (section "The game's car
+//    picker" below).
 //    A circuit is listed only when its Tracks rows are in the game's database (the launcher
 //    loads them as a mod). The choices are kept in <data>/circuit-race.json.
 // 3. A (START) arms the session (circuits.cpp: free roam's row 317 becomes the circuit's free
@@ -70,7 +75,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 namespace fs = std::filesystem;
 
-constexpr uint32_t kEventAccept = 0x5D, kEventBack = 0x60, kEventX = 0x99;
+constexpr uint32_t kEventAccept = 0x5D, kEventBack = 0x60, kEventX = 0x99, kEventY = 0x9C;
 constexpr uint32_t kSinglePlayer = 10;          // the title list's Single Player id
 constexpr uint32_t kActivationVtable = 0x8200C104;  // GameModes::CActivityCareerEventActivation
 constexpr uint32_t kActivationEvent = 404;      // its event id
@@ -404,6 +409,23 @@ bool race_seen = false;                        // its race world loaded since
 std::atomic<int> loading_screens{0};
 Clock::time_point race_requested{};
 
+// Y on an OPPONENT row: the game's own car list (ForzaUI::CCareerEventBuyCarSelect, the
+// dealer's scene 0x21, 108_C_BUY_CARSELECT) for that opponent, opened from the title once the
+// page has closed; the title comes back after it and the page opens again.
+enum class Picker { kIdle, kOpening, kOpen };
+Picker picker = Picker::kIdle;
+uint32_t picker_opponent = 0;                  // the OPPONENT row's opponent (0-based)
+size_t picker_row = 0;                         // ... and its row on the page
+uint32_t picker_choice = 0;                    // the car chosen in the list, 0: none (B)
+int32_t picker_saved_event = 0;                // CUIStorage's career buy-car event before
+uint32_t picker_title = 0;                     // the title list built again since it opened
+Clock::time_point picker_since{};
+std::array<uint32_t, circuits::kMaxCars> picker_drawn{};  // the game's choices kept across it
+bool picker_reopen = false;                    // the page opens again with those
+size_t restore_row = 0;                        // the row to select once the page is built
+bool restore_pending = false;
+uint32_t picker_back_scene = 0;                // a car was chosen: this list goes back next frame
+
 const char* ClassLabel(uint32_t id) {
   for (const auto& c : forza::custom_race::kClasses)
     if (c.id == id) return c.label;
@@ -493,8 +515,8 @@ std::string Help(const Row* row) {
     case kDifficulty: return "Race only. How fast the CPU drivers are. Profile setting keeps your difficulty settings.";
     case kTime: return "Race only. Time of day at the start.";
     case kOpponent: {
-      std::string text = "Race only. Left/Right: this opponent's car. X: new opponents (your choices stay; "
-                         "X twice: all new).";
+      std::string text = "Race only. Left/Right or Y (the car list): this opponent's car. X: new opponents "
+                         "(your choices stay; X twice: all new).";
       const bool mine = row && circuits::InPool(pool_ids, settings.picks[row->index]);
       return text + (mine ? " Your choice." : " The game's choice.");
     }
@@ -744,8 +766,9 @@ void PageFooter(Ui& ui) {
   const uint32_t footer = ui.Call(0x82746638, {page});
   if (!footer) return;
   ui.Call(0x8289A908, {footer});
-  // X (footer slot 2): NEW OPPONENTS
-  for (auto [index, label] : {std::pair{0u, "START"}, std::pair{1u, "BACK"}, std::pair{2u, "NEW OPPONENTS"}}) {
+  // X (footer slot 2): NEW OPPONENTS; Y (slot 3): the car list for an OPPONENT row
+  for (auto [index, label] : {std::pair{0u, "START"}, std::pair{1u, "BACK"}, std::pair{2u, "NEW OPPONENTS"},
+                              std::pair{3u, "CHOOSE CAR"}}) {
     const uint32_t text = ui.Text(label);
     ui.Call(0x8289E2B0, {footer, index, text});
     ui.Release(text);
@@ -922,7 +945,150 @@ void StartRace(Ui& ui) {
   if (!accepted) Disarm(ui, "the game did not start the event");
 }
 
+// ---- The game's car picker (phase 4b) ----------------------------------------------------
+// Scene 0x21 (108_C_BUY_CARSELECT), opened from the title with IUserInterface4::Instance
+// (824A3770) vt 0x4C GoToScene(layer, scene, package 0, back 0xFFFF, 0) (CUserInterface4::
+// GoToScene 82F28DE0) on the title's flow layer (CSplash +0x10C), runs as the dealer's car list:
+// CCarSelect::SetDataSource (82760420) builds its query from CUIStorage's career buy-car makes
+// (ForzaUI::GetUIStorage 826F11D8, CCareerBuyCar at +0x34C, its make vector's begin/end at
+// +0/+4): a make id lists that make (the save's last dealer visit); -0xF2 lists the
+// recommended cars of the buy-car event at +0x368 (BuildRecommendedEventCarsQuery 828EA000:
+// EventRecommendedCars of that event, its restrictions, its TargetClass and below), the way
+// the event's car registration opens the dealer (CRegisterEventCar::OnSpecialItemSelected).
+// So the picker sets the makes to -0xF2 and the event to kPickerEvent with the pool as its
+// recommended cars (circuits::PickerStatements), and puts both back afterwards.
+// B is the list's own CCarSelect::GoToPreviousScene (8274E8B0): from the title no flow event
+// is bound ("done"/"quit" at +0x298/+0x2A0), so it is IUserInterface4::Back to the title.
+constexpr uint32_t kUiStorage = 0x826F11D8, kUiStorageBuyEvent = 0x368, kUiStorageMakes = 0x34C;
+constexpr uint32_t kSetMfrId = 0x8263DDC0;   // CUIStorage::CCareerBuyCar::SetMfrID(this, id)
+constexpr uint32_t kPushInt = 0x826D9C80;    // std::vector<int>::push_back(this, &value)
+constexpr uint32_t kRecommendedCars = uint32_t(-0xF2);
+constexpr uint32_t kUserInterface = 0x824A3770, kBuyCarSelectScene = 0x21;
+std::vector<uint32_t> picker_saved_makes;
+
+void DropPickerShadows(Ui& ui) {
+  for (const auto& sql : circuits::DisarmStatements()) ui.Sql(sql);
+}
+
+std::vector<uint32_t> ReadMakes(uint8_t* base, uint32_t storage) {
+  std::vector<uint32_t> out;
+  const uint32_t first = Read(base, storage + kUiStorageMakes), last = Read(base, storage + kUiStorageMakes + 4);
+  if (Valid(first) && last >= first && last - first <= 4 * 64)
+    for (uint32_t p = first; p < last; p += 4) out.push_back(Read(base, p));
+  return out;
+}
+
+void WriteMakes(Ui& ui, uint32_t storage, const std::vector<uint32_t>& makes) {
+  if (makes.empty()) return;  // (never empty in a save seen so far: SetMfrID keeps one)
+  ui.Call(kSetMfrId, {storage + kUiStorageMakes, makes[0]});
+  for (size_t i = 1; i < makes.size(); ++i) {
+    Write(ui.base(), ui.scratch(), makes[i]);
+    ui.Call(kPushInt, {storage + kUiStorageMakes, ui.scratch()});
+  }
+}
+
+void OpenPicker(Ui& ui) {
+  uint8_t* base = ui.base();
+  const auto field = circuits::Field(Value(kField));
+  const uint32_t list_class = circuits::PickerClass(field, circuits::PoolClass(settings.class_id, player_car.car_class));
+  bool ok = true;
+  for (const auto& sql : circuits::PickerStatements(circuits::kPickerEvent, pool_ids, list_class)) ok = ui.Sql(sql) && ok;
+  int32_t listed_cars = 0;
+  ui.Sql("SELECT COUNT(*) FROM EventRecommendedCars WHERE EventID=" + std::to_string(circuits::kPickerEvent),
+         &listed_cars);
+  const uint32_t storage = ui.Call(kUiStorage);
+  const uint32_t instance = ui.Call(kUserInterface);
+  if (!ok || listed_cars <= 0 || !Valid(storage) || !Valid(instance) || !Valid(title_menu)) {
+    REXLOG_WARN("CIRCUITS: the car list for opponent {} did not open ({} car(s))", picker_opponent + 1, listed_cars);
+    DropPickerShadows(ui);
+    picker = Picker::kIdle;
+    picker_reopen = true;  // the page again
+    Open(ui.context(), base, title_menu);
+    return;
+  }
+  picker_saved_event = int32_t(Read(base, storage + kUiStorageBuyEvent));
+  picker_saved_makes = ReadMakes(base, storage);
+  Write(base, storage + kUiStorageBuyEvent, circuits::kPickerEvent);
+  WriteMakes(ui, storage, {kRecommendedCars});
+  picker_choice = 0;
+  picker_title = 0;
+  picker_back_scene = 0;
+  picker = Picker::kOpen;
+  picker_since = Clock::now();
+  const uint32_t layer = Read(base, title_menu + 0x10C);
+  std::string makes;
+  for (uint32_t m : picker_saved_makes) makes += " " + std::to_string(int32_t(m));
+  REXLOG_INFO("CIRCUITS: the car list for opponent {} ({} car(s), class {}, layer {}; the buy-car event was {}, "
+              "its makes{})", picker_opponent + 1, listed_cars, list_class, layer, picker_saved_event, makes);
+  ui.Virtual(instance, 0x4C, {instance, layer, kBuyCarSelectScene, 0, 0xFFFF, 0});
+}
+
+// Back at the title: the chosen car (if any) becomes the opponent's, and the page opens again.
+void ClosePicker(Ui& ui, uint32_t menu) {
+  uint8_t* base = ui.base();
+  DropPickerShadows(ui);
+  picker_back_scene = 0;
+  if (const uint32_t storage = ui.Call(kUiStorage); Valid(storage)) {
+    Write(base, storage + kUiStorageBuyEvent, uint32_t(picker_saved_event));
+    WriteMakes(ui, storage, picker_saved_makes);
+    if (Trace()) {
+      std::string makes;
+      for (uint32_t m : ReadMakes(base, storage)) makes += " " + std::to_string(int32_t(m));
+      REXLOG_INFO("CIRCUITS: the buy-car event is {} again, its makes{}", int32_t(Read(base, storage + kUiStorageBuyEvent)),
+                  makes);
+    }
+  }
+  picker = Picker::kIdle;
+  if (picker_choice && picker_opponent < circuits::kMaxCars) {
+    settings.picks[picker_opponent] = picker_choice;
+    SaveSettings();
+    REXLOG_INFO("CIRCUITS: opponent {} is your choice: car {} (the car list)", picker_opponent + 1, picker_choice);
+  } else {
+    REXLOG_INFO("CIRCUITS: the car list for opponent {} was left without a car", picker_opponent + 1);
+  }
+  picker_reopen = true;
+  restore_row = picker_row;
+  Open(ui.context(), base, menu);
+}
+
 }  // namespace
+
+bool PickerOpen() { return picker == Picker::kOpen; }
+
+// CCarSelect::OnCarSelected (82755F68; CCareerEventBuyCarSelect's 82672198 ends in it): A on a
+// car. While the list is the CIRCUITS picker, the car (the data item's "ModelId" context,
+// IDataItem vt 0x14 with the key 82031504, as OnCarSelected reads it for its content check)
+// is taken and, once the scene's input is done (CCarSelect::OnInput, 82769FD0, below), the
+// list goes back as B does (the scene's vt 0x110, GoToPreviousScene): no buy flow, no popup,
+// nothing bought. Not from inside OnCarSelected: it runs inside the list's Select
+// (CCarSelect::OnInput -> CAnimatedScrollingListCtrl::HandleInput -> Select ->
+// CallControlCallbacksFor), which still uses the list and the item afterwards; going back after
+// OnInput is where B's own path is. (Not from the frame tick: rig run r4, CForza::Run read guest
+// 4 after it.) The leave itself skips the profile save (PrepareToExit hook, below).
+bool PickerTakesCar(PPCContext& ctx, uint8_t* base) {
+  if (picker != Picker::kOpen) return false;
+  if (picker_back_scene) return true;  // already going back
+  const uint32_t scene = ctx.r3.u32, item = ctx.r4.u32;
+  Ui ui(ctx, base);
+  if (!ui || !Valid(scene) || !Valid(item)) return false;
+  const uint32_t car = ui.Virtual(item, 0x14, {item, 0x82031504});
+  if (car && car < 0x10000 && circuits::InPool(pool_ids, car)) {
+    picker_choice = car;
+    REXLOG_INFO("CIRCUITS: car {} ({}) chosen in the car list (scene vtable {:08X})", car, CarLabel(car),
+                Read(base, scene));
+  } else {
+    REXLOG_WARN("CIRCUITS: the car list gave car {}: not one of the opponents' cars", car);
+  }
+  picker_back_scene = scene;
+  return true;
+}
+
+void PickerInputDone(PPCContext& ctx, uint8_t* base, uint32_t scene) {
+  if (picker != Picker::kOpen || !picker_back_scene || picker_back_scene != scene) return;
+  picker_back_scene = 0;
+  Ui ui(ctx, base);
+  if (ui && Read(base, scene)) ui.Virtual(scene, 0x110, {scene});
+}
 
 bool TitleEntry() { return circuits::Any(); }
 
@@ -944,6 +1110,14 @@ void Open(PPCContext& ctx, uint8_t* base, uint32_t menu) {
   REXLOG_INFO("CIRCUITS: your car {} class {} (read from the {}; garage view '{}', current {})", player_car.model,
               player_car.car_class, player_car.how, player_car.view, player_car.current);
   BuildPool(ui);
+  if (picker_reopen) {
+    // back from the car list: the game's choices the page showed stay
+    picker_reopen = false;
+    drawn = picker_drawn;
+    shown = circuits::FieldCars(pool_ids, settings.picks, drawn);
+  } else {
+    restore_row = 0;
+  }
   OpenPage(ui);
 }
 
@@ -988,6 +1162,7 @@ bool TryBind(PPCContext& ctx, uint8_t* base) {
     if (const uint32_t node = ui.Node(page, path)) ShiftOut(base, node, 10000.0f);
   }
   PageFooter(ui);
+  restore_pending = restore_row > 0 && restore_row < rows.size();
   REXLOG_INFO("CIRCUITS: page built ({} rows, {} opponents' cars)", rows.size(), pool.size());
   return true;
 }
@@ -1008,7 +1183,7 @@ bool TryInput(PPCContext& ctx, uint8_t* base) {
   if (!page || ctx.r3.u32 != page) return false;
   Ui ui(ctx, base);
   if (!ui) return true;
-  const uint32_t event = ui.Event(page, ctx.r4.u32, {kEventAccept, kEventBack, kEventX});
+  const uint32_t event = ui.Event(page, ctx.r4.u32, {kEventAccept, kEventBack, kEventX, kEventY});
   if (event == kEventBack) {
     ui.Call(0x827F20F0, {page});
     return true;
@@ -1017,6 +1192,31 @@ bool TryInput(PPCContext& ctx, uint8_t* base) {
     SyncRows(ui);
     NewOpponents(ui);
     if (!rows.empty()) ui.Binding(page + 0x17C, Help(&rows[selected_row]));
+    return true;
+  }
+  if (event == kEventY) {
+    // the game's car list for this OPPONENT row (a row the race uses), once the page has closed
+    SyncRows(ui);
+    const Row* row = selected_row < rows.size() ? &rows[selected_row] : nullptr;
+    if (!row || row->kind != kOpponent || Value(kMode) != 1 || row->index >= settings.opponents ||
+        pool_ids.empty() || !intro_done || listed.empty() || picker != Picker::kIdle) {
+      return true;
+    }
+    // the page's choices, as START keeps them (the page is built again from them)
+    settings.circuit = listed[CircuitIndex()]->info.key;
+    settings.mode = circuits::Mode::kRace;
+    settings.field = circuits::Field(Value(kField));
+    const auto& layouts = CurrentLayouts();
+    if (Value(kLayout) < layouts.size()) settings.layout = layouts[Value(kLayout)].ribbon;
+    settings = circuits::Sanitize(settings);
+    SaveSettings();
+    picker = Picker::kOpening;
+    picker_opponent = row->index;
+    picker_row = selected_row;
+    picker_drawn = drawn;
+    picker_since = Clock::now();
+    REXLOG_INFO("CIRCUITS: Y on opponent {}: the car list opens", picker_opponent + 1);
+    ui.Call(0x827F20F0, {page});
     return true;
   }
   if (event == kEventAccept) {
@@ -1082,6 +1282,35 @@ void Tick(PPCContext& ctx, uint8_t* base) {
     opening = false;
     REXLOG_WARN("CIRCUITS: the page did not open");
   }
+  // back from the car list: the OPPONENT row it was opened from is selected again
+  // (CAnimatedScrollingListCtrl::SetCurrentSelectionInternal 82865BF8 on the page's list)
+  if (restore_pending && page) {
+    restore_pending = false;
+    const uint32_t component = Read(base, page + 0x16C);
+    Ui ui(ctx, base);
+    if (ui && Valid(component) && restore_row < rows.size()) {
+      ui.Call(0x82865BF8, {component, uint32_t(restore_row), 0});
+      selected_row = restore_row;
+      ui.Binding(page + 0x17C, Help(&rows[selected_row]));
+      if (Trace()) REXLOG_INFO("CIRCUITS: row {} selected again (list says {})", restore_row, Read(base, component + 0x15C));
+    }
+    restore_row = 0;
+  }
+  // Y: the car list, once the page is gone and the title list is idle (12)
+  if (picker == Picker::kOpening && !page && Valid(title_menu)) {
+    if (Read(base, title_menu + 0x260) == 12) {
+      Ui ui(ctx, base);
+      if (ui) OpenPicker(ui);
+    } else if (now - picker_since > std::chrono::seconds(10)) {
+      picker = Picker::kIdle;
+      REXLOG_WARN("CIRCUITS: the title list did not come back: the car list was not opened");
+    }
+  }
+  // the car list went back: the title's list is built again and idle
+  if (picker == Picker::kOpen && picker_title && Read(base, picker_title + 0x260) == 12) {
+    Ui ui(ctx, base);
+    if (ui) ClosePicker(ui, picker_title);
+  }
   // START: the title's own Single Player, once the page is gone and the list is idle (12)
   if (start_pending && !page && now >= start_at && Valid(title_menu)) {
     if (Read(base, title_menu + 0x260) == 12) {
@@ -1120,7 +1349,62 @@ void Tick(PPCContext& ctx, uint8_t* base) {
   }
 }
 
+void TitleBuilt(uint32_t menu) {
+  if (picker != Picker::kOpen) return;
+  picker_title = menu;
+  if (Trace()) REXLOG_INFO("CIRCUITS: the title list is back ({:08X}) after the car list", menu);
+}
+
 }  // namespace forza::circuit_race
+
+// CCarSelect::OnCarSelected: the CIRCUITS car picker takes the car (above).
+extern "C" REX_FUNC(__imp__sub_82755F68);
+extern "C" REX_FUNC(sub_82755F68) {
+  if (forza::circuit_race::PickerTakesCar(ctx, base)) return;
+  __imp__sub_82755F68(ctx, base);
+}
+
+// CCarSelect::OnInput: after A on a car of the CIRCUITS picker, the list goes back.
+extern "C" REX_FUNC(__imp__sub_82769FD0);
+extern "C" REX_FUNC(sub_82769FD0) {
+  const uint32_t scene = ctx.r3.u32;
+  __imp__sub_82769FD0(ctx, base);
+  if (forza::circuit_race::PickerOpen()) forza::circuit_race::PickerInputDone(ctx, base, scene);
+}
+
+// CCarSelect::PrepareToExit (8274EA40): leaving a car list saves the profile when the list
+// changed it (+0x2A6, set by browsing some cars; or +0x270 outside the rally intro). From the
+// title that save crashed in the rig (B or A with the FXX or the F40 Competizione highlighted in
+// the ANY CLASS list: SaveProfileOptionsAndDatabase -> CDrivingStatsComponent::
+// PrepareForDatabaseSave -> CGarage::GetCar -> ReadSpringDamperPhysicsInitRecord read guest 0),
+// and the CIRCUITS car list changes nothing worth saving: its leave skips the save.
+extern "C" REX_FUNC(__imp__sub_8274EA40);
+extern "C" REX_FUNC(sub_8274EA40) {
+  if (forza::circuit_race::PickerOpen()) {
+    forza::GuestPtr(base, ctx.r3.u32 + 0x2A6)[0] = 0;
+    REXLOG_INFO("CIRCUITS: the car list closes without a profile save");
+    return;
+  }
+  __imp__sub_8274EA40(ctx, base);
+}
+
+// CAsyncDBQueryDataSource::ExecutePrivate (828D1020): FORZA_CIRCUITS_TRACE logs the car
+// list's queries while it is the CIRCUITS picker.
+extern "C" REX_FUNC(__imp__sub_828D1020);
+extern "C" REX_FUNC(sub_828D1020) {
+  if (forza::circuit_race::Trace() && forza::circuit_race::PickerOpen()) {
+    const uint32_t str = ctx.r6.u32;
+    const uint32_t text = forza::circuit_race::Read(base, str + 0x14) >= 0x10 ? forza::circuit_race::Read(base, str) : str;
+    std::string q;
+    for (uint32_t i = 0; i < 4000; ++i) {
+      const char c = char(*forza::GuestPtr(base, text + i));
+      if (!c) break;
+      q += c;
+    }
+    REXLOG_INFO("CIRCUITS: car list query: {}", q);
+  }
+  __imp__sub_828D1020(ctx, base);
+}
 
 // ForzaUI::CDynamicTipLoadingScreen::OnInitialize / OnUninitialize (the loading screen with the
 // tips, free roam's and an event's): the race waits until none is up.
@@ -1153,6 +1437,7 @@ bool TryNotify(PPCContext&, uint8_t*) { return false; }
 bool TryDestroy(PPCContext&, uint8_t*) { return false; }
 bool TryInput(PPCContext&, uint8_t*) { return false; }
 void Tick(PPCContext&, uint8_t*) {}
+void TitleBuilt(uint32_t) {}
 }  // namespace forza::circuit_race
 
 #endif

@@ -558,4 +558,47 @@ inline std::string CountSql(uint32_t event) {
 
 inline std::vector<std::string> DisarmStatements() { return forza::custom_race::DisarmStatements(); }
 
+// ---- The game's car picker for one opponent (#1127 phase 4b) ----------------------------
+// The dealer's car list (ForzaUI::CCareerEventBuyCarSelect, scene 0x21) lists a career event's
+// EventRecommendedCars joined to Data_Car, filtered by the event's restrictions and target
+// class (class or below). For the picker it lists event kPickerEvent with the opponents' pool:
+// TEMP shadows (dropped again when the picker closes) give the event no player car, no
+// restrictions but the class, and the pool as its recommended cars.
+inline constexpr uint32_t kPickerEvent = 26;  // FR02: the event CIRCUITS races as
+
+// The class the picker's list is filtered by: the pool's class, or the top class (R1) when
+// the pool has cars of every class (ANY CLASS, YOUR GARAGE's garage cars).
+inline uint32_t PickerClass(Field field, uint32_t pool_class) {
+  if (field != Field::kClass || pool_class < 1 || pool_class > forza::custom_race::kClasses.back().id)
+    return forza::custom_race::kClasses.back().id;
+  return pool_class;
+}
+
+// The picker's shadows: event `event` lists `cars` (Data_Car.Id, the page's pool), installed
+// ones only (the list sorts and filters them itself).
+inline std::vector<std::string> PickerStatements(uint32_t event, const std::vector<uint32_t>& cars,
+                                                 uint32_t list_class) {
+  const std::string e = std::to_string(event);
+  std::vector<std::string> sql = DisarmStatements();
+  sql.push_back("CREATE TEMP TABLE Events AS SELECT * FROM Events");
+  sql.push_back("UPDATE temp.Events SET TargetClass=" + std::to_string(list_class) + ", PlayerCarId=0 WHERE Id=" + e);
+  // no make/year/... restrictions (Custom Race's rule: the row stays, its field mask empty)
+  sql.push_back("CREATE TEMP TABLE EventRestrictions AS SELECT * FROM EventRestrictions");
+  sql.push_back("UPDATE temp.EventRestrictions SET Value='00000000'||substr(Value,9,2) WHERE EventID=" + e);
+  sql.push_back("CREATE TEMP TABLE EventRecommendedCars AS SELECT * FROM EventRecommendedCars WHERE EventID<>" + e);
+  // in chunks: the statement buffer is a few KB, a pool of every class has 200+ cars
+  constexpr size_t kChunk = 150;
+  for (size_t i = 0; i < cars.size(); i += kChunk) {
+    std::string ids;
+    for (size_t j = i; j < cars.size() && j < i + kChunk; ++j) {
+      if (!cars[j] || cars[j] > 0xFFFF) continue;
+      ids += (ids.empty() ? "" : ",") + std::to_string(cars[j]);
+    }
+    if (ids.empty()) continue;
+    sql.push_back("INSERT INTO temp.EventRecommendedCars (EventID,CarID,FirstChoice) SELECT " + e +
+                  ",Id,0 FROM Data_Car WHERE Id IN (" + ids + ") AND IsCarInstalled(Id)");
+  }
+  return sql;
+}
+
 }  // namespace forza::circuits

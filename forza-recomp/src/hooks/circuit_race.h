@@ -24,5 +24,8 @@ bool TryInput(PPCContext& ctx, uint8_t* base);
 // Every main-loop frame (graphics_menu::Tick): Single Player after START, the race's start
 // from the circuit's free drive, and its database shadow dropped after it.
 void Tick(PPCContext& ctx, uint8_t* base);
+// The title's root list `menu` was built again (graphics_menu.cpp's sub_8283CB68 hook): the
+// game's car picker, opened from the CIRCUITS page, has gone back to the title.
+void TitleBuilt(uint32_t menu);
 
 }  // namespace forza::circuit_race
