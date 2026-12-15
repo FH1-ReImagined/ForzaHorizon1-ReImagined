@@ -1416,7 +1416,7 @@ Windows ignores it. forza.exe's own manifest has the same setting (#1044).
 
 First pinned at `35bb8fd`: 1230 on top of the previous pin `5820a16`. It is on ReIGlue main through
 #93's merge commit, and that pin left out the rest of ReIGlue main (1201, the 1210-1220 macOS
-series), which this change was not tested with. The pin is now ReIGlue main (`a3d8a64`, below).
+series), which this change was not tested with. The pin then moved to ReIGlue main (`a3d8a64`, below).
 
 Test (CI, sdk-windows, on the overlay's `rexglue.exe` whether built or cached):
 `tools/tests/utf8-paths/rexglue_codegen.py` checks exactly one RT_MANIFEST with the setting, then
@@ -1463,8 +1463,35 @@ is unchanged, and without the flag nothing changes on either backend (`rex/graph
 `tests/shader_prebuild_test.cpp`, `scripts/tests/test_shader_prebuild_wiring.py`). The launcher
 offers the step only when the GPU plugin holds that refusal line.
 
-Pinned at `a3d8a64`, ReIGlue main at #99's merge commit (it contains #98's merge `3d583c6`). It
-also brings what ReIGlue main gained after the previous pin: 0681, 0690 and 0691 (the native
+First pinned at `a3d8a64`, ReIGlue main at #99's merge commit (it contains #98's merge `3d583c6`). It
+also brought what ReIGlue main gained after the previous pin: 0681, 0690 and 0691 (the native
 renderer's R1 test aids, scene surface and scene marks; nothing changes unless a test environment
 variable asks for them or the game sends the scene marks, which this game does not yet), 1201 (a Debug SDK build fix for the GPU profiler's zone names) and
 1210-1220 (macOS; 1220 keeps them to Apple builds).
+
+## ReIGlue 1240 and 1310: the fast memory lookup in every Linux build (#559)
+
+Refs #559. 1310 ([ReIGlue #102](https://github.com/FH1-ReImagined/ReIGlue/pull/102)), Linux: the
+`PROCMAP_QUERY` lookup of 0028 is now always built. Each time the game writes to memory the GPU has
+already uploaded (a write-watch fault, thousands a second), the runtime looks up that page's
+mapping while holding the global critical region. 0028 does it with one `PROCMAP_QUERY` ioctl
+(Linux 6.11 and newer) instead of reading and parsing all of `/proc/self/maps`, but only inside
+`#ifdef PROCMAP_QUERY`, and kernel headers older than Linux 6.11 do not declare the ioctl. The SDK
+pieces the releases ship are built on Ubuntu 22.04 (Linux 5.15 headers), so they compiled the fast
+lookup out and every player's game read all of `/proc/self/maps` on each fault.
+`src/core/memory_posix.cpp` now declares `struct procmap_query`, its flags and the ioctl number
+itself when the headers lack them (a stable kernel interface). What a player gets: on Linux with
+kernel 6.11 or newer, a write-watch fault no longer reads all of `/proc/self/maps`, so the GPU
+thread waits less for that lock. On an older kernel the ioctl fails with `ENOTTY` and the lookup
+reads `/proc/self/maps` as before. Windows and macOS build nothing new. Measured by a tester on a
+Steam Deck LCD in a town race at the 30 fps cap: 26.5 to 30.0 fps on average, 1% low 8.6 to 23 fps
+([#559](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/559)).
+
+1240 ([ReIGlue #71](https://github.com/FH1-ReImagined/ReIGlue/pull/71)), Vulkan: a default-off
+probe. With `fh1_hud_seed_copy` enabled, the first equal-grid 2560x1440 split HUD seed with
+upscaling off is copied (`vkCmdCopyImage`) instead of blitted, and the log says so; seeds that do
+not qualify, and every later one, use the normal blit. Nothing in the game or the launcher sets
+the switch, so with it off (the default) nothing changes.
+
+Pinned at `c03b1cf`, ReIGlue main at #104's merge commit. Besides 1240 and 1310 it brings two
+commits that change only ReIGlue's `docs/reiglue/commits.md` (the 1310 row and the count line).
