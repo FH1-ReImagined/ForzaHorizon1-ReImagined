@@ -93,6 +93,16 @@ wait for a GPU fence (`src/hooks/gpu_wait.cpp`): the emulated GPU was behind, an
 `GPU slow frames` line of the same seconds says what the command processor did (#167: it waited
 for new pipelines at the frame end, which it counted as idle, "the game").
 
+## Slow controller polls (FORZA_INPUT)
+
+When `XamInputGetState` returns after at least 200 ms, `forza.log` records its elapsed
+time in microseconds, up to 100 lines per run (#187). `SDK` sums the calls to the original
+input function. The four slots are in order from 0 to 3. `direct` is a request forwarded
+unchanged, and `-1` means no call. `host` covers the rest, including wheel handling,
+scripted input and menu hooks. No controller identifiers or button values are recorded.
+Compare these lines with nearby `FORZA_STALL` samples. Wall time includes scheduling
+delays, and a call that never returns cannot emit this line.
+
 ## Slow database queries (FORZA_SQL)
 
 Always on (`src/hooks/database_query.cpp`, #167): the game runs its SQLite queries on the
