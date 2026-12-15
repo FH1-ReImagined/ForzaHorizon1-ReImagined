@@ -229,17 +229,47 @@ class MipLayout(unittest.TestCase):
             colour = (20 * k, 255 - 20 * k, 40 + 10 * k, 255 - 15 * k)
             self.assertTrue(all(near(t, colour) for t in zip(*fc.decode_place(DXT5, out, place))), place)
 
+    def test_small_levels_repeat_their_edge(self):
+        # a level under 4 texels fills its block's other texels by repeating its last column
+        # and row: the block written equals the one encoded from that padded 4 x 4
+        for fmt in (DXT1, DXT5):
+            places, size = fc.mip_layout(fmt, 32, 16, fc._log2(32) + 1)
+            small = [p for p in places if p[0] < 4 or p[1] < 4]
+            self.assertTrue(small)
+            for lw, lh, at, pitch, xb, yb in small:
+                n = lw * lh
+                planes = [bytearray((37 * k + 60 * c + 11) & 0xFF for k in range(n)) for c in range(4)]
+                out = bytearray(size)
+                fc.put_place(fmt, out, (lw, lh, at, pitch, xb, yb), planes)
+                px = []
+                for i in range(16):
+                    k = min(i >> 2, lh - 1) * lw + min(i & 3, lw - 1)
+                    px.append(tuple(p[k] for p in planes))
+                if fmt & 0x3F == fc.DXT1:
+                    blk = fc.encode_colour(px, True)
+                else:
+                    blk = fc.encode_alpha([p[3] for p in px]) + fc.encode_colour(px, False)
+                bpb = fc.BLOCK_BYTES[fmt & 0x3F]
+                o = at + fc.tiled_offset(xb, yb, pitch, bpb)
+                self.assertEqual(bytes(out[o:o + bpb]), bytes(fc._swap16(blk)), (fmt, lw, lh))
+
     def test_halving_a_row(self):
         planes = [bytearray([10, 30, 50, 70]) for _ in range(4)]
         self.assertEqual(fc.halve(planes, 4, 1)[0], bytearray([20, 60]))
         self.assertEqual(fc.halve(planes, 1, 4)[0], bytearray([20, 60]))
+        # odd sums round up, as the 2 x 2 filter does
+        odd = [bytearray([10, 21, 50, 71]) for _ in range(4)]
+        self.assertEqual(fc.halve(odd, 4, 1)[0], bytearray([16, 61]))
+        self.assertEqual(fc.halve(odd, 1, 4)[0], bytearray([16, 61]))
 
 
 def on_disc(root, *names):
-    """A path under root, whatever the case of its folders."""
+    """A path under root, whatever the case of its folders (None when a folder is missing)."""
     for name in names:
+        if not os.path.isdir(root):
+            return None
         root = os.path.join(root, next((n for n in os.listdir(root) if n.lower() == name.lower()), name))
-    return root
+    return root if os.path.exists(root) else None
 
 
 @unittest.skipUnless(os.environ.get("FM4_DISC"), "FM4_DISC (FM4's disc 1 folder) is not set: no real texture is read")
@@ -252,6 +282,8 @@ class RealTails(unittest.TestCase):
     def test_alps_tails(self):
         import fxobj_shaders
         zpath = on_disc(os.environ["FM4_DISC"], "media", "tracks", "alps", "bin.zip")
+        if zpath is None:
+            self.skipTest("FM4_DISC has no media/tracks/alps/bin.zip")
         def mad(a, b):
             return sum(abs(x - y) for pa, pb in zip(a, b) for x, y in zip(pa, pb)) / (4 * len(a[0]))
         shapes, full, model, corner = set(), [], [], []

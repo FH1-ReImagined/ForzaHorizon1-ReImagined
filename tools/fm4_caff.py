@@ -36,8 +36,9 @@ ENDIAN_8IN16 = 1
 # A level this many texels or less on its shorter side, and every level after it, is in the
 # packed tail.
 TAIL_SIDE = 16
-# The shortest side of a texture written as a .bix pair: its mips-only texture (half the size)
-# then starts with a level outside the packed tail. A smaller one is left to the pack's copy.
+# The shortest side of a one-level texture whose mips are made and written as a .bix pair: its
+# mips-only texture (half the size) then starts with a level outside the packed tail. A smaller
+# one is left to the pack's copy. (Textures with mips of their own use MIN_SPLIT_SIDE.)
 MIN_SIDE = 64
 # The shortest side of a texture with mips of its own that is split into a .bix pair, as before
 # the tail was modelled. FM4's 64 x 64 textures with their own mips fit the layout too, but there
