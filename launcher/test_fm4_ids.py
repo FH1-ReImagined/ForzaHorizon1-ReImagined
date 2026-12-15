@@ -420,6 +420,15 @@ class Fm4IdsTests(unittest.TestCase):
             self.assertTrue(fm4_ids.done(self.cfg, self.profile))
             self.assertIsNone(fm4_ids.pending(self.cfg, self.profile))
         self.assertEqual(check.call_count, 1)  # the second start does not decode the garage
+        # the game saves: the garage is looked at again, and the profile keeps one done entry
+        stat = self.path.stat()
+        os.utime(self.path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+        self.assertFalse(fm4_ids.done(self.cfg, self.profile))
+        self.assertIsNone(fm4_ids.pending(self.cfg, self.profile))
+        self.assertTrue(fm4_ids.done(self.cfg, self.profile))
+        entries = [k for k in self.cfg.d['migrated']['fm4_ids_done']
+                   if k.split('|')[0] == self.profile.key]
+        self.assertEqual(entries, [fm4_ids._key(self.cfg, self.profile, True)])
         # a car left aside is not remembered as done
         self.cfg.d['migrated']['fm4_ids_done'] = []
         self.path.write_bytes(self.original)

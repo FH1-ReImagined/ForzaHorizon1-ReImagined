@@ -111,8 +111,9 @@ class Result:
 
     def left_aside(self):
         """Before Play, when nothing would change but cars are left on their old ids (#925 review)."""
-        return ('Your garage has cars of an older Import FM4 cars that were not moved to the ids the '
-                'new import gave them, so they stay on their old ids. Nothing was changed.\n\n'
+        return ('Your garage has cars under ids an older Import FM4 cars used. They may be that '
+                'import\'s cars, but they could not be told apart from other cars, so they were not '
+                'moved and stay on their old ids. Nothing was changed.\n\n'
                 'Left as they are:\n' + '\n'.join(f'• garage car {gid}: {why}' for gid, _, why in self.skipped)
                 + '\n\nSaves > Edit profile > FM4 car ids checks again at any time. This is not shown '
                 'again for this profile until FM4 cars are imported again.')
@@ -362,8 +363,8 @@ def _old_import(row, entry):
     from that car's own engine or drivetrain. A bought car has every stock sub-part of its engine
     and drivetrain, and -1 only for a type with no IsStock row (CCarInGarage::CCarInGarage
     0x825BFE60 -> GetStockInstalledParts 0x82CB36F0 -> GetStockInstalledEnginePart 0x82CB0700:
-    "... WHERE EngineId=n AND IsStock=1", else -1), as garage.add writes them; 23 real saves had
-    no row with all of them -1. A swap of both leaves none (#925 review). FH1 DLC's Shelby GT500
+    "... WHERE EngineId=n AND IsStock=1", else -1), as garage.add writes them; 23 real save copies
+    (3 profiles, about 20 FH1 cars each) had no row with all of them -1. A swap of both leaves none (#925 review). FH1 DLC's Shelby GT500
     (1606, engine 1066, drivetrain 1014) and Escalade (1637, drivetrain 1045) use the same engine
     and drivetrain ids as the old import's Vipers, so their rows pass too; the saved weight tells
     them apart (_by_weight)."""

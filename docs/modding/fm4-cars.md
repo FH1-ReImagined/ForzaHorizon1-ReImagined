@@ -417,7 +417,7 @@ The launcher moves a save's cars of ReImagined's older import (`launcher/forza_l
   every stock part of its engine and drivetrain: the new garage row takes the row `WHERE
   EngineId=n AND IsStock=1` of each type, and -1 only for a type with no stock row (TU4
   `CCarInGarage::CCarInGarage` 0x825BFE60, `GetStockInstalledParts` 0x82CB36F0,
-  `GetStockInstalledEnginePart` 0x82CB0700). In 23 real saves (FH1 cars, no Viper), turbo,
+  `GetStockInstalledEnginePart` 0x82CB0700). In 23 real save copies (backups of 3 profiles, about 20 FH1 cars each, no Viper), turbo,
   supercharger, restrictor and some manifold and intercooler columns were -1, and no row had all
   of its engine or all of its drivetrain parts at -1. A row with none of the Viper's (a swap of
   both, or -1 everywhere) is left silently when its weight is the DLC car's only, and otherwise is
@@ -473,7 +473,8 @@ left aside, Play shows the same "Left as they are" list once per profile and imp
 (a Move whose question listed them counts as shown). When a check finds nothing left to move (and
 any row left aside was shown), that is remembered with the garage file's size and time, so later
 starts do not decode the garage again until it changes: a restored backup, the automatic one or
-the "Before moving" one, is checked again. Saves > Edit profile > FM4 car ids does the same at any
+the "Before moving" one, is checked again. The game rewrites the file whenever it saves, so this
+mostly skips the check only on starts with no game session in between. Saves > Edit profile > FM4 car ids does the same at any
 time. A second run changes nothing. The cars of Forza Imported DLC
 Maker are not moved here.
 
