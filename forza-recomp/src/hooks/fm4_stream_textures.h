@@ -100,6 +100,32 @@ class Arena {
     if (held_ > peak_) peak_ = held_;
     return found_start;
   }
+  // A block cut from a block given back whose reuse delay is not over, or 0: the one given back
+  // first whose place (with the free runs next to it) holds `bytes` at `alignment`. The others
+  // keep waiting. Only for when there is no other room at all (the heap 0x21 overflow at its
+  // cap, src/platform/fixed_gpu_heap.h, #1098): a frame still queued may then read the new data.
+  uint32_t TakeWaiting(uint32_t bytes, uint32_t alignment, uint64_t now_ms) {
+    Settle(now_ms);
+    if (bytes > UINT32_MAX - (kPage - 1)) return 0;
+    if (alignment < kPage) alignment = kPage;
+    if (alignment & (alignment - 1)) return 0;
+    const uint64_t need = Rounded(bytes ? bytes : 1);
+    for (auto it = cooling_.begin(); it != cooling_.end(); ++it) {
+      uint64_t start = it->address, end = start + it->bytes;
+      auto next = free_.lower_bound(it->address);
+      if (next != free_.end() && next->first == end) end += next->second;
+      if (next != free_.begin()) {
+        const auto before = std::prev(next);
+        if (uint64_t(before->first) + before->second == start) start = before->first;
+      }
+      if (((start + alignment - 1) & ~uint64_t(alignment - 1)) + need > end) continue;
+      Free(it->address, it->bytes);
+      cooling_.erase(it);
+      ++early_;
+      return Take(bytes, alignment, now_ms);
+    }
+    return 0;
+  }
   // A block given back; false when the address is not a block of this arena in use.
   bool Give(uint32_t address, uint64_t now_ms) {
     auto it = used_.find(address);
@@ -114,6 +140,7 @@ class Arena {
   uint32_t blocks() const { return uint32_t(used_.size()); }  // in use
   uint64_t held() const { return held_; }                      // bytes in use
   uint64_t peak() const { return peak_; }
+  uint64_t early() const { return early_; }  // blocks TakeWaiting handed out
 
  private:
   struct Cooling {
@@ -147,7 +174,7 @@ class Arena {
   std::map<uint32_t, uint32_t> free_;            // address -> bytes, never touching each other
   std::unordered_map<uint32_t, uint32_t> used_;  // address -> bytes
   std::deque<Cooling> cooling_;                  // given back, in the order they came
-  uint64_t capacity_ = 0, held_ = 0, peak_ = 0;
+  uint64_t capacity_ = 0, held_ = 0, peak_ = 0, early_ = 0;
   uint64_t ask_again_ms_ = 0;  // no chunk request before this
   uint64_t reuse_delay_ms_;
   bool best_fit_;

@@ -220,6 +220,157 @@ static void TestOverflow() {
   }
 }
 
+// The blocks in use, to check that no block handed out overlaps one of them.
+struct Live {
+  std::map<uint32_t, uint32_t> blocks;  // address -> size
+  bool Add(uint32_t address, uint32_t size) {
+    if (!address) return false;
+    const auto after = blocks.lower_bound(address);
+    if (after != blocks.end() && after->first < uint64_t(address) + size) return false;
+    if (after != blocks.begin()) {
+      const auto before = std::prev(after);
+      if (uint64_t(before->first) + before->second > address) return false;
+    }
+    blocks.emplace(address, size);
+    return true;
+  }
+};
+
+// #1098: with the Native pause menu open the resource loader takes 3,768,320-byte blocks
+// (1280x736x4, aligned to a page) five at a time and gives them back within a second, again and
+// again. The small blocks' reuse delay made each burst take new chunks: 40 to 64 MB in 0.8 s
+// with at most 18 MB in use, then "the cap reached" and the game stopped.
+static void TestPauseBursts() {
+  namespace st = forza::fm4_stream_textures;
+  constexpr uint32_t kShot = 3768320;
+  static_assert(f::Span(kShot, f::kPage) <= f::kChunkBytes);
+  f::Overflow o;
+  uint32_t next = 0x40000000;
+  // Earlier in the session: ten at once took five chunks, 40 MB, all given back long ago.
+  uint32_t earlier[10];
+  for (auto& block : earlier) block = Serve(o, kShot, 0, next, f::kPage);
+  for (auto block : earlier) CHECK(block && o.Give(block, 10));
+  CHECK(o.capacity() == 40u << 20 && o.held() == 0);
+  // Five rounds within 0.8 s: five blocks in use at once, then all given back.
+  const uint64_t start = 60000;
+  bool all = true;
+  for (int round = 0; round < 5; ++round) {
+    const uint64_t t = start + round * 200;
+    Live live;
+    uint32_t burst[5];
+    for (int i = 0; i < 5; ++i) {
+      burst[i] = Serve(o, kShot, t + i * 10, next, f::kPage);
+      if (!live.Add(burst[i], kShot)) all = false;
+    }
+    CHECK(o.held() == 5 * uint64_t(st::Rounded(kShot)));
+    for (auto block : burst)
+      if (block) CHECK(o.Give(block, t + 100));
+  }
+  CHECK(all);  // main: the fourth round found the cap
+  CHECK(o.capacity() == f::kMaxBytes && o.held() == 0);
+  // The next pause, ten seconds later: the same rounds are served within the cap.
+  for (int round = 0; round < 5; ++round) {
+    const uint64_t t = start + 10000 + round * 200;
+    uint32_t burst[5];
+    for (auto& block : burst) CHECK((block = Serve(o, kShot, t, next, f::kPage)));
+    for (auto block : burst)
+      if (block) CHECK(o.Give(block, t + 100));
+  }
+  CHECK(o.capacity() == f::kMaxBytes);
+}
+
+// The edges of handing out a block still waiting (#1098).
+static void TestWaitingBlocks() {
+  namespace st = forza::fm4_stream_textures;
+  constexpr uint32_t k1 = 1u << 20, kShot = 3768320;
+  {
+    // While a chunk can still be added, a block given back is not handed out before its delay:
+    // a second block goes next to it, a third asks for a chunk.
+    f::Overflow o;
+    uint32_t next = 0x40000000;
+    const uint32_t a = Serve(o, kShot, 0, next);
+    CHECK(a && o.Give(a, 0));
+    const uint32_t b = Serve(o, kShot, 10, next);
+    CHECK(b && (b >= a + kShot || b + kShot <= a));
+    CHECK(o.Take(kShot, f::kPage, 20) == 0);
+    CHECK(o.Grow(kShot, f::kPage, 20) == f::kChunkBytes);
+    const uint32_t c = Serve(o, kShot, 20, next);
+    CHECK(c && c >= 0x40000000 + f::kChunkBytes);
+    CHECK(o.capacity() == 2 * uint64_t(f::kChunkBytes));
+    // After the delay, it is free as before.
+    CHECK(o.Take(kShot, f::kPage, st::kReuseDelayMs) == a);
+  }
+  {
+    // At the cap (a 56 MB large chunk and one small chunk), the waiting block given back first
+    // that holds the request; the others keep waiting.
+    f::Overflow o;
+    o.AddChunk(0x50000000, 56u << 20);
+    o.AddChunk(0x40000000, f::kChunkBytes);
+    CHECK(o.capacity() == f::kMaxBytes && o.Grow(4096, f::kPage, 0) == 0);
+    uint32_t parts[8];
+    for (auto& part : parts) part = o.Take(k1, f::kPage, 0);
+    CHECK(parts[7] == 0x40000000 + 7 * k1);
+    CHECK(o.Take(4096, f::kPage, 0) == 0);  // nothing free, nothing waiting
+    CHECK(o.Give(parts[5], 10) && o.Give(parts[2], 20));
+    CHECK(o.Take(k1, f::kPage, 30) == parts[5]);
+    CHECK(o.Take(k1, f::kPage, 40) == parts[2]);
+    CHECK(o.Take(k1, f::kPage, 50) == 0);
+    CHECK(o.held() == f::kChunkBytes && o.blocks() == 8);
+    // A smaller block takes the start of a waiting one; the rest of it is free at once.
+    CHECK(o.Give(parts[0], 60));
+    CHECK(o.Take(4096, f::kPage, 70) == parts[0]);
+    CHECK(o.Take(4096, f::kPage, 70) == parts[0] + 4096);
+    // The cap still stops a real exhaustion: no waiting block holds 2 MB (two waiting 1 MB
+    // blocks side by side are not joined); then nothing is waiting and the free run left of
+    // parts[0] (1 MB less two pages) is too short for 1 MB.
+    CHECK(o.Give(parts[3], 80) && o.Give(parts[4], 80));
+    CHECK(o.Take(2 * k1, f::kPage, 90) == 0);
+    CHECK(o.Take(k1, f::kPage, 90) == parts[3] && o.Take(k1, f::kPage, 90) == parts[4]);
+    CHECK(o.Take(k1, f::kPage, 90) == 0);
+    // The large pool is untouched by any of this.
+    CHECK(o.Take(56u << 20, f::kPage, 90) == 0x50000000);
+  }
+  {
+    // A waiting block with free pages next to it holds a request a little larger than itself.
+    f::Overflow o;
+    o.AddChunk(0x50000000, 56u << 20);
+    o.AddChunk(0x40000000, f::kChunkBytes);
+    const uint32_t a = o.Take(k1, f::kPage, 0), b = o.Take(k1, f::kPage, 0);
+    const uint32_t c = o.Take(f::kChunkBytes - 2 * k1 - 8192, f::kPage, 0);
+    CHECK(a && b && c);  // 8 KB left free at the end of the chunk
+    CHECK(o.Give(c, 10));
+    CHECK(o.Take(f::kChunkBytes - 2 * k1, f::kPage, 20) == c);
+    CHECK(o.Take(4096, f::kPage, 20) == 0);
+  }
+  {
+    // Alignment: a chunk one page before a multiple of 64 KB, as the guest gives them. A waiting
+    // 1 MB block at its start holds a 64 KB-aligned block of up to 1 MB less a page, never 1 MB.
+    f::Overflow o;
+    o.AddChunk(0x50000000, 56u << 20);
+    o.AddChunk(0xE7F2F000, f::kChunkBytes);
+    const uint32_t a = o.Take(k1, f::kPage, 0);
+    CHECK(a == 0xE7F2F000 && o.Take(f::kChunkBytes - k1, f::kPage, 0));
+    CHECK(o.Give(a, 10));
+    CHECK(o.Take(k1, 0x10000, 20) == 0);
+    CHECK(o.Take(4096, 0x3000, 20) == 0);  // not a power of two
+    const uint32_t aligned = o.Take(k1 - 4096, 0x10000, 20);
+    CHECK(aligned == 0xE7F30000);
+    CHECK(o.Take(4096, f::kPage, 20) == 0xE7F2F000);  // the page skipped is free
+  }
+  {
+    // A chunk the guest refused: for kChunkRetryMs no chunk is asked for, so a waiting block is
+    // handed out instead of failing.
+    f::Overflow o;
+    uint32_t next = 0x40000000;
+    const uint32_t a = Serve(o, kShot, 0, next), b = Serve(o, kShot, 0, next);
+    CHECK(a && b && o.capacity() == f::kChunkBytes);
+    CHECK(o.Give(a, 0));
+    CHECK(o.Take(kShot, f::kPage, 10) == 0 && o.Grow(kShot, f::kPage, 10) == f::kChunkBytes);
+    CHECK(o.Refused(kShot, f::kPage, 10));
+    CHECK(o.Take(kShot, f::kPage, 10) == a);
+  }
+}
+
 int main() {
   const uint32_t fixed = Guest::Heap(0x21);
   static_assert(f::kArenas + 1 * f::kArenaSize + f::kHighHeap == 0x83396AF0);
@@ -281,6 +432,8 @@ int main() {
   static_assert(f::ChunkFor(f::kChunkBytes + 1) == 16u << 20 && f::ChunkFor(16u << 20) == 16u << 20);
   static_assert(f::ChunkFor(f::kMaxBytes) == f::kMaxBytes);
   TestOverflow();
+  TestPauseBursts();
+  TestWaitingBlocks();
   // A loop of links ends.
   {
     Guest g;
