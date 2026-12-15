@@ -1076,7 +1076,11 @@ class MainWindow(QMainWindow):
         self.play.set_shader_warmup(None)
         plan = self.session_plan
         self.play.clear_message()
-        _, import_error = self._import_ingame_graphics()
+        import_error = ""
+        try:
+            _, import_error = self._import_ingame_graphics()
+        except Exception as e:
+            paths.log_error("import in-game graphics settings", e)
         if not game.exit_is_crash(plan, code, stopped):
             if import_error:
                 self.play.show_message(import_error, True, keep=True)

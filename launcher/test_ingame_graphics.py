@@ -164,10 +164,18 @@ class InGameGraphicsTests(unittest.TestCase):
             self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
             self.assertEqual(self.cfg.settings, previous)
             self.assertTrue(errors)
-        # An invalid AA value paired with a valid upscaler still applies the valid upscaler and reports AA.
+        # An invalid AA value paired with upscaler=off applies upscaler and preserves the existing AA.
+        self.cfg.settings["forza_antialiasing"] = "smaa"
         errors = []
         self.request(upscaler="off", anti_aliasing="msaa8x")
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "smaa")
+        self.assertTrue(any("anti_aliasing" in e for e in errors))
+        # When AA is rejected alongside an active upscaler, AA is forced to "game" so they stay exclusive.
+        errors = []
+        self.request(upscaler="fsr3_quality", anti_aliasing="msaa8x")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
         self.assertTrue(any("anti_aliasing" in e for e in errors))
         self.cfg.settings.update(present_effect="fsr3", fsr3_mode="quality", fh1_upscaler="off")
         self.request(anti_aliasing="smaa")
@@ -247,6 +255,7 @@ class InGameGraphicsTests(unittest.TestCase):
     def test_regpu_unsupported_upscaler_still_imports_valid_settings(self):
         # #1092: an unsupported upscaler (e.g. ReGPU's FSR 1) must not block the rest of the saved file,
         # and the skipped keys stay in graphics-settings.json so ReGPU still reads FSR 1 on the next start.
+        # ReGPU FSR 1 rows are recognised and kept quietly on the first import too (#1092).
         errors = []
         self.request(output="1440p", upscaler="fsr1_quality", anti_aliasing="integrated",
                      frame_rate="120", motion_blur="false")
@@ -258,7 +267,25 @@ class InGameGraphicsTests(unittest.TestCase):
         self.assertEqual(saved.settings["resolution"], "1440p")
         self.assertEqual(saved.settings["frame_rate"], 120)
         self.assertFalse(saved.settings["motion_blur"])
-        self.assertTrue(any("upscaler" in e for e in errors))
+        self.assertEqual(errors, [])
+        self.assertFalse(ingame.import_pending(saved, lambda _: None, on_error=errors.append))
+        self.assertEqual(errors, [])
+
+    def test_kept_rejected_rows_report_once_and_never_reapply(self):
+        self.cfg.settings.update(fh1_upscaler="quality", forza_antialiasing="game", frame_rate=60)
+        errors = []
+        self.request(upscaler="bogus_upscaler", anti_aliasing="smaa", frame_rate="90")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(self.cfg.settings["frame_rate"], 90)
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
+        self.assertTrue(errors)
+        # Even after the launcher upscaler changes so the kept AA row would now be valid,
+        # the rewritten file's stamp prevents re-applying old kept rows or repeating the error.
+        errors.clear()
+        self.cfg.settings["fh1_upscaler"] = "off"
+        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
+        self.assertEqual(errors, [])
 
     def test_rejected_upscaler_checks_aa_against_current_upscaler(self):
         # When the in-game upscaler is rejected, anti_aliasing must still be validated against the
@@ -329,12 +356,19 @@ class InGameGraphicsTests(unittest.TestCase):
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
         self.assertEqual(self.cfg.settings["frame_rate"], 90)
 
-    def test_play_can_skip_second_import_but_prebuild_still_imports(self):
+    def test_build_plan_import_graphics_flag_and_prebuild_skips_worker_import(self):
+        from forza_launcher import shader_prebuild
         with patch.object(ingame, "import_pending") as read, patch.object(game, "_build_plan"):
             game.build_plan(self.cfg, None, write=True, battery_saver=False, import_graphics=False)
             read.assert_not_called()
             game.build_plan(self.cfg, None, write=True, battery_saver=False)
             read.assert_called_once_with(self.cfg, print)
+        with patch.object(shader_prebuild, "build_problem", return_value=""), \
+                patch("forza_launcher.datafolder.play_blocker", return_value=""), \
+                patch.object(game, "build_plan", side_effect=shader_prebuild.PrebuildError("stop")) as bp:
+            with self.assertRaises(shader_prebuild.PrebuildError):
+                shader_prebuild.prebuild(self.cfg, None, log=lambda _: None)
+            self.assertIs(bp.call_args.kwargs.get("import_graphics"), False)
 
     def test_failed_config_save_keeps_the_request_for_retry(self):
         previous = dict(self.cfg.settings)
@@ -393,6 +427,8 @@ class InGameWindowSyncTests(unittest.TestCase):
         self.cfg = Config(self.root / "launcher.json")
         self.cfg.advanced["data_root"] = str(self.root)
         self.cfg.gpu.update(checked=True, vendor="amd")
+        self.cfg.d["check_updates"] = False
+        self.cfg.settings["share_shader_list"] = False
         self.cfg.d["online_features"]["ask"] = False
         self.cfg.save()
         self.cfg = Config(self.cfg.path)
@@ -400,7 +436,8 @@ class InGameWindowSyncTests(unittest.TestCase):
                            ("forza_launcher.game.find_game", {"return_value": (None, [])}),
                            ("forza_launcher.gpu.vulkan_devices", {"return_value": []}),
                            ("forza_launcher.build_env._detect_tools", {"return_value": build_env.Tools()}),
-                           ("forza_launcher.paths.in_checkout", {"return_value": False})):
+                           ("forza_launcher.paths.in_checkout", {"return_value": False}),
+                           ("forza_launcher.shader_share.share_in_background", {"return_value": None})):
             p = patch(target, **kw)
             p.start()
             self.addCleanup(p.stop)
@@ -435,12 +472,35 @@ class InGameWindowSyncTests(unittest.TestCase):
         win = self.window()
         (self.root / ingame.FILENAME).write_text(json.dumps({
             "version": 1,
-            "settings": {"frame_rate": "120", "upscaler": "fsr1_quality"},
+            "settings": {"frame_rate": "120", "upscaler": "bogus_upscaler"},
         }))
         self._finish_game(win)
         self.assertEqual(self.cfg.settings["frame_rate"], 120)
         self.assertIn("upscaler", win.footer.text())
         self.assertIn("upscaler", win.play.warn.text())
+        # A later game exit with the same kept file stays quiet and shows "The game closed."
+        self._finish_game(win)
+        self.assertEqual(win.play.msg.text(), "The game closed.")
+        self.assertTrue(win.play.warn.isHidden())
+
+    def test_game_exit_import_exception_does_not_skip_crash_or_close(self):
+        win = self.window()
+        win._close_after_game = True
+        with patch.object(win, "_import_ingame_graphics", side_effect=RuntimeError("boom")), \
+                patch("forza_launcher.paths.log_error") as log_err, \
+                patch.object(win, "close") as close_win:
+            self._finish_game(win)
+        log_err.assert_called_once()
+        close_win.assert_called_once()
+
+    def test_prebuild_imports_ingame_graphics_before_starting_task(self):
+        win = self.window()
+        (self.root / ingame.FILENAME).write_text(json.dumps({"version": 1, "settings": {"frame_rate": "120"}}))
+        with patch.object(win.setup, "_start") as start_task:
+            win.setup._prebuild()
+        self.assertEqual(self.cfg.settings["frame_rate"], 120)
+        self.assertEqual(win.settings.rows["frame_rate"].control.currentText(), "120 fps")
+        start_task.assert_called_once()
 
     def test_startup_import_error_shows_in_window(self):
         (self.root / ingame.FILENAME).write_text("{not json")

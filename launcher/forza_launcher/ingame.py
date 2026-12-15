@@ -10,6 +10,7 @@ KEYS = {"output", "upscaler", "resolution_scale", "frame_rate", "vsync",
         "world_shadow_filter", "world_ambient_occlusion", "world_car_detail", "motion_blur", "forza_minimap_camera", *schema.CAMERA_FOV_KEYS}
 NVIDIA = {"quality", "balanced", "dlss", "dlaa"}
 FSR3 = {"fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_native"}
+FSR1 = {"fsr1_quality", "fsr1_balanced", "fsr1_performance"}
 
 
 from .antialiasing import configure_runtime
@@ -122,12 +123,15 @@ def translate_partial(document, current, pc=None):
                 rejected.append(("upscaler", "incompatible upscaling and anti-aliasing"))
             rejected.append(("anti_aliasing", "incompatible upscaling and anti-aliasing"))
     elif upscaler_ok:
-        changes["forza_antialiasing"] = "game"
-        # Accept old version-1 requests from builds with the combined selector.
-        if values.get("upscaler") == "dlaa":
-            changes.update(fh1_upscaler="off", forza_antialiasing="dlaa")
-        elif values.get("upscaler") == "fsr3_native":
-            changes.update(present_effect="bilinear", forza_antialiasing="fsr3_native")
+        if "anti_aliasing" not in values:
+            changes["forza_antialiasing"] = "game"
+            # Accept old version-1 requests from builds with the combined selector.
+            if values.get("upscaler") == "dlaa":
+                changes.update(fh1_upscaler="off", forza_antialiasing="dlaa")
+            elif values.get("upscaler") == "fsr3_native":
+                changes.update(present_effect="bilinear", forza_antialiasing="fsr3_native")
+        elif values.get("upscaler") != "off":
+            changes["forza_antialiasing"] = "game"
     return changes, rejected
 
 
@@ -153,6 +157,20 @@ def _read_pending(path):
     return raw, f"{stamp}:{hashlib.sha256(raw).hexdigest()}"
 
 
+def _is_regpu_fsr1(values):
+    return (isinstance(values, dict) and
+            values.get("upscaler") in FSR1 and
+            values.get("anti_aliasing", "integrated") == "integrated")
+
+
+def _save_stamp(cfg, value):
+    cfg.d["last_graphics_import"] = value
+    try:
+        cfg.save()
+    except OSError:
+        pass
+
+
 def import_pending(cfg, log=print, on_error=None):
     from .config import _atomic_write
 
@@ -164,33 +182,47 @@ def import_pending(cfg, log=print, on_error=None):
     pending = cfg.data_home() / FILENAME
     try:
         raw, stamp = _read_pending(pending)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError) as error:
+        warn(f"Could not load in-game graphics settings: {error}")
+        return False
+
+    previous_stamp = cfg.d.get("last_graphics_import", "")
+    if stamp == previous_stamp:
+        return False
+    retry_cleanup = previous_stamp == f"cleanup:{stamp}"
+
+    try:
         document = json.loads(raw.decode("utf-8"))
         changes, rejected = translate_partial(
             document, cfg.settings,
             cfg.pc_specs() if cfg.d["specs"].get("values") else None)
-    except FileNotFoundError:
-        return False
     except (OSError, ValueError, TypeError) as error:
         warn(f"Could not load in-game graphics settings: {error}")
+        _save_stamp(cfg, stamp)
         return False
 
     values = document["settings"]
-    if (values.keys() <= {"upscaler", "anti_aliasing"} and
-            values.get("upscaler") in ("fsr1_quality", "fsr1_balanced", "fsr1_performance") and
-            values.get("anti_aliasing", "integrated") == "integrated"):
-        # ReGPU reads these itself. Do not report the same skipped rows on every Play.
-        log("FSR 1 settings kept for ReGPU.")
-        return False
-    if not changes and rejected:
-        warn(f"Could not load in-game graphics settings: {_format_rejected(rejected)}")
+    fsr1_kept = {}
+    if _is_regpu_fsr1(values):
+        fsr1_kept = {k: values[k] for k in ("upscaler", "anti_aliasing") if k in values}
+        rejected = [(k, reason) for k, reason in rejected if k not in fsr1_kept]
+
+    kept = {**fsr1_kept, **{key: values[key] for key, _ in rejected}}
+    if not changes and not retry_cleanup and len(kept) == len(values):
+        if rejected:
+            warn(f"Could not load in-game graphics settings: {_format_rejected(rejected)}")
+        elif fsr1_kept:
+            log("FSR 1 settings kept for ReGPU.")
+        _save_stamp(cfg, stamp)
         return False
 
-    previous_stamp = cfg.d["last_graphics_import"]
-    applied = bool(changes) and stamp != previous_stamp
+    applied = bool(changes) and not retry_cleanup
     if applied:
         previous = dict(cfg.settings)
         cfg.settings.update(power.without_forced(changes, cfg.d["power"].get("applied") or {}))
-        cfg.d["last_graphics_import"] = stamp
+        cfg.d["last_graphics_import"] = f"cleanup:{stamp}"
         try:
             cfg.save()
         except OSError as error:
@@ -201,12 +233,13 @@ def import_pending(cfg, log=print, on_error=None):
             return False
 
     # Retry only the cleanup for an already imported save. Never truncate the game file.
-    kept = {key: values[key] for key, _ in rejected}
     try:
         if _read_pending(pending)[1] != stamp:
             return applied  # another Save arrived during the import
         if kept:
             _atomic_write(pending, json.dumps({"version": 1, "settings": kept}))
+            _, new_stamp = _read_pending(pending)
+            _save_stamp(cfg, new_stamp)
         else:
             pending.unlink()
     except FileNotFoundError:
@@ -214,8 +247,12 @@ def import_pending(cfg, log=print, on_error=None):
     except (OSError, ValueError) as error:
         warn(f"Could not update the pending in-game graphics settings: {error}")
         return applied
-    if rejected:
-        warn(f"Applied in-game graphics settings, but skipped: {_format_rejected(rejected)}")
-    elif applied:
-        log("Applied the graphics settings saved in the game's pause menu.")
+    if not retry_cleanup:
+        if rejected:
+            warn(f"Applied in-game graphics settings, but skipped: {_format_rejected(rejected)}")
+        else:
+            if fsr1_kept:
+                log("FSR 1 settings kept for ReGPU.")
+            if applied:
+                log("Applied the graphics settings saved in the game's pause menu.")
     return applied
