@@ -152,7 +152,9 @@ class BixOfCaff(unittest.TestCase):
         self.assertEqual(bix[28:], b"\2" * 28672)
         self.assertEqual(base, b"\1" * 32768)
         small = fc.caff_texture(caff(w=64, h=64, levels=7, gpu=b"\0" * 36864))   # FM4's 64 x 64 DXT5
-        self.assertEqual(struct.unpack_from(">6I", fc.bix_of_caff(small)[0], 4), (64, 64, 7, DXT5, 36864, 16384))
+        self.assertIsNone(fc.bix_of_caff(small))                     # under MIN_SPLIT_SIDE
+        with mock.patch.object(fc, "MIN_SPLIT_SIDE", 64):
+            self.assertEqual(struct.unpack_from(">6I", fc.bix_of_caff(small)[0], 4), (64, 64, 7, DXT5, 36864, 16384))
 
     def test_left_alone(self):
         gpu = b"\0" * 65536
@@ -173,8 +175,8 @@ class BixOfCaff(unittest.TestCase):
         self.assertIsNone(fc.bix_of_caff(dxn))            # one level, not DXT1/DXT5: no mips made
 
 
-# The mip bytes of FM4's own textures, by (width, height, levels, format): every shape of the
-# Alps' .bix files and CAFF textures with their own mips (read from FM4's disc: sizes only).
+# The mip bytes of FM4's own textures, by (width, height, levels, format): shapes of the circuits'
+# .bix files and CAFF textures with their own mips (read from FM4's disc: sizes only).
 FM4_CHAINS = {
     (64, 128, 8, 0x12): 12288, (64, 128, 8, 0x14): 24576, (128, 64, 8, 0x3B): 12288,
     (128, 128, 8, 0x12): 20480, (128, 128, 8, 0x31): 36864, (256, 32, 9, 0x14): 8192,
@@ -182,6 +184,8 @@ FM4_CHAINS = {
     (512, 512, 10, 0x14): 118784, (512, 1024, 11, 0x12): 102400, (1024, 128, 11, 0x14): 106496,
     (1024, 1024, 11, 0x14): 380928, (2048, 128, 12, 0x12): 110592, (2048, 2048, 12, 0x12): 716800,
     (32, 64, 7, 0x12): 4096, (32, 64, 7, 0x14): 8192, (64, 64, 7, 0x12): 12288, (64, 64, 7, 0x14): 20480,
+    # chains cut short: their last level ends at the 4 KB boundary after its last block
+    (512, 512, 5, 0x14): 106496, (512, 256, 4, 0x14): 57344, (1024, 512, 5, 0x14): 188416,
 }
 
 

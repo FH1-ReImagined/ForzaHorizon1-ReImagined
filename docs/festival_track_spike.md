@@ -1751,14 +1751,19 @@ encoded again (endpoints along the colours' widest range; DXT1 keeps its cut-out
 tiled. Each level is stored at its power-of-two size, pitch and height rounded up to 32 blocks,
 on a 4 KB boundary, one after another; from the first level 16 texels or less on its shorter
 side the rest share one packed tail, each level at its own place in it (`mip_layout`,
-`tail_place`). Checked against FM4's files (#648): the mip bytes of all 70 texture shapes of the
-Alps' `.bix` files and CAFF textures are the size this gives, and the packed levels read at
-those places are the halved level above (mean difference 6 of 255, the full-tile levels 5; read
-at the tail's corner instead, 98). Until then the chain stopped at 128 texels, so a surface far
-away drew from a level too detailed for it. Textures with mips of their own are split as they
-are when their data is that layout's size. Cube maps, other formats and textures under 64
-texels on a side keep the pack's copy (a smaller one's mips-only half would start inside the
-packed tail, a case not tried in game). A power-of-two texture keeps its base as it is and is decoded straight to its first mip.
+`tail_place`); the last storage (the tail, or the last level of a chain cut short) ends at the
+4 KB boundary after its last block. Checked against FM4's files (#648): the mip bytes of the
+`.bix` files and CAFF textures with their own mips of every disc 1 circuit (42,475 textures,
+159 shapes) are the size this gives but for one 32 x 32 texture, and the packed levels read at
+those places are the halved level above (Alps, 60 textures: mean difference 6 of 255, the
+full-tile levels 5; read at the tail's corner instead, 98; Le Mans, Hockenheim and Motegi the
+same). Until then the chain stopped at 128 texels, so a surface far away drew from a level too
+detailed for it. Textures with mips of their own are split as they are, 128 texels or more each
+way and when their data is that layout's size (FM4's 64 x 64 ones fit it too, but there are
+hundreds per circuit, 669 on Suzuka: left to the pack's copy until their streaming cost is
+seen in game). Cube maps, other formats and one-level textures under 64 texels on a side keep
+the pack's copy (a smaller one's mips-only half would start inside the packed tail, a case not
+tried in game). A power-of-two texture keeps its base as it is and is decoded straight to its first mip.
 A base over 4 MB is halved first (`MAX_BASE_BYTES`): the streamed texture data on a converted
 track comes from 8 MB chunks, 64 MB in all (`fm4_stream_textures.h`), and a DXT5 sky dome of
 8192 x 2048 is 16 MB; skies come out at 4096 x 1024. Time, plain Python: about 7 s for a

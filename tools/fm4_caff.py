@@ -18,10 +18,12 @@ The chain's layout (mip_layout), as FM4's own textures hold it: each level is st
 power-of-two size, its pitch and height rounded up to 32 blocks, on a 4 KB boundary, one after
 another. From the first level 16 texels or less on its shorter side, the remaining levels
 share one packed tail: all in the storage of that first one, each at its own place
-(tail_place). The tail's storage ends at the 4 KB boundary after the last block used. Checked
-against FM4's files: the mip bytes of every .bix and every CAFF texture with its own mips on
-the Alps (70 shapes) are the size this gives, and the packed levels read at those places are
-the halved level above (tools/test_fm4_caff.py, RealTails, with FM4_DISC set).
+(tail_place). The last storage (the tail, or the last level of a chain cut short) ends at the
+4 KB boundary after the last block used. Checked
+against FM4's files: the mip bytes of the .bix files and CAFF textures with their own mips
+of all of disc 1's circuits (42,475 textures, 159 shapes) are the size this gives but for one
+32 x 32 texture, and the packed levels read at those places are the halved level above
+(tools/test_fm4_caff.py, RealTails, with FM4_DISC set).
 
 Plain Python: an import makes a few of these per circuit (the Alps: about 8 s for a
 2048 x 1024 texture)."""
@@ -37,6 +39,11 @@ TAIL_SIDE = 16
 # The shortest side of a texture written as a .bix pair: its mips-only texture (half the size)
 # then starts with a level outside the packed tail. A smaller one is left to the pack's copy.
 MIN_SIDE = 64
+# The shortest side of a texture with mips of its own that is split into a .bix pair, as before
+# the tail was modelled. FM4's 64 x 64 textures with their own mips fit the layout too, but there
+# are hundreds per circuit (669 on Suzuka): they stay with the pack's copy until their cost in
+# the streamed texture memory has been looked at in game.
+MIN_SPLIT_SIDE = 128
 # The largest base level written: a texture over it is halved first (an 8192 x 2048 sky dome:
 # 8 MB as DXT1, 16 MB as DXT5, to 4096 x 1024). The game's streamed texture data on a converted
 # track comes from 8 MB chunks, 64 MB in all (forza-recomp/src/hooks/fm4_stream_textures.h): a
@@ -132,11 +139,14 @@ def mip_layout(fmt, w, h, levels):
         else:
             x, y = tail_place(w, h, tail[0], level)
             places.append((lw, lh, tail[1], tail[2], x // 4, y // 4))
-    if tail is not None:
+    # the last storage (the tail, or the last level of a chain cut short) ends at the 4 KB
+    # boundary after its last block
+    last = places[tail[3]:] if tail is not None else places[-1:]
+    if last:
         end = max(tiled_offset(x + xb, y + yb, pitch, bpb)
-                  for lw, lh, _, pitch, xb, yb in places[tail[3]:]
+                  for lw, lh, _, pitch, xb, yb in last
                   for y in range((lh + 3) // 4) for x in range((lw + 3) // 4)) + bpb
-        at = tail[1] + _al(end, 4096)
+        at = last[0][2] + _al(end, 4096)
     return places, at
 
 
@@ -494,15 +504,15 @@ def bix_of_caff(tex):
     """The (.bix, _B.bix) contents for caff_texture's result, or None.
 
     A texture with its own mips (contiguous after the base) is split as it is, when its sizes
-    are powers of two, MIN_SIDE texels or more each way, and its .gpu data is the size of the
-    base and the chain mip_layout gives. A one-level DXT1 or DXT5 texture gets mips made down
+    are powers of two, MIN_SPLIT_SIDE texels or more each way, and its .gpu data is the size of
+    the base and the chain mip_layout gives. A one-level DXT1 or DXT5 texture gets mips made down
     to 1 x 1 (see the module's notes), sized to powers of two first and halved while its base
     is over MAX_BASE_BYTES; the base must stay MIN_SIDE texels or more each way. Anything
     else: None (left to the pack's copy)."""
     fmt, w, h, levels, gpu = tex
     pow2 = not (w & (w - 1)) and not (h & (h - 1))
     if levels > 1:
-        if not pow2 or min(w, h) < MIN_SIDE or levels > _log2(max(w, h)) + 1:
+        if not pow2 or min(w, h) < MIN_SPLIT_SIDE or levels > _log2(max(w, h)) + 1:
             return None
         base = base_size(fmt, w, h)
         if base + mip_layout(fmt, w, h, levels)[1] != len(gpu):
