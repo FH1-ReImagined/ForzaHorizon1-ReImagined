@@ -161,9 +161,10 @@ def add_environment(db, track, fm4_db):
     return env["Id"]
 
 
-def race_dev_name(key, source="FM4", layout=0):
-    """The race row's DevName; the game reads its countdown from cutscenes_<DevName>.xml."""
-    return f"{source}_{key.upper()}_{'FULL' if layout == 0 else f'LAYOUT{layout}'}"
+def race_dev_name(key, source="FM4", ribbon=0):
+    """The race row's DevName (by FM4's ribbon number); the game reads its countdown from
+    cutscenes_<DevName>.xml."""
+    return f"{source}_{key.upper()}_{'FULL' if ribbon == 0 else f'LAYOUT{ribbon}'}"
 
 
 def _copy_row(db, template, changes):
@@ -178,15 +179,24 @@ def _copy_row(db, template, changes):
                f"({','.join('?' * len(cols))})", [values[c] for c in cols])
 
 
-def add_circuit_rows(db, key, track, env_id, layout=0, race_length=None, source="FM4", ids=None):
+def add_circuit_rows(db, key, track, env_id, layout=0, race_length=None, source="FM4", ids=None,
+                     ribbon=None):
     """The circuit's own Tracks rows (#1127), never a change of FH1's: a free-drive row (row
     317's columns on the circuit's world, as the #1127 spike loaded it) and, when the circuit
     has a race route (race_length), a race row (FR02's Colorado race row 96 with the circuit's
     world, route 101 and the lap's start and finish: the spike's proven race row; VisibleInMP 0,
-    so it never shows in the multiplayer lists). Returns {free_row, race_row, race_dev}."""
+    so it never shows in the multiplayer lists). `layout` is the FH1 ribbon the world loads,
+    `ribbon` FM4's own ribbon number of that layout (default `layout`): the race row's id is
+    the circuit's base + 1 + ribbon (tools/circuit_ids.py race_row), so it never moves when
+    more layouts are imported. Returns {free_row, race_row, race_dev}."""
+    if ribbon is None:
+        ribbon = layout
+    import circuit_ids
     if ids is None:
-        import circuit_ids
         ids = circuit_ids.block_of(key)
+        race_id = circuit_ids.race_row(key, ribbon) if race_length else 0
+    else:
+        race_id = ids[1][ribbon] if race_length else 0
     free, races = ids
     _copy_row(db, COLORADO_FREE_ROAM, {"id": free, "MediaName": track, "EnvironmentId": env_id,
                                        "RibbonIndex": layout})
@@ -195,14 +205,14 @@ def add_circuit_rows(db, key, track, env_id, layout=0, race_length=None, source=
     for stale in races:
         db.execute("DELETE FROM Tracks WHERE id=?", (stale,))
     if race_length:
-        dev = race_dev_name(key, source)
+        dev = race_dev_name(key, source, ribbon)
         _copy_row(db, COLORADO_RACE, {
-            "id": races[0], "MediaName": track, "EnvironmentId": env_id, "RouteId": RACE_ROUTE,
+            "id": race_id, "MediaName": track, "EnvironmentId": env_id, "RouteId": RACE_ROUTE,
             "RibbonIndex": layout, "ReverseIndex": 0, "RibbonConfiguration": 0,
             "SurfaceTypeRibbonConfiguration": 0, "VisibleInMP": 0, "StartLine": 0.0,
             "FinishLine": 1.0, "Length": int(round(race_length)), "DevName": dev, "DevOnly": 0})
-        out.update(race_row=races[0], race_dev=dev)
-        print(f"Tracks {races[0]} (race, route {RACE_ROUTE}) = {track}, {race_length:.0f} m, {dev}")
+        out.update(race_row=race_id, race_dev=dev)
+        print(f"Tracks {race_id} (race, FM4 ribbon {ribbon}, route {RACE_ROUTE}) = {track}, {race_length:.0f} m, {dev}")
     return out
 
 
@@ -511,7 +521,8 @@ def main():
             db = sqlite3.connect(out_db)
             try:
                 rows = add_circuit_rows(db, lower, track, env_id, layout,
-                                        lap if lap and a.fh1_disc else None)
+                                        lap if lap and a.fh1_disc else None,
+                                        ribbon=fm4_ribbon(a.track_dir, a.layout))
                 db.commit()
             finally:
                 db.close()
@@ -527,7 +538,8 @@ def main():
                     rows.update(race_row=0, race_dev="")
             write_circuit_txt(os.path.join(a.out, "circuit.txt"), {
                 "key": lower, "source": "FM4", "track": lower, "environment": env_id,
-                "layout": layout, "free_row": rows["free_row"], "race_row": rows["race_row"],
+                "layout": layout, "ribbon": fm4_ribbon(a.track_dir, a.layout),
+                "free_row": rows["free_row"], "race_row": rows["race_row"],
                 "race_dev": rows["race_dev"]})
         with open(os.path.join(a.out, "mod.toml"), "w") as f:
             f.write(f'name = "FM4 {track} (from your own FM4 disc)"\n'

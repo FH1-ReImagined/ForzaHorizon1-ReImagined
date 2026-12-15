@@ -43,8 +43,37 @@ class Table(unittest.TestCase):
     def test_unknown_circuits_are_refused(self):
         with self.assertRaises(circuit_ids.UnknownCircuit):
             circuit_ids.free_row("nowhere")
-        with self.assertRaises(ValueError):
+        with self.assertRaises(circuit_ids.UnknownCircuit):  # ribbon 9: no "suzuka~2" block yet
             circuit_ids.race_row("suzuka", 9)
+
+    def test_race_rows_follow_fm4_ribbon_numbers(self):
+        # base + 1 + FM4 ribbon, never the position in a list: Suzuka's ribbon 0 keeps 20211;
+        # the circuits without ribbon 0 race on their main layout's own id
+        self.assertEqual(circuit_ids.race_row("suzuka", 0), 20211)
+        self.assertEqual(circuit_ids.race_row("suzuka", 2), 20213)
+        self.assertEqual(circuit_ids.race_row("lemans", 1), 20102)
+        self.assertEqual(circuit_ids.race_row("amalfigp", 1), 20012)
+        self.assertEqual(circuit_ids.race_row("nurburgringf1", 5), 20156)
+        self.assertEqual(circuit_ids.race_row("crownjewel", 8), 20049)
+
+    def test_ribbons_from_9_use_an_overflow_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = os.path.join(tmp, "ids.json")
+            with open(t, "w") as f:
+                json.dump({"first": 20000, "block": 10, "circuits": ["a", "b", "a~2", "a~3"]}, f)
+            self.assertEqual(circuit_ids.race_row("a", 8, t), 20009)
+            self.assertEqual(circuit_ids.race_row("a", 9, t), 20020)
+            self.assertEqual(circuit_ids.race_row("a", 18, t), 20029)
+            self.assertEqual(circuit_ids.race_row("a", 19, t), 20030)
+            self.assertEqual(circuit_ids.owner_of(20025, t), "a")
+            with self.assertRaises(ValueError):
+                circuit_ids.free_row("a~2", t)
+            with self.assertRaises(circuit_ids.UnknownCircuit):
+                circuit_ids.race_row("b", 9, t)
+            with open(t, "w") as f:  # an overflow key of no circuit
+                json.dump({"first": 20000, "block": 10, "circuits": ["a", "c~2"]}, f)
+            with self.assertRaises(ValueError):
+                circuit_ids.load(t)
 
     def test_keys_are_unique_and_lower_case(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -85,6 +114,14 @@ class Rows(unittest.TestCase):
         self.assertEqual(rows[20210], (20210, "Suzuka", 20, 0, 0, 5809, -1, 0, 0.0, 1.0, 0, "ColoradoFreeRoam", 0, 0))
         # the spike's race row: route 101, ribbon configuration 0, never in the MP lists
         self.assertEqual(rows[20211], (20211, "Suzuka", 20, 0, 0, 5809, 0, 0, 0.0, 1.0, 101, "FM4_SUZUKA_FULL", 0, 0))
+
+    def test_a_circuit_without_ribbon_0_races_on_its_ribbons_id(self):
+        # Le Mans: ribbon 1 is its world's ribbon 0 in FH1, its race row is base + 1 + 1
+        out = fm4_track_mod.add_circuit_rows(self.db, "lemans", "LeMans", 8, 0, 13600, ribbon=1)
+        self.assertEqual(out, {"free_row": 20100, "race_row": 20102, "race_dev": "FM4_LEMANS_LAYOUT1"})
+        rows = self.rows()
+        self.assertEqual((rows[20102][3], rows[20102][10]), (0, 101))  # RibbonIndex 0, route 101
+        self.assertNotIn(20101, rows)
 
     def test_without_a_race_route_only_free_drive(self):
         fm4_track_mod.add_circuit_rows(self.db, "suzuka", "Suzuka", 20, 0, 5809)

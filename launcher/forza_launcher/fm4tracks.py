@@ -691,7 +691,9 @@ def migrate(cfg, log=lambda _t: None) -> list:
     its countdown when the import has a race route), the map profiles leave the mod (it loads
     with Colorado now) and circuit.txt is written. Never an error: a circuit that cannot be
     brought up to date is left out of the start (the game skips a folder without circuit.txt).
-    Returns the names of the circuits it updated."""
+    A circuit.txt whose race row is not at its FM4 ribbon's id (tools/circuit_ids.py race_row:
+    base + 1 + ribbon; Le Mans, AmalfiGP and NurburgringF1 have no ribbon 0) gets its rows
+    again there. Returns the names of the circuits it updated."""
     s = cfg.d.get("fm4_tracks")
     if isinstance(s, dict) and s.get("selected"):
         s["selected"] = ""  # "Drive in" is gone: nothing replaces Colorado any more
@@ -699,9 +701,20 @@ def migrate(cfg, log=lambda _t: None) -> list:
     done = []
     for info in installed(cfg):
         folder = Path(info["path"])
-        if (folder / CIRCUIT_FILE).is_file():
-            continue
         key = info["key"]
+        have = circuit_info(folder) if (folder / CIRCUIT_FILE).is_file() else None
+        try:
+            ribbon = int((have or {}).get("ribbon") or info.get("ribbon") or 0)
+        except (TypeError, ValueError):
+            ribbon = 0
+        if have is not None:
+            try:
+                paths.ensure_tools_importable()
+                import circuit_ids
+                if int(have.get("race_row") or 0) in (0, circuit_ids.race_row(key, ribbon)):
+                    continue
+            except Exception:  # an unknown circuit or ribbon: left as it is
+                continue
         mod_dir = mods.mods_dir(cfg) / mod_folder(key)
         db_path = _gamedb_of(mod_dir)
         try:
@@ -715,7 +728,13 @@ def migrate(cfg, log=lambda _t: None) -> list:
                                  (FREE_ROAM_TRACK,)).fetchone()
                 if row is None:
                     raise Fm4TrackError("its database has no row 317")
-                if (row[0] or "").lower() == "colorado":
+                if have is not None:  # rows of its own already: the race row moves to its ribbon's id
+                    row = db.execute("SELECT MediaName, EnvironmentId, RibbonIndex FROM Tracks WHERE id=?",
+                                     (int(have.get("free_row") or 0),)).fetchone()
+                    if row is None:
+                        raise Fm4TrackError("its database has no free-drive row")
+                    track, env_id, layout = row
+                elif (row[0] or "").lower() == "colorado":
                     env = db.execute("SELECT Id FROM Environments WHERE lower(MediaName)=?", (key,)).fetchone()
                     if env is None:
                         raise Fm4TrackError("its database has no environment of its own")
@@ -726,7 +745,7 @@ def migrate(cfg, log=lambda _t: None) -> list:
                                (*COLORADO_317, FREE_ROAM_TRACK))
                 route = mod_dir / "media" / "aiopenworld" / key / "ribbon_00" / "route_101.owt"
                 length = _race_length(folder) if route.is_file() else None
-                rows = fm4_track_mod.add_circuit_rows(db, key, track, env_id, layout, length)
+                rows = fm4_track_mod.add_circuit_rows(db, key, track, env_id, layout, length, ribbon=ribbon)
                 gamemodes = mod_dir / "media" / "gamemodes" / key
                 if rows["race_row"]:
                     try:
@@ -740,7 +759,7 @@ def migrate(cfg, log=lambda _t: None) -> list:
             _clear_dir(mod_dir / "media" / "ui")
             text = "".join(f"{k}={v}\n" for k, v in {
                 "key": key, "source": "FM4", "track": key, "environment": env_id, "layout": layout,
-                "free_row": rows["free_row"], "race_row": rows["race_row"],
+                "ribbon": ribbon, "free_row": rows["free_row"], "race_row": rows["race_row"],
                 "race_dev": rows["race_dev"]}.items())
             _write_circuit_file(folder / CIRCUIT_FILE, text, info.get("name", key))
             done.append(info.get("name", key))
@@ -770,34 +789,54 @@ def merge_db(base_db: Path, circuit_dbs, out_db: Path):
         env_have = {r[1] for r in db.execute("PRAGMA table_info(Environments)")}
         track_have = [r[1] for r in db.execute("PRAGMA table_info(Tracks)")]
         for track_db, info in circuit_dbs:
-            src = sqlite3.connect(f"file:{Path(track_db).as_posix()}?mode=ro", uri=True)
+            # read first: a circuit whose database cannot be read is left out (its rows missing,
+            # the game does not list it) and the others still load
             try:
-                env_id = int(info.get("environment") or 0)
-                cols = [r[1] for r in src.execute("PRAGMA table_info(Environments)")]
-                env = src.execute("SELECT * FROM Environments WHERE Id=?", (env_id,)).fetchone()
-                if env:
-                    pairs = [(c, v) for c, v in zip(cols, env) if c in env_have]
-                    db.execute(f"INSERT OR REPLACE INTO Environments ({','.join(c for c, _ in pairs)}) "
-                               f"VALUES ({','.join('?' * len(pairs))})", [v for _, v in pairs])
-                tcols = [r[1] for r in src.execute("PRAGMA table_info(Tracks)")]
-                for k in ("free_row", "race_row"):
-                    rid = int(info.get(k) or 0)
-                    if not rid:
-                        continue
-                    row = src.execute("SELECT * FROM Tracks WHERE id=?", (rid,)).fetchone()
-                    if not row:
-                        continue
-                    vals = dict(zip(tcols, row))
-                    use = [c for c in track_have if c in vals]
-                    db.execute("DELETE FROM Tracks WHERE id=?", (rid,))
-                    db.execute(f"INSERT INTO Tracks ({','.join('[' + c + ']' for c in use)}) VALUES "
-                               f"({','.join('?' * len(use))})", [vals[c] for c in use])
-            finally:
-                src.close()
+                src = sqlite3.connect(f"file:{Path(track_db).as_posix()}?mode=ro", uri=True)
+                try:
+                    env_id = int(info.get("environment") or 0)
+                    cols = [r[1] for r in src.execute("PRAGMA table_info(Environments)")]
+                    env = src.execute("SELECT * FROM Environments WHERE Id=?", (env_id,)).fetchone()
+                    tcols = [r[1] for r in src.execute("PRAGMA table_info(Tracks)")]
+                    rows = []
+                    for k in ("free_row", "race_row"):
+                        rid = int(info.get(k) or 0)
+                        row = src.execute("SELECT * FROM Tracks WHERE id=?", (rid,)).fetchone() if rid else None
+                        if row:
+                            rows.append((rid, dict(zip(tcols, row))))
+                finally:
+                    src.close()
+            except (sqlite3.Error, ValueError):
+                continue
+            if env:
+                pairs = [(c, v) for c, v in zip(cols, env) if c in env_have]
+                db.execute(f"INSERT OR REPLACE INTO Environments ({','.join(c for c, _ in pairs)}) "
+                           f"VALUES ({','.join('?' * len(pairs))})", [v for _, v in pairs])
+            for rid, vals in rows:
+                use = [c for c in track_have if c in vals]
+                db.execute("DELETE FROM Tracks WHERE id=?", (rid,))
+                db.execute(f"INSERT INTO Tracks ({','.join('[' + c + ']' for c in use)}) VALUES "
+                           f"({','.join('?' * len(use))})", [vals[c] for c in use])
         db.commit()
-    finally:
+    except BaseException:
+        db.close()
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    else:
         db.close()
     os.replace(tmp, out_db)
+
+
+def _readable_db(path: Path) -> bool:
+    """Whether `path` opens as an SQLite database with a Tracks table."""
+    try:
+        con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+        try:
+            return con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='Tracks'").fetchone() is not None
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return False
 
 
 def _signature(paths_):
@@ -825,7 +864,7 @@ def mods_for(cfg, write=True) -> list:
     sources = []
     for i in circuits:
         db = _gamedb_of(mods.mods_dir(cfg) / mod_folder(i["key"]))
-        if db is not None:
+        if db is not None and _readable_db(db):  # a broken import's database is left out
             sources.append((db, circuit_info(Path(i["path"]))))
     if not sources:
         return out
@@ -864,13 +903,23 @@ def configure(cfg, env: dict, args: list, unset: list, notes: list, write=True, 
     """Every start with circuits imported: the game mounts them all (--fm4_tracks_root) and their
     mods load last; the title screen's CIRCUITS loads one. Nothing at all without circuits.
     Returns the keys of the circuits passed (an empty list for none)."""
-    if write and installed(cfg):
-        migrate(cfg, log)
-    circuits = ready(cfg)
-    if not circuits:
+    try:
+        if write and installed(cfg):
+            migrate(cfg, log)
+        circuits = ready(cfg)
+        if not circuits:
+            if write:
+                _clear_dir(mods.mods_dir(cfg) / MERGED_MOD)
+            return []
+        return _configure(cfg, circuits, args, write, log)
+    except Exception as e:  # never a reason not to start: Colorado starts as without circuits
+        log(f"FM4 circuits left out of this start: {e}")
         if write:
             _clear_dir(mods.mods_dir(cfg) / MERGED_MOD)
         return []
+
+
+def _configure(cfg, circuits, args: list, write, log) -> list:
     if write:
         for info in circuits:
             folder = Path(info["path"])

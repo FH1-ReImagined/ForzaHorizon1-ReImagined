@@ -49,6 +49,18 @@ Other players never see the circuit. A session that drove a circuit sends no sha
   free-roam row 317 on the circuit's world) and a race row (a copy of FR02's race row 96 with the
   circuit's world, race route 101, its start and finish line and length), plus the race's
   countdown cutscene. Row 317 stays Colorado's.
+- Ids in a circuit's block: the first is its free-drive row; the race row of FM4 ribbon N
+  (FM4's `Ribbon_NN`, not a position in a list) is the first + 1 + N, so an id never moves
+  when more layouts are imported later. Le Mans, Amalfi and the Nurburgring GP have no ribbon
+  0: their main layout races on the first + 2, + 2 and + 6. Ribbons 9 and up (Benchmark 9-18,
+  Top Gear 10, Fujimi 10-13) do not fit a block: they take an overflow key appended to
+  `circuit_ids.json`, `"<key>~2"` for ribbons 9..18 (its first + ribbon - 9), `"<key>~3"` for
+  19..28. An overflow key has no free-drive row. Add one only when such a ribbon is imported;
+  today only each circuit's main layout gets a race row. `circuit.txt` keeps the FM4 ribbon
+  (`ribbon=`), and the launcher moves a race row written before this rule to its ribbon's id
+  at the next start.
+- Each start also repairs what it can: a circuit whose database cannot be read is left out
+  (the others load), and anything else that fails there starts the game as without circuits.
 - Every start passes `--fm4_tracks_root=<data>/fm4-tracks`, and the circuits' mods plus
   `.fm4-circuits-db` (one database with every circuit's rows). The game mounts each circuit at
   boot (`forza-recomp/src/hooks/fm4_track_mount.cpp`) and makes the archive list with every
@@ -70,5 +82,5 @@ Other players never see the circuit. A session that drove a circuit sends no sha
 
 The table is generic: `circuit.txt` has `source=FM1` for an FM1 circuit, and the menu lists it
 as "<NAME> (FM1)". PR 933's FM1 import must write `circuit.txt` (key, source, track,
-environment, layout, free_row, race_row, race_dev, name) and take its ids from
+environment, layout, ribbon, free_row, race_row, race_dev, name) and take its ids from
 `tools/circuit_ids.json` with its own keys (for example `fm1_suzuka`), never row 317.

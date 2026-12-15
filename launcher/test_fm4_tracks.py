@@ -77,15 +77,17 @@ def fake_converter(calls):
             (mod / "media" / "tracks" / t / "Ribbon_00" / "a.pvs").write_bytes(b"pvs")
             assert "--free-roam" not in args  # row 317 stays Colorado's (#1127)
             race = "--fm4-ai" in args
-            free, race_row = (20210, 20211) if t == "suzuka" else (20120, 20121)
+            # tools/circuit_ids.json's ids; the race row at base + 1 + FM4 ribbon (Le Mans: 1)
+            free, ribbon = (20210, 0) if t == "suzuka" else (20100, 1)
+            race_row, dev = free + 1 + ribbon, f"FM4_{t.upper()}_{'FULL' if ribbon == 0 else f'LAYOUT{ribbon}'}"
             gamedb(mod / "media" / "db" / "gamedb.slt", env=(50, track_dir.name),
                    rows=[(free, track_dir.name, 50, 0, 0, "ColoradoFreeRoam")] +
-                        ([(race_row, track_dir.name, 50, 0, 101, f"FM4_{t.upper()}_FULL")] if race else []))
+                        ([(race_row, track_dir.name, 50, 0, 101, dev)] if race else []))
             if "--circuit" in args:
                 (mod / "circuit.txt").write_text(
-                    f"key={t}\nsource=FM4\ntrack={track_dir.name}\nenvironment=50\nlayout=0\n"
+                    f"key={t}\nsource=FM4\ntrack={track_dir.name}\nenvironment=50\nlayout=0\nribbon={ribbon}\n"
                     f"free_row={free}\nrace_row={race_row if race else 0}\n"
-                    f"race_dev={f'FM4_{t.upper()}_FULL' if race else ''}\n")
+                    f"race_dev={dev if race else ''}\n")
             (mod / "media" / "gamemodes" / t).mkdir(parents=True)
             (mod / "media" / "gamemodes" / t / "activities.xml").write_text("<a/>")
             (loose / "media" / "audio" / "tracks" / track_dir.name).mkdir(parents=True)
@@ -351,7 +353,7 @@ class Start(Base):
         self.assertEqual(merged.execute("SELECT MediaName, EnvironmentId, RibbonIndex FROM Tracks WHERE id=317").fetchone(),
                          ("Colorado", 63, 0))
         self.assertEqual(merged.execute("SELECT MediaName, RouteId FROM Tracks WHERE id=20211").fetchone(), ("Suzuka", 101))
-        self.assertEqual(merged.execute("SELECT MediaName FROM Tracks WHERE id=20120").fetchone(), ("LeMans",))
+        self.assertEqual(merged.execute("SELECT MediaName FROM Tracks WHERE id=20100").fetchone(), ("LeMans",))
         merged.close()
         # a developer's switch in the extra environment still reaches the game
         self.cfg.advanced["extra_env"] = "FORZA_TRACK_SPAWN=1,2,3"
@@ -425,6 +427,38 @@ class Start(Base):
         self.assertFalse((mod / "media" / "ui").exists())
         self.assertFalse((mods.mods_dir(self.cfg) / ".fm4-track-db").exists())
 
+    def test_a_race_row_not_at_its_ribbons_id_moves_there(self):
+        # Le Mans has no ribbon 0: an import written before the ribbon rule had its race row at
+        # base + 1; it moves to base + 1 + 1 (FM4 ribbon 1) with its countdown
+        self.build(["LeMans"])
+        folder = fm4tracks.store(self.cfg) / "lemans"
+        mod = mods.mods_dir(self.cfg) / ".fm4-track-lemans"
+        con = sqlite3.connect(mod / "media" / "db" / "gamedb.slt")
+        con.execute("UPDATE Tracks SET id=20101, DevName='FM4_LEMANS_FULL' WHERE id=20102")
+        con.commit()
+        con.close()
+        text = (folder / "circuit.txt").read_text()
+        (folder / "circuit.txt").write_text(text.replace("race_row=20102", "race_row=20101")
+                                            .replace("LAYOUT1", "FULL").replace("ribbon=1\n", ""))
+        (folder / "lap.txt").write_text("length 13600\n")
+        cutscenes = mod / "media" / "gamemodes" / "lemans" / "cutscenes" / "tracks"
+        cutscenes.mkdir(parents=True)
+        (cutscenes / "cutscenes_festival_plns_006.xml").write_text(
+            '<CutsceneManager><Cutscene name="prerace_countdown_FESTIVAL_PLNS_006"><a/></Cutscene></CutsceneManager>')
+        plan = self.plan(write=True)
+        self.assertEqual(plan.fm4_circuits, ("lemans",))
+        info = fm4tracks.circuit_info(folder)
+        self.assertEqual((info["free_row"], info["race_row"], info["race_dev"], info["ribbon"]),
+                         ("20100", "20102", "FM4_LEMANS_LAYOUT1", "1"))
+        merged = sqlite3.connect(mods.mods_dir(self.cfg) / fm4tracks.MERGED_MOD / "media" / "db" / "gamedb.slt")
+        self.assertEqual(merged.execute("SELECT RouteId, DevName FROM Tracks WHERE id=20102").fetchone(),
+                         (101, "FM4_LEMANS_LAYOUT1"))
+        merged.close()
+        self.assertTrue((cutscenes / "cutscenes_fm4_lemans_layout1.xml").is_file())
+        before = (folder / "circuit.txt").read_text()
+        self.plan(write=True)  # a second start changes nothing
+        self.assertEqual((folder / "circuit.txt").read_text(), before)
+
     def test_a_circuit_that_cannot_be_updated_is_left_out(self):
         self.build()
         folder = fm4tracks.store(self.cfg) / "suzuka"
@@ -433,6 +467,25 @@ class Start(Base):
         plan = self.plan(write=True)
         self.assertEqual(plan.fm4_circuits, ())
         self.assertFalse(any(a.startswith("--fm4_tracks_root") for a in plan.argv))
+
+    def test_a_broken_circuit_database_leaves_only_that_circuit_out(self):
+        self.build(("Suzuka", "LeMans"))
+        (mods.mods_dir(self.cfg) / ".fm4-track-lemans" / "media" / "db" / "gamedb.slt").write_bytes(b"not a db" * 64)
+        plan = self.plan(write=True)
+        self.assertIn(f"--fm4_tracks_root={fm4tracks.store(self.cfg)}", plan.argv)
+        merged = sqlite3.connect(mods.mods_dir(self.cfg) / fm4tracks.MERGED_MOD / "media" / "db" / "gamedb.slt")
+        self.assertEqual(merged.execute("SELECT MediaName FROM Tracks WHERE id=20210").fetchone(), ("Suzuka",))
+        self.assertIsNone(merged.execute("SELECT 1 FROM Tracks WHERE id=20100").fetchone())
+        merged.close()
+
+    def test_a_failed_merge_starts_as_without_circuits(self):
+        self.build()
+        with mock.patch.object(fm4tracks, "merge_db", side_effect=OSError("disk full")):
+            plan = self.plan(write=True)
+        self.assertEqual(plan.fm4_circuits, ())
+        self.assertFalse(any(a.startswith("--fm4_tracks_root") for a in plan.argv))
+        self.assertFalse(any(".fm4-" in a for a in plan.argv if a.startswith("--forza_mods=")))
+        self.assertFalse((mods.mods_dir(self.cfg) / fm4tracks.MERGED_MOD).exists())
 
     def test_a_session_on_a_circuit_is_known_by_its_log(self):
         log = self.t / "forza.log"
