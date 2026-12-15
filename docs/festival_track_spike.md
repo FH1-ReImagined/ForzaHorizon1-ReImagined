@@ -1295,10 +1295,10 @@ dry, so streaming was not the limit).
 - The cost is in the streaming pool: FH1 streams the camera's zone and the six around it, so a
   zone's need (`stream_blocks`) is now the files of the hexes two rings out.
   `fm4_stream_blocks.txt` stays under the hook's cap: a layout whose zones with their whole
-  neighbours would need more than 65536 blocks with the 1.25 margin (`MAX_STREAM_BLOCKS`,
-  `kMaxBlocks` in hooks/fm4_track.cpp) takes the neighbours' instances within 200 m, then 150 m
+  neighbours would need more than the cap with the 1.25 margin (`MAX_STREAM_BLOCKS`,
+  `kMaxBlocks` in hooks/fm4_track.cpp; 65536 then, 98,304 since #849, see below) takes the neighbours' instances within 200 m, then 150 m
   of the zone's centre (`NEIGHBOUR_NEAR`), else its own alone; the converter's line for the
-  layout says which. The file itself is never more than 65536 (with a warning when the margin
+  layout says which. The file itself is never more than the cap (with a warning when the margin
   does not fit: Crown Jewel's and Mugello's other layouts already needed more with their own
   zones, as before).
 - The padding zone (`FM4_PVS_POOL_ZONES`) follows the largest zone: Le Mans 522 -> 1269
@@ -1368,6 +1368,72 @@ In the game (launcher import, autopilot; before is main, after this reach):
   file. They have none on the disc either (FM4's records of road, line and edge textures with
   the streamed flag 0x4; the number is the circuit's own). FM4 itself can only draw the pack's
   resident copy of those, and FH1 draws the same: the requests cost nothing in the log.
+
+### The eight circuits that did not fit: a 96 MB pool (#849)
+
+With the next ring, eight circuits' main layouts asked for more than the 65,536 blocks the
+hook linked in, so they kept a shorter reach: the six within 200 or 150 m (Alps, Hockenheim,
+Indi, Motegi), the six whole (Sebring, Silverstone), or a zone's own alone (Mugello, Sunset
+Infield). On the Alps that showed (#849): scenery listed 152 m ahead at the median, 27 m at
+the least, and an overpass and barriers missing as the car came to them.
+
+The 65,536 was a budget, not a format limit: the blocks are a free list of 1,028-byte
+blocks the hook allocates on the guest's system heap. `kMaxBlocks` (and `MAX_STREAM_BLOCKS`)
+is now 98,304 (96 MB). What each reach asks for, with the margin, on Disc 1's layouts that
+were over the old cap:
+
+| Layout | Next ring | Six whole | Six within 200 m | Within 150 m |
+| --- | --- | --- | --- | --- |
+| Alps 00 / 01 / 02 | 89251 / 90296 / 79881 | 79513 / 79435 / 73109 | 65928 / 64653 / 65966 | 62448 / 60808 / 63654 |
+| Hockenheim 00 / 01 | 77604 / 76093 | 70159 / 68483 | 62800 / 61135 | 55193 / 53855 |
+| Indi 00 / 01 | 74719 / 72074 | 69620 / 67578 | 62434 / 60310 | 59018 / 59264 |
+| Motegi 00 / 02 / 03 | 87039 / 74813 / 74898 | 75271 / 64935 / 64739 | 65139 / 59261 / 58024 | 58803 / 55035 / 55219 |
+| Mugello 00 / 01 | 87308 / 79678 | 83329 / 76635 | 76966 / 72205 | 74828 / 70695 |
+| Sebring 00 | 67496 | 54595 | 44505 | 40120 |
+| Silverstone 00 | 68600 | 63045 | 54564 | 51633 |
+| Sunset Infield 00 / 01 / 04 | 82520 / 82930 / 71798 | 75228 / 77416 / 67218 | 69929 / 73436 / 66411 | 66358 / 70141 / 64171 |
+
+Every layout now takes the next ring; the most asked for is 90,296 (the Alps' 01).
+
+In the game (launcher import, autopilot, a Radeon on Vulkan):
+
+| | Listed: least | 10th percentile | Median | Blocks linked in | Most in use |
+| --- | --- | --- | --- | --- | --- |
+| Alps, at 60 km/h or more, before | 27 m | 98 m | 152 m | 65193 | 49034 |
+| Alps, after | 301 m | 355 m | 422 m | 91370 | 72773 |
+| Mugello, at 60 km/h or more, after (2.1 km) | 294 m | 379 m | 453 m | 88565 | 71587 |
+
+- The Alps: 1,285 of the line's 1,461 points, no fault. The overpass after the first tunnel
+  and the barriers and signs on the way to it are drawn as the car comes up to them; before,
+  they were missing. 1,459 to 1,608 draws a frame (was 1,310 to 1,408), the command
+  processor 2.9 to 3.2 ms (was 2.9), 30 fps held (the rig's cap).
+- Mugello: 2.1 km (the test line then ran into a wall at a run-off), no fault. About 2,030
+  draws a frame, the command processor 3.9 to 4.1 ms, 30 fps held. Its peak, 71,587 blocks in
+  use, is over the old cap.
+- The extra blocks (up to 74 MB over the game's 23 MB) come in one piece from the system part
+  of the guest's 0x00000000 heap and stay for the process, as the 64 MB did. They used to be
+  taken at the game's first streamed file, for the largest ask of every folder in
+  game:\media\tracks, so any world, Colorado's too, carried them once a converted circuit
+  was there (review of #941). Now the hook adds them only when the pool is made for a
+  converted circuit's world (the track whose texture pack, `<track>.stx.bin`, loaded last has
+  an `fm4_stream_blocks.txt`), as many as that circuit asks for; the first pool, made before
+  any world, and Colorado's keep the game's 22,440. Should the pool of the circuit's world be
+  made before its pack loads, the first time it runs dry adds what the circuit asks for (with
+  a warning). A failed allocation is logged with its size, and the system part's free space
+  and largest free run are logged each time the pool is made (with `FORZA_ZONE_TRACE`, also
+  on every zone made live or dropped). Checked in the game at 0711408 (all 24 disc 1 circuits
+  imported with this code, the Alps on the autopilot for a lap and a bit, then a Colorado
+  start): the first pool, made before any world, logs 255.4 MB free and no extra blocks (the
+  game's 22,440). After the Alps pack loads, the pool is made again with 91,370 blocks (the
+  game's 22,440 and 68,930 for the circuit), and 175.5 MB stays free (largest run 175.4 MB).
+  After the lap it is 175.2 MB. At most 72,773 blocks are in use, with no "ran out" and no
+  failed allocation. In Colorado no circuit is mounted, so no blocks are added: the pool stays
+  at 22,440, with 243.1 MB free.
+- **The blurred mountain** beside the road after the lake on the Alps is unchanged, and it is
+  not motion blur (the same with `motion_blur = false`). Every placed instance near the path
+  had its textures at full size, and the textures with no file there are flags and a few
+  signs. The mountain looks like one of FM4's always-loaded backdrops, which the trace does
+  not cover.
 
 ### What was still late: the streamed textures (#824)
 
@@ -1859,8 +1925,10 @@ had them), so they are not from it: open.
   0x835A0B40), and made again when a world loads. `fm4_pvs.py` writes
   media/tracks/<track>/fm4_stream_blocks.txt: the largest union of a zone's and its six
   neighbours' model files in KB (34226 for Suzuka at 25 m), times `FM4_PVS_STREAM_MARGIN` (1.25):
-  42783. When the pool is made, the game (hooks/fm4_track.cpp) reads that file of every folder
-  in game:\media\tracks\ and links that many blocks in all, up to 65536 (64 MB); when the
+  42783. When the pool is made for a converted circuit's world, the game (hooks/fm4_track.cpp)
+  reads that circuit's file and links that many blocks in all, up to 98304 (96 MB; 65536 before
+  #849; before #941's review it read every folder in game:\media\tracks\ at the first streamed
+  file); when the
   pool is made again, the same blocks are linked again (none allocated twice). A track
   without the file (Colorado) keeps the game's pool. Should a converted track still empty
   it, 4096 more are added, up to the cap, with a warning naming the file to raise. The union

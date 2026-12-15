@@ -1,6 +1,7 @@
 import math
 import os
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -233,10 +234,20 @@ class StreamPool(unittest.TestCase):
 
     def test_the_games_cap_with_the_margin(self):
         with mock.patch.object(fm4_pvs, "STREAM_MARGIN", 1.25):
-            self.assertTrue(fm4_pvs.fits_stream_pool(52428))
-            self.assertTrue(fm4_pvs.fits_stream_pool(52429))   # 65536.25 asked: 65536
-            self.assertFalse(fm4_pvs.fits_stream_pool(52430))
-        self.assertEqual(fm4_pvs.MAX_STREAM_BLOCKS, 65536)
+            self.assertTrue(fm4_pvs.fits_stream_pool(78642))
+            self.assertTrue(fm4_pvs.fits_stream_pool(78643))   # 98303.75 asked: 98304
+            self.assertFalse(fm4_pvs.fits_stream_pool(78644))
+            with mock.patch.object(fm4_pvs, "MAX_STREAM_BLOCKS", 98303):
+                self.assertFalse(fm4_pvs.fits_stream_pool(78643))   # 98303.75 rounds up
+        self.assertEqual(fm4_pvs.MAX_STREAM_BLOCKS, 98304)
+        # The hook links in what a file may ask for: kMaxBlocks is the same number.
+        hook = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir,
+                            "forza-recomp", "src", "hooks", "fm4_track.cpp")
+        if os.path.isfile(hook):
+            with open(hook, encoding="utf-8") as f:
+                m = re.search(r"\bkMaxBlocks\s*=\s*(\d+)", f.read())
+            self.assertIsNotNone(m)
+            self.assertEqual(int(m.group(1)), fm4_pvs.MAX_STREAM_BLOCKS)
 
 
 class GroundCopyInTheReach(unittest.TestCase):
