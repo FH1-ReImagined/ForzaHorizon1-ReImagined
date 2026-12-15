@@ -69,7 +69,7 @@ compound is one of the parts it covers.
 Online races: the tire works in every event, online lobbies against other players included, where
 no board is involved. A class-limited lobby sees the car's lower PI and its much stronger launch
 (the BRZ is at 452 instead of 500). That is intended: like any mod, fitting it is the player's
-choice. A player without the mod gets that car on its stock tires (above).
+choice. A ReImagined player without the mod sees that car on its stock tires (above).
 
 Leaderboards: a score the game submits names only the car, its class and PI and the assists, so the
 score alone cannot tell a run on drag tires from one on Race tires (the tire also lowers the PI: the
