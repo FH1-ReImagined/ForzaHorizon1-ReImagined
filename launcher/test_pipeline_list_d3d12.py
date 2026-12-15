@@ -113,6 +113,16 @@ class StatsMergeTests(unittest.TestCase):
         self.assertEqual((s["path"], s["records"], s["vs"], s["ps"], s["tail"]), ("rov", 3, 2, 2, 5))
         self.assertEqual((s["with_recipes"], s["shaders_without_recipes"]), (1, 2))   # 3 missing, 4 absent
 
+    def test_stats_reports_host_samples_without_filtering_draws(self):
+        records = []
+        for value in (0, 1, 2, 2):
+            description = bytearray(desc(1, 2, salt=len(records)))
+            struct.pack_into("<I", description, 40, value << 11)
+            records.append(P.d3d12_record(description))
+        stats = P.d3d12_stats(self.write("samples.xpso", store("rov", *records)))
+        self.assertEqual(stats["host_msaa"], {0: 1, 1: 1, 2: 2})
+        self.assertEqual(stats["records"], 4)
+
     def test_union_without_duplicates(self):
         a, b, c = rec(1, 2), rec(1, 3), rec(5)
         data, s = P.d3d12_merge([P.parse_d3d12(store("rov", a, b)), P.parse_d3d12(store("rov", b, c, a))])
@@ -332,18 +342,19 @@ class ShippedList(unittest.TestCase):
 
     def test_rov_list_and_its_recipes(self):
         f = self.DATA / "pipelines-4D5309C9.rov.d3d12.xpso"
-        if not f.is_file():
-            self.skipTest("no shipped Direct3D 12 list")
+        self.assertTrue(f.is_file(), f"missing shipped Direct3D 12 list: {f}")
         lst = P.read_d3d12(str(f), path="rov")
         self.assertEqual(lst["path"], "rov")
         self.assertGreater(len(lst["records"]), 0)
         self.assertEqual(len({bytes(r) for r in lst["records"]}), len(lst["records"]))   # each record once
         self.assertEqual(f.stat().st_size, 12 + 72 * len(lst["records"]))                 # nothing after them
+        samples = {P.record_msaa_samples(r) for r in lst["records"]}
+        self.assertEqual(samples, {0, 2})
         lists = [P.load_list(str(self.DATA / "pipelines-4D5309C9.json"))]
         recipes = self.DATA / "pipelines-4D5309C9.d3d12.json"
-        if recipes.is_file():
-            lists.append(P.load_list(str(recipes)))
-            self.assertEqual(P.check_list(lists[-1]), [])
+        self.assertTrue(recipes.is_file(), f"missing shipped Direct3D 12 recipes: {recipes}")
+        lists.append(P.load_list(str(recipes)))
+        self.assertEqual(P.check_list(lists[-1]), [])
         have = P.recipe_hashes(lists)
         without = [r for r in lst["records"] if any(h and h not in have for h in P.record_shaders(r))]
         self.assertEqual(without, [])

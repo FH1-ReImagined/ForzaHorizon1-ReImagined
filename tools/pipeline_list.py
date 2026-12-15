@@ -131,6 +131,9 @@ D3D12_PATH_MAGIC = {"rov": 0x4F525844, "rtv": 0x54525844}  # 'DXRO', 'DXRT'
 D3D12_HEADER = 12
 D3D12_RECORD = 72
 D3D12_VS_AT, D3D12_PS_AT = 8, 24  # offsets in a record
+# First packed state word (after VS/PS hashes+mods and depth bias floats) and its 2-bit
+# host_msaa_samples field (xenos::MsaaSamples: 0 = 1x, 1 = 2x, 2 = 4x; #1090).
+D3D12_STATE_AT, D3D12_MSAA_SHIFT, D3D12_MSAA_MASK = 48, 11, 0x3
 # The shader store <title>.xsh (ShaderStoredHeader), the same for Vulkan and Direct3D 12.
 XSH_MAGIC = 0x48534558  # 'XESH'
 XSH_VERSION = 0x20201219
@@ -755,6 +758,11 @@ def record_shaders(rec):
     return struct.unpack_from("<Q", rec, D3D12_VS_AT)[0], struct.unpack_from("<Q", rec, D3D12_PS_AT)[0]
 
 
+def record_msaa_samples(rec):
+    """host_msaa_samples (xenos::MsaaSamples: 0 = 1x, 1 = 2x, 2 = 4x) of a Direct3D 12 store record."""
+    return (struct.unpack_from("<I", rec, D3D12_STATE_AT)[0] >> D3D12_MSAA_SHIFT) & D3D12_MSAA_MASK
+
+
 def recipe_hashes(lists):
     """The shaders the lists' recipes rebuild from game files (any recipe but "missing")."""
     return {int(h, 16) for lst in lists for h, r in lst.get("shaders", {}).items()
@@ -772,6 +780,7 @@ def d3d12_stats(file, recipe_lists=None):
     ps = {record_shaders(r)[1] for r in s["records"]} - {0}
     out = {"path": s["path"], "version": f"{D3D12_VERSION:08X}", "records": len(s["records"]),
            "tail": s["tail"], "vs": len(vs), "ps": len(ps)}
+    out["host_msaa"] = Counter(record_msaa_samples(r) for r in s["records"])
     if recipe_lists is not None:
         hashes = recipe_hashes(recipe_lists)
         out["with_recipes"] = sum(has_shaders(r, hashes) for r in s["records"])
@@ -939,6 +948,9 @@ def cmd_d3d12_stats(a):
             raise SystemExit(str(e)) from None
         line = (f"{path}: {s['path']} v{s['version']} {s['records']} records, {s['vs']} vertex and "
                 f"{s['ps']} pixel shaders")
+        if s["host_msaa"]:
+            labels = ("1x", "2x", "4x", "unknown")
+            line += ", host MSAA " + ", ".join(f"{labels[k]}: {v}" for k, v in sorted(s["host_msaa"].items()))
         if s["tail"]:
             line += f", {s['tail']} bytes after the last valid record (the game cuts them off)"
         if "with_recipes" in s:

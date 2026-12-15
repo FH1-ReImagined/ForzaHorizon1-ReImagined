@@ -113,10 +113,22 @@ constexpr uint64_t ChunkFor(uint64_t span) {
 // may allocate a chunk for the block and how large, AddChunk takes that chunk (a new chunk always
 // holds the block, wherever it starts), and Refused records that the guest had none. Not thread
 // safe (the hook locks).
+// The small blocks' delay gives way only when nothing else is left (#1098): with no free run and
+// no chunk to be had (the cap, or the guest refused one), Take cuts the block from a small block
+// still waiting, the one given back first, instead of failing, which stops the game. With the
+// Native pause menu open the resource loader takes 3,768,320-byte blocks (1280x736x4) five or six
+// at a time and gives them back within a second, again and again: each burst found the last
+// one's blocks still waiting and took new chunks, 40 to 64 MB in 0.8 s with at most 18 MB in use.
+// While a chunk can be added, a waiting block is never handed out early, and the part of one
+// the block does not need keeps waiting. `waiting` false keeps the delay in every case: the hook
+// passes that when the game's own heap has not been tried yet (FORZA_FIXED_GPU_OVERFLOW=always).
 class Overflow {
  public:
-  uint32_t Take(uint32_t size, uint32_t alignment, uint64_t now_ms) {
-    return Pool(Span(size, alignment)).Take(size, alignment, now_ms);
+  uint32_t Take(uint32_t size, uint32_t alignment, uint64_t now_ms, bool waiting = true) {
+    auto& pool = Pool(Span(size, alignment));
+    if (const uint32_t block = pool.Take(size, alignment, now_ms)) return block;
+    if (!waiting || Grow(size, alignment, now_ms)) return 0;
+    return pool.TakeWaiting(size, alignment, now_ms);
   }
   // The bytes of a chunk to allocate for a block that Take had no room for, or 0: the cap
   // reached, or a chunk of its pool refused less than kChunkRetryMs ago.
@@ -140,6 +152,7 @@ class Overflow {
   uint64_t capacity() const { return small_.capacity() + large_.capacity(); }
   uint64_t held() const { return small_.held() + large_.held(); }
   uint32_t blocks() const { return small_.blocks() + large_.blocks(); }
+  uint64_t early() const { return small_.early() + large_.early(); }  // waiting blocks handed out
 
  private:
   fm4_stream_textures::Arena& Pool(uint64_t span) { return IsLarge(span) ? large_ : small_; }
