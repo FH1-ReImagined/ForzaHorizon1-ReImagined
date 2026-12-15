@@ -1250,11 +1250,10 @@ def build(cfg, disc1, disc2=None, progress=lambda n, total, text: None, cancelle
     tools = _tools()
     target = mods.mods_dir(cfg) / MOD
     target.parent.mkdir(parents=True, exist_ok=True)
+    backup =target.with_name("." + MOD + ".previous")
+    _restore_previous(cfg, target, backup)
     if target.is_symlink() or (target.exists() and not (target / MARKER).is_file()):
         raise Fm4Error(f"{target} already exists and was not made by Import FM4 cars. Move it first.")
-    backup = target.with_name("." + MOD + ".previous")
-    if backup.exists():
-        _remove(backup)
     for old in target.parent.glob(".fm4-import-*"):  # an earlier import's, its cleanup refused
         if old.is_dir() and not old.is_symlink():
             _remove(old)
@@ -1269,6 +1268,29 @@ def build(cfg, disc1, disc2=None, progress=lambda n, total, text: None, cancelle
         message += (f" Its temporary folder {work} could not be deleted yet (a program has a file "
                     "of it open); the next import deletes it, or delete it yourself.")
     return message
+
+
+def _restore_previous(cfg, target, backup):
+    """Puts back the cars of an import stopped during its final swap (#1120): the launcher closed,
+    the PC lost power or the swap's own undo was refused between moving the installed cars or
+    package aside and the new ones arriving. Their .previous folder is then the only copy, so it
+    goes back in place before anything else; a .previous next to a complete import is left for
+    the swap to delete, once the new import has converted its cars."""
+    package, _ = _package(cfg)
+    old_package = package.with_name(package.name + ".previous")
+    stopped = not target.exists() and not target.is_symlink() and backup.is_dir() and not backup.is_symlink() \
+        and (backup / MARKER).is_file()
+    try:
+        if old_package.is_dir() and not old_package.is_symlink() and (stopped or not package.exists()):
+            if package.exists():  # the new package, maybe a partial copy: its cars never arrived
+                _retry(shutil.rmtree, package)
+            _retry(old_package.rename, package)
+        if stopped:
+            _retry(backup.rename, target)
+    except OSError as e:
+        if _locked(e):
+            raise _in_use(e) from e
+        raise
 
 
 def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, converter, dlc=None):
@@ -1333,6 +1355,8 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
     existed = target.exists()
     if existed:
         try:
+            if backup.exists():  # an older import's, its cleanup refused: the new cars are ready now
+                _retry(shutil.rmtree, backup)
             _retry(target.rename, backup)
         except OSError as e:
             if _locked(e):
