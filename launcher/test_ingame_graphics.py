@@ -318,12 +318,51 @@ class InGameGraphicsTests(unittest.TestCase):
         self.assertEqual(json.loads(self.pending.read_text(encoding="utf-8")),
                          {"version": 1, "settings": {"upscaler": "fsr1_quality", "anti_aliasing": "smaa"}})
 
+    def test_integrated_legacy_modes_match_reload(self):
+        modes = ["fsr3_native"]
+        if "fh1_upscaler" in schema.BY_KEY:
+            modes.append("dlaa")
+        for mode in modes:
+            with self.subTest(mode=mode):
+                self.cfg.settings.update(present_effect="fsr3", forza_antialiasing="game")
+                self.request(upscaler=mode, anti_aliasing="integrated")
+                self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, self.fail))
+                for settings in (self.cfg.settings, Config(self.cfg.path).settings):
+                    self.assertEqual(settings["forza_antialiasing"], mode)
+                    self.assertEqual(settings.get("fh1_upscaler", "off"), "off")
+                    self.assertEqual(settings["present_effect"], "bilinear")
+                    if mode == "fsr3_native":
+                        self.assertEqual(settings["fsr3_mode"], "quality")
+
+    def test_persistent_lock_warns_once_and_retries_cleanup(self):
+        self.cfg.settings["frame_rate"] = 0
+        self.request(frame_rate="60", upscaler="bogus")
+        errors = []
+        replace = os.replace
+
+        def locked(src, dst):
+            if Path(dst) == self.pending:
+                raise PermissionError("locked")
+            replace(src, dst)
+
+        with patch.object(ingame.display, "effective", return_value={"frame_rate": 60}):
+            with patch("os.replace", side_effect=locked):
+                for _ in range(3):
+                    self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, errors.append))
+            self.assertEqual(len(errors), 1)
+            self.assertIn("locked", errors[0])
+            self.assertIn("upscaler", errors[0])
+            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, self.fail))
+        self.assertEqual(json.loads(self.pending.read_text())["settings"], {"upscaler": "bogus"})
+        self.assertEqual(self.cfg.settings["frame_rate"], 0)
+
     def test_locked_pending_file_does_not_replay_after_restart(self):
         errors = []
         self.request(frame_rate="120")
         stamp = self.pending.stat().st_mtime_ns
         with patch.object(Path, "unlink", side_effect=PermissionError("locked")):
             self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, errors.append))
+            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, self.fail))
         self.assertIn("locked", errors[-1])
         self.cfg.settings["frame_rate"] = 90
         self.cfg.save()

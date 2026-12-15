@@ -124,13 +124,13 @@ def translate_partial(document, current, pc=None):
                 upscaler_ok = False
                 rejected.append(("upscaler", "incompatible upscaling and anti-aliasing"))
             rejected.append(("anti_aliasing", "incompatible upscaling and anti-aliasing"))
-    elif upscaler_ok:
-        # Accept old version-1 requests from builds with the combined selector.
+    if upscaler_ok:
+        # Normalize accepted combined selectors even when the game also wrote "integrated".
         if values.get("upscaler") == "dlaa":
             changes.update(fh1_upscaler="off", forza_antialiasing="dlaa")
         elif values.get("upscaler") == "fsr3_native":
-            changes.update(present_effect="bilinear", forza_antialiasing="fsr3_native")
-        elif "anti_aliasing" not in values or values.get("upscaler") != "off":
+            changes.update(present_effect="bilinear", fsr3_mode="quality", forza_antialiasing="fsr3_native")
+        elif not aa_ok and ("anti_aliasing" not in values or values["upscaler"] != "off"):
             changes["forza_antialiasing"] = "game"
     return changes, rejected
 
@@ -288,9 +288,12 @@ def import_pending(cfg, log=print, on_error=None):
         except FileNotFoundError:
             return applied
         except (OSError, ValueError) as error:
-            if not applied and not retry_cleanup:
+            if retry_cleanup:
+                # The first failure already warned the player. Keep retrying on later imports.
+                return False
+            if not applied:
                 _save_stamp(cfg, f"cleanup:{stamp}", warn)
-            if rejected and not retry_cleanup:
+            if rejected:
                 warn(f"Could not update the pending in-game graphics settings ({error}); "
                      f"skipped: {_format_rejected(rejected)}")
             else:
