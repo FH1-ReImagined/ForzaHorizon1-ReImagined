@@ -17,7 +17,8 @@
 // user 0 even if no physical controller is connected.
 //
 // FORZA_AUTOPRESS_FIFO=<path> also reads "INPUT[:hold]" lines from that FIFO
-// (create it with mkfifo) while the game runs and presses each one as it
+// (create it with mkfifo; on Windows a plain file the script appends to, which the game tails:
+// the Windows build under Wine, tools/run_regpu_wine.sh) while the game runs and presses each one as it
 // arrives ("PADn:INPUT" presses it on the pad in SDK slot n, before routing), so menus can be stepped through while watching frame dumps
 // (FORZA_FRAMEDUMP_TRIGGER). In either mode the game sees a connected, centred
 // controller between presses instead of a disconnected one. "SCENE:<name>" lines label
@@ -27,7 +28,9 @@
 // the /club commands in scripted tests); "CVAR:<name>=<value>" sets a setting at once (a test
 // switching readback_resolve_wait_range in one session, #665).
 
+#include "autopress_line.h"
 #include "input_caps.h"
+#include "input_stall.h"
 #include "live.h"
 
 #include "../platform/guest_memory.h"
@@ -46,7 +49,9 @@
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <unistd.h>
 #endif
@@ -158,11 +163,22 @@ std::mutex schedule_mutex;
 void ReadFifo(std::string path, std::vector<Press>* schedule,
               std::chrono::steady_clock::time_point start) {
 #ifdef _WIN32
-  // A POSIX FIFO; scripted test sessions (tools/live_session.sh) run on Linux.
-  (void)schedule;
-  (void)start;
-  REXLOG_WARN("FORZA_AUTOPRESS_FIFO is not supported on Windows ({})", path);
-  return;
+  // No POSIX FIFO on Windows: the file is tailed instead (lines appended to a plain file, e.g. by
+  // a script driving the Windows build under Wine). ReadFile, not stdio: the CRT's FILE never
+  // sees data appended after it once reached the end.
+  HANDLE file = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) {
+    REXLOG_WARN("FORZA_AUTOPRESS_FIFO: cannot open {}", path);
+    return;
+  }
+  auto read_char = [file](char& c) {
+    for (;;) {
+      DWORD n = 0;
+      if (ReadFile(file, &c, 1, &n, nullptr) && n == 1) return true;
+      Sleep(20);
+    }
+  };
 #else
   // O_RDWR keeps the FIFO open (no EOF) when the writer goes away.
   int fd = open(path.c_str(), O_RDWR);
@@ -170,13 +186,12 @@ void ReadFifo(std::string path, std::vector<Press>* schedule,
     REXLOG_WARN("FORZA_AUTOPRESS_FIFO: cannot open {}", path);
     return;
   }
+  auto read_char = [fd](char& c) { return read(fd, &c, 1) == 1; };
+#endif
   std::string line;
   char c;
-  while (read(fd, &c, 1) == 1) {
-    if (c != '\n') {
-      line += c;
-      continue;
-    }
+  while (read_char(c)) {
+    if (!forza::AutopressFeed(line, c)) continue;  // LF or CRLF ends a command
     double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     if (line == "PROF:START" || line == "PROF:STOP") {  // debug/cpu_profile.cpp
       if (line == "PROF:START") {
@@ -227,14 +242,13 @@ void ReadFifo(std::string path, std::vector<Press>* schedule,
     REXLOG_INFO("FORZA_AUTOPRESS_FIFO: t={:.2f}s {}", now, line);
     line.clear();
   }
-#endif
 }
 
 GuestFunc Sdk(const char* name) { return forza::SdkImport(name); }
 
 constexpr uint32_t kErrorDeviceNotConnected = 0x48F;
 constexpr uint32_t kFlagAnyUser = 1u << 30;
-constexpr uint32_t kSlots = 4;
+using forza::input_stall::kSlots;
 
 bool PadPerUser() {
   static const bool on = [] {
@@ -363,12 +377,12 @@ bool Scripted(uint32_t slot, PadState& s) {
 // run presents a connected, centred pad in slot 0 even without hardware (a disconnected
 // pad pauses gameplay).
 bool ReadSlot(GuestFunc sdk, PPCContext& ctx, uint8_t* base, uint32_t slot, uint32_t flags,
-              uint32_t buffer, PadState& out) {
+              uint32_t buffer, PadState& out, forza::input_stall::Call<>& timing) {
   const uint64_t r3 = ctx.r3.u64, r4 = ctx.r4.u64, r5 = ctx.r5.u64;
   ctx.r3.u64 = slot;
   ctx.r4.u64 = flags & ~kFlagAnyUser;
   ctx.r5.u64 = buffer;
-  if (sdk) sdk(ctx, base);
+  if (sdk) timing.ReadSdk(slot, [&] { sdk(ctx, base); });
   bool connected = sdk && ctx.r3.u32 == kErrorSuccess;
   ctx.r3.u64 = r3;
   ctx.r4.u64 = r4;
@@ -419,26 +433,32 @@ bool Drive(uint8_t* base, int16_t& steer, uint8_t& brake, uint8_t& throttle, uin
 }
 
 extern "C" REX_FUNC(__imp__XamInputGetState) {
+  forza::input_stall::Call<> timing([](const forza::input_stall::Sample& s) {
+    REXLOG_WARN("FORZA_INPUT: XamInputGetState {} us (SDK {} us, host {} us, "
+                "slots 0-3 [{} {} {} {}] us, direct {} us)",
+                s.total_us, s.sdk_us, s.host_us, s.reads_us[0], s.reads_us[1],
+                s.reads_us[2], s.reads_us[3], s.reads_us[forza::input_stall::kDirect]);
+  });
   static GuestFunc sdk = Sdk("__imp__XamInputGetState");
   InitScripting();
   forza::wheel::UpdateDriving();  // the wheel's forces fade while the player is not driving (#256)
   const uint32_t flags = ctx.r4.u32, buffer = ctx.r5.u32;
   uint32_t user;
   if (!RoutedUser(ctx.r3.u32, flags, user)) {
-    if (sdk) sdk(ctx, base);
+    if (sdk) timing.ReadSdk(forza::input_stall::kDirect, [&] { sdk(ctx, base); });
     return;
   }
   PadState state;
   bool connected;
   if (PadPerUser()) {
-    connected = ReadSlot(sdk, ctx, base, user, flags, buffer, state);
+    connected = ReadSlot(sdk, ctx, base, user, flags, buffer, state, timing);
   } else if (user != 0) {
     connected = false;  // every pad is player 1
   } else {
     connected = false;
     for (uint32_t slot = 0; slot < kSlots; ++slot) {
       PadState pad;
-      if (ReadSlot(sdk, ctx, base, slot, flags, buffer, pad)) {
+      if (ReadSlot(sdk, ctx, base, slot, flags, buffer, pad, timing)) {
         connected = true;
         Merge(state, pad);
       }

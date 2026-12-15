@@ -1,0 +1,95 @@
+// The production XamInputGetState timer with synthetic elapsed times, no device or SDK.
+#include "kernel/input_stall.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
+
+namespace {
+using namespace std::chrono_literals;
+using namespace forza::input_stall;
+
+struct FakeClock : std::chrono::steady_clock {
+  static inline thread_local time_point current{};
+  static time_point now() { return current; }
+};
+using Timer = Call<FakeClock>;
+
+void Check(bool ok, const char* what) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL: %s\n", what);
+    std::exit(1);
+  }
+}
+
+Sample last{};
+unsigned lines = 0;
+void Record(const Sample& sample) {
+  last = sample;
+  ++lines;
+}
+
+// Both the disconnected and pass-through paths return before the normal end.
+int EarlyReturn(bool forward) {
+  Timer timing(Record);
+  FakeClock::current += 200ms;
+  if (!forward) return 1;
+  timing.ReadSdk(kDirect, [] { FakeClock::current += 7ms; });
+  return 2;
+}
+}  // namespace
+
+int main() {
+  unsigned reads = 0;
+  {
+    Timer timing(Record);
+    timing.ReadSdk(0, [&] { ++reads; FakeClock::current += 200ms - 1ns; });
+  }
+  Check(lines == 0 && reads == 1, "fast call executes once and logs nothing");
+  Check(EarlyReturn(false) == 1 && lines == 1, "200 ms inclusive without an SDK read");
+  Check(last.host_us == 200000 && last.sdk_us == 0, "host only");
+  for (auto value : last.reads_us) Check(value == -1, "missing read");
+  Check(EarlyReturn(true) == 2 && lines == 2, "unroutable request");
+  Check(last.total_us == 207000 && last.sdk_us == 7000 && last.reads_us[kDirect] == 7000,
+        "direct forwarding");
+  {
+    Timer timing(Record);
+    FakeClock::current += 10ms;
+    timing.ReadSdk(2, [] { FakeClock::current += 210ms; });
+    FakeClock::current += 12ms;
+  }
+  Check(lines == 3 && last.total_us == 232000 && last.host_us == 22000,
+        "host time before and after a routed read");
+  Check(last.reads_us == std::array<int64_t, 5>{-1, -1, 210000, -1, -1}, "routed slot");
+  {
+    Timer timing(Record);
+    for (uint32_t slot = 0; slot < kSlots; ++slot) {
+      timing.ReadSdk(slot, [&] {
+        ++reads;
+        FakeClock::current += slot * 30ms;
+      });
+      FakeClock::current += 5ms;
+    }
+  }
+  Check(lines == 4 && reads == 5 && last.total_us == 200000 && last.sdk_us == 180000 &&
+            last.host_us == 20000, "combined call crosses the threshold");
+  Check(last.reads_us == std::array<int64_t, 5>{0, 30000, 60000, 90000, -1},
+        "zero time and absent reads are distinct");
+
+  // The budget belongs to the process, regardless of reporting callback or thread.
+  static std::atomic<unsigned> concurrent_lines{0};
+  std::thread threads[4];
+  for (auto& thread : threads) {
+    thread = std::thread([] {
+      for (unsigned i = 0; i < kMaxLines; ++i) {
+        Timer timing([](const Sample&) { ++concurrent_lines; });
+        FakeClock::current += 1s;
+      }
+    });
+  }
+  for (auto& thread : threads) thread.join();
+  Check(lines + concurrent_lines.load() == kMaxLines, "shared warning limit");
+  std::puts("Input stall timing passed");
+}

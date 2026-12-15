@@ -53,7 +53,7 @@ def is_title_update_4(version):
 
 ORIGINAL_ARCHIVE_SHA256 = "dfb31d11bf00153cfc5f3634681a41ea7e2a877d470230a148721ba3ccd5bab3"
 DEFAULT_MANIFEST = Path(__file__).parent / "native_menu" / "fh1_donors.json"
-ACTION_ICONS = ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection", "social_search", "social_block", "message_center", "playlist_brand")
+ACTION_ICONS = ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection", "social_search", "social_block", "message_center", "playlist_brand", "tuning_lock")
 
 
 def menu_textures():

@@ -120,6 +120,7 @@ Check (Test-Path $exe) "forza-launcher.exe still in $app after the second instal
 
 $unins = Join-Path $app "unins000.exe"
 Check (Test-Path $unins) "uninstaller present"
+Check (Test-Path (Join-Path $app "unins000.dat")) "uninstaller data present (a copy installed by Setup is never managed)"
 if (Test-Path $unins) {
     $u = Start-Process $unins -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
     Check ($u.ExitCode -eq 0) "uninstaller exit code 0 (was $($u.ExitCode))"

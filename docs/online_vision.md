@@ -240,8 +240,12 @@ options: `--world-events 4,26` (pick from these `Events.Id`), `--world-event-lap
 event gets CPU drivers), `world_event_cpu_ready` (on: the results screen doesn't wait for
 the CPU drivers), `world_event_ai_grid` (0; a test knob, below).
 
-CPU drivers online are this project's addition and exist only in these world events and
-the Co-op Festival's events (#67). The original game's online races have none: every online preset in
+CPU drivers online are this project's addition. These world events and the Co-op Festival's
+events (#67) fill spare grid places with them. The operator can separately opt in to one
+or two shared CPU rivals in built-in Horizon World free roam with
+`--world-free-roam-rivals 1` or `--world-free-roam-rivals 2`. The same lobby roster and
+native car replication carry them to players who jump into the world in progress.
+The original game's online races have none: every online preset in
 `GameOptionPresets.xml` and both default playlists (`Default*HopperOptions.xml`) set
 `MaxAIPlayers="0"` (the Playground presets even lock it), and Create Custom Game's GAME
 SETUP (RULES, ADVANCED RULES, OVERRIDES) offers no AI option (checked in the game; the

@@ -1397,12 +1397,87 @@ about 08:30); its baseline needs recording again. The other five default scenes 
 sun's glare was not measured: the sun's query (`sub_82469B18`, x 0.5 at 4x) was not issued at the
 spawn at any hour nor on the grid of the race there.
 
+## ReIGlue 1230: rexglue.exe runs with the UTF-8 code page (#1040)
+
+Refs #1040. On Windows the build failed at codegen when the data folder's path had a letter outside
+ASCII: `Failed to parse config file '...p-?and? ?t?...\hints_tu4\tail_targets.toml': File could not
+be opened for reading`. Codegen makes an included file's path absolute (`std::filesystem::canonical`),
+narrows it with `path::string()`, which Microsoft's STL converts to the PC's ANSI code page, and
+toml++ reads that name back as UTF-8, so it no longer names the file. (The `?` is how the launcher
+showed the single ANSI bytes it read as UTF-8.) Letters outside the ANSI code page make
+`path::string()` throw instead.
+
+1230 gives `rexglue.exe` its own application manifest (`src/rexglue/rexglue.manifest`: asInvoker,
+as the linker's default one said, and `activeCodePage` UTF-8) as its RT_MANIFEST resource through a
+resource script, with the linker's own manifest off (`/MANIFEST:NO`). With it the process's ANSI
+code page is UTF-8, so `path::string()`, the narrow command line and the -A APIs give and take
+UTF-8. Only Windows builds change. Windows 10 version 1903 and newer honour the setting; older
+Windows ignores it. forza.exe's own manifest has the same setting (#1044).
+
+First pinned at `35bb8fd`: 1230 on top of the previous pin `5820a16`. It is on ReIGlue main through
+#93's merge commit, and that pin left out the rest of ReIGlue main (1201, the 1210-1220 macOS
+series), which this change was not tested with. The pin is now ReIGlue main (`a3d8a64`, below).
+
+Test (CI, sdk-windows, on the overlay's `rexglue.exe` whether built or cached):
+`tools/tests/utf8-paths/rexglue_codegen.py` checks exactly one RT_MANIFEST with the setting, then
+runs `rexglue codegen` in `p-ñandú été` and `Привет`, laid out as the launcher does (exe in
+`P/sdk/bin`, project in `P/build/forza-recomp`, `file_path` an absolute UTF-8 path to a small file
+that is not an XEX), with the manifest's relative name and its absolute path. Codegen must read the
+include, find and read that file (`Unknown module magic: 4E4F5420`, its first bytes) and stop at
+`Failed to load entrypoint XEX`, not at "not found", in valid UTF-8. A copy of the exe with the
+setting blanked out of its manifest must stop before the lookup, after printing its banner. With
+the manifest's relative name (as the launcher runs it): in the first folder with the line of #1040,
+in the second by aborting (0xC0000409) or with that line. With its absolute name, in both folders
+with "is not a manifest" (in the second the folder name reaches it as `??????`). The resource
+check runs first; on a runner whose system ANSI code page is already UTF-8 the codegen runs are
+skipped with a warning.
+
+## ReIGlue 1290 and 1300: shader prebuild on Direct3D 12 (#1074)
+
+Refs #1074. The launcher's Prebuild shaders step on Direct3D 12 ([shader_prebuild.md](shader_prebuild.md),
+"Direct3D 12") needs both.
+
+1290 (ReIGlue #98), Direct3D 12's startup replay of stored pipelines (`InitializeShaderStorage`):
+the loop that adds creation threads for the replay counted up to the threads it already had
+(`creation_thread_original_count`), so it never added one, and the wait for busy creation threads
+was inside the branch for added threads, so it never ran either. As xenia-canary 64e51c544e: the
+replay adds threads up to one fewer than the logical processors (or the stored descriptions), shuts
+the added ones down after it, and when blocking always waits until no creation thread is busy, so
+every stored pipeline is created before the game starts. With
+`d3d12_pipeline_creation_threads=0` the replay uses temporary threads too; the serial path is left
+for one description or one logical processor. The replay reports
+`SHADER_WARMUP: D3D12 progress <done>/<total>` about 32 times (every 16 at most, as Vulkan's since
+0422), the total being the stored descriptions (`rex/graphics/shader_warmup_progress.h`,
+`tests/shader_warmup_progress_test.cpp`).
+
+1300 (ReIGlue #99): `shader_prebuild_only` ends the run on Direct3D 12 too; before, it started the
+game and never ended. The cvar moves from the Vulkan command processor to `command_processor.cpp`
+with the same name, help text and `kRequiresRestart` lifecycle (category `GPU`, was `GPU/Vulkan`),
+declared with `store_shaders` in `rex/graphics/flags.h`.
+`D3D12CommandProcessor::InitializeShaderStorage`, after the stored pipelines' replay, creates what
+is still queued and waits for the pipelines in flight (`PipelineCache::EndSubmission`), then logs
+Vulkan's line `SHADER_PREBUILD: complete, exiting` and exits with 0 the same way. A prebuild run
+with `store_shaders` off never reaches that code, so Direct3D 12 refuses it when its command
+processor is set up: an error line naming `--store_shaders=true` and exit code 1. Vulkan's prebuild
+is unchanged, and without the flag nothing changes on either backend (`rex/graphics/shader_prebuild.h`,
+`tests/shader_prebuild_test.cpp`, `scripts/tests/test_shader_prebuild_wiring.py`). The launcher
+offers the step only when the GPU plugin holds that refusal line.
+
+Pinned at `a3d8a64`, ReIGlue main at #99's merge commit (it contains #98's merge `3d583c6`). It
+also brings what ReIGlue main gained after the previous pin: 0681, 0690 and 0691 (the native
+renderer's R1 test aids, scene surface and scene marks; nothing changes unless a test environment
+variable asks for them or the game sends the scene marks, which this game does not yet), 1201 (a Debug SDK build fix for the GPU profiler's zone names) and
+1210-1220 (macOS; 1220 keeps them to Apple builds).
+
 ## ReIGlue 0690: the scene surface, test only (native renderer R1, PR 1a)
 
 Today the world scene is drawn three times, once into each of three EDRAM tiles, for its 4x MSAA.
 R1 of the native renderer draws it once into one host image with N samples. This patch is the
-backend half, behind a test switch only: no setting, and the game sends no marks yet (that is the
-next patch), so with `FORZA_TEST_SCENE_SURFACE` unset nothing changes.
+backend half, behind a test switch only: no setting. The game's scene marks are the next patch
+(0691, in the same pin: the plugin reads them, this game does not send them yet), so with
+`FORZA_TEST_SCENE_SURFACE` unset nothing changes. On ReIGlue main since ReIGlue #89's merge
+`9d3ec5b`; pinned with `a3d8a64` (1290 and 1300 above), which also has 0691 and the new image's
+clear below.
 
 With `FORZA_TEST_SCENE_SURFACE=4` (or `2`) on a run with `--scene_msaa=off` (the game's one-pass
 scene), the plugin finds the scene by its first draw (D3D's clear of the 1280x720 surface through
@@ -1423,8 +1498,10 @@ acceptance below checks for it. In between:
   frame's own;
 - its depth and colour resolves are made from the image in bands through the stock dump and copy
   shaders, each band a tile's resolve (4x: rows 0-255, 256-511, 512-719; colour averages the four
-  samples, as the tiles' resolves do; depth takes sample 0); the image is not cleared (the next
-  scene's clear view writes every pixel, depth and stencil bit);
+  samples, as the tiles' resolves do; depth takes sample 0); the image is not cleared between
+  scenes (the next scene's clear view writes every pixel, depth and stencil bit), but a new image
+  (at start, after a trim, at a new sample count) is cleared to 0 once, at its scope's first routed
+  draw, in a render pass counted as the scope's first (`ss_new_image_clears`; ReIGlue `d8e3def`);
 - at the clearing colour resolve the scene's 1x EDRAM ranges get their owners without a transfer
   and the stock code clears them with the resolve's values: the EDRAM is as the one-pass frame
   leaves it, for the post chain that binds the same layout next. Only then does the scene end; if
@@ -1436,7 +1513,9 @@ acceptance below checks for it. In between:
   test for more than 0).
 
 The image (49 MB at 4x and 25 MB at 2x on an RX 9060 XT with RADV, 60 and 30 MB on a GTX 1650
-Ti) is made at the first scene and freed by the render target trim, the cache clear and shutdown. A warning every 10 s gives the counters (scopes, routed
+Ti) is made at the first scene and freed by the render target trim, the cache clear and shutdown
+(and, since 0691, at a new sample count once the submissions using it are done). A warning every
+10 s gives the counters (scopes, routed
 draws, render passes begun in a scene by cause, resolves and bands, hand-offs, faults by kind, image
 frees); with `--fh1_frame_cost_csv` the CSV gets the same per frame (`ss_*` columns, only with the
 switch set). Test switches beside it: `FORZA_TEST_SCENE_SURFACE_DEBUG=1` (the image filled with
@@ -1453,9 +1532,11 @@ photo mode, and every scoped frame after the arming one has 2 clear views (`ss_c
 and one render pass begun by its first routed draw (`ss_rp_first` == `ss_scopes`). The second line
 catches a scope on an image nobody wrote: a routed clear view whose pipeline is still being built
 is skipped, which a new image's first frame can meet (seen once, the first scoped frame of a 2x
-run). With `FORZA_TEST_SCENE_SURFACE_DEBUG` the fill itself begins the image's render pass, so
-`ss_rp_first` is 0 in frames whose scene is only the two clear views. **Photo mode** is a
-documented deviation: while the game draws its held copy of the scene (a colour draw on the 1x
+run). Since ReIGlue `d8e3def` (in the pin) the new image's clear begins that scope's render pass,
+so such a frame runs on an image cleared to 0 and passes the line. With
+`FORZA_TEST_SCENE_SURFACE_DEBUG` the fill itself begins the image's render pass, so `ss_rp_first`
+is 0 in frames whose scene is only the two clear views. **Photo mode** is a documented deviation:
+while the game draws its held copy of the scene (a colour draw on the 1x
 surface right after the scene's clearing colour resolve), each such frame counts one
 `ss_f_resolved_draw`; the copy is drawn on the EDRAM the whole-surface hand-off left, as on the
 stock path. The next patch's `PASS_END` ends the scene before it and must bring the count to 0.
@@ -1463,9 +1544,20 @@ stock path. The next patch's `PASS_END` ends the scene before it and must bring 
 `tools/test_scene_surface_resolve.py` checks the banded resolve against the tiles' resolves bit for
 bit on random and edge samples with the stock shaders (any Vulkan device, lavapipe included); the
 EDRAM starts with a different fill in each path, and `--control wrap`, `select` and `rows` must
-make it fail where they apply. No workflow runs it (it needs a capture run's shaders): it is a
-required local check for a change to the scene surface's resolve. After a 4x and a 2x run with the
-switch set, `MESA_SPIRV_DUMP_PATH=<folder>` and a fresh driver cache:
+make it fail where they apply. No workflow runs it (it needs a Vulkan device): it is a required
+local check for a change to the scene surface's resolve. It needs a ReIGlue checkout at the pin
+(a git clone, no build), the Python `vulkan` package, `glslc` and a C++ compiler:
 
     VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json python3 tools/test_scene_surface_resolve.py \
-        --sdk <ReIGlue checkout> --dump-spirv-4x <4x folder> --dump-spirv-2x <2x folder> [--control wrap|select|rows]
+        --sdk <ReIGlue checkout> [--control wrap|select|rows]
+
+The copy shaders and the band table come from the checkout. The dump shaders are built by the
+plugin at run time, so the four the scene surface uses (7e3 colour and D24FS8 depth, 4x and 2x) are
+in `tools/tests/scene-surface-resolve/`, as the plugin built them in a capture run (ReIGlue
+`9ad683d`, RX 9060 XT, RADV). `dump_modules.json` there holds their sha256 and those of the SDK
+sources that generate them (`GetDumpPipeline`, its key and constants, the SPIR-V builder and
+translator helpers, `util/draw.h`, the glslang commit); the test checks both first and stops when a
+source differs from the capture's. Then new modules are needed: a 4x and a 2x run with the switch
+set, `--scene_msaa=off`, `MESA_SPIRV_DUMP_PATH=<folder>` and a fresh driver cache, then the test
+with `--dump-spirv-4x <4x folder> --dump-spirv-2x <2x folder> --record "<what was run>"` and
+`--sdk` at that run's SDK, which replaces the committed modules after a passing run.
