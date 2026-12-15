@@ -317,9 +317,11 @@ uint32_t Number(const std::string& text, const std::string& pattern, const std::
 void TestD3D12Layout() {
   StoredDescription r;
   std::memset(static_cast<void*>(&r), 0, sizeof(r));
+  r.description.host_msaa_samples = E(2);
   r.description.stencil_back_func = E(7);
   r.description.render_targets[3].write_mask = 0xF;
   const auto* b = reinterpret_cast<const uint8_t*>(&r);
+  CHECK(((b[49] >> 3) & 3) == 2);  // pipeline_list.py D3D12_STATE_AT=48, D3D12_MSAA_SHIFT=11
 #if defined(_WIN32)
   // clang-cl (MSVC layout), the only compiler Direct3D 12 is built with: the second state word is a
   // u32 of its own (record bytes 52-55).
