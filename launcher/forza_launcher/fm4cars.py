@@ -1250,7 +1250,7 @@ def build(cfg, disc1, disc2=None, progress=lambda n, total, text: None, cancelle
     tools = _tools()
     target = mods.mods_dir(cfg) / MOD
     target.parent.mkdir(parents=True, exist_ok=True)
-    backup =target.with_name("." + MOD + ".previous")
+    backup = target.with_name("." + MOD + ".previous")
     _restore_previous(cfg, target, backup)
     if target.is_symlink() or (target.exists() and not (target / MARKER).is_file()):
         raise Fm4Error(f"{target} already exists and was not made by Import FM4 cars. Move it first.")
@@ -1353,22 +1353,24 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
     package, header = _package(cfg)
     new_header = work / "Headers" / "00000002" / header.name  # where the converter puts it
     existed = target.exists()
-    if existed:
-        try:
-            if backup.exists():  # an older import's, its cleanup refused: the new cars are ready now
-                _retry(shutil.rmtree, backup)
-            _retry(target.rename, backup)
-        except OSError as e:
-            if _locked(e):
-                raise _in_use(e) from e
-            raise
     old_package = package.with_name(package.name + ".previous")
+    try:
+        # an older import's, its cleanup refused: the new cars are ready now. Both go before the
+        # swap starts, so a .previous next to a stopped swap is always that swap's own (#1120)
+        if existed and backup.exists():
+            _retry(shutil.rmtree, backup)
+        if old_package.exists():
+            _retry(shutil.rmtree, old_package)
+        if existed:
+            _retry(target.rename, backup)
+    except OSError as e:
+        if _locked(e):
+            raise _in_use(e) from e
+        raise
     had_package = package.exists()
     moved = False
     try:
         if had_package:
-            if old_package.exists():
-                _retry(shutil.rmtree, old_package)
             _retry(package.rename, old_package)
         if staged_pack.exists():
             package.parent.mkdir(parents=True, exist_ok=True)
@@ -1414,9 +1416,13 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
 def remove(cfg):
     """Removes the imported cars (the mod and its package). Cars of them in a garage then show
     as missing content until they are imported again."""
+    package, header = _package(cfg)
+    # the .previous folders first: one left behind would make the next import put them back (#1120)
+    for old in (mods.mods_dir(cfg) / ("." + MOD + ".previous"), package.with_name(package.name + ".previous")):
+        if old.is_dir() and not old.is_symlink():
+            shutil.rmtree(old)
     if (mods.mods_dir(cfg) / MOD).exists():
         mods.remove(cfg, MOD)
-    package, header = _package(cfg)
     if package.exists():
         shutil.rmtree(package)
     if header.exists():

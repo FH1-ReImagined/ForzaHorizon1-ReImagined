@@ -401,6 +401,45 @@ class Fm4ImportTests(_Setup, unittest.TestCase):
         self.assertEqual([p.name for p in mods.mods_dir(self.cfg).iterdir()], [fm4cars.MOD])
         self.assertEqual([p.name for p in package.parent.iterdir()], [package.name])
 
+    def test_a_swap_stopped_while_deleting_an_older_package_keeps_the_current_one(self):
+        # the older .previous goes before the swap starts, so a stop in the swap never meets it
+        target, backup, package, old_package = paths = self.installed()
+        shutil.copytree(package, old_package)
+        (old_package / "old.txt").write_text("STALE package")
+        real_rename = Path.rename
+
+        def rename(src, dst):
+            if src == target:  # the launcher stops as the swap starts
+                raise KeyboardInterrupt()
+            return real_rename(src, dst)
+        with patch.object(Path, "rename", rename), self.assertRaises(KeyboardInterrupt):
+            self.build()
+        self.assertFalse(old_package.exists())
+        target.rename(backup)  # had it stopped right after this step instead
+        self.cancelled_import()
+        self.check_old(*paths)
+
+    def test_a_previous_folder_without_the_marker_is_not_put_back(self):
+        target, backup, package, old_package = self.installed()
+        shutil.copytree(target, backup)
+        (backup / fm4cars.MARKER).unlink()
+        shutil.rmtree(target)
+        self.cancelled_import()
+        self.assertFalse(target.exists())
+        self.assertTrue((backup / "old.txt").is_file())
+
+    def test_removed_cars_stay_removed(self):
+        # an older .previous, its cleanup refused, must not bring them back
+        target, backup, package, old_package = self.installed()
+        shutil.copytree(target, backup)
+        shutil.copytree(package, old_package)
+        fm4cars.remove(self.cfg)
+        for path in (target, backup, package, old_package):
+            self.assertFalse(path.exists(), path)
+        self.cancelled_import()
+        self.assertFalse(target.exists())
+        self.assertFalse(package.exists())
+
     def test_package_name_matches_the_tool(self):
         self.assertEqual(fm4cars.PACKAGE, fm4cars._tools().PACK_NAME)
 
