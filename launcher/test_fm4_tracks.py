@@ -390,6 +390,9 @@ class Fm1(Base):
         self.assertIn("Tokyo (FM1)", msg)
         stage = calls[0][0]
         self.assertEqual(stage[2:6], ["stage", str(self.fm1), str(self.disc), "FM1Tokyo"])
+        # zones without the next ring's instances: with them Tokyo overran the game's load list
+        pvs_env = next(env for cmd, env in calls if Path(cmd[1]).name == "fm4_pvs.py")
+        self.assertEqual(pvs_env["FM4_PVS_FAR_NEAR"], "0")
         info = fm4tracks.find(self.cfg, "fm1tokyo")
         self.assertEqual((info["name"], info["source"]), ("Tokyo (FM1)", "FM1"))
         self.assertIsNone(fm4tracks.find(self.cfg, "tsukuba"))
