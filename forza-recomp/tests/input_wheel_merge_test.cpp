@@ -17,10 +17,15 @@ void Check(bool ok, const char* what) {
   }
 }
 
-void MergeTwo(int16_t out[4], const int16_t slot0[4], const int16_t slot1[4], int wheel_slot) {
+void MergeTwo(int16_t out[4], const int16_t slot0[4], const int16_t slot1[4], int wheel_slot,
+              const int16_t* recorded = nullptr) {
   out[0] = out[1] = out[2] = out[3] = 0;
-  MergeSlotSticks(out, slot0, 0, wheel_slot);
-  MergeSlotSticks(out, slot1, 1, wheel_slot);
+  for (int slot = 0; slot < 2; ++slot) {
+    const auto* input = slot == 0 ? slot0 : slot1;
+    int16_t sticks[4] = {input[0], input[1], input[2], input[3]};
+    PrepareSlotSticks(sticks, slot, wheel_slot, slot == 0 ? recorded : nullptr);
+    MergeSticks(out, sticks);
+  }
 }
 }  // namespace
 
@@ -53,6 +58,23 @@ int main() {
   MergeTwo(out, noisy_pad, centred_wheel, /*wheel_slot=*/-1);
   Check(out[0] == 2000 && out[1] == 1200 && out[2] == 900 && out[3] == -400,
         "no wheel: controller stick values are unchanged");
+
+  // 6. Replay replaces slot 0 hardware. Its small wheel axes must survive a wheel in slot 1.
+  const int16_t replay[4] = {364, 0, 3, 0};
+  MergeTwo(out, pushed_pad, centred_wheel, /*wheel_slot=*/1, replay);
+  Check(out[0] == 364 && out[1] == 0 && out[2] == 3 && out[3] == 0,
+        "replayed steering and third gear survive on slot 0");
+
+  // 7. As soon as playback ends, the same values from a physical pad are noise again.
+  MergeTwo(out, replay, centred_wheel, /*wheel_slot=*/1);
+  Check(out[0] == 0 && out[2] == 0, "live controller filtering resumes after replay");
+
+  // 8. The replay exemption does not extend to other live controllers.
+  PrepareSlotSticks(out, 0, 2, replay);
+  int16_t other_pad[4] = {2000, 1200, 900, -400};
+  PrepareSlotSticks(other_pad, 1, 2, nullptr);
+  MergeSticks(out, other_pad);
+  Check(out[0] == 364 && out[2] == 3, "another pad's noise cannot override the replay");
 
   std::puts("input wheel merge: all checks passed");
   return 0;
