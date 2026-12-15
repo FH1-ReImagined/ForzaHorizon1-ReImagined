@@ -3,7 +3,7 @@
 //
 // The world follows the Tracks row: CGameManager::LoadTrack (TU4 sub_82587B40, r4 the row)
 // queries Tracks INNER JOIN Environments for it. A circuit has rows of its own
-// (tools/circuit_ids.json): a free-drive row and a race row. Current() is the circuit owning
+// (tools/circuit_ids.json): a free-drive row and a race row per layout. Current() is the circuit owning
 // the row of the last LoadTrack, so the free drive and a race on it both count (a race from
 // the circuit's free drive does not load the world again, and the collision read must stay
 // whole for it: without it the race cars get no ground).
@@ -51,6 +51,8 @@ int IndexOfRow(int row) {
   for (size_t i = 0; i < table.size(); ++i) {
     if (row == table[i].info.free_row || (table[i].info.race_row && row == table[i].info.race_row))
       return int(i);
+    for (const auto& l : table[i].info.layouts)  // its other layouts' race rows (#1127 phase 4c)
+      if (l.row && row == l.row) return int(i);
   }
   return -1;
 }

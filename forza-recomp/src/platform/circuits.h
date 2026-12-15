@@ -25,6 +25,16 @@
 
 namespace forza::circuits {
 
+// One lap layout to race (circuit.txt's race.NN=row,length,reverse,cfg,name lines, #1127
+// phase 4c: "all layouts" imports list every FM4 lap layout, the main one first).
+struct Layout {
+  int ribbon = 0;        // FM4's ribbon number (Ribbon_NN)
+  int row = 0;           // its race row (Tracks id)
+  int length = 0;        // lap length in metres, 0: unknown
+  bool reverse = false;
+  std::string name;      // "" until the importer reads FM4's names
+};
+
 // circuit.txt (tools/fm4_track_mod.py write_circuit_txt): key=value lines.
 struct Info {
   std::string key;       // the store folder's name (fm4-tracks/<key>)
@@ -36,6 +46,7 @@ struct Info {
   int free_row = 0;      // Tracks id of its free-drive row
   int race_row = 0;      // Tracks id of its race row, 0: no race route
   std::string race_dev;  // the race row's DevName
+  std::vector<Layout> layouts;  // what can be raced, the main layout (race_row) first
 };
 
 inline std::map<std::string, std::string> ParseKeyValues(const std::string& text) {
@@ -73,7 +84,59 @@ inline Info ParseInfo(const std::string& text) {
   // Never Colorado's or the game's own rows (TU4: 16..1147).
   if (i.key.empty() || i.track.empty() || i.free_row < 2000) i.free_row = 0;
   if (i.race_row < 2000) i.race_row = 0;
+  // race.NN lines (by FM4 ribbon); without them (imports before phase 4c) the one race row
+  for (const auto& [k, v] : kv) {
+    if (k.rfind("race.", 0) != 0 || k.size() < 6) continue;
+    const std::string nn = k.substr(5);
+    if (nn.find_first_not_of("0123456789") != std::string::npos || nn.size() > 3) continue;
+    std::vector<std::string> f;
+    std::string part;
+    std::istringstream fields(v);
+    while (std::getline(fields, part, ',')) f.push_back(part);
+    if (f.empty()) continue;
+    Layout l;
+    l.ribbon = ToInt(nn);
+    l.row = ToInt(f[0]);
+    l.length = f.size() > 1 ? std::max(0, ToInt(f[1])) : 0;
+    l.reverse = f.size() > 2 && f[2] == "1";
+    if (f.size() > 3 && ToInt(f[3]) != 0) continue;  // laps with a standing start only (cfg 0)
+    l.name = f.size() > 4 ? f[4] : "";
+    if (l.row < 2000 || !i.race_row) continue;
+    bool dup = false;
+    for (const auto& have : i.layouts) dup = dup || have.row == l.row;
+    if (!dup) i.layouts.push_back(l);
+  }
+  std::stable_sort(i.layouts.begin(), i.layouts.end(), [&](const Layout& a, const Layout& b) {
+    if ((a.row == i.race_row) != (b.row == i.race_row)) return a.row == i.race_row;
+    return a.ribbon < b.ribbon;
+  });
+  if (i.race_row && (i.layouts.empty() || i.layouts.front().row != i.race_row)) {
+    Layout main;
+    main.ribbon = ToInt(kv["ribbon"]);
+    main.row = i.race_row;
+    i.layouts.insert(i.layouts.begin(), main);
+  }
   return i;
+}
+
+// The page's LAYOUT value: "LAYOUT 2 - 2.2 KM", " - REVERSE" for a reverse one (n: 1-based
+// place in the list).
+inline std::string LayoutLabel(const Layout& l, size_t n) {
+  std::string out = l.name.empty() ? "LAYOUT " + std::to_string(n) : l.name;
+  for (auto& c : out) c = char(std::toupper(static_cast<unsigned char>(c)));
+  if (l.length > 0) {
+    const int tenths = (l.length + 50) / 100;
+    out += " - " + std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + " KM";
+  }
+  if (l.reverse) out += " - REVERSE";
+  return out;
+}
+
+// The layout to race: the one of FM4 ribbon `ribbon`, else the first (the main layout).
+inline size_t LayoutIndex(const Info& i, int ribbon) {
+  for (size_t n = 0; n < i.layouts.size(); ++n)
+    if (i.layouts[n].ribbon == ribbon) return n;
+  return 0;
 }
 
 // What the menu shows: the name, " (FM1)" for an FM1 circuit (#930: both versions listed).
@@ -148,6 +211,7 @@ struct Settings {
   uint32_t time_of_day = 0; // seconds, 0 = the event's
   Field field = Field::kClass;
   std::array<uint32_t, kMaxCars> picks{};  // the car (Data_Car.Id) you chose per opponent, 0: the game's
+  int layout = -1;          // the layout to race: its FM4 ribbon, -1 the circuit's main layout
 };
 
 inline Settings Sanitize(Settings s) {
@@ -163,6 +227,7 @@ inline Settings Sanitize(Settings s) {
   if (!listed) s.time_of_day = 0;
   if (s.mode != Mode::kRace) s.mode = Mode::kFreeDrive;
   if (uint32_t(s.field) >= kFieldCount) s.field = Field::kClass;
+  if (s.layout < -1 || s.layout > 99) s.layout = -1;
   // picks past the opponent count are kept (the list survives changing the count)
   for (auto& p : s.picks)
     if (p > 0xFFFF) p = 0;  // car ids are < 65536
@@ -182,7 +247,8 @@ inline std::string ToJson(const Settings& s) {
          std::to_string(s.opponents) + ",\n  \"laps\": " + std::to_string(s.laps) +
          ",\n  \"class\": " + std::to_string(s.class_id) + ",\n  \"difficulty\": " +
          std::to_string(s.difficulty) + ",\n  \"time_of_day\": " + std::to_string(s.time_of_day) +
-         ",\n  \"field\": \"" + FieldName(s.field) + "\",\n  \"opponent_cars\": [" + cars + "]\n}\n";
+         ",\n  \"field\": \"" + FieldName(s.field) + "\",\n  \"opponent_cars\": [" + cars + "],\n  \"layout\": " +
+         std::to_string(s.layout) + "\n}\n";
 }
 
 // The value of "name": in a flat JSON object ("" when absent): a string's text or a number.
@@ -224,6 +290,8 @@ inline Settings FromJson(const std::string& json) {
   s.time_of_day = num("time_of_day", s.time_of_day);
   const std::string field = JsonValue(json, "field");
   s.field = field == "any" ? Field::kAny : field == "garage" ? Field::kGarage : Field::kClass;
+  const std::string layout = JsonValue(json, "layout");
+  if (!layout.empty()) s.layout = int(std::strtol(layout.c_str(), nullptr, 10));
   const std::string cars = JsonValue(json, "opponent_cars");
   size_t n = 0;
   for (size_t p = 0; p < cars.size() && n < s.picks.size();) {

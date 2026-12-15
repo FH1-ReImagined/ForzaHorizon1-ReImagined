@@ -41,6 +41,30 @@ int main() {
   CHECK(c::ParseInfo("key=x\nfree_row=2x\n").free_row == 0);
   const auto no_race = c::ParseInfo("key=lemans\nfree_row=20120\n");
   CHECK(no_race.free_row == 20120 && no_race.race_row == 0 && no_race.name == "lemans" && no_race.source == "FM4");
+  CHECK(no_race.layouts.empty());
+
+  // layouts (#1127 phase 4c): an import before race.NN lines has its one race row
+  CHECK(i.layouts.size() == 1 && i.layouts[0].row == 20211 && i.layouts[0].ribbon == 0 && i.layouts[0].length == 0);
+  // "all layouts": race.<FM4 ribbon>=row,length,reverse,cfg,name; the main layout first
+  const auto all = c::ParseInfo("key=suzuka\nfree_row=20210\nrace_row=20211\nribbon=0\n"
+                                "race.02=20213,3460,0,0,\nrace.00=20211,5809,0,0,\nrace.01=20212,2238,0,0,\r\n"
+                                "race.03=20214,900,0,1,\nrace.04=96,900,0,0,\nrace.x=20215,1,0,0,\n"
+                                "race.08=20219,1513,1,0,Track 8\n");
+  CHECK(all.layouts.size() == 4);  // cfg 1, a game row and a bad key left out
+  CHECK(all.layouts[0].row == 20211 && all.layouts[0].length == 5809 && all.layouts[0].ribbon == 0);
+  CHECK(all.layouts[1].row == 20212 && all.layouts[1].ribbon == 1 && all.layouts[2].ribbon == 2);
+  CHECK(all.layouts[3].reverse && all.layouts[3].name == "Track 8");
+  CHECK(c::LayoutLabel(all.layouts[1], 2) == "LAYOUT 2 - 2.2 KM");
+  CHECK(c::LayoutLabel(all.layouts[0], 1) == "LAYOUT 1 - 5.8 KM");
+  CHECK(c::LayoutLabel(all.layouts[3], 4) == "TRACK 8 - 1.5 KM - REVERSE");
+  CHECK(c::LayoutLabel(i.layouts[0], 1) == "LAYOUT 1");  // length unknown
+  CHECK(c::LayoutIndex(all, 2) == 2 && c::LayoutIndex(all, 7) == 0 && c::LayoutIndex(all, -1) == 0);
+  // Le Mans: no ribbon 0, its main layout is ribbon 1 (race_row) and comes first
+  const auto lemans_info = c::ParseInfo("key=lemans\nfree_row=20100\nrace_row=20102\nribbon=1\n"
+                                   "race.02=20103,13586,0,0,\nrace.01=20102,13650,0,0,\n");
+  CHECK(lemans_info.layouts.size() == 2 && lemans_info.layouts[0].row == 20102 && lemans_info.layouts[1].ribbon == 2);
+  // race lines without a race row: nothing to race
+  CHECK(c::ParseInfo("key=x\nfree_row=20210\nrace.01=20212,1,0,0,\n").layouts.empty());
 
   // the zip manifest: the game's own list with each circuit's line, nothing else of the copies
   const std::string game = "<ZipFiles>\r\n<Zip path=\"\\tracks\\colorado\\bin.zip\" />\r\n</ZipFiles>\r\n";
@@ -97,6 +121,13 @@ int main() {
   CHECK(v1.circuit == "suzuka" && v1.mode == c::Mode::kRace && v1.opponents == 3 && v1.laps == 1);
   CHECK(v1.class_id == 0 && v1.field == c::Field::kClass && v1.picks == (std::array<uint32_t, 7>{}));
   CHECK(c::FromJson("{\"version\": 2, \"class\": 12}").class_id == 9);
+  // the layout (its FM4 ribbon; -1 and absent: the main layout)
+  CHECK(v1.layout == -1 && v2back.layout == -1);
+  c::Settings lay = s;
+  lay.layout = 2;
+  CHECK(c::ToJson(lay).find("\"layout\": 2") != std::string::npos && c::FromJson(c::ToJson(lay)).layout == 2);
+  CHECK(c::FromJson("{\"version\": 2, \"layout\": 500}").layout == -1);
+  CHECK(c::FromJson("{\"version\": 2, \"layout\": -1}").layout == -1);
 
   // the class rules: your car's class, or an explicit class for the opponents only
   CHECK(c::PoolClass(0, 5) == 5 && c::TargetClass(0, 5) == 5 && c::UpgradeAi(0));

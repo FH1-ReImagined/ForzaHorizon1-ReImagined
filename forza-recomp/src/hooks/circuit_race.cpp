@@ -49,6 +49,7 @@
 #include <rex/system/kernel_state.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cstdlib>
@@ -357,7 +358,7 @@ std::vector<Car> ReadCars(Ui& ui, const std::string& sql, uint32_t limit = 800) 
 
 // ---- The page ----------------------------------------------------------------------------
 
-enum Kind { kCircuit, kMode, kOpponents, kLaps, kClass, kField, kDifficulty, kTime, kOpponent };
+enum Kind { kCircuit, kLayout, kMode, kOpponents, kLaps, kClass, kField, kDifficulty, kTime, kOpponent };
 struct Row {
   uint32_t object = 0;
   Kind kind = kCircuit;
@@ -368,6 +369,10 @@ std::vector<Row> rows;
 size_t selected_row = 0;
 std::vector<const circuits::Circuit*> listed;  // circuits whose rows are in the database
 std::vector<bool> listed_race;                 // ... with a race row there too
+std::vector<std::vector<circuits::Layout>> listed_layouts;  // ... their layouts whose race rows are there
+size_t layouts_built_for = ~size_t(0);         // the circuit the LAYOUT row's choices are of
+int race_row_chosen = 0;                       // START: the chosen layout's race row
+const std::vector<circuits::Layout>& CurrentLayouts();
 bool intro_done = true;
 
 // The opponents: the pool the OPPONENT rows offer, the game's draw and what each row shows.
@@ -394,6 +399,9 @@ circuits::Settings race_settings;
 Clock::time_point world_ready{};
 bool race_armed = false;                       // the TEMP shadows are in place
 bool race_seen = false;                        // its race world loaded since
+// The game's loading screens up now (ForzaUI::CDynamicTipLoadingScreen, hooks at the end): a
+// race requested under the free drive's loading screen left the game on it for good.
+std::atomic<int> loading_screens{0};
 Clock::time_point race_requested{};
 
 const char* ClassLabel(uint32_t id) {
@@ -413,6 +421,10 @@ std::string Label(Kind kind, uint32_t value) {
   switch (kind) {
     case kCircuit:
       return value < listed.size() ? circuits::MenuName(listed[value]->info) : "NONE";
+    case kLayout: {
+      const auto& l = CurrentLayouts();
+      return value < l.size() ? circuits::LayoutLabel(l[value], value + 1) : "MAIN LAYOUT";
+    }
     case kMode: return value ? "RACE" : "FREE DRIVE";
     case kOpponents: return std::to_string(value);
     case kLaps: return std::to_string(value) + (value == 1 ? " LAP" : " LAPS");
@@ -438,6 +450,7 @@ std::string Label(Kind kind, uint32_t value) {
 std::string RowName(const Row& row) {
   switch (row.kind) {
     case kCircuit: return "CIRCUIT";
+    case kLayout: return "LAYOUT";
     case kMode: return "MODE";
     case kOpponents: return "OPPONENTS";
     case kLaps: return "LAPS";
@@ -458,6 +471,11 @@ std::string Help(const Row* row) {
     return "No imported circuit is loaded: start the game from the launcher (Mods > Forza Motorsport 4 tracks).";
   switch (row ? row->kind : kCircuit) {
     case kCircuit: return "An imported circuit. Colorado stays as it is: Pause > Quit takes you back to the title.";
+    case kLayout:
+      return CurrentLayouts().size() > 1
+                 ? "Race only. The circuit's layout to race (FM4's lap layouts). Free Drive is the main layout."
+                 : "Race only. This circuit was imported with its main layout only: import it again with "
+                   "\"all layouts\" (launcher, FM4 tracks) to race its others.";
     case kMode: return "Free Drive: drive the circuit, with timed laps. Race: CPU opponents on the circuit, in your current car.";
     case kOpponents: return "Race only. Number of CPU drivers on the grid, from 1 to 7. You start at the back.";
     case kLaps: return "Race only. Number of laps.";
@@ -485,9 +503,10 @@ std::string Help(const Row* row) {
 }
 
 uint32_t& Value(Kind kind) {
-  static uint32_t circuit_index = 0, mode = 0, field = 0, none = 0;
+  static uint32_t circuit_index = 0, layout = 0, mode = 0, field = 0, none = 0;
   switch (kind) {
     case kCircuit: return circuit_index;
+    case kLayout: return layout;
     case kMode: return mode;
     case kOpponents: return settings.opponents;
     case kLaps: return settings.laps;
@@ -501,6 +520,18 @@ uint32_t& Value(Kind kind) {
 }
 
 size_t CircuitIndex() { return Value(kCircuit) < listed.size() ? Value(kCircuit) : 0; }
+const std::vector<circuits::Layout>& CurrentLayouts() {
+  static const std::vector<circuits::Layout> none;
+  const size_t i = CircuitIndex();
+  return i < listed_layouts.size() ? listed_layouts[i] : none;
+}
+// The LAYOUT row's place for the circuit shown: the saved layout's ribbon when it has it.
+uint32_t PreferredLayout() {
+  const auto& l = CurrentLayouts();
+  for (size_t n = 0; n < l.size(); ++n)
+    if (l[n].ribbon == settings.layout) return uint32_t(n);
+  return 0;
+}
 bool RaceOffered() {
   const size_t i = CircuitIndex();
   return i < listed_race.size() && listed_race[i];
@@ -549,6 +580,10 @@ void BuildRows() {
   Row c{0, kCircuit, {}};
   for (uint32_t i = 0; i < std::max<size_t>(1, listed.size()); ++i) c.values.push_back(i);
   rows.push_back(c);
+  Row layout{0, kLayout, {}};
+  for (uint32_t i = 0; i < std::max<size_t>(1, CurrentLayouts().size()); ++i) layout.values.push_back(i);
+  rows.push_back(layout);
+  layouts_built_for = CircuitIndex();
   rows.push_back({0, kMode, {0, 1}});
   Row opp{0, kOpponents, {}};
   for (uint32_t n = cr::kMinOpponents; n <= cr::kMaxOpponents; ++n) opp.values.push_back(n);
@@ -619,6 +654,25 @@ void RebuildOpponents(Ui& ui) {
   RefreshPage(ui);
 }
 
+// Another circuit: the LAYOUT row gets its layouts (its own new list, as the OPPONENT rows'),
+// on the saved layout when the circuit has it, else its main layout.
+void RebuildLayouts(Ui& ui) {
+  layouts_built_for = CircuitIndex();
+  Value(kLayout) = PreferredLayout();
+  for (auto& row : rows) {
+    if (row.kind != kLayout) continue;
+    row.values.clear();
+    for (uint32_t i = 0; i < std::max<size_t>(1, CurrentLayouts().size()); ++i) row.values.push_back(i);
+    if (!row.object) continue;
+    if (const uint32_t choices = MakeChoices(ui, row)) {
+      retired_choices.push_back(Read(ui.base(), row.object + 4));
+      Write(ui.base(), row.object + 4, choices);
+    }
+    Write(ui.base(), row.object + 8, Value(kLayout));
+  }
+  RefreshPage(ui);
+}
+
 void SyncRows(Ui& ui) {
   uint8_t* base = ui.base();
   for (const auto& row : rows) {
@@ -638,6 +692,7 @@ void SyncRows(Ui& ui) {
     Value(row.kind) = row.values[choice];
   }
   if (!RaceOffered()) Value(kMode) = 0;
+  if (page && CircuitIndex() != layouts_built_for) RebuildLayouts(ui);
   if (page && (settings.class_id != pool_class_built || circuits::Field(Value(kField)) != pool_field_built))
     RebuildOpponents(ui);
   // the race rows are the game's disabled rows in Free Drive (spinner item +0x18, its IsEnabled),
@@ -647,6 +702,7 @@ void SyncRows(Ui& ui) {
     if (!row.object) continue;
     bool on = row.kind == kCircuit || (row.kind == kMode ? RaceOffered() : race);
     if (row.kind == kOpponent) on = on && row.index < settings.opponents && !pool_ids.empty();
+    if (row.kind == kLayout) on = on && CurrentLayouts().size() > 1;
     *GuestPtr(base, row.object + 0x18) = on ? 0 : 1;
   }
 }
@@ -713,6 +769,7 @@ bool IntroDone(Ui& ui) {
 void ListCircuits(Ui& ui) {
   listed.clear();
   listed_race.clear();
+  listed_layouts.clear();
   for (const auto& c : circuits::All()) {
     int32_t n = 0;
     if (!ui.Sql("SELECT COUNT(*) FROM Tracks WHERE id=" + std::to_string(c.info.free_row), &n) || n <= 0) {
@@ -724,8 +781,18 @@ void ListCircuits(Ui& ui) {
     int32_t r = 0;
     const bool race = c.info.race_row &&
                       ui.Sql("SELECT COUNT(*) FROM Tracks WHERE id=" + std::to_string(c.info.race_row), &r) && r > 0;
+    // the layouts whose race rows are in the database too (the main one first)
+    std::vector<circuits::Layout> layouts;
+    for (const auto& l : c.info.layouts) {
+      int32_t have = 0;
+      if (race && (l.row == c.info.race_row ||
+                   (ui.Sql("SELECT COUNT(*) FROM Tracks WHERE id=" + std::to_string(l.row), &have) && have > 0)))
+        layouts.push_back(l);
+    }
+    REXLOG_INFO("CIRCUITS: {} has {} layout(s) to race", c.info.key, layouts.size());
     listed.push_back(&c);
     listed_race.push_back(race);
+    listed_layouts.push_back(std::move(layouts));
   }
 }
 
@@ -795,9 +862,10 @@ void StartRace(Ui& ui) {
   // (the loading screen never ended). Driving frames counted from this world's load on.
   static uint32_t counted_world = 0;
   static uint64_t frames_at_load = 0;
-  if (counted_world != circuits::WorldLoads()) {
+  if (counted_world != circuits::WorldLoads() || loading_screens.load() > 0) {
     counted_world = circuits::WorldLoads();
-    frames_at_load = forza::fm4_lap::DrivingFrames();
+    frames_at_load = forza::fm4_lap::DrivingFrames();  // counted again once the loading screen is gone
+    return;
   }
   if (forza::fm4_lap::DrivingFrames() < frames_at_load + 30) return;
   uint32_t event = 0;
@@ -814,7 +882,8 @@ void StartRace(Ui& ui) {
   const bool upgrade = circuits::UpgradeAi(chosen);
   const std::vector<uint32_t> cars(race_cars.begin(), race_cars.begin() + race_settings.opponents);
   bool ok = true;
-  for (const auto& sql : circuits::RaceStatements(race_settings, event, circuit->info.race_row, cars, pool_class,
+  const int race_row = race_row_chosen ? race_row_chosen : circuit->info.race_row;
+  for (const auto& sql : circuits::RaceStatements(race_settings, event, race_row, cars, pool_class,
                                                   target, upgrade))
     ok = ui.Sql(sql) && ok;
   race_armed = true;
@@ -838,7 +907,7 @@ void StartRace(Ui& ui) {
                                             : ", replaced: the chosen car is not installed");
   }
   // the game's CPU field takes one row per driver: never start with fewer rows than drivers
-  if (!ok || drivers <= 0 || installed != int32_t(race_settings.opponents) || track != circuit->info.race_row) {
+  if (!ok || drivers <= 0 || installed != int32_t(race_settings.opponents) || track != race_row) {
     Disarm(ui, "the race could not be set up");
     return;
   }
@@ -869,6 +938,7 @@ void Open(PPCContext& ctx, uint8_t* base, uint32_t menu) {
   for (size_t i = 0; i < listed.size(); ++i)
     if (listed[i]->info.key == settings.circuit) Value(kCircuit) = uint32_t(i);
   Value(kMode) = settings.mode == circuits::Mode::kRace && RaceOffered() ? 1 : 0;
+  Value(kLayout) = PreferredLayout();
   Value(kField) = uint32_t(settings.field);
   player_car = ReadPlayerCar(ui);
   REXLOG_INFO("CIRCUITS: your car {} class {} (read from the {}; garage view '{}', current {})", player_car.model,
@@ -959,6 +1029,10 @@ bool TryInput(PPCContext& ctx, uint8_t* base) {
     settings.circuit = circuit->info.key;
     settings.mode = Value(kMode) == 1 ? circuits::Mode::kRace : circuits::Mode::kFreeDrive;
     settings.field = circuits::Field(Value(kField));
+    const auto& layouts = CurrentLayouts();
+    const size_t chosen = Value(kLayout) < layouts.size() ? Value(kLayout) : 0;
+    if (!layouts.empty()) settings.layout = layouts[chosen].ribbon;
+    race_row_chosen = layouts.empty() ? circuit->info.race_row : layouts[chosen].row;
     settings = circuits::Sanitize(settings);
     race_cars = shown;
     SaveSettings();
@@ -968,7 +1042,10 @@ bool TryInput(PPCContext& ctx, uint8_t* base) {
     world_ready = {};
     start_pending = true;
     start_at = Clock::now() + std::chrono::milliseconds(800);
-    REXLOG_INFO("CIRCUITS: START {} ({})", circuit->info.key, race_pending ? "race" : "free drive");
+    REXLOG_INFO("CIRCUITS: START {} ({}{})", circuit->info.key, race_pending ? "race" : "free drive",
+                race_pending ? ", layout of FM4 ribbon " + std::to_string(settings.layout) + ", row " +
+                                   std::to_string(race_row_chosen)
+                             : std::string());
     ui.Call(0x827F20F0, {page});
     return true;
   }
@@ -1044,6 +1121,27 @@ void Tick(PPCContext& ctx, uint8_t* base) {
 }
 
 }  // namespace forza::circuit_race
+
+// ForzaUI::CDynamicTipLoadingScreen::OnInitialize / OnUninitialize (the loading screen with the
+// tips, free roam's and an event's): the race waits until none is up.
+extern "C" REX_FUNC(__imp__sub_82769758);
+extern "C" REX_FUNC(__imp__sub_8274A798);
+extern "C" REX_FUNC(sub_82769758) {
+  if (forza::circuits::Any()) {
+    const int n = ++forza::circuit_race::loading_screens;
+    if (forza::circuit_race::Trace()) REXLOG_INFO("CIRCUITS: loading screen up ({})", n);
+  }
+  __imp__sub_82769758(ctx, base);
+}
+extern "C" REX_FUNC(sub_8274A798) {
+  if (forza::circuits::Any()) {
+    int n = forza::circuit_race::loading_screens.load();
+    while (n > 0 && !forza::circuit_race::loading_screens.compare_exchange_weak(n, n - 1)) {
+    }
+    if (forza::circuit_race::Trace()) REXLOG_INFO("CIRCUITS: loading screen gone ({})", n > 0 ? n - 1 : 0);
+  }
+  __imp__sub_8274A798(ctx, base);
+}
 
 #else
 
