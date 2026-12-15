@@ -2,6 +2,9 @@
 // tu_address_map: TU4 addresses
 // The scene/model layouts below are validated for Title Update 4 only.
 #include "../platform/graphics_menu.h"
+#include "../platform/creator_replay.h"
+#include "../platform/creator_replay_pad.h"
+#include "../platform/fh1_pause_actions.h"
 #include "../platform/native_pause_scene.h"
 #include "../platform/online_photo.h"
 #include "../platform/native_quit.h"
@@ -69,6 +72,7 @@ namespace forza::graphics_menu {
 namespace {
 constexpr uint32_t kGraphics = 0x7000;
 constexpr uint32_t kBenchmark = 0x7001;
+constexpr uint32_t kInstantReplay = 0x7002;
 uint32_t Read(uint8_t *base, uint32_t address) {
   const auto *p = GuestPtr(base, address);
   return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 |
@@ -619,6 +623,33 @@ void AddOnlinePhoto(PPCContext &ctx, uint8_t *base, uint32_t menu) {
   Write(base, begin + uint32_t(at) * 4, added);
   REXLOG_INFO("Online photo: pause menu entry added (row {} of {})", at + 1, after.size());
 }
+// Move the appended pointer in the display vector. The native ID lookup stays intact.
+void AddInstantReplay(PPCContext& ctx, uint8_t* base, uint32_t menu) {
+  if (!forza::replay::CameraEnabled() || !forza::replay::CanOpenFromPause()) return;
+  const uint32_t rows = menu + 0x174 + 0x28;
+  const uint32_t begin = Read(base, rows), end = Read(base, rows + 4);
+  if (!begin || end < begin || end - begin > 1024 || (end - begin) % 4) return;
+  uint32_t insert_offset = 0;
+  for (uint32_t address = begin; address < end; address += 4) {
+    const auto row = Read(base, address);
+    if (!row) return;
+    const auto id = Read(base, row + 8);
+    if (id == kInstantReplay) return;
+    if (id == 11) insert_offset = address - begin + 4;
+  }
+  if (!insert_offset) return;
+  Native ui(ctx, base);
+  if (!ui) return;
+  ui.Add(menu, kInstantReplay, "INSTANT REPLAY");
+  const uint32_t first = Read(base, rows), last = Read(base, rows + 4);
+  if (!first || last < first || last - first != end - begin + 4) return;
+  const uint32_t row = Read(base, last - 4);
+  if (!row || Read(base, row + 8) != kInstantReplay) return;
+  for (uint32_t address = last - 4; address > first + insert_offset; address -= 4)
+    Write(base, address, Read(base, address - 4));
+  Write(base, first + insert_offset, row);
+  REXLOG_INFO("Creator replay: stock Instant Replay row after Photo Mode");
+}
 } // namespace
 } // namespace forza::graphics_menu
 
@@ -627,7 +658,13 @@ extern "C" REX_FUNC(MenuBind) {
   active_menu = ctx.r3.u32;
   from_main_menu = false;
   AddOnlinePhoto(ctx, base, active_menu);
+  const bool pause_screen = forza::fh1_pause_actions::IsPauseScreen(base, active_menu);
+  if (pause_screen && forza::replay::CameraEnabled()) {
+    forza::replay::MarkPauseMenu();
+    forza::replay::ReplayController().BindPauseMenu(active_menu);
+  }
   if(forza::native_pause_scene::Owns(active_menu))return;
+  if (pause_screen) AddInstantReplay(ctx, base, active_menu);
   Native ui(ctx, base);
   if (ui) {
     const bool tuning = forza::car_tuning_menu::Available(ctx, base, active_menu);
@@ -1089,6 +1126,15 @@ void OpenGraphics(PPCContext &ctx, uint8_t *base) {
 }
 extern "C" REX_FUNC(MenuSelect) {
   using namespace forza::graphics_menu;
+  if (ctx.r3.u32 == active_menu && ctx.r4.u32 == 2 && ctx.r6.u32 == kInstantReplay) {
+    if (forza::replay::CameraEnabled() && forza::replay::CanOpenFromPause() &&
+        forza::replay::UpdatePlayback(true, false, 0, 0).active) {
+      if (!forza::fh1_pause_actions::Resume(ctx, base, active_menu))
+        forza::replay::UpdatePlayback(true, false, 0, 0);
+      else REXLOG_INFO("Creator replay: opened from stock pause");
+    }
+    return;
+  }
   if (ctx.r3.u32 == active_menu && ctx.r4.u32 == 2 &&
       ctx.r6.u32 == forza::car_tuning_menu::kMenuAction) {
     forza::car_tuning_menu::Open(ctx, base, active_menu);

@@ -1,0 +1,47 @@
+# Creator Camera and Instant Replay
+
+Creator Camera is off by default and available on Windows. Instant Replay requires Title Update 4.
+Enable **Settings → Display → Camera → Creator Camera** in the launcher. Go to **Online → Servers**,
+select **Offline** and click **Use this server**. Turning off **Sign in to Xbox LIVE** is not enough.
+Turn off **Settings → Controls → Keyboard and mouse** before starting the game.
+For a direct launch, `FORZA_PROMO_CAMERA=1` enables Creator Camera. Leave
+`live_server` empty. Both features work in offline Colorado free roam outside VR cockpit mode.
+
+## Free camera
+
+Press **numpad divide** to detach the camera at its current position. Press it again to follow
+the car. You can keep driving with a controller while the camera is detached.
+
+| Keyboard | Movement |
+| --- | --- |
+| I / K | Forward / backward |
+| J / L | Left / right |
+| O / U | Up / down |
+| Arrow keys | Turn and tilt |
+| Hold Shift | Increase travel from 3 to 15 metres per second |
+
+## Instant Replay (TU4)
+
+In an exterior chase view, press **F6** or choose **Instant Replay** from the pause menu. It
+opens paused at the newest pose in up to 30 seconds of the player's car body and four wheel
+poses. The stock menu lists Instant Replay after **Photo Mode**. In Menu 2.0, **Instant Replay**
+appears beside **Photo Mode** on Home when a replay is available.
+
+| Keyboard | Controller | Replay control |
+| --- | --- | --- |
+| F6 | B | Return to live driving (F6 also opens a replay) |
+| Hold [ / ] | Hold LB / RB | Scrub backward / forward at five seconds per second |
+| Numpad multiply | A | Play / pause |
+| Home | X | Pause at the apex of the latest completed jump in the replay |
+| I / K / J / L | Left stick | Move the camera |
+| O / U | | Move the camera up / down |
+| Alt + arrows | Right stick | Orbit around the replay car |
+| H | Right stick press (R3) | Toggle the replay controls overlay |
+
+During a replay the camera takes both sticks and the replay buttons. The triggers still
+control the live car. **Start** opens the normal pause menu, where the full controller is
+available. Resume to regain replay controls at the same playback position.
+
+To see a jump's apex, open Instant Replay after landing and press **Home** or **X**. Traffic,
+tire smoke, lighting and other world activity follow the live simulation. Instant Replay
+keeps car poses in memory until you leave eligible free roam.
