@@ -25,7 +25,7 @@ are Infineon 5-6's grey road, Indianapolis 7's pale sand and Top Gear 3's orange
      FM4 visibility cell that best matches its centre (`FM4_PVS_VISIBLE*`), and then what its
      six neighbours hold, as FH1 draws the camera's zone alone (`FM4_PVS_ZONE_REACH`, "Zones
      that hold what is seen from them" below);
-   - texture records (FM4's atlas flag 8 and projected-lightmap flag 0x10 dropped), shader
+   - texture records (FM4's atlas flag 8 and road-detail flag 0x10 dropped), shader
      names, instance flags (high half 0x083F, FM4's low 16 bits, bit 28 dropped);
    - FM4's decal models (road lines, road edges, road detail) drawn in FH1's opaque and
      transparent passes ("Decals" below);
@@ -67,7 +67,7 @@ are Infineon 5-6's grey road, Indianapolis 7's pale sand and Top Gear 3's orange
 | `FORZA_PVS_TRACE=FILE` | every read of the PVS reader (layout work) |
 
 Converter test switches: `FM4_PVS_FLAGS`, `FM4_PVS_FLAGMASK`, `FM4_PVS_SHADERS`,
-`FM4_PVS_PROJLM`, `FM4_PVS_SKY`, `FM4_PVS_SHADER_PATCHES`, `FM4_PVS_LIGHTMAPS`, `FM4_PVS_HEX`, `FM4_PVS_ZONE_REACH`,
+`FM4_PVS_ROAD_DETAIL` (old name `FM4_PVS_PROJLM`), `FM4_PVS_SKY`, `FM4_PVS_SHADER_PATCHES`, `FM4_PVS_LIGHTMAPS`, `FM4_PVS_HEX`, `FM4_PVS_ZONE_REACH`,
 `FM4_PVS_EXTENT`, `FM4_PVS_VISIBLE`, `FM4_PVS_VISIBLE_NEAR`, `FM4_PVS_VISIBLE_CELLS`, `FM4_PVS_VISIBLE_SIZE`,
 `FM4_PVS_TOD`, `FM4_PVS_TRACKSETTINGS`, `FM4_PVS_TRACKSETTINGS_FM4`, `FM4_PVS_DECALS`,
 `FM4_PVS_DECAL_BLENDED`, `FM4_PVS_DECAL_DEPTH`, `FM4_PVS_PREPASS_SCISSOR`, `FM4_SHADERS_LIGHTMAP`,
@@ -1076,6 +1076,40 @@ Suzuka's road had no lines.
   maps (groups 8 and 5 are not moved). The stencil function is FM4's EQUAL in both passes
   (FH1's own decals hold ALWAYS): a decal drawn where the stencil is not its reference would
   be dropped; none was seen missing on the circuits driven.
+
+### The road-detail texture (texture flag 0x10)
+
+The converter clears bits 0xF0 of every texture record (`fh1_texture_of`). An older comment
+called the 0x10 record a projected lightmap; it is the road-detail texture (#800):
+
+- On the disc (read offline): every circuit ribbon read has exactly one such record (73 version
+  27 ribbons of 24 circuits; the six HomeSpace scenes none; Alps' version-26 Ribbon_03/04 and
+  the two UI tracks not read), flags 0x14, UV 1,1,0,0, listed by 67 to 599
+  road, road-edge and shoulder models, as most models' first texture. Silverstone's
+  (`_0x00000293`) is a 512 x 512 sRGB DXT5 tile of asphalt grain, average colour about 30/255.
+  The pixel shaders of `ROAD_BLND_2` read `Blend_BSampler` (0), `Blend_ValueSampler` (1),
+  `Light_MapSampler` (7) and the shadow map (11), none a projected lightmap
+  (`projTrackLightmap` is sampler 13 of other shaders). By list order the grain is most
+  likely sampler 0 (`Blend_BSampler`, or `Diffuse_TextureSampler` in `SHLDR_DIFF_SPEC_1`); not
+  traced through the model's material.
+- Forza-X360-IO's `pvs.bt` names the four bits `Flag_RoadDetailMask`.
+- FH1 (TU4): `InitializeTextureList` (0x82E23130) loads the first 0xF0 record at once into
+  the road-detail slot. With type 0x10, the Unified renderer's `CreateRoadDetailTexture`
+  (0x82EADB18) makes a speed-blurred copy (`CRoadDetailTextureArray`, the blitter's
+  `RoadDetailBlur`). `UpdateInstanceTextures` (0x82EAEC00) takes the road-detail path for a
+  model slot only when the record has a 0xF0 type and the presentation's road-detail byte
+  (+0x563) is set. On that path it binds the blurred copy when the type is 0x10 and the copy
+  exists; otherwise the slot is left with no texture (state 0x40). FH1's own Colorado has no
+  such record, so FH1 never runs this path itself.
+
+Dropped (the default), the normal path binds the record's own texture, so the grain draws as
+the model's own texture. This is expected to look like FM4's road at a standstill, with only
+the speed blur lost, but it has not been compared with FM4 (the blurred copy has its own
+format and FM4's shader may combine the two). Kept (`FM4_PVS_ROAD_DETAIL=1`, old name
+`FM4_PVS_PROJLM=1`, read only when the new name is unset), the road drew flat dark grey, close
+to the grain's average colour. Either the blurred copy or the no-texture fallback (byte
++0x563 clear, or no copy made) could explain it; which one is a guess, not checked in the
+game.
 
 ## Towards players: a plan
 

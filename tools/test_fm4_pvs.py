@@ -337,5 +337,47 @@ class CaffTextures(unittest.TestCase):
             self.assertEqual(sorted(os.listdir(d)), ["_0x00000006.bin", "_0x00000007.bin", "_0x0000031E.bix", "_0x0000031E_B.bix"])
 
 
+class RoadDetailRecords(unittest.TestCase):
+    # FM4's records as on the disc: an atlas piece (8 + 4), a plain texture, the road grain
+    # (0x14: road-detail type 0x10 and 4), a cube map (1) and a made-up record with another
+    # road-detail type (0x84; none on the disc) so the whole 0xF0 mask is tested.
+    TEXTURES = [(0x295, 0x3E0, 0.0625, 0.0625, 0.203, 0.672, 0xC),
+                (0x294, 0xBA, 1.0, 1.0, 0.0, 0.0, 0x4),
+                (0x293, 0xB9, 1.0, 1.0, 0.0, 0.0, 0x14),
+                (0x1C6, 0x47, 1.0, 1.0, 0.0, 0.0, 0x1),
+                (0x1C7, 0x48, 1.0, 1.0, 0.0, 0.0, 0x84)]
+
+    def test_finds_the_road_detail_record(self):
+        self.assertEqual(fm4_pvs.road_detail_records(self.TEXTURES), [2, 4])
+        self.assertEqual(fm4_pvs.road_detail_records(self.TEXTURES[:2]), [])
+
+    def test_default_drops_the_road_detail_type_and_keeps_the_texture(self):
+        with mock.patch.object(fm4_pvs, "KEEP_ROAD_DETAIL", False):
+            out = [fm4_pvs.fh1_texture_of(t) for t in self.TEXTURES]
+        self.assertEqual([t[6] for t in out], [0x104, 0x104, 0x104, 0x101, 0x104])
+        self.assertEqual(fm4_pvs.road_detail_records(out), [])
+        # the record itself (its file and UV) is unchanged: the grain still draws
+        self.assertEqual([t[:6] for t in out], [t[:6] for t in self.TEXTURES])
+
+    def test_switch_keeps_the_road_detail_type(self):
+        with mock.patch.object(fm4_pvs, "KEEP_ROAD_DETAIL", True):
+            out = [fm4_pvs.fh1_texture_of(t) for t in self.TEXTURES]
+        self.assertEqual([t[6] for t in out], [0x104, 0x104, 0x114, 0x101, 0x184])
+        self.assertEqual(fm4_pvs.road_detail_records(out), [2, 4])
+
+    def test_switch_names(self):
+        code = "import fm4_pvs; print(fm4_pvs.KEEP_ROAD_DETAIL)"
+        here = os.path.dirname(os.path.abspath(__file__))
+        for env, want in (({}, "False"), ({"FM4_PVS_ROAD_DETAIL": "1"}, "True"),
+                          ({"FM4_PVS_PROJLM": "1"}, "True"),
+                          ({"FM4_PVS_ROAD_DETAIL": "0", "FM4_PVS_PROJLM": "1"}, "False")):
+            e = {k: v for k, v in os.environ.items()
+                 if k not in ("FM4_PVS_ROAD_DETAIL", "FM4_PVS_PROJLM")}
+            e.update(env)
+            r = subprocess.run([sys.executable, "-c", code], cwd=here, env=e,
+                               capture_output=True, text=True, check=True)
+            self.assertEqual(r.stdout.strip(), want, env)
+
+
 if __name__ == "__main__":
     unittest.main()

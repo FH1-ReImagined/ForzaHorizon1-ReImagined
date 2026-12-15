@@ -347,8 +347,13 @@ def shader_of(name):
     return name
 
 
-# FM4_PVS_PROJLM=1 keeps FM4's flag 0x10 (a test): see fh1_texture_of.
-PROJECTED_LIGHTMAP = os.environ.get("FM4_PVS_PROJLM", "0") == "1"
+# FM4_PVS_ROAD_DETAIL=1 keeps FM4's road-detail flag (0x10) on its texture records, so FH1
+# may swap the road's grain for its speed-blurred copy (a test, see fh1_texture_of; it drew
+# the road flat dark grey when tried as FM4_PVS_PROJLM=1, the switch's old name, still read
+# when FM4_PVS_ROAD_DETAIL is unset; set to anything but 1, even empty, the new name wins).
+ROAD_DETAIL_MASK = 0xF0
+KEEP_ROAD_DETAIL = (os.environ.get("FM4_PVS_ROAD_DETAIL", os.environ.get("FM4_PVS_PROJLM", "0"))
+                    == "1")
 
 
 # FM4_PVS_EXTENT=n: every model's extent n m in each axis (a culling test).
@@ -359,13 +364,33 @@ def extent_of(m):
     return [float(EXTENT)] * 3 if EXTENT else m["extent"][:3]
 
 
+def road_detail_records(textures):
+    """The texture records with a road-detail type (flags & 0xF0): every FM4 circuit ribbon
+    read (version 27; Alps' version-26 ribbons and the UI tracks were not) has exactly one
+    (flags 0x14, the whole file, UV 1,1,0,0), the road's fine asphalt grain, a
+    tiling 512 x 512 DXT5 picture that the road, road-edge and shoulder models list (most
+    as their first texture). FH1's own Colorado has none."""
+    return [i for i, t in enumerate(textures) if t[6] & ROAD_DETAIL_MASK]
+
+
 def fh1_texture_of(t):
     """FM4 packs many textures into one file (an atlas: the record's file index and UV
-    rectangle); FH1's records have flag 0x100 and never FM4's 0x8. FH1 takes the first
-    record with a flag in 0xF0 as the track's projected lightmap (sub_82E23130 loads it at
-    once into its own slot). FM4 sets 0x10 on one texture, shared by every road piece; kept,
-    the road draws flat dark grey, so the flag is dropped."""
-    drop = 0x8 if PROJECTED_LIGHTMAP else 0xF8
+    rectangle); FH1's records have flag 0x100 and never FM4's 0x8.
+
+    0xF0 is the road-detail type (Forza-X360-IO's pvs.bt names it Flag_RoadDetailMask; FH1
+    and FM4 share the code). FH1's InitializeTextureList (0x82E23130) loads the first such
+    record at once into the road-detail slot; with type 0x10 the Unified renderer then makes
+    a speed-blurred copy of it (CreateRoadDetailTexture 0x82EADB18, CRoadDetailTextureArray).
+    UpdateInstanceTextures (0x82EAEC00) takes the road-detail path for a slot only when the
+    record has a 0xF0 type and the presentation's road-detail byte (+0x563) is set; there it
+    binds the blurred copy, not the record's own texture, when the type is 0x10 and the copy
+    exists, and otherwise leaves the slot with no texture (state 0x40). With the bits cleared
+    the normal path binds the record's own texture. Dropped (the default), the grain draws
+    as the model's own texture, which is expected (not checked against FM4) to look like
+    FM4's road at a standstill, with only the speed blur lost. Kept (KEEP_ROAD_DETAIL), the
+    road drew flat dark grey, close to the grain's average colour: either the blurred copy
+    or the no-texture fallback; which one is not known without a game run."""
+    drop = 0x8 if KEEP_ROAD_DETAIL else 0x8 | ROAD_DETAIL_MASK
     return t[:6] + ((t[6] & ~drop) | 0x100,)
 
 
