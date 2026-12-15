@@ -249,7 +249,7 @@ class Fm4ImportTests(_Setup, unittest.TestCase):
         """#924: the player is told how many cars have rally parts; they come with or without FH1's
         Rally Expansion, so nothing tells the player to import again for them."""
         msg = fm4cars.build(self.cfg, self.disc1, None, converter=RallyConverter)
-        self.assertIn("1 of them have rally parts.", msg)
+        self.assertIn("1 of the added cars have rally parts.", msg)
         self.assertNotIn("Rally Expansion", msg)
         self.assertEqual(fm4cars.status(self.cfg)["rally"]["cars"], 1)
         self.assertNotIn("rally parts", self.build())  # a report without the key (an older tool): nothing said

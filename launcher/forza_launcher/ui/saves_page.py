@@ -384,6 +384,9 @@ class SavesPage(QWidget):
             if note:  # before the start, so a start error still shows over it
                 self.message.setText(note)
                 self.window.play.show_message(note, True, keep=True)
+            if ids is not None and not ids.changed():
+                self._tell_fm4_ids_left(profile, ids, launch)
+                return
             if ids is not None:
                 self._ask_fm4_ids(profile, ids, launch)
                 return
@@ -391,6 +394,23 @@ class SavesPage(QWidget):
 
         self._run('Backing up saves…' if automatic else 'Checking saves…', prepare, complete,
                   abort_on_cancel=True)
+
+    def _remember_fm4_ids_shown(self, profile):
+        try:
+            fm4_ids.tell(self.cfg, profile)
+        except OSError as exc:  # only means the list is shown again next time
+            paths.log_error('remember the FM4 cars left on their old ids', exc)
+
+    def _tell_fm4_ids_left(self, profile, found, launch):
+        """Before Play: nothing would change, but cars stay on their old ids (#925 review). Shown
+        once per profile and import, then the game starts."""
+        box = QMessageBox(self)
+        box.setWindowTitle('FM4 cars left on their old ids')
+        box.setText(found.left_aside())
+        box.addButton('OK', QMessageBox.AcceptRole)
+        box.exec()
+        self._remember_fm4_ids_shown(profile)
+        launch()
 
     def _ask_fm4_ids(self, profile, found, launch):
         """Before Play: move the save's FM4 cars to their new ids (#925), or Not now (not asked
@@ -412,6 +432,8 @@ class SavesPage(QWidget):
             return
 
         def moved(result):
+            if result is not None and result.skipped:  # the question listed them
+                self._remember_fm4_ids_shown(profile)
             note = result.note() if result is not None else ''
             if note:
                 self.message.setText(note)

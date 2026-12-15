@@ -401,6 +401,22 @@ that numbers an entry otherwise. A new car or part is appended to the pin with i
 | A car keeps its game's id unless a car before it in that order has it; it then takes 55000 + it | FM4's Cayman R (1541) is 56541: FH1's 1541 is the Explorer, a traffic car |
 | A car id stays under 65536: with car ids above that, no imported car loaded. The build stops when one would not | |
 
+Four FM4 cars are FH2 cars too, so they have FH2's ids, and UDLC brings the same cars under the
+same ids (#925 review):
+
+| Id | Car | FM4's id |
+|---|---|---|
+| 51525 | `MER_SLK55AMG_12` | 1525 |
+| 51535 | `LEX_GS350_13` | 1535 |
+| 51549 | `ALF_33Stradale_68` | 1549 |
+| 51558 | `LOT_Eleven_56` | 1558 |
+
+With both the FM4 import and UDLC, one id is two versions of a car (the last mod in the load order
+wins). Online nothing tells them apart: a leaderboard's key has no car in it, and a row keeps the
+car id, class and PI the sender's game worked out. A tune or a lobby car carries raw part ids, and
+the receiving game builds the car from its own rows (a part id it has no row for is skipped). Our
+part ids for these four cars have not been compared with UDLC's.
+
 FM4's parts go by the same rule (`car_ids.fm4_parts`). An engine, drivetrain or stock wheel takes
 55000 + its id when FH1 or its DLC has that id for another part (an engine or wheel of another
 `MediaName`, a drivetrain that only other cars use), or has it only on its traffic cars, which FH1
@@ -460,9 +476,16 @@ The launcher moves a save's cars of ReImagined's older import (`launcher/forza_l
   (`FOR_ShelbyGT500LCE_13`) and the Escalade (`CAD_Escalade_12`) under the same ids, and they use
   the same engine and drivetrain ids as the old import's Vipers: the Shelby engine 1066 and
   drivetrain 1014, the Escalade drivetrain 1045. A row needs one of its engine or drivetrain parts
-  made from the Viper's own engine or drivetrain (a garage row always has its drivetrain's parts;
-  a row without them is a DLC car and is left alone), but that alone does not tell a Shelby or an
-  Escalade from a Viper, so its saved weight decides too (below).
+  made from the Viper's own engine or drivetrain, but that alone does not tell a Shelby or an
+  Escalade from a Viper, so its saved weight decides too (below). A car bought in the game has
+  every stock part of its engine and drivetrain: the new garage row takes the row `WHERE
+  EngineId=n AND IsStock=1` of each type, and -1 only for a type with no stock row (TU4
+  `CCarInGarage::CCarInGarage` 0x825BFE60, `GetStockInstalledParts` 0x82CB36F0,
+  `GetStockInstalledEnginePart` 0x82CB0700). In 23 real save copies (backups of 3 profiles, about 20 FH1 cars each, no Viper), turbo,
+  supercharger, restrictor and some manifold and intercooler columns were -1, and no row had all
+  of its engine or all of its drivetrain parts at -1. A row with none of the Viper's (a swap of
+  both, or -1 everywhere) is left silently when its weight is the DLC car's only, and otherwise is
+  left and named.
 - A Viper row (by its weight) is still left as it is, and the launcher says why, when the installed
   import has no car of that name under the new id, when an FH1 DLC pack (installed or in "DLC moved
   out") has a car of the old id other than the official Shelby or Escalade (`MediaName` not the one
@@ -509,10 +532,14 @@ keeps a "Before moving FM4 cars to their new ids" backup; Not now is not asked a
 profile until FM4 cars are imported again (the import is told by its marker's time and hash, so
 every import counts, with any launcher version). The check is best effort: when it fails, the
 error is logged and the game starts. A Move that fails or is cancelled leaves the save as it was
-and does not start the game; the next Play asks again. When a check finds nothing left to move,
-and no row left aside, that is remembered for the profile and import, and later starts do not
-decode the garage again. After restoring an older save, use Saves > Edit profile > FM4 car ids,
-which does the same at any time. A second run changes nothing. The cars of Forza Imported DLC
+and does not start the game; the next Play asks again. When nothing would change but rows are
+left aside, Play shows the same "Left as they are" list once per profile and import, then starts
+(a Move whose question listed them counts as shown). When a check finds nothing left to move (and
+any row left aside was shown), that is remembered with the garage file's size and time, so later
+starts do not decode the garage again until it changes: a restored backup, the automatic one or
+the "Before moving" one, is checked again. The game rewrites the file whenever it saves, so this
+mostly skips the check only on starts with no game session in between. Saves > Edit profile > FM4 car ids does the same at any
+time. A second run changes nothing. The cars of Forza Imported DLC
 Maker are not moved here.
 
     tools/car_ids.py build --fh1 GAME --update TU4 --dlc FH1_DLC --fh2 FH2 --ff FH2FF \
@@ -824,7 +851,7 @@ Windows, the 0.3.7 release runtime, a copy of a save, offline.
 
 | What | Result |
 |---|---|
-| Table | `tools/car_ids.py build` with FH1 (title update 4, all of its official DLC), FH2, Fast & Furious, FM4 Disc 1 and 16 FM4 DLC packs: 555 cars (88 of FH2's, 9 of Fast & Furious', 458 of FM4's, 5 of them copies of FH1's traffic cars), 26 engines, 30 drivetrains and 35 wheels of FM4's under ids of their own, 163 ids under `renumbered`. `check`: no problem. Against a database of FH1 with all of its DLC and UDLC: every FH1 and official DLC car is FH1's in the table, and the 97 FH2 and Fast & Furious cars all have UDLC's ids |
+| Table | `tools/car_ids.py build` with FH1 (title update 4, all of its official DLC), FH2, Fast & Furious, FM4 Disc 1 and 16 FM4 DLC packs: 555 cars (88 of FH2's, 9 of Fast & Furious', 458 of FM4's, 5 of them copies of FH1's traffic cars), 26 engines, 30 drivetrains and 35 wheels of FM4's under ids of their own, 162 ids under `renumbered` (163 before engine 36 was kept). `check`: no problem. Against a database of FH1 with all of its DLC and UDLC: every FH1 and official DLC car is FH1's in the table, and the 97 FH2 and Fast & Furious cars all have UDLC's ids |
 | Wheel ids | after the review of #925, `car_ids.fm4_parts` again with FH1 (title update 4, its 17 official DLC packs) and FM4 with its DLC: the 33 wheels that were past 65535 are now 55794 to 56165 (the Cayman R's 11137 is 56137); every car, engine, drivetrain and other wheel kept its id. `check` and the pin: no problem. `fm4_cars.py list` with FH1's DLC and UDLC installed: 527 cars, 455 to convert, the July Car Pack's Spyker C8 Aileron among them as 56527 (FH1's 1527 is the Corvette Grand Sport), and no car left out by the DLC part check |
 | List | `tools/fm4_cars.py list` with FM4's discs and DLC: 524 cars to convert (385 from the discs, 139 from the DLC), 29 of them under an id other than FM4's: the four traffic cars' copies, 4 under FH2's ids (51525, 51535, 51549, 51558) and 21 under 55000 + their id (56519 to 56637). Left out: the Leaf ([above](#fh1s-traffic-cars-841)) and two cars without a model in the files |
 | Import | six cars, their files in the package: the Beetle's and the Prius' copies (55282, 56340, as before), the Cayman R (56541), the Sprite (56574), the SLK55 AMG (51525) and the 997 GT3 (263, its own id; its swap to the GT2 RS engine names 55999). Every row of FH1's database is in the import unchanged. Every id the new cars' rows name is a row of the import, none is an FM4 part id the table moves, and nothing is left under a renumbered car's FM4 id or in its range. Each moved engine and drivetrain has all of FM4's rows under its new id. `check` finds nothing missing |

@@ -2641,7 +2641,7 @@ class Converter:
         released = {renumber.get(c, (c, n))[0] for c, n in chosen if self.released(c)}
         db = Database(self.fm4db, self.fh1db, merges,
                       make_moves(self.fm4db, self.fh1db, fm4_names, fh1_names, merges), renumber, parts,
-                      released, table_keep(self.table()))
+                      released=released, keep=table_keep(self.table()))
         db.collect([c for c, _ in chosen])
         # rally parts, as Forza Imported DLC Maker adds them (#924), with or without FH1's Rally
         # Expansion: a part fitted in a save must not lose its row on a later import without it

@@ -1388,7 +1388,7 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
     rally = report.get("rally")
     if rally and rally.get("cars"):
         # with or without the Rally Expansion: a fitted part keeps its row on the next import (#924)
-        more += f" {rally['cars']} of them have rally parts."
+        more += f" {rally['cars']} of the added cars have rally parts."
     from_dlc = ""
     if "fm4_dlc" in info:
         from_dlc = f", {len(info['fm4_dlc']['cars'])} of them from your FM4 DLC"
