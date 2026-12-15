@@ -14,7 +14,8 @@ one made with the table (its marker has "ids"):
   Shelby engine 1066 and drivetrain 1014, the Escalade drivetrain 1045), so parts alone cannot
   tell them apart. A row is taken for the old import's Viper only when all of these hold:
   one of its engine or drivetrain parts is made from the Viper's own engine or drivetrain (the
-  entry's "parts"); the installed import has the car under the new id; its saved weight is one
+  entry's "parts"; a row without one, whose weight is not the DLC car's only, is named, not
+  passed over); the installed import has the car under the new id; its saved weight is one
   the import's Viper can have and the DLC car cannot; and no FH1 DLC pack (installed or in "DLC
   moved out") has a car of the old id other than the official one DLC_CARS names, and none is
   unreadable (else it is left and named). The game rewrites a garage car's CurbWeight (mass /
@@ -31,8 +32,10 @@ one made with the table (its marker has "ids"):
 - C. Career_PurchasedParts of those cars the same way; a part that cannot be mapped stays.
 
 Nothing else is changed (the current car is a garage id; liveries and thumbnails go by garage
-id). A before-edit backup is kept; nothing is written when nothing changes. Once a profile has
-nothing left to move for an import, Play does not look again (done); the save editor still does.
+id). A before-edit backup is kept; nothing is written when nothing changes. Cars left aside are
+shown before Play once per profile and import (told). Once a profile's garage has nothing left to
+move for an import, Play does not look again until the garage file changes (done: keyed on its
+size and time, so a restored backup is looked at again); the save editor always does.
 """
 from contextlib import closing
 from dataclasses import dataclass
@@ -105,6 +108,15 @@ class Result:
         if self.skipped:
             text += '\n\nLeft as they are:\n' + '\n'.join(f'• garage car {gid}: {why}' for gid, _, why in self.skipped)
         return text + f'\n\nMove them now? A “{LABEL}” backup is kept.'
+
+    def left_aside(self):
+        """Before Play, when nothing would change but cars are left on their old ids (#925 review)."""
+        return ('Your garage has cars under ids an older Import FM4 cars used. They may be that '
+                'import\'s cars, but they could not be told apart from other cars, so they were not '
+                'moved and stay on their old ids. Nothing was changed.\n\n'
+                'Left as they are:\n' + '\n'.join(f'• garage car {gid}: {why}' for gid, _, why in self.skipped)
+                + '\n\nSaves > Edit profile > FM4 car ids checks again at any time. This is not shown '
+                'again for this profile until FM4 cars are imported again.')
 
     def note(self):
         """What a finished move or check says."""
@@ -348,15 +360,28 @@ def _by_weight(source, row, entry, old, has_car):
 
 def _old_import(row, entry):
     """The row may be the old import's car of entry: an engine or drivetrain part of it is made
-    from that car's own engine or drivetrain (a garage row always has its drivetrain's parts, as
-    garage.add writes them). FH1 DLC's Shelby GT500 (1606, engine 1066, drivetrain 1014) and
-    Escalade (1637, drivetrain 1045) use the same engine and drivetrain ids as the old import's
-    Vipers, so their rows pass too; the saved weight tells them apart (_by_weight)."""
+    from that car's own engine or drivetrain. A bought car has every stock sub-part of its engine
+    and drivetrain, and -1 only for a type with no IsStock row (CCarInGarage::CCarInGarage
+    0x825BFE60 -> GetStockInstalledParts 0x82CB36F0 -> GetStockInstalledEnginePart 0x82CB0700:
+    "... WHERE EngineId=n AND IsStock=1", else -1), as garage.add writes them; 23 real save copies
+    (3 profiles, about 20 FH1 cars each) had no row with all of them -1. A swap of both leaves none (#925 review). FH1 DLC's Shelby GT500
+    (1606, engine 1066, drivetrain 1014) and Escalade (1637, drivetrain 1045) use the same engine
+    and drivetrain ids as the old import's Vipers, so their rows pass too; the saved weight tells
+    them apart (_by_weight)."""
     for kind, (_, _, types) in SUB_TYPES.items():
         for s in entry.get('parts', {}).get(kind, {}):
             if any(_in(row[PARTS[t][0]], int(s)) for t in types):
                 return True
     return False
+
+
+def _no_parts(entry):
+    """Why a row whose weight fits only the old import's car of entry is still left: none of its
+    engine or drivetrain parts is that car's."""
+    made = ' or '.join(f'{kind} {s}' for kind, ids in sorted(entry.get('parts', {}).items()) for s in ids)
+    return (f'its weight fits the {entry["name"]}, but none of its engine or drivetrain parts is made '
+            f'from that car\'s {made or "engine or drivetrain"} (an engine and drivetrain swap?), so it '
+            'is not known to be that car')
 
 
 def _car_part(source, t, v, old, cid, body):
@@ -411,14 +436,18 @@ def _work(cfg, db, source, renumbered):
         old = None
         if cid in cars:
             r = cars[cid]
-            if not _old_import(row, r):
-                # nothing says it is the old import's car: an FH1 DLC car of that id, left as it is
-                continue
             # the weight first: a Shelby or Escalade of FH1's DLC (pack installed, moved out or
             # missing) is left silently, so it never keeps a profile from being done (#925 review)
             verdict = _by_weight(source, row, r, cid, name(r['new']).lower() == r['name'].lower())
             if verdict is False:
                 continue  # its weight is FH1 DLC's car of that id only: left as it is
+            if not _old_import(row, r):
+                # none of its engine or drivetrain parts is the old car's (a bought car has every
+                # stock one, -1 only for a part type with no stock row: GetStockInstalledEnginePart
+                # 0x82CB0700; so an engine and a drivetrain swap, or parts written by a tool): it
+                # is not known to be the old import's car, so it is named, not moved (#925 review)
+                skipped.append((gid, cid, verdict if verdict is not True else _no_parts(r)))
+                continue
             if verdict is not True:
                 skipped.append((gid, cid, verdict))
                 continue
@@ -544,19 +573,28 @@ def move(cfg, profile, cancelled=lambda: False, progress=lambda *_: None):
     return _run(cfg, profile, True, cancelled, progress)
 
 
-def _key(cfg, profile):
+def _key(cfg, profile, save=False):
     """'profile key|import': the import is its marker's time and a hash of it, so every import
-    (with this launcher version or another) is a new one (#925 review)."""
+    (with this launcher version or another) is a new one (#925 review). save: '|garage file' after
+    it, the garage file's size and time, so a restored backup (or any other change to the garage)
+    is looked at again (#925 review)."""
     marker = mods.mods_dir(cfg) / fm4cars.MOD / fm4cars.MARKER
     try:
         stamp = f'{marker.stat().st_mtime_ns}:{hashlib.sha1(marker.read_bytes()).hexdigest()[:12]}'
     except OSError:
         stamp = ''
-    return f'{profile.key}|{stamp}'
+    key = f'{profile.key}|{stamp}'
+    if save:
+        try:
+            info = garage._path(profile).stat()
+            key += f'|{info.st_size}:{info.st_mtime_ns}'
+        except (OSError, saves.SaveError):
+            key += '|'
+    return key
 
 
-def _remember(cfg, profile, name):
-    key = _key(cfg, profile)
+def _remember(cfg, profile, name, save=False):
+    key = _key(cfg, profile, save)
     # one per profile: an older import's key is no use any more
     kept = [k for k in cfg.d['migrated'].get(name, []) if k.split('|')[0] != profile.key]
     cfg.d['migrated'][name] = kept + [key]
@@ -569,8 +607,14 @@ def declined(cfg, profile):
 
 
 def done(cfg, profile):
-    """This profile had nothing left to move (and nothing left aside) for this import."""
-    return _key(cfg, profile) in cfg.d['migrated'].get('fm4_ids_done', [])
+    """This profile's garage, as it is now, had nothing left to move for this import, and any car
+    left aside was shown. Keyed on the garage file too: a restored backup is looked at again."""
+    return _key(cfg, profile, True) in cfg.d['migrated'].get('fm4_ids_done', [])
+
+
+def told(cfg, profile):
+    """The cars left aside were shown for this profile and this import."""
+    return _key(cfg, profile) in cfg.d['migrated'].get('fm4_ids_told', [])
 
 
 def decline(cfg, profile):
@@ -578,15 +622,26 @@ def decline(cfg, profile):
     _remember(cfg, profile, 'fm4_ids_not_now')
 
 
+def tell(cfg, profile):
+    """The player saw the cars left aside (before Play, or in the Move question, and the Move went
+    through): not shown again for this profile and import, and the garage as it is now is done."""
+    _remember(cfg, profile, 'fm4_ids_told')
+    _remember(cfg, profile, 'fm4_ids_done', True)
+
+
 def pending(cfg, profile, cancelled=lambda: False):
-    """Before Play: a Result to ask about, or None (nothing would change, Not now was chosen, or
-    an earlier check found nothing left). A check that finds nothing, and leaves no car aside, is
-    remembered, so later starts do not decode the garage again for this import (#925 review)."""
+    """Before Play: a Result to ask about or show, or None (nothing would change, Not now was
+    chosen, or an earlier check of this garage found nothing left). A Result that changes nothing
+    lists cars left aside (Result.left_aside), once per profile and import (#925 review); tell()
+    then remembers it. A check that finds nothing, and leaves no car aside or has shown them, is
+    remembered with the garage file's size and time, so later starts do not decode the garage
+    again until it changes (#925 review)."""
     if installed(cfg) is None or declined(cfg, profile) or done(cfg, profile):
         return None
     result = check(cfg, profile, cancelled)
-    if result is not None and result.changed():
+    if result is None:
+        return None
+    if result.changed() or (result.skipped and not told(cfg, profile)):
         return result
-    if result is not None and not result.skipped:
-        _remember(cfg, profile, 'fm4_ids_done')
+    _remember(cfg, profile, 'fm4_ids_done', True)
     return None

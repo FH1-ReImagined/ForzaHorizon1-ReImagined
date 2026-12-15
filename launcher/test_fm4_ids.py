@@ -232,18 +232,21 @@ class Fm4IdsTests(unittest.TestCase):
         self.assertEqual([m[0] for m in result.moved], [1])
         self.assertEqual(result.skipped, ((6, 1637, 'the installed FM4 import has no VIP_93_Viper_13 under id 56637'),))
 
-    def test_a_row_without_the_viper_engine_or_drivetrain_parts_is_left(self):
-        # only a row with none of the Viper's engine or drivetrain parts (no weight at all): left by
-        # the part rule alone. A real Shelby or Escalade has the Viper's engine or drivetrain ids
-        # (1066/1014, 1045) and is left by its weight: the tests below (#925 review)
-        shelby = dict(CarId=1606, Engine=1606000, Drivetrain=1606000, Brakes=1606001, Camshaft=1606000,
-                      Clutch=1606000, Transmission=1606002)
-        self.path.write_bytes(envelope(save({1: shelby}, [(1, 0, 1606001, -1, 10)])))
-        original = self.path.read_bytes()
-        result = fm4_ids.move(self.cfg, self.profile)
-        self.assertEqual((result.moved, result.skipped, result.changed()), ((), (), False))
-        self.assertEqual(self.path.read_bytes(), original)
-        self.assertFalse(saves.snapshots(self.profile)[0])
+    def test_a_row_without_the_viper_engine_or_drivetrain_parts_is_named_unless_its_weight_is_dlc(self):
+        # none of the Viper's engine or drivetrain parts: an engine and drivetrain swap, or every
+        # sub-part -1 (a bought car has its stock ones: GetStockInstalledEnginePart). A Shelby's
+        # weight leaves it silently; a Viper's, both, or none names it and never moves it (#925 review)
+        swapped = dict(CarId=1606, Engine=1606000, Drivetrain=1606000, Brakes=1606001, Camshaft=1606000,
+                       Clutch=1606000, Transmission=1606002)
+        bare = dict(CarId=1606, Engine=1606000, Drivetrain=1606000, Camshaft=-1, Valves=-1, Clutch=-1,
+                    Transmission=-1, Driveline=-1, Differential=-1)
+        self.assert_left({1: dict(swapped, CurbWeight=17.68)}, [(1, 0, 1606001, -1, 10)])
+        result = self.assert_left({1: dict(swapped, CurbWeight=12.45), 2: dict(bare, CurbWeight=12.45),
+                                   3: swapped, 4: dict(bare, CurbWeight=17.68)},
+                                  [(1, 0, 1606001, -1, 10)], skipped=[(1, 1606), (2, 1606), (3, 1606)])
+        self.assertIn('its weight fits the VIP_91_Viper_13, but none of its engine or drivetrain parts is '
+                      'made from that car\'s drivetrain 1014 or engine 1066', result.skipped[0][2])
+        self.assertIn('no saved weight', result.skipped[2][2])
 
     def assert_left(self, rows, purchased=(), skipped=()):
         self.path.write_bytes(envelope(save(rows, list(purchased))))
@@ -299,8 +302,26 @@ class Fm4IdsTests(unittest.TestCase):
         result = self.assert_left({1: dict(ROWS[1], CurbWeight=13.3)}, skipped=[(1, 1606)])
         self.assertIn('fits both the VIP_91_Viper_13 and FH1 DLC\'s FOR_ShelbyGT500LCE_13', result.skipped[0][2])
         self.assertIn('below 1324 kg it would move', result.skipped[0][2])
+        # before Play: shown once per profile and import, then done for this garage (#925 review)
+        shown = fm4_ids.pending(self.cfg, self.profile)
+        self.assertEqual((shown.changed(), shown.skipped), (False, result.skipped))
+        self.assertIn('Left as they are:\n• garage car 1: its weight (1330 kg) fits both', shown.left_aside())
+        self.assertFalse(fm4_ids.done(self.cfg, self.profile))
+        fm4_ids.tell(self.cfg, self.profile)
+        self.assertTrue(fm4_ids.told(self.cfg, self.profile))
+        self.assertTrue(fm4_ids.done(self.cfg, self.profile))
+        with patch.object(fm4_ids, 'check') as check:
+            self.assertIsNone(fm4_ids.pending(self.cfg, self.profile))
+        check.assert_not_called()
+        # the garage changed (the game saved): checked again, but not shown again
+        os.utime(self.path, ns=(self.path.stat().st_atime_ns, self.path.stat().st_mtime_ns + 10**9))
+        self.assertFalse(fm4_ids.done(self.cfg, self.profile))
         self.assertIsNone(fm4_ids.pending(self.cfg, self.profile))
-        self.assertFalse(fm4_ids.done(self.cfg, self.profile))  # left aside: looked at again
+        self.assertTrue(fm4_ids.done(self.cfg, self.profile))
+        # a new import shows it again
+        marker = self.mod / fm4cars.MARKER
+        os.utime(marker, ns=(marker.stat().st_atime_ns, marker.stat().st_mtime_ns + 10**9))
+        self.assertIsNotNone(fm4_ids.pending(self.cfg, self.profile))
 
     def test_mass_range_is_the_games_sum(self):
         with closing(sqlite3.connect(self.mod / 'media/db/gamedb.slt')) as db:
@@ -399,13 +420,36 @@ class Fm4IdsTests(unittest.TestCase):
             self.assertTrue(fm4_ids.done(self.cfg, self.profile))
             self.assertIsNone(fm4_ids.pending(self.cfg, self.profile))
         self.assertEqual(check.call_count, 1)  # the second start does not decode the garage
+        # the game saves: the garage is looked at again, and the profile keeps one done entry
+        stat = self.path.stat()
+        os.utime(self.path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+        self.assertFalse(fm4_ids.done(self.cfg, self.profile))
+        self.assertIsNone(fm4_ids.pending(self.cfg, self.profile))
+        self.assertTrue(fm4_ids.done(self.cfg, self.profile))
+        entries = [k for k in self.cfg.d['migrated']['fm4_ids_done']
+                   if k.split('|')[0] == self.profile.key]
+        self.assertEqual(entries, [fm4_ids._key(self.cfg, self.profile, True)])
         # a car left aside is not remembered as done
         self.cfg.d['migrated']['fm4_ids_done'] = []
         self.path.write_bytes(self.original)
         self.dlc_patch(1606, name='MOD_OtherCar_13')  # another car under 1606: the Viper is left
         fm4_ids.move(self.cfg, self.profile)
+        self.assertEqual([s[:2] for s in fm4_ids.pending(self.cfg, self.profile).skipped], [(1, 1606)])
+        self.assertFalse(fm4_ids.done(self.cfg, self.profile))  # until the player has seen it
+
+    def test_a_restored_backup_is_checked_again(self):
+        # move, the next Play stores done; restoring the "before moving" backup (or the automatic
+        # one) brings the old ids back, and Play asks again (#925 review)
+        result = fm4_ids.move(self.cfg, self.profile)
+        self.assertTrue(result.changed())
         self.assertIsNone(fm4_ids.pending(self.cfg, self.profile))
+        self.assertTrue(fm4_ids.done(self.cfg, self.profile))
+        saves.restore(self.profile, result.backup)
+        self.assertEqual(self.path.read_bytes(), self.original)
         self.assertFalse(fm4_ids.done(self.cfg, self.profile))
+        again = fm4_ids.pending(self.cfg, self.profile)
+        self.assertIsNotNone(again)
+        self.assertEqual([m[:4] for m in again.moved], [m[:4] for m in result.moved])
 
     def test_a_garage_over_the_file_capacity_is_refused_unchanged(self):
         original = envelope(save(), spare=0)
