@@ -58,7 +58,7 @@ TAB_SECTIONS = {
                 ("Display", "Ultrawide and HUD")],
     "Controls": [("Controls", "Controller"), ("Controls", "Auto-pause"), ("Controls", "Keyboard"),
                  ("Controls", "Keyboard bindings (used when keyboard and mouse is on)"),
-                 ("Controls", "Racing wheel"), ("Controls", "Shifter and clutch")],
+                 ("Controls", "Racing wheel"), ("Controls", "Shifter and clutch"), ("Controls", "Telemetry")],
     "Gameplay": [("Gameplay", "CPU drivers"), ("Gameplay", "Car tuning"), ("Gameplay", "Custom Race"),
                  ("Advanced", "Menu"), ("Gameplay", "Startup")],
     "Advanced": [("Advanced", "GPU"), ("Advanced", "Log"), ("Advanced", "Discord setup")],

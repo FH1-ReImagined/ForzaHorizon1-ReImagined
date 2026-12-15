@@ -1,5 +1,5 @@
 // Native producer probe using sparse synthetic guest memory. Link with
-// platform/telemetry.cpp, rexruntime and (on Windows) ws2_32, then receive FH1T UDP.
+// platform/telemetry.cpp, platform/data_out.cpp, rexruntime and (on Windows) ws2_32, then receive FH1T UDP.
 #include "../src/platform/telemetry.h"
 #include "../src/platform/guest_addr.h"
 #include "../src/platform/driving_gate.h"
@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <thread>
+#include <limits>
 
 int main(int argc, char** argv) {
   using namespace rex::memory;
@@ -36,8 +37,13 @@ int main(int argc, char** argv) {
     const auto wheel = 3936 + i * (FORZA_TU4 ? 1040u : 1024u);
     number(wheel, .1f); number(wheel + (FORZA_TU4 ? 876 : 860), .02f); number(wheel + 12, 100);
     number(wheel + 496, float(i) + .25f); number(wheel + 520, -.5f);
+    number(wheel + 64, 70.0f + 10 * i);
+    number(wheel + 52, 1.0f + 3 * i); number(wheel + 56, 7.0f + 3 * i);
+    number(wheel + 60, 19.0f + 3 * i);
     word(car + wheel + (FORZA_TU4 ? 800 : 796), 0x01000000);
   }
+  const bool bad_temperature = argc > 1 && std::strcmp(argv[1], "--bad-temperature") == 0;
+  if (bad_temperature) number(3936 + 52, std::numeric_limits<float>::quiet_NaN());
   const auto now = forza::telemetry::DrivingNowMs();
   for (auto time : {now - 600, now - 300, now})
     forza::telemetry::Player().Frame(time, {.stepped = true});
@@ -59,7 +65,7 @@ int main(int argc, char** argv) {
     forza::telemetry::Input(step != 3, 255, 128, 0x1000, -32768);
     forza::telemetry::Physics(base);
   }
-  if (argc > 1 && std::strcmp(argv[1], "--xbox") == 0) {
+  if (bad_temperature || (argc > 1 && std::strcmp(argv[1], "--xbox") == 0)) {
     word(FORZA_ADDR(0x832DF024), root);
     word(vehicle+0x2DD0, 0);
     for (int step = 0; step < 20; ++step) {
