@@ -697,7 +697,7 @@ std::string Help(size_t i) {
   if (i == kCarDetail)
     return "How far other cars keep their detailed models: High twice the game's distance and twice as many detailed cars, Ultra four times. Console is the game's. Save applies this change.";
   if (i == kLighting)
-    return "Console keeps the game's warm, hazy colours. Realistic gives neutral daylight, deeper shadows that take on the sky's blue and lighter colour grading. Save applies this change.";
+    return "Console keeps the game's warm, hazy colours. Realistic gives neutral daylight, a less orange haze and lighter colour grading. Shadows stay the game's. Save applies this change.";
   if (i == kMotionBlur)
     return "Blur moving scenery and wheels while driving fast. Off eliminates speed blur trails while keeping tone mapping, bloom and vignette untouched. Save applies this change.";
   if (i == kMinimapOrientation)

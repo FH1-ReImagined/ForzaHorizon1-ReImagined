@@ -6,9 +6,9 @@
 // (disc sub_82D4F258, TU4 sub_82E114D8; `this` r3 the presentation, the struct by value on the
 // stack). It stores them in the presentation's settings, from which SetGlobalParams fills the
 // shaders' sunColor, ambient, hemisphere and fog constants. After it runs, "realistic" moves
-// those colours part of the way to neutral at the same brightness and lowers the shadow floor
-// (TrackSettings ShadowColor, read once per track: the value is remembered per presentation so
-// it is scaled once).
+// those colours part of the way to neutral at the same brightness. All of them are rewritten
+// by the game every frame, so Console needs no restore. Shadows are not changed (the note in
+// src/platform/world_lighting.h says why).
 // The colour grading (the zones' warm/teal lookup tables) is blended on the CPU each frame by
 // CDynamicPost::Update (disc sub_824F1AE0, TU4 sub_8255D848, `this` r3) with the day and night
 // amounts the time-of-day manager stored just before; "realistic" scales them for that call only
@@ -32,7 +32,7 @@
 
 REXCVAR_DEFINE_STRING(world_lighting, "console", "Display",
                       "World lighting: console (the game's warm, hazy colours) or realistic "
-                      "(neutral daylight, deeper shadows)");
+                      "(neutral daylight, less orange haze, lighter colour grading)");
 
 // tu_address_map: TU4 addresses (the disc's is given below; tools/tu_address_map.py maps
 // TU4 sub_82E114D8 to disc sub_82D4F258)
@@ -87,10 +87,6 @@ struct State {
   std::atomic<int> mode{int(wl::Mode::kConsole)};
   wl::Tune tune;
   uint32_t logged = 0;
-  // Each presentation's own shadow floor and the one this hook last wrote (the world and the UI
-  // scenes each have one, #1022).
-  std::mutex shadow_mutex;
-  wl::ShadowFloors shadow_floors;
 };
 State state;
 
@@ -105,11 +101,11 @@ void InitOnce() {
   });
   if (const char* env = std::getenv("FORZA_LIGHTING_TUNE")) state.tune = wl::ParseTune(env);
   const wl::Tune& t = state.tune;
-  REXLOG_INFO("world lighting: {} (sun saturation {}, ground {}, sky {}, fog {} (sky hue {}), shadow "
-              "floor x{} (sky hue {}), sun x{}, sky x{}, colour grading x{})",
+  REXLOG_INFO("world lighting: {} (sun saturation {}, ground {}, sky {}, fog {} (sky hue {}), "
+              "sun x{}, sky x{}, colour grading x{})",
               Mode() == wl::Mode::kRealistic ? "realistic" : "console", t.sun_saturation,
-              t.ground_saturation, t.sky_saturation, t.fog_saturation, t.fog_sky_hue, t.shadow_floor,
-              t.shadow_sky_hue, t.sun_scale, t.sky_scale, t.grade);
+              t.ground_saturation, t.sky_saturation, t.fog_saturation, t.fog_sky_hue, t.sun_scale,
+              t.sky_scale, t.grade);
 }
 void Init() {
   static std::once_flag once;
@@ -132,19 +128,6 @@ void Apply(uint8_t* base, uint32_t p) {
   StoreRgb(base, p + wl::kAmbient, wl::Ambient(sky, ground));
   StoreRgb(base, p + wl::kFogColour, wl::Fog(fog0, sky, t));
   StoreRgb(base, p + wl::kFogScatter, wl::Fog(LoadRgb(base, p + wl::kFogScatter), sky, t));
-  // The shadow floor is read once per track: a value other than the one written last is the
-  // track's own. It is recomputed from that every frame, since it follows the sky's hue.
-  const wl::Rgb shadow = LoadRgb(base, p + wl::kShadowColour);
-  wl::ShadowWrite floor;
-  {
-    std::lock_guard<std::mutex> lock(state.shadow_mutex);
-    floor = wl::UpdateShadowFloor(state.shadow_floors, p, wl::Mode::kRealistic, shadow, sky, t);
-  }
-  StoreRgb(base, p + wl::kShadowColour, floor.value);
-  if (floor.new_track) {
-    REXLOG_INFO("world lighting: presentation {:08X}: shadow floor ({}, {}, {}) -> ({}, {}, {})", p,
-                shadow.r, shadow.g, shadow.b, floor.value.r, floor.value.g, floor.value.b);
-  }
   // A few samples in the log, to compare runs (the sun's colour moves with the time of day).
   if (state.logged < 3 || (state.logged % 3600) == 0) {
     REXLOG_INFO("world lighting: sun ({:.3f}, {:.3f}, {:.3f}) -> ({:.3f}, {:.3f}, {:.3f}); sky ({:.3f}, "
@@ -162,34 +145,8 @@ extern "C" REX_FUNC(SetAnimatedSettings) {
   const uint32_t presentation = ctx.r3.u32;
   OriginalSetAnimatedSettings(ctx, base);
   Init();
-  if (!presentation) return;
-  if (Mode() == wl::Mode::kRealistic) {
-    Apply(base, presentation);
-    return;
-  }
-  // Console: the per-frame colours are the game's again from this call on; the shadow floor,
-  // read once per track, is put back here, for this presentation only. Other presentations get
-  // theirs the next time they are shown in Console: one may have been freed, so their memory
-  // is not written from here (#1022).
-  wl::ShadowWrite floor;
-  wl::Rgb current{};
-  {
-    std::lock_guard<std::mutex> lock(state.shadow_mutex);
-    // Never realistic, or every presentation shown in Console since: no read. Entries of
-    // presentations freed while in Realistic stay in the map, so this may not fire after that.
-    if (state.shadow_floors.empty()) return;
-    current = LoadRgb(base, presentation + wl::kShadowColour);
-    floor = wl::UpdateShadowFloor(state.shadow_floors, presentation, wl::Mode::kConsole, current,
-                                  {}, state.tune);
-  }
-  if (floor.write) {
-    StoreRgb(base, presentation + wl::kShadowColour, floor.value);
-    // Once per presentation: its entry is dropped above.
-    REXLOG_INFO("world lighting: presentation {:08X}: shadow floor put back ({}, {}, {}) -> ({}, "
-                "{}, {})",
-                presentation, current.r, current.g, current.b, floor.value.r, floor.value.g,
-                floor.value.b);
-  }
+  // Console: nothing is read or written; the game's own colours stand from this call on.
+  if (presentation && Mode() == wl::Mode::kRealistic) Apply(base, presentation);
 }
 
 extern "C" REX_FUNC(DynamicPostUpdate) {
