@@ -180,6 +180,45 @@ class SaveUITests(unittest.TestCase):
         box.assert_not_called()
         self.assertEqual(launched[-1], True)
 
+    def test_fm4_cars_left_aside_are_shown_once_before_the_start(self):
+        # nothing to move but a car left on its old id: shown before Play, then remembered (#925 review)
+        from forza_launcher import fm4_ids
+        left = fm4_ids.Result(skipped=((3, 1606, 'its weight (1330 kg) fits both'),))
+        plan = SimpleNamespace(save_profile=self.profile)
+        launched, shown = [], []
+        def ok(box):
+            shown.append((box.windowTitle(), box.text()))
+            next(b for b in box.buttons() if b.text() == 'OK').click()
+        with patch.object(fm4_ids, 'pending', return_value=left), patch.object(fm4_ids, 'tell') as tell, \
+                patch.object(fm4_ids, 'move') as move, patch.object(QMessageBox, 'exec', ok):
+            self.page.before_launch(plan, lambda: launched.append(True))
+            self.wait_done()
+        self.assertEqual(launched, [True])
+        self.assertEqual(shown[0][0], 'FM4 cars left on their old ids')
+        self.assertIn('Left as they are:\n\u2022 garage car 3: its weight (1330 kg) fits both', shown[0][1])
+        tell.assert_called_once_with(self.page.cfg, self.profile)
+        move.assert_not_called()
+        # it cannot be remembered: still starts
+        with patch.object(fm4_ids, 'pending', return_value=left), \
+                patch.object(fm4_ids, 'tell', side_effect=OSError('read only')), \
+                patch('forza_launcher.paths.log_error') as logged, patch.object(QMessageBox, 'exec', ok):
+            self.page.before_launch(plan, lambda: launched.append('again'))
+            self.wait_done()
+        self.assertEqual(launched, [True, 'again'])
+        logged.assert_called_once()
+        # a Move whose question listed cars left aside remembers them as shown
+        found = fm4_ids.Result(moved=((1, 'VIP_91_Viper_13', 1606, 56606),), skipped=left.skipped)
+        def move_it(box):
+            next(b for b in box.buttons() if b.text() == 'Move').click()
+        with patch.object(fm4_ids, 'pending', return_value=found), \
+                patch.object(fm4_ids, 'move', return_value=found) as move, \
+                patch.object(fm4_ids, 'tell') as tell, patch.object(QMessageBox, 'exec', move_it):
+            self.page.before_launch(plan, lambda: launched.append('moved'))
+            self.wait_done()
+        self.assertEqual(launched[-1], 'moved')
+        move.assert_called_once()
+        tell.assert_called_once_with(self.page.cfg, self.profile)
+
     def test_a_failing_fm4_car_id_check_still_starts_but_a_failed_move_does_not(self):
         import zipfile
         from forza_launcher import fm4_ids
