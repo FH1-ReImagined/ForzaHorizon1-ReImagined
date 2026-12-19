@@ -77,7 +77,8 @@ inline Info ParseInfo(const std::string& text) {
 inline std::string MenuName(const Info& i) {
   std::string n = i.name;
   for (auto& c : n) c = char(std::toupper(static_cast<unsigned char>(c)));
-  if (i.source == "FM1") n += " (FM1)";
+  // the launcher's name of an FM1 circuit already says so
+  if (i.source == "FM1" && !n.ends_with("(FM1)")) n += " (FM1)";
   return n;
 }
 

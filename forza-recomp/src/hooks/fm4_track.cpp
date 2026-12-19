@@ -1859,6 +1859,12 @@ uint32_t WorldStreamBlocks() {
     std::lock_guard<std::mutex> lock(world_track_mu);
     track = world_track;
   }
+  // The circuit of the world CGameManager::LoadTrack last loaded (#1127). Without one, a circuit's
+  // pack is the last world's: this world (Colorado, the Rally Expansion) keeps the game's pool.
+  if (const auto* circuit = forza::circuits::Current())
+    track = forza::circuits::Lower(circuit->info.track);
+  else if (forza::circuits::ByTrack(track))
+    track.clear();
   return track.empty() ? 0 : TrackStreamBlocks(track);
 }
 

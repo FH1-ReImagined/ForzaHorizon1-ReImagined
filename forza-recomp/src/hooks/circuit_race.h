@@ -25,4 +25,8 @@ bool TryInput(PPCContext& ctx, uint8_t* base);
 // from the circuit's free drive, and its database shadow dropped after it.
 void Tick(PPCContext& ctx, uint8_t* base);
 
+// A circuit race is set up or on, until the circuit's free drive is back: the event it runs as is
+// only its vehicle, and nothing is stored or sent under it (circuit_results.cpp).
+bool RaceOn();
+
 }  // namespace forza::circuit_race
