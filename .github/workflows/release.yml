@@ -99,6 +99,12 @@ jobs:
         run: python -m unittest discover -s tools -p 'test_fm4_caff.py' -v
       - name: FM4 circuits' collision (made-up cells and surface lists, no game files, #876)
         run: python -m unittest discover -s tools -p 'test_fm4_col.py' -v
+      - name: FM1 car import (synthetic models and databases, no game files, #930)
+        run: python -m unittest discover -s tools -p 'test_fm1_cars.py' -v
+      - name: FM1 engine sound (synthetic wave banks and tunings, no game files, #930)
+        run: python -m unittest discover -s tools -p 'test_fm1_sound.py' -v
+      - name: FM1 circuit import (synthetic archives, textures and models, no game files, #930)
+        run: python -m unittest discover -s tools -p 'test_fm1_tracks.py' -v
       - name: Resource hook audit tests (synthetic images)
         run: python -m unittest discover -s tools -p 'test_resource_data_hooks.py' -v
       - name: Wide world hook list (synthetic instructions, no game files)
@@ -197,6 +203,11 @@ jobs:
           g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/driving_gate_test.cpp -o "$RUNNER_TEMP/driving-gate-test"
           "$RUNNER_TEMP/driving-gate-test"
       - if: runner.os == 'Linux'
+        name: Slow controller poll timing
+        run: |
+          g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/input_stall_test.cpp -o "$RUNNER_TEMP/input-stall-test"
+          "$RUNNER_TEMP/input-stall-test"
+      - if: runner.os == 'Linux'
         name: Readback wait range owners
         run: |
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/readback_wait_test.cpp -o "$RUNNER_TEMP/readback-wait-test"
@@ -261,6 +272,11 @@ jobs:
         run: |
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/cpu_cores_test.cpp -o "$RUNNER_TEMP/cpu-cores-test"
           "$RUNNER_TEMP/cpu-cores-test"
+      - if: runner.os == 'Linux'
+        name: A restart keeps the CPUs the game started with (#475)
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/startup_affinity_test.cpp -o "$RUNNER_TEMP/startup-affinity-test"
+          "$RUNNER_TEMP/startup-affinity-test"
       - if: runner.os == 'Linux'
         name: Scene MSAA and tiling choice
         run: |

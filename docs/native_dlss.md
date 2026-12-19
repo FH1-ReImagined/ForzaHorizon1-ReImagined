@@ -13,11 +13,16 @@ On first Play, the launcher downloads the runtime and its license directly from
 NVIDIA's public DLSS SDK, verifies pinned SHA-256 hashes, and stores them under
 `<data folder>/graphics/nvidia-dlss/<SDK revision>`. Later launches reuse verified
 files offline; changed or incomplete files are downloaded again. Preparation runs
-in the background and can be cancelled. No manual DLL copying or system
+in the background. No manual DLL copying or system
 installation is needed. Completed downloads are moved into the private runtime
 folder instead of retaining a second copy. Unchanged-file verification is cached;
 settings previews do not hash binaries. Session-owned status files are removed
 when the game ends.
+
+Select **Cancel** during DLSS setup to stop the game from launching, even if
+setup has just finished. If the launcher is downloading DLSS only for the
+in-game graphics menu and the download fails, the game still starts with
+native rendering.
 
 The output selector sets the native HUD/menu/label resolution independently of
 the scene. `NGX_DLSS_GET_OPTIMAL_SETTINGS` supplies the scene dimensions for the

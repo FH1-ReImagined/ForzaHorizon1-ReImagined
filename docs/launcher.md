@@ -1399,6 +1399,11 @@ no list when nothing else is left. Tests: `launcher/test_game_exit.py`.
 
 ## Settings
 
+On a new profile, the launcher imports an existing `forza.toml` beside the game before
+asking how to play. If the launcher cannot read or parse the file, it closes and leaves
+the file untouched. Fix the reported problem and restart to retry the import. To start
+with defaults instead, move the file to a backup folder before restarting.
+
 `launcher/forza_launcher/schema.py` lists every key (about 70) with its group, type, default,
 range and help text: Display (frame rate, vsync, fullscreen, window, resolution preset, render
 scale, filtering, FSR/CAS, FXAA, ...), Controls (keyboard and mouse `mnk_*` with the steering ramp, 25 keybinds,
@@ -1728,11 +1733,11 @@ graphics that cannot hold 30 FPS with everything at Console:
   cockpit view by day, and from dusk to dawn (while car lights are on) only the cars cast shadows; the headlights
   still light the road, and the cockpit view keeps its shadows. On a 10th-generation Intel UHD (one memory module, single channel, 540p scene,
   anti-aliasing off, chase camera) the built-in benchmark went from 7.7 to 13.3 FPS on Vulkan (+72%, Intel driver
-  31.0.101.2141) and from 6.2 to 9.5 FPS on Direct3D 12 (+53%, Intel driver 26.20.100.7985).
+  31.0.101.2141) and from 6.2 to 9.4 FPS on Direct3D 12 (+53%, Intel driver 26.20.100.7985).
 * **Reflection detail: Very low (below console)** (`world_reflection_detail = "very_low"`): the reflections on the
   cars are redrawn a sixth at a time, one face of the game's reflection cube a frame instead of all six, so while
   driving they follow the world a few frames late. It saves little: on the same laptop, on top of Shadow detail Very low, it
-  took the benchmark from 13.3 to 13.9 FPS on Vulkan (+5%) and from 9.5 to 10.3 FPS on Direct3D 12 (+9%).
+  took the benchmark from 13.3 to 13.9 FPS on Vulkan (+5%) and from 9.4 to 10.3 FPS on Direct3D 12 (+9%).
 
 Both are opt-in: off by default, and nothing the launcher does by itself chooses them: not the first-run
 defaults, a graphics card's preset ("Use the recommended settings for this card"), the PC-specs banner's "Use
@@ -1869,7 +1874,9 @@ draws the console's picture. The measurements and the cause of each change are i
   checks run; so does one that `--prepare` created before the window's first start (#1058). With an installer choice the welcome opens directly at the preset editor, with that
   choice applied. Otherwise it starts with an introduction. Selecting a preset fills the editor;
   Continue saves the settings. Returning players can open the editor from Play > Play preset.
-  *Reset settings* keeps those features off for a player who chose off. `test_installer.ps1` installs
+  *Reset settings* keeps those features off for a player who chose off, and keeps the server choice
+  and added servers, except that a player with Online features off goes back to Offline (#1091).
+  `test_installer.ps1` installs
   twice (default, then `/ONLINE=no`) and checks the file, and that the uninstaller removes it.
 * The Ubuntu 22.04 toolchain (`sdk-linux` on pushes and tags). The overlay is built on 22.04 so it
   needs glibc 2.35 only, but 22.04's g++ is 12, without C++23's library. The SDK is compiled by the
