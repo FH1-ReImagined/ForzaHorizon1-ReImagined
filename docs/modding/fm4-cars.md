@@ -356,6 +356,19 @@ rally. A car counts when it has a level-4 springs row, a level-5 tire row and a 
 transmission on one of its drivetrains (`CouldRally`), and it is a rally car when all three are
 stock (`IsRally`). The view finds the rows by the car's `ModelId`, which is its id. A car the id
 table renumbers takes its new id there too: the Cayman R's FM4 1541 is FH1's Explorer's.
+The game's own view gives a car a row for each drivetrain with a level-4 transmission, so an imported
+car with a drivetrain swap was listed twice in a rally's car select; ReImagined's copy of the view takes one
+(`docs/perf.md`, the car view).
+
+Seen in the game (offline, a scratch save, an import of eight cars):
+- The Montano Plains rally (class A) offers the Cayman R and the SLK55 AMG with "include road cars", asks
+  for the rally conversion and installs it: the Cayman R A 532 → A 600 for 32,300 Cr, the SLK55 A 523 →
+  A 600 for 34,000 Cr.
+- The SLK55 finished stage 1 (3:00.296, 50th of 50, driven by the test autopilot), was in the stage results,
+  and went on to stage 2. The Cayman R started the stage.
+- A 959 with FM4's level-4 tire fitted loads in the garage and drives in free roam: S 641, against S 616 with
+  the stock tire. The tire was put in the save by a script. The game lists tires of levels 1, 2, 3 and 5 only
+  (FH1's `Upgrades` table), so it never sells FM4's level-4 tire.
 
 The rally parts come with or without the Rally Expansion. Rows that came and went with it would
 break saves: a player who imports with it, fits the rally tire, then imports again without it (a
@@ -382,7 +395,8 @@ A car's names are `"_&N"` references; `N & 0xFFFF` is the string's key in the ta
 (`Data_Car.str` for the car's names, `List_CarMake.str` for a make's). Both games give an
 `IDS_` name the same key. A new string keeps FM4's key unless FH1's table uses it for another
 string (40 of FM4's 800 new car strings): then it gets the next free key and the row's
-reference is rewritten. The tables are rebuilt from FH1's copy (the title update's, then the
+reference is rewritten. A renumbered car's names are always added, under their `IDS_` name with
+`_FM4`: FH1's table can have those of its own car with that id. The tables are rebuilt from FH1's copy (the title update's, then the
 installed DLC's in priority order, as the game merges them), byte for byte the same when
 nothing is added. The section after the IDS names (one `u16` per string) is kept as each game
 wrote it; it is not decoded.
@@ -848,7 +862,10 @@ the five cars, with their files in the package:
 | What | Result |
 |---|---|
 | Import | four added (55282 `VW_5_Beetle_04`, 55414 `CHR_5_PTCruiser_04`, 56241 `FOR_5_TaurusSHO_10`, 56340 `TOY_5_Prius_11`) and the Leaf listed as left out. Every id the twins' rows name is a row of the import. Their own engines are 55036, 55168, 55701 and 55800 (`<name>_FM4`), their own drivetrains 55035, 55167, 55645 and 55744, their wheels 55030, 55153, 55794 and 55895 (65794 and 65895 when this was driven, before the review of #918). The Prius gearbox is FM4's CVT and its torque curves are FM4's. FH1's rows of the five traffic cars and their parts are unchanged, and `check` finds nothing missing. `list` with FM4's discs and DLC offers the four as cars to convert |
-| Change Car | the Beetle, added with the launcher's garage code, is listed as "Beetle, 2004 Volkswagen, D 209" with its picture, and Get In Car loaded it (seen with an earlier version of this change, which numbered it 5282 and shared FH1's engine) |
+| Autoshow | with the final ids and a full import (499 cars), online to a local server: the Autoshow's Volkswagens list "Beetle, 2004 Volkswagen, D 209, 7,000 Cr" with its picture next to FH1's and the other FM4 cars, and it was bought with credits. The HUD and the garage then say D 224 |
+| Change Car | the same Beetle (55282) is listed in Dak's Garage > Change Car as "Beetle, 2004 Volkswagen, D 224" with its thumbnail and card picture. Get In another car and then Get In Car on the Beetle loaded it, in the garage and in free roam |
+| Selling | Sell Car asked to sell it for 3,500 Cr and did: the credits went up by 3,500 and the car was gone from the saved garage |
+| Rivals | Festival Events > G-SHOCK Steel Slam (C, circuit) with the stock Beetle: laps of 1:13.802 and 1:12.916, Finish, YOU WON. The server has both times on board 68 for car 55282, and the ghost of the second. The events it needs were unlocked in the save copy by script, and the dev autopilot drove |
 | Drive | the Prius and then the Beetle, each the save's current car (in every garage slot of a copy of the save), spawned at the festival and drove off (16 mph and a turn). The game read `toy_prius_11_fm4_et.xml` and `vw_beetle_04_fm4_et.xml`, their own engines' tunings. The PT Cruiser and the Taurus SHO were not driven |
 | Car ids | with the Taurus SHO and the Prius at 551241 and 551340, not even the Beetle loaded, and the game spawned its default car instead. With every car id under 65536, it loaded. Moving only the Beetle's car (55282), wheel (5530), engine (5536) or drivetrain (5535) to a new id did not stop it loading |
 
@@ -863,6 +880,10 @@ Windows, the 0.3.7 release runtime, a copy of a save, offline.
 | List | `tools/fm4_cars.py list` with FM4's discs and DLC: 524 cars to convert (385 from the discs, 139 from the DLC), 29 of them under an id other than FM4's: the four traffic cars' copies, 4 under FH2's ids (51525, 51535, 51549, 51558) and 21 under 55000 + their id (56519 to 56637). Left out: the Leaf ([above](#fh1s-traffic-cars-841)) and two cars without a model in the files |
 | Import | six cars, their files in the package: the Beetle's and the Prius' copies (55282, 56340, as before), the Cayman R (56541), the Sprite (56574), the SLK55 AMG (51525) and the 997 GT3 (263, its own id; its swap to the GT2 RS engine names 55999). Every row of FH1's database is in the import unchanged. Every id the new cars' rows name is a row of the import, none is an FM4 part id the table moves, and nothing is left under a renumbered car's FM4 id or in its range. Each moved engine and drivetrain has all of FM4's rows under its new id. `check` finds nothing missing |
 | Drive | the Cayman R, the SLK55 AMG and the Sprite, each the save's current car (in every garage slot of a copy of the save), spawned at the festival and drove off (9 to 19 mph). The game read their engines' own tunings (`por_caymanr_12_et.xml`, `mer_slk55amg_12_et.xml`, `ah_sprite_58_et.xml`) |
+| Bought in the game | with a full import (524 cars, FH1's DLC installed): the Cayman R (56541, wheel 56137) and the SLK55 AMG (51525, wheel 56130) bought in the Autoshow with credits, listed with their pictures in Change Car and driven at the festival, wheels in place |
+| Save move | a copy of a save, in v0.5.0's import (made without FH1's two DLC packs that have a 1606 and a 1637, or it leaves the Vipers out): the Vipers 1606 and 1637, the 1963 Beetle (1435, `VW_Beetle_66`) and the 959 bought in the Autoshow; Auto Upgrade on the Beetle (19 parts, 3 of them drivetrain 946's); the drivetrain swap (947) and its Race transmission on the 959. The same save in the table's import, before the move: Change Car shows the Vipers as "Escalade ESV, 2012 Cadillac" and "Shelby GT500 - Rockstar Energy, 2013 Ford", with the Vipers' pictures. FH1's own Shelby (1606 too) was bought there as well. The move named the two Vipers, the Beetle and the 959, and left the Shelby: 1606 → 56606, 1637 → 56637, 946 → 55946, 947 → 55947. A second check found nothing. In the game after it: every one of the five loads in the garage, the #91 Viper was driven, the 959 has its swap and its Race transmission installed |
+| What the move changes | the 959's swap is "AWD Drivetrain" in v0.5.0's import, FH1's drivetrain 947, and "RWD Drivetrain" after the move, FM4's own (S 644 → S 616). The Beetle's Street transmission is FH1's drivetrain 946's; FM4's has none, so the car gets its stock one (E 200 → D 201) |
+| Names | that run showed the #91 Viper as "Shelby GT500 - Rockstar Energy": FM4's and FH1's strings for a car share the key and `IDS_` name when the cars share the id, so 12 of the renumbered cars had the name of FH1's car (the GS350 "Z4 sDrive28i", the Sprite "F-150 SVT Raptor LCE"). They now get FM4's under a name of their own (`IDS_DisplayName_1606_FM4`); in an import of 24 cars all 22 renumbered ones have FM4's name, and FH1's cars keep theirs |
 
 ## Not done yet
 
