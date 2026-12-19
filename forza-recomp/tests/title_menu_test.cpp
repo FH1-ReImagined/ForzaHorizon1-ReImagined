@@ -145,6 +145,21 @@ bool TryDestroy(PPCContext&, uint8_t*) { Unexpected(); return false; }
 bool TryInput(PPCContext&, uint8_t*) { Unexpected(); return false; }
 void Tick(const PPCContext&, uint8_t*) { Check(graphics_snapshot, "title layout tick only"); }
 }
+// CIRCUITS (#1127): no circuit is mounted here, so the title gets no CIRCUITS row and the
+// shared screen hooks are never its page.
+namespace forza::circuit_race {
+bool TitleEntry() { return false; }
+void Open(PPCContext&, uint8_t*, uint32_t) { Unexpected(); }
+bool TryBind(PPCContext&, uint8_t*) { return false; }
+bool TryNotify(PPCContext&, uint8_t*) { return false; }
+bool TryDestroy(PPCContext&, uint8_t*) { return false; }
+bool TryInput(PPCContext&, uint8_t*) { return false; }
+void Tick(PPCContext&, uint8_t*) {}
+}
+namespace forza::circuits {
+const std::vector<Circuit>& All() { static const std::vector<Circuit> none; return none; }
+void OnTitle() {}
+}
 // Custom Race shares the difficulty-style screen hooks; it never claims a title menu.
 namespace forza::custom_race {
 bool TryBind(PPCContext&, uint8_t*) { return false; }

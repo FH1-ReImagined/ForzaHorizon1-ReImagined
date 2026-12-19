@@ -450,9 +450,7 @@ class ModsPage(FolderListPage):
         return c
 
     def _tracks_changed(self):
-        play = getattr(self.window, "play", None)
-        if play is not None and hasattr(play, "track_picker"):
-            play.track_picker.refresh()
+        pass  # the circuits are chosen in the game since #1127: nothing on the Play page to refresh
 
     def _fm4_state(self):
         info = fm4cars.status(self.cfg)

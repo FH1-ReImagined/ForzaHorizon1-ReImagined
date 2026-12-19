@@ -22,6 +22,8 @@
 // FORZA_FM4_LAP=<lap.txt>[|<laps.jsonl>] times a circuit without the mount (development).
 #include "fm4_lap_timer.h"
 
+#include <atomic>
+
 #include "../platform/challenge_hud.h"
 #include "../platform/fm4_lap.h"
 #include "../platform/telemetry.h"
@@ -213,7 +215,15 @@ void Handle(State& s, const Event& e, double now) {
 
 }  // namespace
 
+void Clear() {
+  std::lock_guard lock(mutex);
+  if (state) REXLOG_INFO("FM4 lap: {} no longer timed (another world)", state->line.name);
+  delete state;
+  state = nullptr;
+}
+
 void Configure(const std::filesystem::path& lap_file, const std::filesystem::path& laps_file) {
+  Clear();  // a world without a lap line has no timer, never the previous circuit's
   std::ifstream in(lap_file, std::ios::binary);
   if (!in) {
     REXLOG_WARN("FM4 lap: no {} (import the circuit again for lap times)", lap_file.string());
@@ -269,7 +279,13 @@ void Lead(State& s, PPCContext& ctx, uint8_t* base, double now) {
   }
 }
 
+namespace {
+std::atomic<uint64_t> driving_frames{0};
+}
+uint64_t DrivingFrames() { return driving_frames.load(); }
+
 void WorldFrame(PPCContext& ctx, uint8_t* base, bool driving, bool rewinding) {
+  if (driving) driving_frames.fetch_add(1);
   static const bool from_env = [] {
     const char* v = std::getenv("FORZA_FM4_LAP");
     if (!v || !*v) return false;

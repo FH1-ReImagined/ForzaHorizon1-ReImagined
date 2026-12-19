@@ -1,12 +1,12 @@
 """Forza Motorsport 4 circuits (#648, experimental): the import on Mods > Mods, next to the FM4
-cars, and the choice of where Play starts (TrackPicker, on the Play page once a circuit is
-imported). fm4tracks.py does the work."""
+cars. The circuits are driven from the game's title screen (CIRCUITS, #1127). fm4tracks.py
+does the work."""
 import shutil
 import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout,
                                QHeaderView, QLabel, QListWidget, QListWidgetItem, QProgressBar, QPushButton,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
@@ -35,25 +35,27 @@ class ChooseCircuits(QDialog):
             parts = []
             if shared:
                 parts.append(f"{shared} circuit(s) FM4's Disc 1 also has are drawn with FM1's own scenery on "
-                             "FM4's collision, AI line and lap timing, and replace an FM4 import of the same "
-                             "circuit.")
+                             "FM4's collision, AI line and lap timing, and are listed beside an FM4 import of "
+                             "the same circuit, marked (FM1).")
             if len(fm1) - shared:
                 parts.append(f"{len(fm1) - shared} circuit(s) only FM1 has use FM1's own scenery, collision, "
                              "AI line, grid and lap, with drawing data from Disc 1's Tsukuba and Suzuka.")
             intro = f"Forza Motorsport (2005) has {len(fm1)} circuit(s) to import. " + " ".join(parts)
         lay.addWidget(label(intro, "muted"))
         self.list = QListWidget()
+        def key(folder):
+            return fm4tracks.key_of(folder if fm1 is None else fm4tracks.fm1_name(folder))
         for folder in circuits:
             kept, _ = fm4tracks.estimate(disc, [folder])
             name = fm4tracks.display_name(folder)
             text = f"{name}   (about {fm4tracks.size_text(kept)})"
-            if fm4tracks.key_of(folder) in have:
+            if key(folder) in have:
                 text += "   imported: import again to replace it"
             item = QListWidgetItem(text)
             item.setData(Qt.UserRole, folder)
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
             first = "Suzuka" if fm1 is None else circuits[0]
-            item.setCheckState(Qt.Checked if folder == first and first.lower() not in have else Qt.Unchecked)
+            item.setCheckState(Qt.Checked if folder == first and key(first) not in have else Qt.Unchecked)
             self.list.addItem(item)
         self.list.itemChanged.connect(self._changed)
         lay.addWidget(self.list, 1)
@@ -112,8 +114,8 @@ class Fm4TracksCard(QWidget):
         cl.addWidget(label(f"Forza Motorsport 4 tracks ({EXPERIMENTAL_TAG.lower()})", "cardTitle"))
         cl.addWidget(label("Drive the circuits of your own Forza Motorsport 4 Disc 1 (a disc image, a Games "
                            "on Demand package, an archive or a folder with its files) in FH1. Choose all of "
-                           "them or a few; they are converted on this PC. Then pick one on the Play page "
-                           "before you press Play: FH1's Colorado stays the default.", "muted"))
+                           "them or a few; they are converted on this PC. Then choose CIRCUITS on "
+                           "the game's title screen: Colorado stays as it is.", "muted"))
         cl.addWidget(label(fm4tracks.EXPERIMENTAL, "warn"))
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["Circuit", "Size", "Imported", "Best lap"])
@@ -164,7 +166,8 @@ class Fm4TracksCard(QWidget):
             name.setData(Qt.UserRole, info["key"])
             self.table.setItem(r, 0, name)
             self.table.setItem(r, 1, QTableWidgetItem(fm4tracks.size_text(int(info.get("size", 0)))))
-            self.table.setItem(r, 2, QTableWidgetItem(info.get("imported", "")))
+            self.table.setItem(r, 2, QTableWidgetItem("import it again" if fm4tracks.old_fm1(info) else
+                                                      info.get("imported", "")))
             self.table.setItem(r, 3, QTableWidgetItem(fm4tracks.lap_text(fm4tracks.best_lap(self.cfg, info["key"]))))
         self.table.setVisible(bool(tracks))
         if self.task is None:
@@ -343,57 +346,6 @@ class Fm4TracksCard(QWidget):
         self.message.setText(message)
 
 
-class TrackPicker(QWidget):
-    """Play page: where Play starts. Shown only once an FM4 circuit is imported."""
-
-    def __init__(self, cfg):
-        super().__init__()
-        self.cfg = cfg
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(6)
-        row = QHBoxLayout()
-        row.setSpacing(10)
-        row.addWidget(QLabel("Drive in"))
-        self.combo = QComboBox()
-        self.combo.setAccessibleName("Where Play starts")
-        self.combo.setToolTip("FH1's own Colorado, or a Forza Motorsport 4 circuit you imported "
-                              "(Mods > Mods > Forza Motorsport 4 tracks).")
-        self.combo.currentIndexChanged.connect(self._chosen)
-        row.addWidget(self.combo, 1)
-        lay.addLayout(row)
-        self.note = label(fm4tracks.EXPERIMENTAL_SHORT, "warn")
-        self.note.setWordWrap(True)
-        lay.addWidget(self.note)
-        self._filling = False
-        self.refresh()
-
-    def refresh(self):
-        items = fm4tracks.choices(self.cfg)
-        current = fm4tracks.selected(self.cfg)
-        shown = [(self.combo.itemData(i), self.combo.itemText(i)) for i in range(self.combo.count())]
-        self._filling = True
-        if shown != items:  # the Play page refreshes often: an open list is left alone
-            self.combo.clear()
-            for key, text in items:
-                self.combo.addItem(text, key)
-        if self.combo.currentData() != current:
-            self.combo.setCurrentIndex(max(0, self.combo.findData(current)))
-        self._filling = False
-        self.setVisible(len(items) > 1)
-        self.note.setVisible(bool(current))
-
-    def _chosen(self, _index):
-        if self._filling:
-            return
-        key = self.combo.currentData() or ""
-        try:
-            fm4tracks.select(self.cfg, key)
-        except fm4tracks.Fm4Error:
-            key = ""
-        self.note.setVisible(bool(key))
-
-
 class Fm4LapsPage(QWidget):
     """Mods > FM4 laps: the laps the game timed on each FM4 circuit (fm4tracks.laps), best first
     then newest. The tab shows only once a circuit is imported or has laps."""
@@ -412,7 +364,7 @@ class Fm4LapsPage(QWidget):
         self.cards.setSpacing(14)
         self.page_layout.addLayout(self.cards)
         self.empty = label("No laps yet. Import a circuit under Mods > Mods > Forza Motorsport 4 tracks, "
-                           "choose it on the Play page and cross its start line.", "muted")
+                           "start it from CIRCUITS on the game's title screen and cross its start line.", "muted")
         self.page_layout.addWidget(self.empty)
         self.page_layout.addStretch(1)
         self.refresh()

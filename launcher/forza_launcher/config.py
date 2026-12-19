@@ -30,7 +30,8 @@ def _default():
         "mods": {"order": [], "disabled": []},
         # Texture packs (#384, texture_packs.py): the same for the folders in <data>/textures.
         "texture_packs": {"order": [], "disabled": []},
-        # FM4 circuits (#648, fm4tracks.py, experimental): the one Play starts on ("": FH1's Colorado).
+        # FM4 circuits (#648, fm4tracks.py, experimental): "selected" is no longer used (#1127: the
+        # title screen's CIRCUITS loads a circuit); fm4tracks.migrate clears it.
         "fm4_tracks": {"selected": ""},
         "custom_radio": {"version": 1, "ffmpeg": "", "level": True, "stations": {}},
         "check_updates": True,    # one background check per packaged launcher session

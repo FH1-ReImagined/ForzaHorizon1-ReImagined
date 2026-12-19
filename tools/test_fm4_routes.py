@@ -580,18 +580,18 @@ class TrackMod(Base):
         self.assertAlmostEqual(fm4_track_mod.add_routes(self.out, "Ring", 0, self.ai, self.fh1), 1000.0, delta=0.1)
         self.assertEqual(sum(len(fs) for _, _, fs in os.walk(os.path.join(self.out, "media"))), 5)
 
-    def test_the_command_line_needs_the_free_roam_world(self):
-        # the route's files go in ribbon_00, which only --free-roam makes of a circuit without
+    def test_the_command_line_needs_the_circuit_world(self):
+        # the route's files go in ribbon_00, which only --circuit makes of a circuit without
         # one (Le Mans): --fm4-ai without it would make a second, lower-case ribbon folder
         track = os.path.join(self.tmp.name, "Disc 1", "Media", "tracks", "Ring")
         os.makedirs(track)
-        for extra in (["--fh1-disc", self.fh1], ["--free-roam", "317"], []):
+        for extra in (["--fh1-disc", self.fh1], ["--circuit"], []):
             argv = ["fm4_track_mod.py", track, "media.zip", self.out, "--fm4-ai", self.ai] + extra
             with mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()) as said:
                 with self.assertRaises(SystemExit) as e:
                     fm4_track_mod.main()
             self.assertEqual(e.exception.code, 2)
-            self.assertIn("--fm4-ai needs --fh1-disc and --free-roam", said.getvalue())
+            self.assertIn("--fm4-ai needs --fh1-disc and --circuit", said.getvalue())
         self.assertFalse(os.path.exists(self.out))          # refused before anything is written
 
     def test_a_build_without_the_tool_converts_as_before(self):

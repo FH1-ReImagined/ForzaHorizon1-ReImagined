@@ -7,6 +7,8 @@
 #include "../platform/native_quit.h"
 #include "../platform/native_car_tuning_menu.h"
 #include "../platform/custom_race.h"
+#include "circuit_race.h"
+#include "circuits.h"
 #include "../platform/benchmark.h"
 #include "../platform/hud_overlay.h"
 #include "../platform/graphics_presets.h"
@@ -207,6 +209,7 @@ struct Setting {
 uint32_t active_menu = 0;
 uint32_t main_menu = 0;
 bool title_layout_pending = false;
+int title_added_rows = 2;  // GRAPHICS, BENCHMARK and, with circuits mounted, CIRCUITS
 struct TitleOffset { uint32_t row, node; float spacing; };
 std::vector<TitleOffset> title_offsets;
 void ShiftTitleRow(uint8_t *base, uint32_t node, float dy) {
@@ -925,6 +928,7 @@ extern "C" REX_FUNC(__imp__sub_827142C0);
 extern "C" REX_FUNC(__imp__sub_82736B08);
 
 extern "C" REX_FUNC(sub_827303E8) {
+  if (forza::circuit_race::TryBind(ctx, base)) return;
   if (forza::custom_race::TryBind(ctx, base)) return;
   if (forza::car_tuning_menu::TryBind(ctx, base)) return;
   using namespace forza::graphics_menu;
@@ -983,6 +987,7 @@ extern "C" REX_FUNC(sub_827303E8) {
               native_rows.size());
 }
 extern "C" REX_FUNC(sub_82739190) {
+  if (forza::circuit_race::TryNotify(ctx, base)) return;
   if (forza::custom_race::TryNotify(ctx, base)) return;
   if (forza::car_tuning_menu::TryNotify(ctx, base)) return;
   using namespace forza::graphics_menu;
@@ -1005,6 +1010,7 @@ extern "C" REX_FUNC(sub_82739190) {
   }
 }
 extern "C" REX_FUNC(sub_827142C0) {
+  if (forza::circuit_race::TryDestroy(ctx, base)) return;
   if (forza::custom_race::TryDestroy(ctx, base)) return;
   if (forza::car_tuning_menu::TryDestroy(ctx, base)) return;
   using namespace forza::graphics_menu;
@@ -1037,6 +1043,7 @@ extern "C" REX_FUNC(sub_827142C0) {
   save_requested = false;
 }
 extern "C" REX_FUNC(sub_82736B08) {
+  if (forza::circuit_race::TryInput(ctx, base)) return;
   if (forza::custom_race::TryInput(ctx, base)) return;
   if (forza::car_tuning_menu::TryInput(ctx, base)) return;
   using namespace forza::graphics_menu;
@@ -1117,11 +1124,18 @@ extern "C" REX_FUNC(sub_8283CB68) {
   __imp__sub_8283CB68(ctx, base);
   main_menu = menu;
   forza::native_quit::Title(ctx,base,menu);
+  forza::circuits::OnTitle();  // back at the title: a circuit session ends (#1127)
   const auto source = Read(base, menu + 0x174);
   Native ui(ctx, base);
   if (source && ui) {
     const auto component = Read(base, menu + 0x170);
     title_layout_pending = true;
+    title_added_rows = 2;
+    // the imported circuits (#1127): above GRAPHICS, only when one is mounted
+    if (forza::circuit_race::TitleEntry()) {
+      ui.AddSource(source, forza::circuit_race::kTitleId, "CIRCUITS");
+      ++title_added_rows;
+    }
     ui.AddSource(source, kGraphics, "GRAPHICS");
     ui.AddSource(source, kBenchmark, "BENCHMARK");
     forza::benchmark::TitleReady(menu, 10);
@@ -1134,9 +1148,16 @@ extern "C" REX_FUNC(sub_82836928) {
   const bool title_choice = ctx.r3.u32 == main_menu && ctx.r4.u32 == 2 &&
                             Read(base, main_menu + 0x260) == 12;
   if(title_choice)forza::native_quit::Cancel();
+  if (title_choice && ctx.r6.u32 >= 0x7000)
+    REXLOG_INFO("Graphics menu: title choice {:#x}", ctx.r6.u32);
   if (ctx.r3.u32 == main_menu && ctx.r4.u32 == 2 && ctx.r6.u32 == kBenchmark &&
       Read(base, main_menu + 0x260) == 12) {
     forza::benchmark::Show();
+    return;
+  }
+  if (ctx.r3.u32 == main_menu && ctx.r4.u32 == 2 &&
+      ctx.r6.u32 == forza::circuit_race::kTitleId && Read(base, main_menu + 0x260) == 12) {
+    forza::circuit_race::Open(ctx, base, main_menu);
     return;
   }
   if (ctx.r3.u32 == main_menu && ctx.r4.u32 == 2 && ctx.r6.u32 == kGraphics &&
@@ -1162,6 +1183,7 @@ namespace forza::graphics_menu {
 void Tick(PPCContext& ctx, uint8_t* base) {
   forza::car_tuning_menu::Tick(ctx, base);
   forza::custom_race::Tick(ctx, base);
+  forza::circuit_race::Tick(ctx, base);
   UpdatePerformanceOverlay();
   RefreshRelevance(ctx, base);
   if (title_layout_pending && main_menu && Read(base, main_menu + 0x260) == 12) {
@@ -1197,8 +1219,9 @@ void Tick(PPCContext& ctx, uint8_t* base) {
             const auto row = Read(base, item);
             const auto node = row ? Read(base, row + 0x2C) : 0;
             if (!node) continue;
-            title_offsets.push_back({row, node, spacing * 2});
-            ShiftTitleRow(base, node, spacing * 2);
+            // one row's spacing per row added to the list (#223, #1127)
+            title_offsets.push_back({row, node, spacing * title_added_rows});
+            ShiftTitleRow(base, node, spacing * title_added_rows);
           }
           // Refresh each native visual state so static, unfocused tape/text
           // geometry is rebuilt along with the animated selected item.
@@ -1211,7 +1234,7 @@ void Tick(PPCContext& ctx, uint8_t* base) {
               ui.Call(Read(base, table + 0x80), {row, 1});
           }
           title_layout_pending = false;
-          REXLOG_INFO("Graphics menu: title choices raised by {} units", spacing * 2);
+          REXLOG_INFO("Graphics menu: title choices raised by {} units", spacing * title_added_rows);
         }
       }
     }

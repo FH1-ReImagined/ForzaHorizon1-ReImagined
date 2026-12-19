@@ -44,6 +44,7 @@
 
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
+#include "circuits.h"
 #include "fm4_track_mount.h"
 
 #include <rex/logging.h>
@@ -129,11 +130,12 @@ bool InUse(uint32_t tp, uint32_t zone) {
 }
 
 bool SweepOn() {
-  static const bool on = [] {
-    if (const char* v = std::getenv("FORZA_ZONE_SWEEP"); v && *v) return *v != '0';
-    return !forza::fm4_mount::TrackPath().empty();
+  static const int dev = [] {
+    if (const char* v = std::getenv("FORZA_ZONE_SWEEP"); v && *v) return *v != '0' ? 1 : 0;
+    return -1;
   }();
-  return on;
+  // #1127: on a circuit's world only (circuits beside Colorado)
+  return dev >= 0 ? dev == 1 : forza::circuits::Current() != nullptr;
 }
 
 }  // namespace

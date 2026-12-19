@@ -23,6 +23,7 @@
 // Nothing is guessed: a name the game does not give leaves that part out.
 // tu_address_map: TU4 addresses
 
+#include "circuits.h"
 #include "discord_details.h"
 
 #include "../platform/discord_model.h"
@@ -238,12 +239,14 @@ void WorldFrame(const PPCContext& ctx, uint8_t* base) {
                          std::to_string(event), {{"name", Kind::kText}, {"hid", Kind::kRaw}});
     if (!row || row->at(1) != "FREE_ROAM") c.event_name = row ? row->at(0) : std::string();
   }
-  details.event = c.event_name;
+  // A circuit (#1127) is none of Colorado's places, and its race is not the event it runs as.
+  const bool circuit = forza::circuits::Current() != nullptr;
+  details.event = circuit ? std::string() : c.event_name;
 
   // The zone of the nearest track start.
   LoadZones(g, c);
   float x = 0, z = 0;
-  if (!c.spots.empty() && telemetry::LocalCarPosition(base, x, z)) {
+  if (!circuit && !c.spots.empty() && telemetry::LocalCarPosition(base, x, z)) {
     const Spot* nearest = nullptr;
     float best = 0;
     for (const Spot& spot : c.spots) {
