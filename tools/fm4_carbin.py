@@ -31,10 +31,30 @@ re-baked the rest). Wheel models' 16-byte morphs are the same in both games.
 `stripped_` companion of an FH1 file (every buffer without its data, as the
 game's own `stripped_*.carbin` files are). Standard library only.
 """
+import re
 import struct
 import zlib
 
 TAIL = bytes.fromhex("000000010000000000000001000000000000000100000000")
+
+
+# The lamps that follow the headlight switch (#774). FM4 has no night: its head_light technique
+# never lights and tail_light lights with the brake only. FH1 gives the lamps in the headlight
+# and tail light parts techniques of its own, which do; a brake light elsewhere (trunk, wing,
+# body) stays tail_light there too. Not a pop-up headlight's lowered position.
+HEAD_PART = re.compile(r"(?i)headlight[LR](?!.*down)")
+TAIL_PART = re.compile(r"(?i)taillight[LR]")
+TAIL_LAMP = "taillight2S"
+
+
+def night_lamp(section, material, head):
+    """The FH1 technique of an FM4 lamp mesh, or None to keep it. head: the headlights' one."""
+    material = material.lower()
+    if material == "head_light" and HEAD_PART.match(section):
+        return head
+    if material in ("tail_light", "tail_light_lod0") and TAIL_PART.match(section):
+        return TAIL_LAMP
+    return None
 
 
 class CarbinError(ValueError):
@@ -63,12 +83,15 @@ class _R:
 class _Converter:
     """Walks an FM4 (or FH1) file and writes the FH1 version of it."""
 
-    def __init__(self, data, key_seed, strip=False, lights=b"\0\0\0\0"):
+    def __init__(self, data, key_seed, strip=False, lights=b"\0\0\0\0", head=None):
         self.r = _R(data)
         self.out = bytearray()
         self.seed = key_seed
         self.strip = strip
         self.lights = lights
+        self.head = head  # the headlights' FH1 technique; None: no lamp is renamed
+        self.part = ""
+        self.lamps = set()  # the techniques lamps were given
         self.nkey = 0
         self.vertex_buffers = 0
 
@@ -146,10 +169,16 @@ class _Converter:
         if v > 2:
             self.copy(64)
         mv = self.u32()  # CMesh
-        n = self.u32()
+        n = self.r.u32()
         if n > 4096:
             raise CarbinError("bad material name length at 0x%x" % (self.r.o - 4))
-        self.copy(n)
+        name = self.r.take(n)
+        if self.head:
+            lamp = night_lamp(self.part, name.decode("latin-1"), self.head)
+            if lamp:
+                self.lamps.add(lamp)
+                name = lamp.encode()
+        self.out += struct.pack(">I", len(name)) + name
         self.copy(12)  # LOD, primitive, MaterialIndex
         self.u32()  # UnpackingData version
         self.copy(48)
@@ -174,6 +203,7 @@ class _Converter:
         self.u32()  # model part version
         n = self.u32()
         self.copy(n)  # name
+        self.part = bytes(self.out[len(self.out) - n:]).decode("latin-1")
         self.vertex_buffer(vertex=True)
         self.u32()  # mesh array version
         for _ in range(self.u32()):
@@ -286,13 +316,20 @@ def fm4_morphs(data, count):
     return struct.pack(">%dI" % count, *[morph_entry(*fm4_morph_offset(v)) for v in vals])
 
 
-def convert(data, key_seed, lights=b"\0\0\0\0"):
+def convert(data, key_seed, lights=b"\0\0\0\0", head=None, lamps=None):
     """An FM4 .carbin as FH1 reads it. key_seed (bytes) makes the buffer keys of this file
     unique: use the car's and the file's names. lights: FH1's light list (u32 count +
-    32-byte records); FM4 has none, an empty list is valid (FH1's cockpit models have none)."""
+    32-byte records); FM4 has none, an empty list is valid (FH1's cockpit models have none).
+    head: FH1's technique for the headlights ("oldhead", "hidhead", "xenonhead"), which makes the
+    head and tail lamps follow the headlight switch (night_lamp); the techniques given are added
+    to the set lamps."""
     if isinstance(key_seed, str):
         key_seed = key_seed.encode()
-    return _Converter(data, key_seed, lights=lights).run()
+    c = _Converter(data, key_seed, lights=lights, head=head)
+    out = c.run()
+    if lamps is not None:
+        lamps |= c.lamps
+    return out
 
 
 def set_lights(data, lights):

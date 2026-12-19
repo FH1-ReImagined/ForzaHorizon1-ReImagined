@@ -184,7 +184,9 @@ from unpacked files; 5.6 GB of package, 10 MB of mod).
 |---|---|---|
 | `<car>.carbin`, `_lod0`, `_cockpit`, calipers, rotors | FM4 | `tools/fm4_carbin.py` (below) |
 | `stripped_*.carbin` | made | the converted file with every buffer flagged as not in the file |
-| textures (`*.xds`), livery masks, digital gauges, animations (`*.gr2`), `ShaderSettings.xml`, `Physics/MAXData.xml` | FM4 | none (same formats) |
+| textures (`*.xds`), livery masks, digital gauges, animations (`*.gr2`), `Physics/MAXData.xml` | FM4 | none (same formats) |
+| `ShaderSettings.xml` | FM4 | the lamps' colours added ([below](#lamps-and-dials-at-night-774)) |
+| `interior_emissive_LOD0.xds` | made | the glow of the dials ([below](#lamps-and-dials-at-night-774)) |
 | `CarAttribs.xml` | FM4 | version 16 → 21: FH1's damage, part drop, scrape and shadow settings (from one of the player's FH1 cars; the same in all of them) over FM4's file |
 | `physicsdefinition.bin` | made | [below](#physicsdefinitionbin) |
 | the stock wheel (`media/wheels/<wheel>/`) | FM4 | the wheel model converted like the car's, when FH1 has no files for it (FH1's database has the rows) |
@@ -193,8 +195,36 @@ from unpacked files; 5.6 GB of package, 10 MB of mod).
 | names (`data_car.str`, `list_carmake.str`) | FM4 | added to FH1's tables ([strings](#strings)) |
 | engine sound | FH1, else FM4 | FH1 has the sound banks, harmonic tuning, `CarModelTuning` and `EngineTuning` of all 381 disc cars ([checked](#checked-in-the-game)); what it lacks is taken from FM4's archives and DLC packs, its sound banks too ([below](#engine-sound-banks-776)). The `EngineTuning` of an engine no FH1 car uses goes into the mod with its `GlobalCarVolume` curve times 1.6, at most 1.0 ([level](#engine-level-712)): FH1's copy, else FM4's, and FM4's where FH1's is a cut traffic car's ([below](#traffic-car-tunings-840)) |
 
-`interior_emissive_LOD0.xds` and `zlights*.xds` are not made: 19 of FH1's own 175 cars have no
-`interior_emissive_LOD0.xds` either, and FM4's cockpit materials do not sample it.
+`zlights*.xds` are not made.
+
+### Lamps and dials at night (#774)
+
+FM4 has no night. Its headlight glass (`head_light`) never lights, its tail lamps (`tail_light`)
+light with the brake only, and its cockpits have no `interior_emissive_LOD0.xds`, so an imported
+car drove at night with dark lamps and a dark dashboard, although its beams lit the road. FH1
+draws the lamps of its cars with techniques that read the car's headlight amount
+(`dynamicLights2`): `oldhead`, `hidhead`, `xenonhead` and `taillight2S`. So the converter:
+
+- renames the techniques in the car's lamp parts only: `head_light` in `headlightL`/`headlightR`
+  (and a pop-up headlight's raised position), `tail_light` and `tail_light_lod0` in
+  `taillightL`/`taillightR`. This is what FH1 does to the cars both games ship: the Alfa Romeo 8C's
+  headlights are `xenonhead` and its tail lights `taillight2S` there, while its third brake light
+  in the `trunk` stays `tail_light`. Lamps in other parts (trunk, wing, bumpers, body) are left
+  alone, so a race car whose lamps are part of its body keeps them as they were.
+- picks the headlight technique by the car's year, as for the [light list](#the-light-list):
+  `oldhead` before 2000, `hidhead` to 2009, `xenonhead` from 2010.
+- adds a block for each to `ShaderSettings.xml` with the colours FH1's cars set there (without them
+  a lamp lights up flat), keeping what FM4's file sets for the lamp (`CubeScale`, `BrakeColor`...).
+- makes `interior_emissive_LOD0.xds` (`tools/fm4_gauges.py`): the marks and numbers that glow on
+  the dials, over the same layout as `interior_LOD0.xds`, black elsewhere. FM4's cockpits draw the
+  dials and needles with the same techniques as FH1's (`gauge_emissive`, `gauge_needle`), so the
+  area of the texture those meshes map is where the dials are; in it, what stands out from the
+  dial's face glows in its own colour. A white dial's face glows itself, dimmed. Format and
+  size are those of FH1's own 157 files (DXT1, 512 x 512, 10 levels, 196,660 bytes).
+
+Unlike FH1's own cars, the labels of switches and the radio do not glow (nothing in FM4's files
+says which of them would), and the dials glow in the colours they have by day (the BMW M3 E30's
+are white here, red in FH1).
 
 ### The model (.carbin)
 
