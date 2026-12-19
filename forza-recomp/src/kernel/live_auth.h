@@ -30,6 +30,7 @@ std::vector<uint8_t> HelloTail(const std::vector<uint8_t>& signed_part);
 
 // The header lines for one complete title server request (lsp_request_header.h Lines): the
 // signature, and the game's build (X-Forza-Build, #517), which goes without a signature too.
+// With live_mods set, a server whose WELCOME takes them gets them signed (V2, X-Forza-Mods, #924).
 std::string RequestLines(const std::string& head, const std::string& body);
 
 // Whether title server requests are signed (a Live identity and a server name).

@@ -131,6 +131,47 @@ int main() {
   }
   CHECK(ls::AuthHeaderLine(key, "x", xuid, 1, nonce, "garbage\r\n\r\n", "").empty());
 
+  // V1 stays byte for byte without mods (#924): the canonical string of a fixed call, and an
+  // empty mods value is the same header as no argument at all.
+  const std::string body_hash = ls::Hex(ls::Sha256Of(kBody));
+  CHECK(ls::Canonical("POST", "/Services.Horizon/o.xtsw", "my.server.example", xuid, 1700000000,
+                      nonce, "Forza.WebServices.User, Forza.WebServices", "Logon2", body_hash) ==
+        "FORZA-ED25519-V1\nPOST\n/Services.Horizon/o.xtsw\nmy.server.example\n0009000000000001\n"
+        "1700000000\n00112233445566778899aabbccddeeff\nForza.WebServices.User, Forza.WebServices\n"
+        "Logon2\n" + body_hash);
+  CHECK(ls::AuthHeaderLine(key, "my.server.example", xuid, 1700000000, nonce, kHead, kBody, "") ==
+        ls::AuthHeaderLine(key, "my.server.example", xuid, 1700000000, nonce, kHead, kBody));
+
+  // V2: the mods value one more line, under its own tag, and an X-Forza-Mods line first
+  // (server/tests/core/test_auth.py VECTOR_V2_SIGS, forza-live after its V2 change)
+  CHECK(ls::Canonical("POST", "/", "n", xuid, 1, nonce, "", "", body_hash, "drag-tires") ==
+        "FORZA-ED25519-V2\nPOST\n/\nn\n0009000000000001\n1\n" + nonce + "\n\n\n" + body_hash +
+            "\ndrag-tires");
+  for (const auto& [name, sig] : {std::pair<std::string, std::string>{
+           "forza-reimagined.playit.plus",
+           "4fe52cfdf2aa3802eb66c1487fa8f71fd829f3cc44ca2dc2d814adf49475b9d598bf1e9530d85ae6987d3da787cad5cc671f8321fd710bd3f715880f13f76607"},
+       {"my.server.example",
+        "e3b81215b3d55c7efbe582ad42fadb9af3dc4706c5d609a721070bf287667cd262d453d5ec9523326e1526147819fe9b82e8bad1dfc66fcaf8f48b6c3a3f3b0f"}}) {
+    CHECK(ls::AuthHeaderLine(key, name, xuid, 1700000000, nonce, kHead, kBody, "drag-tires") ==
+          "X-Forza-Mods: drag-tires\r\nX-Forza-Auth: FORZA-ED25519-V2 Server=" + name +
+              ", Xuid=0009000000000001, Time=1700000000, Nonce=" + nonce + ", Signature=" + sig + "\r\n");
+  }
+
+  // the mods value: lowercased, sorted, each once, nothing that could end a header line
+  CHECK(ls::ModsValue("").empty());
+  CHECK(ls::ModsValue(" , | ").empty());
+  CHECK(ls::ModsValue("drag-tires") == "drag-tires");
+  CHECK(ls::ModsValue("Drag-Tires|b.mod, drag-tires a_mod") == "a_mod,b.mod,drag-tires");
+  CHECK(ls::ModsValue("drag-tires\r\nX-Evil: 1") == "1,drag-tires,x-evil");
+  CHECK(ls::ModsValue(std::string(ls::kMaxMods + 1, 'm')).empty());
+  CHECK(ls::ModsValue(std::string(ls::kMaxMods, 'm')).size() == ls::kMaxMods);
+  {
+    std::string many;
+    for (int i = 0; i < 32; ++i) many += std::to_string(i) + ",";
+    CHECK(!ls::ModsValue(many).empty());
+    CHECK(ls::ModsValue(many + "32").empty());  // 33 names: none
+  }
+
   // the HELLO's auth block (forza_auth.hello_block with the same inputs)
   const std::string challenge(16, '\xaa'), signed_part = "hello body\x1f", friends_key = Bytes(16);
   {
@@ -166,6 +207,18 @@ int main() {
     CHECK(!ls::ParseWelcomeAuth(reinterpret_cast<const uint8_t*>(tail.data()), tail.size() - 1, w));
     const std::string old = Unhex("a10b000000006553f100") + challenge;  // the HMAC draft's tag
     CHECK(!ls::ParseWelcomeAuth(reinterpret_cast<const uint8_t*>(old.data()), old.size(), w));
+    // a server that takes V2 says so with 0x10 (#924); the others' flags stay as they were
+    CHECK(ls::kMods == 0x10 && !(ls::kMods & (ls::kBound | ls::kProven | ls::kChecked | ls::kLegacy)));
+    const std::string v2 = Unhex("a21b000000006553f100") + challenge;
+    CHECK(ls::ParseWelcomeAuth(reinterpret_cast<const uint8_t*>(v2.data()), v2.size(), w));
+    CHECK((w.flags & ls::kMods) && (w.flags & ~ls::kMods) == (ls::kBound | ls::kProven | ls::kLegacy));
+    CHECK(ls::ParseWelcomeAuth(reinterpret_cast<const uint8_t*>(tail.data()), tail.size(), w));
+    CHECK(!(w.flags & ls::kMods));
+    // what each server gets: the mods only from a signed WELCOME with 0x10
+    CHECK(ls::ModsFor(true, ls::kMods | ls::kProven, "drag-tires") == "drag-tires");
+    CHECK(ls::ModsFor(true, ls::kProven | ls::kBound, "drag-tires").empty());
+    CHECK(ls::ModsFor(false, ls::kMods, "drag-tires").empty());
+    CHECK(ls::ModsFor(true, ls::kMods, "").empty());
   }
 
   // what signing costs (the game signs each title service call and a HELLO every 5 s)
