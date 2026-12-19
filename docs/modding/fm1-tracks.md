@@ -68,7 +68,7 @@ own **Road Atlanta** (`FM1RoadAtlanta`; FM4 rebuilt it) and **Test Track** (`FM1
   barrier its course ends at). Driven: a run of Pacific Shipyards timed its five sectors and
   finished in 4:50.13; Fujimi's 10.8 km climb its nine, in 10:05.20.
 
-**The game's load list.** The game loads a circuit's models and textures through one list of
+**The game's load list.** The game asks for a circuit's files through one list of
 6,144 entries with no bound (`CTrackPresentation::UpdatePVS`'s `TCachedLoadBatcher<6144>`;
 `CachedLoadBatcher::AddRequest` writes past it). Tokyo, 4,861 models and 2,518 textures, faulted
 as it loaded; a short view did not help. So:
@@ -78,6 +78,24 @@ as it loaded; a short view did not help. So:
   512 x 512 atlases of one size each, their blocks copied (`fm1_tex.Atlases`; Tokyo's 1,142 into
   21 pages; DXT5 ones as DXT1), and lit meshes are joined like the unlit ones;
 - the stage refuses a circuit still over `MAX_LOAD`. Tokyo now: 3,563 models and 1,397 textures.
+
+What the list holds is one pass's requests, at most a window loaded from nothing (the start, a
+teleport): the car's zone and its six neighbours, each file once. A zone file is one request. A
+model is two: the zone lists its file as a type 9 preload (`LoadPreLoadResource`), then the model
+asks for it (`CTrackModelHandle::LoadBatched`). A texture with a `_0x<id>.bix` of its own is one.
+`tools/fm4_pvs.py` counts them (`load_requests`) and takes the longest reach that fits both the
+list (`MAX_LOAD_REQUESTS`) and the streaming blocks. None of FM4's Disc 1 layouts comes near the
+list (5,040 at most, Motegi). **FM1's Tokyo is converted without the next ring**: FM1's meshes are
+models of their own, so its zones hold far more models. Its windows, offline:
+
+| Reach | Most requests in a window | At the start |
+|---|---|---|
+| the next ring within 400 m | 7,319 (12 windows over) | 6,350: faulted as it loaded |
+| the six neighbours' whole hexes | 6,273 (2 windows over) | 5,658: drove |
+| the neighbours' within 200 m (the converter's choice) | 5,814 | 5,114 |
+
+In the fault, the entry being written was number 6,144 counted from 0, the first past the end,
+for a texture: the preloads and models (5,230 at the start) are asked for first.
 
 The nine were driven on the rig (2026-11-17, a build of this branch): Tokyo, New York, Rio,
 Alpine Ring and Blue Mountains timed laps and sectors, Road Atlanta and the Test Track laps;
