@@ -1386,6 +1386,15 @@ class Database:
         return out
 
 
+def sell_unicorns(cars):
+    """Takes FM4's unicorn mark (IsUnicorn: the Autoshow leaves the car out, #868) off the cars'
+    Data_Car rows. Returns [(id, MediaName, price)]; the price stays FM4's (BaseCost)."""
+    sold = [r for r in cars if r.get("IsUnicorn")]
+    for r in sold:
+        r["IsUnicorn"] = 0
+    return [(r["Id"], r["MediaName"], r["BaseCost"]) for r in sold]
+
+
 def write_full_db(source_path, fh1db, rows, path):
     """FH1's gamedb.slt with the new rows added. The game counts a car as installed only when
     it is in the database it loads (a car added by a DB patch, outside any DLC offer, is not
@@ -1613,6 +1622,9 @@ class Converter:
     uncompressed (3 GB with FM4's textures kept compressed, as a pack's zips can)."""
 
     mod_version = None  # mod.toml's version; the launcher sets its own (#853), else source_version()
+    # FM4's unicorn cars (Data_Car.IsUnicorn: only gifts or auctions there) in the Autoshow, at
+    # the price FM4's database gives them (BaseCost). Off: they are imported but not for sale.
+    buy_unicorns = False
 
     def __init__(self, fm4, fh1, out, package=None):
         self.fm4, self.fh1, self.out = fm4, fh1, out
@@ -2074,6 +2086,7 @@ class Converter:
         keep = set(done)
         rows = {t: [r for r in rs if t not in dict(CAR_TABLES) or r.get(dict(CAR_TABLES)[t]) in keep]
                 for t, rs in rows.items()}
+        report["unicorns"] = sell_unicorns(rows["Data_Car"]) if self.buy_unicorns else []
         self.logos(rows.get("List_CarMake", []), report)
         self.finish_package(report)
         self.strings(rows, report, db.fh1_refs, db.own_refs)
@@ -2122,6 +2135,8 @@ def main(argv=None):
                     "(USER_DATA/0000000000000000/4D5309C9/00000002/%s) instead of the mod" % PACK_NAME)
     ap.add_argument("--cars", help="MediaNames or ids, comma-separated")
     ap.add_argument("--all", action="store_true")
+    ap.add_argument("--buy-unicorns", action="store_true",
+                    help="sell FM4's unicorn cars (gift and auction cars) in the Autoshow at FM4's price")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "check":
@@ -2146,6 +2161,7 @@ def main(argv=None):
         if not a.out:
             ap.error("--out is required")
         c = Converter(fm4, fh1, a.out, a.package)
+        c.buy_unicorns = a.buy_unicorns
         cand = c.candidates()
         if a.all:
             ids = [cid for cid, _, reason in cand if not reason]
@@ -2161,6 +2177,8 @@ def main(argv=None):
         rep = c.run(ids)
         for cid, name, cls, pi in rep["cars"]:
             print("added %5d %-28s class %d PI %d" % (cid, name, cls, pi))
+        for cid, name, price in rep["unicorns"]:
+            print("unicorn for sale %5d %-28s %d Cr" % (cid, name, price))
         for cid, why in rep["skipped"]:
             print("skipped %5d %s" % (cid, why))
         if rep.get("dlc_cars"):

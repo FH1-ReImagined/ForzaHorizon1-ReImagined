@@ -265,6 +265,28 @@ class Fm4ImportTests(_Setup, unittest.TestCase):
         package, _ = fm4cars._package(self.cfg)
         self.assertEqual([p.name for p in package.parent.iterdir()], [package.name])
 
+    def test_unicorn_cars_are_for_sale_only_when_chosen(self):
+        seen = []
+
+        class Selling(FakeConverter):
+            def run(self, *a, **kw):
+                seen.append(self.buy_unicorns)
+                report = super().run(*a, **kw)
+                if self.buy_unicorns:
+                    report["unicorns"] = [(1017, "LAM_MurcielagoLP640_07", 300000)]
+                return report
+
+        msg = fm4cars.build(self.cfg, self.disc1, None, converter=Selling)
+        self.assertNotIn("unicorn", msg)
+        self.assertFalse(fm4cars.status(self.cfg)["buy_unicorns"])
+        fm4cars.set_buy_unicorns(self.cfg, True)
+        again = Config(Path(self.tmp.name) / "launcher.json")  # the choice is kept
+        self.assertTrue(fm4cars.buy_unicorns(again))
+        msg = fm4cars.build(self.cfg, self.disc1, None, converter=Selling)
+        self.assertIn("1 of the added cars are FM4 unicorn cars, for sale at FM4's prices", msg)
+        self.assertTrue(fm4cars.status(self.cfg)["buy_unicorns"])
+        self.assertEqual(seen, [False, True])
+
     def test_refuses_another_disc(self):
         (self.disc1 / "default.xex").write_bytes(xex(0x4D5309C9))
         with self.assertRaises(fm4cars.Fm4Error):
@@ -1485,6 +1507,22 @@ class Fm4CardTests(_Setup, unittest.TestCase):
             self.assertFalse(package.exists())
             self.assertFalse(header.exists())
             self.assertFalse(page.fm4_remove.isEnabled())
+        finally:
+            page.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+    def test_card_asks_for_a_new_import_when_the_unicorn_choice_changes(self):
+        from forza_launcher.ui.mods_page import ModsPage
+        self.build()
+        page = ModsPage(self.cfg, window=None)
+        try:
+            self.assertFalse(page.fm4_unicorns.isChecked())
+            self.assertNotIn("unicorn", page.fm4_message.text())
+            page.fm4_unicorns.setChecked(True)
+            self.assertTrue(fm4cars.buy_unicorns(self.cfg))
+            self.assertIn("Import again for your choice about the unicorn cars", page.fm4_message.text())
+            page.fm4_unicorns.setChecked(False)
+            self.assertNotIn("unicorn", page.fm4_message.text())
         finally:
             page.deleteLater()
             QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)

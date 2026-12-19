@@ -57,6 +57,17 @@ def _dlc(cfg):
     return sorted(p for p in datafolder.dlc_packages(cfg.data_home()) if p != PACKAGE)
 
 
+def buy_unicorns(cfg):
+    """The Mods page's "Sell FM4's unicorn cars in the Autoshow" (#868), off by default. It takes
+    effect at the next import."""
+    return bool((cfg.d.get("fm4_cars") or {}).get("buy_unicorns"))
+
+
+def set_buy_unicorns(cfg, on):
+    cfg.d["fm4_cars"] = {**(cfg.d.get("fm4_cars") or {}), "buy_unicorns": bool(on)}
+    cfg.save()
+
+
 def status(cfg):
     """What the installed import holds ({"cars": [...], "dlc": [...]}), or None."""
     marker = mods.mods_dir(cfg) / MOD / MARKER
@@ -1296,6 +1307,7 @@ def _restore_previous(cfg, target, backup):
 
 def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, converter, dlc=None):
     dlc_root = Path(cfg.data_home()) / datafolder.DLC_DIR / "00000002"
+    for_sale = buy_unicorns(cfg)  # as it was when the import started
     archives = {}  # the DLC's: the discs' are prepare()'s
     # what was chosen for the DLC is looked at first: a wrong choice is named before the discs' copy
     found = dlc_choice(dlc, work / "dlc", archives, progress, cancelled) if dlc else None
@@ -1313,6 +1325,7 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
         conv = (converter or tools.Converter)(fm4, fh1, str(staged), str(staged_pack))
         version = import_version()
         conv.mod_version = version
+        conv.buy_unicorns = for_sale
         candidates = conv.candidates()
         ids = [cid for cid, _, reason in candidates if not reason]
         dlc_ids = getattr(fm4, "dlc_car_ids", set())
@@ -1347,6 +1360,7 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
     if dlc_packs or dlc:
         info["fm4_dlc"] = {"packs": [name for _, name in dlc_packs],
                            "cars": [c[1] for c in report.get("dlc_cars", [])], "notes": notes}
+    info["buy_unicorns"] = for_sale  # (#868)
     (staged / MARKER).write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
     if cancelled():
         raise Cancelled()
@@ -1406,6 +1420,8 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
     n, skipped = len(info["cars"]), len(info["skipped"])
     more = f" {skipped} could not be converted (see the mod's {MARKER})." if skipped else ""
     from_dlc = ""
+    if report.get("unicorns"):
+        more += f" {len(report['unicorns'])} of the added cars are FM4 unicorn cars, for sale at FM4's prices."
     if "fm4_dlc" in info:
         from_dlc = f", {len(info['fm4_dlc']['cars'])} of them from your FM4 DLC"
         if notes:
