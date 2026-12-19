@@ -430,6 +430,8 @@ bool picker_reopen = false;                    // the page opens again with thos
 size_t restore_row = 0;                        // the row to select once the page is built
 bool restore_pending = false;
 uint32_t picker_back_scene = 0;                // a car was chosen: this list goes back next frame
+bool picker_left = false;                      // it was told to go back: no second car, no second Back
+std::atomic<bool> picker_seen{false};          // the list reads its cars: it did open
 uint32_t picker_world = 0;                     // circuits::WorldLoads() when it opened
 
 const char* ClassLabel(uint32_t id) {
@@ -1026,6 +1028,8 @@ void OpenPicker(Ui& ui) {
   picker_choice = 0;
   picker_title = 0;
   picker_back_scene = 0;
+  picker_left = false;
+  picker_seen = false;
   picker = Picker::kOpen;
   picker_since = Clock::now();
   picker_world = circuits::WorldLoads();
@@ -1088,16 +1092,15 @@ bool PickerOpen() { return picker == Picker::kOpen && circuits::WorldLoads() == 
 // OnInput is where B's own path is. (Not from the frame tick: rig run r4, CForza::Run read guest
 // 4 after it.) The leave itself skips the profile save (PrepareToExit hook, below).
 bool PickerTakesCar(PPCContext& ctx, uint8_t* base) {
-  if (picker != Picker::kOpen) return false;
-  if (picker_back_scene) return true;  // already going back
+  if (!PickerOpen()) return false;
+  // from here on always true: the stock handler is the buy flow
+  if (picker_back_scene || picker_left) return true;  // already going back
   const uint32_t scene = ctx.r3.u32, item = ctx.r4.u32;
   Ui ui(ctx, base);
-  if (!ui || !Valid(scene) || !Valid(item)) return false;
-  const uint32_t car = ui.Virtual(item, 0x14, {item, 0x82031504});
+  const uint32_t car = ui && Valid(item) ? ui.Virtual(item, 0x14, {item, 0x82031504}) : 0;
   if (car && car < 0x10000 && circuits::InPool(pool_ids, car)) {
     picker_choice = car;
-    REXLOG_INFO("CIRCUITS: car {} ({}) chosen in the car list (scene vtable {:08X})", car, CarLabel(car),
-                Read(base, scene));
+    REXLOG_INFO("CIRCUITS: car {} ({}) chosen in the car list", car, CarLabel(car));
   } else {
     REXLOG_WARN("CIRCUITS: the car list gave car {}: not one of the opponents' cars", car);
   }
@@ -1106,10 +1109,12 @@ bool PickerTakesCar(PPCContext& ctx, uint8_t* base) {
 }
 
 void PickerInputDone(PPCContext& ctx, uint8_t* base, uint32_t scene) {
-  if (picker != Picker::kOpen || !picker_back_scene || picker_back_scene != scene) return;
-  picker_back_scene = 0;
+  if (!PickerOpen() || !picker_back_scene || picker_back_scene != scene) return;
   Ui ui(ctx, base);
-  if (ui && Read(base, scene)) ui.Virtual(scene, 0x110, {scene});
+  if (!ui || !Valid(scene) || !Read(base, scene)) return;  // tried again after the next input
+  picker_back_scene = 0;
+  picker_left = true;
+  ui.Virtual(scene, 0x110, {scene});
 }
 
 bool TitleEntry() { return circuits::Any(); }
@@ -1338,6 +1343,15 @@ void Tick(PPCContext& ctx, uint8_t* base) {
                   picker_opponent + 1);
     }
   }
+  // the car list never came: the page again, not the dealer's event and makes left behind
+  if (picker == Picker::kOpen && !picker_seen && !picker_title && now - picker_since > std::chrono::seconds(10) &&
+      Valid(title_menu) && Read(base, title_menu + 0x260) == 12) {
+    Ui ui(ctx, base);
+    if (ui) {
+      REXLOG_WARN("CIRCUITS: the car list for opponent {} did not come up", picker_opponent + 1);
+      ClosePicker(ui, title_menu);
+    }
+  }
   // the car list went back: the title's list is built again and idle
   if (picker == Picker::kOpen && picker_title && Read(base, picker_title + 0x260) == 12) {
     Ui ui(ctx, base);
@@ -1380,6 +1394,8 @@ void Tick(PPCContext& ctx, uint8_t* base) {
     }
   }
 }
+
+void PickerSeen() { picker_seen = true; }
 
 void TitleBuilt(uint32_t menu) {
   if (picker != Picker::kOpen) return;
@@ -1425,10 +1441,11 @@ extern "C" REX_FUNC(sub_8274EA40) {
   __imp__sub_8274EA40(ctx, base);
 }
 
-// CAsyncDBQueryDataSource::ExecutePrivate (828D1020): FORZA_CIRCUITS_TRACE logs the car
-// list's queries while it is the CIRCUITS picker.
+// CAsyncDBQueryDataSource::ExecutePrivate (828D1020): the car list reads its cars, so it opened.
+// FORZA_CIRCUITS_TRACE logs its queries.
 extern "C" REX_FUNC(__imp__sub_828D1020);
 extern "C" REX_FUNC(sub_828D1020) {
+  if (forza::circuit_race::PickerOpen()) forza::circuit_race::PickerSeen();
   if (forza::circuit_race::Trace() && forza::circuit_race::PickerOpen()) {
     const uint32_t str = ctx.r6.u32;
     const uint32_t text = forza::circuit_race::Read(base, str + 0x14) >= 0x10 ? forza::circuit_race::Read(base, str) : str;
