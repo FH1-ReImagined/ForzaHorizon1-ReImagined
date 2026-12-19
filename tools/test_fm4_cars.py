@@ -476,30 +476,13 @@ class MakeTests(unittest.TestCase):
 class UnicornTests(unittest.TestCase):
     """#868: FM4's unicorn cars go on sale at FM4's price only when asked for."""
 
-    def rows(self, buy):
-        cols = "create table Data_Car (Id INTEGER, MediaName TEXT, IsUnicorn INT, BaseCost INT)"
-        fm4, fh1 = sqlite3.connect(":memory:"), sqlite3.connect(":memory:")
-        for db in (fm4, fh1):
-            db.execute(cols)
-            self.addCleanup(db.close)
-        fm4.executemany("insert into Data_Car values (?,?,?,?)",
-                        [(1017, "LAM_MurcielagoLP640_07", 1, 300000), (429, "AUD_S4_00", 0, 18000)])
-        fh1.execute("insert into Data_Car values (9, 'FH1_Barn_60', 1, 1)")
-        with mock.patch.object(fm4_cars, "Retune", _NoRetune):
-            db = fm4_cars.Database(fm4, fh1)
-        db.buy_unicorns = buy
-        db.collect([1017, 429])
-        report = {}
-        out = {r["Id"]: (r["IsUnicorn"], r["BaseCost"]) for r in db.finish(report)["Data_Car"]}
-        return out, report.get("unicorns", [])
-
-    def test_off_they_stay_unicorns(self):
-        self.assertFalse(fm4_cars.Converter.buy_unicorns)
-        self.assertEqual(self.rows(False), ({1017: (1, 300000), 429: (0, 18000)}, []))
-
-    def test_on_they_are_for_sale_at_fm4s_price(self):
-        self.assertEqual(self.rows(True), ({1017: (0, 300000), 429: (0, 18000)},
-                                           [(1017, "LAM_MurcielagoLP640_07", 300000)]))
+    def test_the_mark_goes_the_price_stays(self):
+        self.assertFalse(fm4_cars.Converter.buy_unicorns)  # off unless asked for
+        cars = [{"Id": 1017, "MediaName": "LAM_MurcielagoLP640_07", "IsUnicorn": 1, "BaseCost": 300000},
+                {"Id": 429, "MediaName": "AUD_S4_00", "IsUnicorn": 0, "BaseCost": 18000}]
+        self.assertEqual(fm4_cars.sell_unicorns(cars), [(1017, "LAM_MurcielagoLP640_07", 300000)])
+        self.assertEqual([(r["IsUnicorn"], r["BaseCost"]) for r in cars], [(0, 300000), (0, 18000)])
+        self.assertEqual(fm4_cars.sell_unicorns(cars), [])
 
 
 class MakeIdTests(unittest.TestCase):

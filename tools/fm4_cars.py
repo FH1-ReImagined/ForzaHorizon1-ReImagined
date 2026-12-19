@@ -1353,8 +1353,6 @@ class Database:
             keys = {v for r in all_rows for c, v in r.items() if pat.match(c) and v is not None}
             self._add(table, self._select(table, col, keys))
 
-    buy_unicorns = False  # Converter.buy_unicorns
-
     def finish(self, report):
         """Drop rows FH1 already has (same key); refuse rows whose key FH1 uses for something
         else. Returns {table: [rows]} in FH1's columns, with the retune applied to Data_Car."""
@@ -1382,13 +1380,19 @@ class Database:
                     row["IsPurchased"] = 1
                     row["IsInstalled"] = 1
                     row["ContentId"] = 0
-                    if self.buy_unicorns and row.get("IsUnicorn"):
-                        row["IsUnicorn"] = 0  # the Autoshow leaves a unicorn out (#868)
-                        report.setdefault("unicorns", []).append((key, row["MediaName"], row["BaseCost"]))
                 kept.append(row)
             if kept:
                 out[table] = kept
         return out
+
+
+def sell_unicorns(cars):
+    """Takes FM4's unicorn mark (IsUnicorn: the Autoshow leaves the car out, #868) off the cars'
+    Data_Car rows. Returns [(id, MediaName, price)]; the price stays FM4's (BaseCost)."""
+    sold = [r for r in cars if r.get("IsUnicorn")]
+    for r in sold:
+        r["IsUnicorn"] = 0
+    return [(r["Id"], r["MediaName"], r["BaseCost"]) for r in sold]
 
 
 def write_full_db(source_path, fh1db, rows, path):
@@ -2044,7 +2048,6 @@ class Converter:
         merges = make_merges(self.fm4db, self.fh1db, fm4_names, fh1_names)
         db = Database(self.fm4db, self.fh1db, merges,
                       make_moves(self.fm4db, self.fh1db, fm4_names, fh1_names, merges))
-        db.buy_unicorns = self.buy_unicorns
         db.collect([c for c, _ in chosen])
         rows = db.finish(report)
         wheels = {r["StockWheelID"] for r in rows.get("Data_Car", [])}
@@ -2081,9 +2084,9 @@ class Converter:
         dlc = getattr(self.fm4, "dlc_car_ids", set())
         report["dlc_cars"] = [(cid, name) for cid, name, _, _ in report["cars"] if cid in dlc]
         keep = set(done)
-        report["unicorns"] = [u for u in report.get("unicorns", []) if u[0] in keep]
         rows = {t: [r for r in rs if t not in dict(CAR_TABLES) or r.get(dict(CAR_TABLES)[t]) in keep]
                 for t, rs in rows.items()}
+        report["unicorns"] = sell_unicorns(rows["Data_Car"]) if self.buy_unicorns else []
         self.logos(rows.get("List_CarMake", []), report)
         self.finish_package(report)
         self.strings(rows, report, db.fh1_refs, db.own_refs)
@@ -2174,12 +2177,12 @@ def main(argv=None):
         rep = c.run(ids)
         for cid, name, cls, pi in rep["cars"]:
             print("added %5d %-28s class %d PI %d" % (cid, name, cls, pi))
+        for cid, name, price in rep["unicorns"]:
+            print("unicorn for sale %5d %-28s %d Cr" % (cid, name, price))
         for cid, why in rep["skipped"]:
             print("skipped %5d %s" % (cid, why))
         if rep.get("dlc_cars"):
             print("from the FM4 DLC: %d" % len(rep["dlc_cars"]))
-        for cid, name, price in rep["unicorns"]:
-            print("unicorn for sale %5d %-28s %d Cr" % (cid, name, price))
         if rep.get("louder"):
             print("engine tunings at FH1's level: %d" % rep["louder"])
         for car, files in rep.get("audio", []):
