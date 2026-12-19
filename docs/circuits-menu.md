@@ -22,7 +22,8 @@ Title Update 4: without it the launcher leaves the circuits out of the start and
 
 **A** (START) starts Single Player on the circuit; **B** goes back; **X** (NEW OPPONENTS) draws
 new cars for the opponents the game chose (yours stay); **X** twice within 2 seconds draws all
-of them again. The page remembers your choices in `circuit-race.json` in the game's data folder.
+of them again; **Y** (CHOOSE CAR) on an OPPONENT row opens the game's car list for that
+opponent (see below). The page remembers your choices in `circuit-race.json` in the game's data folder.
 
 ### Opponents
 
@@ -31,7 +32,17 @@ Each OPPONENT row shows the car that opponent drives. The game chooses them from
 of the pool for that opponent, and that choice is kept (also in `circuit-race.json`) until you
 change it or press X twice. A car you chose that is not in the current pool (another class, a
 car no longer installed) shows the game's choice instead and comes back when the pool has it
-again. Only installed, selectable cars are offered (imported and DLC cars included when they
+again.
+
+**Y** on an OPPONENT row (race mode, an opponent that races) opens the game's own car list,
+with the photos and stats of the dealership, headed HORIZON RECOMMENDS and listing that row's
+pool: the cars of the class for SAME CLASS, every car for ANY CLASS, the garage's cars and the
+class's for YOUR GARAGE. Browse it as in the game (Y toggles the stats);
+**A** takes the highlighted car for that opponent (nothing is bought: no price, no popup, your
+credits and garage stay as they are), **B** leaves the opponent's car as it was. Either way
+the CIRCUITS page comes back with the same opponents and that row selected.
+
+Only installed, selectable cars are offered (imported and DLC cars included when they
 are installed); ANY CLASS leaves out the unicorn cars. Long names are shortened (without the
 year, then cut) to fit the row.
 
@@ -160,6 +171,21 @@ with them.
   garage's SQL view (`CGarage::GetViewName`).
 - Each OPPONENT row has its own list of the pool's cars (`CDynamicListDataSource`): the list
   keeps the spinner's position, so rows sharing one list moved together.
+- The car list: Y saves the page, closes it and, once the title is idle, opens scene 0x21
+  (`108_C_BUY_CARSELECT`) on the title's layer through `IUserInterface4::GoToScene` (vtable
+  +0x4C). From the title it runs as a plain `CCarSelect`, whose `SetDataSource` (82760420)
+  builds its query from the UI storage's buy-car makes (storage +0x34C): the make -0xF2 makes it
+  `BuildRecommendedEventCarsQuery` (828EA000) for the event at storage +0x368. The page writes
+  event 26 and the makes {-0xF2} there (the old values come back afterwards) and shadows that
+  event with TEMP tables (`platform/circuits.h` `PickerStatements`: `Events` TargetClass for
+  the pool's class, R1 for ANY CLASS and YOUR GARAGE, a class-free `EventRestrictions`, and one
+  `EventRecommendedCars` row per pool car). A on a car is `CCarSelect::OnCarSelected`
+  (82755F68): the hook reads the item's `ModelId`, keeps it for the row and skips the
+  original (no buy flow); after the list's input (`CCarSelect::OnInput`, 82769FD0) the list goes
+  back as B does (`GoToPreviousScene`, vtable +0x110). Leaving the list skips its profile save
+  (`CCarSelect::PrepareToExit`, 8274EA40): from the title that save crashed after some cars
+  were browsed (the FXX, the F40 Competizione). When the title's list is built again the
+  shadows are dropped and the page reopens on that row.
 - `FORZA_CIRCUITS_TRACE=1` logs every SQL statement of the page and each car you choose. The
   log always lists the race's field (`CIRCUITS: opponent n: car ...`).
 - `src/hooks/circuit_results.cpp` keeps a circuit race from being stored or sent as a result of the
@@ -174,8 +200,9 @@ with them.
 - YOUR GARAGE races the garage cars' models only: stock paint, upgrades and livery (the CPU
   driver has no garage reference). With YOUR CAR'S CLASS, a garage car above your class is
   not brought down to it.
-- Choosing an opponent in the game's own car picker (photos, stats; phase 4b), garage cars
-  with their paint and upgrades (4d) and more than 7 opponents are not done yet.
+- The car list shows the cars' stock photos and prices (it is the dealership's list); the price
+  is never charged. Garage cars with their paint and upgrades (4d) and more than 7 opponents
+  are not done yet.
 - A layout race loads the world again (a few seconds more on the loading screen), and so does
   the free drive after it. Free Drive on another layout (its own spawn, lap timer and
   collision) is not done.
