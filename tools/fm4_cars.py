@@ -1624,6 +1624,9 @@ class Database:
                     # a car's parts and whether it is installed by it: FM4's 1541 is FH1's Explorer
                     if "ModelId" in row:
                         row["ModelId"] = n
+                    # FM4's names, although FH1 has its other car's under the same IDS_ name (1606's is
+                    # its Shelby GT500, 1535's its BMW Z4): strings() adds them under their own
+                    self.own_refs.update(row.get(c) for c in ("DisplayName", "ModelShort"))
                 if table in car_col and row.get(pk) == key and pk != car_col[table]:
                     row[pk] = self._fresh_key(table)  # a key not made from the car id: a new one
                 rekeyed[row.get(pk)] = row

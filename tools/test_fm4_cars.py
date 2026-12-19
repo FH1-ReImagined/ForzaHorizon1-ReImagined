@@ -564,6 +564,29 @@ class MovedMakeStringTests(unittest.TestCase):
         self.assertEqual(rows["List_CarMake"][0]["DisplayName"], self.REF)
         self.assertIsNone(table)  # nothing added
 
+    def test_a_renumbered_cars_names_are_fm4s(self):
+        """The #91 Viper is FM4's 1606, FH1's 1606 its Shelby GT500: the same key and IDS_ name."""
+        name, short = "_&%d" % (0x33230000 | 7449), "_&%d" % (0x33230000 | 6877)
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+
+        def table(*texts):
+            t = fm4_cars.StringTable()
+            t.entries = {7449: [texts[0], "IDS_DisplayName_1606", 0, 0], 6877: [texts[1], "IDS_ModelShort_1606", 1, 0]}
+            return t
+        conv = fm4_cars.Converter.__new__(fm4_cars.Converter)
+        conv.out, conv.pack = tmp, None
+        conv.fm4 = mock.Mock(languages=lambda: {"en": "en.zip"}, strings=lambda t, l: table("#91 Viper", "Viper"))
+        conv.fh1 = mock.Mock(languages=lambda: {"en": "en.zip"},
+                             strings_raw=lambda t, l: (None, table("Shelby GT500", "GT500")))
+        rows = {"Data_Car": [{"DisplayName": name, "ModelShort": short}]}
+        conv.strings(rows, {}, set(), {name, short})
+        with open(os.path.join(tmp, "media", "stringtables", "en", "data_car.str"), "rb") as f:
+            out = fm4_cars.StringTable(f.read())
+        car = rows["Data_Car"][0]
+        self.assertEqual((out.text(car["DisplayName"]), out.text(car["ModelShort"])), ("#91 Viper", "Viper"))
+        self.assertEqual((out.text(name), out.text(short)), ("Shelby GT500", "GT500"))  # FH1's car keeps its own
+
 
 class TrafficTwinTests(unittest.TestCase):
     """#841, #924: the importer applies the id table (car_ids.json). An FM4 car FH1 has only as a
@@ -748,6 +771,8 @@ class TrafficTwinTests(unittest.TestCase):
         aero rows stayed at 1541900, FH1's DLC car 1541's range)."""
         fm4, fh1 = self.dbs()
         for db in (fm4, fh1):
+            db.execute("alter table Data_Car add column DisplayName TEXT")
+            db.execute("update Data_Car set DisplayName='_&1530' where Id=1530")
             db.execute("create table List_UpgradeRearWing (Id INTEGER, Ordinal INT, Level INT, AeroPhysicsID INT)")
             db.execute("create table List_AeroPhysics (AeroPhysicsID INTEGER, Drag0 REAL)")
         fm4.execute("insert into List_UpgradeRearWing values (1530000, 1530, 1, 1530900)")
@@ -759,6 +784,7 @@ class TrafficTwinTests(unittest.TestCase):
         rows = db.finish({})
         car = rows["Data_Car"][0]
         self.assertEqual((car["Id"], car["ModelId"]), (56530, 56530))  # not FH1's car 1530
+        self.assertIn("_&1530", db.own_refs)  # nor its name
         self.assertEqual([tuple(r.values()) for r in rows["List_UpgradeRearWing"]], [(56530000, 56530, 1, 56530900)])
         self.assertEqual([tuple(r.values()) for r in rows["List_AeroPhysics"]], [(56530900, 0.3)])
 
