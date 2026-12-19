@@ -396,8 +396,8 @@ def fh1_texture_of(t):
 
 def convert(F, files, fits=None):
     """FM4's PVS (read_fm4) to FH1's PVS, its zones (what each holds: ZONE_REACH) and the
-    grid. fits(zones, grid), when given, says whether zones fit the game's streaming pool;
-    when the neighbours' reach does not, a shorter one is tried (NEIGHBOUR_NEAR), then the
+    grid. fits(zones, grid), when given, says whether zones fit the game's streaming pool
+    and its load list; when the neighbours' reach does not, a shorter one is tried (NEIGHBOUR_NEAR), then the
     zones' own instances alone."""
     insts = F["instances"]
     P = {"hdr": (F["hdr"][0], 0), "ribbon": F["ribbon"], "pgeo": 0, "g1": 1, "g2": 0,
@@ -497,13 +497,15 @@ def convert(F, files, fits=None):
             everywhere.append(len(insts) - 1)
     # What each zone holds (ZONE_REACH): FH1 draws the camera's zone alone, so a zone holds
     # what is seen from it: its own instances, its six neighbours' and those of the next ring
-    # within FAR_NEAR m of its centre. Where that needs more streaming blocks than the game
-    # has, its own and its six neighbours', then the neighbours' instances within
-    # NEIGHBOUR_NEAR m of the zone's centre (their extent's reach added, as cells_near), else
+    # within FAR_NEAR m of its centre. Where that needs more streaming blocks or load
+    # requests (MAX_LOAD_REQUESTS) than the game has, its own and its six neighbours', then the
+    # neighbours' instances within NEIGHBOUR_NEAR m of the zone's centre (their extent's reach added, as cells_near), else
     # its own alone.
     def reach_of(i):
         e = F["models"][insts[i]["model"]]["extent"]
         return (e[0] ** 2 + e[2] ** 2) ** 0.5
+    over_the_game = (f"over the game's {MAX_STREAM_BLOCKS} streaming blocks or "
+                     f"{MAX_LOAD_REQUESTS} load requests")
     zones = None
     tries = [("far", FAR_NEAR)] if FAR_NEAR else []
     tries += [("near", n) for n in [None] + list(NEIGHBOUR_NEAR)]
@@ -514,21 +516,21 @@ def convert(F, files, fits=None):
             held = with_neighbours(grid, members, near, spots, reach_of)
         zones = zone_records(F, insts, grid, held, everywhere)
         if fits is None or fits(zones, grid):
-            over = f"(all of them: over the game's {MAX_STREAM_BLOCKS} streaming blocks)"
+            over = f"(all of them: {over_the_game})"
             if kind == "far":
                 P["zone_reach"] = (f"their own and their neighbours' instances and the next ring's "
                                    f"within {near:.0f} m")
             elif near is None:
                 P["zone_reach"] = "their own and their neighbours' instances" + (
-                    f" (the next ring's within {FAR_NEAR:.0f} m too: over the game's "
-                    f"{MAX_STREAM_BLOCKS} streaming blocks)" if FAR_NEAR else "")
+                    f" (the next ring's within {FAR_NEAR:.0f} m too: {over_the_game})"
+                    if FAR_NEAR else "")
             else:
                 P["zone_reach"] = f"their own and their neighbours' instances within {near:.0f} m {over}"
             break
         zones = None
     if zones is None:
         P["zone_reach"] = "their own instances" + (
-            f" (with their neighbours': over the game's {MAX_STREAM_BLOCKS} streaming blocks)"
+            f" (with their neighbours': {over_the_game})"
             if ZONE_REACH == "neighbours" else "")
         zones = zone_records(F, insts, grid, members, everywhere)
     P["zones"] = [(len(z["instances"]), 0, len(z["models"])) for z in zones]
@@ -620,6 +622,14 @@ GROUND_COPIES = {}  # new file in the track's bin folder: (the file it is a copy
 STREAM_MARGIN = float(os.environ.get("FM4_PVS_STREAM_MARGIN", "1.25"))
 # The most blocks the game links in (kMaxBlocks in fm4_track.cpp: 96 MB in all).
 MAX_STREAM_BLOCKS = 98304
+
+# The game asks for a pass's files through one list on the stack with no bound:
+# CTrackPresentation::UpdatePVS's TCachedLoadBatcher<6144> (CachedLoadBatcher::AddRequest writes
+# past it). The most a pass adds is a window loaded from nothing (the start, a teleport): a zone
+# and its six neighbours, each file once. A model is asked for twice: as the zone's type 9 file
+# (LoadPreLoadResource), then as the model itself. FM1's Tokyo with the next ring's instances
+# faulted on entry 6,144 itself, at a texture: the files and models come first (#933).
+MAX_LOAD_REQUESTS = 6144
 # A test (FM4_PVS_ZONE_TEXTURES=1): a zone's file list holds its textures' own files too, as
 # Colorado's do (a streamed record's object holds the archive index of its _0x<id>.bix as its
 # resource id). It changed nothing at Sunset Infield (FH1 requests a streamed texture itself):
@@ -1119,6 +1129,23 @@ def fits_stream_pool(need):
     return int(need * STREAM_MARGIN + 0.5) <= MAX_STREAM_BLOCKS
 
 
+def load_requests(F, cells, grid, files):
+    """The most load requests one window of a ribbon's zones makes (see MAX_LOAD_REQUESTS): the
+    zone files, every model twice, and every texture record with a streamed file of its own
+    (_0x<id>.bix; not the records with flag 1, drawn from the static pack)."""
+    have = {f.lower() for f in files}
+    asked = {t for t, r in enumerate(F["textures"])
+             if not r[6] & 1 and f"_0x{r[0]:08x}.bix" in have}
+    index = {c: k for k, c in enumerate(grid.cells)}
+    best = 0
+    for cell in grid.cells:
+        window = [cells[index[c]] for c in [cell] + grid.neighbours(*cell) if c in index]
+        models = set().union(*(z["models"] for z in window))
+        textures = set().union(*(z["textures"] for z in window)) & asked
+        best = max(best, len(window) + 2 * len(models) + len(textures))
+    return best
+
+
 def stream_blocks(F, cells, grid, bin_dir):
     """Blocks the zones of one ribbon need at most (see STREAM_MARGIN), without the margin."""
     size = {}
@@ -1282,8 +1309,8 @@ VISIBLE_SIZE = float(os.environ.get("FM4_PVS_VISIBLE_SIZE", "25"))
 # over as the car got there (#824). "neighbours" (the default): a zone holds its own and its
 # six neighbours' instances, everything within 200 m of its centre and more, and those of the
 # next ring within FAR_NEAR m. Should that need more streaming blocks than the game has
-# (MAX_STREAM_BLOCKS with STREAM_MARGIN), a layout's zones take the six's alone, then the
-# neighbours' instances within NEIGHBOUR_NEAR m of their centre, else their own alone. "own":
+# (MAX_STREAM_BLOCKS with STREAM_MARGIN) or more load requests (MAX_LOAD_REQUESTS), a layout's
+# zones take the six's alone, then the neighbours' instances within NEIGHBOUR_NEAR m of their centre, else their own alone. "own":
 # their own alone, as before.
 ZONE_REACH = os.environ.get("FM4_PVS_ZONE_REACH", "neighbours")
 if ZONE_REACH not in ("neighbours", "own"):
@@ -2206,8 +2233,12 @@ def convert_mod(mod, fh1_disc, loose):
               f"({len(Fs[0]['models']) - n_models} model copies, {len(RECT_COPIES)} shaders; "
               f"{len(INSERTED)} with a fetch constant added)")
     for (ribbon, path, data, _), F in zip(ribbons, Fs):
-        P, cells, grid = convert(F, files, lambda cells, grid, F=F: fits_stream_pool(
-            stream_blocks(F, cells, grid, bin_dir)))
+        P, cells, grid = convert(F, files, lambda cells, grid, F=F: (
+            fits_stream_pool(stream_blocks(F, cells, grid, bin_dir))
+            and load_requests(F, cells, grid, files) <= MAX_LOAD_REQUESTS))
+        asks = load_requests(F, cells, grid, files)
+        print(f"{ribbon}: {asks} load requests at most at once, of the game's {MAX_LOAD_REQUESTS}"
+              + (": warning: the game may fault as it loads" if asks > MAX_LOAD_REQUESTS else ""))
         nn = ribbon[-2:]
         converted.append((ribbon, path, F, P, cells, grid,
                           [f"__R{int(nn):02d}Z{k:05d}.pvsz" for k in range(len(cells))]))
