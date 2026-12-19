@@ -93,6 +93,16 @@ wait for a GPU fence (`src/hooks/gpu_wait.cpp`): the emulated GPU was behind, an
 `GPU slow frames` line of the same seconds says what the command processor did (#167: it waited
 for new pipelines at the frame end, which it counted as idle, "the game").
 
+## Slow controller polls (FORZA_INPUT)
+
+When `XamInputGetState` returns after at least 200 ms, `forza.log` records its elapsed
+time in microseconds, up to 100 lines per run (#187). `SDK` sums the calls to the original
+input function. The four slots are in order from 0 to 3. `direct` is a request forwarded
+unchanged, and `-1` means no call. `host` covers the rest, including wheel handling,
+scripted input and menu hooks. No controller identifiers or button values are recorded.
+Compare these lines with nearby `FORZA_STALL` samples. Wall time includes scheduling
+delays, and a call that never returns cannot emit this line.
+
 ## Slow database queries (FORZA_SQL)
 
 Always on (`src/hooks/database_query.cpp`, #167): the game runs its SQLite queries on the
@@ -2628,6 +2638,8 @@ mixer around the four cores of a Deck and let any thread run on the command proc
   measured on a Deck here.
 - A placement thread applies the rules every 0.5 s for the first 20 s (threads inherit the mask of the thread that starts
   them) and every 5 s after; setting the value to `off` puts every pinned thread back on the process's original mask.
+- When the game starts itself again (the built-in benchmark, an invite accepted in free roam), the restart gets the CPUs
+  the process started with, not the one CPU the thread that asked for it was pinned to (#475).
 - `REX_THREAD_CORES_FILE=path` (environment): the first line of the file, while it exists, replaces the cvar's value and
   is read every 250 ms. It is how the in-run comparisons below switch a layout on and off.
 
@@ -4595,8 +4607,8 @@ detail Very low only changes the game's own setting and does not depend on the G
 
 Not measured: the night path's GPU time (the benchmark is by day; the benchmark scene forced onto it executed 3,884
 draws a frame here against 3,105 on the day path); Reflection detail Very low (0.25) on the Intel UHD, where only 0 was
-timed; Intel graphics on Vulkan, integrated graphics on Linux, and ReGPU; a replay; the disc build in the game (it
-compiles and links, with the same offsets).
+timed, and Intel graphics on Vulkan (both measured on 2026-12-10, below); integrated graphics on Linux, and ReGPU; a
+replay; the disc build in the game (it compiles and links, with the same offsets).
 
 ### The Windows laptop check of 2026-12-10 (#1046)
 
@@ -4628,12 +4640,12 @@ Reflection detail Very low on top of Shadow detail Very low added 9% FPS (15% on
 off, and were fine.
 
 The earlier figure of 9.3 to 15.8 FPS (+71%) above was measured under other conditions: Direct3D 12 on its render
-target view path, with a bumper camera, and with no cube updates at all for the reflection arm (not Reflection detail
-Very low). The launcher texts and launcher.md now quote the 2026-12-10 numbers, which are for the paths players get;
-the earlier tables stay as the record.
+target view path (Intel driver 31.0.101.2141), with a bumper camera, and with no cube updates at all for the reflection
+arm (not Reflection detail Very low). The launcher texts and launcher.md now quote the 2026-12-10 numbers, which are
+for the paths players get; the earlier tables stay as the record.
 
-On Direct3D 12 with driver 26.20.100.7985 the graphics device hung in 3 of 8 drives of the picture route, one of them
-with both options off, and never in the benchmark (issue #1093); the options do not cause it.
+On Direct3D 12 with driver 26.20.100.7985 the graphics device hung in 3 of 8 drives of the picture route, and never in
+the benchmark (issue #1093); the hangs also happened with both options off (1 of 2 drives; 2 of 2 with both on).
 
 ## The Intel UHD on Intel's legacy driver (#640, #1065, #725, 2026-12-09)
 

@@ -712,11 +712,8 @@ def validate_extras(text: str) -> str | None:
 
 
 def import_toml(cfg: Config, text: str) -> None:
-    """Adopt an existing forza.toml (first launch): known keys into settings, the rest kept."""
-    try:
-        flat = flatten(parse_toml(text))
-    except Exception:
-        return
+    """Adopt an existing forza.toml. Let first launch handle parse errors before saving over it."""
+    flat = flatten(parse_toml(text))
     if flat.get("fh1_upscaler") == "dlaa":
         flat.update(fh1_upscaler="off", forza_antialiasing="dlaa")
     if flat.get("present_effect") == "fsr3" and flat.get("fsr3_mode") == "native":
