@@ -394,6 +394,14 @@ def fh1_texture_of(t):
     return t[:6] + ((t[6] & ~drop) | 0x100,)
 
 
+def file_table(n_files, textures):
+    """The size of FH1's table of streamed files, which a file's number in the track's archive
+    indexes: every file of the archive, the zone files of all layouts included. FH1 does not
+    check a number against it: past the end it read and wrote whatever memory followed (Top Gear
+    after Suzuka in one session: a crash)."""
+    return n_files + len(textures) + 64
+
+
 def convert(F, files, fits=None):
     """FM4's PVS (read_fm4) to FH1's PVS, its zones (what each holds: ZONE_REACH) and the
     grid. fits(zones, grid), when given, says whether zones fit the game's streaming pool;
@@ -401,9 +409,9 @@ def convert(F, files, fits=None):
     zones' own instances alone."""
     insts = F["instances"]
     P = {"hdr": (F["hdr"][0], 0), "ribbon": F["ribbon"], "pgeo": 0, "g1": 1, "g2": 0,
-         # The size of FH1's resource table: zone file records and texture files take ids in
-         # it; too small, the loader writes past it (into the texture table).
-         "resources": len(files) + len(F["textures"]) + 64, "rmodels": len(F["models"]), "list48": [], "g3": 0, "a2": 0x32,
+         # The size of FH1's resource table (file_table); convert_mod sets it again once the
+         # archive's files are all known.
+         "resources": file_table(len(files), F["textures"]), "rmodels": len(F["models"]), "list48": [], "g3": 0, "a2": 0x32,
          "cells": [], "textures": [fh1_texture_of(t) for t in F["textures"]],
          "shaders": [shader_of(sh) for sh in F["shaders"]],
          "instances": [fh1_instance_of(i) for i in insts],
@@ -2250,6 +2258,7 @@ def convert_mod(mod, fh1_disc, loose):
             w = Writer()
             write_cell(w, cell, P["g2"])
             zones[zn] = bytes(w.b)
+        P["resources"] = file_table(len(order), F["textures"])
         open(path, "wb").write(write_fh1(P))
         open(os.path.join(root, ribbon, f"{track}_{nn}.hex"), "wb").write(grid.write())
         open(os.path.join(root, ribbon, f"FilenameMap_{nn}.dat"), "wb").write(
