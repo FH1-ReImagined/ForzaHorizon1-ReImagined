@@ -96,7 +96,9 @@ each from the top, / 1023 x `instscalescale` (FM1's code, `default.xbe` `0x1E1F6
 constant -6). Drawn at `instscalescale` alone, as they were at first, trees came out 1.4 (Road
 America's median) to 3.4 times too tall (Pacific Shipyards'), some on Alpine Ring 39 times, and
 their leaves hung over the road. The index list holds every card eight times, sorted for eight
-view directions; one is taken. On the circuits whose lightmaps are lifted to daylight (below) the
+view directions; one is taken. Their texture coordinates take the circuit's `texcoordscale` like
+every mesh's: read at half of it, as they were at first, leaf cards showed the branches beside the
+leaves in the tree's texture, and whole trees drew bare. On the circuits whose lightmaps are lifted to daylight (below) the
 trees' light is lifted too when it is darker than Road America's (`light_trees`): Pacific
 Shipyards' trees drew black.
 FM4's Maple Valley has no `diff_1` model, so the two static-pack textures come from a

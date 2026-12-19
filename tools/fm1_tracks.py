@@ -346,7 +346,7 @@ class Fm1Track:
         32767 (h2, h3, h4; w makes it unit), fitted on Road America's collision (median 0.4 m off the ground).
         The tree's own scale is the u32 in h8, h9: x, y, z as 10 bits each from the top, / 1023 * instscalescale
         (default.xbe 0x1E1F60; 0x1E1FF0 scales the model's axes before it turns them). Vertices: card position
-        float3, colour, uv s16 x 2 ((s + 32768) / 1024), crown centre, 1 / crown radius, corner offset float2, which
+        float3, colour, uv s16 x 2 (as every mesh's), crown centre, 1 / crown radius, corner offset float2, which
         the game scales by TREE_CORNER times the tree's scale (0x1E2FC0, its vertex constant -6). FM1 turns the
         cards to the camera; here each is two quads at right angles"""
         inst = self.inst
@@ -365,7 +365,7 @@ class Fm1Track:
             x, y, z = px * sx, py * sy + oy * sy * TREE_CORNER, pz * sz
             local[v] = (x + ox * sx * TREE_CORNER, y, z)
             local[nv + v] = (x, y, z + ox * sz * TREE_CORNER)
-            uv0[v] = [(u + 32768) / 1024, (w + 32768) / 1024]
+            uv0[v] = [(u / 32768 + 1) * self.su / 2, (w / 32768 + 1) * self.sv / 2]
             uv0[nv + v] = list(uv0[v])
         pos = [[sum(rot[i][j] * p[j] for j in range(3)) + t[i] for i in range(3)] for p in local]
         tris = []

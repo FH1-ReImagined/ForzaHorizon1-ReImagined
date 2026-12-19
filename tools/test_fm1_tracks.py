@@ -177,14 +177,16 @@ class Meshes(unittest.TestCase):
     def test_instanced_tree_takes_its_own_scale(self):
         # one card 10 up its model, corners (+-2, +-1), listed in eight orders; the tree stands at (100, 0, 0)
         card = [0, 1, 2, 0, 2, 3]
-        buf = b"".join(struct.pack("<3fIhh3f3f", 4.0, 10.0, 8.0, 0xFFFFFFFF, 0, 0, 0, 0, 0, 1.0, ox, oy)
+        buf = b"".join(struct.pack("<3fIhh3f3f", 4.0, 10.0, 8.0, 0xFFFFFFFF, 0, -32768, 0, 0, 0, 1.0, ox, oy)
                        for ox, oy in ((-2, -1), (-2, 1), (2, 1), (2, -1))) + struct.pack("<48H", *card * 8)
         scale = 1023 << 20 | 512 << 10 | 256                          # x, y, z from the top
         rec = struct.pack("<IHHII", 1, 0, 0, 48, 4 * 44) + struct.pack(
             "<14H", 9, 5, 0, 0, 0, 0, 0, 65535, 0, 0, scale & 0xFFFF, scale >> 16, 10, 11)
         track = ft.Fm1Track.__new__(ft.Fm1Track)
         track.inst = {"scale": (0.1, 0.2, 0.4), "range": (100.0, 0.0, 0.0), "offset": (0.0, 0.0, 0.0)}
-        pos, _, tris = track.tree(rec, buf, 48, 4 * 44)
+        track.su, track.sv = 104.0, 95.0
+        pos, uv, tris = track.tree(rec, buf, 48, 4 * 44)
+        self.assertEqual(uv[0], [52.0, 0.0])                # the circuit's texcoordscale, like every mesh
         sx, sy, sz = 0.1, 0.2 * 512 / 1023, 0.4 * 256 / 1023
         for got, want in zip(pos[0], (100 + 4 * sx - 2 * sx * 20, 10 * sy - sy * 20, 8 * sz)):
             self.assertAlmostEqual(got, want, places=5)
