@@ -15,8 +15,8 @@ import fm4_caff
 
 DIALS, NEEDLES = "gauge_emissive", "gauge_needle"  # the techniques of the meshes
 FACE, MARK = 40, 110   # how far a texel stands out from its dial's face: black up to FACE, full from MARK
-WHITE_FACE = 150       # a face this bright is a white dial: the face itself glows
-FACE_GLOW = 0.45       # and this much of it
+LIGHT_FACE = 140       # a face this bright in some channel is a white or coloured dial: its dark marks glow
+THICK = 4              # but not what is dark this many texels all around: a cut-out, not a mark
 NEEDLE = 90            # a needle's colour glows when it is at least this bright
 
 
@@ -104,6 +104,26 @@ def _texels(tris, w, h):
     return out
 
 
+def _dark_marks(at, face, planes, w):
+    """{texel: 0..1} of the marks on a white or coloured dial: FH1's own files light the numbers
+    there, not the face."""
+    top = max(face)
+    out = {}
+    for i in at:
+        k = (max(f - p[i] for f, p in zip(face, planes)) / top - 0.4) / 0.3
+        if k > 0:
+            out[i] = min(1.0, k)
+    # whole areas of dark (a window in the face) are no marks
+    around = [y * w + x for y in range(-THICK, THICK + 1) for x in range(-THICK, THICK + 1)]
+    todo = [i for i in out if all(i + a in out for a in (-THICK, THICK, -THICK * w, THICK * w))
+            and all(i + a in out for a in around)]
+    while todo:
+        i = todo.pop()
+        if out.pop(i, None) is not None:
+            todo += [k for k in (i - 1, i + 1, i - w, i + w) if k in out]
+    return out
+
+
 def emissive_planes(interior, cockpit):
     """[r, g, b] planes (512 x 512) of the glow of the car's dials, or None without any dial."""
     w, h, (R, G, B) = _texture(interior)
@@ -128,11 +148,16 @@ def emissive_planes(interior, cockpit):
             k = (R[i] >> 3, G[i] >> 3, B[i] >> 3)
             count[k] = count.get(k, 0) + 1
         face = [v * 8 + 4 for v in max(count, key=count.get)]
-        white = min(face) >= WHITE_FACE
+        marks = _dark_marks(at, face, (R, G, B), w) if max(face) >= LIGHT_FACE else None
         for i in at:
             r, g, b = R[i], G[i], B[i]
-            if white:
-                r, g, b = r * FACE_GLOW, g * FACE_GLOW, b * FACE_GLOW
+            if marks is not None:
+                k = marks.get(i, 0)
+                if not k:
+                    continue
+                # a red or blue mark keeps its colour, a black or grey one glows white
+                top = max(r, g, b)
+                r, g, b = (c * 255 / top * k if top - min(r, g, b) > 60 else 255 * k for c in (r, g, b))
             else:
                 # a mark is brighter than the face in some channel: white, red, yellow, green
                 d = max(r - face[0], g - face[1], b - face[2])

@@ -219,7 +219,9 @@ draws the lamps of its cars with techniques that read the car's headlight amount
   the dials, over the same layout as `interior_LOD0.xds`, black elsewhere. FM4's cockpits draw the
   dials and needles with the same techniques as FH1's (`gauge_emissive`, `gauge_needle`), so the
   area of the texture those meshes map is where the dials are; in it, what stands out from the
-  dial's face glows in its own colour. A white dial's face glows itself, dimmed. Format and
+  dial's face glows in its own colour. On a white or coloured face the dark marks glow white (the
+  red and blue ones in their colour) and the face stays dark, as in FH1's Integra, Silvia and
+  Impreza. Format and
   size are those of FH1's own 157 files (DXT1, 512 x 512, 10 levels, 196,660 bytes).
 
 Unlike FH1's own cars, the labels of switches and the radio do not glow (nothing in FM4's files

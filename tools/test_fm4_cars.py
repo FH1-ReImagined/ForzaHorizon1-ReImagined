@@ -370,6 +370,25 @@ class NightTests(unittest.TestCase):
         self.assertEqual(at(304, 44), (0, 0, 0))
         self.assertGreater(at(462, 462)[0], 200)
 
+    def test_the_dark_marks_of_a_white_dial_glow(self):
+        w = 512
+        planes = [bytearray([220]) * (w * w) for _ in range(3)]
+
+        def paint(x0, y0, nx, ny, c):
+            for y in range(y0, y0 + ny):
+                for x in range(x0, x0 + nx):
+                    for p, v in zip(planes, c):
+                        p[y * w + x] = v
+        paint(40, 40, 4, 12, (20, 20, 20))    # a number
+        paint(60, 40, 4, 12, (180, 10, 10))   # the red zone
+        paint(80, 80, 32, 32, (20, 20, 20))   # a window in the face
+        out = fm4_gauges.emissive_planes(fm4_gauges.write_xds(planes), self.cockpit())
+        at = [tuple(p[y * w + x] for p in out) for x, y in ((41, 45), (61, 45), (95, 95), (10, 10))]
+        self.assertGreater(min(at[0]), 240)
+        self.assertGreater(at[1][0], 240)
+        self.assertLess(at[1][1], 40)
+        self.assertEqual(at[2:], [(0, 0, 0)] * 2)
+
     def test_no_dials_no_texture(self):
         planes = [bytearray(512 * 512)] * 3
         none = fm4_carbin.convert(fm4_carbin_file([vertex((0, 0, 0, 0))] * 3), "x")
