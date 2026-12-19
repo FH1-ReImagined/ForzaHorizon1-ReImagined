@@ -72,7 +72,8 @@ def stale(cfg):
     info = status(cfg)
     if not info:
         return False
-    return _dlc(cfg) != sorted(info.get("dlc", []))
+    # an import made by an older launcher may have noted its own .previous folder as DLC (#1120)
+    return _dlc(cfg) != sorted(p for p in info.get("dlc", []) if not p.endswith(".previous"))
 
 
 # The import puts a whole copy of the player's game database, with the cars' rows added, in the
@@ -1271,27 +1272,69 @@ def build(cfg, disc1, disc2=None, progress=lambda n, total, text: None, cancelle
     return message
 
 
-def _restore_previous(cfg, target, backup):
+_SWAP_TIME = 120  # seconds: an import's final swap, a few renames, is long over
+
+
+def restore(cfg):
+    """Puts back the cars of an import that was stopped during its final swap when the Mods page
+    loads, not only at the next import (#1120): until then the game had no FM4 cars, and the page
+    showed none. True when something was put back. Nothing is waited for (this runs in the
+    window): a file in use raises Fm4Error, and the next visit of the page tries again."""
+    target = mods.mods_dir(cfg) / MOD
+    backup = target.with_name("." + MOD + ".previous")
+    for staged in target.parent.glob(".fm4-import-*/" + MOD):
+        try:
+            # another launcher's import may be in its swap right now: its new cars are complete and
+            # about to move in. One stopped there is older by the time the launcher is open again,
+            # or at the next visit of the page.
+            if 0 <= time.time() - staged.stat().st_mtime < _SWAP_TIME:
+                return False
+        except OSError:  # it has just moved in
+            return False
+    try:
+        return _restore_previous(cfg, target, backup, retry=lambda fn, *args: fn(*args))
+    except Fm4Error as e:  # _in_use's text is the import's
+        raise Fm4Error(f"{getattr(e.__cause__, 'filename', None) or 'a file'} is in use by another program. "
+                       "Open this page again in a minute.") from e
+
+
+def _write_header(header):
+    """The package's header, always the same bytes (the converter writes them too)."""
+    header.parent.mkdir(parents=True, exist_ok=True)
+    header.write_bytes(_tools().package_header(PACKAGE))
+
+
+def _restore_previous(cfg, target, backup, retry=_retry):
     """Puts back the cars of an import stopped during its final swap (#1120): the launcher closed,
     the PC lost power or the swap's own undo was refused between moving the installed cars or
     package aside and the new ones arriving. Their .previous folder is then the only copy, so it
     goes back in place before anything else; a .previous next to a complete import is left for
-    the swap to delete, once the new import has converted its cars."""
-    package, _ = _package(cfg)
+    the swap to delete, once the new import has converted its cars. The header is written with the
+    package: the swap may have stopped while copying it, or an older launcher's Remove took it.
+    True when something was put back."""
+    package, header = _package(cfg)
     old_package = package.with_name(package.name + ".previous")
     stopped = not target.exists() and not target.is_symlink() and backup.is_dir() and not backup.is_symlink() \
         and (backup / MARKER).is_file()
+    restored = False
     try:
+        # the header goes before each rename: stopped in between, the next call does it all again
         if old_package.is_dir() and not old_package.is_symlink() and (stopped or not package.exists()):
             if package.exists():  # the new package, maybe a partial copy: its cars never arrived
-                _retry(shutil.rmtree, package)
-            _retry(old_package.rename, package)
+                retry(shutil.rmtree, package)
+            _write_header(header)
+            retry(old_package.rename, package)
+            restored = True
         if stopped:
-            _retry(backup.rename, target)
+            if package.exists():
+                _write_header(header)
+            retry(backup.rename, target)
+            restored = True
     except OSError as e:
         if _locked(e):
             raise _in_use(e) from e
         raise
+    return restored
 
 
 def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, converter, dlc=None):
@@ -1421,10 +1464,10 @@ def remove(cfg):
     # the .previous folders first: one left behind would make the next import put them back (#1120)
     for old in (mods.mods_dir(cfg) / ("." + MOD + ".previous"), package.with_name(package.name + ".previous")):
         if old.is_dir() and not old.is_symlink():
-            shutil.rmtree(old)
+            _retry(shutil.rmtree, old)  # a scan may hold a file of it for a moment
     if (mods.mods_dir(cfg) / MOD).exists():
         mods.remove(cfg, MOD)
     if package.exists():
-        shutil.rmtree(package)
+        _retry(shutil.rmtree, package)
     if header.exists():
         header.unlink()
