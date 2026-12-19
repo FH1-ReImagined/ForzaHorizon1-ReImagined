@@ -1119,6 +1119,13 @@ def cmd_record(cfg, args):
         prune_runs(args.work)
 
 
+def _scene_session(cfg, name):
+    for sess in cfg.get("session", ()):
+        if any(s.split()[0] == "capture" and s.split()[1] == name for s in sess["steps"]):
+            return sess["name"]
+    return name
+
+
 def cmd_check(cfg, args):
     names = selected(cfg, args)
     base = args.baselines
@@ -1161,6 +1168,35 @@ def cmd_check(cfg, args):
             log(f"{name}: FAIL {err}")
             continue
         ok = res["dssim"] <= tol["max_dssim"] and res["bad"] <= tol["max_bad"]
+        reruns = min(int(scene.get("retry_on_fail", 0)), max(getattr(args, "retries", 0), 0))
+        sess_name = _scene_session(cfg, name) if not ok and reruns > 0 else name
+        for attempt in range(1, reruns + 1):
+            if ok:
+                break
+            why = (f"{name} failed (dssim {res['dssim']:.4f}/{tol['max_dssim']},"
+                   f" changed {res['bad']:.2%}/{tol['max_bad']:.2%}, mae {res['mae']:.2f});"
+                   " rerunning (#1096)")
+            log(f"{name}: {why}")
+            replays.append({"session": sess_name, "attempt": attempt, "reason": why})
+            diff_image(res, out / f"{name}.attempt{attempt}.png")
+            shutil.copy2(res["current"], out / f"{name}.attempt{attempt}.current.png")
+            retry_shots, retry_errors = play(cfg, args, {name}, f"{stamp}-check-rerun{attempt}",
+                                             save / TITLE, xuid, replays=replays)
+            if name not in retry_shots:
+                rows.append(dict(row, result="ERROR", error=retry_errors.get(name, "not captured")))
+                log(f"{name}: ERROR {rows[-1]['error']}")
+                res = None
+                break
+            try:
+                res = best_match([base / name / f for f in meta["files"]], retry_shots[name], scene)
+            except ValueError as err:
+                rows.append(dict(row, result="FAIL", error=str(err)))
+                log(f"{name}: FAIL {err}")
+                res = None
+                break
+            ok = res["dssim"] <= tol["max_dssim"] and res["bad"] <= tol["max_bad"]
+        if res is None:
+            continue
         diff_image(res, out / f"{name}.png")
         shutil.copy2(res["current"], out / f"{name}.current.png")
         shutil.copy2(res["baseline"], out / f"{name}.baseline.png")

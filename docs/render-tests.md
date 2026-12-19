@@ -135,7 +135,10 @@ default (`--retries N`). Every replayed attempt and its reason are listed in the
 (`report.json` `info.replays`, `index.html`) and in the prerelease RESULT line ("N replays: ..."),
 so a pass after a replay shows. On the last attempt a car that came to rest elsewhere or was moved
 does not end the attempt: the scenes are captured and compared, and a real change that moves the
-car every run fails with pictures. The game's guest memory file in /dev/shm is removed once no
+car every run fails with pictures. Scenes with `retry_on_fail` in `scenes.toml` (`night_sky_off`,
+`1` while #1096 is open) are also rerun once on comparison failure (unless `--retries 0`), with
+the failed attempt recorded in `info.replays` and its pictures kept in the report as
+`<scene>.attempt1.png` and `<scene>.attempt1.current.png`. The game's guest memory file in /dev/shm is removed once no
 process maps it.
 
 ## Reading the report

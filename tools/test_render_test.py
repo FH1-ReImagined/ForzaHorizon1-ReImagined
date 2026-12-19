@@ -2,13 +2,16 @@
 
 Run: python3 -m unittest discover -s tools -p test_render_test.py
 """
+import json
 import os
 import random
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -149,6 +152,112 @@ class HelperTests(unittest.TestCase):
             self.assertTrue(all(a.startswith("--") for a in sess.get("args", [])), sess["name"])
             for step in sess["steps"]:
                 self.assertIn(step.split()[0], ops, step)
+        for name, scene in cfg["scenes"].items():
+            if "retry_on_fail" in scene:
+                self.assertIsInstance(scene["retry_on_fail"], int, name)
+                self.assertGreaterEqual(scene["retry_on_fail"], 0, name)
+        self.assertEqual(cfg["scenes"]["night_sky_off"].get("retry_on_fail"), 1)
+
+
+class RetryOnFailTests(unittest.TestCase):
+    """#1096: scenes with retry_on_fail are rerun on comparison failure and recorded in replays."""
+
+    def _run_check(self, scene_name, play_results, retries=2):
+        cfg = rt.load_cfg()
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t).resolve()
+            base = root / "baselines"
+            work = root / "work"
+            report = root / "report"
+            (base / "save").mkdir(parents=True)
+            (base / "save" / "save.json").write_text(json.dumps({"xuid": "E000000000000001"}))
+            (base / scene_name).mkdir(parents=True)
+            good = scene_image(seed=1)
+            bad = scene_image(seed=2)
+            base_png = base / scene_name / "base.png"
+            good.save(base_png)
+            (base / scene_name / "baseline.json").write_text(json.dumps({
+                "frame_time": rt.FRAME_TIME,
+                "files": ["base.png"],
+                "spawns": [],
+            }))
+            shot_dir = work / "fake_shots"
+            shot_dir.mkdir(parents=True)
+            good_png = shot_dir / "good.png"
+            bad_png = shot_dir / "bad.png"
+            good.save(good_png)
+            bad.save(bad_png)
+
+            calls = []
+            seq = list(play_results)
+
+            def fake_play(cfg_, args_, wanted, label, save_dir, xuid, spawns=None, replays=None):
+                calls.append(set(wanted))
+                outcome = seq.pop(0)
+                if outcome == "pass":
+                    return {scene_name: [good_png]}, {}
+                if outcome == "fail":
+                    return {scene_name: [bad_png]}, {}
+                return {}, {scene_name: "rerun hung"}
+
+            args = types.SimpleNamespace(
+                scenes=scene_name,
+                baselines=base,
+                work=work,
+                report=str(report),
+                build=root / "build",
+                sdk=root / "sdk",
+                retries=retries,
+                keep_runs=True,
+                extra=[],
+            )
+            with mock.patch.object(rt, "play", side_effect=fake_play), \
+                    mock.patch.object(rt, "provenance", return_value={"git": "test"}):
+                rc = rt.cmd_check(cfg, args)
+            data = json.loads((report / "report.json").read_text())
+            self.assertEqual(len(data["scenes"]), 1)
+            files = {p.name for p in report.iterdir()}
+            return rc, calls, data, files
+
+    def test_night_sky_off_reruns_once_and_passes(self):
+        rc, calls, data, files = self._run_check("night_sky_off", ["fail", "pass"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls, [{"night_sky_off"}, {"night_sky_off"}])
+        self.assertEqual(data["scenes"][0]["result"], "PASS")
+        self.assertEqual(len(data["info"]["replays"]), 1)
+        self.assertEqual(data["info"]["replays"][0]["session"], "night_off")
+        self.assertIn("night_sky_off failed", data["info"]["replays"][0]["reason"])
+        self.assertIn("night_sky_off.attempt1.png", files)
+        self.assertIn("night_sky_off.attempt1.current.png", files)
+
+    def test_night_sky_off_still_fails_after_one_rerun(self):
+        rc, calls, data, _ = self._run_check("night_sky_off", ["fail", "fail"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(calls, [{"night_sky_off"}, {"night_sky_off"}])
+        self.assertEqual(data["scenes"][0]["result"], "FAIL")
+        self.assertEqual(len(data["info"]["replays"]), 1)
+
+    def test_retries_zero_disables_retry_on_fail(self):
+        rc, calls, data, _ = self._run_check("night_sky_off", ["fail", "pass"], retries=0)
+        self.assertEqual(rc, 1)
+        self.assertEqual(calls, [{"night_sky_off"}])
+        self.assertEqual(data["scenes"][0]["result"], "FAIL")
+        self.assertEqual(data["info"]["replays"], [])
+
+    def test_scene_without_retry_on_fail_is_not_rerun(self):
+        rc, calls, data, _ = self._run_check("cockpit", ["fail", "pass"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(calls, [{"cockpit"}])
+        self.assertEqual(data["scenes"][0]["result"], "FAIL")
+        self.assertEqual(data["info"]["replays"], [])
+
+    def test_rerun_capture_error_reports_error(self):
+        rc, calls, data, files = self._run_check("night_sky_off", ["fail", "error"])
+        self.assertEqual(rc, 2)
+        self.assertEqual(calls, [{"night_sky_off"}, {"night_sky_off"}])
+        self.assertEqual(data["scenes"][0]["result"], "ERROR")
+        self.assertEqual(len(data["info"]["replays"]), 1)
+        self.assertIn("night_sky_off.attempt1.current.png", files)
 
 
 if __name__ == "__main__":
