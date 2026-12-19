@@ -208,9 +208,10 @@ def write_xds(planes, w=512, h=512):
 
 def emissive(interior, cockpit):
     """interior_emissive_LOD0.xds for a car from its interior_LOD0.xds and its converted cockpit
-    model, or None when the cockpit has no dial meshes or the texture is of another kind."""
+    model, or None when the cockpit has no dial meshes or the texture is of another kind. A file
+    that does not read leaves the dials dark: it must not cost the player the car or the import."""
     try:
         planes = emissive_planes(interior, cockpit)
-    except (ValueError, struct.error):
+    except (ValueError, LookupError, struct.error):
         return None
     return write_xds(planes) if planes else None

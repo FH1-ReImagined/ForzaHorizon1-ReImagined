@@ -2010,9 +2010,12 @@ class Converter:
         if lamps:
             rel, m = names.get("shadersettings.xml") or ("ShaderSettings.xml", None)
             names["shadersettings.xml"] = (rel, MadeMember(lamp_settings(m.read() if m else b"", lamps)))
-        interior, cockpit = names.get("interior_lod0.xds"), names.get(name.lower() + "_cockpit.carbin")
+        low = name.lower() + "_cockpit.carbin"
+        interior, cockpit = names.get("interior_lod0.xds"), names.get(low)
         if interior and cockpit and "interior_emissive_lod0.xds" not in names:
-            data = fm4_gauges.emissive(interior[1].read(), fm4_carbin.convert(cockpit[1].read(), "x"))
+            model = cockpit[1].read()
+            names[low] = (cockpit[0], MadeMember(model))  # unpacked once: convert_car reads it too
+            data = fm4_gauges.emissive(interior[1].read(), fm4_carbin.convert(model, "x"))
             if data:
                 names["interior_emissive_lod0.xds"] = ("interior_emissive_LOD0.xds", MadeMember(data))
         return names
