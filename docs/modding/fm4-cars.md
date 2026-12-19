@@ -356,6 +356,19 @@ rally. A car counts when it has a level-4 springs row, a level-5 tire row and a 
 transmission on one of its drivetrains (`CouldRally`), and it is a rally car when all three are
 stock (`IsRally`). The view finds the rows by the car's `ModelId`, which is its id. A car the id
 table renumbers takes its new id there too: the Cayman R's FM4 1541 is FH1's Explorer's.
+The game's own view gives a car a row for each drivetrain with a level-4 transmission, so an imported
+car with a drivetrain swap was listed twice in a rally's car select; ReImagined's copy of the view takes one
+(`docs/perf.md`, the car view).
+
+Seen in the game (offline, a scratch save, an import of eight cars):
+- The Montano Plains rally (class A) offers the Cayman R and the SLK55 AMG with "include road cars", asks
+  for the rally conversion and installs it: the Cayman R A 532 → A 600 for 32,300 Cr, the SLK55 A 523 →
+  A 600 for 34,000 Cr.
+- The SLK55 finished stage 1 (3:00.296, 50th of 50, driven by the test autopilot), was in the stage results,
+  and went on to stage 2. The Cayman R started the stage.
+- A 959 with FM4's level-4 tire fitted loads in the garage and drives in free roam: S 641, against S 616 with
+  the stock tire. The tire was put in the save by a script. The game lists tires of levels 1, 2, 3 and 5 only
+  (FH1's `Upgrades` table), so it never sells FM4's level-4 tire.
 
 The rally parts come with or without the Rally Expansion. Rows that came and went with it would
 break saves: a player who imports with it, fits the rally tire, then imports again without it (a
