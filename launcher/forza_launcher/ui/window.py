@@ -1039,7 +1039,8 @@ class MainWindow(QMainWindow):
         fm4_circuit = False
         if getattr(self.session_plan, "fm4_circuits", ()):
             from .. import fm4tracks
-            fm4_circuit = fm4tracks.drove_circuit(game.log_path_of(self.session_plan))
+            fm4_circuit = fm4tracks.drove_circuit(game.log_path_of(self.session_plan),
+                                                  game.session_roll(self.session_plan))
         try:  # shader lists from play (#276): in the background, silent, never holds up Play
             if not fm4_circuit:
                 shader_share.share_in_background(self.cfg, self.session_plan)

@@ -202,6 +202,7 @@ set(FORZA_SOURCES
     src/hooks/custom_race.cpp
     src/hooks/circuits.cpp
     src/hooks/circuit_race.cpp
+    src/hooks/circuit_results.cpp
     src/hooks/fast_travel_anywhere.cpp
     src/hooks/coop_map_event.cpp
     src/hooks/smashables_lookup.cpp

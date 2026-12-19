@@ -28,7 +28,8 @@
 //    the field is counted before the race starts) and started as the benchmark
 //    starts FR02: CActivityCareerEventActivation::Activate (8296B130), then
 //    StartFlow("load_into_event", "enter") (82997058). The pre-race menu, countdown, race and
-//    results are the game's; the event pays as a Custom Race does. Back in free roam the
+//    results are the game's; the event pays as a Custom Race does, and nothing is stored or
+//    sent as a result of FR02 (circuit_results.cpp). Back in free roam the
 //    game loads row 317, which the session turns into the circuit again, and the shadow tables
 //    are dropped. The #1127 E1 spike ran this race with 3 CPU drivers on Suzuka.
 //
@@ -49,6 +50,7 @@
 #include <rex/system/kernel_state.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cstdlib>
@@ -392,7 +394,7 @@ Clock::time_point start_at{};
 bool race_pending = false;
 circuits::Settings race_settings;
 Clock::time_point world_ready{};
-bool race_armed = false;                       // the TEMP shadows are in place
+std::atomic<bool> race_armed{false};           // the TEMP shadows are in place
 bool race_seen = false;                        // its race world loaded since
 Clock::time_point race_requested{};
 
@@ -856,6 +858,7 @@ void StartRace(Ui& ui) {
 }  // namespace
 
 bool TitleEntry() { return circuits::Any(); }
+bool RaceOn() { return race_armed || circuits::InRace(); }
 
 void Open(PPCContext& ctx, uint8_t* base, uint32_t menu) {
   REXLOG_INFO("CIRCUITS: title entry chosen");
@@ -1049,6 +1052,7 @@ void Tick(PPCContext& ctx, uint8_t* base) {
 
 namespace forza::circuit_race {
 bool TitleEntry() { return false; }
+bool RaceOn() { return false; }
 void Open(PPCContext&, uint8_t*, uint32_t) {}
 bool TryBind(PPCContext&, uint8_t*) { return false; }
 bool TryNotify(PPCContext&, uint8_t*) { return false; }

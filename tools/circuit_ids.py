@@ -15,7 +15,8 @@ Ribbons 9 and up go to overflow keys appended to the table: "<key>~2" holds ribb
 free-drive row. Add one only when such a ribbon is imported.
 The table is append-only, so a circuit keeps its ids on every PC and in every save.
 
-FM1 versions of a circuit (PR 933) get keys of their own (e.g. fm1roadamerica), appended.
+FM1 circuits (#930) have keys of their own, all beginning with "fm1" (tools/fm1_tracks.py staged_name in lower
+case): fm1tsukuba is FM1's Tsukuba beside FM4's tsukuba, fm1tokyo a circuit only FM1 has.
 
 Usage: tools/circuit_ids.py KEY   prints the circuit's free-drive and first race row ids.
 """
@@ -78,6 +79,11 @@ def race_row(key, ribbon=0, path=TABLE):
         raise UnknownCircuit(f"{key} ribbon {ribbon} needs the overflow key {over!r} in "
                              "tools/circuit_ids.json: add it at the end") from None
     return base + off
+
+
+def source_of(key):
+    """The game a circuit's scenery is from, by its key: "FM1" or "FM4"."""
+    return "FM1" if key.lower().startswith("fm1") else "FM4"
 
 
 def owner_of(track_id, path=TABLE):
