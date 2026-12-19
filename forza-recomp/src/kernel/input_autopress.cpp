@@ -678,18 +678,43 @@ extern "C" REX_FUNC(__imp__XamInputGetCapabilitiesEx) {
   Capabilities(sdk, ctx, base, forza::input_caps::CapabilitiesExArgs(ctx));
 }
 
+// #997: compare the game's body motor requests across shifts with the raw SDK
+// results. A merged success alone can hide a failed slot or a scripted pad.
+static void TraceRumble(uint8_t* base, uint16_t left, uint16_t right,
+                        const int64_t (&results)[kSlots]) {
+  forza::telemetry::CarPhysicsView car{};
+  const bool valid = forza::telemetry::LocalCarPhysics(base, car);
+  REXLOG_INFO("FORZA_RUMBLE gear={} rpm={:.0f} left={} right={} sdk={},{},{},{}",
+              valid ? int(car.gear) : -1, valid ? car.rpm : -1.0f, left, right,
+              results[0], results[1], results[2], results[3]);
+}
+
 // DWORD XamInputSetState(DWORD user_index, DWORD unk, X_INPUT_VIBRATION* vibration)
 extern "C" REX_FUNC(__imp__XamInputSetState) {
   static GuestFunc sdk = Sdk("__imp__XamInputSetState");
+  static const bool trace = [] {
+    const char* v = std::getenv("FORZA_RUMBLE_TRACE");
+    return v && std::strcmp(v, "1") == 0;
+  }();
   uint32_t user;
+  const bool routed = RoutedUser(ctx.r3.u32, 0, user);
+  const bool player_one = ctx.r5.u32 && routed && user == 0;
+  uint16_t left = 0, right = 0;
+  int64_t results[kSlots] = {-1, -1, -1, -1};
   // Player one's rumble is how the trigger effects tell driving from a menu (#224).
-  if (ctx.r5.u32 && RoutedUser(ctx.r3.u32, 0, user) && user == 0) {
+  if (player_one) {
     uint16_t motors[2];  // X_INPUT_VIBRATION, big endian: left, right
     std::memcpy(motors, GuestPtr(base, ctx.r5.u32), sizeof(motors));
-    forza::telemetry::Rumble(__builtin_bswap16(motors[0]), __builtin_bswap16(motors[1]));
+    left = __builtin_bswap16(motors[0]);
+    right = __builtin_bswap16(motors[1]);
+    forza::telemetry::Rumble(left, right);
   }
-  if (PadPerUser() || !RoutedUser(ctx.r3.u32, 0, user) || !sdk) {
+  if (PadPerUser() || !routed || !sdk) {
     if (sdk) sdk(ctx, base);
+    if (trace && player_one && sdk) {
+      results[0] = ctx.r3.u32;
+      TraceRumble(base, left, right, results);
+    }
     return;
   }
   if (user != 0) {
@@ -703,7 +728,9 @@ extern "C" REX_FUNC(__imp__XamInputSetState) {
     ctx.r3.u64 = slot;
     sdk(ctx, base);
     any |= ctx.r3.u32 == kErrorSuccess;
+    if (trace) results[slot] = ctx.r3.u32;
     ctx.r3.u64 = saved;
   }
   ctx.r3.u64 = any || scripted ? kErrorSuccess : kErrorDeviceNotConnected;
+  if (trace && player_one) TraceRumble(base, left, right, results);
 }

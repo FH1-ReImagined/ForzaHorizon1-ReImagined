@@ -25,6 +25,22 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
   title screen (with Steam Input or Sunshine virtual pads around, your pad is often not
   the first one, and the game used to ask that pad to sign in).
   `FORZA_PAD_PER_USER=1` gives each pad its own player again.
+- **Diagnosing controller vibration (#997)** — With vibration enabled, set
+  `FORZA_RUMBLE_TRACE=1` before starting the launcher. In PowerShell, run
+  `$env:FORZA_RUMBLE_TRACE='1'` and start the launcher from that same window.
+  Use one pad, drive a straight in a steady gear, shift up and then back down.
+  Note when the vibration changes. Quit after a short run because this logs every
+  player-one body motor request. Remove the variable with
+  `Remove-Item Env:FORZA_RUMBLE_TRACE` before starting the launcher again.
+
+  Look for `FORZA_RUMBLE` in `forza.log`. Compare the lines before and after
+  each shift, including the time between calls. Gear 0 is reverse, 9 is neutral,
+  and -1 means car data was unavailable. Left and right are the game's requested
+  motor speeds (0–65535). Two zeros request a stop. A gap means no new request
+  was logged. The four SDK results correspond to slots 0–3. A 0 means the SDK
+  accepted the call, 1167 means disconnected and -1 means the slot was skipped.
+  A virtual device can also return success. Include the relevant lines, car,
+  controller model and USB or wireless connection when reporting the issue.
 - **Achievements:** unlock notifications use the native HUD with the game's trophy icon,
   achievement name and Gamerscore. Multiple unlocks queue in order; ordinary alerts and
   challenge prompts take priority, then the interrupted unlock resumes. The F7 achievement
