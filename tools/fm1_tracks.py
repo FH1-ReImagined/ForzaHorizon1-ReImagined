@@ -47,7 +47,7 @@ What was found doing it (fh1track/HANDOFF.md has the trail):
 - Blend meshes (shoulders, terrain edges: colour A, colour B, a blends__ / alpha__ mask, the lightmap) are split by
   their mask (split_blend): white = A, checked by area (Tsukuba's rumble strips cover 5-11 % of their verges).
 - Instanced trees (44-byte vertices) are placed from their records (Fm1Track.tree) as crossed quads, lit by the mean
-  of their own volume lightmap through a shared grey palette (so they still join per tile).
+  of their own light through a shared grey palette (so they still join per tile).
 - Road America's asphalt textures are light (median grey ~160, Tsukuba's 73): a circuit's road textures are scaled
   to ROAD_LEVEL. Ground textures laid far larger on some meshes (Tsukuba's run-off dirt every 52-57 m, elsewhere
   10 m) are retiled (retile).
@@ -87,7 +87,9 @@ CARD_LM = 0x00001100          # + grey: flat lightmaps of cards lit by shadows__
 GREY_ID = 0x00000FFF           # stand-in base colour
 UNLIT_LEVEL = 163              # flat light of meshes without a lightmap (FM1's lightmaps peak near it in sun)
 TREE_LEVELS = 32
-TREE_FLOAT, TREE_CANOPY = 5.0, 2.5     # settle_trees: a canopy this high over its ground is lowered to this
+TREE_ORDERS = 8                # depth-sorted copies of its cards in an instanced tree's index list
+TREE_CORNER = 20.0             # a leaf card's corner offsets, in the tree's own scale (default.xbe 0x1E2FF0)
+TREE_DAY = (83, 90, 96, 102, 107)      # Road America's trees: deciles of their mean light up to the median
 LM_FLAGS = 12
 # The texture format word every FM4 lightmap has (Silverstone's 1,367: DXT1 with sign/gamma bits
 # 0x7F00); fm1_tex writes 0x1A200152, which FM4's colour textures use too. FM1's lightmaps are as
@@ -232,7 +234,7 @@ class Archive:
         sc, rg, of = (struct.unpack_from("<3f", self.d, slot - k) for k in (0x400, 0x600, 0x800))
         if not all(abs(x) < 1e6 for x in sc + rg + of):
             return scale, None
-        return scale, {"scale": sc[0], "range": rg, "offset": of}
+        return scale, {"scale": sc, "range": rg, "offset": of}
 
 
 def strip_to_tris(idx):
@@ -320,11 +322,6 @@ class Fm1Track:
         with open(path, "rb") as f:
             self.a = a = Archive(f.read())
         (self.su, self.sv), self.inst = a.header_values()
-        if "exporterversion" in a.by:
-            # the older exporter's instanced trees (Maple Valley's 1,302) are placed as on the other circuits but
-            # drew as leaf planes floating over the road (the same lap driven with and without them); its meshed
-            # trees are plenty, so these are left out (Fujimi's floated too: settle_trees lowers them)
-            self.inst = None
         need = ("model_quickpreview", "meshnametable_track")
         if any(n not in a.by for n in need):
             raise Fm1TrackError("the archive has no track meshes")
@@ -347,21 +344,27 @@ class Fm1Track:
         u16 lightmap) placed in the world: (pos, uv0, tris). Position = u16 / 65535 * instrangetrans -
         instoffsettrans from h5, h6, h7 of the record's u16s from byte 20; rotation = quaternion x, y, z as s16 /
         32767 (h2, h3, h4; w makes it unit), fitted on Road America's collision (median 0.4 m off the ground).
-        Vertices: card position float3 (x instscalescale), colour, uv s16 x 2 ((s + 32768) / 1024), crown centre,
-        scale, corner offset float2 in m. FM1 turns the cards to the camera; here each is two quads at right angles"""
+        The tree's own scale is the u32 in h8, h9: x, y, z as 10 bits each from the top, / 1023 * instscalescale
+        (default.xbe 0x1E1F60; 0x1E1FF0 scales the model's axes before it turns them). Vertices: card position
+        float3, colour, uv s16 x 2 ((s + 32768) / 1024), crown centre, 1 / crown radius, corner offset float2, which
+        the game scales by TREE_CORNER times the tree's scale (0x1E2FC0, its vertex constant -6). FM1 turns the
+        cards to the camera; here each is two quads at right angles"""
         inst = self.inst
         h = struct.unpack_from("<10H", r, 20)
         t = [inst["range"][a] * h[f] / 65535 - inst["offset"][a] for a, f in enumerate((5, 6, 7))]
         q = [(x - 65536 if x >= 32768 else x) / 32767 for x in (h[2], h[3], h[4])]
+        packed = h[8] | h[9] << 16
+        sx, sy, sz = ((packed >> b & 1023) / 1023 * k for b, k in zip((20, 10, 0), inst["scale"]))
         rot = _quat_matrix(*q, max(0.0, 1 - sum(x * x for x in q)) ** 0.5)
-        idx = list(struct.unpack_from(f"<{icount}H", buf, vbytes))
+        # the index list holds the same cards eight times, sorted for eight view directions: cut-out cards need one
+        idx = list(struct.unpack_from(f"<{icount // TREE_ORDERS}H", buf, vbytes))
         nv = max(idx) + 1
         local, uv0 = [None] * (2 * nv), [None] * (2 * nv)
         for v in range(nv):
             px, py, pz, _, u, w, _, _, _, _, ox, oy = struct.unpack_from("<3fIhh3f3f", buf, v * 44)
-            c = (px * inst["scale"], py * inst["scale"], pz * inst["scale"])
-            local[v] = (c[0] + ox, c[1] + oy, c[2])
-            local[nv + v] = (c[0], c[1] + oy, c[2] + ox)
+            x, y, z = px * sx, py * sy + oy * sy * TREE_CORNER, pz * sz
+            local[v] = (x + ox * sx * TREE_CORNER, y, z)
+            local[nv + v] = (x, y, z + ox * sz * TREE_CORNER)
             uv0[v] = [(u + 32768) / 1024, (w + 32768) / 1024]
             uv0[nv + v] = list(uv0[v])
         pos = [[sum(rot[i][j] * p[j] for j in range(3)) + t[i] for i in range(3)] for p in local]
@@ -412,11 +415,15 @@ class Fm1Track:
                 pos, uv0, tris = self.tree(r, buf, icount, vbytes)
                 for p in pos:
                     p[2] = -p[2]                    # FM4's mirror, as below
-                t = a.res(struct.unpack_from("<H", r, 40)[0])
-                level = self.tree_level(a.res(struct.unpack_from("<H", r, 42)[0]))
-                uvl = None if level is None else [[(level + 0.5) / TREE_LEVELS, 0.5] for _ in pos]
+                # the texture, then its volume lightmap; the older exporter's (Maple Valley, Rio, most of Tokyo): a
+                # vertex colour file <mesh>color, then the texture
+                t, lit = (a.res(i) for i in struct.unpack_from("<2H", r, 40))
+                if t is None or not t["name"].startswith("tex_"):
+                    t, lit = lit, a.by.get(name + "color")
+                grey = self.tree_grey(lit, nv)
                 yield {"name": name, "m": m, "kind": "opac", "pos": pos, "normals": [NORMAL_UP] * len(pos),
-                       "uv0": uv0, "uvl": uvl, "tris": tris, "light": None, "palette": uvl is not None,
+                       "uv0": uv0, "uvl": None, "tris": tris, "light": None, "palette": grey is not None,
+                       "tree_grey": grey,
                        "base": t if t and t["name"].startswith("tex_") else None}
                 continue
             texs = [t for t in (a.res(i) for i in self.texture_ids(ids)) if t and t["name"].startswith("tex_")]
@@ -488,17 +495,17 @@ class Fm1Track:
                    "tint": tint, "flat_light": next((t for t in texs if "card_gray" in t["name"]), None),
                    "road": bool(flags & 0x1000 and base is not None and ROAD_TEX.search(base["name"]))}
 
-    def tree_level(self, e):
-        """palette level of an instanced tree's volume lightmap (its texel mean; 129 = the unlit level), or None"""
-        if e is None or "lightmap" not in e["name"]:
+    def tree_grey(self, e, nv):
+        """mean grey of an instanced tree's light: its volume lightmap, or its nv vertex colours (3 bytes each, more
+        after them); None without either"""
+        if e is None:
             return None
-
-        def level():
-            mean = tex.volume_mean_grey(self.a.data(e))
-            if mean is None:
-                return None
-            return min(TREE_LEVELS - 1, int(min(255.0, mean * UNLIT_LEVEL / 129) * TREE_LEVELS / 256))
-        return self._memo("tree", e, level)
+        if e["name"].endswith("color"):
+            d = self.a.data(e)[:3 * nv]
+            return sum(d) / len(d) if d else None
+        if "lightmap" not in e["name"]:
+            return None
+        return self._memo("tree", e, lambda: tex.volume_mean_grey(self.a.data(e)))
 
     def mask(self, e):
         """(width, height, grey bytes) of a blend mask's top level, or None"""
@@ -581,51 +588,21 @@ def lightmap_curve(src, meshes, fm4z, p0, log=print):
     return tex.grey_curve(q1, q4)
 
 
-def settle_trees(meshes, stats, cell=8.0):
-    """Instanced trees whose canopy's lowest point is more than TREE_FLOAT m above the circuit's own lit meshes under
-    its middle are lowered to TREE_CANOPY m above them. Laguna Seca's and Road America's canopies start 2.3 / 2.7 m
-    up (the trunks are meshes of their own); Fujimi's at a median 9.7 m, up to 20 (they drew floating over the
-    road)"""
-    trees = [m for m in meshes if m.get("palette") and m["kind"] == "opac"]
-    if not trees:
-        return
-    grid = {}
-    for m in meshes:
-        if m.get("light") is None or m.get("palette"):
-            continue
-        p, tri = m["pos"], m["tris"]
-        for i in range(0, len(tri) - 2, 3):
-            a, b, c = p[tri[i]], p[tri[i + 1]], p[tri[i + 2]]
-            x0, x1 = min(a[0], b[0], c[0]), max(a[0], b[0], c[0])
-            z0, z1 = min(a[2], b[2], c[2]), max(a[2], b[2], c[2])
-            if x1 - x0 > 400 or z1 - z0 > 400:
-                continue
-            for gx in range(int(x0 // cell), int(x1 // cell) + 1):
-                for gz in range(int(z0 // cell), int(z1 // cell) + 1):
-                    grid.setdefault((gx, gz), []).append((a, b, c))
-
-    def ground(x, z, below):
-        best = None
-        for a, b, c in grid.get((int(x // cell), int(z // cell)), ()):
-            d = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2])
-            if abs(d) < 1e-9:
-                continue
-            l1 = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / d
-            l2 = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / d
-            l3 = 1 - l1 - l2
-            if min(l1, l2, l3) >= -1e-4:
-                h = l1 * a[1] + l2 * b[1] + l3 * c[1]
-                if h <= below and (best is None or h > best):
-                    best = h
-        return best
+def light_trees(meshes, dark, log=print):
+    """each instanced tree's column in the grey palette, from its mean light (129 = the unlit level). A circuit whose
+    lightmaps are lifted to daylight (dark) has its trees lifted too when they are darker than TREE_DAY: Pacific
+    Shipyards' (median 2) and New York's drew black"""
+    trees = [m for m in meshes if m.get("tree_grey") is not None]
+    lift = None
+    if dark and len(trees) >= 20:
+        q = statistics.quantiles([m["tree_grey"] for m in trees], n=10)[:5]
+        if q[-1] < TREE_DAY[0]:
+            lift = tex.grey_curve(q, TREE_DAY)
+            log(f"trees: light deciles up to the median {[round(x) for x in q]} laid onto {list(TREE_DAY)}")
     for m in trees:
-        xs, ys, zs = ([p[i] for p in m["pos"]] for i in range(3))
-        h = ground((min(xs) + max(xs)) / 2, (min(zs) + max(zs)) / 2, max(ys))
-        if h is not None and min(ys) - h > TREE_FLOAT:
-            dy = min(ys) - h - TREE_CANOPY
-            for p in m["pos"]:
-                p[1] -= dy
-            stats["instanced tree lowered to its ground"] += 1
+        g = lift(m["tree_grey"]) if lift else m["tree_grey"]
+        level = min(TREE_LEVELS - 1, int(min(255.0, g * UNLIT_LEVEL / 129) * TREE_LEVELS / 256))
+        m["uvl"] = [[(level + 0.5) / TREE_LEVELS, 0.5] for _ in m["pos"]]
 
 
 def load_need(meshes):
@@ -1538,7 +1515,6 @@ def _stage(xb2, fm4m, fm4src, circuit, ribbons, first, p0, split, tdir, media, v
     log("reading the meshes")
     meshes = list(src.meshes(skipped))
     retile(meshes, stats)
-    settle_trees(meshes, stats)
     bounds = None if clip <= 0 else collision_bounds_of(own_col) if own_col else collision_bounds(ribbons[first][0])
     if bounds:
         bx0, bx1, bz0, bz1 = bounds[0] - clip, bounds[1] + clip, bounds[2] - clip, bounds[3] + clip
@@ -1551,6 +1527,7 @@ def _stage(xb2, fm4m, fm4src, circuit, ribbons, first, p0, split, tdir, media, v
                 keep.append(m)
         meshes = keep
     lm_curve = lightmap_curve(src, meshes, fm4z, p0, log)
+    light_trees(meshes, lm_curve is not None, log)
     atlases, placed = tex.Atlases(), {}
 
     def atlas_place(e):

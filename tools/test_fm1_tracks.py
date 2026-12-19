@@ -174,19 +174,36 @@ class Meshes(unittest.TestCase):
         self.assertTrue(all(p[0] <= 5 for p in a[0]))
         self.assertTrue(all(p[0] >= 5 for p in b[0]))
 
-    def test_floating_trees_settle_on_their_ground(self):
-        ground = {"pos": [[-50.0, 0.0, -50.0], [50.0, 0.0, -50.0], [0.0, 0.0, 50.0]], "tris": [0, 1, 2],
-                  "light": {"name": "lm"}, "kind": "diff"}
+    def test_instanced_tree_takes_its_own_scale(self):
+        # one card 10 up its model, corners (+-2, +-1), listed in eight orders; the tree stands at (100, 0, 0)
+        card = [0, 1, 2, 0, 2, 3]
+        buf = b"".join(struct.pack("<3fIhh3f3f", 4.0, 10.0, 8.0, 0xFFFFFFFF, 0, 0, 0, 0, 0, 1.0, ox, oy)
+                       for ox, oy in ((-2, -1), (-2, 1), (2, 1), (2, -1))) + struct.pack("<48H", *card * 8)
+        scale = 1023 << 20 | 512 << 10 | 256                          # x, y, z from the top
+        rec = struct.pack("<IHHII", 1, 0, 0, 48, 4 * 44) + struct.pack(
+            "<14H", 9, 5, 0, 0, 0, 0, 0, 65535, 0, 0, scale & 0xFFFF, scale >> 16, 10, 11)
+        track = ft.Fm1Track.__new__(ft.Fm1Track)
+        track.inst = {"scale": (0.1, 0.2, 0.4), "range": (100.0, 0.0, 0.0), "offset": (0.0, 0.0, 0.0)}
+        pos, _, tris = track.tree(rec, buf, 48, 4 * 44)
+        sx, sy, sz = 0.1, 0.2 * 512 / 1023, 0.4 * 256 / 1023
+        for got, want in zip(pos[0], (100 + 4 * sx - 2 * sx * 20, 10 * sy - sy * 20, 8 * sz)):
+            self.assertAlmostEqual(got, want, places=5)
+        self.assertAlmostEqual(pos[4][2], 8 * sz - 2 * sz * 20, places=5)      # the crossed copy spans z
+        self.assertEqual(tris, card + [i + 4 for i in card])                   # each card once
 
-        def tree(low):
-            return {"pos": [[0.0, low, 0.0], [2.0, low + 8, 0.0], [0.0, low + 8, 2.0]], "tris": [0, 1, 2],
-                    "palette": True, "kind": "opac", "light": None}
-        high, low = tree(12.0), tree(3.0)
-        stats = Counter()
-        ft.settle_trees([ground, high, low], stats)
-        self.assertEqual(min(p[1] for p in high["pos"]), ft.TREE_CANOPY)   # 12 m up: lowered
-        self.assertEqual(min(p[1] for p in low["pos"]), 3.0)               # 3 m up: as it was
-        self.assertEqual(stats["instanced tree lowered to its ground"], 1)
+    def test_dark_trees_are_lifted_with_the_lightmaps(self):
+        def trees(greys):
+            return [{"tree_grey": g, "pos": [[0, 0, 0]]} for g in greys]
+
+        def column(m):
+            return int(m["uvl"][0][0] * ft.TREE_LEVELS)
+        day, night = trees([100.0] * 30), trees([2.0 + i / 30 for i in range(30)])
+        ft.light_trees(day, True, log=lambda *_: None)
+        ft.light_trees(night, True, log=lambda *_: None)
+        self.assertEqual(column(day[0]), int(100 * ft.UNLIT_LEVEL / 129 * ft.TREE_LEVELS / 256))
+        self.assertGreaterEqual(column(night[15]), 12)
+        ft.light_trees(night, False, log=lambda *_: None)
+        self.assertEqual(column(night[15]), 0)
 
     def test_unlit_meshes_join_per_tile(self):
         def mesh(x, base="tex_a"):
@@ -376,7 +393,7 @@ class Archive(unittest.TestCase):
         struct.pack_into("<3f", old, first - 0x600, 900.0, 100.0, 1100.0)
         scale, trees = ft.Archive(bytes(old)).header_values()
         self.assertEqual(scale, (128.0, 116.0))
-        self.assertEqual(trees, {"scale": 0.5, "range": (1000.0, 100.0, 1200.0), "offset": (900.0, 100.0, 1100.0)})
+        self.assertEqual(trees, {"scale": (0.5, 0.5, 0.5), "range": (1000.0, 100.0, 1200.0), "offset": (900.0, 100.0, 1100.0)})
 
     def test_record_texture_ids(self):
         self.assertEqual(ft.Fm1Track.texture_ids([20, 6, 777, 30, 31, 0]), [30, 31, 0])
