@@ -204,6 +204,23 @@ void Input(bool connected, uint8_t left, uint8_t right, uint16_t buttons, int16_
   s.input_time = connected ? Now() : 0;
   s.left = left; s.right = right; s.buttons = buttons; s.steer = steer;
 }
+int Cars(uint8_t* base, CarSpot* out, int max) {
+  uint32_t root, holder, list, first, end;
+  if (!Word(base, FORZA_ADDR(0x832DF024), root) || !Word(base, root + 4, holder) ||
+      !Word(base, holder + 4, list) || !Word(base, list + 0x80, first) ||
+      !Word(base, list + 0x84, end) || first > end || end - first > 256 || (end-first)%4) return 0;
+  int n = 0;
+  for (uint32_t slot = first; slot < end && n < max; slot += 4) {
+    uint32_t vehicle, kind, car;
+    std::array<float, 3> position{};
+    if (!Word(base, slot, vehicle) || vehicle > 0xEFFF0000 ||
+        !Word(base, vehicle + 0x2DD0, kind) || !Word(base, vehicle + 0x2D90, car) ||
+        car < 0x100A50 || !Vector(base, car - 0xA20, position)) continue;
+    out[n] = {car, kind, {position[0], position[1], position[2]}};
+    ++n;
+  }
+  return n;
+}
 bool LocalCarPosition(uint8_t* base, float& x, float& z) {
   uint32_t car;
   std::array<float, 3> position{}, forward{};

@@ -1630,7 +1630,13 @@ extern "C" REX_FUNC(sub_82E0B2A8) {
   const char* dev = std::getenv("FORZA_FM4_COL");
   const bool whole = dev ? *dev && *dev != '0' : forza::circuits::Current() != nullptr;
   if (std::getenv("FORZA_FIZ_TRACE") || whole) {
-    REXLOG_INFO("FM4TRACK: collision index: r5 {} r6 {}{}", ctx.r5.u32, ctx.r6.u32,
+    std::string name;  // r4: the file name (CPhysicsWorld::LoadWorldColl)
+    for (uint32_t a = ctx.r4.u32; GuestReadable(a) && name.size() < 200; ++a) {
+      const char ch = char(*forza::GuestPtr(base, a));
+      if (!ch) break;
+      name += ch;
+    }
+    REXLOG_INFO("FM4TRACK: collision index {}: r5 {} r6 {}{}", name, ctx.r5.u32, ctx.r6.u32,
                 whole ? ", cells read whole (circuit)" : "");
   }
   if (whole) ctx.r5.u64 = 0;

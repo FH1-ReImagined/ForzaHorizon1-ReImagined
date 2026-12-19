@@ -537,6 +537,76 @@ class TrackMod(Base):
         files = fm4_routes.build("Ring", self.geo, self.colorado, [os.path.join(self.ai, "Ring_01.geo")])
         self.assertEqual(len(roads_of(fm4_routes.read_nav(files["tracks/ring/ring.nav"]))), 4)
 
+    def east_layout(self):
+        """Ring_01: a shorter lap that leaves Ring's at its 10th road node and comes back at its
+        30th (as Suzuka's East course)."""
+        lap = [p[0] for p in fm4_routes.resample(fm4_routes.ai_line(self.geo), fm4_routes.NAV_SPACING)]
+        a, b = lap[10], lap[30]
+        chord = [tuple(p + (q - p) * t / 60 for p, q in zip(a, b)) for t in range(61)]
+        geo = os.path.join(self.ai, "Ring_01.geo")
+        write_geo(geo, [(x, z, y) for x, y, z in lap[:11] + chord[1:-1] + lap[30:]])
+        return geo
+
+    def test_all_layouts_race_on_their_own_ribbons(self):
+        # "all layouts" (#1127 phase 4c): the other layout's route goes in its own ribbon's
+        # folders, as route 101, and its road joins the network
+        os.makedirs(os.path.join(self.out, "media", "tracks", "ring", "Ribbon_00"))
+        os.makedirs(os.path.join(self.out, "media", "tracks", "ring", "Ribbon_01"))
+        geo = self.east_layout()
+        written = {}
+        lap = fm4_track_mod.add_routes(self.out, "Ring", 0, self.ai, self.fh1, {1: geo}, written)
+        self.assertAlmostEqual(lap, 1000.0, delta=0.1)
+        self.assertEqual(list(written), [1])
+        self.assertAlmostEqual(written[1], fm4_routes.length(fm4_routes.ai_line(geo)), delta=0.1)
+        self.assertLess(written[1], 1000.0)
+        media = os.path.join(self.out, "media")
+        for rel in ("tracks/ring/Ribbon_00/trackroute101.xml", "aiopenworld/ring/ribbon_00/route_101.owt",
+                    "tracks/ring/Ribbon_01/trackroute101.xml", "aiopenworld/ring/ribbon_01/route_101.owt"):
+            self.assertTrue(os.path.isfile(os.path.join(media, *rel.split("/"))), rel)
+        self.assertEqual(sorted(n for n in os.listdir(os.path.join(media, "tracks", "ring")) if n.lower().startswith("ribbon")),
+                         ["Ribbon_00", "Ribbon_01"])          # FM4's spelling, no second folder
+        with open(os.path.join(media, "tracks", "ring", "ring.nav"), "rb") as f:
+            self.assertEqual(len(roads_of(fm4_routes.read_nav(f.read()))), 4)   # the chord joined
+        with open(os.path.join(media, "aiopenworld", "ring", "ribbon_01", "route_101.owt"), "rb") as f:
+            pts, looped = fm4_routes.read_owt(f.read())
+        self.assertTrue(looped)
+        self.assertAlmostEqual(fm4_routes.length(pts), written[1], delta=5.0)
+        self.assertIn("layout 1: race route 101 in ribbon 1", self.said.getvalue())
+
+    def test_a_layout_that_is_no_lap_gets_no_route(self):
+        os.makedirs(os.path.join(self.out, "media", "tracks", "ring", "Ribbon_00"))
+        strip = os.path.join(self.ai, "Ring_04.geo")
+        write_geo(strip, [(float(x), 0.0, 50.0) for x in range(0, 400, 2)])   # a drag strip
+        written = {}
+        self.assertIsNotNone(fm4_track_mod.add_routes(self.out, "Ring", 0, self.ai, self.fh1, {4: strip}, written))
+        self.assertEqual(written, {})
+        self.assertFalse(os.path.exists(os.path.join(self.out, "media", "aiopenworld", "ring", "ribbon_04")))
+        self.assertIn("layout 4: Ring_04.geo is not a lap", self.said.getvalue())
+        # main-only: no layouts, the same files as before
+        self.assertIsNotNone(fm4_track_mod.add_routes(self.out, "Ring", 0, self.ai, self.fh1))
+
+    def test_the_layouts_of_fm4s_database_and_their_lines(self):
+        import sqlite3
+        db_path = os.path.join(self.tmp.name, "fm4.slt")
+        db = sqlite3.connect(db_path)
+        db.execute("CREATE TABLE Tracks (id INTEGER, MediaName TEXT, RibbonIndex INTEGER, IsReverse INTEGER, "
+                   "RibbonConfiguration INTEGER)")
+        db.executemany("INSERT INTO Tracks VALUES (?,?,?,?,?)", [
+            (1, "TopGear", 0, 0, 0), (2, "TopGear", 1, 0, 0), (3, "TopGear", 4, 0, 3), (4, "TopGear", 8, 1, 0),
+            (5, "TopGear", 10, 1, 0), (6, "Indi", 1, 0, 1), (7, "Indi", 0, 0, 0)])
+        db.commit()
+        db.close()
+        self.assertEqual(fm4_track_mod.fm4_layouts(db_path, "topgear"), [(0, 0), (1, 0), (8, 1), (10, 1)])
+        self.assertEqual(fm4_track_mod.fm4_layouts(db_path, "Indi"), [(0, 0)])     # its oval is a rolling start
+        self.assertEqual(fm4_track_mod.fm4_layouts(None, "Indi"), [])
+        self.assertEqual(fm4_track_mod.fm4_layouts(os.path.join(self.tmp.name, "none", "x.slt"), "Indi"), [])
+        for name in ("TopGear_01.geo", "Topgear_08_R.geo"):
+            write_geo(os.path.join(self.ai, name), oval(600.0))
+        self.assertEqual(os.path.basename(fm4_track_mod.layout_geo(self.ai, "TopGear", 1)), "TopGear_01.geo")
+        self.assertEqual(os.path.basename(fm4_track_mod.layout_geo(self.ai, "TopGear", 8)), "Topgear_08_R.geo")
+        self.assertIsNone(fm4_track_mod.layout_geo(self.ai, "TopGear", 9))
+        self.assertIsNone(fm4_track_mod.layout_geo(os.path.join(self.tmp.name, "nowhere"), "TopGear", 1))
+
     def test_whatever_goes_wrong_the_import_goes_on(self):
         # the step is optional: no error of its own reaches the import, and nothing is left behind
         os.makedirs(os.path.join(self.out, "media", "tracks", "ring", "Ribbon_00"))
