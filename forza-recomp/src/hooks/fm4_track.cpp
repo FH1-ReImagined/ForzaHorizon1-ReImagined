@@ -1639,6 +1639,26 @@ extern "C" REX_FUNC(sub_82E0B2A8) {
 #endif
 
 #if FORZA_TU4
+// The table of a track's streamed files (sub_82E22E40, CExtraFileStreamingManager::Initialise:
+// r4 the most changes in one update, r5 the files, from the PVS file's header), one pointer per
+// file number. The game does not check a number against it (sub_82E2D3B8). Circuits imported
+// before the converter counted the zone files of all their layouts have numbers past its end
+// (Top Gear 4531 of 4156, Autopark 13881 of 9832): the memory after it was read as pointers and
+// written, harmless while it was zero, a crash once another circuit had used it. The table gets
+// at least 20000 entries, the game's own default (80 KB; Colorado asks for 50120).
+extern "C" REX_FUNC(__imp__sub_82E22E40);
+extern "C" REX_FUNC(sub_82E22E40) {
+  constexpr uint32_t kLeastFiles = 20000, kMostChanges = 0x1E00;  // the game's cap on r4
+  if (ctx.r5.u32 < kLeastFiles) {
+    REXLOG_INFO("FM4TRACK: streamed file table {} -> {} entries", ctx.r5.u32, kLeastFiles);
+    ctx.r4.u64 = kMostChanges;
+    ctx.r5.u64 = kLeastFiles;
+  }
+  __imp__sub_82E22E40(ctx, base);
+}
+#endif
+
+#if FORZA_TU4
 // The pool of live instance objects (sub_82E11B60: r6 the count, 224 bytes each), made by the
 // track presentation (sub_82E296C0) with 3 x (the largest zone's instance count + 128) + the
 // dynamic instances. The game makes up to 14 zones live around the car (sub_82E27480);
