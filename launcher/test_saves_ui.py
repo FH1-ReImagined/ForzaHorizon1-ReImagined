@@ -148,6 +148,113 @@ class SaveUITests(unittest.TestCase):
         self.assertEqual(launched, [True]*3)
         logged.assert_called_once()
 
+    def test_start_asks_before_moving_fm4_car_ids_and_remembers_not_now(self):
+        from forza_launcher import fm4_ids
+        found = fm4_ids.Result(moved=((1, 'VIP_91_Viper_13', 1606, 56606),))
+        launched, asked = [], []
+        def answer(text):
+            def run(box):
+                asked.append(box.text())
+                next(b for b in box.buttons() if b.text() == text).click()
+            return run
+        plan = SimpleNamespace(save_profile=self.profile)
+        with patch.object(fm4_ids, 'pending', return_value=found), \
+                patch.object(fm4_ids, 'move', return_value=fm4_ids.Result(moved=found.moved)) as move, \
+                patch.object(fm4_ids, 'decline') as decline:
+            with patch.object(QMessageBox, 'exec', answer('Not now')):
+                self.page.before_launch(plan, lambda: launched.append('not now'))
+                self.wait_done()
+            decline.assert_called_once_with(self.page.cfg, self.profile)
+            move.assert_not_called()
+            with patch.object(QMessageBox, 'exec', answer('Move')):
+                self.page.before_launch(plan, lambda: launched.append('moved'))
+                self.wait_done()
+            self.assertEqual(move.call_args.args[:2], (self.page.cfg, self.profile))
+        self.assertEqual(launched, ['not now', 'moved'])
+        self.assertIn('VIP_91_Viper_13 (garage car 1): id 1606', asked[0])
+        self.assertIn('Moved 1 FM4 car(s)', self.win.play.msg.text())
+        # nothing to move: no question
+        with patch.object(fm4_ids, 'pending', return_value=None), patch.object(QMessageBox, 'exec') as box:
+            self.page.before_launch(plan, lambda: launched.append(True))
+            self.wait_done()
+        box.assert_not_called()
+        self.assertEqual(launched[-1], True)
+
+    def test_fm4_cars_left_aside_are_shown_once_before_the_start(self):
+        # nothing to move but a car left on its old id: shown before Play, then remembered (#925 review)
+        from forza_launcher import fm4_ids
+        left = fm4_ids.Result(skipped=((3, 1606, 'its weight (1330 kg) fits both'),))
+        plan = SimpleNamespace(save_profile=self.profile)
+        launched, shown = [], []
+        def ok(box):
+            shown.append((box.windowTitle(), box.text()))
+            next(b for b in box.buttons() if b.text() == 'OK').click()
+        with patch.object(fm4_ids, 'pending', return_value=left), patch.object(fm4_ids, 'tell') as tell, \
+                patch.object(fm4_ids, 'move') as move, patch.object(QMessageBox, 'exec', ok):
+            self.page.before_launch(plan, lambda: launched.append(True))
+            self.wait_done()
+        self.assertEqual(launched, [True])
+        self.assertEqual(shown[0][0], 'FM4 cars left on their old ids')
+        self.assertIn('Left as they are:\n\u2022 garage car 3: its weight (1330 kg) fits both', shown[0][1])
+        tell.assert_called_once_with(self.page.cfg, self.profile)
+        move.assert_not_called()
+        # it cannot be remembered: still starts
+        with patch.object(fm4_ids, 'pending', return_value=left), \
+                patch.object(fm4_ids, 'tell', side_effect=OSError('read only')), \
+                patch('forza_launcher.paths.log_error') as logged, patch.object(QMessageBox, 'exec', ok):
+            self.page.before_launch(plan, lambda: launched.append('again'))
+            self.wait_done()
+        self.assertEqual(launched, [True, 'again'])
+        logged.assert_called_once()
+        # a Move whose question listed cars left aside remembers them as shown
+        found = fm4_ids.Result(moved=((1, 'VIP_91_Viper_13', 1606, 56606),), skipped=left.skipped)
+        def move_it(box):
+            next(b for b in box.buttons() if b.text() == 'Move').click()
+        with patch.object(fm4_ids, 'pending', return_value=found), \
+                patch.object(fm4_ids, 'move', return_value=found) as move, \
+                patch.object(fm4_ids, 'tell') as tell, patch.object(QMessageBox, 'exec', move_it):
+            self.page.before_launch(plan, lambda: launched.append('moved'))
+            self.wait_done()
+        self.assertEqual(launched[-1], 'moved')
+        move.assert_called_once()
+        tell.assert_called_once_with(self.page.cfg, self.profile)
+
+    def test_a_failing_fm4_car_id_check_still_starts_but_a_failed_move_does_not(self):
+        import zipfile
+        from forza_launcher import fm4_ids
+        plan = SimpleNamespace(save_profile=self.profile)
+        launched = []
+        # the check is best effort: any error is logged and the game starts (#925 review)
+        for error in (saves.SaveError('busy'), zipfile.BadZipFile('bad'), RuntimeError('odd')):
+            with patch.object(fm4_ids, 'pending', side_effect=error), \
+                    patch('forza_launcher.paths.log_error') as logged, patch.object(QMessageBox, 'exec') as box:
+                self.page.before_launch(plan, lambda: launched.append(True))
+                self.wait_done()
+            logged.assert_called_once()
+            box.assert_not_called()
+        self.assertEqual(launched, [True]*3)
+        # Move chosen but it fails: the save is as it was, the game is not started, the player is told
+        found = fm4_ids.Result(moved=((1, 'VIP_91_Viper_13', 1606, 56606),))
+        def move_it(box):
+            next(b for b in box.buttons() if b.text() == 'Move').click()
+        with patch.object(fm4_ids, 'pending', return_value=found), \
+                patch.object(fm4_ids, 'move', side_effect=saves.SaveError('Unsupported garage schema.')), \
+                patch.object(QMessageBox, 'exec', move_it):
+            self.page.before_launch(plan, lambda: launched.append('moved'))
+            self.wait_done()
+        self.assertEqual(launched, [True]*3)
+        self.assertIn('Unsupported garage schema.', self.win.play.warn.text())
+        self.assertIn('the game was not started', self.win.play.warn.text())
+        # Not now that cannot be saved still starts
+        def not_now(box):
+            next(b for b in box.buttons() if b.text() == 'Not now').click()
+        with patch.object(fm4_ids, 'pending', return_value=found), \
+                patch.object(fm4_ids, 'decline', side_effect=OSError('read only')), \
+                patch('forza_launcher.paths.log_error'), patch.object(QMessageBox, 'exec', not_now):
+            self.page.before_launch(plan, lambda: launched.append('not now'))
+            self.wait_done()
+        self.assertEqual(launched[-1], 'not now')
+
     def test_cancel_and_close_wait_for_worker_and_never_launch(self):
         gate, started = threading.Event(), threading.Event()
         launched = []
@@ -264,6 +371,20 @@ class SaveUITests(unittest.TestCase):
                 self.wait_done()
                 self.assertEqual(repair.call_args.args[1], self.profile)
                 self.assertIn('Repaired factory paint on 1 unicorn', dialog.message.text())
+            # FM4 car ids (#925): shown only with an import made with the id table
+            from forza_launcher import fm4_ids
+            self.assertTrue(dialog.fm4.isHidden())
+            with patch.object(fm4_ids, 'move', return_value=fm4_ids.Result(moved=((1, 'VIP_91_Viper_13', 1606, 56606),))) as move:
+                dialog.fm4_button.click()
+                self.wait_done()
+                self.assertEqual(move.call_args.args[1], self.profile)
+                self.assertIn('Moved 1 FM4 car(s)', dialog.message.text())
+            # an import made with the id table installed: the section is there
+            from forza_launcher.ui.save_editor import ProfileEditor
+            with patch.object(fm4_ids, 'installed', return_value=({'ids': 1}, Path('gamedb.slt'))):
+                shown = ProfileEditor(self.page)
+            self.addCleanup(shown.deleteLater)
+            self.assertFalse(shown.fm4.isHidden())
 
     def test_editor_finishes_an_unfinished_1000_club_tutorial_after_a_backup(self):
         from forza_launcher import save_editor
