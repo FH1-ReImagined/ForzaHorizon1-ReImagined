@@ -304,15 +304,15 @@ class NightTests(unittest.TestCase):
             ("trunk", [("tail_light", lamp(0.1, 1.0, 2.1))]),
             ("bumperFa", [("head_light", lamp(0.4, 0.2, -2.2))]),
         ])
-        lamps = set()
-        out = fm4_carbin.convert(src, "x", head="xenonhead", lamps=lamps)
+        night, lamps = fm4_carbin.night_lamps(src, "xenonhead")
+        out = fm4_carbin.convert(night, "x")
         self.assertTrue(carbin_dump.parse(out)["parsed_to_end"])
         self.assertEqual(self.materials(out), {
             ("headlightL", "xenonhead"), ("headlightRdown", "head_light"), ("taillightR", "taillight2S"),
             ("taillightR", "reverse_light"), ("taillightL", "taillight2S"), ("trunk", "tail_light"),
             ("bumperFa", "head_light")})
         self.assertEqual(lamps, {"xenonhead", "taillight2S"})
-        # nothing else of the model changes, and without head no lamp does
+        # nothing else of the model changes
         plain = fm4_carbin.convert(src, "x")
         self.assertIn(("headlightL", "head_light"), self.materials(plain))
         self.assertEqual(fm4_cars.car_lights(out, 2012), fm4_cars.car_lights(plain, 2012))

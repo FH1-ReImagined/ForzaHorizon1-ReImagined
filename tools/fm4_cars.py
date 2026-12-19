@@ -146,6 +146,19 @@ class Member:
         return i.compress_type, data, i.CRC, i.file_size
 
 
+class MadeMember:
+    """A file made from the car's own, in the place of a Member."""
+
+    def __init__(self, data):
+        self.data = data
+
+    def read(self):
+        return self.data
+
+    def raw(self):
+        return 0, self.data, zlib.crc32(self.data) & 0xFFFFFFFF, len(self.data)
+
+
 class PackWriter:
     """Zips the way FH1's DLC packages hold them (Media/DLCZips/<name>_pri_<n>.zip, mounted at
     game:\\): members stored or copied in their LZX form (method 21) from FM4's archives, each
@@ -1570,7 +1583,7 @@ def car_lights(data, year):
 
 # The headlights' technique by the car's age, as the sprites' (HEAD_LAMP: warm, white, bluish), and
 # the colour each lamp technique glows with, per car in ShaderSettings.xml: without one a lamp
-# lights up flat. The values are those of the owner's FM4 pack builder (#774), in the middle of FH1's.
+# lights up flat. The values are in the middle of what FH1's own cars set (#774).
 HEAD_TECHNIQUE = {3: "oldhead", 1: "hidhead", 2: "xenonhead"}
 LAMP_COLOURS = {
     "oldhead": ("head_light", [("OldHeadlightColor", (1.4, 1.4, 0.9))]),
@@ -1944,38 +1957,27 @@ class Converter:
         main = names.get(name.lower() + ".carbin")
         if not main:
             raise ConvertError("%s: no %s.carbin" % (name, name))
+        names = self.night_files(cid, name, names)
         maxdata = names.get("physics/maxdata.xml")
         if not maxdata:
             raise ConvertError("%s: no physics/maxdata.xml" % name)
         base = "media/cars/%s/" % name
         main_fh1 = None
-        row = self.fm4db.execute("select Year from Data_Car where Id=?", (cid,)).fetchone()
-        year = row[0] if row else 2000
-        lamps = set()
         for low, (rel, m) in sorted(names.items()):
             if low in SKIP_FILES:
                 continue
             if low.endswith(".carbin"):
-                data = fm4_carbin.convert(m.read(), "car/%s/%s" % (name, low),
-                                          head=HEAD_TECHNIQUE[headlight_kind(year)], lamps=lamps)
+                data = fm4_carbin.convert(m.read(), "car/%s/%s" % (name, low))
                 if low == name.lower() + ".carbin":
-                    data = fm4_carbin.set_lights(data, car_lights(data, year))
+                    year = self.fm4db.execute("select Year from Data_Car where Id=?", (cid,)).fetchone()
+                    data = fm4_carbin.set_lights(data, car_lights(data, year[0] if year else 2000))
                     main_fh1 = data
                 self.put(base + "stripped_" + low, fm4_carbin.strip(data))
                 self.put(base + rel, data)
-                if low == name.lower() + "_cockpit.carbin":
-                    self.gauges(base, names, data)
             elif low == "carattribs.xml":
                 self.put(base + rel, carattribs_v21(m.read(), self.donor_attribs))
-            elif low == "shadersettings.xml":
-                continue  # after the models: their lamps' colours go into it
             else:
                 self.put(base + rel, member=m)
-        rel, m = names.get("shadersettings.xml") or ("ShaderSettings.xml", None)
-        if lamps:
-            self.put(base + rel, lamp_settings(m.read() if m else b"", lamps))
-        elif m:
-            self.put(base + rel, member=m)
         maxdata_xml = maxdata[1].read()
         try:
             phys, donor = fm4_physdef.build(maxdata_xml, model_points(main_fh1), self.donors)
@@ -1992,14 +1994,28 @@ class Converter:
             self.put("media/ui/textures/thumbnails/thumbnail_%d.xds" % cid, thumb)
         return donor
 
-    def gauges(self, base, names, cockpit):
-        """interior_emissive_LOD0.xds, the glow of the dials at night, which FM4 lacks (#774)."""
-        interior = names.get("interior_lod0.xds")
-        if not interior or "interior_emissive_lod0.xds" in names:
-            return
-        data = fm4_gauges.emissive(interior[1].read(), cockpit)
-        if data:
-            self.put(base + "interior_emissive_LOD0.xds", data)
+    def night_files(self, cid, name, names):
+        """The car's files {lower-case name: (name, member)} with what FH1's night needs and FM4
+        has not (#774): lamps that follow the headlight switch, their colours, and
+        interior_emissive_LOD0.xds, the glow of the dials."""
+        names, lamps = dict(names), set()
+        year = self.fm4db.execute("select Year from Data_Car where Id=?", (cid,)).fetchone()
+        head = HEAD_TECHNIQUE[headlight_kind(year[0] if year else 2000)]
+        for low in (name.lower() + ".carbin", name.lower() + "_lod0.carbin"):
+            if low in names:
+                rel, m = names[low]
+                data, given = fm4_carbin.night_lamps(m.read(), head)
+                lamps |= given
+                names[low] = (rel, MadeMember(data))
+        if lamps:
+            rel, m = names.get("shadersettings.xml") or ("ShaderSettings.xml", None)
+            names["shadersettings.xml"] = (rel, MadeMember(lamp_settings(m.read() if m else b"", lamps)))
+        interior, cockpit = names.get("interior_lod0.xds"), names.get(name.lower() + "_cockpit.carbin")
+        if interior and cockpit and "interior_emissive_lod0.xds" not in names:
+            data = fm4_gauges.emissive(interior[1].read(), fm4_carbin.convert(cockpit[1].read(), "x"))
+            if data:
+                names["interior_emissive_lod0.xds"] = ("interior_emissive_LOD0.xds", MadeMember(data))
+        return names
 
     def strings(self, rows, report, fh1_refs=(), own_refs=()):
         """<table>.str for each of FH1's languages: FH1's strings (with the DLC's) plus the new

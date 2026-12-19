@@ -83,15 +83,14 @@ class _R:
 class _Converter:
     """Walks an FM4 (or FH1) file and writes the FH1 version of it."""
 
-    def __init__(self, data, key_seed, strip=False, lights=b"\0\0\0\0", head=None):
+    def __init__(self, data, key_seed, strip=False, lights=b"\0\0\0\0"):
         self.r = _R(data)
         self.out = bytearray()
         self.seed = key_seed
         self.strip = strip
         self.lights = lights
-        self.head = head  # the headlights' FH1 technique; None: no lamp is renamed
         self.part = ""
-        self.lamps = set()  # the techniques lamps were given
+        self.materials = []  # (section, technique, offset of its name in the file read)
         self.nkey = 0
         self.vertex_buffers = 0
 
@@ -128,7 +127,7 @@ class _Converter:
         out_stride = stride
         if vertex and stride == 32:
             out_stride = 28
-            if has_data:
+            if has_data and not self.strip:
                 data = repack_vertices(data, count)
         elif vertex and stride not in (0, 28):
             raise CarbinError("vertex stride %d at 0x%x" % (stride, self.r.o))
@@ -169,16 +168,11 @@ class _Converter:
         if v > 2:
             self.copy(64)
         mv = self.u32()  # CMesh
-        n = self.r.u32()
+        n = self.u32()
         if n > 4096:
             raise CarbinError("bad material name length at 0x%x" % (self.r.o - 4))
-        name = self.r.take(n)
-        if self.head:
-            lamp = night_lamp(self.part, name.decode("latin-1"), self.head)
-            if lamp:
-                self.lamps.add(lamp)
-                name = lamp.encode()
-        self.out += struct.pack(">I", len(name)) + name
+        self.materials.append((self.part, self.r.d[self.r.o:self.r.o + n].decode("latin-1"), self.r.o))
+        self.copy(n)
         self.copy(12)  # LOD, primitive, MaterialIndex
         self.u32()  # UnpackingData version
         self.copy(48)
@@ -316,20 +310,28 @@ def fm4_morphs(data, count):
     return struct.pack(">%dI" % count, *[morph_entry(*fm4_morph_offset(v)) for v in vals])
 
 
-def convert(data, key_seed, lights=b"\0\0\0\0", head=None, lamps=None):
+def convert(data, key_seed, lights=b"\0\0\0\0"):
     """An FM4 .carbin as FH1 reads it. key_seed (bytes) makes the buffer keys of this file
     unique: use the car's and the file's names. lights: FH1's light list (u32 count +
-    32-byte records); FM4 has none, an empty list is valid (FH1's cockpit models have none).
-    head: FH1's technique for the headlights ("oldhead", "hidhead", "xenonhead"), which makes the
-    head and tail lamps follow the headlight switch (night_lamp); the techniques given are added
-    to the set lamps."""
+    32-byte records); FM4 has none, an empty list is valid (FH1's cockpit models have none)."""
     if isinstance(key_seed, str):
         key_seed = key_seed.encode()
-    c = _Converter(data, key_seed, lights=lights, head=head)
-    out = c.run()
-    if lamps is not None:
-        lamps |= c.lamps
-    return out
+    return _Converter(data, key_seed, lights=lights).run()
+
+
+def night_lamps(data, head):
+    """(an FM4 model with its head and tail lamps given FH1's techniques (night_lamp), the set of
+    techniques given). head: the headlights' one, "oldhead", "hidhead" or "xenonhead"."""
+    c = _Converter(data, b"", strip=True)
+    c.run()
+    out, done, lamps = [], 0, set()
+    for part, material, at in c.materials:
+        lamp = night_lamp(part, material, head)
+        if lamp:
+            lamps.add(lamp)
+            out += [data[done:at - 4], struct.pack(">I", len(lamp)), lamp.encode()]
+            done = at + len(material)
+    return b"".join(out + [data[done:]]), lamps
 
 
 def set_lights(data, lights):

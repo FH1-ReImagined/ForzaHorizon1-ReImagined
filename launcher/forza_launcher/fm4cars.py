@@ -1351,10 +1351,10 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
     info = {"format": 1, "banks": True, "engine_tuning": 2, "hull": 2, "cars": [c[1] for c in report["cars"]],
             "skipped": [s[1] for s in report["skipped"]],
             "dlc": _dlc(cfg), "launcher": version}
-    info["night"] = 1  # the lamps follow the headlight switch, the dials glow (#774)
     if dlc_packs or dlc:
         info["fm4_dlc"] = {"packs": [name for _, name in dlc_packs],
                            "cars": [c[1] for c in report.get("dlc_cars", [])], "notes": notes}
+    info["night"] = 1  # the lamps follow the headlight switch, the dials glow (#774)
     (staged / MARKER).write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
     if cancelled():
         raise Cancelled()
