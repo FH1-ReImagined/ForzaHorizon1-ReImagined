@@ -113,10 +113,9 @@ wrong picture:
   writes them once, 0.8 GB.
 - **Streaming pool.** FH1 streams a zone's model files into a pool of 22,440 1 KB blocks. FH2's
   world ran it dry at its first place (a null block, sub_82E3A2E8). The game links in as many as
-  a track's `fm4_stream_blocks.txt` asks for (`hooks/fm4_track.cpp`, up to 65,536): the tool
+  a track's `fm4_stream_blocks.txt` asks for (`hooks/fm4_track.cpp`, up to 98,304): the tool
   writes the largest union of a hex cell's zone's model files and its six neighbours', in KB,
-  1.25 times over (FH2 50,234 and 62,793 asked for; F&F 52,089, capped at 65,536 less the
-  rounding, 65,111; F&F drove on the game's own pool before, so the measure is generous).
+  1.25 times over (FH2 50,234 and 62,793 asked for; F&F 52,089 and 65,111; F&F drove on the game's own pool before, so the measure is generous).
 - **Online free roam.** Single player's free roam is FH1's Tracks row 317, pointed at the world.
   Online free roam is other rows: the lobby's start locations, FH1's nine of
   RibbonConfiguration 5 (1101 to 1111: the festival and eight more), each with a Colorado route

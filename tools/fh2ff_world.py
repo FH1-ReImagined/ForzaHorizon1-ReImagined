@@ -770,7 +770,6 @@ def is_marker(placement, instance):
     return bool(extra and extra[0] == NO_PHYSICS and extra[2].strip(b"\0") and not instance["flags"] & CASTS_SHADOW)
 
 
-STREAM_CAP = 65536   # the game's cap on streaming blocks (hooks/fm4_track.cpp kMaxBlocks)
 LANE = 2.0   # metres right of a road's centre line: the middle of its right-hand lane
 
 
@@ -1129,9 +1128,10 @@ def _build_into(ff_disc, fh1_disc, update_zip, out, fh2_disc):
                 shutil.copyfile(os.path.join(d, f), dst)
         # FH1's streaming pool (22,440 blocks) ran dry in FH2's world at its first place: the game
         # links in as many as a track's fm4_stream_blocks.txt asks for (hooks/fm4_track.cpp),
-        # up to 65,536. F&F's world measures 52,089 and drove on the game's pool; FH2's 50,234.
+        # up to fm4_pvs.MAX_STREAM_BLOCKS. F&F's world measures 52,089 and drove on the game's
+        # pool; FH2's 50,234.
         need = w.stream_blocks(hexd)
-        blocks = min(STREAM_CAP, int(need * fm4_pvs.STREAM_MARGIN + 0.5))
+        blocks = min(fm4_pvs.MAX_STREAM_BLOCKS, int(need * fm4_pvs.STREAM_MARGIN + 0.5))
         with open(os.path.join(out_track, "fm4_stream_blocks.txt"), "w") as f:
             f.write(f"{blocks}\n")
         print(f"streaming blocks: {need} at most, {blocks} asked for")
