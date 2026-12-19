@@ -27,21 +27,43 @@ def _walk_module_level(stmt):
                 stack.append(child)
 
 
-def _mentions_sys_path(stmt):
-    return any(isinstance(n, ast.Attribute) and n.attr == "path" and isinstance(n.value, ast.Name)
-               and n.value.id == "sys" for n in _walk_module_level(stmt))
+def _is_sys_path(node):
+    return (isinstance(node, ast.Attribute) and node.attr == "path" and isinstance(node.value, ast.Name)
+            and node.value.id == "sys")
+
+
+def _is_sys_path_target(node):
+    """sys.path itself, or a slice / item of it (sys.path[:0], sys.path[0])."""
+    return _is_sys_path(node) or (isinstance(node, ast.Subscript) and _is_sys_path(node.value))
+
+
+def _changes_sys_path(stmt):
+    """True when the statement changes sys.path: a call of insert / append / extend on it, or an assignment
+    to it (also augmented, annotated or by slice). Reading it (print, `in`, passing it on) does not count."""
+    for n in _walk_module_level(stmt):
+        if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                and n.func.attr in ("insert", "append", "extend") and _is_sys_path(n.func.value)):
+            return True
+        targets = []
+        if isinstance(n, ast.Assign):
+            targets = n.targets
+        elif isinstance(n, (ast.AugAssign, ast.AnnAssign)):
+            targets = [n.target]
+        if any(_is_sys_path_target(t) for t in targets):
+            return True
+    return False
 
 
 def _imports_launcher_without_path_setup(tree):
     """True when the first module-level forza_launcher import (also inside try/if) has no earlier
-    module-level statement that touches sys.path."""
+    module-level statement that changes sys.path."""
     path_set = False
     for stmt in tree.body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
         if any(_is_launcher_import(n) for n in _walk_module_level(stmt)):
             return not path_set
-        if _mentions_sys_path(stmt):
+        if _changes_sys_path(stmt):
             path_set = True
     return False
 
@@ -66,6 +88,10 @@ class SingleFileRuns(unittest.TestCase):
             "after the import": imp + "import sys\nsys.path.insert(0, 'x')\n",
             "in try": "try:\n    " + imp + "except ImportError:\n    pass\n",
             "in if": "import sys\nif True:\n    " + imp,
+            "only printed": "import sys\nprint(sys.path)\n" + imp,
+            "only a membership test": "import sys\nif 'x' in sys.path:\n    pass\n" + imp,
+            "only passed on": "import sys\nx = list(sys.path)\n" + imp,
+            "remove is not a set-up": "import sys\nsys.path.remove('x')\n" + imp,
         }
         for name, text in bad.items():
             with self.subTest(name):
@@ -74,6 +100,12 @@ class SingleFileRuns(unittest.TestCase):
             "insert": "import sys\nsys.path.insert(0, 'x')\n" + imp,
             "append": "import sys\nsys.path.append('x')\n" + imp,
             "in try": "import sys\nsys.path.insert(0, 'x')\ntry:\n    " + imp + "except ImportError:\n    pass\n",
+            "slice assignment": "import sys\nsys.path[:0] = ['x']\n" + imp,
+            "reassign": "import sys\nsys.path = ['x'] + sys.path\n" + imp,
+            "augmented": "import sys\nsys.path += ['x']\n" + imp,
+            "extend": "import sys\nsys.path.extend(['x'])\n" + imp,
+            "insert in a guarded if": "import sys\nif 'x' not in sys.path:\n    sys.path.insert(0, 'x')\n" + imp,
+            "insert in try": "import sys\ntry:\n    sys.path.insert(0, 'x')\nexcept Exception:\n    pass\n" + imp,
             "no launcher import": "import unittest\n",
         }
         for name, text in good.items():

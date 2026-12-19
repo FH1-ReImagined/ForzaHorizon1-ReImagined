@@ -440,6 +440,9 @@ class Fm4IdsTests(unittest.TestCase):
     def test_a_restored_backup_is_checked_again(self):
         # move, the next Play stores done; restoring the "before moving" backup (or the automatic
         # one) brings the old ids back, and Play asks again (#925 review)
+        # the garage keeps its size: the original gets its own mtime, the two writes may share a tick
+        stat = self.path.stat()
+        os.utime(self.path, ns=(stat.st_atime_ns, stat.st_mtime_ns - 10**9))
         result = fm4_ids.move(self.cfg, self.profile)
         self.assertTrue(result.changed())
         self.assertIsNone(fm4_ids.pending(self.cfg, self.profile))

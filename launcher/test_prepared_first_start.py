@@ -342,6 +342,76 @@ class PreparedFirstStartSteps(PreparedWindow):
         self.assertEqual(len(self.window("classic")), 1)
         return self.saved()
 
+    def test_interrupted_first_window_retries_import_and_welcome(self):
+        from forza_launcher.ui.window import MainWindow
+        self.on_pc("nvidia, Windows")
+        touch(self.p / "runtime" / ("forza" + builder.EXE), b"game")
+        touch(self.p / "runtime" / "forza.toml", b"my_extra_key = 7\n")
+        cfg = Config()
+        self.assertFalse(cfg.path.exists())
+        with mock.patch.object(cfg, "detect_specs", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            MainWindow(cfg)
+
+        pending = Config()
+        self.assertTrue(pending.gpu["checked"])  # the first save reached disk
+        self.assertFalse(pending.loaded)
+        self.assertTrue(online_features.welcome_pending(pending))
+        self.assert_nothing_online_before_the_answer(self.window("classic"))
+        self.assertIn("my_extra_key = 7", self.settings()["advanced"]["extras_toml"])
+        self.assertEqual(features(Config()), ALL_OFF)
+        self.assertEqual(self.window(), [], "asked once")
+
+    def test_unreadable_game_settings_survive_until_a_successful_retry(self):
+        from forza_launcher.ui.window import FirstRunImportError, MainWindow
+        self.on_pc("nvidia, Windows")
+        touch(self.p / "runtime" / ("forza" + builder.EXE), b"game")
+        toml = self.p / "runtime" / "forza.toml"
+        original = b"\xef\xbb\xbfmy_extra_key = 7\nradio_keep_in_events = true\n"
+        touch(toml, original)
+        self.seed_file.write_text('{"online_features":false,"stamp":"first"}', encoding="utf-8")
+        read_text = Path.read_text
+
+        def locked(path, *args, **kwargs):
+            if path == toml:
+                raise PermissionError("file in use")
+            return read_text(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", locked), self.assertRaisesRegex(FirstRunImportError, "file in use"):
+            MainWindow(Config())
+        self.app.processEvents()
+        self.assertEqual(toml.read_bytes(), original)
+        self.assertFalse(Config().loaded)
+        self.assertTrue(online_features.welcome_pending(Config()))
+        self.assertEqual(self.stored()["installer"], "")
+        self.assertEqual(self.online, [])
+
+        seen = self.window()
+        self.assertEqual(len(seen), 1)
+        self.assertFalse(seen[0]["welcome"], "installer choice opens the editor")
+        self.assertEqual(seen[0]["online"], [])
+        self.assertEqual(features(Config()), ALL_OFF)
+        self.assertEqual(self.stored()["installer"], "first")
+        self.assertTrue(Config().settings["radio_keep_in_events"])
+        self.assertIn("my_extra_key = 7", toml.read_text(encoding="utf-8"))
+        self.assertEqual(self.window(), [], "asked once")
+
+    def test_invalid_toml_is_left_in_place_but_no_toml_allows_setup(self):
+        from forza_launcher.ui.window import FirstRunImportError, MainWindow
+        self.on_pc("nvidia, Windows")
+        touch(self.p / "runtime" / ("forza" + builder.EXE), b"game")
+        toml = self.p / "runtime" / "forza.toml"
+        for content in (b"unfinished = [", b"\xff"):
+            with self.subTest(content=content):
+                touch(toml, content)
+                with self.assertRaisesRegex(FirstRunImportError, "forza.toml"):
+                    MainWindow(Config())
+                self.assertEqual(toml.read_bytes(), content)
+                self.assertFalse(Config().loaded)
+        toml.unlink()
+        self.assert_nothing_online_before_the_answer(self.window("classic"))
+        self.assertTrue(Config().loaded)
+        self.assertFalse(online_features.welcome_pending(Config()))
+
     def test_the_first_window_after_prepare_gets_a_new_profiles_settings(self):
         for name in self.PCS:
             with self.subTest(pc=name):

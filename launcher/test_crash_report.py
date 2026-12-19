@@ -87,6 +87,16 @@ class ReportTests(unittest.TestCase):
         self.plan.argv.append("--forza_car_tuning=false")
         self.assertEqual(crash_report.launch_context(self.cfg, self.plan)["settings"]["forza_car_tuning"], "false")
 
+    def test_native_pause_menu_is_recorded_at_launch(self):
+        # A crash with the opt-in pause menu open (#1098) must show that the menu was on.
+        self.assertIn("forza_native_pause", crash_report.SETTING_KEYS)
+        self.cfg.settings["forza_native_pause"] = True
+        self.plan.toml_text += "forza_native_pause = true\n"
+        context = crash_report.launch_context(self.cfg, self.plan)
+        self.cfg.settings["forza_native_pause"] = False
+        self.assertIs(context["settings"]["forza_native_pause"], True)
+        self.assertIn("forza_native_pause = True", crash_report.collect(self.plan, 134, context).body)
+
     def test_known_internal_heap_stop_is_explained_and_raw_evidence_is_preserved(self):
         from test_game_exit import HEAP_FAILURE
         self.log.write_text("\n".join(HEAP_FAILURE))
