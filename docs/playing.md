@@ -23,6 +23,32 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
   title screen (with Steam Input or Sunshine virtual pads around, your pad is often not
   the first one, and the game used to ask that pad to sign in).
   `FORZA_PAD_PER_USER=1` gives each pad its own player again.
+- **Diagnosing controller vibration (#997)** — Use short runs only. The trace is
+  off by default and logs every player-one body motor request when enabled.
+  On Windows, close the launcher, run `$env:FORZA_RUMBLE_TRACE='1'` in PowerShell
+  and start the launcher from that window. After testing, quit the launcher and
+  run `Remove-Item Env:FORZA_RUMBLE_TRACE` in the same window.
+
+  On Linux, run these commands from the project root. The trace is enabled
+  for this run only.
+
+  ```sh
+  FORZA_RUMBLE_TRACE=1 tools/run_forza.sh 120
+  grep FORZA_RUMBLE "${FORZA_RUN_DIR:-${XDG_RUNTIME_DIR:-/tmp}/forza_run}/forza.log"
+  ```
+
+  With vibration enabled and one pad connected, drive a straight, shift up
+  and then back down. To check surface feedback separately, stay in one gear
+  and drive from pavement onto grass and back. Note when the vibration changes.
+
+  Look for `FORZA_RUMBLE` in `forza.log`. Compare the lines before and after
+  each shift, including the time between calls. Gear 0 is reverse, 9 is neutral,
+  and -1 means car data was unavailable. Left and right are the game's requested
+  motor speeds (0–65535). Two zeros request a stop. A gap means no new request
+  was logged. The four SDK results correspond to slots 0–3. A 0 means the SDK
+  accepted the call, 1167 means disconnected and -1 means the slot was skipped.
+  A virtual device can also return success. Include the relevant lines, car,
+  controller model and USB or wireless connection when reporting the issue.
 - **Achievements:** unlock notifications use the native HUD with the game's trophy icon,
   achievement name and Gamerscore. Multiple unlocks queue in order; ordinary alerts and
   challenge prompts take priority, then the interrupted unlock resumes. The F7 achievement
