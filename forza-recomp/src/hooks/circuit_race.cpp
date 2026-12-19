@@ -406,7 +406,7 @@ std::atomic<bool> race_armed{false};           // the TEMP shadows are in place
 bool race_seen = false;                        // its race world loaded since
 // The game's loading screens up now (ForzaUI::CDynamicTipLoadingScreen, hooks at the end): a
 // race requested under the free drive's loading screen left the game on it for good.
-std::atomic<int> loading_screens{0};
+std::atomic<uint32_t> loading_screen{0};
 Clock::time_point race_requested{};
 
 const char* ClassLabel(uint32_t id) {
@@ -870,7 +870,7 @@ void StartRace(Ui& ui) {
   // (the loading screen never ended). Driving frames counted from this world's load on.
   static uint32_t counted_world = 0;
   static uint64_t frames_at_load = 0;
-  if (counted_world != circuits::WorldLoads() || loading_screens.load() > 0) {
+  if (counted_world != circuits::WorldLoads() || loading_screen.load()) {
     counted_world = circuits::WorldLoads();
     frames_at_load = forza::fm4_lap::DrivingFrames();  // counted again once the loading screen is gone
     return;
@@ -1132,22 +1132,23 @@ void Tick(PPCContext& ctx, uint8_t* base) {
 }  // namespace forza::circuit_race
 
 // ForzaUI::CDynamicTipLoadingScreen::OnInitialize / OnUninitialize (the loading screen with the
-// tips, free roam's and an event's): the race waits until none is up.
+// tips, free roam's and an event's): the race waits until none is up. The last screen that came up
+// is kept, not a count: one whose end never came would have held every later race back.
 extern "C" REX_FUNC(__imp__sub_82769758);
 extern "C" REX_FUNC(__imp__sub_8274A798);
 extern "C" REX_FUNC(sub_82769758) {
   if (forza::circuits::Any()) {
-    const int n = ++forza::circuit_race::loading_screens;
-    if (forza::circuit_race::Trace()) REXLOG_INFO("CIRCUITS: loading screen up ({})", n);
+    const uint32_t before = forza::circuit_race::loading_screen.exchange(ctx.r3.u32);
+    if (forza::circuit_race::Trace())
+      REXLOG_INFO("CIRCUITS: loading screen up{}", before ? " (one before it never ended)" : "");
   }
   __imp__sub_82769758(ctx, base);
 }
 extern "C" REX_FUNC(sub_8274A798) {
   if (forza::circuits::Any()) {
-    int n = forza::circuit_race::loading_screens.load();
-    while (n > 0 && !forza::circuit_race::loading_screens.compare_exchange_weak(n, n - 1)) {
-    }
-    if (forza::circuit_race::Trace()) REXLOG_INFO("CIRCUITS: loading screen gone ({})", n > 0 ? n - 1 : 0);
+    uint32_t mine = ctx.r3.u32;
+    const bool last = forza::circuit_race::loading_screen.compare_exchange_strong(mine, 0);
+    if (forza::circuit_race::Trace()) REXLOG_INFO("CIRCUITS: loading screen gone{}", last ? "" : " (not the last one)");
   }
   __imp__sub_8274A798(ctx, base);
 }

@@ -632,6 +632,9 @@ def main():
                 geo = layout_geo(a.fm4_ai, track, n)
                 if n == main_ribbon:
                     continue
+                if n == 0:  # FH1's ribbon 0 is the main layout's, whatever its FM4 ribbon is
+                    print("layout 0: its world is the main layout's: left out")
+                    continue
                 if f"ribbon_{n:02d}" not in have or geo is None:
                     print(f"layout {n}: no Ribbon_{n:02d} or AI line: left out")
                     continue
