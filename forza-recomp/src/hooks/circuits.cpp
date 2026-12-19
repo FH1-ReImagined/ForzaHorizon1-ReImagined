@@ -45,6 +45,7 @@
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -80,7 +81,10 @@ void Add(Circuit c) {
       return;
     }
   }
-  table.push_back(std::move(c));
+  // by the name the menu shows: FM1's version of a circuit beside FM4's
+  const auto at = std::find_if(table.begin(), table.end(),
+                               [&](const Circuit& t) { return MenuName(c.info) < MenuName(t.info); });
+  table.insert(at, std::move(c));
 }
 const std::vector<Circuit>& All() { return table; }
 const Circuit* Find(const std::string& key) {
