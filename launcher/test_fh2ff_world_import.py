@@ -173,8 +173,10 @@ class World(WorldBase):
                 self.assertTrue(room.startswith(r[:-len(key) - 1]), r)
         self.assertEqual(fh2ffworld.world_room("é" * 40, "fh2"), "é" * 14 + "+fh2")
         self.cfg.settings["live_room"] = ""
-        self.cfg.advanced["extra_env"] = "FORZA_ROOM=mine"                       # a developer's own wins
-        self.assertEqual(self.plan().env["FORZA_ROOM"], "mine")
+        # a developer's own room wins, and keeps the world's ending the server goes by
+        for own, want in (("mine", "mine+anthem"), ("r" * 40, "r" * 25 + "+anthem")):
+            self.cfg.advanced["extra_env"] = "FORZA_ROOM=" + own
+            self.assertEqual(self.plan().env["FORZA_ROOM"], want)
         self.cfg.advanced["extra_env"] = ""
         self.cfg.online["mode"] = "offline"
         # the game reads those "0"s only with the world's block count: an import without it says so

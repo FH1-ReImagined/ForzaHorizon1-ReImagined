@@ -6,8 +6,16 @@
 
 #if FORZA_TU4 && defined(FORZA_NATIVE_PAUSE)
 #include "../platform/guest_memory.h"
-#include "../platform/fh1_menu_components.h"
-#include "../platform/native_pause_edges.h"
+#include "../platform/fh1_map_regions.h"
+#include "../platform/telemetry.h"
+#include "../kernel/live.h"
+#include "fh1_game_database.h"
+#include "fm4_track_mount.h"
+#include <rex/filesystem.h>
+#include <rex/filesystem/entry.h>
+#include <rex/filesystem/file.h>
+#include <rex/filesystem/vfs.h>
+#include <unordered_map>
 #include <rex/logging.h>
 #include <rex/ppc/func.h>
 #include <rex/system/kernel_state.h>
@@ -39,9 +47,6 @@ struct Layout {
 constexpr float kCanvasCenterX = 640.f, kCanvasCenterY = 360.f;
 constexpr float kPaperExtent = 100.f;
 constexpr float kIconPadding = 8.f;  // Design pixels, converted to source pixels.
-float RenderWidth() {
-  return float(layout.bounds.width)+fh1_menu_components::kMenuShear*float(layout.bounds.height);
-}
 float ImageCenterX() {
   return float(layout.bounds.x + layout.bounds.width * .5) - kCanvasCenterX;
 }
@@ -453,7 +458,7 @@ uint32_t PreviewRecord(Native& ui) {
     if (!record || Read(ui.base, record) != kPreviewMapId) continue;
     preview.map_record = record;
     GuestPtr(ui.base,record+0x1C)[0]=1;
-    Write(ui.base,record+12,uint32_t(std::ceil(RenderWidth())));
+    Write(ui.base,record+12,uint32_t(std::ceil(layout.bounds.width)));
     Write(ui.base,record+16,uint32_t(std::ceil(layout.bounds.height)));
     const auto map = Read(ui.base, record + 0x20);
     if (!map || !Read(ui.base, map + 4) || !Read(ui.base, record + 0x24) ||
@@ -537,12 +542,14 @@ bool MirrorMap(Native& ui, uint32_t record) {
   if (!target) return false;
   if (Read(ui.base, image + 0xF4) != target) {
     // Exact original MapCtrl RT getter/ref-copy/material setter sequence.
-    // The existing caption-paper image remains owned by the donor graph.
+    // The existing icon image remains owned by the donor graph.
     ui.Call(0x8260A240, {ui.scratch + 560, graphics});
     ui.Call(0x82E55D58, {ui.scratch + 564, ui.scratch + 560});
     ui.Call(0x82F38478, {binding, ui.scratch + 564});
     ui.Call(0x824CEAB0, {ui.scratch + 560});
-    ui.Color(node, 0xFFFFFF);
+    // This donor adds its ambient and diffuse coefficients. At full white
+    // snow and pale roads clip; use a neutral tint for the map render target.
+    ui.Color(node, 0xBFBFBF);
     // Color uses another scratch binding and leaves this one intact.
   }
   const auto texture = Read(ui.base, image + 0xF4);
@@ -601,11 +608,7 @@ bool MirrorMap(Native& ui, uint32_t record) {
   ui.ctx.f6.f64 = Float(ui.base, image + 0xC4);
   ui.ctx.f7.f64 = Float(ui.base, image + 0xC8);
   ui.Call(0x82F1C600, {ui.scratch + 640, Read(ui.base, image + 0xCC)});
-  std::array<float,16> uv{};
-  for(unsigned i=0;i<uv.size();++i)uv[i]=Float(ui.base,ui.scratch+640+i*4);
-  uv=fh1_menu_components::UprightShearUV(uv,
-      fh1_menu_components::kMenuShear*float(layout.bounds.height/layout.bounds.width));
-  for(unsigned i=0;i<uv.size();++i)Write(ui.base,image+0x70+i*4,std::bit_cast<uint32_t>(uv[i]));
+  std::copy_n(GuestPtr(ui.base,ui.scratch+640),64,GuestPtr(ui.base,image+0x70));
   const std::array<uint32_t, 7> signature{record, x, y, width, height, tw, th};
   if (!preview.mirrored || signature != preview.mirror_signature || preview.frames == 120) {
     REXLOG_INFO("FH1 map preview: fullscreen preview record={:08X} rect={} {} {} {} target={} {} crop={} {} {} {} image={:08X} player={} {} projected={} icon={}",
@@ -662,15 +665,13 @@ bool Attach(Native& ui) {
   preview.presentation = presentation; preview.root = root;
   preview.group = group; preview.rectangle = rectangle;
   preview.caption = ui.Find(access, root, "parent.Layer.Tip.Bar.Text");
-  preview.paper = ui.Find(access, root, "parent.Layer.Tip.Bar.Bar");
   preview.tip = ui.Find(access, root, "parent.Layer.Tip");
   preview.bar = ui.Find(access, root, "parent.Layer.Tip.Bar");
-  // H_MAP's map rectangle is deliberately untextured (custom rendering).
-  // Tip's native paper is already active and drawn with the caption. Reuse
-  // its existing HUDPILL01 image instead of the slide-dependent map cursor.
-  preview.display = preview.paper;
-  preview.display_material = preview.paper
-      ? ui.Find(access, preview.paper, "Material1504") : 0;
+  // The Tip's icon is a single-image quad. The neighboring caption plate has
+  // a second HUDPILL01 opacity mask that would inset the live map a second time.
+  preview.display_material = preview.bar ? ui.Find(access,preview.bar,"Material280") : 0;
+  preview.display = preview.display_material ? Read(ui.base,preview.display_material+12) : 0;
+  preview.paper = preview.display;
   if (!preview.display_material ||
       Read(ui.base, preview.display_material + 12) != preview.display ||
       !preview.caption || !preview.paper || !preview.tip || !preview.bar) return false;
@@ -716,7 +717,9 @@ bool Attach(Native& ui) {
       ? Read(ui.base, preview.screen + 0x30) : preview.screen + 0x30;
   ui.Call(0x82F2F398, {owner, presentation, ui.String("H_MAP"), root_name});
   Write(ui.base, owner + 0x10C, Read(ui.base, preview.screen + 0x10C));
-  Write(ui.base, owner + 0x110, Read(ui.base, preview.screen + 0x110) + 1);
+  // The Home card's backing is at parent + 1. A separate level keeps it
+  // behind the map even when FH1 recreates the pause after a child screen.
+  Write(ui.base, owner + 0x110, Read(ui.base, preview.screen + 0x110) + 2);
   Write(ui.base, owner + 0x11C, Read(ui.base, preview.screen + 0x11C));
   preview.owner = owner; preview.runtime = runtime; preview.render_root = render_root;
   Write(ui.base, metadata, owner);
@@ -788,7 +791,7 @@ bool Place(Native& ui) {
             (original.y + original.height * .5f));
   // H_MAP's original Tip/Bar ancestors are translation-only with unit scale.
   // Normalize those two groups rather than competing with their disabled stacker.
-  // The original Bar mesh has authored [-50,50] bounds in both axes (FBF 0x45B).
+  // The replacement image uses the donor’s 100-by-100 UI quad.
   for (auto node : {preview.tip, preview.bar}) {
     ui.Scalar(node, "position.x", 0xC, 0.f);
     ui.Scalar(node, "position.y", 0x10, 0.f);
@@ -828,7 +831,7 @@ void MaintainDisplay(Native& ui) {
       if (node == preview.root) break;
     }
   }
-  // Tip.Bar.Bar references the original 100x100 paper quad. Its caption
+  // The Tip icon uses the original 100x100 quad. Its caption
   // remains an optional sibling above the supplied image rectangle; the caller
   // reserves its title area. The Tip stacker never enters dispatch.
   for (auto node : preview.display_ancestors) {
@@ -848,10 +851,44 @@ void MaintainDisplay(Native& ui) {
   }
   if (layout.caption) ui.CaptionFont();
 }
-void ShearDisplay(Native& ui) {
-  native_pause_edges::MapMesh(Read(ui.base,preview.display+4));
+std::vector<fh1_map_regions::Region> LoadRegions() {
+  using rex::X_STATUS;
+  auto* vfs = rex::system::kernel_state()->file_system();
+  auto* entry = vfs ? vfs->ResolvePath(R"(game:\media\tracks\colorado\colorado.nav)") : nullptr;
+  if (!entry || entry->size() < 44 || entry->size() > (8u << 20)) return {};
+  rex::filesystem::File* file = nullptr;
+  if (entry->Open(rex::filesystem::FileAccess::kFileReadData, &file) != X_STATUS_SUCCESS || !file)
+    return {};
+  std::vector<uint8_t> data(entry->size());
+  size_t read = 0;
+  const bool ok = file->ReadSync(data, 0, &read) == X_STATUS_SUCCESS;
+  file->Destroy();
+  if (!ok || read != data.size()) return {};
+  return fh1_map_regions::Parse(data);
 }
 } // namespace
+
+std::string CurrentRegion(const PPCContext& ctx, uint8_t* base) {
+  uint32_t presence = 0, activity_region = 0;
+  float x, z;
+  if (!fm4_mount::TrackPath().empty() ||
+      (LiveLocalActivity(presence, activity_region) && activity_region != 0) ||
+      !telemetry::LocalCarPosition(base, x, z)) return {};
+  // A loaded car and an enabled World Map imply a mounted game volume. Read
+  // the authored outlines once, then query a name once per visited region.
+  static const auto regions = LoadRegions();
+  const auto id = fh1_map_regions::Find(regions, x, z);
+  if (!id) return {};
+  static std::unordered_map<uint32_t, std::string> names;
+  if (auto it = names.find(id); it != names.end()) return it->second;
+  const uint32_t scratch = REX_KERNEL_MEMORY()->SystemHeapAlloc(fh1_game_database::kScratchSize);
+  if (!scratch) return {};
+  fh1_game_database::Guest guest(ctx, base, scratch);
+  auto name = fh1_game_database::EnvironmentName(guest, id);
+  REX_KERNEL_MEMORY()->SystemHeapFree(scratch);
+  if (!name.empty()) names.emplace(id, name);
+  return name;
+}
 
 bool SetBounds(const menu::Rect& bounds, bool caption) {
   if (!std::isfinite(bounds.x) || !std::isfinite(bounds.y) ||
@@ -872,7 +909,7 @@ bool SetBounds(const menu::Rect& bounds, bool caption) {
     preview.positioned = false;
   }
   layout.caption = caption;
-  requested_extent.store((uint64_t(uint32_t(std::ceil(RenderWidth())))<<32)|uint32_t(std::ceil(bounds.height)),std::memory_order_release);
+  requested_extent.store((uint64_t(uint32_t(std::ceil(layout.bounds.width)))<<32)|uint32_t(std::ceil(bounds.height)),std::memory_order_release);
   return true;
 }
 
@@ -932,10 +969,8 @@ void Update(const PPCContext& context, uint8_t* base, uint32_t screen, bool visi
   // membership before preparing geometry at its actual material pass.
   requested_map_record.store(preview.mirrored ? record : 0, std::memory_order_release);
   Visibility(ui, preview.mirrored);
-  if(preview.mirrored)ShearDisplay(ui);
 }
 void Release(const PPCContext& context, uint8_t* base) {
-  native_pause_edges::MapMesh(0);
   requested_map_record.store(0, std::memory_order_release);
   rendered_extent.store(0,std::memory_order_release);
   if (!base || !preview.screen) return;
@@ -961,7 +996,9 @@ struct MapPassScope {
   std::array<uint8_t,48> settings{};
   std::array<uint8_t,20> viewport{};
   std::array<uint8_t,256> matrices{};
-  static constexpr float span=1.f;
+  // At Finley Dam the wider fullscreen view extends beyond the satellite tiles.
+  // Frame the local roads and player marker within the wide Home picture.
+  static constexpr float span = .44f;
   bool Apply(uint8_t* memory,uint32_t record_address,uint32_t camera_address) {
     const auto extent=requested_extent.load(std::memory_order_acquire);
     const auto width=uint32_t(extent>>32),height=uint32_t(extent);

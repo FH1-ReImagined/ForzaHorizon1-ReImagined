@@ -1,4 +1,5 @@
 """Synthetic tests of the FM4 car converter (#648): no game file is read or included."""
+import math
 import os
 import sqlite3
 import struct
@@ -19,6 +20,16 @@ def _string(s):
     return struct.pack(">I", len(s)) + s.encode()
 
 
+def scaled_position(p, c, h):
+    """A vertex's first 4 x s16 for the point p in a section centred at c with half extents h, as
+    the games store it: the unit direction from c, then the distance as a share of |h|."""
+    v = [p[k] - c[k] for k in range(3)]
+    d = math.sqrt(sum(x * x for x in v))
+    if not d:
+        return struct.pack(">4h", 32767, 0, 0, 0)
+    return struct.pack(">4h", *[round(x / d * 32767) for x in v], round(d / math.sqrt(sum(x * x for x in h)) * 32767))
+
+
 def fm4_carbin_file(vertices, sections=None, morphs=None):
     """An FM4 car model (root 2, base 16, buffers v2/v3, 32-byte vertices): one "body" section
     with one mesh of the given vertices, or sections [(name, [(material, [(x, y, z)...])...])]
@@ -32,8 +43,7 @@ def fm4_carbin_file(vertices, sections=None, morphs=None):
             pts = [p for _, ps in meshes for p in ps]
             c = [(min(p[k] for p in pts) + max(p[k] for p in pts)) / 2 for k in range(3)]
             h = [max(abs(p[k] - c[k]) for p in pts) or 1.0 for k in range(3)]
-            enc = [(m, [struct.pack(">4h", *[round((p[k] - c[k]) / h[k] * 32767) for k in range(3)], 0) +
-                        bytes(16) + bytes(8) for p in ps]) for m, ps in meshes]
+            enc = [(m, [scaled_position(p, c, h) + bytes(16) + bytes(8) for p in ps]) for m, ps in meshes]
             out.append((name, enc, c, h))
         sections = out
     out = struct.pack(">I", 2) + bytes(0x150)
@@ -170,6 +180,52 @@ class CarbinTests(unittest.TestCase):
             fm4_carbin.convert(src[:-40], "x")
 
 
+class PositionTests(unittest.TestCase):
+    """A vertex is a unit direction from its section's centre and the distance along it (#931);
+    read per axis, a vertex lands on an ellipsoid around the centre instead."""
+
+    def box(self):
+        return [(x, y, z) for x in (-0.9, 0.9) for y in (0.0, 1.2) for z in (-2.1, 2.2)]
+
+    def test_vertex_position_round_trip(self):
+        import random
+        rnd = random.Random(931)
+        pts = self.box() + [(rnd.uniform(-0.9, 0.9), rnd.uniform(0, 1.2), rnd.uniform(-2.1, 2.2)) for _ in range(60)]
+        data = fm4_carbin.convert(fm4_carbin_file(None, [("body", [("body", pts)])]), "pos/rt")
+        s = carbin_dump.parse(data)["sections"][0]
+        for i, p in enumerate(pts):
+            self.assertLess(math.dist(carbin_dump.vertex_position(data, s, i), p), 1e-4)
+
+    def test_hull_points_are_the_vertices_forward_z(self):
+        pts = self.box() + [(0.05, 0.6, 0.05), (0.3, 0.2, -1.0), (-0.5, 1.0, 1.5)]  # and inside the box
+        data = fm4_carbin.convert(fm4_carbin_file(None, [("body", [("body", pts)])]), "pos/hull")
+        got = fm4_cars.model_points(data)
+        self.assertEqual(len(got), len(pts))
+        for x, y, z in pts:  # physicsdefinition.bin's forward is +z, the model's front -z
+            self.assertLess(min(math.dist((x, y, -z), q) for q in got), 1e-3)
+        # the fallback reading (as before #931): each axis on its own as a share of the half
+        # extents, z negated too: inside the section's box, but not the vertices themselves
+        old = fm4_cars.model_points(data, per_axis=True)
+        self.assertEqual(len(old), len(pts))
+        for x, y, z in old:
+            self.assertTrue(-0.9 - 1e-3 <= x <= 0.9 + 1e-3 and -1e-3 <= y <= 1.2 + 1e-3 and -2.2 - 1e-3 <= z <= 2.1 + 1e-3)
+        self.assertGreater(max(min(math.dist(p, q) for q in got) for p in old), 0.1)
+
+    def test_lamp_inside_a_large_section(self):
+        bumper = [(x, y, z) for x in (-0.9, 0.9) for y in (0.0, 0.6) for z in (-2.2, -1.6)]
+        data = fm4_carbin.convert(fm4_carbin_file(None, [
+            ("body", [("body", self.box())]),
+            ("bumperFa", [("body", bumper), ("head_light", lamp(-0.45, 0.35, -2.1))]),
+        ]), "pos/lamp")
+        recs = LightTests.records(None, fm4_carbin.set_lights(data, fm4_cars.car_lights(data, 2012)))
+        head = [r for r in recs if r[21] == 1 and r[19] == 2]
+        self.assertEqual(len(head), 1)
+        x, y, z = struct.unpack_from(">3f", head[0])
+        self.assertAlmostEqual(x, -0.45, places=3)
+        self.assertAlmostEqual(y, 0.35, places=3)
+        self.assertAlmostEqual(z, 2.11 - fm4_cars.LIGHT_INSET, places=3)  # the list's z is forward
+
+
 class LightTests(unittest.TestCase):
     def model(self):
         return fm4_carbin.convert(fm4_carbin_file(None, [
@@ -275,6 +331,28 @@ class PhysdefTests(unittest.TestCase):
         self.assertEqual(r["shapes"][-1]["type"], "hull")
         self.assertEqual((r["ndefs"], r["version"], r["type"], r["children"]), (1, 13, 1, 0))
         self.assertGreater(r["half_extents"][0], 1.3)
+
+
+    def test_a_mirrored_build_is_the_hull_flipped_front_to_back(self):
+        xml = ('<MAXData><Collision><CollSpheres PosOffsetX="0" PosOffsetY="0" PosOffsetZ="0" PosScale="1" '
+               'RadiusScale="1"><Sphere0 Radius="0.5" PosX="0" PosY="0.5" PosZ="1" Flags="2"/></CollSpheres>'
+               '</Collision></MAXData>')
+        donor_hull = fm4_physdef.hull_from_points(self.box())
+        donor = fm4_physdef.parse(fm4_physdef.write(
+            {"mass": 0.01, "inertia": [2, 0, 0, 0, 3, 0, 0, 0, 1], "inverse_inertia": [0.5, 0, 0, 0, 1 / 3, 0, 0, 0, 1],
+             "half_extents": [1.3, 0.7, 3.2], "bounding_radius": 4.5, "graphics_offset": [-0.5, -0.1, 1.4],
+             "aabb_offset": [0.3, 0.6, -0.9]}, [], fm4_physdef.hull_blob(*donor_hull)))
+        body = self.box()[:-1] + [(0, 1.3, 1.5)]                     # a roof peak towards +z
+        plain = fm4_physdef.parse(fm4_physdef.build(xml, body, [donor])[0])["shapes"][-1]["hull"]
+        mirrored = fm4_physdef.parse(fm4_physdef.build(xml, body, [donor], mirror_z=True)[0])["shapes"][-1]["hull"]
+        self.assertEqual(sorted((round(x, 6), round(y, 6), round(-z, 6)) for x, y, z in plain["vertices"]),
+                         sorted((round(x, 6), round(y, 6), round(z, 6)) for x, y, z in mirrored["vertices"]))
+        v = mirrored["vertices"]
+        c = [sum(p[i] for p in v) / len(v) for i in range(3)]
+        for f in mirrored["faces"]:                                  # still clockwise from outside
+            a, b, d = (v[i] for i in f[:3])
+            n = fm4_physdef._cross(fm4_physdef._sub(b, a), fm4_physdef._sub(d, a))
+            self.assertLess(fm4_physdef._dot(n, fm4_physdef._sub(a, c)), 1e-9)
 
 
 class ManifestTests(unittest.TestCase):
@@ -395,6 +473,94 @@ class MakeTests(unittest.TestCase):
         self.assertEqual(db.fh1_refs, {"_&%d" % (0x33230000 | 9)})
 
 
+class MakeIdTests(unittest.TestCase):
+    """#772: an FM4 make whose id FH1 uses for another make. FM4's Lincoln (105) was shown as
+    FH1's 105, Viper ("Viper Continental"); FM4's Hennessey (102) as FH1's 102, Eagle. FM4's
+    "GMC Truck" (80) is FH1's "GMC" (80)."""
+
+    def setUp(self):
+        self.fm4 = make_db([(80, 1, "GMC"), (87, 2, "Eagle"), (102, 3, "HEN"), (104, 4, "VIP"), (105, 5, "LIN")],
+                           [(1300, "GMC_Syclone_92", 80, 1), (462, "EAG_Talon_98", 87, 2),
+                            (1200, "HEN_VenomGT_12", 102, 3), (1590, "VIP_GTS_13", 104, 4),
+                            (1586, "LIN_Continental_62", 105, 5)])
+        self.fh1 = make_db([(80, 11, "GMC"), (102, 12, "Eagle"), (103, 13, "HEN"), (105, 14, "Viper"),
+                            (107, 15, "KEN")], [(1519, "EAE_Speedster_12", 102, 12)])
+        self.fm4_names = names({1: "GMC Truck", 2: "Eagle", 3: "Hennessey", 4: "Viper", 5: "Lincoln"})
+        self.fh1_names = names({11: "GMC", 12: "Eagle", 13: "Hennessey", 14: "Viper", 15: "Kenworth"})
+
+    def plan(self):
+        merges = fm4_cars.make_merges(self.fm4, self.fh1, self.fm4_names, self.fh1_names)
+        return merges, fm4_cars.make_moves(self.fm4, self.fh1, self.fm4_names, self.fh1_names, merges)
+
+    def test_a_reused_id_joins_fh1s_make_of_its_name_or_takes_a_new_id(self):
+        merges, moves = self.plan()
+        self.assertEqual(merges, {87: 102, 102: 103, 104: 105})
+        self.assertEqual(moves, {105: 108})  # after FH1's highest id, 107
+
+    def test_cars_and_the_make_row_take_the_new_id(self):
+        merges, moves = self.plan()
+        with mock.patch.object(fm4_cars, "Retune", _NoRetune):
+            db = fm4_cars.Database(self.fm4, self.fh1, merges, moves)
+        db.collect([1300, 462, 1200, 1590, 1586])
+        rows = db.finish({})
+        cars = {r["Id"]: r["MakeID"] for r in rows["Data_Car"]}
+        self.assertEqual(cars, {1300: 80, 462: 102, 1200: 103, 1590: 105, 1586: 108})
+        makes = {r["ID"]: r for r in rows["List_CarMake"]}
+        self.assertEqual(sorted(makes), [108])  # FH1 keeps its own 80 (GMC), as before; Lincoln's, moved
+        self.assertEqual(makes[108]["IconPath"], LOGO % ("I", "LIN"))
+        # the Lincoln's name (its row's and its car's) is FM4's own string, not FH1's Viper's
+        lincoln = "_&%d" % (0x33230000 | 5)
+        self.assertEqual(db.own_refs, {lincoln, "_&1"})  # its row's DisplayName and Profile, its car's MakeName
+
+    def test_unknown_names_keep_the_id(self):
+        fm4_names = names({2: "Eagle", 4: "Viper"})  # no text for 80, 102, 105
+        merges = fm4_cars.make_merges(self.fm4, self.fh1, fm4_names, self.fh1_names)
+        self.assertEqual(merges, {87: 102, 104: 105})
+        self.assertEqual(fm4_cars.make_moves(self.fm4, self.fh1, fm4_names, self.fh1_names, merges), {})
+
+
+class MovedMakeStringTests(unittest.TestCase):
+    """#772: a moved make's name. FM4's Lincoln and FH1's Viper both have List_CarMake id 105,
+    so their names have the same key and IDS_ name; the Lincoln's goes in under a key of its own."""
+
+    REF = "_&%d" % (0x33230000 | 105)
+
+    def run_strings(self, own_refs):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        fm4_table = fm4_cars.StringTable()
+        fm4_table.entries = {105: ["Lincoln", "IDS_CarMake_105", 0, 0]}
+        conv = fm4_cars.Converter.__new__(fm4_cars.Converter)
+        conv.out, conv.pack = tmp, None
+        conv.fm4 = mock.Mock(languages=lambda: {"en": "en.zip"}, strings=lambda t, l: fm4_table)
+
+        def fh1_table(t, l):
+            table = fm4_cars.StringTable()
+            table.entries = {105: ["Viper", "IDS_CarMake_105", 0, 0], 3: ["Audi", "IDS_CarMake_3", 1, 0]}
+            return None, table
+        conv.fh1 = mock.Mock(languages=lambda: {"en": "en.zip"}, strings_raw=fh1_table)
+        rows = {"List_CarMake": [{"ID": 108, "DisplayName": self.REF, "Profile": None}],
+                "Data_Car": [{"MakeName": self.REF, "DisplayName": None, "ModelShort": None}]}
+        report = {}
+        conv.strings(rows, report, set(), own_refs)
+        path = os.path.join(tmp, "media", "stringtables", "en", "list_carmake.str")
+        table = fm4_cars.StringTable(open(path, "rb").read()) if os.path.exists(path) else None
+        return rows, table
+
+    def test_a_moved_makes_name_gets_a_key_of_its_own(self):
+        rows, table = self.run_strings({self.REF})
+        ref = rows["List_CarMake"][0]["DisplayName"]
+        self.assertEqual(rows["Data_Car"][0]["MakeName"], ref)
+        self.assertNotEqual(ref, self.REF)
+        self.assertEqual(table.text(ref), "Lincoln")
+        self.assertEqual(table.text(self.REF), "Viper")  # FH1's own name is kept
+
+    def test_without_the_move_fh1s_string_is_taken(self):
+        rows, table = self.run_strings(set())
+        self.assertEqual(rows["List_CarMake"][0]["DisplayName"], self.REF)
+        self.assertIsNone(table)  # nothing added
+
+
 class LogoTests(unittest.TestCase):
     """#710: the logos of a make FH1 lacks come from FM4 (Renault's tile was black); FH1's own
     logos are not replaced."""
@@ -436,6 +602,37 @@ class LogoTests(unittest.TestCase):
         with open(got, "rb") as f:
             self.assertEqual(f.read(), b"fm4.zipUI4/Logos/Manufacturer_Logos_LG/L_MAN_Renault_Logo.xds")
         self.assertFalse(os.path.exists(got.replace("Renault", "Acura")))
+
+    def test_dlc_makes_logos_come_from_their_packs(self):
+        """#772: MG's, Porsche's, smart's, Triumph's and Lincoln's logos are only in FM4's DLC
+        packs (media/UI/Textures/UI4/Logos/...), a later pack's over an earlier one's."""
+        disc = os.path.join(self.tmp, "disc1", "Media", "UI")
+        os.makedirs(disc)
+        os.replace(self.textures("disc.zip", ["UI4/Logos/Manufacturer_Logos_LG/L_MAN_Renault_Logo.xds"]),
+                   os.path.join(disc, "Textures.zip"))
+        pack1 = self.textures("31_pri_65.zip", [
+            "media/UI/Textures/UI4/Logos/Manufacturer_Logos_SM/L_MAN_MG_Logo.xds",
+            "media/UI/Textures/UI4/Logos/Manufacturer_Logos_LG/L_MAN_POR_Logo.xds",
+            "media/UI/Textures/Thumbnails/Thumbnail_1586.xds"])
+        pack2 = self.textures("37_pri_65.zip", ["media/UI/Textures/UI4/Logos/Manufacturer_Logos_SM/L_MAN_MG_Logo.xds"])
+        fm4 = fm4_cars.FM4.__new__(fm4_cars.FM4)
+        fm4.media, fm4.packs = os.path.join(self.tmp, "disc1", "Media"), [(pack1, None), (pack2, None)]
+        self.assertEqual(sorted(fm4.logos()), [
+            "ui4/logos/manufacturer_logos_lg/l_man_por_logo.xds",
+            "ui4/logos/manufacturer_logos_lg/l_man_renault_logo.xds",
+            "ui4/logos/manufacturer_logos_sm/l_man_mg_logo.xds"])
+        conv = fm4_cars.Converter.__new__(fm4_cars.Converter)
+        conv.out, conv.pack = os.path.join(self.tmp, "out"), None
+        conv.fm4, conv.fh1 = fm4, mock.Mock(logos=lambda: set())
+        report = {}
+        conv.logos([{"IconPath": LOGO % ("I", "MG")}, {"IconPath": LOGO % ("I", "POR")}], report)
+        self.assertEqual(sorted(report["logos"]), [
+            "UI4/Logos/Manufacturer_Logos_LG/L_MAN_POR_Logo.xds",
+            "UI4/Logos/Manufacturer_Logos_SM/L_MAN_MG_Logo.xds"])
+        got = os.path.join(conv.out, "media", "ui", "textures", "UI4", "Logos", "Manufacturer_Logos_SM",
+                           "L_MAN_MG_Logo.xds")
+        with open(got, "rb") as f:
+            self.assertEqual(f.read(), b"37_pri_65.zipmedia/UI/Textures/UI4/Logos/Manufacturer_Logos_SM/L_MAN_MG_Logo.xds")
 
 
 ET = (b'<Engine>\r\n  <VolumeAdjustments EngineVolume="0.800000" TransmissionVolume="0.600000"/>\r\n'

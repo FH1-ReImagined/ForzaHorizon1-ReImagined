@@ -25,7 +25,7 @@ are Infineon 5-6's grey road, Indianapolis 7's pale sand and Top Gear 3's orange
      FM4 visibility cell that best matches its centre (`FM4_PVS_VISIBLE*`), and then what its
      six neighbours hold, as FH1 draws the camera's zone alone (`FM4_PVS_ZONE_REACH`, "Zones
      that hold what is seen from them" below);
-   - texture records (FM4's atlas flag 8 and projected-lightmap flag 0x10 dropped), shader
+   - texture records (FM4's atlas flag 8 and road-detail flag 0x10 dropped), shader
      names, instance flags (high half 0x083F, FM4's low 16 bits, bit 28 dropped);
    - FM4's decal models (road lines, road edges, road detail) drawn in FH1's opaque and
      transparent passes ("Decals" below);
@@ -67,7 +67,7 @@ are Infineon 5-6's grey road, Indianapolis 7's pale sand and Top Gear 3's orange
 | `FORZA_PVS_TRACE=FILE` | every read of the PVS reader (layout work) |
 
 Converter test switches: `FM4_PVS_FLAGS`, `FM4_PVS_FLAGMASK`, `FM4_PVS_SHADERS`,
-`FM4_PVS_PROJLM`, `FM4_PVS_SKY`, `FM4_PVS_SHADER_PATCHES`, `FM4_PVS_LIGHTMAPS`, `FM4_PVS_HEX`, `FM4_PVS_ZONE_REACH`,
+`FM4_PVS_ROAD_DETAIL` (old name `FM4_PVS_PROJLM`), `FM4_PVS_SKY`, `FM4_PVS_SHADER_PATCHES`, `FM4_PVS_LIGHTMAPS`, `FM4_PVS_HEX`, `FM4_PVS_ZONE_REACH`,
 `FM4_PVS_EXTENT`, `FM4_PVS_VISIBLE`, `FM4_PVS_VISIBLE_NEAR`, `FM4_PVS_VISIBLE_CELLS`, `FM4_PVS_VISIBLE_SIZE`,
 `FM4_PVS_TOD`, `FM4_PVS_TRACKSETTINGS`, `FM4_PVS_TRACKSETTINGS_FM4`, `FM4_PVS_DECALS`,
 `FM4_PVS_DECAL_BLENDED`, `FM4_PVS_DECAL_DEPTH`, `FM4_PVS_PREPASS_SCISSOR`, `FM4_SHADERS_LIGHTMAP`,
@@ -1077,6 +1077,40 @@ Suzuka's road had no lines.
   (FH1's own decals hold ALWAYS): a decal drawn where the stencil is not its reference would
   be dropped; none was seen missing on the circuits driven.
 
+### The road-detail texture (texture flag 0x10)
+
+The converter clears bits 0xF0 of every texture record (`fh1_texture_of`). An older comment
+called the 0x10 record a projected lightmap; it is the road-detail texture (#800):
+
+- On the disc (read offline): every circuit ribbon read has exactly one such record (73 version
+  27 ribbons of 24 circuits; the six HomeSpace scenes none; Alps' version-26 Ribbon_03/04 and
+  the two UI tracks not read), flags 0x14, UV 1,1,0,0, listed by 67 to 599
+  road, road-edge and shoulder models, as most models' first texture. Silverstone's
+  (`_0x00000293`) is a 512 x 512 sRGB DXT5 tile of asphalt grain, average colour about 30/255.
+  The pixel shaders of `ROAD_BLND_2` read `Blend_BSampler` (0), `Blend_ValueSampler` (1),
+  `Light_MapSampler` (7) and the shadow map (11), none a projected lightmap
+  (`projTrackLightmap` is sampler 13 of other shaders). By list order the grain is most
+  likely sampler 0 (`Blend_BSampler`, or `Diffuse_TextureSampler` in `SHLDR_DIFF_SPEC_1`); not
+  traced through the model's material.
+- Forza-X360-IO's `pvs.bt` names the four bits `Flag_RoadDetailMask`.
+- FH1 (TU4): `InitializeTextureList` (0x82E23130) loads the first 0xF0 record at once into
+  the road-detail slot. With type 0x10, the Unified renderer's `CreateRoadDetailTexture`
+  (0x82EADB18) makes a speed-blurred copy (`CRoadDetailTextureArray`, the blitter's
+  `RoadDetailBlur`). `UpdateInstanceTextures` (0x82EAEC00) takes the road-detail path for a
+  model slot only when the record has a 0xF0 type and the presentation's road-detail byte
+  (+0x563) is set. On that path it binds the blurred copy when the type is 0x10 and the copy
+  exists; otherwise the slot is left with no texture (state 0x40). FH1's own Colorado has no
+  such record, so FH1 never runs this path itself.
+
+Dropped (the default), the normal path binds the record's own texture, so the grain draws as
+the model's own texture. This is expected to look like FM4's road at a standstill, with only
+the speed blur lost, but it has not been compared with FM4 (the blurred copy has its own
+format and FM4's shader may combine the two). Kept (`FM4_PVS_ROAD_DETAIL=1`, old name
+`FM4_PVS_PROJLM=1`, read only when the new name is unset), the road drew flat dark grey, close
+to the grain's average colour. Either the blurred copy or the no-texture fallback (byte
++0x563 clear, or no copy made) could explain it; which one is a guess, not checked in the
+game.
+
 ## Towards players: a plan
 
 What a player would need, beyond the spike (none of this is built yet):
@@ -1295,10 +1329,10 @@ dry, so streaming was not the limit).
 - The cost is in the streaming pool: FH1 streams the camera's zone and the six around it, so a
   zone's need (`stream_blocks`) is now the files of the hexes two rings out.
   `fm4_stream_blocks.txt` stays under the hook's cap: a layout whose zones with their whole
-  neighbours would need more than 65536 blocks with the 1.25 margin (`MAX_STREAM_BLOCKS`,
-  `kMaxBlocks` in hooks/fm4_track.cpp) takes the neighbours' instances within 200 m, then 150 m
+  neighbours would need more than the cap with the 1.25 margin (`MAX_STREAM_BLOCKS`,
+  `kMaxBlocks` in hooks/fm4_track.cpp; 65536 then, 98,304 since #849, see below) takes the neighbours' instances within 200 m, then 150 m
   of the zone's centre (`NEIGHBOUR_NEAR`), else its own alone; the converter's line for the
-  layout says which. The file itself is never more than 65536 (with a warning when the margin
+  layout says which. The file itself is never more than the cap (with a warning when the margin
   does not fit: Crown Jewel's and Mugello's other layouts already needed more with their own
   zones, as before).
 - The padding zone (`FM4_PVS_POOL_ZONES`) follows the largest zone: Le Mans 522 -> 1269
@@ -1334,6 +1368,106 @@ blocks are the file's (the largest of all layouts, with the margin):
 | Suzuka | 209 | 72 -> 249 | 504 -> 1158 | 43280 -> 60124 | neighbours |
 | TopGear | 242 | 110 -> 261 | 408 -> 724 | 36390 -> 47226 | neighbours |
 | Tsukuba | 176 | 40 -> 147 | 737 -> 1531 | 44238 -> 49423 | neighbours |
+
+### The next ring within 400 m (#824)
+
+With the zones above and the textures below fixed, what was left of the pop-in was the reach
+itself: a piece is ready long before it is drawn. Over a lap of Le Mans at about 120 km/h
+(`fm4_stream_lead.py`, pieces within 60 m of the path) a live zone held a piece 440 m ahead at
+the median and its model was made 1,025 m ahead, but the camera's zone listed it only 279 m
+ahead (128 m at the least), and FH1 draws that zone alone.
+
+So the reach tried first (`FAR_NEAR`, 400 m; `FM4_PVS_FAR_NEAR=0` for none) adds the instances
+of the twelve hexes round the six whose spot is within 400 m of the zone's centre (their
+extent's reach added). Where that needs more blocks than the game has, the reaches above
+follow in turn. An offline count along Le Mans's line first (the zones of each reach, the
+camera's zone at every point of the lap): 300 m gave a median of 310 m, 400 m 400 m, 500 m
+420 m for 2% more blocks than 400 m.
+
+In the game (launcher import, autopilot; before is main, after this reach):
+
+| | Listed: least | 10th percentile | Median | Blocks asked | Most in use |
+| --- | --- | --- | --- | --- | --- |
+| Le Mans, at 100 km/h or more | 128 -> 284 m | 206 -> 360 m | 279 -> 429 m | 52033 -> 58675 | 39938 -> 46327 |
+| Suzuka, at 80 km/h or more | 129 -> 290 m | 203 -> 373 m | 289 -> 477 m | 60124 -> 64854 | 48477 -> 51785 |
+
+- Frame cost: Le Mans 1,716-1,768 draws a frame -> 1,856-2,010, the command processor 3.0 ->
+  3.4-3.7 ms; Suzuka 1,646 -> 1,864 draws, 3.0 -> 3.4 ms. 30 fps held (the rig's cap).
+- Laguna Seca (its largest zone 1,672 -> 2,720 instances: the instance pools follow it) and
+  Catalunya driven a lap each: no fault, nothing missing.
+- Offline over Disc 1's layouts, the main layout (Ribbon_00) of every circuit takes the new
+  reach except Alps, Hockenheim, Indi, Motegi, Mugello, Sebring, Silverstone and Sunset Infield,
+  which keep the zones they had (their blocks would be over the game's).
+- **Textures with no file**: Le Mans asked 236 times for 171 streamed textures that have no
+  file. They have none on the disc either (FM4's records of road, line and edge textures with
+  the streamed flag 0x4; the number is the circuit's own). FM4 itself can only draw the pack's
+  resident copy of those, and FH1 draws the same: the requests cost nothing in the log.
+
+### The eight circuits that did not fit: a 96 MB pool (#849)
+
+With the next ring, eight circuits' main layouts asked for more than the 65,536 blocks the
+hook linked in, so they kept a shorter reach: the six within 200 or 150 m (Alps, Hockenheim,
+Indi, Motegi), the six whole (Sebring, Silverstone), or a zone's own alone (Mugello, Sunset
+Infield). On the Alps that showed (#849): scenery listed 152 m ahead at the median, 27 m at
+the least, and an overpass and barriers missing as the car came to them.
+
+The 65,536 was a budget, not a format limit: the blocks are a free list of 1,028-byte
+blocks the hook allocates on the guest's system heap. `kMaxBlocks` (and `MAX_STREAM_BLOCKS`)
+is now 98,304 (96 MB). What each reach asks for, with the margin, on Disc 1's layouts that
+were over the old cap:
+
+| Layout | Next ring | Six whole | Six within 200 m | Within 150 m |
+| --- | --- | --- | --- | --- |
+| Alps 00 / 01 / 02 | 89251 / 90296 / 79881 | 79513 / 79435 / 73109 | 65928 / 64653 / 65966 | 62448 / 60808 / 63654 |
+| Hockenheim 00 / 01 | 77604 / 76093 | 70159 / 68483 | 62800 / 61135 | 55193 / 53855 |
+| Indi 00 / 01 | 74719 / 72074 | 69620 / 67578 | 62434 / 60310 | 59018 / 59264 |
+| Motegi 00 / 02 / 03 | 87039 / 74813 / 74898 | 75271 / 64935 / 64739 | 65139 / 59261 / 58024 | 58803 / 55035 / 55219 |
+| Mugello 00 / 01 | 87308 / 79678 | 83329 / 76635 | 76966 / 72205 | 74828 / 70695 |
+| Sebring 00 | 67496 | 54595 | 44505 | 40120 |
+| Silverstone 00 | 68600 | 63045 | 54564 | 51633 |
+| Sunset Infield 00 / 01 / 04 | 82520 / 82930 / 71798 | 75228 / 77416 / 67218 | 69929 / 73436 / 66411 | 66358 / 70141 / 64171 |
+
+Every layout now takes the next ring; the most asked for is 90,296 (the Alps' 01).
+
+In the game (launcher import, autopilot, a Radeon on Vulkan):
+
+| | Listed: least | 10th percentile | Median | Blocks linked in | Most in use |
+| --- | --- | --- | --- | --- | --- |
+| Alps, at 60 km/h or more, before | 27 m | 98 m | 152 m | 65193 | 49034 |
+| Alps, after | 301 m | 355 m | 422 m | 91370 | 72773 |
+| Mugello, at 60 km/h or more, after (2.1 km) | 294 m | 379 m | 453 m | 88565 | 71587 |
+
+- The Alps: 1,285 of the line's 1,461 points, no fault. The overpass after the first tunnel
+  and the barriers and signs on the way to it are drawn as the car comes up to them; before,
+  they were missing. 1,459 to 1,608 draws a frame (was 1,310 to 1,408), the command
+  processor 2.9 to 3.2 ms (was 2.9), 30 fps held (the rig's cap).
+- Mugello: 2.1 km (the test line then ran into a wall at a run-off), no fault. About 2,030
+  draws a frame, the command processor 3.9 to 4.1 ms, 30 fps held. Its peak, 71,587 blocks in
+  use, is over the old cap.
+- The extra blocks (up to 74 MB over the game's 23 MB) come in one piece from the system part
+  of the guest's 0x00000000 heap and stay for the process, as the 64 MB did. They used to be
+  taken at the game's first streamed file, for the largest ask of every folder in
+  game:\media\tracks, so any world, Colorado's too, carried them once a converted circuit
+  was there (review of #941). Now the hook adds them only when the pool is made for a
+  converted circuit's world (the track whose texture pack, `<track>.stx.bin`, loaded last has
+  an `fm4_stream_blocks.txt`), as many as that circuit asks for; the first pool, made before
+  any world, and Colorado's keep the game's 22,440. Should the pool of the circuit's world be
+  made before its pack loads, the first time it runs dry adds what the circuit asks for (with
+  a warning). A failed allocation is logged with its size, and the system part's free space
+  and largest free run are logged each time the pool is made (with `FORZA_ZONE_TRACE`, also
+  on every zone made live or dropped). Checked in the game at 0711408 (all 24 disc 1 circuits
+  imported with this code, the Alps on the autopilot for a lap and a bit, then a Colorado
+  start): the first pool, made before any world, logs 255.4 MB free and no extra blocks (the
+  game's 22,440). After the Alps pack loads, the pool is made again with 91,370 blocks (the
+  game's 22,440 and 68,930 for the circuit), and 175.5 MB stays free (largest run 175.4 MB).
+  After the lap it is 175.2 MB. At most 72,773 blocks are in use, with no "ran out" and no
+  failed allocation. In Colorado no circuit is mounted, so no blocks are added: the pool stays
+  at 22,440, with 243.1 MB free.
+- **The blurred mountain** beside the road after the lake on the Alps is unchanged, and it is
+  not motion blur (the same with `motion_blur = false`). Every placed instance near the path
+  had its textures at full size, and the textures with no file there are flags and a few
+  signs. The mountain looks like one of FM4's always-loaded backdrops, which the trace does
+  not cover.
 
 ### What was still late: the streamed textures (#824)
 
@@ -1601,6 +1735,148 @@ circuit's buildings and trees still cast no shadow of FH1's (see below). ReGPU a
 no marked fetch and draw no shadow on a circuit, as before; the converter's half was not run
 there.
 
+## Streamed zones that kept their slots, and the emergency list past its end (#902)
+
+Reported on the Nordschleife (0.3.7, a Radeon 860M): the game stopped on a timed lap at about
+the same place each time, 34 to 35 s after sector 13 (three logs). The fault was in the game's
+own `CTrackPresentation::ProcessDirty` (82420680, `lwz r11, 0xC(r11)`), on the render thread:
+zone window 0 held `m_CurrentRenderModelInstanceVisibilityInfoList` = -1, and its
+`m_RenderModelInstanceList` had 65535 entries and data 0xFFFFFFFF (two logs) or 0x7D2 (one: zone
+2002 of the circuit's 2,226). The game never writes those values there, so something had written
+over the window. Driving the other way without a lap, the reporter got past the place.
+
+**Reproduced** with 0.3.7's build of the launcher's own import and the autopilot round the lap
+(`tools/fm4_line.py` on FM4's AI line, `FORZA_AUTOPILOT` with a speed factor): 1.25 times the
+line's speeds (sector 13 at about 9:03), the game stopped 50.2 s after sector 13 in 3 runs of 3
+(a run at the line's own speeds ended at its time limit 25 s after sector 13, so it says nothing
+about the place), in `CTrackPresentation::ManageEmergencyPVSZLoading` reading
+its list with a count of 0x3F800000 or past it. One of the three had the FM4 texture fallback off
+(`FORZA_FM4_TEX_FALLBACK=0`), as had one of the reporter's, so it is not #895's memory.
+
+**The list.** The track presentation streams its zones (the `.pvsz` files) into 30 slots
+(`m_PVSStreamedZones`, made in `InitializePVSZoneList`). Each pass of
+`ManageEmergencyPVSZLoading` (TU4 sub_82E27480) walks `m_ZonesToLoad` (14 entries: the two zone
+windows' 7), registers the zones that have loaded, and asks the extra-file streaming for the file
+of every zone there without a slot, appending that zone to `m_EmergencyPVSZList` and counting it
+in `m_NumEmergencyPVSZ`. Until every zone in the list is loaded the function reports the zones as
+not ready, and the game skips its ordinary streaming (`CZoneWindow::AddCurrent`, `DecOld`,
+`AddNew`). The PVS thread gives a requested zone a slot only when one is free and drops the
+request otherwise (`UpdatePVS`), so the function asks again on every pass for a zone still
+without a slot and appended it again each time. The list has 7 entries (+0xD994), the count is
+the word after it (+0xD9B0), and the first zone window follows (+0xD9C0). Nothing checks the
+count against the 7: once the list had more than seven appends, the eighth wrote a zone number
+over the count, the next appends went past the object, and the releases (each copies the last
+entry over the one it drops) copied far-off memory and zone numbers over the zone windows. FH2's
+build has the same code.
+
+**Why the zones waited: slots nobody let go of.** At the first emergency past 7 entries (50.2 s
+after sector 13, zone 2002 the eighth, as in the reporter's log), all 30 slots were taken and
+only 4 to 6 held zones the windows wanted; 16 held zones a kilometre or more behind (230, 266,
+274, 302, 362, 386, 467, 510, 536, 1058, 1294, 1376, 1417, 1499, 1755, 1798: the same 16 in every
+run). A trace of every slot load, release and window change (a test build) showed each of them
+loaded once, dropped from window 0's loaded zones by `CZoneWindow::SetCurrent` together with two
+or three others, and never released, while the others were (414 loads, 384 releases by sector
+13). `DecOld` lets go of a zone only when it was registered (its `CStreamedZone` has a `CZone`)
+and is not marked as newly registered (+0x10); a zone whose file finished loading after the
+windows had moved on is never registered, and one registered after it became current stays
+marked, so `DecOld` skips both and their slots stay taken for good. At racing speed on 100 m
+zones that happens every few hundred metres. With no free slot, the next zones never loaded, the
+emergency never ended, and the list overflowed. A list that cannot overflow alone (a first
+version of the fix) did not crash, but the emergency then stayed open for minutes, the ordinary
+streaming with it, and the circuit unloaded around the car: from sector 14 only FH1's flat
+ground was drawn.
+
+**The fix** (`src/hooks/emergency_zones.cpp`, `hints_tu4/emergency_zones.toml`):
+- The list's entries live in the hook, for each track presentation, and the function's three
+  places that read or write an entry use it. A zone is listed once: asked for again while it
+  waits for a slot, as the game does, but not appended again (a second release of the same zone
+  finds no slot and does nothing). At most the 14 zones wanted at once are listed. The count
+  stays in the game's memory; the requests, the releases and their order are the game's own.
+  Only this function reads or writes +0xD994 to +0xD9B4 (a scan of TU4's code), so the game's 7
+  entries, now unused, are left as they are.
+- With an FM4 circuit mounted, before each pass asks for zones: when fewer than 10 slots are
+  free, the slots of zones that no zone window wants or holds (`m_ZonesToLoad`, `m_ZonesLoaded`),
+  that the emergency has not listed and that have gone unwanted for a second are let go of
+  through the game's own `UnloadStreamingZone`, called as the emergency path and the load changes
+  call it. `FORZA_ZONE_SWEEP=0` turns it off, `=1` turns it on for any track.
+
+`ZONES:` lines in the log count the emergencies past 7 zones or over a second and the slots let
+go of. A first try left zones out once the 7 were full without keeping the emergency unfinished:
+the function's end then took the camera's zone as loaded while it was missing and read a null
+zone (`lwz r9, 0x24(r11)` at 82E2768C), 22 s into the second lap.
+
+Checked on Windows 11 with an RX 9070 XT (Vulkan), the launcher's build of this branch with 0.3.7's
+SDK, the Nordschleife from the launcher's import, the autopilot at 1.25 times the line's speeds
+on a timed lap:
+
+| Build | Runs | Result |
+| --- | --- | --- |
+| 0.3.7 | 3 | stopped 50.2 s after sector 13, each |
+| the first try (7 entries, zones left out) | 2 | lap 1 done; a null zone 22 s into lap 2, both |
+| a list that cannot overflow, no sweep | 1 | no fault; from 50.2 s after sector 13 the emergency stayed open (its list full for the 4 minutes logged) and the circuit unloaded |
+| this fix | 2 | two laps each (12:31.86 and 12:22.93; 12:29.23 and 12:11.34) and into a third, no fault; 20 slots let go by sector 14 (10 at sector 10, 10 at 50 s after sector 13), 32 in all; no emergency past 7 zones or over a second; the circuit drawn in every picture (one each 10 s) |
+
+Colorado (the festival's free roam, standing, 170 s) loads and runs with the fix: no `ZONES:`
+line, no fault. The built-in benchmark's race does not start in this test setup, with 0.3.7
+either, so there is no benchmark number. The other converted circuits, NVIDIA, Linux and D3D12
+were not run.
+
+## Textures FM4 streams from CAFF files (tools/fm4_caff.py)
+
+Some of a circuit's textures have their own file as a CAFF file (`_0x<id>.bin`, the layout
+Forza-X360-IO's `textures/read_bin.py` reads) instead of `_0x<id>.bix`. FM4 streams them from
+there; the static pack holds only a copy of 32 texels or less (`_0x<id>_s.bin`). FH1 streams
+`.bix` files only, so these stayed on the pack's copy: the Alps' mountain backdrops (model 545:
+1528 x 1024 and 1672 x 1024) drew as a smear at 23 x 16, its sky dome's panorama (8192 x 2048)
+at 32 x 8. Over the 21 circuits there are 53 such 2D textures larger than 128 texels, 717 of
+64 texels or less (the pack's copy is near their size) and 375 cube maps.
+
+The converter writes each one it can as `_0x<id>.bix` (a 28-byte header: `BIX1`, width,
+height, levels, format, total size, base size; then the mip chain) and `_0x<id>_B.bix` (the
+base level), from the CAFF's own tiled GPU data, and gives its records flag 0x4 (a base and mip
+chain of their own), as FM4's other streamed textures have. Only the textures of models that
+are drawn are converted (FM4's second sky dome, for another time of day, is not).
+
+A streamed texture needs two levels or more. TU4 `Bix::InitD3DTextureFromParts` draws it from
+its mip chain alone (half size, one level fewer) whenever the base is not in memory; with one
+level that is a texture of 0 levels, which the SDK reads as every level, and the GPU reads
+memory that holds no mips. Shown on the Alps: its own road texture cut to one level drew the
+whole road as scrambled blocks, and the first converted backdrops (one level, as most of FM4's
+CAFF textures are) the same; re-tiled to a power-of-two width they did not change. None of
+FH1's own `.bix` files has one level (600 of Colorado's sampled; all are powers of two).
+
+So `tools/fm4_caff.py` makes the mips: a one-level DXT1 or DXT5 texture is decoded, sized to
+powers of two (1672 x 1024 to 2048 x 1024, bilinear), halved down to 1 x 1 (box filter),
+encoded again (endpoints along the colours' widest range; DXT1 keeps its cut-out texels) and
+tiled. Each level is stored at its power-of-two size, pitch and height rounded up to 32 blocks,
+on a 4 KB boundary, one after another; from the first level 16 texels or less on its shorter
+side the rest share one packed tail, each level at its own place in it (`mip_layout`,
+`tail_place`); the last storage (the tail, or the last level of a chain cut short) ends at the
+4 KB boundary after its last block. Checked against FM4's files (#648): the mip bytes of the
+`.bix` files and CAFF textures with their own mips of every disc 1 circuit (42,475 textures,
+159 shapes) are the size this gives but for one 32 x 32 texture, and the packed levels read at
+those places are the halved level above (Alps, 60 textures: mean difference 6 of 255, the
+full-tile levels 5; read at the tail's corner instead, 98; Le Mans, Hockenheim and Motegi the
+same). Until then the chain stopped at 128 texels, so a surface far away drew from a level too
+detailed for it. Textures with mips of their own are split as they are, 128 texels or more each
+way and when their data is that layout's size (FM4's 64 x 64 ones fit it too, but there are
+hundreds per circuit, 669 on Suzuka: left to the pack's copy until their streaming cost is
+seen in game). Cube maps, other formats and one-level textures under 64 texels on a side keep
+the pack's copy (a smaller one's mips-only half would start inside the packed tail, a case not
+tried in game). A power-of-two texture keeps its base as it is and is decoded straight to its first mip.
+A base over 4 MB is halved first (`MAX_BASE_BYTES`): the streamed texture data on a converted
+track comes from 8 MB chunks, 64 MB in all (`fm4_stream_textures.h`), and a DXT5 sky dome of
+8192 x 2048 is 16 MB; skies come out at 4096 x 1024. Time, plain Python: about 7 s for a
+2048 x 1024 backdrop, 16 s for a sky. Over the circuits: every one converts its sky dome's
+panorama (Road America's and Silverstone's in five pieces); the Alps three mountain backdrops,
+Crown Jewel two (2663 x 872, 3508 x 872) and Infineon a sign besides; 2.6 to 11 MB of files and
+10 to 93 s of import time per circuit.
+
+In game (the Alps, the route's 90-115 s, the same build with and without): the mountain
+backdrop that was a smear draws as a sharp, rocky peak; no faults. Black hillsides on the left
+at 108-113 s appear in some runs both with and without the conversion (two runs without: one
+had them), so they are not from it: open.
+
 ## Open
 
 - (c) The road, terrain and buildings draw with FM4's own shaders, at 13:00, over a ground.
@@ -1693,8 +1969,10 @@ there.
   0x835A0B40), and made again when a world loads. `fm4_pvs.py` writes
   media/tracks/<track>/fm4_stream_blocks.txt: the largest union of a zone's and its six
   neighbours' model files in KB (34226 for Suzuka at 25 m), times `FM4_PVS_STREAM_MARGIN` (1.25):
-  42783. When the pool is made, the game (hooks/fm4_track.cpp) reads that file of every folder
-  in game:\media\tracks\ and links that many blocks in all, up to 65536 (64 MB); when the
+  42783. When the pool is made for a converted circuit's world, the game (hooks/fm4_track.cpp)
+  reads that circuit's file and links that many blocks in all, up to 98304 (96 MB; 65536 before
+  #849; before #941's review it read every folder in game:\media\tracks\ at the first streamed
+  file); when the
   pool is made again, the same blocks are linked again (none allocated twice). A track
   without the file (Colorado) keeps the game's pool. Should a converted track still empty
   it, 4096 more are added, up to the cap, with a warning naming the file to raise. The union

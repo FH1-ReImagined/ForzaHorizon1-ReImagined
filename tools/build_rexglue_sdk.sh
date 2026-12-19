@@ -79,12 +79,59 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # translations on several threads, and the shader pack Prebuild shaders writes (native renderer M0, M1).
 # and 0700: the upload rings in host-visible video memory with Resizable BAR (vulkan_rebar_uploads,
 # off by default) and their bytes by kind in the log (#858).
+# and 0800: without stencil export (NVIDIA), the stencil bit draws of transfers to 2x and 4x targets once
+# per pixel through the sample mask (vulkan_transfer_stencil_bit_per_pixel, #640).
 # and 0900: a marked FM4 shadow fetch reads the shadow mask at the pixel's place in the frame, so
 # the car's shadow on a converted circuit is no longer drawn again up the road (#827).
+# and 1000: a picture drawn on the HUD target's fractional 1080p raster (a replay movie's frame, a
+# saved photo and its thumbnail) is copied back to guest memory at its full size (#879).
+# and 1010: fh1_hold_scene_layer, which the Big Shot's hook sets: its frames stay in the scene layer,
+# also in a rally stage, whose frames start with a draw to the front buffer (#879).
+# and 0640: the list trace, a study build option (REXGLUE_FH1_LIST_TRACE, off: the plugin is
+# unchanged) that times the command lists the game runs (native renderer M4).
+# and 0650: the model list registry and its shadow compare (native_lists=shadow; without the
+# game's switch no registry packet arrives and the plugin decodes as before; native renderer M4).
+# and 1100: with gpu_device_lost_setup_breadcrumbs (off: nothing is recorded), a device loss also
+# says what was recorded since the draw before the unfinished one and whether the GPU finished
+# that work or hung in the draw itself (#913).
+# and 1110: an allocation of physical memory, and a protection change that makes pages writable,
+# drop the GPU's copy of the range also where no page was watched (ReIGlue #64, the cause of #895).
+# and 1120: the copy to guest memory at a render scale takes each guest pixel's own host pixels, and an
+# unsigned 8:8:8:8 or 2:10:10:10 color copy their average, so pictures at render scale 2 or a 1440p
+# output have no comb edges (#905).
+# and 1130: with Gears need the clutch and the clutch up, a lever that reads another gear or no gear for
+# under 50 ms keeps the gear instead of dropping the car to neutral; the lever's reads are logged (#952).
+# and 1140: the same on Direct3D 12 (its HLSL copy of the shader and the DXBC), so pictures there have
+# no comb edges either (#962).
+# and 1150: the stick deadzones apply to gamepads only, so a right stick deadzone no longer turns a wheel's
+# H-pattern gear into neutral whenever the clutch is fully up (#952).
+# and 1160: the stick deadzones zero a stick drifting left or down too (they only worked on positive values).
+# and 0670: the pass ledger (off unless the game asks for it).
+# and 1170: a library that does not load says why (the Windows error and what to do), the Vulkan allocation
+# failure line has the host's RAM and commit, and two failure lines that flooded the log are rate-limited (#980, #983).
+# and 1180: the FFmpeg submodule is cloned from FH1-ReImagined/FFmpeg, our fork, not from a personal repository (#985);
+# an older clone gets the new address from the sync below.
+# and 1190: the GPU plugin's load messages in plain words: a line when it loads, a failure logged once, and
+# Windows errors 126 and 5 explained better (#980).
+# and 1200: in a tiled frame (scene_msaa game or 2x) each tile's end report ends that tile's occlusion
+# query, so the game's sum counts every tile: the night light glows show with the default 4x (#995).
+# and 0680 (while R0 PR 2 is a draft, on its branch; re-pinned to ReIGlue main once ReIGlue #83 merges):
+# the pass ledger's deletion switch, FORZA_TEST_SKIP_PASS (test only, nothing without it).
+# and 1230 (ReIGlue #93): rexglue.exe carries an application manifest with the UTF-8 code page, so
+# codegen reads its includes in a data folder with non-ASCII letters on Windows (#1040).
+# and 1290 (ReIGlue #98): the Direct3D 12 startup replay of stored pipelines uses its added creation
+# threads, waits for every one, and logs SHADER_WARMUP: D3D12 progress lines (#1074).
+# and 1300 (ReIGlue #99): shader_prebuild_only also ends the run on Direct3D 12, and a prebuild run
+# with store_shaders off is refused there (#1074).
+# The pin is ReIGlue main at #99's merge commit, so it also takes what main had gained since the
+# previous pin: 0681, 0690 and 0691 (native renderer R1 test aids, scene surface and scene marks,
+# off unless a test environment variable asks for them or the game sends the marks, which it does
+# not yet), 1201 (a Debug-build fix for the GPU profiler) and
+# 1210-1220 (macOS, kept to Apple builds by 1220).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=fa910f45df80c6f1947d7176c5b6230bcf7105e8  # ReIGlue main: 0530, 0570-0630, 0700, 0900 (#62)
+REIGLUE_COMMIT=a3d8a64a2df4e68e1749c48d8caf7f4ccb26ad27  # ReIGlue main at #99's merge: 5820a16 (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680) + 1230, 0681, 0690, 0691, 1201, 1210-1220, 1290, 1300
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
@@ -134,7 +181,7 @@ else
     fi
     if [ -n "$REIGLUE_TAG" ]; then
         git -C "$SRC" rev-parse --quiet --verify "refs/tags/$REIGLUE_TAG" > /dev/null ||
-            git -C "$SRC" fetch --quiet "$REIGLUE_URL" "+refs/tags/$REIGLUE_TAG:refs/tags/$REIGLUE_TAG"
+            git -C "$SRC" fetch --quiet --recurse-submodules=no "$REIGLUE_URL" "+refs/tags/$REIGLUE_TAG:refs/tags/$REIGLUE_TAG"
         target="$(git -C "$SRC" rev-parse "$REIGLUE_TAG^{commit}")"
         [ "$target" = "$REIGLUE_COMMIT" ] ||
             { echo "$REIGLUE_TAG resolves to $target, expected $REIGLUE_COMMIT" >&2; exit 1; }
@@ -142,7 +189,7 @@ else
         [[ "$REIGLUE_COMMIT" =~ ^[0-9a-f]{40}$ ]] ||
             { echo "REIGLUE_COMMIT must be a full immutable commit" >&2; exit 1; }
         git -C "$SRC" cat-file -e "$REIGLUE_COMMIT^{commit}" 2>/dev/null ||
-            git -C "$SRC" fetch --quiet "$REIGLUE_URL" "$REIGLUE_COMMIT"
+            git -C "$SRC" fetch --quiet --recurse-submodules=no "$REIGLUE_URL" "$REIGLUE_COMMIT"
         target="$(git -C "$SRC" rev-parse "$REIGLUE_COMMIT^{commit}")"
     fi
     git -C "$SRC" merge-base --is-ancestor "$SDK_COMMIT" "$target" ||
@@ -164,7 +211,19 @@ else
     fi
     echo "SDK source at ${REIGLUE_TAG:-$target} ($changed file(s) updated)"
 fi
-[ "${REIGLUE_DEV:-0}" = 1 ] || git -C "$SRC" submodule update --init --recursive --depth 1 --quiet
+if [ "${REIGLUE_DEV:-0}" != 1 ]; then
+    # A submodule initialised before the SDK changed its address keeps the old one in this clone's
+    # .git/config (and, once its work tree exists, in the submodule's own remote: sync fixes that
+    # remote only for a populated submodule, an unpopulated one gets it on the next run): git
+    # submodule init copied it once and never looks at .gitmodules again. This also resets any
+    # per-clone submodule address to the one in .gitmodules; a mirror belongs in url.<base>.insteadOf. The pinned revision is checked out above, so its .gitmodules is the
+    # one on disk: copy its addresses over before the update, or a repository that moved or went away
+    # (thirdparty/FFmpeg, now FH1-ReImagined/FFmpeg) is still fetched from where it was. For the same
+    # reason the fetches of the pinned revision above skip the submodules: they would use the stored
+    # addresses, before the new ones are known, and fail on one that is gone.
+    git -C "$SRC" submodule sync --recursive --quiet
+    git -C "$SRC" submodule update --init --recursive --depth 1 --quiet
+fi
 
 # SDL (the SDK's thirdparty/sdl3 submodule, built into the runtime): ReIGlue keeps its changes
 # as patches in patches/sdl3/, against the commit the SDK records for the submodule. Applied
@@ -275,6 +334,9 @@ echo "SDK CMake helpers: $OVERLAY/lib/cmake/rexglue/rexglue_helpers.cmake"
 plugin_new="$OVERLAY/lib/.librexgpu-xenos.new"
 cp "$built" "$plugin_new"
 mv -f "$plugin_new" "$OVERLAY/lib/librexgpu-xenos.so"
+python3 "$ROOT/launcher/forza_launcher/native_scene_marker.py" \
+    "$SRC/out/linux-amd64/Release/fh1-native-scene.json" "$built" \
+    "$OVERLAY/lib/librexgpu-xenos.so" "$OVERLAY/lib/fh1-native-scene.json"
 echo "patched plugin: $OVERLAY/lib/librexgpu-xenos.so"
 # Keep this outside the nightly's symlinked share tree.
 if [ -f "$SRC/out/linux-amd64/Release/SMAA-LICENSE.txt" ]; then

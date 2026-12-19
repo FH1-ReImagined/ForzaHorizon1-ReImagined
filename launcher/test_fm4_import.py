@@ -293,6 +293,153 @@ class Fm4ImportTests(_Setup, unittest.TestCase):
             fm4cars.build(self.cfg, self.disc1, None, converter=Cancelling)
         self.assertEqual(fm4cars.status(self.cfg)["cars"], ["BUG_Veyron_09"])
 
+    # #1120: an import stopped between moving the installed cars aside and the new ones arriving
+    # (the launcher closed, a power cut, its undo refused) left them only in the .previous
+    # folders, which the next import deleted before converting anything.
+
+    def installed(self):
+        """A first import, marked so the tests can tell it from a new one."""
+        self.build()
+        target = mods.mods_dir(self.cfg) / fm4cars.MOD
+        package, _ = fm4cars._package(self.cfg)
+        (target / "old.txt").write_text("old cars")
+        (package / "old.txt").write_text("old package")
+        return (target, target.with_name("." + fm4cars.MOD + ".previous"),
+                package, package.with_name(package.name + ".previous"))
+
+    def check_old(self, target, backup, package, old_package):
+        self.assertEqual((target / "old.txt").read_text(), "old cars")
+        self.assertEqual((package / "old.txt").read_text(), "old package")
+        self.assertEqual(fm4cars.status(self.cfg)["cars"], ["BUG_Veyron_09"])
+        self.assertFalse(backup.exists())
+        self.assertFalse(old_package.exists())
+
+    def cancelled_import(self):
+        from forza_launcher.fetch import Cancelled
+
+        class Cancelling(FakeConverter):
+            def run(self, ids, progress=None, cancelled=lambda: False):
+                import fm4_cars
+                raise fm4_cars.Cancelled()
+        with self.assertRaises(Cancelled):
+            fm4cars.build(self.cfg, self.disc1, None, converter=Cancelling)
+
+    def failed_import(self):
+        class Failing(FakeConverter):
+            def run(self, ids, progress=None, cancelled=lambda: False):
+                raise fm4cars._tools().ConvertError("no car converted")
+        with self.assertRaises(fm4cars.Fm4Error):
+            fm4cars.build(self.cfg, self.disc1, None, converter=Failing)
+
+    def test_cars_moved_aside_come_back_when_the_next_import_is_cancelled(self):
+        target, backup, package, old_package = paths = self.installed()
+        target.rename(backup)  # stopped right after the first step of the swap
+        self.cancelled_import()
+        self.check_old(*paths)
+
+    def test_cars_and_package_moved_aside_come_back_when_the_next_import_fails(self):
+        target, backup, package, old_package = paths = self.installed()
+        target.rename(backup)
+        package.rename(old_package)  # stopped before the new package arrived
+        self.failed_import()
+        self.check_old(*paths)
+
+    def test_a_new_package_whose_cars_never_arrived_gives_way_to_the_old_one(self):
+        target, backup, package, old_package = paths = self.installed()
+        target.rename(backup)
+        package.rename(old_package)
+        (package / "Media/DLCZips").mkdir(parents=True)  # a partial copy from another drive
+        (package / "Media/DLCZips/fm4cars1_pri_60.zip").write_bytes(b"P")
+        self.cancelled_import()
+        self.check_old(*paths)
+        self.assertEqual((package / "Media/DLCZips/fm4cars1_pri_60.zip").read_bytes(), b"PK")
+
+    def test_a_package_whose_undo_was_refused_comes_back(self):
+        # the cars were put back, the package's .previous was not
+        target, backup, package, old_package = paths = self.installed()
+        package.rename(old_package)
+        self.failed_import()
+        self.check_old(*paths)
+
+    def test_a_refused_undo_of_the_swap_loses_nothing(self):
+        target, backup, package, old_package = paths = self.installed()
+        real_rename = Path.rename
+
+        def rename(src, dst):
+            if src == backup:
+                raise OSError("restore failed")
+            return real_rename(src, dst)
+        with patch.object(Path, "rename", rename), \
+                patch.object(fm4cars, "_move", side_effect=OSError("copy failed")), \
+                self.assertRaisesRegex(OSError, "restore failed"):
+            self.build()
+        self.assertFalse(target.exists())  # the undo was refused: the cars are in the backup only
+        self.assertTrue((backup / "old.txt").is_file())
+        self.cancelled_import()
+        self.check_old(*paths)
+
+    def test_an_import_after_an_interruption_replaces_the_restored_cars(self):
+        target, backup, package, old_package = self.installed()
+        target.rename(backup)
+        package.rename(old_package)
+        self.assertIn("Added 1", self.build())
+        self.assertFalse((target / "old.txt").exists())
+        self.assertFalse((package / "old.txt").exists())
+        self.assertEqual([p.name for p in mods.mods_dir(self.cfg).iterdir()], [fm4cars.MOD])
+        self.assertEqual([p.name for p in package.parent.iterdir()], [package.name])
+
+    def test_an_older_backup_stays_until_a_new_import_is_complete(self):
+        # next to a complete import a .previous is an older one whose cleanup was refused
+        target, backup, package, old_package = self.installed()
+        shutil.copytree(target, backup)
+        shutil.copytree(package, old_package)
+        self.cancelled_import()
+        self.assertTrue((backup / "old.txt").is_file())
+        self.assertTrue((old_package / "old.txt").is_file())
+        self.assertEqual((target / "old.txt").read_text(), "old cars")
+        self.build()
+        self.assertEqual([p.name for p in mods.mods_dir(self.cfg).iterdir()], [fm4cars.MOD])
+        self.assertEqual([p.name for p in package.parent.iterdir()], [package.name])
+
+    def test_a_swap_stopped_while_deleting_an_older_package_keeps_the_current_one(self):
+        # the older .previous goes before the swap starts, so a stop in the swap never meets it
+        target, backup, package, old_package = paths = self.installed()
+        shutil.copytree(package, old_package)
+        (old_package / "old.txt").write_text("STALE package")
+        real_rename = Path.rename
+
+        def rename(src, dst):
+            if src == target:  # the launcher stops as the swap starts
+                raise KeyboardInterrupt()
+            return real_rename(src, dst)
+        with patch.object(Path, "rename", rename), self.assertRaises(KeyboardInterrupt):
+            self.build()
+        self.assertFalse(old_package.exists())
+        target.rename(backup)  # had it stopped right after this step instead
+        self.cancelled_import()
+        self.check_old(*paths)
+
+    def test_a_previous_folder_without_the_marker_is_not_put_back(self):
+        target, backup, package, old_package = self.installed()
+        shutil.copytree(target, backup)
+        (backup / fm4cars.MARKER).unlink()
+        shutil.rmtree(target)
+        self.cancelled_import()
+        self.assertFalse(target.exists())
+        self.assertTrue((backup / "old.txt").is_file())
+
+    def test_removed_cars_stay_removed(self):
+        # an older .previous, its cleanup refused, must not bring them back
+        target, backup, package, old_package = self.installed()
+        shutil.copytree(target, backup)
+        shutil.copytree(package, old_package)
+        fm4cars.remove(self.cfg)
+        for path in (target, backup, package, old_package):
+            self.assertFalse(path.exists(), path)
+        self.cancelled_import()
+        self.assertFalse(target.exists())
+        self.assertFalse(package.exists())
+
     def test_package_name_matches_the_tool(self):
         self.assertEqual(fm4cars.PACKAGE, fm4cars._tools().PACK_NAME)
 
@@ -370,11 +517,83 @@ class Fm4ImportTests(_Setup, unittest.TestCase):
         self.build()
         self.assertEqual(fm4cars.traffic_tuned(self.cfg), [])
 
+    def test_an_old_import_with_mirrored_hulls_says_so_once(self):
+        import json
+        self.build()
+        self.assertEqual(fm4cars.status(self.cfg)["hull"], 2)  # a new import's hulls face forward
+        self.assertFalse(fm4cars.mirrored_hull(self.cfg))
+        self.assertIsNone(fm4cars.hull_notice(self.cfg, log=lambda m: None))
+        marker = mods.mods_dir(self.cfg) / fm4cars.MOD / fm4cars.MARKER
+        info = json.loads(marker.read_text())
+        del info["hull"]  # an import made before #931
+        marker.write_text(json.dumps(info))
+        self.assertTrue(fm4cars.mirrored_hull(self.cfg))
+        self.assertIn("Import them again", fm4cars.hull_notice(self.cfg, log=lambda m: None))
+        self.assertIsNone(fm4cars.hull_notice(self.cfg, log=lambda m: None))  # once
+        self.assertTrue(fm4cars.mirrored_hull(self.cfg))  # the Mods page still says it
+        self.assertEqual(fm4cars.status(self.cfg)["cars"], ["BUG_Veyron_09"])
+        self.build()
+        self.assertFalse(fm4cars.mirrored_hull(self.cfg))
+
     def test_stale_after_dlc_changes(self):
         self.build()
         d = Path(self.cfg.data_home()) / "0000000000000000/4D5309C9/00000002/PACK"
         d.mkdir(parents=True)
         self.assertTrue(fm4cars.stale(self.cfg))
+
+    def _db(self, path, *tables):
+        import sqlite3
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).unlink(missing_ok=True)
+        db = sqlite3.connect(path)
+        for t in tables:
+            db.execute("CREATE TABLE [%s] (Id INTEGER, XP INTEGER)" % t)
+        db.commit()
+        db.close()
+
+    def _mod_db(self, *tables):
+        self._db(mods.mods_dir(self.cfg) / fm4cars.MOD / "media/db/gamedb.slt", *tables)
+
+    def _forza_mods(self, leave_out=()):
+        return [a for a in mods.launch_args(self.cfg, leave_out=leave_out) if a.startswith("--forza_mods=")][0]
+
+    def test_an_import_for_the_same_game_files_is_kept(self):
+        self.build()
+        self._db(Path(self.cfg.game_files()) / "media/db/gamedb.slt", "Data_Car", "CareerWristbandLevels")
+        self._mod_db("Data_Car", "CareerWristbandLevels")
+        self.assertEqual(fm4cars.missing_tables(self.cfg), [])
+        self.assertIn(fm4cars.MOD, self._forza_mods())
+
+    def test_an_import_made_before_the_title_update_is_left_out_1053(self):
+        """The import copied the disc's database; the build now has Title Update 4, whose database
+        has tables (RallyWristbandLevels) its code reads at start: the game would stop."""
+        import zipfile
+        self.build()
+        self._mod_db("Data_Car", "CareerWristbandLevels")
+        update = Path(self.tmp.name) / "tu4"
+        update.mkdir()
+        self._db(update / "gamedb.slt", "Data_Car", "CareerWristbandLevels", "RallyWristbandLevels")
+        with zipfile.ZipFile(update / "media.zip", "w") as z:
+            z.write(update / "gamedb.slt", "db/gamedb.slt")
+        with patch.object(fm4cars, "_update_root", lambda cfg: update):
+            self.assertEqual(fm4cars.missing_tables(self.cfg), ["RallyWristbandLevels"])
+            (update / "media.zip").rename(update / "moved.zip")  # no handle left open on the zip
+            (update / "moved.zip").rename(update / "media.zip")
+            # imported again with the title update: kept
+            self._mod_db("Data_Car", "CareerWristbandLevels", "RallyWristbandLevels")
+            self.assertEqual(fm4cars.missing_tables(self.cfg), [])
+        self.assertNotIn(fm4cars.MOD, self._forza_mods(leave_out=(fm4cars.MOD,)))
+        self.assertIn(fm4cars.MOD, self._forza_mods())
+
+    def test_an_unreadable_database_never_stops_play(self):
+        self.build()
+        self.assertEqual(fm4cars.missing_tables(self.cfg), [])  # the stand-in import has no database
+        self._mod_db("Data_Car")
+        (Path(self.cfg.game_files()) / "media/db").mkdir(parents=True, exist_ok=True)
+        (Path(self.cfg.game_files()) / "media/db/gamedb.slt").write_bytes(b"not a database")
+        self.assertEqual(fm4cars.missing_tables(self.cfg), [])
+        fm4cars.remove(self.cfg)
+        self.assertEqual(fm4cars.missing_tables(self.cfg), [])
 
 
 class Fm4ChoiceTests(unittest.TestCase):
@@ -716,6 +935,31 @@ class Fm4FormTests(unittest.TestCase):
         self.disc1(self.t / "split.7z.002")  # any volume: the first is used
         (self.t / "split.7z.001").unlink()
         self.assertIn("its first part (split.7z.001) is not next to it", self.refused(self.t / "split.7z.002"))
+
+    def test_tool_size_handles_non_utf8_and_accented_paths(self):
+        # #1070: on Windows 7-Zip can emit OEM bytes (e.g. 0x81, 0x90, 0x8F, 0x8D, 0x9D) for accented
+        # paths; _tool_size must request UTF-8 (-sccUTF-8) and decode with errors="replace" so it never
+        # raises UnicodeDecodeError.
+        import subprocess
+        real_run = subprocess.run
+        seen = {}
+        child = (
+            "import sys; sys.stdout.buffer.write("
+            r"b'Path = C:\\Users\\J\x81rgen\\\x90lodie\\fm4.7z\r\nSize = 1024\r\n\r\n"
+            r"Path = \x8f\x8d\x9d.iso\r\nSize = 2048\r\n')"
+        )
+
+        def fake_run(cmd, **kw):
+            seen["cmd"] = list(cmd)
+            seen["kw"] = dict(kw)
+            return real_run([sys.executable, "-c", child], **kw)
+
+        with patch.object(subprocess, "run", side_effect=fake_run):
+            size = fm4cars._tool_size("7z.exe", Path("Jürgen/Élodie/fm4.7z"))
+        self.assertIn("-sccUTF-8", seen["cmd"])
+        self.assertEqual(seen["kw"].get("encoding"), "utf-8")
+        self.assertEqual(seen["kw"].get("errors"), "replace")
+        self.assertEqual(size, 3072)
 
     def test_links_an_extractor_makes_are_refused(self):
         if not fm4cars._tool_paths("tar") or sys.platform == "win32":

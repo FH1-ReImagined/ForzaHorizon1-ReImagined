@@ -1,0 +1,19 @@
+{
+  "captured": "a 4x and a 2x capture run of the game with FORZA_TEST_SCENE_SURFACE, on an AMD Radeon RX 9060 XT with RADV (SDK fh1-0.10.0.24-r2-266-g9ad683d754bb8533da84aa9317d9d6cca9cb2aad)",
+  "modules": {
+    "dump_color_7e3_2x.spv": "04773aed8fbc4bf33d3c9612970ddb5d1612161f5c65d824caf8fc29b110292e",
+    "dump_depth_d24fs8_2x.spv": "a52146a577c13101bb4eb7e96f02e17b977657439f13577e73d43b83ea7ab1bd",
+    "dump_color_7e3_4x.spv": "7607ca277aaea2dd07f2fe60dc4b3594ada710e450d4e6498ce05b85562945c3",
+    "dump_depth_d24fs8_4x.spv": "414c509a8c4c1b860e814a58c001addcdc4d0e6f5f3ba393d21e37f685d68728"
+  },
+  "sources": {
+    "src/graphics/vulkan/render_target_cache.cpp: VkPipeline VulkanRenderTargetCache::GetDumpPipeline(": "41a2198ec2e9edc2213711c33b64d5537025d6c0b1ce3f780dc10069c6c94e68",
+    "include/rex/graphics/vulkan/render_target_cache.h: union DumpPipelineKey {": "de94e7ae8ca6f840c68d7a2032b3c003082691bf5d12df8596fb7a5e660e3583",
+    "include/rex/graphics/pipeline/shader/spirv_builder.h": "e7bc340231a6c872d1e936c286f7fbfa39c61b4ded59391225491cfaab7cb7c7",
+    "src/graphics/pipeline/shader/spirv_builder.cpp": "1b7ce4238731d1ddaeb8316bf339e77fa742973665e94d39b30e70990a436f5a",
+    "include/rex/graphics/pipeline/shader/spirv_translator.h": "5ecdaaf35ba846a7f71b8f684c96e0f4169b239de20e8acf31ce37568a034b22",
+    "src/graphics/pipeline/shader/spirv_translator_rb.cpp": "a4aaf9e6b8ab5fdce92ab19e1aa228cd439375f302739bc61c89d481d5699a24",
+    "include/rex/graphics/util/draw.h": "9681fdc7dfa886c38e3eaef55f1ad594db9dc2a0d97c19d7c1d153284ff805cb",
+    "thirdparty/glslang (submodule commit)": "f4f1d8a352ca1908943aea2ad8c54b39b4879080"
+  }
+}

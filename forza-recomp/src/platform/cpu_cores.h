@@ -9,7 +9,9 @@
 #include <vector>
 #if defined(_WIN32)
 #include <windows.h>
-#else
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#elif defined(__linux__)
 #include <fstream>
 #include <sched.h>
 #endif
@@ -59,7 +61,11 @@ inline unsigned AvailablePhysicalCores() {
     offset += entry->Size;
   }
   return cores;
-#else
+#elif defined(__APPLE__)
+  unsigned cores = 0;
+  size_t size = sizeof(cores);
+  return sysctlbyname("hw.physicalcpu", &cores, &size, nullptr, 0) == 0 ? cores : 0;
+#elif defined(__linux__)
   cpu_set_t set;
   CPU_ZERO(&set);
   if (sched_getaffinity(0, sizeof(set), &set) != 0) return 0;
@@ -75,6 +81,8 @@ inline unsigned AvailablePhysicalCores() {
     }
     return std::string();
   });
+#else
+  return 0;
 #endif
 }
 

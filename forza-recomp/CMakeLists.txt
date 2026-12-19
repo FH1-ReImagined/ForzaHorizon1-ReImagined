@@ -141,10 +141,12 @@ set(FORZA_SOURCES
     src/hooks/database_query.cpp
     src/hooks/fm4_track.cpp
     src/hooks/fm4_track_mount.cpp
+    src/hooks/wide_world.cpp
     src/hooks/fm4_lap_timer.cpp
     src/hooks/crowd_anim.cpp
     src/hooks/movie_texture.cpp
     src/hooks/movie_memory.cpp
+    src/hooks/fixed_gpu_heap.cpp
     src/hooks/map_alpha.cpp
     src/hooks/minimap_icons.cpp
     src/hooks/minimap_camera.cpp
@@ -161,14 +163,15 @@ set(FORZA_SOURCES
     src/hooks/graphics_menu.cpp
     src/hooks/pause_menu.cpp
     src/hooks/native_pause_scene.cpp
-    src/hooks/native_pause_edges.cpp
     src/hooks/fh1_map_preview.cpp
     src/hooks/offline_cars.cpp
     src/hooks/festival_travel.cpp
     src/hooks/car_recovery.cpp
     src/hooks/car_part_fallback.cpp
+    src/hooks/car_livery_fallback.cpp
     src/hooks/native_car_tuning.cpp
     src/hooks/native_car_tuning_menu.cpp
+    src/disc/pause_hooks.cpp
     src/hooks/gpu_wait.cpp
     src/hooks/render_idle.cpp
     src/hooks/gamma_transition.cpp
@@ -178,9 +181,13 @@ set(FORZA_SOURCES
     src/hooks/car_detail.cpp
     src/hooks/livery_bake.cpp
     src/hooks/shadow_filter.cpp
+    src/hooks/very_low_detail.cpp
     src/hooks/native_device.cpp
+    src/hooks/native_lists.cpp
+    src/hooks/pass_ledger.cpp
     src/hooks/ai_catchup.cpp
     src/hooks/physics_loader_check.cpp
+    src/hooks/emergency_zones.cpp
     src/hooks/resource_data_release.cpp
     src/hooks/resource_cache_eviction.cpp
     src/hooks/resource_stream_trace.cpp
@@ -197,6 +204,7 @@ set(FORZA_SOURCES
     src/hooks/coop_map_event.cpp
     src/hooks/smashables_lookup.cpp
     src/hooks/challenge_hud.cpp
+    src/hooks/native_social_hud.cpp
     src/hooks/car_placeholder.cpp
     src/hooks/lobby_buckets.cpp
     src/hooks/world_drop_in.cpp
@@ -209,6 +217,7 @@ set(FORZA_SOURCES
     src/kernel/file_size_refresh.cpp
     src/kernel/input_autopress.cpp
     src/kernel/identity.cpp
+    src/kernel/live_festival.cpp
     src/kernel/live_lsp.cpp
     src/kernel/live_tcp.cpp
     src/kernel/live_auth.cpp
@@ -261,6 +270,19 @@ if(FORZA_D3D_TRACE)
     message(STATUS "D3D trace: on (src/debug/d3d_trace_hooks.inc)")
 endif()
 
+# The list trace (FORZA_LIST_TRACE, src/debug/list_trace.cpp, docs/native-renderer.md "M4"): counts
+# what the game's RunCommandBuffer calls run and registers their buffers for the GPU plugin's list
+# trace (ReIGlue built with REXGLUE_FH1_LIST_TRACE). A measurement build only: it costs every
+# RunCommandBuffer call.
+option(FORZA_LIST_TRACE "Count the game's RunCommandBuffer calls and their lists (native renderer M4)" OFF)
+if(FORZA_LIST_TRACE)
+    if(NOT FORZA_TITLE_UPDATE STREQUAL "4" OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "FORZA_LIST_TRACE needs the TU4 build (FORZA_TITLE_UPDATE=4) on Linux")
+    endif()
+    list(APPEND FORZA_SOURCES src/debug/list_trace.cpp)
+    message(STATUS "List trace: on")
+endif()
+
 # fiber_trace.cpp interposes the SDK's rexcrt_SwitchToFiber with dlsym(RTLD_NEXT): Linux only.
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     list(REMOVE_ITEM FORZA_SOURCES src/debug/fiber_trace.cpp)
@@ -273,6 +295,7 @@ if(WIN32)
     set(FORZA_ICON_RC "")
     if(CMAKE_RC_COMPILER)
         enable_language(RC)
+        include(cmake/LlvmRc.cmake)   # a build folder with letters outside ASCII (#1040)
         set(FORZA_ICON_RC "${CMAKE_CURRENT_BINARY_DIR}/forza-icon.rc")
         configure_file(resources/app.rc.in "${FORZA_ICON_RC}" @ONLY)
         set_source_files_properties("${FORZA_ICON_RC}" PROPERTIES
@@ -283,7 +306,8 @@ if(WIN32)
     add_executable(forza WIN32 ${FORZA_SOURCES} ${FORZA_ICON_RC})
     target_compile_definitions(forza PRIVATE _CRT_SECURE_NO_WARNINGS)
     target_link_libraries(forza PRIVATE ws2_32)
-    # Per-monitor-v2 DPI awareness from the first instruction (#418), from resources/forza.manifest.
+    # Per-monitor-v2 DPI awareness (#418) and the UTF-8 code page (#1040) from the first instruction,
+    # from resources/forza.manifest.
     # With a resource compiler it is the exe's RT_MANIFEST resource (app.rc.in) and the linker's own
     # default manifest is off (it would collide); without one the linker merges the file itself.
     if(FORZA_ICON_RC)
@@ -296,6 +320,15 @@ else()
     add_executable(forza ${FORZA_SOURCES})
 endif()
 
+if(APPLE)
+    enable_language(OBJCXX)
+    set_target_properties(forza PROPERTIES OBJCXX_STANDARD 23 OBJCXX_STANDARD_REQUIRED YES)
+    target_sources(forza PRIVATE src/platform/macos_system_ui.mm)
+    set_source_files_properties(src/platform/macos_system_ui.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(forza PRIVATE "-framework AppKit")
+endif()
+
+target_include_directories(forza SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rapidjson/include")
 rexglue_setup_target(forza GPU_PLUGINS xenos)
 
 # ReGPU's Direct3D 12 renderer as a GPU plugin beside forza.exe (--gpu_plugin=regpu), Windows only.
@@ -319,6 +352,9 @@ add_custom_command(TARGET forza POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_d
 target_compile_definitions(forza PRIVATE FORZA_TITLE_UPDATE=${FORZA_TITLE_UPDATE})
 if(FORZA_D3D_TRACE)
     target_compile_definitions(forza PRIVATE FORZA_D3D_TRACE=1)
+endif()
+if(FORZA_LIST_TRACE)
+    target_compile_definitions(forza PRIVATE FORZA_LIST_TRACE=1)
 endif()
 
 # The build the game names to the Forza Live server on its title service calls (X-Forza-Build,

@@ -35,7 +35,7 @@ void Snapshot(Read read, Emit emit) {
       "gpu_split_command_processor",
       "async_shader_compilation vulkan_allow_present_mode_fifo_latest_ready "
       "vulkan_allow_present_mode_immediate world_shadow_detail world_texture_detail "
-      "world_shadow_filter log_level log_verbose"};
+      "world_shadow_filter world_reflection_detail log_level log_verbose"};
   for (auto group : groups) {
     std::string line;
     while (!group.empty()) {

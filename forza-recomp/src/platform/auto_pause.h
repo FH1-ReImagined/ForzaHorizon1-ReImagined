@@ -15,6 +15,7 @@ class WindowObserver {
   std::unique_ptr<Impl> impl_;
 };
 void World(uint32_t address);
+bool CanPause(uint8_t* base);
 bool Poll(uint8_t* base, uint16_t buttons, uint32_t user_mask);
 void Cancel();
 }

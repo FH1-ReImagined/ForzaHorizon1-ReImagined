@@ -32,6 +32,7 @@
 #include <functional>
 #include <list>
 #include <map>
+#include <optional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -270,7 +271,44 @@ struct AddedFile {
   std::string name;  // GamePath, relative to game:\media\ (the archive's root)
   uint32_t size = 0, crc = 0;
   int32_t source = 0;  // host file index
+  uint16_t method = 0;
+  uint32_t source_offset = 0, compressed = 0;
+  uint32_t PayloadSize() const { return method ? compressed : size; }
 };
+
+// Preserve the retail scene's compression and point a second set of names at
+// the same source bytes. Only publish complete, bounded sets of three members.
+inline std::vector<AddedFile> SocialCanvasFiles(const ZipDirectory& source, int32_t index) {
+  std::vector<AddedFile> files;
+  for (const auto* ext : {"bgf", "bsg", "fbf"}) {
+    const std::string name = std::string("scenes/ui4/fonttest.") + ext;
+    const auto it = std::find_if(source.entries.begin(), source.entries.end(),
+        [&](const ZipEntry& item) { return GamePath(item.name) == name; });
+    if (it == source.entries.end() || (it->method != 21 && it->method != 0) ||
+        !it->size || !it->compressed || it->size > kMaxMember || it->compressed > kMaxMember ||
+        (!it->method && it->size != it->compressed)) return {};
+    const auto* record = reinterpret_cast<const uint8_t*>(it->record.data());
+    size_t pos = 46 + it->name.size();
+    if (pos > it->record.size()) return {};
+    const size_t end = pos + Le16(record + 30);
+    std::optional<uint32_t> offset;
+    if (end > it->record.size()) return {};
+    while (pos + 4 <= end) {
+      const auto tag = Le16(record + pos), length = Le16(record + pos + 2);
+      pos += 4;
+      if (pos + length > end) return {};
+      if (tag == kDataOffsetField && length == 4) {
+        offset = Le32(record + pos);
+        break;
+      }
+      pos += length;
+    }
+    if (!offset || uint64_t(*offset) + it->compressed > source.directory_offset) return {};
+    files.push_back({std::string("ui/scenes/ui4/fontkeys.")+ext, it->size, it->crc, index,
+                     it->method, *offset, it->compressed});
+  }
+  return files;
+}
 
 // The archive: `base` (host file `base_source`, read with ReadZipDirectory; null for none) up
 // to its central directory, the files as stored members, and the new directory. replaced[i]
@@ -286,7 +324,7 @@ inline bool BuildArchive(const ZipDirectory* base, int32_t base_source,
       *error = "bad member name: " + files[i].name;
       return false;
     }
-    if (files[i].size > kMaxMember) {
+    if (files[i].size > kMaxMember || files[i].PayloadSize() > kMaxMember) {
       *error = files[i].name + " is over 64 MB, more than the game's archive holds";
       return false;
     }
@@ -318,23 +356,23 @@ inline bool BuildArchive(const ZipDirectory* base, int32_t base_source,
     Put32(local, kLocalSignature);
     Put16(local, kVersion);
     Put16(local, 0);  // flags
-    Put16(local, 0);  // method: stored
+    Put16(local, f.method);
     Put16(local, kTime);
     Put16(local, kDate);
     Put32(local, f.crc);
-    Put32(local, f.size);
+    Put32(local, f.PayloadSize());
     Put32(local, f.size);
     Put16(local, uint16_t(names[i].size()));
     Put16(local, 0);  // extra
     local += names[i];
     placed[i].local = uint32_t(out->size);
     placed[i].data = uint32_t(out->size + local.size());
-    if (out->size + local.size() + f.size > kMaxArchive) {
+    if (out->size + local.size() + f.PayloadSize() > kMaxArchive) {
       *error = "the archive would pass 4 GB, more than the game's zip reader handles";
       return false;
     }
     out->AddBytes(std::move(local));
-    out->AddFile(f.source, 0, f.size);
+    out->AddFile(f.source, f.source_offset, f.PayloadSize());
   }
   std::string directory;
   size_t count = 0;
@@ -351,11 +389,11 @@ inline bool BuildArchive(const ZipDirectory* base, int32_t base_source,
     Put16(directory, kVersion);  // made by: 1.0, MS-DOS
     Put16(directory, kVersion);
     Put16(directory, 0);
-    Put16(directory, 0);
+    Put16(directory, f.method);
     Put16(directory, kTime);
     Put16(directory, kDate);
     Put32(directory, f.crc);
-    Put32(directory, f.size);
+    Put32(directory, f.PayloadSize());
     Put32(directory, f.size);
     Put16(directory, uint16_t(names[i].size()));
     Put16(directory, 8);  // extra: the data offset field

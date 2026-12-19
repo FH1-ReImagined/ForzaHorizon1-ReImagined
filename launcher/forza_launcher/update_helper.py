@@ -40,10 +40,11 @@ def check_executable(directory, expected_version=None):
                            (result.stderr.strip() or result.stdout.strip())[:1000])
 
 
-def restart(directory):
+def restart(directory, args=()):
+    """Start the launcher of `directory` again, with `args` (the --data folder it was started with)."""
     os.chdir(directory)
     executable = str(Path(directory) / "forza-launcher")
-    os.execve(executable, [executable], clean_environment())
+    os.execve(executable, [executable, *[str(a) for a in args]], clean_environment())
 
 
 def apply_archive(job, wait_seconds=60):
@@ -77,7 +78,7 @@ def apply_archive(job, wait_seconds=60):
             swapped = True
             check_executable(destination, job["version"])
             write_result(result, "success: Launcher updated to " + job["version"] + ". Previous copy: " + str(backup))
-            restart(destination)
+            restart(destination, *([job["args"]] if job.get("args") else []))
         except Exception as exc:
             if swapped:
                 destination.rename(staged)
@@ -85,7 +86,7 @@ def apply_archive(job, wait_seconds=60):
                 backup.rename(destination)
             recovery = "The previous launcher was restored." if moved_old else "The installed launcher was kept."
             write_result(result, "failed: " + str(exc) + " " + recovery + " Log: " + job["log"])
-            restart(destination)
+            restart(destination, *([job["args"]] if job.get("args") else []))
             raise
 
 
