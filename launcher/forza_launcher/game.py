@@ -760,10 +760,15 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     # and switches, offline. Colorado (the default) changes nothing here.
     from . import fm4tracks
     track = fm4tracks.configure(cfg, env, args, unset, notes, write)
-    if track is not None:
-        server_argv = None
+    if track is not None and not env.get("FORZA_SERVER"):
+        server_argv = None     # a circuit is offline; an FH2 world keeps the Online settings' server
     args += extra
-    env.update(parse_env(cfg.advanced.get("extra_env", "")))
+    own_env = parse_env(cfg.advanced.get("extra_env", ""))
+    env.update(own_env)
+    if track is not None and track.get("kind") in ("fh2ff", "fh2") and own_env.get("FORZA_ROOM"):
+        # the player's own room keeps the world's ending: the server tells a world by it
+        from . import fh2ffworld
+        env["FORZA_ROOM"] = fh2ffworld.world_room(own_env["FORZA_ROOM"], str(track["key"]))
 
     if not paths.IS_WINDOWS:
         # play.sh: LD_LIBRARY_PATH="$SDK/lib:$BUILD" for a source build, "$DIR" for a package.
