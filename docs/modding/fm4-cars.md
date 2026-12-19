@@ -30,6 +30,28 @@ player's PC from their discs and stay there.
 6. Start the game: the cars are in the **Autoshow** with the other cars of their makes (and
    in **Change Car** once bought).
 
+### FM4's unicorn cars (#868)
+
+14 of the cars are FM4's unicorns (`Data_Car.IsUnicorn` 1): FM4 gave them only as gifts or through
+its auction house. The game's Autoshow leaves such cars out, so the import brings them but they
+cannot be bought. Tick **Sell FM4's unicorn cars in the Autoshow** on the same card before
+importing (off by default; `--buy-unicorns` on the tool) and the import sets `IsUnicorn` to 0 for
+them. Their price is the one FM4's own database has for them (`BaseCost`):
+
+| Car | Price (Cr) | Car | Price (Cr) |
+|---|---|---|---|
+| 2004 Honda Mugen Civic Type-R | 14,000 | 2007 Lamborghini Gallardo Superleggera | 210,000 |
+| 2002 Honda Mugen Integra Type-R | 14,000 | 2000 Nissan Top Secret D1-Spec S15 | 240,000 |
+| 2002 Mazda RX-7 Spirit R Type-A | 26,000 | 1993 Nissan MINE'S R32 Skyline GT-R | 240,000 |
+| 2007 Ford Shelby GT500 | 45,000 | 2002 Nissan MINE'S R34 Skyline GT-R | 280,000 |
+| 2006 Subaru Impreza S204 | 52,000 | 2007 Lamborghini Murciélago LP640 | 300,000 |
+| 2002 BMW M3-GTR | 120,000 | 1998 Toyota Top Secret 0-300 Supra | 300,000 |
+| 2003 Ferrari Challenge Stradale | 160,000 | 2006 Mitsubishi HKS Time Attack Evolution | 350,000 |
+
+Importing again with the box unticked takes them out of the Autoshow again; one already bought
+stays in the garage. The game also skips unicorns when it picks cars for CPU drivers and rentals, so
+with the box ticked it may pick these too. FH1's own unicorn cars are not changed.
+
 ### What the import accepts
 
 | Form | Disc 1 (the play disc) | Disc 2 (the content install disc) |

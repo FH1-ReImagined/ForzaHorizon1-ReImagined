@@ -1353,6 +1353,8 @@ class Database:
             keys = {v for r in all_rows for c, v in r.items() if pat.match(c) and v is not None}
             self._add(table, self._select(table, col, keys))
 
+    buy_unicorns = False  # Converter.buy_unicorns
+
     def finish(self, report):
         """Drop rows FH1 already has (same key); refuse rows whose key FH1 uses for something
         else. Returns {table: [rows]} in FH1's columns, with the retune applied to Data_Car."""
@@ -1380,6 +1382,9 @@ class Database:
                     row["IsPurchased"] = 1
                     row["IsInstalled"] = 1
                     row["ContentId"] = 0
+                    if self.buy_unicorns and row.get("IsUnicorn"):
+                        row["IsUnicorn"] = 0  # the Autoshow leaves a unicorn out (#868)
+                        report.setdefault("unicorns", []).append((key, row["MediaName"], row["BaseCost"]))
                 kept.append(row)
             if kept:
                 out[table] = kept
@@ -1613,6 +1618,9 @@ class Converter:
     uncompressed (3 GB with FM4's textures kept compressed, as a pack's zips can)."""
 
     mod_version = None  # mod.toml's version; the launcher sets its own (#853), else source_version()
+    # FM4's unicorn cars (Data_Car.IsUnicorn: only gifts or auctions there) in the Autoshow, at
+    # the price FM4's database gives them (BaseCost). Off: they are imported but not for sale.
+    buy_unicorns = False
 
     def __init__(self, fm4, fh1, out, package=None):
         self.fm4, self.fh1, self.out = fm4, fh1, out
@@ -2036,6 +2044,7 @@ class Converter:
         merges = make_merges(self.fm4db, self.fh1db, fm4_names, fh1_names)
         db = Database(self.fm4db, self.fh1db, merges,
                       make_moves(self.fm4db, self.fh1db, fm4_names, fh1_names, merges))
+        db.buy_unicorns = self.buy_unicorns
         db.collect([c for c, _ in chosen])
         rows = db.finish(report)
         wheels = {r["StockWheelID"] for r in rows.get("Data_Car", [])}
@@ -2072,6 +2081,7 @@ class Converter:
         dlc = getattr(self.fm4, "dlc_car_ids", set())
         report["dlc_cars"] = [(cid, name) for cid, name, _, _ in report["cars"] if cid in dlc]
         keep = set(done)
+        report["unicorns"] = [u for u in report.get("unicorns", []) if u[0] in keep]
         rows = {t: [r for r in rs if t not in dict(CAR_TABLES) or r.get(dict(CAR_TABLES)[t]) in keep]
                 for t, rs in rows.items()}
         self.logos(rows.get("List_CarMake", []), report)
@@ -2122,6 +2132,8 @@ def main(argv=None):
                     "(USER_DATA/0000000000000000/4D5309C9/00000002/%s) instead of the mod" % PACK_NAME)
     ap.add_argument("--cars", help="MediaNames or ids, comma-separated")
     ap.add_argument("--all", action="store_true")
+    ap.add_argument("--buy-unicorns", action="store_true",
+                    help="sell FM4's unicorn cars (gift and auction cars) in the Autoshow at FM4's price")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "check":
@@ -2146,6 +2158,7 @@ def main(argv=None):
         if not a.out:
             ap.error("--out is required")
         c = Converter(fm4, fh1, a.out, a.package)
+        c.buy_unicorns = a.buy_unicorns
         cand = c.candidates()
         if a.all:
             ids = [cid for cid, _, reason in cand if not reason]
@@ -2165,6 +2178,8 @@ def main(argv=None):
             print("skipped %5d %s" % (cid, why))
         if rep.get("dlc_cars"):
             print("from the FM4 DLC: %d" % len(rep["dlc_cars"]))
+        for cid, name, price in rep["unicorns"]:
+            print("unicorn for sale %5d %-28s %d Cr" % (cid, name, price))
         if rep.get("louder"):
             print("engine tunings at FH1's level: %d" % rep["louder"])
         for car, files in rep.get("audio", []):

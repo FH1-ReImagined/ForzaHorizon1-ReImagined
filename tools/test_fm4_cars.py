@@ -473,6 +473,35 @@ class MakeTests(unittest.TestCase):
         self.assertEqual(db.fh1_refs, {"_&%d" % (0x33230000 | 9)})
 
 
+class UnicornTests(unittest.TestCase):
+    """#868: FM4's unicorn cars go on sale at FM4's price only when asked for."""
+
+    def rows(self, buy):
+        cols = "create table Data_Car (Id INTEGER, MediaName TEXT, IsUnicorn INT, BaseCost INT)"
+        fm4, fh1 = sqlite3.connect(":memory:"), sqlite3.connect(":memory:")
+        for db in (fm4, fh1):
+            db.execute(cols)
+            self.addCleanup(db.close)
+        fm4.executemany("insert into Data_Car values (?,?,?,?)",
+                        [(1017, "LAM_MurcielagoLP640_07", 1, 300000), (429, "AUD_S4_00", 0, 18000)])
+        fh1.execute("insert into Data_Car values (9, 'FH1_Barn_60', 1, 1)")
+        with mock.patch.object(fm4_cars, "Retune", _NoRetune):
+            db = fm4_cars.Database(fm4, fh1)
+        db.buy_unicorns = buy
+        db.collect([1017, 429])
+        report = {}
+        out = {r["Id"]: (r["IsUnicorn"], r["BaseCost"]) for r in db.finish(report)["Data_Car"]}
+        return out, report.get("unicorns", [])
+
+    def test_off_they_stay_unicorns(self):
+        self.assertFalse(fm4_cars.Converter.buy_unicorns)
+        self.assertEqual(self.rows(False), ({1017: (1, 300000), 429: (0, 18000)}, []))
+
+    def test_on_they_are_for_sale_at_fm4s_price(self):
+        self.assertEqual(self.rows(True), ({1017: (0, 300000), 429: (0, 18000)},
+                                           [(1017, "LAM_MurcielagoLP640_07", 300000)]))
+
+
 class MakeIdTests(unittest.TestCase):
     """#772: an FM4 make whose id FH1 uses for another make. FM4's Lincoln (105) was shown as
     FH1's 105, Viper ("Viper Continental"); FM4's Hennessey (102) as FH1's 102, Eagle. FM4's

@@ -6,7 +6,7 @@ folder (or dropped on the page) and removed."""
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFileDialog, QHBoxLayout, QHeaderView,
                                QMessageBox, QProgressBar, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
@@ -426,6 +426,14 @@ class ModsPage(FolderListPage):
                            "its files), then Disc 2 for its car packs, then Add FM4 DLC for the car packs you "
                            "bought for FM4; skip either. The cars are converted on this PC and appear as the "
                            "\"FM4 cars\" mod: untick it to hide them, remove it to delete them.", "muted"))
+        self.fm4_unicorns = QCheckBox("Sell FM4's unicorn cars in the Autoshow")
+        self.fm4_unicorns.setToolTip("FM4 gave these 14 cars only as gifts or through its auction house (the "
+                                     "Murciélago LP640 and the Shelby GT500, for example). Off, they are "
+                                     "imported but not for sale. On, they cost what FM4's own data says, "
+                                     "14,000 to 350,000 Cr, and CPU drivers may use them too.")
+        self.fm4_unicorns.setChecked(fm4cars.buy_unicorns(self.cfg))
+        self.fm4_unicorns.toggled.connect(self._fm4_unicorns_toggled)
+        cl.addWidget(self.fm4_unicorns)
         row = QHBoxLayout()
         row.setSpacing(12)
         self.fm4_button = QPushButton("Import FM4 cars…")
@@ -454,6 +462,10 @@ class ModsPage(FolderListPage):
         if play is not None and hasattr(play, "track_picker"):
             play.track_picker.refresh()
 
+    def _fm4_unicorns_toggled(self, on):
+        fm4cars.set_buy_unicorns(self.cfg, on)
+        self._fm4_state()
+
     def _fm4_state(self):
         info = fm4cars.status(self.cfg)
         self.fm4_remove.setEnabled(bool(info) and self.fm4_task is None)
@@ -479,6 +491,8 @@ class ModsPage(FolderListPage):
                 if fm4cars.mirrored_hull(self.cfg):
                     text += (" They were imported with an older version: import again to update their "
                              "collision shape (many cars will handle a little differently).")
+                if fm4cars.buy_unicorns(self.cfg) != bool(info.get("buy_unicorns")):
+                    text += " Import again for your choice about the unicorn cars to take effect."
                 self.fm4_message.setText(text)
             else:
                 self.fm4_message.setText("")
