@@ -1,8 +1,9 @@
 # CIRCUITS on the title screen (experimental, #1127)
 
-Imported Forza Motorsport 4 circuits ([fm4-tracks.md](fm4-tracks.md)) are driven beside
+Imported Forza Motorsport 4 and Forza Motorsport (2005) circuits ([fm4-tracks.md](fm4-tracks.md)) are driven beside
 Colorado: Colorado is never replaced. With at least one circuit imported, the game's title
-screen lists **CIRCUITS** above GRAPHICS. Without an import the title screen is unchanged.
+screen lists **CIRCUITS** above GRAPHICS. Without an import the title screen is unchanged. It needs
+Title Update 4: without it the launcher leaves the circuits out of the start and says so.
 
 ## The page
 
@@ -76,8 +77,11 @@ screen, and **SINGLE PLAYER** there is Colorado.
 The game first loads the circuit's free drive, then, a few seconds later, the race: the game's
 own pre-race screen, countdown, race and results, with your current car and the CPU opponents
 in the cars on the page's OPPONENT rows, you at the back of the grid. The race is the festival race
-FR02 (Recaro Rush) set up for the circuit, so it pays credits and points as a Custom Race
-does. After the results you are back in the circuit's free drive. **Pause > Quit** takes you to
+FR02 (Recaro Rush) set up for the circuit. It pays credits as a Custom Race does, and counts in
+your profile's races and wins, but it is not a result of FR02: no place, best time, festival
+points, unlock or 1000 Club challenge is stored for it, and no lap, race time or race stats go to
+the server. A profile that has not won FR02 still has not won it afterwards. After the results you
+are back in the circuit's free drive. **Pause > Quit** takes you to
 the title screen.
 
 ### Layouts
@@ -98,6 +102,14 @@ per layout. FM4's drag strips and rolling-start ovals are not lap layouts and ge
 
 Circuits change none of them: Colorado's online play and the launcher's co-op work as before.
 Other players never see the circuit. A session that drove a circuit sends no shader list.
+Colorado's speed traps and speed zones do not see a car on a circuit. Joining an online game from
+a circuit (Race Central, an invite) loads that game's own world, and leaving it goes back to
+Colorado. Discord shows neither a Colorado place nor the festival event while you are on a
+circuit.
+
+The circuits need this version of the launcher from the first start on: it brings imports from
+before CIRCUITS to rows of their own, and an older launcher's **Drive in** would load Colorado
+with them.
 
 ## How it works
 
@@ -176,6 +188,11 @@ Other players never see the circuit. A session that drove a circuit sends no sha
   shadows are dropped and the page reopens on that row.
 - `FORZA_CIRCUITS_TRACE=1` logs every SQL statement of the page and each car you choose. The
   log always lists the race's field (`CIRCUITS: opponent n: car ...`).
+- `src/hooks/circuit_results.cpp` keeps a circuit race from being stored or sent as a result of the
+  event it runs as, the speed traps and zones off on a circuit, and the circuits' free-roam
+  progress (8 KB each, which overflowed ForzaProfile at the fourth) out of what the game saves.
+- A circuit whose environment id another circuit (or the base database) already has for another
+  world is left out of the merged database, with a line in the log.
 
 ## Limits and later work
 
@@ -192,9 +209,14 @@ Other players never see the circuit. A session that drove a circuit sends no sha
 - Circuits imported with All layouts before the layout's world fix have `ReverseIndex` 0 in
   their layout rows (the main layout's collision): import them again.
 
-## FM1 circuits (PR 933)
+## FM1 circuits
 
-The table is generic: `circuit.txt` has `source=FM1` for an FM1 circuit, and the menu lists it
-as "<NAME> (FM1)". PR 933's FM1 import must write `circuit.txt` (key, source, track,
-environment, layout, ribbon, free_row, race_row, race_dev, name) and take its ids from
-`tools/circuit_ids.json` with its own keys (for example `fm1_suzuka`), never row 317.
+Forza Motorsport (2005)'s circuits (#930) are listed on their own, as "<NAME> (FM1)", also when
+FM4's version of the circuit is imported. They have keys of their own in
+`tools/circuit_ids.json` (`fm1tsukuba`), a world folder of their own (`FM1Tsukuba`) and an
+`Environments` row of their own: 130-136, 138 and 139 for the circuits only FM1 has, 140-145 for
+the six that FM4 has too. `circuit.txt` has `source=FM1`.
+
+An FM1 version of one of those six imported before this was installed in place of FM4's, under
+FM4's name. It cannot be renamed without the disc, so the launcher leaves it out and asks to
+import it again (**Import FM1 tracks...**); the new import takes the old one's place.

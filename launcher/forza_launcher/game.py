@@ -759,7 +759,8 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     # The imported FM4 circuits (#648, #1127, experimental): mounted beside Colorado, loaded from
     # the title screen's CIRCUITS. Nothing at all without an import.
     from . import fm4tracks
-    circuits = fm4tracks.configure(cfg, env, args, unset, notes, write, log)
+    circuits = fm4tracks.configure(cfg, env, args, unset, notes, write, log, leave_out,
+                                   has_update=extra_update or (game.dir / "update").is_dir())
     args += extra
     env.update(parse_env(cfg.advanced.get("extra_env", "")))
 

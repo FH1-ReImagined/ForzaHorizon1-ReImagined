@@ -28,4 +28,8 @@ void Tick(PPCContext& ctx, uint8_t* base);
 // game's car picker, opened from the CIRCUITS page, has gone back to the title.
 void TitleBuilt(uint32_t menu);
 
+// A circuit race is set up or on, until the circuit's free drive is back: the event it runs as is
+// only its vehicle, and nothing is stored or sent under it (circuit_results.cpp).
+bool RaceOn();
+
 }  // namespace forza::circuit_race
