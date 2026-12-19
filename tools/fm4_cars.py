@@ -96,6 +96,13 @@ class Cancelled(Exception):
     pass
 
 
+def package_header(name=PACK_NAME):
+    """The package's Headers/00000002/<name>.header (the launcher writes it again with a package it
+    puts back, #1120)."""
+    import install_dlc
+    return install_dlc.header_bytes(name, "Forza Motorsport 4 cars", install_dlc.TITLE_ID)
+
+
 def log(*a):
     print(*a, flush=True)
 
@@ -1656,9 +1663,8 @@ class Converter:
         name = os.path.basename(os.path.normpath(self.package))
         headers = os.path.join(os.path.dirname(os.path.dirname(os.path.normpath(self.package))), "Headers", "00000002")
         os.makedirs(headers, exist_ok=True)
-        import install_dlc
         with open(os.path.join(headers, name + ".header"), "wb") as f:
-            f.write(install_dlc.header_bytes(name, "Forza Motorsport 4 cars", install_dlc.TITLE_ID))
+            f.write(package_header(name))
         report["zips"] = list(self.pack.zips)
 
     def load_donors(self):

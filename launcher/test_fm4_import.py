@@ -440,6 +440,72 @@ class Fm4ImportTests(_Setup, unittest.TestCase):
         self.assertFalse(target.exists())
         self.assertFalse(package.exists())
 
+    def header_is_whole(self):
+        _, header = fm4cars._package(self.cfg)
+        self.assertEqual(header.read_bytes(), fm4cars._tools().package_header())
+        self.assertEqual(len(header.read_bytes()), 0x148 + 4)
+
+    def test_restore_puts_stopped_cars_back_with_their_header(self):
+        target, backup, package, old_package = paths = self.installed()
+        _, header = fm4cars._package(self.cfg)
+        self.assertFalse(fm4cars.restore(self.cfg))  # complete: nothing to do
+        target.rename(backup)
+        package.rename(old_package)
+        shutil.copytree(old_package, package)  # the new package, stopped while copying the header
+        header.write_bytes(b"short")
+        self.assertTrue(fm4cars.restore(self.cfg))
+        self.check_old(*paths)
+        self.header_is_whole()
+        self.assertFalse(fm4cars.restore(self.cfg))
+
+    def test_a_package_restored_after_an_older_remove_gets_its_header(self):
+        target, backup, package, old_package = paths = self.installed()
+        _, header = fm4cars._package(self.cfg)
+        package.rename(old_package)
+        header.unlink()
+        self.cancelled_import()
+        self.check_old(*paths)
+        self.header_is_whole()
+
+    def test_restore_leaves_another_launchers_swap_alone(self):
+        target, backup, package, old_package = paths = self.installed()
+        target.rename(backup)
+        staged = target.parent / ".fm4-import-x" / fm4cars.MOD  # complete, about to move in
+        staged.mkdir(parents=True)
+        self.assertFalse(fm4cars.restore(self.cfg))
+        self.assertTrue(backup.is_dir())
+        old = time.time() - 2 * fm4cars._SWAP_TIME
+        os.utime(staged, (old, old))  # that import stopped
+        self.assertTrue(fm4cars.restore(self.cfg))
+        self.check_old(*paths)
+
+    def test_a_package_moved_aside_is_not_dlc(self):
+        from forza_launcher import datafolder, game
+        target, backup, package, old_package = self.installed()
+        shutil.copytree(package, old_package)
+        self.assertEqual(datafolder.dlc_packages(self.cfg.data_home()), {package.name})
+        self.assertEqual(datafolder.dlc_without_header(self.cfg.data_home()), [])
+        self.assertEqual(game.installed_dlc(self.cfg), 1)
+        self.build()  # the import does not note it as the DLC it was made with
+        self.assertEqual(fm4cars.status(self.cfg)["dlc"], [])
+        self.assertFalse(fm4cars.stale(self.cfg))
+        # one that an older launcher noted: no "Your DLC changed since"
+        import json
+        marker = target / fm4cars.MARKER
+        info = json.loads(marker.read_text())
+        info["dlc"] = [old_package.name]
+        marker.write_text(json.dumps(info))
+        self.assertFalse(fm4cars.stale(self.cfg))
+
+    def test_moving_the_data_folder_carries_a_package_moved_aside(self):
+        from forza_launcher import datafolder
+        target, backup, package, old_package = self.installed()
+        package.rename(old_package)
+        new = Path(self.tmp.name) / "new"
+        self.assertEqual(datafolder.carry_dlc(Path(self.cfg.data_home()), new), 1)
+        self.assertEqual(datafolder.carry_dlc(Path(self.cfg.data_home()), new), 0)
+        self.assertTrue((new / datafolder.DLC_DIR / "00000002" / old_package.name / "old.txt").is_file())
+
     def test_package_name_matches_the_tool(self):
         self.assertEqual(fm4cars.PACKAGE, fm4cars._tools().PACK_NAME)
 
@@ -1182,6 +1248,24 @@ class Fm4WindowsFileTests(_Setup, unittest.TestCase):
         self.assertFalse(first.exists())
         self.assertEqual([p.name for p in mods.mods_dir(self.cfg).iterdir()], [fm4cars.MOD])
 
+    def test_remove_waits_for_a_previous_folder_held_for_a_moment(self):
+        fm4cars.build(self.cfg, self.disc1, "disc2.iso", converter=self.converter())
+        target = mods.mods_dir(self.cfg) / fm4cars.MOD
+        backup = target.with_name("." + fm4cars.MOD + ".previous")
+        shutil.copytree(target, backup)
+        real, held = shutil.rmtree, [2]
+
+        def scanned(path, *a, **kw):
+            if Path(path) == backup and held[0]:
+                held[0] -= 1
+                raise in_use(backup / fm4cars.MARKER)
+            return real(path, *a, **kw)
+        with patch.object(shutil, "rmtree", scanned):
+            fm4cars.remove(self.cfg)
+        self.assertEqual(held, [0])
+        self.assertFalse(backup.exists())
+        self.assertFalse(target.exists())
+
     def test_a_publish_step_that_stays_held_keeps_the_previous_import_and_says_why(self):
         fm4cars.build(self.cfg, self.disc1, "disc2.iso", converter=self.converter())
         real = os.rename
@@ -1485,6 +1569,32 @@ class Fm4CardTests(_Setup, unittest.TestCase):
             self.assertFalse(package.exists())
             self.assertFalse(header.exists())
             self.assertFalse(page.fm4_remove.isEnabled())
+        finally:
+            page.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+    def test_the_page_puts_back_the_cars_of_a_stopped_import(self):
+        from forza_launcher.ui.mods_page import ModsPage
+        self.build()
+        target = mods.mods_dir(self.cfg) / fm4cars.MOD
+        backup = target.with_name("." + fm4cars.MOD + ".previous")
+        target.rename(backup)
+        page = ModsPage(self.cfg, window=None)
+        try:
+            self.assertIn("1 FM4 car(s) imported", page.fm4_message.text())
+            self.assertTrue(page.fm4_remove.isEnabled())
+            self.assertIn(fm4cars.MOD, [m.folder for m in page.mods])
+            target.rename(backup)
+            with patch.object(ModsPage, "_game_running", return_value=True):
+                page.refresh()
+            self.assertTrue(backup.is_dir())  # not while the game runs
+            with patch.object(Path, "rename", side_effect=in_use(backup)):
+                page.refresh()
+            self.assertIn("could not be put back yet", page.fm4_message.text())
+            self.assertNotIn("import again", page.fm4_message.text())
+            page.refresh()
+            self.assertIn("1 FM4 car(s) imported", page.fm4_message.text())
+            self.assertFalse(backup.exists())
         finally:
             page.deleteLater()
             QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
