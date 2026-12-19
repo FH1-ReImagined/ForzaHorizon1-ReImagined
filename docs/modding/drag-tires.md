@@ -82,9 +82,9 @@ BRZ went from 500 to 452). So while the mod is loaded, the launcher starts the g
 - Any other server (one before this, a volunteer's or your own on an older version) gets the calls
   as before, signed V1, with nothing about mods. Its boards cannot tell.
 - With the box off there is no `--live_mods`, and every call is V1, byte for byte as before.
-- Known gap: the game learns that a server takes the mods from its WELCOME. A call made before the
-  first WELCOME, or every call when the UDP HELLO and WELCOME never get through, goes as V1 with no
-  mods, so a result sent then is ranked.
+- No call goes out before the game knows: it gets the title services' HTTP port from the same
+  WELCOME that says whether the server takes the mods (`forza-recomp/src/kernel/net.cpp`). Until
+  the first WELCOME, or when none ever comes, the title finds no title server and sends nothing.
 - A `--forza_mods` in the extra launch flags replaces the launcher's list, so the mod is left out
   (the log says so). If that list names `.reimagined-drag-tires`, the mod loads and the launcher
   still adds `--live_mods=drag-tires`.
