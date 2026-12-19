@@ -170,7 +170,10 @@ def add_environment(db, track, fm4_db):
 def race_dev_name(key, source="FM4", ribbon=0):
     """The race row's DevName (by FM4's ribbon number); the game reads its countdown from
     cutscenes_<DevName>.xml."""
-    return f"{source}_{key.upper()}_{'FULL' if ribbon == 0 else f'LAYOUT{ribbon}'}"
+    name = key.upper()
+    if name.startswith(source):  # fm1tokyo: FM1_TOKYO_FULL
+        name = name[len(source):]
+    return f"{source}_{name}_{'FULL' if ribbon == 0 else f'LAYOUT{ribbon}'}"
 
 
 def _copy_row(db, template, changes):
@@ -185,7 +188,7 @@ def _copy_row(db, template, changes):
                f"({','.join('?' * len(cols))})", [values[c] for c in cols])
 
 
-def add_circuit_rows(db, key, track, env_id, layout=0, race_length=None, source="FM4", ids=None,
+def add_circuit_rows(db, key, track, env_id, layout=0, race_length=None, source=None, ids=None,
                      ribbon=None):
     """The circuit's own Tracks rows (#1127), never a change of FH1's: a free-drive row (row
     317's columns on the circuit's world, as the #1127 spike loaded it) and, when the circuit
@@ -198,6 +201,7 @@ def add_circuit_rows(db, key, track, env_id, layout=0, race_length=None, source=
     if ribbon is None:
         ribbon = layout
     import circuit_ids
+    source = source or circuit_ids.source_of(key)
     if ids is None:
         ids = circuit_ids.block_of(key)
         race_id = circuit_ids.race_row(key, ribbon) if race_length else 0
@@ -685,8 +689,9 @@ def main():
                     db.commit()
                     db.close()
                     del extra[n]
+            import circuit_ids
             fields = {
-                "key": lower, "source": "FM4", "track": lower, "environment": env_id,
+                "key": lower, "source": circuit_ids.source_of(lower), "track": lower, "environment": env_id,
                 "layout": layout, "ribbon": main_ribbon,
                 "free_row": rows["free_row"], "race_row": rows["race_row"],
                 "race_dev": rows["race_dev"]}

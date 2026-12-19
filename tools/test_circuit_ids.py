@@ -20,6 +20,11 @@ PINNED = {
     "nurburgringf1": 20150, "roadamerica": 20160, "roadatlanta": 20170, "sebring": 20180,
     "silverstone": 20190, "sunsetinfield": 20200, "suzuka": 20210, "topgear": 20220,
     "tsukuba": 20230,
+    # FM1's circuits (#930), the first six beside FM4's version of them
+    "fm1tsukuba": 20240, "fm1roadamerica": 20250, "fm1silverstone": 20260, "fm1maplevalley": 20270,
+    "fm1lagunaseca": 20280, "fm1sunsetinfield": 20290, "fm1fujimi": 20300, "fm1tokyo": 20310,
+    "fm1newyork": 20320, "fm1pacificshipyards": 20330, "fm1rio": 20340, "fm1alpinering": 20350,
+    "fm1bluemountains": 20360, "fm1roadatlanta": 20370, "fm1testtrack": 20380,
 }
 FH1_MAX_TRACK = 1147      # TU4's gamedb and the Rally Expansion's merge database
 FH1TRACK_DLC = range(4000, 5000)
@@ -77,11 +82,11 @@ class Table(unittest.TestCase):
 
     def test_the_layouts_past_ribbon_8_have_their_overflow_blocks(self):
         # "all layouts" (#1127 phase 4c): Benchmark's ribbons 9..18 and Top Gear's 10
-        self.assertEqual(circuit_ids.race_row("crownjewel", 9), 20240)
-        self.assertEqual(circuit_ids.race_row("crownjewel", 18), 20249)
-        self.assertEqual(circuit_ids.race_row("topgear", 10), 20251)
-        self.assertEqual(circuit_ids.owner_of(20245), "crownjewel")
-        self.assertEqual(circuit_ids.owner_of(20251), "topgear")
+        self.assertEqual(circuit_ids.race_row("crownjewel", 9), 20390)
+        self.assertEqual(circuit_ids.race_row("crownjewel", 18), 20399)
+        self.assertEqual(circuit_ids.race_row("topgear", 10), 20401)
+        self.assertEqual(circuit_ids.owner_of(20395), "crownjewel")
+        self.assertEqual(circuit_ids.owner_of(20401), "topgear")
 
     def test_keys_are_unique_and_lower_case(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -123,6 +128,14 @@ class Rows(unittest.TestCase):
         # the spike's race row: route 101, ribbon configuration 0, never in the MP lists
         self.assertEqual(rows[20211], (20211, "Suzuka", 20, 0, 0, 5809, 0, 0, 0.0, 1.0, 101, "FM4_SUZUKA_FULL", 0, 0))
 
+    def test_fm1s_version_has_rows_and_names_of_its_own(self):
+        fm4_track_mod.add_circuit_rows(self.db, "tsukuba", "Tsukuba", 23, 0, 2045)
+        out = fm4_track_mod.add_circuit_rows(self.db, "fm1tsukuba", "FM1Tsukuba", 140, 0, 2045)
+        self.assertEqual(out, {"free_row": 20240, "race_row": 20241, "race_dev": "FM1_TSUKUBA_FULL"})
+        rows = self.rows()
+        self.assertEqual((rows[20230][1], rows[20240][1]), ("Tsukuba", "FM1Tsukuba"))
+        self.assertEqual((circuit_ids.source_of("tsukuba"), circuit_ids.source_of("fm1tokyo")), ("FM4", "FM1"))
+
     def test_a_circuit_without_ribbon_0_races_on_its_ribbons_id(self):
         # Le Mans: ribbon 1 is its world's ribbon 0 in FH1, its race row is base + 1 + 1
         out = fm4_track_mod.add_circuit_rows(self.db, "lemans", "LeMans", 8, 0, 13600, ribbon=1)
@@ -150,7 +163,7 @@ class Rows(unittest.TestCase):
         self.assertEqual(self.rows()[20213][3:5], (2, 0))
         self.assertIn(20211, self.rows())
         out = fm4_track_mod.add_layout_row(self.db, "crownjewel", "CrownJewel", 4, 12, 2897)
-        self.assertEqual(out["race_row"], 20243)                      # crownjewel~2's block
+        self.assertEqual(out["race_row"], 20393)                      # crownjewel~2's block
         with self.assertRaises(circuit_ids.UnknownCircuit):             # no suzuka~2 block
             fm4_track_mod.add_layout_row(self.db, "suzuka", "Suzuka", 20, 9, 1000)
         self.assertEqual(fm4_track_mod.layout_line(20212, 2238.4, 0), "20212,2238,0,0,")

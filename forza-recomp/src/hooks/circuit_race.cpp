@@ -28,7 +28,8 @@
 //    the field is counted before the race starts) and started as the benchmark
 //    starts FR02: CActivityCareerEventActivation::Activate (8296B130), then
 //    StartFlow("load_into_event", "enter") (82997058). The pre-race menu, countdown, race and
-//    results are the game's; the event pays as a Custom Race does. Back in free roam the
+//    results are the game's; the event pays as a Custom Race does, and nothing is stored or
+//    sent as a result of FR02 (circuit_results.cpp). Back in free roam the
 //    game loads row 317, which the session turns into the circuit again, and the shadow tables
 //    are dropped. The #1127 E1 spike ran this race with 3 CPU drivers on Suzuka.
 //
@@ -58,8 +59,10 @@
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <map>
 #include <random>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #if defined(FORZA_TITLE_UPDATE) && FORZA_TITLE_UPDATE == 4
@@ -382,7 +385,9 @@ std::vector<uint32_t> pool_ids, garage_ids;
 std::array<uint32_t, circuits::kMaxCars> drawn{}, shown{};
 uint32_t pool_class_built = ~0u;
 circuits::Field pool_field_built = circuits::Field::kClass;
-std::vector<uint32_t> retired_choices;         // replaced choices: destroyed with the page
+// The OPPONENT rows' choices by pool (class, field) and row, destroyed with the page: a pool you come
+// back to shows its lists again (up to 800 names in each of the seven).
+std::map<std::tuple<uint32_t, uint32_t, uint32_t>, uint32_t> opponent_choices;
 Clock::time_point last_new_opponents{};
 std::array<uint32_t, circuits::kMaxCars> race_cars{};  // what START raced with
 
@@ -397,7 +402,7 @@ Clock::time_point start_at{};
 bool race_pending = false;
 circuits::Settings race_settings;
 Clock::time_point world_ready{};
-bool race_armed = false;                       // the TEMP shadows are in place
+std::atomic<bool> race_armed{false};           // the TEMP shadows are in place
 bool race_seen = false;                        // its race world loaded since
 // The game's loading screens up now (ForzaUI::CDynamicTipLoadingScreen, hooks at the end): a
 // race requested under the free drive's loading screen left the game on it for good.
@@ -619,6 +624,12 @@ uint32_t MakeChoices(Ui& ui, const Row& row) {
   return choices;
 }
 
+uint32_t OpponentChoices(Ui& ui, const Row& row) {
+  uint32_t& choices = opponent_choices[{pool_class_built, uint32_t(pool_field_built), row.index}];
+  if (!choices) choices = MakeChoices(ui, row);
+  return choices;
+}
+
 // Each OPPONENT row's spinner on the car it shows.
 void PlaceOpponents(uint8_t* base) {
   for (const auto& row : rows) {
@@ -645,10 +656,7 @@ void RebuildOpponents(Ui& ui) {
     if (row.kind != kOpponent) continue;
     row.values = cars;
     if (!row.object) continue;
-    if (const uint32_t choices = MakeChoices(ui, row)) {
-      retired_choices.push_back(Read(ui.base(), row.object + 4));
-      Write(ui.base(), row.object + 4, choices);
-    }
+    if (const uint32_t choices = OpponentChoices(ui, row)) Write(ui.base(), row.object + 4, choices);
   }
   PlaceOpponents(ui.base());
   RefreshPage(ui);
@@ -925,6 +933,7 @@ void StartRace(Ui& ui) {
 }  // namespace
 
 bool TitleEntry() { return circuits::Any(); }
+bool RaceOn() { return race_armed || circuits::InRace(); }
 
 void Open(PPCContext& ctx, uint8_t* base, uint32_t menu) {
   REXLOG_INFO("CIRCUITS: title entry chosen");
@@ -968,7 +977,7 @@ bool TryBind(PPCContext& ctx, uint8_t* base) {
     ui.Call(0x82471820, {row.object + 0x10, label});
     ui.Release(label);
     Write(base, row.object + 0xC, uint32_t(i));
-    Write(base, row.object + 4, MakeChoices(ui, row));
+    Write(base, row.object + 4, row.kind == kOpponent ? OpponentChoices(ui, row) : MakeChoices(ui, row));
     const uint32_t value = row.kind == kOpponent ? shown[row.index] : Value(row.kind);
     const auto at = std::find(row.values.begin(), row.values.end(), value);
     Write(base, row.object + 8, at == row.values.end() ? 0 : uint32_t(at - row.values.begin()));
@@ -1062,15 +1071,15 @@ bool TryDestroy(PPCContext& ctx, uint8_t* base) {
   if (ui) {
     for (const auto& row : rows) {
       if (!row.object) continue;
-      ui.Destroy(Read(base, row.object + 4));
+      if (row.kind != kOpponent) ui.Destroy(Read(base, row.object + 4));
       ui.Destroy(row.object);
     }
-    for (uint32_t c : retired_choices) ui.Destroy(c);
+    for (const auto& [key, choices] : opponent_choices) ui.Destroy(choices);
     if (const uint32_t s = Read(base, page + 0x1A0)) ui.Destroy(s);
     Write(base, page + 0x1A0, 0);
   }
   rows.clear();
-  retired_choices.clear();
+  opponent_choices.clear();
   page = 0;
   return true;
 }
@@ -1147,6 +1156,7 @@ extern "C" REX_FUNC(sub_8274A798) {
 
 namespace forza::circuit_race {
 bool TitleEntry() { return false; }
+bool RaceOn() { return false; }
 void Open(PPCContext&, uint8_t*, uint32_t) {}
 bool TryBind(PPCContext&, uint8_t*) { return false; }
 bool TryNotify(PPCContext&, uint8_t*) { return false; }

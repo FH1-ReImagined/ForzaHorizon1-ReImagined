@@ -34,6 +34,8 @@ int main() {
   CHECK(c::MenuName(i) == "SUZUKA");
   i.source = "FM1";
   CHECK(c::MenuName(i) == "SUZUKA (FM1)");  // both versions listed (#930)
+  i.name = "Suzuka (FM1)";  // as the launcher writes it
+  CHECK(c::MenuName(i) == "SUZUKA (FM1)");
   // never one of the game's own rows (317 is Colorado's free roam)
   CHECK(c::ParseInfo("key=x\nfree_row=317\nrace_row=96\n").free_row == 0);
   CHECK(c::ParseInfo("key=x\nfree_row=317\nrace_row=96\n").race_row == 0);
