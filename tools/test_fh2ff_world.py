@@ -13,6 +13,7 @@ import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fm4_pvs  # noqa: E402
+import fm4_cars  # noqa: E402
 import fm4_routes  # noqa: E402
 import fh2ff_world as ff  # noqa: E402
 
@@ -415,7 +416,10 @@ class Routes(unittest.TestCase):
                 z.writestr("anthem/Ribbon_00/Route3002.owt", b"OWTM" + struct.pack(">I", 2))   # cut short
                 z.writestr("other/Ribbon_00/Route12.owt", d[:-20])     # another world's: not looked at
             out = os.path.join(tmp, "out")
-            self.assertEqual(ff.ai_lines(src, {12, 3001, 3002}, out), {"looped": 1, "not read": 2})
+            lines = ff.read_ai_lines(src)
+            self.assertEqual({k: v and len(v[0]) for k, v in lines.items()}, {12: 4, 13: 4, 3001: None, 3002: None})
+            self.assertEqual(ff.ai_lines(lines, {12, 3001, 3002}, out), {"looped": 1, "not read": 2})
+            self.assertEqual(ff.read_ai_lines(os.path.join(tmp, "none.zip")), {})
             self.assertEqual(os.listdir(out), ["route_012.owt"])
 
     def test_rows_with_a_route_file(self):
@@ -445,11 +449,78 @@ class Routes(unittest.TestCase):
             self.assertEqual([r["RouteId"] for r in rows], [12, 3001])
             db = sqlite3.connect(":memory:")
             db.execute("CREATE TABLE Tracks (id INTEGER, DisplayName TEXT, ShortDisplayName TEXT, MediaName TEXT, "
-                       "RibbonIndex INTEGER, RibbonConfiguration INTEGER, RouteId INTEGER, EnvironmentId INTEGER, DevName TEXT)")
+                       "RibbonIndex INTEGER, RibbonConfiguration INTEGER, RouteId INTEGER, EnvironmentId INTEGER, DevName TEXT, "
+                       "LogoSmall TEXT)")
             db.execute("INSERT INTO Tracks (id) VALUES (5000)")   # an id taken: the next one is used
             self.assertEqual(ff.add_world_routes(db, rows), {0: 1, 7: 1})
-            got = db.execute("SELECT id, DisplayName, MediaName, EnvironmentId, RouteId FROM Tracks WHERE id > 5000").fetchall()
-            self.assertEqual(got, [(5001, "Anthem Route 12", "Anthem", 70, 12), (5002, "NEW DOCK PLAY 3001", "Anthem", 70, 3001)])
+            got = db.execute("SELECT id, DisplayName, MediaName, EnvironmentId, RouteId, LogoSmall FROM Tracks WHERE id > 5000").fetchall()
+            self.assertEqual(got, [(5001, "_&1", "Anthem", 70, 12, ff.ROUTE_PICTURE), (5002, "_&1", "Anthem", 70, 3001, ff.ROUTE_PICTURE)])
+
+    @staticmethod
+    def table(entries):
+        t = fm4_cars.StringTable()
+        for key, name, text in entries:
+            t.add(name, text, 0, key)
+        return t
+
+    def test_a_lobby_gets_the_whole_routes_of_this_world_alone(self):
+        names = self.table([(1, "A", "Parc Circuit"), (2, "B", "OLD Race Route"), (3, "C", "NEW West Nice 482"),
+                            (4, "D", "Circuit Race 1"), (5, "E", "Docks"), (6, "F", "Newport Run")])
+        with tempfile.TemporaryDirectory() as rb:
+            def route(n, places=8, x=0.0, kind="route_waypoint_00"):
+                body = "".join(f"<NamedTransform name='{name}' width='4.0'>\n<Transform pos.x='{px}' pos.y='0' pos.z='1.5' "
+                               "facing.x='1' facing.y='0' facing.z='0'/>\n</NamedTransform>\n"
+                               for name, px in [(f"start_location_{k:02d}", 0) for k in range(places)] + [(kind, x)])
+                with open(os.path.join(rb, f"TrackRoute{n:03d}.xml"), "w") as f:
+                    f.write("<TrackRoute>\n<NamedTransforms>\n" + body + "</NamedTransforms>\n</TrackRoute>\n")
+            for n, kw in {10: {}, 11: {"x": 500.0}, 12: {"places": 2}, 13: {}, 14: {}, 15: {"x": 8100.0},
+                          16: {"x": 500.0, "kind": "cutscene_post_race"}, 17: {}, 18: {"x": 500.0, "kind": "Arena_00"}}.items():
+                route(n, **kw)
+            near, far = [((0.0, 0.0, 0.0), None, 0.0)], [((0.0, 0.0, 0.0), None, 0.0), ((500.0, 0.0, 0.0), None, 0.0)]
+            lines = {n: (near, True) for n in (10, 11, 12, 15, 16)} | {14: (far, True), 13: None}
+
+            def kept(name, route_id, kind=0):
+                row = {"DisplayName": f"_&{0xC9920000 | name}", "RouteId": route_id, "RibbonConfiguration": kind}
+                return len(ff.lobby_routes([row, dict(row)], names, rb, lines, lambda x, z: not 400 < x < 600))
+            self.assertEqual(kept(1, 10), 1)           # the second row of one route file is left out
+            self.assertEqual(kept(6, 10), 1)           # "Newport" is not "NEW ..."
+            for name in (2, 3, 4, 9):                  # the developers' leftovers; a name that is not there
+                self.assertEqual(kept(name, 10), 0)
+            self.assertEqual(kept(1, 11), 0)           # a checkpoint where the world has no zones
+            self.assertEqual(kept(1, 14), 0)           # the AI line leaves them
+            self.assertEqual(kept(1, 12), 0)           # two start places
+            self.assertEqual(kept(1, 15), 0)           # too far out
+            self.assertEqual((kept(1, 13), kept(1, 17)), (0, 0))   # an AI line that does not read; none (a road trip)
+            self.assertEqual(kept(1, 16), 1)           # only a camera is off the zones
+            self.assertEqual((kept(5, 17, 7), kept(5, 18, 7)), (1, 0))     # an arena needs no line; its edge counts
+
+    def test_route_names_in_the_players_languages(self):
+        self.assertEqual(ff.table_id("Tracks"), 0xC992)        # FH1's own rows' references
+        with tempfile.TemporaryDirectory() as tmp:
+            def disc(name, files):
+                d = os.path.join(tmp, name, "media", "stringtables")
+                os.makedirs(d)
+                for lang, (table, entries) in files.items():
+                    with zipfile.ZipFile(os.path.join(d, lang + ".zip"), "w") as z:
+                        z.writestr(table, self.table(entries).encode())
+                return os.path.join(tmp, name)
+            ours = [(0x8000, "IDS_Title", "Prototype")]        # the first key is taken
+            fh1 = disc("fh1", {lang: ("HorizonTest.str", ours) for lang in ("EN", "DE", "DA")})
+            world = disc("ff", {"EN": ("Tracks.str", [(1, "IDS_DisplayName_1", "Docks"), (2, "IDS_ShortDisplayName_1", "Docks")]),
+                                "DE": ("Tracks.str", [(1, "IDS_DisplayName_1", "Hafen")])})
+            out = os.path.join(tmp, "out")
+            self.addCleanup(fm4_cars.ZIPS.close, tmp)
+            rows = ff.route_names([{"DisplayName": "_&1", "ShortDisplayName": "_&2", "RouteId": 3000}], world, fh1, out)
+            fm4_cars.ZIPS.close(tmp)                           # or Windows cannot remove the folder
+            self.assertEqual(int(rows[0]["DisplayName"][2:]) >> 16, ff.table_id("HorizonTest"))
+            shown = {}
+            for lang in ("en", "de", "da"):
+                with open(os.path.join(out, lang, "horizontest.str"), "rb") as f:
+                    t = fm4_cars.StringTable(f.read())
+                self.assertEqual(t.entries[0x8000][0], "Prototype")
+                shown[lang] = (t.text(rows[0]["DisplayName"]), t.text(rows[0]["ShortDisplayName"]))
+            # German has no short name of its own, Danish is not among the world's languages: English
+            self.assertEqual(shown, {"en": ("Docks", "Docks"), "de": ("Hafen", "Docks"), "da": ("Docks", "Docks")})
 
     def test_online_free_roam_starts_in_the_world(self):
         import sqlite3

@@ -57,6 +57,7 @@ import zlib
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+import fm4_cars  # noqa: E402
 import fm4_pvs  # noqa: E402
 import fm4_routes  # noqa: E402
 import fm4_track_mod  # noqa: E402
@@ -508,9 +509,9 @@ class World:
 
 # ---- the road network, the spawn, the map ----
 
-def zone_cells(hex_data):
-    """A function (x, z) -> True when the hex cell there and the cells around it have zones (the
-    grid of fm4_pvs.HexGrid). Outside every zone FH1 draws from the nearest one, which sees the
+def zone_cells(hex_data, around=1):
+    """A function (x, z) -> True when the hex cell there and the cells around it (none with
+    around=0) have zones (the grid of fm4_pvs.HexGrid). Outside every zone FH1 draws from the nearest one, which sees the
     place only from afar: a spawn there had the road under the car invisible."""
     ver, side, ox, oz, zones, w, h = struct.unpack_from(">ifffiii", hex_data, 4)
     cells = struct.unpack_from(f">{w * h}i", hex_data, 32)
@@ -524,7 +525,8 @@ def zone_cells(hex_data):
         if not (ox <= x <= ox + (1.5 * w + 1) * side and oz <= z <= oz + 3 ** 0.5 * side * (h + 1)):
             return False                      # off the grid (cell_of finds no cell there)
         c, r = grid.cell_of(x, z)
-        return all(used(c + dc, r + dr) for dc in (-1, 0, 1) for dr in (-1, 0, 1))
+        near = range(-around, around + 1)
+        return all(used(c + dc, r + dr) for dc in near for dr in near)
     return inside
 
 
@@ -646,10 +648,91 @@ def world_routes(src_db, ribbon_dir):
             and route_file(ribbon_dir, r["RouteId"])]
 
 
+# The developers' leftovers among the routes: "OLD Race Route 1", "NEW West Nice 482", "Circuit Race 1".
+UNFINISHED = re.compile(r"(?i)(old|new)\b|.*\d$")
+ROUTE_LIMIT = 8000.0       # metres from the world's centre: FH1's positions end at 8,192 (#897)
+GRID = 8                   # cars in a lobby's race, each with a start place of its own
+_PLACE = re.compile(r"<NamedTransform name='([^']+)'[^>]*>\s*<Transform pos\.x='([^']+)'[^>]*?pos\.z='([^']+)'")
+
+
+def lobby_routes(rows, names, ribbon_dir, lines, inside):
+    """The rows a lobby can offer: a lobby lists every row, so one that is not a whole route of this
+    world put its players on bare ground. Kept: a finished one (its shown name, names.text of its
+    DisplayName, is no developers' leftover) with a start place for each car, all of whose places
+    and AI line are on the world's zones (inside) and within ROUTE_LIMIT; a race needs its AI line
+    too (a road trip has none). One row for a route file. F&F's database has all of FH2's races, and
+    most of their roads are not in its world."""
+    out, seen = [], set()
+    for row in rows:
+        name, key = names.text(row.get("DisplayName")), (row["RouteId"], row["RibbonConfiguration"])
+        line = lines.get(row["RouteId"])
+        if not name or UNFINISHED.match(name) or key in seen or (line is None and row["RibbonConfiguration"] != 7):
+            continue
+        with open(route_file(ribbon_dir, row["RouteId"]), encoding="utf-8-sig") as f:
+            places = _PLACE.findall(f.read())
+        points = [(float(x), float(z)) for n, x, z in places
+                  if n.startswith(("route_waypoint", "start_location", "Arena", "route_boundary"))]
+        points += [(p[0][0], p[0][2]) for p in (line or ((), False))[0]]
+        if (sum(n.startswith("start_location") for n, _, _ in places) >= GRID
+                and all(max(abs(x), abs(z)) <= ROUTE_LIMIT and inside(x, z) for x, z in points)):
+            seen.add(key)
+            out.append(row)
+    return out
+
+
+# The routes' names go into FH1's HorizonTest string table, the prototype's, which nothing shows and
+# no DLC or update replaces. FH1's DLC has copies of Tracks.str (the rally's routes): one of ours
+# over them would take their names away. A table of a new name is never loaded.
+NAME_TABLE = "HorizonTest"
+
+
+def table_id(name):
+    """The upper half of a database reference "_&N": FH1's hash of the string table's name."""
+    h = 0
+    for c in name.lower().encode("ascii"):
+        h ^= c
+        h = ((h << 7) | (h >> 9)) & 0xFFFF
+    return h ^ 0xFFFF
+
+
+def route_names(rows, ff_disc, fh1_disc, out_dir):
+    """The rows' names, full and short, in the languages of the player's FH1 (English where the
+    world's game has not the language), as FH1's NAME_TABLE with them added, written to
+    out_dir/<language>/. Returns the rows with the references FH1 reads."""
+    def zips(disc):
+        d = os.path.join(disc, "media", "stringtables")
+        return {f[:-4].lower(): os.path.join(d, f) for f in os.listdir(d) if f.lower().endswith(".zip")}
+    theirs, columns = zips(ff_disc), ("DisplayName", "ShortDisplayName")
+    english = fm4_cars.StringTable(fm4_cars.zip_member(theirs["en"], "Tracks.str"))
+    refs = {}
+    for lang, path in sorted(zips(fh1_disc).items()):
+        data = fm4_cars.zip_member(path, NAME_TABLE + ".str")
+        if data is None:
+            continue
+        table = fm4_cars.StringTable(data)
+        own = fm4_cars.StringTable(fm4_cars.zip_member(theirs[lang], "Tracks.str")) if lang in theirs else english
+        key = 0x8000
+        for k, row in enumerate(rows):
+            for c in columns:
+                text = own.text(row[c]) or english.text(row[c]) or english.text(row["DisplayName"])
+                got = table.add(f"IDS_World_{c}_{k}", text, 0, key)
+                key = got + 1
+                if refs.setdefault((k, c), got) != got:
+                    raise ValueError(f"{path}: its {NAME_TABLE} table has other keys than the other languages'")
+        os.makedirs(os.path.join(out_dir, lang), exist_ok=True)
+        with open(os.path.join(out_dir, lang, NAME_TABLE.lower() + ".str"), "wb") as f:
+            f.write(table.encode())
+    return [dict(row, **{c: f"_&{table_id(NAME_TABLE) << 16 | refs[k, c]}" for c in columns if (k, c) in refs})
+            for k, row in enumerate(rows)]
+
+
+ROUTE_PICTURE = "GAME:\\Media\\UI\\Textures\\Horizon\\Tracks\\TRK_S_317.tga"   # FH1's free roam's
+
+
 def add_world_routes(db, rows):
-    """The rows put into FH1's Tracks as the world's (ids from ROUTE_BASE, Environments 70, its
-    developer name as the shown one: F&F's string ids are not in FH1's tables). Only the columns
-    FH1's table has. Returns {RibbonConfiguration: count}."""
+    """The rows put into FH1's Tracks as the world's (ids from ROUTE_BASE, Environments 70, FH1's
+    free-roam picture: F&F's is a placeholder FH1 has not, drawn black). Only the columns FH1's
+    table has. Returns {RibbonConfiguration: count}."""
     have = [r[1] for r in db.execute("PRAGMA table_info(Tracks)")]
     used = {r[0] for r in db.execute("SELECT id FROM Tracks")}
     counts = collections.Counter()
@@ -658,8 +741,7 @@ def add_world_routes(db, rows):
         while next_id in used:
             next_id += 1
         r = dict(row, id=next_id, MediaName=NAME, EnvironmentId=ENVIRONMENT, RibbonIndex=0,
-                 DisplayName=row.get("DevName") or f"Route {row['RouteId']}",
-                 ShortDisplayName=row.get("DevName") or f"Route {row['RouteId']}")
+                 Logo="", LogoSmall=ROUTE_PICTURE, SatImageName="")
         keys = [c for c in have if c in r]
         db.execute(f"INSERT INTO Tracks ({','.join(keys)}) VALUES ({','.join('?' * len(keys))})", [r[c] for c in keys])
         used.add(next_id)
@@ -729,28 +811,38 @@ def owt2_line(d):
     return pts, looped
 
 
-def ai_lines(zip_path, route_ids, out_dir):
-    """The world's AI lines for its routes (aiopenworld.zip's <world>/Ribbon_00/RouteNNNN.owt) as
-    FH1's route_NNN.owt in out_dir (the mod's aiopenworld folder, laid over FH1's archive). A
-    line that does not read is left out. Returns the counts."""
-    counts = collections.Counter()
+def read_ai_lines(zip_path):
+    """The world's AI lines (aiopenworld.zip's <world>/Ribbon_00/RouteNNNN.owt): {route id:
+    owt2_line's pair}, None for a line that does not read."""
+    lines = {}
     if not os.path.isfile(zip_path):
-        return dict(counts)
+        return lines
     with Archive(zip_path) as z:
         for info in z.infos:
             # the world's own folder only (both games' archives hold no other): the ids are its rows'
             m = re.fullmatch(rf"(?i){NAME}/ribbon_00/route(\d+)\.owt", info.filename.replace("\\", "/"))
-            if not m or int(m.group(1)) not in route_ids:
+            if not m:
                 continue
             try:
-                pts, looped = owt2_line(z.read(info))
+                lines[int(m.group(1))] = owt2_line(z.read(info))
             except (ValueError, struct.error):
-                counts["not read"] += 1
-                continue
-            os.makedirs(out_dir, exist_ok=True)
-            with open(os.path.join(out_dir, f"route_{int(m.group(1)):03d}.owt"), "wb") as f:
-                f.write(fm4_routes.owt(pts, looped))
-            counts["looped" if looped else "point to point"] += 1
+                lines[int(m.group(1))] = None
+    return lines
+
+
+def ai_lines(lines, route_ids, out_dir):
+    """read_ai_lines' lines of these routes as FH1's route_NNN.owt in out_dir (the mod's
+    aiopenworld folder, laid over FH1's archive). Returns the counts."""
+    counts = collections.Counter()
+    for route_id in sorted(route_ids & lines.keys()):
+        if lines[route_id] is None:
+            counts["not read"] += 1
+            continue
+        pts, looped = lines[route_id]
+        os.makedirs(out_dir, exist_ok=True)
+        with open(os.path.join(out_dir, f"route_{route_id:03d}.owt"), "wb") as f:
+            f.write(fm4_routes.owt(pts, looped))
+        counts["looped" if looped else "point to point"] += 1
     return dict(counts)
 
 
@@ -1250,7 +1342,12 @@ def _build_into(ff_disc, fh1_disc, update_zip, out, fh2_disc):
                    [row[c] for c in cols])
         db.execute("UPDATE Tracks SET MediaName=?, EnvironmentId=?, RibbonIndex=0 WHERE id=?", (NAME, ENVIRONMENT, FREE_ROAM))
         # the world's own races and playground arenas: their rows and route files in FH1's terms
-        routes = world_routes(os.path.join(ff_disc, "media", "db", "gamedb.slt"), rb)
+        resources.callback(fm4_cars.ZIPS.close, ff_disc, fh1_disc)      # the string tables' zips, read below
+        lines = read_ai_lines(os.path.join(ff_disc, "media", "aiopenworld.zip"))
+        names = fm4_cars.StringTable(fm4_cars.zip_member(os.path.join(ff_disc, "media", "stringtables", "EN.zip"), "Tracks.str"))
+        routes = lobby_routes(world_routes(os.path.join(ff_disc, "media", "db", "gamedb.slt"), rb), names, rb,
+                              lines, zone_cells(hexd, around=0))
+        routes = route_names(routes, ff_disc, fh1_disc, os.path.join(mod, "media", "stringtables"))
         for r in routes:
             path = route_file(rb, r["RouteId"])
             with open(path, encoding="utf-8-sig", newline="") as f:
@@ -1261,7 +1358,7 @@ def _build_into(ff_disc, fh1_disc, update_zip, out, fh2_disc):
                     f.write(new)
         print("races and arenas (Tracks rows by configuration):", add_world_routes(db, routes))
         print("online free roam start locations now the world's:", online_free_roam(db, rb))
-        print("AI lines:", ai_lines(os.path.join(ff_disc, "media", "aiopenworld.zip"), {r["RouteId"] for r in routes},
+        print("AI lines:", ai_lines(lines, {r["RouteId"] for r in routes},
                                     os.path.join(mod, "media", "aiopenworld", NAME.lower(), "ribbon_00")))
         db.commit()
         gamemodes = os.path.join(mod, "media", "gamemodes", NAME.lower())

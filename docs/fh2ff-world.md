@@ -129,21 +129,26 @@ wrong picture:
   room of its own on it (`FORZA_ROOM`, the player's room and `+anthem` or `+fh2`,
   `fh2ffworld.world_room`): players meet only others in their room, so those in a world meet
   each other and never the players in Colorado, whose sessions are another map.
-- **Races and playground arenas** (data only: not tried in a lobby yet). FH1's races and its King,
+- **Races and playground arenas.** FH1's races and its King,
   Infected and Cat & Mouse arenas are Tracks rows (RibbonConfiguration 0 a circuit, 2 point to
   point, 7 an arena) with a `TrackRouteNNN.xml` in the ribbon. F&F's and FH2's databases have the
-  same Tracks table; the world's rows with a route file in its ribbon (F&F: 54 circuits, 119 point
-  to point, 35 arenas at the docks, the abbey, the chateau, the airfield, the warehouse;
-  FH2: 54, 121 and 35) go into the mod's database as ids 5000 on, on Environments 70, showing
-  their developer name (F&F's string ids are not in FH1's tables). Their route files take FH1's names: an arena's edge
+  same Tracks table, with the developers' leftovers in it, and F&F's has all of FH2's races, most
+  of them on roads its world has not: a lobby listed every row, and one of those put the car on
+  bare ground. `lobby_routes` keeps the finished ones (the shown name is no "OLD ...", "NEW ..."
+  or numbered one) with eight start places, whose places and AI line are all on the world's zones
+  and within 8,000 m of its centre: F&F 8 circuits, 11 point to point and 2 arenas of 208 rows;
+  FH2 11, 13 and 2 of 210. They go into the mod's database as ids 5000 on, on Environments 70, with FH1's free-roam
+  picture (F&F's is a file FH1 has not, drawn black). Their names, in the languages of the player's
+  FH1, go into FH1's `HorizonTest` string table, which nothing shows and no DLC or update replaces
+  (`route_names`): text straight in the row shows as nothing, and FH1's DLC has its own copies of
+  `Tracks.str`. Their route files take FH1's names: an arena's edge
   `Arena_NN` is `route_boundary_NN`, a race gets `post_race_location_NN` (from F&F's
   `end_position_NN`, else its start places), and every facing is a unit vector (F&F's are 2 to 4
   long). Their AI lines (`aiopenworld.zip`'s `RouteNNNN.owt`) are OWTM version 2: a table of
   segments (first waypoint, the next segment, the other at a branch, the count) over 48-byte
   waypoints (position, the vector across the road, -0.5, 0.5, the racing line). FH1 reads
   version 1, one line: the tool follows the main chain from the first segment (looped when it
-  comes back to it) into `media/aiopenworld/anthem/ribbon_00/route_NNN.owt` in the mod (F&F: 86
-  lines, 24 looped; the largest step between points 19 m).
+  comes back to it) into `media/aiopenworld/anthem/ribbon_00/route_NNN.owt` in the mod.
 - **Spawn.** F&F streams 1,132 zones on the western 66 x 50 of FH2's 104 x 50 hex grid (FH2:
   2,798). Outside every zone FH1 draws from the nearest one, which sees the place from afar: a
   spawn there had the road under the car invisible. The spawn is the start of the longest
@@ -222,6 +227,7 @@ archive member the same.
   the TU4 image to look through) or the world moved 3 km west (every placement, the hex grid,
   the collision cells and index, the road network, the ribbon's XML) is the next step.
 - F&F's places in FH2's world (its airfield, docks): one world or the other for now.
-- Races and arenas in a lobby, and AI racers on the converted lines (the data is in: see above);
-  the routes' own names (FH1 shows the developer's); a route's branches (its main line only).
+- A lobby's arenas and point to point races, a race with more than one player, and AI racers on
+  the converted lines (the data is in: see above; West Side Circuit was started and driven alone);
+  a picture of each route; a route's branches (its main line only).
 - NVIDIA and Intel GPUs, Linux, macOS, ReGPU.
