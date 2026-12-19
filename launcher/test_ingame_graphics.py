@@ -207,7 +207,7 @@ class InGameGraphicsTests(unittest.TestCase):
         previous = dict(self.cfg.settings)
         for bad in ("neutral", "Realistic", ""):
             with self.subTest(bad=bad):
-                self.request(frame_rate="120", world_lighting=bad)
+                self.request(world_lighting=bad)
                 self.assertFalse(ingame.import_pending(self.cfg, lambda _: None))
                 self.assertEqual(self.cfg.settings, previous)
 

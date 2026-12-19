@@ -593,8 +593,9 @@ removed. The math is in `src/platform/world_lighting.h`, checked by
 
 **Shadows are not changed.** An earlier version also lowered TrackSettings `ShadowColor`
 (presentation +0x2E0, 0.35 grey in Colorado). In game it made no visible difference to the
-world: luma in shadow at the Autoshow entrance was the same with the floor at x0.75 and at 0
-(review, 2026-12-15). The FH1 decompilation shows why:
+world: luma in shadow at the Autoshow entrance was the same (within 1 of 255) at the game's
+floor, at x0.75 and at 0: 35.8, 36.7 and 36.8 under a car, 79.8, 79.7 and 79.7 on concrete. The
+FH1 decompilation shows why:
 
 - The only reader of `ShadowColor` found in TU4 is
   `CPresentationView::SetupSharedCarShaderConstants` (`sub_8243D5F0`, load at `0x8243DA30`).
@@ -615,11 +616,10 @@ world: luma in shadow at the Autoshow entrance was the same with the floor at x0
   `0x82418AD0`); no reader of +0x2190 was found, so it may be unused. It copies
   `DropShadowColor` (settings +0x240) to +0x21A0 (`0x82418AD8` -> `0x82418AE0`), which
   `CPresentationView::RenderDropShadows` (`sub_82423808`, `0x82423C94`) reads for the dark
-  patch under each car. Neither one deepens the world's shadows; they are possible later
-  levers only if the owner wants them.
+  patch under each car. Neither one deepens the world's shadows.
 
 The (0.30, 0.33, 0.36) value seen in a log is `CTrackSettings::SetDefaults` (`sub_82E3B9F8`),
-the floor before the track's `TrackSettings.xml` is loaded. It is not a UI scene: in the review
+the floor before the track's `TrackSettings.xml` is loaded. It is not a UI scene: in that
 run `SetAnimatedSettings` ran only for the world presentation, also in the Autoshow.
 
 The values were chosen from three rounds of side-by-side captures of the Recaro Rush benchmark
