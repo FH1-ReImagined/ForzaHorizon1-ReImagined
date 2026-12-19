@@ -297,11 +297,24 @@ def path_unknown_text(plan) -> str:
     return D3D12_PATH_ADAPTER if fixed_adapter(plan) else D3D12_PATH_UNKNOWN
 
 
-def d3d12_list_path(path) -> Path | None:
-    for base in (paths.LAUNCHER_ROOT / "forza_launcher" / "data", paths.PKG_DIR / "data"):
-        f = base / D3D12_LIST_NAME.format(path=path)
-        if f.is_file():
-            return f
+def d3d12_scene_msaa(plan) -> str:
+    """The player's Scene anti-aliasing setting for this plan ('game', '2x' or 'off').
+    Matches scene_tiling.h ParseMode: case-sensitive '2x' or 'off', anything else is 'game'."""
+    value = _setting(plan, "scene_msaa")
+    return value if value in ("2x", "off") else "game"
+
+
+def d3d12_list_path(path, scene_msaa=None) -> Path | None:
+    """Use a capture for this scene setting when shipped, else the combined list.
+    A draw's host sample count cannot identify the scene setting that recorded it (#1090)."""
+    names = [D3D12_LIST_NAME.format(path=path)]
+    if scene_msaa in ("game", "2x", "off"):
+        names.insert(0, D3D12_LIST_NAME.format(path=f"{path}.{scene_msaa}"))
+    for name in names:
+        for base in (paths.LAUNCHER_ROOT / "forza_launcher" / "data", paths.PKG_DIR / "data"):
+            f = base / name
+            if f.is_file():
+                return f
     return None
 
 
@@ -412,13 +425,15 @@ def d3d12_identity(plan, path, vendor="") -> dict:
     """What a Direct3D 12 prebuild depends on: the launcher, the game's GPU plugin, the shipped list of
     the path, the render target path (from the command line and forza.toml, as the game reads it), the
     settings that pick the adapter, the adapter's driver (the registry's DriverVersion of the vendor's
-    display adapters: the Direct3D 12 renderer logs none) and the settings that change the translated
-    shaders (store_key: render scale)."""
+    display adapters: the Direct3D 12 renderer logs none), the Scene anti-aliasing setting (#1090),
+    and the settings that change the translated shaders (store_key: render scale)."""
     from . import gpu
-    lst = d3d12_list_path(path)
+    mode = d3d12_scene_msaa(plan)
+    lst = d3d12_list_path(path, mode)
     found = d3d12_vendor(plan, vendor)
     return {"launcher": __version__, "plugin": _file_id(plugin_file(plan)),
             "list": _sha1(lst) if lst else "", "path": path, "stores": store_key(plan),
+            "scene_msaa": mode, "list_file": lst.name if lst else "",
             "adapter": {"gpu_vendor": found or "", "d3d12_adapter": _setting(plan, "d3d12_adapter") or ""},
             "drivers": gpu.display_drivers(found)}
 
@@ -446,7 +461,7 @@ def d3d12_status(plan, vendor="") -> tuple:
     path = render_target_path(plan, vendor)
     if path is None:
         return "unavailable", path_unknown_text(plan)
-    lst = d3d12_list_path(path)
+    lst = d3d12_list_path(path, d3d12_scene_msaa(plan))
     own = d3d12_store_records(plan, path)
     if lst is None and not own:
         return "unavailable", D3D12_NOTHING_YET.format(path=path.upper())
@@ -750,7 +765,7 @@ def write_d3d12_stamp(plan, path, vendor, result: dict, seeded: dict):
 def seed_d3d12(cfg, game, plan, path, status_cb=None, cancelled=None, log=print) -> dict:
     """Add the shipped Direct3D 12 list of the path to the player's own store (pipeline_list.d3d12_seed),
     with its shaders rebuilt from the player's files. Nothing when no list is shipped."""
-    lst = d3d12_list_path(path)
+    lst = d3d12_list_path(path, d3d12_scene_msaa(plan))
     if lst is None:
         return {}
     paths.ensure_tools_importable()

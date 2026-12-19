@@ -94,10 +94,40 @@ class VrChecklist(QDialog):
         lay.addWidget(buttons)
 
 
+class FirstRunImportError(RuntimeError):
+    """An existing game configuration could not be imported safely."""
+
+
+def _import_game_settings(cfg):
+    install, _ = game.find_game(cfg)
+    if not install:
+        return
+    toml = install.dir / "forza.toml"
+    try:
+        # Only a missing file is a fresh setup. A broken link or a read failure
+        # must not let the first settings flush replace the existing file.
+        try:
+            toml.lstat()
+        except FileNotFoundError:
+            return
+        if not toml.is_file():
+            raise OSError("Expected a readable file.")
+        import_toml(cfg, toml.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise FirstRunImportError(
+            f"Could not import game settings from {toml}.\n\n{exc}\n\n"
+            "Your file is unchanged. Check that it is readable and contains valid TOML, "
+            "or move it to a backup folder to start with defaults. Then restart the launcher.") from exc
+
+
 class MainWindow(QMainWindow):
     def __init__(self, cfg: Config):
         super().__init__()
         self.cfg = cfg
+        # Hardware detection can save launcher.json before _first_run. Keep the import and
+        # welcome pending across an interrupted first start, just as --prepare does.
+        cfg.mark_new_profile()
+        online_features.ask_at_first_window(cfg)
         if not cfg.gpu.get("vendor") and not cfg.gpu.get("checked"):
             cfg.detect_gpu()   # once: preselects the GPU's choice in Settings > Graphics (#52)
             try:
@@ -117,6 +147,8 @@ class MainWindow(QMainWindow):
                 cfg.save()
             except OSError:
                 pass
+        if not cfg.loaded:
+            _import_game_settings(cfg)  # before creating pages that can write forza.toml
         self.session = None
         self.session_plan = None
         self._last_start_error = None
@@ -503,6 +535,14 @@ class MainWindow(QMainWindow):
             self.subnav.setTabEnabled(i, not locked or self.subnav.tabData(i) == RADIO_PAGE_ID)
 
     def closeEvent(self, e):
+        # Cancel before another task can defer closing. The thread may already have
+        # stopped with its finished signal still waiting to resume Play.
+        if getattr(self, "_dlss_task", None) is not None:
+            self._close_after_dlss = True
+            self._dlss_task.cancel()
+            self.status("Cancelling the DLSS download…")
+            e.ignore()
+            return
         if self.about.steam is not None and self.about.steam.busy():
             self.status("Finishing the Steam shortcut before closing. Keep Steam closed…")
             QTimer.singleShot(100, self.close)
@@ -531,12 +571,6 @@ class MainWindow(QMainWindow):
             self.about.updates.closing = True
             self.about.updates.cancel_task()
             self.status("Stopping the update request before closing…")
-            e.ignore()
-            return
-        if self._dlss_task is not None and self._dlss_task.isRunning():
-            self._close_after_dlss = True
-            self._dlss_task.cancel()
-            self.status("Cancelling the DLSS download…")
             e.ignore()
             return
         if self.setup.busy():
@@ -585,22 +619,13 @@ class MainWindow(QMainWindow):
 
     # ---- first run ---------------------------------------------------------------------
     def _first_run(self):
-        """Import existing game settings, apply installer privacy choices, then offer presets on first launch."""
+        """Apply installer privacy choices after import, then offer presets on first launch."""
         new = not self.cfg.loaded
-        if new:
-            install, _ = game.find_game(self.cfg)
-            toml = install.dir / "forza.toml" if install else None
-            if toml and toml.is_file():
-                try:
-                    import_toml(self.cfg, toml.read_text(encoding="utf-8"))
-                except OSError:
-                    pass
         applied = online_features.take_installer_choice(self.cfg, new)
         if new:
-            online_features.state(self.cfg)["ask"] = True
-            self.cfg.d["new_profile"] = False     # --prepare's mark (#1058): this first start is done
+            self.cfg.d["new_profile"] = False     # only the welcome is still pending
         if new or applied:
-            # These pages were created before the import and installer choice were applied.
+            # These pages were created before the installer choice was applied.
             self.settings.rebuild()
             self.about.updates.automatic.setChecked(bool(self.cfg.d["check_updates"]))
             try:
@@ -645,7 +670,7 @@ class MainWindow(QMainWindow):
         self.cfg.apply_preset(self.cfg.gpu_vendor())
         self.cfg.apply_intel_vulkan_default()   # Direct3D 12 where a new launcher.json gets it (#1065)
         self.cfg.settings.update(specs.recommended(self.cfg.pc_specs(), self.cfg.settings, self.cfg.gpu_vendor()))
-        self.cfg.d["online"] = {"mode": "public", "custom_server": ""}
+        # Leave cfg.online (the Servers page's choice: Offline, Local, Custom, Public) alone (#1091).
         self.cfg.d["profile"] = {"mode": "own", "xenia_content": "", "xenia_xuid": ""}
         for k in ("extra_args", "extra_env", "extras_toml"):
             self.cfg.advanced[k] = ""
@@ -923,11 +948,20 @@ class MainWindow(QMainWindow):
 
     def _dlss_download_finished(self):
         task, self._dlss_task = self._dlss_task, None
+        # Cancel can arrive after the worker reported success or an ordinary failure.
+        cancelled = task.cancelled()
         task.deleteLater()
         self.play.play.setEnabled(True)
         self.play.refresh()
         if self._close_after_dlss:
+            self._close_after_dlss = False
+            self._dlss_prepared = None
             self.close()
+            return
+        if cancelled:
+            self._dlss_prepared = None
+            self.status("Launch cancelled.")
+            self.play.show_message("Launch cancelled.")
             return
         ok, message = self._dlss_result
         self.status(message, not ok)
@@ -1206,7 +1240,11 @@ def run(argv):
     # the real paths needed for a Games on Demand package and its adjacent .data folder.
     # The system's open only where the player asked for them (Settings > Advanced, #884).
     file_dialogs.apply(cfg)
-    win = MainWindow(cfg)
+    try:
+        win = MainWindow(cfg)
+    except FirstRunImportError as exc:
+        QMessageBox.critical(None, APP_NAME, str(exc))
+        return 1
     from .gamepad import Navigation
     navigation = Navigation(win)
     app.aboutToQuit.connect(navigation.close)

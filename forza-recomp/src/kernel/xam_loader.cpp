@@ -13,7 +13,9 @@
 // read only by a run with FORZA_RELAUNCHED=1 in its environment):
 // - Linux: execv of this executable in the same process (the launcher, play.sh or a
 //   terminal keep waiting on the same PID). Every descriptor is closed on exec (the
-//   game's sockets free their ports) and the guest memory file is unlinked first.
+//   game's sockets free their ports) and the guest memory file is unlinked first. execv keeps
+//   the calling thread's CPU affinity, and with linux_thread_cores that thread may be pinned
+//   to one CPU: the process's start-up mask goes back on it first (#475).
 // - Windows: with FORZA_LAUNCHER_RELAUNCH=1 (set by the launcher) the game exits with
 //   kRelaunchExitCode and the launcher starts it again; otherwise it starts a new
 //   process of itself and exits.
@@ -58,6 +60,9 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #endif
+#ifdef __linux__
+#include "../platform/startup_affinity.h"
+#endif
 
 using forza::GuestPtr;
 
@@ -83,6 +88,14 @@ bool boot_loaded = false;        // the launch data of this run: read once
 bool boot_present = false;
 std::vector<uint8_t> boot_data;  // what the previous run left us
 bool invite_taken = false;       // the boot invite went to XInviteGetAcceptedInfo
+
+#ifdef __linux__
+// The CPUs the process was started with, for the restart (Relaunch). Read in a static
+// initializer, before main(): the SDK's thread placement (linux_thread_cores) pins threads only
+// after main() has read the settings and started them, so no thread is pinned yet, and the
+// main thread's mask is the one this process was started with (taskset, a cgroup, Steam).
+const bool g_startup_affinity = forza::startup_affinity::Record();
+#endif
 
 std::filesystem::path LaunchDataFile() { return forza::DataDir() / "relaunch_launch_data.bin"; }
 
@@ -203,6 +216,18 @@ void Relaunch() {
   // The executable by its own path (via /proc/self/exe the process would be named "exe").
   std::error_code ec;
   const std::string exe = std::filesystem::read_symlink("/proc/self/exe", ec).string();
+#ifdef __linux__
+  // execv keeps this thread's CPU affinity: with linux_thread_cores it may be pinned to one CPU,
+  // and the restarted game ran on that CPU alone (#475). The process's start-up mask instead,
+  // right before execv; a failure only costs that.
+  if (forza::startup_affinity::RestoreOnCallingThread() ==
+      forza::startup_affinity::Restore::kFailed) {
+    const int error = errno;
+    REXLOG_WARN("FORZA_LOADER: could not give the restart the CPUs the game started with "
+                "(errno {}); it keeps this thread's", error);
+    rex::FlushLogging();
+  }
+#endif
   execv(ec || exe.empty() ? "/proc/self/exe" : exe.c_str(), argv.data());
   REXLOG_ERROR("FORZA_LOADER: could not start the game again (errno {})", errno);
 #endif

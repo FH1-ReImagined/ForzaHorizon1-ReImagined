@@ -13,10 +13,10 @@ SERVER = REPO / "server"
 
 def server_payload():
     """What a release must ship of server/: the entry point and the forza_live package with its
-    data (no tests, no caches), by path relative to server/."""
+    data and operator panel static assets (no tests, no caches), by path relative to server/."""
     files = [SERVER / "forza_live_server.py"]
     files += [f for f in (SERVER / "forza_live").rglob("*")
-              if f.is_file() and f.suffix in (".py", ".xml") and "__pycache__" not in f.parts]
+              if f.is_file() and f.suffix in (".py", ".xml", ".html", ".css", ".js") and "__pycache__" not in f.parts]
     return {f.relative_to(SERVER).as_posix(): f.read_bytes() for f in files}
 
 
@@ -83,6 +83,8 @@ class ServerPackaging(unittest.TestCase):
         payload = server_payload()
         self.assertIn("forza_live/server.py", payload)
         self.assertIn("forza_live/title_services/playground_rounds.xml", payload)
+        for asset in ("index.html", "panel.css", "panel.js"):
+            self.assertIn(f"forza_live/panel/static/{asset}", payload)
         self.assertEqual(tree(stage / "server"), payload)
 
     def test_package_initialized(self):
