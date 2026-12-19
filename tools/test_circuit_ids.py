@@ -20,6 +20,11 @@ PINNED = {
     "nurburgringf1": 20150, "roadamerica": 20160, "roadatlanta": 20170, "sebring": 20180,
     "silverstone": 20190, "sunsetinfield": 20200, "suzuka": 20210, "topgear": 20220,
     "tsukuba": 20230,
+    # FM1's circuits (#930), the first six beside FM4's version of them
+    "fm1tsukuba": 20240, "fm1roadamerica": 20250, "fm1silverstone": 20260, "fm1maplevalley": 20270,
+    "fm1lagunaseca": 20280, "fm1sunsetinfield": 20290, "fm1fujimi": 20300, "fm1tokyo": 20310,
+    "fm1newyork": 20320, "fm1pacificshipyards": 20330, "fm1rio": 20340, "fm1alpinering": 20350,
+    "fm1bluemountains": 20360, "fm1roadatlanta": 20370, "fm1testtrack": 20380,
 }
 FH1_MAX_TRACK = 1147      # TU4's gamedb and the Rally Expansion's merge database
 FH1TRACK_DLC = range(4000, 5000)
@@ -114,6 +119,14 @@ class Rows(unittest.TestCase):
         self.assertEqual(rows[20210], (20210, "Suzuka", 20, 0, 0, 5809, -1, 0, 0.0, 1.0, 0, "ColoradoFreeRoam", 0, 0))
         # the spike's race row: route 101, ribbon configuration 0, never in the MP lists
         self.assertEqual(rows[20211], (20211, "Suzuka", 20, 0, 0, 5809, 0, 0, 0.0, 1.0, 101, "FM4_SUZUKA_FULL", 0, 0))
+
+    def test_fm1s_version_has_rows_and_names_of_its_own(self):
+        fm4_track_mod.add_circuit_rows(self.db, "tsukuba", "Tsukuba", 23, 0, 2045)
+        out = fm4_track_mod.add_circuit_rows(self.db, "fm1tsukuba", "FM1Tsukuba", 140, 0, 2045)
+        self.assertEqual(out, {"free_row": 20240, "race_row": 20241, "race_dev": "FM1_TSUKUBA_FULL"})
+        rows = self.rows()
+        self.assertEqual((rows[20230][1], rows[20240][1]), ("Tsukuba", "FM1Tsukuba"))
+        self.assertEqual((circuit_ids.source_of("tsukuba"), circuit_ids.source_of("fm1tokyo")), ("FM4", "FM1"))
 
     def test_a_circuit_without_ribbon_0_races_on_its_ribbons_id(self):
         # Le Mans: ribbon 1 is its world's ribbon 0 in FH1, its race row is base + 1 + 1

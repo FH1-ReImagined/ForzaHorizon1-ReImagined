@@ -2,6 +2,7 @@
 converter, removal, and what a start passes to the game: every circuit mounted beside Colorado,
 their rows in one database, nothing at all without an import (#1127).
 Synthetic files only (no game file is read)."""
+import json
 import os
 import shutil
 import sqlite3
@@ -16,7 +17,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from forza_launcher import fm4tracks, game, mods  # noqa: E402
+from forza_launcher import fm4cars, fm4tracks, game, mods  # noqa: E402
 from forza_launcher.config import Config  # noqa: E402
 from forza_launcher.fetch import Cancelled  # noqa: E402
 from test_fm4_import import xex  # noqa: E402
@@ -78,14 +79,17 @@ def fake_converter(calls):
             assert "--free-roam" not in args  # row 317 stays Colorado's (#1127)
             race = "--fm4-ai" in args
             # tools/circuit_ids.json's ids; the race row at base + 1 + FM4 ribbon (Le Mans: 1)
-            free, ribbon = (20210, 0) if t == "suzuka" else (20100, 1)
-            race_row, dev = free + 1 + ribbon, f"FM4_{t.upper()}_{'FULL' if ribbon == 0 else f'LAYOUT{ribbon}'}"
-            gamedb(mod / "media" / "db" / "gamedb.slt", env=(50, track_dir.name),
-                   rows=[(free, track_dir.name, 50, 0, 0, "ColoradoFreeRoam")] +
-                        ([(race_row, track_dir.name, 50, 0, 101, dev)] if race else []))
+            free, ribbon, env_id = {"suzuka": (20210, 0, 50), "tsukuba": (20230, 0, 52), "fm1tsukuba": (20240, 0, 140),
+                                    "fm1tokyo": (20310, 0, 131)}.get(t, (20100, 1, 51))
+            source, short = ("FM1", t[3:]) if t.startswith("fm1") else ("FM4", t)
+            race_row = free + 1 + ribbon
+            dev = f"{source}_{short.upper()}_{'FULL' if ribbon == 0 else f'LAYOUT{ribbon}'}"
+            gamedb(mod / "media" / "db" / "gamedb.slt", env=(env_id, track_dir.name),
+                   rows=[(free, track_dir.name, env_id, 0, 0, "ColoradoFreeRoam")] +
+                        ([(race_row, track_dir.name, env_id, 0, 101, dev)] if race else []))
             if "--circuit" in args:
                 (mod / "circuit.txt").write_text(
-                    f"key={t}\nsource=FM4\ntrack={track_dir.name}\nenvironment=50\nlayout=0\nribbon={ribbon}\n"
+                    f"key={t}\nsource={source}\ntrack={track_dir.name}\nenvironment={env_id}\nlayout=0\nribbon={ribbon}\n"
                     f"free_row={free}\nrace_row={race_row if race else 0}\n"
                     f"race_dev={dev if race else ''}\n")
             (mod / "media" / "gamemodes" / t).mkdir(parents=True)
@@ -342,10 +346,14 @@ class Fm1(Base):
             calls.append((cmd, env))
             _, fm1, disc, folder, out = cmd[2:7]
             out = Path(out)
-            (out / "Media" / "tracks" / folder / "Ribbon_00").mkdir(parents=True)
-            (out / "Media" / "tracks" / folder / "bin.zip").write_bytes(b"FM1")
+            import fm1_tracks
+            name = fm1_tracks.staged_name(folder)
+            (out / "Media" / "tracks" / name / "Ribbon_00").mkdir(parents=True)
+            (out / "Media" / "tracks" / name / "bin.zip").write_bytes(b"FM1")
             shutil.copytree(Path(disc) / "Media" / "db", out / "Media" / "db")
-            shutil.copytree(Path(disc) / "Media" / "AI", out / "Media" / "AI")
+            (out / "Media" / "AI" / "Tracks").mkdir(parents=True)
+            for f in (Path(disc) / "Media" / "AI" / "Tracks").iterdir():
+                shutil.copyfile(f, out / "Media" / "AI" / "Tracks" / fm1_tracks.renamed(f.name, folder, name))
         return run
 
     def test_lists_the_fm1_circuits(self):
@@ -379,12 +387,63 @@ class Fm1(Base):
         self.assertEqual(stage[2:6], ["stage", str(self.fm1), str(self.disc), "Tsukuba"])
         # FM4's converter reads the laid-out circuit, not the disc
         mod_cmd, env = calls[1]
-        self.assertEqual(Path(mod_cmd[2]), Path(stage[6]) / "Media" / "tracks" / "Tsukuba")
+        self.assertEqual(Path(mod_cmd[2]), Path(stage[6]) / "Media" / "tracks" / "FM1Tsukuba")
         self.assertEqual(env["FM4_DISC"], stage[6])
-        info = fm4tracks.find(self.cfg, "tsukuba")
+        self.assertIsNone(fm4tracks.find(self.cfg, "tsukuba"))
+        info = fm4tracks.find(self.cfg, "fm1tsukuba")
         self.assertEqual((info["name"], info["source"]), ("Tsukuba (FM1)", "FM1"))
         self.assertEqual(info["spawn"], "0.0,11.0,-15.0,0.000,1.000")
         self.assertFalse(list(fm4tracks.store(self.cfg).glob(".work-*")))
+
+    def test_fm1s_and_fm4s_versions_stand_side_by_side(self):
+        # both listed, each with its own key, rows and environment (#1127)
+        self.build(["Tsukuba"])
+        disc = fm4tracks.open_disc(str(self.disc), self.t / "work")
+        with mock.patch.object(fm4tracks, "tool_command", lambda s, *a: ["python", s] + [str(x) for x in a]):
+            fm4tracks.build(self.cfg, disc, ["Tsukuba"], runner=self.stand_in([]), fm1_dir=self.fm1)
+        self.assertEqual([(i["key"], i["name"]) for i in fm4tracks.installed(self.cfg)],
+                         [("tsukuba", "Tsukuba"), ("fm1tsukuba", "Tsukuba (FM1)")])
+        plan = self.plan(write=True)
+        self.assertEqual(sorted(plan.fm4_circuits), ["fm1tsukuba", "tsukuba"])
+        merged = sqlite3.connect(mods.mods_dir(self.cfg) / fm4tracks.MERGED_MOD / "media" / "db" / "gamedb.slt")
+        self.assertEqual(merged.execute("SELECT id, MediaName, EnvironmentId FROM Tracks WHERE id IN (20230, 20240, 317) "
+                                        "ORDER BY id").fetchall(),
+                         [(317, "Colorado", 63), (20230, "Tsukuba", 52), (20240, "FM1Tsukuba", 140)])
+        merged.close()
+        info = fm4tracks.circuit_info(fm4tracks.store(self.cfg) / "fm1tsukuba")
+        self.assertEqual((info["source"], info["name"], info["race_dev"]), ("FM1", "Tsukuba (FM1)", "FM1_TSUKUBA_FULL"))
+
+    def test_an_fm1_import_under_fm4s_key_is_asked_for_again(self):
+        # #933's import of FM1's Tsukuba has FM4's key: left out with a note, gone once imported again
+        self.build(["Tsukuba"])
+        folder = fm4tracks.store(self.cfg) / "tsukuba"
+        marker = json.loads((folder / "track.json").read_text(encoding="utf-8"))
+        marker.update(source="FM1", name="Tsukuba (FM1)")
+        (folder / "track.json").write_text(json.dumps(marker), encoding="utf-8")
+        (folder / "circuit.txt").unlink()
+        plan = self.plan(write=True)
+        self.assertEqual(plan.fm4_circuits, ())
+        self.assertFalse((folder / "circuit.txt").exists())
+        self.assertTrue(any("Tsukuba (FM1)" in n and "import it again" in n for n in plan.notes))
+        disc = fm4tracks.open_disc(str(self.disc), self.t / "work")
+        with mock.patch.object(fm4tracks, "tool_command", lambda s, *a: ["python", s] + [str(x) for x in a]):
+            fm4tracks.build(self.cfg, disc, ["Tsukuba"], runner=self.stand_in([]), fm1_dir=self.fm1)
+        self.assertEqual([i["key"] for i in fm4tracks.installed(self.cfg)], ["fm1tsukuba"])
+        plan = self.plan(write=True)
+        self.assertEqual(plan.fm4_circuits, ("fm1tsukuba",))
+        self.assertFalse(any("import it again" in n for n in plan.notes))
+
+    def test_every_fm1_circuit_has_ids_and_an_environment_of_its_own(self):
+        import circuit_ids
+        import fm1_tracks
+        names = [fm1_tracks.staged_name(c) for c in (*fm1_tracks.CIRCUITS, *fm1_tracks.OWN_CIRCUITS)]
+        self.assertEqual(names, [fm4tracks.fm1_name(c) for c in (*fm1_tracks.CIRCUITS, *fm1_tracks.OWN_CIRCUITS)])
+        rows = [circuit_ids.free_row(fm4tracks.key_of(n)) for n in names]
+        self.assertEqual(len(set(rows)), 15)
+        self.assertTrue(all(circuit_ids.source_of(fm4tracks.key_of(n)) == "FM1" for n in names))
+        envs = list(fm1_tracks.SHARED_ENVIRONMENTS.values()) + [o[3] for o in fm1_tracks.OWN_CIRCUITS.values()]
+        self.assertEqual(len(set(envs)), 15)
+        self.assertEqual(set(fm1_tracks.SHARED_ENVIRONMENTS), set(fm1_tracks.CIRCUITS))
 
     def test_builds_an_fm1_only_circuit(self):
         """#933 review: an FM1-only circuit (no folder on FM4's Disc 1) is built under its own key and
@@ -635,6 +694,64 @@ class Start(Base):
         self.assertIsNone(merged.execute("SELECT 1 FROM Tracks WHERE id=20100").fetchone())
         merged.close()
 
+    def test_the_only_circuits_broken_database_never_loads(self):
+        self.build()
+        (mods.mods_dir(self.cfg) / ".fm4-track-suzuka" / "media" / "db" / "gamedb.slt").write_bytes(b"not a db" * 64)
+        plan = self.plan(write=True)
+        self.assertEqual(plan.fm4_circuits, ())
+        self.assertFalse(any(a.startswith("--fm4_tracks_root") for a in plan.argv))
+        self.assertFalse(any(".fm4-" in a for a in plan.argv if a.startswith("--forza_mods=")))
+
+    def test_an_old_cars_database_left_out_is_not_the_base(self):
+        # #1053: an FM4 cars import whose database lacks tables of the build is left out of the
+        # start; its database must not come back as the base of the circuits' one
+        self.build()
+        cars = mods.mods_dir(self.cfg) / fm4cars.MOD / "media" / "db" / "gamedb.slt"
+        gamedb(cars)
+        con = sqlite3.connect(cars)
+        con.execute("INSERT INTO Cars VALUES (9001)")
+        con.commit()
+        con.close()
+        with mock.patch.object(fm4cars, "missing_tables", return_value=["Data_New"]):
+            plan = self.plan(write=True)
+        self.assertIn("--forza_mods=.fm4-track-suzuka|.fm4-circuits-db", plan.argv)
+        merged = sqlite3.connect(mods.mods_dir(self.cfg) / ".fm4-circuits-db" / "media" / "db" / "gamedb.slt")
+        self.assertEqual(merged.execute("SELECT Id FROM Cars").fetchall(), [])
+        self.assertEqual(merged.execute("SELECT MediaName FROM Tracks WHERE id=20210").fetchone(), ("Suzuka",))
+        merged.close()
+        self.plan(write=True)  # the import is whole again: merged over it
+        merged = sqlite3.connect(mods.mods_dir(self.cfg) / ".fm4-circuits-db" / "media" / "db" / "gamedb.slt")
+        self.assertEqual(merged.execute("SELECT Id FROM Cars").fetchall(), [(9001,)])
+        merged.close()
+
+    def test_a_build_without_title_update_4_gets_no_circuit(self):
+        self.build()
+        self.cfg.advanced["extra_args"] = ""
+        plan = self.plan(write=True)
+        self.assertEqual(plan.fm4_circuits, ())
+        self.assertFalse(any(".fm4-" in a or a.startswith("--fm4_tracks_root") for a in plan.argv))
+        self.assertTrue(any("Title Update 4" in n and "circuits" in n for n in plan.notes))
+        (self.install.dir / "update").mkdir(parents=True)
+        self.assertEqual(self.plan(write=True).fm4_circuits, ("suzuka",))
+
+    def test_an_environment_id_in_use_leaves_the_second_circuit_out(self):
+        self.build(("LeMans", "Suzuka"))
+        db = mods.mods_dir(self.cfg) / ".fm4-track-suzuka" / "media" / "db" / "gamedb.slt"
+        con = sqlite3.connect(db)
+        con.execute("UPDATE Environments SET Id=51 WHERE MediaName='Suzuka'")  # Le Mans'
+        con.commit()
+        con.close()
+        folder = fm4tracks.store(self.cfg) / "suzuka"
+        (folder / "circuit.txt").write_text((folder / "circuit.txt").read_text().replace("environment=50", "environment=51"))
+        lines = []
+        game.build_plan(self.cfg, self.install, write=True, log=lines.append)
+        merged = sqlite3.connect(mods.mods_dir(self.cfg) / ".fm4-circuits-db" / "media" / "db" / "gamedb.slt")
+        self.assertEqual(merged.execute("SELECT MediaName FROM Environments WHERE Id=51").fetchone(), ("LeMans",))
+        self.assertIsNone(merged.execute("SELECT 1 FROM Tracks WHERE id=20210").fetchone())  # so the game never lists it
+        self.assertIsNotNone(merged.execute("SELECT 1 FROM Tracks WHERE id=20100").fetchone())
+        merged.close()
+        self.assertTrue(any("suzuka left out" in ln and "LeMans" in ln for ln in lines), lines)
+
     def test_a_failed_merge_starts_as_without_circuits(self):
         self.build()
         with mock.patch.object(fm4tracks, "merge_db", side_effect=OSError("disk full")):
@@ -652,6 +769,11 @@ class Start(Base):
         self.assertTrue(fm4tracks.drove_circuit(log))
         self.assertFalse(fm4tracks.drove_circuit(self.t / "none.log"))
         self.assertFalse(fm4tracks.drove_circuit(None))
+        rolled = self.t / "forza.1.log"  # the log rolled over after the circuit loaded
+        rolled.write_text(log.read_text())
+        log.write_text("i> later lines\n")
+        self.assertFalse(fm4tracks.drove_circuit(log, None))
+        self.assertTrue(fm4tracks.drove_circuit(log, rolled))
 
 
 @unittest.skipIf(QApplication is None, "PySide6 not installed")
@@ -762,6 +884,7 @@ class Ui(Base):
         intro = dialog.findChildren(ui.QLabel)[0].text()
         self.assertIn("1 circuit(s) FM4's Disc 1 also has", intro)
         self.assertIn("1 circuit(s) only FM1 has", intro)
+        self.assertIn("beside an FM4 import", intro)
 
 
 if __name__ == "__main__":

@@ -99,6 +99,8 @@ DISC1_COMMON = ("default.xex", "Media/db", "Media/physics", "Media/AI/Tracks")
 # buffers) of FM4 models from these circuits, so Disc 1 must have them.
 FM1_TEMPLATES = ("Tsukuba", "Suzuka")
 FM1_SUFFIX = " (FM1)"
+FM1_KEY = "fm1"                # every FM1 circuit's key begins with it: fm1tsukuba stands beside FM4's tsukuba (#1127)
+OLD_FM1 = "imported before FM1 circuits had a place of their own: import it again"
 MEGA_IN_IMAGE = "media/cabs/mega.ca2"  # FM1's database archive: the FM1-only circuits' grid and lap
 
 
@@ -113,6 +115,18 @@ def display_name(folder: str) -> str:
 def key_of(folder: str) -> str:
     """The game's name of a circuit (its track folder): FM4's folder in lower case."""
     return folder.lower()
+
+
+def fm1_name(folder: str) -> str:
+    """The folder name tools/fm1_tracks.py stages FM1's circuit `folder` under (its staged_name): its
+    own for an FM1-only one (FM1Tokyo), FM1Tsukuba for FM1's Tsukuba beside FM4's."""
+    return folder if folder in _fm1_own() else "FM1" + folder
+
+
+def old_fm1(info: dict) -> bool:
+    """An FM1 circuit imported under FM4's key of it (#933, before #1127): its files and database
+    name FM4's circuit, so it cannot stand beside it and has to be imported again."""
+    return info.get("source") == "FM1" and not str(info.get("key", "")).startswith(FM1_KEY)
 
 
 def store(cfg) -> Path:
@@ -440,7 +454,10 @@ def lap_circuits(cfg) -> list:
     try:
         for p in (store(cfg) / LAPS).glob("*.jsonl"):
             lower = {k.lower(): v for k, v in NAMES.items()}
-            names.setdefault(p.stem, lower.get(p.stem, p.stem.capitalize()))
+            fm1 = p.stem.startswith(FM1_KEY)
+            bare = p.stem[len(FM1_KEY):] if fm1 else p.stem
+            names.setdefault(p.stem, (lower.get(p.stem) or lower.get(bare, bare.capitalize()))
+                             + (FM1_SUFFIX if fm1 else ""))
     except OSError:
         pass
     return sorted(names.items(), key=lambda kv: kv[1].lower())
@@ -580,8 +597,8 @@ def build(cfg, disc: Disc, names, progress=lambda f, text: None, cancelled=lambd
     """Converts and installs the circuits `names` (FM4 folder names) of `disc`. A circuit imported
     before is replaced once its new conversion is complete. Returns a message for the player.
     fm1_dir: Forza Motorsport's (2005) disc folder or disc image: the circuits are FM1's (#930), laid out as FM4
-    ones by tools/fm1_tracks.py with FM4's collision, AI lines and names for them, and replace an
-    FM4 import of the same circuit."""
+    ones by tools/fm1_tracks.py with FM4's collision and AI lines, under keys of their own (fm1_name):
+    an FM4 import of the same circuit stays beside them."""
     if not names:
         raise Fm4TrackError("Choose at least one circuit.")
     if fm1_dir is not None:
@@ -630,16 +647,19 @@ def build(cfg, disc: Disc, names, progress=lambda f, text: None, cancelled=lambd
                 step(f"{name}: {text}")
             staged = work / (key_of(folder) + "-fm1")
             try:
-                circuit_src, source = src, "FM4"
+                circuit_src, source, as_folder = src, "FM4", folder
                 if fm1_dir is not None:
                     # FM1's visuals in an FM4-disc-shaped folder, with FM4's files for the circuit
                     circuit_step(0, "laying out FM1's circuit")
                     runner(tool_command("fm1_tracks.py", "stage", fm1_dir, src, folder, staged),
                            _tool_env(), lambda line: circuit_step(0, line[:120]), cancelled)
                     circuit_step(1, "laid out")
-                    circuit_src, source = staged, "FM1"
-                _build_one(cfg, circuit_src, folder, game, Path(update), work / key_of(folder), name,
+                    circuit_src, source, as_folder = staged, "FM1", fm1_name(folder)
+                _build_one(cfg, circuit_src, as_folder, game, Path(update), work / key_of(folder), name,
                            circuit_step, cancelled, runner, source)
+                old = find(cfg, key_of(folder)) if source == "FM1" else None
+                if old and old_fm1(old):  # its import from before #1127, under FM4's key
+                    remove(cfg, old["key"])
                 imported.append(name)
             except Fm4TrackError as e:
                 failed.append(f"{name}: {e}")
@@ -827,7 +847,8 @@ def migrate(cfg, log=lambda _t: None) -> list:
     brought up to date is left out of the start (the game skips a folder without circuit.txt).
     A circuit.txt whose race row is not at its FM4 ribbon's id (tools/circuit_ids.py race_row:
     base + 1 + ribbon; Le Mans, AmalfiGP and NurburgringF1 have no ribbon 0) gets its rows
-    again there. Returns the names of the circuits it updated."""
+    again there. An FM1 circuit under FM4's key (old_fm1) is left out: it is to be imported
+    again. Returns the names of the circuits it updated."""
     s = cfg.d.get("fm4_tracks")
     if isinstance(s, dict) and s.get("selected"):
         s["selected"] = ""  # "Drive in" is gone: nothing replaces Colorado any more
@@ -836,6 +857,9 @@ def migrate(cfg, log=lambda _t: None) -> list:
     for info in installed(cfg):
         folder = Path(info["path"])
         key = info["key"]
+        if old_fm1(info):
+            log(f"FM4 circuit {key} ({info.get('name', key)}): {OLD_FM1}")
+            continue
         have = circuit_info(folder) if (folder / CIRCUIT_FILE).is_file() else None
         try:
             ribbon = int((have or {}).get("ribbon") or info.get("ribbon") or 0)
@@ -892,7 +916,7 @@ def migrate(cfg, log=lambda _t: None) -> list:
                 db.close()
             _clear_dir(mod_dir / "media" / "ui")
             text = "".join(f"{k}={v}\n" for k, v in {
-                "key": key, "source": "FM4", "track": key, "environment": env_id, "layout": layout,
+                "key": key, "source": info.get("source") or "FM4", "track": key, "environment": env_id, "layout": layout,
                 "ribbon": ribbon, "free_row": rows["free_row"], "race_row": rows["race_row"],
                 "race_dev": rows["race_dev"]}.items())
             _write_circuit_file(folder / CIRCUIT_FILE, text, info.get("name", key))
@@ -905,13 +929,22 @@ def migrate(cfg, log=lambda _t: None) -> list:
 
 
 def ready(cfg) -> list:
-    """The imported circuits the game mounts: those with a circuit.txt."""
-    return [i for i in installed(cfg) if (Path(i["path"]) / CIRCUIT_FILE).is_file()]
+    """The imported circuits that can be mounted: those with a circuit.txt and a database that
+    opens. One whose database does not is left out with its whole mod: its gamedb.slt must never
+    be the last one the game loads."""
+    out = []
+    for i in installed(cfg):
+        db = _gamedb_of(mods.mods_dir(cfg) / mod_folder(i["key"]))
+        if (Path(i["path"]) / CIRCUIT_FILE).is_file() and not old_fm1(i) and db is not None and _readable_db(db):
+            out.append(i)
+    return out
 
 
-def merge_db(base_db: Path, circuit_dbs, out_db: Path):
+def merge_db(base_db: Path, circuit_dbs, out_db: Path, log=lambda _t: None):
     """out_db: base_db (another mod's database, or the first circuit's) with every circuit's
-    Environments row and own Tracks rows put in. circuit_dbs: [(gamedb.slt, circuit.txt dict)]."""
+    Environments row and own Tracks rows put in. circuit_dbs: [(gamedb.slt, circuit.txt dict)].
+    A circuit whose environment id the base or an earlier circuit uses for another world is left
+    out (the game then does not list it), never put over it."""
     out_db.parent.mkdir(parents=True, exist_ok=True)
     tmp = out_db.with_name(out_db.name + ".tmp")
     shutil.copyfile(base_db, tmp)
@@ -942,6 +975,13 @@ def merge_db(base_db: Path, circuit_dbs, out_db: Path):
                     src.close()
             except (sqlite3.Error, ValueError):
                 continue
+            if env and "MediaName" in cols:
+                taken = db.execute("SELECT MediaName FROM Environments WHERE Id=?", (env_id,)).fetchone()
+                mine = env[cols.index("MediaName")]
+                if taken and (taken[0] or "").lower() != (mine or "").lower():
+                    log(f"FM4 circuit {info.get('key', mine)} left out: its environment {env_id} is already "
+                        f"{taken[0]}'s")
+                    continue
             if env:
                 pairs = [(c, v) for c, v in zip(cols, env) if c in env_have]
                 db.execute(f"INSERT OR REPLACE INTO Environments ({','.join(c for c, _ in pairs)}) "
@@ -984,27 +1024,22 @@ def _signature(paths_):
     return "\n".join(parts)
 
 
-def mods_for(cfg, write=True) -> list:
+def mods_for(cfg, write=True, leave_out=(), log=lambda _t: None) -> list:
     """The mod folders to add after the player's mods: each ready circuit's own mod (game modes,
     race route), then .fm4-circuits-db: one database with every circuit's rows, over the
-    database of a mod of the player's that changes it too (such as the FM4 cars) or else over
-    the first circuit's own. Made again only when one of its sources changed."""
+    database of a mod of the player's that changes it too (such as the FM4 cars; never one of
+    `leave_out`, the mods this start leaves out, #1053) or else over the first circuit's own.
+    Made again only when one of its sources changed."""
     circuits = ready(cfg)
     if not circuits:
         if write:
             _clear_dir(mods.mods_dir(cfg) / MERGED_MOD)
         return []
     out = [mod_folder(i["key"]) for i in circuits]
-    sources = []
-    for i in circuits:
-        db = _gamedb_of(mods.mods_dir(cfg) / mod_folder(i["key"]))
-        if db is not None and _readable_db(db):  # a broken import's database is left out
-            sources.append((db, circuit_info(Path(i["path"]))))
-    if not sources:
-        return out
+    sources = [(_gamedb_of(mods.mods_dir(cfg) / mod_folder(i["key"])), circuit_info(Path(i["path"]))) for i in circuits]
     base = None
     for m in mods.enabled(cfg):
-        if "db/gamedb.slt" in m.names:
+        if "db/gamedb.slt" in m.names and m.folder not in leave_out:
             base = _gamedb_of(mods.mods_dir(cfg) / m.folder)
     base = base or sources[0][0]
     merged = mods.mods_dir(cfg) / MERGED_MOD
@@ -1019,7 +1054,7 @@ def mods_for(cfg, write=True) -> list:
             current = False
         if not current:
             _clear_dir(merged)
-            merge_db(base, sources, out_db)
+            merge_db(base, sources, out_db, log)
             (merged / "mod.toml").write_text('name = "FM4 circuits: their database rows"\n', encoding="utf-8")
             stamp.write_text(sig, encoding="utf-8")
     return out + [MERGED_MOD]
@@ -1033,19 +1068,33 @@ def _clear_dir(p: Path):
             shutil.rmtree(p, ignore_errors=True)
 
 
-def configure(cfg, env: dict, args: list, unset: list, notes: list, write=True, log=lambda _t: None):
+def configure(cfg, env: dict, args: list, unset: list, notes: list, write=True, log=lambda _t: None,
+              leave_out=(), has_update=True):
     """Every start with circuits imported: the game mounts them all (--fm4_tracks_root) and their
     mods load last; the title screen's CIRCUITS loads one. Nothing at all without circuits.
+    leave_out: the mods this start leaves out. has_update: the build runs with Title Update 4;
+    without it the circuits stay out (CIRCUITS and their database are the title update's).
     Returns the keys of the circuits passed (an empty list for none)."""
     try:
-        if write and installed(cfg):
+        have = installed(cfg)
+        if have and not has_update:
+            notes.append("Your imported circuits need FH1's Title Update 4, which this build does not have: "
+                         "they are left out.")
+            if write:
+                log("FM4 circuits left out of this start: the build has no Title Update 4")
+                _clear_dir(mods.mods_dir(cfg) / MERGED_MOD)
+            return []
+        again = [i.get("name", i["key"]) for i in have if old_fm1(i)]
+        if again:
+            notes.append(f"{', '.join(again)}: {OLD_FM1} (Mods > Mods > Import FM1 tracks).")
+        if write and have:
             migrate(cfg, log)
         circuits = ready(cfg)
         if not circuits:
             if write:
                 _clear_dir(mods.mods_dir(cfg) / MERGED_MOD)
             return []
-        return _configure(cfg, circuits, args, write, log)
+        return _configure(cfg, circuits, args, write, log, leave_out)
     except Exception as e:  # never a reason not to start: Colorado starts as without circuits
         log(f"FM4 circuits left out of this start: {e}")
         if write:
@@ -1053,7 +1102,7 @@ def configure(cfg, env: dict, args: list, unset: list, notes: list, write=True, 
         return []
 
 
-def _configure(cfg, circuits, args: list, write, log) -> list:
+def _configure(cfg, circuits, args: list, write, log, leave_out=()) -> list:
     if write:
         for info in circuits:
             folder = Path(info["path"])
@@ -1070,7 +1119,7 @@ def _configure(cfg, circuits, args: list, write, log) -> list:
                 log(f"FM4 circuit {info['key']}: {e}")
             if not saved_spawn and spawn:
                 _atomic_write(spawn_file, spawn + "\n")
-    extra = mods_for(cfg, write)
+    extra = mods_for(cfg, write, leave_out, log)
     for i, a in enumerate(args):
         if a.startswith("--forza_mods="):
             have = [] if a == "--forza_mods=" + mods.NONE else a.split("=", 1)[1].split("|")
@@ -1079,15 +1128,17 @@ def _configure(cfg, circuits, args: list, write, log) -> list:
     return [i["key"] for i in circuits]
 
 
-def drove_circuit(log_path) -> bool:
-    """Whether the game's log of a session shows a circuit's world loaded (circuits.cpp)."""
-    if not log_path:
-        return False
-    try:
-        with open(log_path, "rb") as f:
-            for line in f:
-                if b"CIRCUITS: world " in line and b" loads (" in line:
-                    return True
-    except OSError:
-        pass
+def drove_circuit(*logs) -> bool:
+    """Whether the game's logs of a session (forza.log and the part it rolled over to
+    forza.1.log, None when it did not) show a circuit's world loaded (circuits.cpp)."""
+    for log_path in logs:
+        if not log_path:
+            continue
+        try:
+            with open(log_path, "rb") as f:
+                for line in f:
+                    if b"CIRCUITS: world " in line and b" loads (" in line:
+                        return True
+        except OSError:
+            pass
     return False

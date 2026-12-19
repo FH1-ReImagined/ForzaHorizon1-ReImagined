@@ -2,6 +2,7 @@
 included: archives, textures, meshes and the FM4 template model are made up here."""
 import math
 import os
+import sqlite3
 import struct
 import sys
 import tempfile
@@ -381,6 +382,32 @@ class Archive(unittest.TestCase):
     def test_record_texture_ids(self):
         self.assertEqual(ft.Fm1Track.texture_ids([20, 6, 777, 30, 31, 0]), [30, 31, 0])
         self.assertEqual(ft.Fm1Track.texture_ids([20, 5, 1, 1, 1, 1, 30, 31]), [30, 31])
+
+    def test_a_shared_circuit_is_staged_under_a_name_of_its_own(self):
+        # FM1's Tsukuba beside FM4's (#1127): folder, files and database rows
+        self.assertEqual([ft.staged_name(c) for c in ("Tsukuba", "FM1Tokyo")], ["FM1Tsukuba", "FM1Tokyo"])
+        self.assertEqual([ft.renamed(n, "Tsukuba", "FM1Tsukuba") for n in
+                          ("tsukuba_track_00.col", "Tsukuba_00.geo", "collobjs.xml")],
+                         ["fm1tsukuba_track_00.col", "fm1tsukuba_00.geo", "collobjs.xml"])
+        with tempfile.TemporaryDirectory() as t:
+            path = os.path.join(t, "gamedb.slt")
+            db = sqlite3.connect(path)
+            db.execute("CREATE TABLE Environments (Id INTEGER PRIMARY KEY, MediaName TEXT)")
+            db.execute("CREATE TABLE Tracks (id INTEGER, MediaName TEXT, EnvironmentId INTEGER, RibbonIndex INTEGER)")
+            db.executemany("INSERT INTO Environments VALUES (?, ?)", [(20, "Suzuka"), (23, "Tsukuba")])
+            db.executemany("INSERT INTO Tracks VALUES (?, ?, ?, ?)", [(37, "Suzuka", 20, 0), (40, "Tsukuba", 23, 0),
+                                                                     (41, "Tsukuba", 23, 1)])
+            db.commit()
+            db.close()
+            ft.rename_rows(path, "Tsukuba", "FM1Tsukuba", 140)
+            db = sqlite3.connect(path)
+            self.assertEqual(db.execute("SELECT * FROM Environments ORDER BY Id").fetchall(),
+                             [(20, "Suzuka"), (140, "FM1Tsukuba")])
+            self.assertEqual(db.execute("SELECT * FROM Tracks ORDER BY id").fetchall(),
+                             [(37, "Suzuka", 20, 0), (40, "FM1Tsukuba", 140, 0), (41, "FM1Tsukuba", 140, 1)])
+            db.close()
+            with self.assertRaises(ft.Fm1TrackError):
+                ft.rename_rows(path, "Suzuka", "FM1Suzuka", 140)   # the id is taken
 
     def test_circuits_need_both_discs(self):
         with tempfile.TemporaryDirectory() as t:
