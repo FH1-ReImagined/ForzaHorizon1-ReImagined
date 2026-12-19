@@ -23,13 +23,23 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
   title screen (with Steam Input or Sunshine virtual pads around, your pad is often not
   the first one, and the game used to ask that pad to sign in).
   `FORZA_PAD_PER_USER=1` gives each pad its own player again.
-- **Diagnosing controller vibration (#997)** — With vibration enabled, set
-  `FORZA_RUMBLE_TRACE=1` before starting the launcher. In PowerShell, run
-  `$env:FORZA_RUMBLE_TRACE='1'` and start the launcher from that same window.
-  Use one pad, drive a straight in a steady gear, shift up and then back down.
-  Note when the vibration changes. Quit after a short run because this logs every
-  player-one body motor request. Remove the variable with
-  `Remove-Item Env:FORZA_RUMBLE_TRACE` before starting the launcher again.
+- **Diagnosing controller vibration (#997)** — Use short runs only. The trace is
+  off by default and logs every player-one body motor request when enabled.
+  On Windows, close the launcher, run `$env:FORZA_RUMBLE_TRACE='1'` in PowerShell
+  and start the launcher from that window. After testing, quit the launcher and
+  run `Remove-Item Env:FORZA_RUMBLE_TRACE` in the same window.
+
+  On Linux, run these commands from the project root. The trace is enabled
+  for this run only.
+
+  ```sh
+  FORZA_RUMBLE_TRACE=1 tools/run_forza.sh 120
+  grep FORZA_RUMBLE "${FORZA_RUN_DIR:-${XDG_RUNTIME_DIR:-/tmp}/forza_run}/forza.log"
+  ```
+
+  With vibration enabled and one pad connected, drive a straight, shift up
+  and then back down. To check surface feedback separately, stay in one gear
+  and drive from pavement onto grass and back. Note when the vibration changes.
 
   Look for `FORZA_RUMBLE` in `forza.log`. Compare the lines before and after
   each shift, including the time between calls. Gear 0 is reverse, 9 is neutral,
