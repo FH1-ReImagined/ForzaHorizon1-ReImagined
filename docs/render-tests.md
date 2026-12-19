@@ -138,6 +138,23 @@ does not end the attempt: the scenes are captured and compared, and a real chang
 car every run fails with pictures. The game's guest memory file in /dev/shm is removed once no
 process maps it.
 
+**Night sky (#1096).** Until the game exposes the cloud state, `night_sky_off` gets at most one
+comparison retry (`retry_on_fail = 1`). It shares the session's `--retries` budget with hangs and
+bad landings. With `--retries 1`, a hang followed by a failed comparison ends the check for that
+scene. With `--retries 0`, the first result stands. A terminal failure is reported in the scene
+row and does not count as a replay.
+
+The two reported variations scored 0.0459 and 0.0599 DSSIM. The temporary heuristic looks for
+0.03–0.08 DSSIM, mean absolute error at most 12 and fewer than half the blocks changed. It also
+checks a 32 by 18 grid of luminance averages, excluding tiles that touch a mask. Roughly two
+thirds must darken by at least two levels and the 90th and 10th percentiles of the brightness
+drop must differ by at least four levels. Flat frames fail immediately. These checks approximate
+a darker sky with moved clouds. They do not identify the cloud state or change pass tolerances.
+
+For a replayed comparison, the report keeps `<scene>.attemptN.png` and
+`<scene>.attemptN.current.png` with the original session attempt number. After an initial hang,
+for instance, the first comparison is attempt 2.
+
 ## Reading the report
 
 The report is `~/.cache/forza-render-tests/reports/<time>/index.html` (or `--report DIR`),

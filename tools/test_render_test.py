@@ -2,13 +2,16 @@
 
 Run: python3 -m unittest discover -s tools -p test_render_test.py
 """
+import json
 import os
 import random
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -149,6 +152,165 @@ class HelperTests(unittest.TestCase):
             self.assertTrue(all(a.startswith("--") for a in sess.get("args", [])), sess["name"])
             for step in sess["steps"]:
                 self.assertIn(step.split()[0], ops, step)
+        for name, scene in cfg["scenes"].items():
+            if "retry_on_fail" in scene:
+                self.assertIsInstance(scene["retry_on_fail"], int, name)
+                self.assertGreaterEqual(scene["retry_on_fail"], 0, name)
+        self.assertEqual(cfg["scenes"]["night_sky_off"].get("retry_on_fail"), 1)
+
+
+class RetryOnFailTests(unittest.TestCase):
+    """#1096: replay likely sky variation within the same budget as session failures."""
+
+    def _run_check(self, scene_name, play_results, retries=2):
+        cfg = rt.load_cfg()
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t).resolve()
+            base = root / "baselines"
+            work = root / "work"
+            report = root / "report"
+            (base / "save").mkdir(parents=True)
+            (base / "save" / "save.json").write_text(json.dumps({"xuid": "E000000000000001"}))
+            (base / scene_name).mkdir(parents=True)
+            # A synthetic sky and a cloud bank that moves as the sky darkens (#1096).
+            def sky(level, x):
+                im = Image.new("RGB", (1280, 720), (level, level, level + 15))
+                ImageDraw.Draw(im).ellipse((x, 80, x + 750, 500), fill=(level + 12, level + 12, level + 27))
+                return im
+
+            good = sky(32, 50)
+            images = {"pass": good, "fail": sky(24, 250), "black": Image.new("RGB", good.size),
+                      "bright": sky(40, 250), "uniform": sky(24, 50), "severe": sky(4, 250)}
+            # A blue cast changes most blocks while keeping the sky's luminance pattern.
+            r, g, b = images["fail"].split()
+            images["tint"] = Image.merge("RGB", (r, g, b.point(lambda v: v + 16)))
+            base_png = base / scene_name / "base.png"
+            good.save(base_png)
+            (base / scene_name / "baseline.json").write_text(json.dumps({
+                "frame_time": rt.FRAME_TIME,
+                "files": ["base.png"],
+                "spawns": [],
+            }))
+            shot_dir = work / "fake_shots"
+            shot_dir.mkdir(parents=True)
+            calls = []
+            seq = list(play_results)
+
+            # Exercise play() itself so retries for hangs and comparisons share a session budget.
+            class FakeSession:
+                def __init__(self, *args, **kwargs):
+                    self.shots = {}
+
+                def start(self):
+                    pass
+
+                def stop(self):
+                    pass
+
+                def run_steps(self, steps, wanted):
+                    calls.append(set(wanted))
+                    outcome = seq.pop(0)
+                    if outcome == "error":
+                        raise RuntimeError("rerun hung")
+                    shot = shot_dir / f"shot{len(calls)}.png"
+                    images[outcome].save(shot)
+                    self.shots[scene_name] = [shot]
+
+            args = types.SimpleNamespace(
+                scenes=scene_name,
+                baselines=base,
+                work=work,
+                report=str(report),
+                build=root / "build",
+                sdk=root / "sdk",
+                retries=retries, lock_wait=0,
+                keep_runs=True,
+                extra=[],
+            )
+            with mock.patch.object(rt, "Session", FakeSession), mock.patch.object(rt, "bench_lock_wait"), \
+                    mock.patch.object(rt, "provenance", return_value={"git": "test"}):
+                rc = rt.cmd_check(cfg, args)
+            data = json.loads((report / "report.json").read_text())
+            self.assertEqual(len(data["scenes"]), 1)
+            files = {p.name for p in report.iterdir()}
+            return rc, calls, data, files
+
+    def test_night_sky_off_reruns_once_and_passes(self):
+        rc, calls, data, files = self._run_check("night_sky_off", ["fail", "pass"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls, [{"night_sky_off"}, {"night_sky_off"}])
+        self.assertEqual(data["scenes"][0]["result"], "PASS")
+        self.assertEqual(len(data["info"]["replays"]), 1)
+        self.assertEqual(data["info"]["replays"][0]["session"], "night_off")
+        self.assertIn("night_sky_off failed", data["info"]["replays"][0]["reason"])
+        self.assertIn("night_sky_off.attempt1.png", files)
+        self.assertIn("night_sky_off.attempt1.current.png", files)
+
+    def test_night_sky_off_still_fails_after_one_rerun(self):
+        rc, calls, data, _ = self._run_check("night_sky_off", ["fail", "fail"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(calls, [{"night_sky_off"}, {"night_sky_off"}])
+        self.assertEqual(data["scenes"][0]["result"], "FAIL")
+        self.assertEqual(len(data["info"]["replays"]), 1)
+
+    def test_retries_zero_disables_retry_on_fail(self):
+        rc, calls, data, _ = self._run_check("night_sky_off", ["fail", "pass"], retries=0)
+        self.assertEqual(rc, 1)
+        self.assertEqual(calls, [{"night_sky_off"}])
+        self.assertEqual(data["scenes"][0]["result"], "FAIL")
+        self.assertEqual(data["info"]["replays"], [])
+
+    def test_scene_without_retry_on_fail_is_not_rerun(self):
+        rc, calls, data, _ = self._run_check("cockpit", ["fail", "pass"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(calls, [{"cockpit"}])
+        self.assertEqual(data["scenes"][0]["result"], "FAIL")
+        self.assertEqual(data["info"]["replays"], [])
+
+    def test_unrelated_failures_cannot_be_hidden_by_a_good_second_frame(self):
+        for outcome in ("black", "bright", "uniform", "severe", "tint"):
+            with self.subTest(outcome=outcome):
+                rc, calls, data, files = self._run_check("night_sky_off", [outcome, "pass"])
+                self.assertEqual(rc, 1)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(data["info"]["replays"], [])
+                self.assertIn("night_sky_off.current.png", files)
+
+    def test_missing_stars_score_fails_without_retry(self):
+        # The known #994 regression must fail even before reading the pictures.
+        self.assertFalse(rt._night_sky_variation({"dssim": 0.0071, "bad": 0.0125, "mae": 1}, {}))
+
+    def test_other_sessions_do_not_consume_night_retries(self):
+        replays = [{"session": "day", "attempt": 1}, {"session": "night_off", "attempt": 1}]
+        self.assertEqual(rt._next_attempt(replays, "night_off"), 2)
+        self.assertEqual(rt._next_attempt(replays, "another"), 1)
+
+    def test_hang_consumes_the_only_retry(self):
+        rc, calls, data, _ = self._run_check("night_sky_off", ["error", "fail", "error", "pass"], retries=1)
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([r["attempt"] for r in data["info"]["replays"]], [1])
+
+    def test_comparison_after_hang_uses_actual_attempt_number(self):
+        rc, calls, data, files = self._run_check("night_sky_off", ["error", "fail", "pass"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual([r["attempt"] for r in data["info"]["replays"]], [1, 2])
+        self.assertIn("night_sky_off.attempt2.current.png", files)
+
+    def test_hang_after_comparison_uses_remaining_retry(self):
+        rc, calls, data, _ = self._run_check("night_sky_off", ["fail", "error", "pass"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual([r["attempt"] for r in data["info"]["replays"]], [1, 2])
+
+    def test_rerun_capture_error_reports_error(self):
+        rc, calls, data, files = self._run_check("night_sky_off", ["fail", "error"], retries=1)
+        self.assertEqual(rc, 2)
+        self.assertEqual(calls, [{"night_sky_off"}, {"night_sky_off"}])
+        self.assertEqual(data["scenes"][0]["result"], "ERROR")
+        self.assertEqual(len(data["info"]["replays"]), 1)
+        self.assertIn("night_sky_off.attempt1.current.png", files)
 
 
 if __name__ == "__main__":
