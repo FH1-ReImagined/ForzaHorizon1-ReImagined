@@ -319,6 +319,49 @@ class VrStartInGameSaveTest(unittest.TestCase):
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
         self.assertEqual((self.cfg.settings["frame_rate"], self.cfg.settings["resolution_scale"]), (90, 3))
 
+    def test_a_shader_prebuild_after_the_vr_start_leaves_launcher_json_alone(self):
+        # Prebuild shaders plans with write=True and battery_saver=False on a worker thread: no save there.
+        self.start(True)
+        before = self.cfg.path.read_bytes()
+        with mock.patch.object(self.cfg, "save", side_effect=AssertionError("saved off the UI thread")):
+            self.game.build_plan(self.cfg, self.install, write=True, log=lambda _t: None, battery_saver=False,
+                                 import_graphics=False)
+        self.assertEqual(self.cfg.path.read_bytes(), before)
+        self.assertEqual(self.cfg.d["vr"]["applied"], {"frame_rate": 72, "resolution_scale": 2})
+
+    def test_a_vr_start_with_battery_saver_leaves_out_both(self):
+        from forza_launcher import ingame, power
+        self.cfg.settings.update(battery_saver="on", resolution_scale=3, frame_rate=60)
+        with mock.patch.object(power, "IS_WINDOWS", False):
+            plan = self.start(True)
+        saved = config.Config(self.cfg.path)
+        self.assertEqual(saved.d["power"]["applied"], {"frame_rate": 30, "resolution_scale": 1, "scene_msaa": "off"})
+        self.assertEqual(saved.d["vr"]["applied"], {"frame_rate": 72, "resolution_scale": 2})
+        self.assertIn("--frame_rate=72", plan.argv)
+        self.assertIn("--resolution_scale=2", plan.argv)
+        # The game runs at VR's 72 fps and render scale 2 (its arguments win over the saver's forza.toml): its
+        # Save stores them, and they are not taken as the player's.
+        self.ingame_save(frame_rate="72", resolution_scale="2", anisotropic_override="4")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        self.assertEqual((self.cfg.settings["frame_rate"], self.cfg.settings["resolution_scale"]), (60, 3))
+        self.assertEqual(self.cfg.settings["anisotropic_override"], 4)
+        # The saver's own values (its forza.toml) are in the record too, for the rows VR does not set.
+        self.cfg.d["vr"]["applied"] = {"frame_rate": 72}
+        self.ingame_save(frame_rate="72", resolution_scale="1")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        self.assertEqual((self.cfg.settings["frame_rate"], self.cfg.settings["resolution_scale"]), (60, 3))
+
+    def test_forget_applied_keeps_the_record_while_the_save_waits(self):
+        from forza_launcher import ingame
+        self.start(True)
+        self.ingame_save(frame_rate="72")
+        self.assertFalse(vr.forget_applied(self.cfg))   # not taken in yet: its import needs the record
+        self.assertEqual(self.cfg.d["vr"]["applied"], {"frame_rate": 72, "resolution_scale": 2})
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        self.assertTrue(vr.forget_applied(self.cfg))
+        self.assertIsNone(config.Config(self.cfg.path).d["vr"]["applied"])
+        self.assertFalse(vr.forget_applied(self.cfg))   # nothing to forget
+
     def test_forced_rows_follow_the_vr_arguments(self):
         argv = ["game"]
         self.assertEqual(vr.forced_rows(self.cfg, argv), {"frame_rate": 72, "resolution_scale": 2})

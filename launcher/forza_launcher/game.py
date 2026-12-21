@@ -330,6 +330,7 @@ class LaunchPlan:
     log_before_start: tuple | None = None  # identify a leftover log if this process never writes one
     roll_before_start: tuple | None = None  # the same for its roll (forza.1.log, session_roll)
     fm4_track: str = ""  # the FM4 circuit this start drives on (#648), "" for Colorado
+    vr: bool = False     # "Play in VR" (#1092: the window forgets its record when the game ends)
 
     def command_line(self) -> str:
         # Display only (the preview and `print-command`): the launcher starts self.argv as a list.
@@ -447,7 +448,9 @@ def build_plan(cfg: Config, game: GameInstall, write=True, refresh_xenia=False, 
         vr_rows = vr_module.forced_rows(cfg, plan.argv) if vr else {}
     finally:
         cfg.d["settings"] = real
-    if write and (cfg.d["vr"].get("applied") or {}) != vr_rows:
+    plan.vr = bool(vr)
+    # A real start only, as the power record: the shader prebuild (battery_saver=False) plans on a worker thread.
+    if write and battery_saver and (cfg.d["vr"].get("applied") or {}) != vr_rows:
         cfg.d["vr"]["applied"] = vr_rows or None   # an in-game Save during this start: not the player's (#1092)
         try:
             cfg.save()

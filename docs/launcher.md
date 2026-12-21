@@ -1563,9 +1563,17 @@ Reset all settings to defaults, Use the recommended settings for this card, a ca
 recommended. The in-game values then land first and the launcher's change on top, so a Save the launcher had not
 seen yet (the game still running, or started without this launcher) can no longer undo a later launcher change at
 Play, nor bring back what Reset or the recommended settings set. A Save made after the launcher's change is newer and
-wins. "Play in VR" sets 72 fps and render scale 2 for that start only (no render scale with FSR 3, DLSS, a separate
-anti-aliasing method or the cockpit's Sharp and Sharpest pictures); like Battery saver's values they are kept in `launcher.json` (under `vr`, `applied`) and
-not taken from an in-game Save as the player's choice; a flat start forgets them. Tests:
+wins. On the Settings page the rows the Save changed show its values in place: the row being typed in or dragged is
+not rebuilt, and gets the whole value typed. A change there that the Save turned off (a separate Anti-aliasing method
+after a Save with FSR 3 or DLSS, Render scale after a Save with SMAA) still wins: the Save's values that turn the row
+off are left out, as if changed back on the page, and the status line says which.
+"Play in VR" sets 72 fps and render scale 2 for that start only (no render scale with FSR 3, DLSS or the cockpit's
+Sharp and Sharpest pictures). Like Battery saver's values they are kept in `launcher.json` (under `vr`, `applied`) and
+not taken from an in-game Save as the player's choice. With a separate anti-aliasing method VR still passes render
+scale 2, but the in-game row shows the scene scale then, so render scale is not counted. The record lasts until the
+VR start's game has ended (quit, crash or Stop) and its Save, if any, has been taken in; it stays while the game
+restarts itself and while that Save could not be imported yet. A flat start also forgets it; Prebuild shaders leaves
+it alone. A second launcher window learns either record only when it next saves (#1062). Tests:
 `launcher/test_ingame_graphics.py` (`InGameWindowSyncTests`) and `launcher/test_vr.py`.
 
 ### Game language (#434)
@@ -1673,8 +1681,8 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   hardware signature), and a new launcher counts as answered, so setting Console again later brings no offer.
   The in-game Graphics screen's Car detail, Shadow softness, Ambient occlusion and Texture filtering start from
   the launcher's values and its Save writes them back into `launcher.json` (`graphics-settings.json`, imported
-  setting by setting at startup, on game exit, before Play, and before Prebuild shaders, refreshing the Settings
-  page), so the two agree, except for skipped rows and ReGPU FSR 1 rows, which stay in `graphics-settings.json`.
+  setting by setting at startup, on game exit, before Play, before Prebuild shaders and before a change made in the
+  launcher (#1092), refreshing the Settings page), so the two agree, except for skipped rows and ReGPU FSR 1 rows, which stay in `graphics-settings.json`.
   On a Steam Deck (#140) the banner offers the Deck preset itself (`gpu.DECK_SETTINGS`, below) whenever a setting
   differs from it (a frame rate of 20 or 40 counts as the preset's), "Use recommended" applies all of it, and the
   answer is kept per preset revision (`specs.DECK_OFFER`), so a Deck that answered before the preset had Scene

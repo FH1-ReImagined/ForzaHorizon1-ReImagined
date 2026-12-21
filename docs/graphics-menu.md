@@ -59,8 +59,8 @@ On Windows/NVIDIA/Vulkan, the launcher prepares its pinned runtime before a
 native session too, allowing DLSS to be enabled later. Download failure still
 permits native play. Saved choices are written atomically to
 `graphics-settings.json`; the launcher validates and imports them setting by
-setting at startup, on game exit, before Play, and before Prebuild shaders
-(refreshing the Settings page). Any skipped or unsupported rows and ReGPU FSR
+setting at startup, on game exit, before Play, before Prebuild shaders and
+before a change made in the launcher (refreshing the Settings page). Any skipped or unsupported rows and ReGPU FSR
 1 rows remain in `graphics-settings.json` (unknown keys are not kept when the
 file is rewritten), while unrelated configuration and profile data remain.
 
@@ -73,9 +73,12 @@ presets retain a native 1x scene and adjust filtering.
 When a Save and a change in the launcher meet, the newer one wins: the launcher
 also takes `graphics-settings.json` in right before a change of its own (a
 Settings row, Reset, the recommended settings, a card's preset), so the Save
-lands first and the launcher's change on top. The 72 fps and render scale 2 of
-a "Play in VR" start are not taken from a Save as the player's choice, as with
-Battery saver's values. See [launcher.md](launcher.md) (#1092).
+lands first and the launcher's change on top; a launcher change the Save
+turned off (separate anti-aliasing after a Save with upscaling) still wins, and
+the Save's conflicting values are left out. The 72 fps and render scale 2 of a
+"Play in VR" start are not taken from a Save as the player's choice, as with
+Battery saver's values, until that start's game has ended and its Save has
+been taken in. See [launcher.md](launcher.md) (#1092).
 
 Validation: the combined Windows TU4 build was tested on an RTX 5060 Ti using
 disposable copied saves at 2560x1440 with a 120 FPS cap. MSAA 720p scene/native

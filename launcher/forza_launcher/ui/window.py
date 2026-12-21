@@ -1086,6 +1086,12 @@ class MainWindow(QMainWindow):
             _, import_error = self._import_ingame_graphics()
         except Exception as e:
             paths.log_error("import in-game graphics settings", e)
+        if getattr(plan, "vr", False) is True:   # its Save is taken in: forget what the VR start set (#1092)
+            try:
+                from .. import vr as vr_start
+                vr_start.forget_applied(self.cfg, log=lambda t: self.status(t))
+            except Exception as e:
+                paths.log_error("forget the VR start's values", e)
         if not game.exit_is_crash(plan, code, stopped):
             if import_error:
                 self.play.show_message(import_error, True, keep=True)

@@ -652,10 +652,14 @@ class InGameWindowSyncTests(unittest.TestCase):
 
     def test_every_game_exit_shows_the_ingame_values(self):
         # Example 1: quit, crash and the launcher's Stop button all take the in-game Save in.
-        for stopped, crash in ((False, False), (False, True), (True, False)):
+        # A value of its own per exit: the import before saved the previous one to launcher.json.
+        for stopped, crash, rate, detail in ((False, False, 120, "ultra"), (False, True, 144, "high"),
+                                             (True, False, 90, "console")):
             with self.subTest(stopped=stopped, crash=crash):
                 win = self.window(Config(self.cfg.path))
-                self.ingame_save(frame_rate="120", world_car_detail="ultra")
+                self.assertNotEqual(win.cfg.settings["frame_rate"], rate)
+                self.assertNotEqual(win.cfg.settings["world_car_detail"], detail)
+                self.ingame_save(frame_rate=str(rate), world_car_detail=detail)
                 session = MagicMock()
                 session.poll.return_value = 1 if crash else 0
                 session.stop_requested = stopped
@@ -666,10 +670,197 @@ class InGameWindowSyncTests(unittest.TestCase):
                         patch.object(win, "_prepare_crash_report"):
                     win._poll()
                 self.app.processEvents()
-                self.assertEqual(win.cfg.settings["frame_rate"], 120)
-                self.assertEqual(win.settings.rows["frame_rate"].control.currentText(), "120 fps")
-                self.assertEqual(win.settings.rows["world_car_detail"].control.currentData(), "ultra")
+                self.assertEqual(win.cfg.settings["frame_rate"], rate)
+                self.assertEqual(win.settings.rows["frame_rate"].control.currentText(), f"{rate} fps")
+                self.assertEqual(win.settings.rows["world_car_detail"].control.currentData(), detail)
                 self.assertFalse((self.root / ingame.FILENAME).exists())
+                self.assertEqual(Config(self.cfg.path).settings["world_car_detail"], detail)
+
+    def test_typing_and_dragging_with_a_save_waiting_keep_the_control_and_the_whole_value(self):
+        # The first valueChanged of a spin box takes the Save in; the rest of the typing must still reach the same
+        # control, and the page must not be rebuilt under the player (a half-typed 1 stored, the page scrolled up).
+        import shiboken6
+        from PySide6.QtTest import QTest
+        self.cfg.settings["forza_hud_layout"] = True
+        win = self.window()
+        page = win.settings
+        scroll = page.category_scroll("Display")
+        spin = page.rows["window_width"].control
+        self.ingame_save(frame_rate="120", world_car_detail="ultra", motion_blur="false")
+        spin.setFocus()
+        spin.selectAll()
+        for key in "1920":
+            QTest.keyClicks(spin, key)
+            self.app.processEvents()
+            self.assertTrue(shiboken6.isValid(spin))
+            self.assertIs(page.rows["window_width"].control, spin)
+        self.assertFalse((self.root / ingame.FILENAME).exists())   # taken in at the first key
+        self.assertEqual(spin.value(), 1920)
+        self.assertEqual(self.cfg.settings["window_width"], 1920)
+        self.assertIs(page.category_scroll("Display"), scroll)
+        # A HUD slider dragged step by step, with another Save waiting.
+        hud = page.rows["forza_hud_safe_width"].control
+        self.ingame_save(frame_rate="144")
+        hud.slider.setSliderDown(True)
+        for value in (99, 96, 92, 88):
+            hud.slider.setValue(value)
+            self.app.processEvents()
+            self.assertTrue(shiboken6.isValid(hud))
+        hud.slider.setSliderDown(False)
+        self.app.processEvents()
+        self.assertIs(page.rows["forza_hud_safe_width"].control, hud)
+        self.assertEqual(hud.number.value(), 88)
+        page.flush()
+        saved = Config(self.cfg.path).settings
+        self.assertEqual((saved["window_width"], saved["forza_hud_safe_width"]), (1920, 88.0))
+        self.assertEqual((saved["frame_rate"], saved["world_car_detail"], saved["motion_blur"]), (144, "ultra", False))
+
+    def test_the_other_rows_show_the_save_in_place(self):
+        win = self.window()
+        page = win.settings
+        rows = {k: page.rows[k] for k in ("frame_rate", "world_car_detail", "motion_blur", "resolution_scale")}
+        controls = {k: row.control for k, row in rows.items()}
+        self.ingame_save(frame_rate="120", world_car_detail="ultra", motion_blur="false", anti_aliasing="smaa")
+        self.choose(win, "world_ambient_occlusion", "high")
+        self.assertEqual(self.cfg.settings["world_ambient_occlusion"], "high")
+        self.assertEqual({k: page.rows[k] for k in rows}, rows)    # the same rows: updated, not rebuilt
+        self.assertEqual({k: page.rows[k].control for k in rows}, controls)
+        self.assertEqual(controls["frame_rate"].currentText(), "120 fps")
+        self.assertEqual(controls["world_car_detail"].currentData(), "ultra")
+        self.assertFalse(controls["motion_blur"].isChecked())
+        self.assertEqual(page.rows["forza_antialiasing"].control.currentData(), "smaa")
+        # Rows other rows turn off follow, as after a change on the page: SMAA turns Render scale off.
+        self.assertFalse(controls["resolution_scale"].isEnabled())
+        self.assertIn("Native AA", rows["resolution_scale"].dependency.text())
+        self.assertEqual(self.cfg.settings["frame_rate"], 120)
+
+    def test_a_change_the_save_turned_off_still_wins(self):
+        # Save FSR 3 Quality (or DLSS) in game, then choose a separate Anti-aliasing method on the page that does not
+        # show it yet: the newer change wins, the Save's upscaling is left out as if turned off here, and Play's
+        # check passes.
+        from forza_launcher import antialiasing
+        saves = [("fsr3_quality", "present_effect", "bilinear")]
+        if "fh1_upscaler" in schema.BY_KEY:
+            saves.append(("quality", "fh1_upscaler", "off"))
+        for upscaler, key, off in saves:
+            with self.subTest(upscaler=upscaler):
+                self.cfg.settings.update(present_effect="bilinear", forza_antialiasing="game", frame_rate=60)
+                if "fh1_upscaler" in schema.BY_KEY:
+                    self.cfg.settings["fh1_upscaler"] = "off"
+                self.cfg.save()
+                win = self.window(Config(self.cfg.path))
+                aa = win.settings.rows["forza_antialiasing"].control
+                self.assertTrue(aa.isEnabled())
+                self.ingame_save(upscaler=upscaler, frame_rate="120")
+                self.choose(win, "forza_antialiasing", "smaa")
+                settings = win.cfg.settings
+                self.assertEqual((settings["forza_antialiasing"], settings[key]), ("smaa", off))
+                self.assertEqual(settings["frame_rate"], 120)   # the rest of the Save stays
+                self.assertIs(win.settings.rows["forza_antialiasing"].control, aa)
+                self.assertTrue(aa.isEnabled())
+                self.assertEqual(win.settings.rows[key].control.currentData(), off)
+                self.assertIn("Kept your Anti-aliasing change", win.footer.text())
+                self.play(win)
+                antialiasing.configure_runtime(win.cfg, {}, [], write=False)   # Play's check: no RuntimeError
+                saved = Config(self.cfg.path).settings
+                self.assertEqual((saved["forza_antialiasing"], saved[key], saved["frame_rate"]), ("smaa", off, 120))
+                win.close()
+
+    def test_any_row_the_save_turned_off_follows_the_same_rule(self):
+        # The same for another pair: the Save's SMAA turns Render scale off; Render scale typed after it wins.
+        from forza_launcher import antialiasing
+        win = self.window()
+        scale = win.settings.rows["resolution_scale"].control
+        self.ingame_save(anti_aliasing="smaa", world_car_detail="high")
+        scale.setValue(3)
+        self.app.processEvents()
+        self.assertEqual((self.cfg.settings["resolution_scale"], self.cfg.settings["forza_antialiasing"]), (3, "game"))
+        self.assertEqual(self.cfg.settings["world_car_detail"], "high")
+        self.assertTrue(scale.isEnabled())
+        antialiasing.configure_runtime(self.cfg, {}, [], write=False)
+
+    def vr_session_ends(self, win, code=0, stopped=False, vr=True, relaunch=False):
+        session = MagicMock()
+        session.poll.return_value = code
+        session.relaunch.return_value = relaunch
+        session.stop_requested = stopped
+        session.shader_warmup = None
+        win.session = session
+        win.session_plan = MagicMock(fm4_track="", save_profile=None, vr=vr, env={})
+        with patch.object(game, "exit_is_crash", return_value=code not in (0, None)), \
+                patch.object(game, "crash_reason", return_value="The game crashed."), \
+                patch.object(win, "_prepare_crash_report"):
+            win._poll()
+        self.app.processEvents()
+        return session
+
+    def recorded(self):
+        return json.loads(self.cfg.path.read_text())["vr"]["applied"]
+
+    def record(self, forced, **settings):
+        """launcher.json after a VR start that set `forced`."""
+        cfg = Config(self.cfg.path)
+        cfg.d["vr"]["applied"] = dict(forced)
+        cfg.settings.update(settings)
+        cfg.save()
+        return Config(self.cfg.path)
+
+    def test_the_vr_record_ends_with_its_session(self):
+        # After the VR start's game ended (quit, crash, Stop) and its Save was taken in, 72 fps from a game started
+        # without the launcher is the player's again.
+        forced = {"frame_rate": 72, "resolution_scale": 2}
+        for code, stopped, save in ((0, False, True), (3, False, True), (0, True, False)):
+            with self.subTest(code=code, stopped=stopped, save=save):
+                win = self.window(self.record(forced, frame_rate=60))
+                if save:
+                    self.ingame_save(frame_rate="72", anisotropic_override="4")
+                self.vr_session_ends(win, code=code, stopped=stopped)
+                self.assertEqual(win.cfg.settings["frame_rate"], 60)   # VR's 72 is not the player's
+                self.assertIsNone(win.cfg.d["vr"]["applied"])
+                self.assertIsNone(self.recorded())
+                self.ingame_save(frame_rate="72")
+                win._import_ingame_graphics()
+                self.assertEqual(win.cfg.settings["frame_rate"], 72)
+                win.close()
+
+    def test_the_vr_record_stays_while_its_save_waits_or_the_game_runs(self):
+        forced = {"frame_rate": 72, "resolution_scale": 2}
+        win = self.window(self.record(forced))
+        self.ingame_save(frame_rate="72")
+        self.vr_session_ends(win, code=None)                       # still running
+        self.assertEqual(self.recorded(), forced)
+        self.vr_session_ends(win, code=game.RELAUNCH_EXIT_CODE, relaunch=True)   # restarts itself: same start
+        self.assertEqual(self.recorded(), forced)
+        with patch.object(ingame, "import_pending", return_value=False):          # the import failed
+            self.vr_session_ends(win)
+        self.assertTrue((self.root / ingame.FILENAME).exists())
+        self.assertEqual(win.cfg.d["vr"]["applied"], forced)
+        self.assertEqual(self.recorded(), forced)
+        win._import_ingame_graphics()                               # taken in later: 72 still left out
+        self.assertNotEqual(win.cfg.settings["frame_rate"], 72)
+
+    def test_only_the_vr_sessions_end_forgets_it(self):
+        forced = {"frame_rate": 72}
+        win = self.window(self.record(forced))
+        self.vr_session_ends(win, vr=False)
+        self.assertEqual(self.recorded(), forced)
+
+    def test_a_save_with_rows_kept_back_still_ends_the_record(self):
+        # Rows the launcher cannot use stay in the file, already taken in: that Save is dealt with.
+        win = self.window(self.record({"frame_rate": 72}))
+        self.ingame_save(frame_rate="72", upscaler="bogus_upscaler")
+        self.vr_session_ends(win)
+        self.assertTrue((self.root / ingame.FILENAME).exists())
+        self.assertIsNone(self.recorded())
+
+    def test_a_second_window_does_not_bring_the_record_back(self):
+        win = self.window(self.record({"frame_rate": 72}))
+        other = Config(self.cfg.path)
+        self.vr_session_ends(win)
+        other.settings["world_car_detail"] = "high"
+        other.save()
+        self.assertIsNone(self.recorded())
+        self.assertIsNone(other.d["vr"]["applied"])
 
     def test_launcher_edit_after_an_ingame_save_wins_at_play(self):
         # Example 2: an in-game Save the launcher has not taken in yet (a game started without this launcher)

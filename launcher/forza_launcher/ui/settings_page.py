@@ -392,6 +392,9 @@ def reveal(widget):
         parent = parent.parentWidget()
 
 
+_MISSING = object()
+
+
 class SettingsPage(QWidget):
     changed = Signal()
     rebuilt = Signal()
@@ -491,9 +494,72 @@ class SettingsPage(QWidget):
         result = take(refresh=False) if callable(take) else None
         return isinstance(result, tuple) and result[0] is True
 
+    def _take_ingame_graphics_before(self, key):
+        """set_value's import (#1092): an in-game Save still waiting lands first, and the change to `key` goes on
+        top. The rows the Save changed show its values in place: the control of `key`, which the player may still
+        be typing in or dragging, is neither rebuilt nor touched. The change was made on a page that did not show
+        the Save yet: when the Save turned the row of `key` off (Upscaling after a separate Anti-aliasing method,
+        DLSS after Render scale, ...), the newer change wins, and the Save's values that turned it off are left
+        out, as when the player changes them back on the page."""
+        before = dict(self.cfg.settings)
+        if not self._take_ingame_graphics():
+            return
+        imported = [k for k in self.cfg.settings if k != key and self.cfg.settings[k] != before.get(k, _MISSING)]
+        if not self._dependency_states(before)[0].get(key, (True,))[0] or \
+                self._dependency_states()[0].get(key, (True,))[0]:
+            left_out = []
+        else:
+            def frees(keys):
+                trial = dict(self.cfg.settings)
+                for k in keys:
+                    trial[k] = before[k]
+                return self._dependency_states(trial)[0].get(key, (True,))[0]
+            imported_back = [k for k in imported if k in before]   # values to put back: what the page showed
+            left_out = next(([k] for k in imported_back if frees([k])), None)
+            if left_out is None:
+                left_out = []
+                for k in imported_back:
+                    left_out.append(k)
+                    if frees(left_out):
+                        break
+            for k in left_out:
+                self.cfg.settings[k] = before[k]
+            names = ", ".join(schema.BY_KEY[k].label for k in left_out if k in schema.BY_KEY)
+            label_ = schema.BY_KEY[key].label
+            self.window.status(f"Kept your {label_} change, which is newer than the in-game Save: left out the "
+                               f"Save's {names}, which turns {label_} off.", False)
+        for k in imported:
+            self._show(k)
+
+    def _show(self, key):
+        """Show the stored value of `key` in its row, signals blocked (no set_value)."""
+        row = self.rows.get(key)
+        if row is None:
+            return
+        s = schema.BY_KEY[key]
+        value = self.cfg.settings.get(key, s.default)
+        control = row.control
+        control.blockSignals(True)
+        try:
+            if isinstance(control, QLineEdit):
+                control.setText(str(value))
+            elif hasattr(control, "setChecked"):
+                control.setChecked(bool(value))
+            elif s.kind == "choice" and hasattr(control, "findData"):
+                control.setCurrentIndex(max(0, control.findData(value)))
+            elif s.kind in ("combo", "fps") and hasattr(control, "findData"):
+                index = control.findData(value)
+                if index >= 0:
+                    control.setCurrentIndex(index)
+                else:
+                    control.setEditText(f"{value} fps" if s.kind == "fps" else str(value))
+            elif hasattr(control, "setValue"):
+                control.setValue(value)
+        finally:
+            control.blockSignals(False)
+
     def set_value(self, key, value):
-        if self._take_ingame_graphics():
-            QTimer.singleShot(0, self, self.rebuild)   # the page then shows them, with this change on top
+        self._take_ingame_graphics_before(key)
         self.cfg.settings[key] = schema.coerce(schema.BY_KEY[key], value)
         if key in ("fh1_upscaler", "fh1_output_resolution", "forza_antialiasing") and dlss.enabled(self.cfg):
             resolution, _, _, _ = dlss.output_settings(self.cfg)
@@ -552,23 +618,8 @@ class SettingsPage(QWidget):
         """Values set elsewhere (the Controls page's bindings): store them, show them in their
         controls and save."""
         for key, value in changes.items():
-            s = schema.BY_KEY[key]
-            value = schema.coerce(s, value)
-            self.cfg.settings[key] = value
-            row = self.rows.get(key)
-            if row is None:
-                continue
-            control = row.control
-            control.blockSignals(True)
-            if isinstance(control, QLineEdit):
-                control.setText(str(value))
-            elif hasattr(control, "setChecked"):
-                control.setChecked(bool(value))
-            elif hasattr(control, "findData") and s.kind == "choice":
-                control.setCurrentIndex(max(0, control.findData(value)))
-            elif hasattr(control, "setValue"):
-                control.setValue(value)
-            control.blockSignals(False)
+            self.cfg.settings[key] = schema.coerce(schema.BY_KEY[key], value)
+            self._show(key)
         self._apply_dependencies()
         self.touched()
 
@@ -586,22 +637,20 @@ class SettingsPage(QWidget):
         self.window.write_toml()
         self.changed.emit()
 
-    def _apply_dependencies(self):
-        discord = self.rows.get("discord_presence")
-        if discord:
-            identifier = str(self.cfg.settings.get("discord_application_id", ""))
-            valid = (17 <= len(identifier) <= 20 and identifier.isascii() and identifier.isdigit()
-                     and not identifier.startswith("0") and int(identifier) <= 2 ** 64 - 1)
-            discord.warning.setText("Discord sharing needs a valid public Application ID. "
-                                    "Add it under Settings > Advanced > Discord setup.")
-            discord.warning.setVisible(bool(self.cfg.settings.get("discord_presence")) and not valid)
+    def _dependency_states(self, settings=None):
+        """{row key: (available, reason)} for the rows other settings turn off, and whether this PC can set the
+        3D scene's size (native_scene.available). settings: a set of values to try instead of the stored ones."""
+        if settings is not None:
+            real = self.cfg.d["settings"]
+            self.cfg.d["settings"] = settings
+            try:
+                return self._dependency_states()
+            finally:
+                self.cfg.d["settings"] = real
         active = dlss.enabled(self.cfg)
         temporal = fsr3.enabled(self.cfg)
         ultrawide = bool(self.cfg.settings.get("forza_ultrawide"))
         states = {}
-        for key in ("fh1_upscaler", "fh1_output_resolution"):
-            if key in self.rows:
-                self.rows[key].setVisible(self.cfg.gpu_vendor() == gpu.NVIDIA)
         states["fh1_output_resolution"] = (active, "Choose a DLSS or DLAA mode to set its output resolution.")
         for key in ("gpu_backend", "resolution", "resolution_scale", "present_effect"):
             states[key] = (not active, "Controlled by NVIDIA DLSS / DLAA. Turn it off to change this setting.")
@@ -654,21 +703,11 @@ class SettingsPage(QWidget):
                      str(self.cfg.settings.get("scene_resolution", "720")) == "720" and
                      self.cfg.settings.get("forza_antialiasing", "game") == "game")
         for key in (native_scene.WIDTH, native_scene.HEIGHT):
-            if key in self.rows:
-                self.rows[key].setVisible(capable)
             states[key] = (native_ok, "Requires a compatible Vulkan renderer and the 720p guest scene with Game MSAA, without reconstruction, ultrawide or active battery saver. Play in VR uses the default scene size.")
         supported = self.cfg.settings.get("gpu_backend", "vulkan") == "vulkan" and not ultrawide
         aa_reason = ("Upscaling includes anti-aliasing; turn it off to choose a separate method." if scaling else
                      "Separate scene AA currently requires Vulkan and standard 16:9 output." if not supported else "")
         states["forza_antialiasing"] = (not scaling and supported, aa_reason)
-        aa_row = self.rows.get("forza_antialiasing")
-        if aa_row:
-            model = aa_row.control.model()
-            for index in range(aa_row.control.count()):
-                item = model.item(index)
-                if item:
-                    item.setEnabled(aa_row.control.itemData(index) != "dlaa" or self.cfg.gpu_vendor() == gpu.NVIDIA)
-            aa_row.control.setToolTip(aa_reason or schema.BY_KEY["forza_antialiasing"].help)
         states["swap_post_effect"] = (
             not active and not temporal and self.cfg.settings.get("forza_antialiasing", "game") == "game",
             "Disable upscaling and select Game MSAA to use this setting.")
@@ -680,9 +719,6 @@ class SettingsPage(QWidget):
         if active or temporal or ultrawide or scene_aa:
             states["scene_resolution"] = (False, "NVIDIA DLSS, AMD FSR 3, a separate anti-aliasing method and "
                                                  "Ultrawide gameplay keep the 3D scene at 720p or more.")
-        if "resolution_scale" in self.rows:
-            self.rows["resolution_scale"].control.setToolTip(
-                scene_reason if scene_aa else schema.BY_KEY["resolution_scale"].help)
         states["vulkan_store_pipeline_cache"] = (
             bool(self.cfg.settings.get("store_shaders")) and
             self.cfg.settings.get("gpu_backend", "vulkan") == "vulkan",
@@ -690,6 +726,37 @@ class SettingsPage(QWidget):
         for s in schema.S:
             if s.key.startswith("keybind_"):
                 states[s.key] = (bool(self.cfg.settings.get("mnk_mode")), "")
+        return states, capable
+
+    def _apply_dependencies(self):
+        discord = self.rows.get("discord_presence")
+        if discord:
+            identifier = str(self.cfg.settings.get("discord_application_id", ""))
+            valid = (17 <= len(identifier) <= 20 and identifier.isascii() and identifier.isdigit()
+                     and not identifier.startswith("0") and int(identifier) <= 2 ** 64 - 1)
+            discord.warning.setText("Discord sharing needs a valid public Application ID. "
+                                    "Add it under Settings > Advanced > Discord setup.")
+            discord.warning.setVisible(bool(self.cfg.settings.get("discord_presence")) and not valid)
+        for key in ("fh1_upscaler", "fh1_output_resolution"):
+            if key in self.rows:
+                self.rows[key].setVisible(self.cfg.gpu_vendor() == gpu.NVIDIA)
+        states, capable = self._dependency_states()
+        for key in (native_scene.WIDTH, native_scene.HEIGHT):
+            if key in self.rows:
+                self.rows[key].setVisible(capable)
+        aa_row = self.rows.get("forza_antialiasing")
+        if aa_row:
+            model = aa_row.control.model()
+            for index in range(aa_row.control.count()):
+                item = model.item(index)
+                if item:
+                    item.setEnabled(aa_row.control.itemData(index) != "dlaa" or self.cfg.gpu_vendor() == gpu.NVIDIA)
+            aa_row.control.setToolTip(states["forza_antialiasing"][1] or schema.BY_KEY["forza_antialiasing"].help)
+        if "resolution_scale" in self.rows:
+            scene_aa = (self.cfg.settings.get("gpu_backend", "vulkan") == "vulkan" and
+                        self.cfg.settings.get("forza_antialiasing", "game") != "game")
+            self.rows["resolution_scale"].control.setToolTip(
+                states["resolution_scale"][1] if scene_aa else schema.BY_KEY["resolution_scale"].help)
         for key, (available, reason) in states.items():
             if key in self.rows:
                 self.rows[key].set_available(available, reason)
