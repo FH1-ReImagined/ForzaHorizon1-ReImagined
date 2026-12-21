@@ -8,7 +8,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from . import OLD_PUBLIC_SERVERS, PUBLIC_SERVER, display, gpu, languages, paths, regpu, schema, specs
+from . import OLD_PUBLIC_SERVERS, PUBLIC_SERVER, display, gpu, languages, online_features, paths, regpu, schema, specs
 from .haptics.settings import DEFAULTS as HAPTICS_DEFAULTS, normalize as normalize_haptics
 
 # Settings of the launcher itself: not game cvars, never written to forza.toml.
@@ -631,9 +631,15 @@ class Config:
     def game_files_ready(self) -> bool:
         return (self.game_files() / "default.xex").is_file()
 
+    def play_mode(self):
+        """The server choice Play and forza.toml follow: online["mode"], or None while a new profile's welcome
+        waits for its answer (#1122). None is no server at all: no live_server, no FORZA_SERVER, no local
+        server and not the Join tile's server of offline, for a game started by hand meanwhile too."""
+        return None if online_features.welcome_pending(self) else self.online["mode"]
+
     def server_spec(self):
         """The Forza Live server the game should use: 'host[:port]', or '' for none."""
-        mode = self.online["mode"]
+        mode = self.play_mode()
         if mode == "public":
             return PUBLIC_SERVER
         if mode == "custom":
@@ -674,6 +680,8 @@ def render_toml(cfg: Config) -> str:
     lines = ["# Written by the Forza Horizon 1: ReImagined launcher. Change settings there;",
              "# keys added under 'Other settings' (Advanced) are kept."]
     settings = cfg.effective_settings()
+    if online_features.welcome_pending(cfg):   # until the answer, as with "Online features" off (#1122)
+        settings.update(online_features.BEFORE_THE_ANSWER)
     for s in schema.S:
         if not s.applies() or s.key in ("fh1_output_resolution", "fsr3_mode", "fsr3_output_resolution", "forza_antialiasing") \
                 or s.key in LAUNCHER_ONLY:
@@ -687,8 +695,8 @@ def render_toml(cfg: Config) -> str:
             lines += [f"{k} = {toml_value(x)}" for k, x in regpu.toml_entries(v)]
         elif v != s.default:
             lines.append(f"{s.key} = {toml_value(v)}")
-    # public and custom servers are named here too; local (an environment variable at start)
-    # and offline leave live_server empty.
+    # public and custom servers are named here too; local (an environment variable at start),
+    # offline and a welcome not answered yet leave live_server empty.
     server = cfg.server_spec()
     if server:
         lines.append(f"live_server = {toml_value(server)}")

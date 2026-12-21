@@ -73,6 +73,12 @@ def welcome_pending(cfg) -> bool:
     return state(cfg).get("ask") is True
 
 
+# What forza.toml gets while the welcome waits, for a game started by hand meanwhile (#1122), with no server
+# (Config.play_mode): the game's own data-sending feature off, as "Online features" off would. The launcher's
+# settings stay as they are; the forza.toml written after the answer follows them.
+BEFORE_THE_ANSWER = {"discord_presence": False}
+
+
 def ask_at_first_window(cfg):
     """A launcher.json that a mode without the window (--prepare) is about to create: the window's first start
     asks the question as on a new profile, with nothing online before the answer (#1058). Only a new file: a
