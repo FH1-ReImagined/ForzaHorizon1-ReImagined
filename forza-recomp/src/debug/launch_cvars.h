@@ -24,13 +24,14 @@ struct Flag {
 };
 
 // Never printed, whatever their type: identities, accounts, server addresses, keys, devices and
-// the player's country (the crash report leaves these out too: XUID, gamertag, the custom server).
+// the player's country and language (the launcher's Game language sets both; the crash report
+// leaves these out too: XUID, gamertag, the custom server).
 inline bool PrivateName(std::string_view name) {
   constexpr std::string_view names[] = {
       "profile_xuid",      "gamertag",           "live_server",         "live_room",
       "live_chat_key",     "live_friends_key",   "discord_application_id",
       "wheel_device",      "wheel_pedal_device", "wheel_shifter_device", "wheel_handbrake_device",
-      "user_country",
+      "user_country",      "user_language",
   };
   return std::find(std::begin(names), std::end(names), name) != std::end(names);
 }

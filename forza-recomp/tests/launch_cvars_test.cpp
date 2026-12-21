@@ -70,8 +70,9 @@ int main() {
   assert(Line({flag("fh1_upscaler", Kind::kString, "", "off")}) == "fh1_upscaler=<set>");
   // A bare word on a choice setting is a choice: printed (pinned, so a change is a decision).
   assert(Shown(flag("gpu_backend", Kind::kString, "localhost", "")) == "localhost");
-  // The player's country is a number, and private.
+  // The player's country and language are numbers, and private.
   assert(Shown(flag("user_country", Kind::kNumber, "42", "103")) == "<set>");
+  assert(Shown(flag("user_language", Kind::kNumber, "5", "1")) == "<set>");
   assert(Line({}) == "none");
   assert(Line({flag("vsync", Kind::kBoolean, "true", "true")}) == "none");
   // The registry glue main.cpp uses (FromRegistry), on entries shaped like rex::cvar::FlagEntry.
@@ -108,6 +109,7 @@ int main() {
         entry("video_mode_refresh_rate", FlagType::Double, "120.000000", "60.000000",
               Source::kCommandLine),
         entry("user_country", FlagType::Uint32, "42", "103", Source::kConfig),
+        entry("user_language", FlagType::Uint32, "5", "1", Source::kConfig),
         entry("readback_resolve", FlagType::String, "fast", "some", Source::kCommandLine,
               {"none", "some", "fast"}),
         entry("user_data_root", FlagType::String, "/home/x/saves", "", Source::kCommandLine),
@@ -115,21 +117,23 @@ int main() {
         entry("gpu_split_command_processor", FlagType::Boolean, "true", "false", Source::kRuntime),
         entry("vsync", FlagType::Boolean, "false", "true", Source::kDefault),
         entry("dump", FlagType::Command, "", "", Source::kCommandLine),
-        // From the player but at the default (the game's default is stored as the getter prints
-        // it, video_mode_refresh_rate's "120.000000"): not listed.
+        // From the player but equal to the default (the strings are compared as they are; this
+        // does not test how main.cpp stores the refresh rate's default): not listed.
         entry("scene_msaa", FlagType::String, "game", "game", Source::kConfig),
     };
     const std::vector<Flag> flags = FromRegistry(registry);
-    assert(flags.size() == 7);
+    assert(flags.size() == 8);
     for (const Flag& f : flags) assert(f.from_player && f.kind != Kind::kCommand);
     assert(flags[0].kind == Kind::kBoolean && flags[1].kind == Kind::kNumber &&
            flags[2].kind == Kind::kNumber && flags[3].kind == Kind::kNumber &&
-           flags[4].kind == Kind::kString && flags[4].allowed.size() == 3);
+           flags[4].kind == Kind::kNumber && flags[5].kind == Kind::kString &&
+           flags[5].allowed.size() == 3);
     const std::string from_registry = Line(flags);
     std::printf("%s\n", from_registry.c_str());
     assert(from_registry ==
            "frame_rate=60; readback_resolve=fast; user_country=<set>; user_data_root=<set>; "
-           "video_mode_refresh_rate=120.000000; vulkan_sparse_shared_memory=false");
+           "user_language=<set>; video_mode_refresh_rate=120.000000; "
+           "vulkan_sparse_shared_memory=false");
   }
   std::printf("launch cvars: OK\n");
   return 0;
