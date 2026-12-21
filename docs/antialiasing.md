@@ -32,7 +32,10 @@ Separate from the selector above: in free roam and races the game draws its 3D s
 MSAA in three EDRAM tiles, and the emulated GPU processes the scene once per tile. Display >
 Picture > "Scene anti-aliasing (MSAA)" (`scene_msaa`) chooses `game` (4x, three tiles, the
 default), `2x` (two tiles, the game's own 2x scenario) or `off` (one pass without MSAA), with the
-least CPU and GPU time and the most jagged edges. It changes the game's render scenario and
+least CPU and GPU time and the most jagged edges. The launcher starts integrated graphics on `off` (a new
+launcher.json, Reset settings and "Use the recommended settings for this card", #640; measurements in docs/perf.md
+"Scene anti-aliasing Off by default on integrated graphics"); a game started without the launcher, and every other
+card, uses `game`. It changes the game's render scenario and
 draws the static world, its trees and barriers from the lists the game recorded for the tiled
 pass, without their tile layout. The night sky's stars, which the game draws only in the tiled
 pass, are drawn in the `2x` and `off` passes too (#994). See docs/perf.md "One-pass scene" for

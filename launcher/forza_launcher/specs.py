@@ -144,7 +144,7 @@ def gpu_tier(s: Specs) -> str:
     whatever its memory. high: 8 GB or more on a newer card (RTX, RX 6000+, Arc). Without the memory size the
     name decides (never above mid, as the memory is not known); a name that says nothing is unknown."""
     name = s.gpu_name or ""
-    if s.integrated is True or (s.integrated is None and _INTEGRATED_NAME.search(name)):
+    if integrated_graphics(s):
         return LOW
     if s.vram_gb > 0:
         if s.vram_gb < 3.5:
@@ -155,6 +155,23 @@ def gpu_tier(s: Specs) -> str:
     if _OLD_CARD.search(name) or _NEW_CARD.search(name):
         return MID
     return UNKNOWN
+
+
+def integrated_graphics(s: Specs) -> bool:
+    """The card the game would use (detect: discrete before integrated) is integrated graphics, a Steam Deck's
+    too: the detected flag, else its name when the flag is unknown. False when nothing is known."""
+    return s.integrated is True or (s.integrated is None and bool(_INTEGRATED_NAME.search(s.gpu_name or "")))
+
+
+# Integrated graphics start with Scene anti-aliasing Off (#640): a new launcher.json, Reset settings and "Use the
+# recommended settings for this card" (Config.card_settings) set it; a player's launcher.json is never changed. In
+# the built-in benchmark at the 720p 3D scene a 10th-generation Intel UHD ran 5.7 -> 6.8 fps (Direct3D 12, RTV path)
+# and 5.4 -> 6.5 fps (Vulkan) without the game's 4x MSAA, and a player's Radeon 740M 32.6 -> 34.8 fps at 540p
+# (#1081; docs/perf.md). The edges are rougher.
+INTEGRATED_SETTINGS = {"scene_msaa": "off"}
+INTEGRATED_SUMMARY = ("On integrated graphics also Scene anti-aliasing (MSAA) Off: faster, with rougher edges (in the "
+                      "benchmark an Intel UHD ran about a fifth faster with it at the 720p 3D scene, a Radeon 740M 7% "
+                      "faster at 540p). To turn it back on: Settings > Graphics > Scene anti-aliasing (MSAA).")
 
 
 def entry_card(s: Specs) -> bool:
@@ -721,10 +738,11 @@ def world_detail_text(s: Specs, offer: dict, also: bool = False) -> str:
 
 def recommended(s: Specs, settings: dict, vendor: str = "") -> dict:
     """The settings a new launcher.json should have for this PC, applied on top of the vendor's preset:
-    only the values that differ from `settings`. High-end graphics also get HIGH_WORLD_DETAIL. The frame rate may only go below the vendor's; a value the
+    only the values that differ from `settings`. High-end graphics also get HIGH_WORLD_DETAIL, integrated graphics
+    INTEGRATED_SETTINGS. The frame rate may only go below the vendor's; a value the
     vendor's known problems reject is left out."""
     g, c = gpu_tier(s), cpu_tier(s)
-    want = {}
+    want = dict(INTEGRATED_SETTINGS) if integrated_graphics(s) else {}
     if c in FPS_BY_CPU:
         want["frame_rate"] = min(FPS_BY_CPU[c], _int(settings.get("frame_rate"), 60))
     if g in SCALE_BY_GPU:

@@ -1644,7 +1644,15 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   (low CPU) or 60 fps, and render scale 2 only with a high-end card, on top of the vendor preset (whose known problems
   always win). On an entry card (low graphics, or a GTX / RX 400-500-era card with 4 GB; not a Steam Deck) it also gets
   the 540p 3D scene (#640: a GTX 1650 Ti laptop is limited by its GPU at the 720p scene, 46.8 -> 54.3 fps in the
-  benchmark, docs/perf.md). An existing launcher.json on an entry card gets it too, once (`migrated.scene_540`),
+  benchmark, docs/perf.md). On integrated graphics (the card the game would use; a Steam Deck too, whose preset
+  already has it) a new launcher, Reset settings and "Use the recommended settings for this card" also set Scene
+  anti-aliasing (MSAA) Off (#640, `specs.INTEGRATED_SETTINGS`): faster, with rougher edges. In the benchmark at the
+  720p scene a 10th-generation Intel UHD ran 5.7 -> 6.8 fps (Direct3D 12, RTV path) and 5.4 -> 6.5 fps (Vulkan)
+  without the game's 4x MSAA, and a player's Radeon 740M 32.6 -> 34.8 fps at the 540p scene (#1081; conditions in
+  [perf.md](perf.md#scene-anti-aliasing-off-by-default-on-integrated-graphics-640-2026-12-21)). The "Recommended:"
+  line says so and where to turn it back on; a launcher.json that already holds settings keeps its value (the
+  banner's "Use recommended" does not set it), and discrete cards keep 4x. An existing launcher.json on an entry
+  card gets the 540p scene too, once (`migrated.scene_540`),
   with a notice on the Play page that says where to change it back (Settings > Graphics > 3D scene resolution);
   a player who sets 720p again keeps it. Only where 540p is drawn: FSR 3, DLSS, a separate anti-aliasing method and
   Ultrawide gameplay keep 720p. With high-end graphics (not a Steam Deck) a new launcher also starts above the
@@ -1718,8 +1726,8 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
 | Card | Preset | Marked as a known problem |
 |---|---|---|
 | NVIDIA | Vulkan, render scale 1, AMD FSR 1, 60 fps, shader cache and background shader compilation on (scale 2 is the most you should need) | Direct3D 12 (Windows): flicker, green reflections on glass and paint (#46). Render scale 3 and above: flicker and coloured artifacts across the map (#47). Background compilation or the shader cache off: Vulkan stutter (#49, open: warm-cache stutter unmeasured). Traffic car glow in the distance (#48): no setting avoids it |
-| AMD (Linux and Windows) | Vulkan, render scale 1, AMD FSR 1, 60 fps | none; render scale 3 and 4 are clean on Radeon (Vulkan/RADV, and Direct3D 12 under vkd3d-proton at 3) |
-| Intel | Vulkan, render scale 1, AMD FSR 1, 30 fps (Direct3D 12 on Windows where the iGPU's driver is below Vulkan 1.3 or on Intel's legacy branch before 31.0.101.2141, above) | a driver below Vulkan 1.3 or on the legacy branch before 31.0.101.2141 (#669, #640, #1065); Direct3D 12 is marked as the slower render target path on Intel (the SDK puts Intel on its ROV path), ReGPU as untested and render scale 2 and up as slow. A note gives the measured speed: on Windows a 10th-generation UHD on Direct3D 12 runs free roam at about 7 fps even at the 540p scene with Scene anti-aliasing Off (#640, [perf.md](perf.md#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09)); newer Intel graphics and Linux are not measured. A second note points to Shadow detail Very low for a PC that cannot hold 30 fps (#1046, below); the preset never sets it |
+| AMD (Linux and Windows) | Vulkan, render scale 1, AMD FSR 1, 60 fps; on integrated graphics also Scene anti-aliasing Off (PC specs, above) | none; render scale 3 and 4 are clean on Radeon (Vulkan/RADV, and Direct3D 12 under vkd3d-proton at 3) |
+| Intel | Vulkan, render scale 1, AMD FSR 1, 30 fps (Direct3D 12 on Windows where the iGPU's driver is below Vulkan 1.3 or on Intel's legacy branch before 31.0.101.2141, above); on integrated graphics also Scene anti-aliasing Off (PC specs, above) | a driver below Vulkan 1.3 or on the legacy branch before 31.0.101.2141 (#669, #640, #1065); Direct3D 12 is marked as the slower render target path on Intel (the SDK puts Intel on its ROV path), ReGPU as untested and render scale 2 and up as slow. A note gives the measured speed: on Windows a 10th-generation UHD on Direct3D 12 runs free roam at about 7 fps even at the 540p scene with Scene anti-aliasing Off (#640, [perf.md](perf.md#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09)); newer Intel graphics and Linux are not measured. A second note points to Shadow detail Very low for a PC that cannot hold 30 fps (#1046, below); the preset never sets it |
 | Steam Deck | Vulkan, render scale 1, AMD FSR 1, 30 fps, Scene anti-aliasing Off, Console shadow and texture detail, 3D scene at 720p, Letterbox on, shader cache and background shader compilation on; Battery saver (above) stays off, as on every PC ([steam_deck.md](steam_deck.md)) | render scale above 1 and a frame rate above 40: the Deck ran 17 to 25 fps (#45); 40 suits its screen at 40 Hz (LCD) or 80 Hz (OLED) |
 
 Tests: `python3 -m unittest launcher/test_gpu.py` (detection from a fake sysfs and PowerShell / wmic output, presets

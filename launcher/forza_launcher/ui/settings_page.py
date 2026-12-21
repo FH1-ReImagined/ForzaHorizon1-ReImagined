@@ -927,7 +927,7 @@ class SettingsPage(QWidget):
         p = gpu.preset(vendor)
         apply_ = force_apply
         if not force_apply and p is not None:
-            names = [schema.BY_KEY[k].label for k in self.cfg.preset_settings(vendor)
+            names = [schema.BY_KEY[k].label for k in self.cfg.card_settings(vendor)
                      if k in schema.BY_KEY and schema.BY_KEY[k].applies()]
             apply_ = QMessageBox.question(
                 self, "Graphics card", f"Use the recommended settings for {p.label} now?\n\n"

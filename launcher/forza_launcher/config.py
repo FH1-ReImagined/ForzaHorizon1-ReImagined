@@ -458,9 +458,10 @@ class Config:
         return gpu.preset_settings(vendor, self.intel_vulkan_problem(vendor) is not None)
 
     def preset_summary(self, vendor: str) -> str:
-        """The preset's line for Settings > Graphics card, as preset_settings applies it."""
+        """The preset's line for Settings > Graphics card, as card_settings applies it."""
         problem = self.intel_vulkan_problem(vendor)
-        return gpu.preset_summary(vendor, problem is not None, *(problem or (None, None)))
+        text = gpu.preset_summary(vendor, problem is not None, *(problem or (None, None)))
+        return f"{text} {specs.INTEGRATED_SUMMARY}" if self._integrated_settings(vendor) else text
 
     def apply_preset(self, vendor: str) -> list:
         """Write preset_settings into the settings; returns the keys that changed."""
@@ -474,6 +475,20 @@ class Config:
                 and self.intel_vulkan_problem(vendor):
             return ""
         return gpu.choice_note(vendor, key, value)
+
+    def _integrated_settings(self, vendor: str) -> dict:
+        """What integrated graphics get on top of the vendor's preset (specs.INTEGRATED_SETTINGS, #640) when the card
+        the game uses is integrated and the vendor has a preset; {} elsewhere, and for what the preset already sets
+        (the Steam Deck's has Scene anti-aliasing Off)."""
+        preset = self.preset_settings(vendor)
+        if not preset or not specs.integrated_graphics(self.pc_specs()):
+            return {}
+        return {k: v for k, v in specs.INTEGRATED_SETTINGS.items() if k not in preset}
+
+    def card_settings(self, vendor: str) -> dict:
+        """What "Use the recommended settings for this card" (and Yes to a new card's question) writes: the vendor's
+        preset_settings, with Scene anti-aliasing Off on integrated graphics, as a new launcher.json gets it."""
+        return {**self.preset_settings(vendor), **self._integrated_settings(vendor)}
 
     # --- PC specs (#206) ---
     def pc_specs(self) -> specs.Specs:
@@ -586,10 +601,16 @@ class Config:
         return changed
 
     def set_gpu_vendor(self, vendor: str, apply_defaults: bool) -> list:
-        """The player's choice ('' = other / not sure). Returns the settings the preset changed."""
+        """The player's choice ('' = other / not sure). With apply_defaults, card_settings is written over the
+        settings it holds; returns the keys that changed."""
         self.gpu["vendor"] = vendor if vendor in gpu.VENDORS else ""
         self.gpu["checked"] = True
-        return self.apply_preset(vendor) if apply_defaults else []
+        if not apply_defaults:
+            return []
+        changed = self.apply_preset(vendor)
+        extra = {k: v for k, v in self._integrated_settings(vendor).items() if self.settings.get(k) != v}
+        self.settings.update(extra)
+        return changed + list(extra)
 
     # --- accessors ---
     def __getitem__(self, key):
