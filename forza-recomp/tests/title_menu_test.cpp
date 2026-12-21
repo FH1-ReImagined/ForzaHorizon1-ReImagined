@@ -419,22 +419,69 @@ int main() {
     Check(commit() && unsaved_keys.empty() &&
               stored() == "\"world_shadow_filter\"=\"soft\";\"forza_minimap_camera\"=\"true\";",
           "the next Save writes the rows a failed one could not");
-    // Direct3D 12 cannot rebuild for Output and MSAA scene resolution: those go back, the rest stay.
+    // Direct3D 12 cannot rebuild for Output and MSAA scene resolution: rows changed by hand go back,
+    // the rest stay.
     saved_settings = settings;
-    settings[8].value = "high";
     settings[0].value = "1440p";
     settings[2].value = "2";
     settings[5].value = "5";
+    settings[8].value = "custom";   // what SyncSettings shows after a change by hand
     Check(KeepOtherEdits(), "other edits are left to save");
     Check(settings[0].value == saved_settings[0].value && settings[2].value == saved_settings[2].value &&
-              settings[5].value == "5" && settings[8].value == "custom",
-          "output and scene resolution go back, texture filtering stays, the preset reads Custom");
+              settings[5].value == "5",
+          "output and scene resolution go back, texture filtering stays");
     Check(commit() && stored() == "\"world_shadow_filter\"=\"soft\";\"forza_minimap_camera\"=\"true\";"
                                   "\"anisotropic_override\"=\"5\";",
           "the kept edit is saved, the refused rows are not");
     settings[0].value = "4k";
     Check(!KeepOtherEdits() && settings[0].value == saved_settings[0].value,
           "a Save of only refused rows has nothing else to keep");
+    // A Quality preset that moves a refused row: the whole Save is refused, nothing is put back here
+    // (the refusal restores every row).
+    settings = saved_settings;
+    settings[8].value = "low";
+    settings[2].value = saved_settings[2].value == "1" ? "2" : "1";
+    settings[5].value = "2";
+    const auto picked = settings;
+    Check(!KeepOtherEdits() && settings[5].value == picked[5].value && settings[2].value == picked[2].value,
+          "a preset that moves a refused row is refused whole");
+    settings = saved_settings;
+    settings[8].value = "low";
+    settings[5].value = "2";
+    Check(KeepOtherEdits() && settings[5].value == "2", "a preset that moves no refused row is kept");
+    settings = saved_settings;
+    // Upscaling and Anti-aliasing are stored together.
+    fs::remove(pending_path);
+    settings[kAntiAliasing].choices.push_back({"smaa", "SMAA 1x"});
+    settings[kAntiAliasing].value = "smaa";
+    Check(commit() && stored() == "\"upscaler\"=\"off\";\"anti_aliasing\"=\"smaa\";",
+          "an Anti-aliasing change brings the Upscaling row");
+    // A directory where the file goes: the Save fails without throwing, its rows wait for the next.
+    fs::remove(pending_path);
+    fs::create_directories(pending_path);
+    settings[kCarDetail].value = "high";
+    bool threw = false, saved = true;
+    try { saved = commit(); } catch (...) { threw = true; }
+    Check(!threw && !saved && unsaved_keys.count("world_car_detail"),
+          "a directory at the file's path fails the Save without an exception");
+    fs::remove(pending_path);
+    Check(commit() && unsaved_keys.empty() && stored() == "\"world_car_detail\"=\"high\";",
+          "the next Save writes the rows the failed one kept");
+    // A file larger than the launcher reads is replaced, not merged.
+    { std::ofstream(pending_path, std::ios::binary) << std::string(save::kMaxFileBytes + 1, ' '); }
+    settings[kCarDetail].value = "ultra";
+    Check(commit() && stored() == "\"world_car_detail\"=\"ultra\";", "a file over 16384 bytes is replaced");
+    // A launcher Render scale of 4 to 8 is offered as it is, so an untouched Save keeps it.
+    saved_settings[2].value = "4";
+    Snapshot();
+    const auto &scale = settings[2];
+    const auto found = std::find_if(scale.choices.begin(), scale.choices.end(),
+                                    [](const Choice &choice) { return choice.value == "4"; });
+    Check(scale.value == "4" && found != scale.choices.end() && found->label == "5120 x 2880 (4x, current)",
+          "Render scale 4 is a choice of MSAA scene resolution");
+    const auto mtime = fs::last_write_time(pending_path);
+    Check(commit() && fs::last_write_time(pending_path) == mtime && settings[2].value == "4",
+          "an untouched Save keeps Render scale 4 and writes nothing");
     settings = saved_settings;
     fs::remove_all(folder);
     graphics_snapshot = false;

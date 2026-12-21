@@ -6,6 +6,7 @@
 // player changed that row. No game or SDK headers: tests/graphics_menu_save_test.cpp builds it alone.
 #include <algorithm>
 #include <cstddef>
+#include <iterator>
 #include <optional>
 #include <set>
 #include <string>
@@ -18,6 +19,9 @@ namespace forza::graphics_menu::save {
 struct Row {
   std::string key, value;
 };
+
+// The launcher refuses a larger file for good (ingame.MAX_FILE_BYTES), so the merge does not keep one.
+constexpr size_t kMaxFileBytes = 16384;
 
 // The rows of `current` whose value differs from `baseline` (what the screen showed when it opened,
 // or at its last Save in this visit), and those in `unsaved` (changed rows an earlier Save applied
@@ -33,6 +37,54 @@ inline std::vector<Row> ChangedRows(const std::vector<Row>& baseline, const std:
       out.push_back(row);
   }
   return out;
+}
+
+// Rows the launcher checks against each other: an Anti-aliasing row against the Upscaling row
+// beside it, or against its own upscaler when the file has none (ingame.translate_partial). A row it
+// refuses stays in the file, so these two are stored together: when either is to be stored, the
+// other goes with it, as the screen shows it.
+inline std::vector<Row> WithPairedRows(const std::vector<Row>& changed, const std::vector<Row>& current) {
+  constexpr std::string_view kPair[] = {"upscaler", "anti_aliasing"};
+  const auto in = [](const std::vector<Row>& rows, std::string_view key) {
+    return std::any_of(rows.begin(), rows.end(), [&](const Row& row) { return row.key == key; });
+  };
+  const bool pair = std::any_of(std::begin(kPair), std::end(kPair),
+                                [&](std::string_view key) { return in(changed, key); });
+  std::vector<Row> out;
+  for (const auto& row : current)
+    if (in(changed, row.key) || (pair && std::find(std::begin(kPair), std::end(kPair), row.key) != std::end(kPair)))
+      out.push_back(row);
+  return out;
+}
+
+// Strict UTF-8, as Python decodes it (no overlong forms, no surrogates, nothing above U+10FFFF):
+// the launcher refuses a file that is not.
+inline bool ValidUtf8(std::string_view text) {
+  for (size_t at = 0; at < text.size();) {
+    const auto byte = [&](size_t i) { return static_cast<unsigned char>(text[i]); };
+    const unsigned char c = byte(at);
+    if (c < 0x80) { ++at; continue; }
+    size_t length = 0;
+    unsigned char low = 0x80, high = 0xBF;
+    if (c >= 0xC2 && c <= 0xDF) length = 2;
+    else if (c >= 0xE0 && c <= 0xEF) {
+      length = 3;
+      if (c == 0xE0) low = 0xA0;
+      if (c == 0xED) high = 0x9F;
+    } else if (c >= 0xF0 && c <= 0xF4) {
+      length = 4;
+      if (c == 0xF0) low = 0x90;
+      if (c == 0xF4) high = 0x8F;
+    } else {
+      return false;
+    }
+    if (text.size() - at < length) return false;
+    if (byte(at + 1) < low || byte(at + 1) > high) return false;
+    for (size_t i = 2; i < length; ++i)
+      if (byte(at + i) < 0x80 || byte(at + i) > 0xBF) return false;
+    at += length;
+  }
+  return true;
 }
 
 // One entry of the file's "settings": the key's and the value's JSON text as they are in the file,
@@ -158,10 +210,11 @@ inline std::string Quote(std::string_view text) {
 }
 }  // namespace detail
 
-// The "settings" of a graphics-settings.json the launcher would read: a JSON object with
-// "version": 1 and a "settings" object. Anything else (cut short, not JSON, another version) is
-// damaged: nullopt.
+// The "settings" of a graphics-settings.json the launcher would read: at most kMaxFileBytes of
+// UTF-8 holding a JSON object with "version": 1 and a "settings" object. Anything else (too large,
+// not UTF-8, cut short, not JSON, another version) is damaged: nullopt.
 inline std::optional<std::vector<RawEntry>> ReadSettingsFile(std::string_view text) {
+  if (text.size() > kMaxFileBytes || !ValidUtf8(text)) return std::nullopt;
   detail::Reader reader{text};
   std::vector<RawEntry> top;
   reader.Space();

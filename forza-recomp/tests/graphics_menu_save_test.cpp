@@ -137,6 +137,75 @@ int main() {
   text = MergeSettingsFile("", {{"output", "a\"b\\c\n"}});
   Check(Settings(text) == "\"output\"=\"a\\\"b\\\\c\\u000a\";", "values are escaped");
 
+  // Upscaling and Anti-aliasing travel together (the launcher checks one against the other).
+  // The sequence: Battery saver started the game with FSR 3 turned into FSR 1, so the screen shows
+  // Upscaling Off; the player picks SMAA and Saves.
+  std::vector<Row> battery{{"upscaler", "off"}, {"resolution_scale", "1"}, {"anti_aliasing", "game"},
+                           {"motion_blur", "true"}};
+  auto smaa = With(battery, "anti_aliasing", "smaa");
+  changed = WithPairedRows(ChangedRows(battery, smaa), smaa);
+  Check(changed.size() == 2 && changed[0].key == "upscaler" && changed[0].value == "off" &&
+            changed[1].key == "anti_aliasing" && changed[1].value == "smaa",
+        "an Anti-aliasing change is stored with the Upscaling row the screen shows");
+  // A file an earlier build left with a lone anti_aliasing row (refused by the launcher, so kept):
+  // the next Save of only Upscaling (FSR 3 Quality to Performance) replaces both.
+  std::vector<Row> fsr3{{"upscaler", "fsr3_quality"}, {"resolution_scale", "1"},
+                        {"anti_aliasing", "integrated"}, {"motion_blur", "true"}};
+  auto performance = With(fsr3, "upscaler", "fsr3_performance");
+  changed = WithPairedRows(ChangedRows(fsr3, performance), performance);
+  text = MergeSettingsFile("{\"version\":1,\"settings\":{\"anti_aliasing\":\"smaa\"}}", changed);
+  Check(Settings(text) == "\"anti_aliasing\"=\"integrated\";\"upscaler\"=\"fsr3_performance\";",
+        "an Upscaling change replaces a stale lone Anti-aliasing row");
+  changed = WithPairedRows(ChangedRows(fsr3, With(fsr3, "motion_blur", "false")), fsr3);
+  Check(changed.size() == 1 && changed[0].key == "motion_blur", "other rows do not bring the pair");
+  changed = WithPairedRows(ChangedRows(fsr3, fsr3, {"anti_aliasing"}), fsr3);
+  Check(changed.size() == 2 && changed[0].key == "upscaler", "an unsaved Anti-aliasing row brings Upscaling");
+
+  // Files the launcher refuses for good are damaged: larger than it reads, or not UTF-8.
+  std::string large = "{\"version\":1,\"settings\":{\"pad\":\"" + std::string(kMaxFileBytes, 'x') + "\"}}";
+  text = MergeSettingsFile(large, {{"vsync", "false"}}, &damaged);
+  Check(damaged && Settings(text) == "\"vsync\"=\"false\";", "a file over 16384 bytes is replaced");
+  std::string limit = "{\"version\":1,\"settings\":{\"pad\":\"\"}}";
+  limit.insert(limit.size() - 3, kMaxFileBytes - limit.size(), 'x');
+  Check(limit.size() == kMaxFileBytes && ReadSettingsFile(limit), "a file of exactly 16384 bytes is read");
+  for (const char* bad : {"\xC3", "\xC3\x28", "\xC0\xAF", "\xE0\x80\xAF", "\xED\xA0\x80", "\xF4\x90\x80\x80",
+                          "\xF8\x88\x80\x80\x80", "\xFF", "\x80", "\xE2\x82"}) {
+    text = MergeSettingsFile(std::string("{\"version\":1,\"settings\":{\"a\":\"") + bad + "\"}}",
+                             {{"vsync", "false"}}, &damaged);
+    Check(damaged && Settings(text) == "\"vsync\"=\"false\";", "a string that is not UTF-8 is damaged");
+  }
+  text = MergeSettingsFile("{\"version\":1,\"settings\":{\"a\":\"\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80\"}}",
+                           {{"vsync", "false"}}, &damaged);
+  Check(!damaged && Settings(text) == "\"a\"=\"\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80\";\"vsync\"=\"false\";",
+        "valid UTF-8 is kept as it is");
+
+  // Every prefix of the launcher's compact file and of the game's own output: damaged, except the
+  // complete text (with or without its last newline).
+  const auto trim = [](std::string value) {
+    while (!value.empty() && (value.back() == '\n' || value.back() == ' ')) value.pop_back();
+    return value;
+  };
+  const std::string compact =
+      "{\"version\":1,\"settings\":{\"upscaler\":\"fsr1_quality\",\"anti_aliasing\":\"integrated\","
+      "\"s\":\"a\\\"b\\u00e9\\\\\",\"n\":-1.5e3,\"x\":[true,false,null,{}]}}";
+  const std::string own = MergeSettingsFile("", {{"motion_blur", "false"}, {"frame_rate", "90"}});
+  for (const auto* whole : {&compact, &own}) {
+    Check(ReadSettingsFile(*whole).has_value(), "the complete text is read");
+    for (size_t length = 0; length < whole->size(); ++length) {
+      const auto prefix = whole->substr(0, length);
+      if (ReadSettingsFile(prefix).has_value() != (trim(prefix) == trim(*whole))) {
+        std::fprintf(stderr, "prefix %zu of %zu: %s\n", length, whole->size(), prefix.c_str());
+        Check(false, "every shorter prefix is damaged");
+      }
+    }
+  }
+  for (const char* cut : {"{\"version\":1,\"settings\":{\"a\":\"x\\", "{\"version\":1,\"settings\":{\"a\":\"\\u12",
+                          "{\"version\":1,\"settings\":{\"a\":\"\\u12\"}}", "{\"version\":1,\"settings\":{\"a\":\"\\x\"}}",
+                          "{\"version\":1,\"settings\":{\"a\":-}}", "{\"version\":1,\"settings\":{\"a\":1.}}",
+                          "{\"version\":1,\"settings\":{\"a\":1e}}", "{\"version\":1,\"settings\":{\"a\":tru}}",
+                          "{\"version\":1,\"settings\":{\"a\":[1,]}}", "{\"version\":1,\"settings\":{\"a\":1,}}"})
+    Check(!ReadSettingsFile(cut), "a cut or broken token is damaged");
+
   if (failures) return EXIT_FAILURE;
   std::fputs("graphics menu save: changed rows, merge, damaged files passed\n", stderr);
   return EXIT_SUCCESS;

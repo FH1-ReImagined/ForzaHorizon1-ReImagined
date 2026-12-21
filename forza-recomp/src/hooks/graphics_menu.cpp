@@ -495,6 +495,16 @@ void Snapshot() {
       if (!IsLive(settings[i]) && settings[i].key != "preset")
         settings[i].value = saved_settings[i].value;
   }
+  // A launcher Render scale of 4 to 8 has no choice here: offer it as it is, as Output does, so the
+  // spinner shows it and a Save that leaves the row alone keeps it (not 1x, the first choice).
+  if (auto &scale = settings[2];
+      std::none_of(scale.choices.begin(), scale.choices.end(),
+                   [&](const Choice &choice) { return choice.value == scale.value; }) &&
+      scale.value.size() == 1 && scale.value[0] >= '4' && scale.value[0] <= '8') {
+    const int factor = scale.value[0] - '0';
+    scale.choices.push_back({scale.value, std::to_string(1280 * factor) + " x " +
+        std::to_string(720 * factor) + " (" + scale.value + "x, current)"});
+  }
   FrameRateMenuChoices(settings[3].value);
   AntiAliasingChoices();
   RememberPreview();
@@ -517,8 +527,57 @@ std::vector<save::Row> StorableRows(const std::vector<Setting> &rows) {
   return out;
 }
 
+// What the file was when a Save read it: a Save renames its result into place only while it still is.
+struct FileState {
+  bool exists = false;
+  uintmax_t size = 0;
+  std::filesystem::file_time_type time{};
+  bool operator==(const FileState &other) const {
+    return exists == other.exists && size == other.size && time == other.time;
+  }
+};
+// False when the file is there but cannot be looked at (or is not a file).
+bool StatPending(FileState &state) {
+  std::error_code ec;
+  const auto status = std::filesystem::status(pending_path, ec);
+  state = {};
+  if (status.type() == std::filesystem::file_type::not_found)
+    return true;
+  if (ec || status.type() != std::filesystem::file_type::regular)
+    return false;
+  state.exists = true;
+  state.size = std::filesystem::file_size(pending_path, ec);
+  if (ec)
+    return false;
+  state.time = std::filesystem::last_write_time(pending_path, ec);
+  return !ec;
+}
+// The file's text, or "too large" (the launcher refuses it for good, so it is not read). False when
+// it cannot be read completely: the Save then leaves it alone.
+bool ReadPending(const FileState &state, std::string &text, bool &too_large) {
+  text.clear();
+  too_large = state.exists && state.size > save::kMaxFileBytes;
+  if (!state.exists || too_large)
+    return true;
+  try {
+    std::ifstream in(pending_path, std::ios::binary);
+    if (!in)
+      return false;
+    text.resize(size_t(state.size));
+    in.read(text.data(), std::streamsize(state.size));
+    return in.gcount() == std::streamsize(state.size);
+  } catch (...) {
+    return false;
+  }
+}
+
 // Writes the rows this Save changed into graphics-settings.json, keeping what an earlier Save left
 // there for the launcher (#1092). Nothing changed: the file stays as it is.
+// The launcher may take the file in (and remove or rewrite it) while this runs: at its start, at
+// Play, and before a change on its Settings page. The file is checked again right before the
+// rename, and a file that changed since it was read is merged again, so rows the launcher has just
+// taken in are not written back over a newer launcher change. What is left is the moment between
+// that check and the rename; no lock is shared with the launcher.
 bool Save(const std::vector<save::Row> &changed) {
   if (changed.empty())
     return true;
@@ -526,46 +585,52 @@ bool Save(const std::vector<save::Row> &changed) {
   std::filesystem::create_directories(pending_path.parent_path(), ec);
   if (ec)
     return false;
-  std::string existing;
-  if (std::filesystem::exists(pending_path, ec)) {
-    // A file that is there but cannot be read is left alone, not replaced by this Save's rows.
-    std::ifstream in(pending_path, std::ios::binary);
-    if (!in)
-      return false;
-    existing.assign(std::istreambuf_iterator<char>(in), {});
-    if (in.bad())
-      return false;
-  } else if (ec) {
-    return false;
-  }
-  bool damaged = false;
-  const auto text = save::MergeSettingsFile(existing, changed, &damaged);
-  if (damaged)
-    REXLOG_WARN("Graphics menu: {} could not be read; it now holds only this Save's changes",
-                pending_path.filename().string());
   auto temp = pending_path;
   temp += ".tmp";
-  std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-  out << text;
-  out.close();
-  if (!out)
-    return false;
-  // Windows rename does not replace an existing destination. Keep the previous
-  // request intact until the complete replacement has been written.
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    FileState before, after;
+    std::string existing;
+    bool too_large = false;
+    if (!StatPending(before) || !ReadPending(before, existing, too_large))
+      return false;
+    bool damaged = too_large;
+    const auto text = too_large ? save::MergeSettingsFile({}, changed)
+                                : save::MergeSettingsFile(existing, changed, &damaged);
+    {
+      std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+      out << text;
+      out.close();
+      if (!out)
+        return false;
+    }
+    if (!StatPending(after))
+      break;
+    if (!(after == before))
+      continue;   // the launcher took the file in meanwhile: merge with what is there now
+    if (damaged)
+      REXLOG_WARN("Graphics menu: {} could not be read; it now holds only this Save's changes",
+                  pending_path.filename().string());
+    // Windows rename does not replace an existing destination. Keep the previous
+    // request intact until the complete replacement has been written.
 #ifdef _WIN32
-  return MoveFileExW(temp.c_str(), pending_path.c_str(),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    return MoveFileExW(temp.c_str(), pending_path.c_str(),
+                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
 #else
-  std::filesystem::rename(temp, pending_path, ec);
-  return !ec;
+    std::filesystem::rename(temp, pending_path, ec);
+    return !ec;
 #endif
+  }
+  std::filesystem::remove(temp, ec);
+  return false;
 }
 
 // Only the rows changed since the screen opened or since its last Save in this visit, and those
 // an earlier Save could not write.
 bool SaveChangedRows() {
-  const auto changed = save::ChangedRows(StorableRows(saved_settings), StorableRows(settings),
-                                         unsaved_keys);
+  // Upscaling and Anti-aliasing go together: the launcher checks one against the other.
+  const auto current = StorableRows(settings);
+  const auto changed = save::WithPairedRows(
+      save::ChangedRows(StorableRows(saved_settings), current, unsaved_keys), current);
   const bool saved = Save(changed);
   unsaved_keys.clear();
   if (!saved)
@@ -919,15 +984,17 @@ void SyncSettings(Native &ui, uint8_t *base) {
   }
 }
 // A Save Direct3D 12 cannot rebuild for: Output, Upscaling, MSAA scene resolution and
-// Anti-aliasing go back to what the screen showed (the preset then reads Custom). True when other
-// edits are left to apply and save.
+// Anti-aliasing changed by hand go back to what the screen showed. True when other edits are left
+// to apply and save. A Quality preset applies whole or not at all: when this Save picked a preset
+// and it moves one of those rows, the whole Save is refused as before (false).
 bool KeepOtherEdits() {
   bool reverted = false;
-  for (const size_t i : {size_t(0), size_t(1), size_t(2), kAntiAliasing}) {
+  for (const size_t i : {size_t(0), size_t(1), size_t(2), kAntiAliasing})
     reverted |= settings[i].value != saved_settings[i].value;
+  if (reverted && settings[8].value != saved_settings[8].value && settings[8].value != "custom")
+    return false;
+  for (const size_t i : {size_t(0), size_t(1), size_t(2), kAntiAliasing})
     settings[i].value = saved_settings[i].value;
-  }
-  if (reverted && settings[8].value != saved_settings[8].value) settings[8].value = "custom";
   AntiAliasingChoices();
   return !unsaved_keys.empty() ||
          !save::ChangedRows(StorableRows(saved_settings), StorableRows(settings)).empty();
