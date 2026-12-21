@@ -866,7 +866,8 @@ def play(cfg, args, wanted, label, save_dir, xuid, spawns=None, replays=None):
         names = [s.split()[1] for s in sess["steps"] if s.split()[0] == "capture"]
         if not set(names) & wanted:
             continue
-        for attempt in range(_next_attempt(replays, sess["name"]), args.retries + 2):
+        first_attempt = _next_attempt(replays, sess["name"])
+        for attempt in range(first_attempt, args.retries + 2):
             bench_lock_wait(args.lock_wait)
             run_dir = args.work / "runs" / f"{label}-{sess['name']}-{attempt}-{uuid.uuid4().hex}"
             s = Session(cfg, args, run_dir, save_dir, xuid, session_args=sess.get("args", []))
@@ -893,8 +894,10 @@ def play(cfg, args, wanted, label, save_dir, xuid, spawns=None, replays=None):
             if replays is not None and not s.last_attempt:
                 replays.append({"session": sess["name"], "attempt": attempt, "reason": str(failure)})
             if attempt == args.retries + 1:
+                failed = attempt - first_attempt + 1
                 for n in set(names) & wanted:
-                    errors[n] = f"session {sess['name']} failed {attempt} times ({failure}); log in {run_dir}"
+                    errors[n] = (f"session {sess['name']} failed {failed} time{'s' if failed != 1 else ''}"
+                                 f" ({failure}); log in {run_dir}")
     return shots, errors
 
 
@@ -1206,15 +1209,17 @@ def cmd_check(cfg, args):
                    f" changed {res['bad']:.2%}/{tol['max_bad']:.2%}, mae {res['mae']:.2f});"
                    " rerunning (#1096)")
             log(why)
-            replays.append({"session": sess_name, "attempt": attempt, "reason": why})
-            diff_image(res, out / f"{name}.attempt{attempt}.png")
-            shutil.copy2(res["current"], out / f"{name}.attempt{attempt}.current.png")
+            diff_name = f"{name}.attempt{attempt}.png"
+            cur_name = f"{name}.attempt{attempt}.current.png"
+            replays.append({"session": sess_name, "attempt": attempt, "reason": why,
+                            "diff": diff_name, "current": cur_name})
+            diff_image(res, out / diff_name)
+            shutil.copy2(res["current"], out / cur_name)
             retry_shots, retry_errors = play(cfg, args, {name}, f"{stamp}-check-rerun{attempt}",
                                              save / TITLE, xuid, replays=replays)
             if name not in retry_shots:
-                rows.append(dict(row, result="ERROR", error=retry_errors.get(name, "not captured")))
-                log(f"{name}: ERROR {rows[-1]['error']}")
-                res = None
+                row["rerun_error"] = retry_errors.get(name, "not captured")
+                log(f"{name}: rerun failed ({row['rerun_error']}); keeping previous comparison result")
                 break
             try:
                 res = best_match([base / name / f for f in meta["files"]], retry_shots[name], scene)
@@ -1262,7 +1267,15 @@ def write_html(path, info, rows):
     replays = info.get("replays") or []
     out.append(f"<b>replayed attempts</b>: {len(replays)}<br>")
     for rp in replays:
-        out.append(f"&nbsp;&nbsp;session {e(str(rp['session']))}, attempt {rp['attempt']}: {e(str(rp['reason']))}<br>")
+        links = ""
+        if rp.get("diff") or rp.get("current"):
+            parts = []
+            if rp.get("diff"):
+                parts.append(f"<a href='{e(str(rp['diff']))}'>diff</a>")
+            if rp.get("current"):
+                parts.append(f"<a href='{e(str(rp['current']))}'>capture</a>")
+            links = " (" + " · ".join(parts) + ")"
+        out.append(f"&nbsp;&nbsp;session {e(str(rp['session']))}, attempt {rp['attempt']}: {e(str(rp['reason']))}{links}<br>")
     out.append("</p><table><tr><th>scene</th><th>result</th><th>dssim / tolerance</th>"
                "<th>changed blocks / tolerance</th><th>mean abs diff</th>"
                "<th>noise when recorded (dssim, changed)</th></tr>")
@@ -1282,10 +1295,12 @@ def write_html(path, info, rows):
         if "error" in r:
             continue
         s = e(r["scene"])
+        rerun_note = f"<p><b>rerun error</b>: {e(r['rerun_error'])}</p>" if r.get("rerun_error") else ""
         out.append(f"<h2 id='{s}'>{s} <span class={r['result']}>{r['result']}</span></h2><p>{e(r['description'])}</p>"
+                   f"{rerun_note}"
                    f"<a href='{s}.png'><img src='{s}.png' alt='{s}: baseline, this run, changes'></a><br>"
                    f"<a href='{s}.baseline.png'>baseline</a> · <a href='{s}.current.png'>this run</a>")
-    path.write_text("\n".join(out))
+    path.write_text("\n".join(out), encoding="utf-8")
 
 
 def cmd_probe(cfg, args):

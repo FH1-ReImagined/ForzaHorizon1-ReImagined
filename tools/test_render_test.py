@@ -154,6 +154,7 @@ class HelperTests(unittest.TestCase):
                 self.assertIn(step.split()[0], ops, step)
         for name, scene in cfg["scenes"].items():
             if "retry_on_fail" in scene:
+                self.assertEqual(name, "night_sky_off", "retry_on_fail is only supported for night_sky_off (#1096)")
                 self.assertIsInstance(scene["retry_on_fail"], int, name)
                 self.assertGreaterEqual(scene["retry_on_fail"], 0, name)
         self.assertEqual(cfg["scenes"]["night_sky_off"].get("retry_on_fail"), 1)
@@ -233,10 +234,11 @@ class RetryOnFailTests(unittest.TestCase):
             data = json.loads((report / "report.json").read_text())
             self.assertEqual(len(data["scenes"]), 1)
             files = {p.name for p in report.iterdir()}
-            return rc, calls, data, files
+            html_text = (report / "index.html").read_text(encoding="utf-8")
+            return rc, calls, data, files, html_text
 
     def test_night_sky_off_reruns_once_and_passes(self):
-        rc, calls, data, files = self._run_check("night_sky_off", ["fail", "pass"])
+        rc, calls, data, files, html_text = self._run_check("night_sky_off", ["fail", "pass"])
         self.assertEqual(rc, 0)
         self.assertEqual(calls, [{"night_sky_off"}, {"night_sky_off"}])
         self.assertEqual(data["scenes"][0]["result"], "PASS")
@@ -245,23 +247,25 @@ class RetryOnFailTests(unittest.TestCase):
         self.assertIn("night_sky_off failed", data["info"]["replays"][0]["reason"])
         self.assertIn("night_sky_off.attempt1.png", files)
         self.assertIn("night_sky_off.attempt1.current.png", files)
+        self.assertIn("href='night_sky_off.attempt1.png'", html_text)
+        self.assertIn("href='night_sky_off.attempt1.current.png'", html_text)
 
     def test_night_sky_off_still_fails_after_one_rerun(self):
-        rc, calls, data, _ = self._run_check("night_sky_off", ["fail", "fail"])
+        rc, calls, data, _, _ = self._run_check("night_sky_off", ["fail", "fail"])
         self.assertEqual(rc, 1)
         self.assertEqual(calls, [{"night_sky_off"}, {"night_sky_off"}])
         self.assertEqual(data["scenes"][0]["result"], "FAIL")
         self.assertEqual(len(data["info"]["replays"]), 1)
 
     def test_retries_zero_disables_retry_on_fail(self):
-        rc, calls, data, _ = self._run_check("night_sky_off", ["fail", "pass"], retries=0)
+        rc, calls, data, _, _ = self._run_check("night_sky_off", ["fail", "pass"], retries=0)
         self.assertEqual(rc, 1)
         self.assertEqual(calls, [{"night_sky_off"}])
         self.assertEqual(data["scenes"][0]["result"], "FAIL")
         self.assertEqual(data["info"]["replays"], [])
 
     def test_scene_without_retry_on_fail_is_not_rerun(self):
-        rc, calls, data, _ = self._run_check("cockpit", ["fail", "pass"])
+        rc, calls, data, _, _ = self._run_check("cockpit", ["fail", "pass"])
         self.assertEqual(rc, 1)
         self.assertEqual(calls, [{"cockpit"}])
         self.assertEqual(data["scenes"][0]["result"], "FAIL")
@@ -270,7 +274,7 @@ class RetryOnFailTests(unittest.TestCase):
     def test_unrelated_failures_cannot_be_hidden_by_a_good_second_frame(self):
         for outcome in ("black", "bright", "uniform", "severe", "tint"):
             with self.subTest(outcome=outcome):
-                rc, calls, data, files = self._run_check("night_sky_off", [outcome, "pass"])
+                rc, calls, data, files, _ = self._run_check("night_sky_off", [outcome, "pass"])
                 self.assertEqual(rc, 1)
                 self.assertEqual(len(calls), 1)
                 self.assertEqual(data["info"]["replays"], [])
@@ -286,31 +290,37 @@ class RetryOnFailTests(unittest.TestCase):
         self.assertEqual(rt._next_attempt(replays, "another"), 1)
 
     def test_hang_consumes_the_only_retry(self):
-        rc, calls, data, _ = self._run_check("night_sky_off", ["error", "fail", "error", "pass"], retries=1)
+        rc, calls, data, _, _ = self._run_check("night_sky_off", ["error", "fail", "error", "pass"], retries=1)
         self.assertEqual(rc, 1)
         self.assertEqual(len(calls), 2)
         self.assertEqual([r["attempt"] for r in data["info"]["replays"]], [1])
 
     def test_comparison_after_hang_uses_actual_attempt_number(self):
-        rc, calls, data, files = self._run_check("night_sky_off", ["error", "fail", "pass"])
+        rc, calls, data, files, _ = self._run_check("night_sky_off", ["error", "fail", "pass"])
         self.assertEqual(rc, 0)
         self.assertEqual(len(calls), 3)
         self.assertEqual([r["attempt"] for r in data["info"]["replays"]], [1, 2])
         self.assertIn("night_sky_off.attempt2.current.png", files)
 
     def test_hang_after_comparison_uses_remaining_retry(self):
-        rc, calls, data, _ = self._run_check("night_sky_off", ["fail", "error", "pass"])
+        rc, calls, data, _, _ = self._run_check("night_sky_off", ["fail", "error", "pass"])
         self.assertEqual(rc, 0)
         self.assertEqual(len(calls), 3)
         self.assertEqual([r["attempt"] for r in data["info"]["replays"]], [1, 2])
 
-    def test_rerun_capture_error_reports_error(self):
-        rc, calls, data, files = self._run_check("night_sky_off", ["fail", "error"], retries=1)
-        self.assertEqual(rc, 2)
+    def test_rerun_capture_error_keeps_first_fail_with_rerun_error(self):
+        rc, calls, data, files, html_text = self._run_check("night_sky_off", ["fail", "error"], retries=1)
+        self.assertEqual(rc, 1)
         self.assertEqual(calls, [{"night_sky_off"}, {"night_sky_off"}])
-        self.assertEqual(data["scenes"][0]["result"], "ERROR")
-        self.assertEqual(len(data["info"]["replays"]), 1)
+        row = data["scenes"][0]
+        self.assertEqual(row["result"], "FAIL")
+        self.assertIn("failed 1 time (", row["rerun_error"])
+        self.assertIn("rerun hung", row["rerun_error"])
+        self.assertIn("dssim", row)
+        self.assertIn("night_sky_off.png", files)
         self.assertIn("night_sky_off.attempt1.current.png", files)
+        self.assertIn("rerun hung", html_text)
+        self.assertEqual(len(data["info"]["replays"]), 1)
 
 
 if __name__ == "__main__":

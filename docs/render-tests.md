@@ -145,7 +145,7 @@ scene. With `--retries 0`, the first result stands. A terminal failure is report
 row and does not count as a replay.
 
 The two reported variations scored 0.0459 and 0.0599 DSSIM. The temporary heuristic looks for
-0.03–0.08 DSSIM, mean absolute error at most 12 and fewer than half the blocks changed. It also
+0.03 to 0.08 DSSIM, mean absolute error at most 12 and fewer than half the blocks changed. It also
 checks a 32 by 18 grid of luminance averages, excluding tiles that touch a mask. Roughly two
 thirds must darken by at least two levels and the 90th and 10th percentiles of the brightness
 drop must differ by at least four levels. Flat frames fail immediately. These checks approximate
@@ -153,7 +153,8 @@ a darker sky with moved clouds. They do not identify the cloud state or change p
 
 For a replayed comparison, the report keeps `<scene>.attemptN.png` and
 `<scene>.attemptN.current.png` with the original session attempt number. After an initial hang,
-for instance, the first comparison is attempt 2.
+for instance, the first comparison is attempt 2. If the rerun cannot capture, the scene stays FAIL
+with the first attempt's numbers and pictures, and the rerun's error is shown with it.
 
 ## Reading the report
 
