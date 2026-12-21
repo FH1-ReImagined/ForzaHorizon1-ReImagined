@@ -404,22 +404,36 @@ class FirstRunWindowTests(Base):
 
     def test_reset_settings_preserves_server_choice(self):
         # #1091: Reset puts Settings-page options back to defaults, but leaves the Servers page's choice alone.
+        # Reset applies the recommended settings for the PC's specs, so the test gives it known ones: a high-end
+        # card gets the higher World detail, a mid-range one keeps the console's shadows.
         from PySide6.QtWidgets import QMessageBox
-        for online in (
-            {"mode": "offline", "custom_server": "", "added_servers": []},
-            {"mode": "local", "custom_server": "", "added_servers": []},
-            {"mode": "custom", "custom_server": "private.example:21200", "added_servers": ["private.example:21200"]},
-        ):
-            with self.subTest(mode=online["mode"]):
-                self.cfg.d["online"] = dict(online)
-                self.cfg.settings["world_shadow_detail"] = "very_low"
-                self.cfg.save()
-                self.cfg = Config(self.cfg.path)
-                win, _, _ = self.window()
-                with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
-                    win.reset_settings()
-                self.assertEqual(self.cfg.online, online)
-                self.assertEqual(self.cfg.settings["world_shadow_detail"], "console")
+        from forza_launcher import specs
+        pcs = {"mid-range": (specs.Specs(cpu_name="AMD Ryzen 5 5600X", cpu_cores=6, cpu_threads=12, avx2=True,
+                                         ram_gb=16.0, gpu_name="NVIDIA GeForce GTX 1650 Ti", vram_gb=4.0,
+                                         integrated=False, source="test"), "console"),
+               "high-end": (specs.Specs(cpu_name="AMD Ryzen 7 7800X3D", cpu_cores=8, cpu_threads=16, avx2=True,
+                                        ram_gb=32.0, gpu_name="NVIDIA GeForce RTX 4090", vram_gb=24.0,
+                                        integrated=False, source="test"),
+                            specs.HIGH_WORLD_DETAIL["world_shadow_detail"])}
+        for pc, (found, shadows) in pcs.items():
+            for online in (
+                {"mode": "offline", "custom_server": "", "added_servers": []},
+                {"mode": "local", "custom_server": "", "added_servers": []},
+                {"mode": "custom", "custom_server": "private.example:21200",
+                 "added_servers": ["private.example:21200"]},
+            ):
+                with self.subTest(pc=pc, mode=online["mode"]), patch.object(specs, "detect", return_value=found):
+                    self.cfg.d["online"] = dict(online)
+                    self.cfg.d["specs"].update(checked=False, values=None)   # detected again: the PC above
+                    self.cfg.settings["world_shadow_detail"] = "very_low"
+                    self.cfg.save()
+                    self.cfg = Config(self.cfg.path)
+                    win, _, _ = self.window()
+                    self.assertEqual(self.cfg.pc_specs().gpu_name, found.gpu_name)
+                    with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+                        win.reset_settings()
+                    self.assertEqual(self.cfg.online, online)
+                    self.assertEqual(self.cfg.settings["world_shadow_detail"], shadows)
 
     def test_customized_preset_survives_reopening_and_cancel(self):
         from forza_launcher.ui.online_features import PlayPresetDialog
