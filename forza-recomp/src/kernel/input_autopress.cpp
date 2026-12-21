@@ -33,6 +33,7 @@
 #include "input_own_read.h"
 #include "input_stall.h"
 #include "input_wheel_merge.h"
+#include "rumble_trace.h"
 #include "live.h"
 
 #include "../platform/guest_memory.h"
@@ -680,12 +681,25 @@ extern "C" REX_FUNC(__imp__XamInputGetCapabilitiesEx) {
 
 // #997: compare the game's body motor requests across shifts with the raw SDK
 // results. A merged success alone can hide a failed slot or a scripted pad.
+// Deduplicated via rumble_trace::Tracker so the trace can stay on for a whole session.
 static void TraceRumble(uint8_t* base, uint16_t left, uint16_t right,
-                        const int64_t (&results)[kSlots]) {
+                        const int64_t (&results)[kSlots], bool per_user) {
   forza::telemetry::CarPhysicsView car{};
   const bool valid = forza::telemetry::LocalCarPhysics(base, car);
-  REXLOG_INFO("FORZA_RUMBLE gear={} rpm={:.0f} left={} right={} sdk={},{},{},{}",
-              valid ? int(car.gear) : -1, valid ? car.rpm : -1.0f, left, right,
+  forza::rumble_trace::Sample sample{
+      valid ? int(car.gear) : -1, left, right,
+      {results[0], results[1], results[2], results[3]}, per_user};
+  static std::mutex trace_mutex;
+  static forza::rumble_trace::Tracker tracker;
+  std::lock_guard<std::mutex> lock(trace_mutex);
+  bool changed = false;
+  const uint64_t repeats = tracker.Record(sample, changed);
+  if (!changed) return;
+  if (repeats > 0) {
+    REXLOG_INFO("FORZA_RUMBLE same as before x{}", repeats);
+  }
+  REXLOG_INFO("FORZA_RUMBLE mode={} gear={} rpm={:.0f} left={} right={} sdk={},{},{},{}",
+              per_user ? "per_user" : "merged", sample.gear, valid ? car.rpm : -1.0f, left, right,
               results[0], results[1], results[2], results[3]);
 }
 
@@ -713,7 +727,7 @@ extern "C" REX_FUNC(__imp__XamInputSetState) {
     if (sdk) sdk(ctx, base);
     if (trace && player_one && sdk) {
       results[0] = ctx.r3.u32;
-      TraceRumble(base, left, right, results);
+      TraceRumble(base, left, right, results, /*per_user=*/true);
     }
     return;
   }
@@ -732,5 +746,5 @@ extern "C" REX_FUNC(__imp__XamInputSetState) {
     ctx.r3.u64 = saved;
   }
   ctx.r3.u64 = any || scripted ? kErrorSuccess : kErrorDeviceNotConnected;
-  if (trace && player_one) TraceRumble(base, left, right, results);
+  if (trace && player_one) TraceRumble(base, left, right, results, /*per_user=*/false);
 }

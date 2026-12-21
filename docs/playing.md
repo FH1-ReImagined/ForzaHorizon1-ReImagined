@@ -25,32 +25,41 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
   title screen (with Steam Input or Sunshine virtual pads around, your pad is often not
   the first one, and the game used to ask that pad to sign in).
   `FORZA_PAD_PER_USER=1` gives each pad its own player again.
-- **Diagnosing controller vibration (#997)** — Use short runs only. The trace is
-  off by default and logs every player-one body motor request when enabled.
-  On Windows, close the launcher, run `$env:FORZA_RUMBLE_TRACE='1'` in PowerShell
-  and start the launcher from that window. After testing, quit the launcher and
-  run `Remove-Item Env:FORZA_RUMBLE_TRACE` in the same window.
+- **Diagnosing controller vibration (#997)** — The trace is off by default and logs
+  player-one body motor requests whenever the motor speeds, gear, mode or an SDK result
+  changes (repeated identical requests collapse into a `FORZA_RUMBLE same as before xN`
+  line). On Windows, close the launcher, open PowerShell in the launcher's folder, run
+  `$env:FORZA_RUMBLE_TRACE='1'`, and start the launcher executable from that same
+  PowerShell window (starting it from a shortcut will not inherit the variable). After
+  testing, quit the launcher and run `Remove-Item Env:FORZA_RUMBLE_TRACE` in the same
+  window.
 
-  On Linux, run these commands from the project root. The trace is enabled
-  for this run only.
-
-  ```sh
-  FORZA_RUMBLE_TRACE=1 tools/run_forza.sh 120
-  grep FORZA_RUMBLE "${FORZA_RUN_DIR:-${XDG_RUNTIME_DIR:-/tmp}/forza_run}/forza.log"
-  ```
+  On Linux, either start the launcher from a terminal with `FORZA_RUMBLE_TRACE=1` set
+  and open `forza.log` via Play > **Open log folder**, or for a source build run
+  `FORZA_RUMBLE_TRACE=1 tools/play.sh` and read `~/.local/share/forza/forza.log` (as
+  described under **The log** above).
 
   With vibration enabled and one pad connected, drive a straight, shift up
   and then back down. To check surface feedback separately, stay in one gear
   and drive from pavement onto grass and back. Note when the vibration changes.
 
   Look for `FORZA_RUMBLE` in `forza.log`. Compare the lines before and after
-  each shift, including the time between calls. Gear 0 is reverse, 9 is neutral,
-  and -1 means car data was unavailable. Left and right are the game's requested
-  motor speeds (0–65535). Two zeros request a stop. A gap means no new request
-  was logged. The four SDK results correspond to slots 0–3. A 0 means the SDK
-  accepted the call, 1167 means disconnected and -1 means the slot was skipped.
-  A virtual device can also return success. Include the relevant lines, car,
-  controller model and USB or wireless connection when reporting the issue.
+  each shift, including the time between calls and any `same as before xN`
+  repeat counts. A `same as before xN` line is written when the next change
+  arrives, so its timestamp marks the end of the repeated stretch (at about
+  60 requests a second, `N` divided by 60 is roughly how many seconds it
+  lasted; any count still pending when the game quits is not written). Gear 0
+  is reverse, 9 is neutral, and -1 means car data was unavailable. Left and
+  right are the game's requested motor speeds (0 to 65535). Two zeros request
+  a stop. A gap without a `same as before` line means the game sent no request
+  in that time.
+  In `mode=merged` (default), the four `sdk=` results correspond to slots 0 to
+  3 (`-1` never appears). With `FORZA_PAD_PER_USER=1` (`mode=per_user`), the
+  first value is the result of the call made with the game's own user index
+  (which can be `0xFF`) and the other three are `-1` (skipped). A 0 means the
+  SDK accepted the call and 1167 means disconnected. A virtual device can also
+  return success. Include the relevant lines, car, controller model and USB or
+  wireless connection when reporting the issue.
 - **Achievements:** unlock notifications use the native HUD with the game's trophy icon,
   achievement name and Gamerscore. Multiple unlocks queue in order; ordinary alerts and
   challenge prompts take priority, then the interrupted unlock resumes. The F7 achievement
