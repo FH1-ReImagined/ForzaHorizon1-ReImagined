@@ -679,7 +679,7 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     # Xbox LIVE: public/custom through the server named in forza.toml (and FORZA_SERVER, which
     # outranks it); local starts a Forza Live server on this PC; offline uses none.
     server_argv = None
-    mode = cfg.online["mode"]
+    mode = cfg.play_mode()   # None until the welcome is answered: no server of any kind (#1122)
     # The Join tile exists only in the prepared TU4 native menu.
     if mode == "offline" and prepared_playlist(cfg, game, toml_text):
         env["FORZA_JOIN_SERVER"] = cfg.online.get("custom_server", "").strip() or PUBLIC_SERVER
@@ -959,6 +959,8 @@ def exit_is_crash(plan: "LaunchPlan", code, stopped=False) -> bool:
 # The game exits with this code when it was built for a newer CPU than this one (x86-64-v3,
 # forza-recomp/src/platform/cpu_target.cpp): it starts nothing, so there is no crash to report.
 CPU_EXIT_CODE = 76
+# The game's own fatal-error halt routine (TU4 sub_82CC9750 / disc sub_82C09F00, forza-recomp/src/hooks/fatal_error.cpp, #1094).
+FATAL_ERROR_EXIT_CODE = 77
 
 
 def heap_failure_summary(tail):
@@ -1015,6 +1017,13 @@ def crash_reason(plan: "LaunchPlan", code) -> str:
     log = log_path_of(plan)
     tail = _log_tail(plan)
     errors = last_errors(tail)
+    if code == FATAL_ERROR_EXIT_CODE:
+        text = (f"The game stopped with an internal fatal error (exit code {code}). "
+                "Details were written to forza.log.")
+        if errors:
+            text += "\nLast errors in the log:\n" + "\n".join(errors)
+        text += f"\nLog: {log}" if log is not None else "\nOpen the log folder: forza.log has the details."
+        return text
     text = f"The game stopped (exit code {code})."
     joined = " ".join(errors)
     heap_failure = heap_failure_summary(tail)
