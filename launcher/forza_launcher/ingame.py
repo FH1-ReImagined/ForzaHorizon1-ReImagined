@@ -2,7 +2,7 @@
 import hashlib
 import json
 
-from . import display, power, schema
+from . import display, paths, power, schema
 
 FILENAME = "graphics-settings.json"
 KEYS = {"output", "upscaler", "resolution_scale", "frame_rate", "vsync",
@@ -311,6 +311,7 @@ def import_pending(cfg, log=print, on_error=None):
                     safe_log("Applied the graphics settings saved in the game's pause menu.")
         return applied
     except Exception as error:
+        paths.log_error("import in-game graphics settings", error)
         warn(f"Could not load in-game graphics settings: {error}")
         _save_stamp(cfg, stamp, warn)
         return False
