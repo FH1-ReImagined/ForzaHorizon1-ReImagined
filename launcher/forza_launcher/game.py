@@ -427,7 +427,7 @@ def build_plan(cfg: Config, game: GameInstall, write=True, refresh_xenia=False, 
                battery_saver=True, vr=False, import_graphics=True) -> LaunchPlan:
     """battery_saver=False plans with the player's settings even when battery saver would apply
     (the shader prebuild, which builds for them). vr=True is "Play in VR": the VR values as arguments."""
-    from . import ingame
+    from . import ingame, vr as vr_module
     if write and import_graphics:
         ingame.import_pending(cfg, log)
     saver = power.decide(cfg.effective_settings()) if battery_saver else power.Saver()
@@ -443,9 +443,17 @@ def build_plan(cfg: Config, game: GameInstall, write=True, refresh_xenia=False, 
     real = cfg.d["settings"]
     cfg.d["settings"] = {**real, **saver.settings}  # this start only; launcher.json keeps the player's
     try:
-        return _build_plan(cfg, game, write, refresh_xenia, log, saver, vr)
+        plan = _build_plan(cfg, game, write, refresh_xenia, log, saver, vr)
+        vr_rows = vr_module.forced_rows(cfg, plan.argv) if vr else {}
     finally:
         cfg.d["settings"] = real
+    if write and (cfg.d["vr"].get("applied") or {}) != vr_rows:
+        cfg.d["vr"]["applied"] = vr_rows or None   # an in-game Save during this start: not the player's (#1092)
+        try:
+            cfg.save()
+        except OSError as e:
+            log(f"could not save launcher.json: {e}")
+    return plan
 
 
 def texture_pack_folder(cfg: Config) -> Path:

@@ -608,6 +608,128 @@ class InGameWindowSyncTests(unittest.TestCase):
         self.assertEqual(win.settings.rows["frame_rate"].control.currentText(), "120 fps")
         start_task.assert_called_once()
 
+    def ingame_save(self, **values):
+        (self.root / ingame.FILENAME).write_text(json.dumps({"version": 1, "settings": values}))
+
+    def play(self, win):
+        """What Play does before it plans the start: save the Settings page, then take in an in-game Save."""
+        win.settings.flush()
+        win._import_ingame_graphics()
+
+    def choose(self, win, key, value):
+        """The player picks `value` in the Settings page row of `key`."""
+        control = win.settings.rows[key].control
+        index = control.findData(value)
+        self.assertGreaterEqual(index, 0)
+        control.setCurrentIndex(index)
+        self.app.processEvents()
+
+    def test_every_game_exit_shows_the_ingame_values(self):
+        # Example 1: quit, crash and the launcher's Stop button all take the in-game Save in.
+        for stopped, crash in ((False, False), (False, True), (True, False)):
+            with self.subTest(stopped=stopped, crash=crash):
+                win = self.window(Config(self.cfg.path))
+                self.ingame_save(frame_rate="120", world_car_detail="ultra")
+                session = MagicMock()
+                session.poll.return_value = 1 if crash else 0
+                session.stop_requested = stopped
+                win.session = session
+                win.session_plan = MagicMock(fm4_track="", save_profile=None)
+                with patch.object(game, "exit_is_crash", return_value=crash), \
+                        patch.object(game, "crash_reason", return_value="The game crashed."), \
+                        patch.object(win, "_prepare_crash_report"):
+                    win._poll()
+                self.app.processEvents()
+                self.assertEqual(win.cfg.settings["frame_rate"], 120)
+                self.assertEqual(win.settings.rows["frame_rate"].control.currentText(), "120 fps")
+                self.assertEqual(win.settings.rows["world_car_detail"].control.currentData(), "ultra")
+                self.assertFalse((self.root / ingame.FILENAME).exists())
+
+    def test_launcher_edit_after_an_ingame_save_wins_at_play(self):
+        # Example 2: an in-game Save the launcher has not taken in yet (a game started without this launcher)
+        # is older than a later edit in the launcher, which Play must not undo.
+        win = self.window()
+        self.ingame_save(frame_rate="120", world_car_detail="ultra")
+        self.choose(win, "frame_rate", 90)
+        self.play(win)
+        self.assertEqual(self.cfg.settings["frame_rate"], 90)
+        self.assertEqual(self.cfg.settings["world_car_detail"], "ultra")   # the rest of the Save stays
+        self.assertFalse((self.root / ingame.FILENAME).exists())
+        self.assertEqual(Config(self.cfg.path).settings["frame_rate"], 90)
+        self.assertEqual(win.settings.rows["frame_rate"].control.currentText(), "90 fps")
+        self.assertEqual(win.settings.rows["world_car_detail"].control.currentData(), "ultra")
+
+    def test_launcher_edit_while_the_game_runs_wins_at_game_exit(self):
+        # Example 2 with the game still running: Save in game, then change the rate in the launcher, then quit.
+        win = self.window()
+        self.ingame_save(frame_rate="120", motion_blur="false")
+        self.choose(win, "frame_rate", 90)
+        self._finish_game(win)
+        self.assertEqual(self.cfg.settings["frame_rate"], 90)
+        self.assertFalse(self.cfg.settings["motion_blur"])
+        self.assertEqual(win.settings.rows["frame_rate"].control.currentText(), "90 fps")
+
+    def test_an_ingame_save_after_the_launcher_edit_still_wins(self):
+        # The newer change wins the other way round too: an edit in the launcher, then a Save in game.
+        win = self.window()
+        self.choose(win, "frame_rate", 90)
+        self.ingame_save(frame_rate="120")
+        self._finish_game(win)
+        self.assertEqual(self.cfg.settings["frame_rate"], 120)
+
+    def test_reset_is_not_undone_by_an_older_ingame_save(self):
+        # Example 3: Reset all settings to defaults, then Play.
+        from PySide6.QtWidgets import QMessageBox
+        win = self.window()
+        defaults = {k: self.cfg.settings[k] for k in ("frame_rate", "world_car_detail", "forza_cockpit_fov")}
+        self.ingame_save(frame_rate="144", world_car_detail="ultra", forza_cockpit_fov="80")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            win.reset_settings()
+        self.app.processEvents()
+        shown = {k: self.cfg.settings[k] for k in defaults}
+        self.assertFalse((self.root / ingame.FILENAME).exists())   # taken in first, not dropped
+        self.play(win)
+        self.assertEqual({k: self.cfg.settings[k] for k in defaults}, shown)
+        self.assertEqual(shown["forza_cockpit_fov"], schema.BY_KEY["forza_cockpit_fov"].default)
+        self.assertEqual(win.settings.rows["world_car_detail"].control.currentData(), shown["world_car_detail"])
+
+    def test_recommended_settings_for_this_card_are_not_undone_by_an_older_ingame_save(self):
+        # Example 3: Use the recommended settings for this card (AMD: 60 fps, render scale 1), then Play.
+        win = self.window()
+        self.ingame_save(frame_rate="144", resolution_scale="3", world_car_detail="ultra")
+        win.settings.gpu_apply.click()
+        self.app.processEvents()
+        self.play(win)
+        self.assertEqual((self.cfg.settings["frame_rate"], self.cfg.settings["resolution_scale"]), (60, 1))
+        self.assertEqual(self.cfg.settings["world_car_detail"], "ultra")   # not part of the preset: the Save's
+        self.assertEqual(win.settings.rows["frame_rate"].control.currentText(), "60 fps")
+
+    def test_card_preset_is_not_undone_by_an_older_ingame_save(self):
+        # Example 3: choosing a card and answering Yes to its preset (Intel: 30 fps), then Play.
+        from PySide6.QtWidgets import QMessageBox
+        win = self.window()
+        self.ingame_save(frame_rate="144")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            win.settings._gpu_chosen(gpu.INTEL, False)
+        self.app.processEvents()
+        self.play(win)
+        self.assertEqual(self.cfg.settings["frame_rate"], 30)
+
+    def test_banner_recommendation_is_not_undone_by_an_older_ingame_save(self):
+        win = self.window()
+        self.ingame_save(frame_rate="144", world_car_detail="ultra")
+
+        def recommend():
+            changed = [] if self.cfg.settings["frame_rate"] == 30 else ["frame_rate"]
+            self.cfg.settings["frame_rate"] = 30
+            return changed
+        with patch.object(self.cfg, "use_recommended", side_effect=recommend):
+            win.settings._use_recommended()
+        self.app.processEvents()
+        self.play(win)
+        self.assertEqual(self.cfg.settings["frame_rate"], 30)
+        self.assertEqual(self.cfg.settings["world_car_detail"], "ultra")
+
     def test_startup_import_error_shows_in_window(self):
         (self.root / ingame.FILENAME).write_text("{not json")
         loaded = Config(self.cfg.path)

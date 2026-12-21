@@ -484,7 +484,16 @@ class SettingsPage(QWidget):
         # QScrollArea may pan a wide row sideways even with its horizontal bar hidden.
         scroll.horizontalScrollBar().setValue(0)
 
+    def _take_ingame_graphics(self):
+        """An in-game Save not taken in yet is older than the change about to be made here: take it in first,
+        so this change lands on top of it and wins at the next Play (#1092). True when it changed settings."""
+        take = getattr(self.window, "_import_ingame_graphics", None)
+        result = take(refresh=False) if callable(take) else None
+        return isinstance(result, tuple) and result[0] is True
+
     def set_value(self, key, value):
+        if self._take_ingame_graphics():
+            QTimer.singleShot(0, self, self.rebuild)   # the page then shows them, with this change on top
         self.cfg.settings[key] = schema.coerce(schema.BY_KEY[key], value)
         if key in ("fh1_upscaler", "fh1_output_resolution", "forza_antialiasing") and dlss.enabled(self.cfg):
             resolution, _, _, _ = dlss.output_settings(self.cfg)
@@ -924,6 +933,7 @@ class SettingsPage(QWidget):
         self.gpu_apply.setEnabled(p is not None)
 
     def _gpu_chosen(self, vendor, force_apply):
+        self._take_ingame_graphics()   # the preset goes on top of an in-game Save still waiting (#1092)
         p = gpu.preset(vendor)
         apply_ = force_apply
         if not force_apply and p is not None:
@@ -1011,6 +1021,7 @@ class SettingsPage(QWidget):
         self.banner.setVisible(due)
 
     def _use_recommended(self):
+        self._take_ingame_graphics()   # recommended for the values the game starts with (#1092)
         changed = self.cfg.use_recommended()
         self.touched()
         self.rebuild()

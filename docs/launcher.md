@@ -1556,6 +1556,18 @@ it never applies there. The in-game Graphics menu saves every value it shows, so
 the last start (kept in `launcher.json` under `power`) are not taken from it as the player's choice. The shader
 prebuild plans with the player's own settings. Tests: `launcher/test_power.py` (fake sysfs).
 
+An in-game Graphics Save and a change in the launcher (#1092): the newer one wins. Besides taking the in-game
+`graphics-settings.json` in at start, when the game it started ends (quit, crash or Stop), at Play and before
+Prebuild shaders, the launcher takes it in right before any change of its own: a setting changed on the Settings page,
+Reset all settings to defaults, Use the recommended settings for this card, a card's preset and the banner's Use
+recommended. The in-game values then land first and the launcher's change on top, so a Save the launcher had not
+seen yet (the game still running, or started without this launcher) can no longer undo a later launcher change at
+Play, nor bring back what Reset or the recommended settings set. A Save made after the launcher's change is newer and
+wins. "Play in VR" sets 72 fps and render scale 2 for that start only (no render scale with FSR 3, DLSS, a separate
+anti-aliasing method or the cockpit's Sharp and Sharpest pictures); like Battery saver's values they are kept in `launcher.json` (under `vr`, `applied`) and
+not taken from an in-game Save as the player's choice; a flat start forgets them. Tests:
+`launcher/test_ingame_graphics.py` (`InGameWindowSyncTests`) and `launcher/test_vr.py`.
+
 ### Game language (#434)
 
 Profile > Identity > **Game language** (`game_language`, a launcher setting never written to

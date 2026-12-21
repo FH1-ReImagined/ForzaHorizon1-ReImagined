@@ -254,5 +254,87 @@ class VrSettingTest(unittest.TestCase):
                 os.chdir(previous)
 
 
+class VrStartInGameSaveTest(unittest.TestCase):
+    """#1092 example 6: an in-game Save during a VR start stores its 72 fps and render scale 2; the launcher does
+    not take them as the player's choice (as with Battery saver's values), and keeps the rest of the Save."""
+
+    def setUp(self):
+        from forza_launcher import game
+        self.game = game
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        t = Path(self.tmp.name)
+        self.cfg = config.Config(t / "launcher.json")
+        self.cfg.advanced["data_root"] = str(t / "home")
+        self.cfg.online["mode"] = "offline"
+        self.cfg.settings.update(frame_rate=60, resolution_scale=1, present_effect="fsr", vr_picture="game")
+        self.install = game.GameInstall(t / "rt", t / "rt" / game.EXE)
+        (t / "rt").mkdir()
+        self.pending = t / "home" / "graphics-settings.json"
+        self.pending.parent.mkdir(parents=True)
+        windows = mock.patch.object(paths, "IS_WINDOWS", False)
+        windows.start()
+        self.addCleanup(windows.stop)
+        self.cfg.save()
+
+    def start(self, vr_start):
+        return self.game.build_plan(self.cfg, self.install, write=True, log=lambda _t: None, vr=vr_start)
+
+    def ingame_save(self, **values):
+        import json
+        self.pending.write_text(json.dumps({"version": 1, "settings": values}))
+
+    def test_vr_values_are_not_taken_as_the_players_choice(self):
+        from forza_launcher import ingame
+        plan = self.start(True)
+        self.assertIn("--frame_rate=72", plan.argv)
+        self.assertIn("--resolution_scale=2", plan.argv)
+        self.ingame_save(frame_rate="72", resolution_scale="2", anisotropic_override="4")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        self.assertEqual((self.cfg.settings["frame_rate"], self.cfg.settings["resolution_scale"]), (60, 1))
+        self.assertEqual(self.cfg.settings["anisotropic_override"], 4)
+        self.assertFalse(self.pending.exists())
+        saved = config.Config(self.cfg.path)
+        self.assertEqual((saved.settings["frame_rate"], saved.settings["anisotropic_override"]), (60, 4))
+        self.assertEqual(saved.d["vr"]["applied"], {"frame_rate": 72, "resolution_scale": 2})
+
+    def test_a_launcher_restarted_after_the_vr_start_still_leaves_them_out(self):
+        self.start(True)
+        self.ingame_save(frame_rate="72")
+        self.assertEqual(config.Config(self.cfg.path).settings["frame_rate"], 60)   # the import at launcher start
+
+    def test_a_flat_start_forgets_them(self):
+        from forza_launcher import ingame
+        self.start(True)
+        self.start(False)
+        self.ingame_save(frame_rate="72")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        self.assertEqual(self.cfg.settings["frame_rate"], 72)   # chosen in game on a flat start
+        self.assertIsNone(config.Config(self.cfg.path).d["vr"].get("applied"))
+
+    def test_a_different_ingame_choice_during_vr_is_kept(self):
+        from forza_launcher import ingame
+        self.start(True)
+        self.ingame_save(frame_rate="90", resolution_scale="3")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        self.assertEqual((self.cfg.settings["frame_rate"], self.cfg.settings["resolution_scale"]), (90, 3))
+
+    def test_forced_rows_follow_the_vr_arguments(self):
+        argv = ["game"]
+        self.assertEqual(vr.forced_rows(self.cfg, argv), {"frame_rate": 72, "resolution_scale": 2})
+        # the player's own extra argument is the player's choice, not VR's
+        self.cfg.advanced["extra_args"] = "--frame_rate=90"
+        self.assertEqual(vr.forced_rows(self.cfg, argv), {"resolution_scale": 2})
+        self.cfg.advanced["extra_args"] = ""
+        # FSR 3 and DLSS keep their own scale; the cockpit's Sharp picture sets the draw scale instead
+        self.cfg.settings["present_effect"] = "fsr3"
+        self.assertEqual(vr.forced_rows(self.cfg, argv), {"frame_rate": 72})
+        self.cfg.settings.update(present_effect="fsr", vr_picture="sharp", vr_mode="cockpit")
+        self.assertEqual(vr.forced_rows(self.cfg, argv), {"frame_rate": 72})
+        # with a separate anti-aliasing method the screen shows the scene scale, not render scale
+        self.cfg.settings["vr_picture"] = "game"
+        self.assertEqual(vr.forced_rows(self.cfg, argv + ["--fh1_scene_720p_native_hud=true"]), {"frame_rate": 72})
+
+
 if __name__ == "__main__":
     unittest.main()

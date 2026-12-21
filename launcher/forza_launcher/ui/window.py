@@ -668,6 +668,9 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self, "Reset settings", "Reset every setting on the Settings page to its default?") \
                 != QMessageBox.Yes:
             return
+        # An in-game Save not taken in yet is older than this reset: take it in first, so it cannot bring its
+        # values back at the next Play (#1092).
+        self.settings._take_ingame_graphics()
         from .. import config, schema, specs
         self.cfg.d["settings"] = {**schema.defaults(), **config.FIRST_RUN}
         self.cfg.apply_preset(self.cfg.gpu_vendor())
@@ -1012,13 +1015,15 @@ class MainWindow(QMainWindow):
         if self.session:
             self.session.update_haptics(settings)
 
-    def _import_ingame_graphics(self):
-        """Read pending in-game Graphics changes, refresh the Settings page, and surface any error (#1092)."""
+    def _import_ingame_graphics(self, refresh=True):
+        """Read pending in-game Graphics changes, refresh the Settings page, and surface any error (#1092).
+        refresh=False: the caller changes settings next and refreshes the page itself."""
         from .. import ingame
         problems = []
         applied = ingame.import_pending(self.cfg, log=lambda t: self.status(t), on_error=problems.append)
         if applied:
-            self.settings.rebuild()
+            if refresh:
+                self.settings.rebuild()
             self.write_toml()
         error = problems[-1] if problems else ""
         if error:

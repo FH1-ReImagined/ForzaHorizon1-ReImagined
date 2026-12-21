@@ -67,6 +67,13 @@ and MetalFX Temporal/Spatial reconstruction at 1440p or 4K output. Unsupported
 MetalFX output sizes are rejected before rebuilding the renderer. At 720p,
 presets retain a native 1x scene and adjust filtering.
 
+When a Save and a change in the launcher meet, the newer one wins: the launcher
+also takes `graphics-settings.json` in right before a change of its own (a
+Settings row, Reset, the recommended settings, a card's preset), so the Save
+lands first and the launcher's change on top. The 72 fps and render scale 2 of
+a "Play in VR" start are not taken from a Save as the player's choice, as with
+Battery saver's values. See [launcher.md](launcher.md) (#1092).
+
 Validation: the combined Windows TU4 build was tested on an RTX 5060 Ti using
 disposable copied saves at 2560x1440 with a 120 FPS cap. MSAA 720p scene/native
 1440p HUD, MSAA 1440p, SMAA 1440p and DLSS changes were exercised. Changing a
