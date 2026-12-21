@@ -1393,6 +1393,21 @@ now stops the game the way the close button does: on Windows it posts WM_CLOSE t
 it is still there after 10 s; on Linux `terminate()` is SIGTERM, which SDL turns into the same close request. Not tested on
 a real Windows machine (the code is exercised with the window call stubbed).
 
+A close that never finishes (#1079: with Keyboard and mouse on, closing the focused window could deadlock in the SDK
+before "Window closing, shutting down...", and the game kept running without a window) is ended by the game itself. The
+window's close request and the pause menu's Quit to desktop arm a watchdog (`src/platform/close_watchdog.cpp`); a normal
+close has ended the process about a quarter of a second later, so if the process is still there 10 s later the watchdog
+writes `FORZA: the close did not finish in 10 s; ending the process` to forza.log and ends it with exit code 0
+(`TerminateProcess` on Windows, `_exit` on Linux and macOS), which the Play page treats like any other close. It waits
+longer, with `FORZA: the close is waiting for a game save to finish`, while one of the game's save calls runs (Title
+Update 4 builds) or a file in a save folder (`<user data>/<profile>/4D5309C9`) was written in the last 2 s. This loses
+no more than a normal close does: that one also ends with `_Exit` 200 ms after telling the guest threads to stop, with no
+teardown; forza.log is flushed line by line, and the graphics settings and the Vulkan driver cache are written to a
+temporary file and renamed. The game's own restart (an invite, the benchmark) never arms it, and ends the process or
+replaces it with `execv`, which ends the watchdog with it. The deadlock itself is gone with ReIGlue 1360 in the SDK; to
+see the watchdog end a close, start the game with `FORZA_TEST_CLOSE_STALL=1` (test only: the close then stops right after
+arming it) and close the window. Tests: `forza-recomp/tests/close_watchdog_test.cpp`.
+
 "Last errors in the log" skips lines the game writes in normal play (`game.HARMLESS_ERRORS`: `ffmpeg:` audio frames,
 `Unimplemented XLIVEBASE/XAM message`, `ResolvePath(... device not found`, `[NtCreateFile] FAILED`, `STUB`), and shows
 no list when nothing else is left. Tests: `launcher/test_game_exit.py`.
