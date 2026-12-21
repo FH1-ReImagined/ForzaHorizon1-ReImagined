@@ -1,14 +1,21 @@
 import json
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from forza_launcher import dlss, gpu, ingame, schema
+from forza_launcher import build_env, dlss, game, gpu, ingame, schema
 from forza_launcher.config import Config
+
+try:
+    from PySide6.QtWidgets import QApplication
+except ImportError:
+    QApplication = None
 
 
 class InGameGraphicsTests(unittest.TestCase):
@@ -77,27 +84,34 @@ class InGameGraphicsTests(unittest.TestCase):
             self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
             self.assertEqual(Config(self.cfg.path).settings["forza_cockpit_fov"], degrees)
 
-    def test_invalid_cockpit_fov_rejects_whole_request(self):
-        previous = dict(self.cfg.settings)
+    def test_invalid_cockpit_fov_is_skipped_while_valid_settings_apply(self):
         for value in ("-1", "1", "39", "91", "nan", "inf", "62.5", "true"):
+            self.cfg.settings["frame_rate"] = 60
+            self.cfg.settings["forza_cockpit_fov"] = 0
+            errors = []
             self.request(frame_rate="120", forza_cockpit_fov=value)
-            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None))
-            self.assertEqual(self.cfg.settings, previous)
-            self.assertTrue(self.pending.exists())
+            self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+            self.assertEqual(self.cfg.settings["frame_rate"], 120)
+            self.assertEqual(self.cfg.settings["forza_cockpit_fov"], 0)
+            self.assertEqual(json.loads(self.pending.read_text(encoding="utf-8")),
+                             {"version": 1, "settings": {"forza_cockpit_fov": value}})
+            self.assertTrue(any("forza_cockpit_fov" in e for e in errors))
 
-    def test_all_camera_bases_round_trip_and_reject_partial_requests(self):
+    def test_all_camera_bases_round_trip_and_skip_only_invalid_keys(self):
         values = {key: str(60 + index) for index, key in enumerate(sorted(schema.CAMERA_FOV_KEYS))}
         self.request(**values)
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
         restored = Config(self.cfg.path)
         for key, value in values.items():
             self.assertEqual(restored.settings[key], int(value))
-        previous = dict(self.cfg.settings)
         for key in schema.CAMERA_FOV_KEYS:
+            previous = self.cfg.settings[key]
             bad = {**values, key: "91"}
+            errors = []
             self.request(**bad)
-            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None))
-            self.assertEqual(self.cfg.settings, previous)
+            self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+            self.assertEqual(self.cfg.settings[key], previous)
+            self.assertTrue(any(key in e for e in errors))
 
     def test_camera_and_world_lighting_settings_survive_one_native_save(self):
         fovs = {key: str(40 + i * 10) for i, key in enumerate(sorted(schema.CAMERA_FOV_KEYS))}
@@ -143,12 +157,44 @@ class InGameGraphicsTests(unittest.TestCase):
             self.request(upscaler="off", anti_aliasing=aa)
             self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
             self.assertEqual(Config(self.cfg.path).settings["forza_antialiasing"], aa)
-        for mode, aa in (("quality", "smaa"), ("fsr3_quality", "fsr3_native"),
-                         ("off", "integrated"), ("off", "msaa8x")):
+        pairs = [("fsr3_quality", "smaa"), ("fsr3_quality", "fsr3_native"), ("off", "integrated")]
+        if "fh1_upscaler" in schema.BY_KEY:
+            pairs.insert(0, ("quality", "smaa"))
+        for mode, aa in pairs:
             previous = dict(self.cfg.settings)
+            errors = []
             self.request(upscaler=mode, anti_aliasing=aa)
-            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None))
+            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
             self.assertEqual(self.cfg.settings, previous)
+            self.assertTrue(errors)
+        # An invalid AA value paired with upscaler=off applies upscaler and preserves the existing AA.
+        self.cfg.settings.update(present_effect="fsr3", forza_antialiasing="smaa")
+        errors = []
+        self.request(upscaler="off", anti_aliasing="msaa8x")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(self.cfg.settings["present_effect"], "bilinear")
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "smaa")
+        self.assertTrue(any("anti_aliasing" in e for e in errors))
+        # When AA is rejected alongside an active upscaler, AA is forced to "game" so they stay exclusive.
+        errors = []
+        self.request(upscaler="fsr3_quality", anti_aliasing="msaa8x")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
+        self.assertTrue(any("anti_aliasing" in e for e in errors))
+        # Legacy combined upscaler ("fsr3_native" / "dlaa") still remaps even when anti_aliasing is rejected.
+        errors = []
+        self.request(upscaler="fsr3_native", anti_aliasing="msaa8x")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(self.cfg.settings["present_effect"], "bilinear")
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "fsr3_native")
+        self.assertTrue(any("anti_aliasing" in e for e in errors))
+        if "fh1_upscaler" in schema.BY_KEY:
+            errors = []
+            self.request(upscaler="dlaa", anti_aliasing="msaa8x")
+            self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+            self.assertEqual(self.cfg.settings["fh1_upscaler"], "off")
+            self.assertEqual(self.cfg.settings["forza_antialiasing"], "dlaa")
+            self.assertTrue(any("anti_aliasing" in e for e in errors))
         self.cfg.settings.update(present_effect="fsr3", fsr3_mode="quality", fh1_upscaler="off")
         self.request(anti_aliasing="smaa")
         self.assertFalse(ingame.import_pending(self.cfg, lambda _: None))
@@ -156,21 +202,21 @@ class InGameGraphicsTests(unittest.TestCase):
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
         self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
 
-
-
-
     def test_shadow_softness_is_imported_and_validated(self):
         for value in ("soft", "softer", "console"):
             with self.subTest(value=value):
                 self.request(frame_rate="60", world_shadow_filter=value)
                 self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
                 self.assertEqual(Config(self.cfg.path).settings["world_shadow_filter"], value)
-        previous = dict(self.cfg.settings)
         for bad in ("high", "Soft", ""):
             with self.subTest(bad=bad):
+                self.cfg.settings["frame_rate"] = 60
+                errors = []
                 self.request(frame_rate="120", world_shadow_filter=bad)
-                self.assertFalse(ingame.import_pending(self.cfg, lambda _: None))
-                self.assertEqual(self.cfg.settings, previous)
+                self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+                self.assertEqual(self.cfg.settings["frame_rate"], 120)
+                self.assertEqual(self.cfg.settings["world_shadow_filter"], "console")
+                self.assertTrue(any("world_shadow_filter" in e for e in errors))
 
     def test_ambient_occlusion_is_imported_and_validated(self):
         for value in ("low", "high", "off"):
@@ -178,12 +224,15 @@ class InGameGraphicsTests(unittest.TestCase):
                 self.request(frame_rate="60", world_ambient_occlusion=value)
                 self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
                 self.assertEqual(Config(self.cfg.path).settings["world_ambient_occlusion"], value)
-        previous = dict(self.cfg.settings)
         for bad in ("on", "High", ""):
             with self.subTest(bad=bad):
+                self.cfg.settings["frame_rate"] = 60
+                errors = []
                 self.request(frame_rate="120", world_ambient_occlusion=bad)
-                self.assertFalse(ingame.import_pending(self.cfg, lambda _: None))
-                self.assertEqual(self.cfg.settings, previous)
+                self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+                self.assertEqual(self.cfg.settings["frame_rate"], 120)
+                self.assertEqual(self.cfg.settings["world_ambient_occlusion"], "off")
+                self.assertTrue(any("world_ambient_occlusion" in e for e in errors))
 
     def test_car_detail_is_imported_and_validated(self):
         for value in ("high", "ultra", "console"):
@@ -191,12 +240,15 @@ class InGameGraphicsTests(unittest.TestCase):
                 self.request(frame_rate="60", world_car_detail=value)
                 self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
                 self.assertEqual(Config(self.cfg.path).settings["world_car_detail"], value)
-        previous = dict(self.cfg.settings)
         for bad in ("off", "Ultra", ""):
             with self.subTest(bad=bad):
+                self.cfg.settings["frame_rate"] = 60
+                errors = []
                 self.request(frame_rate="120", world_car_detail=bad)
-                self.assertFalse(ingame.import_pending(self.cfg, lambda _: None))
-                self.assertEqual(self.cfg.settings, previous)
+                self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+                self.assertEqual(self.cfg.settings["frame_rate"], 120)
+                self.assertEqual(self.cfg.settings["world_car_detail"], "console")
+                self.assertTrue(any("world_car_detail" in e for e in errors))
 
     def test_20_and_40_fps_are_imported(self):
         for rate in (20, 40, 30):
@@ -205,17 +257,175 @@ class InGameGraphicsTests(unittest.TestCase):
                 self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
                 self.assertEqual(Config(self.cfg.path).settings["frame_rate"], rate)
 
-    def test_invalid_request_does_not_partially_apply(self):
+    def test_all_invalid_request_applies_nothing_and_keeps_file(self):
         previous = dict(self.cfg.settings)
-        for values in [{"frame_rate": "120", "output": "12k"},
-                       {"frame_rate": "360"}, {"frame_rate": "45"}, {"resolution_scale": "0"},
+        for values in [{"frame_rate": "360"}, {"frame_rate": "45"}, {"resolution_scale": "0"},
                        {"vsync": "maybe"}, {"upscaler": "dlss5"},
                        {"extra_args": "--unknown=true"}]:
             with self.subTest(values=values):
+                errors = []
                 self.request(**values)
-                self.assertFalse(ingame.import_pending(self.cfg, lambda _: None))
+                self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
                 self.assertEqual(self.cfg.settings, previous)
                 self.assertTrue(self.pending.exists())
+                self.assertTrue(errors)
+
+    def test_regpu_unsupported_upscaler_still_imports_valid_settings(self):
+        # #1092: an unsupported upscaler (e.g. ReGPU's FSR 1) must not block the rest of the saved file,
+        # and the skipped keys stay in graphics-settings.json so ReGPU still reads FSR 1 on the next start.
+        # ReGPU FSR 1 rows are recognised and kept quietly on the first import too (#1092).
+        errors = []
+        self.request(output="1440p", upscaler="fsr1_quality", anti_aliasing="integrated",
+                     frame_rate="120", motion_blur="false")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertTrue(self.pending.exists())
+        self.assertEqual(json.loads(self.pending.read_text(encoding="utf-8")),
+                         {"version": 1, "settings": {"upscaler": "fsr1_quality", "anti_aliasing": "integrated"}})
+        saved = Config(self.cfg.path)
+        self.assertEqual(saved.settings["resolution"], "1440p")
+        self.assertEqual(saved.settings["frame_rate"], 120)
+        self.assertFalse(saved.settings["motion_blur"])
+        self.assertEqual(errors, [])
+        self.assertFalse(ingame.import_pending(saved, lambda _: None, on_error=errors.append))
+        self.assertEqual(errors, [])
+
+    def test_kept_rejected_rows_report_once_and_never_reapply(self):
+        self.cfg.settings.update(fh1_upscaler="quality", forza_antialiasing="game", frame_rate=60)
+        errors = []
+        self.request(upscaler="bogus_upscaler", anti_aliasing="smaa", frame_rate="90")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(self.cfg.settings["frame_rate"], 90)
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
+        self.assertTrue(errors)
+        # Even after the launcher upscaler changes so the kept AA row would now be valid,
+        # the rewritten file's stamp prevents re-applying old kept rows or repeating the error.
+        errors.clear()
+        self.cfg.settings["fh1_upscaler"] = "off"
+        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
+        self.assertEqual(errors, [])
+
+    def test_rejected_upscaler_checks_aa_against_current_upscaler(self):
+        # When the in-game upscaler is rejected, anti_aliasing must still be validated against the
+        # launcher's active upscaler so an incompatible pair (e.g. DLSS + SMAA) is never saved.
+        self.cfg.settings.update(fh1_upscaler="quality", forza_antialiasing="game", frame_rate=60)
+        errors = []
+        self.request(upscaler="fsr1_quality", anti_aliasing="smaa", frame_rate="90")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(self.cfg.settings["frame_rate"], 90)
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
+        self.assertTrue(any("upscaler" in e and "anti_aliasing" in e for e in errors))
+        self.assertEqual(json.loads(self.pending.read_text(encoding="utf-8")),
+                         {"version": 1, "settings": {"upscaler": "fsr1_quality", "anti_aliasing": "smaa"}})
+
+    def test_integrated_legacy_modes_match_reload(self):
+        modes = ["fsr3_native"]
+        if "fh1_upscaler" in schema.BY_KEY:
+            modes.append("dlaa")
+        for mode in modes:
+            with self.subTest(mode=mode):
+                self.cfg.settings.update(present_effect="fsr3", forza_antialiasing="game")
+                self.request(upscaler=mode, anti_aliasing="integrated")
+                self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, self.fail))
+                for settings in (self.cfg.settings, Config(self.cfg.path).settings):
+                    self.assertEqual(settings["forza_antialiasing"], mode)
+                    self.assertEqual(settings.get("fh1_upscaler", "off"), "off")
+                    self.assertEqual(settings["present_effect"], "bilinear")
+                    if mode == "fsr3_native":
+                        self.assertEqual(settings["fsr3_mode"], "quality")
+
+    def test_persistent_lock_warns_once_and_retries_cleanup(self):
+        self.cfg.settings["frame_rate"] = 0
+        self.request(frame_rate="60", upscaler="bogus")
+        errors = []
+        replace = os.replace
+
+        def locked(src, dst):
+            if Path(dst) == self.pending:
+                raise PermissionError("locked")
+            replace(src, dst)
+
+        with patch.object(ingame.display, "effective", return_value={"frame_rate": 60}):
+            with patch("os.replace", side_effect=locked):
+                for _ in range(3):
+                    self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, errors.append))
+            self.assertEqual(len(errors), 1)
+            self.assertIn("locked", errors[0])
+            self.assertIn("upscaler", errors[0])
+            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, self.fail))
+        self.assertEqual(json.loads(self.pending.read_text())["settings"], {"upscaler": "bogus"})
+        self.assertEqual(self.cfg.settings["frame_rate"], 0)
+
+    def test_locked_pending_file_does_not_replay_after_restart(self):
+        errors = []
+        self.request(frame_rate="120")
+        stamp = self.pending.stat().st_mtime_ns
+        with patch.object(Path, "unlink", side_effect=PermissionError("locked")):
+            self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, errors.append))
+            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, self.fail))
+        self.assertIn("locked", errors[-1])
+        self.cfg.settings["frame_rate"] = 90
+        self.cfg.save()
+        loaded = Config(self.cfg.path)
+        self.assertEqual(loaded.settings["frame_rate"], 90)
+        self.assertFalse(self.pending.exists())
+        # A genuinely new save with identical contents must still apply.
+        self.request(frame_rate="120")
+        os.utime(self.pending, ns=(stamp, stamp + 2_000_000_000))
+        self.assertTrue(ingame.import_pending(loaded, lambda _: None))
+        self.assertEqual(loaded.settings["frame_rate"], 120)
+
+    def test_failed_partial_rewrite_retries_only_cleanup(self):
+        errors = []
+        self.request(frame_rate="120", upscaler="fsr1_quality", anti_aliasing="integrated")
+        original = self.pending.read_bytes()
+        replace = os.replace
+
+        def locked(src, dst):
+            if Path(dst) == self.pending:
+                raise PermissionError("locked")
+            replace(src, dst)
+
+        with patch("os.replace", side_effect=locked):
+            self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, errors.append))
+        self.assertIn("locked", errors[-1])
+        self.assertEqual(self.pending.read_bytes(), original)
+        self.cfg.settings["frame_rate"] = 90
+        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None))
+        self.assertEqual(self.cfg.settings["frame_rate"], 90)
+        self.assertEqual(json.loads(self.pending.read_text())["settings"],
+                         {"upscaler": "fsr1_quality", "anti_aliasing": "integrated"})
+        errors.clear()
+        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, errors.append))
+        self.assertFalse(errors)
+        self.assertTrue(self.pending.exists())
+
+    def test_new_save_during_import_survives_cleanup(self):
+        self.request(frame_rate="120")
+        save = self.cfg.save
+
+        def save_again():
+            save()
+            self.request(frame_rate="90")
+
+        with patch.object(self.cfg, "save", side_effect=save_again):
+            self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        self.assertEqual(self.cfg.settings["frame_rate"], 90)
+
+    def test_build_plan_import_graphics_flag_and_prebuild_skips_worker_import(self):
+        from forza_launcher import shader_prebuild
+        with patch.object(ingame, "import_pending") as read, patch.object(game, "_build_plan"):
+            game.build_plan(self.cfg, None, write=True, battery_saver=False, import_graphics=False)
+            read.assert_not_called()
+            game.build_plan(self.cfg, None, write=True, battery_saver=False)
+            read.assert_called_once_with(self.cfg, print)
+        with patch.object(shader_prebuild, "build_problem", return_value=""), \
+                patch("forza_launcher.datafolder.play_blocker", return_value=""), \
+                patch.object(game, "build_plan", side_effect=shader_prebuild.PrebuildError("stop")) as bp:
+            with self.assertRaises(shader_prebuild.PrebuildError):
+                shader_prebuild.prebuild(self.cfg, None, log=lambda _: None)
+            self.assertIs(bp.call_args.kwargs.get("import_graphics"), False)
 
     def test_failed_config_save_keeps_the_request_for_retry(self):
         previous = dict(self.cfg.settings)
@@ -230,11 +440,86 @@ class InGameGraphicsTests(unittest.TestCase):
         previous = dict(self.cfg.settings)
         for document in [{"version": True, "settings": {"frame_rate": "120"}},
                          {"version": 1, "settings": {"output": []}},
+                         {"version": 1, "settings": {"upscaler": []}},
                          {"version": 1, "settings": {"vsync": True}}]:
             with self.subTest(document=document):
                 self.pending.write_text(json.dumps(document))
                 self.assertFalse(ingame.import_pending(self.cfg, lambda _: None))
                 self.assertEqual(self.cfg.settings, previous)
+
+    def test_damaged_nested_and_markup_unknown_keys_never_crash_or_leak(self):
+        # RecursionError inside json.loads is caught, warned once, and stamped.
+        errors = []
+        nested = "[" * 2000 + "]" * 2000
+        self.pending.write_text(nested, encoding="utf-8")
+        real_loads = json.loads
+        def fail_nested(text, *args, **kwargs):
+            if text == nested:
+                raise RecursionError("maximum recursion depth exceeded")
+            return real_loads(text, *args, **kwargs)
+        with patch.object(ingame.json, "loads", side_effect=fail_nested), \
+             patch.object(ingame.paths, "log_error") as log_error:
+            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+            self.assertEqual(len(errors), 1)
+            self.assertIn("maximum recursion depth exceeded", errors[0])
+            errors.clear()
+            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+            self.assertEqual(errors, [])
+            log_error.assert_not_called()
+        # Unknown keys (including markup or surrogates) are counted, never echoed raw, and not kept on rewrite.
+        errors = []
+        self.pending.write_text(
+            '{"version":1,"settings":{"frame_rate":"120","<b>bad</b>":"1","\\ud800":"2"}}',
+            encoding="utf-8",
+        )
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(self.cfg.settings["frame_rate"], 120)
+        self.assertFalse(self.pending.exists())
+        self.assertTrue(any("2 unknown settings" in e for e in errors))
+        self.assertFalse(any("<b>" in e for e in errors))
+        # A surrogate inside a known key's value cannot be rewritten as UTF-8: unlink it so it reports once.
+        errors = []
+        self.pending.write_text(
+            '{"version":1,"settings":{"upscaler":"\\ud800","frame_rate":"120"}}',
+            encoding="utf-8",
+        )
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(self.cfg.settings["frame_rate"], 120)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("upscaler", errors[0])
+        self.assertFalse(self.pending.exists())
+        errors.clear()
+        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(errors, [])
+
+    def test_unexpected_exception_logs_traceback_and_stamps(self):
+        errors = []
+        self.request(frame_rate="120")
+        with patch.object(ingame, "translate_partial", side_effect=KeyError("missing")), \
+             patch.object(ingame.paths, "log_error") as log_error:
+            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+            self.assertEqual(len(errors), 1)
+            self.assertIn("missing", errors[0])
+            log_error.assert_called_once()
+            self.assertEqual(log_error.call_args[0][0], "import in-game graphics settings")
+            self.assertIsInstance(log_error.call_args[0][1], KeyError)
+            errors.clear()
+            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+            self.assertEqual(errors, [])
+            log_error.assert_called_once()
+
+    def test_no_change_with_skipped_row_uses_accurate_message(self):
+        # Match display (0 -> 60 Hz) produces no settings change, while upscaler is skipped.
+        self.cfg.settings["frame_rate"] = 0
+        errors = []
+        with patch.object(ingame.display, "effective", return_value={"frame_rate": 60}):
+            self.request(frame_rate="60", upscaler="bogus_upscaler")
+            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertTrue(any(e.startswith("Some in-game graphics settings were skipped:") for e in errors))
+        # A second import with the rewritten kept file stays quiet.
+        errors.clear()
+        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(errors, [])
 
     def test_starting_launcher_imports_settings_before_showing_them(self):
         self.cfg.save()
@@ -260,6 +545,102 @@ class InGameGraphicsTests(unittest.TestCase):
             self.assertFalse(dlss.enabled(self.cfg))
             self.cfg.settings["gpu_backend"] = "d3d12"
             self.assertFalse(dlss.menu_runtime_enabled(self.cfg))
+
+
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
+class InGameWindowSyncTests(unittest.TestCase):
+    """#1092: MainWindow imports in-game changes on game exit, refreshes Settings, and surfaces errors."""
+
+    def setUp(self):
+        self.app = QApplication.instance() or QApplication([])
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.cfg = Config(self.root / "launcher.json")
+        self.cfg.advanced["data_root"] = str(self.root)
+        self.cfg.gpu.update(checked=True, vendor="amd")
+        self.cfg.d["check_updates"] = False
+        self.cfg.settings["share_shader_list"] = False
+        self.cfg.d["online_features"]["ask"] = False
+        self.cfg.save()
+        self.cfg = Config(self.cfg.path)
+        for target, kw in (("forza_launcher.paths.config_dir", {"return_value": self.root}),
+                           ("forza_launcher.game.find_game", {"return_value": (None, [])}),
+                           ("forza_launcher.gpu.vulkan_devices", {"return_value": []}),
+                           ("forza_launcher.build_env._detect_tools", {"return_value": build_env.Tools()}),
+                           ("forza_launcher.paths.in_checkout", {"return_value": False}),
+                           ("forza_launcher.shader_share.share_in_background", {"return_value": None})):
+            p = patch(target, **kw)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def window(self, cfg=None):
+        from forza_launcher.ui.window import MainWindow
+        win = MainWindow(self.cfg if cfg is None else cfg)
+        self.addCleanup(win.close)
+        self.app.processEvents()
+        return win
+
+    def _finish_game(self, win):
+        session = MagicMock()
+        session.poll.return_value = 0
+        session.relaunch.return_value = False
+        session.stop_requested = False
+        win.session = session
+        win.session_plan = MagicMock(fm4_track="", save_profile=None)
+        with patch.object(game, "exit_is_crash", return_value=False):
+            win._poll()
+        self.app.processEvents()
+
+    def test_game_exit_imports_settings_and_refreshes_settings_page(self):
+        win = self.window()
+        (self.root / ingame.FILENAME).write_text(json.dumps({"version": 1, "settings": {"frame_rate": "120"}}))
+        self._finish_game(win)
+        self.assertEqual(self.cfg.settings["frame_rate"], 120)
+        self.assertFalse((self.root / ingame.FILENAME).exists())
+        self.assertEqual(win.settings.rows["frame_rate"].control.currentText(), "120 fps")
+
+    def test_game_exit_shows_partial_import_warning_in_window(self):
+        win = self.window()
+        (self.root / ingame.FILENAME).write_text(json.dumps({
+            "version": 1,
+            "settings": {"frame_rate": "120", "upscaler": "bogus_upscaler"},
+        }))
+        self._finish_game(win)
+        self.assertEqual(self.cfg.settings["frame_rate"], 120)
+        self.assertIn("upscaler", win.footer.text())
+        self.assertIn("upscaler", win.play.warn.text())
+        # A later game exit with the same kept file stays quiet and shows "The game closed."
+        self._finish_game(win)
+        self.assertEqual(win.play.msg.text(), "The game closed.")
+        self.assertTrue(win.play.warn.isHidden())
+
+    def test_game_exit_import_exception_does_not_skip_crash_or_close(self):
+        win = self.window()
+        win._close_after_game = True
+        with patch.object(win, "_import_ingame_graphics", side_effect=RuntimeError("boom")), \
+                patch("forza_launcher.paths.log_error") as log_err, \
+                patch.object(win, "close") as close_win:
+            self._finish_game(win)
+        log_err.assert_called_once()
+        close_win.assert_called_once()
+
+    def test_prebuild_imports_ingame_graphics_before_starting_task(self):
+        win = self.window()
+        (self.root / ingame.FILENAME).write_text(json.dumps({"version": 1, "settings": {"frame_rate": "120"}}))
+        with patch.object(win.setup, "_start") as start_task:
+            win.setup._prebuild()
+        self.assertEqual(self.cfg.settings["frame_rate"], 120)
+        self.assertEqual(win.settings.rows["frame_rate"].control.currentText(), "120 fps")
+        start_task.assert_called_once()
+
+    def test_startup_import_error_shows_in_window(self):
+        (self.root / ingame.FILENAME).write_text("{not json")
+        loaded = Config(self.cfg.path)
+        self.assertIn("Could not load in-game graphics settings", loaded.ingame_import_error)
+        win = self.window(loaded)
+        self.assertIn("Could not load in-game graphics settings", win.footer.text())
+        self.assertIn("Could not load in-game graphics settings", win.play.warn.text())
 
 
 if __name__ == "__main__":

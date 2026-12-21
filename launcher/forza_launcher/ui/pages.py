@@ -1252,6 +1252,8 @@ class SetupPage(QWidget):
         if getattr(self.window, "running", lambda: False)():
             QMessageBox.information(self, "Prebuild shaders", "Close the game first: the prebuild starts it.")
             return
+        if hasattr(self.window, "_import_ingame_graphics"):
+            self.window._import_ingame_graphics()
         self.bar4.setRange(0, 1000)
         t = workers.prebuild_task(self.cfg)
         self._start(t, self.bar4, self.cancel4, self.msg4)

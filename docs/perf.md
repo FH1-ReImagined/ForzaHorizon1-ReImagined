@@ -2638,6 +2638,8 @@ mixer around the four cores of a Deck and let any thread run on the command proc
   measured on a Deck here.
 - A placement thread applies the rules every 0.5 s for the first 20 s (threads inherit the mask of the thread that starts
   them) and every 5 s after; setting the value to `off` puts every pinned thread back on the process's original mask.
+- When the game starts itself again (the built-in benchmark, an invite accepted in free roam), the restart gets the CPUs
+  the process started with, not the one CPU the thread that asked for it was pinned to (#475).
 - `REX_THREAD_CORES_FILE=path` (environment): the first line of the file, while it exists, replaces the cvar's value and
   is read every 250 ms. It is how the in-run comparisons below switch a layout on and off.
 
