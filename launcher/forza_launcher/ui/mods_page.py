@@ -479,6 +479,9 @@ class ModsPage(FolderListPage):
                 if fm4cars.mirrored_hull(self.cfg):
                     text += (" They were imported with an older version: import again to update their "
                              "collision shape (many cars will handle a little differently).")
+                if fm4cars.dark_at_night(self.cfg):
+                    text += (" Their lamps and dashboards stay dark at night: import again to have them "
+                             "light up with the headlights.")
                 self.fm4_message.setText(text)
             else:
                 self.fm4_message.setText("")
