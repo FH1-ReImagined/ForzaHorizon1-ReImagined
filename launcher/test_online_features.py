@@ -142,6 +142,54 @@ class NetworkGateTests(Base):
         self.assertNotIn("coop_results", config.render_toml(self.cfg))
 
 
+class BeforeTheAnswerTests(Base):
+    """forza.toml while a new profile's welcome waits (#1122): a game started by hand meanwhile (the launcher
+    closed or stopped during the welcome) gets no server and no Discord activity, whatever the server choice."""
+    MODES = ("public", "custom", "local", "offline")
+
+    def toml(self, cfg=None):
+        return config.parse_toml(config.render_toml(cfg or self.cfg))
+
+    def pending(self, mode):
+        self.cfg.online.update(mode=mode, custom_server="192.0.2.10:21200")
+        online_features.ask_at_first_window(self.cfg)
+        self.assertTrue(online_features.welcome_pending(self.cfg))
+
+    def test_no_server_and_no_discord_activity_before_the_answer(self):
+        for mode in self.MODES:
+            with self.subTest(mode=mode):
+                self.pending(mode)
+                toml = self.toml()
+                self.assertNotIn("live_server", toml)
+                self.assertIs(toml["discord_presence"], False)
+                self.assertEqual(self.cfg.server_spec(), "")
+                self.assertEqual(features(self.cfg)[0], mode, "the choice itself is kept for the welcome")
+                self.assertTrue(self.cfg.settings["discord_presence"])
+
+    def test_the_answer_brings_the_server_and_discord_back(self):
+        from forza_launcher import PUBLIC_SERVER
+        for mode, server in (("public", PUBLIC_SERVER), ("custom", "192.0.2.10:21200")):
+            with self.subTest(mode=mode):
+                self.pending(mode)
+                online_features.state(self.cfg)["ask"] = False     # the welcome's Continue (PlayPresetDialog.apply)
+                toml = self.toml()
+                self.assertEqual(toml["live_server"], server)
+                self.assertNotIn("discord_presence", toml)
+
+    def test_a_player_who_is_not_asked_gets_the_same_forza_toml(self):
+        from forza_launcher import PUBLIC_SERVER
+        expected = {"public": f'live_server = "{PUBLIC_SERVER}"', "custom": 'live_server = "192.0.2.10:21200"',
+                    "local": None, "offline": None}
+        for mode in self.MODES:
+            with self.subTest(mode=mode):
+                self.cfg.online.update(mode=mode, custom_server="192.0.2.10:21200")
+                self.assertFalse(online_features.welcome_pending(self.cfg))
+                lines = config.render_toml(self.cfg).splitlines()
+                self.assertEqual([x for x in lines if x.startswith("live_server")],
+                                 [expected[mode]] if expected[mode] else [])
+                self.assertFalse([x for x in lines if x.startswith("discord_presence")])
+
+
 class PolicyTextTests(unittest.TestCase):
     def test_the_policy_is_plain_ascii_for_the_installer_page(self):
         # Inno Setup shows PRIVACY.md (as licenses/PRIVACY.txt) on a plain-text page.

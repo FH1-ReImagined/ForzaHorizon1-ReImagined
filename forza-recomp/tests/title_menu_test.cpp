@@ -181,6 +181,8 @@ bool Page(PPCContext&, uint8_t* base, uint32_t screen, bool) {
 }
 namespace forza {
 void UpdatePerformanceOverlay() { Check(graphics_snapshot, "title layout tick only"); }
+// Defined in main.cpp, which this test does not build (#1154: MSVC needs it to link).
+void ApplyPresentOnSubmissionDefault(std::string_view) {}
 }
 
 namespace {
