@@ -51,7 +51,10 @@ def _default():
         "settings": {**schema.defaults(), **FIRST_RUN},
         # The graphics card the player has (#52): '' until detected; the player can change it.
         # vulkan: its Vulkan devices and their driver's API version (gpu.vulkan_devices, #672); None: unknown.
-        "gpu": {"vendor": "", "detected": "", "name": "", "checked": False, "vulkan": None},
+        # d3d12_for_driver: the launcher chose Direct3D 12 for the Intel Vulkan driver, not the player; vulkan_offer:
+        # "due" once a driver change took that problem away, "answered" after Use Vulkan or Keep Direct3D 12.
+        "gpu": {"vendor": "", "detected": "", "name": "", "checked": False, "vulkan": None,
+                "d3d12_for_driver": False, "vulkan_offer": ""},
         # The PC's CPU, RAM and card (#206): the detected specs plus what the player already answered
         # (dismissed: the warnings, world_detail: the offer of higher World detail; each a hardware signature).
         "specs": {"checked": False, "fingerprint": "", "dismissed": "", "world_detail": "", "values": None},
@@ -73,7 +76,7 @@ def _default():
         # One-time fixes of values an older launcher saved: done once, so a later choice sticks.
         "migrated": {"discord_application_id": False, "gpu_wait_blocking": False,
                      "nvidia_pipeline_cache": False, "scene_540": False,
-                     "paint_job_2x": False},
+                     "paint_job_2x": False, "intel_d3d12_choice": False},
     }
 
 
@@ -258,7 +261,8 @@ class Config:
         except (OSError, ValueError):
             # A new launcher.json starts with today's defaults: nothing to migrate later.
             self.d["migrated"].update(discord_application_id=True, gpu_wait_blocking=True,
-                                      nvidia_pipeline_cache=True, scene_540=True, paint_job_2x=True)
+                                      nvidia_pipeline_cache=True, scene_540=True, paint_job_2x=True,
+                                      intel_d3d12_choice=True)
             self._base = self._stored()
             return
         if isinstance(data, dict):
@@ -296,6 +300,13 @@ class Config:
             if self.d["gpu"].get("vendor") == gpu.NVIDIA:
                 self.d["settings"]["vulkan_store_pipeline_cache"] = False
             migrated["nvidia_pipeline_cache"] = True
+        # Up to 0.5.0 the launcher did not note when it chose Direct3D 12 for an Intel Vulkan driver that can't run the
+        # game (a new launcher.json, Reset, the Intel preset, "Use Direct3D 12"). Direct3D 12 saved with that driver
+        # still known is taken as its choice: one dismissible offer of Vulkan after a driver update at most.
+        if not migrated.get("intel_d3d12_choice"):
+            self.gpu["d3d12_for_driver"] = bool(gpu.IS_WINDOWS and self.settings.get("gpu_backend") == "d3d12"
+                                                and self.intel_vulkan_problem() is not None)
+            migrated["intel_d3d12_choice"] = True
         self.d['haptics'] = normalize_haptics(self.d.get('haptics'))
         prefs = self.d.get('save_manager')
         if not isinstance(prefs, dict):
@@ -403,16 +414,21 @@ class Config:
         """Ask the Vulkan driver which API version it has (each launcher start: a driver update changes it).
         A new launcher.json on Windows whose Intel iGPU has a driver below Vulkan 1.3 or on the legacy branch
         before 31.0.101.2141 (#1065) gets Direct3D 12; an existing one keeps its Graphics API (Setup and Play warn
-        and offer "Use Direct3D 12").
+        and offer "Use Direct3D 12"). When a driver change takes the problem away while the Direct3D 12 the
+        launcher chose is still set, Setup and Play offer Vulkan once (vulkan_offer_text); nothing is switched.
         Returns True when what is known changed."""
         found = gpu.vulkan_devices() if devices is None else devices
         if not found:
             return False   # unknown: keep what was known
+        before = self.intel_vulkan_problem()
         first = self.gpu.get("vulkan") is None
         changed = self.gpu.get("vulkan") != found
         self.gpu["vulkan"] = found
         if first and not self.loaded:
             self.apply_intel_vulkan_default()
+        elif before is not None and self.intel_vulkan_problem() is None and self.d3d12_for_intel_driver() \
+                and not self.gpu.get("vulkan_offer"):
+            self.gpu["vulkan_offer"] = "due"
         return changed
 
     def apply_intel_vulkan_default(self):
@@ -420,6 +436,53 @@ class Config:
         Reset settings get (#672, #1065)."""
         if gpu.IS_WINDOWS and self.intel_vulkan_problem() is not None:
             self.settings["gpu_backend"] = "d3d12"
+            self.gpu["d3d12_for_driver"] = True
+
+    def use_intel_vulkan_fix(self) -> dict:
+        """ "Use Direct3D 12" on Setup or Play: intel_vulkan_fix set, as the launcher's choice. Returns it."""
+        fix = self.intel_vulkan_fix()
+        if fix:
+            self.settings.update(fix)
+            self.gpu["d3d12_for_driver"] = True
+        return fix
+
+    def player_chose_graphics_api(self):
+        """The player set Graphics API on the Settings page: from now on it is theirs, never the launcher's."""
+        self.gpu["d3d12_for_driver"] = False
+
+    def d3d12_for_intel_driver(self) -> bool:
+        """Direct3D 12 is set (Windows) and the launcher, not the player, chose it for the Intel Vulkan driver."""
+        return (gpu.IS_WINDOWS and self.settings.get("gpu_backend") == "d3d12"
+                and self.gpu.get("d3d12_for_driver") is True)
+
+    def intel_d3d12_note(self) -> str:
+        """The quiet note next to Graphics API while Direct3D 12 runs because of the Intel Vulkan driver: why,
+        and the newer driver that ran Vulkan (gpu.intel_d3d12_note); '' elsewhere."""
+        problem = self.intel_vulkan_problem()
+        if problem is None or not gpu.IS_WINDOWS or self.settings.get("gpu_backend") != "d3d12":
+            return ""
+        return gpu.intel_d3d12_note(*problem)
+
+    def vulkan_offer_text(self) -> str:
+        """Setup and Play, once: the driver changed and the launcher knows of no Vulkan problem with it, while the
+        Direct3D 12 it chose for the earlier driver is still set. '' when not due or already answered."""
+        if self.gpu.get("vulkan_offer") != "due" or not self.d3d12_for_intel_driver() \
+                or self.intel_vulkan_problem() is not None:
+            return ""
+        d = gpu.game_vulkan_device(self.gpu.get("vulkan"), self.gpu_vendor(), self._vulkan_index())
+        if d is None or d.get("vendor_id") != gpu.PCI_INTEL or d.get("type") != gpu.VK_INTEGRATED:
+            return ""
+        return gpu.INTEL_VULKAN_OFFER
+
+    def answer_vulkan_offer(self, use: bool) -> dict:
+        """ "Use Vulkan" (use) or "Keep Direct3D 12": never offered again, and the Graphics API is the player's
+        from now on. Returns what changed in the settings."""
+        self.gpu["vulkan_offer"] = "answered"
+        self.gpu["d3d12_for_driver"] = False
+        if not use:
+            return {}
+        self.settings["gpu_backend"] = "vulkan"
+        return {"gpu_backend": "vulkan"}
 
     def old_intel_vulkan(self):
         """The game's Vulkan device when it is an Intel iGPU the Vulkan renderer can't use (a driver below
@@ -432,12 +495,14 @@ class Config:
         devices = self.gpu.get("vulkan")
         if not isinstance(devices, list):
             return None
-        try:
-            index = int(self.settings.get("vulkan_device", -1))
-        except (TypeError, ValueError):
-            index = -1
         vendor = self.gpu_vendor() if vendor is None else vendor
-        return gpu.intel_vulkan_problem(devices, vendor, index, gpu.IS_WINDOWS)
+        return gpu.intel_vulkan_problem(devices, vendor, self._vulkan_index(), gpu.IS_WINDOWS)
+
+    def _vulkan_index(self) -> int:
+        try:
+            return int(self.settings.get("vulkan_device", -1))
+        except (TypeError, ValueError):
+            return -1
 
     def intel_vulkan_warning(self) -> str:
         """The warning for Setup and Play: '' when the driver is fine or unknown, or when the game already
@@ -464,7 +529,11 @@ class Config:
 
     def apply_preset(self, vendor: str) -> list:
         """Write preset_settings into the settings; returns the keys that changed."""
-        return gpu.apply_preset(self.settings, vendor, self.intel_vulkan_problem(vendor) is not None)
+        problem = self.intel_vulkan_problem(vendor) is not None
+        changed = gpu.apply_preset(self.settings, vendor, problem)
+        if gpu.preset_settings(vendor, problem).get("gpu_backend") == "d3d12":
+            self.gpu["d3d12_for_driver"] = True     # Intel's preset on that driver: the launcher's choice
+        return changed
 
     def choice_note(self, vendor: str, key: str, value) -> str:
         """gpu.choice_note, without the "slower render path on Intel" mark on Direct3D 12 where it is the advice
