@@ -109,4 +109,24 @@ inline bool ResolveUser0Capabilities(GuestFunc sdk, PPCContext& ctx, uint8_t* ba
   return false;
 }
 
+// Keeps the wheel mask right between the game's capabilities calls. The game reads the device type
+// once, when player 1 connects, and not again while any pad stays connected (#878), so a wheel
+// that moves to another slot is looked up here. `probe(slot)` says whether a slot is a wheel.
+struct WheelTracker {
+  bool game_has_wheel = false;  // the game was told player 1 is a wheel
+  uint32_t connected = 0;       // the slots that answered at the last read
+
+  template <class Probe>
+  void Update(uint32_t now, std::atomic<uint32_t>& wheel_mask, Probe&& probe) {
+    if (now == connected) return;
+    connected = now;
+    if (!now) game_has_wheel = false;  // player 1 is gone: the game reads the type again
+    uint32_t mask = 0;
+    for (uint32_t slot = 0; game_has_wheel && slot < 32; ++slot) {
+      if ((now & (1u << slot)) && probe(slot)) mask |= 1u << slot;
+    }
+    wheel_mask.store(mask, std::memory_order_relaxed);
+  }
+};
+
 }  // namespace forza::input_caps

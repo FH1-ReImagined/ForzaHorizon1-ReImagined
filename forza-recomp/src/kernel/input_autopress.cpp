@@ -46,9 +46,12 @@
 #include "../debug/frame_stats.h"
 
 #include <rex/cvar.h>
+#include <rex/input/input_system.h>
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
+#include <rex/runtime.h>
+#include <rex/system/kernel_state.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -412,6 +415,18 @@ bool ReadSlot(GuestFunc sdk, PPCContext& ctx, uint8_t* base, uint32_t slot, uint
 
 // Bitmask of SDK slots reporting XINPUT_DEVSUBTYPE_WHEEL when Capabilities() ran (0: none, #878).
 std::atomic<uint32_t> g_wheel_mask{0};
+std::mutex g_wheel_tracker_mutex;
+forza::input_caps::WheelTracker g_wheel_tracker;
+
+// Flags 0: the wheel driver does not take it for the game's own question (title_caps).
+bool SlotIsWheel(uint32_t slot) {
+  const auto* ks = rex::system::kernel_state();
+  const auto* runtime = ks ? ks->emulator() : nullptr;
+  auto* input = runtime ? static_cast<rex::input::InputSystem*>(runtime->input_system()) : nullptr;
+  rex::input::X_INPUT_CAPABILITIES caps{};
+  return input && input->GetCapabilities(slot, 0, &caps) == 0 &&
+         caps.sub_type == forza::input_caps::kSubTypeWheel;
+}
 
 // Merges `in` into `acc`: buttons combined, the larger trigger and the stick pushed
 // furthest win. ReadSlot has already filtered the live controller axes.
@@ -458,13 +473,17 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   } else {
     connected = false;
     const uint32_t wheel_mask = g_wheel_mask.load(std::memory_order_relaxed);
+    uint32_t slots = 0;
     for (uint32_t slot = 0; slot < kSlots; ++slot) {
       PadState pad;
       if (ReadSlot(sdk, ctx, base, slot, flags, buffer, pad, timing, wheel_mask)) {
         connected = true;
+        slots |= 1u << slot;
         Merge(state, pad);
       }
     }
+    std::lock_guard<std::mutex> lock(g_wheel_tracker_mutex);
+    g_wheel_tracker.Update(slots, g_wheel_mask, SlotIsWheel);
   }
   if (user == 0 && record_file && connected) {
     static PadState last;
@@ -575,6 +594,10 @@ void Capabilities(GuestFunc sdk, PPCContext& ctx, uint8_t* base, forza::input_ca
   const bool prefer_wheel = rex::cvar::GetFlagByName("wheel_mode") != "off";
   if (forza::input_caps::ResolveUser0Capabilities(sdk, ctx, base, args, kSlots, caps_buf,
                                                   g_wheel_mask, prefer_wheel)) {
+    if (g_wheel_mask.load(std::memory_order_relaxed)) {
+      std::lock_guard<std::mutex> lock(g_wheel_tracker_mutex);
+      g_wheel_tracker.game_has_wheel = true;
+    }
     return;
   }
   if (scripted || forza::benchmark::WantsPad()) {

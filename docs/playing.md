@@ -675,8 +675,9 @@ is the first player's and the one pedals, a shifter or a handbrake on their own 
 wheel and a gamepad are both connected (with *Racing wheel* not set to *Off*), the wheel now wins over a
 controller that came first (#878), so player 1 gets the game's wheel mode. In that mode, non-wheel controllers'
 sticks are zeroed inside a standard dead zone without rescaling (so pad steering does nothing until about a
-quarter of the way, then jumps, and left stick up/down is the handbrake); setting *Racing wheel: Off* lets the
-first connected slot win again, as before, without unplugging the wheel. With
+quarter of the way, then jumps, and left stick up/down is the handbrake); setting *Racing wheel: Off* (takes
+effect after a restart) lets the first connected slot win again, as before, without unplugging the wheel, but
+the SDK does not load the wheel driver at all so the wheel loses its wheel layout and force feedback. With
 *Racing wheel: On* a virtual joystick (vJoy, which SimHub feeds with pedals, a handbrake and a shifter) or a button
 box that came before the wheel base in the system's order became the wheel. Now the wheel base comes first by
 itself: a device with force feedback, then one SDL lists as a wheel, then the system's order (SDK patch 0134); a

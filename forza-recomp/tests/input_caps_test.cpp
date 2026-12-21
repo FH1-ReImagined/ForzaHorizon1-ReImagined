@@ -121,6 +121,29 @@ int main() {
   Check(ctx.r3.u64 == 0 && ctx.r4.u64 == kFlags && ctx.r5.u64 == kCaps,
         "wheel: success returned and registers restored");
 
+  // Wheel in slot 0, gamepad in slot 1: wheel keeps slot 0 and wheel_mask records slot 0 only
+  // (so the gamepad in slot 1 gets the dead zones).
+  ex = false;
+  calls.clear();
+  slot_subtypes[0] = kSubTypeWheel;
+  slot_subtypes[1] = 1;
+  slot_subtypes[2] = 0;
+  slot_subtypes[3] = 0;
+  ctx = PPCContext{};
+  ctx.r3.u64 = 0;
+  ctx.r4.u64 = kFlags;
+  ctx.r5.u64 = kCaps;
+  wheel_mask.store(0);
+  Check(ResolveUser0Capabilities(FakeCapsSdk, ctx, nullptr, CapabilitiesArgs(ctx), 4, caps_buf,
+                                 wheel_mask),
+        "wheel in slot 0 answered");
+  Check(wheel_mask.load() == (1u << 0), "wheel_mask records slot 0 only");
+  Check(calls.size() == 4, "wheel in slot 0: all slots scanned to collect wheel_mask");
+  Check(caps_buf[kCapsSubTypeOffset] == kSubTypeWheel && caps_buf[4] == 0xAA,
+        "wheel in slot 0 capabilities returned");
+  Check(ctx.r3.u64 == 0 && ctx.r4.u64 == kFlags && ctx.r5.u64 == kCaps,
+        "wheel in slot 0: success returned and registers restored");
+
   // Gamepads in slots 0-1, wheels in slots 2-3 (XamInputGetCapabilitiesEx): first wheel's caps
   // win, and wheel_mask records both wheel slots (2 and 3).
   ex = true;
@@ -191,6 +214,31 @@ int main() {
         "disconnected returns false");
   Check(wheel_mask.load() == 0, "disconnected resets wheel_mask to 0");
 
+  {  // #878: slots change while the game keeps player 1
+    uint32_t wheels = 0b010;
+    int probes = 0;
+    auto probe = [&](uint32_t slot) { ++probes; return (wheels >> slot & 1) != 0; };
+    WheelTracker t;
+    std::atomic<uint32_t> mask{0};
+    t.Update(0b011, mask, probe);
+    Check(mask == 0 && probes == 0, "a wheel the game was not told about leaves the pad alone");
+    t = {};
+    t.game_has_wheel = true;
+    t.Update(0b011, mask, probe);
+    Check(mask == 0b010, "the wheel is found");
+    const int before = probes;
+    t.Update(0b011, mask, probe);
+    Check(probes == before, "no probe while the slots stay the same");
+    t.Update(0b001, mask, probe);
+    Check(mask == 0, "wheel unplugged");
+    wheels = 0b100;
+    t.Update(0b011, mask, probe);
+    t.Update(0b111, mask, probe);
+    Check(mask == 0b100, "the wheel came back in another slot");
+    t.Update(0, mask, probe);
+    t.Update(0b100, mask, probe);
+    Check(mask == 0, "everything unplugged: wait for the game's own question");
+  }
   std::puts("input caps: all checks passed");
   return 0;
 }
