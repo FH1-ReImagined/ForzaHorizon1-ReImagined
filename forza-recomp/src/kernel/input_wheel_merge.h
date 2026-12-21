@@ -26,14 +26,16 @@ inline void RestStick(int16_t& x, int16_t& y, int dead_zone) {
 
 // Recorded sticks already contain the merged wheel axes, even when replayed on a pad slot.
 // Only apply the dead zones to live non-wheel controller input, before scripted presses are
-// overlaid. `wheel_mask` has bit (1u << slot) set for every connected racing wheel slot (0: none).
-inline void PrepareSlotSticks(int16_t sticks[4], int slot, uint32_t wheel_mask,
+// overlaid, and only while the game treats player 1 as a wheel (`wheel_mode`; otherwise it uses its
+// own dead zones). `wheel_mask` has bit (1u << slot) set for every connected wheel's slot. It can be
+// 0 in wheel mode: the wheel was just unplugged and the game has not read the type again yet.
+inline void PrepareSlotSticks(int16_t sticks[4], int slot, bool wheel_mode, uint32_t wheel_mask,
                               const int16_t* recorded) {
   if (recorded) {
     for (int i = 0; i < 4; ++i) sticks[i] = recorded[i];
     return;
   }
-  if (wheel_mask == 0 || (slot >= 0 && slot < 32 && (wheel_mask & (1u << slot)))) return;
+  if (!wheel_mode || (slot >= 0 && slot < 32 && (wheel_mask & (1u << slot)))) return;
   RestStick(sticks[0], sticks[1], kLeftDeadZone);
   RestStick(sticks[2], sticks[3], kRightDeadZone);
 }

@@ -61,7 +61,6 @@
 #endif
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -383,7 +382,7 @@ bool Scripted(uint32_t slot, PadState& s) {
 // pad pauses gameplay).
 bool ReadSlot(GuestFunc sdk, PPCContext& ctx, uint8_t* base, uint32_t slot, uint32_t flags,
               uint32_t buffer, PadState& out, forza::input_stall::Call<>& timing,
-              uint32_t wheel_mask) {
+              bool wheel_mode, uint32_t wheel_mask) {
   const uint64_t r3 = ctx.r3.u64, r4 = ctx.r4.u64, r5 = ctx.r5.u64;
   ctx.r3.u64 = slot;
   ctx.r4.u64 = flags & ~kFlagAnyUser;
@@ -408,24 +407,45 @@ bool ReadSlot(GuestFunc sdk, PPCContext& ctx, uint8_t* base, uint32_t slot, uint
       recorded = s.sticks;
     }
   }
-  forza::input_wheel::PrepareSlotSticks(out.sticks, static_cast<int>(slot), wheel_mask, recorded);
+  forza::input_wheel::PrepareSlotSticks(out.sticks, static_cast<int>(slot), wheel_mode, wheel_mask,
+                                        recorded);
   const bool pressed = Scripted(slot, out);
   return connected || pressed || (scripted && slot == 0);
 }
 
-// Bitmask of SDK slots reporting XINPUT_DEVSUBTYPE_WHEEL when Capabilities() ran (0: none, #878).
-std::atomic<uint32_t> g_wheel_mask{0};
-std::mutex g_wheel_tracker_mutex;
-forza::input_caps::WheelTracker g_wheel_tracker;
+// Which slots are wheels and what the game takes player 1 for (#878). Taken before the SDK's input
+// lock, never after it.
+std::mutex g_wheel_mutex;
+forza::input_caps::WheelTracker g_wheel;
 
-// Flags 0: the wheel driver does not take it for the game's own question (title_caps).
+// With flags 0 the wheel driver does not take it for the game's own question, so it keeps sending
+// its plain layout. wheel_mode takes effect at start: with Off no wheel leads.
 bool SlotIsWheel(uint32_t slot) {
+  static const bool wheels_on = rex::cvar::GetFlagByName("wheel_mode") != "off";
+  if (!wheels_on) return false;
   const auto* ks = rex::system::kernel_state();
   const auto* runtime = ks ? ks->emulator() : nullptr;
   auto* input = runtime ? static_cast<rex::input::InputSystem*>(runtime->input_system()) : nullptr;
   rex::input::X_INPUT_CAPABILITIES caps{};
   return input && input->GetCapabilities(slot, 0, &caps) == 0 &&
          caps.sub_type == forza::input_caps::kSubTypeWheel;
+}
+
+// Updates the tracker after a read of player 1. True when this read has to report a disconnect.
+bool WheelsChanged(uint32_t slots) {
+  using Change = forza::input_caps::WheelTracker::Change;
+  Change change;
+  {
+    std::lock_guard<std::mutex> lock(g_wheel_mutex);
+    change = g_wheel.Update(slots, Now(), SlotIsWheel);
+  }
+  if (change == Change::kNone) return false;
+  REXLOG_INFO("Wheel: a wheel was connected or disconnected; the game reads the device type again");
+  if (change == Change::kReconnectAndNotify) {
+    // XN_SYS_INPUTDEVICESCHANGED, as the SDK sends when a slot connects or disconnects.
+    if (auto* ks = rex::system::kernel_state()) ks->BroadcastNotification(0x00000012, 0);
+  }
+  return true;
 }
 
 // Merges `in` into `acc`: buttons combined, the larger trigger and the stick pushed
@@ -465,25 +485,30 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
     return;
   }
   PadState state;
-  bool connected;
+  bool connected, reconnect = false;
   if (PadPerUser()) {
-    connected = ReadSlot(sdk, ctx, base, user, flags, buffer, state, timing, /*wheel_mask=*/0);
+    connected = ReadSlot(sdk, ctx, base, user, flags, buffer, state, timing, /*wheel_mode=*/false,
+                         /*wheel_mask=*/0);
   } else if (user != 0) {
     connected = false;  // every pad is player 1
   } else {
     connected = false;
-    const uint32_t wheel_mask = g_wheel_mask.load(std::memory_order_relaxed);
-    uint32_t slots = 0;
+    bool wheel_mode;
+    uint32_t wheel_mask, slots = 0;
+    {
+      std::lock_guard<std::mutex> lock(g_wheel_mutex);
+      wheel_mode = g_wheel.game_has_wheel;
+      wheel_mask = g_wheel.wheels;
+    }
     for (uint32_t slot = 0; slot < kSlots; ++slot) {
       PadState pad;
-      if (ReadSlot(sdk, ctx, base, slot, flags, buffer, pad, timing, wheel_mask)) {
+      if (ReadSlot(sdk, ctx, base, slot, flags, buffer, pad, timing, wheel_mode, wheel_mask)) {
         connected = true;
         slots |= 1u << slot;
         Merge(state, pad);
       }
     }
-    std::lock_guard<std::mutex> lock(g_wheel_tracker_mutex);
-    g_wheel_tracker.Update(slots, g_wheel_mask, SlotIsWheel);
+    reconnect = WheelsChanged(slots);
   }
   if (user == 0 && record_file && connected) {
     static PadState last;
@@ -512,6 +537,7 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   const bool auto_pause = user == 0 && forza::auto_pause::Poll(
       base, state.buttons, PadPerUser() ? 1u : 15u);
   if (auto_pause) connected = true;
+  if (reconnect) connected = false;  // for this read only, so the game reads the type again
   if (!connected) {
     if (user == 0) forza::telemetry::Input(false, 0, 0, 0, 0);
     ctx.r3.u64 = kErrorDeviceNotConnected;
@@ -590,14 +616,15 @@ void Capabilities(GuestFunc sdk, PPCContext& ctx, uint8_t* base, forza::input_ca
     ctx.r3.u64 = kErrorDeviceNotConnected;
     return;
   }
-  uint8_t* caps_buf = base && args.caps.u32 ? GuestPtr(base, args.caps.u32) : nullptr;
-  const bool prefer_wheel = rex::cvar::GetFlagByName("wheel_mode") != "off";
-  if (forza::input_caps::ResolveUser0Capabilities(sdk, ctx, base, args, kSlots, caps_buf,
-                                                  g_wheel_mask, prefer_wheel)) {
-    if (g_wheel_mask.load(std::memory_order_relaxed)) {
-      std::lock_guard<std::mutex> lock(g_wheel_tracker_mutex);
-      g_wheel_tracker.game_has_wheel = true;
-    }
+  uint32_t wheels;
+  {
+    std::lock_guard<std::mutex> lock(g_wheel_mutex);
+    wheels = g_wheel.wheels;
+  }
+  bool wheel;
+  if (sdk && forza::input_caps::LeadingSlot(sdk, ctx, base, args, kSlots, wheels, wheel)) {
+    std::lock_guard<std::mutex> lock(g_wheel_mutex);
+    g_wheel.Answered(wheel);
     return;
   }
   if (scripted || forza::benchmark::WantsPad()) {
