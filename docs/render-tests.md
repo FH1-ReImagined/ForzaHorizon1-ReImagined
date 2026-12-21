@@ -153,8 +153,9 @@ a darker sky with moved clouds. They do not identify the cloud state or change p
 
 For a replayed comparison, the report keeps `<scene>.attemptN.png` and
 `<scene>.attemptN.current.png` with the original session attempt number. After an initial hang,
-for instance, the first comparison is attempt 2. If the rerun cannot capture, the scene stays FAIL
-with the first attempt's numbers and pictures, and the rerun's error is shown with it.
+for instance, the first comparison is attempt 2. If the rerun cannot capture or its picture cannot
+be compared, the scene stays FAIL with the first attempt's numbers and pictures, and the rerun's
+error is shown with it.
 
 ## Reading the report
 

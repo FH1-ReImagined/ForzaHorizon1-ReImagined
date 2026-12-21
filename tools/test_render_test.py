@@ -181,7 +181,8 @@ class RetryOnFailTests(unittest.TestCase):
 
             good = sky(32, 50)
             images = {"pass": good, "fail": sky(24, 250), "black": Image.new("RGB", good.size),
-                      "bright": sky(40, 250), "uniform": sky(24, 50), "severe": sky(4, 250)}
+                      "bright": sky(40, 250), "uniform": sky(24, 50), "severe": sky(4, 250),
+                      "size": good.resize((640, 360))}
             # A blue cast changes most blocks while keeping the sky's luminance pattern.
             r, g, b = images["fail"].split()
             images["tint"] = Image.merge("RGB", (r, g, b.point(lambda v: v + 16)))
@@ -321,6 +322,18 @@ class RetryOnFailTests(unittest.TestCase):
         self.assertIn("night_sky_off.attempt1.current.png", files)
         self.assertIn("rerun hung", html_text)
         self.assertEqual(len(data["info"]["replays"]), 1)
+
+    def test_rerun_with_another_picture_size_keeps_first_result(self):
+        rc, calls, data, files, html_text = self._run_check("night_sky_off", ["fail", "size"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(calls), 2)
+        row = data["scenes"][0]
+        self.assertEqual(row["result"], "FAIL")
+        self.assertNotIn("error", row)
+        self.assertIn("image sizes differ", row["rerun_error"])
+        self.assertIn("dssim", row)
+        self.assertIn("night_sky_off.png", files)
+        self.assertIn("image sizes differ", html_text)
 
 
 if __name__ == "__main__":

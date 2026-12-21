@@ -1224,13 +1224,10 @@ def cmd_check(cfg, args):
             try:
                 res = best_match([base / name / f for f in meta["files"]], retry_shots[name], scene)
             except ValueError as err:
-                rows.append(dict(row, result="FAIL", error=str(err)))
-                log(f"{name}: FAIL {err}")
-                res = None
+                row["rerun_error"] = str(err)
+                log(f"{name}: rerun could not be compared ({err}); keeping previous comparison result")
                 break
             ok = res["dssim"] <= tol["max_dssim"] and res["bad"] <= tol["max_bad"]
-        if res is None:
-            continue
         diff_image(res, out / f"{name}.png")
         shutil.copy2(res["current"], out / f"{name}.current.png")
         shutil.copy2(res["baseline"], out / f"{name}.baseline.png")
