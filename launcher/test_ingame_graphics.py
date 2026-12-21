@@ -744,12 +744,13 @@ class InGameWindowSyncTests(unittest.TestCase):
             saves.append(("quality", "fh1_upscaler", "off"))
         for upscaler, key, off in saves:
             with self.subTest(upscaler=upscaler):
-                self.cfg.settings.update(present_effect="bilinear", forza_antialiasing="game", frame_rate=60)
+                start = dict(present_effect="bilinear", forza_antialiasing="game", frame_rate=60)
                 if "fh1_upscaler" in schema.BY_KEY:
-                    self.cfg.settings["fh1_upscaler"] = "off"
-                self.cfg.save()
-                win = self.window(Config(self.cfg.path))
+                    start["fh1_upscaler"] = "off"
+                win = self.window(self.record({}, **start))   # a fresh launcher.json, not the last subtest's
+                self.assertEqual({k: win.cfg.settings[k] for k in start}, start)
                 aa = win.settings.rows["forza_antialiasing"].control
+                self.assertEqual(aa.currentData(), "game")
                 self.assertTrue(aa.isEnabled())
                 self.ingame_save(upscaler=upscaler, frame_rate="120")
                 self.choose(win, "forza_antialiasing", "smaa")
@@ -798,9 +799,9 @@ class InGameWindowSyncTests(unittest.TestCase):
         return json.loads(self.cfg.path.read_text())["vr"]["applied"]
 
     def record(self, forced, **settings):
-        """launcher.json after a VR start that set `forced`."""
+        """launcher.json after a VR start that set `forced` (None: a flat start), with `settings`."""
         cfg = Config(self.cfg.path)
-        cfg.d["vr"]["applied"] = dict(forced)
+        cfg.d["vr"]["applied"] = dict(forced) or None
         cfg.settings.update(settings)
         cfg.save()
         return Config(self.cfg.path)
