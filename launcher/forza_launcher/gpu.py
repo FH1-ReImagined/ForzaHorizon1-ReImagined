@@ -448,7 +448,7 @@ def intel_vulkan_text(device, reason=OLD_API, windows=None) -> str:
 
 def intel_d3d12_note(device, reason=OLD_API) -> str:
     """A quiet note next to Graphics API while Direct3D 12 runs because of the Intel Vulkan driver: why, and the
-    driver hint (intel_driver_hint, none on 6th generation). The game works on Direct3D 12, so no warning."""
+    driver sentence its warning has (intel_driver_advice). The game works on Direct3D 12, so no warning."""
     name = device.get("name") or "Your Intel graphics"
     if reason == LEGACY_DRIVER:
         text = f"Direct3D 12 is the advice on this PC: the Intel Vulkan driver for {name} crashes when the game starts."
@@ -456,13 +456,27 @@ def intel_d3d12_note(device, reason=OLD_API) -> str:
         api = ".".join(str(x) for x in (api_tuple(device.get("api")) or ())) or device.get("api", "")
         text = (f"Direct3D 12 is the advice on this PC: {name} reports Vulkan {api}, and the game's Vulkan renderer "
                 "needs 1.3.")
-    return " ".join(x for x in (text, intel_driver_hint(device)) if x)
+    return " ".join(x for x in (text, intel_driver_advice(device, reason)) if x)
+
+
+def old_api_driver_text() -> str:
+    """The Windows driver sentence of the Vulkan-below-1.3 warning (old_intel_vulkan_text). A driver below 1.3 says
+    nothing about the generation (an 11th generation Iris Xe on an older driver reports 1.2 too), so the sentence
+    names the generations it is about instead of a device test."""
+    return ("On 6th to 10th generation Intel graphics, Intel's legacy drivers crash on Vulkan up to 31.0.101.2135 (the "
+            "launcher treats builds up to 2140 as crashing); 31.0.101.2141 ran it on our 10th generation test laptop.")
+
+
+def intel_driver_advice(device, reason) -> str:
+    """The driver sentence for the reason, as its warning says it: intel_driver_hint on the legacy branch (6th to 10th
+    generation by definition; none on 6th), old_api_driver_text below Vulkan 1.3."""
+    return old_api_driver_text() if reason == OLD_API else intel_driver_hint(device)
 
 
 # Once, after a driver change, to a player the launcher put on Direct3D 12 for the Intel Vulkan driver (Setup, Play).
 INTEL_VULKAN_OFFER = (
-    "The Intel graphics driver changed, and the launcher knows of no Vulkan problem with the new one (it chose "
-    "Direct3D 12 for the earlier driver). Vulkan ran faster on our 10th generation test laptop with Intel's driver "
+    "The Intel graphics driver changed, and the launcher knows of no Vulkan problem with the new one (Direct3D 12 "
+    "was set for the earlier driver). Vulkan ran faster on our 10th generation test laptop with Intel's driver "
     "31.0.101.2141; other drivers are not tested. You can switch back in Settings > Graphics > Graphics API.")
 
 
@@ -474,9 +488,7 @@ def old_intel_vulkan_text(device, windows=None) -> str:
     text = (f"The Intel graphics driver is too old for the game's Vulkan renderer: {name} reports Vulkan {api}, "
             "and the game needs 1.3 (on 1.2 it closes before the title screen or runs at about 1 fps). ")
     if windows:
-        return text + ("Use Direct3D 12 (Settings > Graphics > Graphics API). On 6th to 10th generation Intel "
-                       "graphics, Intel's legacy drivers crash on Vulkan up to 31.0.101.2135 (the launcher treats builds "
-                       "up to 2140 as crashing); 31.0.101.2141 ran it on our 10th generation test laptop.")
+        return text + "Use Direct3D 12 (Settings > Graphics > Graphics API). " + old_api_driver_text()
     return text + ("Update Mesa: install your distribution's updates (with the Flatpak launcher, run "
                    "flatpak update).")
 
@@ -647,13 +659,13 @@ def preset_settings(vendor: str, intel_vulkan_problem=False) -> dict:
 
 def preset_summary(vendor: str, intel_vulkan_problem=False, device=None, reason=None) -> str:
     """The preset's one line for the player, naming Direct3D 12 when preset_settings takes it; with the reason
-    (LEGACY_DRIVER or OLD_API, the device given) it adds the driver hint."""
+    (LEGACY_DRIVER or OLD_API, the device given) it adds that reason's driver sentence (intel_driver_advice)."""
     p = PRESETS.get(vendor)
     if p is None:
         return ""
     if preset_settings(vendor, intel_vulkan_problem).get("gpu_backend") == "d3d12" and p.summary.startswith("Vulkan"):
         text = "Direct3D 12 (the Intel Vulkan driver of this PC can't run the game)" + p.summary[len("Vulkan"):]
-        hint = intel_driver_hint(device) if reason in (LEGACY_DRIVER, OLD_API) else ""
+        hint = intel_driver_advice(device, reason) if reason in (LEGACY_DRIVER, OLD_API) else ""
         return f"{text} {hint}" if hint else text
     return p.summary
 

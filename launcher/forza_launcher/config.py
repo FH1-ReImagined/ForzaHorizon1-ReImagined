@@ -444,6 +444,7 @@ class Config:
         if fix:
             self.settings.update(fix)
             self.gpu["d3d12_for_driver"] = True
+            self.gpu["vulkan_offer"] = ""     # a new choice of the launcher's: a later working driver offers Vulkan once
         return fix
 
     def player_chose_graphics_api(self):
@@ -451,9 +452,14 @@ class Config:
         self.gpu["d3d12_for_driver"] = False
 
     def d3d12_for_intel_driver(self) -> bool:
-        """Direct3D 12 is set (Windows) and the launcher, not the player, chose it for the Intel Vulkan driver."""
+        """Direct3D 12 is set (Windows) and the launcher, not the player, chose it for the Intel Vulkan driver, and the
+        game still runs on that Intel iGPU (not after the player picked another card under Graphics card)."""
         return (gpu.IS_WINDOWS and self.settings.get("gpu_backend") == "d3d12"
-                and self.gpu.get("d3d12_for_driver") is True)
+                and self.gpu.get("d3d12_for_driver") is True and self._game_runs_on_intel_igpu())
+
+    def _game_runs_on_intel_igpu(self) -> bool:
+        d = gpu.game_vulkan_device(self.gpu.get("vulkan"), self.gpu_vendor(), self._vulkan_index())
+        return d is not None and d.get("vendor_id") == gpu.PCI_INTEL and d.get("type") == gpu.VK_INTEGRATED
 
     def intel_d3d12_note(self) -> str:
         """The quiet note next to Graphics API while Direct3D 12 runs because of the Intel Vulkan driver: why,
@@ -468,9 +474,6 @@ class Config:
         Direct3D 12 it chose for the earlier driver is still set. '' when not due or already answered."""
         if self.gpu.get("vulkan_offer") != "due" or not self.d3d12_for_intel_driver() \
                 or self.intel_vulkan_problem() is not None:
-            return ""
-        d = gpu.game_vulkan_device(self.gpu.get("vulkan"), self.gpu_vendor(), self._vulkan_index())
-        if d is None or d.get("vendor_id") != gpu.PCI_INTEL or d.get("type") != gpu.VK_INTEGRATED:
             return ""
         return gpu.INTEL_VULKAN_OFFER
 

@@ -4757,9 +4757,11 @@ Two arms, each from the game's own store and the game's driver cache folder (`D3
 
 - **The prebuild avoided #725 in these runs.** Without it the first two benchmark starts after an empty cache never got
   their race; the game kept drawing (about 11 to 13 fps in the menu world) and waited. With the step every race started
-  at once, and no frame took over 0.6 s in any session. On the 2020 driver 26.20.100.7985, all 10 benchmark runs after
-  the step raced too. That is why the Prebuild shaders card says "Recommended" before its first run to a player the
-  launcher put on Direct3D 12 for the Intel Vulkan driver ([launcher.md](launcher.md)).
+  at once, and no frame took over 0.6 s in any session. On the 2020 driver 26.20.100.7985, the 10 benchmark runs of
+  the 2026-12-10 check, which followed the step with warm shader caches, all raced too; a run without the step was not
+  measured on that driver. This is why the Prebuild shaders card says "Recommended" before its first run to a player
+  the launcher put on Direct3D 12 for the Intel Vulkan driver ([launcher.md](launcher.md)), quoting only the 2 of 6 and
+  6 of 6 above.
 - **What the list does not remove:** a start after Windows or the driver cleared the shader cache waits for every
   stored pipeline again: with the seeded store of 1249 pipelines and the driver cache set aside, the next start was
   black for 190 s before the title (the launcher's card says "Recommended" again in that case). The list also makes

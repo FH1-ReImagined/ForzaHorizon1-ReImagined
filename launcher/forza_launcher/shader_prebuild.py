@@ -453,10 +453,11 @@ def _paths_given_twice(plan) -> str:
 
 
 # Why the card says "Recommended" before the first prebuild on the Direct3D 12 the launcher chose for the Intel Vulkan
-# driver (#725): measured on one 10th generation Intel UHD, drivers 31.0.101.2141 (6 starts each way) and 26.20.100.7985.
-D3D12_INTEL_FIRST = ("The launcher chose Direct3D 12 for this PC's Intel graphics driver. On our Intel UHD test laptop "
-                     "the benchmark race did not start in 2 of 6 first Direct3D 12 starts without the prebuild, and "
-                     "started in all 16 after it.")
+# driver (#725): measured on one 10th generation Intel UHD with driver 31.0.101.2141, 6 starts from an empty shader cache
+# each way (docs/perf.md). Worded so it is true for a 0.5.0 profile whose Direct3D 12 the player may have picked.
+D3D12_INTEL_FIRST = ("Direct3D 12 is set for this PC's Intel graphics driver. On our 10th generation Intel UHD test "
+                     "laptop, with Intel's driver 31.0.101.2141, the benchmark race did not start in 2 of 6 starts from "
+                     "an empty shader cache without the prebuild, and started in all 6 with it.")
 
 
 def d3d12_status(plan, vendor="", recommend_first=False) -> tuple:

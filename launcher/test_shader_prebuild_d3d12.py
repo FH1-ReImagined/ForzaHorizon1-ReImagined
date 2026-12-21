@@ -247,8 +247,10 @@ class OfferTests(Base):
         self.assertEqual(none_state, "none")
         self.assertEqual(SP.status(plan, vendor="intel", recommend_first=True),
                          ("recommended", f"{SP.D3D12_INTEL_FIRST} {none_text}"))
-        for words in ("2 of 6", "all 16", "Intel UHD test laptop", "chose Direct3D 12"):
-            self.assertIn(words, SP.D3D12_INTEL_FIRST)
+        self.assertEqual(SP.D3D12_INTEL_FIRST, (
+            "Direct3D 12 is set for this PC's Intel graphics driver. On our 10th generation Intel UHD test laptop, "
+            "with Intel's driver 31.0.101.2141, the benchmark race did not start in 2 of 6 starts from an empty shader "
+            "cache without the prebuild, and started in all 6 with it."))     # what was measured (#725), nothing more
         empty = plan_in(self.sub("empty"), "--gpu_vendor=intel")      # nothing to prebuild yet
         self.assertEqual(SP.status(empty, vendor="intel", recommend_first=True)[0], "unavailable")
         self.ship("rov", record(1, 2))

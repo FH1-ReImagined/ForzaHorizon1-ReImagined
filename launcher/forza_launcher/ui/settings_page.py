@@ -336,6 +336,7 @@ class SettingRow(QWidget):
             return
         if note is None:
             note = self.quiet_note = label("", "help")
+            note.setTextFormat(Qt.PlainText)     # it holds the GPU name the driver reports
             note.setMinimumWidth(1)
             col = self.layout().itemAt(0).layout()    # the label column: title, help, warning
             col.insertWidget(col.indexOf(self.warning) + 1, note)

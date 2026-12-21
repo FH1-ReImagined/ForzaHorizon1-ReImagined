@@ -138,14 +138,15 @@ class Presets(unittest.TestCase):
             self.assertNotIn("gpu_backend", gpu.settings_for(gpu.NVIDIA))
 
     def test_the_intel_driver_hint_joins_only_the_intel_direct3d_12_line(self):
-        # The hint joins Intel's "Recommended:" line on Direct3D 12 for either driver problem; every other card's
+        # A driver sentence joins Intel's "Recommended:" line on Direct3D 12 for either problem (the one its warning
+        # has: the legacy hint, or the Vulkan 1.2 warning's sentence that names the generations); every other card's
         # line, Intel's on a working driver and every line on Linux stay word for word.
         uhd = {"name": "Intel(R) UHD Graphics", "vendor_id": 0x8086, "device_id": 0x9BC4, "type": 1,
                "api": "1.2.131", "driver": 0}
         hint = gpu.intel_driver_hint(uhd)
         with mock.patch.object(gpu, "IS_WINDOWS", True):
-            for reason in (gpu.OLD_API, gpu.LEGACY_DRIVER):
-                self.assertTrue(gpu.preset_summary(gpu.INTEL, True, uhd, reason).endswith(" " + hint), reason)
+            for reason, sentence in ((gpu.OLD_API, gpu.old_api_driver_text()), (gpu.LEGACY_DRIVER, hint)):
+                self.assertTrue(gpu.preset_summary(gpu.INTEL, True, uhd, reason).endswith(" " + sentence), reason)
                 for vendor in (gpu.NVIDIA, gpu.AMD, gpu.DECK):
                     self.assertEqual(gpu.preset_summary(vendor, True, uhd, reason), gpu.preset(vendor).summary)
             self.assertEqual(gpu.preset_summary(gpu.INTEL), gpu.preset(gpu.INTEL).summary)
