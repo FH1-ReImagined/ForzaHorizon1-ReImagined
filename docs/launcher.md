@@ -1660,8 +1660,9 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   player chose stays. Either button answers it for this hardware (`specs.world_detail` in `launcher.json`, the
   hardware signature), and a new launcher counts as answered, so setting Console again later brings no offer.
   The in-game Graphics screen's Car detail, Shadow softness, Ambient occlusion and Texture filtering start from
-  the launcher's values and its Save writes them back into `launcher.json` (`graphics-settings.json`, imported at
-  the next launcher start or Play), so the two never disagree.
+  the launcher's values and its Save writes them back into `launcher.json` (`graphics-settings.json`, imported
+  setting by setting at startup, on game exit, before Play, and before Prebuild shaders, refreshing the Settings
+  page), so the two agree, except for skipped rows and ReGPU FSR 1 rows, which stay in `graphics-settings.json`.
   On a Steam Deck (#140) the banner offers the Deck preset itself (`gpu.DECK_SETTINGS`, below) whenever a setting
   differs from it (a frame rate of 20 or 40 counts as the preset's), "Use recommended" applies all of it, and the
   answer is kept per preset revision (`specs.DECK_OFFER`), so a Deck that answered before the preset had Scene
@@ -1874,7 +1875,9 @@ draws the console's picture. The measurements and the cause of each change are i
   checks run; so does one that `--prepare` created before the window's first start (#1058). With an installer choice the welcome opens directly at the preset editor, with that
   choice applied. Otherwise it starts with an introduction. Selecting a preset fills the editor;
   Continue saves the settings. Returning players can open the editor from Play > Play preset.
-  *Reset settings* keeps those features off for a player who chose off. `test_installer.ps1` installs
+  *Reset settings* keeps those features off for a player who chose off, and keeps the server choice
+  and added servers, except that a player with Online features off goes back to Offline (#1091).
+  `test_installer.ps1` installs
   twice (default, then `/ONLINE=no`) and checks the file, and that the uninstaller removes it.
 * The Ubuntu 22.04 toolchain (`sdk-linux` on pushes and tags). The overlay is built on 22.04 so it
   needs glibc 2.35 only, but 22.04's g++ is 12, without C++23's library. The SDK is compiled by the

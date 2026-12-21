@@ -424,11 +424,11 @@ def gpu_vendor_arg(cfg: Config, extra_args=()) -> str:
 
 
 def build_plan(cfg: Config, game: GameInstall, write=True, refresh_xenia=False, log=print,
-               battery_saver=True, vr=False) -> LaunchPlan:
+               battery_saver=True, vr=False, import_graphics=True) -> LaunchPlan:
     """battery_saver=False plans with the player's settings even when battery saver would apply
     (the shader prebuild, which builds for them). vr=True is "Play in VR": the VR values as arguments."""
     from . import ingame
-    if write:
+    if write and import_graphics:
         ingame.import_pending(cfg, log)
     saver = power.decide(cfg.effective_settings()) if battery_saver else power.Saver()
     if write and battery_saver:
@@ -608,7 +608,12 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     toml_path = game.dir / "forza.toml"
     # (cfg.d["settings"] is this start's copy, build_plan: launcher.json keeps the player's choice)
     from . import regpu
-    regpu_note = regpu.fall_back(cfg.d["settings"], game.dir)
+    if (fsr3.enabled(cfg) or dlss.enabled(cfg)) and regpu.selected(cfg.d["settings"]):
+        cfg.d["settings"]["gpu_backend"] = "vulkan"
+        who = "AMD FSR 3" if fsr3.enabled(cfg) else "NVIDIA DLSS / DLAA"
+        regpu_note = f"{who} requires Vulkan: switched Graphics API from ReGPU (experimental) to Vulkan for this start."
+    else:
+        regpu_note = regpu.fall_back(cfg.d["settings"], game.dir)
     toml_text = write_toml(cfg, toml_path) if write else render_toml(cfg)
 
     args = [f"--game_data_root={data}"]

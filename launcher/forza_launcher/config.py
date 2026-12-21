@@ -57,6 +57,8 @@ def _default():
         "specs": {"checked": False, "fingerprint": "", "dismissed": "", "world_detail": "", "values": None},
         # Battery saver (#140): the settings it forced at the last start (power.py); None: none.
         "power": {"applied": None},
+        # Saved with the imported settings so a locked file cannot replay them on restart.
+        "last_graphics_import": "",
         # Play in VR (vr.py): the first-time checklist was answered with "Don't show again".
         "vr": {"checklist_hidden": False},
         # The "Online features" choice (online_features.py, PRIVACY.md): on (None until made), the
@@ -327,8 +329,9 @@ class Config:
         if online.get("mode") == "custom" and online.get("custom_server", "").strip() in OLD_PUBLIC_SERVERS:
             online["mode"], online["custom_server"] = "public", ""
         self._base = self._stored()
+        self.ingame_import_error = ""
         from . import ingame
-        ingame.import_pending(self)
+        ingame.import_pending(self, on_error=lambda msg: setattr(self, "ingame_import_error", msg))
 
     def mark_new_profile(self):
         """--prepare is about to create this launcher.json with the defaults (no usable file in the data folder,
