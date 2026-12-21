@@ -80,8 +80,11 @@ Frame-cap changes reset timing history and update the guest vblank worker.
 On Windows/NVIDIA/Vulkan, the launcher prepares its pinned runtime before a
 native session too, allowing DLSS to be enabled later. Download failure still
 permits native play. Saved choices are written atomically to
-`graphics-settings.json`; the launcher validates and imports them at startup
-and before launching again. Unrelated configuration and profile data remain.
+`graphics-settings.json`; the launcher validates and imports them setting by
+setting at startup, on game exit, before Play, and before Prebuild shaders
+(refreshing the Settings page). Any skipped or unsupported rows and ReGPU FSR
+1 rows remain in `graphics-settings.json` (unknown keys are not kept when the
+file is rewritten), while unrelated configuration and profile data remain.
 
 The native macOS app also updates its external `forza.toml` on Save, since it
 starts without the Python launcher. Mac-only choices include native 720p output

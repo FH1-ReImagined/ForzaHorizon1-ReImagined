@@ -1662,8 +1662,9 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   player chose stays. Either button answers it for this hardware (`specs.world_detail` in `launcher.json`, the
   hardware signature), and a new launcher counts as answered, so setting Console again later brings no offer.
   The in-game Graphics screen's Car detail, Shadow softness, Ambient occlusion and Texture filtering start from
-  the launcher's values and its Save writes them back into `launcher.json` (`graphics-settings.json`, imported at
-  the next launcher start or Play), so the two never disagree.
+  the launcher's values and its Save writes them back into `launcher.json` (`graphics-settings.json`, imported
+  setting by setting at startup, on game exit, before Play, and before Prebuild shaders, refreshing the Settings
+  page), so the two agree, except for skipped rows and ReGPU FSR 1 rows, which stay in `graphics-settings.json`.
   On a Steam Deck (#140) the banner offers the Deck preset itself (`gpu.DECK_SETTINGS`, below) whenever a setting
   differs from it (a frame rate of 20 or 40 counts as the preset's), "Use recommended" applies all of it, and the
   answer is kept per preset revision (`specs.DECK_OFFER`), so a Deck that answered before the preset had Scene

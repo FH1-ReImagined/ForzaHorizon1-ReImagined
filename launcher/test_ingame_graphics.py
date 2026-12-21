@@ -482,14 +482,24 @@ class InGameGraphicsTests(unittest.TestCase):
                 self.assertEqual(self.cfg.settings, previous)
 
     def test_damaged_nested_and_markup_unknown_keys_never_crash_or_leak(self):
-        # Deeply nested JSON triggers RecursionError inside json.loads; import_pending catches and stamps it.
+        # RecursionError inside json.loads is caught, warned once, and stamped.
         errors = []
-        self.pending.write_text("[" * 2000 + "]" * 2000, encoding="utf-8")
-        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
-        self.assertTrue(errors)
-        errors.clear()
-        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
-        self.assertEqual(errors, [])
+        nested = "[" * 2000 + "]" * 2000
+        self.pending.write_text(nested, encoding="utf-8")
+        real_loads = json.loads
+        def fail_nested(text, *args, **kwargs):
+            if text == nested:
+                raise RecursionError("maximum recursion depth exceeded")
+            return real_loads(text, *args, **kwargs)
+        with patch.object(ingame.json, "loads", side_effect=fail_nested), \
+             patch.object(ingame.paths, "log_error") as log_error:
+            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+            self.assertEqual(len(errors), 1)
+            self.assertIn("maximum recursion depth exceeded", errors[0])
+            errors.clear()
+            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+            self.assertEqual(errors, [])
+            log_error.assert_not_called()
         # Unknown keys (including markup or surrogates) are counted, never echoed raw, and not kept on rewrite.
         errors = []
         self.pending.write_text(
@@ -515,6 +525,22 @@ class InGameGraphicsTests(unittest.TestCase):
         errors.clear()
         self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
         self.assertEqual(errors, [])
+
+    def test_unexpected_exception_logs_traceback_and_stamps(self):
+        errors = []
+        self.request(frame_rate="120")
+        with patch.object(ingame, "translate_partial", side_effect=KeyError("missing")), \
+             patch.object(ingame.paths, "log_error") as log_error:
+            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+            self.assertEqual(len(errors), 1)
+            self.assertIn("missing", errors[0])
+            log_error.assert_called_once()
+            self.assertEqual(log_error.call_args[0][0], "import in-game graphics settings")
+            self.assertIsInstance(log_error.call_args[0][1], KeyError)
+            errors.clear()
+            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+            self.assertEqual(errors, [])
+            log_error.assert_called_once()
 
     def test_no_change_with_skipped_row_uses_accurate_message(self):
         # Match display (0 -> 60 Hz) produces no settings change, while upscaler is skipped.
