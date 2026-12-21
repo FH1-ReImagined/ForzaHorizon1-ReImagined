@@ -676,11 +676,17 @@ def flatten(table: dict, prefix="") -> dict:
     return out
 
 
+# The line that marks a forza.toml written while a new profile's welcome waits for its answer (#1122):
+# write_toml may replace such a file then, and import_toml does not take its overrides as the player's.
+PENDING_MARK = "# The launcher's welcome is not answered yet: no server and no Discord activity until then."
+
+
 def render_toml(cfg: Config) -> str:
     lines = ["# Written by the Forza Horizon 1: ReImagined launcher. Change settings there;",
              "# keys added under 'Other settings' (Advanced) are kept."]
     settings = cfg.effective_settings()
     if online_features.welcome_pending(cfg):   # until the answer, as with "Online features" off (#1122)
+        lines.append(PENDING_MARK)
         settings.update(online_features.BEFORE_THE_ANSWER)
     for s in schema.S:
         if not s.applies() or s.key in ("fh1_output_resolution", "fsr3_mode", "fsr3_output_resolution", "forza_antialiasing") \
@@ -720,6 +726,11 @@ def validate_extras(text: str) -> str | None:
 def import_toml(cfg: Config, text: str) -> None:
     """Adopt an existing forza.toml. Let first launch handle parse errors before saving over it."""
     flat = flatten(parse_toml(text))
+    if PENDING_MARK in text.splitlines():
+        # written before the welcome's answer (#1122): its Discord value is the launcher's, not the player's
+        for key, value in online_features.BEFORE_THE_ANSWER.items():
+            if flat.get(key) == value:
+                del flat[key]
     if flat.get("fh1_upscaler") == "dlaa":
         flat.update(fh1_upscaler="off", forza_antialiasing="dlaa")
     if flat.get("present_effect") == "fsr3" and flat.get("fsr3_mode") == "native":
@@ -748,11 +759,24 @@ def import_toml(cfg: Config, text: str) -> None:
 
 
 def write_toml(cfg: Config, toml_path: Path) -> str:
+    """Writes the settings' forza.toml and returns its text. While a new profile's welcome waits (#1122) only a
+    missing file or one written then (PENDING_MARK) is replaced: a forza.toml that was there before, the
+    player's own, stays as it is until the answer, which writes it as usual."""
     text = render_toml(cfg)
+    pending = online_features.welcome_pending(cfg)
     try:
-        if toml_path.is_file() and toml_path.read_text(encoding="utf-8") == text:
+        if toml_path.is_file():
+            old = toml_path.read_text(encoding="utf-8")
+            if old == text or (pending and PENDING_MARK not in old.splitlines()):
+                return text
+        elif pending and os.path.lexists(toml_path):
             return text
     except OSError:
-        pass
+        if pending:
+            return text
+    except ValueError:    # not UTF-8
+        if pending:
+            return text
+        raise
     _atomic_write(toml_path, text)
     return text

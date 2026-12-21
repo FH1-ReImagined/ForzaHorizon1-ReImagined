@@ -73,9 +73,12 @@ def welcome_pending(cfg) -> bool:
     return state(cfg).get("ask") is True
 
 
-# What forza.toml gets while the welcome waits, for a game started by hand meanwhile (#1122), with no server
-# (Config.play_mode): the game's own data-sending feature off, as "Online features" off would. The launcher's
-# settings stay as they are; the forza.toml written after the answer follows them.
+# What a forza.toml the window writes while the welcome waits gets (#1122), besides no server (Config.play_mode):
+# the game's own data-sending feature off, as "Online features" off would. A game started by hand meanwhile reads
+# that file. Not covered: after --prepare and before the first window there is no forza.toml yet (--prepare writes
+# none) and the game's own default is Discord activity on; and a forza.toml that was there before (the player's
+# own) is kept as it is until the answer (config.write_toml). The launcher's settings stay as they are; the
+# forza.toml written after the answer follows them.
 BEFORE_THE_ANSWER = {"discord_presence": False}
 
 

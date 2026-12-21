@@ -20,7 +20,7 @@ sys.path.insert(0, str(HERE))
 
 from forza_launcher import (build_env, builder, challenges, coop_grant, datafolder, live_auth, online_features,  # noqa: E402
                             paths, prepare, server_list, shader_share, updater)
-from forza_launcher.config import Config, parse_toml, render_toml  # noqa: E402
+from forza_launcher.config import PENDING_MARK, Config, parse_toml, render_toml  # noqa: E402
 from test_prepare import PrepareFixture, touch  # noqa: E402
 
 try:
@@ -99,14 +99,25 @@ class PreparedWindow(PrepareFixture):
         toml = self.p / "runtime" / "forza.toml"
         return parse_toml(toml.read_text(encoding="utf-8")) if toml.is_file() else None
 
-    def window(self, answer=None):
+    def toml_bytes(self):
+        toml = self.p / "runtime" / "forza.toml"
+        return toml.read_bytes() if toml.is_file() else None
+
+    def window(self, answer=None, first_run_save_fails=False):
         """The window's start (the welcome's dialog runs for real, modal); `answer`: None (no welcome expected),
-        "classic", "reimagined" or "closed" (the dialog ends unanswered, as when the launcher is closed or stopped
-        during the welcome). Returns what was seen while the welcome was open."""
+        "classic", "reimagined" (Continue with what the dialog offers: ReImagined on a new profile's defaults) or
+        "closed" (the dialog ends unanswered, as when the launcher is closed or stopped during the welcome).
+        `first_run_save_fails`: the launcher.json save of the first start (MainWindow._first_run) fails.
+        Returns what was seen while the welcome was open."""
         from PySide6.QtCore import QTimer
         from forza_launcher.ui.online_features import PlayPresetDialog
         from forza_launcher.ui.window import MainWindow
         exec_ = PlayPresetDialog.exec
+        first_run = MainWindow._first_run
+
+        def failing_first_run(win):
+            with mock.patch.object(Config, "save", side_effect=OSError("disk full")):
+                return first_run(win)
         seen = []
         failures = []
 
@@ -124,7 +135,7 @@ class PreparedWindow(PrepareFixture):
                         "busy": win.play.challenges.busy(),
                         "online": list(self.online),
                         "updates": list(updates),
-                        "toml": self.game_toml(),
+                        "toml": self.toml_bytes(),
                     })
                     if answer == "classic":
                         dialog.next_step.click()
@@ -141,7 +152,8 @@ class PreparedWindow(PrepareFixture):
 
         updates = []
         paths.reset_portable()
-        with mock.patch.object(PlayPresetDialog, "exec", run):
+        with mock.patch.object(PlayPresetDialog, "exec", run), \
+                mock.patch.object(MainWindow, "_first_run", failing_first_run if first_run_save_fails else first_run):
             win = MainWindow(Config())
             self.addCleanup(win.close)
             win.about.updates.check = lambda: updates.append(True)
@@ -152,7 +164,9 @@ class PreparedWindow(PrepareFixture):
         self.win, self.updates = win, updates
         return seen
 
-    def assert_nothing_online_before_the_answer(self, seen):
+    def assert_nothing_online_before_the_answer(self, seen, toml):
+        """`toml`: forza.toml while the welcome is open (#1122): "pending" (see assert_pending_toml), None (no
+        forza.toml: the caller says why) or the bytes of a forza.toml that was there before, which stays."""
         self.assertEqual(len(seen), 1, "the welcome is shown once")
         s = seen[0]
         self.assertTrue(s["modal"], "the welcome blocks the window (and Play) until it is answered")
@@ -162,13 +176,19 @@ class PreparedWindow(PrepareFixture):
         self.assertFalse(s["busy"])
         self.assertEqual(s["online"], [])
         self.assertEqual(s["updates"], [])
-        self.assert_offline_toml(s["toml"])
+        if toml == "pending":
+            self.assert_pending_toml(s["toml"])
+        else:
+            self.assertEqual(s["toml"], toml)
 
-    def assert_offline_toml(self, toml):
-        """A forza.toml written before the answer names no server and turns Discord activity off (#1122)."""
-        if toml is not None:
-            self.assertNotIn("live_server", toml)
-            self.assertIs(toml.get("discord_presence"), False)
+    def assert_pending_toml(self, data):
+        """The window wrote forza.toml before the answer: marked as such, no server, Discord activity off."""
+        self.assertIsNotNone(data, "the window wrote forza.toml before the welcome")
+        text = data.decode("utf-8")
+        self.assertIn(PENDING_MARK, text.splitlines())
+        toml = parse_toml(text)
+        self.assertNotIn("live_server", toml)
+        self.assertIs(toml.get("discord_presence"), False)
 
 
 class PreparedFirstStart(PreparedWindow):
@@ -178,7 +198,7 @@ class PreparedFirstStart(PreparedWindow):
         self.assertIs(self.stored()["ask"], True)
         self.assertIsNone(self.stored()["on"])
         seen = self.window("classic")
-        self.assert_nothing_online_before_the_answer(seen)
+        self.assert_nothing_online_before_the_answer(seen, "pending")
         self.assertIs(self.stored()["ask"], False)
         self.assertIs(self.stored()["on"], False)
         self.assertEqual(features(Config()), ALL_OFF)
@@ -188,7 +208,7 @@ class PreparedFirstStart(PreparedWindow):
     def test_reimagined_is_asked_once_too(self):
         self.first_setup()
         seen = self.window("reimagined")
-        self.assert_nothing_online_before_the_answer(seen)
+        self.assert_nothing_online_before_the_answer(seen, "pending")
         self.assertIs(self.stored()["ask"], False)
         self.assertEqual(features(Config()), ALL_ON)
         self.assertEqual(self.window(), [])
@@ -198,7 +218,7 @@ class PreparedFirstStart(PreparedWindow):
         self.assertEqual(self.prepare(), prepare.EXIT_OK)          # already built: nothing saved
         self.rebuild()                                            # an update: launcher.json saved again
         self.assertIs(self.stored()["ask"], True)
-        self.assert_nothing_online_before_the_answer(self.window("classic"))
+        self.assert_nothing_online_before_the_answer(self.window("classic"), "pending")
         self.assertEqual(self.window(), [])
 
     def test_prepare_again_after_an_answer_keeps_it(self):
@@ -221,6 +241,7 @@ class PreparedFirstStart(PreparedWindow):
         self.first_setup()
         prepared_seen = self.window("reimagined")
         (self.p / "config" / "launcher.json").unlink()
+        (self.p / "runtime" / "forza.toml").unlink()    # today's first start: no file of a start before it
         usual_seen = self.window("reimagined")
         self.assertEqual(prepared_seen, usual_seen)
 
@@ -246,7 +267,8 @@ class PreparedFirstStart(PreparedWindow):
         """Before launcher.json is written (wrong input): no file, so the window's first start is today's."""
         self.assertEqual(self.prepare(f"--game={self.t / 'missing'}"), prepare.EXIT_WRONG_INPUT)
         self.assertFalse((self.p / "config" / "launcher.json").exists())
-        self.assert_nothing_online_before_the_answer(self.window("classic"))
+        # no game was set up, so the window has no folder to write forza.toml to
+        self.assert_nothing_online_before_the_answer(self.window("classic"), None)
 
     # ---- forza.toml before and after the answer (#1122) --------------------------------------------------------
     def test_forza_toml_names_no_server_until_the_answer(self):
@@ -259,8 +281,7 @@ class PreparedFirstStart(PreparedWindow):
                     if start == "usual":       # a first start without --prepare before it
                         (self.p / "config" / "launcher.json").unlink()
                     seen = self.window(answer)
-                    self.assert_nothing_online_before_the_answer(seen)
-                    self.assertIsNotNone(seen[0]["toml"], "the window wrote forza.toml before the welcome")
+                    self.assert_nothing_online_before_the_answer(seen, "pending")
                     after = self.game_toml()
                     if answer == "reimagined":
                         self.assertEqual(after.get("live_server"), PUBLIC_SERVER)
@@ -275,13 +296,12 @@ class PreparedFirstStart(PreparedWindow):
         from forza_launcher import PUBLIC_SERVER
         self.first_setup()
         seen = self.window("closed")
-        self.assert_nothing_online_before_the_answer(seen)
+        self.assert_nothing_online_before_the_answer(seen, "pending")
         self.assertTrue(online_features.welcome_pending(Config()))
-        self.assert_offline_toml(self.game_toml())
-        self.assertIsNotNone(self.game_toml())
+        self.assert_pending_toml(self.toml_bytes())
         self.assertEqual(features(Config()), ALL_ON, "nothing chosen: the defaults wait for the answer")
         seen = self.window("reimagined")        # the next start asks again, still offline until the answer
-        self.assert_nothing_online_before_the_answer(seen)
+        self.assert_nothing_online_before_the_answer(seen, "pending")
         self.assertEqual(self.game_toml().get("live_server"), PUBLIC_SERVER)
 
     def test_the_installer_choice_off_keeps_forza_toml_offline(self):
@@ -289,9 +309,78 @@ class PreparedFirstStart(PreparedWindow):
         self.first_setup()
         seen = self.window()
         self.assertEqual(len(seen), 1)
-        self.assert_offline_toml(seen[0]["toml"])
-        self.assert_offline_toml(self.game_toml())
+        self.assert_pending_toml(seen[0]["toml"])
+        after = self.game_toml()
+        self.assertNotIn("live_server", after)
+        self.assertIs(after["discord_presence"], False)
         self.assertEqual(features(Config()), ALL_OFF)
+
+    PLAYER_TOML = b'live_server = "192.0.2.10:21200"\ndiscord_presence = false\nmy_extra_key = 7\n'
+
+    def players_first_start(self, launcher_json):
+        """A first start from the player's own forza.toml next to the game, with launcher.json `launcher_json`:
+        "prepared" (--prepare's new file), "missing" or "invalid"."""
+        self.fresh_folder()
+        self.first_setup()
+        target = self.p / "config" / "launcher.json"
+        if launcher_json == "missing":
+            target.unlink()
+        elif launcher_json == "invalid":
+            target.write_bytes(b"{not json")
+        (self.p / "runtime" / "forza.toml").write_bytes(self.PLAYER_TOML)
+
+    def test_a_players_own_forza_toml_stays_until_the_answer(self):
+        for launcher_json in ("prepared", "missing", "invalid"):
+            for answer in ("reimagined", "classic"):
+                with self.subTest(launcher_json=launcher_json, answer=answer):
+                    self.players_first_start(launcher_json)
+                    self.assert_nothing_online_before_the_answer(self.window(answer), self.PLAYER_TOML)
+                    after = self.game_toml()
+                    self.assertIs(after["discord_presence"], False)      # the player's own, kept by the dialog
+                    self.assertEqual(after["my_extra_key"], 7)
+                    if answer == "reimagined":    # Continue with what the dialog offered: the player's server
+                        self.assertEqual(after["live_server"], "192.0.2.10:21200")
+                    else:
+                        self.assertNotIn("live_server", after)
+                    self.assertNotIn(PENDING_MARK, self.toml_bytes().decode().splitlines())
+
+    def test_a_players_forza_toml_survives_a_failed_first_save(self):
+        """The first start's launcher.json save fails and the launcher is closed before the answer: the next start
+        is new again and imports forza.toml once more, which is still the player's own file."""
+        for launcher_json in ("prepared", "missing"):
+            with self.subTest(launcher_json=launcher_json):
+                self.players_first_start(launcher_json)
+                seen = self.window("closed", first_run_save_fails=True)
+                self.assert_nothing_online_before_the_answer(seen, self.PLAYER_TOML)
+                self.assertFalse(Config().loaded)
+                self.assertEqual(self.toml_bytes(), self.PLAYER_TOML)
+                seen = self.window("reimagined")
+                self.assert_nothing_online_before_the_answer(seen, self.PLAYER_TOML)
+                cfg = Config()
+                self.assertEqual((cfg.online["mode"], cfg.online["custom_server"]), ("custom", "192.0.2.10:21200"))
+                self.assertIs(cfg.settings["discord_presence"], False)
+                self.assertEqual(self.game_toml()["live_server"], "192.0.2.10:21200")
+
+    def test_a_forza_toml_written_before_the_answer_is_not_taken_as_the_players(self):
+        """No forza.toml before: the window writes the pending one; its first launcher.json save fails and the
+        launcher is closed before the answer. The next start imports that file: its Discord activity off and its
+        missing server are the launcher's, so the welcome still offers the defaults."""
+        for launcher_json in ("prepared", "missing"):
+            with self.subTest(launcher_json=launcher_json):
+                self.fresh_folder()
+                self.first_setup()
+                if launcher_json == "missing":
+                    (self.p / "config" / "launcher.json").unlink()
+                seen = self.window("closed", first_run_save_fails=True)
+                self.assert_nothing_online_before_the_answer(seen, "pending")
+                self.assertFalse(Config().loaded)
+                seen = self.window("reimagined")
+                self.assert_nothing_online_before_the_answer(seen, "pending")
+                self.assertEqual(features(Config()), ALL_ON)
+                from forza_launcher import PUBLIC_SERVER
+                after = self.game_toml()
+                self.assertEqual(after["live_server"], PUBLIC_SERVER)
+                self.assertNotIn("discord_presence", after)
 
     def test_a_players_forza_toml_is_not_changed(self):
         for name, shape in self.SHAPES.items():
@@ -434,7 +523,8 @@ class PreparedFirstStartSteps(PreparedWindow):
         self.assertTrue(pending.gpu["checked"])  # the first save reached disk
         self.assertFalse(pending.loaded)
         self.assertTrue(online_features.welcome_pending(pending))
-        self.assert_nothing_online_before_the_answer(self.window("classic"))
+        # the player's own forza.toml stays as it was until the answer (#1122)
+        self.assert_nothing_online_before_the_answer(self.window("classic"), b"my_extra_key = 7\n")
         self.assertIn("my_extra_key = 7", self.settings()["advanced"]["extras_toml"])
         self.assertEqual(features(Config()), ALL_OFF)
         self.assertEqual(self.window(), [], "asked once")
@@ -486,7 +576,7 @@ class PreparedFirstStartSteps(PreparedWindow):
                 self.assertEqual(toml.read_bytes(), content)
                 self.assertFalse(Config().loaded)
         toml.unlink()
-        self.assert_nothing_online_before_the_answer(self.window("classic"))
+        self.assert_nothing_online_before_the_answer(self.window("classic"), "pending")
         self.assertTrue(Config().loaded)
         self.assertFalse(online_features.welcome_pending(Config()))
 
