@@ -1,5 +1,6 @@
 """The main window: a sidebar of sections (Play, Library, Mods, Online, Controls, Settings, Setup, About),
 each section's title and page tabs, and starting the game."""
+import copy
 import os
 import sys
 import threading
@@ -836,6 +837,7 @@ class MainWindow(QMainWindow):
             self._prepare_dlss(install.dir)
             return
         self._dlss_prepared = None
+        vr_record = copy.deepcopy(self.cfg.d["vr"].get("applied"))
         try:
             plan = game.build_plan(self.cfg, install, write=True, import_graphics=False,
                                    log=lambda t: self.status(t),
@@ -843,7 +845,22 @@ class MainWindow(QMainWindow):
         except (RuntimeError, OSError) as e:
             self._start_failed(e)
             return
-        self.saves.before_launch(plan, lambda: self._start_plan(plan))
+        self._vr_record_before = (plan, vr_record)
+        self.saves.before_launch(plan, lambda: self._start_plan(plan), failed=lambda _m: self._vr_not_run(plan))
+
+    def _vr_not_run(self, plan):
+        """A VR start whose game never ran (#1092): the record build_plan saved for it goes back to what it was, so
+        a later Save from a game started without the launcher keeps 72 fps or render scale 2. Not forget_applied:
+        an older record still waiting for its Save stays as it was."""
+        before, self._vr_record_before = getattr(self, "_vr_record_before", None), None
+        if before is None or before[0] is not plan or getattr(plan, "vr", False) is not True:
+            return
+        if self.cfg.d["vr"].get("applied") != before[1]:
+            self.cfg.d["vr"]["applied"] = before[1]
+            try:
+                self.cfg.save()
+            except OSError as e:
+                self.status(f"Could not save launcher settings: {e}", True)
 
     _runtime_play_anyway = False    # "Play anyway" to the runtime question, for this launcher run
 
@@ -889,8 +906,10 @@ class MainWindow(QMainWindow):
             session = game.Session(plan)
             session.start()
         except (RuntimeError, OSError, ValueError) as e:
+            self._vr_not_run(plan)
             self._start_failed(e)
             return
+        self._vr_record_before = None
         self._last_start_error = None
         self.session = session
         self.session_plan = plan

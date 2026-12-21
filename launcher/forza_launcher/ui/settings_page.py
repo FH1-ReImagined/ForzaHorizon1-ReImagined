@@ -1,4 +1,5 @@
 """The Settings page: every forza.toml key plus the launcher's own options, in groups."""
+from contextlib import contextmanager
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QRegularExpression, QTimer, Qt, QUrl, Signal
@@ -494,42 +495,89 @@ class SettingsPage(QWidget):
         result = take(refresh=False) if callable(take) else None
         return isinstance(result, tuple) and result[0] is True
 
-    def _take_ingame_graphics_before(self, key):
-        """set_value's import (#1092): an in-game Save still waiting lands first, and the change to `key` goes on
-        top. The rows the Save changed show its values in place: the control of `key`, which the player may still
-        be typing in or dragging, is neither rebuilt nor touched. The change was made on a page that did not show
-        the Save yet: when the Save turned the row of `key` off (Upscaling after a separate Anti-aliasing method,
-        DLSS after Render scale, ...), the newer change wins, and the Save's values that turned it off are left
-        out, as when the player changes them back on the page."""
-        before = dict(self.cfg.settings)
-        if not self._take_ingame_graphics():
-            return
-        imported = [k for k in self.cfg.settings if k != key and self.cfg.settings[k] != before.get(k, _MISSING)]
-        if not self._dependency_states(before)[0].get(key, (True,))[0] or \
-                self._dependency_states()[0].get(key, (True,))[0]:
-            left_out = []
-        else:
-            def frees(keys):
-                trial = dict(self.cfg.settings)
-                for k in keys:
-                    trial[k] = before[k]
-                return self._dependency_states(trial)[0].get(key, (True,))[0]
-            imported_back = [k for k in imported if k in before]   # values to put back: what the page showed
-            left_out = next(([k] for k in imported_back if frees([k])), None)
-            if left_out is None:
-                left_out = []
-                for k in imported_back:
-                    left_out.append(k)
-                    if frees(left_out):
-                        break
-            for k in left_out:
-                self.cfg.settings[k] = before[k]
-            names = ", ".join(schema.BY_KEY[k].label for k in left_out if k in schema.BY_KEY)
-            label_ = schema.BY_KEY[key].label
-            self.window.status(f"Kept your {label_} change, which is newer than the in-game Save: left out the "
-                               f"Save's {names}, which turns {label_} off.", False)
-        for k in imported:
-            self._show(k)
+    @contextmanager
+    def _trying(self, settings):
+        """The page's checks and set_value's rules on `settings` (a trial set) instead of the stored ones."""
+        real = self.cfg.d["settings"]
+        self.cfg.d["settings"] = settings
+        try:
+            yield settings
+        finally:
+            self.cfg.d["settings"] = real
+
+    def _available(self, key, settings=None):
+        return self._dependency_states(settings)[0].get(key, (True,))[0]
+
+    def _play_refuses(self, settings):
+        """What Play would refuse in `settings` (game._build_plan's checks of these settings), or ""; writes
+        nothing."""
+        from .. import antialiasing
+        with self._trying(dict(settings)):
+            try:
+                dlss.configure(self.cfg, {}, [], [], write=False)
+                fsr3.configure(self.cfg, [], [])
+                antialiasing.configure_runtime(self.cfg, {}, [], write=False)
+            except RuntimeError as error:
+                return str(error)
+        return ""
+
+    def _with_save(self, key, value, before):
+        """set_value after an import (#1092): the settings to keep, from the imported ones, with the change to
+        `key` on top, and the status texts. The change was made on a page that did not show the Save yet.
+        a. The row of `key` is still on, or b. off with the Save already holding this value: no conflict.
+        c. Otherwise the newer launcher change wins: the Save's values of the settings the row depends on (those
+           that alone turn it off on the page as it was) are put back, through the same rules as when the player
+           changes them here, one setting first, then all of them, until the row is on and Play accepts it.
+        d. If none is accepted, the whole Save is left out: the page as it was, with the change on top (what the
+           page does with no Save waiting). The Save stays taken, so it does not come back."""
+        imported = dict(self.cfg.settings)
+        if self._available(key, imported) or imported.get(key, _MISSING) == schema.coerce(schema.BY_KEY[key], value):
+            return self._changed(imported, key, value)
+        saved = [k for k in imported if k != key and imported[k] != before.get(k, _MISSING)]
+        depends = [k for k in saved if k in before and not self._available(key, {**before, k: imported[k]})]
+        for put_back in [[k] for k in depends] + ([depends] if len(depends) > 1 else []):
+            trial, notes = dict(imported), []
+            for k in put_back:
+                notes += self._changed(trial, k, before[k], into=trial)[1]
+            if not self._available(key, trial):
+                continue
+            trial, more = self._changed(trial, key, value)
+            if self._available(key, trial) and not self._play_refuses(trial):
+                return trial, notes + more + [self._left_out_text(key, saved, imported, trial, whole=False)]
+        trial, notes = self._changed(before, key, value)
+        return trial, notes + [self._left_out_text(key, saved, imported, trial, whole=True)]
+
+    @staticmethod
+    def _left_out_text(key, saved, imported, final, whole):
+        names = ", ".join(schema.BY_KEY[k].label for k in saved
+                          if k in schema.BY_KEY and final.get(k, _MISSING) != imported[k])
+        label_ = schema.BY_KEY[key].label
+        return (f"Kept your {label_} change, which is newer than the in-game Save: left out "
+                + (f"the whole Save, which conflicts with it ({names})." if whole else f"the Save's {names}."))
+
+    def _changed(self, settings, key, value, into=None):
+        """`settings` with `key` set to `value` and what a change of `key` on this page sets with it (the one
+        place for these rules), as (a new dict, or `into` changed in place; status texts)."""
+        out = dict(settings) if into is None else into
+        notes = []
+        with self._trying(out) as s:
+            s[key] = schema.coerce(schema.BY_KEY[key], value)
+            if key in ("fh1_upscaler", "fh1_output_resolution", "forza_antialiasing") and dlss.enabled(self.cfg):
+                resolution, _, _, _ = dlss.output_settings(self.cfg)
+                s["gpu_backend"], s["resolution"] = "vulkan", resolution
+            if key in ("present_effect", "forza_antialiasing") and fsr3.enabled(self.cfg) and regpu.selected(s):
+                s["gpu_backend"] = "vulkan"
+                notes.append("Switched Graphics API to Vulkan (required by AMD FSR 3).")
+            # Scene reconstruction already includes AA. Keep the selectors exclusive.
+            if key in ("fh1_upscaler", "present_effect") and s[key] not in ("off", "bilinear", "fsr", "cas"):
+                s["forza_antialiasing"] = "game"
+            if key == "forza_ultrawide" and s[key] and "gpu_backend" in self.rows:
+                s["gpu_backend"] = "vulkan"
+            scene_aa = s.get("forza_antialiasing", "game") != "game"
+            scaling = s.get("fh1_upscaler", "off") != "off" or s.get("present_effect") == "fsr3"
+            if scene_aa or scaling:
+                s["swap_post_effect"] = "none"
+        return out, notes
 
     def _show(self, key):
         """Show the stored value of `key` in its row, signals blocked (no set_value)."""
@@ -559,51 +607,20 @@ class SettingsPage(QWidget):
             control.blockSignals(False)
 
     def set_value(self, key, value):
-        self._take_ingame_graphics_before(key)
-        self.cfg.settings[key] = schema.coerce(schema.BY_KEY[key], value)
-        if key in ("fh1_upscaler", "fh1_output_resolution", "forza_antialiasing") and dlss.enabled(self.cfg):
-            resolution, _, _, _ = dlss.output_settings(self.cfg)
-            for dep, fixed in (("gpu_backend", "vulkan"), ("resolution", resolution)):
-                self.cfg.settings[dep] = fixed
-                row = self.rows.get(dep)
-                if row:
-                    control = row.control
-                    control.blockSignals(True)
-                    control.setCurrentIndex(control.findData(fixed))
-                    control.blockSignals(False)
-        if key in ("present_effect", "forza_antialiasing") and fsr3.enabled(self.cfg):
-            if regpu.selected(self.cfg.settings):
-                self.cfg.settings["gpu_backend"] = "vulkan"
-                row = self.rows.get("gpu_backend")
-                if row:
-                    control = row.control
-                    control.blockSignals(True)
-                    control.setCurrentIndex(control.findData("vulkan"))
-                    control.blockSignals(False)
-                self.window.status("Switched Graphics API to Vulkan (required by AMD FSR 3).", False)
-        # Scene reconstruction already includes AA. Keep the selectors exclusive.
-        if key in ("fh1_upscaler", "present_effect") and value not in ("off", "bilinear", "fsr", "cas"):
-            self.cfg.settings["forza_antialiasing"] = "game"
-            row = self.rows.get("forza_antialiasing")
-            if row:
-                row.control.blockSignals(True)
-                row.control.setCurrentIndex(row.control.findData("game"))
-                row.control.blockSignals(False)
-        if key == "forza_ultrawide" and value and "gpu_backend" in self.rows:
-            self.cfg.settings["gpu_backend"] = "vulkan"
-            control = self.rows["gpu_backend"].control
-            control.blockSignals(True)
-            control.setCurrentIndex(control.findData("vulkan"))
-            control.blockSignals(False)
-        scene_aa = self.cfg.settings.get("forza_antialiasing", "game") != "game"
-        scaling = self.cfg.settings.get("fh1_upscaler", "off") != "off" or self.cfg.settings.get("present_effect") == "fsr3"
-        if scene_aa or scaling:
-            self.cfg.settings["swap_post_effect"] = "none"
-            row = self.rows.get("swap_post_effect")
-            if row:
-                row.control.blockSignals(True)
-                row.control.setCurrentIndex(row.control.findData("none"))
-                row.control.blockSignals(False)
+        before = dict(self.cfg.settings)
+        if self._take_ingame_graphics():    # a Save still waiting lands first, this change on top (#1092)
+            final, notes = self._with_save(key, value, before)
+        else:
+            final, notes = self._changed(before, key, value)
+        self.cfg.settings.clear()
+        self.cfg.settings.update(final)
+        # The rows whose values changed show them in place; the control of `key`, which the player may still be
+        # typing in or dragging, is neither rebuilt nor touched.
+        for k in self.cfg.settings:
+            if k != key and self.cfg.settings[k] != before.get(k, _MISSING):
+                self._show(k)
+        for note in notes:
+            self.window.status(note, False)
         if key == "monitor" and "frame_rate" in self.rows:    # Match display names the new monitor's rate
             control = self.rows["frame_rate"].control
             selected = control.currentIndex() == 0
@@ -641,12 +658,8 @@ class SettingsPage(QWidget):
         """{row key: (available, reason)} for the rows other settings turn off, and whether this PC can set the
         3D scene's size (native_scene.available). settings: a set of values to try instead of the stored ones."""
         if settings is not None:
-            real = self.cfg.d["settings"]
-            self.cfg.d["settings"] = settings
-            try:
+            with self._trying(settings):
                 return self._dependency_states()
-            finally:
-                self.cfg.d["settings"] = real
         active = dlss.enabled(self.cfg)
         temporal = fsr3.enabled(self.cfg)
         ultrawide = bool(self.cfg.settings.get("forza_ultrawide"))

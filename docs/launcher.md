@@ -1564,16 +1564,23 @@ recommended. The in-game values then land first and the launcher's change on top
 seen yet (the game still running, or started without this launcher) can no longer undo a later launcher change at
 Play, nor bring back what Reset or the recommended settings set. A Save made after the launcher's change is newer and
 wins. On the Settings page the rows the Save changed show its values in place: the row being typed in or dragged is
-not rebuilt, and gets the whole value typed. A change there that the Save turned off (a separate Anti-aliasing method
-after a Save with FSR 3 or DLSS, Render scale after a Save with SMAA) still wins: the Save's values that turn the row
-off are left out, as if changed back on the page, and the status line says which.
+not rebuilt, and gets the whole value typed. A change there whose row the Save turned off (a separate Anti-aliasing
+method after a Save with FSR 3 or DLSS, Render scale after a Save with SMAA, FSR 3 quality after a Save with Upscaling
+Off) still wins, unless the Save already holds that value (Game MSAA after a Save with FSR 3 is what the Save made, so
+it stays as it is). The Save's values of the settings that turn that row off are then put back, with what changing
+them on the page sets too (FSR 3 or DLSS back sets Anti-aliasing to the game's), and only if Play accepts the result;
+the rest of the Save stays. If no such put-back does, the whole Save is left out, as if it had not been waiting, and
+it does not come back. The status line names the Save's values that were left out.
 "Play in VR" sets 72 fps and render scale 2 for that start only (no render scale with FSR 3, DLSS or the cockpit's
 Sharp and Sharpest pictures). Like Battery saver's values they are kept in `launcher.json` (under `vr`, `applied`) and
 not taken from an in-game Save as the player's choice. With a separate anti-aliasing method VR still passes render
 scale 2, but the in-game row shows the scene scale then, so render scale is not counted. The record lasts until the
-VR start's game has ended (quit, crash or Stop) and its Save, if any, has been taken in; it stays while the game
-restarts itself and while that Save could not be imported yet. A flat start also forgets it; Prebuild shaders leaves
-it alone. A second launcher window learns either record only when it next saves (#1062). Tests:
+VR start's game has ended (quit, crash or Stop) and its Save, if any, has been taken in (a damaged file, too large or
+not valid, counts as taken in); it stays while the game restarts itself and while that Save could not be imported yet.
+A VR start whose game never runs (the save backup cancelled or failed, or the game not starting) puts back the record
+it found. A flat start also forgets it; Prebuild shaders leaves it alone. Since every change on the Settings page
+takes a waiting Save in, a damaged one is warned about once and then marked as seen, and one the system cannot read
+(locked while the game writes it) is tried again at each import but warned about once while the file stays as it is. A second launcher window learns either record only when it next saves (#1062). Tests:
 `launcher/test_ingame_graphics.py` (`InGameWindowSyncTests`) and `launcher/test_vr.py`.
 
 ### Game language (#434)

@@ -413,6 +413,42 @@ class InGameGraphicsTests(unittest.TestCase):
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
         self.assertEqual(self.cfg.settings["frame_rate"], 90)
 
+    def test_a_damaged_save_is_warned_about_once_and_ends_the_vr_record(self):
+        # Too large, or not text: damaged. Marked as seen like a file that is not JSON, so the next import (every
+        # change on the Settings page imports) is quiet, and the VR record does not wait for it.
+        from forza_launcher import vr
+        for name, raw in (("too large", b"{" + b" " * ingame.MAX_FILE_BYTES + b"}"), ("not text", b"\xff\xfe{}")):
+            with self.subTest(name):
+                self.cfg.d["vr"]["applied"] = {"frame_rate": 72}
+                self.pending.write_bytes(raw)
+                errors = []
+                self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, errors.append))
+                self.assertEqual(len(errors), 1)
+                self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, errors.append))
+                self.assertEqual(len(errors), 1)
+                self.assertTrue(vr.forget_applied(self.cfg))
+                self.assertIsNone(Config(self.cfg.path).d["vr"]["applied"])
+
+    def test_a_save_the_system_cannot_read_is_retried_and_warned_about_once_per_file_state(self):
+        # A file the game is still writing can be locked (Windows): not marked as seen, so it is taken in once it
+        # can be read; the same warning is not repeated while the file stays as it was.
+        from forza_launcher import vr
+        self.cfg.d["vr"]["applied"] = {"frame_rate": 72}
+        self.request(frame_rate="120")
+        errors = []
+        with patch.object(ingame, "_read_pending", side_effect=PermissionError("locked")):
+            for _ in range(3):
+                self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, errors.append))
+            self.assertEqual(len(errors), 1)
+            self.assertIn("locked", errors[0])
+            self.assertFalse(vr.forget_applied(self.cfg))   # still waiting: keep the record for it
+            os.utime(self.pending, ns=(1, 1))                # the file changed: one more warning
+            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, errors.append))
+            self.assertEqual(len(errors), 2)
+        self.assertEqual(self.cfg.d.get("last_graphics_import", ""), "")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, errors.append))
+        self.assertEqual(self.cfg.settings["frame_rate"], 120)
+
     def test_build_plan_import_graphics_flag_and_prebuild_skips_worker_import(self):
         from forza_launcher import shader_prebuild
         with patch.object(ingame, "import_pending") as read, patch.object(game, "_build_plan"):
@@ -742,8 +778,9 @@ class InGameWindowSyncTests(unittest.TestCase):
         saves = [("fsr3_quality", "present_effect", "bilinear")]
         if "fh1_upscaler" in schema.BY_KEY:
             saves.append(("quality", "fh1_upscaler", "off"))
-        for upscaler, key, off in saves:
-            with self.subTest(upscaler=upscaler):
+        # Each Save also with its Anti-aliasing row, as a Save that stores Upscaling and Anti-aliasing together.
+        for (upscaler, key, off), pair in [(save, pair) for save in saves for pair in (False, True)]:
+            with self.subTest(upscaler=upscaler, pair=pair):
                 start = dict(present_effect="bilinear", forza_antialiasing="game", frame_rate=60)
                 if "fh1_upscaler" in schema.BY_KEY:
                     start["fh1_upscaler"] = "off"
@@ -752,7 +789,7 @@ class InGameWindowSyncTests(unittest.TestCase):
                 aa = win.settings.rows["forza_antialiasing"].control
                 self.assertEqual(aa.currentData(), "game")
                 self.assertTrue(aa.isEnabled())
-                self.ingame_save(upscaler=upscaler, frame_rate="120")
+                self.ingame_save(upscaler=upscaler, frame_rate="120", **({"anti_aliasing": "integrated"} if pair else {}))
                 self.choose(win, "forza_antialiasing", "smaa")
                 settings = win.cfg.settings
                 self.assertEqual((settings["forza_antialiasing"], settings[key]), ("smaa", off))
@@ -769,16 +806,251 @@ class InGameWindowSyncTests(unittest.TestCase):
 
     def test_any_row_the_save_turned_off_follows_the_same_rule(self):
         # The same for another pair: the Save's SMAA turns Render scale off; Render scale typed after it wins.
-        from forza_launcher import antialiasing
+        for pair in (False, True):
+            with self.subTest(pair=pair):
+                win = self.page_with(present_effect="bilinear", forza_antialiasing="game", resolution_scale=1)
+                scale = win.settings.rows["resolution_scale"].control
+                self.ingame_save(anti_aliasing="smaa", world_car_detail="high", **({"upscaler": "off"} if pair else {}))
+                scale.setValue(3)
+                self.app.processEvents()
+                settings = win.cfg.settings
+                self.assertEqual((settings["resolution_scale"], settings["forza_antialiasing"]), (3, "game"))
+                self.assertEqual(settings["world_car_detail"], "high")
+                self.assertTrue(scale.isEnabled())
+                self.assertIs(win.settings.rows["resolution_scale"].control, scale)
+                self.assertIn("left out the Save's Anti-aliasing.", win.footer.text())
+                self.assert_play_accepts(win)
+                win.close()
+
+    def page_with(self, vendor="amd", **settings):
+        """A launcher window on a fresh launcher.json with these settings."""
+        cfg = Config(self.cfg.path)
+        cfg.gpu["vendor"] = vendor
+        cfg.d["vr"]["applied"] = None
+        cfg.settings.update(settings)
+        cfg.save()
+        win = self.window(Config(self.cfg.path))
+        self.assertEqual({k: win.cfg.settings[k] for k in settings}, settings)
+        return win
+
+    def shown(self, win, key):
+        control = win.settings.rows[key].control
+        if hasattr(control, "isChecked"):
+            return control.isChecked()
+        if schema.BY_KEY[key].kind == "fps":
+            return control.currentText()
+        if hasattr(control, "currentData"):
+            return control.currentData()
+        return control.value()
+
+    def assert_page_shows_the_settings(self, win, keys):
+        for key in keys:
+            value = win.cfg.settings[key]
+            self.assertEqual(self.shown(win, key), f"{value} fps" if schema.BY_KEY[key].kind == "fps" else value, key)
+
+    def assert_play_accepts(self, win):
+        """The checks Play runs on these settings (game._build_plan): none refuses them."""
+        from forza_launcher import antialiasing, dlss, fsr3
+        win.settings.flush()
+        cfg = Config(self.cfg.path)
+        dlss.configure(cfg, {}, [], [], write=False)
+        fsr3.configure(cfg, [], [])
+        antialiasing.configure_runtime(cfg, {}, [], write=False)
+        return cfg
+
+    def test_fsr3_quality_after_a_save_with_upscaling_off_starts(self):
+        # AMD FSR 3 in the launcher; in game, Save Upscaling Off (and SMAA); then FSR 3 quality or FSR 3 output
+        # resolution on the page. The launcher change wins: FSR 3 again, and Anti-aliasing back to the game's (as
+        # choosing FSR 3 on the page does), so Play starts; the rest of the Save stays.
+        for (key, value), pair in [(edit, pair) for edit in (("fsr3_mode", "quality"), ("fsr3_output_resolution", "4k"))
+                                   for pair in (False, True)]:
+            with self.subTest(key=key, pair=pair):
+                win = self.page_with(present_effect="fsr3", fsr3_mode="performance", fsr3_output_resolution="1440p",
+                                     forza_antialiasing="game", frame_rate=60)
+                control = win.settings.rows[key].control
+                self.ingame_save(upscaler="off", frame_rate="120", **({"anti_aliasing": "smaa"} if pair else {}))
+                self.choose(win, key, value)
+                settings = win.cfg.settings
+                self.assertEqual((settings["present_effect"], settings[key], settings["forza_antialiasing"]),
+                                 ("fsr3", value, "game"))
+                self.assertEqual(settings["frame_rate"], 120)
+                self.assertIs(win.settings.rows[key].control, control)
+                self.assertTrue(control.isEnabled())
+                self.assert_page_shows_the_settings(win, ("present_effect", "forza_antialiasing", "frame_rate", key))
+                text = win.footer.text()
+                self.assertIn("left out the Save's", text)
+                self.assertIn("Upscaling filter", text)
+                self.assertEqual("Anti-aliasing" in text, pair)    # named only when the Save changed it
+                self.assertNotIn("Frame rate", text)
+                self.assert_play_accepts(win)
+                win.close()
+
+    def test_game_msaa_after_a_save_with_fsr3_keeps_the_save(self):
+        # SMAA in the launcher; in game, Save FSR 3 Quality (with the game's anti-aliasing); then Game MSAA on the
+        # page: that is what the Save made, so nothing conflicts and the Save's FSR 3 stays.
+        for pair in (False, True):
+            with self.subTest(pair=pair):
+                win = self.page_with(present_effect="bilinear", forza_antialiasing="smaa", fsr3_mode="performance")
+                self.ingame_save(upscaler="fsr3_quality", **({"anti_aliasing": "integrated"} if pair else {}))
+                self.choose(win, "forza_antialiasing", "game")
+                settings = win.cfg.settings
+                self.assertEqual((settings["present_effect"], settings["fsr3_mode"], settings["forza_antialiasing"]),
+                                 ("fsr3", "quality", "game"))
+                self.assertNotIn("left out", win.footer.text())
+                self.assert_page_shows_the_settings(win, ("present_effect", "fsr3_mode", "forza_antialiasing"))
+                self.assert_play_accepts(win)
+                win.close()
+
+    def fake_import(self, win, changes):
+        """The window's import, taking in `changes` once (a Save this platform's import cannot make)."""
+        taken = []
+
+        def take(refresh=True):
+            if taken:
+                return False, ""
+            taken.append(True)
+            win.cfg.settings.update(changes)
+            return True, ""
+        return patch.object(win, "_import_ingame_graphics", side_effect=take)
+
+    def test_only_the_rows_the_edited_row_depends_on_are_put_back(self):
+        # NVIDIA: FSR 3 in the launcher, a Save with DLAA (which is NVIDIA's, so FSR 3 is off) and 120 fps, then
+        # FSR 3 quality on the page. Frame rate does not turn FSR 3 quality off: the Save's 120 fps stays.
+        win = self.page_with(vendor="nvidia", present_effect="fsr3", fsr3_mode="performance",
+                             forza_antialiasing="game", frame_rate=60)
+        with self.fake_import(win, {"present_effect": "bilinear", "forza_antialiasing": "dlaa", "frame_rate": 120}):
+            self.choose(win, "fsr3_mode", "quality")
+        settings = win.cfg.settings
+        self.assertEqual((settings["present_effect"], settings["fsr3_mode"], settings["forza_antialiasing"]),
+                         ("fsr3", "quality", "game"))
+        self.assertEqual(settings["frame_rate"], 120)
+        text = win.footer.text()
+        self.assertIn("Upscaling filter", text)
+        self.assertIn("Anti-aliasing", text)
+        self.assertNotIn("Frame rate", text)
+        self.assert_page_shows_the_settings(win, ("present_effect", "forza_antialiasing", "frame_rate", "fsr3_mode"))
+        self.assert_play_accepts(win)
+
+    def test_dlss_rows_follow_the_rule_with_real_saves(self):
+        # Windows (the NVIDIA rows): the same with Saves the game writes.
+        if "fh1_upscaler" not in schema.BY_KEY:
+            self.skipTest("the NVIDIA rows are Windows only")
+        for values in ({"upscaler": "dlaa"}, {"upscaler": "off", "anti_aliasing": "dlaa"}):
+            with self.subTest(values=values):
+                win = self.page_with(vendor="nvidia", present_effect="fsr3", fsr3_mode="performance", fh1_upscaler="off",
+                                     forza_antialiasing="game", frame_rate=60)
+                self.ingame_save(frame_rate="120", **values)
+                self.choose(win, "fsr3_mode", "quality")
+                settings = win.cfg.settings
+                self.assertEqual((settings["present_effect"], settings["forza_antialiasing"], settings["frame_rate"]),
+                                 ("fsr3", "game", 120))
+                self.assertNotIn("Frame rate", win.footer.text())
+                self.assert_play_accepts(win)
+                win.close()
+        for pair in (False, True):
+            with self.subTest(dlss_output=True, pair=pair):
+                win = self.page_with(vendor="nvidia", present_effect="bilinear", fh1_upscaler="quality",
+                                     fh1_output_resolution="1440p", forza_antialiasing="game")
+                self.ingame_save(upscaler="off", **({"anti_aliasing": "smaa"} if pair else {}))
+                self.choose(win, "fh1_output_resolution", "4k")
+                settings = win.cfg.settings
+                self.assertEqual((settings["fh1_upscaler"], settings["fh1_output_resolution"],
+                                  settings["forza_antialiasing"]), ("quality", "4k", "game"))
+                self.assert_play_accepts(win)
+                win.close()
+
+    def test_when_no_put_back_starts_the_whole_save_is_left_out(self):
+        # No put-back Play accepts (made up here): the page's state from before the Save, with the change on top,
+        # as with no Save waiting. The Save is taken (it does not come back).
+        from forza_launcher.ui import settings_page
+        for pair in (False, True):
+            with self.subTest(pair=pair):
+                win = self.page_with(present_effect="fsr3", fsr3_mode="performance", forza_antialiasing="game",
+                                     frame_rate=60, world_car_detail="console")
+                self.ingame_save(upscaler="off", frame_rate="120", world_car_detail="ultra",
+                                 **({"anti_aliasing": "smaa"} if pair else {}))
+                with patch.object(settings_page.SettingsPage, "_play_refuses", return_value="refused"):
+                    self.choose(win, "fsr3_mode", "quality")
+                settings = win.cfg.settings
+                self.assertEqual({k: settings[k] for k in ("present_effect", "fsr3_mode", "forza_antialiasing",
+                                                         "frame_rate", "world_car_detail")},
+                                 {"present_effect": "fsr3", "fsr3_mode": "quality", "forza_antialiasing": "game",
+                                  "frame_rate": 60, "world_car_detail": "console"})
+                text = win.footer.text()
+                self.assertIn("left out the whole Save", text)
+                for name in ("Upscaling filter", "Frame rate", "Car detail"):
+                    self.assertIn(name, text)
+                self.assertFalse((self.root / ingame.FILENAME).exists())
+                self.assertFalse(win._import_ingame_graphics()[0])
+                self.assert_page_shows_the_settings(win, ("present_effect", "forza_antialiasing", "frame_rate",
+                                                          "world_car_detail"))
+                self.assert_play_accepts(win)
+                win.close()
+
+    def test_a_damaged_save_warns_once_while_typing(self):
         win = self.window()
-        scale = win.settings.rows["resolution_scale"].control
-        self.ingame_save(anti_aliasing="smaa", world_car_detail="high")
-        scale.setValue(3)
-        self.app.processEvents()
-        self.assertEqual((self.cfg.settings["resolution_scale"], self.cfg.settings["forza_antialiasing"]), (3, "game"))
-        self.assertEqual(self.cfg.settings["world_car_detail"], "high")
-        self.assertTrue(scale.isEnabled())
-        antialiasing.configure_runtime(self.cfg, {}, [], write=False)
+        (self.root / ingame.FILENAME).write_bytes(b"{" + b" " * ingame.MAX_FILE_BYTES + b"}")
+        spin = win.settings.rows["window_width"].control
+        with patch.object(win, "status", wraps=win.status) as status:
+            for value in (1, 19, 192, 1920):
+                spin.setValue(value)
+                self.app.processEvents()
+        errors = [c for c in status.call_args_list if len(c.args) > 1 and c.args[1] is True]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(win.cfg.settings["window_width"], 1920)
+
+    def start_vr(self, win, fail):
+        """Play in VR whose plan records 72 fps, and whose game never runs: `fail` is "session" (it cannot be
+        started) or "backup" (the save backup before it is cancelled), or None (it runs)."""
+        install = game.GameInstall(self.root, self.root / "forza.exe")
+        plan = MagicMock(vr=True, notes=[], fm4_track="", save_profile=None, env={})
+
+        def build_plan(cfg, *_a, **_k):
+            cfg.d["vr"]["applied"] = {"frame_rate": 72, "resolution_scale": 2}
+            cfg.save()
+            return plan
+
+        def before_launch(_plan, launch, failed=None):
+            if fail == "backup":
+                if failed is not None:
+                    failed("Launch cancelled.")
+            else:
+                launch()
+        session = MagicMock()
+        if fail == "session":
+            session.start.side_effect = OSError("cannot start")
+        from forza_launcher import builder, crash_report, datafolder, installer, vcruntime
+        with patch.object(game, "find_game", return_value=(install, [])), \
+                patch.object(datafolder, "folder_blocker", return_value=""), \
+                patch.object(datafolder, "play_blocker", return_value=""), \
+                patch.object(builder, "cpu_blocker", return_value=None), \
+                patch.object(builder, "stale_build", return_value=None), \
+                patch.object(installer, "check_game_folder", return_value=(True, "Ready")), \
+                patch.object(vcruntime, "play_state", return_value=(vcruntime.OK, "")), \
+                patch("forza_launcher.dlss.enabled", return_value=False), \
+                patch("forza_launcher.dlss.menu_runtime_enabled", return_value=False), \
+                patch.object(crash_report, "launch_context", return_value=None), \
+                patch("forza_launcher.paths.log_error"), \
+                patch.object(game, "build_plan", side_effect=build_plan), \
+                patch.object(game, "Session", return_value=session), \
+                patch.object(win.saves, "before_launch", side_effect=before_launch):
+            win.start_game(vr=True)
+        win.poll.stop()
+        win.session = None
+        return session
+
+    def test_a_vr_start_that_never_runs_the_game_keeps_the_old_record(self):
+        for fail, previous in (("session", None), ("backup", None), ("session", {"frame_rate": 72})):
+            with self.subTest(fail=fail, previous=previous):
+                win = self.window(self.record(previous or {}))
+                session = self.start_vr(win, fail)
+                self.assertEqual(session.start.called, fail == "session")
+                self.assertEqual(win.cfg.d["vr"]["applied"], previous)
+                self.assertEqual(self.recorded(), previous)
+                win.close()
+        win = self.window(self.record({}))
+        self.start_vr(win, None)
+        self.assertEqual(self.recorded(), {"frame_rate": 72, "resolution_scale": 2})   # it runs: the record stays
 
     def vr_session_ends(self, win, code=0, stopped=False, vr=True, relaunch=False):
         session = MagicMock()

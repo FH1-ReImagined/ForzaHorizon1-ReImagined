@@ -73,9 +73,12 @@ presets retain a native 1x scene and adjust filtering.
 When a Save and a change in the launcher meet, the newer one wins: the launcher
 also takes `graphics-settings.json` in right before a change of its own (a
 Settings row, Reset, the recommended settings, a card's preset), so the Save
-lands first and the launcher's change on top; a launcher change the Save
-turned off (separate anti-aliasing after a Save with upscaling) still wins, and
-the Save's conflicting values are left out. The 72 fps and render scale 2 of a
+lands first and the launcher's change on top. A launcher change whose row the
+Save turned off (separate anti-aliasing after a Save with upscaling) still
+wins unless the Save already holds that value: the Save's values that turn the
+row off are put back as if changed on the page (upscaling back also sets the
+game's anti-aliasing), only if Play accepts the result, else the whole Save is
+left out; the status line names what was left out. The 72 fps and render scale 2 of a
 "Play in VR" start are not taken from a Save as the player's choice, as with
 Battery saver's values, until that start's game has ended and its Save has
 been taken in. See [launcher.md](launcher.md) (#1092).
