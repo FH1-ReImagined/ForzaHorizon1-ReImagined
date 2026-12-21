@@ -379,7 +379,8 @@ bool Scripted(uint32_t slot, PadState& s) {
 // run presents a connected, centred pad in slot 0 even without hardware (a disconnected
 // pad pauses gameplay).
 bool ReadSlot(GuestFunc sdk, PPCContext& ctx, uint8_t* base, uint32_t slot, uint32_t flags,
-              uint32_t buffer, PadState& out, forza::input_stall::Call<>& timing, int wheel_slot) {
+              uint32_t buffer, PadState& out, forza::input_stall::Call<>& timing,
+              uint32_t wheel_mask) {
   const uint64_t r3 = ctx.r3.u64, r4 = ctx.r4.u64, r5 = ctx.r5.u64;
   ctx.r3.u64 = slot;
   ctx.r4.u64 = flags & ~kFlagAnyUser;
@@ -404,13 +405,13 @@ bool ReadSlot(GuestFunc sdk, PPCContext& ctx, uint8_t* base, uint32_t slot, uint
       recorded = s.sticks;
     }
   }
-  forza::input_wheel::PrepareSlotSticks(out.sticks, static_cast<int>(slot), wheel_slot, recorded);
+  forza::input_wheel::PrepareSlotSticks(out.sticks, static_cast<int>(slot), wheel_mask, recorded);
   const bool pressed = Scripted(slot, out);
   return connected || pressed || (scripted && slot == 0);
 }
 
-// SDK slot of the leading racing wheel when Capabilities() finds one (-1: no wheel, #878).
-std::atomic<int> g_wheel_slot{-1};
+// Bitmask of SDK slots reporting XINPUT_DEVSUBTYPE_WHEEL when Capabilities() ran (0: none, #878).
+std::atomic<uint32_t> g_wheel_mask{0};
 
 // Merges `in` into `acc`: buttons combined, the larger trigger and the stick pushed
 // furthest win. ReadSlot has already filtered the live controller axes.
@@ -451,15 +452,15 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   PadState state;
   bool connected;
   if (PadPerUser()) {
-    connected = ReadSlot(sdk, ctx, base, user, flags, buffer, state, timing, /*wheel_slot=*/-1);
+    connected = ReadSlot(sdk, ctx, base, user, flags, buffer, state, timing, /*wheel_mask=*/0);
   } else if (user != 0) {
     connected = false;  // every pad is player 1
   } else {
     connected = false;
-    const int wheel_slot = g_wheel_slot.load(std::memory_order_relaxed);
+    const uint32_t wheel_mask = g_wheel_mask.load(std::memory_order_relaxed);
     for (uint32_t slot = 0; slot < kSlots; ++slot) {
       PadState pad;
-      if (ReadSlot(sdk, ctx, base, slot, flags, buffer, pad, timing, wheel_slot)) {
+      if (ReadSlot(sdk, ctx, base, slot, flags, buffer, pad, timing, wheel_mask)) {
         connected = true;
         Merge(state, pad);
       }
@@ -570,13 +571,12 @@ void Capabilities(GuestFunc sdk, PPCContext& ctx, uint8_t* base, forza::input_ca
     ctx.r3.u64 = kErrorDeviceNotConnected;
     return;
   }
-  int found_wheel = -1;
   uint8_t* caps_buf = base && args.caps.u32 ? GuestPtr(base, args.caps.u32) : nullptr;
-  if (sdk && forza::input_caps::FirstSlot(sdk, ctx, base, args, kSlots, caps_buf, &found_wheel)) {
-    g_wheel_slot.store(found_wheel, std::memory_order_relaxed);
+  const bool prefer_wheel = rex::cvar::GetFlagByName("wheel_mode") != "off";
+  if (forza::input_caps::ResolveUser0Capabilities(sdk, ctx, base, args, kSlots, caps_buf,
+                                                  g_wheel_mask, prefer_wheel)) {
     return;
   }
-  g_wheel_slot.store(-1, std::memory_order_relaxed);
   if (scripted || forza::benchmark::WantsPad()) {
     // A scripted run without hardware: the SDK's answer for slot 0 (its capabilities
     // struct is filled even when nothing is connected), reported as connected.

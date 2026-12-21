@@ -99,24 +99,30 @@ int main() {
     }
   };
 
-  // Gamepad in slot 0, wheel in slot 1 (XamInputGetCapabilities): wheel wins, stops at slot 1.
+  // Verify register bindings for caps pointer (r5 for GetCapabilities, r6 for GetCapabilitiesEx).
+  Check(&CapabilitiesArgs(ctx).caps == &ctx.r5, "CapabilitiesArgs binds caps to r5");
+  Check(&CapabilitiesExArgs(ctx).caps == &ctx.r6, "CapabilitiesExArgs binds caps to r6");
+
+  // Gamepad in slot 0, wheel in slot 1 (XamInputGetCapabilities): wheel wins and mask records slot 1.
   ex = false;
   calls.clear();
   ctx = PPCContext{};
   ctx.r3.u64 = 0;
   ctx.r4.u64 = kFlags;
   ctx.r5.u64 = kCaps;
-  int wheel_slot = -99;
-  Check(FirstSlot(FakeCapsSdk, ctx, nullptr, CapabilitiesArgs(ctx), 4, caps_buf, &wheel_slot),
+  std::atomic<uint32_t> wheel_mask{0};
+  Check(ResolveUser0Capabilities(FakeCapsSdk, ctx, nullptr, CapabilitiesArgs(ctx), 4, caps_buf,
+                                 wheel_mask),
         "wheel in slot 1 answered");
-  Check(wheel_slot == 1, "wheel_slot reports slot 1");
-  Check(calls.size() == 2, "stopped once wheel was found in slot 1");
+  Check(wheel_mask.load() == (1u << 1), "wheel_mask records slot 1");
+  Check(calls.size() == 4, "all slots scanned to collect wheel_mask");
   Check(caps_buf[kCapsSubTypeOffset] == kSubTypeWheel && caps_buf[4] == 0xBB,
         "wheel capabilities returned");
   Check(ctx.r3.u64 == 0 && ctx.r4.u64 == kFlags && ctx.r5.u64 == kCaps,
         "wheel: success returned and registers restored");
 
-  // Gamepad in slot 0, wheel in slot 2 (XamInputGetCapabilitiesEx): wheel wins over gamepad.
+  // Gamepads in slots 0-1, wheels in slots 2-3 (XamInputGetCapabilitiesEx): first wheel's caps
+  // win, and wheel_mask records both wheel slots (2 and 3).
   ex = true;
   calls.clear();
   slot_subtypes[0] = 1;
@@ -128,15 +134,30 @@ int main() {
   ctx.r4.u64 = 0;
   ctx.r5.u64 = kFlags;
   ctx.r6.u64 = kCaps;
-  wheel_slot = -99;
-  Check(FirstSlot(FakeCapsSdk, ctx, nullptr, CapabilitiesExArgs(ctx), 4, caps_buf, &wheel_slot),
+  Check(ResolveUser0Capabilities(FakeCapsSdk, ctx, nullptr, CapabilitiesExArgs(ctx), 4, caps_buf,
+                                 wheel_mask),
         "Ex: wheel in slot 2 answered");
-  Check(wheel_slot == 2, "Ex: wheel_slot reports slot 2");
-  Check(calls.size() == 3, "Ex: stopped at first wheel (slot 2), not slot 3");
+  Check(wheel_mask.load() == ((1u << 2) | (1u << 3)), "Ex: wheel_mask records both wheel slots");
+  Check(calls.size() == 4, "Ex: all slots scanned to record every wheel");
   Check(caps_buf[kCapsSubTypeOffset] == kSubTypeWheel && caps_buf[4] == 0xCC,
         "Ex: first wheel capabilities returned");
   Check(ctx.r3.u64 == 0 && ctx.r4.u64 == 0 && ctx.r5.u64 == kFlags && ctx.r6.u64 == kCaps,
         "Ex: wheel success returned and registers restored");
+
+  // prefer_wheel = false (Racing wheel: Off): slot 0 gamepad wins and wheel_mask is cleared.
+  ex = false;
+  calls.clear();
+  ctx = PPCContext{};
+  ctx.r3.u64 = 0;
+  ctx.r4.u64 = kFlags;
+  ctx.r5.u64 = kCaps;
+  Check(ResolveUser0Capabilities(FakeCapsSdk, ctx, nullptr, CapabilitiesArgs(ctx), 4, caps_buf,
+                                 wheel_mask, /*prefer_wheel=*/false),
+        "prefer_wheel=false: slot 0 answered");
+  Check(wheel_mask.load() == 0, "prefer_wheel=false clears wheel_mask");
+  Check(calls.size() == 1, "prefer_wheel=false stops at slot 0");
+  Check(caps_buf[kCapsSubTypeOffset] == 1 && caps_buf[4] == 0xAA,
+        "prefer_wheel=false returns slot 0 gamepad capabilities");
 
   // Only a gamepad in slot 0 (no wheel in any slot): slot 0's capabilities are restored after probing.
   ex = false;
@@ -149,15 +170,26 @@ int main() {
   ctx.r3.u64 = 0;
   ctx.r4.u64 = kFlags;
   ctx.r5.u64 = kCaps;
-  wheel_slot = 99;
-  Check(FirstSlot(FakeCapsSdk, ctx, nullptr, CapabilitiesArgs(ctx), 4, caps_buf, &wheel_slot),
+  wheel_mask.store(1u << 1);
+  Check(ResolveUser0Capabilities(FakeCapsSdk, ctx, nullptr, CapabilitiesArgs(ctx), 4, caps_buf,
+                                 wheel_mask),
         "gamepad fallback answered");
-  Check(wheel_slot == -1, "gamepad fallback reports wheel_slot == -1");
+  Check(wheel_mask.load() == 0, "gamepad fallback resets wheel_mask to 0");
   Check(calls.size() == 4, "all slots checked before falling back to gamepad");
   Check(caps_buf[kCapsSubTypeOffset] == 1 && caps_buf[4] == 0xAA,
         "slot 0 gamepad capabilities restored despite later slots writing caps_buf");
   Check(ctx.r3.u64 == 0 && ctx.r4.u64 == kFlags && ctx.r5.u64 == kCaps,
         "fallback: success returned and registers restored");
+
+  // Nothing connected: ResolveUser0Capabilities resets wheel_mask to 0.
+  calls.clear();
+  slot_subtypes[0] = 0;
+  slot_subtypes[1] = 0;
+  wheel_mask.store(1u << 1);
+  Check(!ResolveUser0Capabilities(FakeCapsSdk, ctx, nullptr, CapabilitiesArgs(ctx), 4, caps_buf,
+                                  wheel_mask),
+        "disconnected returns false");
+  Check(wheel_mask.load() == 0, "disconnected resets wheel_mask to 0");
 
   std::puts("input caps: all checks passed");
   return 0;

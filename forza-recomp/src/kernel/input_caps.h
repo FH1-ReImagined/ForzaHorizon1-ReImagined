@@ -17,6 +17,7 @@
 
 #include <rex/ppc/context.h>
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 
@@ -40,50 +41,72 @@ inline Args CapabilitiesArgs(PPCContext& ctx) { return {ctx.r3, ctx.r4, ctx.r5};
 inline Args CapabilitiesExArgs(PPCContext& ctx) { return {ctx.r4, ctx.r5, ctx.r6}; }
 
 // Calls the SDK for slots 0..slots-1 with the slot in the user register and the flags without
-// XINPUT_FLAG_ANYUSER. When `caps_buf` is given, prefers the first connected racing wheel
-// (sub_type == kSubTypeWheel) and falls back to the first connected non-wheel slot (restoring its
-// capabilities if later slot probes overwrote `caps_buf`). When `wheel_slot` is non-null, writes
-// the winning wheel's slot index or -1 if no wheel was found. The user and flags registers are put
-// back afterwards and r3 keeps the chosen slot's answer (for XamInputGetCapabilities the user
-// register is r3 itself). True when any slot answered.
+// XINPUT_FLAG_ANYUSER. When `prefer_wheel` is true and `caps_buf` is given, prefers the first
+// connected racing wheel (sub_type == kSubTypeWheel), records a bitmask of every connected wheel
+// slot in `wheel_mask` (if non-null), and falls back to the first connected non-wheel slot
+// (restoring its capabilities if later slot probes overwrote `caps_buf`). When `prefer_wheel` is
+// false (e.g. Racing wheel: Off), stops at the first connected slot and clears `wheel_mask`. The
+// user and flags registers are put back afterwards and r3 keeps the chosen slot's answer (for
+// XamInputGetCapabilities the user register is r3 itself). True when any slot answered.
 inline bool FirstSlot(GuestFunc sdk, PPCContext& ctx, uint8_t* base, Args args, uint32_t slots,
-                      uint8_t* caps_buf = nullptr, int* wheel_slot = nullptr) {
+                      uint8_t* caps_buf = nullptr, uint32_t* wheel_mask = nullptr,
+                      bool prefer_wheel = true) {
   const uint64_t user = args.user.u64, flags = args.flags.u64;
-  uint8_t fallback[kCapsSize] = {};
-  uint64_t fallback_result = 0;
-  bool have_fallback = false;
+  uint8_t chosen_caps[kCapsSize] = {};
+  uint64_t chosen_result = 0;
+  bool have_chosen = false;
+  bool chosen_is_wheel = false;
   bool found_direct = false;
-  int found_wheel_slot = -1;
+  uint32_t found_wheel_mask = 0;
   for (uint32_t slot = 0; slot < slots; ++slot) {
     args.user.u64 = slot;
     args.flags.u64 = flags & ~kFlagAnyUser;
     sdk(ctx, base);
     if (ctx.r3.u32 != kErrorSuccess) continue;
-    if (!caps_buf) {
+    if (!caps_buf || !prefer_wheel) {
       found_direct = true;
       break;
     }
     if (caps_buf[kCapsSubTypeOffset] == kSubTypeWheel) {
-      found_direct = true;
-      found_wheel_slot = static_cast<int>(slot);
-      break;
+      if (slot < 32) found_wheel_mask |= (1u << slot);
+      if (!chosen_is_wheel) {
+        std::memcpy(chosen_caps, caps_buf, kCapsSize);
+        chosen_result = ctx.r3.u64;
+        have_chosen = true;
+        chosen_is_wheel = true;
+      }
+      continue;
     }
-    if (!have_fallback) {
-      std::memcpy(fallback, caps_buf, kCapsSize);
-      fallback_result = ctx.r3.u64;
-      have_fallback = true;
+    if (!have_chosen) {
+      std::memcpy(chosen_caps, caps_buf, kCapsSize);
+      chosen_result = ctx.r3.u64;
+      have_chosen = true;
     }
   }
   uint64_t result = ctx.r3.u64;
-  if (!found_direct && have_fallback) {
-    std::memcpy(caps_buf, fallback, kCapsSize);
-    result = fallback_result;
+  if (!found_direct && have_chosen) {
+    std::memcpy(caps_buf, chosen_caps, kCapsSize);
+    result = chosen_result;
   }
-  if (wheel_slot) *wheel_slot = found_wheel_slot;
+  if (wheel_mask) *wheel_mask = found_wheel_mask;
   args.user.u64 = user;
   args.flags.u64 = flags;
   ctx.r3.u64 = result;
-  return found_direct || have_fallback;
+  return found_direct || have_chosen;
+}
+
+// Resolves user 0's capabilities and updates `wheel_mask` (0 when no slot answers or no wheel leads).
+inline bool ResolveUser0Capabilities(GuestFunc sdk, PPCContext& ctx, uint8_t* base, Args args,
+                                     uint32_t slots, uint8_t* caps_buf,
+                                     std::atomic<uint32_t>& wheel_mask,
+                                     bool prefer_wheel = true) {
+  uint32_t found_mask = 0;
+  if (sdk && FirstSlot(sdk, ctx, base, args, slots, caps_buf, &found_mask, prefer_wheel)) {
+    wheel_mask.store(found_mask, std::memory_order_relaxed);
+    return true;
+  }
+  wheel_mask.store(0, std::memory_order_relaxed);
+  return false;
 }
 
 }  // namespace forza::input_caps
