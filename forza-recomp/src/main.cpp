@@ -8,6 +8,7 @@
 
 #include "forza_app.h"
 #include "hooks/frame_time.h"
+#include "debug/launch_cvars.h"
 #include "debug/performance_settings.h"
 #include "platform/cpu_cores.h"
 
@@ -17,6 +18,7 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -183,4 +185,34 @@ void LogForzaPerformanceSettings() {
   }, [](const std::string& line) {
     REXLOG_INFO("Performance settings at guest launch: {}", line);
   });
+  // #1131: every setting the player set to something other than its default (the command line,
+  // with the launcher's, and forza.toml), with values that could be private as <set>.
+  std::vector<forza::launch_cvars::Flag> flags;
+  for (const rex::cvar::FlagEntry& entry : rex::cvar::GetRegistry()) {
+    forza::launch_cvars::Flag flag;
+    flag.name = entry.name;
+    switch (entry.type) {
+      case rex::cvar::FlagType::Boolean:
+        flag.kind = forza::launch_cvars::Kind::kBoolean;
+        break;
+      case rex::cvar::FlagType::String:
+        flag.kind = forza::launch_cvars::Kind::kString;
+        break;
+      case rex::cvar::FlagType::Command:
+        flag.kind = forza::launch_cvars::Kind::kCommand;
+        break;
+      default:
+        flag.kind = forza::launch_cvars::Kind::kNumber;
+        break;
+    }
+    flag.from_player = entry.source == rex::cvar::Source::kCommandLine ||
+                       entry.source == rex::cvar::Source::kConfig;
+    if (!flag.from_player || flag.kind == forza::launch_cvars::Kind::kCommand) continue;
+    flag.value = entry.getter ? entry.getter() : std::string();
+    flag.default_value = entry.default_value;
+    flag.allowed = entry.constraints.allowed_values;
+    flags.push_back(std::move(flag));
+  }
+  REXLOG_INFO("Settings set on the command line or in forza.toml, not at their defaults: {}",
+              forza::launch_cvars::Line(std::move(flags)));
 }
