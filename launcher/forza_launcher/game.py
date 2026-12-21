@@ -668,7 +668,7 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     # Xbox LIVE: public/custom through the server named in forza.toml (and FORZA_SERVER, which
     # outranks it); local starts a Forza Live server on this PC; offline uses none.
     server_argv = None
-    mode = cfg.online["mode"]
+    mode = cfg.play_mode()   # None until the welcome is answered: no server of any kind (#1122)
     # The Join tile exists only in the prepared TU4 native menu.
     if mode == "offline" and prepared_playlist(cfg, game, toml_text):
         env["FORZA_JOIN_SERVER"] = cfg.online.get("custom_server", "").strip() or PUBLIC_SERVER
