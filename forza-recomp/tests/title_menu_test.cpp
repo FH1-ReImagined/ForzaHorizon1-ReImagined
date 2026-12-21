@@ -15,6 +15,8 @@ FixtureMemory fixture_memory;
 #include "../src/hooks/graphics_menu.cpp"
 
 #include <cstdio>
+#include <filesystem>
+#include <random>
 
 namespace {
 using namespace forza::graphics_menu;
@@ -361,5 +363,81 @@ int main() {
     }
     graphics_snapshot = false;
   }
-  std::fputs("title menu: modals, graphics open/failure/hide/back, benchmark and departure passed\n", stderr);
+  // #1092: a Save stores only the rows changed on this visit, merged into what an earlier Save left.
+  {
+    namespace fs = std::filesystem;
+    graphics_snapshot = true;
+    const auto folder = fs::temp_directory_path() /
+        ("title-menu-save-" + std::to_string(std::random_device{}()));
+    fs::create_directories(folder);
+    pending_path = folder / "graphics-settings.json";
+    auto file = [&] {
+      std::ifstream in(pending_path, std::ios::binary);
+      return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    auto stored = [&] {
+      std::string out;
+      if (const auto read = save::ReadSettingsFile(file()))
+        for (const auto &entry : *read) out += entry.key + "=" + entry.value + ";";
+      return out;
+    };
+    auto commit = [&] {   // CommitSettings' file step; the rest needs the renderer's flags
+      const bool ok = SaveChangedRows();
+      saved_settings = settings;
+      return ok;
+    };
+    saved_settings.clear();
+    unsaved_keys.clear();
+    Snapshot();
+    Check(commit() && !fs::exists(pending_path), "a Save without changes writes no file");
+    settings[kMotionBlur].value = "false";
+    Check(commit() && stored() == "\"motion_blur\"=\"false\";",
+          "one changed row: the file holds only it, not the frame rate or render scale it showed");
+    settings[5].value = "4";
+    Check(commit() && stored() == "\"motion_blur\"=\"false\";\"anisotropic_override\"=\"4\";",
+          "a second Save of another row merges");
+    const auto before = file();
+    settings[kCarDetail].value = "ultra";
+    settings[kCarDetail].value = saved_settings[kCarDetail].value;
+    Check(commit() && file() == before, "a row changed and changed back is not stored");
+    // A new visit starts from what the screen shows then; the earlier Save's rows stay.
+    Snapshot();
+    settings[4].value = "false";
+    Check(commit() && stored() ==
+              "\"motion_blur\"=\"false\";\"anisotropic_override\"=\"4\";\"vsync\"=\"false\";",
+          "a later visit keeps the rows the launcher has not taken in yet");
+    // A file the launcher could not read either: replaced by this Save's rows.
+    { std::ofstream(pending_path, std::ios::binary) << "{\"version\": 1, \"settings\": {\"vs"; }
+    settings[kShadowSoftness].value = "soft";
+    Check(commit() && stored() == "\"world_shadow_filter\"=\"soft\";", "a damaged file is replaced");
+    // A Save that could not write keeps its rows for the next Save.
+    const auto good_path = pending_path;
+    pending_path = folder / "graphics-settings.json" / "blocked" / "graphics-settings.json";
+    settings[kMinimapOrientation].value = "true";
+    Check(!commit() && unsaved_keys.count("forza_minimap_camera"), "a failed write remembers its rows");
+    pending_path = good_path;
+    Check(commit() && unsaved_keys.empty() &&
+              stored() == "\"world_shadow_filter\"=\"soft\";\"forza_minimap_camera\"=\"true\";",
+          "the next Save writes the rows a failed one could not");
+    // Direct3D 12 cannot rebuild for Output and MSAA scene resolution: those go back, the rest stay.
+    saved_settings = settings;
+    settings[8].value = "high";
+    settings[0].value = "1440p";
+    settings[2].value = "2";
+    settings[5].value = "5";
+    Check(KeepOtherEdits(), "other edits are left to save");
+    Check(settings[0].value == saved_settings[0].value && settings[2].value == saved_settings[2].value &&
+              settings[5].value == "5" && settings[8].value == "custom",
+          "output and scene resolution go back, texture filtering stays, the preset reads Custom");
+    Check(commit() && stored() == "\"world_shadow_filter\"=\"soft\";\"forza_minimap_camera\"=\"true\";"
+                                  "\"anisotropic_override\"=\"5\";",
+          "the kept edit is saved, the refused rows are not");
+    settings[0].value = "4k";
+    Check(!KeepOtherEdits() && settings[0].value == saved_settings[0].value,
+          "a Save of only refused rows has nothing else to keep");
+    settings = saved_settings;
+    fs::remove_all(folder);
+    graphics_snapshot = false;
+  }
+  std::fputs("title menu: modals, graphics open/failure/hide/back, benchmark, departure and graphics Save passed\n", stderr);
 }

@@ -11,11 +11,11 @@
 #include "../platform/hud_overlay.h"
 #include "../platform/graphics_presets.h"
 #include "../platform/graphics_resolution.h"
+#include "../platform/graphics_menu_save.h"
 #include "../platform/frame_rate_choices.h"
 #include "../platform/ultrawide.h"
 #ifdef __APPLE__
 #include "../platform/macos_graphics_config.h"
-#include <iterator>
 #endif
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
@@ -24,11 +24,13 @@
 #include <bit>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
 #include <rex/system/kernel_state.h>
+#include <set>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -249,6 +251,8 @@ std::vector<Setting> applying_settings;
 std::string applying_request;
 uint64_t request_id = 0;
 bool save_requested = false;
+// Rows a Save applied but could not write: the next Save writes them too.
+std::set<std::string> unsaved_keys;
 size_t selected_setting = 8;
 std::vector<std::pair<std::string, std::string>> preview_baseline;
 
@@ -498,27 +502,51 @@ void Snapshot() {
   save_requested = false;
 }
 
-bool Save() {
-  std::error_code ec;
-  std::filesystem::create_directories(pending_path.parent_path(), ec);
-  if (ec)
-    return false;
-  auto temp = pending_path;
-  temp += ".tmp";
-  std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-  out << "{\n  \"version\": 1,\n  \"settings\": {\n";
-  bool first = true;
-  for (const auto &s : settings) {
+// The rows a Save may store: not the preset (a shortcut), not an output the screen cannot apply, and
+// not what native ultrawide owns until restart.
+std::vector<save::Row> StorableRows(const std::vector<Setting> &rows) {
+  std::vector<save::Row> out;
+  for (const auto &s : rows) {
     if (s.key == "preset") continue;
     if (s.key == "output" && s.value != "720p" && !LiveOutputSupported(s.value)) continue;
     if (forza::ultrawide::OutputSize().width &&
         (s.key == "output" || s.key == "upscaler" ||
          s.key == "resolution_scale" || s.key == "anti_aliasing")) continue;
-    if (!first) out << ",\n";
-    first = false;
-    out << "    \"" << s.key << "\": \"" << s.value << "\"";
+    out.push_back({s.key, s.value});
   }
-  out << "\n  }\n}\n";
+  return out;
+}
+
+// Writes the rows this Save changed into graphics-settings.json, keeping what an earlier Save left
+// there for the launcher (#1092). Nothing changed: the file stays as it is.
+bool Save(const std::vector<save::Row> &changed) {
+  if (changed.empty())
+    return true;
+  std::error_code ec;
+  std::filesystem::create_directories(pending_path.parent_path(), ec);
+  if (ec)
+    return false;
+  std::string existing;
+  if (std::filesystem::exists(pending_path, ec)) {
+    // A file that is there but cannot be read is left alone, not replaced by this Save's rows.
+    std::ifstream in(pending_path, std::ios::binary);
+    if (!in)
+      return false;
+    existing.assign(std::istreambuf_iterator<char>(in), {});
+    if (in.bad())
+      return false;
+  } else if (ec) {
+    return false;
+  }
+  bool damaged = false;
+  const auto text = save::MergeSettingsFile(existing, changed, &damaged);
+  if (damaged)
+    REXLOG_WARN("Graphics menu: {} could not be read; it now holds only this Save's changes",
+                pending_path.filename().string());
+  auto temp = pending_path;
+  temp += ".tmp";
+  std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+  out << text;
   out.close();
   if (!out)
     return false;
@@ -531,6 +559,18 @@ bool Save() {
   std::filesystem::rename(temp, pending_path, ec);
   return !ec;
 #endif
+}
+
+// Only the rows changed since the screen opened or since its last Save in this visit, and those
+// an earlier Save could not write.
+bool SaveChangedRows() {
+  const auto changed = save::ChangedRows(StorableRows(saved_settings), StorableRows(settings),
+                                         unsaved_keys);
+  const bool saved = Save(changed);
+  unsaved_keys.clear();
+  if (!saved)
+    for (const auto &row : changed) unsaved_keys.insert(row.key);
+  return saved;
 }
 
 #ifdef __APPLE__
@@ -575,7 +615,7 @@ bool CommitSettings() {
   if (rate_changed) frame_time::ResetRenderTiming();
   if (!forza::ultrawide::OutputSize().width)
     rex::cvar::SetFlagByName("resolution", settings[0].value);
-  bool saved = Save();
+  bool saved = SaveChangedRows();
 #ifdef __APPLE__
   saved = saved && SaveNativeConfig();
 #endif
@@ -877,6 +917,20 @@ void SyncSettings(Native &ui, uint8_t *base) {
     const auto component = Read(base, graphics_screen + 0x16C);
     ui.Call(Read(base, Read(base, component + 0x6C) + 0x28), {component + 0x6C});
   }
+}
+// A Save Direct3D 12 cannot rebuild for: Output, Upscaling, MSAA scene resolution and
+// Anti-aliasing go back to what the screen showed (the preset then reads Custom). True when other
+// edits are left to apply and save.
+bool KeepOtherEdits() {
+  bool reverted = false;
+  for (const size_t i : {size_t(0), size_t(1), size_t(2), kAntiAliasing}) {
+    reverted |= settings[i].value != saved_settings[i].value;
+    settings[i].value = saved_settings[i].value;
+  }
+  if (reverted && settings[8].value != saved_settings[8].value) settings[8].value = "custom";
+  AntiAliasingChoices();
+  return !unsaved_keys.empty() ||
+         !save::ChangedRows(StorableRows(saved_settings), StorableRows(settings)).empty();
 }
 void Footer(Native &ui, uint8_t *base) {
   const auto footer = ui.Call(0x82746638, {graphics_screen});
@@ -1236,9 +1290,19 @@ void Tick(PPCContext& ctx, uint8_t* base) {
                 rex::cvar::GetFlagByName("gpu_plugin") != "regpu") ||
                !rex::cvar::GetFlagInfo("fh1_graphics_request")) {
       // Only Vulkan and the ReGPU plugin answer it: rexgpu-xenos.dll registers the flag on
-      // Direct3D 12 too, where nothing would answer.
+      // Direct3D 12 too, where nothing would answer. The rows that need the rebuild go back;
+      // the other edits of this Save are still applied and saved (#1092).
       completed = true;
       message = "Live graphics requires the updated Vulkan renderer.";
+      if (KeepOtherEdits()) {
+        success = CommitSettings();
+        if (success) {
+          message = "Saved. Output and MSAA scene resolution need the Vulkan renderer.";
+          RefreshRows(ui, base);
+        } else {
+          message = "Applied, but could not save settings.";
+        }
+      }
     } else {
       const auto output = settings[0].value;
       const auto width = output == "4k" ? "3840" : output == "720p" ? "1280" :

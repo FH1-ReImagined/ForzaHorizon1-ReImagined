@@ -1,0 +1,211 @@
+#pragma once
+// What a Save of the Graphics screen stores in graphics-settings.json (#1092): only the rows the
+// player changed, merged into what an earlier Save left there and the launcher has not taken in
+// yet. A value the screen only showed (the launcher's, the command line's for this start: VR's
+// 72 fps, the render scale DLSS or FSR 3 pass, Battery saver's) is never written unless the
+// player changed that row. No game or SDK headers: tests/graphics_menu_save_test.cpp builds it alone.
+#include <algorithm>
+#include <cstddef>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace forza::graphics_menu::save {
+
+struct Row {
+  std::string key, value;
+};
+
+// The rows of `current` whose value differs from `baseline` (what the screen showed when it opened,
+// or at its last Save in this visit), and those in `unsaved` (changed rows an earlier Save applied
+// but could not write). A row changed and changed back before Save is not among them. Rows are
+// matched by key, in the order of `current`.
+inline std::vector<Row> ChangedRows(const std::vector<Row>& baseline, const std::vector<Row>& current,
+                                    const std::set<std::string>& unsaved = {}) {
+  std::vector<Row> out;
+  for (const auto& row : current) {
+    const auto before = std::find_if(baseline.begin(), baseline.end(),
+                                     [&](const Row& b) { return b.key == row.key; });
+    if (before == baseline.end() || before->value != row.value || unsaved.count(row.key))
+      out.push_back(row);
+  }
+  return out;
+}
+
+// One entry of the file's "settings": the key's and the value's JSON text as they are in the file,
+// so a value another writer stored (the launcher keeps rows it skipped, for example ReGPU's FSR 1)
+// goes back unchanged.
+struct RawEntry {
+  std::string key, value;
+};
+
+namespace detail {
+struct Reader {
+  std::string_view text;
+  size_t at = 0;
+  void Space() {
+    while (at < text.size() && (text[at] == ' ' || text[at] == '\t' || text[at] == '\r' || text[at] == '\n')) ++at;
+  }
+  bool String() {
+    if (at >= text.size() || text[at] != '"') return false;
+    for (++at; at < text.size(); ++at) {
+      const char c = text[at];
+      if (static_cast<unsigned char>(c) < 0x20) return false;
+      if (c == '"') { ++at; return true; }
+      if (c == '\\') {
+        if (++at >= text.size()) return false;
+        const char e = text[at];
+        if (e == 'u') {
+          for (int i = 0; i < 4; ++i) {
+            if (++at >= text.size()) return false;
+            const char h = text[at];
+            if (!((h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F'))) return false;
+          }
+        } else if (std::string_view("\"\\/bfnrt").find(e) == std::string_view::npos) {
+          return false;
+        }
+      }
+    }
+    return false;
+  }
+  bool Digits() {
+    const size_t start = at;
+    while (at < text.size() && text[at] >= '0' && text[at] <= '9') ++at;
+    return at > start;
+  }
+  bool Number() {
+    if (at < text.size() && text[at] == '-') ++at;
+    if (at < text.size() && text[at] == '0') ++at;
+    else if (!Digits()) return false;
+    if (at < text.size() && text[at] == '.') { ++at; if (!Digits()) return false; }
+    if (at < text.size() && (text[at] == 'e' || text[at] == 'E')) {
+      ++at;
+      if (at < text.size() && (text[at] == '+' || text[at] == '-')) ++at;
+      if (!Digits()) return false;
+    }
+    return true;
+  }
+  bool Word(std::string_view word) {
+    if (text.substr(at, word.size()) != word) return false;
+    at += word.size();
+    return true;
+  }
+  // Any JSON value; `entries` receives the members when it is an object and entries is given.
+  bool Value(int depth, std::vector<RawEntry>* entries = nullptr) {
+    if (depth > 32) return false;
+    Space();
+    if (at >= text.size()) return false;
+    const char c = text[at];
+    if (c == '{') {
+      ++at;
+      Space();
+      if (at < text.size() && text[at] == '}') { ++at; return true; }
+      for (;;) {
+        Space();
+        const size_t key = at;
+        if (!String()) return false;
+        const size_t key_end = at;
+        Space();
+        if (at >= text.size() || text[at] != ':') return false;
+        ++at;
+        Space();
+        const size_t value = at;
+        if (!Value(depth + 1)) return false;
+        if (entries)
+          entries->push_back({std::string(text.substr(key, key_end - key)),
+                              std::string(text.substr(value, at - value))});
+        Space();
+        if (at < text.size() && text[at] == ',') { ++at; continue; }
+        if (at < text.size() && text[at] == '}') { ++at; return true; }
+        return false;
+      }
+    }
+    if (c == '[') {
+      ++at;
+      Space();
+      if (at < text.size() && text[at] == ']') { ++at; return true; }
+      for (;;) {
+        if (!Value(depth + 1)) return false;
+        Space();
+        if (at < text.size() && text[at] == ',') { ++at; continue; }
+        if (at < text.size() && text[at] == ']') { ++at; return true; }
+        return false;
+      }
+    }
+    if (c == '"') return String();
+    if (c == 't') return Word("true");
+    if (c == 'f') return Word("false");
+    if (c == 'n') return Word("null");
+    return Number();
+  }
+};
+
+inline std::string Quote(std::string_view text) {
+  std::string out = "\"";
+  for (const char c : text) {
+    if (c == '"' || c == '\\') { out += '\\'; out += c; }
+    else if (static_cast<unsigned char>(c) < 0x20) {
+      constexpr char hex[] = "0123456789abcdef";
+      out += "\\u00";
+      out += hex[(c >> 4) & 15];
+      out += hex[c & 15];
+    } else out += c;
+  }
+  return out + "\"";
+}
+}  // namespace detail
+
+// The "settings" of a graphics-settings.json the launcher would read: a JSON object with
+// "version": 1 and a "settings" object. Anything else (cut short, not JSON, another version) is
+// damaged: nullopt.
+inline std::optional<std::vector<RawEntry>> ReadSettingsFile(std::string_view text) {
+  detail::Reader reader{text};
+  std::vector<RawEntry> top;
+  reader.Space();
+  if (reader.at >= text.size() || text[reader.at] != '{' || !reader.Value(0, &top)) return std::nullopt;
+  reader.Space();
+  if (reader.at != text.size()) return std::nullopt;
+  const RawEntry* version = nullptr;
+  const RawEntry* settings = nullptr;
+  for (const auto& entry : top) {   // a repeated key: the last one counts, as in Python's json
+    if (entry.key == "\"version\"") version = &entry;
+    if (entry.key == "\"settings\"") settings = &entry;
+  }
+  if (!version || version->value != "1" || !settings || settings->value.empty() || settings->value.front() != '{')
+    return std::nullopt;
+  std::vector<RawEntry> entries;
+  detail::Reader inner{settings->value};
+  if (!inner.Value(0, &entries)) return std::nullopt;
+  return entries;
+}
+
+// The file a Save writes: the entries of `existing` (the file's text; empty when there is none)
+// with the changed rows' values put in place of theirs, then the changed rows it did not have.
+// A damaged `existing` (ReadSettingsFile) is replaced by the changed rows; `damaged` says so.
+// An empty result means there is nothing to write.
+inline std::string MergeSettingsFile(std::string_view existing, const std::vector<Row>& changed,
+                                     bool* damaged = nullptr) {
+  if (damaged) *damaged = false;
+  std::vector<RawEntry> entries;
+  if (!existing.empty()) {
+    if (auto read = ReadSettingsFile(existing)) entries = std::move(*read);
+    else if (damaged) *damaged = true;
+  }
+  for (const auto& row : changed) {
+    const auto key = detail::Quote(row.key), value = detail::Quote(row.value);
+    bool found = false;
+    for (auto& entry : entries)
+      if (entry.key == key) { entry.value = value; found = true; }
+    if (!found) entries.push_back({key, value});
+  }
+  if (entries.empty()) return {};
+  std::string out = "{\n  \"version\": 1,\n  \"settings\": {\n";
+  for (size_t i = 0; i < entries.size(); ++i)
+    out += "    " + entries[i].key + ": " + entries[i].value + (i + 1 < entries.size() ? ",\n" : "\n");
+  return out + "  }\n}\n";
+}
+
+}  // namespace forza::graphics_menu::save

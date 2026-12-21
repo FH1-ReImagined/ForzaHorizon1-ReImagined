@@ -52,6 +52,28 @@ also applies on Save (Vulkan; dimmed on Direct3D 12); see
 [Ambient occlusion](graphics-detail.md#ambient-occlusion-380). Car detail (Console, High,
 Ultra) also applies on Save; see [Car detail](graphics-detail.md#car-detail-361). Manual image-quality edits return the preset to Custom.
 
+A Save stores only the rows changed on that visit of the screen (#1092): a row
+whose value differs from what it showed when the screen opened, or at the
+visit's previous Save. A row changed and changed back is not stored, and the
+Quality preset itself never is (the rows it sets are, when they changed). The
+rows are merged into `graphics-settings.json`: what an earlier Save left there,
+and the rows the launcher kept (ReGPU's FSR 1), stay unless this Save changed
+them. So a value the screen only showed is never stored: a launcher change
+made while the game runs, VR's 72 fps and render scale 2, the render scale
+DLSS, FSR 3 or a separate anti-aliasing method pass on the command line, and
+Battery saver's values. A Save without a change writes nothing. A file that is
+not valid (cut short, not JSON, another version) is replaced by the Save's rows,
+with a warning in the log; one that exists but cannot be read is left alone and
+the Save reports that it could not save, and its rows go with the next Save.
+Code: `src/platform/graphics_menu_save.h`; tests: `tests/graphics_menu_save_test.cpp`
+and `tests/title_menu_test.cpp`.
+
+On Direct3D 12, which cannot rebuild for a new Output or MSAA scene resolution
+while running, a Save that changes them puts those rows (with Upscaling and
+Anti-aliasing) back and still applies and saves its other edits, saying "Saved.
+Output and MSAA scene resolution need the Vulkan renderer." A Save of only those
+rows is refused as before.
+
 The renderer applies one complete request between frames, waits for GPU work,
 and rebuilds affected caches together. Failure restores the previous state.
 Frame-cap changes reset timing history and update the guest vblank worker.
