@@ -24,7 +24,7 @@ from .mods_page import ModsPage
 from .texture_packs_page import TexturePacksPage
 from .radio_page import RadioPage
 from .servers_page import ServersPage
-from .widgets import label, page_tabs
+from .widgets import label, literal, page_tabs
 
 MODS_PAGE_ID = 8
 TEXTURE_PACKS_PAGE_ID = 9
@@ -264,6 +264,7 @@ class MainWindow(QMainWindow):
         bl.addWidget(self._section_header())
         bl.addWidget(self.stack, 1)
         self.footer = QLabel("")
+        self.footer.setTextFormat(Qt.PlainText)   # task messages: file names, server words
         self.footer.setObjectName("muted")
         self.footer.setWordWrap(True)
         self.footer.hide()
@@ -1240,7 +1241,7 @@ def run(argv):
         if threading.current_thread() is not threading.main_thread():
             return   # a dialog must come from the GUI thread; the task wrappers report their own failures
         try:
-            QMessageBox.critical(None, "Unexpected error", f"{exc_type.__name__}: {exc}\n\nDetails: {log}")
+            QMessageBox.critical(None, "Unexpected error", literal(f"{exc_type.__name__}: {exc}\n\nDetails: {log}"))
         except Exception:
             pass
     sys.excepthook = report

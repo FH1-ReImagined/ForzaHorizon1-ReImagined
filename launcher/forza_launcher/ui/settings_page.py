@@ -1,4 +1,5 @@
 """The Settings page: every forza.toml key plus the launcher's own options, in groups."""
+import html
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QRegularExpression, QTimer, Qt, QUrl, Signal
@@ -788,7 +789,7 @@ class SettingsPage(QWidget):
         self.vr_status.setOpenExternalLinks(True)
         self.vr_status.setTextInteractionFlags(Qt.TextBrowserInteraction)
         if runtime is not None:
-            self.vr_status.setText(f"\u2713 {runtime.name} found")
+            self.vr_status.setText(f"\u2713 {html.escape(runtime.name)} found")   # the runtime's own manifest
         else:
             self.vr_status.setText(
                 "No VR app found: install "

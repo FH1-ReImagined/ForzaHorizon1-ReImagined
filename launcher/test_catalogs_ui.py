@@ -84,6 +84,13 @@ class CatalogUITests(unittest.TestCase):
         self.wait_done()
         self.assertEqual(self.page.model.rowCount(), 2)
 
+    @unittest.skipIf(os.name == 'nt', 'a Windows folder name cannot hold < or >')
+    def test_a_catalog_folder_named_like_html_shows_as_written(self):
+        from test_plain_text import shown
+        self.source = self.source.rename(self.root/'<b>Shared &amp; LivCatalog')
+        self.load()
+        self.assertEqual(shown(self.page.source.toolTip()), str(self.source))
+
     def test_navigation_keeps_gallery_and_about_routes(self):
         from forza_launcher.ui.catalogs import CATALOG_PAGE_ID
         # Library in the sidebar, then its Designs & vinyls tab.

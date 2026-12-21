@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QFormL
 
 from .. import TITLE_ID, browser, paths, ugc
 from . import theme
-from .widgets import label
+from .widgets import label, literal
 
 CATALOG_PAGE_ID = 7  # Preserve main: Gallery 4, Controls 5, Saves 6.
 MAX_PREVIEWS = 16 * 1024**2
@@ -323,7 +323,7 @@ class CatalogsPage(QWidget):
         self.exported = None
         self.model.replace(self.catalog, previews)
         self.source.setText(self.catalog.source.name)
-        self.source.setToolTip(str(self.catalog.source))
+        self.source.setToolTip(literal(self.catalog.source))
         self.search.clear()
         self.kind.setCurrentIndex(0)
         self.content.setCurrentWidget(self.splitter)

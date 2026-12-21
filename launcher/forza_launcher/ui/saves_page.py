@@ -12,7 +12,7 @@ from .. import paths, save_editor, saves
 from ..fetch import Cancelled
 from ..installer import InstallError
 from .pages import open_folder, scroll_page
-from .widgets import Switch, card, label
+from .widgets import Switch, card, label, literal
 from .workers import Task
 from . import theme
 
@@ -286,7 +286,7 @@ class SavesPage(QWidget):
                 size = f'{snap.size / 2**20:.1f} MB' if snap.size >= 2**20 else f'{max(1, snap.size / 1024):.0f} KB'
                 for col, text in enumerate((snap.label, date, kind, size)):
                     item = QTableWidgetItem(text)
-                    item.setToolTip(snap.label if col == 0 else text)
+                    item.setToolTip(literal(snap.label if col == 0 else text))
                     self.table.setItem(row, col, item)
             self.message.setText((f'{len(self.entries)} backup(s).' if self.entries else
                                   'No backups yet. Create one here or press Play to back up automatically.') +
@@ -315,8 +315,8 @@ class SavesPage(QWidget):
         if not self.restore_button.isEnabled() or row < 0:
             return
         snapshot, profile = self.entries[row], self.profile
-        if QMessageBox.question(self, 'Restore backup', f'Restore “{snapshot.label}” to {profile.label}?\n\n'
-                                'Your current save will be backed up before it is replaced.',
+        if QMessageBox.question(self, 'Restore backup', literal(f'Restore “{snapshot.label}” to {profile.label}?\n\n'
+                                'Your current save will be backed up before it is replaced.'),
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         self._run('Restoring backup…', lambda t: saves.restore(profile, snapshot, cancelled=t.cancelled,

@@ -1364,7 +1364,8 @@ class SetupPage(QWidget):
         elif failed:
             QMessageBox.warning(self, failure_title, errors.dialog_text(message))
         elif warn:
-            QMessageBox.warning(self, "Damaged DLC", message)
+            from .widgets import literal
+            QMessageBox.warning(self, "Damaged DLC", literal(message))   # the names of the packages
 
     def _cancel(self):
         if self.task:
