@@ -40,7 +40,9 @@
 // 2x the damage copy's was not: LivDamageN came out the same as LivPristineN, so the car showed
 // no scratches when driving (#680; with readback_resolve = full it has them). While a paint job
 // is drawn at 2x, from its first render copy until 2 s after its last compression, all of
-// physical memory is in readback_resolve_wait_range (src/platform/readback_wait.h).
+// physical memory is in readback_resolve_wait_range (src/platform/readback_wait.h,
+// src/platform/livery_hold.h); when no thread can be made to end that hold, the paint job is
+// drawn without it.
 // The paint job log (#1155), at every scale: each paint job's kind and layout, each texture its
 // steps make (with the object a compression names), and for each compression what the CPU read
 // of the render copy (a hash of each eighth of its first level, one of its other levels, its
@@ -61,6 +63,7 @@
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
 #include "../platform/livery_bake.h"
+#include "../platform/livery_hold.h"
 #include "../platform/readback_wait.h"
 
 #include <rex/cvar.h>
@@ -73,12 +76,14 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <exception>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
-#include <system_error>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 REXCVAR_DEFINE_INT32(livery_bake_scale, 1, "Display",
@@ -333,7 +338,7 @@ void TouchMissLog(bool open) {
         }
       }
     });
-  } catch (const std::system_error&) {
+  } catch (const std::exception&) {  // std::system_error, or std::bad_alloc for its state
     return;
   }
   closer.detach();
@@ -363,43 +368,49 @@ bool MayRead() {
 }
 
 // All of physical memory in readback_resolve_wait_range while a paint job is drawn at the
-// scale: from its first render copy until kHoldAfter after the last of its steps.
-using Clock = std::chrono::steady_clock;
+// scale: from its first render copy until kHoldAfter after the last of its steps
+// (src/platform/livery_hold.h). Never freed: its release thread may still run at exit.
 constexpr uint64_t kAllPhysical = 0x20000000;  // start 0, length 512 MB
 constexpr auto kHoldAfter = std::chrono::seconds(2);
-std::mutex g_hold_mutex;  // the three below
-bool g_held = false;
-uint64_t g_hold_generation = 0;
-Clock::time_point g_hold_last;
+lb::Hold& PaintJobHold() {
+  static lb::Hold* const hold = new lb::Hold(
+      [](bool on) {
+        return forza::readback_wait::Request(forza::readback_wait::Owner::kLiveryBake,
+                                             on ? kAllPhysical : 0);
+      },
+      [](std::function<void()> release) {
+        std::thread(std::move(release)).detach();
+        return true;
+      },
+      [](lb::Hold::Event event) {
+        switch (event) {
+          case lb::Hold::Event::kHeld:
+            if (LogLine()) REXLOG_INFO("Paint job: every resolve copied back while it is drawn (#680)");
+            break;
+          case lb::Hold::Event::kNoSetting: {
+            static bool warned = false;
+            if (!warned) REXLOG_WARN("livery_bake_scale: the SDK has no readback_resolve_wait_range; cars may show no scratches");
+            warned = true;
+            break;
+          }
+          case lb::Hold::Event::kNoThread: {
+            // Once a session; each later step still tries to make the thread.
+            static bool said = false;
+            if (!said) {
+              REXLOG_WARN("Paint job: no thread could be made for the readback hold, so a paint job "
+                          "is drawn without it until one can be (the car may show no scratches)");
+            }
+            said = true;
+            break;
+          }
+        }
+      },
+      kHoldAfter, std::chrono::milliseconds(100));
+  return *hold;
+}
 
 // Starts the hold (start) or keeps a running one going.
-void HoldReadback(bool start) {
-  std::lock_guard lock(g_hold_mutex);
-  if (!g_held && !start) return;
-  g_hold_last = Clock::now();
-  if (g_held) return;
-  if (!forza::readback_wait::Request(forza::readback_wait::Owner::kLiveryBake, kAllPhysical)) {
-    static bool warned = false;
-    if (!warned) REXLOG_WARN("livery_bake_scale: the SDK has no readback_resolve_wait_range; cars may show no scratches");
-    warned = true;
-    return;
-  }
-  g_held = true;
-  if (LogLine()) REXLOG_INFO("Paint job: every resolve copied back while it is drawn (#680)");
-  const uint64_t generation = ++g_hold_generation;
-  std::thread([generation] {
-    for (;;) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-      std::lock_guard lock(g_hold_mutex);
-      if (!g_held || g_hold_generation != generation) return;
-      if (Clock::now() - g_hold_last > kHoldAfter) {
-        forza::readback_wait::Request(forza::readback_wait::Owner::kLiveryBake, 0);
-        g_held = false;
-        return;
-      }
-    }
-  }).detach();
-}
+void HoldReadback(bool start) { PaintJobHold().Touch(start); }
 
 uint32_t Scale() {
   static const uint32_t scale = [] {
@@ -534,7 +545,17 @@ extern "C" REX_FUNC(StreamRead) {
   }
   g_halve_from = 0;  // the load's one read
   const uint32_t stream = ctx.r3.u32, dst = ctx.r4.u32;
-  std::vector<uint8_t> save(size_t(from) * from * 4);
+  // 16 MB at 2x: without it the game's own read is made (a quarter of the save, as before #680).
+  std::vector<uint8_t> save;
+  try {
+    save.resize(size_t(from) * from * 4);
+  } catch (const std::exception&) {
+    REXLOG_WARN("livery_bake_scale: no memory to halve photo mode's {}x{} paint job save; it is "
+                "read at the game's size", from, from);
+    // The game's one read, as before #680: LoadLayout reads nothing else from this stream.
+    OriginalStreamRead(ctx, base);
+    return;
+  }
   for (uint32_t part = 0; part < 4; ++part) {
     ctx.r3.u64 = stream;
     ctx.r4.u64 = dst;
