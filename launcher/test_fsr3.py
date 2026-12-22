@@ -138,6 +138,41 @@ class NativeAaResolution(unittest.TestCase):
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
         return Config(self.cfg.path).settings
 
+    def test_the_start_record_and_the_in_game_pair(self):
+        # With #1169's pair rule (power.without_forced). The Graphics screen of such a start shows Output 1280 x 720,
+        # Upscaling Off and Anti-aliasing Game MSAA, both greyed at that output (graphics_menu.cpp Relevant).
+        def start(**settings):
+            self.cfg.settings.update(dict(forza_antialiasing='fsr3_native', present_effect='bilinear',
+                                          resolution='', frame_rate=60, battery_saver='off'), **settings)
+            return self.plan()
+        # a. Frame rate only: FSR Native AA stays the launcher's setting
+        start()
+        self.assertEqual(Config(self.cfg.path).d['power']['applied'], {'forza_antialiasing': 'game'})
+        saved = self.save_in_game(frame_rate='120')
+        self.assertEqual((saved['forza_antialiasing'], saved['frame_rate']), ('fsr3_native', 120))
+        # b. FSR 3 picked (Output raised to 1080p first): it goes in with its anti-aliasing, and the next start runs
+        start()
+        saved = self.save_in_game(output='1080p', upscaler='fsr3_quality', anti_aliasing='integrated')
+        self.assertEqual((saved['present_effect'], saved['fsr3_mode'], saved['forza_antialiasing']),
+                         ('fsr3', 'quality', 'game'))
+        self.assertTrue(any('AMD FSR 3 Quality' in n for n in self.plan().notes))
+        #    SMAA picked: the same
+        start()
+        saved = self.save_in_game(output='1080p', upscaler='off', anti_aliasing='smaa')
+        self.assertEqual((saved['forza_antialiasing'], saved['resolution']), ('smaa', '1080p'))
+        self.assertIn('--fh1_upscaler=smaa', self.plan().argv)
+        # c. Battery saver as well: its record already holds the game's own anti-aliasing, and no FSR Native AA note
+        plan = start(battery_saver='on')
+        self.assertEqual(Config(self.cfg.path).d['power']['applied'].get('forza_antialiasing'), 'game')
+        self.assertFalse(any('FSR Native AA needs' in n for n in plan.notes))
+        # d. 0.5.0's Save of every row: its Game MSAA equals the recorded value and is left out
+        saved = self.save_in_game(output='720p', upscaler='off', anti_aliasing='game', frame_rate='30',
+                                  resolution_scale='1')
+        self.assertEqual((saved['forza_antialiasing'], saved['frame_rate']), ('fsr3_native', 60))
+        start()
+        saved = self.save_in_game(output='720p', upscaler='off', anti_aliasing='game', frame_rate='60')
+        self.assertEqual(saved['forza_antialiasing'], 'fsr3_native')
+
     def test_in_game_saves_during_a_game_msaa_start(self):
         self.cfg.settings.update(forza_antialiasing='fsr3_native', present_effect='bilinear', resolution='')
         self.plan()

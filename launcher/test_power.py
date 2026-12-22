@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from forza_launcher import config, game, gpu, ingame, power, schema
+from forza_launcher import config, fsr3, game, gpu, ingame, power, schema
 from forza_launcher.config import Config
 
 
@@ -252,7 +252,8 @@ class LaunchPlan(unittest.TestCase):
         # hand-edited file's lone Upscaling or Anti-aliasing row: after the import the next start must be accepted
         # with Battery saver and without, the pair must be the one the screen showed when the player changed it,
         # and a pair the player did not change keeps the player's own values (what the last start forced is not
-        # taken as a choice). Resolution stays 1080p: FSR Native AA needs an output of 1080p and up (#1180). #1169.
+        # taken as a choice). Resolution 1080p, and for FSR Native AA also Default and 720p, which start with Game
+        # MSAA and record it as forced (fsr3.native_aa_fallback, #1180). #1169.
         nvidia = "fh1_upscaler" in schema.BY_KEY   # DLSS and DLAA: Windows (the saver's start forced as on Linux)
         separate = ["smaa", "fsr3_native"] + (["dlaa"] if nvidia else [])
         upscalers = ["fsr3_quality", "fsr3_performance"] + (["quality", "dlss"] if nvidia else [])
@@ -274,15 +275,19 @@ class LaunchPlan(unittest.TestCase):
             """The Upscaling and Anti-aliasing rows the Graphics screen opens with (graphics_menu.cpp Snapshot)."""
             up = ("fsr3_" + start["fsr3_mode"] if start["present_effect"] == "fsr3" else
                   start.get("fh1_upscaler", "off"))
-            return {"output": "1080p", "upscaler": up, "frame_rate": str(start["frame_rate"]),
+            return {"output": start["resolution"] or "720p", "upscaler": up, "frame_rate": str(start["frame_rate"]),
                     "anti_aliasing": "integrated" if up != "off" else start["forza_antialiasing"]}
 
         failures, checked = [], 0
         records = [(saver, vr) for saver in (False, True) for vr in (False, True)]
-        for n, (before, (saver, vr)) in enumerate((b, r) for b in befores for r in records):
-            base = dict(before, resolution="1080p", fsr3_output_resolution="1440p", frame_rate=60,
+        starts = [(b, resolution, r) for b in befores for r in records
+                  for resolution in ["1080p", *(["", "720p"] if b["forza_antialiasing"] == "fsr3_native" else [])]]
+        for n, (before, resolution, (saver, vr)) in enumerate(starts):
+            base = dict(before, resolution=resolution, fsr3_output_resolution="1440p", frame_rate=60,
                         resolution_scale=2)
-            saver_record = power.overrides(base) if saver else {}
+            saver_values = power.overrides(base) if saver else {}
+            # launcher.json's power record, as game.build_plan writes it
+            saver_record = {**saver_values, **fsr3.native_aa_fallback({**base, **saver_values})}
             vr_record = {"frame_rate": 72, "resolution_scale": 2} if vr else {}   # vr.forced_rows
             forced = {**saver_record, **vr_record}
             screen = shown({**base, **forced})
@@ -310,8 +315,8 @@ class LaunchPlan(unittest.TestCase):
                 changes, _rejected = ingame.translate_partial({"version": 1, "settings": rows}, dict(cfg.settings))
                 ingame.import_pending(cfg, lambda _: None)
                 after = Config(cfg.path).settings
-                what = (f"{before} {'Battery saver' if saver else 'no Battery saver'}{', VR' if vr else ''}, "
-                        f"{kind} {rows}")
+                what = (f"{before} at {resolution or 'Default'}, {'Battery saver' if saver else 'no Battery saver'}"
+                        f"{', VR' if vr else ''}, {kind} {rows}")
                 for mode in ("off", "on"):
                     cfg.settings["battery_saver"] = mode
                     try:
@@ -324,7 +329,7 @@ class LaunchPlan(unittest.TestCase):
                     got = {k: after.get(k) for k in want}
                     if got != want:
                         failures.append(f"{what}: not what the screen showed: {got}, expected {want}")
-                elif saver:
+                elif any(k in saver_record for k in pair_keys):
                     got = {k: after.get(k) for k in pair_keys if k in base}
                     want = {k: base[k] for k in got}
                     # Not covered (left as it is): FSR 3 runs as FSR 1 under Battery saver, which the screen
@@ -333,11 +338,11 @@ class LaunchPlan(unittest.TestCase):
                     if before["present_effect"] == "fsr3" and rows.get("upscaler") == "off":
                         want["present_effect"] = "bilinear"
                     if got != want:
-                        failures.append(f"{what}: Battery saver's value taken: {got}, expected {want}")
+                        failures.append(f"{what}: the last start's value taken: {got}, expected {want}")
                 if "frame_rate" in forced and rows.get("frame_rate") == screen["frame_rate"] and \
                         after["frame_rate"] != 60:
                     failures.append(f"{what}: the last start's {screen['frame_rate']} fps taken")
-        self.assertGreater(checked, 700)
+        self.assertGreater(checked, 900)
         self.assertEqual(failures, [], "\n".join(failures[:40]))
 
 
