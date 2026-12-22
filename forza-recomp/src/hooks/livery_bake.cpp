@@ -495,13 +495,26 @@ void Store32(uint8_t* base, uint32_t address, uint32_t value) {
   p[3] = uint8_t(value);
 }
 
-// The memory a render copy (a texture object, its fetch constant at +28) holds: its first level
-// and its mips, when the fetch constant is an 8:8:8:8 texture of the size made.
+// A render copy's object keeps its render target at +168, and the target its D3D texture at +4
+// (what its vtable's +20, sub_82F12410, returns; the compression, sub_825AC118, reads the
+// copy through it). Both copies of a paint job have the same target, so they are drawn to the
+// same memory.
+constexpr uint32_t kCopyTargetOffset = 168;
+constexpr uint32_t kTargetTextureOffset = 4;
+// A D3D texture's fetch constant.
+constexpr uint32_t kFetchOffset = 28;
+
+// The memory a render copy (the game's object for it) is drawn to: its first level and its mips,
+// when its D3D texture's fetch constant is an 8:8:8:8 texture of the size made.
 std::optional<lb::Region> CopyMemory(uint8_t* base, uint32_t object, uint32_t width,
                                      uint32_t height) {
   if (object < 0x10000) return std::nullopt;
+  const uint32_t target = Load32(base, object + kCopyTargetOffset);
+  if (target < 0x10000) return std::nullopt;
+  const uint32_t texture = Load32(base, target + kTargetTextureOffset);
+  if (texture < 0x10000) return std::nullopt;
   uint32_t fetch[6];
-  for (uint32_t i = 0; i < 6; ++i) fetch[i] = Load32(base, object + 28 + 4 * i);
+  for (uint32_t i = 0; i < 6; ++i) fetch[i] = Load32(base, texture + kFetchOffset + 4 * i);
   const std::optional<lb::Region> first = lb::Level0Region(fetch);
   if (!first || (fetch[1] & 0x3F) != lb::kFetchRgba) return std::nullopt;
   const lb::Fetch f = lb::DecodeFetch(fetch[1], fetch[2]);
