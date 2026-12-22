@@ -1,4 +1,5 @@
 """The Settings page: every forza.toml key plus the launcher's own options, in groups."""
+import html
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -901,7 +902,7 @@ class SettingsPage(QWidget):
         self.vr_status.setOpenExternalLinks(True)
         self.vr_status.setTextInteractionFlags(Qt.TextBrowserInteraction)
         if runtime is not None:
-            self.vr_status.setText(f"\u2713 {runtime.name} found")
+            self.vr_status.setText(f"\u2713 {html.escape(runtime.name)} found")   # the runtime's own manifest
         else:
             self.vr_status.setText(
                 "No VR app found: install "
@@ -1181,6 +1182,7 @@ class SettingsPage(QWidget):
         row = QHBoxLayout()
         row.setSpacing(12)
         self.server_status = QLabel("")
+        self.server_status.setTextFormat(Qt.PlainText)   # the address of a listed server
         self.server_status.setObjectName("settingLabel")
         self.server_status.setWordWrap(True)
         row.addWidget(self.server_status, 1)
