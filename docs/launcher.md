@@ -1553,8 +1553,11 @@ still come last. Auto applies on a Steam Deck (as the GPU detection finds it) wh
 `/sys/class/power_supply` online (type Mains, USB, ...) and the system battery discharging; a controller's or a
 mouse's battery (scope Device) does not count. The power source is read once, at Play; Auto on another PC shows that
 it never applies there. An in-game Graphics Save stores only the rows the player changed (#1092, see
-[graphics-menu.md](graphics-menu.md)), so battery saver's values reach it only in a row the player changed there; a
-file from an older build holds every row, so the values battery saver forced at the last start (kept in
+[graphics-menu.md](graphics-menu.md)), so battery saver's values reach it only in a row the player changed there,
+with one exception: Upscaling, Anti-aliasing and Output are stored together as the screen shows them when either of the
+first two changed. Battery saver runs FSR 3 as FSR 1, so the screen shows Upscaling Off; if the player then picks SMAA,
+the stored Upscaling Off turns FSR 3 off in the launcher, and the stored Output sets FSR 3's output to that start's
+Resolution. A file from an older build holds every row, so the values battery saver forced at the last start (kept in
 `launcher.json` under `power`) are still not taken from it as the player's choice. The shader
 prebuild plans with the player's own settings. Tests: `launcher/test_power.py` (fake sysfs).
 

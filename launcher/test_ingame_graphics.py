@@ -217,12 +217,22 @@ class InGameGraphicsTests(unittest.TestCase):
         self.assertEqual(saved.settings["frame_rate"], 90)
 
     def test_upscaling_and_anti_aliasing_pair_as_the_game_writes_it(self):
-        # The game stores Upscaling and Anti-aliasing together when either changed (#1092): the
-        # launcher checks one against the other. Battery saver started the game with FSR 3 turned
-        # into FSR 1, so the screen showed Upscaling Off; the player picked SMAA.
+        # The game stores Upscaling and Anti-aliasing together when either changed, with Output as the
+        # screen showed it (#1092): the launcher checks one against the other, and the output row sets
+        # the launcher's Resolution, FSR 3's output and DLSS's output all at once.
+        def outputs(expected):
+            saved = Config(self.cfg.path).settings
+            self.assertEqual(saved["resolution"], expected)
+            self.assertEqual(saved["fsr3_output_resolution"], expected)
+            if "fh1_output_resolution" in schema.BY_KEY:
+                self.assertEqual(saved["fh1_output_resolution"], expected)
+
+        # Battery saver started the game with FSR 3 turned into FSR 1, so the screen showed Upscaling
+        # Off at the start's Resolution (1080p); the player picked SMAA. FSR 3 goes off in the
+        # launcher, and its output (1440p) becomes 1080p.
         self.cfg.settings.update(present_effect="fsr3", fsr3_mode="quality", forza_antialiasing="game",
-                                 frame_rate=90)
-        self.request(upscaler="off", anti_aliasing="smaa")
+                                 frame_rate=90, resolution="1080p", fsr3_output_resolution="1440p")
+        self.request(output="1080p", upscaler="off", anti_aliasing="smaa")
         errors = []
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
         self.assertEqual(errors, [])
@@ -230,9 +240,12 @@ class InGameGraphicsTests(unittest.TestCase):
         saved = Config(self.cfg.path)
         self.assertEqual(saved.settings["forza_antialiasing"], "smaa")
         self.assertEqual(saved.settings["present_effect"], "bilinear")
-        # FSR 3 Quality to Performance: Anti-aliasing "integrated" goes with it.
-        self.cfg.settings.update(present_effect="fsr3", fsr3_mode="quality", forza_antialiasing="game")
-        self.request(upscaler="fsr3_performance", anti_aliasing="integrated")
+        outputs("1080p")
+        # FSR 3 Quality to Performance at an output of 1440p: Anti-aliasing "integrated" and Output go
+        # with it, so the launcher's Resolution becomes 1440p too, though only the FSR 3 mode changed.
+        self.cfg.settings.update(present_effect="fsr3", fsr3_mode="quality", forza_antialiasing="game",
+                                 resolution="1080p", fsr3_output_resolution="1440p")
+        self.request(output="1440p", upscaler="fsr3_performance", anti_aliasing="integrated")
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
         self.assertEqual(errors, [])
         saved = Config(self.cfg.path)
@@ -240,14 +253,25 @@ class InGameGraphicsTests(unittest.TestCase):
         self.assertEqual(saved.settings["present_effect"], "fsr3")
         self.assertEqual(saved.settings["forza_antialiasing"], "game")
         self.assertEqual(saved.settings["frame_rate"], 90)
+        outputs("1440p")
+        # Only Anti-aliasing changed (Game MSAA to SMAA, Upscaling Off at 1080p): the unused FSR 3 and
+        # DLSS outputs are set to 1080p as well.
+        self.cfg.settings.update(present_effect="bilinear", forza_antialiasing="game", resolution="1080p",
+                                 fsr3_output_resolution="4k")
+        self.request(output="1080p", upscaler="off", anti_aliasing="smaa")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        self.assertEqual(Config(self.cfg.path).settings["forza_antialiasing"], "smaa")
+        outputs("1080p")
         # An earlier build's lone anti_aliasing row against the launcher's FSR 3 stays refused; the
-        # pair the game now writes over it is taken in.
+        # rows the game now writes over it are taken in.
+        self.cfg.settings.update(present_effect="fsr3", fsr3_mode="quality", forza_antialiasing="game")
         self.request(anti_aliasing="smaa")
         self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
         self.assertTrue(self.pending.exists())
-        self.request(anti_aliasing="integrated", upscaler="fsr3_balanced")
+        self.request(anti_aliasing="integrated", output="1440p", upscaler="fsr3_balanced")
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
         self.assertEqual(Config(self.cfg.path).settings["fsr3_mode"], "balanced")
+        outputs("1440p")
         self.assertFalse(self.pending.exists())
 
     def test_the_games_merged_file_imports_as_written(self):

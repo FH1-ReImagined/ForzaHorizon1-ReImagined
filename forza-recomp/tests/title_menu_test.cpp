@@ -449,8 +449,17 @@ int main() {
     refusal.clear();
     Check(!KeepOtherEdits(refusal) && settings[5].value == picked[5].value && settings[2].value == picked[2].value,
           "a preset that moves a refused row is refused whole");
-    Check(refusal == "Nothing saved: this Quality preset changes MSAA scene resolution, which needs the "
-                     "Vulkan renderer.", "the refusal names the row that needs Vulkan");
+    Check(refusal == "Nothing saved: MSAA scene resolution needs the Vulkan renderer, and a Quality preset "
+                     "is applied whole or not at all.", "the refusal names the row that needs Vulkan");
+    // Output changed by hand and then a preset picked (which never sets Output): refused as well, and
+    // the message does not say the preset changed Output.
+    settings = saved_settings;
+    settings[0].value = "1080p";
+    settings[8].value = "high";
+    refusal.clear();
+    Check(!KeepOtherEdits(refusal) && refusal == "Nothing saved: Output resolution needs the Vulkan renderer, "
+                                                 "and a Quality preset is applied whole or not at all.",
+          "a preset picked after an Output change by hand is refused with a true message");
     settings = saved_settings;
     settings[8].value = "low";
     settings[5].value = "2";

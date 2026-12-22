@@ -66,21 +66,29 @@ both are stored, with Output, as the screen shows them, even over a launcher
 change made while the game runs. The launcher checks Anti-aliasing against
 Upscaling, and keeps one output per mode (Resolution, FSR 3's and DLSS's) that
 only the Output row sets, so the next start runs the new mode at the output the
-Save applied.
+Save applied. The launcher sets all three from that one row at once
+(`ingame._translate_one`), not only the one of the mode in use: going from FSR 3
+Quality to Performance in the game also sets the launcher's Resolution to that
+output, and a Save that changes only Anti-aliasing sets the unused FSR 3 and
+DLSS outputs to it as well. (A Save that stored every row did the same.)
 
 A launcher Render scale of 4 to 8 shows in MSAA scene resolution as "5120 x
 2880 (4x, current)" and so on, and stays as it is when that row is not touched.
 The Vulkan renderer rebuilds live only at 1x to 3x, so on Vulkan a Save that
-changes Output, Upscaling, MSAA scene resolution or Anti-aliasing then stops
-with "Render scale 4x from the launcher can't change live. With Upscaling Off,
-set MSAA scene resolution to 3x or lower first, or make this change in the
-launcher." and nothing of it is applied; the game never lowers the scale on its
-own. ReGPU limits the scale itself and is not affected.
+changes Output, Upscaling or Anti-aliasing (and leaves MSAA scene resolution at
+the launcher's scale) then stops with "Render scale 4x from the launcher can't
+change live. With Upscaling Off and Anti-aliasing on Game MSAA, set MSAA scene
+resolution to 3x or lower first, or make this change in the launcher." and
+nothing of it is applied; the game never lowers the scale on its own. MSAA
+scene resolution can be changed only with Upscaling Off and Anti-aliasing on
+Game MSAA (it is greyed otherwise), and a Save that sets it to 1x to 3x
+rebuilds as usual. ReGPU limits the scale itself and is not affected.
 
 A Save without a change writes nothing. A file the launcher would refuse (cut
-short, not JSON, another version, over 16384 bytes, not UTF-8, a number longer
-than 32 characters), or one the merge would make larger than 16384 bytes, is
-replaced by the Save's rows, with a warning in the log; one that exists but
+short, not JSON, another version, over 16384 bytes, not UTF-8), one the game
+treats as damaged (a number longer than 32 characters, which no writer of this
+file makes), or one the merge would make larger than 16384 bytes, is replaced by
+the Save's rows, with a warning in the log; one that exists but
 cannot be read is left alone and the Save reports that it could not save, and
 its rows go with the next Save. The launcher may take the file in while the
 game writes it: the file is checked again right before it is replaced, and a
@@ -98,11 +106,12 @@ and Anti-aliasing) back and still applies and saves its other edits, saying
 "Saved. Output and MSAA scene resolution need the Vulkan renderer." A Save of
 only those rows is refused as a whole as before ("Live graphics requires the
 updated Vulkan renderer."). So is one whose Quality preset row reads a preset
-picked in this Save that moves one of those rows, saying which, for example
-"Nothing saved: this Quality preset changes MSAA scene resolution, which needs
-the Vulkan renderer." A preset picked and then edited by hand reads Custom, so
-its rows count as changed by hand: the ones that need Vulkan go back and the
-rest are saved.
+picked in this Save while one of those rows moved, whether the preset moved it
+or it was changed by hand before the preset was picked (a preset never sets
+Output), saying which, for example "Nothing saved: MSAA scene resolution needs
+the Vulkan renderer, and a Quality preset is applied whole or not at all." A
+preset picked and then edited by hand reads Custom, so its rows count as
+changed by hand: the ones that need Vulkan go back and the rest are saved.
 
 The renderer applies one complete request between frames, waits for GPU work,
 and rebuilds affected caches together. Failure restores the previous state.

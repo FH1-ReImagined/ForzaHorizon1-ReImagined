@@ -1004,8 +1004,8 @@ void SyncSettings(Native &ui, uint8_t *base) {
 // A Save Direct3D 12 cannot rebuild for: Output, Upscaling, MSAA scene resolution and
 // Anti-aliasing changed by hand go back to what the screen showed. True when other edits are left
 // to apply and save. The Quality preset row decides what counts as a preset: when it reads a
-// preset this Save picked (not Custom) and one of those rows moved, the whole Save is refused as
-// before, and `message` names the rows. A preset picked and then edited by hand reads Custom
+// preset this Save picked (not Custom) and one of those rows moved, by the preset or by hand in the
+// same Save, the whole Save is refused as before, and `message` names the rows. A preset picked and then edited by hand reads Custom
 // (SyncSettings), so its rows count as changed by hand: the refused ones go back, the rest stay.
 bool KeepOtherEdits(std::string &message) {
   std::vector<std::string> moved;
