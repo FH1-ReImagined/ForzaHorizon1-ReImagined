@@ -39,7 +39,6 @@ Arming arming;
 std::filesystem::path save_root;
 std::atomic<int> saves_running{0};
 std::atomic<int64_t> last_save_end_ms{INT64_MIN};
-std::atomic<bool> title_terminating{false};
 // Which end attempt the backstop belongs to; a new one or a cancel makes an older one do nothing.
 std::atomic<uint64_t> end_attempt{0};
 
@@ -109,8 +108,7 @@ void Watch(int64_t armed_at_ms) {
     }
     const int64_t activity = std::max(last_save_end_ms.load(), last_file_change_ms);
     return Observation{Ms(now - armed_at_ms), saves_running.load(),
-                       activity == INT64_MIN ? Ms::max() : Ms(now - activity),
-                       title_terminating.load()};
+                       activity == INT64_MIN ? Ms::max() : Ms(now - activity)};
   };
   for (;;) {
     std::this_thread::sleep_for(Ms(250));
@@ -122,7 +120,7 @@ void Watch(int64_t armed_at_ms) {
       if (wait_log.Due(o.since_close)) {
         const long long waited = std::chrono::duration_cast<std::chrono::seconds>(o.since_close).count();
         std::string holds;
-        if (o.saves_running > 0 && !o.title_terminating) {
+        if (o.saves_running > 0) {
           holds = "a save call";
         } else if (last_file_change_ms >= last_save_end_ms.load()) {
           holds = "the save file " + last_file + ", changed in the last 2 s";
@@ -149,7 +147,7 @@ void Watch(int64_t armed_at_ms) {
       if (end_attempt.load() == attempt) EndProcess();
     });
     if (backstop) REXLOG_ERROR("FORZA: the close did not finish in 10 s; ending the process");
-    if (saves_running.load() > 0 && !title_terminating.load()) {
+    if (saves_running.load() > 0) {
       ++end_attempt;  // the backstop stands down
       Detached([] { REXLOG_WARN("FORZA: a game save started; the close waits for it"); });
       continue;
@@ -183,8 +181,6 @@ void Arm(const char* why) {
   }
 }
 
-void TitleTerminating() { title_terminating.store(true); }
-
 void StallForTest() {
   const char* stall = std::getenv("FORZA_TEST_CLOSE_STALL");
   if (!stall || std::strcmp(stall, "1") != 0) return;
@@ -192,9 +188,12 @@ void StallForTest() {
   for (;;) std::this_thread::sleep_for(std::chrono::hours(1));
 }
 
-// On Windows a guest thread the SDK stops inside a save hook (XThread::CheckTitleTermination,
-// then ExitThread) never runs this destructor, so saves_running can stay above zero; the
-// policy stops counting save calls once TitleTerminating has been called.
+// On Windows a guest thread that the SDK's TerminateTitle stops inside a save hook
+// (XThread::CheckTitleTermination, then ExitThread) never runs this destructor, so
+// saves_running stays above zero. That only matters for a close that then stalls after
+// TerminateTitle (normally _Exit follows at once): the watchdog keeps waiting there, as the
+// game did before it, and the launcher's Stop still ends it. The game cannot see the SDK's
+// OnClosing start (ReXApp::OnClosing is private), so the count is not reset there.
 SaveScope::SaveScope() { saves_running.fetch_add(1); }
 SaveScope::~SaveScope() {
   last_save_end_ms.store(NowMs());

@@ -28,16 +28,12 @@ struct Observation {
   Ms since_close;            // since the first close request
   int saves_running;         // game saves inside a hooked call now
   Ms since_save_activity;    // since a save call ended or a save file changed, whichever is later
-  bool title_terminating;    // the SDK's OnClosing has started (TerminateTitle)
 };
 
-// Never kEnd before the deadline, nor while a save runs or has just written. Once the title is
-// being terminated a save call no longer holds the end: on Windows a guest thread that the SDK
-// stops inside a save hook leaves through ExitThread, which runs no destructor, so its count
-// would stay above zero for good (the guest's saves stop with the title anyway).
+// Never kEnd before the deadline, nor while a save runs or has just written.
 inline Verdict Decide(const Observation& o) {
   if (o.since_close < kDeadline) return Verdict::kWait;
-  if (o.saves_running > 0 && !o.title_terminating) return Verdict::kWaitForSave;
+  if (o.saves_running > 0) return Verdict::kWaitForSave;
   if (o.since_save_activity < kSaveSettle) return Verdict::kWaitForSave;
   return Verdict::kEnd;
 }

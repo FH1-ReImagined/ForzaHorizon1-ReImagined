@@ -10,8 +10,8 @@
 int main() {
   using namespace forza::close_watch;
   const Ms none = Ms::max();
-  auto at = [&](long long ms, int saves = 0, Ms since_save = Ms::max(), bool terminating = false) {
-    return Decide({Ms(ms), saves, since_save, terminating});
+  auto at = [&](long long ms, int saves = 0, Ms since_save = Ms::max()) {
+    return Decide({Ms(ms), saves, since_save});
   };
 
   // A normal close is over long before the deadline: nothing ends it early.
@@ -27,10 +27,6 @@ int main() {
   // A save in its call is waited for, however long it takes.
   CHECK(at(10000, 1) == Verdict::kWaitForSave);
   CHECK(at(600000, 2) == Verdict::kWaitForSave);
-  // Once the title is being terminated a save call's count no longer holds the end (a thread
-  // stopped inside its hook may never have counted itself out), but fresh file changes still do.
-  CHECK(at(10000, 1, none, true) == Verdict::kEnd);
-  CHECK(at(10000, 1, Ms(500), true) == Verdict::kWaitForSave);
   // A save that has just ended or just changed a file gets its 2 s.
   CHECK(at(10000, 0, Ms(0)) == Verdict::kWaitForSave);
   CHECK(at(10000, 0, Ms(1999)) == Verdict::kWaitForSave);

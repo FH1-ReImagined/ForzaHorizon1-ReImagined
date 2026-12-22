@@ -158,13 +158,6 @@ class ForzaApp : public rex::ReXApp {
   // The SDK hard-exits right after a close request is accepted (SIGINT included), so the
   // frame statistics summary is written here, and where each guest thread is (a game that
   // loads forever is closed this way, #76).
-  // The SDK's close: TerminateTitle, then _Exit. The close watchdog stops counting save calls
-  // from here on (src/platform/close_watchdog_policy.h).
-  void OnClosing(rex::ui::UIEvent& e) override {
-    forza::close_watch::TitleTerminating();
-    rex::ReXApp::OnClosing(e);
-  }
-
   bool OnWindowCloseRequested() override {
     // First, so a close that stalls in anything below is ended too (#1079).
     forza::close_watch::Arm("window close");

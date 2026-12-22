@@ -20,9 +20,6 @@ void SetSaveRoot(const std::filesystem::path& user_data_root);
 // Starts the watchdog on the first call; later calls do nothing. `why` goes into the log.
 void Arm(const char* why);
 
-// The SDK's OnClosing has started: the title is being terminated (ForzaApp::OnClosing).
-void TitleTerminating();
-
 // Test only: with FORZA_TEST_CLOSE_STALL=1 in the environment the close stops here for good, as
 // the deadlock did, so the watchdog can be seen ending it (called right after Arm).
 void StallForTest();
