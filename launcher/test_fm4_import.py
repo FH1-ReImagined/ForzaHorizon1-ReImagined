@@ -197,6 +197,16 @@ def mod_folders(cfg):
     return [p.name for p in mods.mods_dir(cfg).iterdir() if p.name != fm4cars.IMPORT_LOCK]
 
 
+class TwinConverter(FakeConverter):
+    """FH1 has the Leaf as a traffic car, and FM4's is left out (#841)."""
+
+    def candidates(self):
+        return super().candidates() + [(1365, "NIS_Leaf_11", "an electric car without an engine row")]
+
+    def twins(self):
+        return {1365: (51365, "NIS_5_Leaf_11", None)}
+
+
 class _Setup:
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -223,6 +233,13 @@ class _Setup:
 
 
 class Fm4ImportTests(_Setup, unittest.TestCase):
+
+    def test_a_traffic_cars_fm4_car_left_out_is_named(self):
+        """#841: the import passed over FH1's traffic cars' FM4 cars in silence."""
+        msg = fm4cars.build(self.cfg, self.disc1, None, converter=TwinConverter)
+        self.assertIn("2 could not be converted", msg)
+        self.assertEqual(FakeConverter.runs, [[1119]])
+        self.assertIn("NIS_Leaf_11: an electric car without an engine row", fm4cars.status(self.cfg)["skipped"])
 
     def test_publishes_the_mod_enabled_last_and_removes_it(self):
         msg = self.build()
@@ -660,6 +677,17 @@ class Fm4ImportTests(_Setup, unittest.TestCase):
         self.assertEqual(fm4cars.status(self.cfg)["cars"], ["BUG_Veyron_09"])
         self.build()
         self.assertFalse(fm4cars.mirrored_hull(self.cfg))
+
+    def test_an_import_made_before_774_is_dark_at_night(self):
+        import json
+        self.assertFalse(fm4cars.dark_at_night(self.cfg))  # no import
+        self.build()
+        self.assertFalse(fm4cars.dark_at_night(self.cfg))
+        marker = mods.mods_dir(self.cfg) / fm4cars.MOD / fm4cars.MARKER
+        info = json.loads(marker.read_text(encoding="utf-8"))
+        del info["night"]
+        marker.write_text(json.dumps(info), encoding="utf-8")
+        self.assertTrue(fm4cars.dark_at_night(self.cfg))
 
     def test_stale_after_dlc_changes(self):
         self.build()

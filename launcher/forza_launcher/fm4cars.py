@@ -270,6 +270,13 @@ def hull_notice(cfg, log=print):
     return HULL_NOTICE
 
 
+def dark_at_night(cfg):
+    """Whether the import is one made before #774 (its marker has no "night"): the cars' head and
+    tail lamps do not follow the headlight switch and their dials stay dark."""
+    info = status(cfg)
+    return bool(info and info.get("cars") and not info.get("night"))
+
+
 # ---- What the player chose (#681) --------------------------------------------------------------
 # Disc 1 can be a disc image (whole, trimmed or split into parts), a Games on Demand or hard drive
 # install package (its data parts hold the same XDVDFS volume as the disc), a folder with the
@@ -1418,6 +1425,11 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
         if not ids:
             raise Fm4Error("Your FM4 files have no car that FH1 lacks.")
         report = conv.run(ids, progress, cancelled)
+        # an FM4 car FH1 has as a traffic car that is left out (the Leaf, #841) is named with the
+        # cars that could not be converted, not passed over in silence
+        twins = conv.twins() if hasattr(conv, "twins") else {}
+        report["skipped"] += [(cid, f"{name}: {reason}") for cid, name, reason in candidates
+                              if reason and cid in twins]
     except tools.Cancelled:
         raise Cancelled() from None
     except tools.ConvertError as e:
@@ -1437,9 +1449,14 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
     info = {"format": 1, "banks": True, "engine_tuning": 2, "hull": 2, "cars": [c[1] for c in report["cars"]],
             "skipped": [s[1] for s in report["skipped"]],
             "dlc": _dlc(cfg), "launcher": version}
+    if report.get("kept_traffic_parts"):
+        # a twin that shares FH1's cut-down traffic part (#841): its own copy could not be made
+        info["kept_traffic_parts"] = [f"car {car} keeps FH1's traffic {fam} {part}: {why}"
+                                      for car, fam, part, why in report["kept_traffic_parts"]]
     if dlc_packs or dlc:
         info["fm4_dlc"] = {"packs": [name for _, name in dlc_packs],
                            "cars": [c[1] for c in report.get("dlc_cars", [])], "notes": notes}
+    info["night"] = 1  # the lamps follow the headlight switch, the dials glow (#774)
     (staged / MARKER).write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
     if cancelled():
         raise Cancelled()
