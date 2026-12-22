@@ -193,21 +193,65 @@ class SaveUITests(unittest.TestCase):
     def test_escape_and_the_close_button_do_not_start(self):
         from PySide6.QtCore import Qt, QTimer
         from PySide6.QtTest import QTest
-        def on_box(act):
-            def later():
-                box = QApplication.activeModalWidget()
-                if box is None:
-                    QTimer.singleShot(20, later)
-                else:
-                    act(box)
-            QTimer.singleShot(0, later)
         press = lambda name: lambda box: next(b for b in box.buttons() if b.text() == name).click()
         for name, act, plays in (('Esc', lambda box: QTest.keyClick(box, Qt.Key_Escape), False),
                                  ('close', lambda box: box.close(), False), ('Cancel', press('Cancel'), False),
                                  ('Play anyway', press('Play anyway'), True)):
+            left_open = []
+
+            def on_box(act=act, left_open=left_open, deadline=time.monotonic()+5):
+                box = QApplication.activeModalWidget()
+                if box is None and time.monotonic() < deadline:
+                    QTimer.singleShot(20, on_box)
+                    return
+                try:
+                    if box is not None:
+                        act(box)
+                finally:  # exec() would never return on a box that stays: close it and fail instead
+                    for w in QApplication.topLevelWidgets():
+                        if isinstance(w, QMessageBox) and w.isVisible():
+                            left_open.append(w.text())
+                            w.done(0)
             with self.subTest(name):  # the real box, not a stand-in
-                on_box(act)
-                self.assertIs(self.page._play_refused_save('text'), plays)
+                QTimer.singleShot(0, on_box)
+                plays_now = self.page._play_refused_save('text')
+                self.assertEqual(left_open, [], 'the box was still open')
+                self.assertIs(plays_now, plays)
+
+    def test_a_mistyped_profile_id_is_refused_first(self):
+        from forza_launcher import save_editor
+        owner = 'E030000004B490FA'
+        flags, toml = 'Extra command-line flags', 'Other settings'
+        fresh = saves.Profile(self.root, self.root/'fresh', 'local', 'New')
+        cases = [(['--profile_xuid='+v], {}, '', flags) for v in (owner[:-1], 'nonsense', '-1', '0'*16, '', owner+'0')]
+        cases += [([], {}, 'profile_xuid = '+v, toml) for v in ('false', '1.5e3', '0x1234567890', '"E03"')]
+        cases += [([], {'FORZA_XUID': 'E03'}, '', 'Environment variables'),
+                  ([], {'REX_PROFILE_XUID': 'E03'}, '', 'REX_PROFILE_XUID'),
+                  (['--profile_xuid='+owner, '--profile_xuid', owner], {}, '', 'takes none of them'),
+                  (['--profile_xuid=<XUID>'], {}, '', 'Choose the Xenia profile')]
+        with patch.dict(os.environ), patch.object(save_editor, 'trim_circuit_states') as trim, \
+                patch.object(saves, 'create') as backup:
+            os.environ.pop('FORZA_XUID', None)
+            os.environ.pop('REX_PROFILE_XUID', None)
+            for profile in (self.profile, fresh, None):
+                for argv, env, text, says in cases:
+                    with self.subTest(argv=argv, env=env, toml=text):
+                        launched, failed = [], []
+                        start = SimpleNamespace(save_profile=profile, argv=argv, env=env, toml_text=text,
+                                                log_dir=self.root)
+                        self.page.before_launch(start, lambda: launched.append(True), failed=failed.append)
+                        self.assertEqual((launched, len(failed)), ([], 1))
+                        self.assertIn(says, failed[0])
+                        self.assertEqual(self.page.message.text(), failed[0])
+            trim.assert_not_called()
+            backup.assert_not_called()
+            # valid ones, an empty FORZA_XUID, and values the game itself skips
+            from forza_launcher import catalog_import
+            for argv, env, text in ((['--profile_xuid=0x'+owner.lower()], {}, ''), ([], {'FORZA_XUID': ''}, ''),
+                                    ([], {}, 'profile_xuid = 1979-05-27'), ([], {}, 'profile_xuid = 0x'+owner),
+                                    (['--profile_xuid=nonsense'], {'FORZA_XUID': owner}, '')):
+                start = SimpleNamespace(argv=argv, env=env, toml_text=text, log_dir=self.root)
+                self.assertEqual(catalog_import.identity_refusal(start), '', (argv, env, text))
 
     def test_a_repaired_save_starts_without_a_question(self):
         from forza_launcher import save_editor
@@ -230,24 +274,26 @@ class SaveUITests(unittest.TestCase):
         cases = [(plan(), game.LOCAL_PROFILE, ()), (plan(['--profile_xuid='+owner]), owner, ('flag',)),
                  (plan(['--profile_xuid', owner]), owner, ('flag',)),
                  (plan(both, {'FORZA_XUID': owner}), owner, ('settings environment', 'flag')),
-                 (plan(both*2, {'FORZA_XUID': owner}, 'profile_xuid = "1"'), owner,
+                 (plan(both, {'FORZA_XUID': owner}, 'profile_xuid = "1"'), owner,
                   ('settings environment', 'flag', 'forza.toml')),
                  # set but empty: the game plays as its default profile, not as the flag's
                  (plan(both, {'FORZA_XUID': ''}), game.LOCAL_PROFILE, ('settings environment', 'flag')),
                  (plan(toml=f'profile_xuid = "{owner}"'), owner, ('forza.toml',)),
                  # unquoted: the game takes the digits as the text, so must the check
                  (plan(toml=f'profile_xuid = {digits}'), digits, ('forza.toml',)),
-                 (plan(toml='profile_xuid = 0x1234567890'), '0000078187493520', ('forza.toml',)),
                  # over 64 bits: the game reads nothing of that forza.toml
                  (plan(toml=f'profile_xuid = 0x{owner}'), game.LOCAL_PROFILE, ()),
                  (plan(toml=f'profile_xuid = "{owner}"\nother = [{{a = 0x{owner}}}]'), game.LOCAL_PROFILE, ()),
-                 (plan(toml='profile_xuid = 1.5'), '0'*15+'1', ('forza.toml',)),
                  (plan(['--profile_xuid=0x'+owner.lower()]), owner, ('flag',)),  # as strtoull reads it
-                 (plan(['--profile_xuid=E03']), '0'*13+'E03', ('flag',)),
-                 (plan(['--profile_xuid=nonsense']), game.LOCAL_PROFILE, ('flag',)),
+                 (plan(toml=f'[profile]\nxuid = "{owner}"'), owner, ('forza.toml',)),  # joined, as the SDK does
+                 (plan(env={'REX_PROFILE_XUID': owner}, toml='profile_xuid = "1"'), owner,
+                  ('SDK settings environment', 'forza.toml')),
+                 (plan(['--profile_xuid='+owner], {'REX_PROFILE_XUID': digits}), owner,
+                  ('flag', 'SDK settings environment')),
                  (SimpleNamespace(save_profile=self.profile), None, ())]
         with patch.dict(os.environ), patch('forza_launcher.paths.log_error'):
             os.environ.pop('FORZA_XUID', None)
+            os.environ.pop('REX_PROFILE_XUID', None)
             for start, expected, source in cases:
                 with self.subTest(expected=expected, source=source), \
                         patch.object(save_editor, 'trim_circuit_states', return_value=None) as trim:

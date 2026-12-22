@@ -1204,9 +1204,11 @@ selected profile, `--profile_xuid`, `profile_xuid` in `forza.toml` or `FORZA_XUI
 question comes before the game, with **Cancel** as the default and **Play anyway**. It names the
 profile that made the save when that is the launcher's own, one of the Xenia profiles found in the
 Xenia content folder or a `xenia-<XUID>` copy in the data folder, and says which setting plays it.
-When `FORZA_XUID`, `--profile_xuid` or `profile_xuid` overrides the profile settings, it says first where to remove it.
+When `FORZA_XUID`, `--profile_xuid`, `REX_PROFILE_XUID` or `profile_xuid` overrides the profile settings, it says first where to remove it.
 `profile_xuid` in Other settings needs quotes: as `0xE030000004B490FA` it does not fit in 64 bits, and the game
-would ignore the whole `forza.toml`. Settings refuses such a number.
+would ignore the whole `forza.toml`. Settings refuses such a number, and a start with one saved earlier says so.
+A profile ID that is not 16 hex digits stops the start with where it is set, or a new career would be made under a
+mistyped ID. So does `--profile_xuid` given twice: the game then takes none of them.
 The XUID cannot be read from the save itself, so for any other it says that the save is another
 profile's or damaged. The save is never changed. **Continue a Xenia Canary save** starts with the
 right XUID by itself, so it does not ask about the profile unless one of those overrides it; a damaged copy

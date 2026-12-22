@@ -242,13 +242,15 @@ class ImportTests(unittest.TestCase):
             os.environ.pop('FORZA_XUID',None)
             for toml,args,expected in ((f'profile_xuid = 0x{owner}',[],game.LOCAL_PROFILE),
                     ('profile_xuid = 1234567890123456',[],'1234567890123456'),
-                    ('profile_xuid = 0x1234567890',[],'0000078187493520'),
-                    ('',['--profile_xuid=0x'+owner],owner),('',['--profile_xuid=E03'],'0'*13+'E03'),
-                    ('',['--profile_xuid=nonsense'],game.LOCAL_PROFILE)):
+                    ('',['--profile_xuid=0x'+owner],owner)):
                 with self.subTest(toml=toml,args=args):
                     plan=SimpleNamespace(log_dir=self.root,cwd=self.root,env={},argv=args,toml_text=toml)
                     self.assertEqual(ci.target_for_plan(plan).identity.hex().upper(),expected)
                     self.assertEqual(ci.identity_for_plan(plan)[0].hex().upper(),expected)
+            for args in (['--profile_xuid=E03'],['--profile_xuid=<XUID>'],['--profile_xuid='+owner]*2):
+                plan.argv=args
+                with self.assertRaises(ugc.CatalogError):ci.target_for_plan(plan)
+            plan.argv=[]
             # the folder too: the game takes none of that file
             plan.toml_text=f"user_data_root = 'elsewhere'\nprofile_xuid = 0x{owner}"
             self.assertEqual(ci.target_for_plan(plan).root,self.root)

@@ -361,7 +361,7 @@ class CircuitStateTests(unittest.TestCase):
             with self.subTest(name):
                 result = self.trim(raw)
                 whole = name in ('tampered', 'wrong signature')  # another profile's save looks like that too
-                self.assertEqual(result.note(), editor.UNKNOWN_OWNER if whole else editor.DAMAGED)
+                self.assertEqual(result.note(), editor.unknown_owner_text() if whole else editor.DAMAGED)
                 self.assertIsNone(result.backup)
                 self.assertEqual(self.file.read_bytes(), raw)
         self.assertEqual(saves.snapshots(self.profile), ([], 0))
@@ -451,12 +451,35 @@ class OtherProfileTests(unittest.TestCase):
                                 ('flag', '--profile_xuid from Settings > Advanced > Extra command-line flags'),
                                 ('forza.toml', 'profile_xuid from Settings > Advanced > Other settings')):
             for raw, advice in ((own, 'My own profile'), (xenia, f'pick {self.XENIA}'),
-                                (self.save_of(self.COPY), 'add --profile_xuid='+self.COPY),
                                 (self.save_of('E0300000CCCCCCCC'), 'restore a backup')):
+                if (override, advice) == ('flag', 'restore a backup'):
+                    continue  # changed, not removed: test_a_flag_that_is_there_is_changed_not_given_twice
                 with self.subTest(override=override, advice=advice):
                     note = self.check(raw, self.STRANGER, (override,))
                     self.assertIn('First remove '+place, note)
                     self.assertLess(note.index('First remove'), note.index(advice))
+
+    def test_a_flag_that_is_there_is_changed_not_given_twice(self):
+        self.cfg.advanced['extra_args'] = '--profile_xuid='+self.STRANGER
+        flags = 'in Settings > Advanced > Extra command-line flags to '
+        note = self.check(self.save_of(self.COPY), self.STRANGER, ('flag',))
+        self.assertIn(f'To play it, change --profile_xuid {flags}--profile_xuid={self.COPY}.', note)
+        unknown = self.check(self.save_of('E0300000CCCCCCCC'), self.STRANGER, ('environment', 'flag'))
+        self.assertIn('First remove the FORZA_XUID environment variable', unknown)
+        self.assertIn(f'elsewhere, change --profile_xuid {flags}that profile', unknown)
+        self.assertIn('from Xenia, remove --profile_xuid from', unknown)
+        for text in (note, unknown):
+            self.assertNotIn('add --profile_xuid', text)
+
+    def test_continue_a_xenia_save_has_its_own_flag(self):
+        self.cfg.profile['mode'] = 'xenia'
+        for raw in (self.save_of(self.COPY), self.save_of('E0300000CCCCCCCC')):
+            note = self.check(raw, self.XENIA, ('flag',))
+            self.assertIn('choose Settings > Profile > My own profile, then add --profile_xuid=', note)
+            self.assertNotIn('First remove', note)
+            self.assertNotIn('change --profile_xuid', note)
+        self.assertIn('pick the profile it came from', note)
+        self.assertIn(f'and pick {self.XENIA}', self.check(self.save_of(self.XENIA), self.STRANGER, ('flag',)))
 
     def test_several_overrides_are_named_together(self):
         self.cfg.advanced['extra_args'] = '--profile_xuid='+self.STRANGER
@@ -487,10 +510,10 @@ class OtherProfileTests(unittest.TestCase):
         self.assertIn('My own profile', note)
 
     def test_an_unknown_profile_and_damage_are_not_guessed(self):
-        self.assertEqual(self.check(self.save_of(self.STRANGER)), editor.UNKNOWN_OWNER)
+        self.assertEqual(self.check(self.save_of(self.STRANGER)), editor.unknown_owner_text())
         raw = bytearray(self.save_of(editor.game.LOCAL_PROFILE))
         raw[70] ^= 1
-        self.assertEqual(self.check(bytes(raw)), editor.UNKNOWN_OWNER)
+        self.assertEqual(self.check(bytes(raw)), editor.unknown_owner_text())
         self.assertEqual(self.check(bytes(raw[:60])), editor.DAMAGED)
 
     def test_without_the_game_files_nothing_is_said(self):

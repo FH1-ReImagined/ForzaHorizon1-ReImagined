@@ -42,52 +42,86 @@ class Target:
         return self.root / game.LOCAL_PROFILE / TITLE_ID / '00000001'
 
 
-def _root_and_identity(plan):
-    """The save folder, the profile XUID (hex text) the game of this start uses, and what sets one, the
-    winner first: 'settings environment' (Settings > Advanced), 'environment', 'flag', 'forza.toml'."""
-    from .config import parse_toml, too_big_integer
-    settings = parse_toml(getattr(plan, 'toml_text', ''))
-    if too_big_integer(settings) is not None:
+def _toml_text(value):
+    """A forza.toml value as the text the SDK gives a string setting, None for one it skips (a date, a list)."""
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, float):
+        return f'{value:f}'
+    return str(value) if isinstance(value, (int, str)) else None
+
+
+def _root_and_identities(plan):
+    """The save folder of this start, and what sets its profile XUID as [(source, text)], the winner first:
+    'settings environment' (Settings > Advanced), 'environment', 'flag', the two of REX_PROFILE_XUID (the
+    SDK's variable for the setting) and 'forza.toml'."""
+    from .config import flatten, parse_toml, too_big_setting
+    settings = flatten(parse_toml(getattr(plan, 'toml_text', '')))
+    if too_big_setting(settings) is not None:
         settings = {}  # the game cannot read such a forza.toml and starts without any of it
     root = settings.get('user_data_root') or plan.log_dir
-    # an unquoted number too: the game takes its digits as the text
-    identity = str(settings.get('profile_xuid') or '')
-    sources = ['forza.toml'] if identity else []
-    identity = identity or game.LOCAL_PROFILE
+    found, flags = [], _flags(plan)
     for i, arg in enumerate(plan.argv):
-        for key in ('user_data_root', 'profile_xuid'):
-            value = None
-            if arg.startswith('--'+key+'='):
-                value = arg.split('=', 1)[1]
-            elif arg == '--'+key and i+1 < len(plan.argv):
-                value = plan.argv[i+1]
-            if value is not None:
-                if key == 'user_data_root':
-                    root = Path(value)
-                else:
-                    identity = value
-                    sources = ['flag'] + [s for s in sources if s != 'flag']
-    # set but empty wins too: the game then plays as its default profile (identity.cpp, EnvOr)
-    # the settings' variable replaces the system's, which is back once the player removes the first
-    for source, env in (('environment', os.environ), ('settings environment', plan.env)):
-        if 'FORZA_XUID' in env:
-            identity = env['FORZA_XUID'] or game.LOCAL_PROFILE
-            sources.insert(0, source)
-    return root, identity, tuple(sources)
+        if arg.startswith('--user_data_root='):
+            root = Path(arg.split('=', 1)[1])
+        elif arg == '--user_data_root' and i+1 < len(plan.argv):
+            root = Path(plan.argv[i+1])
+    for name in ('FORZA_XUID', 'REX_PROFILE_XUID'):
+        if name == 'REX_PROFILE_XUID' and len(flags) == 1:  # the game takes neither of two
+            found.append(('flag', flags[0]))
+        # the settings' variable replaces the system's, which is back once the player removes the first
+        for source, env in (('settings environment', plan.env), ('environment', os.environ)):
+            if name in env:
+                found.append((source if name == 'FORZA_XUID' else 'SDK '+source, env[name]))
+    text = _toml_text(settings.get('profile_xuid'))
+    if text:
+        found.append(('forza.toml', text))
+    return root, found
+
+
+def _flags(plan):
+    """The values of --profile_xuid on the game's command line."""
+    return [arg.split('=', 1)[1] if '=' in arg else (plan.argv[i+1:] or [''])[0]
+            for i, arg in enumerate(plan.argv) if arg == '--profile_xuid' or arg.startswith('--profile_xuid=')]
 
 
 def identity_for_plan(plan):
-    """The profile XUID the game of this start signs in with (8 bytes) and what sets one (_root_and_identity).
+    """The profile XUID the game of this start signs in with (8 bytes) and what sets one (_root_and_identities).
 
-    Read as the game does (ProfileXuid, strtoull): leading hex digits, 0 or none is its own profile."""
-    _root, identity, sources = _root_and_identity(plan)
-    digits = re.match(r'\s*\+?(?:0[xX](?=[0-9a-fA-F]))?([0-9a-fA-F]*)', identity)[1]
+    Read as the game does (ProfileXuid, strtoull): leading hex digits; 0, none or an empty text is its own
+    profile, also when something behind it sets another. identity_refusal says which texts a start refuses."""
+    _root, found = _root_and_identities(plan)
+    digits = re.match(r'\s*\+?(?:0[xX](?=[0-9a-fA-F]))?([0-9a-fA-F]*)', found[0][1] if found else '')[1]
     xuid = min(int(digits or '0', 16), 2**64-1)
-    return (xuid.to_bytes(8, 'big') if xuid else bytes.fromhex(game.LOCAL_PROFILE)), sources
+    return (xuid.to_bytes(8, 'big') if xuid else bytes.fromhex(game.LOCAL_PROFILE)), tuple(s for s, _t in found)
+
+
+def identity_refusal(plan):
+    """Why this start must not go on with the profile ID that is set, or '': a career made under a mistyped
+    one would look like another profile's save once the player corrects it (#1049)."""
+    from .save_editor import FLAGS, OVERRIDES
+    flags = _flags(plan)
+    if '<XUID>' in flags:  # a preview of Continue a Xenia Canary save with no profile picked
+        return 'Choose the Xenia profile under Settings > Profile first.'
+    if len(flags) > 1:
+        return (f'--profile_xuid is given {len(flags)} times, and the game then takes none of them. Keep one in {FLAGS}. '
+                'Continue a Xenia Canary save sets it by itself: remove yours there, or choose Settings > Profile > '
+                'My own profile to use it.')
+    _root, found = _root_and_identities(plan)
+    if not found:
+        return ''
+    source, text = found[0]
+    if not text and source != 'flag' or (re.fullmatch('(0[xX])?[0-9a-fA-F]{16}', text) and int(text, 16)):
+        return ''
+    return (f'"{text}" is not a valid profile ID: it must be 16 characters, 0-9 and A-F, and not all zeros. '
+            f'Correct or remove {OVERRIDES[source]}.')
 
 
 def target_for_plan(plan):
-    root, _text, _sources = _root_and_identity(plan)
+    refusal = identity_refusal(plan)
+    if refusal:
+        raise ugc.CatalogError(refusal)
+    root, _found = _root_and_identities(plan)
     identity, _sources = identity_for_plan(plan)
     root = Path(root)
     if not root.is_absolute():

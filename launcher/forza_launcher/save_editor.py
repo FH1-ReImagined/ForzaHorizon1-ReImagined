@@ -407,14 +407,9 @@ FLAGS = 'Settings > Advanced > Extra command-line flags'
 OVERRIDES = {'environment': 'the FORZA_XUID environment variable from your system (then restart the launcher)',
              'settings environment': 'FORZA_XUID from Settings > Advanced > Environment variables',
              'flag': f'--profile_xuid from {FLAGS}',
+             'SDK environment': 'the REX_PROFILE_XUID environment variable from your system (then restart the launcher)',
+             'SDK settings environment': 'REX_PROFILE_XUID from Settings > Advanced > Environment variables',
              'forza.toml': 'profile_xuid from Settings > Advanced > Other settings'}
-UNKNOWN_OWNER = (
-    'The game cannot use this save: it was made under another profile, or it is damaged. '
-    'It would stop with an error right after the title screen.\n\n'
-    'If you copied the save from Xenia, choose Settings > Profile > Continue a Xenia Canary save instead.\n'
-    'If it was played under another profile elsewhere, add --profile_xuid= and that profile\'s 16-character ID '
-    'to Settings > Advanced > Extra command-line flags.\n'
-    'If it worked here before, restore a backup in Library > Saves.')
 
 
 def _remove_first(overrides):
@@ -425,22 +420,42 @@ def _remove_first(overrides):
     return f'First remove {" and ".join(OVERRIDES[o] for o in overrides)}: {wins} your profile settings.\n'
 
 
-def unknown_owner_text(overrides=()):
-    lead, advice = UNKNOWN_OWNER.split('\n\n')
-    return f'{lead}\n\n{_remove_first(overrides)}{advice}'
+def _set_flag(xuid, overrides, continues_xenia):
+    """How to start as `xuid` ('' for one the player must know) with --profile_xuid. The game takes none of
+    two, so one that is there is changed, and Continue a Xenia Canary save, which passes its own, is left."""
+    value = '--profile_xuid='+xuid if xuid else 'that profile\'s 16-character ID'
+    if 'flag' in overrides:
+        return f'change --profile_xuid in {FLAGS} to {value}'
+    add = f'add {value if xuid else "--profile_xuid= and "+value} to {FLAGS}'
+    return f'choose Settings > Profile > My own profile, then {add}' if continues_xenia else add
 
 
-def other_owner_text(owner, current, xenia, overrides=()):
+def unknown_owner_text(overrides=(), continues_xenia=False):
+    xenia = ('pick the profile it came from under Settings > Profile > Continue a Xenia Canary save'
+             if continues_xenia else 'choose Settings > Profile > Continue a Xenia Canary save instead')
+    return ('The game cannot use this save: it was made under another profile, or it is damaged. '
+            'It would stop with an error right after the title screen.\n\n'
+            + _remove_first([o for o in overrides if o != 'flag'])
+            + f'If you copied the save from Xenia, {"remove --profile_xuid from "+FLAGS+" and " if "flag" in overrides else ""}'
+              f'{xenia}.\n'
+              f'If it was played under another profile elsewhere, {_set_flag("", overrides, continues_xenia)}.\n'
+              'If it worked here before, restore a backup in Library > Saves.')
+
+
+def other_owner_text(owner, current, xenia, overrides=(), continues_xenia=False):
     """What to do about a save that `owner` made when the game starts as `current` (XUIDs in hex)."""
     who = "the launcher's own profile" if current == game.LOCAL_PROFILE else current
     text = (f'This save was made under another profile ({owner}). The game would start as {who} and stop '
-            'with an error right after the title screen.\n\n') + _remove_first(overrides)
+            'with an error right after the title screen.\n\n')
     if owner == game.LOCAL_PROFILE:
-        return text + 'It belongs to the launcher\'s own profile: choose Settings > Profile > My own profile.'
+        return (text + _remove_first(overrides)
+                + 'It belongs to the launcher\'s own profile: choose Settings > Profile > My own profile.')
     if xenia:
-        return text + ('To play your Xenia save, choose Settings > Profile > Continue a Xenia Canary save '
-                       f'and pick {owner}.')
-    return text + f'To play it, add --profile_xuid={owner} to {FLAGS}.'
+        return text + _remove_first(overrides) + (
+            'To play your Xenia save, choose Settings > Profile > Continue a Xenia Canary save '
+            f'and pick {owner}.')
+    return (text + _remove_first([o for o in overrides if o != 'flag'])
+            + f'To play it, {_set_flag(owner, overrides, continues_xenia)}.')
 
 
 def _known_owners(cfg):
@@ -473,6 +488,7 @@ def _mismatch(cfg, raw, owner, overrides=()):
     if '--profile_xuid' not in cfg.advanced.get('extra_args', ''):
         overrides = tuple(o for o in overrides if o != 'flag')  # the launcher's own, for a Xenia copy
     current = (owner or _owner(cfg)).hex().upper()
+    continues_xenia = cfg.profile.get('mode') == 'xenia'
     for xuid, xenia in _known_owners(cfg).items():
         if xuid == current:
             continue
@@ -480,8 +496,8 @@ def _mismatch(cfg, raw, owner, overrides=()):
             decode(None, raw, _keys(cfg, bytes.fromhex(xuid)))
         except saves.SaveError:
             continue
-        return other_owner_text(xuid, current, xenia, overrides)
-    return unknown_owner_text(overrides)
+        return other_owner_text(xuid, current, xenia, overrides, continues_xenia)
+    return unknown_owner_text(overrides, continues_xenia)
 
 
 @dataclass(frozen=True)

@@ -370,6 +370,17 @@ class SavesPage(QWidget):
 
     def before_launch(self, plan, launch, failed=None):
         """launch() after the save backup or check; failed(message) when it failed or was cancelled."""
+        try:
+            refusal = catalog_import.identity_refusal(plan)
+        except (AttributeError, TypeError, ValueError) as exc:
+            paths.log_error('read the profile XUID of this start', exc)
+            refusal = ''
+        if refusal:  # before a backup or a question about the save (#1049)
+            self.message.setText(refusal)
+            self.window.play.show_message(refusal, True, keep=True)
+            if failed is not None:
+                failed(refusal)
+            return
         profile = plan.save_profile
         if profile is None:
             launch()

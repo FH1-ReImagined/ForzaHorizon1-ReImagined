@@ -369,12 +369,30 @@ class OtherSettings(unittest.TestCase):
                      'a = [1, {b = 0xFFFFFFFFFFFFFFFF}]', '[t]\nb = 0xFFFFFFFFFFFFFFFF'):
             with self.subTest(text):
                 self.assertIn('too big', config_mod.validate_extras(text))
-        self.assertIn('write "E030000004B490FA" with the quotes',
-                      config_mod.validate_extras('profile_xuid = 0xE030000004B490FA'))
+                self.assertNotIn('Not valid TOML', config_mod.validate_extras(text))
+        for text in ('profile_xuid = 0xE030000004B490FA', '[profile]\nxuid = 0xE030000004B490FA'):
+            self.assertIn('with quotes: profile_xuid = "E030000004B490FA"', config_mod.validate_extras(text))
+        for text in ('a = 0xE030000004B490FA', 'profile_xuid = -9223372036854775809', 'profile_xuid = 0x1E030000004B490FA'):
+            self.assertNotIn('quotes', config_mod.validate_extras(text))
+        self.assertIn('Not valid TOML yet', config_mod.validate_extras('a = '))
         for text in ('', 'profile_xuid = "E030000004B490FA"', 'a = 9223372036854775807\nb = -9223372036854775808',
                      'a = 1e300\nb = true\nc = [0x7FFFFFFFFFFFFFFF]'):
             with self.subTest(text):
                 self.assertIsNone(config_mod.validate_extras(text))
+
+
+    def test_a_start_with_one_saved_earlier_says_so(self):
+        from forza_launcher import game
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = Config(root / "launcher.json")
+            cfg.advanced["data_root"] = str(root / "home")
+            cfg.online["mode"] = "offline"
+            install = game.GameInstall(root / "rt", root / "rt" / game.EXE)
+            for text, says in (("profile_xuid = 0xE030000004B490FA", True), ('profile_xuid = "E030000004B490FA"', False)):
+                cfg.advanced["extras_toml"] = text
+                notes = game.build_plan(cfg, install, write=False, log=lambda _t: None).notes
+                self.assertEqual(any("ignores every setting of forza.toml" in n for n in notes), says, notes)
 
 
 class Merge3(unittest.TestCase):
