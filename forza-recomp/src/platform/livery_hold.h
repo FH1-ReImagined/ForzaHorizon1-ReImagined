@@ -105,16 +105,18 @@ class Hold {
 };
 
 // CopyWait, the Console wait for the damage picture (#1174). A paint job draws its picture
-// without damage and then the one with damage into the same render copy memory, and
+// without damage and then the one with damage into the same render target, and
 // readback_resolve = some copies a resolve back only when its key (address, length, format) is
 // new: the second picture's resolves are not copied back, so the CPU compressed the first picture
 // twice and the car had no scratches. Each damage copy's own memory is put in
-// readback_resolve_wait_range (the cover of all such copies, if several are drawn at once) from
-// when the copy is made until its compression is done (Done), or `longest` after it was made if
-// no compression comes (a paint job dropped half way). Only resolves into those ranges wait.
-// The thread that ends a copy's wait after `longest` is made before the range is asked, as in
-// Hold (#1188): when it cannot be made, that copy is drawn without the wait and the next copy
-// tries again; when the range cannot be asked, no copy is waited for in the session.
+// readback_resolve_wait_range from when the copy is made until its compression is done (Done),
+// or `longest` after it was made if no compression comes (a paint job dropped half way). Only
+// resolves into that range wait. The setting holds one range: if several copies wait at once
+// (never seen: the game draws one paint job at a time), it covers all of them, and that is
+// logged (kTogether). The thread that ends a copy's wait after `longest` is made before the
+// range is asked, as in Hold (#1188): when it cannot be made, that copy is drawn without the
+// wait and the next copy tries again; when the range cannot be asked, no copy is waited for in
+// the session.
 class CopyWait {
  public:
   using Clock = std::chrono::steady_clock;
@@ -122,25 +124,32 @@ class CopyWait {
     kNoSetting,  // the range could not be asked: no wait for the rest of the session
     kNoThread,   // no thread could be made: this copy is drawn without the wait
     kExpired,    // a copy's compression did not come within `longest`: its wait ended
+    kTogether,   // a copy waits while another one still does: the range covers both
   };
-  // What Done gives back of a copy that was waited for.
+  // A copy waited for: what Done gives back and what the log gets.
   struct Copy {
+    uint32_t object = 0;
     uint32_t tag = 0;  // the caller's (the paint job)
     uint32_t address = 0;
     uint32_t bytes = 0;
-    Clock::duration waited{};
+    Clock::duration waited{};  // from the copy to its compression (or to the end of its wait)
+    bool late = false;         // Done: its wait had ended (kExpired) before the compression came
+    uint64_t range = 0;        // kTogether: the range asked, covering all copies
   };
   // set(range) sets the range ((address << 32) | length, 0 none); false when it cannot be set.
-  // start and log as in Hold; log is called with the lock held.
+  // start as in Hold. log is called once for each event, with the lock held.
   CopyWait(std::function<bool(uint64_t)> set, std::function<bool(std::function<void()>)> start,
-           std::function<void(Event)> log, Clock::duration longest, Clock::duration poll)
+           std::function<void(Event, const Copy&)> log, Clock::duration longest,
+           Clock::duration poll)
       : set_(std::move(set)), start_(std::move(start)), log_(std::move(log)), longest_(longest),
         poll_(poll) {}
 
   // The render copy `object` was made at [address, address + bytes): every resolve into it waits
-  // and is copied back until Done(object). False when it is not waited for.
+  // and is copied back until Done(object). False when it is not waited for (also for no bytes or
+  // a range past 4 GB, which the setting cannot hold).
   bool Add(uint32_t object, uint32_t tag, uint32_t address, uint32_t bytes) {
     std::lock_guard lock(mutex_);
+    const Copy copy{object, tag, address, bytes};
     if (no_setting_ || !bytes || uint64_t(address) + bytes > (uint64_t(1) << 32)) return false;
     if (!running_) {
       bool started = false;
@@ -149,32 +158,45 @@ class CopyWait {
       } catch (const std::exception&) {  // std::system_error, or std::bad_alloc for its state
       }
       if (!started) {
-        log_(Event::kNoThread);
+        log_(Event::kNoThread, copy);
         return false;
       }
       running_ = true;
     }
-    Entry& entry = copies_[object];
-    entry = {tag, address, bytes, Clock::now()};
-    if (!set_(Cover())) {
+    expired_.erase(object);
+    copies_[object] = {tag, address, bytes, Clock::now()};
+    const uint64_t range = Cover();
+    if (!set_(range)) {
       no_setting_ = true;
       copies_.clear();
-      log_(Event::kNoSetting);
+      log_(Event::kNoSetting, copy);
       return false;
+    }
+    if (copies_.size() > 1) {
+      Copy together = copy;
+      together.range = range;
+      log_(Event::kTogether, together);
     }
     return true;
   }
 
-  // The compression of `object` is done: its range is given back. What it was, if it was waited for.
+  // The compression of `object` is done: its range is given back. What it was, if it was waited
+  // for; `late` when its wait had already ended (kExpired), once.
   std::optional<Copy> Done(uint32_t object) {
     std::lock_guard lock(mutex_);
-    const auto it = copies_.find(object);
-    if (it == copies_.end()) return std::nullopt;
-    const Copy copy{it->second.tag, it->second.address, it->second.bytes,
-                    Clock::now() - it->second.made};
-    copies_.erase(it);
-    set_(Cover());
-    return copy;
+    if (const auto it = copies_.find(object); it != copies_.end()) {
+      const Copy copy = Make(object, it->second);
+      copies_.erase(it);
+      set_(Cover());
+      return copy;
+    }
+    if (const auto it = expired_.find(object); it != expired_.end()) {
+      Copy copy = Make(object, it->second);
+      copy.late = true;
+      expired_.erase(it);
+      return copy;
+    }
+    return std::nullopt;
   }
 
   // The range asked now: the cover of the copies waited for, 0 when none.
@@ -190,6 +212,14 @@ class CopyWait {
     uint32_t bytes;
     Clock::time_point made;
   };
+  // The ended waits kept for a late compression's line: a few, the oldest dropped first.
+  static constexpr size_t kExpiredKept = 16;
+
+  static Copy Make(uint32_t object, const Entry& e) {
+    Copy copy{object, e.tag, e.address, e.bytes};
+    copy.waited = Clock::now() - e.made;
+    return copy;
+  }
 
   uint64_t Cover() const {
     uint64_t start = UINT64_MAX, end = 0;
@@ -211,9 +241,16 @@ class CopyWait {
       bool ended = false;
       for (auto it = copies_.begin(); it != copies_.end();) {
         if (now - it->second.made > longest_) {
+          log_(Event::kExpired, Make(it->first, it->second));
+          if (expired_.size() >= kExpiredKept) {
+            expired_.erase(std::min_element(expired_.begin(), expired_.end(),
+                                            [](const auto& a, const auto& b) {
+                                              return a.second.made < b.second.made;
+                                            }));
+          }
+          expired_[it->first] = it->second;
           it = copies_.erase(it);
           ended = true;
-          log_(Event::kExpired);
         } else {
           ++it;
         }
@@ -228,12 +265,22 @@ class CopyWait {
 
   const std::function<bool(uint64_t)> set_;
   const std::function<bool(std::function<void()>)> start_;
-  const std::function<void(Event)> log_;
+  const std::function<void(Event, const Copy&)> log_;
   const Clock::duration longest_, poll_;
-  std::mutex mutex_;  // the three below
+  std::mutex mutex_;  // the four below
   std::map<uint32_t, Entry> copies_;
+  std::map<uint32_t, Entry> expired_;
   bool running_ = false;  // the thread runs
   bool no_setting_ = false;
 };
+
+// The game's compression of a render copy, then the end of its wait (#1174): Done only once the
+// CPU has read the copy, never before. compress() is the game's compression; what Done gives.
+template <class Compress>
+std::optional<CopyWait::Copy> CompressThenDone(CopyWait& wait, uint32_t from,
+                                               Compress&& compress) {
+  compress();
+  return wait.Done(from);
+}
 
 }  // namespace forza::livery_bake

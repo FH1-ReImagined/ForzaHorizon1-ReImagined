@@ -187,6 +187,30 @@ inline std::optional<Region> CopyRegion(const uint32_t fetch[6], uint32_t width,
   return Region{uint32_t(start), end - start};
 }
 
+// Whether a paint job is a driving car's (the ones drawn at the scale, and the ones whose damage
+// picture waits at Console): not the Paint Shop's editor (+236 is -1), and its mode (+232) 6 or
+// 8, whose final textures are the DXT5 pair. Photo mode's copy (mode 7) and the Paint Shop's
+// previews (mode 2) are not.
+inline bool DrivingPaintJob(uint32_t paint_shop_word, uint32_t mode) {
+  return paint_shop_word != 0xFFFFFFFFu && (mode == 6 || mode == 8);
+}
+
+// Whether a render texture a paint job's step just made is the damage picture's copy that waits
+// at Console (#1174): the scale is the game's (2x has its own hold), it is made by a render step
+// (sub_82D53420, not the compressed side's), at step 13 or 14 (the picture with damage: the "0"
+// variant at 2048, then the 1024 one), of a driving car's paint job, and it has an object.
+inline bool WaitsForDamageCopy(uint32_t scale, bool render_step, uint32_t paint_shop_word,
+                               uint32_t mode, uint32_t step, uint32_t object) {
+  return scale <= 1 && render_step && DrivingPaintJob(paint_shop_word, mode) &&
+         (step == 13 || step == 14) && object != 0;
+}
+
+// The range that waits for a damage copy: its own memory, or all of physical memory when its
+// fetch constant does not say where it is.
+inline Region DamageWaitRange(const std::optional<Region>& memory) {
+  return memory ? *memory : Region{0, kPhysicalBytes};
+}
+
 // What the CPU sees of a paint job's pictures when it compresses one (#1155): a hash of each of
 // kBands equal parts of a range and how many of its 32-bit words are 0. A tiled texture keeps
 // each row of tiles together, so part i holds about rows i * height / kBands to

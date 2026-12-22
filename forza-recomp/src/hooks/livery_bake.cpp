@@ -217,11 +217,11 @@ uint32_t SavedSize(uint32_t data) {
 
 // The paint job log (#1155): a few lines for each paint job drawn, at any scale. Two budgets, so
 // the lines that say what a paint job made cannot use up the ones that say what the CPU read:
-// kLogLines for the paint jobs, their textures, the readback windows and the short line of a
-// compression that repeats the last one into the same texture (9 a paint job at Console: about
-// 55 paint jobs); kCompressionLines for every compression looked at (a repeat too) and the
-// warnings, so the hashing stops after at most kCompressionLines - 1 compressions. The last
-// line of each budget says it is used up.
+// kLogLines for the paint jobs, their textures, the readback windows, the short line of a
+// compression that repeats the last one into the same texture and the Console damage wait's
+// line (10 a paint job at Console: about 50 paint jobs); kCompressionLines for every
+// compression looked at (a repeat too) and the warnings, so the hashing stops after at most
+// kCompressionLines - 1 compressions. The last line of each budget says it is used up.
 constexpr uint32_t kLogLines = 500;
 constexpr uint32_t kCompressionLines = 400;
 std::atomic<uint32_t> g_log_lines{0};
@@ -430,6 +430,13 @@ void HoldReadback(bool start) { PaintJobHold().Touch(start); }
 // At Console, the damage picture's render copy waits from when it is made until its compression
 // (#1174, lb::CopyWait), or at most kDamageWaitLongest. Never freed, as the hold above.
 constexpr auto kDamageWaitLongest = std::chrono::seconds(10);
+// Lines that should not come at all (a wait that ended before its compression, a compression
+// after that, two waits at once): outside the paint job log's budget, at most kRareLines of each.
+constexpr uint32_t kRareLines = 20;
+std::atomic<uint32_t> g_expired_lines{0}, g_late_lines{0}, g_together_lines{0};
+bool RareLine(std::atomic<uint32_t>& lines) {
+  return lines.fetch_add(1, std::memory_order_relaxed) < kRareLines;
+}
 lb::CopyWait& DamageWait() {
   static lb::CopyWait* const wait = new lb::CopyWait(
       [](uint64_t range) {
@@ -439,11 +446,14 @@ lb::CopyWait& DamageWait() {
         std::thread(std::move(loop)).detach();
         return true;
       },
-      [](lb::CopyWait::Event event) {
+      [](lb::CopyWait::Event event, const lb::CopyWait::Copy& copy) {
         switch (event) {
           case lb::CopyWait::Event::kNoSetting: {
             static bool warned = false;
-            if (!warned) REXLOG_WARN("Paint job: the SDK has no readback_resolve_wait_range; cars with a paint job may show no scratches");
+            if (!warned) {
+              REXLOG_WARN("Paint job: the SDK has no readback_resolve_wait_range; cars with a "
+                          "paint job may show no scratches");
+            }
             warned = true;
             break;
           }
@@ -456,10 +466,21 @@ lb::CopyWait& DamageWait() {
             said = true;
             break;
           }
+          // Rare, so outside the paint job log's budget (at most kRareLines of each a session).
           case lb::CopyWait::Event::kExpired:
-            if (LogLine()) {
-              REXLOG_INFO("Paint job: a damage picture was not compressed within {} s; its wait "
-                          "ended", std::chrono::seconds(kDamageWaitLongest).count());
+            if (RareLine(g_expired_lines)) {
+              REXLOG_WARN("Paint job {:08X}: its damage picture (object {:08X}, {:08X} +{} bytes) "
+                          "was not compressed within {} s; its wait ended (#1174)",
+                          copy.tag, copy.object, copy.address, copy.bytes,
+                          std::chrono::seconds(kDamageWaitLongest).count());
+            }
+            break;
+          case lb::CopyWait::Event::kTogether:
+            if (RareLine(g_together_lines)) {
+              REXLOG_INFO("Paint job {:08X}: its damage picture (object {:08X}, {:08X} +{} bytes) "
+                          "waits while another one does: the range is {:08X} +{} bytes (#1174)",
+                          copy.tag, copy.object, copy.address, copy.bytes,
+                          uint32_t(copy.range >> 32), uint32_t(copy.range));
             }
             break;
         }
@@ -478,10 +499,6 @@ uint32_t Scale() {
 }
 
 bool Active() { return Scale() > 1 && !g_unscaled_layout.load(std::memory_order_relaxed); }
-
-// The steps of sub_82D53420 that make the picture with damage (13 the "0" variant at 2048, 14
-// the 1024 one).
-bool DamageStep(uint32_t step) { return step == 13 || step == 14; }
 
 uint32_t Load32(uint8_t* base, uint32_t address) {
   const auto* p = forza::GuestPtr(base, address);
@@ -525,9 +542,8 @@ std::optional<lb::Region> CopyMemory(uint8_t* base, uint32_t object, uint32_t wi
 // did not fit the game's memory for render textures next to the car's own (the texture was not
 // made and Take Photo crashed).
 bool Scaled(uint8_t* base, uint32_t setup) {
-  if (!setup || Load32(base, setup + kPaintShopOffset) == 0xFFFFFFFFu) return false;
-  const uint32_t mode = Load32(base, setup + kModeOffset);
-  return mode == 6 || mode == 8;
+  return setup && lb::DrivingPaintJob(Load32(base, setup + kPaintShopOffset),
+                                      Load32(base, setup + kModeOffset));
 }
 
 // The layout size follows its texture: scaled where the game picked 1024.
@@ -709,16 +725,17 @@ extern "C" REX_FUNC(MakeRenderTexture) {
   // At Console, a car's picture with damage waits for its own resolves until its compression
   // (#1174). Not at 2x, where the hold above covers it.
   const uint32_t object = slot >= 0x10000 ? Load32(base, slot) : 0;
-  if (g_render_step && Scale() <= 1 && Scaled(base, setup) &&
-      DamageStep(Load32(base, setup + kStepOffset)) && object) {
+  if (lb::WaitsForDamageCopy(Scale(), g_render_step, Load32(base, setup + kPaintShopOffset),
+                             Load32(base, setup + kModeOffset), Load32(base, setup + kStepOffset),
+                             object)) {
     const std::optional<lb::Region> memory = CopyMemory(base, object, width, height);
-    // The whole of physical memory when its fetch constant does not say where it is.
-    const lb::Region range = memory ? *memory : lb::Region{0, lb::kPhysicalBytes};
+    const lb::Region range = lb::DamageWaitRange(memory);
     if (!memory) {
       static bool said = false;
       if (!said) {
         const uint32_t target = Load32(base, object + kCopyTargetOffset);
-        const uint32_t texture = target >= 0x10000 ? Load32(base, target + kTargetTextureOffset) : 0;
+        const uint32_t texture =
+            target >= 0x10000 ? Load32(base, target + kTargetTextureOffset) : 0;
         uint32_t fetch[6] = {};
         if (texture >= 0x10000) {
           for (uint32_t i = 0; i < 6; ++i) fetch[i] = Load32(base, texture + kFetchOffset + 4 * i);
@@ -769,16 +786,24 @@ extern "C" REX_FUNC(CompressTexture) {
   g_summarized = false;
   g_compress_from = ctx.r3.u32 >= 0x10000 ? Load32(base, ctx.r3.u32) : 0;
   g_compress_into = ctx.r4.u32 >= 0x10000 ? Load32(base, ctx.r4.u32) : 0;
-  OriginalCompressTexture(ctx, base);
+  // The damage picture's wait ends once the game has read it (lb::CompressThenDone).
+  const std::optional<lb::CopyWait::Copy> copy = lb::CompressThenDone(
+      DamageWait(), g_compress_from, [&] { OriginalCompressTexture(ctx, base); });
   g_compressing = false;
   HoldReadback(false);
   TouchMissLog(false);
-  if (const std::optional<lb::CopyWait::Copy> copy = DamageWait().Done(g_compress_from)) {
-    if (LogLine()) {
-      REXLOG_INFO("Paint job {:08X}: its damage picture (object {:08X}, {:08X} +{} bytes) was "
-                  "copied back for its compression, {:.1f} ms after it was made (#1174)",
-                  copy->tag, g_compress_from, copy->address, copy->bytes, Ms(copy->waited));
+  if (copy && copy->late) {
+    if (RareLine(g_late_lines)) {
+      REXLOG_WARN("Paint job {:08X}: its damage picture (object {:08X}, {:08X} +{} bytes) was "
+                  "compressed {:.1f} ms after it was made, after its wait had ended: the car may "
+                  "show no scratches (#1174)",
+                  copy->tag, copy->object, copy->address, copy->bytes, Ms(copy->waited));
     }
+  } else if (copy && LogLine()) {
+    REXLOG_INFO("Paint job {:08X}: its damage picture (object {:08X}, {:08X} +{} bytes) was "
+                "copied back for its compression; the range was set {:.1f} ms, from the copy to "
+                "its compression (#1174)",
+                copy->tag, copy->object, copy->address, copy->bytes, Ms(copy->waited));
   }
 }
 
