@@ -63,7 +63,11 @@ while the game runs, VR's 72 fps and render scale 2, the render scale DLSS,
 FSR 3 or a separate anti-aliasing method pass on the command line, and Battery
 saver's values. The one exception: when Upscaling or Anti-aliasing changed,
 both are stored, with Output, as the screen shows them, even over a launcher
-change made while the game runs. The launcher checks Anti-aliasing against
+change made while the game runs. The launcher takes the two in together too:
+when they differ from what the start ran, a value Battery saver set for that
+start goes in with them, so FSR 3 turned on under Battery saver brings the
+game's own anti-aliasing (left out, the launcher would hold FSR 3 with SMAA,
+which the next start refuses; #1169). The launcher checks Anti-aliasing against
 Upscaling, and keeps one output per mode (Resolution, FSR 3's and DLSS's) that
 only the Output row sets, so the next start runs the new mode at the output the
 Save applied.

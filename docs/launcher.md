@@ -1555,7 +1555,10 @@ mouse's battery (scope Device) does not count. The power source is read once, at
 it never applies there. An in-game Graphics Save stores only the rows the player changed (#1092, see
 [graphics-menu.md](graphics-menu.md)), so battery saver's values reach it only in a row the player changed there; a
 file from an older build holds every row, so the values battery saver forced at the last start (kept in
-`launcher.json` under `power`) are still not taken from it as the player's choice. The shader
+`launcher.json` under `power`) are still not taken from it as the player's choice. Upscaling and Anti-aliasing go in
+together, though: when a Save changed them from what the start ran, all of their values go in, battery saver's
+included, so FSR 3 turned on in the game brings the game's own anti-aliasing, which battery saver had set too, and the
+launcher does not hold FSR 3 with SMAA, which the next start refuses (#1169; `power.without_forced`). The shader
 prebuild plans with the player's own settings. Tests: `launcher/test_power.py` (fake sysfs).
 
 An in-game Graphics Save and a change in the launcher (#1092): the newer one wins. Besides taking the in-game
