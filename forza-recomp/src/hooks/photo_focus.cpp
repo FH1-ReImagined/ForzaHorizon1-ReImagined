@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -99,27 +100,38 @@ void Hold(uint8_t* base) {  // g_mutex held
     warned = true;
     return;
   }
+  // Leaving photo mode ends the screen's frames without a call here to say so: a thread gives
+  // the range back. It is made first (#1188): when it cannot be, nothing is asked and the next
+  // frame tries again. It waits for g_mutex and leaves if the hold did not start.
+  const uint64_t generation = ++g_generation;
+  std::thread releaser;
+  try {
+    releaser = std::thread([generation] {
+      for (;;) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        std::lock_guard lock(g_mutex);
+        if (!g_held || g_generation != generation) return;
+        if (Clock::now() - g_last_frame > kGone) {
+          Release("photo mode's camera closed");
+          return;
+        }
+      }
+    });
+  } catch (const std::exception&) {  // std::system_error, or std::bad_alloc for its state
+    static bool said = false;
+    if (!said) REXLOG_WARN("Photo focus: no thread could be made for the depth readback; FOCUS may pick the wrong object");
+    said = true;
+    return;
+  }
+  releaser.detach();
   if (!forza::readback_wait::Request(forza::readback_wait::Owner::kPhotoFocus, range)) {
     if (!warned) REXLOG_WARN("Photo focus: the SDK has no readback_resolve_wait_range; FOCUS may pick the wrong object");
     warned = true;
     return;
   }
   g_held = true;
-  const uint64_t generation = ++g_generation;
   REXLOG_INFO("Photo focus: world depth ({:08X}, {} bytes) copied back while the camera is up",
               uint32_t(range >> 32), uint32_t(range));
-  // Leaving photo mode ends the screen's frames without a call here to say so.
-  std::thread([generation] {
-    for (;;) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-      std::lock_guard lock(g_mutex);
-      if (!g_held || g_generation != generation) return;
-      if (Clock::now() - g_last_frame > kGone) {
-        Release("photo mode's camera closed");
-        return;
-      }
-    }
-  }).detach();
 }
 
 }  // namespace
