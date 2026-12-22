@@ -1664,6 +1664,35 @@ Nothing in the game or the launcher sets `gpu_device_lost_fault_info`, `d3d12_ob
 `resolve_into_current_textures` or the three `spirv_` switches, and this pin adds no launcher
 option for them.
 
-Pinned at `460cf89`, ReIGlue main at #110's merge commit. Over `c03b1cf` it brings 1270, 1280,
-1350, 1360, 1380, 1390, 1400, 1410 and one empty commit ("Run CI again"). ReIGlue's own list now
-counts 247 commits.
+First pinned at `460cf89`, ReIGlue main at #110's merge commit. Over `c03b1cf` it brought 1270,
+1280, 1350, 1360, 1380, 1390, 1400, 1410 and one empty commit ("Run CI again"). ReIGlue's own list
+then counted 247 commits. The pin then moved to `1259ae7` (below).
+
+## ReIGlue 1420 and 1430: the window title says ReIGlue; the frame cost CSV on Direct3D 12 (#1198)
+
+Refs #1198.
+
+1420 ([ReIGlue #111](https://github.com/FH1-ReImagined/ReIGlue/pull/111)): the window title and
+the F3 overlay's build line name the fork: `forza [ReIGlue v<version>-<config>]` and
+`build: ReIGlue v<version>-<platform>-<config>@<time>` (they said `rexglue-v`), from
+`include/rex/version.h.in`. The app name in front of the title, which also names the user folder,
+the config file and the log, does not change. For now this reaches Windows only: Linux builds
+compile the base SDK's `rex_app.cpp`, which builds the title, so on Linux the title and the build
+line still say `rexglue-v` (#1195). Nothing in the launcher or `tools/` reads the title or the
+build line.
+
+1430 ([ReIGlue #112](https://github.com/FH1-ReImagined/ReIGlue/pull/112)): the frame cost CSV
+(`--fh1_frame_cost_csv=<file>`) is written on Direct3D 12 too. Before, the switch was accepted
+there and no file was written (#1198). Both renderers write the same 48 columns with the same
+header; what Direct3D 12 does not measure yet stays 0 (the columns are in
+[perf.md](perf.md#frame-cost-csv-fh1_frame_cost_csv)). Its counters run only while the file is
+written, so without the switch nothing changes. On both renderers a row's end flushes the file
+when a second has passed since the last flush: the file is never closed, so a forced end (a window
+close, the close watchdog, a device loss) loses at most about a second of rows, where before it
+lost the last 4 KB (about 20 rows). The first row no longer carries the other threads' counters
+since the start (write faults, invalidations, background pipelines), which changes Vulkan's first
+row; Vulkan's other rows are written as before.
+
+Pinned at `1259ae7`, ReIGlue main at #112's merge commit. Over `460cf89` it brings 1420 (#111's
+merge `b1abe6c`) and 1430 (its two commits, `72d42ac` and `42cc6b8`). ReIGlue's own list now
+counts 249 commits.
