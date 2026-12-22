@@ -79,7 +79,7 @@ class Workflows(unittest.TestCase):
     def test_publish_asks_before_it_creates_the_release(self):
         text = workflow("release.yml")
         publish = text.split("\n  publish:\n")[1]
-        self.assertIn("if: github.ref_type == 'tag'", publish)
+        self.assertIn("if: startsWith(github.ref, 'refs/tags/v')", publish)
         step = publish.split("- name: Release\n")[1]
         ask = step.index('release_kind.py "$GITHUB_REF_NAME"')
         self.assertIn('if [ "$kind" != release ]; then pre=(--prerelease --latest=false); fi', step)

@@ -6,7 +6,8 @@
 # launcher builds the game on the player's computer from their own copy of Forza Horizon.
 #
 # Runs on tags v* (and creates the release), on pull requests to main (the required checks,
-# artifacts only) and by hand (artifacts only).
+# artifacts only) and by hand (artifacts only). A run by hand on a tag that does not start with v is
+# treated as a run by hand on a branch: a development version, no release, test-signing at most (#354).
 name: release
 
 on:
@@ -35,11 +36,12 @@ permissions:
 # A tag uses the release-signing policy (a maintainer approves each request in SignPath, while the job waits);
 # a run by hand uses test-signing (SignPath's untrusted test certificate, no approval) to try the pipeline.
 env:
-  # Tags sign with release-signing only once SignPath has the production certificate
-  # (repository variable SIGNPATH_RELEASE_SIGNING=true); until then tags build unsigned and a run by
-  # hand signs with test-signing.
-  SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && github.event_name != 'pull_request' && (github.ref_type != 'tag' || vars.SIGNPATH_RELEASE_SIGNING == 'true') }}
-  SIGN_MODE: ${{ github.ref_type == 'tag' && 'release' || 'test' }}
+  # Release tags (v*, the only tags the "Release tags" ruleset keeps to the administrators) sign with
+  # release-signing only once SignPath has the production certificate (repository variable
+  # SIGNPATH_RELEASE_SIGNING=true); until then they build unsigned. A run by hand signs with test-signing,
+  # and so does a run by hand on any other tag: it is treated like a branch (#354).
+  SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && github.event_name != 'pull_request' && (!startsWith(github.ref, 'refs/tags/v') || vars.SIGNPATH_RELEASE_SIGNING == 'true') }}
+  SIGN_MODE: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'test' }}
 
 jobs:
   launcher-tests:
@@ -753,7 +755,7 @@ jobs:
           path: overlay
       - name: Version
         run: |
-          v="${GITHUB_REF_NAME#v}"; [ "$GITHUB_REF_TYPE" = tag ] || v="0.0.0-dev.${GITHUB_SHA::7}"
+          case "$GITHUB_REF" in refs/tags/v*) v="${GITHUB_REF_NAME#v}" ;; *) v="0.0.0-dev.${GITHUB_SHA::7}" ;; esac
           printf '"""Launcher version."""\n__version__ = "%s"\n' "$v" > launcher/forza_launcher/_version.py
           echo "VERSION=$v" >> "$GITHUB_ENV"
       - name: Build the launcher
@@ -804,7 +806,7 @@ jobs:
       - name: Version
         shell: bash
         run: |
-          v="${GITHUB_REF_NAME#v}"; [ "$GITHUB_REF_TYPE" = tag ] || v="0.0.0-dev.${GITHUB_SHA::7}"
+          case "$GITHUB_REF" in refs/tags/v*) v="${GITHUB_REF_NAME#v}" ;; *) v="0.0.0-dev.${GITHUB_SHA::7}" ;; esac
           printf '"""Launcher version."""\n__version__ = "%s"\n' "$v" > launcher/forza_launcher/_version.py
           echo "VERSION=$v" >> "$GITHUB_ENV"
       # PyInstaller's stock Windows bootloader is the same binary in every program it has packed, malware
@@ -1049,7 +1051,7 @@ jobs:
           path: overlay
       - name: Stage the files the Flatpak installs
         run: |
-          v="${GITHUB_REF_NAME#v}"; [ "$GITHUB_REF_TYPE" = tag ] || v="0.0.0-dev.$(echo "$GITHUB_SHA" | cut -c1-7)"
+          case "$GITHUB_REF" in refs/tags/v*) v="${GITHUB_REF_NAME#v}" ;; *) v="0.0.0-dev.$(echo "$GITHUB_SHA" | cut -c1-7)" ;; esac
           # the SDK's license (BSD-3-Clause), reproduced with its patched pieces; the pinned commit of pins.SDK_TAG,
           # else the project's copy next to the SDK archive (release sdk-base-0.10.0.24, #981); either must be that text
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o rexglue-sdk-LICENSE https://raw.githubusercontent.com/rexglue/rexglue-sdk/bd833a2ab69d305f99ddf57418fc38ffec8af93d/LICENSE ||
@@ -1068,7 +1070,8 @@ jobs:
           path: ForzaHorizon1-ReImagined-x86_64.flatpak
 
   publish:
-    if: github.ref_type == 'tag'
+    # Release tags only (v*): a run by hand on another tag publishes nothing (#354).
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: [launcher-tests, launcher-linux, launcher-windows, installer-test, flatpak]
     runs-on: ubuntu-24.04
     permissions:
@@ -1115,10 +1118,11 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "$notes" "${pre[@]}"
           fi
           # SignPath Foundation's terms want "Code signing policy" on every release page (#354). Notes written
-          # by hand get the two policy links at the end when they do not have them. A failure here only warns.
+          # by hand that do not link to the policy (#code-signing-policy) get the two links at the end; a line that
+          # only mentions the words does not count. A failure here only warns.
           policy="Code signing policy: https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined#code-signing-policy. Privacy policy: https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/blob/main/PRIVACY.md"
           if body=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq .body); then
-            if ! grep -qF 'Code signing policy' <<< "$body"; then
+            if ! grep -qF '#code-signing-policy' <<< "$body"; then
               printf '%s\n\n%s\n' "$body" "$policy" > release-notes.md
               gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md ||
                 echo "::warning::Could not add the code signing policy to the release notes"
