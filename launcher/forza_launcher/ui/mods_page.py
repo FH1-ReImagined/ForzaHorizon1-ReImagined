@@ -3,6 +3,7 @@
 FolderListPage is the list both this page and the Texture packs page (#384) show: folders in
 the data folder, ticked to use, in an order where the lower one wins, added from a .zip or a
 folder (or dropped on the page) and removed."""
+import html
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, QTimer
@@ -12,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFileDialog, QHBoxL
 
 from .. import GITHUB_URL, builder, fm4cars, mods
 from .pages import open_folder, scroll_page
-from .widgets import card, label
+from .widgets import card, label, literal
 from . import theme
 
 DOCS_URL = f"{GITHUB_URL}/blob/main/docs/modding.md"
@@ -213,7 +214,7 @@ class FolderListPage(QWidget):
             name = QTableWidgetItem(m.title + (f"  (will not {self.VERB})" if m.problem else ""))
             name.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)
             name.setCheckState(Qt.Checked if m.enabled else Qt.Unchecked)
-            name.setToolTip(m.problem or m.description or m.folder)
+            name.setToolTip(literal(m.problem or m.description or m.folder))
             self.table.setItem(r, 0, name)
             for col, text in enumerate(self.row_texts(m), start=1):
                 item = QTableWidgetItem(text)
@@ -305,7 +306,7 @@ class FolderListPage(QWidget):
 
     # ---- adding and removing ----------------------------------------------------------------
     def _confirm(self, title, text) -> bool:
-        return QMessageBox.question(self, title, text) == QMessageBox.Yes
+        return QMessageBox.question(self, title, literal(text)) == QMessageBox.Yes
 
     def add_dialog(self):
         noun = self.NOUN
@@ -493,6 +494,9 @@ class ModsPage(FolderListPage):
                              "collision shape (many cars will handle a little differently).")
                 if fm4cars.buy_unicorns(self.cfg) != bool(info.get("buy_unicorns")):
                     text += " Import again for your choice about the unicorn cars to take effect."
+                if fm4cars.dark_at_night(self.cfg):
+                    text += (" Their lamps and dashboards stay dark at night: import again to have them "
+                             "light up with the headlights.")
                 self.fm4_message.setText(text)
             else:
                 self.fm4_message.setText("")
@@ -632,7 +636,7 @@ class ModsPage(FolderListPage):
         return [m.version, m.author, f"{m.files} ({_size(m.size)})"]
 
     def empty_text(self):
-        return (f"No mods yet. Use <b>Add mod…</b> or put a mod folder in {mods.mods_dir(self.cfg)}. "
+        return (f"No mods yet. Use <b>Add mod…</b> or put a mod folder in {html.escape(str(mods.mods_dir(self.cfg)))}. "
                 f"How to install and make mods: {GUIDE_LINK}.")
 
     def clash_name(self, name):

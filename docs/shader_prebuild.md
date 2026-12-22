@@ -841,10 +841,17 @@ started for it (item 1). A launcher of this version first asks to rebuild an old
    are still there). The card says Recommended again after a change of path or adapter settings, a
    driver update, a launcher, list or game update, when the store was deleted, or when Windows
    cleared those cache folders (Disk Cleanup's DirectX Shader Cache).
+6. **Before the first run** the card says Optional, except for a player the launcher itself put on
+   Direct3D 12 for the Intel Vulkan driver (a Vulkan API below 1.3, or the legacy builds 31.0.101.2114 to 2140;
+   `Config.d3d12_for_intel_driver`): there it says Recommended ("Recommended on this PC.", status
+   `recommended`), with the reason measured below (with Intel's driver 31.0.101.2141 the race did not start in 2
+   of 6 starts from an empty shader cache without the step, and started in all 6 with it, #725). A Direct3D 12 the
+   player chose, another card chosen under Graphics card, every other card and Vulkan keep Optional.
 
 **Measured on the 10th-generation UHD** (driver 31.0.101.2141, 8 GB in one module, so single channel; ROV, the
 540p scene, Scene anti-aliasing Off, the launcher's 30 fps cap; [perf.md](perf.md#direct3d-12-shader-prebuild-on-the-intel-uhd-end-to-end-1074-725-2026-12-09)),
-from an empty store and driver cache:
+from an empty store and driver cache (on the 2020 driver 26.20.100.7985, all 10 benchmark runs of a later check raced
+after the step, with warm shader caches, so not first starts: [perf.md](perf.md#the-windows-laptop-check-of-2026-12-10-1046)):
 
 | | Without the step | With the step |
 | --- | --- | --- |
