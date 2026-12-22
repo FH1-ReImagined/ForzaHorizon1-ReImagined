@@ -676,11 +676,12 @@ wheel and a gamepad are both connected, the wheel wins over a controller that ca
 the game's wheel mode. In that mode the other controllers' sticks are zeroed inside a standard dead zone without
 rescaling (so pad steering does nothing until about a quarter of the way, then jumps, and left stick up/down is the
 handbrake). This follows the wheel during the game: unplug it and player 1 is a gamepad again, switch it on later and
-player 1 becomes a wheel, each within about half a second. *Racing wheel: Off* (takes effect after a restart) lets the
-first connected controller win, but the SDK then does not load the wheel driver at all, so the wheel loses its wheel
-layout and force feedback. With *Racing wheel: On* every joystick without a gamepad mapping counts as a wheel, also a
-button box, a flight stick or vJoy, so a gamepad plus one of those plays in wheel mode with the dead zone on the
-gamepad. With
+player 1 becomes a wheel, each within about half a second (two seconds after a quick unplug and replug, and with
+*Keyboard and mouse* on not before the wheel moves). *Racing wheel: Off* (takes effect after a restart) lets the
+first connected controller win, but the SDK then does not load the wheel driver at all, so the wheel loses its
+wheel layout and force feedback. With *Racing wheel: On* every joystick without a gamepad mapping counts as a
+wheel, also a button box, a flight stick or vJoy, so a gamepad plus one of those plays in wheel mode with the dead
+zone on the gamepad. With
 *Racing wheel: On* a virtual joystick (vJoy, which SimHub feeds with pedals, a handbrake and a shifter) or a button
 box that came before the wheel base in the system's order became the wheel. Now the wheel base comes first by
 itself: a device with force feedback, then one SDL lists as a wheel, then the system's order (SDK patch 0134); a

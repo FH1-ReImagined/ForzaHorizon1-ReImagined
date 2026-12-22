@@ -23,13 +23,16 @@ constexpr uint32_t kErrorSuccess = 0;
 constexpr uint64_t kFlagAnyUser = 1ull << 30;
 constexpr uint8_t kSubTypeWheel = 2;  // XINPUT_DEVSUBTYPE_WHEEL
 
-// The registers holding the user index and the flags.
+constexpr uint32_t kSubTypeOffset = 1;  // in X_INPUT_CAPABILITIES
+
+// The registers holding the user index, the flags and the guest address of the capabilities.
 struct Args {
   PPCRegister& user;
   PPCRegister& flags;
+  PPCRegister& caps;
 };
-inline Args CapabilitiesArgs(PPCContext& ctx) { return {ctx.r3, ctx.r4}; }
-inline Args CapabilitiesExArgs(PPCContext& ctx) { return {ctx.r4, ctx.r5}; }
+inline Args CapabilitiesArgs(PPCContext& ctx) { return {ctx.r3, ctx.r4, ctx.r5}; }
+inline Args CapabilitiesExArgs(PPCContext& ctx) { return {ctx.r4, ctx.r5, ctx.r6}; }
 
 // Calls the SDK for slots 0, 1, ... until one answers: the slot number in the user register and
 // the flags without XINPUT_FLAG_ANYUSER. The user and flags registers are put back afterwards
@@ -55,9 +58,11 @@ inline bool FirstSlot(GuestFunc sdk, PPCContext& ctx, uint8_t* base, Args args, 
 // so a controller that connected before the wheel does not hide it, and a second wheel never gets
 // the game's flags (the SDK's wheel driver would switch it to the title's layout as well, and its
 // gear, clutch and handbrake would mix with the first one's). Without a wheel, or when that slot no
-// longer answers, FirstSlot decides. `wheel` says whether a wheel answered.
+// longer answers, FirstSlot decides. `caps` is where the SDK writes the capabilities. `wheel` says
+// whether they are a wheel's: a slot can hold more devices (slot 0 also has the keyboard) and the
+// SDK answers for the one used last.
 inline bool LeadingSlot(GuestFunc sdk, PPCContext& ctx, uint8_t* base, Args args, uint32_t slots,
-                        uint32_t wheels, bool& wheel) {
+                        uint32_t wheels, const uint8_t* caps, bool& wheel) {
   wheel = false;
   if (wheels) {
     const uint64_t user = args.user.u64, flags = args.flags.u64;
@@ -69,7 +74,7 @@ inline bool LeadingSlot(GuestFunc sdk, PPCContext& ctx, uint8_t* base, Args args
     args.flags.u64 = flags;
     if (uint32_t(result) == kErrorSuccess) {
       ctx.r3.u64 = result;
-      wheel = true;
+      wheel = caps && caps[kSubTypeOffset] == kSubTypeWheel;
       return true;
     }
   }
@@ -89,41 +94,43 @@ inline bool LeadingSlot(GuestFunc sdk, PPCContext& ctx, uint8_t* base, Args args
 // stuck. Not thread safe: input_autopress.cpp holds a mutex.
 struct WheelTracker {
   static constexpr double kCheckSeconds = 0.5;
+  static constexpr double kReconnectSeconds = 2;  // at least this long between two reconnects
 
-  uint32_t wheels = 0;          // the slots that are wheels
+  uint32_t wheels = 0;          // the slots that have a wheel
   bool game_has_wheel = false;  // the game reads player 1 as a wheel
   bool type_known = false;      // the game has asked since player 1 (re)connected
+  uint32_t reconnects = 0;      // how often the game was made to ask again
   uint32_t connected = 0;       // the slots that answered at the last read
   double next_check = 0;
+  double next_reconnect = 0;
 
-  enum class Change {
-    kNone,
-    kReconnect,           // report this read as disconnected
-    kReconnectAndNotify,  // the same, and the SDK has not sent the notification
-  };
-
-  // After each read of player 1: the slots that answered, the time in seconds and `probe(slot)`,
-  // whether a slot is a wheel. Looks again when the slots change, and every kCheckSeconds because a
-  // wheel in slot 0 comes and goes without that: the SDK's empty device keeps answering there.
-  template <class Probe>
-  Change Update(uint32_t slots, double now, Probe&& probe) {
-    const bool slots_changed = slots != connected;
-    if (!slots_changed && now < next_check) return Change::kNone;
+  // After each read of player 1: the slots that answered, the time in seconds,
+  // `find_wheels(slots)`, which of them have a wheel, and `answers_as_wheel(slot)`, whether the SDK
+  // would answer for that slot's wheel now. Looks again when the slots change, and every
+  // kCheckSeconds because a wheel in slot 0 comes and goes without that: the SDK's empty device
+  // keeps answering there. True when this read has to report a disconnect.
+  template <class FindWheels, class AnswersAsWheel>
+  bool Update(uint32_t slots, double now, FindWheels&& find_wheels,
+              AnswersAsWheel&& answers_as_wheel) {
+    if (slots == connected && now < next_check) return false;
     connected = slots;
     next_check = now + kCheckSeconds;
-    wheels = 0;
-    for (uint32_t left = slots; left; left &= left - 1) {
-      const uint32_t slot = std::countr_zero(left);
-      if (probe(slot)) wheels |= 1u << slot;
-    }
-    if (!type_known || (wheels != 0) == game_has_wheel) return Change::kNone;
+    wheels = find_wheels(slots);
+    if (!type_known || (wheels != 0) == game_has_wheel || now < next_reconnect) return false;
+    // While the wheel shares slot 0 with a keyboard that was used last, the game would get the
+    // keyboard's answer and stay in gamepad mode: wait until the wheel moves.
+    if (wheels && !answers_as_wheel(uint32_t(std::countr_zero(wheels)))) return false;
     type_known = false;
-    return slots_changed ? Change::kReconnect : Change::kReconnectAndNotify;
+    ++reconnects;
+    next_reconnect = now + kReconnectSeconds;
+    return true;
   }
 
-  // The game asked for player 1's capabilities. The first answer after a connect is the type.
-  void Answered(bool wheel) {
-    if (!type_known) game_has_wheel = wheel;
+  // The game asked for player 1's capabilities when `reconnects` was `asked_at`. The first answer
+  // after a connect is the type; one that was already under way at the reconnect does not count.
+  void Answered(bool wheel, uint32_t asked_at) {
+    if (type_known || asked_at != reconnects) return;
+    game_has_wheel = wheel;
     type_known = true;
   }
 };

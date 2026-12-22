@@ -418,11 +418,10 @@ bool ReadSlot(GuestFunc sdk, PPCContext& ctx, uint8_t* base, uint32_t slot, uint
 std::mutex g_wheel_mutex;
 forza::input_caps::WheelTracker g_wheel;
 
-// With flags 0 the wheel driver does not take it for the game's own question, so it keeps sending
-// its plain layout. wheel_mode takes effect at start: with Off no wheel leads.
-bool SlotIsWheel(uint32_t slot) {
-  static const bool wheels_on = rex::cvar::GetFlagByName("wheel_mode") != "off";
-  if (!wheels_on) return false;
+// Whether the SDK answers for a wheel in this slot: it answers for the slot's device that was used
+// last. With flags 0 the wheel driver does not take it for the game's own question, so it keeps
+// sending its plain layout.
+bool AnswersAsWheel(uint32_t slot) {
   const auto* ks = rex::system::kernel_state();
   const auto* runtime = ks ? ks->emulator() : nullptr;
   auto* input = runtime ? static_cast<rex::input::InputSystem*>(runtime->input_system()) : nullptr;
@@ -431,20 +430,32 @@ bool SlotIsWheel(uint32_t slot) {
          caps.sub_type == forza::input_caps::kSubTypeWheel;
 }
 
+// The slots in `slots` that have a wheel. wheel_mode takes effect at start: with Off no wheel leads.
+uint32_t FindWheels(uint32_t slots) {
+  static const bool wheels_on = rex::cvar::GetFlagByName("wheel_mode") != "off";
+  if (!wheels_on) return 0;
+  using WheelUsers = uint32_t (*)();
+  static const auto wheel_users =
+      reinterpret_cast<WheelUsers>(forza::SdkSymbol("ForzaInputWheelUsers"));
+  if (wheel_users) return wheel_users() & slots;
+  // An SDK without it (ReIGlue 1370): a wheel in slot 0 is missed while the keyboard was used last.
+  uint32_t wheels = 0;
+  for (uint32_t slot = 0; slot < kSlots; ++slot) {
+    if ((slots >> slot & 1) && AnswersAsWheel(slot)) wheels |= 1u << slot;
+  }
+  return wheels;
+}
+
 // Updates the tracker after a read of player 1. True when this read has to report a disconnect.
 bool WheelsChanged(uint32_t slots) {
-  using Change = forza::input_caps::WheelTracker::Change;
-  Change change;
   {
     std::lock_guard<std::mutex> lock(g_wheel_mutex);
-    change = g_wheel.Update(slots, Now(), SlotIsWheel);
+    if (!g_wheel.Update(slots, Now(), FindWheels, AnswersAsWheel)) return false;
   }
-  if (change == Change::kNone) return false;
   REXLOG_INFO("Wheel: a wheel was connected or disconnected; the game reads the device type again");
-  if (change == Change::kReconnectAndNotify) {
-    // XN_SYS_INPUTDEVICESCHANGED, as the SDK sends when a slot connects or disconnects.
-    if (auto* ks = rex::system::kernel_state()) ks->BroadcastNotification(0x00000012, 0);
-  }
+  // XN_SYS_INPUTDEVICESCHANGED. The SDK sends it when a slot connects or disconnects, but not for a
+  // wheel that comes or goes in slot 0, nor when a dialog of its own makes every slot answer.
+  if (auto* ks = rex::system::kernel_state()) ks->BroadcastNotification(0x00000012, 0);
   return true;
 }
 
@@ -616,15 +627,17 @@ void Capabilities(GuestFunc sdk, PPCContext& ctx, uint8_t* base, forza::input_ca
     ctx.r3.u64 = kErrorDeviceNotConnected;
     return;
   }
-  uint32_t wheels;
+  uint32_t wheels, asked_at;
   {
     std::lock_guard<std::mutex> lock(g_wheel_mutex);
     wheels = g_wheel.wheels;
+    asked_at = g_wheel.reconnects;
   }
+  const uint8_t* caps = args.caps.u32 ? GuestPtr(base, args.caps.u32) : nullptr;
   bool wheel;
-  if (sdk && forza::input_caps::LeadingSlot(sdk, ctx, base, args, kSlots, wheels, wheel)) {
+  if (sdk && forza::input_caps::LeadingSlot(sdk, ctx, base, args, kSlots, wheels, caps, wheel)) {
     std::lock_guard<std::mutex> lock(g_wheel_mutex);
-    g_wheel.Answered(wheel);
+    g_wheel.Answered(wheel, asked_at);
     return;
   }
   if (scripted || forza::benchmark::WantsPad()) {
