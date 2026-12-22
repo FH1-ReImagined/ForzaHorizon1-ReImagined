@@ -897,6 +897,10 @@ modal dialogs, game launch signals and input suspension. Run it on either OS wit
 platform. Release CI also runs `launcher/packaging/gamepad_smoke.py` through each frozen
 launcher to verify its bundled SDL library. These automated virtual-device checks do not
 replace a physical-controller/Steam Deck acceptance check.
+The standalone bundles ship SDL2 itself only (`SDL2.dll`, `libSDL2-2.0.so`; `SDL2_CORE_LIBS` in
+`forza-launcher.spec`), not the wheel's SDL2_image, SDL2_mixer, SDL2_ttf, SDL2_gfx and their codec
+libraries, which the launcher never loads (#354). The smoke script prints the SDL version and the file it
+loaded, and fails when that file is not the bundle's or when the bundle's SDL folder holds anything else.
 
 ## Controller guide
 
@@ -1994,6 +1998,8 @@ draws the console's picture. The measurements and the cause of each change are i
   back (`test_installer.ps1` reads both programs' resources from the installed files). `installer.iss` sets the installer's own (`VersionInfoVersion` from `/DVersionNumeric`, company,
   product, description, original file name). Linux is untouched: the spec only passes `version=` on
   Windows, and the Linux job and the Flatpak build use the stock PyInstaller wheel or none.
+  Two of the files flagged in the 0.5.0 zip were `SDL2_image.dll` and `SDL2_mixer.dll` from
+  `pysdl2-dll`, which the launcher never used; since #354 the spec keeps only `SDL2.dll` from that wheel.
   Code signing (#354) goes through SignPath Foundation and is off until the repository variable
   `SIGNPATH_ORGANIZATION_ID` and the secret `SIGNPATH_API_TOKEN` exist (`SIGNPATH_PROJECT_SLUG` if the
   SignPath project is not `ForzaHorizon1-ReImagined`); it never runs on pull requests, so until then
