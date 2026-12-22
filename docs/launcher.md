@@ -1691,7 +1691,7 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   The specs a launcher.json holds from an older launcher are detected once again (`specs.RULES`), at most once per
   launcher run. A detection that finds nothing, or only the card's vendor where a card name was stored (lspci
   failed while /proc answered), keeps the stored specs and is tried again at the next start, at most at three starts
-  (`specs.tries`); then the stored specs are kept for these rules, so a query that keeps failing (PowerShell's 12 s
+  (`specs.tries`, saved as soon as the window is built: `Config.detect_specs_at_start`); then the stored specs are kept for these rules, so a query that keeps failing (PowerShell's 12 s
   limit) does not hold up every start. After it
   the stored settings stay as they are, but (a) Match display follows the graphics tier, so a PC that moves out of the
   low or mid tier loses its 60 fps cap there and one that moves into them gets it; (b) a profile whose earlier

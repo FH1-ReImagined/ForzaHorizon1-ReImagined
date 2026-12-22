@@ -684,6 +684,15 @@ class Config:
             self._migrate_scene_540()   # a launcher.json from before the specs were detected (#206)
         return True
 
+    def detect_specs_at_start(self) -> bool:
+        """The window's start step: detect_specs, and whether launcher.json must be saved now: the specs were
+        (re)detected, a one-time change was made (notices), or only what is stored about the detection changed (a
+        failed try for older rules raises specs.tries, the last one stores specs.rules). Saved at once, so a session
+        that ends without another save still counts the try."""
+        before = json.dumps(self.d["specs"], sort_keys=True)
+        detected = self.detect_specs()
+        return detected or bool(self.notices) or json.dumps(self.d["specs"], sort_keys=True) != before
+
     def _migrate_scene_540(self):
         """Up to 0.2.6 every launcher.json saved the 720p scene; on an entry card the 540p one is the
         recommendation since #640 (specs.entry_card, the benchmark 47 -> 54 fps on a GTX 1650 Ti laptop). Done

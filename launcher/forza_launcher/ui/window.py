@@ -135,9 +135,9 @@ class MainWindow(QMainWindow):
                 cfg.save()
             except OSError:
                 pass
-        if cfg.detect_specs() or cfg.notices:   # once, and again when the graphics card changed (#206)
+        if cfg.detect_specs_at_start():   # once, and again when the graphics card changed (#206)
             try:
-                cfg.save()   # a one-time change (cfg.notices) is saved at once, so it is never made again
+                cfg.save()   # a one-time change (cfg.notices, a failed try of specs.tries) is saved at once
             except OSError:
                 pass
         # The Vulkan driver's API version (#672): before the first settings are written on a new

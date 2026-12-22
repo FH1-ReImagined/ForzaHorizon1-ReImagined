@@ -652,8 +652,7 @@ class StoredSpecsFrom050(unittest.TestCase):
             "gpu": {"vendor": vendor, "detected": vendor, "name": stored.gpu_name, "checked": True, "vulkan": devices},
             "specs": {"checked": True, "fingerprint": specs.fingerprint(), "dismissed": "", "world_detail": "",
                       "values": dataclasses.asdict(stored)},
-            "migrated": {"scene_540": True, "paint_job_2x": True, "discord_application_id": True,
-                         "gpu_wait_blocking": True, "nvidia_pipeline_cache": True}}))
+            "migrated": MIGRATED}))
         before = dict(Config(root / "launcher.json").settings)
         cfg = Config(root / "launcher.json")
         cfg.d["check_updates"] = False
@@ -662,6 +661,50 @@ class StoredSpecsFrom050(unittest.TestCase):
         self.addCleanup(win.close)
         self.app.processEvents()
         return win, cfg, before
+
+    def again(self, path):
+        """The next launcher run on the file as the last one left it: a new window, nothing else saved."""
+        from forza_launcher.ui.window import MainWindow
+        config._RULES_DETECTION["done"] = False                        # restored by setUp's patch
+        cfg = Config(path)
+        win = MainWindow(cfg)
+        self.addCleanup(win.close)
+        self.app.processEvents()
+        return win, cfg
+
+    def arc_a770m(self):
+        name = "Intel(R) Arc(TM) A770M Graphics"
+        arc = {"name": name, "vendor_id": 0x8086, "device_id": 0x5690, "type": 2, "api": "1.3.289", "driver": 0}
+        return dataclasses.replace(pc(name, gpu.INTEL, 16.0), integrated=True), [arc]
+
+    def test_a_failed_try_is_saved_by_the_window_start(self):
+        # each start's failed try is in launcher.json right after the window is built, without another save (a
+        # session that ends without closing the window normally still counts it); the third keeps the stored specs
+        stored, devices = self.arc_a770m()
+        win, cfg, before = self.start(gpu.INTEL, stored, specs.Specs(), devices)
+        for tries in (1, 2, 3):
+            if tries > 1:
+                win, cfg = self.again(cfg.path)
+            self.assertEqual(self.detect.call_count, tries)
+            on_disk = json.loads(cfg.path.read_text())["specs"]
+            self.assertEqual(on_disk["values"], dataclasses.asdict(stored))
+            if tries < 3:
+                self.assertEqual((on_disk["tries"], on_disk["rules"]), (tries, 0))
+            else:
+                self.assertEqual((on_disk["tries"], on_disk["rules"]), (0, specs.RULES))
+            self.assertEqual(cfg.settings, before)
+        win, cfg = self.again(cfg.path)                                # no more detection
+        self.assertEqual(self.detect.call_count, 3)
+
+    def test_a_launcher_json_that_cannot_be_written(self):
+        # the save after the failed try fails: no error, and no second detection in this run
+        stored, devices = self.arc_a770m()
+        with mock.patch.object(Config, "save", side_effect=OSError("read-only")):
+            win, cfg, before = self.start(gpu.INTEL, stored, specs.Specs(), devices)
+            self.assertEqual(self.detect.call_count, 1)
+            self.assertFalse(Config(cfg.path).detect_specs())
+            self.assertEqual(self.detect.call_count, 1)
+            win.close()
 
     def check(self, vendor, stored, now, devices, integrated_now):
         win, cfg, before = self.start(vendor, stored, now, devices)
@@ -695,8 +738,13 @@ class StoredSpecsFrom050(unittest.TestCase):
         self.check(gpu.AMD, stored, now, None, True)
 
 
+# a 0.5.0 launcher.json has made its one-time changes already (no notice saves the file for them)
+MIGRATED = {"scene_540": True, "paint_job_2x": True, "discord_application_id": True, "gpu_wait_blocking": True,
+            "nvidia_pipeline_cache": True}
+
+
 class RulesDetection(unittest.TestCase):
-    """The one detection for specs stored with older rules (Config.detect_specs)."""
+    """The one detection for specs stored with older rules (Config.detect_specs), through the window's start step."""
 
     def file(self, tmp):
         stored = dataclasses.replace(pc("Intel(R) Arc(TM) A770M Graphics", gpu.INTEL, 16.0), integrated=True)
@@ -705,18 +753,21 @@ class RulesDetection(unittest.TestCase):
             "settings": {"scene_msaa": "game"},
             "gpu": {"vendor": gpu.INTEL, "detected": gpu.INTEL, "name": stored.gpu_name, "checked": True},
             "specs": {"checked": True, "fingerprint": specs.fingerprint(), "dismissed": "", "world_detail": "",
-                      "values": dataclasses.asdict(stored)}}))
+                      "values": dataclasses.asdict(stored)},
+            "migrated": MIGRATED}))
         return path, stored
 
     def run_start(self, path, found):
-        """One launcher run: a new Config on the file, its detect_specs, saved."""
+        """One launcher run as the window starts it (MainWindow.__init__): a new Config on the file and its start
+        step, saved only when that step says so. Returns (Config, saved, detections)."""
         with mock.patch.dict(config._RULES_DETECTION, {"done": False}), \
                 mock.patch.object(specs, "detect", return_value=found) as detect:
             c = Config(path)
-            changed = c.detect_specs()
+            save = c.detect_specs_at_start()
             self.assertFalse(c.detect_specs())         # the window asks again: not detected twice in a run
-            c.save()
-        return c, changed, detect.call_count
+            if save:
+                c.save()
+        return c, save, detect.call_count
 
     def stored_specs(self, path):
         return json.loads(path.read_text())["specs"]
@@ -724,32 +775,32 @@ class RulesDetection(unittest.TestCase):
     def test_a_failed_detection_keeps_the_stored_specs_and_the_second_try_succeeds(self):
         with tempfile.TemporaryDirectory() as t:
             path, stored = self.file(t)
-            c, changed, calls = self.run_start(path, specs.Specs())   # the query finds nothing
-            self.assertEqual((changed, calls), (False, 1))
+            c, saved, calls = self.run_start(path, specs.Specs())   # the query finds nothing
+            self.assertEqual((saved, calls), (True, 1))
             self.assertEqual(c.pc_specs(), stored)
             self.assertEqual((self.stored_specs(path)["rules"], self.stored_specs(path)["tries"]), (0, 1))
             now = pc("Intel(R) Arc(TM) A770M Graphics", gpu.INTEL, 16.0)
-            c, changed, calls = self.run_start(path, now)               # the next start succeeds
-            self.assertEqual((changed, calls), (True, 1))
+            c, saved, calls = self.run_start(path, now)               # the next start succeeds
+            self.assertEqual((saved, calls), (True, 1))
             self.assertIs(c.pc_specs().integrated, False)
             self.assertEqual((self.stored_specs(path)["rules"], self.stored_specs(path)["tries"]), (specs.RULES, 0))
-            c, changed, calls = self.run_start(path, now)               # and then never again
-            self.assertEqual((changed, calls), (False, 0))
+            c, saved, calls = self.run_start(path, now)               # and then never again
+            self.assertEqual((saved, calls), (False, 0))
             self.assertEqual(c.settings["scene_msaa"], "game")
 
     def test_three_failed_starts_then_no_more_detection(self):
         with tempfile.TemporaryDirectory() as t:
             path, stored = self.file(t)
             for tries in (1, 2):
-                c, changed, calls = self.run_start(path, specs.Specs())
-                self.assertEqual((changed, calls), (False, 1))
+                c, saved, calls = self.run_start(path, specs.Specs())
+                self.assertEqual((saved, calls), (True, 1))
                 self.assertEqual((self.stored_specs(path)["rules"], self.stored_specs(path)["tries"]), (0, tries))
-            c, changed, calls = self.run_start(path, specs.Specs())    # the third: kept for these rules
-            self.assertEqual((changed, calls), (False, 1))
+            c, saved, calls = self.run_start(path, specs.Specs())    # the third: kept for these rules
+            self.assertEqual((saved, calls), (True, 1))
             self.assertEqual(c.pc_specs(), stored)
             self.assertEqual(self.stored_specs(path)["rules"], specs.RULES)
-            c, changed, calls = self.run_start(path, specs.Specs())    # no more detection
-            self.assertEqual((changed, calls), (False, 0))
+            c, saved, calls = self.run_start(path, specs.Specs())    # no more detection
+            self.assertEqual((saved, calls), (False, 0))
             self.assertEqual(c.pc_specs(), stored)
 
     def test_only_the_vendor_from_linux_counts_as_a_failed_try(self):
@@ -775,9 +826,10 @@ class RulesDetection(unittest.TestCase):
             path.write_text(json.dumps({
                 "settings": {"scene_msaa": "game"},
                 "gpu": {"vendor": gpu.INTEL, "detected": gpu.INTEL, "name": stored.gpu_name, "checked": True},
-                "specs": {"checked": True, "fingerprint": specs.fingerprint(), "values": dataclasses.asdict(stored)}}))
-            c, changed, calls = self.run_start(path, found)
-            self.assertEqual((changed, calls), (False, 1))
+                "specs": {"checked": True, "fingerprint": specs.fingerprint(), "values": dataclasses.asdict(stored)},
+                "migrated": MIGRATED}))
+            c, saved, calls = self.run_start(path, found)
+            self.assertEqual((saved, calls), (True, 1))
             self.assertEqual(c.pc_specs(), stored)
             self.assertNotEqual(specs.gpu_tier(c.pc_specs()), specs.LOW)
             self.assertEqual((self.stored_specs(path)["rules"], self.stored_specs(path)["tries"]), (0, 1))
