@@ -17,8 +17,10 @@
 // when the worker is parked in its wait for a kick, its queue holds no list and no Begin is open,
 // on two reads 2 ms apart with no worker wake in between, nothing can fill the slot, and the
 // consume is skipped: no apply and no consume index + 1, so the next HUD frame's End fills this
-// slot for the next consume. A slot still not ready after 2 s with the worker parked, or after
-// 10 s, is skipped the same way (the game would wait without a timeout). The ring's replay of a command buffer with no recording (the
+// slot for the next consume. A slot still not ready after 10 s, or after 2 s once a wake sent
+// while the worker was parked has left it parked again, is skipped the same way (the game would
+// wait without a timeout). This bounds the consume only: the pass end's wait for the worker
+// (+0x1A10, below) keeps the game's wait (docs/perf.md). The ring's replay of a command buffer with no recording (the
 // `read of guest 0x00000004`) is skipped in RunCommandBuffer's hook (cockpit_gauges.cpp). Each
 // skip is logged (the first 10, then a count every 10 s) and the totals at close.
 // FORZA_TEST_FFCB_SKIP=0 (testing): the #512 behaviour, with the totals of what would have fired.
@@ -34,6 +36,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 #if FORZA_TU4
 #define FfcbConsume sub_824A1E40
@@ -53,7 +56,7 @@
 #define FfcbEnd sub_824198A8
 #define OriginalFfcbEnd __imp__sub_824198A8
 constexpr uint32_t kSlotWaitReturn = 0x8249E108;
-constexpr uint32_t kReplayReturn = 0x8249E118;  // ApplySlot's RunCommandBuffer call
+constexpr uint32_t kReplayReturn = forza::ffcb_ring::kTu4ApplyReplayReturn;  // the apply's replay
 // The HUD worker's waits for a kick (sub_824A2080): before its loop and in it.
 constexpr uint32_t kWorkerFirstWaitReturn = 0x824A20C4;
 constexpr uint32_t kWorkerWaitReturn = 0x824A2124;
@@ -250,11 +253,16 @@ void TraceSummary(uint8_t* base) {
               }(),
               produce, consume, begin, queued, current,
               parked_event.load() && parked_event.load() == wake ? "parked" : "busy");
+#if FORZA_D3D_TRACE  // the D3D trace wraps Begin and End itself: they are not counted here
+  REXLOG_INFO("FFCB trace: begins and produces not counted in a D3D trace build");
+#else
   REXLOG_INFO("FFCB trace: begins {} worker {} other | produces {} worker {} other | ends without "
-              "begin {} | worker runs skip0: list p0 {} p1 {} p2+ {} empty {}; skip1: list p0 {} "
-              "p1 {} p2+ {} empty {} | kicks {} merged {} | our wakes {}",
+              "begin {}",
               Take(trace.begins_worker), Take(trace.begins_other), Take(trace.produces_worker),
-              Take(trace.produces_other), Take(trace.ends_without_begin),
+              Take(trace.produces_other), Take(trace.ends_without_begin));
+#endif
+  REXLOG_INFO("FFCB trace: worker runs skip0: list p0 {} p1 {} p2+ {} empty {}; skip1: list p0 {} "
+              "p1 {} p2+ {} empty {} | kicks {} merged {} | our wakes {}",
               Take(trace.runs_produce0[0]), Take(trace.runs_produce1[0]),
               Take(trace.runs_produce2[0]), Take(trace.runs_empty[0]),
               Take(trace.runs_produce0[1]), Take(trace.runs_produce1[1]),
@@ -273,7 +281,7 @@ void TraceSummary(uint8_t* base) {
 forza::ffcb_ring::RingState ReadRing(uint8_t* base, uint32_t object, uint32_t wake) {
   forza::ffcb_ring::RingState s{};
   const uint64_t wakes_before = worker_wakes.load(std::memory_order_acquire);
-  s.worker_parked = parked_event.load(std::memory_order_acquire) == wake;
+  const uint32_t parked = parked_event.load(std::memory_order_acquire);
   const uint32_t render = wake - kWakeInRender;
   s.queued = Load32(base, render + kHudQueueSize);
   s.current = Load32(base, render + kHudQueueCurrent);
@@ -281,18 +289,28 @@ forza::ffcb_ring::RingState ReadRing(uint8_t* base, uint32_t object, uint32_t wa
   s.produce = Load32(base, object + kProduceIndex);
   std::atomic_thread_fence(std::memory_order_acquire);
   s.worker_wakes = worker_wakes.load(std::memory_order_acquire);
-  if (s.worker_wakes != wakes_before) s.worker_parked = false;
+  s.worker_parked =
+      forza::ffcb_ring::ParkedThroughout(wakes_before, parked, wake, s.worker_wakes);
   s.at_us = NowUs();
   return s;
 }
 
-void LogSkip(Rate& rate, const char* why, std::atomic<uint64_t>& total) {
+// The ring's indices for a log line: produce +0x760, consume +0x75C, Begin open +0x460.
+std::string RingText(uint8_t* base, uint32_t object) {
+  if (!object) return "ring unknown";
+  return "produce " + std::to_string(Load32(base, object + kProduceIndex)) + " consume " +
+         std::to_string(Load32(base, object + kConsumeIndex)) + " begin open " +
+         std::to_string(int(Load8(base, object + kBeginOpen)));
+}
+
+// `detail`: this skip's numbers, in its own line only (the 10 s counts leave them out).
+void LogSkip(Rate& rate, const char* why, std::atomic<uint64_t>& total, const std::string& detail) {
   total.fetch_add(1, std::memory_order_relaxed);
   uint64_t more;
   const uint64_t n = rate.Add(more);
   if (!n) return;
   if (!more) {
-    REXLOG_WARN("FFCB: skipped a HUD command buffer {} (#582, {} so far)", why, n);
+    REXLOG_WARN("FFCB: skipped a HUD command buffer {} (#582, {} so far; {})", why, n, detail);
   } else {
     REXLOG_WARN("FFCB: skipped {} more HUD command buffers {} (#582, {} so far)", more, why, n);
   }
@@ -324,6 +342,7 @@ bool WaitBeforeConsume(PPCContext& ctx, uint8_t* base, ConsumeScope& scope, uint
   const uint32_t handle = Load32(base, scope.event);
   const int64_t start = NowUs();
   forza::ffcb_ring::SkipCheck check;
+  forza::ffcb_ring::GiveUpCheck give_up;
   forza::ffcb_ring::RingState first{};
   bool woke = false;
   for (;;) {
@@ -349,17 +368,22 @@ bool WaitBeforeConsume(PPCContext& ctx, uint8_t* base, ConsumeScope& scope, uint
     }
     const forza::ffcb_ring::RingState ring = ReadRing(base, scope.object, wake);
     if (!first.at_us) first = ring;
-    if (forza::ffcb_ring::GiveUp(waited, ring.worker_parked)) {
+    give_up.Read(ring.worker_parked);
+    if (give_up.GiveUp(waited)) {
       if (woke) LogWake(false, waited);
       if (kTrace) TraceWait(base, scope.object, wake, slot, waited, "given up", first);
-      LogSkip(given_up_rate, ring.worker_parked ? "not ready after 2 s" : "not ready after 10 s",
-              skipped_given_up);
+      LogSkip(given_up_rate,
+              ring.worker_parked ? "not ready while the worker stayed parked after a wake"
+                                 : "not ready after 10 s",
+              skipped_given_up,
+              "waited " + std::to_string(waited / 1000) + " ms, " + RingText(base, scope.object));
       return true;
     }
     if (check.Observe(ring)) {
       if (woke) LogWake(false, waited);
       if (kTrace) TraceWait(base, scope.object, wake, slot, waited, "unfillable, skipped", first);
-      LogSkip(unfillable_rate, "no queued HUD frame could fill", skipped_unfillable);
+      LogSkip(unfillable_rate, "no queued HUD frame could fill", skipped_unfillable,
+              "waited " + std::to_string(waited / 1000) + " ms, " + RingText(base, scope.object));
       return true;
     }
     // Nothing a wake could run: look again after the next slice.
@@ -370,6 +394,7 @@ bool WaitBeforeConsume(PPCContext& ctx, uint8_t* base, ConsumeScope& scope, uint
     call.r3.u64 = Load32(base, wake);
     SetEventHandle(call, base);
     woke = true;
+    give_up.Woke();
     if (kTrace) trace.our_wakes.fetch_add(1, std::memory_order_relaxed);
   }
 }
@@ -512,7 +537,11 @@ extern "C" REX_FUNC(SlotWait) {
     worker_wakes.fetch_add(1, std::memory_order_acq_rel);
     return;
   }
-  const bool worker = lr == kSlotWaitReturn || lr == 0x82616B9C || lr == 0x82616C28;
+  // A slot already taken before the consume (#582) is not waited for again.
+  const bool taken = lr == kSlotWaitReturn && consuming && ctx.r3.u32 == consuming->event &&
+                     (consuming->slot == Slot::kTaken || consuming->slot == Slot::kFailed);
+  const bool worker =
+      !taken && (lr == kSlotWaitReturn || lr == 0x82616B9C || lr == 0x82616C28);
 #else
   const bool worker = lr == kSlotWaitReturn || lr == 0x8259FAB4 || lr == 0x8259FB40;
 #endif
@@ -537,7 +566,10 @@ bool SkipEmptyReplay(PPCContext& ctx, uint8_t* base) {
     would_replays.fetch_add(1, std::memory_order_relaxed);
     return false;
   }
-  LogSkip(rate, "with no recording, not replayed", skipped_replays);
+  // Which ring state led here: a slot whose recording Begin had just reset (a lap) or one
+  // never recorded.
+  LogSkip(rate, "with no recording, not replayed", skipped_replays,
+          RingText(base, consuming ? consuming->object : 0));
   return true;
 }
 #endif

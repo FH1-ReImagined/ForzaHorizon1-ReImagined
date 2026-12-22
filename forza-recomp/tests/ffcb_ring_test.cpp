@@ -17,7 +17,7 @@ int failures = 0;
     }                                                     \
   } while (false)
 
-constexpr uint32_t kApply = 0x8249E118;
+constexpr uint32_t kApply = kTu4ApplyReplayReturn;
 
 void EmptyReplay() {
   // A recorded ring buffer: replayed.
@@ -29,6 +29,9 @@ void EmptyReplay() {
   // Type 10 takes another path, which does not read the chain.
   CHECK(!EmptyRingReplay({kApply, 0x40001000, 0x0000001A, 0}, kApply));
   CHECK(!EmptyRingReplay({kApply, 0x40001000, 0xFFFFFFFA, 0}, kApply));
+  // 11 (0x0B): a recording; it shares bits with 10 (0x0A), and is above it.
+  CHECK(EmptyRingReplay({kApply, 0x40001000, 0x0000000B, 0}, kApply));
+  CHECK(EmptyRingReplay({kApply, 0x40001000, 0x0000000E, 0}, kApply));
   // Only the high bits of the header are 10: still a recording.
   CHECK(EmptyRingReplay({kApply, 0x40001000, 0x000000A0, 0}, kApply));
   // Any other caller of RunCommandBuffer is left alone, even with no chain.
@@ -116,18 +119,75 @@ void TwoReads() {
   }
 }
 
+void Parked() {
+  CHECK(kTu4ApplyReplayReturn == 0x8249E118);
+  // Parked on this ring's event, no worker wait returned during the read.
+  CHECK(ParkedThroughout(7, 0x6000, 0x6000, 7));
+  // A wake during the read: it may have taken a list since.
+  CHECK(!ParkedThroughout(7, 0x6000, 0x6000, 8));
+  // Parked on another event, or not parked, or no event known.
+  CHECK(!ParkedThroughout(7, 0x7000, 0x6000, 7));
+  CHECK(!ParkedThroughout(7, 0, 0x6000, 7));
+  CHECK(!ParkedThroughout(7, 0, 0, 7));
+}
+
 void GiveUps() {
   CHECK(kSecondLookUs == 2000);
-  // Worker parked: 2 s.
-  CHECK(!GiveUp(kGiveUpIdleUs - 1, true));
-  CHECK(GiveUp(kGiveUpIdleUs, true));
   CHECK(kGiveUpIdleUs == 2000000);
-  // Worker busy: 10 s.
-  CHECK(!GiveUp(kGiveUpIdleUs, false));
-  CHECK(!GiveUp(kGiveUpUs - 1, false));
-  CHECK(GiveUp(kGiveUpUs, false));
-  CHECK(GiveUp(kGiveUpUs, true));
   CHECK(kGiveUpUs == 10000000);
+  // Busy all along: 10 s.
+  {
+    GiveUpCheck g;
+    g.Read(false);
+    g.Woke();
+    CHECK(!g.GiveUp(kGiveUpIdleUs));
+    CHECK(!g.GiveUp(kGiveUpUs - 1));
+    CHECK(g.GiveUp(kGiveUpUs));
+  }
+  // Parked, never woken since (it parked just now, maybe with a list queued): 10 s.
+  {
+    GiveUpCheck g;
+    g.Read(true);
+    CHECK(!g.GiveUp(kGiveUpIdleUs));
+    CHECK(g.GiveUp(kGiveUpUs));
+  }
+  // Parked, woken, parked again without the slot: 2 s.
+  {
+    GiveUpCheck g;
+    g.Read(true);
+    g.Woke();
+    g.Read(true);
+    CHECK(!g.GiveUp(kGiveUpIdleUs - 1));
+    CHECK(g.GiveUp(kGiveUpIdleUs));
+  }
+  // Woken while parked, then seen busy (it took a list), then parked: the wake does not count.
+  {
+    GiveUpCheck g;
+    g.Read(true);
+    g.Woke();
+    g.Read(false);
+    g.Read(true);
+    CHECK(!g.GiveUp(kGiveUpIdleUs));
+    g.Woke();
+    g.Read(true);
+    CHECK(g.GiveUp(kGiveUpIdleUs));
+  }
+  // Woken while busy, then parked: not a wake since the park.
+  {
+    GiveUpCheck g;
+    g.Read(false);
+    g.Woke();
+    g.Read(true);
+    CHECK(!g.GiveUp(kGiveUpIdleUs));
+  }
+  // Woken while parked, but busy at the last read: 10 s.
+  {
+    GiveUpCheck g;
+    g.Read(true);
+    g.Woke();
+    g.Read(false);
+    CHECK(!g.GiveUp(kGiveUpIdleUs));
+  }
 }
 
 }  // namespace
@@ -136,6 +196,7 @@ int main() {
   EmptyReplay();
   NothingCanFillEachCondition();
   TwoReads();
+  Parked();
   GiveUps();
   std::printf("ffcb ring: %s\n", failures ? "FAIL" : "PASS");
   return failures ? 1 : 0;

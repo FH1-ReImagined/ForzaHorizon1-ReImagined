@@ -32,6 +32,7 @@
 #include "native_lists.h"
 #include "pass_ledger.h"
 #include "../platform/cockpit_gauges.h"
+#include "../platform/ffcb_ring.h"
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
 
@@ -202,7 +203,8 @@ extern "C" REX_FUNC(DrawModelNow) {
 #if FORZA_TU4
   // The HUD command buffer ring's apply (sub_8249E0E0) of a buffer with no recording: the replay
   // would read guest 0x4 (#582, ffcb_wake.cpp).
-  if (ctx.lr == 0x8249E118 && forza::ffcb::SkipEmptyReplay(ctx, base)) [[unlikely]] return;
+  if (ctx.lr == forza::ffcb_ring::kTu4ApplyReplayReturn && forza::ffcb::SkipEmptyReplay(ctx, base))
+      [[unlikely]] return;
 #endif
   FORZA_D3D_TRACE_SCOPE(DrawModelNow);  // RunCommandBuffer in the D3D trace
   FORZA_LIST_TRACE_RUN();               // and in the list trace

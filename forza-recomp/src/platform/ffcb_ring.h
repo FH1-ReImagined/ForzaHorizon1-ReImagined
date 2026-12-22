@@ -22,6 +22,9 @@ namespace forza::ffcb_ring {
 // guarded, told by its return address.
 constexpr uint32_t kHeaderTypeMask = 0xF;
 constexpr uint32_t kHeaderTypeOther = 10;
+// Title Update 4: the return address of the ring apply's (sub_8249E0E0) RunCommandBuffer call.
+// The one copy both hooks use (ffcb_wake.cpp, cockpit_gauges.cpp).
+constexpr uint32_t kTu4ApplyReplayReturn = 0x8249E118;
 
 struct Replay {
   uint32_t return_address;  // the caller (lr)
@@ -54,6 +57,14 @@ struct RingState {
   uint32_t produce;       // FFCB +0x760
   int64_t at_us;          // when this was read (steady clock, microseconds)
 };
+
+// The worker counts as parked for a read only when it sat in its wait for a kick on this ring's
+// event (`parked_event == wake`) and no worker wait returned while the read was made (a wake in
+// between may have let it take a list since).
+inline bool ParkedThroughout(uint64_t wakes_before, uint32_t parked_event, uint32_t wake,
+                             uint64_t wakes_after) {
+  return wake != 0 && parked_event == wake && wakes_before == wakes_after;
+}
 
 inline bool NothingCanFill(const RingState& s) {
   return s.worker_parked && s.queued == 0 && s.current == 0 && !s.begin_open;
@@ -89,15 +100,33 @@ class SkipCheck {
 };
 
 // How long the render thread may wait for one slot before it skips the consume anyway (the
-// game waits without a timeout; #512 waited 2 s, then without a timeout): 2 s while the worker
-// is parked (a wake every 2 ms has not made it fill the slot), else 10 s (a busy worker may be
-// waiting in its Begin for the GPU to finish with the buffer, as on a cold shader cache; the
-// main loop waits for a held render pass at most as long, frame_time.cpp). A slot filled after
-// such a skip is applied by the next consume, one frame late, from then on.
+// game waits without a timeout; #512 waited 2 s, then without a timeout): 10 s in any case (a
+// busy worker may be waiting in its Begin for the GPU to finish with the buffer, as on a cold
+// shader cache; the main loop waits for a held render pass at most as long, frame_time.cpp), and
+// 2 s once a wake sent while the worker was parked has left it parked again without the slot
+// filled (it had nothing that fills the slot). A slot filled after such a skip is applied by the
+// next consume, one frame late, from then on.
 constexpr int64_t kGiveUpIdleUs = 2000000;
 constexpr int64_t kGiveUpUs = 10000000;
-inline bool GiveUp(int64_t waited_us, bool worker_parked) {
-  return waited_us >= kGiveUpUs || (worker_parked && waited_us >= kGiveUpIdleUs);
-}
+class GiveUpCheck {
+ public:
+  // After each read of the ring.
+  void Read(bool worker_parked) {
+    if (!worker_parked) woken_since_park_ = false;
+    parked_ = worker_parked;
+  }
+  // The worker was woken after the last read.
+  void Woke() {
+    if (parked_) woken_since_park_ = true;
+  }
+  bool GiveUp(int64_t waited_us) const {
+    // woken_since_park_ holds only while the last read found the worker parked.
+    return waited_us >= kGiveUpUs || (woken_since_park_ && waited_us >= kGiveUpIdleUs);
+  }
+
+ private:
+  bool parked_ = false;
+  bool woken_since_park_ = false;
+};
 
 }  // namespace forza::ffcb_ring

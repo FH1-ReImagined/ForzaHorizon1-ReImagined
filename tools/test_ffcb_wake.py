@@ -96,6 +96,8 @@ int main(int argc,char** argv) {
   auto c=Context();
   if(!std::strcmp(mode,"ready")) {
     signaled[0]=true;FfcbConsume(c,memory);CHECK(c.r3.u32==1 && taken==1 && wake_calls==0 && raw_calls==1);
+    // One held-pass pause per consume, in both builds (#582: not again for a slot taken before).
+    CHECK(forza::render_hold::begins==1 && forza::render_hold::ends==1);
   } else if(!std::strcmp(mode,"missing") || !std::strcmp(mode,"set-race")) {
     set_race=!std::strcmp(mode,"set-race");FfcbConsume(c,memory);
     CHECK(c.r3.u32==1 && taken==1 && wake_calls==1 && raw_calls==2 && original_calls==0);
@@ -209,10 +211,25 @@ int main(int argc,char** argv) {
     Store32(cb,10);Store32(cb+0x74,0);CHECK(!forza::ffcb::SkipEmptyReplay(c,memory));
     Store32(cb,3);c.lr=0x8249E11C;CHECK(!forza::ffcb::SkipEmptyReplay(c,memory));
     CHECK(skipped_replays==2 && would_replays==0);
+    // One copy of the apply's return address, the one cockpit_gauges.cpp gates on.
+    CHECK(kReplayReturn==forza::ffcb_ring::kTu4ApplyReplayReturn && kReplayReturn==0x8249E118);
+    // A header of 11 with no chain is a recording: skipped (the type test is not a mask of 10).
+    c.lr=0x8249E118;c.r4.u64=cb;Store32(cb,0xB);Store32(cb+0x74,0);
+    CHECK(forza::ffcb::SkipEmptyReplay(c,memory) && skipped_replays==3);
   } else if(!std::strcmp(mode,"replay-off")) {
     constexpr uint32_t cb=0x7000;
     c.lr=0x8249E118;c.r4.u64=cb;Store32(cb,3);Store32(cb+0x74,0);
     CHECK(!forza::ffcb::SkipEmptyReplay(c,memory) && skipped_replays==0 && would_replays==1);
+  } else if(!std::strcmp(mode,"read-ring")) {
+    // Parked on this ring's event: parked. Parked elsewhere or not at all: busy.
+    Park();CHECK(ReadRing(memory,object,wakeptr).worker_parked);
+    parked_event.store(wakeptr+4);CHECK(!ReadRing(memory,object,wakeptr).worker_parked);
+    parked_event.store(0);CHECK(!ReadRing(memory,object,wakeptr).worker_parked);
+    // The ring's fields as the guard reads them.
+    Park();Store32(render+0xB20,2);Store32(render+0xB38,0x4000);memory[object+0x460]=1;
+    Store32(object+0x760,5);
+    auto r=ReadRing(memory,object,wakeptr);
+    CHECK(r.queued==2 && r.current==0x4000 && r.begin_open && r.produce==5 && r.worker_wakes==worker_wakes);
   } else if(!std::strcmp(mode,"trace-off")) {
     // Without FORZA_FFCB_TRACE the counting hooks only call the game's functions.
     c=Context();WorkerRun(c,memory);FfcbKick(c,memory);QueueAppend(c,memory);
@@ -228,7 +245,7 @@ MODES = ('ready', 'missing', 'set-race', 'error', 'other-status', 'wrap-reuse',
          'nested', 'throw', 'unrelated', 'held-pass', 'disabled', 'deadline')
 # Title Update 4 only (#582).
 TU4_MODES = ('guards-off', 'unfillable', 'fillable', 'worker-park', 'replay', 'replay-off',
-             'trace-off')
+             'read-ring', 'trace-off')
 OFF = {'guards-off', 'replay-off'}
 
 def fixture(source, ring):
