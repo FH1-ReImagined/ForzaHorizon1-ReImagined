@@ -1931,8 +1931,9 @@ draws the console's picture. The measurements and the cause of each change are i
 * `release.yml` (PRs to `main`, tags `v*`, manual): `launcher-tests` runs the Python unit
   and offscreen Qt tests on Windows and Linux without waiting for an SDK build; release
   publishing requires both test jobs to pass. `sdk-linux` (`tools/build_rexglue_sdk.sh` +
-  `tools/package_sdk_overlay.sh`, cached on the patches), `sdk-windows` (clang-cl on a Windows
-  runner), then `launcher-linux` (PyInstaller, `launcher/packaging/make_package.py` makes
+  `tools/package_sdk_overlay.sh`), `sdk-windows` (clang-cl on a Windows runner; both keep the overlay in
+  the Actions cache, keyed on the patches and the files they test, except on a release tag `v*`, which
+  builds both fresh, #354), then `launcher-linux` (PyInstaller, `launcher/packaging/make_package.py` makes
   `ForzaHorizon1-ReImagined-linux-x86_64.tar.gz` with `install.sh`, `.desktop`, icon) and
   `launcher-windows` (PyInstaller, Inno Setup `launcher/packaging/installer.iss`: per-user
   install with Start menu and optional desktop shortcut, bundled VC++ 2015-2022 x64
