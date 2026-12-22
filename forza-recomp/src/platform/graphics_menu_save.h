@@ -53,10 +53,57 @@ inline bool IsDlssMode(std::string_view mode) {
 // text). The renderer gives the same "initialization failed" for any part of the rebuild that fails;
 // for DLSS the likely causes are named without claiming which one it was.
 inline std::string RebuildFailureMessage(std::string_view status, std::string_view request) {
-  if (IsDlssMode(RequestMode(request)) && status.rfind("error: initialization failed", 0) == 0)
-    return "NVIDIA DLSS could not start. It needs a GeForce RTX card and a current NVIDIA driver; "
-           "the game log has the reason. The previous settings are back.";
+  if (status.rfind("error: initialization failed", 0) == 0) {
+    if (IsDlssMode(RequestMode(request)))
+      return "NVIDIA DLSS could not start. It needs a GeForce RTX card and a current NVIDIA driver; "
+             "the game log has the reason. The previous settings are back.";
+    return "The renderer could not start these settings; the game log has the reason. The previous "
+           "settings are back.";
+  }
   return std::string(status);
+}
+
+// Whether this start's DLSS or DLAA is not running, from the status the renderer writes for the
+// launcher (FORZA_DLSS_STATUS_FILE) and the upscaler the session holds (`session_mode`, the
+// fh1_upscaler setting). The two statuses that end in "continuing with native rendering" count:
+// - "initialization failed": NVIDIA's runtime was tried and could not start;
+// - "output/scale or render-target path is incompatible": written before the runtime is tried. With
+//   another render-target path (render_target_path_vulkan in the extra arguments) every live rebuild
+//   is refused as well; after a hand-made start whose render scale didn't fit, a live switch to
+//   DLSS could work, but the screen then offers it only after a restart.
+// Either way DLSS is not running in this run: the screen offers no DLSS or DLAA choice and keeps
+// the value as "(not running)". Not counted:
+// - the same texts once the session left DLSS: the renderer names its backend "NVIDIA DLSS" for
+//   every mode but FSR 3, Off included, so they then come from a failed live rebuild;
+// - "reconstruction stopped": DLSS stays in the pipeline and the frame is the scene scaled up,
+//   which is not the kept state.
+inline bool DlssDidNotStart(std::string_view status, std::string_view session_mode) {
+  return IsDlssMode(session_mode) && status.rfind("error: NVIDIA", 0) == 0 &&
+         status.find("continuing with native rendering") != std::string_view::npos;
+}
+
+// The renderer rebuilds live only at 1920 x 1080, 2560 x 1440 and 3840 x 2160 (SDK patch 0075), and
+// on macOS also at 1280 x 720 without upscaling or a separate anti-aliasing (patch 0084): the outputs
+// the launcher allows FSR Native AA at too (fsr3.SIZES). A Save that would rebuild at another output
+// stops there with this message. Before, 1280 x 720 reached the renderer and came back as
+// "error: unsupported graphics settings", and a launcher size the row showed as current (a WxH
+// Resolution preset) went out as 2560 x 1440 and was rebuilt there without a word.
+// `label`: the output as the row shows it; `mode`: what the request asks for (RequestedMode);
+// `changed`: this Save picked that output (else it is the start's, and another row needs the rebuild).
+// Empty when the output can be rebuilt.
+inline std::string LiveOutputProblem(std::string_view output, std::string_view label,
+                                     std::string_view mode, bool macos, bool changed) {
+  if (output == "1080p" || output == "1440p" || output == "4k") return {};
+  if (macos && output == "720p") {
+    if (mode == "off") return {};
+    return "At 1280 x 720 only Game MSAA without upscaling can change live. Choose an Output of "
+           "1920 x 1080 or more first, or make this change in the launcher.";
+  }
+  if (changed)
+    return "Output " + std::string(label) + " can't change live: the renderer rebuilds at 1920 x 1080, "
+           "2560 x 1440 and 3840 x 2160 only. Choose it in the launcher (Resolution preset).";
+  return "This change needs a rebuild, and at Output " + std::string(label) + " the renderer can't do "
+         "one: pick an Output of 1920 x 1080 or more first, or change it in the launcher (Resolution preset).";
 }
 
 // The screen's name for an upscaler or anti-aliasing value (the Upscaling and Anti-aliasing rows);
@@ -98,6 +145,15 @@ inline std::string RequestedMode(std::string_view upscaler, bool upscaler_kept,
   if (upscaler != "off") return upscaler_kept ? "off" : std::string(upscaler);
   if (anti_aliasing == "game" || anti_aliasing_kept) return "off";
   return std::string(anti_aliasing);
+}
+
+// The screen shows at most 240 characters in one text (Native::Text). `note` is added when it fits,
+// else `short_note`, else nothing, so the message itself is always shown.
+constexpr size_t kMaxScreenText = 240;
+inline std::string WithNote(const std::string& message, std::string_view note, std::string_view short_note) {
+  if (message.size() + note.size() <= kMaxScreenText) return message + std::string(note);
+  if (message.size() + short_note.size() <= kMaxScreenText) return message + std::string(short_note);
+  return message;
 }
 
 // Whether a Save's message stays in the description box on this input: until the cursor moves to
