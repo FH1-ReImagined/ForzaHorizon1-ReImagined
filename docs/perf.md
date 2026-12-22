@@ -3688,6 +3688,81 @@ pass is held and nothing spins (the busiest guest thread, F80012FC, at 15% of a 
 Vulkan its old driver (1.2.131) shows no frame at all, 4 of 4 in both arms (#672). The GeForce, warm caches, the
 benchmark with the fix: 52.7 and 54.8 fps (52.8-56.0 before), the main loop waiting 0 times.
 
+## The HUD command buffer ring on slow graphics: the freeze and the guest 0x4 read (#582, 2026-12-22)
+
+Seen on the Intel UHD (Direct3D 12, frames of 150-440 ms): free roam froze with the render thread in the HUD
+command buffer slot wait (`FORZA_STALL` lr `8249E108`, chain `824A1E6C 8247F9E4 82616BFC`), or the render thread read
+guest `0x00000004` at `8249E118` in the same chain. `82616BFC` is the render thread's catch-up pass (2 or more main
+frames behind; it runs the must-run entries of a frame's list and does not present). The ring and #512's wake are
+described above (#725 section) and in `src/hooks/ffcb_wake.cpp`.
+
+**On Linux (Vulkan, RX 9060 XT) neither reproduces with the new test switches**, 2026-12-22, golden save, 30 fps
+(the benchmark route at 60): every swap held 150, 300, 600 or 1000 ms (`FORZA_TEST_SWAP_DELAY_MS`; 4.8, 2.7, 1.5 and
+0.9 fps), 300 ms with holds of 1-3 s at free-roam entry, the benchmark route at 60 and 120 ms (12.7 and 5.6 fps), and
+the crash arm of the #725 section (`FORZA_TEST_SWAP_STALLS`, holds of 6-8 s a few seconds into free roam,
+`FORZA_MAIN_WAITS_RENDER=0`): 0 of 9 froze (each paused 30 s while behind), 0 of 2 crash arms crashed (1 more was cut
+short by the test script). What `FORZA_FFCB_TRACE` showed in all of them:
+- produces equal consumes in every window; no End without a Begin; no FFCB entry dropped or run at once by the
+  recorder (sub_82424B80);
+- the HUD worker is behind, not ahead: at each 10 s line 2-8 HUD lists wait in its queue while it is parked (it runs
+  one list per kick, and half the kicks merge into a pending one). A consume that finds its slot not ready (a lead
+  of 0) wakes it through #512 and gets the slot within 2-13 ms; about 20-30 such waits per 10 s, never one over 20 ms;
+- the main loop does not run ahead during holds of 6-8 s here (360-420 consumes per 10 s, a lead of at most 3: three
+  HUD layers a frame), so the ring never laps;
+- the main loop queues a few more consume entries than Begin and End entries: 1 when free roam's HUD turns on, 5 when
+  the benchmark's event loads, about 1 a minute in steady play (24 in a 5-minute healthy run), with no wait and no
+  deficit following them here. Which caller queues them is not traced.
+
+So on this PC the worker always has a queued list when a consume waits, and the guard's skip condition (worker
+parked, queue empty) never held: 0 skips in every run with the guards on, and 0 "would have skipped" in every run
+with them off. The Intel UHD runs differ in exactly that: each consume waited 26-83 ms, at a steady 120 or 450 wakes
+per 10 s, the pace of the main loop's frames, which is what a consume waiting on a HUD frame not yet made looks
+like. Whether the worker was parked with an empty queue there (the guard fires) or busy (for example Begin's wait for
+the GPU's fence, sub_824192A0; then only the 10 s limit applies, and only to a single wait) is what a run there with
+`FORZA_FFCB_TRACE=1` shows.
+
+**No change in a healthy run** (the guards on): 5 minutes of free roam with driving, two pauses and the map, 30.0 fps,
+22,440 consumes, every slot ready at once, no #512 wake, the close line `0 consumes skipped ..., 0 skipped after 2 or
+10 s, 0 replays ... skipped`, the HUD (minimap, speedometer, map) drawn. The benchmark at 120 fps, alternated:
+
+| Run | Guards on: fps, 1% low, p99 | Off (`FORZA_TEST_FFCB_SKIP=0`): fps, 1% low, p99 |
+| --- | --- | --- |
+| 1 | 119.75, 86.4, 9.73 ms | 119.72, 84.9, 9.75 ms |
+| 2 | 119.72, 84.3, 9.89 ms | 119.72, 85.5, 9.65 ms |
+| 3 | 119.61, 80.6, 9.75 ms | 119.74, 85.1, 9.68 ms |
+
+The same within the runs' spread (the 120 fps cap holds the average; 3 to 4 #512 wakes per run in both arms, no skip).
+Not run: Windows, Direct3D 12, the Intel UHD, the disc build (it builds; its behaviour is unchanged).
+
+**The guards** (`src/hooks/ffcb_wake.cpp`, decisions in `src/platform/ffcb_ring.h`; Title Update 4 only, the disc
+build keeps #512's wait):
+- The slot wait runs before the game's consume (sub_824A1E40), in #512's 2 ms slices. After each timed-out slice it
+  reads the ring: the HUD worker parked in its wait for a kick (sub_82419270 from `824A2124` or `824A20C4`, on the
+  event `*(FFCB + 0x764)`), its queue empty (render object +0xB20 and +0xB38, as sub_824A4070 tests them) and no
+  Begin open (FFCB +0x460). When two reads at least 2 ms apart find that, with no worker wake and no produce in
+  between, nothing that exists can fill the slot: the consume is skipped (no apply, the consume index stays), so the
+  next HUD frame's End fills this slot for the next consume. The worker is not woken while the first read says
+  so. Logged as `FFCB: skipped a HUD command buffer no queued HUD frame could fill (#582, N so far)`.
+- No wait without a timeout is left in the consume: a slot still not ready after 2 s with the worker parked, or after
+  10 s, is skipped the same way (`... not ready after 2 s` / `10 s`). The worst case for the render thread in one
+  consume is 10 s and one 2 ms slice. A slot filled after such a skip is applied by the next consume, one frame
+  late, from then on.
+- RunCommandBuffer (sub_824469B0, the hook in `cockpit_gauges.cpp`) called from the ring's apply (lr `8249E118`)
+  with a null buffer, or a buffer whose header type is not 10 and whose segment chain (+0x74) is null, returns
+  without replaying it: the game's replay reads the chain's second word before it checks for its end. Logged as
+  `FFCB: skipped a HUD command buffer with no recording, not replayed (#582, N so far)`.
+- At close: `FFCB guards (#582): N consumes skipped ..., N skipped after 2 or 10 s, N replays ... skipped`.
+- `FORZA_TEST_FFCB_SKIP=0` (testing): none of the three, #512's behaviour, and the close line counts what they
+  would have done. `FORZA_FFCB_WAKE=0` keeps the game's own wait and turns these off too.
+
+**Test switches** (testing only, off by default):
+- `FORZA_TEST_SWAP_DELAY_MS=ms[:s]` (`src/debug/frame_dump.cpp`): every guest swap is held `ms`, from `s` seconds
+  after the first swap on, as integrated graphics with slow frames do.
+- `FORZA_FFCB_TRACE=1` (`src/hooks/ffcb_wake.cpp`): every 10 s, the consumes (ready at once or after a wait, the
+  produce-consume lead at each), the Begins and produces by thread, Ends without a Begin, the worker's runs by skip
+  flag and produces, the kicks (and those merged into a pending one), and the FFCB calls the main loop queued, run
+  at once or dropped (sub_82424B80); one line per wait over 20 ms with the ring at its first timed-out slice.
+
 ## Descriptor reuse in the command processor (#192, #179, 2026-11-08)
 
 The biggest cost of the GPU command processor was descriptor setup (20-23 % of its CPU time, #607 above): every
