@@ -319,6 +319,33 @@ constexpr size_t kLighting = 20;
 constexpr std::array<size_t, 21> kDisplayOrder{8, 0, 1, kAntiAliasing, 2, 5,
     kShadowSoftness, kAmbientOcclusion, kCarDetail, kLighting, kMotionBlur, 3, 4,
     kChaseNearFov, kChaseFarFov, kCockpitFov, kHoodFov, kBumperFov, 6, kMinimapOrientation, 7};
+// Set once the renderer's status for the launcher (FORZA_DLSS_STATUS_FILE) says this start's DLSS
+// or DLAA is not running: "initialization failed" or "output/scale or render-target path is
+// incompatible", both "continuing with native rendering", while the session is still on that mode
+// (save::DlssDidNotStart). From then on the DLSS choices are not offered, and the value this start
+// set is shown as kept, "(not running)", as in a start without the runtime.
+bool dlss_did_not_start = false;
+void CheckDlssStatus() {
+  if (dlss_did_not_start) return;
+#ifdef _WIN32
+  const wchar_t *path = _wgetenv(L"FORZA_DLSS_STATUS_FILE");
+#else
+  const char *path = std::getenv("FORZA_DLSS_STATUS_FILE");
+#endif
+  if (!path || !*path) return;
+  std::ifstream in(std::filesystem::path(path), std::ios::binary);
+  std::string status(256, '\0');
+  in.read(status.data(), std::streamsize(status.size()));
+  status.resize(size_t(std::max<std::streamsize>(in.gcount(), 0)));
+  if (!save::DlssDidNotStart(status, rex::cvar::GetFlagByName("fh1_upscaler"))) return;
+  dlss_did_not_start = true;
+  REXLOG_INFO("Graphics menu: DLSS did not start in this run ({}); its choices are not offered", status);
+}
+// DLSS starts only from the runtime folder the launcher prepares and names (FORZA_DLSS_RUNTIME;
+// the renderer refuses it otherwise), and not again once it failed in this run.
+[[maybe_unused]] bool DlssOffered() {
+  return std::getenv("FORZA_DLSS_RUNTIME") && !dlss_did_not_start;
+}
 // A value the row does not offer (DLSS or DLAA from forza.toml in a start without the DLSS runtime,
 // for example) is shown as it is, "(not running)", so a Save that leaves the row alone keeps it.
 // Both rows keep that choice for the whole visit, also after the player moved away from it.
@@ -361,7 +388,7 @@ void AntiAliasingChoices(bool opening = false) {
   if (rex::cvar::GetFlagByName("gpu_backend") == "vulkan") {
     aa.choices.push_back({"smaa", "SMAA 1x"});
 #ifdef _WIN32
-    if (std::getenv("FORZA_DLSS_RUNTIME")) aa.choices.push_back({"dlaa", "NVIDIA DLAA"});
+    if (DlssOffered()) aa.choices.push_back({"dlaa", "NVIDIA DLAA"});
 #endif
     aa.choices.push_back({"fsr3_native", "FSR Native AA (TAA)"});
   }
@@ -392,6 +419,7 @@ void FrameRateMenuChoices(const std::string &current) {
     rate.choices.push_back({std::to_string(fps), FrameRateLabel(fps)});
 }
 void Snapshot() {
+  CheckDlssStatus();
   settings = {
       {"output",
        "resolution",
@@ -465,9 +493,7 @@ void Snapshot() {
       settings[index].choices.push_back({std::to_string(degrees), std::to_string(degrees) + " degrees"});
   auto &modes = settings[1].choices;
 #ifdef _WIN32
-  // DLSS starts only from the runtime folder the launcher prepares and names (FORZA_DLSS_RUNTIME;
-  // the renderer refuses it otherwise), so without one it is not offered.
-  if (rex::cvar::GetFlagByName("gpu_backend") == "vulkan" && std::getenv("FORZA_DLSS_RUNTIME")) {
+  if (rex::cvar::GetFlagByName("gpu_backend") == "vulkan" && DlssOffered()) {
     modes.insert(modes.end(), {{"quality", "DLSS Quality"},
                                {"balanced", "DLSS Balanced"},
                                {"dlss", "DLSS Performance"}});
@@ -874,6 +900,18 @@ constexpr const char *kMotionBlurLater = " Motion blur changes at the next start
 #else
 constexpr const char *kMotionBlurLater = " Motion blur changes the next time the game starts from the launcher.";
 #endif
+// Why the renderer would refuse a rebuild at this Output (save::LiveOutputProblem); empty when it can
+// rebuild there. ReGPU answers every request itself.
+std::string LiveOutputProblem() {
+  if (rex::cvar::GetFlagByName("gpu_plugin") == "regpu") return {};
+#ifdef __APPLE__
+  constexpr bool macos = true;
+#else
+  constexpr bool macos = false;
+#endif
+  return save::LiveOutputProblem(settings[0].value, OutputLabel(settings[0].value), RequestedMode(), macos,
+                                 settings[0].value != saved_settings[0].value);
+}
 // The renderer's request: "id width height scale mode", for what the screen shows, a kept value
 // counted as off (RequestedMode).
 std::string RebuildRequest(uint64_t id) {
@@ -887,7 +925,8 @@ std::string RebuildRequest(uint64_t id) {
 }
 // A successful Save's message, with the note when Motion blur differs from what the game draws.
 std::string WithMotionBlurNote(std::string message, bool success) {
-  if (success && forza::MotionBlurWaitsForRestart()) message += kMotionBlurLater;
+  if (success && forza::MotionBlurWaitsForRestart())
+    message = save::WithNote(message, kMotionBlurLater, " Motion blur: at the next start.");
   return message;
 }
 std::string Help(size_t i) {
@@ -1090,29 +1129,47 @@ void SyncSettings(Native &ui, uint8_t *base) {
     ui.Call(Read(base, Read(base, component + 0x6C) + 0x28), {component + 0x6C});
   }
 }
-// A Save Direct3D 12 cannot rebuild for: Output, Upscaling, MSAA scene resolution and
-// Anti-aliasing changed by hand go back to what the screen showed. True when other edits are left
-// to apply and save. The Quality preset row decides what counts as a preset: when it reads a
-// preset this Save picked (not Custom) and one of those rows moved, by the preset or by hand in the
-// same Save, the whole Save is refused as before, and `message` names the rows. A preset picked and then edited by hand reads Custom
-// (SyncSettings), so its rows count as changed by hand: the refused ones go back, the rest stay.
-bool KeepOtherEdits(std::string &message) {
-  // Upscaling and Anti-aliasing count only when the mode asked for changes: moving a kept value
-  // (not running) to Off needs no Vulkan and is kept.
-  std::vector<size_t> rows{0, 2};
-  if (RequestedMode(settings) != RequestedMode(saved_settings)) rows = {0, 1, 2, kAntiAliasing};
-  std::vector<std::string> moved;
-  for (const size_t i : rows)
-    if (settings[i].value != saved_settings[i].value) moved.push_back(settings[i].label);
-  if (!moved.empty() && settings[8].value != saved_settings[8].value && settings[8].value != "custom") {
-    message = save::PresetRefusal(moved);
-    return false;
-  }
-  for (const size_t i : rows)
+// The rows that need a rebuild and go back when the renderer can't do it: Output and MSAA scene
+// resolution, and Upscaling and Anti-aliasing only when the mode asked for changes (a kept value
+// moved to Off changes nothing drawn and is kept: it is only stored).
+std::vector<size_t> RebuildRows() {
+  if (RequestedMode(settings) != RequestedMode(saved_settings)) return {0, 1, 2, kAntiAliasing};
+  return {0, 2};
+}
+bool PresetPicked() {
+  return settings[8].value != saved_settings[8].value && settings[8].value != "custom";
+}
+// Puts the rebuild rows back; true when other edits are left to apply and save.
+bool PutBackRebuildRows() {
+  for (const size_t i : RebuildRows())
     settings[i].value = saved_settings[i].value;
   AntiAliasingChoices();
   return !unsaved_keys.empty() ||
          !save::ChangedRows(StorableRows(saved_settings), StorableRows(settings)).empty();
+}
+// A Save the renderer would refuse on Vulkan (an Output or Render scale it can't rebuild at): the
+// rebuild rows go back; true when other edits are left to apply and save. A Quality preset picked
+// in this Save is applied whole or not at all, so then the whole Save is refused (false).
+bool KeepEditsWithoutRebuild() {
+  if (PresetPicked())
+    return false;
+  return PutBackRebuildRows();
+}
+// A Save Direct3D 12 cannot rebuild for: the rebuild rows changed by hand go back to what the screen
+// showed. True when other edits are left to apply and save. The Quality preset row decides what
+// counts as a preset: when it reads a preset this Save picked (not Custom) and one of those rows
+// moved, by the preset or by hand in the same Save, the whole Save is refused as before, and
+// `message` names the rows. A preset picked and then edited by hand reads Custom (SyncSettings), so
+// its rows count as changed by hand: the refused ones go back, the rest stay.
+bool KeepOtherEdits(std::string &message) {
+  std::vector<std::string> moved;
+  for (const size_t i : RebuildRows())
+    if (settings[i].value != saved_settings[i].value) moved.push_back(settings[i].label);
+  if (!moved.empty() && PresetPicked()) {
+    message = save::PresetRefusal(moved);
+    return false;
+  }
+  return PutBackRebuildRows();
 }
 // A Save's message stays in the description box until the cursor moves or a row changes. The game
 // calls the input handler below every frame, with or without a button, and it used to put the
@@ -1156,6 +1213,19 @@ void RefreshRows(Native &ui, uint8_t *base) {
   }
   const auto component = Read(base, graphics_screen + 0x16C);
   ui.Call(Read(base, Read(base, component + 0x6C) + 0x28), {component + 0x6C});
+}
+// The tail of a Save the renderer can't rebuild for, once the rebuild rows went back: the other edits
+// are applied and saved, the rows shown as they are now, and `message` says what was saved and why
+// the rest went back (`saved` then `reason`); when the file can't be written, it says so and still
+// gives the reason.
+bool SaveOtherEdits(Native &ui, uint8_t *base, std::string_view saved, const std::string &reason,
+                    std::string &message) {
+  const bool success = CommitSettings();
+  message = save::WithNote(success ? std::string(saved) : "Applied, but could not save settings.",
+                           " " + reason, "");
+  if (success)
+    RefreshRows(ui, base);
+  return success;
 }
 
 } // namespace
@@ -1493,21 +1563,20 @@ void Tick(PPCContext& ctx, uint8_t* base) {
       // the other edits of this Save are still applied and saved (#1092).
       completed = true;
       message = "Live graphics requires the updated Vulkan renderer.";
-      if (KeepOtherEdits(message)) {
-        success = CommitSettings();
-        if (success) {
-          message = "Saved. Output and MSAA scene resolution need the Vulkan renderer.";
-          RefreshRows(ui, base);
-        } else {
-          message = "Applied, but could not save settings.";
-        }
-      }
-    } else if (const auto scale = save::LiveSceneScaleProblem(settings[2].value);
-               !scale.empty() && rex::cvar::GetFlagByName("gpu_plugin") != "regpu") {
-      // The renderer would refuse the request with its own text; say what to do instead. The
-      // scale stays the launcher's: it is never lowered without the player.
+      if (KeepOtherEdits(message))
+        success = SaveOtherEdits(ui, base, "Saved.",
+                                 "Output and MSAA scene resolution need the Vulkan renderer.", message);
+    } else if (auto problem = LiveOutputProblem(); !problem.empty() ||
+               (rex::cvar::GetFlagByName("gpu_plugin") != "regpu" &&
+                !(problem = save::LiveSceneScaleProblem(settings[2].value)).empty())) {
+      // The renderer would refuse the request: at an Output it can't rebuild at (it used to answer
+      // "unsupported graphics settings", #1194), or at a launcher Render scale of 4x to 8x (never
+      // lowered without the player). Say why; the rows that need the rebuild go back and the other
+      // edits are applied and saved, as on Direct3D 12.
       completed = true;
-      message = scale;
+      message = problem;
+      if (KeepEditsWithoutRebuild())
+        success = SaveOtherEdits(ui, base, "Saved the rest.", problem, message);
     } else {
       applying_settings = settings;
       applying_request = RebuildRequest(++request_id);
