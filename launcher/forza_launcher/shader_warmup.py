@@ -24,8 +24,11 @@ class Status:
 
 
 class Monitor:
-    def __init__(self, path):
+    def __init__(self, path, start=0):
+        """start: where this session begins in the file as it is now (game.session_start, #1191): above 0 for
+        a log the launcher could not move aside, which still holds the last session first."""
         self.path = Path(path) if path else None
+        self.start = start
         self.status = None
         self.offset = 0
         self.pending = b""
@@ -47,11 +50,17 @@ class Monitor:
         identity, size = signature[:2], signature[2]
         skip_first = False
         if not self.started or identity != self.identity or size < self.offset:
-            self.offset = max(0, size - _LIMIT)
+            # A kept log (#1191) that grew is read from where this session began. Any other file (a new one, a
+            # roll, one that shrank) from its start.
+            floor = 0
+            if not self.started and self.initial is not None and identity == self.initial[:2] \
+                    and size >= self.start:
+                floor = self.start
+            self.offset = max(floor, size - _LIMIT)
             self.pending = b""
             self.status = None
             self.started = True
-            skip_first = self.offset > 0
+            skip_first = self.offset > floor
         if size - self.offset > _LIMIT:
             self.offset = size - _LIMIT
             self.pending = b""
