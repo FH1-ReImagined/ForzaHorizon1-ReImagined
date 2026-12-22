@@ -42,6 +42,11 @@ def main_read_log_tail(log, lines=200, max_bytes=65536):
     return raw.decode("utf-8", errors="replace").splitlines()[-lines:]
 
 
+def kept_note(name, start):
+    return (f"`{name}` also holds the session before (the launcher could not move it aside); "
+            f"this session starts at byte {start} of it.\n")
+
+
 def text(lines):
     return "".join(ln + "\n" for ln in lines)
 
@@ -124,9 +129,14 @@ class SessionStartTests(Fixture):
         self.plan.log_kept_end = None  # a plan from before #1191, or one set up by hand
         self.assertEqual(game.session_start(self.plan, self.log), 0)
         self.plan.log_kept_end = kept_end
-        for signature in (None, (), ("x",), (1, 2, "size")):
+        st = self.log.stat()
+        for signature in (None, (), ("x",), (st.st_dev, st.st_ino), (st.st_dev, st.st_ino, "size"),
+                          (st.st_dev, st.st_ino, None)):
             self.plan.log_before_start = signature
             self.assertEqual(game.session_start(self.plan, self.log), 0, signature)
+        # The same identity with a size: only the size makes the difference above.
+        self.plan.log_before_start = (st.st_dev, st.st_ino, self.offset)
+        self.assertEqual(game.session_start(self.plan, self.log), self.offset)
 
     def test_without_a_signature_the_readers_behave_as_before(self):
         # A plan that never ran prepare_log: the whole tail, as before #1191.
@@ -238,6 +248,8 @@ class KeptLogReaderTests(Fixture):
         self.assertNotIn("Old Test GPU", body)
         self.assertIn("DXGI adapter in use: 0: AMD Radeon RX 6600", body)  # Graphics device from log
         self.assertNotIn("old session line", body)
+        full_log = f"## Full log\n{crash_report.LOG_FILES_NOTE}\n" + kept_note("forza.log", self.offset)
+        self.assertTrue(body.endswith(full_log), body[-600:])
 
     def test_a_kept_log_that_rolled_is_read_from_the_offset_in_the_roll(self):
         # The game renames the full forza.log to forza.1.log (the same file) and starts a new forza.log.
@@ -256,6 +268,57 @@ class KeptLogReaderTests(Fixture):
         self.assertNotIn("GTX 1650 Ti", report.body)
         self.assertNotIn("D3D12 device removed", report.body)
         self.assertNotIn("old session line", report.body)
+        self.assertTrue(report.body.endswith(kept_note("forza.1.log", self.offset)), report.body[-600:])
+        self.assertNotIn("`forza.log` also holds", report.body)
+
+    def test_an_older_sessions_roll_beside_a_kept_log_is_not_read(self):
+        # The old session's forza.1.log stays when forza.log cannot be moved; this session did not roll.
+        self.cfg.gpu.update(name="AMD Radeon RX 6600")
+        self.roll.write_bytes(text(OLD_START + ["[info] [core] [t1] old roll line", OLD_ERROR]).encode())
+        self.kept([D3D12_REMOVED, D3D12_LOST], NEW_START + [NEW_FAULT])
+        self.assertIsNone(game.session_roll(self.plan))
+        report = self.report()
+        self.assertIn("0x0AF048B8", report.title)
+        self.assertIn("- GPU (in use): AMD Radeon RX 6600\n", report.body)
+        self.assertIn("DXGI adapter in use: 0: AMD Radeon RX 6600", report.body)
+        for old in ("old roll line", "0x0BADBAD0", "GTX 1650 Ti", "Old Test GPU", "old session line",
+                    "D3D12 device removed"):
+            self.assertNotIn(old, report.body)
+        self.assertTrue(report.body.endswith(kept_note("forza.log", self.offset)))
+        self.assertNotIn("`forza.1.log` also holds", report.body)
+
+    def test_a_failed_roll_that_emptied_the_kept_log_is_read_from_0(self):
+        # At the size limit the game renames forza.log; while the older game holds it that fails and spdlog
+        # empties the file in place (rotating_file_sink). It grows again, past the old size.
+        self.cfg.gpu.update(name="AMD Radeon RX 6600")
+        self.kept([D3D12_REMOVED, D3D12_LOST])
+        monitor = Monitor(self.log, start=game.session_start(self.plan, self.log))  # before the game writes
+        with self.log.open("ab") as f:
+            f.write(text(NEW_START + ["[info] [gpu] [t2] SHADER_WARMUP: Vulkan progress 1/4"]).encode())
+        self.assertEqual(monitor.poll().done, 1)
+        ino = self.log.stat().st_ino
+        with self.log.open("r+b") as f:  # emptied in place: the same file
+            f.truncate(0)
+        with self.log.open("ab") as f:
+            f.write(b"[info] [gpu] [t2] SHADER_WARMUP: Vulkan progress 2/4\n")
+        self.assertEqual(self.log.stat().st_ino, ino)
+        self.assertEqual(monitor.poll().done, 2)  # smaller than read so far: from 0
+        after = ["[info] [core] [t2] after the failed roll " + "z" * 40] * 800 + [NEW_FAULT]
+        with self.log.open("ab") as f:
+            f.write(text(after + ["[info] [gpu] [t2] SHADER_WARMUP: Vulkan progress 3/4"]).encode())
+        self.assertGreater(self.log.stat().st_size, self.offset)
+        self.assertEqual(monitor.poll().done, 3)
+        self.assertEqual(game.session_start(self.plan, self.log), 0)
+        self.assertEqual(game._log_tail(self.plan), main_read_log_tail(self.log))
+        reason = game.crash_reason(self.plan, 134)
+        self.assertIn("0x0AF048B8", reason)
+        self.assertNotIn(game.DEVICE_LOSS_TEXT, reason)
+        report = self.report()
+        self.assertIn("0x0AF048B8", report.title)
+        for old in ("D3D12 device removed", "GTX 1650 Ti", "Old Test GPU", "old session line", "also holds"):
+            self.assertNotIn(old, report.body)
+        # This session's start went with the emptied file: no adapter line is left, the detection stays.
+        self.assertIn("- GPU (launcher detection): AMD Radeon RX 6600\n", report.body)
 
     def test_the_shader_warmup_progress_ignores_the_old_session(self):
         self.kept(["[info] [gpu] [t1] SHADER_WARMUP: Vulkan begin",
@@ -269,22 +332,38 @@ class KeptLogReaderTests(Fixture):
         status = monitor.poll()
         self.assertEqual((status.backend, status.active, status.done, status.total), ("D3D12", True, 2, 7))
 
-    def test_a_prebuild_run_does_not_take_the_old_sessions_done_line(self):
-        self.log.write_bytes(text(["[info] [gpu] [t1] Initializing shader storage",
-                                   "[info] [gpu] [t1] Created 900 graphics pipelines from Vulkan storage",
-                                   "[info] [gpu] [t1] " + shader_prebuild.DONE_LINE]).encode())
+    OLD_PREBUILD = ["[info] [gpu] [t1] Initializing shader storage",
+                    "[info] [gpu] [t1] Created 900 graphics pipelines from Vulkan storage",
+                    "[info] [gpu] [t1] " + shader_prebuild.DONE_LINE]
+
+    def prebuild(self, new):
+        """A prebuild run on a kept log: the fake game adds `new` to it and exits with 0."""
+        self.log.write_bytes(text(self.OLD_PREBUILD).encode())
         proc = mock.Mock(returncode=0)
         proc.poll.return_value = 0
 
-        def start(*args, **kwargs):  # this run writes one line and stops
+        def start(*args, **kwargs):
             with self.log.open("ab") as f:
-                f.write(b"[info] [core] [t2] stopped early\n")
+                f.write(text(new).encode())
             return proc
-        with locked(self.log), mock.patch.object(shader_prebuild.subprocess, "Popen", side_effect=start):
-            with self.assertRaises(shader_prebuild.PrebuildError) as raised:
-                shader_prebuild.run_game(self.plan, log=self.notes.append, poll=0)
+        with locked(self.log), mock.patch.object(shader_prebuild.subprocess, "Popen", side_effect=start), \
+                mock.patch("forza_launcher.game.clean_shm"):  # never the real /dev/shm
+            try:
+                return shader_prebuild.run_game(self.plan, log=self.notes.append, poll=0)
+            finally:
+                self.assertIn("Kept forza.log", self.notes[0])
+
+    def test_a_prebuild_run_does_not_take_the_old_sessions_done_line(self):
+        with self.assertRaises(shader_prebuild.PrebuildError) as raised:
+            self.prebuild(["[info] [core] [t2] stopped early"])
         self.assertIn("The game stopped before the prebuild finished", str(raised.exception))
-        self.assertIn("Kept forza.log", self.notes[0])
+
+    def test_a_prebuild_that_succeeds_on_a_kept_log_counts_only_this_run(self):
+        done = ["[info] [gpu] [t2] Created 12 graphics pipelines from Vulkan storage",
+                "[info] [gpu] [t2] " + shader_prebuild.DONE_LINE]
+        self.assertEqual(self.prebuild(done)["pipelines"], 12)  # this run logs no "Initializing" line
+        self.setUp()
+        self.assertEqual(self.prebuild(["[info] [gpu] [t2] Initializing shader storage"] + done)["pipelines"], 12)
 
 
 class MovedLogUnchangedTests(Fixture):
@@ -306,6 +385,7 @@ class MovedLogUnchangedTests(Fixture):
             before = (game._log_tail(self.plan), game._log_tail(self.plan, 12), game.crash_reason(self.plan, 134),
                       game.closed_cleanly(self.plan), self.report().title, self.body())
         self.assertEqual(now, before)
+        self.assertTrue(self.report().body.endswith(f"\n\n## Full log\n{crash_report.LOG_FILES_NOTE}\n"))
         return now
 
     def test_a_short_session(self):
@@ -326,6 +406,7 @@ class MovedLogUnchangedTests(Fixture):
         with self.as_on_main():
             self.assertEqual(self.body(), body)
         self.assertIn("- GPU (in use): AMD Radeon RX 6600\n", body)
+        self.assertTrue(self.report().body.endswith(f"\n\n## Full log\n{crash_report.LOG_FILES_NOTE}\n"))
 
     def test_the_warmup_monitor_on_a_new_log(self):
         self.moved([OLD_ERROR], [])
