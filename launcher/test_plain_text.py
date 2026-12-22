@@ -386,6 +386,61 @@ class OtherPlaces(unittest.TestCase):
 
 
 @unittest.skipIf(QApplication is None, "PySide6 is not installed")
+class StartBoxes(unittest.TestCase):
+    """The boxes window.run() shows itself: the settings import error and the unexpected error."""
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def start(self, game_dir):
+        """window.run() up to the first window, whose import of the game's forza.toml (in `game_dir`,
+        invalid) fails: [(title, text)] of the critical boxes."""
+        import threading
+        from forza_launcher.ui import window
+        hooks = sys.excepthook, threading.excepthook
+        self.addCleanup(lambda: (setattr(sys, "excepthook", hooks[0]), setattr(threading, "excepthook", hooks[1])))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        game = root / game_dir
+        game.mkdir()
+        (game / "forza.toml").write_text("[graphics\n", encoding="utf-8")
+        boxes = []
+        install = SimpleNamespace(dir=game, exe=game / "forza")
+        with patch.object(window, "QApplication"), \
+                patch.object(window.cleanenv, "restore_process_environment"), \
+                patch.object(window.browser, "install"), \
+                patch.object(window.paths, "portable_root", return_value=None), \
+                patch.object(window, "carry_over", return_value=("", [])), \
+                patch.object(window, "Config", lambda: Config(root / "launcher.json")), \
+                patch.object(window.file_dialogs, "apply"), \
+                patch.object(window.game, "find_game", return_value=(install, [])), \
+                patch.object(window, "MainWindow", side_effect=lambda cfg: window._import_game_settings(cfg)), \
+                patch.object(window.QMessageBox, "critical", lambda _parent, title, text: boxes.append((title, text))):
+            self.assertEqual(window.run([]), 1)
+        return game, boxes
+
+    # A Windows folder name cannot hold < or >, but "&lt;" also makes Qt read text as rich text.
+    ODD = "&lt;b&gt;game" if os.name == "nt" else "<b>game"
+
+    def test_the_settings_import_error_names_the_file_as_written(self):
+        game, boxes = self.start(self.ODD)
+        self.assertEqual(len(boxes), 1)
+        self.assertTrue(shown(boxes[0][1]).startswith(f"Could not import game settings from {game / 'forza.toml'}.\n\n"))
+
+    def test_the_unexpected_error_box_shows_the_error_as_written(self):
+        from forza_launcher.ui import window
+        self.start("game")
+        boxes = []
+        error = OSError(f"Could not read {self.ODD}.zip: <img src=x.png>")
+        with patch.object(window.paths, "log_error", return_value="launcher.log"), \
+                patch.object(window.QMessageBox, "critical", lambda _parent, title, text: boxes.append((title, text))):
+            sys.excepthook(OSError, error, None)
+        self.assertEqual(boxes, [("Unexpected error", boxes[0][1])])
+        self.assertEqual(shown(boxes[0][1]), f"OSError: {error}\n\nDetails: launcher.log")
+
+
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
 class WindowTexts(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -402,6 +457,9 @@ class WindowTexts(unittest.TestCase):
         cfg.advanced["data_root"] = str(root)
         cfg.gpu.update(checked=True, vendor="nvidia")
         cfg.d["check_updates"] = False
+        # an odd mod and pack installed, for the walk over the whole window at the end
+        make_mod(mods.mods_dir(cfg), FOLDER, manifest())
+        make_pack(texture_packs.textures_dir(cfg), PACK_FOLDER, {f"{FP[1]}.png": png()}, manifest())
         with patch("forza_launcher.paths.config_dir", return_value=root), \
                 patch("forza_launcher.game.find_game", return_value=(None, [])), \
                 patch("forza_launcher.build_env._detect_tools", return_value=build_env.Tools()):
@@ -446,6 +504,21 @@ class WindowTexts(unittest.TestCase):
                     win.settings.rebuild()
                 self.assertEqual(win.settings.vr_status.textFormat(), Qt.RichText)
                 self.assertEqual(shown(win.settings.vr_status.text(), Qt.RichText), "\u2713 <b>Odd</b> &amp; XR found")
+                # The whole window (Setup, Play, Settings and every other page) with the odd mod and pack
+                # selected and a listed server chosen: no label or tooltip shows their text as markup
+                server = {"name": "<b>Fast</b> EU", "address": "<b>x<i>.example:21200",
+                          "contact": '<a href="https://example.invalid/">me</a>'}
+                win.servers.listed = server_list.parse_servers([server])
+                server_list.choose(cfg, server["address"])
+                win.servers.fill()
+                win.settings._show_server()
+                win.refresh_all()
+                for page in (win.mods, win.texture_packs):
+                    page.refresh()
+                    page.table.selectRow([i for i, m in enumerate(page.items) if m.title == NAME][0])
+                markers = OUTSIDE + (server["name"], server["address"], server["contact"])
+                self.assertGreater(outside_texts(win, markers), 5)
+                self.assertEqual(outside_text_problems(win, markers), [])
             finally:
                 until = time.monotonic() + 4
                 while getattr(win.setup, "_probes", None) and time.monotonic() < until:
