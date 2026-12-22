@@ -103,6 +103,37 @@ class LocalServer(unittest.TestCase):
     def test_a_server_already_listening_is_used_as_it_is(self):
         self.assertIsNone(self.server_argv(listening=True))
 
+    def test_before_the_welcome_is_answered_play_has_no_server(self):
+        """A new profile's welcome not answered yet (#1122): no server of any choice, not the local one nor the
+        Join tile's of offline; the answer brings the choice back."""
+        from forza_launcher import online_features
+        self.cfg.settings["forza_native_pause"] = True     # offline's Join tile would get a server
+        menu = self.install.dir / "update-menu"
+        menu.mkdir()
+        (menu / "native-menu-provenance.json").write_text("{}")
+        online_features.ask_at_first_window(self.cfg)
+        for mode in ("public", "custom", "local", "offline"):
+            with self.subTest(mode=mode), mock.patch.object(game, "server_listening", return_value=False):
+                self.cfg.online.update(mode=mode, custom_server="private.example:21200")
+                plan = game.build_plan(self.cfg, self.install, write=False)
+                self.assertNotIn("FORZA_SERVER", plan.env)
+                self.assertIn("FORZA_SERVER", plan.unset)
+                self.assertNotIn("FORZA_JOIN_SERVER", plan.env)
+                self.assertIsNone(plan.server_argv)
+                self.assertNotIn("live_server", plan.toml_text)
+                self.assertEqual([n for n in plan.notes if "server" in n.lower()], [])
+        online_features.state(self.cfg)["ask"] = False
+        for mode, server in (("public", game.PUBLIC_SERVER), ("custom", "private.example:21200"),
+                             ("local", game.LOCAL_SERVER), ("offline", None)):
+            with self.subTest(answered=mode), mock.patch.object(game, "server_listening", return_value=False):
+                self.cfg.online["mode"] = mode
+                plan = game.build_plan(self.cfg, self.install, write=False)
+                self.assertEqual(plan.env.get("FORZA_SERVER"), server)
+                self.assertEqual(plan.server_argv is not None, mode == "local")
+                # offline's Join tile gets its server back (the native menu is prepared above)
+                join = "private.example:21200" if mode == "offline" else None
+                self.assertEqual(plan.env.get("FORZA_JOIN_SERVER"), join)
+
 
 if __name__ == "__main__":
     unittest.main()

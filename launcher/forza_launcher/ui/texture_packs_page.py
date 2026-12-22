@@ -3,6 +3,8 @@ Make HD pack, which upscales the player's own dump on this PC (hd_pack.py), Make
 upscales the Paint Shop's decals from the game files (decal_pack.py, #659), and Compress PNGs,
 which makes a pack's PNGs DDS files that take a quarter of the graphics memory (#413,
 texture_compress.py)."""
+import html
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QProgressBar, QPushButton, QVBoxLayout
 
@@ -117,7 +119,7 @@ class TexturePacksPage(FolderListPage):
         return [p.author, f"{p.files} ({_size(p.size)})", _gb(p.gpu_bytes)]
 
     def empty_text(self):
-        return (f"No texture packs yet. Use <b>Add pack…</b>, put a pack folder in {self.folder()}, "
+        return (f"No texture packs yet. Use <b>Add pack…</b>, put a pack folder in {html.escape(str(self.folder()))}, "
                 f"or make one from your dump below. How packs work: {GUIDE_LINK}.")
 
     def movable(self, p):
