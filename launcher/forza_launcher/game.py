@@ -1,5 +1,4 @@
 """Finding the game binary and starting it the way tools/play.sh and play.bat do."""
-import copy
 import glob
 import os
 import re
@@ -440,8 +439,7 @@ def build_plan(cfg: Config, game: GameInstall, write=True, refresh_xenia=False, 
                 log(f"could not save launcher.json: {e}")
     # This start's settings go in a copy of the config, never into the live one: launcher.json keeps the player's,
     # also when the Settings page saves it while the shader prebuild plans on its worker thread.
-    start = copy.copy(cfg)
-    start.d = {**cfg.d, "settings": {**cfg.d["settings"], **forced}}
+    start = cfg.with_settings({**cfg.d["settings"], **forced})
     try:
         plan = _build_plan(start, game, write, refresh_xenia, log, saver, vr)
         if no_dlss:
