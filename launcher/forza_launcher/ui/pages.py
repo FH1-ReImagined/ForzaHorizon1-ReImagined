@@ -54,9 +54,20 @@ def human_time(seconds):
     return f"{m // 60} h {m % 60} min" if m >= 60 else f"{m} min"
 
 
+# Setup > Build > Prebuild shaders, after "Optional." or, for the Direct3D 12 the launcher chose for the Intel Vulkan
+# driver, "Recommended on this PC." (shader_prebuild's "recommended" state).
+PREBUILD_LEAD = ("Builds the graphics pipelines the game uses before you play, so that new "
+                 "places, cars and cameras do not stutter the first time you see them. The shaders "
+                 "come from your own game files. Takes from seconds to a few minutes, depending on the "
+                 "graphics driver; the game window opens and stays black meanwhile. Offered again "
+                 "after a graphics driver, launcher or graphics setting change.")
+
+
 class IntelDriverNotice(QFrame):
     """Setup and Play: the Intel iGPU's Vulkan driver is below 1.3 (#672). On Windows "Use Direct3D 12"
-    switches the Graphics API, as the Settings banner's "Use recommended" does; nothing changes by itself."""
+    switches the Graphics API, as the Settings banner's "Use recommended" does; nothing changes by itself.
+    Once, after a driver change took that problem away while the launcher's Direct3D 12 is still set, it offers
+    "Use Vulkan" or "Keep Direct3D 12" instead (Config.vulkan_offer_text); the answer is kept."""
 
     def __init__(self, cfg: Config, window):
         super().__init__()
@@ -72,20 +83,40 @@ class IntelDriverNotice(QFrame):
         self.use_d3d12 = QPushButton("Use Direct3D 12")
         self.use_d3d12.clicked.connect(self.apply)
         row.addWidget(self.use_d3d12, 0, Qt.AlignVCenter)
+        self.use_vulkan = QPushButton("Use Vulkan")
+        self.use_vulkan.clicked.connect(lambda: self.answer(True))
+        row.addWidget(self.use_vulkan, 0, Qt.AlignVCenter)
+        self.keep_d3d12 = QPushButton("Keep Direct3D 12")
+        self.keep_d3d12.clicked.connect(lambda: self.answer(False))
+        row.addWidget(self.keep_d3d12, 0, Qt.AlignVCenter)
         self.hide()
 
     def refresh(self):
         text = self.cfg.intel_vulkan_warning()
-        self.text.setText(text)
+        offer = "" if text else self.cfg.vulkan_offer_text()
+        self.text.setText(text or offer)
         self.use_d3d12.setVisible(bool(self.cfg.intel_vulkan_fix()))
-        self.setVisible(bool(text))
+        self.use_vulkan.setVisible(bool(offer))
+        self.keep_d3d12.setVisible(bool(offer))
+        self.setVisible(bool(text or offer))
 
     def apply(self):
-        fix = self.cfg.intel_vulkan_fix()
+        fix = self.cfg.use_intel_vulkan_fix()
         if not fix:
             return self.refresh()
+        self._store(fix)
+        self.window.status("Graphics API: Direct3D 12 (Settings > Graphics)", False)
+
+    def answer(self, use):
+        if not self.cfg.vulkan_offer_text():
+            return self.refresh()
+        self._store(self.cfg.answer_vulkan_offer(use))
+        self.window.status("Graphics API: Vulkan (Settings > Graphics)" if use else
+                           "Graphics API: Direct3D 12 kept (Settings > Graphics)", False)
+
+    def _store(self, fix):
+        """Save the change, show it on the Settings page, and refresh the notices and the Prebuild shaders card."""
         from .. import schema
-        self.cfg.settings.update(fix)
         settings = getattr(self.window, "settings", None)
         if settings is not None:
             settings.apply_external({k: v for k, v in fix.items() if k in schema.BY_KEY})   # shows it there
@@ -96,7 +127,9 @@ class IntelDriverNotice(QFrame):
             except OSError as e:
                 self.window.status(f"Could not save launcher settings: {e}", True)
         self.window.refresh_intel_driver_notices()
-        self.window.status("Graphics API: Direct3D 12 (Settings > Graphics)", False)
+        setup = getattr(self.window, "setup", None)
+        if setup is not None and hasattr(setup, "_refresh_prebuild"):
+            setup._refresh_prebuild(setup.busy())
 
 
 # ================================================================== Play ==================
@@ -413,8 +446,9 @@ class StepCard:
         self.badge = QLabel("")
         head.addWidget(self.badge)
         self.lay.addLayout(head)
+        self.lead = label(lead, "muted") if lead else None
         if lead:
-            self.lay.addWidget(label(lead, "muted"))
+            self.lay.addWidget(self.lead)
 
     def set_badge(self, text, ok):
         color = {True: theme.OK, False: theme.ERR, None: theme.ORANGE}[ok]
@@ -716,12 +750,7 @@ class SetupPage(QWidget):
         lay.addWidget(self.c3.frame)
 
         # 5. prebuild shaders (#226) -------------------------------------------------------
-        self.c4 = StepCard(5, "Prebuild shaders",
-                           "Optional. Builds the graphics pipelines the game uses before you play, so that new "
-                           "places, cars and cameras do not stutter the first time you see them. The shaders "
-                           "come from your own game files. Takes from seconds to a few minutes, depending on the "
-                           "graphics driver; the game window opens and stays black meanwhile. Offered again "
-                           "after a graphics driver, launcher or graphics setting change.")
+        self.c4 = StepCard(5, "Prebuild shaders", "Optional. " + PREBUILD_LEAD)
         brow = QHBoxLayout()
         self.go4 = QPushButton("Prebuild shaders")
         self.go4.clicked.connect(self._prebuild)
@@ -866,17 +895,20 @@ class SetupPage(QWidget):
             try:
                 state, text = shader_prebuild.status(game.build_plan(self.cfg, g, write=False),
                                                      shader_prebuild.build_problem(self.cfg),
-                                                     vendor=self.cfg.gpu_vendor())
+                                                     vendor=self.cfg.gpu_vendor(),
+                                                     recommend_first=self.cfg.d3d12_for_intel_driver())
             except Exception as e:  # a settings combination the plan refuses: say so, do not break the page
                 state, text = "unavailable", str(e)
-        badge = {"none": ("Optional", None), "stale": ("Recommended", None), "done": ("Done", True),
-                 "unavailable": ("Unavailable", None), "rebuild": ("Rebuild first", None)}[state]
+        badge = {"none": ("Optional", None), "recommended": ("Recommended", None), "stale": ("Recommended", None),
+                 "done": ("Done", True), "unavailable": ("Unavailable", None),
+                 "rebuild": ("Rebuild first", None)}[state]
         self.c4.set_badge(*badge)
+        self.c4.lead.setText(("Recommended on this PC. " if state == "recommended" else "Optional. ") + PREBUILD_LEAD)
         self.go4.setText("Prebuild again" if state in ("done", "stale") else "Prebuild shaders")
         self.go4.setEnabled(not busy and state not in ("unavailable", "rebuild"))
         if not self.fail.get("msg4") and not (busy and getattr(self, "_msg", None) is self.msg4):
             self.msg4.setText(text)
-            self.msg4.setStyleSheet(f"color: {theme.ORANGE if state in ('stale', 'rebuild') else theme.MUTED};")
+            self.msg4.setStyleSheet(f"color: {theme.ORANGE if state in ('stale', 'rebuild', 'recommended') else theme.MUTED};")
 
     @staticmethod
     def _dlc_text(found, skipped):
@@ -1207,9 +1239,10 @@ class SetupPage(QWidget):
         if tu:
             ok_tu, msg_tu = installer.inspect_title_update(tu)
             if not ok_tu:
-                QMessageBox.warning(self, "Title update",
-                                    msg_tu + "\n\nChoose a valid Title Update 4 package, or clear the field to build "
-                                    "the base game.")
+                from .widgets import literal
+                QMessageBox.warning(self, "Title update",   # (msg_tu can name a file inside the zip)
+                                    literal(msg_tu + "\n\nChoose a valid Title Update 4 package, or clear the field "
+                                            "to build the base game."))
                 return
         if self.ms is not None and not self.ms.isChecked():
             if not build_env.usable_vs_installed() and build_env.xwin_dirs(cfg.data_home() / "xwin") is None:
@@ -1364,7 +1397,8 @@ class SetupPage(QWidget):
         elif failed:
             QMessageBox.warning(self, failure_title, errors.dialog_text(message))
         elif warn:
-            QMessageBox.warning(self, "Damaged DLC", message)
+            from .widgets import literal
+            QMessageBox.warning(self, "Damaged DLC", literal(message))   # the names of the packages
 
     def _cancel(self):
         if self.task:

@@ -268,6 +268,13 @@ def hull_notice(cfg, log=print):
     return HULL_NOTICE
 
 
+def dark_at_night(cfg):
+    """Whether the import is one made before #774 (its marker has no "night"): the cars' head and
+    tail lamps do not follow the headlight switch and their dials stay dark."""
+    info = status(cfg)
+    return bool(info and info.get("cars") and not info.get("night"))
+
+
 # ---- What the player chose (#681) --------------------------------------------------------------
 # Disc 1 can be a disc image (whole, trimmed or split into parts), a Games on Demand or hard drive
 # install package (its data parts hold the same XDVDFS volume as the disc), a folder with the
@@ -1354,6 +1361,7 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
     if dlc_packs or dlc:
         info["fm4_dlc"] = {"packs": [name for _, name in dlc_packs],
                            "cars": [c[1] for c in report.get("dlc_cars", [])], "notes": notes}
+    info["night"] = 1  # the lamps follow the headlight switch, the dials glow (#774)
     (staged / MARKER).write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
     if cancelled():
         raise Cancelled()
