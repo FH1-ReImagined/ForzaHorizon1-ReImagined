@@ -897,6 +897,10 @@ modal dialogs, game launch signals and input suspension. Run it on either OS wit
 platform. Release CI also runs `launcher/packaging/gamepad_smoke.py` through each frozen
 launcher to verify its bundled SDL library. These automated virtual-device checks do not
 replace a physical-controller/Steam Deck acceptance check.
+The standalone bundles ship SDL2 itself only (`SDL2.dll`, `libSDL2-2.0.so`; `SDL2_CORE_LIBS` in
+`forza-launcher.spec`), not the wheel's SDL2_image, SDL2_mixer, SDL2_ttf, SDL2_gfx and their codec
+libraries, which the launcher never loads (#354). The smoke script prints the SDL version and the file it
+loaded, and fails when that file is not the bundle's or when the bundle's SDL folder holds anything else.
 
 ## Controller guide
 
@@ -1301,6 +1305,11 @@ second address in `pins.py` (`_with_copy`).
   so the launcher downloads the same file from this repository's release `sdk-base-0.10.0.24`, with
   upstream's address as the second, #981) plus ReIGlue's plugin, runtime and codegen tool (the project's fork, built at its pinned commit) from
   `sdk-overlay/rexglue-overlay-<os>-amd64.tar.gz`, which CI builds and the installer carries.
+  On Linux the overlay also carries ReIGlue's headers (its entries of `include/`) and
+  `share/rexglue/` (the `rex_app.cpp` and entry point the game compiles); each replaces the
+  nightly's of the same name whole, so a Linux build compiles the SDK's sources as a Windows one
+  does (#1195; [sdk_patches.md](sdk_patches.md#what-a-linux-build-takes-from-reiglue)). The
+  Windows overlay is a whole ReIGlue install.
   ReIGlue's own FFmpeg submodule (the XMA decoder) is cloned from this organisation's fork,
   FH1-ReImagined/FFmpeg, not from the personal repository it started as (#985); `tools/build_rexglue_sdk.sh`
   runs `git submodule sync` first, so a source clone made earlier moves to the new address too.
@@ -1989,6 +1998,8 @@ draws the console's picture. The measurements and the cause of each change are i
   back (`test_installer.ps1` reads both programs' resources from the installed files). `installer.iss` sets the installer's own (`VersionInfoVersion` from `/DVersionNumeric`, company,
   product, description, original file name). Linux is untouched: the spec only passes `version=` on
   Windows, and the Linux job and the Flatpak build use the stock PyInstaller wheel or none.
+  Two of the files flagged in the 0.5.0 zip were `SDL2_image.dll` and `SDL2_mixer.dll` from
+  `pysdl2-dll`, which the launcher never used; since #354 the spec keeps only `SDL2.dll` from that wheel.
   Code signing (#354) goes through SignPath Foundation and is off until the repository variable
   `SIGNPATH_ORGANIZATION_ID` and the secret `SIGNPATH_API_TOKEN` exist (`SIGNPATH_PROJECT_SLUG` if the
   SignPath project is not `ForzaHorizon1-ReImagined`); it never runs on pull requests, so until then
