@@ -309,7 +309,9 @@ drawn at 2x, from its first render copy until 2 s after its last compression, th
 of physical memory in `readback_resolve_wait_range` (`src/platform/readback_wait.h`, owner
 `kLiveryBake`), the way the online photo does at its shutter: those resolves wait for the GPU
 and are copied back. That is a car loading with a paint job at 2x, about a second; Console
-never asks for it.
+never asks for it. If the game cannot make the thread that ends this hold, the paint job is drawn
+without it (the car may then show no scratches; one warning in the log for the session), and the
+paint job's next step or the next paint job tries again (#1188).
 
 ### Memory
 
