@@ -287,8 +287,7 @@ def import_pending(cfg, log=print, on_error=None):
             try:
                 cfg.save()
             except OSError as error:
-                cfg.settings.clear()
-                cfg.settings.update(previous)
+                cfg.replace_settings(previous)
                 cfg.d["last_graphics_import"] = previous_stamp
                 warn(f"Could not save in-game graphics settings: {error}")
                 return False
