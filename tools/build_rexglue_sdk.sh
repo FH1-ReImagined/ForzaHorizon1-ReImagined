@@ -337,8 +337,9 @@ done
 # BEGIN sdk headers
 # The headers and share/rexglue/ come from ReIGlue's own install rules (#1195), as on Windows.
 # Before, they were the nightly's: a Linux game compiled the nightly's rex_app.cpp (no 0392 pad
-# check, no 1170 reason in the GPU plugin message) and its version.h (the window title said
-# rexglue-v, 1420), and code built against the nightly's class layouts called ReIGlue's runtime.
+# check, no 1170 reason in the GPU plugin message) and its version.h, and code built against the
+# nightly's class layouts called ReIGlue's runtime. (The ReIGlue window title, 1420, is in
+# version.h.in from ReIGlue b1abe6c2 on: it comes with the pin that includes it.)
 # Only the SDK's own install rules run (CMAKE_INSTALL_LOCAL_ONLY: the third-party projects' rules
 # want files this build does not make, such as SDL's test library), into a scratch prefix, with
 # HOME there too (the install registers the prefix in ~/.cmake/packages); only include/ and

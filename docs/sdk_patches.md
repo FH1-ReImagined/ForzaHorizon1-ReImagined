@@ -37,8 +37,10 @@ Everything else comes from the nightly: the static libraries and the package fil
 Vulkan registry). The game compiles none of them.
 
 Before #1195 the headers and `share/rexglue/` were the nightly's too, so a Linux game compiled the
-nightly's `rex_app.cpp` and `version.h` against ReIGlue's runtime: no 0392 pad check without focus,
-no reason in the 1170 GPU plugin message, and a window title that said `rexglue-v` (1420). No commit
+nightly's `rex_app.cpp` and `version.h` against ReIGlue's runtime: no 0392 pad check without focus
+and no reason in the 1170 GPU plugin message. The window title that names ReIGlue (1420, in
+`version.h.in`) is not in the pinned revision 460cf89, on Windows either: it reaches both with the
+next pin bump, and on Linux only because the headers now come from ReIGlue. No commit
 gives a reason such as size, download time or licence for the partial overlay: it comes from
 RecompiledHaloReach, where only the GPU plugin was patched and every other file linked to the
 nightly, and the runtime, the codegen tool and the CMake helpers were added to it one at a time. ReIGlue
@@ -296,8 +298,9 @@ is removed or its drawer is destroyed. Neither ImGuiDialog nor ImGuiDrawer gains
 a public member or virtual function. The game compiled with the stock nightly
 headers on Linux then (since #1195 it compiles ReIGlue's); older runtimes without the export
 safely retain continuous repainting.
-Linux SDK CI compiles the actual HUD adapter against those stock headers, even
-on an SDK cache hit, and tests passive/mixed dialog policy and hint cleanup.
+Linux SDK CI compiles the actual HUD adapter against the SDK the launcher stages
+(the nightly with the overlay, `launcher/packaging/ci_stage_sdk.py`) and against those stock
+headers, even on an SDK cache hit, and tests passive/mixed dialog policy and hint cleanup.
 
 0079 registers generated functions by iterating the existing null-terminated
 `PPCFuncMappings` table rather than emitting one virtual call per guest function.

@@ -180,6 +180,15 @@ class PackageOverlay(unittest.TestCase):
             self.assertEqual(tar.extractfile("share/rexglue/rex_app.cpp").read(),
                              b"ReIGlue share/rexglue/rex_app.cpp\n")
 
+    def test_linked_share_is_refused(self):
+        # share/ itself linked to the nightly's: tar -h would pack the nightly's rex_app.cpp as ours.
+        shutil.move(self.overlay / "share", self.nightly / "share-linked")
+        (self.overlay / "share").symlink_to(self.nightly / "share-linked")
+        result = self.package()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("share links to the nightly's", result.stderr)
+        self.assertFalse(self.out.exists())
+
     def test_overlay_without_headers_is_refused(self):
         shutil.rmtree(self.overlay / "include")
         result = self.package()

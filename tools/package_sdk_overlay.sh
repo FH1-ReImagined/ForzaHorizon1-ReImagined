@@ -14,7 +14,7 @@ for f in bin/rexglue lib/librexgpu-xenos.so lib/librexruntime.so include/rex/ver
 done
 # ReIGlue's headers and share/rexglue/ (#1195). An overlay made before carried links to the
 # nightly's there; tar -h would pack the nightly's files under ReIGlue's name, so refuse it.
-for d in include include/rex share/rexglue; do
+for d in include include/rex share share/rexglue; do
     [ ! -L "$OVERLAY/$d" ] || { echo "$OVERLAY/$d links to the nightly's (run tools/build_rexglue_sdk.sh)" >&2; exit 1; }
 done
 files=(bin/rexglue lib/librexgpu-xenos.so lib/librexruntime.so share/rexglue)
