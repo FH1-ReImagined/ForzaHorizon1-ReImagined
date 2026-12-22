@@ -998,6 +998,7 @@ class SettingsPage(QWidget):
         t.setObjectName("settingLabel")
         col.addWidget(t)
         self.gpu_summary = label("", "help")
+        self.gpu_summary.setMinimumWidth(1)    # a long card name must not make the page wider than the window (#1185)
         col.addWidget(self.gpu_summary)
         row.addLayout(col, 1)
         row.addWidget(self.gpu_combo, 0, Qt.AlignRight | Qt.AlignVCenter)
@@ -1024,7 +1025,8 @@ class SettingsPage(QWidget):
         vendor = self.cfg.gpu_vendor()
         p = gpu.preset(vendor)
         detected = self.cfg.gpu.get("detected", "")
-        found = (f"Detected: {self.cfg.gpu.get('name') or gpu.label(detected)}. " if detected else "Not detected. ")
+        name = gpu.display_name(self.cfg.gpu.get("name", ""))    # without the device id Windows reports (#1185)
+        found = (f"Detected: {name or gpu.label(detected)}. " if detected else "Not detected. ")
         self.gpu_summary.setText(found + "Known problems of a card are marked on the options below; "
                                  "your own choices are never changed behind your back.")
         lines = ([f"Recommended: {self.cfg.preset_summary(vendor)}"] if p else

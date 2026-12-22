@@ -77,6 +77,22 @@ class Detection(unittest.TestCase):
         # a name that says nothing, an id that does
         self.assertEqual(gpu.vendor_from_adapters(["Display adapter PCI\\VEN_10DE&DEV_1"])[0], gpu.NVIDIA)
 
+    def test_display_name_drops_the_maker_and_device_id(self):
+        # the name detection stores keeps them (vendor_from_adapters reads them); the screen shows the card (#1185)
+        names, _ = gpu.parse_powershell(json.dumps({"gpus": [
+            {"Name": "NVIDIA GeForce GTX 1650 Ti", "AdapterCompatibility": "NVIDIA",
+             "PNPDeviceID": "PCI\\VEN_10DE&DEV_1F95&SUBSYS_1E911043&REV_A1\\4&CEA572A&0&0008"}]}))
+        self.assertEqual(gpu.vendor_from_adapters(names), (gpu.NVIDIA, names[0]))
+        self.assertEqual(gpu.display_name(names[0]), "NVIDIA GeForce GTX 1650 Ti")
+        for name, shown in (("Intel(R) UHD Graphics Intel Corporation PCI\\VEN_8086&DEV_9BC4", "Intel(R) UHD Graphics"),
+                            ("AMD Radeon(TM) Graphics Advanced Micro Devices, Inc. PCI\\VEN_1002&DEV_1638",
+                             "AMD Radeon(TM) Graphics"),
+                            ("AMD Radeon(TM) Graphics Advanced Micro Devices", "AMD Radeon(TM) Graphics"),   # wmic
+                            ("Display adapter PCI\\VEN_10DE&DEV_1", "Display adapter"),
+                            ("NVIDIA graphics", "NVIDIA graphics"), ("Steam Deck", "Steam Deck"),
+                            ("Intel", "Intel"), ("", "")):
+            self.assertEqual(gpu.display_name(name), shown, name)
+
     def test_override_and_failure(self):
         with mock.patch.dict(os.environ, {"FORZA_GPU": "intel"}):
             self.assertEqual(gpu.detect().vendor, gpu.INTEL)

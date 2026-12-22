@@ -71,6 +71,19 @@ class Detected:
     source: str = ""    # how it was found, for the launcher log
 
 
+# Windows' detection keeps the adapter's maker and device id after its name ("NVIDIA GeForce GTX 1650 Ti NVIDIA
+# PCI\VEN_10DE&DEV_1F95&..."): vendor_from_adapters reads the vendor from them, the player needs only the name (#1185).
+_DEVICE_ID = re.compile(r"(?i)\s+(?:PCI|USB|ACPI|ROOT|SWD)\\.*$")
+_MAKER = re.compile(r"(?i)\s+(?:NVIDIA|Advanced Micro Devices(?:, Inc\.)?|ATI Technologies Inc\.|AMD|"
+                    r"Intel Corporation|Intel)\s*$")
+
+
+def display_name(name: str) -> str:
+    """The detected card's name for the screen: without the device id and the maker Windows adds after it."""
+    n = _DEVICE_ID.sub("", (name or "").strip())
+    return _MAKER.sub("", n).strip() or n
+
+
 # --- Linux ---------------------------------------------------------------------------------
 def _read(path: str) -> str:
     try:
