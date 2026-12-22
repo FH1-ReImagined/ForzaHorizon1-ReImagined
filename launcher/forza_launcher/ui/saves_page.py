@@ -221,6 +221,8 @@ class SavesPage(QWidget):
             self.window.play.refresh()
             if self.closing:
                 self.closing = False
+                if failed is not None:   # the start did not happen: before the window goes (#1092)
+                    failed('Launch cancelled.')
                 self.window.close()
                 return
             ok, message = self._result
@@ -338,7 +340,8 @@ class SavesPage(QWidget):
         self.editor.show()
         self.editor.reload()
 
-    def before_launch(self, plan, launch):
+    def before_launch(self, plan, launch, failed=None):
+        """launch() after the save backup or check; failed(message) when it failed or was cancelled."""
         profile = plan.save_profile
         if profile is None:
             launch()
@@ -376,4 +379,4 @@ class SavesPage(QWidget):
             launch()
 
         self._run('Backing up saves…' if automatic else 'Checking saves…', prepare, complete,
-                  abort_on_cancel=True)
+                  abort_on_cancel=True, failed=failed)

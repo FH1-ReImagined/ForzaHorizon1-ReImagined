@@ -1556,6 +1556,37 @@ it never applies there. The in-game Graphics menu saves every value it shows, so
 the last start (kept in `launcher.json` under `power`) are not taken from it as the player's choice. The shader
 prebuild plans with the player's own settings. Tests: `launcher/test_power.py` (fake sysfs).
 
+An in-game Graphics Save and a change in the launcher (#1092): the newer one wins. Besides taking the in-game
+`graphics-settings.json` in at start, when the game it started ends (quit, crash or Stop), at Play and before
+Prebuild shaders, the launcher takes it in right before any change of its own: a setting changed on the Settings page,
+Reset all settings to defaults, Use the recommended settings for this card, a card's preset and the banner's Use
+recommended. The in-game values then land first and the launcher's change on top, so a Save the launcher had not
+seen yet (the game still running, or started without this launcher) can no longer undo a later launcher change at
+Play, nor bring back what Reset or the recommended settings set. A Save made after the launcher's change is newer and
+wins. On the Settings page the rows the Save changed show its values in place: the row being typed in or dragged is
+not rebuilt, and gets the whole value typed. A change there whose row the Save turned off (a separate Anti-aliasing
+method after a Save with FSR 3 or DLSS, Render scale after a Save with SMAA, FSR 3 quality after a Save with Upscaling
+Off) still wins, unless the Save already holds that value (Game MSAA after a Save with FSR 3 is what the Save made, so
+it stays as it is). The Save's values of the settings that turn that row off are then put back, with what changing
+them on the page sets too (FSR 3 or DLSS back sets Anti-aliasing to the game's), and only if Play accepts the result;
+the rest of the Save stays. If no such put-back does, the whole Save is left out, as if it had not been waiting, and
+it does not come back. The status line names the Save's values that were left out, also when the page's own rules
+undo one for a change that does not conflict (AMD FSR 3 or a DLSS mode after a Save with SMAA). Those rules keep
+Upscaling and a separate scene Anti-aliasing method apart, and also put Anti-aliasing back to the game's when the
+Graphics API becomes Direct3D 12 or ReGPU or Ultrawide is turned on, since separate scene AA starts only on Vulkan at
+16:9 (Play refuses it otherwise).
+"Play in VR" sets 72 fps and render scale 2 for that start only (no render scale with FSR 3, DLSS or the cockpit's
+Sharp and Sharpest pictures). Like Battery saver's values they are kept in `launcher.json` (under `vr`, `applied`) and
+not taken from an in-game Save as the player's choice. With a separate anti-aliasing method VR still passes render
+scale 2, but the in-game row shows the scene scale then, so render scale is not counted. The record lasts until the
+VR start's game has ended (quit, crash or Stop) and its Save, if any, has been taken in (a damaged file, too large or
+not valid, counts as taken in); it stays while the game restarts itself and while that Save could not be imported yet.
+A VR start whose game never runs (the save backup cancelled or failed, also by closing the launcher, or the game not
+starting) puts back the record it found. A flat start also forgets it; Prebuild shaders leaves it alone. Since every change on the Settings page
+takes a waiting Save in, a damaged one is warned about once and then marked as seen, and one the system cannot read
+(locked while the game writes it) is tried again at each import but warned about once while the file stays as it is. A second launcher window learns either record only when it next saves (#1062). Tests:
+`launcher/test_ingame_graphics.py` (`InGameWindowSyncTests`) and `launcher/test_vr.py`.
+
 ### Game language (#434)
 
 Profile > Identity > **Game language** (`game_language`, a launcher setting never written to
@@ -1661,8 +1692,8 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   hardware signature), and a new launcher counts as answered, so setting Console again later brings no offer.
   The in-game Graphics screen's Car detail, Shadow softness, Ambient occlusion and Texture filtering start from
   the launcher's values and its Save writes them back into `launcher.json` (`graphics-settings.json`, imported
-  setting by setting at startup, on game exit, before Play, and before Prebuild shaders, refreshing the Settings
-  page), so the two agree, except for skipped rows and ReGPU FSR 1 rows, which stay in `graphics-settings.json`.
+  setting by setting at startup, on game exit, before Play, before Prebuild shaders and before a change made in the
+  launcher (#1092), refreshing the Settings page), so the two agree, except for skipped rows and ReGPU FSR 1 rows, which stay in `graphics-settings.json`.
   On a Steam Deck (#140) the banner offers the Deck preset itself (`gpu.DECK_SETTINGS`, below) whenever a setting
   differs from it (a frame rate of 20 or 40 counts as the preset's), "Use recommended" applies all of it, and the
   answer is kept per preset revision (`specs.DECK_OFFER`), so a Deck that answered before the preset had Scene

@@ -1,5 +1,6 @@
 """The main window: a sidebar of sections (Play, Library, Mods, Online, Controls, Settings, Setup, About),
 each section's title and page tabs, and starting the game."""
+import copy
 import os
 import sys
 import threading
@@ -669,6 +670,9 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self, "Reset settings", "Reset every setting on the Settings page to its default?") \
                 != QMessageBox.Yes:
             return
+        # An in-game Save not taken in yet is older than this reset: take it in first, so it cannot bring its
+        # values back at the next Play (#1092).
+        self.settings._take_ingame_graphics()
         from .. import config, schema, specs
         self.cfg.d["settings"] = {**schema.defaults(), **config.FIRST_RUN}
         self.cfg.apply_preset(self.cfg.gpu_vendor())
@@ -834,6 +838,7 @@ class MainWindow(QMainWindow):
             self._prepare_dlss(install.dir)
             return
         self._dlss_prepared = None
+        vr_record = copy.deepcopy(self.cfg.d["vr"].get("applied"))
         try:
             plan = game.build_plan(self.cfg, install, write=True, import_graphics=False,
                                    log=lambda t: self.status(t),
@@ -841,7 +846,22 @@ class MainWindow(QMainWindow):
         except (RuntimeError, OSError) as e:
             self._start_failed(e)
             return
-        self.saves.before_launch(plan, lambda: self._start_plan(plan))
+        self._vr_record_before = (plan, vr_record)
+        self.saves.before_launch(plan, lambda: self._start_plan(plan), failed=lambda _m: self._vr_not_run(plan))
+
+    def _vr_not_run(self, plan):
+        """A VR start whose game never ran (#1092): the record build_plan saved for it goes back to what it was, so
+        a later Save from a game started without the launcher keeps 72 fps or render scale 2. Not forget_applied:
+        an older record still waiting for its Save stays as it was."""
+        before, self._vr_record_before = getattr(self, "_vr_record_before", None), None
+        if before is None or before[0] is not plan or getattr(plan, "vr", False) is not True:
+            return
+        if self.cfg.d["vr"].get("applied") != before[1]:
+            self.cfg.d["vr"]["applied"] = before[1]
+            try:
+                self.cfg.save()
+            except OSError as e:
+                self.status(f"Could not save launcher settings: {e}", True)
 
     _runtime_play_anyway = False    # "Play anyway" to the runtime question, for this launcher run
 
@@ -887,8 +907,10 @@ class MainWindow(QMainWindow):
             session = game.Session(plan)
             session.start()
         except (RuntimeError, OSError, ValueError) as e:
+            self._vr_not_run(plan)
             self._start_failed(e)
             return
+        self._vr_record_before = None
         self._last_start_error = None
         self.session = session
         self.session_plan = plan
@@ -1013,13 +1035,15 @@ class MainWindow(QMainWindow):
         if self.session:
             self.session.update_haptics(settings)
 
-    def _import_ingame_graphics(self):
-        """Read pending in-game Graphics changes, refresh the Settings page, and surface any error (#1092)."""
+    def _import_ingame_graphics(self, refresh=True):
+        """Read pending in-game Graphics changes, refresh the Settings page, and surface any error (#1092).
+        refresh=False: the caller changes settings next and refreshes the page itself."""
         from .. import ingame
         problems = []
         applied = ingame.import_pending(self.cfg, log=lambda t: self.status(t), on_error=problems.append)
         if applied:
-            self.settings.rebuild()
+            if refresh:
+                self.settings.rebuild()
             self.write_toml()
         error = problems[-1] if problems else ""
         if error:
@@ -1082,6 +1106,12 @@ class MainWindow(QMainWindow):
             _, import_error = self._import_ingame_graphics()
         except Exception as e:
             paths.log_error("import in-game graphics settings", e)
+        if getattr(plan, "vr", False) is True:   # its Save is taken in: forget what the VR start set (#1092)
+            try:
+                from .. import vr as vr_start
+                vr_start.forget_applied(self.cfg, log=lambda t: self.status(t))
+            except Exception as e:
+                paths.log_error("forget the VR start's values", e)
         if not game.exit_is_crash(plan, code, stopped):
             if import_error:
                 self.play.show_message(import_error, True, keep=True)
