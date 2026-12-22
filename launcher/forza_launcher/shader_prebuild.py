@@ -452,8 +452,17 @@ def _paths_given_twice(plan) -> str:
     return f"{name} is given twice (Advanced > extra arguments): the game would not use either." if name else ""
 
 
-def d3d12_status(plan, vendor="") -> tuple:
-    """status() on Direct3D 12."""
+# Why the card says "Recommended" before the first prebuild on the Direct3D 12 the launcher chose for the Intel Vulkan
+# driver (#725): measured on one 10th generation Intel UHD with driver 31.0.101.2141, 6 starts from an empty shader cache
+# each way (docs/perf.md). Worded so it is true for a 0.5.0 profile whose Direct3D 12 the player may have picked.
+D3D12_INTEL_FIRST = ("Direct3D 12 is set on this PC's Intel graphics. On our 10th generation Intel UHD test "
+                     "laptop, with Intel's driver 31.0.101.2141, the benchmark race did not start in 2 of 6 starts from "
+                     "an empty shader cache without the prebuild, and started in all 6 with it.")
+
+
+def d3d12_status(plan, vendor="", recommend_first=False) -> tuple:
+    """status() on Direct3D 12. recommend_first: 'recommended' instead of 'none' while it never ran (the Direct3D
+    12 the launcher chose for the Intel Vulkan driver, Config.d3d12_for_intel_driver)."""
     if _paths_given_twice(plan):
         return "unavailable", _paths_given_twice(plan)
     if not d3d12_supported(plan):
@@ -468,10 +477,12 @@ def d3d12_status(plan, vendor="") -> tuple:
     stamp = read_stamp(plan, "d3d12")
     if not stamp:
         if lst is not None:
-            return "none", ("Adds this launcher's Direct3D 12 pipeline list to the pipelines your game stores "
-                            f"({path.upper()}), then builds them all into the graphics driver's cache.")
-        return "none", (f"Builds the {own:,} pipelines your game stored on Direct3D 12 ({path.upper()}) into the "
-                        "graphics driver's cache, so a start after a driver update does not wait for them.")
+            text = ("Adds this launcher's Direct3D 12 pipeline list to the pipelines your game stores "
+                    f"({path.upper()}), then builds them all into the graphics driver's cache.")
+        else:
+            text = (f"Builds the {own:,} pipelines your game stored on Direct3D 12 ({path.upper()}) into the "
+                    "graphics driver's cache, so a start after a driver update does not wait for them.")
+        return ("recommended", f"{D3D12_INTEL_FIRST} {text}") if recommend_first else ("none", text)
     now = d3d12_identity(plan, path, vendor)
     if stamp.get("path") != now["path"] or stamp.get("stores") != now["stores"] \
             or stamp.get("adapter") != now["adapter"]:
@@ -490,15 +501,16 @@ def d3d12_status(plan, vendor="") -> tuple:
                     + (f", built in {stamp['seconds']:.0f} s" if stamp.get("seconds") else "") + ".")
 
 
-def status(plan, build_problem_text="", vendor="") -> tuple:
-    """(state, text): 'unavailable', 'none' (never prebuilt here), 'stale' (offer it again: the text
-    says why) or 'done'. 'rebuild' when the game's build is missing or out of date (build_problem).
+def status(plan, build_problem_text="", vendor="", recommend_first=False) -> tuple:
+    """(state, text): 'unavailable', 'none' (never prebuilt here), 'recommended' (never prebuilt, on Direct3D 12
+    with recommend_first: see d3d12_status), 'stale' (offer it again: the text says why) or 'done'. 'rebuild' when
+    the game's build is missing or out of date (build_problem).
     vendor: the graphics card chosen in Settings (Direct3D 12's render target path depends on it)."""
     if build_problem_text:
         return "rebuild", build_problem_text
     which = backend(plan)
     if which == "d3d12":
-        return d3d12_status(plan, vendor)
+        return d3d12_status(plan, vendor, recommend_first)
     if which != "vulkan":
         return "unavailable", PREBUILD_NOT_REGPU if which == "regpu" else PREBUILD_OTHER_API
     lst = list_path()
