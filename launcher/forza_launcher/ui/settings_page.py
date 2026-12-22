@@ -741,17 +741,17 @@ class SettingsPage(QWidget):
                      str(self.cfg.settings.get("scene_resolution", "720")) == "720" and
                      self.cfg.settings.get("forza_antialiasing", "game") == "game")
         for key in (native_scene.WIDTH, native_scene.HEIGHT):
-            states[key] = (native_ok, "Requires a compatible Vulkan renderer and the 720p guest scene with Game MSAA, without reconstruction, ultrawide or active battery saver. Play in VR uses the default scene size.")
+            states[key] = (native_ok, "Requires a compatible Vulkan renderer and the 720p guest scene with Anti-aliasing at Game default, without reconstruction, ultrawide or active battery saver. Play in VR uses the default scene size.")
         supported = self.cfg.settings.get("gpu_backend", "vulkan") == "vulkan" and not ultrawide
         aa_reason = ("Upscaling includes anti-aliasing; turn it off to choose a separate method." if scaling else
                      "Separate scene AA currently requires Vulkan and standard 16:9 output." if not supported else "")
         states["forza_antialiasing"] = (not scaling and supported, aa_reason)
         states["swap_post_effect"] = (
             not active and not temporal and self.cfg.settings.get("forza_antialiasing", "game") == "game",
-            "Disable upscaling and select Game MSAA to use this setting.")
+            "Disable upscaling and choose the game's own anti-aliasing (Game default) to use this setting.")
         scene_aa = (self.cfg.settings.get("gpu_backend", "vulkan") == "vulkan" and
                     self.cfg.settings.get("forza_antialiasing", "game") != "game")
-        scene_reason = "Native AA renders at output resolution; this setting only affects Game MSAA."
+        scene_reason = "Native AA renders at output resolution; this setting only affects the game's own anti-aliasing."
         if scene_aa:
             states["resolution_scale"] = (False, scene_reason)
         if active or temporal or ultrawide or scene_aa:
@@ -1028,7 +1028,8 @@ class SettingsPage(QWidget):
         self.gpu_summary.setText(found + "Known problems of a card are marked on the options below; "
                                  "your own choices are never changed behind your back.")
         lines = ([f"Recommended: {self.cfg.preset_summary(vendor)}"] if p else
-                 ["No recommendation for this card: the launcher's general defaults apply."])
+                 ["No recommendation for this card: the launcher's general defaults apply." +
+                  (f" {specs.INTEGRATED_DEFAULTS_NOTE}" if self.cfg.integrated_after_reset() else "")])
         for text, issue in (p.notes if p else []):
             lines.append(f"{text}{gpu.issue_text(issue)}")
         pc = self.cfg.pc_specs()
@@ -1042,19 +1043,21 @@ class SettingsPage(QWidget):
         p = gpu.preset(vendor)
         apply_ = force_apply
         if not force_apply and p is not None:
-            names = [schema.BY_KEY[k].label for k in self.cfg.preset_settings(vendor)
+            names = [schema.BY_KEY[k].label for k in self.cfg.card_settings(vendor)
                      if k in schema.BY_KEY and schema.BY_KEY[k].applies()]
             apply_ = QMessageBox.question(
                 self, "Graphics card", f"Use the recommended settings for {p.label} now?\n\n"
                 f"{self.cfg.preset_summary(vendor)}\n\n"
                 f"This changes {', '.join(names)}; every other setting stays as it is.") == QMessageBox.Yes
-        self.cfg.set_gpu_vendor(vendor, apply_)
+        changed = self.cfg.set_gpu_vendor(vendor, apply_)
         if self.cfg.settings.get("fh1_upscaler", "off") != "off":
             self.set_value("fh1_upscaler", self.cfg.settings["fh1_upscaler"])
         self.touched()
         self.rebuild()
+        names = ", ".join(schema.BY_KEY[k].label for k in changed if k in schema.BY_KEY)
         self.window.status(f"Graphics card: {gpu.label(vendor)}" +
-                           (" (recommended settings applied)" if apply_ else ""), False)
+                           (f" (recommended settings applied: {names or 'nothing to change'})" if apply_ else ""),
+                           False)
 
     def refresh_intel_vulkan_texts(self):
         """After the Vulkan probe or "Use Direct3D 12": the "Recommended:" line, the Graphics API choices and
@@ -1142,10 +1145,11 @@ class SettingsPage(QWidget):
         self._refresh_banner()
 
     def _recheck_specs(self):
-        self.cfg.detect_specs(force=True)
+        found = self.cfg.detect_specs(force=True)
         self.touched()
         self.rebuild()
-        self.window.status("Checked this PC again", False)
+        self.window.status("Checked this PC again" if found else
+                           "Checking this PC again did not find the graphics card: the specs found before are kept", not found)
 
     def _pad_block(self, lay):
         lay = section_card(lay, "Players", 1)
