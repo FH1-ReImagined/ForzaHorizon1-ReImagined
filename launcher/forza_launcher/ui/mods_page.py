@@ -418,6 +418,19 @@ class ModsPage(FolderListPage):
         lay.addStretch()
         self.refresh()
 
+    def refresh(self):
+        restored, problem = False, ""
+        if self.fm4_task is None and not self._game_running():
+            try:  # the cars of an import that was stopped half way through its last step (#1120)
+                restored = fm4cars.restore(self.cfg)
+            except (OSError, ValueError) as e:
+                problem = f"The FM4 cars of an import that was stopped could not be put back yet: {e}"
+        super().refresh()
+        if restored or problem:
+            self._fm4_state()
+        if problem:
+            self.fm4_message.setText(problem)
+
     # ---- Forza Motorsport 4 cars (#648) ---------------------------------------------------------
     def _fm4_card(self):
         c, cl = card(spacing=10)

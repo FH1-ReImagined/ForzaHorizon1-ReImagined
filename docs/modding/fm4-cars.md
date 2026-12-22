@@ -118,8 +118,9 @@ itself is not changed: import them again and they are back).
 A new import keeps the cars you have until its own are ready. It then moves the old mod and
 package aside (`.reimagined-fm4-cars.previous` in the mods folder, `<package>.previous` next to the
 package), moves the new ones in and deletes the old ones. If the launcher is closed or the PC
-turns off during that swap, the next import puts the old cars back before it converts anything
-(#1120). A failed or cancelled import after that still leaves them installed.
+turns off during that swap, the Mods page puts the old cars and their header file back when the
+launcher starts or the page is opened (not while the game runs), and so does the next import
+before it converts anything (#1120). The folders moved aside never count as DLC. A failed or cancelled import after that still leaves them installed.
 **Remove FM4 cars** deletes these `.previous` folders too, so removed cars stay removed.
 
 Import again after installing or removing DLC: the import carries FH1's car names table with
