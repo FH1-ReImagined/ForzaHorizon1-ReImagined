@@ -76,6 +76,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -198,8 +199,9 @@ uint32_t SavedSize(uint32_t data) {
 // the lines that say what a paint job made cannot use up the ones that say what the CPU read:
 // kLogLines for the paint jobs, their textures, the readback windows and the short line of a
 // compression that repeats the last one into the same texture (9 a paint job at Console: about
-// 55 paint jobs), kCompressionLines for the compressions that print their hashes and their
-// warnings. The last line of each budget says it is used up; the hashing stops with its budget.
+// 55 paint jobs); kCompressionLines for every compression looked at (a repeat too) and the
+// warnings, so the hashing stops after at most kCompressionLines - 1 compressions. The last
+// line of each budget says it is used up.
 constexpr uint32_t kLogLines = 500;
 constexpr uint32_t kCompressionLines = 400;
 std::atomic<uint32_t> g_log_lines{0};
@@ -249,21 +251,24 @@ std::unordered_map<uint32_t, uint32_t> g_last;  // guarded by g_last_mutex
 
 // The readback lines of the SDK's Vulkan renderer (vulkan_readback_log_misses, ReIGlue): with
 // readback_resolve = some it copies a resolve back only when its key is new (or its buffer was
-// dropped) and logs the first 20 such misses, then one every 10 s; a resolve it does not copy back
-// is never logged. From the first texture of a car's paint job until kMissLogAfter after its last
-// compression, every miss is logged, so a compression with no "Readback miss ... waited ... for
-// the GPU" line for its address since its "makes" line got whatever was in memory (a "deferred"
-// miss lands later, and one "not copied back" never). Only when it can say that: the Vulkan
-// renderer (on Windows the setting also exists under Direct3D 12 and ReGPU, which never print
-// such lines), readback_resolve = some, and not while the 2x hold copies every resolve back
-// (those are not misses). Not for the Paint Shop's previews (kind -1, about 45 readback lines
-// each). Overlapping paint jobs share one window: the setting is set when the window opens and
-// the player's own value put back when it closes, once. At most kMissLogWindows windows in a
-// session, each at most kMissLogLongest long, and none once the line budget is nearly used up
-// (here about 85 readback lines at the first paint job after loading, 30 at a redraw; at worst
-// every miss of 64 windows of 20 s). The settings overlay's "Save to config" pressed inside a
-// window would save the setting on (the SDK saves every setting not at its default; the 2x hold
-// has the same exposure); that costs only log size.
+// dropped) and logs the first 20 such misses, then one every 10 s; a resolve it does not copy
+// back is never logged. From the first texture of a car's paint job until kMissLogAfter after
+// its last compression, every miss is logged, so a compression with no "Readback miss ... waited
+// ... for the GPU" line for its address since its "makes" line got whatever was in memory (a
+// "deferred" miss lands later, and one "not copied back" never). Only when it can say that: the
+// Vulkan renderer of the xenos plugin (gpu_backend = vulkan and gpu_plugin xenos or unset: on
+// Windows the setting also exists under Direct3D 12, and a forza.toml may name ReGPU without
+// gpu_backend = d3d12; neither prints such lines), readback_resolve = some, and not while the 2x
+// hold copies every resolve back (those are not misses). Not for the Paint Shop's previews (kind
+// -1, about 45 readback lines each). Overlapping paint jobs share one window: the setting is set
+// when the window opens and the player's own value put back when it closes, once. At most
+// kMissLogWindows windows in a session, each at most kMissLogLongest long, and none once the
+// line budget is nearly used up (here about 85 readback lines at the first paint job after
+// loading, 30 at a redraw; at worst every miss of 64 windows of 20 s). The settings overlay's
+// "Save to config" pressed inside a window would save the setting on (the SDK saves every
+// setting not at its default; the 2x hold has the same exposure); that costs only log size. A
+// change of the setting made in the overlay during a window is undone when the window closes
+// (the value read at its opening is put back).
 constexpr auto kMissLogAfter = std::chrono::seconds(2);
 constexpr auto kMissLogLongest = std::chrono::seconds(20);
 constexpr uint32_t kMissLogWindows = 64;
@@ -286,12 +291,7 @@ void TouchMissLog(bool open) {
     g_miss_last = now;
     return;
   }
-  if (!open) return;
-  if (rex::cvar::GetFlagByName("gpu_backend") != "vulkan" ||
-      rex::cvar::GetFlagByName("readback_resolve") != "some" ||
-      LogLinesLeft() < kMissLogLinesNeeded) {
-    return;
-  }
+  if (!open || LogLinesLeft() < kMissLogLinesNeeded) return;
   if (g_miss_windows >= kMissLogWindows) {
     if (!g_miss_windows_out_said && LogLine()) {
       REXLOG_INFO("Paint job log: the {} readback windows of this session are used up",
@@ -300,28 +300,42 @@ void TouchMissLog(bool open) {
     g_miss_windows_out_said = true;
     return;
   }
+  // The renderer is chosen at start (gpu_backend and gpu_plugin are read once); readback_resolve
+  // can change while the game runs.
+  static const bool vulkan = [] {
+    const std::string plugin = rex::cvar::GetFlagByName("gpu_plugin");
+    return rex::cvar::GetFlagByName("gpu_backend") == "vulkan" &&
+           (plugin.empty() || plugin == "xenos");
+  }();
+  if (!vulkan || rex::cvar::GetFlagByName("readback_resolve") != "some") return;
   const std::string current = rex::cvar::GetFlagByName("vulkan_readback_log_misses");
   if (current.empty() || current == "true") return;  // no such setting, or already on
-  // The thread first: if it cannot be made, the setting is not touched. It waits for this lock,
-  // and leaves at once if the window did not open.
+  // The thread first: if it cannot be made, the setting is not touched and the window stays
+  // closed (the next texture tries again). It waits for this lock, and leaves at once if the
+  // window did not open.
   const uint64_t generation = ++g_miss_generation;
-  std::thread closer([generation] {
-    for (;;) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-      std::lock_guard lock(g_miss_mutex);
-      if (!g_miss_open || g_miss_generation != generation) return;
-      const auto now = std::chrono::steady_clock::now();
-      if (now - g_miss_last > kMissLogAfter || now - g_miss_opened > kMissLogLongest) {
-        rex::cvar::SetFlagByName("vulkan_readback_log_misses", g_miss_saved);
-        g_miss_open = false;
-        if (LogLine()) {
-          REXLOG_INFO("Paint job: vulkan_readback_log_misses back to {}",
-                      rex::cvar::GetFlagByName("vulkan_readback_log_misses"));
+  std::thread closer;
+  try {
+    closer = std::thread([generation] {
+      for (;;) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        std::lock_guard lock(g_miss_mutex);
+        if (!g_miss_open || g_miss_generation != generation) return;
+        const auto now = std::chrono::steady_clock::now();
+        if (now - g_miss_last > kMissLogAfter || now - g_miss_opened > kMissLogLongest) {
+          rex::cvar::SetFlagByName("vulkan_readback_log_misses", g_miss_saved);
+          g_miss_open = false;
+          if (LogLine()) {
+            REXLOG_INFO("Paint job: vulkan_readback_log_misses back to {}",
+                        rex::cvar::GetFlagByName("vulkan_readback_log_misses"));
+          }
+          return;
         }
-        return;
       }
-    }
-  });
+    });
+  } catch (const std::system_error&) {
+    return;
+  }
   closer.detach();
   if (!rex::cvar::SetFlagByName("vulkan_readback_log_misses", "true")) return;
   ++g_miss_windows;
@@ -702,7 +716,9 @@ extern "C" REX_FUNC(ConvertTexture) {
     const bool repeat = !inserted && it->second == signature && !changed;
     it->second = signature;
     if (repeat) {
-      if (LogLine()) {
+      // A repeat counts against the compressions' budget too (so the hashing stops with it);
+      // its short line comes from the paint jobs' budget.
+      if (CompressionLine() && LogLine()) {
         REXLOG_INFO("Paint job compression {}: object {:08X} into object {:08X} (DXT5 at {:08X}): "
                     "the same hashes as the last compression into it", n, g_compress_from,
                     g_compress_into, dxt5);
