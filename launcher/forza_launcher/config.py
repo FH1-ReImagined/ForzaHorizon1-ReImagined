@@ -8,7 +8,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from . import OLD_PUBLIC_SERVERS, PUBLIC_SERVER, display, gpu, languages, online_features, paths, regpu, schema, specs
+from . import OLD_PUBLIC_SERVERS, PUBLIC_SERVER, antialiasing, display, gpu, languages, online_features, paths, regpu, schema, specs
 from .haptics.settings import DEFAULTS as HAPTICS_DEFAULTS, normalize as normalize_haptics
 
 # Settings of the launcher itself: not game cvars, never written to forza.toml.
@@ -72,7 +72,9 @@ def _default():
         # cap, the one-time 540p migration of a profile without known specs, the PC-specs banner.
         "specs": {"checked": False, "fingerprint": "", "dismissed": "", "world_detail": "", "values": None, "rules": 0,
                   "tries": 0},
-        # Battery saver (#140): the settings it forced at the last start (power.py); None: none.
+        # The settings the last start forced for itself (None: none): Battery saver's (#140, power.py), and the
+        # game's own anti-aliasing for FSR Native AA at a Resolution preset other than 1080p, 1440p and 4K
+        # (fsr3.native_aa_fallback, #1180). The in-game import leaves them out (power.without_forced).
         "power": {"applied": None},
         # Saved with the imported settings so a locked file cannot replay them on restart.
         "last_graphics_import": "",
@@ -455,9 +457,12 @@ class Config:
             self.gpu["vulkan_offer"] = ""     # a new choice of the launcher's: a later working driver offers Vulkan once
 
     def use_intel_vulkan_fix(self) -> dict:
-        """ "Use Direct3D 12" on Setup or Play: intel_vulkan_fix set, as the launcher's choice. Returns it."""
+        """ "Use Direct3D 12" on Setup or Play: intel_vulkan_fix set, as the launcher's choice, with what Direct3D 12
+        needs as the Settings page does it (antialiasing.for_backend: a separate anti-aliasing method goes back to
+        the game's own). Returns what it set."""
         fix = self.intel_vulkan_fix()
         if fix:
+            fix = {**fix, **antialiasing.for_backend({**self.settings, **fix})}
             self.settings.update(fix)
             self.gpu["d3d12_for_driver"] = True
             self.gpu["vulkan_offer"] = ""     # a new choice of the launcher's: a later working driver offers Vulkan once
@@ -555,6 +560,10 @@ class Config:
         """Write preset_settings into the settings; returns the keys that changed."""
         problem = self.intel_vulkan_problem(vendor) is not None
         changed = gpu.apply_preset(self.settings, vendor, problem)
+        back = antialiasing.for_backend(self.settings)   # Intel's Direct3D 12 on that driver, as the page does it
+        if back:
+            self.settings.update(back)
+            changed.append("forza_antialiasing")
         if gpu.preset_settings(vendor, problem).get("gpu_backend") == "d3d12":
             self.gpu["d3d12_for_driver"] = True     # Intel's preset on that driver: the launcher's choice,
             self.gpu["vulkan_offer"] = ""           # so a later working driver offers Vulkan once

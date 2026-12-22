@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog,
                                QMessageBox, QPushButton, QRadioButton, QScrollArea, QSlider, QStackedWidget,
                                QToolButton, QToolTip, QVBoxLayout, QWidget)
 
-from .. import (PUBLIC_SERVER, browser, display, dlss, fsr3, game, gamertag, gpu, native_scene, power, regpu, schema, server_list,
+from .. import (PUBLIC_SERVER, antialiasing, browser, display, dlss, fsr3, game, gamertag, gpu, native_scene, power, regpu, schema, server_list,
                specs, vr)
 from ..config import Config, render_toml, validate_extras
 from . import file_dialogs, theme
@@ -527,8 +527,7 @@ class SettingsPage(QWidget):
     def _play_refuses(self, settings):
         """What Play would refuse in `settings` (game._build_plan's checks of these settings), or ""; writes
         nothing."""
-        from .. import antialiasing
-        with self._trying(dict(settings)):
+        with self._trying({**settings, **fsr3.native_aa_fallback(settings)}):   # as build_plan starts it (#1180)
             try:
                 dlss.configure(self.cfg, {}, [], [], write=False)
                 fsr3.configure(self.cfg, [], [])
@@ -593,10 +592,10 @@ class SettingsPage(QWidget):
                 s["forza_antialiasing"] = "game"
             if key == "forza_ultrawide" and s[key] and "gpu_backend" in self.rows:
                 s["gpu_backend"] = "vulkan"
-            # Separate scene AA needs Vulkan and 16:9 (antialiasing.configure_runtime), as its row says.
-            if ((key == "gpu_backend" and s[key] != "vulkan") or (key == "forza_ultrawide" and s[key])) and \
-                    s.get("forza_antialiasing", "game") != "game":
-                s["forza_antialiasing"] = "game"
+            # Separate scene AA needs Vulkan and 16:9 (antialiasing.refusal), as its row says.
+            if key in ("gpu_backend", "forza_ultrawide") and antialiasing.for_backend(s):
+                s.update(antialiasing.for_backend(s))
+                notes.append(antialiasing.for_backend_note(s))
             scene_aa = s.get("forza_antialiasing", "game") != "game"
             scaling = s.get("fh1_upscaler", "off") != "off" or s.get("present_effect") == "fsr3"
             if scene_aa or scaling:
@@ -686,6 +685,9 @@ class SettingsPage(QWidget):
         if settings is not None:
             with self._trying(settings):
                 return self._dependency_states()
+        fallback = fsr3.native_aa_fallback(self.cfg.settings)
+        if fallback:   # FSR Native AA that Play starts with the game's own anti-aliasing: the rows follow it (#1180)
+            return self._dependency_states({**self.cfg.settings, **fallback})
         active = dlss.enabled(self.cfg)
         temporal = fsr3.enabled(self.cfg)
         ultrawide = bool(self.cfg.settings.get("forza_ultrawide"))
@@ -695,11 +697,14 @@ class SettingsPage(QWidget):
             states[key] = (not active, "Controlled by NVIDIA DLSS / DLAA. Turn it off to change this setting.")
         for key in ("fsr3_mode", "fsr3_output_resolution"):
             states[key] = (temporal, "Select AMD FSR 3 as the upscaling filter to use this setting.")
+        # FSR Native AA reconstructs at the Resolution preset (fsr3.configure), and its Graphics API row is the one
+        # that fixes Direct3D 12 with it (antialiasing.refusal): AMD FSR 3 as the upscaling filter controls them (#1180)
+        upscaling = temporal and self.cfg.settings.get("present_effect") == "fsr3"
         for key in ("resolution", "resolution_scale"):
-            if temporal:
+            if upscaling:
                 states[key] = (False, "Controlled by AMD FSR 3. Use the FSR 3 output resolution setting.")
         for key in ("gpu_backend", "resolution_scale"):
-            if temporal:
+            if upscaling:
                 states[key] = (False, "Controlled by AMD FSR 3. Choose another upscaling filter to change this setting.")
             elif ultrawide and not active:
                 states[key] = (False, "Controlled by Ultrawide gameplay. Turn it off to change this setting.")
@@ -755,9 +760,10 @@ class SettingsPage(QWidget):
         scene_reason = "Native AA renders at output resolution; this setting only affects the game's own anti-aliasing."
         if scene_aa:
             states["resolution_scale"] = (False, scene_reason)
-        if active or temporal or ultrawide or scene_aa:
-            states["scene_resolution"] = (False, "NVIDIA DLSS, AMD FSR 3, a separate anti-aliasing method and "
-                                                 "Ultrawide gameplay keep the 3D scene at 720p or more.")
+        # always a state, so the row comes back when a change takes these away (#1180)
+        states["scene_resolution"] = (not (active or temporal or ultrawide or scene_aa),
+                                      "NVIDIA DLSS, AMD FSR 3, a separate anti-aliasing method and "
+                                      "Ultrawide gameplay keep the 3D scene at 720p or more.")
         states["vulkan_store_pipeline_cache"] = (
             bool(self.cfg.settings.get("store_shaders")) and
             self.cfg.settings.get("gpu_backend", "vulkan") == "vulkan",
@@ -792,8 +798,10 @@ class SettingsPage(QWidget):
                     item.setEnabled(aa_row.control.itemData(index) != "dlaa" or self.cfg.gpu_vendor() == gpu.NVIDIA)
             aa_row.control.setToolTip(states["forza_antialiasing"][1] or schema.BY_KEY["forza_antialiasing"].help)
         if "resolution_scale" in self.rows:
-            scene_aa = (self.cfg.settings.get("gpu_backend", "vulkan") == "vulkan" and
-                        self.cfg.settings.get("forza_antialiasing", "game") != "game")
+            # as the states: the values Play starts with (FSR Native AA's fallback, #1180)
+            values = {**self.cfg.settings, **fsr3.native_aa_fallback(self.cfg.settings)}
+            scene_aa = (values.get("gpu_backend", "vulkan") == "vulkan" and
+                        values.get("forza_antialiasing", "game") != "game")
             self.rows["resolution_scale"].control.setToolTip(
                 states["resolution_scale"][1] if scene_aa else schema.BY_KEY["resolution_scale"].help)
         for key, (available, reason) in states.items():
@@ -1046,8 +1054,11 @@ class SettingsPage(QWidget):
         p = gpu.preset(vendor)
         apply_ = force_apply
         if not force_apply and p is not None:
-            names = [schema.BY_KEY[k].label for k in self.cfg.card_settings(vendor)
+            card = self.cfg.card_settings(vendor)
+            names = [schema.BY_KEY[k].label for k in card
                      if k in schema.BY_KEY and schema.BY_KEY[k].applies()]
+            if antialiasing.for_backend({**self.cfg.settings, **card}):   # Intel's Direct3D 12 (config.apply_preset)
+                names.append(schema.BY_KEY["forza_antialiasing"].label)
             apply_ = QMessageBox.question(
                 self, "Graphics card", f"Use the recommended settings for {p.label} now?\n\n"
                 f"{self.cfg.preset_summary(vendor)}\n\n"
@@ -1057,7 +1068,10 @@ class SettingsPage(QWidget):
             self.set_value("fh1_upscaler", self.cfg.settings["fh1_upscaler"])
         self.touched()
         self.rebuild()
-        names = ", ".join(schema.BY_KEY[k].label for k in changed if k in schema.BY_KEY)
+        # Anti-aliasing is in the list when the preset's Direct3D 12 took a separate method back: with the reason
+        names = ", ".join(schema.BY_KEY[k].label + (f" ({antialiasing.for_backend_reason(self.cfg.settings)})"
+                                                    if k == "forza_antialiasing" else "")
+                          for k in changed if k in schema.BY_KEY)
         self.window.status(f"Graphics card: {gpu.label(vendor)}" +
                            (f" (recommended settings applied: {names or 'nothing to change'})" if apply_ else ""),
                            False)
@@ -1100,6 +1114,10 @@ class SettingsPage(QWidget):
         shadows = regpu.shadow_detail_warning(warning_settings)
         if shadows:
             found.setdefault("world_shadow_detail", []).append(shadows)
+        native_aa = fsr3.native_aa_text(self.cfg.settings)
+        if native_aa:
+            for key in ("resolution", "forza_antialiasing"):
+                found.setdefault(key, []).append(native_aa)
         saver = power.setting_warning(self.cfg.settings.get("battery_saver", power.OFF))
         if saver:
             found.setdefault("battery_saver", []).append(saver)
