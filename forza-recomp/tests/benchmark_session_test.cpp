@@ -5,6 +5,8 @@
 #include <vector>
 
 REXCVAR_DEFINE_INT32(frame_rate, 30, "Display", "Test frame cap");
+REXCVAR_DEFINE_STRING(gpu_backend, "d3d12", "GPU", "Test graphics API");
+REXCVAR_DEFINE_STRING(gpu_plugin, "", "GPU", "Test GPU plugin (the game's comes from the SDK's app)");
 
 namespace { int restarts = 0; }
 namespace forza {
@@ -16,6 +18,7 @@ bool Enabled() { return automatic.load(); }
 void Cancel() {}
 void Fail(const char*) {}
 double SecondsSinceSwap() { return 0; }
+Drawing DrawingNow() { return {}; }
 }
 #if FORZA_TITLE_UPDATE == 4
 extern "C" REX_FUNC(__imp__sub_8281CF68) {}
@@ -32,6 +35,7 @@ int main(int argc, char** argv) try {
   std::filesystem::create_directories(root);
   rex::PathConfig paths;
   paths.user_data_root = root;
+  paths.cache_root = root / "cache";
   PPCContext ctx{};
   if (scenario == "confirmation") {
     ConfigurePaths(paths);
@@ -119,6 +123,26 @@ int main(int argc, char** argv) try {
           FlowTick(ctx, arena.data());
           assert(title_started && !boot_input.load());
         }
+        // A race that never started on Direct3D 12 points to the launcher's prebuild on its own
+        // line (#725), on Windows only (Linux always runs Vulkan), until the prebuild's stamp is
+        // in the cache root, and not with ReGPU or for other reasons.
+        Completed(false, "benchmark_start_timeout", {});
+        assert(Snapshot().status == "Benchmark incomplete: benchmark_start_timeout");
+#ifdef _WIN32
+        assert(Snapshot().advice.find("Setup > Build > Prebuild shaders") != std::string::npos);
+        rex::cvar::SetFlagByName("gpu_plugin", "regpu");
+        Completed(false, "benchmark_start_timeout", {});
+        assert(Snapshot().advice.empty());
+        rex::cvar::SetFlagByName("gpu_plugin", "");
+#endif
+        Completed(false, "event_load_timeout", {});
+        assert(Snapshot().advice.empty());
+        std::filesystem::create_directories(root / "cache/shaders/prebuild");
+        std::ofstream(root / "cache/shaders/prebuild/launcher.d3d12.json") << "{}";
+        Completed(false, "benchmark_start_timeout", {});
+        assert(Snapshot().advice.empty());
+        // Unset, the request waits for steady drawing (the gate).
+        assert(std::string(RequestSummary().mode) == "gate" && RequestSummary().taken == 0);
         Close();
         FlowTick(ctx, nullptr);
         assert(restarts == 1 && std::filesystem::exists(root / "benchmark-return.txt"));

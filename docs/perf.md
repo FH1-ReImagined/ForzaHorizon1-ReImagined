@@ -3520,6 +3520,62 @@ the script waits for is the next step.
 gives up, the log lists every guest thread's call chain:
 `BENCHMARK: the race has not started N s after the event's request (...); guest threads below (#725)`. Players' logs
 then show where it waits. Laptop runs ended with `terminate()` never reached the dump at window close.
+
+**Cold starts without the prebuild (2026-12-22).** A laptop with a 10th-generation Intel UHD, driver 31.0.101.2141,
+Direct3D 12 (ROV), 540p, 30 fps, each run from an empty shader cache (the game's and the driver's), no Prebuild
+shaders: the race did not start in 4 of 4 runs (one left for the full 30 minutes, then `benchmark_start_timeout`;
+one with `FORZA_MAIN_WAITS_RENDER=0`). In all four the 8 s after the event appeared ran out inside a hold of
+3.7-4.3 s, the request went out on the first tick after it, and the next frame was held 6-11 s; the compiles ended
+about 17 s after the request. The pause line came 0.1 s after the request, `menu or loading` never came, and the
+game then drew a steady 12 fps with every guest thread in its normal wait. In the runs that raced in December,
+frames kept coming in that window and `menu or loading` came 4-5 s after the request.
+
+**The state machine, read again.** The object at state machine + 0x2C is not one object per state: it is the
+script coroutine that runs the machine, the same for the event's whole life, so it staying the same says nothing by
+itself. Its status (+0x1C) is 0 while idle; a request (sub_82997058 -> sub_82F10990) is taken only then: it pushes
+the state's handler as a frame (sub_82F108A8: +0x8 first frame, +0xC last, +0x10-0x18 its stack) and sets the
+status to 1. The VM step (sub_82F111F0, through 829BB2A0) moves the status through 1-9; some of its steps poll a
+condition and return until it holds, and 10 or 11 end it (11 also after 16384 steps in one call). When the last
+frame's handler ends, sub_82F11078 pops it and sets the status back to 0, so the script is idle again; a request
+then takes the same path as the first. Before sub_82F10990 refuses a request, sub_8296B130 (the activity marked
+chosen, the route cleared, the name passed on) and sub_82997058's three script variables have already run, so asking
+again reads the status first and makes no call unless it is 0. What the stuck script waits for is in the event's
+script data; the benchmark now logs the coroutine's status, frames and top handler with each request and with the
+thread dumps (`BENCHMARK: event script ...`), which the next stuck run will show.
+
+**Linux runs (2026-12-22).** A desktop Radeon RX 9060 XT (RADV), Vulkan, the benchmark at its default 30 fps cap,
+from the golden save:
+- the default request 4 times (warm caches): the same flow as a benchmark log of main from 2026-12-14, to within
+  0.3 s: the request, the pause 0.13 s later, the event no longer listed 3.2-3.3 s after it, the race at 4.7 s;
+- `both` from an empty game cache and Mesa shader cache, and `both`, `gate` and `retry` warm: no hold (no gap over
+  1 s on this GPU, even cold), loading 3.2-3.3 s after the request, nothing asked again;
+- the render thread held with `FORZA_TEST_SWAP_STALLS` (4 s, 4 s, 6 s, around the event's appearance): `gate` held
+  22 s and asked 10 s after the last hold; with `fixed` and the stuck runs' timing (the request right after a 4 s
+  hold, then a 10 s hold 1 s after it) the race still loaded, 11 s after the request, at the end of the hold. Holds
+  alone do not make the event stick here.
+- the event's script in a healthy run (a temporary trace, every tick): status 1 when the request is taken, 2 from the
+  next tick with one frame (the same handler), and still 2 when the activity leaves the list 3.2 s later (11 s with
+  the 10 s hold). It never went back to 0 while listed: the script waits at status 2 until the game removes the
+  activity for the load. The stuck laptop runs sat at status 5 instead (below).
+
+**The laptop comparison (2026-12-22).** The same laptop, driver 31.0.101.2141, Direct3D 12 (ROV), 540p, Scene
+anti-aliasing Off, 30 fps; each cold run with a new game folder, a fresh game cache and the driver's shader cache
+cleared, no prebuild (`FORZA_BENCHMARK_REQUEST`, `benchmark_start.h`):
+
+| Value | Cache | Race | Notes |
+| --- | --- | --- | --- |
+| `fixed` | cold | 0 of 3 | script at status 1 at the request, 5 at 2, 10 and 29 minutes; one run left to `benchmark_start_timeout` |
+| `gate` | cold | 2 of 2 | held 79 s and 75 s (gaps up to 18.5 s); load 3.6-4.2 s after the request; 5.1-5.3 fps |
+| `both` | cold | 1 of 1 | held 66 s; load 3.9 s after the request |
+| `retry` | cold | 0 of 1 | not asked again at 60 s and 120 s: the script at status 5 |
+| `fixed` | warm | 1 of 1 | load 3.7 s after the request |
+
+So the request has to wait for the burst of shader builds to end, and the gate does that: it is now the default.
+`retry` cannot help there: the stuck script is at status 5, inside the state's handler (sub_82F106A8 runs it until it
+yields), and takes no request. The healthy runs on Linux wait at status 2 instead, until the game removes the activity
+for the load. On a PC that already draws smoothly the gate asks at 8 s as before (held 0 s in every unforced Linux run).
+A run that still does not start (`benchmark_start_timeout`) on Direct3D 12 (not ReGPU) without the launcher's
+prebuild stamp points to Setup > Build > Prebuild shaders.
 ## The render thread held for seconds breaks the HUD command buffers (#725, #582, 2026-11-07)
 
 **The repro.** `FORZA_TEST_SWAP_STALLS="s:ms,..."` (testing only, `src/debug/frame_dump.cpp`) holds the render
