@@ -19,6 +19,10 @@ target_link_libraries(benchmark_camera_settings_test PRIVATE rex::runtime)
 target_include_directories(input_caps_test PRIVATE ../../src)
 target_link_libraries(input_caps_test PRIVATE rex::runtime)
 
+# The CRT's getenv deprecation, off as in the game's own build (forza-recomp/CMakeLists.txt).
+if(WIN32)
+    add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+endif()
 enable_testing()
 foreach(version 0 4)
     add_executable(benchmark_session_tu${version}_test ../benchmark_session_test.cpp)
