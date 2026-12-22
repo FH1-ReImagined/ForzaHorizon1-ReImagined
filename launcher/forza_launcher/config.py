@@ -62,8 +62,9 @@ def _default():
         "power": {"applied": None},
         # Saved with the imported settings so a locked file cannot replay them on restart.
         "last_graphics_import": "",
-        # Play in VR (vr.py): the first-time checklist was answered with "Don't show again".
-        "vr": {"checklist_hidden": False},
+        # Play in VR (vr.py): the first-time checklist was answered with "Don't show again"; applied: the
+        # in-game Graphics rows the last start set for VR only (vr.forced_rows), None: a flat start.
+        "vr": {"checklist_hidden": False, "applied": None},
         # The "Online features" choice (online_features.py, PRIVACY.md): on (None until made), the
         # welcome still to finish, and the installer run whose choice was applied.
         "online_features": {"on": None, "ask": False, "installer": ""},
