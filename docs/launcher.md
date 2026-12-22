@@ -1405,8 +1405,9 @@ such hook and relies on the file check) or while a file in a save folder (`<user
 folders of 16 hex digits other than the DLC folder `0000000000000000`) changed its time or size, appeared or went away
 in the last 2 s. Changes count from the watchdog's first look on, a quarter of a second after the close. However long
 that wait, the process ends 60 s after the close request with `FORZA: the close was ended after 60 s; held by ...` (a
-save call still running, a save file still changing, or the watchdog not answering): a thread of its own checks that, so
-a save call stuck behind the stuck close or a file look that hangs on a network folder cannot keep the game alive. A
+save call still running, a save file still changing, the watchdog not answering, or "nothing the watchdog can see"
+when none of those shows): a thread of its own checks that, so a save call stuck behind the stuck close or a file look
+that hangs on a network folder cannot keep the game alive. A
 forced end loses what a Task Manager kill would: a save inside a hooked call is waited for (up to the 60 s), anything else
 stops where it is. Like a normal close, which also ends with `_Exit` 200 ms after telling the guest threads to stop, it
 runs no teardown; forza.log is flushed line by line, and the graphics settings and the Vulkan driver cache are written to
@@ -1578,8 +1579,13 @@ still come last. Auto applies on a Steam Deck (as the GPU detection finds it) wh
 `/sys/class/power_supply` online (type Mains, USB, ...) and the system battery discharging; a controller's or a
 mouse's battery (scope Device) does not count. The power source is read once, at Play; Auto on another PC shows that
 it never applies there. An in-game Graphics Save stores only the rows the player changed (#1092, see
-[graphics-menu.md](graphics-menu.md)), so battery saver's values reach it only in a row the player changed there; a
-file from an older build holds every row, so the values battery saver forced at the last start (kept in
+[graphics-menu.md](graphics-menu.md)), so battery saver's values reach it only in a row the player changed there,
+with one exception: Upscaling, Anti-aliasing and Output are stored together as the screen shows them when either of the
+first two changed. Battery saver runs FSR 3 as FSR 1, so the screen shows Upscaling Off; if the player then picks SMAA,
+the stored Upscaling Off turns FSR 3 off in the launcher, and at a start Resolution of 1080p and up the stored Output
+sets FSR 3's output to it. At 1280 x 720 (the usual case on a Steam Deck, whose preset leaves Resolution at the default)
+the stored Output sets only Resolution, to 720p, and FSR 3's output stays; an output the screen cannot store (a WxH
+Resolution) is not stored at all. A file from an older build holds every row, so the values battery saver forced at the last start (kept in
 `launcher.json` under `power`) are still not taken from it as the player's choice. The shader
 prebuild plans with the player's own settings. Tests: `launcher/test_power.py` (fake sysfs).
 
@@ -1717,7 +1723,7 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   use it?", after the warnings when there are some), only for the settings still at their default: a value the
   player chose stays. Either button answers it for this hardware (`specs.world_detail` in `launcher.json`, the
   hardware signature), and a new launcher counts as answered, so setting Console again later brings no offer.
-  The in-game Graphics screen's Car detail, Shadow softness, Ambient occlusion and Texture filtering start from
+  The in-game Graphics screen's Car detail, Lighting, Shadow softness, Ambient occlusion and Texture filtering start from
   the launcher's values and its Save writes them back into `launcher.json` (`graphics-settings.json`, imported
   setting by setting at startup, on game exit, before Play, before Prebuild shaders and before a change made in the
   launcher (#1092), refreshing the Settings page), so the two agree, except for skipped rows and ReGPU FSR 1 rows, which stay in `graphics-settings.json`.

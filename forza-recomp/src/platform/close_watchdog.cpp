@@ -140,7 +140,7 @@ void Cap(int64_t armed_at_ms) {
         held = "the save file " + last_file + ", still changing";
         break;
       }
-      case CapHeld::kUnknown: held = "nothing known"; break;
+      case CapHeld::kUnknown: held = "nothing the watchdog can see"; break;
     }
     LogThenEnd([held] {
       REXLOG_ERROR("FORZA: the close was ended after 60 s; held by {}", held);
@@ -169,9 +169,13 @@ void Watch(int64_t armed_at_ms) {
   };
   auto observe = [&](int64_t now) {
     look(now);
+    // The count before the times: ~SaveScope stores the end time, then counts down, so a save
+    // that returns between the two loads is seen either as running or with its new end time.
+    const int saves = saves_running.load();
     const int64_t activity = std::max(last_save_end_ms.load(), last_file_change_ms.load());
-    return Observation{Ms(now - armed_at_ms), saves_running.load(), Since(now, activity)};
+    return Observation{Ms(now - armed_at_ms), saves, Since(now, activity)};
   };
+  bool told_end = false;  // the 10 s line is written once per close
   for (;;) {
     std::this_thread::sleep_for(Ms(250));
     const int64_t now = NowMs();
@@ -200,11 +204,13 @@ void Watch(int64_t armed_at_ms) {
     // call has started by then (the cap ends that one); without a backstop thread the line is
     // left out.
     const uint64_t attempt = ++end_attempt;
-    const bool backstop = Detached([attempt] {
-      std::this_thread::sleep_for(Ms(2000));
-      if (end_attempt.load() == attempt && saves_running.load() == 0) EndProcess();
-    });
-    if (backstop) REXLOG_ERROR("FORZA: the close did not finish in 10 s; ending the process");
+    if (!told_end && Detached([attempt] {
+          std::this_thread::sleep_for(Ms(2000));
+          if (end_attempt.load() == attempt && saves_running.load() == 0) EndProcess();
+        })) {
+      REXLOG_ERROR("FORZA: the close did not finish in 10 s; ending the process");
+      told_end = true;
+    }
     // Right before the end: one more look at the save calls and the files.
     const bool file_changed = look(NowMs());
     if (saves_running.load() > 0 || file_changed) {
@@ -216,8 +222,9 @@ void Watch(int64_t armed_at_ms) {
   }
 }
 
-// Watch, and should it throw (bad_alloc in the scan, say), the plain deadline: no save wait
-// from then on. The cap stands either way.
+// Watch, and should it throw (bad_alloc in the scan, say), the deadline with the save call
+// count alone: a hooked save call still holds the end, file changes no longer do. The cap
+// stands either way.
 void WatchOrDeadline(int64_t armed_at_ms) {
   try {
     Watch(armed_at_ms);
@@ -225,9 +232,10 @@ void WatchOrDeadline(int64_t armed_at_ms) {
   }
   for (;;) {
     const int64_t now = NowMs();
-    if (Ms(now - armed_at_ms) >= kDeadline) {
+    if (PlainDeadlineEnds(Ms(now - armed_at_ms), saves_running.load())) {
       LogThenEnd([] {
-        REXLOG_ERROR("FORZA: the close did not finish in 10 s; ending the process (no save check)");
+        REXLOG_ERROR("FORZA: the close did not finish in 10 s; ending the process (save calls "
+                     "checked, save files not)");
       });
     }
     std::this_thread::sleep_for(Ms(250));
@@ -273,7 +281,9 @@ void StallForTest() {
 // saves_running stays above zero. That only matters for a close that then stalls after
 // TerminateTitle (normally _Exit follows at once): the watchdog keeps waiting there and the
 // 60 s cap ends it. The game cannot see the SDK's OnClosing start (ReXApp::OnClosing is
-// private), so the count is not reset there.
+// private), so the count is not reset there. A guest longjmp across a hook would leave the
+// count up the same way: none of Title Update 4's setjmp sites (sub_82ADC4B8, sub_82AC58F8,
+// sub_82D0ACD0) calls either hooked function directly or below it, and the cap bounds the rest.
 SaveScope::SaveScope() { saves_running.fetch_add(1); }
 SaveScope::~SaveScope() {
   last_save_end_ms.store(NowMs());
