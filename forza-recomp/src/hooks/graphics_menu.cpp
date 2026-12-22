@@ -571,13 +571,23 @@ bool ReadPending(const FileState &state, std::string &text, bool &too_large) {
   }
 }
 
+// Tests only: runs between writing the temporary file and the check before the rename.
+void (*before_rename_check)() = nullptr;
+
 // Writes the rows this Save changed into graphics-settings.json, keeping what an earlier Save left
 // there for the launcher (#1092). Nothing changed: the file stays as it is.
 // The launcher may take the file in (and remove or rewrite it) while this runs: at its start, at
-// Play, and before a change on its Settings page. The file is checked again right before the
-// rename, and a file that changed since it was read is merged again, so rows the launcher has just
-// taken in are not written back over a newer launcher change. What is left is the moment between
-// that check and the rename; no lock is shared with the launcher.
+// Play, when the game it started ends, and before a change on its Settings page. The file is
+// checked again right before the rename, and a file that changed since it was read (or went away
+// while being read) is read and merged again, so rows the launcher has just taken in are not
+// written back over a newer launcher change. No lock is shared with the launcher, so these windows
+// are left (both were there when a Save wrote every row, too):
+// - the moment between that check and the rename;
+// - a whole Save renamed in after the launcher read the file and before it checks the file is
+//   unchanged: the launcher then leaves the file, and the rows it already took in are taken in again
+//   later, over a launcher change made in between;
+// - a Save renamed in after that check and before the launcher removes or rewrites the file: that
+//   Save's rows are lost, although the screen said "Settings saved."
 bool Save(const std::vector<save::Row> &changed) {
   if (changed.empty())
     return true;
@@ -591,8 +601,14 @@ bool Save(const std::vector<save::Row> &changed) {
     FileState before, after;
     std::string existing;
     bool too_large = false;
-    if (!StatPending(before) || !ReadPending(before, existing, too_large))
+    if (!StatPending(before))
       return false;
+    if (!ReadPending(before, existing, too_large)) {
+      // Removed or replaced between the look and the read: go round again.
+      if (StatPending(after) && !(after == before))
+        continue;
+      return false;
+    }
     bool damaged = too_large;
     const auto text = too_large ? save::MergeSettingsFile({}, changed)
                                 : save::MergeSettingsFile(existing, changed, &damaged);
@@ -603,13 +619,15 @@ bool Save(const std::vector<save::Row> &changed) {
       if (!out)
         return false;
     }
+    if (before_rename_check)
+      before_rename_check();
     if (!StatPending(after))
       break;
     if (!(after == before))
       continue;   // the launcher took the file in meanwhile: merge with what is there now
     if (damaged)
-      REXLOG_WARN("Graphics menu: {} could not be read; it now holds only this Save's changes",
-                  pending_path.filename().string());
+      REXLOG_WARN("Graphics menu: {} could not be kept (damaged or too large); it now holds only "
+                  "this Save's changes", pending_path.filename().string());
     // Windows rename does not replace an existing destination. Keep the previous
     // request intact until the complete replacement has been written.
 #ifdef _WIN32
@@ -985,14 +1003,18 @@ void SyncSettings(Native &ui, uint8_t *base) {
 }
 // A Save Direct3D 12 cannot rebuild for: Output, Upscaling, MSAA scene resolution and
 // Anti-aliasing changed by hand go back to what the screen showed. True when other edits are left
-// to apply and save. A Quality preset applies whole or not at all: when this Save picked a preset
-// and it moves one of those rows, the whole Save is refused as before (false).
-bool KeepOtherEdits() {
-  bool reverted = false;
+// to apply and save. The Quality preset row decides what counts as a preset: when it reads a
+// preset this Save picked (not Custom) and one of those rows moved, the whole Save is refused as
+// before, and `message` names the rows. A preset picked and then edited by hand reads Custom
+// (SyncSettings), so its rows count as changed by hand: the refused ones go back, the rest stay.
+bool KeepOtherEdits(std::string &message) {
+  std::vector<std::string> moved;
   for (const size_t i : {size_t(0), size_t(1), size_t(2), kAntiAliasing})
-    reverted |= settings[i].value != saved_settings[i].value;
-  if (reverted && settings[8].value != saved_settings[8].value && settings[8].value != "custom")
+    if (settings[i].value != saved_settings[i].value) moved.push_back(settings[i].label);
+  if (!moved.empty() && settings[8].value != saved_settings[8].value && settings[8].value != "custom") {
+    message = PresetRefusal(moved);
     return false;
+  }
   for (const size_t i : {size_t(0), size_t(1), size_t(2), kAntiAliasing})
     settings[i].value = saved_settings[i].value;
   AntiAliasingChoices();
@@ -1361,7 +1383,7 @@ void Tick(PPCContext& ctx, uint8_t* base) {
       // the other edits of this Save are still applied and saved (#1092).
       completed = true;
       message = "Live graphics requires the updated Vulkan renderer.";
-      if (KeepOtherEdits()) {
+      if (KeepOtherEdits(message)) {
         success = CommitSettings();
         if (success) {
           message = "Saved. Output and MSAA scene resolution need the Vulkan renderer.";
@@ -1370,6 +1392,12 @@ void Tick(PPCContext& ctx, uint8_t* base) {
           message = "Applied, but could not save settings.";
         }
       }
+    } else if (const auto scale = save::LiveSceneScaleProblem(settings[2].value);
+               !scale.empty() && rex::cvar::GetFlagByName("gpu_plugin") != "regpu") {
+      // The renderer would refuse the request with its own text; say what to do instead. The
+      // scale stays the launcher's: it is never lowered without the player.
+      completed = true;
+      message = scale;
     } else {
       const auto output = settings[0].value;
       const auto width = output == "4k" ? "3840" : output == "720p" ? "1280" :

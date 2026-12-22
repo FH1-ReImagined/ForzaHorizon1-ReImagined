@@ -428,7 +428,8 @@ int main() {
     settings[2].value = "2";
     settings[5].value = "5";
     settings[8].value = "custom";   // what SyncSettings shows after a change by hand
-    Check(KeepOtherEdits(), "other edits are left to save");
+    std::string refusal;
+    Check(KeepOtherEdits(refusal), "other edits are left to save");
     Check(settings[0].value == saved_settings[0].value && settings[2].value == saved_settings[2].value &&
               settings[5].value == "5",
           "output and scene resolution go back, texture filtering stays");
@@ -436,7 +437,7 @@ int main() {
                                   "\"anisotropic_override\"=\"5\";",
           "the kept edit is saved, the refused rows are not");
     settings[0].value = "4k";
-    Check(!KeepOtherEdits() && settings[0].value == saved_settings[0].value,
+    Check(!KeepOtherEdits(refusal) && settings[0].value == saved_settings[0].value,
           "a Save of only refused rows has nothing else to keep");
     // A Quality preset that moves a refused row: the whole Save is refused, nothing is put back here
     // (the refusal restores every row).
@@ -445,19 +446,55 @@ int main() {
     settings[2].value = saved_settings[2].value == "1" ? "2" : "1";
     settings[5].value = "2";
     const auto picked = settings;
-    Check(!KeepOtherEdits() && settings[5].value == picked[5].value && settings[2].value == picked[2].value,
+    refusal.clear();
+    Check(!KeepOtherEdits(refusal) && settings[5].value == picked[5].value && settings[2].value == picked[2].value,
           "a preset that moves a refused row is refused whole");
+    Check(refusal == "Nothing saved: this Quality preset changes MSAA scene resolution, which needs the "
+                     "Vulkan renderer.", "the refusal names the row that needs Vulkan");
     settings = saved_settings;
     settings[8].value = "low";
     settings[5].value = "2";
-    Check(KeepOtherEdits() && settings[5].value == "2", "a preset that moves no refused row is kept");
+    Check(KeepOtherEdits(refusal) && settings[5].value == "2", "a preset that moves no refused row is kept");
     settings = saved_settings;
     // Upscaling and Anti-aliasing are stored together.
     fs::remove(pending_path);
     settings[kAntiAliasing].choices.push_back({"smaa", "SMAA 1x"});
     settings[kAntiAliasing].value = "smaa";
-    Check(commit() && stored() == "\"upscaler\"=\"off\";\"anti_aliasing\"=\"smaa\";",
-          "an Anti-aliasing change brings the Upscaling row");
+    Check(commit() && stored() == "\"output\"=\"720p\";\"upscaler\"=\"off\";\"anti_aliasing\"=\"smaa\";",
+          "an Anti-aliasing change brings the Upscaling and Output rows");
+    // An output the screen cannot store stays out; an Output change alone is stored alone.
+    fs::remove(pending_path);
+    settings[0].value = saved_settings[0].value = "1600x900";
+    settings[kAntiAliasing].value = "game";
+    Check(commit() && stored() == "\"upscaler\"=\"off\";\"anti_aliasing\"=\"game\";",
+          "an output the Save cannot store does not come with the pair");
+    fs::remove(pending_path);
+    settings[0].value = saved_settings[0].value = "720p";
+    settings[0].value = "1080p";
+    Check(commit() && stored() == "\"output\"=\"1080p\";", "an Output change alone is stored alone");
+    settings[0].value = "720p";
+    saved_settings = settings;
+    // The launcher takes the file in between this Save's read and its rename: the Save merges again
+    // with what is there then (nothing), so the rows it read are not written back.
+    { std::ofstream(pending_path, std::ios::binary) << "{\"version\":1,\"settings\":{\"vsync\":\"false\"}}"; }
+    static bool removed = false;
+    removed = false;
+    before_rename_check = [] { if (!removed) { removed = true; std::filesystem::remove(pending_path); } };
+    settings[kShadowSoftness].value = "softer";
+    Check(commit() && removed && stored() == "\"world_shadow_filter\"=\"softer\";",
+          "a file taken in during the Save is merged again, without its old rows");
+    // The launcher rewrites it (rows it kept) meanwhile: those are merged in.
+    static int rewrites = 0;
+    rewrites = 0;
+    before_rename_check = [] {
+      if (rewrites++ == 0)
+        std::ofstream(pending_path, std::ios::binary) << "{\"version\":1,\"settings\":{\"upscaler\":\"fsr1_quality\"}}";
+    };
+    settings[kShadowSoftness].value = "soft";
+    Check(commit() && rewrites == 2 &&
+              stored() == "\"upscaler\"=\"fsr1_quality\";\"world_shadow_filter\"=\"soft\";",
+          "a file rewritten during the Save is merged again with what is there then");
+    before_rename_check = nullptr;
     // A directory where the file goes: the Save fails without throwing, its rows wait for the next.
     fs::remove(pending_path);
     fs::create_directories(pending_path);

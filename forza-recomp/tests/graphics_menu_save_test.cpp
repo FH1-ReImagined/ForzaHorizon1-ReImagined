@@ -161,6 +161,49 @@ int main() {
   changed = WithPairedRows(ChangedRows(fsr3, fsr3, {"anti_aliasing"}), fsr3);
   Check(changed.size() == 2 && changed[0].key == "upscaler", "an unsaved Anti-aliasing row brings Upscaling");
 
+  // Output goes with the pair when it is a row the Save may store, as the screen shows it.
+  auto withOutput = Opened();
+  changed = WithPairedRows(ChangedRows(withOutput, With(withOutput, "upscaler", "fsr3_quality")),
+                           With(withOutput, "upscaler", "fsr3_quality"));
+  Check(changed.size() == 3 && changed[0].key == "output" && changed[0].value == "1440p" &&
+            changed[1].key == "upscaler" && changed[2].key == "anti_aliasing",
+        "an Upscaling change brings Output and Anti-aliasing");
+  changed = WithPairedRows(ChangedRows(withOutput, With(withOutput, "output", "4k")), With(withOutput, "output", "4k"));
+  Check(changed.size() == 1 && changed[0].key == "output", "an Output change alone is stored alone");
+  changed = WithPairedRows(ChangedRows(battery, smaa), smaa);
+  Check(changed.size() == 2, "an Output the Save may not store does not come with the pair");
+
+  // A merge that would be larger than the launcher reads keeps only this Save's rows.
+  std::string many = "{\"version\":1,\"settings\":{";
+  for (int i = 0; many.size() < kMaxFileBytes - 40; ++i) many += "\"k" + std::to_string(i) + "\":1,";
+  many += "\"z\":1}}";
+  Check(many.size() <= kMaxFileBytes && ReadSettingsFile(many), "a compact file just under the limit is read");
+  text = MergeSettingsFile(many, {{"vsync", "false"}}, &damaged);
+  Check(damaged && Settings(text) == "\"vsync\"=\"false\";", "a merge over 16384 bytes keeps only this Save's rows");
+  // Numbers: 32 characters at most (Python's json refuses very long integers).
+  Check(ReadSettingsFile("{\"version\":1,\"settings\":{\"n\":" + std::string(32, '9') + "}}").has_value(),
+        "a 32-character number is read");
+  Check(!ReadSettingsFile("{\"version\":1,\"settings\":{\"n\":" + std::string(33, '9') + "}}"),
+        "a longer number is damaged");
+  Check(!ReadSettingsFile("{\"version\":1,\"settings\":{\"n\":" + std::string(5000, '9') + "}}"),
+        "a 5000-digit number is damaged");
+
+  // The messages the screen shows.
+  Check(LiveSceneScaleProblem("3").empty() && LiveSceneScaleProblem("1").empty() &&
+            LiveSceneScaleProblem("9").empty() && LiveSceneScaleProblem("").empty(),
+        "scales the renderer rebuilds bring no message");
+  Check(LiveSceneScaleProblem("5") == "Render scale 5x from the launcher can't change live. With Upscaling Off, "
+                                     "set MSAA scene resolution to 3x or lower first, or make this change in the launcher.",
+        "Render scale 4x to 8x says what to do");
+  Check(LiveSceneScaleProblem("8").size() <= 240, "the message fits the screen's text limit");
+  Check(PresetRefusal({"MSAA scene resolution"}) ==
+            "Nothing saved: this Quality preset changes MSAA scene resolution, which needs the Vulkan renderer.",
+        "a preset refusal names its row");
+  Check(PresetRefusal({"Output resolution", "Upscaling", "MSAA scene resolution", "Anti-aliasing"}) ==
+            "Nothing saved: this Quality preset changes Output resolution, Upscaling, MSAA scene resolution and "
+            "Anti-aliasing, which need the Vulkan renderer.",
+        "a preset refusal names all its rows");
+
   // Files the launcher refuses for good are damaged: larger than it reads, or not UTF-8.
   std::string large = "{\"version\":1,\"settings\":{\"pad\":\"" + std::string(kMaxFileBytes, 'x') + "\"}}";
   text = MergeSettingsFile(large, {{"vsync", "false"}}, &damaged);

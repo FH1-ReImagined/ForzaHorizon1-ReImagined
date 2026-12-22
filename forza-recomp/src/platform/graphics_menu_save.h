@@ -42,9 +42,13 @@ inline std::vector<Row> ChangedRows(const std::vector<Row>& baseline, const std:
 // Rows the launcher checks against each other: an Anti-aliasing row against the Upscaling row
 // beside it, or against its own upscaler when the file has none (ingame.translate_partial). A row it
 // refuses stays in the file, so these two are stored together: when either is to be stored, the
-// other goes with it, as the screen shows it.
+// other goes with it, as the screen shows it. Output goes with them too (when it is a row the Save
+// may store, that is in `current`): the launcher keeps one output per mode (its Resolution, FSR 3's
+// and DLSS's), and only the output row sets them, so the next start runs the new mode at the
+// output the Save applied.
 inline std::vector<Row> WithPairedRows(const std::vector<Row>& changed, const std::vector<Row>& current) {
   constexpr std::string_view kPair[] = {"upscaler", "anti_aliasing"};
+  constexpr std::string_view kWithPair[] = {"upscaler", "anti_aliasing", "output"};
   const auto in = [](const std::vector<Row>& rows, std::string_view key) {
     return std::any_of(rows.begin(), rows.end(), [&](const Row& row) { return row.key == key; });
   };
@@ -52,7 +56,8 @@ inline std::vector<Row> WithPairedRows(const std::vector<Row>& changed, const st
                                 [&](std::string_view key) { return in(changed, key); });
   std::vector<Row> out;
   for (const auto& row : current)
-    if (in(changed, row.key) || (pair && std::find(std::begin(kPair), std::end(kPair), row.key) != std::end(kPair)))
+    if (in(changed, row.key) ||
+        (pair && std::find(std::begin(kWithPair), std::end(kWithPair), row.key) != std::end(kWithPair)))
       out.push_back(row);
   return out;
 }
@@ -128,7 +133,14 @@ struct Reader {
     while (at < text.size() && text[at] >= '0' && text[at] <= '9') ++at;
     return at > start;
   }
+  // At most 32 characters: Python's json refuses an integer of more than 4300 digits, and no
+  // writer of this file makes long numbers.
   bool Number() {
+    const size_t start = at;
+    if (!NumberToken()) return false;
+    return at - start <= 32;
+  }
+  bool NumberToken() {
     if (at < text.size() && text[at] == '-') ++at;
     if (at < text.size() && text[at] == '0') ++at;
     else if (!Digits()) return false;
@@ -237,7 +249,8 @@ inline std::optional<std::vector<RawEntry>> ReadSettingsFile(std::string_view te
 
 // The file a Save writes: the entries of `existing` (the file's text; empty when there is none)
 // with the changed rows' values put in place of theirs, then the changed rows it did not have.
-// A damaged `existing` (ReadSettingsFile) is replaced by the changed rows; `damaged` says so.
+// A damaged `existing` (ReadSettingsFile) is replaced by the changed rows; `damaged` says so. So is
+// one the merge would make larger than kMaxFileBytes (the launcher would refuse it for good).
 // An empty result means there is nothing to write.
 inline std::string MergeSettingsFile(std::string_view existing, const std::vector<Row>& changed,
                                      bool* damaged = nullptr) {
@@ -255,10 +268,40 @@ inline std::string MergeSettingsFile(std::string_view existing, const std::vecto
     if (!found) entries.push_back({key, value});
   }
   if (entries.empty()) return {};
-  std::string out = "{\n  \"version\": 1,\n  \"settings\": {\n";
-  for (size_t i = 0; i < entries.size(); ++i)
-    out += "    " + entries[i].key + ": " + entries[i].value + (i + 1 < entries.size() ? ",\n" : "\n");
-  return out + "  }\n}\n";
+  const auto write = [](const std::vector<RawEntry>& rows) {
+    std::string out = "{\n  \"version\": 1,\n  \"settings\": {\n";
+    for (size_t i = 0; i < rows.size(); ++i)
+      out += "    " + rows[i].key + ": " + rows[i].value + (i + 1 < rows.size() ? ",\n" : "\n");
+    return out + "  }\n}\n";
+  };
+  auto out = write(entries);
+  if (out.size() > kMaxFileBytes && !existing.empty()) {
+    std::vector<RawEntry> own;
+    for (const auto& row : changed) own.push_back({detail::Quote(row.key), detail::Quote(row.value)});
+    if (damaged) *damaged = true;
+    out = own.empty() ? std::string() : write(own);
+  }
+  return out;
+}
+
+// The message when Direct3D 12 refuses a whole Save because the Quality preset picked in it moves
+// rows that need the Vulkan renderer (`rows`: their labels on the screen).
+inline std::string PresetRefusal(const std::vector<std::string>& rows) {
+  std::string names;
+  for (size_t i = 0; i < rows.size(); ++i)
+    names += (i == 0 ? "" : i + 1 == rows.size() ? " and " : ", ") + rows[i];
+  return "Nothing saved: this Quality preset changes " + names + ", which " +
+         (rows.size() == 1 ? "needs" : "need") + " the Vulkan renderer.";
+}
+
+// The Vulkan renderer rebuilds live only at an MSAA scene of 1x to 3x (SDK patch 0075). A launcher
+// Render scale of 4x to 8x is kept as it is (never lowered without the player), so a Save that needs
+// a rebuild stops with this message; empty when the scale can be rebuilt. ReGPU limits the scale
+// itself and does not use this.
+inline std::string LiveSceneScaleProblem(std::string_view scale) {
+  if (scale.size() != 1 || scale[0] < '4' || scale[0] > '8') return {};
+  return "Render scale " + std::string(scale) + "x from the launcher can't change live. With Upscaling "
+         "Off, set MSAA scene resolution to 3x or lower first, or make this change in the launcher.";
 }
 
 }  // namespace forza::graphics_menu::save

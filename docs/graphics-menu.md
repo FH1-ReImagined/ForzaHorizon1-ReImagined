@@ -55,32 +55,54 @@ Ultra) also applies on Save; see [Car detail](graphics-detail.md#car-detail-361)
 A Save stores only the rows changed on that visit of the screen (#1092): a row
 whose value differs from what it showed when the screen opened, or at the
 visit's previous Save. A row changed and changed back is not stored, and the
-Quality preset itself never is (the rows it sets are, when they changed).
-Upscaling and Anti-aliasing are stored together when either changed, as the
-screen shows them: the launcher checks one against the other. The rows are
-merged into `graphics-settings.json`: what an earlier Save left there, and the
-rows the launcher kept (ReGPU's FSR 1), stay unless this Save changed them. So
-a value the screen only showed is never stored: a launcher change made while
-the game runs, VR's 72 fps and render scale 2, the render scale DLSS, FSR 3 or
-a separate anti-aliasing method pass on the command line, and Battery saver's
-values. A launcher Render scale of 4 to 8 shows in MSAA scene resolution as
-"5120 x 2880 (4x, current)" and so on, and stays as it is when that row is not
-touched. A Save without a change writes nothing. A file the launcher would
-refuse (cut short, not JSON, another version, over 16384 bytes, not UTF-8) is
+Quality preset itself never is (the rows it sets are, when they changed). The
+rows are merged into `graphics-settings.json`: what an earlier Save left there,
+and the rows the launcher kept (ReGPU's FSR 1), stay unless this Save changed
+them. So a value the screen only showed is not stored: a launcher change made
+while the game runs, VR's 72 fps and render scale 2, the render scale DLSS,
+FSR 3 or a separate anti-aliasing method pass on the command line, and Battery
+saver's values. The one exception: when Upscaling or Anti-aliasing changed,
+both are stored, with Output, as the screen shows them, even over a launcher
+change made while the game runs. The launcher checks Anti-aliasing against
+Upscaling, and keeps one output per mode (Resolution, FSR 3's and DLSS's) that
+only the Output row sets, so the next start runs the new mode at the output the
+Save applied.
+
+A launcher Render scale of 4 to 8 shows in MSAA scene resolution as "5120 x
+2880 (4x, current)" and so on, and stays as it is when that row is not touched.
+The Vulkan renderer rebuilds live only at 1x to 3x, so on Vulkan a Save that
+changes Output, Upscaling, MSAA scene resolution or Anti-aliasing then stops
+with "Render scale 4x from the launcher can't change live. With Upscaling Off,
+set MSAA scene resolution to 3x or lower first, or make this change in the
+launcher." and nothing of it is applied; the game never lowers the scale on its
+own. ReGPU limits the scale itself and is not affected.
+
+A Save without a change writes nothing. A file the launcher would refuse (cut
+short, not JSON, another version, over 16384 bytes, not UTF-8, a number longer
+than 32 characters), or one the merge would make larger than 16384 bytes, is
 replaced by the Save's rows, with a warning in the log; one that exists but
 cannot be read is left alone and the Save reports that it could not save, and
 its rows go with the next Save. The launcher may take the file in while the
 game writes it: the file is checked again right before it is replaced, and a
-Save merges again with what is there if it changed since it was read.
-Code: `src/platform/graphics_menu_save.h`; tests: `tests/graphics_menu_save_test.cpp`
+Save merges again with what is there if it changed since it was read. No lock
+is shared with the launcher, so in rare timing a Save that lands just while the
+launcher takes the file in can be taken in twice, or (if it lands between the
+launcher's check and its clean-up) be lost although the screen said "Settings
+saved."; both were possible before as well. Code:
+`src/platform/graphics_menu_save.h`; tests: `tests/graphics_menu_save_test.cpp`
 and `tests/title_menu_test.cpp`.
 
 On Direct3D 12, which cannot rebuild for a new Output or MSAA scene resolution
 while running, a Save that changes them by hand puts those rows (with Upscaling
 and Anti-aliasing) back and still applies and saves its other edits, saying
 "Saved. Output and MSAA scene resolution need the Vulkan renderer." A Save of
-only those rows, or one whose Quality preset moves one of them, is refused as a
-whole as before ("Live graphics requires the updated Vulkan renderer.").
+only those rows is refused as a whole as before ("Live graphics requires the
+updated Vulkan renderer."). So is one whose Quality preset row reads a preset
+picked in this Save that moves one of those rows, saying which, for example
+"Nothing saved: this Quality preset changes MSAA scene resolution, which needs
+the Vulkan renderer." A preset picked and then edited by hand reads Custom, so
+its rows count as changed by hand: the ones that need Vulkan go back and the
+rest are saved.
 
 The renderer applies one complete request between frames, waits for GPU work,
 and rebuilds affected caches together. Failure restores the previous state.
