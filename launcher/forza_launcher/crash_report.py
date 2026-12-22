@@ -178,10 +178,14 @@ def collect(plan, code, context):
     log = game.log_path_of(plan)
     current = game.log_is_current(plan)
     # This session only (#609): the launcher moved the last one's to forza.previous.log. When the
-    # session reached the size limit its start is in forza.1.log (game.session_roll).
+    # session reached the size limit its start is in forza.1.log (game.session_roll). When the move
+    # failed, the kept file still holds the last session first: each read starts where this one began
+    # (game.session_start, #1191).
     roll = game.session_roll(plan) if current else None
     try:
-        tail = game.read_log_tail(log) if log is not None and current else []
+        tail = []
+        if log is not None and current:
+            tail = game.read_log_tail(log, start=game.session_start(plan, log))
         note = "" if tail else "The log is empty or no log path was configured."
     except FileNotFoundError:
         tail, note = [], "The game wrote no log in this session."
@@ -189,7 +193,7 @@ def collect(plan, code, context):
         tail, note = [], "The game log could not be read."
     if roll is not None and len(tail) < 200:
         try:
-            tail = game.read_log_tail(roll, 200 - len(tail)) + tail
+            tail = game.read_log_tail(roll, 200 - len(tail), start=game.session_start(plan, roll)) + tail
         except OSError:
             pass
     startup = ""
@@ -197,7 +201,9 @@ def collect(plan, code, context):
         note = "No new log output was written. The previous run's log has been excluded."
     if log is not None and current:
         try:
-            with (roll or log).open("rb") as f:
+            first = roll or log
+            with first.open("rb") as f:
+                f.seek(game.session_start(plan, first))
                 startup = f.read(32768).decode("utf-8", errors="replace")
         except OSError:
             pass
