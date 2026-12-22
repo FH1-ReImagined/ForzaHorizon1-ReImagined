@@ -134,8 +134,9 @@ saved."; both were possible before as well. Code:
 and `tests/title_menu_test.cpp`.
 
 On Direct3D 12, which cannot rebuild for a new Output or MSAA scene resolution
-while running, a Save that changes them by hand puts those rows (with Upscaling
-and Anti-aliasing) back and still applies and saves its other edits, saying
+while running, a Save that changes them by hand puts those rows back (Upscaling
+and Anti-aliasing too when the mode asked for changes; a kept value moved to
+Off stays) and still applies and saves its other edits, saying
 "Saved. Output and MSAA scene resolution need the Vulkan renderer." A Save of
 only those rows is refused as a whole as before ("Live graphics requires the
 updated Vulkan renderer."). So is one whose Quality preset row reads a preset
@@ -182,19 +183,22 @@ current NVIDIA driver; the game log has the reason. The previous settings are
 back." A failed rebuild in any other mode says "The renderer could not start
 these settings; the game log has the reason. The previous settings are back."
 When DLSS or DLAA was set for the start (through the launcher, which names the
-runtime) but NVIDIA's runtime did not start, the renderer says so in the status
-it writes for the launcher (`FORZA_DLSS_STATUS_FILE`: "error: NVIDIA DLSS
-initialization failed; continuing with native rendering"). Only that status
-counts: "output/scale or render-target path is incompatible" is written before
-the runtime is tried (a start whose render scale or render-target path doesn't
-fit, which the launcher's own DLSS starts never are), and a live switch to DLSS
-may still work there. The screen reads it when it opens, while
-the session is still on that DLSS or DLAA mode (the renderer uses the same
-wording for a failed live rebuild in any mode but FSR 3, which must not count):
-from then on in that run it offers no DLSS or DLAA choice, and the value set for
-the start is shown as "(not running)", exactly as in a start without the runtime
-(#1181). DLSS that started and later stopped ("reconstruction stopped") still
-scales the frame up, so it keeps its normal row: Upscaling Off then rebuilds. Saved choices are written atomically to
+runtime) but does not run, the renderer says so in the status it writes for the
+launcher (`FORZA_DLSS_STATUS_FILE`): "error: NVIDIA DLSS initialization failed;
+continuing with native rendering" (NVIDIA's runtime could not start) or
+"error: NVIDIA DLSS output/scale or render-target path is incompatible;
+continuing with native rendering" (written before the runtime is tried: another
+render-target path, for example `render_target_path_vulkan` in the extra
+arguments, where every live rebuild is refused too, or a hand-made start whose
+render scale didn't fit). The screen reads it when it opens, while the session
+is still on that DLSS or DLAA mode (the renderer uses the same wording for a
+failed live rebuild in any mode but FSR 3, which must not count). After either
+status DLSS is not running in this run: the screen offers no DLSS or DLAA choice
+and shows the value set for the start as "(not running)", exactly as in a start
+without the runtime (#1181). A hand-made start with a scale that didn't fit only
+loses the live switch to DLSS until a restart. DLSS that started and later
+stopped ("reconstruction stopped") still scales the frame up, so it keeps its
+normal row: Upscaling Off then rebuilds. Saved choices are written atomically to
 `graphics-settings.json`; the launcher validates and imports them setting by
 setting at startup, on game exit, before Play, before Prebuild shaders and
 before a change made in the launcher (refreshing the Settings page). Any skipped or unsupported rows and ReGPU FSR

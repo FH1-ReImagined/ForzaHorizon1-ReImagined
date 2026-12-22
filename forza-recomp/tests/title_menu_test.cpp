@@ -14,11 +14,13 @@ FixtureMemory fixture_memory;
 // This checks the modal/departure lifecycle, not native input repeat or drawing.
 #include "../src/hooks/graphics_menu.cpp"
 // Settings the game's other files and its renderer define; this test links neither. Their defaults
-// are what the screen shows for an unset value, so Snapshot sees the same rows as without them.
+// are what the screen shows for an unset value (its first choice, or empty), so Snapshot sees the
+// same rows as without them. They are not all the game's defaults: gpu_backend and frame_rate stay
+// empty (the game has "vulkan" and 30, src/main.cpp) so the cases that need a backend set it.
 REXCVAR_DEFINE_STRING(fh1_upscaler, "off", "Display", "test: the session's upscaler");
 REXCVAR_DEFINE_STRING(gpu_backend, "", "GPU", "test");
 REXCVAR_DEFINE_STRING(fh1_graphics_request, "", "Display", "test");
-REXCVAR_DEFINE_STRING(frame_rate, "60", "Display", "test");
+REXCVAR_DEFINE_STRING(frame_rate, "", "Display", "test");
 REXCVAR_DEFINE_STRING(vsync, "true", "Display", "test");
 REXCVAR_DEFINE_STRING(anisotropic_override, "-1", "Display", "test");
 REXCVAR_DEFINE_STRING(forza_hud_edges, "false", "Display", "test");
@@ -807,42 +809,119 @@ int main() {
     Check(KeepEditsWithoutRebuild() && settings[2].value == "1" && commit() &&
               stored() == "\"motion_blur\"=\"" + settings[kMotionBlur].value + "\";",
           "MSAA scene resolution changed with Output 1280 x 720 goes back and is not stored");
-    // The same Save through Tick on Vulkan: a kept DLSS value moved to Off, Motion blur and Output
-    // 1280 x 720. The Save says so, puts Output back on the screen and stores the rest.
+    // Saves through Tick, the screen's frame step: the refusals, what they save and say, and the rows
+    // they put back on the screen.
     {
-      rex::cvar::SetFlagByName("gpu_backend", "vulkan");
-      saved_settings[1].value = "quality";
-      saved_settings[kAntiAliasing].value = "integrated";
-      Snapshot();
+      // Opens the screen on `backend` with Upscaling and Anti-aliasing as saved, the list component
+      // and one native row per setting in fixture memory.
+      const auto open_screen = [&](const char *backend, const char *upscaler, const char *aa) {
+        rex::cvar::SetFlagByName("gpu_backend", backend);
+        rex::cvar::SetFlagByName("motion_blur", "true");
+        saved_settings[0].value = "1080p";
+        saved_settings[1].value = upscaler;
+        saved_settings[2].value = "1";
+        saved_settings[kAntiAliasing].value = aa;
+        Snapshot();
+        graphics_screen = 0x5000;
+        Write(memory.data(), graphics_screen + 0x16C, 0x5800);   // the list component
+        Write(memory.data(), 0x5800 + 0x130, 0);                  // no row nodes: RefreshRelevance waits
+        Write(memory.data(), 0x5800 + 0x6C, 0x5900);              // its refresh method
+        Write(memory.data(), 0x5900 + 0x28, 0x11111115);
+        native_rows.assign(settings.size(), 0);
+        for (size_t i = 0; i < native_rows.size(); ++i) native_rows[i] = 0x5400 + uint32_t(i) * 0x20;
+      };
+      // Saves what the rows show now, as the Save button does, and runs one frame.
+      const auto save_now = [&] {
+        save_requested = true;
+        title_layout_pending = false;
+        allow_commit = true;
+        last_binding.clear();
+        PPCContext ctx{};
+        Tick(ctx, memory.data());
+        allow_commit = false;
+      };
+      const auto index_of = [&](size_t row) {
+        const auto &choices = settings[row].choices;
+        for (size_t j = 0; j < choices.size(); ++j)
+          if (choices[j].value == settings[row].value) return uint32_t(j);
+        return uint32_t(~0u);
+      };
+      const std::string no_720p = "Output 1280 x 720 can't change live: the renderer rebuilds at 1920 x 1080, "
+                                  "2560 x 1440 and 3840 x 2160 only. Choose it in the launcher (Resolution preset).";
+      // Vulkan: a kept DLSS value moved to Off, Motion blur and Output 1280 x 720.
+      open_screen("vulkan", "quality", "integrated");
       Check(IsKept(settings[1]), "DLSS Quality is kept (this test has no DLSS runtime)");
-      graphics_screen = 0x5000;
-      Write(memory.data(), graphics_screen + 0x16C, 0x5800);   // the list component
-      Write(memory.data(), 0x5800 + 0x130, 0);                  // no row nodes: RefreshRelevance waits
-      Write(memory.data(), 0x5800 + 0x6C, 0x5900);              // its refresh method
-      Write(memory.data(), 0x5900 + 0x28, 0x11111115);
-      native_rows.assign(settings.size(), 0);
-      for (size_t i = 0; i < native_rows.size(); ++i) native_rows[i] = 0x5400 + uint32_t(i) * 0x20;
       settings[1].value = "off";
       AntiAliasingChoices();
-      settings[kMotionBlur].value = settings[kMotionBlur].value == "true" ? "false" : "true";
+      settings[kMotionBlur].value = "false";
       settings[0].value = "720p";
-      save_requested = true;
-      title_layout_pending = false;
-      allow_commit = true;
       fs::remove(pending_path);
-      PPCContext ctx{};
-      Tick(ctx, memory.data());
-      Check(last_binding == "Saved the rest. Output 1280 x 720 can't change live: the renderer rebuilds at "
-                            "1920 x 1080, 2560 x 1440 and 3840 x 2160 only. Choose it in the launcher "
-                            "(Resolution preset).",
-            "the Save says what it saved and why Output went back");
+      save_now();
+      Check(last_binding == "Saved the rest. " + no_720p, "the Save says what it saved and why Output went back");
       Check(settings[0].value == "1080p" && Read(memory.data(), native_rows[0] + 8) == 1 &&
                 settings[1].value == "off" && save_message_shown,
             "Output is back at 1920 x 1080 on the screen, Upscaling stays Off");
       Check(stored() == "\"output\"=\"1080p\";\"upscaler\"=\"off\";\"anti_aliasing\"=\"game\";"
-                        "\"motion_blur\"=\"" + settings[kMotionBlur].value + "\";",
+                        "\"motion_blur\"=\"false\";",
             "the kept value moved to Off and Motion blur are stored, Output 1280 x 720 is not");
-      allow_commit = false;
+      // The same Save when the file can't be written: it says so and still gives the reason.
+      open_screen("vulkan", "quality", "integrated");
+      settings[1].value = "off";
+      AntiAliasingChoices();
+      settings[kMotionBlur].value = "false";
+      settings[0].value = "720p";
+      fs::remove(pending_path);
+      fs::create_directories(pending_path);
+      save_now();
+      fs::remove(pending_path);
+      Check(last_binding == "Applied, but could not save settings. " + no_720p,
+            "a failed write says so and still gives the reason");
+      Check(settings[0].value == "1080p" && Read(memory.data(), native_rows[0] + 8) == 1,
+            "after a failed write Output is back at 1920 x 1080 on the screen");
+      unsaved_keys.clear();
+      // Direct3D 12: the same Save goes through its own branch, with its own text.
+      open_screen("d3d12", "quality", "integrated");
+      settings[1].value = "off";
+      AntiAliasingChoices();
+      settings[kMotionBlur].value = "false";
+      settings[0].value = "1440p";
+      save_now();
+      Check(last_binding == "Saved. Output and MSAA scene resolution need the Vulkan renderer.",
+            "Direct3D 12 says what needs Vulkan");
+      Check(settings[0].value == "1080p" && Read(memory.data(), native_rows[0] + 8) == 1 &&
+                settings[1].value == "off" &&
+                stored() == "\"output\"=\"1080p\";\"upscaler\"=\"off\";\"anti_aliasing\"=\"game\";"
+                            "\"motion_blur\"=\"false\";",
+            "Direct3D 12 puts Output back and saves the move to Off and Motion blur");
+      // Direct3D 12 and a Quality preset that moves MSAA scene resolution: refused whole, its own text.
+      open_screen("d3d12", "off", "game");
+      settings[8].value = "high";
+      ApplyPreset();
+      Check(settings[2].value == "2", "High at 1920 x 1080 sets MSAA scene resolution 2x");
+      fs::remove(pending_path);
+      save_now();
+      Check(last_binding == "Nothing saved: MSAA scene resolution needs the Vulkan renderer, and a Quality preset "
+                            "is applied whole or not at all." &&
+                settings[2].value == "1" && settings[8].value == "custom" && !fs::exists(pending_path),
+            "Direct3D 12 refuses a preset that needs Vulkan whole");
+      // Upscaling put back to another mode: FSR 3 Quality saved, Off picked with Output 1280 x 720 and
+      // Motion blur. Upscaling goes back to FSR 3, and Anti-aliasing to its list for an upscaler.
+      open_screen("vulkan", "fsr3_quality", "integrated");
+      Check(!IsKept(settings[1]), "FSR 3 Quality is offered on Vulkan");
+      settings[1].value = "off";
+      AntiAliasingChoices();
+      settings[kMotionBlur].value = "false";
+      settings[0].value = "720p";
+      fs::remove(pending_path);
+      save_now();
+      Check(last_binding == "Saved the rest. " + no_720p && settings[1].value == "fsr3_quality" &&
+                Read(memory.data(), native_rows[1] + 8) == index_of(1),
+            "Upscaling is back at FSR 3 Quality on the screen");
+      Check(settings[kAntiAliasing].value == "integrated" && settings[kAntiAliasing].choices.size() == 1 &&
+                settings[kAntiAliasing].choices[0].value == "integrated" &&
+                Read(memory.data(), native_rows[kAntiAliasing] + 8) == 0,
+            "Anti-aliasing is back with the upscaler's single choice");
+      Check(stored() == "\"motion_blur\"=\"false\";", "only Motion blur is stored");
       graphics_screen = 0;
       native_rows.clear();
       retired_choices.clear();
@@ -850,6 +929,7 @@ int main() {
       rex::cvar::SetFlagByName("gpu_backend", "");
       rex::cvar::SetFlagByName("motion_blur", "true");
       rex::cvar::SetFlagByName("resolution", "");
+      rex::cvar::SetFlagByName("frame_rate", "");
     }
     saved_settings[0].value = "720p";
     saved_settings[1].value = "off";

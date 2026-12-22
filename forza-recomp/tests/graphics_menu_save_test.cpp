@@ -70,7 +70,7 @@ int main() {
   const std::string stopped_status = "error: NVIDIA reconstruction stopped. This session uses bilinear scaling; turn DLSS off and restart for native rendering. See the game log.";
   for (const char* mode : {"quality", "balanced", "dlss", "dlaa"}) {
     Check(DlssDidNotStart(init_status, mode), "a DLSS start whose runtime failed");
-    Check(!DlssDidNotStart(scale_status, mode), "an output or scale that did not fit: the runtime was never tried");
+    Check(DlssDidNotStart(scale_status, mode), "a DLSS start whose output, scale or render-target path did not fit");
   }
   for (const char* mode : {"off", "smaa", "fsr3_quality", "fsr3_native", ""})
     Check(!DlssDidNotStart(init_status, mode), "a failed live rebuild in another mode is not a failed DLSS start");

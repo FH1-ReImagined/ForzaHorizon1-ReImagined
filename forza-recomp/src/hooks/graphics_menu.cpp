@@ -319,9 +319,11 @@ constexpr size_t kLighting = 20;
 constexpr std::array<size_t, 21> kDisplayOrder{8, 0, 1, kAntiAliasing, 2, 5,
     kShadowSoftness, kAmbientOcclusion, kCarDetail, kLighting, kMotionBlur, 3, 4,
     kChaseNearFov, kChaseFarFov, kCockpitFov, kHoodFov, kBumperFov, 6, kMinimapOrientation, 7};
-// Set once NVIDIA's runtime failed or stopped in this run (the renderer's status for the launcher,
-// FORZA_DLSS_STATUS_FILE): from then on the DLSS choices are not offered, and a DLSS or DLAA value
-// this start set is shown as kept, "(not running)", as in a start without the runtime.
+// Set once the renderer's status for the launcher (FORZA_DLSS_STATUS_FILE) says this start's DLSS
+// or DLAA is not running: "initialization failed" or "output/scale or render-target path is
+// incompatible", both "continuing with native rendering", while the session is still on that mode
+// (save::DlssDidNotStart). From then on the DLSS choices are not offered, and the value this start
+// set is shown as kept, "(not running)", as in a start without the runtime.
 bool dlss_did_not_start = false;
 void CheckDlssStatus() {
   if (dlss_did_not_start) return;
