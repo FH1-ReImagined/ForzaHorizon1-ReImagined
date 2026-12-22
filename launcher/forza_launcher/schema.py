@@ -205,10 +205,10 @@ if IS_WINDOWS:
                                 ("4k", "3840 x 2160 (4K)")], platform="windows", restart=True)
 
 add("forza_antialiasing", "Anti-aliasing", "Display", "choice", "game",
-    "Game default preserves guest MSAA. SMAA 1x is spatial and needs no NVIDIA runtime. "
+    "Game default uses the game's own anti-aliasing, as set in Scene anti-aliasing (MSAA). SMAA 1x is spatial and needs no NVIDIA runtime. "
     "DLAA and FSR Native AA are temporal at output resolution. A separate method is available "
     "only with upscaling off; filtering occurs before the native HUD.", "Picture",
-    choices=[("game", "Game default (MSAA)"), ("smaa", "SMAA 1x"),
+    choices=[("game", "Game default"), ("smaa", "SMAA 1x"),
              *([("dlaa", "NVIDIA DLAA")] if IS_WINDOWS else []),
              ("fsr3_native", "FSR Native AA (TAA)")], restart=True)
 add("swap_post_effect", "Anti-aliasing post effect", "Display", "choice", "none",

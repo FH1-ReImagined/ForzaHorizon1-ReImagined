@@ -1,4 +1,5 @@
 """Finding the game binary and starting it the way tools/play.sh and play.bat do."""
+import copy
 import glob
 import os
 import re
@@ -410,15 +411,8 @@ def gpu_vendor_arg(cfg: Config, extra_args=()) -> str:
     vendor = cfg.gpu_vendor()
     if vendor not in gpu.SDK_VENDORS:
         return ""
-    mine = ("gpu_vendor", "vulkan_device", "d3d12_adapter")
-    if int(cfg.settings.get("vulkan_device", -1)) >= 0:
+    if int(cfg.settings.get("vulkan_device", -1)) >= 0 or cfg.own_adapter_in_extras(list(extra_args)):
         return ""
-    for a in extra_args:
-        if a.lstrip("-").split("=", 1)[0] in mine:
-            return ""
-    for line in cfg.advanced.get("extras_toml", "").splitlines():
-        if line.split("=", 1)[0].strip() in mine:
-            return ""
     return f"--gpu_vendor={gpu.SDK_VENDORS[vendor]}"
 
 
@@ -430,22 +424,30 @@ def build_plan(cfg: Config, game: GameInstall, write=True, refresh_xenia=False, 
     if write and import_graphics:
         ingame.import_pending(cfg, log)
     saver = power.decide(cfg.effective_settings()) if battery_saver else power.Saver()
+    # FSR Native AA at a Resolution preset the renderer cannot reconstruct at: the game's own anti-aliasing (#1180)
+    native_aa = fsr3.native_aa_fallback({**cfg.settings, **saver.settings})
+    forced = {**saver.settings, **native_aa}
     if write and battery_saver:
         if cfg.settings.get("battery_saver", power.OFF) != power.OFF:
             log(f"Battery saver: {'applies' if saver.active else 'off'} ({saver.reason})")
-        if (cfg.d["power"].get("applied") or {}) != saver.settings:
-            cfg.d["power"]["applied"] = dict(saver.settings) or None
+        if (cfg.d["power"].get("applied") or {}) != forced:
+            cfg.d["power"]["applied"] = dict(forced) or None
             try:
                 cfg.save()
             except OSError as e:
                 log(f"could not save launcher.json: {e}")
-    real = cfg.d["settings"]
-    cfg.d["settings"] = {**real, **saver.settings}  # this start only; launcher.json keeps the player's
+    # This start's settings go in a copy of the config, never into the live one: launcher.json keeps the player's,
+    # also when the Settings page saves it while the shader prebuild plans on its worker thread.
+    start = copy.copy(cfg)
+    start.d = {**cfg.d, "settings": {**cfg.d["settings"], **forced}}
     try:
-        plan = _build_plan(cfg, game, write, refresh_xenia, log, saver, vr)
-        vr_rows = vr_module.forced_rows(cfg, plan.argv) if vr else {}
+        plan = _build_plan(start, game, write, refresh_xenia, log, saver, vr)
+        if native_aa:
+            plan.notes.append(fsr3.native_aa_text(cfg.settings))
+        vr_rows = vr_module.forced_rows(start, plan.argv) if vr else {}
     finally:
-        cfg.d["settings"] = real
+        if hasattr(start, "gamertag_cleaned"):
+            cfg.gamertag_cleaned = start.gamertag_cleaned   # logged once
     plan.vr = bool(vr)
     # A real start only, as the power record: the shader prebuild (battery_saver=False) plans on a worker thread.
     if write and battery_saver and (cfg.d["vr"].get("applied") or {}) != vr_rows:
