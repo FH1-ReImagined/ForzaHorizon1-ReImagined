@@ -438,24 +438,24 @@ after loading and about 30 at a redraw. The settings overlay's Save to config pr
 window would save the setting on (the SDK saves every setting not at its default; the 2x hold
 has the same exposure); that only makes the log longer.
 
-Cost, measured here (Title Update 4, Linux; two compressions a paint job): just before the game's
-read, a sample of one word per 4 KB, 0.01-0.13 ms at Console (1 ms once at 2x); after it, the
-first level, the lower levels and the DXT5 texture in full, 0.5-0.8 ms at Console (the game's own
-read and compression took 22-27 ms) and 2.2-2.4 ms at 2x (four times the bytes; its read took
-92-163 ms). The eight parts are hashed in one loop: 0.43 ms for 4 MB against 0.86 ms one part
-after the other, 1.8 ms against 3.5 ms for 16 MB (a test program on the same PC). The lines have
-two budgets in a session: 500 for paint jobs, their textures, the readback windows and the short
-lines of repeated compressions (a Console redraw makes 9: about 55 paint jobs; each Paint Shop
-preview takes one) and 400 for compressions with their hashes and warnings (2 a paint job drawn
-the first time); the last line of each says it is used up, and the hashing stops with the second.
-Paint Shop previews (`ui_thumbnail`, kind -1) came one for each design saved or applied here;
-browsing the list of designs made none. The compressions run as a job (`sub_825AF270`) on another
-thread than the main loop's (another thread id for each compression in the logs), and the paint
-job's steps wait for the job, so the hashing delays the finished paint job, not a frame. The Paint
-Shop's editor draws its sides every frame without these steps: editing a design made no lines
-here; leaving the Paint Shop draws the car's paint job once. With the non-default
-`protect_on_release = true` a released physical page can stay without access, so the log reads no
-guest memory then and says so once.
+Cost, measured here with this version (Title Update 4, Linux; two compressions a paint job): just
+before the game's read, a sample of one word per 4 KB, 0.01 ms at Console and 0.03-1 ms at 2x;
+after it, the first level, the lower levels and the DXT5 texture in full, 0.5-0.6 ms at Console
+(the game's own read and compression took 22-25 ms) and 2.4-2.5 ms at 2x (four times the bytes;
+its read took 91-165 ms). The eight parts are hashed in one loop: 0.43 ms for 4 MB against 0.86 ms
+one part after the other, 1.8 ms against 3.5 ms for 16 MB (a test program on the same PC). The
+lines have two budgets in a session: 500 for paint jobs, their textures, the readback windows and
+the short lines of repeated compressions (a Console redraw makes 9: about 55 paint jobs; each
+Paint Shop preview takes one) and 400 for compressions with their hashes and warnings (2 a paint
+job drawn the first time); the last line of each says it is used up, and the hashing stops with
+the second. Paint Shop previews (`ui_thumbnail`, kind -1) came one for each design saved or
+applied here; browsing the list of designs made none. The compressions run as a job
+(`sub_825AF270`) on another thread than the main loop's (another thread id for each compression in
+the logs), and the paint job's steps wait for the job, so the hashing delays the finished paint
+job, not a frame. The Paint Shop's editor draws its sides every frame without these steps: editing
+a design made no lines here; leaving the Paint Shop draws the car's paint job once. With the
+non-default `protect_on_release = true` a released physical page can stay without access, so the
+log reads no guest memory then and says so once.
 
 Seen while adding it (Linux, RADV, Title Update 4, not on Windows; #1174): at Console both
 compressions of a paint job read the render copy at the same address (`0DF11000`, `0D93D000` in
@@ -467,12 +467,14 @@ readback window shows a `Readback miss ... waited` line for the first copy's res
 the damage copy's; with the hold forced neither has one (every resolve is copied back, not
 missed). Whether scratches show on screen was not settled: after the same set of hits on a barrier
 and a guardrail no scratches showed at Console or at 2x (cosmetic damage on), so the hits were too
-light to tell. Forcing the 2x hold at Console kept it on 2.3 s from the first render copy; the
-frames in it took 33 ms (30 fps) with one of 58 ms after a Garage visit, against at most 38 ms
-without the hold, and the first paint job after loading had a 682 ms frame in the hold against
-105 ms without it (one run each). At 2x the warning above fired at two car loads, with the car's
-design complete. In 3 of 18 paint jobs drawn at Console the first compression's hashes at the
-start of the read were those of older memory contents, yet the car was drawn complete.
+light to tell. Forcing the 2x hold at Console (a test build of the previous version of this log)
+kept it on 2.3 s from the first render copy; the frames in it took 33 ms (30 fps) with one of 58
+ms after a Garage visit, against at most 38 ms without the hold, and the first paint job after
+loading had a 682 ms frame in the hold against 105 ms without it (one run each). At 2x the warning
+above fired at every car load (three, with the car's design complete). With the first version of
+this log (a full hash before the read instead of a sample), in 3 of 18 paint jobs drawn at Console
+the first compression's hashes at the start of the read were those of older memory contents, yet
+the car was drawn complete.
 
 ## Shadow softness (#380)
 
