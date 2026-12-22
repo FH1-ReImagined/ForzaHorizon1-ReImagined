@@ -144,7 +144,7 @@ class SaveUITests(unittest.TestCase):
     def test_start_takes_fm4_circuit_states_out_and_still_starts_on_a_damaged_save(self):
         from forza_launcher import save_editor
         calls, launched = [], []
-        def trim(cfg, profile, keep, cancelled, progress, keep_automatic, owner):
+        def trim(cfg, profile, keep, cancelled, progress, keep_automatic, owner, override):
             calls.append((profile, keep, keep_automatic))
             return result
         plan = SimpleNamespace(save_profile=self.profile, fm4_track='suzuka')
@@ -161,7 +161,8 @@ class SaveUITests(unittest.TestCase):
         # a failure while checking the profile is logged and does not stop the start
         with patch.object(save_editor, 'trim_circuit_states', side_effect=saves.SaveError('busy')), \
                 patch('forza_launcher.paths.log_error') as logged:
-            self.page.before_launch(SimpleNamespace(save_profile=self.profile), lambda: launched.append(True))
+            self.page.before_launch(SimpleNamespace(save_profile=self.profile, argv=[], env={}, log_dir=self.root),
+                                    lambda: launched.append(True))
             self.wait_done()
         self.assertEqual(launched, [True]*3)
         logged.assert_called_once()
@@ -205,18 +206,33 @@ class SaveUITests(unittest.TestCase):
         def plan(argv=(), env=None, toml=''):
             return SimpleNamespace(save_profile=self.profile, argv=list(argv), env=env or {}, toml_text=toml,
                                    log_dir=self.root)
-        cases = [(plan(), game.LOCAL_PROFILE), (plan(['--profile_xuid='+owner]), owner),
-                 (plan(['--profile_xuid', owner]), owner), (plan(env={'FORZA_XUID': owner}), owner),
-                 (plan(toml=f'profile_xuid = "{owner}"'), owner), (plan(['--profile_xuid=nonsense']), None),
-                 (SimpleNamespace(save_profile=self.profile), None)]
-        with patch.dict(os.environ):
+        digits, both = '1234567890123456', ['--profile_xuid=E0300000BBBBBBBB']
+        cases = [(plan(), game.LOCAL_PROFILE, ''), (plan(['--profile_xuid='+owner]), owner, 'flag'),
+                 (plan(['--profile_xuid', owner]), owner, 'flag'),
+                 (plan(both, {'FORZA_XUID': owner}), owner, 'settings environment'),
+                 (plan(toml=f'profile_xuid = "{owner}"'), owner, 'forza.toml'),
+                 # unquoted: the game takes the digits as the text, so must the check
+                 (plan(toml=f'profile_xuid = {digits}'), digits, 'forza.toml'),
+                 (plan(toml='profile_xuid = 1.5'), '0'*15+'1', 'forza.toml'),
+                 (plan(['--profile_xuid=0x'+owner.lower()]), owner, 'flag'),  # as strtoull reads it
+                 (plan(['--profile_xuid=E03']), '0'*13+'E03', 'flag'),
+                 (plan(['--profile_xuid=nonsense']), game.LOCAL_PROFILE, 'flag'),
+                 (SimpleNamespace(save_profile=self.profile), None, '')]
+        with patch.dict(os.environ), patch('forza_launcher.paths.log_error'):
             os.environ.pop('FORZA_XUID', None)
-            for start, expected in cases:
-                with self.subTest(expected=expected), \
+            for start, expected, source in cases:
+                with self.subTest(expected=expected, source=source), \
                         patch.object(save_editor, 'trim_circuit_states', return_value=None) as trim:
                     self.page.before_launch(start, lambda: None)
                     self.wait_done()
                     self.assertEqual(trim.call_args.kwargs['owner'], expected and bytes.fromhex(expected))
+                    self.assertEqual(trim.call_args.kwargs['override'], source)
+            os.environ['FORZA_XUID'] = owner
+            with patch.object(save_editor, 'trim_circuit_states', return_value=None) as trim:
+                self.page.before_launch(plan(both), lambda: None)
+                self.wait_done()
+            self.assertEqual(trim.call_args.kwargs['owner'], bytes.fromhex(owner))
+            self.assertEqual(trim.call_args.kwargs['override'], 'environment')
 
     def test_a_cancelled_backup_tells_the_start(self):
         gate, started = threading.Event(), threading.Event()

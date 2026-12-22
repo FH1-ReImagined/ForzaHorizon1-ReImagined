@@ -402,6 +402,16 @@ DAMAGED = ('Your save\'s profile (ForzaProfile) does not pass the game\'s integr
 # A save that another profile made (#1049). The game ties ForzaProfile to the XUID it was made with and
 # stops itself (exit code 77) a moment after START when it does not match, as with a damaged one: the
 # two look the same unless the XUID that signed the save is one this PC knows.
+FLAGS = 'Settings > Advanced > Extra command-line flags'
+# What sets the XUID over the choice in Settings > Profile (catalog_import.identity_for_plan), and how to undo it.
+OVERRIDES = {
+    'environment': 'First remove the FORZA_XUID environment variable from your system and restart the launcher: '
+                   'it overrides the settings below.\n',
+    'settings environment': 'First remove FORZA_XUID from Settings > Advanced > Environment variables: '
+                            'it overrides the settings below.\n',
+    'flag': f'First remove --profile_xuid from {FLAGS}: it overrides the settings below.\n',
+    'forza.toml': 'First remove profile_xuid from Settings > Advanced > Other settings: '
+                  'it overrides the settings below.\n'}
 UNKNOWN_OWNER = (
     'The game cannot use this save: it was made under another profile, or it is damaged. '
     'It would stop with an error right after the title screen.\n\n'
@@ -411,18 +421,22 @@ UNKNOWN_OWNER = (
     'If it worked here before, restore a backup in Library > Saves.')
 
 
-def other_owner_text(owner, current, xenia):
+def unknown_owner_text(override=''):
+    lead, advice = UNKNOWN_OWNER.split('\n\n')
+    return f'{lead}\n\n{OVERRIDES.get(override, "")}{advice}'
+
+
+def other_owner_text(owner, current, xenia, override=''):
     """What to do about a save that `owner` made when the game starts as `current` (XUIDs in hex)."""
     who = "the launcher's own profile" if current == game.LOCAL_PROFILE else current
     text = (f'This save was made under another profile ({owner}). The game would start as {who} and stop '
-            'with an error right after the title screen.\n\n')
+            'with an error right after the title screen.\n\n') + OVERRIDES.get(override, '')
     if owner == game.LOCAL_PROFILE:
-        return text + ('It belongs to the launcher\'s own profile: choose Settings > Profile > My own profile, '
-                       'and remove --profile_xuid from Settings > Advanced > Extra command-line flags if it is there.')
+        return text + 'It belongs to the launcher\'s own profile: choose Settings > Profile > My own profile.'
     if xenia:
         return text + ('To play your Xenia save, choose Settings > Profile > Continue a Xenia Canary save '
                        f'and pick {owner}.')
-    return text + (f'To play it, add --profile_xuid={owner} to Settings > Advanced > Extra command-line flags.')
+    return text + f'To play it, add --profile_xuid={owner} to {FLAGS}.'
 
 
 def _known_owners(cfg):
@@ -444,13 +458,16 @@ def _known_owners(cfg):
     return known
 
 
-def _mismatch(cfg, raw, owner):
+def _mismatch(cfg, raw, owner, override=''):
     """The question to ask before a start on a profile that fails its check with `owner`'s keys, which are
-    not the ones that signed it: names the XUID that did when this PC knows it."""
+    not the ones that signed it: names the XUID that did when this PC knows it, and first what sets the
+    XUID over the profile settings (`override`), or following the rest would change nothing."""
     try:
         _signed(raw)
     except saves.SaveError:
         return DAMAGED  # not whole, whoever made it
+    if override == 'flag' and '--profile_xuid' not in cfg.advanced.get('extra_args', ''):
+        override = ''  # the launcher's own, of Continue a Xenia Canary save
     current = (owner or _owner(cfg)).hex().upper()
     for xuid, xenia in _known_owners(cfg).items():
         if xuid == current:
@@ -459,8 +476,8 @@ def _mismatch(cfg, raw, owner):
             decode(None, raw, _keys(cfg, bytes.fromhex(xuid)))
         except saves.SaveError:
             continue
-        return other_owner_text(xuid, current, xenia)
-    return UNKNOWN_OWNER
+        return other_owner_text(xuid, current, xenia, override)
+    return unknown_owner_text(override)
 
 
 @dataclass(frozen=True)
@@ -593,11 +610,11 @@ def trimmed_states(body, keep='', salvaged=False):
 
 
 def trim_circuit_states(cfg, profile, keep='', cancelled=lambda: False, progress=lambda *_: None,
-                        keep_automatic=10, owner=None):
+                        keep_automatic=10, owner=None, override=''):
     """Before a start: take the FM4 circuits' location states out of ForzaProfile (#850).
 
     `keep` is the circuit being started (its state stays), `owner` the XUID the game signs in with
-    (8 bytes; None: the one of the settings). A profile the game would refuse is left alone and
+    (8 bytes; None: the one of the settings) and `override` what set it over the settings. A profile the game would refuse is left alone and
     comes back as a warning, which names the profile that made it when it can (#1049). Returns a CircuitTrim, or None when
     the save needs nothing (or there is no profile, or no game files to read its keys from).
     A plain trim is backed up as an automatic backup (the same as the one the start just made,
@@ -621,7 +638,7 @@ def trim_circuit_states(cfg, profile, keep='', cancelled=lambda: False, progress
         except saves.SaveError:
             salvaged = _salvage(raw, keys)
             if salvaged is None:
-                return CircuitTrim((), False, None, _mismatch(cfg, raw, owner))
+                return CircuitTrim((), False, None, _mismatch(cfg, raw, owner, override))
             body, aes_key, mac_key = salvaged
         try:
             change = trimmed_states(body, keep, salvaged is not None)

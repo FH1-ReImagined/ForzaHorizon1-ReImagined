@@ -43,11 +43,15 @@ class Target:
 
 
 def _root_and_identity(plan):
-    """The save folder and the profile XUID (hex text) the game of this start uses."""
+    """The save folder, the profile XUID (hex text) the game of this start uses, and what set it: 'environment',
+    'settings environment' (Settings > Advanced), 'flag', 'forza.toml' or '' (the game's default)."""
     import tomllib
     settings = tomllib.loads(getattr(plan, 'toml_text', ''))
     root = settings.get('user_data_root') or plan.log_dir
-    identity = settings.get('profile_xuid') or game.LOCAL_PROFILE
+    # an unquoted number too: the game takes its digits as the text
+    identity = str(settings.get('profile_xuid') or '')
+    source = 'forza.toml' if identity else ''
+    identity = identity or game.LOCAL_PROFILE
     for i, arg in enumerate(plan.argv):
         for key in ('user_data_root', 'profile_xuid'):
             value = None
@@ -59,21 +63,25 @@ def _root_and_identity(plan):
                 if key == 'user_data_root':
                     root = Path(value)
                 else:
-                    identity = value
-    identity = plan.env.get('FORZA_XUID', os.environ.get('FORZA_XUID', identity)) or identity
-    return root, identity
+                    identity, source = value, 'flag'
+    variable = plan.env.get('FORZA_XUID', os.environ.get('FORZA_XUID', ''))
+    if variable:
+        identity, source = variable, 'settings environment' if 'FORZA_XUID' in plan.env else 'environment'
+    return root, identity, source
 
 
 def identity_for_plan(plan):
-    """The profile XUID the game of this start signs in with (8 bytes), or None when it is not valid."""
-    _root, identity = _root_and_identity(plan)
-    if not re.fullmatch('[0-9a-fA-F]{16}', identity) or int(identity, 16) == 0:
-        return None
-    return bytes.fromhex(identity)
+    """The profile XUID the game of this start signs in with (8 bytes) and what set it (_root_and_identity).
+
+    Read as the game does (ProfileXuid, strtoull): leading hex digits, 0 or none is its own profile."""
+    _root, identity, source = _root_and_identity(plan)
+    digits = re.match(r'\s*\+?(?:0[xX](?=[0-9a-fA-F]))?([0-9a-fA-F]*)', identity)[1]
+    xuid = min(int(digits or '0', 16), 2**64-1)
+    return (xuid.to_bytes(8, 'big') if xuid else bytes.fromhex(game.LOCAL_PROFILE)), source
 
 
 def target_for_plan(plan):
-    root, identity = _root_and_identity(plan)
+    root, identity, _source = _root_and_identity(plan)
     if not re.fullmatch('[0-9a-fA-F]{16}', identity) or int(identity, 16) == 0:
         raise ugc.CatalogError('Choose a valid offline profile identity in Settings.')
     root = Path(root)

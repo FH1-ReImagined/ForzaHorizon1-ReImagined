@@ -347,11 +347,12 @@ class SavesPage(QWidget):
 
     @staticmethod
     def _start_identity(plan):
-        """The profile XUID this start signs in with; None: take the one of the settings."""
+        """The profile XUID this start signs in with and what set it; None: take the one of the settings."""
         try:
             return catalog_import.identity_for_plan(plan)
-        except (AttributeError, ValueError):
-            return None
+        except (AttributeError, TypeError, ValueError) as exc:  # the check must never stop a start
+            paths.log_error('read the profile XUID of this start', exc)
+            return None, ''
 
     def _play_refused_save(self, text) -> bool:
         """The game will not take this save (another profile's, or damaged): True for Play anyway."""
@@ -380,7 +381,7 @@ class SavesPage(QWidget):
             launch()
             return
 
-        owner = self._start_identity(plan)
+        owner, override = self._start_identity(plan)
 
         def prepare(task):
             if automatic:
@@ -392,7 +393,8 @@ class SavesPage(QWidget):
             try:
                 return save_editor.trim_circuit_states(
                     self.cfg, profile, getattr(plan, 'fm4_track', '') or '', task.cancelled,
-                    self._copy_progress(task), keep_automatic=keep, owner=owner)
+                    self._copy_progress(task), keep_automatic=keep, owner=owner,
+                    override=override)
             except saves.Cancelled:
                 raise
             except (saves.SaveError, OSError, ValueError, struct.error) as exc:

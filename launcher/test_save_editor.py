@@ -411,13 +411,14 @@ class OtherProfileTests(unittest.TestCase):
         with patch(__name__+'.KEYS', (aes, mac)):
             return profile_bytes()
 
-    def check(self, raw, owner=None):
+    def check(self, raw, owner=None, override=''):
         self.file.write_bytes(raw)
         def tree():  # the lock file of the save manager aside
             return {p.relative_to(self.root).as_posix(): p.read_bytes() if p.is_file() else None
                     for p in self.root.rglob('*') if 'save-backups' not in p.parts}
         before = tree()
-        result = editor.trim_circuit_states(self.cfg, self.profile, owner=owner and bytes.fromhex(owner))
+        result = editor.trim_circuit_states(self.cfg, self.profile, owner=owner and bytes.fromhex(owner),
+                                            override=override)
         self.assertEqual(tree(), before)  # only says it: no save, copy or identity is written or moved
         self.assertEqual(saves.snapshots(self.profile), ([], 0))
         return '' if result is None else result.note()
@@ -441,6 +442,26 @@ class OtherProfileTests(unittest.TestCase):
         note = self.check(self.save_of(editor.game.LOCAL_PROFILE), self.XENIA)
         self.assertIn('My own profile', note)
         self.assertIn(f'would start as {self.XENIA}', note)
+
+    def test_what_overrides_the_settings_comes_first(self):
+        own, xenia = self.save_of(editor.game.LOCAL_PROFILE), self.save_of(self.XENIA)
+        self.cfg.advanced['extra_args'] = '--profile_xuid='+self.STRANGER
+        for override, place in (('environment', 'the FORZA_XUID environment variable from your system'),
+                                ('settings environment', 'FORZA_XUID from Settings > Advanced > Environment variables'),
+                                ('flag', '--profile_xuid from Settings > Advanced > Extra command-line flags'),
+                                ('forza.toml', 'profile_xuid from Settings > Advanced > Other settings')):
+            for raw, advice in ((own, 'My own profile'), (xenia, f'pick {self.XENIA}'),
+                                (self.save_of(self.COPY), 'add --profile_xuid='+self.COPY),
+                                (self.save_of('E0300000CCCCCCCC'), 'restore a backup')):
+                with self.subTest(override=override, advice=advice):
+                    note = self.check(raw, self.STRANGER, override)
+                    self.assertIn('First remove '+place, note)
+                    self.assertLess(note.index('First remove'), note.index(advice))
+
+    def test_the_launchers_own_flag_is_not_an_override(self):
+        note = self.check(self.save_of(editor.game.LOCAL_PROFILE), self.XENIA, 'flag')
+        self.assertNotIn('First remove', note)
+        self.assertIn('My own profile', note)
 
     def test_an_unknown_profile_and_damage_are_not_guessed(self):
         self.assertEqual(self.check(self.save_of(self.STRANGER)), editor.UNKNOWN_OWNER)
