@@ -465,8 +465,9 @@ class Config:
         text = gpu.preset_summary(vendor, problem is not None, *(problem or (None, None)))
         if not self._integrated_settings(vendor):
             return text
-        hint = gpu.intel_driver_hint(problem[0]) if problem else ""
-        return f"{text} {specs.INTEGRATED_SUMMARY_SHORT if hint and hint in text else specs.INTEGRATED_SUMMARY}"
+        # a line that already has the Intel driver sentence (the text beyond the plain preset line) gets the short form
+        driver = text != gpu.preset_summary(vendor, problem is not None)
+        return f"{text} {specs.INTEGRATED_SUMMARY_SHORT if driver else specs.INTEGRATED_SUMMARY}"
 
     def apply_preset(self, vendor: str) -> list:
         """Write preset_settings into the settings; returns the keys that changed."""

@@ -192,8 +192,7 @@ class Classification(unittest.TestCase):
         self.assertEqual(specs.SCENE_AA_PATH, path)
         self.assertEqual(specs.INTEGRATED_SUMMARY, "On integrated graphics also Scene anti-aliasing (MSAA) Off: faster, "
                          f"with rougher edges. To change it: {path}.")
-        self.assertEqual(specs.INTEGRATED_SUMMARY_SHORT,
-                         "Scene anti-aliasing (MSAA) Off on integrated graphics: faster, with rougher edges.")
+        self.assertEqual(specs.INTEGRATED_SUMMARY_SHORT, "Scene anti-aliasing (MSAA) Off.")
         for text in (specs.INTEGRATED_SUMMARY, specs.INTEGRATED_SUMMARY_SHORT, specs.INTEGRATED_DEFAULTS_NOTE):
             self.assertNotIn("back on", text)        # true also for a player whose value never was Off
         self.assertIn(row.label + " Off", specs.INTEGRATED_DEFAULTS_NOTE)

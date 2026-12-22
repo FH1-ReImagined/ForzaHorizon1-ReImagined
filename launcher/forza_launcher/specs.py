@@ -198,8 +198,9 @@ SCENE_AA_PATH = "Settings > Graphics > Picture > Scene anti-aliasing (MSAA)"
 # What the recommended settings hold, true whatever the player's own value is now.
 INTEGRATED_SUMMARY = ("On integrated graphics also Scene anti-aliasing (MSAA) Off: faster, with rougher edges. "
                       f"To change it: {SCENE_AA_PATH}.")
-# The same in short, for a "Recommended:" line that already has the Intel driver sentence.
-INTEGRATED_SUMMARY_SHORT = "Scene anti-aliasing (MSAA) Off on integrated graphics: faster, with rougher edges."
+# The same in short, for a "Recommended:" line that already has the Intel driver sentence: that line stays within
+# four lines at a 900x620 window (a 10th generation UHD on a Vulkan 1.2 driver: 377 characters).
+INTEGRATED_SUMMARY_SHORT = "Scene anti-aliasing (MSAA) Off."
 # The card area with "Other / not sure" (no preset): a new launcher.json and Reset still set it there.
 INTEGRATED_DEFAULTS_NOTE = ("On integrated graphics they include Scene anti-aliasing (MSAA) Off: faster, with rougher "
                             f"edges. To change it: {SCENE_AA_PATH}.")
