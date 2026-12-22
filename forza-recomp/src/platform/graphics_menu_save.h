@@ -39,6 +39,73 @@ inline std::vector<Row> ChangedRows(const std::vector<Row>& baseline, const std:
   return out;
 }
 
+// The upscaler or anti-aliasing a rebuild request ("id width height scale mode") asks for.
+inline std::string_view RequestMode(std::string_view request) {
+  const auto space = request.rfind(' ');
+  return space == std::string_view::npos ? std::string_view() : request.substr(space + 1);
+}
+
+inline bool IsDlssMode(std::string_view mode) {
+  return mode == "quality" || mode == "balanced" || mode == "dlss" || mode == "dlaa";
+}
+
+// What the screen says when the renderer refuses a rebuild `request` with `status` (its "error: ..."
+// text). The renderer gives the same "initialization failed" for any part of the rebuild that fails;
+// for DLSS the likely causes are named without claiming which one it was.
+inline std::string RebuildFailureMessage(std::string_view status, std::string_view request) {
+  if (IsDlssMode(RequestMode(request)) && status.rfind("error: initialization failed", 0) == 0)
+    return "NVIDIA DLSS could not start. It needs a GeForce RTX card and a current NVIDIA driver; "
+           "the game log has the reason. The previous settings are back.";
+  return std::string(status);
+}
+
+// The screen's name for an upscaler or anti-aliasing value (the Upscaling and Anti-aliasing rows);
+// a value it does not know (a typo in forza.toml) is "Unknown", never the raw text.
+inline std::string ModeLabel(std::string_view mode) {
+  static constexpr std::pair<std::string_view, std::string_view> kLabels[] = {
+      {"quality", "DLSS Quality"}, {"balanced", "DLSS Balanced"}, {"dlss", "DLSS Performance"},
+      {"dlaa", "NVIDIA DLAA"}, {"fsr3_quality", "FSR 3 Quality"}, {"fsr3_balanced", "FSR 3 Balanced"},
+      {"fsr3_performance", "FSR 3 Performance"}, {"fsr3_native", "FSR Native AA (TAA)"},
+      {"smaa", "SMAA 1x"}, {"fsr1_quality", "FSR 1 Quality"}, {"fsr1_balanced", "FSR 1 Balanced"},
+      {"fsr1_performance", "FSR 1 Performance"}, {"metalfx_temporal", "MetalFX Temporal"},
+      {"metalfx_spatial", "MetalFX Spatial"}};
+  for (const auto& [value, label] : kLabels)
+    if (value == mode) return std::string(label);
+  return "Unknown";
+}
+
+// The choice the Upscaling or Anti-aliasing row adds for the value it shows when that value is not
+// among its choices, so the spinner shows it and a Save that leaves the row alone keeps it (and
+// stores nothing for it). Such a value is never drawn in that start: the rows offer every mode this
+// start can run (DLSS and DLAA need the runtime the launcher names, FSR 3 and SMAA Vulkan, FSR 1
+// ReGPU, MetalFX macOS), and the renderer draws natively instead. Hence "(not running)". Empty
+// value or one already offered: nothing to add.
+struct CurrentChoice {
+  std::string value, label;
+};
+inline std::optional<CurrentChoice> MissingChoice(const std::vector<std::string>& offered,
+                                                  const std::string& value) {
+  if (value.empty() || std::find(offered.begin(), offered.end(), value) != offered.end())
+    return std::nullopt;
+  return CurrentChoice{value, ModeLabel(value) + " (not running)"};
+}
+
+// The upscaler or anti-aliasing a rebuild request asks for: what the two rows show, except that a
+// value a row only keeps (not offered, not running) counts as "off", which is what the game draws
+// with then. The value stays on its row and in the settings files.
+inline std::string RequestedMode(std::string_view upscaler, bool upscaler_kept,
+                                 std::string_view anti_aliasing, bool anti_aliasing_kept) {
+  if (upscaler != "off") return upscaler_kept ? "off" : std::string(upscaler);
+  if (anti_aliasing == "game" || anti_aliasing_kept) return "off";
+  return std::string(anti_aliasing);
+}
+
+// Whether a Save's message stays in the description box on this input: until the cursor moves to
+// another row or a row's value changes (the game calls the input handler every frame).
+inline bool KeepSaveMessage(bool shown, bool moved_or_changed) {
+  return shown && !moved_or_changed;
+}
+
 // Rows the launcher checks against each other: an Anti-aliasing row against the Upscaling row
 // beside it, or against its own upscaler when the file has none (ingame.translate_partial). A row it
 // refuses stays in the file, so these two are stored together: when either is to be stored, the
