@@ -721,6 +721,10 @@ extern "C" REX_FUNC(MakeRenderTexture) {
   }
   const uint32_t width = ctx.r4.u32, height = ctx.r5.u32, levels = ctx.r9.u32;
   OriginalMakeRenderTexture(ctx, base);
+  // A new texture at an object whose damage wait ended earlier is not that copy (#1174).
+  if (slot >= 0x10000) {
+    if (const uint32_t made = Load32(base, slot)) DamageWait().Made(made);
+  }
   if (!logged) return;
   // At Console, a car's picture with damage waits for its own resolves until its compression
   // (#1174). Not at 2x, where the hold above covers it.

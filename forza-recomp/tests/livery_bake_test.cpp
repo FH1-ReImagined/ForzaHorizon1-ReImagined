@@ -536,6 +536,41 @@ int main() {
       CHECK(wait.Add(0x2E45FF00, 0x404AB5A0, 0x0DF11000, 0x555000));
       const std::optional<l::CopyWait::Copy> fresh = wait.Done(0x2E45FF00);
       CHECK(fresh && !fresh->late && asked == 0);
+      CHECK(!wait.Done(0x2E45FF00));  // the ended wait went with the new copy (Add's erase)
+      loop();
+      // After an ended wait, another render texture made at that object (the next paint job's
+      // picture without damage, step 12, often gets the same object): its compression is not
+      // told late. (Catches Made dropped.)
+      loop = nullptr;
+      CHECK(wait.Add(0x2E45FF00, 0x404AB5A0, 0x0DF11000, 0x555000));
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      loop();
+      wait.Made(0x2E45FF00);
+      CHECK(!wait.Done(0x2E45FF00));
+      // An Add that returns early at an object whose wait ended (no bytes, past 4 GB, no thread)
+      // forgets it too: no late line later. (Catches the erase moved after the early returns.)
+      for (const int early : {0, 1, 2}) {
+        loop = nullptr;
+        CHECK(wait.Add(0x2E45FF00, 0x404AB5A0, 0x0DF11000, 0x555000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        loop();
+        if (early == 0) CHECK(!wait.Add(0x2E45FF00, 0x40500000, 0x0DF11000, 0));
+        if (early == 1) CHECK(!wait.Add(0x2E45FF00, 0x40500000, 0xFFFFF000, 0x2000));
+        if (early == 2) {
+          start = Start::kFalse;
+          CHECK(!wait.Add(0x2E45FF00, 0x40500000, 0x0DF11000, 0x555000));
+          start = Start::kWorks;
+        }
+        CHECK(!wait.Done(0x2E45FF00));
+      }
+      // Made at another object leaves an ended wait alone: its late compression is still told.
+      loop = nullptr;
+      CHECK(wait.Add(0x2E45FF00, 0x404AB5A0, 0x0DF11000, 0x555000));
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      loop();
+      wait.Made(0x2E8A24B0);
+      const std::optional<l::CopyWait::Copy> still_late = wait.Done(0x2E45FF00);
+      CHECK(still_late && still_late->late);
     }
     {
       // The SDK has no readback_resolve_wait_range: no wait, one line, and no thread or line for

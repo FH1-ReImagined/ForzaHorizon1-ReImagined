@@ -149,6 +149,7 @@ class CopyWait {
   // a range past 4 GB, which the setting cannot hold).
   bool Add(uint32_t object, uint32_t tag, uint32_t address, uint32_t bytes) {
     std::lock_guard lock(mutex_);
+    expired_.erase(object);  // a new copy at that object, waited for or not
     const Copy copy{object, tag, address, bytes};
     if (no_setting_ || !bytes || uint64_t(address) + bytes > (uint64_t(1) << 32)) return false;
     if (!running_) {
@@ -163,7 +164,6 @@ class CopyWait {
       }
       running_ = true;
     }
-    expired_.erase(object);
     copies_[object] = {tag, address, bytes, Clock::now()};
     const uint64_t range = Cover();
     if (!set_(range)) {
@@ -199,6 +199,15 @@ class CopyWait {
     return std::nullopt;
   }
 
+  // A render texture was made at `object` (any, not only a damage copy): a wait that ended for an
+  // earlier copy there is forgotten, so this texture's compression is not told late. A
+  // compression reads a render copy made by a paint job's step, so only a late compression of
+  // the copy whose wait ended can be told late.
+  void Made(uint32_t object) {
+    std::lock_guard lock(mutex_);
+    expired_.erase(object);
+  }
+
   // The range asked now: the cover of the copies waited for, 0 when none.
   uint64_t Range() {
     std::lock_guard lock(mutex_);
@@ -212,7 +221,8 @@ class CopyWait {
     uint32_t bytes;
     Clock::time_point made;
   };
-  // The ended waits kept for a late compression's line: a few, the oldest dropped first.
+  // The ended waits kept for a late compression's line, until a texture is made at their object
+  // (Made, Add): a few, the oldest dropped first.
   static constexpr size_t kExpiredKept = 16;
 
   static Copy Make(uint32_t object, const Entry& e) {

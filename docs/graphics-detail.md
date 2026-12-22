@@ -346,9 +346,12 @@ its hold and asks for nothing more. The decision is `WaitsForDamageCopy` in
 Three lines should never come; each names the paint job, the damage copy's object and its range,
 and they are outside the paint job log's budget (at most 20 of each in a session): a wait that
 ended because its compression did not come within 10 s (a paint job dropped half way), a
-compression that came after that (`... after its wait had ended: the car may show no
-scratches`), and a damage copy that waits while another one still does (`... waits while another
-one does: the range is <address> +<bytes>`).
+compression of that same copy that came after that (`... after its wait had ended: the car may
+show no scratches`), and a damage copy that waits while another one still does (`... waits
+while another one does: the range is <address> +<bytes>`). The game reuses objects (the next
+paint job's picture without damage often gets the object of the last damage copy), so an ended
+wait is forgotten as soon as any render texture is made at its object: only a compression of
+the very copy whose wait ended is told late.
 
 One paint job at a time: the game's paint job queue (`sub_825C3220`, TU4) takes the paint job at
 its front, runs its steps (`sub_82D5C5F8`, the only caller of the render steps) for as long as
@@ -359,9 +362,9 @@ followed. In every log here, the steps of two paint jobs never interleaved, and 
 2048 picture with damage) never came: each driving paint job made its picture without damage
 (step 12), compressed it, made the damage copy (step 14) and compressed that, and the wait ended
 at that compression (copy 52.665, compression and end of the wait 52.788 in one disc build
-paint job). If two waits ever overlapped, the range would cover both until the later
-compression (from 0D93D000 to the end of a copy at 1EAEE000 that is about 290 MB, the world's
-depth target included), and the line above would say so.
+paint job). If two waits ever overlapped, the range would cover both until the first of the two
+compressions, which shrinks it to the copy left (from 0D93D000 to the end of a copy at 1EAEE000
+that is about 290 MB, the world's depth target included), and the line above would say so.
 
 Checked (Linux, RX 9060 XT with RADV, Vulkan, 30 fps, the Lancia Delta S4 with a one-layer
 design, Cosmetic Damage on, the same spot and camera as for the report), on Title Update 4 and on
@@ -379,15 +382,19 @@ the disc build:
   (no paint job, no wait) look as before. A Garage visit and a car change draw the paint job
   again, and each time the wait ends at the damage compression (one line each).
 
-When a paint job is drawn: offline only the player's own car has one (the CPU cars of a race and
-the traffic have none), and every one here was drawn in a load or a menu: after loading, after the
-Garage, after a car change, after the Paint Shop. Online, another player's car with a paint job
-that joins free roam is drawn while you drive; that was not run here, so what the waits cost
-inside a frame while driving was not measured. What they cost in a menu or a load (disc build,
-frame cost CSV): the damage picture's six copies (its first level and five mips, 5,591,040 bytes)
-come back in one frame, and the command processor waited 1.3 to 3.0 ms for the GPU for them and
-spent 0.3 to 0.4 ms copying; without the wait that frame copies nothing back. While driving, each
-of those six waits would also wait for the GPU work queued before it.
+When a paint job is drawn: every one here was drawn in a load or a menu (after loading, after
+the Garage, after a car change, after the Paint Shop), and in the test save only the player's
+own car has a paint job. That CPU cars and traffic have none is not from the game's code: in the
+checks of #659 below a race with 7 CPU cars ran 35 s with no paint job made (at 2x); no race was
+run for this change. Online, another player's car with a paint job that joins free roam is drawn
+while you drive; that was not run here, so what the waits cost inside a frame while driving was
+not measured. What they cost in a load or a menu (disc build, frame cost CSV): the damage
+picture's six copies (its first level and five mips, 5,591,040 bytes) come back in one frame,
+and the command processor waited 1.3 to 3.0 ms for the GPU for them and spent about 0.3 ms
+copying. Without the wait, the paint job after the Garage copied nothing back between its damage
+copy and its compression; in the load other resolves were copied back in that time (28, 36.4 MB,
+11.5 ms of waiting), and which frames they fell in was not kept. While driving, each of the six
+waits would also wait for the GPU work queued before it.
 
 Frames, Title Update 4, Console, from 0.5 s before a paint job starts to 1 s after its last
 compression (about 1.8 s, 55 frames), 3 runs each with and without the wait, the median of the
