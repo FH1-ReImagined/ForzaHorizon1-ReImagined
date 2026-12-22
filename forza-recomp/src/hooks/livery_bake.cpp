@@ -195,10 +195,10 @@ uint32_t SavedSize(uint32_t data) {
 
 // The paint job log (#1155): a few lines for each paint job drawn, at any scale. Two budgets, so
 // the lines that say what a paint job made cannot use up the ones that say what the CPU read:
-// kLogLines for the paint jobs and their textures (5 a paint job at Console: about 100 paint
-// jobs), kCompressionLines for the compressions and their warnings (a compression that repeats
-// the last one into the same texture with the same hashes is only counted, not printed). The
-// hashing stops with its budget.
+// kLogLines for the paint jobs, their textures and the readback windows (7 a paint job at
+// Console: about 70 paint jobs), kCompressionLines for the compressions and their warnings (a
+// compression that repeats the last one into the same texture with the same hashes is only
+// counted, not printed). The hashing stops with its budget.
 constexpr uint32_t kLogLines = 500;
 constexpr uint32_t kCompressionLines = 400;
 std::atomic<uint32_t> g_log_lines{0};
@@ -231,10 +231,12 @@ std::unordered_map<uint32_t, LastCompression> g_last;  // guarded by g_last_mute
 // 20 such copies, then one every 10 s; a resolve it does not copy back is never logged. From the
 // first texture of a paint job until kMissLogAfter after its last compression, every copy back
 // is logged, so a compression with no "Readback miss" line for its address since its "makes"
-// line got whatever was in memory. Overlapping paint jobs share one window: the setting is set
-// when the window opens and the player's own value put back when it closes, once. At most
-// kMissLogWindows windows in a session, each at most kMissLogLongest long. Direct3D 12 has no
-// such setting (the window does nothing there).
+// line got whatever was in memory. Only a car's paint job (kind 1) opens the window, not the
+// Paint Shop's previews (kind -1, about 45 readback lines each). Overlapping paint jobs share one
+// window: the setting is set when the window opens and the player's own value put back when it
+// closes, once. At most kMissLogWindows windows in a session, each at most kMissLogLongest long
+// (here about 85 readback lines at the first paint job after loading, 30 at a redraw).
+// Direct3D 12 has no such setting (the window does nothing there).
 constexpr auto kMissLogAfter = std::chrono::seconds(2);
 constexpr auto kMissLogLongest = std::chrono::seconds(20);
 constexpr uint32_t kMissLogWindows = 64;
@@ -260,6 +262,10 @@ void TouchMissLog(bool open) {
   if (current.empty() || current == "true") return;  // no such setting, or already on
   if (!rex::cvar::SetFlagByName("vulkan_readback_log_misses", "true")) return;
   ++g_miss_windows;
+  if (LogLine()) {
+    REXLOG_INFO("Paint job: every resolve copied back is logged until 2 s after its last "
+                "compression (vulkan_readback_log_misses, {} until then)", current);
+  }
   g_miss_open = true;
   g_miss_saved = current;
   g_miss_opened = g_miss_last = now;
@@ -273,6 +279,10 @@ void TouchMissLog(bool open) {
       if (now - g_miss_last > kMissLogAfter || now - g_miss_opened > kMissLogLongest) {
         rex::cvar::SetFlagByName("vulkan_readback_log_misses", g_miss_saved);
         g_miss_open = false;
+        if (LogLine()) {
+          REXLOG_INFO("Paint job: vulkan_readback_log_misses back to {}",
+                      rex::cvar::GetFlagByName("vulkan_readback_log_misses"));
+        }
         return;
       }
     }
@@ -524,7 +534,8 @@ extern "C" REX_FUNC(MakeRenderTexture) {
   const uint32_t width = ctx.r4.u32, height = ctx.r5.u32, levels = ctx.r9.u32;
   OriginalMakeRenderTexture(ctx, base);
   if (!logged) return;
-  TouchMissLog(true);
+  // The readback lines for a car's paint job (kind 1), not for the Paint Shop's previews.
+  if (Load32(base, setup + kPaintShopOffset) == 1) TouchMissLog(true);
   if (LogLine()) {
     // The step (sub_82D53420): 11 and 12 the picture without damage (the "0" variant at 2048,
     // then the 1024 one), 13 and 14 the same with damage; the compressed side's steps make the
