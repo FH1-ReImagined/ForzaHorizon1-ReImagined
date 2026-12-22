@@ -161,6 +161,32 @@ inline std::optional<Region> MipRegion(const uint32_t fetch[6]) {
   return Region{address, bytes};
 }
 
+// A render copy's fetch constant as its render target keeps it while it is drawn: 8:8:8:8 as
+// 16:16:16:16 (format 50); the compression sets format 6 for its read (#1174).
+constexpr uint32_t kFetchRgbaAs16 = 50;
+
+// The memory a 1024x1024 (or `width` x `height`) render copy is drawn to, from its fetch
+// constant: its first level and its mips, as one range from the lower to the higher end. Nothing
+// when it is not a 32-bit 8:8:8:8 texture of that size (#1174).
+inline std::optional<Region> CopyRegion(const uint32_t fetch[6], uint32_t width,
+                                        uint32_t height) {
+  const uint32_t format = fetch[1] & 0x3F;
+  if (format != kFetchRgba && format != kFetchRgbaAs16) return std::nullopt;
+  uint32_t rgba[6];
+  for (uint32_t i = 0; i < 6; ++i) rgba[i] = fetch[i];
+  rgba[1] = (fetch[1] & ~0x3Fu) | kFetchRgba;
+  const std::optional<Region> first = Level0Region(rgba);
+  if (!first) return std::nullopt;
+  const Fetch f = DecodeFetch(rgba[1], rgba[2]);
+  if (f.width != width || f.height != height) return std::nullopt;
+  uint64_t start = first->address, end = first->address + first->bytes;
+  if (const std::optional<Region> mips = MipRegion(rgba)) {
+    start = std::min<uint64_t>(start, mips->address);
+    end = std::max<uint64_t>(end, mips->address + mips->bytes);
+  }
+  return Region{uint32_t(start), end - start};
+}
+
 // What the CPU sees of a paint job's pictures when it compresses one (#1155): a hash of each of
 // kBands equal parts of a range and how many of its 32-bit words are 0. A tiled texture keeps
 // each row of tiles together, so part i holds about rows i * height / kBands to

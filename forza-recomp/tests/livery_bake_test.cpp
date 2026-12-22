@@ -225,6 +225,37 @@ int main() {
     CHECK(l::SummarizeBands(odd.data(), odd.size()).words == 8 * 10 + 3);
   }
 
+  // The damage copy's memory (#1174), from the fetch constant its render target had when the copy
+  // was made (format 50, 8:8:8:8 as 16:16:16:16): 1024x1024 at 0D93D000 and 5 mip levels at
+  // 0DD3D000, right after it: 4 MB + 1,396,736 bytes.
+  {
+    const uint32_t drawn[6] = {0x880000FE, 0xAD93D0B2, 0x007FE3FF, 0x00000D10, 0x00000140, 0xADD3DA00};
+    const std::optional<l::Region> r = l::CopyRegion(drawn, 1024, 1024);
+    CHECK(r && r->address == 0x0D93D000 && r->bytes == 4194304 + 1396736);
+    // As the compression reads it (format 6): the same memory.
+    uint32_t read[6];
+    std::copy(drawn, drawn + 6, read);
+    read[1] = 0xAD93D086;
+    const std::optional<l::Region> same = l::CopyRegion(read, 1024, 1024);
+    CHECK(same && same->address == r->address && same->bytes == r->bytes);
+    // Another size than the one made, another format (DXT5) or no address: nothing.
+    CHECK(!l::CopyRegion(drawn, 2048, 2048));
+    uint32_t dxt5[6];
+    std::copy(drawn, drawn + 6, dxt5);
+    dxt5[1] = (dxt5[1] & ~0x3Fu) | l::kFetchDxt5;
+    CHECK(!l::CopyRegion(dxt5, 1024, 1024));
+    uint32_t none[6];
+    std::copy(drawn, drawn + 6, none);
+    none[1] &= 0x3F;
+    CHECK(!l::CopyRegion(none, 1024, 1024));
+    // No mips: the first level only.
+    uint32_t one[6];
+    std::copy(drawn, drawn + 6, one);
+    one[4] = 0;
+    const std::optional<l::Region> first = l::CopyRegion(one, 1024, 1024);
+    CHECK(first && first->address == 0x0D93D000 && first->bytes == 4194304);
+  }
+
   // The 2x hold (#680): a release thread that cannot be made (#1188) leaves nothing asked and
   // nothing held, says so once, and the next paint job holds. The release thread's loop is run
   // here, on this thread, when the test calls it.

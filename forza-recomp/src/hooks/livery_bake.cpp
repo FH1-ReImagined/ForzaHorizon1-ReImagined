@@ -504,8 +504,8 @@ constexpr uint32_t kTargetTextureOffset = 4;
 // A D3D texture's fetch constant.
 constexpr uint32_t kFetchOffset = 28;
 
-// The memory a render copy (the game's object for it) is drawn to: its first level and its mips,
-// when its D3D texture's fetch constant is an 8:8:8:8 texture of the size made.
+// The memory a render copy (the game's object for it) is drawn to: its first level and its mips
+// (lb::CopyRegion), from its D3D texture's fetch constant.
 std::optional<lb::Region> CopyMemory(uint8_t* base, uint32_t object, uint32_t width,
                                      uint32_t height) {
   if (object < 0x10000) return std::nullopt;
@@ -515,16 +515,7 @@ std::optional<lb::Region> CopyMemory(uint8_t* base, uint32_t object, uint32_t wi
   if (texture < 0x10000) return std::nullopt;
   uint32_t fetch[6];
   for (uint32_t i = 0; i < 6; ++i) fetch[i] = Load32(base, texture + kFetchOffset + 4 * i);
-  const std::optional<lb::Region> first = lb::Level0Region(fetch);
-  if (!first || (fetch[1] & 0x3F) != lb::kFetchRgba) return std::nullopt;
-  const lb::Fetch f = lb::DecodeFetch(fetch[1], fetch[2]);
-  if (f.width != width || f.height != height) return std::nullopt;
-  uint64_t start = first->address, end = first->address + first->bytes;
-  if (const std::optional<lb::Region> mips = lb::MipRegion(fetch)) {
-    start = std::min<uint64_t>(start, mips->address);
-    end = std::max<uint64_t>(end, mips->address + mips->bytes);
-  }
-  return lb::Region{uint32_t(start), end - start};
+  return lb::CopyRegion(fetch, width, height);
 }
 
 // Whether a paint job (setup) is drawn at the scale: not the Paint Shop's (whose +236 is -1),
@@ -726,9 +717,18 @@ extern "C" REX_FUNC(MakeRenderTexture) {
     if (!memory) {
       static bool said = false;
       if (!said) {
-        REXLOG_WARN("Paint job {:08X}: the damage picture's copy (object {:08X}) has no fetch "
-                    "constant of its size; all of physical memory waits until its compression",
-                    setup, object);
+        const uint32_t target = Load32(base, object + kCopyTargetOffset);
+        const uint32_t texture = target >= 0x10000 ? Load32(base, target + kTargetTextureOffset) : 0;
+        uint32_t fetch[6] = {};
+        if (texture >= 0x10000) {
+          for (uint32_t i = 0; i < 6; ++i) fetch[i] = Load32(base, texture + kFetchOffset + 4 * i);
+        }
+        REXLOG_WARN("Paint job {:08X}: the damage picture's copy (object {:08X}, target {:08X}, "
+                    "texture {:08X}, fetch {:08X} {:08X} {:08X} {:08X} {:08X} {:08X}) is not a "
+                    "32-bit texture of its size {}x{}; all of physical memory waits until its "
+                    "compression",
+                    setup, object, target, texture, fetch[0], fetch[1], fetch[2], fetch[3],
+                    fetch[4], fetch[5], width, height);
       }
       said = true;
     }
