@@ -13,7 +13,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import car_ids  # noqa: E402
 import carbin_dump  # noqa: E402
 import fm4_carbin  # noqa: E402
+import fm4_caff  # noqa: E402
 import fm4_cars  # noqa: E402
+import fm4_gauges  # noqa: E402
 import fm4_physdef  # noqa: E402
 
 
@@ -286,6 +288,122 @@ class LightTests(unittest.TestCase):
         data = fm4_carbin.convert(fm4_carbin_file([vertex((0, 0, 0, 0))] * 3), "x")
         self.assertEqual(fm4_cars.car_lights(data, 2000), struct.pack(">I", 0))
         self.assertEqual(fm4_carbin.set_lights(data, struct.pack(">I", 0)), data)
+
+
+class NightTests(unittest.TestCase):
+    """#774: the lamps follow the headlight switch, the dials glow."""
+
+    def materials(self, data):
+        return {(s["name"], me["material"]) for s in carbin_dump.parse(data)["sections"] for me in s["meshes"]}
+
+    def test_only_the_lamp_parts_get_fh1s_techniques(self):
+        src = fm4_carbin_file(None, [
+            ("headlightL", [("head_light", lamp(-0.7, 0.5, -2.0))]),
+            ("headlightRdown", [("head_light", lamp(0.7, 0.5, -2.0))]),
+            ("taillightR", [("tail_light", lamp(0.6, 0.7, 2.1)), ("reverse_light", lamp(0.3, 0.7, 2.1))]),
+            ("taillightL", [("tail_light_lod0", lamp(-0.6, 0.7, 2.1))]),
+            ("trunk", [("tail_light", lamp(0.1, 1.0, 2.1))]),
+            ("bumperFa", [("head_light", lamp(0.4, 0.2, -2.2))]),
+        ])
+        night, lamps = fm4_carbin.night_lamps(src, "xenonhead")
+        out = fm4_carbin.convert(night, "x")
+        self.assertTrue(carbin_dump.parse(out)["parsed_to_end"])
+        self.assertEqual(self.materials(out), {
+            ("headlightL", "xenonhead"), ("headlightRdown", "head_light"), ("taillightR", "taillight2S"),
+            ("taillightR", "reverse_light"), ("taillightL", "taillight2S"), ("trunk", "tail_light"),
+            ("bumperFa", "head_light")})
+        self.assertEqual(lamps, {"xenonhead", "taillight2S"})
+        # nothing else of the model changes
+        plain = fm4_carbin.convert(src, "x")
+        self.assertIn(("headlightL", "head_light"), self.materials(plain))
+        self.assertEqual(fm4_cars.car_lights(out, 2012), fm4_cars.car_lights(plain, 2012))
+
+    def test_the_settings_get_the_lamps_colours(self):
+        xml = (b"<ShaderSettings>\r\n  <!--<tail_light><BrakeColor r=\"9\"/></tail_light>-->\r\n  <head_light>\r\n"
+               b"    <CubeScale value=\"1.5\"/>\r\n  </head_light>\r\n  <tail_light>\r\n"
+               b"    <BrakeColor r=\"3.0\" g=\"0.0\" b=\"0.0\" a=\"1.0\"/>\r\n  </tail_light>\r\n</ShaderSettings>\r\n")
+        out = fm4_cars.lamp_settings(xml, {"oldhead", "taillight2S"}).decode()
+        self.assertTrue(out.startswith(xml.decode()[:-len("</ShaderSettings>\r\n")]))
+        import xml.etree.ElementTree as ET
+        root = ET.fromstring(out)
+        self.assertEqual([e.tag for e in root.find("oldhead")], ["CubeScale", "OldHeadlightColor"])
+        self.assertEqual([(e.tag, float(e.get("r"))) for e in root.find("taillight2S")],
+                         [("BrakeColor", 3.0), ("TailLightColor", 0.8)])
+        self.assertEqual(fm4_cars.lamp_settings(out.encode(), {"oldhead", "taillight2S"}), out.encode())
+        self.assertIsNotNone(ET.fromstring(fm4_cars.lamp_settings(b"", {"hidhead"}).decode()).find("hidhead"))
+
+    def cockpit(self):
+        def quad(u0, v0, u1, v1):  # a strip over a share of the interior texture
+            return [struct.pack(">4h", 0, 0, 32767, 100) + struct.pack(">4H", int(u * 65535), int(v * 65535), 0, 0) +
+                    bytes(16) for u, v in ((u0, v0), (u1, v0), (u0, v1), (u1, v1))]
+        src = fm4_carbin_file(None, [("interior", [("gauge_emissive", [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0)]),
+                                                   ("gauge_needle", [(0, 0, 1), (1, 0, 1), (0, 1, 1), (1, 1, 1)])])])
+        out = bytearray(fm4_carbin.convert(src, "x"))
+        vb = carbin_dump.parse(bytes(out))["sections"][0]["vertex_buffer"]
+        for i, v in enumerate(quad(0, 0, 0.25, 0.25) + quad(0.9, 0.9, 0.905, 0.905)):
+            at = vb["data_at"] + 28 * i
+            out[at + 8:at + 12] = v[8:12]
+        return bytes(out)
+
+    def test_the_marks_inside_the_dials_glow(self):
+        w = 512
+        planes = [bytearray([40]) * (w * w) for _ in range(3)]
+
+        def paint(x0, y0, n, c):
+            for y in range(y0, y0 + n):
+                for x in range(x0, x0 + n):
+                    for p, v in zip(planes, c):
+                        p[y * w + x] = v
+        paint(40, 40, 8, (255, 255, 255))     # a mark on the dial
+        paint(80, 40, 8, (230, 0, 0))         # a red one
+        paint(300, 40, 8, (255, 255, 255))    # a switch's label, not on a dial
+        paint(456, 456, 16, (230, 90, 0))     # the needle's colour
+        xds = fm4_gauges.emissive(fm4_gauges.write_xds(planes), self.cockpit())
+        self.assertEqual(len(xds), 196660)    # as each of FH1's own files
+        R, G, B = fm4_gauges._texture(xds)[2]
+
+        def at(x, y):
+            return R[y * w + x], G[y * w + x], B[y * w + x]
+        self.assertGreater(min(at(44, 44)), 240)
+        self.assertGreater(at(84, 44)[0], 200)
+        self.assertLess(at(84, 44)[1], 10)
+        self.assertEqual(at(10, 10), (0, 0, 0))
+        self.assertEqual(at(304, 44), (0, 0, 0))
+        self.assertGreater(at(462, 462)[0], 200)
+
+    def test_the_dark_marks_of_a_white_dial_glow(self):
+        w = 512
+        planes = [bytearray([220]) * (w * w) for _ in range(3)]
+
+        def paint(x0, y0, nx, ny, c):
+            for y in range(y0, y0 + ny):
+                for x in range(x0, x0 + nx):
+                    for p, v in zip(planes, c):
+                        p[y * w + x] = v
+        paint(40, 40, 4, 12, (20, 20, 20))    # a number
+        paint(60, 40, 4, 12, (180, 10, 10))   # the red zone
+        paint(80, 80, 32, 32, (20, 20, 20))   # a window in the face
+        out = fm4_gauges.emissive_planes(fm4_gauges.write_xds(planes), self.cockpit())
+        at = [tuple(p[y * w + x] for p in out) for x, y in ((41, 45), (61, 45), (95, 95), (10, 10))]
+        self.assertGreater(min(at[0]), 240)
+        self.assertGreater(at[1][0], 240)
+        self.assertLess(at[1][1], 40)
+        self.assertEqual(at[2:], [(0, 0, 0)] * 2)
+
+    def test_no_dials_no_texture(self):
+        planes = [bytearray(512 * 512)] * 3
+        none = fm4_carbin.convert(fm4_carbin_file([vertex((0, 0, 0, 0))] * 3), "x")
+        self.assertIsNone(fm4_gauges.emissive(fm4_gauges.write_xds(planes), none))
+        self.assertIsNone(fm4_gauges.emissive(b"\0" * 64, self.cockpit()))
+
+    def test_the_mips_are_laid_out_as_the_game_reads_them(self):
+        planes = [bytearray([200]) * (512 * 512), bytearray(512 * 512), bytearray(512 * 512)]
+        data = fm4_gauges.write_xds(planes)[52:]
+        places, _ = fm4_caff.mip_layout(fm4_caff.DXT1, 512, 512, 10)
+        for place in places:
+            r, g, _, _ = fm4_caff.decode_place(fm4_caff.DXT1, data[131072:], place)
+            self.assertLess(max(abs(v - 200) for v in r), 8)
+            self.assertEqual(max(g), 0)
 
 
 class PhysdefTests(unittest.TestCase):

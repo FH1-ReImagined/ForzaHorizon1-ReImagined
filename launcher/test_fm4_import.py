@@ -577,6 +577,17 @@ class Fm4ImportTests(_Setup, unittest.TestCase):
         self.build()
         self.assertFalse(fm4cars.mirrored_hull(self.cfg))
 
+    def test_an_import_made_before_774_is_dark_at_night(self):
+        import json
+        self.assertFalse(fm4cars.dark_at_night(self.cfg))  # no import
+        self.build()
+        self.assertFalse(fm4cars.dark_at_night(self.cfg))
+        marker = mods.mods_dir(self.cfg) / fm4cars.MOD / fm4cars.MARKER
+        info = json.loads(marker.read_text(encoding="utf-8"))
+        del info["night"]
+        marker.write_text(json.dumps(info), encoding="utf-8")
+        self.assertTrue(fm4cars.dark_at_night(self.cfg))
+
     def test_stale_after_dlc_changes(self):
         self.build()
         d = Path(self.cfg.data_home()) / "0000000000000000/4D5309C9/00000002/PACK"
