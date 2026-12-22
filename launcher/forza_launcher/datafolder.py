@@ -854,14 +854,20 @@ DLC_DIR = os.path.join("0000000000000000", "4D5309C9")   # under a user data roo
 DLC_MOVED_OUT = "DLC moved out"
 
 
-def dlc_packages(root) -> set:
-    """Names of the DLC packages the game finds under the user data root `root` (a link or junction
-    on the way is followed, as the game follows it)."""
+def _dlc_folders(root) -> set:
+    """The folders of the DLC folder under `root` but copies still being made (.part)."""
     d = Path(root) / DLC_DIR / "00000002"
     try:
         return {p.name for p in d.iterdir() if p.is_dir() and not p.name.endswith(".part")}
     except OSError:
         return set()
+
+
+def dlc_packages(root) -> set:
+    """Names of the DLC packages the game finds under the user data root `root` (a link or junction
+    on the way is followed, as the game follows it). Not a package that an FM4 import moved aside
+    while it put a new one in place (<package>.previous, fm4cars._build): it is no DLC (#1120)."""
+    return {n for n in _dlc_folders(root) if not n.endswith(".previous")}
 
 
 def dlc_offers(root) -> set:
@@ -908,7 +914,7 @@ def _links_in(folder, names) -> set:
 
 
 def _dlc_packages_strict(root) -> set:
-    """dlc_packages for a source that must be read whole: a DLC folder that is missing has none, but one that
+    """_dlc_folders for a source that must be read whole: a DLC folder that is missing has none, but one that
     exists and cannot be listed (access denied), or a package that cannot be looked at, raises OSError."""
     d = Path(root) / DLC_DIR / "00000002"
     try:
@@ -942,9 +948,9 @@ def carry_dlc(old: Path, new: Path, log=None, skip=(), follow_links=True, errors
     old, new = Path(old), Path(new)
     if _samepath(old, new):
         return 0
-    have = dlc_packages(new)
+    have = _dlc_folders(new)   # with a .previous, so the only copy of an import's cars is carried too
     moved = dlc_moved_out(new) | set(skip)
-    found = _dlc_packages_strict(old) if errors is not None else dlc_packages(old)
+    found = _dlc_packages_strict(old) if errors is not None else _dlc_folders(old)
     todo = sorted(n for n in found - have if n.upper() not in moved)
     left = sorted(n for n in found - have if n.upper() in moved)
     if left and log:

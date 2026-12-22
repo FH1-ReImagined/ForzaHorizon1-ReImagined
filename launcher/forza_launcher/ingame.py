@@ -7,7 +7,7 @@ from . import display, paths, power, schema
 FILENAME = "graphics-settings.json"
 KEYS = {"output", "upscaler", "resolution_scale", "frame_rate", "vsync",
         "anisotropic_override", "forza_hud_edges", "forza_performance_overlay", "anti_aliasing",
-        "world_shadow_filter", "world_ambient_occlusion", "world_car_detail", "motion_blur", "forza_minimap_camera", *schema.CAMERA_FOV_KEYS}
+        "world_shadow_filter", "world_ambient_occlusion", "world_car_detail", "world_lighting", "motion_blur", "forza_minimap_camera", *schema.CAMERA_FOV_KEYS}
 NVIDIA = {"quality", "balanced", "dlss", "dlaa"}
 FSR3 = {"fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_native"}
 FSR1 = {"fsr1_quality", "fsr1_balanced", "fsr1_performance"}
@@ -65,6 +65,10 @@ def _translate_one(key, value, current, pc=None):
     if key == "world_car_detail":
         if value not in {"console", "high", "ultra"}:
             raise ValueError("unsupported car detail")
+        return {key: value}
+    if key == "world_lighting":
+        if value not in {"console", "realistic"}:
+            raise ValueError("unsupported lighting")
         return {key: value}
     if key in {"vsync", "forza_hud_edges", "motion_blur", "forza_minimap_camera"}:
         if value not in ("true", "false"):
