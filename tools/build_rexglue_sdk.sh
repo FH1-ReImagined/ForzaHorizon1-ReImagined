@@ -123,15 +123,20 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # threads, waits for every one, and logs SHADER_WARMUP: D3D12 progress lines (#1074).
 # and 1300 (ReIGlue #99): shader_prebuild_only also ends the run on Direct3D 12, and a prebuild run
 # with store_shaders off is refused there (#1074).
-# The pin is ReIGlue main at #99's merge commit, so it also takes what main had gained since the
-# previous pin: 0681, 0690 and 0691 (native renderer R1 test aids, scene surface and scene marks,
-# off unless a test environment variable asks for them or the game sends the marks, which it does
-# not yet), 1201 (a Debug-build fix for the GPU profiler) and
-# 1210-1220 (macOS, kept to Apple builds by 1220).
+# ReIGlue main at #99's merge commit also took what main had gained before it: 0681, 0690 and 0691
+# (native renderer R1 test aids, scene surface and scene marks, off unless a test environment
+# variable asks for them or the game sends the marks, which it does not yet), 1201 (a Debug-build
+# fix for the GPU profiler) and 1210-1220 (macOS, kept to Apple builds by 1220).
+# and 1240 (ReIGlue #71): with fh1_hud_seed_copy (default off; nothing sets it) a probe copies the
+# first equal-grid split HUD seed on Vulkan instead of blitting it; off, nothing changes.
+# and 1310 (ReIGlue #102): Linux: the PROCMAP_QUERY lookup of 0028 is always built (headers older
+# than Linux 6.11 compiled it out), so on kernel 6.11 or newer a write-watch fault no longer reads
+# all of /proc/self/maps; older kernels fall back to reading it, as before (#559).
+# The pin is ReIGlue main at #104's merge commit (1240, 1310 and two docs-only commits since a3d8a64).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=a3d8a64a2df4e68e1749c48d8caf7f4ccb26ad27  # ReIGlue main at #99's merge: 5820a16 (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680) + 1230, 0681, 0690, 0691, 1201, 1210-1220, 1290, 1300
+REIGLUE_COMMIT=c03b1cf030f6aff4a176877a450e953b15aada90  # ReIGlue main at #104's merge: 5820a16 (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680) + 1230, 0681, 0690, 0691, 1201, 1210-1220, 1290, 1300, 1240, 1310
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"

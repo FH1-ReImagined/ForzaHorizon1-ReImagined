@@ -270,6 +270,11 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/performance_settings_test.cpp -o "$RUNNER_TEMP/performance-settings-test"
           "$RUNNER_TEMP/performance-settings-test"
       - if: runner.os == 'Linux'
+        name: The settings set at launch, private values hidden (#1131)
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/launch_cvars_test.cpp -o "$RUNNER_TEMP/launch-cvars-test"
+          "$RUNNER_TEMP/launch-cvars-test"
+      - if: runner.os == 'Linux'
         name: Physical CPU cores for the command processor split
         run: |
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/cpu_cores_test.cpp -o "$RUNNER_TEMP/cpu-cores-test"
