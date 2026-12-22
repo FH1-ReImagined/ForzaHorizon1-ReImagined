@@ -2,6 +2,7 @@
 #include "benchmark_label.h"
 #include "benchmark_profile.h"
 #include "benchmark_start.h"
+#include "driving_gate.h"
 #include "guest_memory.h"
 #include <atomic>
 #include <chrono>
@@ -31,7 +32,7 @@ std::atomic<int> action{0};
 std::atomic<bool> reset_pad{false};
 std::atomic<bool> automatic{false}, boot_input{false}, confirm_input{false},
     pause_input{false};
-std::filesystem::path source_root, settings_snapshot;
+std::filesystem::path source_root, settings_snapshot, prebuild_stamp;
 uint32_t title_menu = 0, single_player_id = 10;
 bool title_started = false, event_started = false;
 [[maybe_unused]] bool title_listed = false;
@@ -42,12 +43,42 @@ Clock::time_point started = Clock::now(), world_ready{};
 Clock::time_point requested_at{};
 std::atomic<bool> race_progress{false};
 int stall_dumps = 0;
-void LogThreadsIfStuck(const char *why) {
+// How the event is asked for (benchmark_start.h, FORZA_BENCHMARK_REQUEST): the gate's hold, the
+// last accepted request, the requests made, whether loading began after the first.
+RequestMode request_mode = ParseRequestMode(std::getenv("FORZA_BENCHMARK_REQUEST"));
+Clock::time_point asked_at{};
+double held_seconds = 0, logged_hold = -1;
+int requests = 0, asked_again = 0;
+bool load_begun = false, seen_pause = false;
+uint32_t Read(uint8_t *base, uint32_t address);
+bool Valid(uint32_t p);
+uint32_t FindEvent(uint8_t *base);
+// The event's script (activity + 0x164: its state machine; + 0x2C: the coroutine that runs it):
+// status 0 = idle, the only one where it takes a request (sub_82F10990), 10/11 = ended; frames =
+// the handlers it runs. Logged with each request and while the race does not start (#725).
+void LogEventScript(uint8_t *base, uint32_t activity) {
+  const auto machine = activity + 0x164;
+  const auto script = Valid(activity) ? Read(base, machine + 0x2C) : 0;
+  if (!Valid(script)) {
+    REXLOG_INFO("BENCHMARK: event script: none");
+    return;
+  }
+  unsigned frames = 0;
+  for (auto f = Read(base, script + 8); Valid(f) && frames < 64; f = Read(base, f + 12))
+    ++frames;
+  const auto top = Read(base, script + 12);
+  REXLOG_INFO("BENCHMARK: event script {:08X}: status {}, {} frame(s), top {:08X} (handler {:08X})",
+              script, Read(base, script + 0x1C), frames, Valid(top) ? Read(base, top + 4) : 0,
+              Valid(top) ? Read(base, top + 16) : 0);
+}
+void LogThreadsIfStuck(const char *why, uint8_t *base) {
   if (!event_started || race_progress.load())
     return;
   REXLOG_WARN("BENCHMARK: the race has not started {:.0f} s after the event's request ({}); "
               "guest threads below (#725)",
               std::chrono::duration<double>(Clock::now() - requested_at).count(), why);
+  if (base)
+    LogEventScript(base, FindEvent(base));
   LogGuestThreads("while the benchmark waits for its race");
 }
 
@@ -114,6 +145,47 @@ uint32_t Call(PPCContext &ctx, uint8_t *base, uint32_t address,
   rex::runtime::ResolveIndirectFunction(address)(call, base);
   return call.r3.u32;
 }
+// The fixed event's activity (FR02) in the activity list, or 0.
+uint32_t FindEvent(uint8_t *base) {
+  const auto activities = Activities(base);
+  const auto first = Valid(activities) ? Read(base, activities + 4) : 0,
+             end = Valid(activities) ? Read(base, activities + 8) : 0;
+  if (!Valid(first) || end < first || end - first > 16384)
+    return 0;
+  uint32_t found = 0;
+  for (uint32_t p = first; p < end; p += 4) {
+    const auto item = Read(base, p);
+    if (!Valid(item))
+      continue;
+    if (Read(base, item) != 0x8200C104)
+      continue;
+    const auto name =
+        Read(base, item + 0x24) < 16 ? item + 0x10 : Read(base, item + 0x10);
+    if (Valid(name) && Read(base, item + 0x20) == 4 &&
+        std::string(reinterpret_cast<char *>(GuestPtr(base, name)), 4) ==
+            "FR02")
+      found = item;
+  }
+  return found;
+}
+// Asks the activity's state machine for "load_into_event" / "enter". sub_8296B130 marks the
+// activity chosen (+0x2C; once-only work behind +0x2F); sub_82997058 hands the request to the
+// machine's script, which takes it only while idle. True when it was taken.
+[[maybe_unused]] bool RequestEvent(PPCContext &ctx, uint8_t *base, uint32_t activity) {
+  const auto scratch = REX_KERNEL_MEMORY()->SystemHeapAlloc(128);
+  if (!scratch)
+    return false;
+  std::fill_n(GuestPtr(base, scratch), 128, 0);
+  const std::string state_name = "load_into_event", entry = "enter";
+  std::copy(state_name.begin(), state_name.end(), GuestPtr(base, scratch));
+  std::copy(entry.begin(), entry.end(), GuestPtr(base, scratch + 64));
+  Call(ctx, base, 0x8296B130, {activity});
+  const bool accepted = Call(ctx, base, 0x82997058,
+                             {activity + 0x164, scratch, scratch + 64}) != 0;
+  REX_KERNEL_MEMORY()->SystemHeapFree(scratch);
+  ++requests;
+  return accepted;
+}
 bool GraphicsFlag(const std::string &key) {
   if (key == "fh1_graphics_request" || key == "fh1_graphics_result" ||
       key.find("status") != std::string::npos)
@@ -168,8 +240,11 @@ void Restart(bool run) {
 }
 } // namespace
 
+RequestRecord RequestSummary() { return {request_mode.name, held_seconds, requests}; }
 void ConfigurePaths(rex::PathConfig &paths) {
   source_root = paths.user_data_root;
+  if (!paths.cache_root.empty())
+    prebuild_stamp = paths.cache_root / kD3D12PrebuildStamp;
   if (const char *was_session = std::getenv("FORZA_BENCHMARK_SESSION");
       was_session && *was_session) {
     for (auto key : {"FORZA_NET", "FORZA_SERVER", "FORZA_GRAPHICS_SETTINGS",
@@ -328,6 +403,17 @@ void Completed(bool valid, const char *reason,
         frames.begin() + std::min(frames.size(), i + stride))));
   view.status = valid ? "Benchmark complete"
                       : std::string("Benchmark incomplete: ") + reason;
+  // A race that never started on Direct3D 12 without the launcher's prebuild (#725).
+  std::error_code ec;
+  if (const char *advice = valid ? nullptr
+                                 : StartAdvice(reason,
+                                               rex::cvar::GetFlagByName("gpu_backend") == "d3d12",
+                                               !prebuild_stamp.empty() &&
+                                                   std::filesystem::is_regular_file(prebuild_stamp, ec))) {
+    view.status += std::string(". ") + advice;
+    REXLOG_INFO("BENCHMARK: no Direct3D 12 shader prebuild found; the results point to "
+                "Prebuild shaders");
+  }
   view.screen = Screen::results;
   reset_pad.store(true);
   screen.store(Screen::results);
@@ -394,14 +480,14 @@ void FlowTick(PPCContext &ctx, uint8_t *base) {
   if (const char *reason = StartTimeout(
           std::chrono::duration<double>(Clock::now() - started).count(), SecondsSinceSwap(),
           event_started)) {
-    LogThreadsIfStuck(reason);
+    LogThreadsIfStuck(reason, base);
     Fail(reason);
     return;
   }
   if (event_started && stall_dumps < 2 &&
       Clock::now() - requested_at > std::chrono::minutes(stall_dumps ? 10 : 2)) {
     ++stall_dumps;
-    LogThreadsIfStuck("still waiting");
+    LogThreadsIfStuck("still waiting", base);
   }
 #if defined(FORZA_TITLE_UPDATE) && FORZA_TITLE_UPDATE == 4
   // The title list ignores presses until its scene has loaded, which takes seconds on a
@@ -422,46 +508,65 @@ void FlowTick(PPCContext &ctx, uint8_t *base) {
     }
   }
   if (title_started && !event_started) {
-    const auto activities = Activities(base);
-    const auto first = Valid(activities) ? Read(base, activities + 4) : 0,
-               end = Valid(activities) ? Read(base, activities + 8) : 0;
-    if (!Valid(first) || end < first || end - first > 16384)
-      return;
-    uint32_t found = 0;
-    for (uint32_t p = first; p < end; p += 4) {
-      const auto item = Read(base, p);
-      if (!Valid(item))
-        continue;
-      if (Read(base, item) != 0x8200C104)
-        continue;
-      const auto name =
-          Read(base, item + 0x24) < 16 ? item + 0x10 : Read(base, item + 0x10);
-      if (Valid(name) && Read(base, item + 0x20) == 4 &&
-          std::string(reinterpret_cast<char *>(GuestPtr(base, name)), 4) ==
-              "FR02")
-        found = item;
-    }
+    const auto found = FindEvent(base);
     if (!found)
       return;
     if (world_ready == Clock::time_point{})
       world_ready = Clock::now();
-    if (Clock::now() - world_ready < std::chrono::seconds(8))
+    // The request waits for steady drawing (the gate): a request in a burst of shader compiles
+    // never loaded (#725, benchmark_start.h).
+    const double listed = std::chrono::duration<double>(Clock::now() - world_ready).count();
+    const auto drawing = DrawingNow();
+    const auto when = RequestNow(request_mode, listed, drawing);
+    if (when == Request::wait)
       return;
-    const auto scratch = REX_KERNEL_MEMORY()->SystemHeapAlloc(128);
-    if (!scratch)
+    if (when == Request::held) {
+      if (logged_hold < 0 || listed - logged_hold >= 10) {
+        logged_hold = listed;
+        REXLOG_INFO("BENCHMARK: request held: drawing not steady yet (gap {:.1f} s)",
+                    LastGap(drawing));
+      }
       return;
-    std::fill_n(GuestPtr(base, scratch), 128, 0);
-    const std::string state_name = "load_into_event", entry = "enter";
-    std::copy(state_name.begin(), state_name.end(), GuestPtr(base, scratch));
-    std::copy(entry.begin(), entry.end(), GuestPtr(base, scratch + 64));
-    Call(ctx, base, 0x8296B130, {found});
-    const bool accepted = Call(ctx, base, 0x82997058,
-                               {found + 0x164, scratch, scratch + 64}) != 0;
-    REX_KERNEL_MEMORY()->SystemHeapFree(scratch);
-    event_started = accepted;
-    requested_at = Clock::now();
-    REXLOG_INFO("BENCHMARK: fixed event FR02 {}",
-                accepted ? "requested" : "rejected");
+    }
+    held_seconds = listed - kRequestAfterSeconds;
+    if (when == Request::go_unsteady)
+      REXLOG_INFO("BENCHMARK: request no longer held: drawing not steady {:.0f} s after the event "
+                  "appeared (gap {:.1f} s)", listed, LastGap(drawing));
+    else if (logged_hold >= 0)
+      REXLOG_INFO("BENCHMARK: request released: drawing steady for {:.0f} s (held {:.0f} s)",
+                  kSteadyWindowSeconds, held_seconds);
+    event_started = RequestEvent(ctx, base, found);
+    requested_at = asked_at = Clock::now();
+    REXLOG_INFO("BENCHMARK: fixed event FR02 {} (request {})",
+                event_started ? "requested" : "rejected", request_mode.name);
+    LogEventScript(base, found);
+    return;
+  }
+  if (event_started && !race_progress.load() && !load_begun) {
+    // Loading has begun when the world goes from the pause the request brings to a loading screen
+    // (the Wheel lines' "menu or loading": the world no longer updates while the pad is polled;
+    // "loading": its started flag clear), or the event is no longer listed.
+    const auto state = telemetry::Player().State();
+    const bool paused = state == telemetry::Drive::kPause;
+    seen_pause = seen_pause || paused;
+    const uint32_t found = FindEvent(base);
+    if (!found || (seen_pause && (state == telemetry::Drive::kMenu ||
+                                  state == telemetry::Drive::kLoading))) {
+      load_begun = true;
+      REXLOG_INFO("BENCHMARK: the event's load began {:.1f} s after the request ({})",
+                  std::chrono::duration<double>(Clock::now() - requested_at).count(),
+                  found ? telemetry::DriveName(state) : "the event is no longer listed");
+      return;
+    }
+    const double since = std::chrono::duration<double>(Clock::now() - asked_at).count();
+    if (!AskAgain(request_mode, since, paused, load_begun, DrawingNow(), asked_again))
+      return;
+    ++asked_again;
+    const bool accepted = RequestEvent(ctx, base, found);
+    asked_at = Clock::now();
+    REXLOG_INFO("BENCHMARK: fixed event FR02 requested again (still paused after {:.0f} s): {}",
+                since, accepted ? "accepted" : "refused, the event's script is busy");
+    LogEventScript(base, found);
   }
 
 #endif

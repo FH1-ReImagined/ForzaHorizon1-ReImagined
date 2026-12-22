@@ -1,4 +1,5 @@
 #pragma once
+#include "benchmark_start.h"
 #include "benchmark_stats.h"
 #include <cstdint>
 #include <filesystem>
@@ -34,6 +35,15 @@ void Tick(PPCContext &ctx, uint8_t *base);
 void OnSwap();
 // Seconds since the last guest frame (VdSwap), or -1 before the first.
 double SecondsSinceSwap();
+// The presents' gaps, for the event's request (benchmark_start.h, #725).
+Drawing DrawingNow();
+// How the event was asked for, for the result line and result.json (#725).
+struct RequestRecord {
+  const char *mode = "";
+  double held_seconds = 0;  // the gate held the request this long past kRequestAfterSeconds
+  int requests = 0;         // requests made, the first included
+};
+RequestRecord RequestSummary();
 void FlowTick(PPCContext &ctx, uint8_t *base);
 void Progress(const char *text, double elapsed, double duration);
 void Completed(bool valid, const char *reason,

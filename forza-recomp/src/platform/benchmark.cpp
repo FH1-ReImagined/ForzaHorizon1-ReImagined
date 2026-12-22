@@ -67,6 +67,7 @@ void Finish(bool valid, const char *reason) {
     frames = samples;
   }
   const auto stats = forza::benchmark::Summarize(frames);
+  const auto request = forza::benchmark::RequestSummary();
   if (stats.frames < 2 && valid) {
     valid = false;
     reason = "insufficient_frames";
@@ -94,15 +95,19 @@ void Finish(bool valid, const char *reason) {
         << ",\n  \"p99_ms\": " << stats.p99_ms
         << ",\n  \"worst_ms\": " << stats.worst_ms
         << ",\n  \"stalls_over_50ms\": " << stats.stalls50
-        << ",\n  \"stalls_over_100ms\": " << stats.stalls100 << "\n}\n";
+        << ",\n  \"stalls_over_100ms\": " << stats.stalls100
+        << ",\n  \"start_request\": \"" << request.mode
+        << "\",\n  \"start_held_seconds\": " << request.held_seconds
+        << ",\n  \"start_requests\": " << request.requests << "\n}\n";
     out.close();
     if (!out || !csv)
       throw std::runtime_error("could not write benchmark report");
     std::filesystem::rename(temp, folder / "result.json");
     forza::benchmark::Completed(valid, reason, frames);
-    REXLOG_INFO("BENCHMARK: {} ({}) {:.1f} FPS, 1% low {:.1f}; report {}",
-                valid ? "complete" : "invalid", reason, stats.fps, stats.low1,
-                path);
+    REXLOG_INFO("BENCHMARK: {} ({}) {:.1f} FPS, 1% low {:.1f}; request {}, held {:.0f} s, "
+                "{} request(s); report {}",
+                valid ? "complete" : "invalid", reason, stats.fps, stats.low1, request.mode,
+                request.held_seconds, request.requests, path);
   } catch (const std::exception &error) {
     REXLOG_ERROR("BENCHMARK: could not save report: {}", error.what());
     forza::benchmark::Completed(false, "report_write_failed", frames);
@@ -199,18 +204,35 @@ bool Enabled() { return Requested(); }
 void Cancel() { Finish(false, "cancelled"); }
 void Fail(const char *reason) { Finish(false, reason); }
 std::atomic<int64_t> last_swap_ns{0};
+// The last gap between presents over kSteadyGapSeconds: when the present that ended it came, and
+// its length (#725).
+std::atomic<int64_t> gap_end_ns{0}, gap_ns{0};
+int64_t NowNs() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch())
+      .count();
+}
 double SecondsSinceSwap() {
   const int64_t last = last_swap_ns.load(std::memory_order_relaxed);
   if (!last)
     return -1;
-  const int64_t now =
-      std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
-  return double(now - last) / 1e9;
+  return double(NowNs() - last) / 1e9;
+}
+Drawing DrawingNow() {
+  Drawing d;
+  d.since_frame = SecondsSinceSwap();
+  if (const int64_t end = gap_end_ns.load(std::memory_order_relaxed)) {
+    d.since_gap = double(NowNs() - end) / 1e9;
+    d.gap = double(gap_ns.load(std::memory_order_relaxed)) / 1e9;
+  }
+  return d;
 }
 void OnSwap() {
-  last_swap_ns.store(
-      std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count(),
-      std::memory_order_relaxed);
+  const int64_t now_ns = NowNs();
+  const int64_t before = last_swap_ns.exchange(now_ns, std::memory_order_relaxed);
+  if (before && double(now_ns - before) / 1e9 > kSteadyGapSeconds) {
+    gap_ns.store(now_ns - before, std::memory_order_relaxed);
+    gap_end_ns.store(now_ns, std::memory_order_relaxed);
+  }
   if (!recording.load())
     return;
   const auto now = Clock::now();

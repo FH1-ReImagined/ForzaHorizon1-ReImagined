@@ -35,9 +35,9 @@ void UpdateDriving() {
     if (gate && std::strcmp(gate, "0") == 0) return Report{};
     return reinterpret_cast<Report>(SdkSymbol("ForzaWheelPlayerDriving"));
   }();
-  if (!report) return;
   auto& gate = telemetry::Player();
-  gate.Poll(telemetry::DrivingNowMs());
+  gate.Poll(telemetry::DrivingNowMs());  // also without a wheel driver: the benchmark reads it (#725)
+  if (!report) return;
   const telemetry::Drive state = gate.State();
   if (state == telemetry::Drive::kUnknown) return;
   static std::atomic<telemetry::Drive> logged{telemetry::Drive::kUnknown};
