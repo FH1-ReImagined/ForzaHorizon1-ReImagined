@@ -207,17 +207,21 @@ int main() {
   Check(LiveSceneScaleProblem("3").empty() && LiveSceneScaleProblem("1").empty() &&
             LiveSceneScaleProblem("9").empty() && LiveSceneScaleProblem("").empty(),
         "scales the renderer rebuilds bring no message");
-  Check(LiveSceneScaleProblem("5") == "Render scale 5x from the launcher can't change live. With Upscaling Off, "
-                                     "set MSAA scene resolution to 3x or lower first, or make this change in the launcher.",
+  Check(LiveSceneScaleProblem("5") == "Render scale 5x from the launcher can't change live. With Upscaling Off "
+                                     "and Anti-aliasing on Game MSAA, set MSAA scene resolution to 3x or lower "
+                                     "first, or make this change in the launcher.",
         "Render scale 4x to 8x says what to do");
   Check(LiveSceneScaleProblem("8").size() <= 240, "the message fits the screen's text limit");
   Check(PresetRefusal({"MSAA scene resolution"}) ==
-            "Nothing saved: this Quality preset changes MSAA scene resolution, which needs the Vulkan renderer.",
+            "Nothing saved: MSAA scene resolution needs the Vulkan renderer, and a Quality preset is applied "
+            "whole or not at all.",
         "a preset refusal names its row");
   Check(PresetRefusal({"Output resolution", "Upscaling", "MSAA scene resolution", "Anti-aliasing"}) ==
-            "Nothing saved: this Quality preset changes Output resolution, Upscaling, MSAA scene resolution and "
-            "Anti-aliasing, which need the Vulkan renderer.",
+            "Nothing saved: Output resolution, Upscaling, MSAA scene resolution and Anti-aliasing need the "
+            "Vulkan renderer, and a Quality preset is applied whole or not at all.",
         "a preset refusal names all its rows");
+  Check(PresetRefusal({"Output resolution", "Upscaling", "MSAA scene resolution", "Anti-aliasing"}).size() <= 240,
+        "the longest preset refusal fits the screen's text limit");
 
   // Files the launcher refuses for good are damaged: larger than it reads, or not UTF-8.
   std::string large = "{\"version\":1,\"settings\":{\"pad\":\"" + std::string(kMaxFileBytes, 'x') + "\"}}";

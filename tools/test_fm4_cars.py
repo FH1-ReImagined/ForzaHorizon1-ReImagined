@@ -591,6 +591,18 @@ class MakeTests(unittest.TestCase):
         self.assertEqual(db.fh1_refs, {"_&%d" % (0x33230000 | 9)})
 
 
+class UnicornTests(unittest.TestCase):
+    """#868: FM4's unicorn cars go on sale at FM4's price only when asked for."""
+
+    def test_the_mark_goes_the_price_stays(self):
+        self.assertFalse(fm4_cars.Converter.buy_unicorns)  # off unless asked for
+        cars = [{"Id": 1017, "MediaName": "LAM_MurcielagoLP640_07", "IsUnicorn": 1, "BaseCost": 300000},
+                {"Id": 429, "MediaName": "AUD_S4_00", "IsUnicorn": 0, "BaseCost": 18000}]
+        self.assertEqual(fm4_cars.sell_unicorns(cars), [(1017, "LAM_MurcielagoLP640_07", 300000)])
+        self.assertEqual([(r["IsUnicorn"], r["BaseCost"]) for r in cars], [(0, 300000), (0, 18000)])
+        self.assertEqual(fm4_cars.sell_unicorns(cars), [])
+
+
 class MakeIdTests(unittest.TestCase):
     """#772: an FM4 make whose id FH1 uses for another make. FM4's Lincoln (105) was shown as
     FH1's 105, Viper ("Viper Continental"); FM4's Hennessey (102) as FH1's 102, Eagle. FM4's
