@@ -98,16 +98,18 @@ void Finish(bool valid, const char *reason) {
         << ",\n  \"stalls_over_100ms\": " << stats.stalls100
         << ",\n  \"start_request\": \"" << request.mode
         << "\",\n  \"start_held_seconds\": " << request.held_seconds
-        << ",\n  \"start_requests\": " << request.requests << "\n}\n";
+        << ",\n  \"start_requests\": " << request.taken
+        << ",\n  \"start_refused\": " << request.refused
+        << ",\n  \"start_not_asked\": " << request.skipped << "\n}\n";
     out.close();
     if (!out || !csv)
       throw std::runtime_error("could not write benchmark report");
     std::filesystem::rename(temp, folder / "result.json");
     forza::benchmark::Completed(valid, reason, frames);
     REXLOG_INFO("BENCHMARK: {} ({}) {:.1f} FPS, 1% low {:.1f}; request {}, held {:.0f} s, "
-                "{} request(s); report {}",
+                "taken {}, refused {}, not asked {}; report {}",
                 valid ? "complete" : "invalid", reason, stats.fps, stats.low1, request.mode,
-                request.held_seconds, request.requests, path);
+                request.held_seconds, request.taken, request.refused, request.skipped, path);
   } catch (const std::exception &error) {
     REXLOG_ERROR("BENCHMARK: could not save report: {}", error.what());
     forza::benchmark::Completed(false, "report_write_failed", frames);

@@ -9,15 +9,13 @@ The first 15 seconds after the car moves are settling time. The next 60 seconds 
 ## How the race starts
 
 After the restart the game loads single player, and the benchmark waits until Recaro Rush is listed among the world's
-events. It then asks for the event once the game has been drawing normally for a while: no frame over 1 second
-during the last 10 seconds, and at least 8 seconds after the event appeared. If the game never draws that steadily,
-it asks anyway 2 minutes after the event appeared. If the world is still paused 60 seconds after a request and no
-loading has begun, it asks again, at most twice. The run gives up if no frame comes for 60 seconds, if the event is
+events. It asks for the event 8 seconds after that. The run gives up if no frame comes for 60 seconds, if the event is
 not requested within 15 minutes of the start, or if the race has not started within 30 minutes.
 
-On Direct3D 12, a race that never started without the launcher's shader prebuild ends with a pointer to
-**Setup > Build > Prebuild shaders** (#725): on a laptop with a 10th-generation Intel UHD the race did not start
-in 4 of 4 runs from an empty shader cache without it, and started in every run with it.
+On Windows with Direct3D 12 (not ReGPU), a race that never started (`benchmark_start_timeout`) without the launcher's
+shader prebuild ends with a line pointing to **Setup > Build > Prebuild shaders** (#725): on a laptop with a
+10th-generation Intel UHD the race did not start in 4 of 4 runs from an empty shader cache without it, and started in
+every run with it.
 
 ## Comparing settings
 
@@ -60,42 +58,54 @@ the immediate second-open restart reported in #374, separately from its DLC setu
 ## The event's request (#725)
 
 `FORZA_BENCHMARK_REQUEST` (testing) chooses how the benchmark asks for its event
-(`forza-recomp/src/platform/benchmark_start.h`):
+(`forza-recomp/src/platform/benchmark_start.h`). Unset, empty or unknown values mean `fixed`; the other values are
+for comparing on the hardware where the race does not start, until runs show which one works:
 
 | Value | What it does |
 | --- | --- |
-| `fixed` | Asks 8 s after the event appeared, as before |
-| `gate` | Waits for steady drawing (no frame over 1 s for 10 s), at most 2 minutes after the event appeared |
+| `fixed` (the default) | Asks 8 s after the event appeared, as before |
+| `gate` | Waits for steady drawing (no frame over 1 s for 10 s), at most 2 minutes after the event appeared; the card says "Waiting for smooth frames to start the race" meanwhile |
 | `retry` | Asks at 8 s, and again 60 s after a request while the world is still paused, no loading has begun and frames are steady, at most twice |
-| `both` (the default) | The gate and asking again |
+| `both` | The gate and asking again |
 
 Each decision is logged:
 
 - `BENCHMARK: request held: drawing not steady yet (gap X s)`, every 10 s while the gate holds;
 - `BENCHMARK: request released: drawing steady for 10 s (held N s)`, or
   `BENCHMARK: request no longer held: drawing not steady N s after the event appeared (gap X s)`;
-- `BENCHMARK: fixed event FR02 requested (request <value>)`;
-- `BENCHMARK: the event's load began N s after the request (<state>)`: the world went from its pause to a loading
-  screen (`menu or loading`, `loading`: the Wheel lines' states, `src/platform/driving_gate.h`), or the event is no
-  longer listed;
-- `BENCHMARK: fixed event FR02 requested again (still paused after N s): accepted` or
-  `...: refused, the event's script is busy`;
+- `BENCHMARK: fixed event FR02 requested (request <value>)`, or `BENCHMARK: fixed event FR02 rejected (N time(s) so
+  far)` every 10 s while the first request is refused (it is tried again on every tick, as before);
+- `BENCHMARK: the event's load began N s after the request (<state>)`: the world went from the request's pause to a
+  loading screen (`menu or loading`, `loading`: the Wheel lines' states, `src/platform/driving_gate.h`), or the event
+  is no longer listed;
+- `BENCHMARK: fixed event FR02 requested again (still paused after N s): taken` or `...: refused`, and
+  `BENCHMARK: fixed event FR02 not asked again (still paused after N s): the event's script is at status N`;
+- `BENCHMARK: not asking again: the loading state is unknown (FORZA_WHEEL_DRIVING_GATE=0)`: that setting stops the
+  pad polls that tell a loading screen, so `retry` does not ask again;
 - `BENCHMARK: event script XXXXXXXX: status N, F frame(s), top ... (handler ...)`, with each request and with the
-  thread dumps 2 and 10 minutes after the request. The script takes a request only at status 0 (idle).
+  thread dumps 2 and 10 minutes after the request.
 
-The result line ends with the value, the gate's hold and the number of requests:
-`BENCHMARK: invalid (benchmark_start_timeout) 0.0 FPS, 1% low 0.0; request both, held 23 s, 3 request(s); report ...`.
+The result line ends with the value, the gate's hold (0 without the gate) and the requests taken, refused and not
+asked: `BENCHMARK: invalid (benchmark_start_timeout) 0.0 FPS, 1% low 0.0; request both, held 23 s, taken 1, refused 0,
+not asked 2; report ...`. `result.json` has the same as `start_request`, `start_held_seconds`, `start_requests`,
+`start_refused` and `start_not_asked`.
 
-What the two guest calls do (Title Update 4): sub_8296B130 marks the activity chosen (`+0x2C`), runs its one-time
-setup once (guarded by `+0x2F`), clears the route if it points at this event, and passes the event's name on.
-sub_82997058 hands the request to the activity's state machine (`activity + 0x164`): its script coroutine
-(`+0x2C`) takes "load_into_event" / "enter" only while its status (`+0x1C`) is 0, pushes the state's handler and
-sets the status to 1 (sub_82F10990, sub_82F108A8); otherwise it returns 0 and changes nothing. So a second request
-is either refused without effect or taken as the first one was.
+What the guest calls do (Title Update 4):
+
+- sub_8296B130 marks the activity chosen (`+0x2C`), runs its one-time setup once (guarded by `+0x2F`), clears the
+  route if it points at this event, and passes the event's name on.
+- sub_82997058 writes three of the script's variables and hands the request to the activity's state machine
+  (`activity + 0x164`). Its script coroutine (`+0x2C`) takes "load_into_event" / "enter" only while its status
+  (`+0x1C`) is 0: it pushes the state's handler and sets the status to 1 (sub_82F10990, sub_82F108A8). Otherwise it
+  returns 0.
+- The status goes back to 0 when the coroutine's last handler ends (sub_82F11078). At 0, a request takes the same path
+  as the first.
+
+Asking again reads the status first. When it is not 0, it makes neither call, so nothing in the game changes.
 
 ## Focused tests
 
-Compile and run `forza-recomp/tests/benchmark_stats_test.cpp`, `benchmark_profile_test.cpp` and `benchmark_start_test.cpp` (the start's limits, the gate, asking again and the prebuild pointer; `-I forza-recomp/src`) as standalone C++20 programs. They check time-weighted FPS, percentile/1% low behavior, real stalls, invalid samples and save-copy independence. End-to-end validation additionally needs the user's TU4 game data and a disposable saved profile.
+Compile and run `forza-recomp/tests/benchmark_stats_test.cpp`, `benchmark_profile_test.cpp` and `benchmark_start_test.cpp` (the start's limits, the request switch, the gate, the hold, loading, asking again and the prebuild line; `-I forza-recomp/src`) as standalone C++20 programs. They check time-weighted FPS, percentile/1% low behavior, real stalls, invalid samples and save-copy independence. End-to-end validation additionally needs the user's TU4 game data and a disposable saved profile.
 
 With the pinned ReXGlue SDK installed, the focused CMake suite also runs the
 actual title-selection hook against synthetic guest memory and checks controller

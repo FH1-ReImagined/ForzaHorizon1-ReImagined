@@ -39,16 +39,20 @@ int main() {
   Check(StartTimeout(15 * 60, 1, false), "event_load_timeout", "event never requested");
   Check(StartTimeout(30 * 60, 1, true), "benchmark_start_timeout", "race never started");
 
-  // FORZA_BENCHMARK_REQUEST.
-  const auto both = ParseRequestMode(nullptr), fixed = ParseRequestMode("fixed"),
-             gate = ParseRequestMode("gate"), retry = ParseRequestMode("retry");
-  Check(both.gate && both.retry && !std::strcmp(both.name, "both"), "unset: both");
-  Check(ParseRequestMode("").gate && ParseRequestMode("").retry, "empty: both");
-  Check(ParseRequestMode("both").gate && ParseRequestMode("both").retry, "both");
-  Check(ParseRequestMode("x").gate && ParseRequestMode("x").retry, "unknown: both");
+  // FORZA_BENCHMARK_REQUEST: unset, empty and unknown values keep the old request.
+  const auto unset = ParseRequestMode(nullptr), fixed = ParseRequestMode("fixed"),
+             gate = ParseRequestMode("gate"), retry = ParseRequestMode("retry"),
+             both = ParseRequestMode("both");
+  Check(!unset.gate && !unset.retry && !std::strcmp(unset.name, "fixed"), "unset: fixed");
+  Check(!ParseRequestMode("").gate && !ParseRequestMode("").retry, "empty: fixed");
+  Check(!ParseRequestMode("x").gate && !ParseRequestMode("x").retry, "unknown: fixed");
   Check(!fixed.gate && !fixed.retry && !std::strcmp(fixed.name, "fixed"), "fixed");
   Check(gate.gate && !gate.retry && !std::strcmp(gate.name, "gate"), "gate");
   Check(!retry.gate && retry.retry && !std::strcmp(retry.name, "retry"), "retry");
+  Check(both.gate && both.retry && !std::strcmp(both.name, "both"), "both");
+
+  // A repeated line: the first time, then every 10 s.
+  Check(LogDue(-1) && LogDue(10) && !LogDue(9.9), "a line every 10 s");
 
   // Steady drawing: a frame now, and no gap over 1 s in the last 10 s.
   Check(Steady(Draw(0.08, -1)), "never a gap: steady");
@@ -77,27 +81,54 @@ int main() {
   Check(RequestNow(gate, 120, Draw(0.08, 5, 2)) == Request::go_unsteady, "gate: its limit");
   Check(RequestNow(gate, 300, Draw(2, 30, 2)) == Request::go_unsteady, "gate: past its limit");
 
-  // Asking again: still paused 60 s after the request, no loading, frames steady, at most twice.
-  const auto steady = Draw(0.08, 40, 10);
-  Check(AskAgain(both, 60, true, false, steady, 0), "both: ask again at 60 s");
-  Check(AskAgain(retry, 60, true, false, steady, 1), "retry: the second time");
-  Check(!AskAgain(retry, 60, true, false, steady, 2), "retry: not a third time");
-  Check(!AskAgain(retry, 59.9, true, false, steady, 0), "retry: not before 60 s");
-  Check(!AskAgain(retry, 60, false, false, steady, 0), "retry: not when the world is not paused");
-  Check(!AskAgain(retry, 60, true, true, steady, 0), "retry: not once loading began");
-  Check(!AskAgain(retry, 60, true, false, Draw(0.08, 3, 6), 0), "retry: not in a burst");
-  Check(!AskAgain(retry, 60, true, false, Draw(5, 3, 6), 0), "retry: not in a hold");
-  Check(!AskAgain(gate, 600, true, false, steady, 0), "gate alone: never again");
-  Check(!AskAgain(fixed, 600, true, false, steady, 0), "fixed: never again");
+  // How long the gate held the first try; 0 without the gate (a late first tick is no hold).
+  Check(HeldSeconds(gate, 31.5) == 23.5 && HeldSeconds(both, 8.2) > 0.19, "held: the gate");
+  Check(HeldSeconds(fixed, 11.7) == 0 && HeldSeconds(retry, 11.7) == 0, "held: no gate, 0");
+  Check(HeldSeconds(gate, 8) == 0, "held: at 8 s, 0");
 
-  // The results' sentence: a race that never started on Direct3D 12 without the prebuild.
-  Check(StartAdvice("benchmark_start_timeout", true, false), kPrebuildAdvice, "start timeout");
-  Check(StartAdvice("event_load_timeout", true, false), kPrebuildAdvice, "event timeout");
-  Check(StartAdvice("benchmark_start_timeout", false, false), nullptr, "on Vulkan: none");
-  Check(StartAdvice("benchmark_start_timeout", true, true), nullptr, "prebuilt: none");
-  Check(StartAdvice("benchmark_stalled", true, false), nullptr, "no frame: none");
-  Check(StartAdvice("race_unavailable", true, false), nullptr, "another reason: none");
-  Check(StartAdvice(nullptr, true, false), nullptr, "no reason: none");
+  // Loading began: the world went from the request's pause to a loading screen, or the event
+  // is no longer listed. A loading screen before the pause is the world's own load.
+  Loading still;
+  still.seen_pause = still.paused = true;
+  Loading loaded = still;
+  loaded.paused = false;
+  loaded.screen = true;
+  Loading early;
+  early.screen = true;
+  Loading gone = still;
+  gone.listed = false;
+  Check(!LoadBegun(still) && LoadBegun(loaded) && !LoadBegun(early) && LoadBegun(gone),
+        "load began");
+
+  // Asking again: still paused 60 s after the request, no loading, frames steady, at most twice,
+  // and a guest call only while the event's script is idle (status 0).
+  const auto steady = Draw(0.08, 40, 10);
+  Check(AskAgain(both, 60, still, steady, 0, 0) == Again::ask, "both: ask again at 60 s");
+  Check(AskAgain(retry, 60, still, steady, 1, 0) == Again::ask, "retry: the second time");
+  Check(AskAgain(retry, 60, still, steady, 0, 2) == Again::script_busy, "retry: script busy");
+  Check(AskAgain(retry, 60, still, steady, 0, 0xFFFFFFFFu) == Again::script_busy, "no script");
+  Check(AskAgain(retry, 60, still, steady, 2, 0) == Again::no, "retry: not a third time");
+  Check(AskAgain(retry, 59.9, still, steady, 0, 0) == Again::no, "retry: not before 60 s");
+  Loading moving = still;
+  moving.paused = false;
+  Check(AskAgain(retry, 60, moving, steady, 0, 0) == Again::no, "retry: not when not paused");
+  Check(AskAgain(retry, 60, gone, steady, 0, 0) == Again::no, "retry: not once loading began");
+  Loading unknown = still;
+  unknown.known = false;
+  Check(AskAgain(retry, 60, unknown, steady, 0, 0) == Again::no, "retry: not when unknown");
+  Check(AskAgain(retry, 60, still, Draw(0.08, 3, 6), 0, 0) == Again::no, "retry: not in a burst");
+  Check(AskAgain(retry, 60, still, Draw(5, 3, 6), 0, 0) == Again::no, "retry: not in a hold");
+  Check(AskAgain(gate, 600, still, steady, 0, 0) == Again::no, "gate alone: never again");
+  Check(AskAgain(fixed, 600, still, steady, 0, 0) == Again::no, "fixed: never again");
+
+  // The results' line: a race that never started on Direct3D 12 (not ReGPU) without the prebuild.
+  Check(StartAdvice("benchmark_start_timeout", true, false, false), kPrebuildAdvice, "start timeout");
+  Check(StartAdvice("event_load_timeout", true, false, false), nullptr, "event timeout: none");
+  Check(StartAdvice("benchmark_start_timeout", false, false, false), nullptr, "on Vulkan: none");
+  Check(StartAdvice("benchmark_start_timeout", true, true, false), nullptr, "on ReGPU: none");
+  Check(StartAdvice("benchmark_start_timeout", true, false, true), nullptr, "prebuilt: none");
+  Check(StartAdvice("benchmark_stalled", true, false, false), nullptr, "no frame: none");
+  Check(StartAdvice(nullptr, true, false, false), nullptr, "no reason: none");
   Check(std::strstr(kPrebuildAdvice, "Setup > Build > Prebuild shaders") != nullptr,
         "names the launcher's step");
   std::puts("benchmark start: ok");

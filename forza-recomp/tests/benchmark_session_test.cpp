@@ -122,17 +122,26 @@ int main(int argc, char** argv) try {
           FlowTick(ctx, arena.data());
           assert(title_started && !boot_input.load());
         }
-        // A race that never started on Direct3D 12 points to the launcher's prebuild (#725),
-        // until its stamp is in the cache root; other reasons never do.
+        // A race that never started on Direct3D 12 points to the launcher's prebuild on its own
+        // line (#725), on Windows only (Linux always runs Vulkan), until the prebuild's stamp is
+        // in the cache root, and not with ReGPU or for other reasons.
         Completed(false, "benchmark_start_timeout", {});
-        assert(Snapshot().status.find("Setup > Build > Prebuild shaders") != std::string::npos);
-        Completed(false, "race_unavailable", {});
-        assert(Snapshot().status == "Benchmark incomplete: race_unavailable");
+        assert(Snapshot().status == "Benchmark incomplete: benchmark_start_timeout");
+#ifdef _WIN32
+        assert(Snapshot().advice.find("Setup > Build > Prebuild shaders") != std::string::npos);
+        rex::cvar::SetFlagByName("gpu_plugin", "regpu");
+        Completed(false, "benchmark_start_timeout", {});
+        assert(Snapshot().advice.empty());
+        rex::cvar::SetFlagByName("gpu_plugin", "");
+#endif
+        Completed(false, "event_load_timeout", {});
+        assert(Snapshot().advice.empty());
         std::filesystem::create_directories(root / "cache/shaders/prebuild");
         std::ofstream(root / "cache/shaders/prebuild/launcher.d3d12.json") << "{}";
-        Completed(false, "event_load_timeout", {});
-        assert(Snapshot().status == "Benchmark incomplete: event_load_timeout");
-        assert(std::string(RequestSummary().mode) == "both" && RequestSummary().requests == 0);
+        Completed(false, "benchmark_start_timeout", {});
+        assert(Snapshot().advice.empty());
+        // Unset, the request goes out as before.
+        assert(std::string(RequestSummary().mode) == "fixed" && RequestSummary().taken == 0);
         Close();
         FlowTick(ctx, nullptr);
         assert(restarts == 1 && std::filesystem::exists(root / "benchmark-return.txt"));

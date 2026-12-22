@@ -18,6 +18,7 @@ struct View {
   std::vector<float> frame_ms;
   double elapsed = 0, duration = 60;
   bool valid = false;
+  std::string advice;  // a line under the results' status, or empty (#725)
 };
 bool Enabled();
 bool WantsPad();
@@ -40,8 +41,10 @@ Drawing DrawingNow();
 // How the event was asked for, for the result line and result.json (#725).
 struct RequestRecord {
   const char *mode = "";
-  double held_seconds = 0;  // the gate held the request this long past kRequestAfterSeconds
-  int requests = 0;         // requests made, the first included
+  double held_seconds = 0;  // how long the gate held the first try (benchmark_start.h HeldSeconds)
+  int taken = 0;            // requests the event's script took, the first included
+  int refused = 0;          // requests it refused
+  int skipped = 0;          // times it was not asked again: its script was not idle
 };
 RequestRecord RequestSummary();
 void FlowTick(PPCContext &ctx, uint8_t *base);

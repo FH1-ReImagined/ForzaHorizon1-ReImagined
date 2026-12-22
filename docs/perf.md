@@ -3535,15 +3535,19 @@ script coroutine that runs the machine, the same for the event's whole life, so 
 itself. Its status (+0x1C) is 0 while idle; a request (sub_82997058 -> sub_82F10990) is taken only then: it pushes
 the state's handler as a frame (sub_82F108A8: +0x8 first frame, +0xC last, +0x10-0x18 its stack) and sets the
 status to 1. The VM step (sub_82F111F0, through 829BB2A0) moves the status through 1-9; some of its steps poll a
-condition and return until it holds, and 10 or 11 end it (11 also after 16384 steps in one call). So asking again is safe: a busy script refuses it unchanged. What
-the stuck script waits for is in the event's script data; the benchmark now logs the coroutine's status, frames and
-top handler with each request and with the thread dumps (`BENCHMARK: event script ...`), which the next stuck run
-will show.
+condition and return until it holds, and 10 or 11 end it (11 also after 16384 steps in one call). When the last
+frame's handler ends, sub_82F11078 pops it and sets the status back to 0, so the script is idle again; a request
+then takes the same path as the first. Before sub_82F10990 refuses a request, sub_8296B130 (the activity marked
+chosen, the route cleared, the name passed on) and sub_82997058's three script variables have already run, so asking
+again reads the status first and makes no call unless it is 0. What the stuck script waits for is in the event's
+script data; the benchmark now logs the coroutine's status, frames and top handler with each request and with the
+thread dumps (`BENCHMARK: event script ...`), which the next stuck run will show.
 
-**The workarounds** (`benchmark_start.h`, `FORZA_BENCHMARK_REQUEST`, docs/benchmark.md): the request waits until
-no frame over 1 s for 10 s (at most 2 minutes after the event appeared), and it is repeated 60 s after a request
-while the world stays paused with steady frames (at most twice). A run that still does not start on Direct3D 12
-without the launcher's prebuild stamp points to Setup > Build > Prebuild shaders. Not measured yet on the laptop.
+**The workarounds, behind a test switch** (`benchmark_start.h`, `FORZA_BENCHMARK_REQUEST`, docs/benchmark.md;
+the default is the old request): `gate` waits until no frame over 1 s for 10 s (at most 2 minutes after the event
+appeared); `retry` asks again 60 s after a request while the world stays paused with steady frames (at most twice);
+`both` does both. Not measured yet on the laptop. A run that does not start (`benchmark_start_timeout`) on Direct3D
+12 (not ReGPU) without the launcher's prebuild stamp points to Setup > Build > Prebuild shaders.
 ## The render thread held for seconds breaks the HUD command buffers (#725, #582, 2026-11-07)
 
 **The repro.** `FORZA_TEST_SWAP_STALLS="s:ms,..."` (testing only, `src/debug/frame_dump.cpp`) holds the render

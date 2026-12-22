@@ -12,16 +12,20 @@
 // shader compiles: the frame before it was held 3.7-4.3 s, the one after it 6-11 s, and the
 // compiles ended about 17 s after the request. The world then paused, the game drew a steady
 // 12 fps for 30 minutes, every guest thread sat in its normal wait, and the load never began. In
-// the runs that raced, frames kept coming in that window. So:
-// - the gate holds the request until the game has drawn without a gap over kSteadyGapSeconds for
+// the runs that raced, frames kept coming in that window. Two ways around it, test values of
+// FORZA_BENCHMARK_REQUEST until laptop runs show which one works; unset, the request goes out
+// kRequestAfterSeconds after the event appeared, as before (`fixed`):
+// - `gate` holds the request until the game has drawn without a gap over kSteadyGapSeconds for
 //   kSteadyWindowSeconds, at most kGateLimitSeconds after the event appeared;
-// - asking again repeats the request kAskAgainSeconds after it while the world is still paused,
-//   no loading has begun and frames are steady, at most kMaxAskAgain times. The game's own guard
-//   makes that safe: the event's script takes a request only while it is idle (its coroutine's
-//   status, activity + 0x164 -> + 0x2C -> + 0x1C, is 0; sub_82F10990) and refuses it otherwise.
-// FORZA_BENCHMARK_REQUEST picks them: fixed (8 s, as before), gate, retry, both (the default).
+// - `retry` asks again kAskAgainSeconds after a request while the world is still paused, no loading
+//   has begun and frames are steady, at most kMaxAskAgain times;
+// - `both` does both.
+// The event's script (its coroutine: activity + 0x164 -> + 0x2C) takes a request only at status 0
+// (+0x1C, idle; sub_82F10990), and goes back to 0 when its last handler ends (sub_82F11078).
+// Asking again reads that status first and makes no guest call unless it is 0.
 #pragma once
 
+#include <cstdint>
 #include <cstring>
 
 namespace forza::benchmark {
@@ -44,18 +48,19 @@ constexpr double kSteadyWindowSeconds = 10;  // no hold for this long: the game 
 constexpr double kGateLimitSeconds = 120;    // after the event appeared: request anyway
 constexpr double kAskAgainSeconds = 60;      // after a request: still paused, ask once more
 constexpr int kMaxAskAgain = 2;
+constexpr double kLogEverySeconds = 10;      // a repeated line (the hold, a refused request)
 
 // How the benchmark asks for its event (FORZA_BENCHMARK_REQUEST).
 struct RequestMode {
-  bool gate = true, retry = true;
-  const char *name = "both";
+  bool gate = false, retry = false;
+  const char *name = "fixed";
 };
 inline RequestMode ParseRequestMode(const char *value) {
-  if (!value || !*value) return {};
-  if (!std::strcmp(value, "fixed")) return {false, false, "fixed"};
+  if (!value) return {};
   if (!std::strcmp(value, "gate")) return {true, false, "gate"};
   if (!std::strcmp(value, "retry")) return {false, true, "retry"};
-  return {};  // "both", or a value it does not know
+  if (!std::strcmp(value, "both")) return {true, true, "both"};
+  return {};  // unset, empty, "fixed" or a value it does not know: as before
 }
 
 // The presents, from OnSwap's clock (src/platform/benchmark.cpp).
@@ -74,6 +79,10 @@ inline bool Steady(const Drawing &d) {
 inline double LastGap(const Drawing &d) {
   return d.since_frame > kSteadyGapSeconds ? d.since_frame : d.gap;
 }
+// A line repeated while a state lasts: the first time, then every kLogEverySeconds.
+inline bool LogDue(double since_logged) {
+  return since_logged < 0 || since_logged >= kLogEverySeconds;
+}
 
 enum class Request { wait, held, go, go_unsteady };
 // Whether to ask for the event `since_listed` seconds after it was listed. held: the gate waits
@@ -84,30 +93,47 @@ inline Request RequestNow(const RequestMode &mode, double since_listed, const Dr
   if (since_listed >= kGateLimitSeconds) return Request::go_unsteady;
   return Request::held;
 }
+// How long the gate held the request, from the first try `since_listed` seconds after the event
+// appeared. 0 without the gate: a late first tick (after a held frame) is not a hold.
+inline double HeldSeconds(const RequestMode &mode, double since_listed) {
+  if (!mode.gate || since_listed <= kRequestAfterSeconds) return 0;
+  return since_listed - kRequestAfterSeconds;
+}
 
-// Whether to ask again `since_request` seconds after the last request. paused: the world is in its
-// pause now (driving_gate.h PlayerGate, the Wheel lines' "pause"). load_begun: since the first
-// request the world went from that pause to a loading screen ("menu or loading", "loading"), or
+// Since the first request, from the driving gate (driving_gate.h PlayerGate, the Wheel lines).
+struct Loading {
+  bool known = true;      // the gate's pad polls run (not with FORZA_WHEEL_DRIVING_GATE=0)
+  bool listed = true;     // the event is still in the activity list
+  bool seen_pause = false;  // the world was in its pause ("pause") since the first request
+  bool paused = false;    // it is now
+  bool screen = false;    // a loading screen now: "menu or loading" or "loading"
+};
+// The event's load has begun: the world went from the request's pause to a loading screen, or
 // the event is no longer listed.
-inline bool AskAgain(const RequestMode &mode, double since_request, bool paused, bool load_begun,
-                     const Drawing &d, int asked_again) {
-  if (!mode.retry || !paused || load_begun || asked_again >= kMaxAskAgain) return false;
-  return since_request >= kAskAgainSeconds && Steady(d);
+inline bool LoadBegun(const Loading &l) { return !l.listed || (l.seen_pause && l.screen); }
+
+enum class Again { no, ask, script_busy };
+// Whether to ask again `since_request` seconds after the last request (or skipped one), and
+// whether the event's script takes it: status 0 only (`script_status`, 0xFFFFFFFF: no script).
+inline Again AskAgain(const RequestMode &mode, double since_request, const Loading &l,
+                      const Drawing &d, int asked_again, uint32_t script_status) {
+  if (!mode.retry || !l.known || !l.paused || LoadBegun(l) || asked_again >= kMaxAskAgain)
+    return Again::no;
+  if (since_request < kAskAgainSeconds || !Steady(d)) return Again::no;
+  return script_status == 0 ? Again::ask : Again::script_busy;
 }
 
 // The launcher's stamp of a Direct3D 12 prebuild, under the game's cache root
 // (launcher/forza_launcher/shader_prebuild.py: prebuild_dir, STAMP_NAMES["d3d12"]).
 constexpr const char *kD3D12PrebuildStamp = "shaders/prebuild/launcher.d3d12.json";
 constexpr const char *kPrebuildAdvice =
-    "On Direct3D 12 the race can fail to start while the graphics driver builds its shaders for "
-    "the first time. In the launcher, Setup > Build > Prebuild shaders builds them before you play. "
-    "Run it, then run the benchmark again.";
-// The sentence after "Benchmark incomplete: <reason>", or nullptr.
-inline const char *StartAdvice(const char *reason, bool d3d12, bool prebuilt) {
-  if (!reason || !d3d12 || prebuilt) return nullptr;
-  if (std::strcmp(reason, "benchmark_start_timeout") && std::strcmp(reason, "event_load_timeout"))
-    return nullptr;
-  return kPrebuildAdvice;
+    "The race may not start while Direct3D 12 builds its shaders. In the launcher, run "
+    "Setup > Build > Prebuild shaders, then run the benchmark again.";
+// The line under "Benchmark incomplete: <reason>", or nullptr: a race that never started on
+// Direct3D 12 (not ReGPU, which has no prebuild step) without the launcher's prebuild.
+inline const char *StartAdvice(const char *reason, bool d3d12, bool regpu, bool prebuilt) {
+  if (!reason || !d3d12 || regpu || prebuilt) return nullptr;
+  return std::strcmp(reason, "benchmark_start_timeout") ? nullptr : kPrebuildAdvice;
 }
 
 }  // namespace forza::benchmark

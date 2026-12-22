@@ -1,6 +1,6 @@
-"""The benchmark's results card in the game points a Direct3D 12 run whose race never started to the launcher's
-Prebuild shaders (#725, forza-recomp/src/platform/benchmark_start.h: kPrebuildAdvice), unless the launcher's Direct3D
-12 prebuild stamp is in the game's cache root (kD3D12PrebuildStamp). Checks that the game looks for the stamp where
+"""The benchmark's results card in the game points a Direct3D 12 run (not ReGPU) whose race never started to the
+launcher's Prebuild shaders (#725, forza-recomp/src/platform/benchmark_start.h: kPrebuildAdvice), unless the launcher's
+Direct3D 12 prebuild stamp is in the game's cache root (kD3D12PrebuildStamp). Checks that the game looks for the stamp where
 this launcher writes it, and that the sentence names a section, tab, card and button that exist."""
 import os
 import re
@@ -83,7 +83,7 @@ class LabelTests(unittest.TestCase):
     def test_setup_build_prebuild_shaders_exists(self):
         from PySide6.QtWidgets import QLabel
         from forza_launcher.ui.window import SECTIONS
-        section, tab, card = re.search(r"(\w+) > (\w+) > ([\w ]+?) builds", constant("kPrebuildAdvice")).groups()
+        section, tab, card = re.search(r"(\w+) > (\w+) > ([\w ]+?),", constant("kPrebuildAdvice")).groups()
         self.assertEqual((section, tab, card), ("Setup", "Build", "Prebuild shaders"))
         self.assertIn((section, [(section, 1)], False), SECTIONS)
         page = self.win.setup
