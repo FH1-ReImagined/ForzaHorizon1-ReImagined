@@ -44,9 +44,11 @@ class Target:
 
 def _root_and_identity(plan):
     """The save folder, the profile XUID (hex text) the game of this start uses, and what sets one, the
-    winner first: 'environment', 'settings environment' (Settings > Advanced), 'flag', 'forza.toml'."""
-    import tomllib
-    settings = tomllib.loads(getattr(plan, 'toml_text', ''))
+    winner first: 'settings environment' (Settings > Advanced), 'environment', 'flag', 'forza.toml'."""
+    from .config import parse_toml, too_big_integer
+    settings = parse_toml(getattr(plan, 'toml_text', ''))
+    if too_big_integer(settings) is not None:
+        settings = {}  # the game cannot read such a forza.toml and starts without any of it
     root = settings.get('user_data_root') or plan.log_dir
     # an unquoted number too: the game takes its digits as the text
     identity = str(settings.get('profile_xuid') or '')
@@ -66,10 +68,11 @@ def _root_and_identity(plan):
                     identity = value
                     sources = ['flag'] + [s for s in sources if s != 'flag']
     # set but empty wins too: the game then plays as its default profile (identity.cpp, EnvOr)
-    variable = plan.env.get('FORZA_XUID', os.environ.get('FORZA_XUID'))
-    if variable is not None:
-        identity = variable or game.LOCAL_PROFILE
-        sources.insert(0, 'settings environment' if 'FORZA_XUID' in plan.env else 'environment')
+    # the settings' variable replaces the system's, which is back once the player removes the first
+    for source, env in (('environment', os.environ), ('settings environment', plan.env)):
+        if 'FORZA_XUID' in env:
+            identity = env['FORZA_XUID'] or game.LOCAL_PROFILE
+            sources.insert(0, source)
     return root, identity, tuple(sources)
 
 
@@ -84,13 +87,12 @@ def identity_for_plan(plan):
 
 
 def target_for_plan(plan):
-    root, identity, _sources = _root_and_identity(plan)
-    if not re.fullmatch('[0-9a-fA-F]{16}', identity) or int(identity, 16) == 0:
-        raise ugc.CatalogError('Choose a valid offline profile identity in Settings.')
+    root, _text, _sources = _root_and_identity(plan)
+    identity, _sources = identity_for_plan(plan)
     root = Path(root)
     if not root.is_absolute():
         root = plan.cwd/root
-    return Target(Path(plan.log_dir).absolute(), root.absolute(), bytes.fromhex(identity))
+    return Target(Path(plan.log_dir).absolute(), root.absolute(), identity)
 
 
 def target_for(cfg):

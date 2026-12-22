@@ -237,6 +237,10 @@ class SaveUITests(unittest.TestCase):
                  (plan(toml=f'profile_xuid = "{owner}"'), owner, ('forza.toml',)),
                  # unquoted: the game takes the digits as the text, so must the check
                  (plan(toml=f'profile_xuid = {digits}'), digits, ('forza.toml',)),
+                 (plan(toml='profile_xuid = 0x1234567890'), '0000078187493520', ('forza.toml',)),
+                 # over 64 bits: the game reads nothing of that forza.toml
+                 (plan(toml=f'profile_xuid = 0x{owner}'), game.LOCAL_PROFILE, ()),
+                 (plan(toml=f'profile_xuid = "{owner}"\nother = [{{a = 0x{owner}}}]'), game.LOCAL_PROFILE, ()),
                  (plan(toml='profile_xuid = 1.5'), '0'*15+'1', ('forza.toml',)),
                  (plan(['--profile_xuid=0x'+owner.lower()]), owner, ('flag',)),  # as strtoull reads it
                  (plan(['--profile_xuid=E03']), '0'*13+'E03', ('flag',)),
@@ -257,6 +261,12 @@ class SaveUITests(unittest.TestCase):
                 self.wait_done()
             self.assertEqual(trim.call_args.kwargs['owner'], bytes.fromhex(owner))
             self.assertEqual(trim.call_args.kwargs['overrides'], ('environment', 'flag'))
+            # both variables: the settings' one wins, and removing it alone brings the system's back
+            with patch.object(save_editor, 'trim_circuit_states', return_value=None) as trim:
+                self.page.before_launch(plan(env={'FORZA_XUID': digits}), lambda: None)
+                self.wait_done()
+            self.assertEqual(trim.call_args.kwargs['owner'], bytes.fromhex(digits))
+            self.assertEqual(trim.call_args.kwargs['overrides'], ('settings environment', 'environment'))
 
     def test_a_cancelled_backup_tells_the_start(self):
         gate, started = threading.Event(), threading.Event()

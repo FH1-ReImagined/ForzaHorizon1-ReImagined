@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+import os
 from pathlib import Path
 import sqlite3
 import struct
@@ -233,6 +234,24 @@ class ImportTests(unittest.TestCase):
         result=ci.target_for_plan(plan)
         self.assertEqual(result.root,self.root/'relative')
         self.assertEqual(result.identity.hex().upper(),'E000000000000003')
+
+    def test_the_catalog_uses_the_profile_the_save_check_uses(self):
+        from types import SimpleNamespace
+        owner='E030000004B490FA'
+        with patch.dict(os.environ):
+            os.environ.pop('FORZA_XUID',None)
+            for toml,args,expected in ((f'profile_xuid = 0x{owner}',[],game.LOCAL_PROFILE),
+                    ('profile_xuid = 1234567890123456',[],'1234567890123456'),
+                    ('profile_xuid = 0x1234567890',[],'0000078187493520'),
+                    ('',['--profile_xuid=0x'+owner],owner),('',['--profile_xuid=E03'],'0'*13+'E03'),
+                    ('',['--profile_xuid=nonsense'],game.LOCAL_PROFILE)):
+                with self.subTest(toml=toml,args=args):
+                    plan=SimpleNamespace(log_dir=self.root,cwd=self.root,env={},argv=args,toml_text=toml)
+                    self.assertEqual(ci.target_for_plan(plan).identity.hex().upper(),expected)
+                    self.assertEqual(ci.identity_for_plan(plan)[0].hex().upper(),expected)
+            # the folder too: the game takes none of that file
+            plan.toml_text=f"user_data_root = 'elsewhere'\nprofile_xuid = 0x{owner}"
+            self.assertEqual(ci.target_for_plan(plan).root,self.root)
 
     def test_session_holds_the_same_lease_until_cleanup(self):
         plan=game.LaunchPlan(game=None,cwd=self.root,

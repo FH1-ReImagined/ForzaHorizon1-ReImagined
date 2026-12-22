@@ -362,6 +362,21 @@ class TwoLaunchers(unittest.TestCase):
         self.assertEqual(on_disk["settings"]["frame_rate"], 30)
 
 
+class OtherSettings(unittest.TestCase):
+    def test_a_number_the_game_cannot_read_is_refused(self):
+        # one integer over 64 bits and the game starts without any setting of forza.toml (#1049)
+        for text in ('profile_xuid = 0xE030000004B490FA', 'a = 9223372036854775808', 'a = -9223372036854775809',
+                     'a = [1, {b = 0xFFFFFFFFFFFFFFFF}]', '[t]\nb = 0xFFFFFFFFFFFFFFFF'):
+            with self.subTest(text):
+                self.assertIn('too big', config_mod.validate_extras(text))
+        self.assertIn('write "E030000004B490FA" with the quotes',
+                      config_mod.validate_extras('profile_xuid = 0xE030000004B490FA'))
+        for text in ('', 'profile_xuid = "E030000004B490FA"', 'a = 9223372036854775807\nb = -9223372036854775808',
+                     'a = 1e300\nb = true\nc = [0x7FFFFFFFFFFFFFFF]'):
+            with self.subTest(text):
+                self.assertIsNone(config_mod.validate_extras(text))
+
+
 class Merge3(unittest.TestCase):
     def test_rules(self):
         m = config_mod._merge3

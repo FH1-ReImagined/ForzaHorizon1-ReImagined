@@ -946,14 +946,27 @@ def render_toml(cfg: Config) -> str:
     return "\n".join(lines) + "\n"
 
 
+def too_big_integer(value) -> int | None:
+    """An integer in parsed TOML that does not fit in 64 bits, or None. tomllib takes any size, but the game's
+    parser refuses the file, and the game then starts without any setting of forza.toml (#1049)."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return next((big for big in map(too_big_integer, value) if big is not None), None)
+    return value if isinstance(value, int) and not -2**63 <= value < 2**63 else None
+
+
 def validate_extras(text: str) -> str | None:
-    """An error message when the 'other settings' text is not valid TOML, else None."""
+    """An error message when the 'other settings' text is not valid TOML for the game, else None."""
     if not text.strip():
         return None
     try:
-        parse_toml(text)
+        big = too_big_integer(parse_toml(text))
     except Exception as e:  # tomllib.TOMLDecodeError
         return str(e)
+    if big is not None:
+        return (f"the number {big} (0x{big:X}) is too big, and the game would ignore every setting. "
+                f"For a profile ID, write \"{big:X}\" with the quotes.")
     return None
 
 
