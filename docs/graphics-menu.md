@@ -144,11 +144,21 @@ and the row shows that value as "DLSS Quality (not running)" (or "NVIDIA DLAA
 (not running)"); the same for any Upscaling or Anti-aliasing value the row does
 not offer in that start (an unknown value reads "Unknown (not running)"). A
 Save that leaves the row alone keeps the value and stores nothing for it, and
-both rows keep that choice for the whole visit. A Save that needs a rebuild
-(Output changed, for example) asks the renderer for what the game draws with,
-native ("off"), and stores only the rows changed, so the kept value stays in
-`forza.toml`. A Quality preset counts only the modes the row offers (FSR 3 or
-none, not the kept DLSS value). Picking another choice works as usual. Whether the card runs
+both rows keep that choice for the whole visit. The other rows follow what is
+drawn: with a kept Upscaling value, MSAA scene resolution can be changed and
+Anti-aliasing shows "Game MSAA" (greyed: another anti-aliasing would have to
+store an Upscaling the player did not pick; set Upscaling to Off first), and
+the help says the value is not running. A Save that needs a rebuild (Output
+changed, for example) asks the renderer for what the game draws with, native
+("off"), and stores only the rows changed, so the kept value stays in
+`forza.toml`. Moving a kept value to Off changes nothing drawn, so it needs no
+rebuild and is only stored, on Direct3D 12 too: that is how to clear a stale
+DLSS value in the game. A Quality preset counts only the modes the row offers
+(FSR 3 or none, not the kept DLSS value). Picking another choice works as
+usual. On macOS the app writes its own `forza.toml` from the values the
+renderer uses, so there a kept value is replaced by Off at the next Save that
+rebuilds, and a move to Off reaches that file only then (none of these values
+runs on macOS anyway). Whether the card runs
 DLSS (a GeForce RTX) is known only when NVIDIA's runtime starts it, and the
 renderer reports any failed part of the rebuild the same way, so a failed DLSS
 Save says "NVIDIA DLSS could not start. It needs a GeForce RTX card and a

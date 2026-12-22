@@ -339,6 +339,14 @@ std::optional<Choice> kept_anti_aliasing;  // the Anti-aliasing value kept for t
 void AntiAliasingChoices(bool opening = false) {
   auto &aa = settings[kAntiAliasing];
   if (opening) kept_anti_aliasing.reset();
+  // A kept Upscaling value (not running): the game draws natively with the game's MSAA, and that is
+  // what the row shows. It offers nothing else there: a different anti-aliasing would have to store
+  // an Upscaling the player did not pick (the launcher checks the two together). Upscaling Off first.
+  if (IsKept(settings[1])) {
+    aa.choices = {{"game", "Game MSAA"}};
+    aa.value = "game";
+    return;
+  }
   if (settings[1].value != "off") {
     aa.choices = {{"integrated", settings[1].value == "metalfx_spatial" ?
         "Game MSAA (spatial upscale)" : "Included (upscaler)"}};
@@ -363,9 +371,17 @@ std::string BackendMode() {
 }
 // What a rebuild request asks for: BackendMode, with a kept value (not running) counted as "off",
 // what the game draws with then (save::RequestedMode).
-std::string RequestedMode() {
-  return save::RequestedMode(settings[1].value, IsKept(settings[1]),
-                             settings[kAntiAliasing].value, IsKept(settings[kAntiAliasing]));
+std::string RequestedMode(const std::vector<Setting> &rows = settings) {
+  return save::RequestedMode(rows[1].value, IsKept(rows[1]),
+                             rows[kAntiAliasing].value, IsKept(rows[kAntiAliasing]));
+}
+// A Save needs the renderer when what it draws changes: Output, MSAA scene resolution, or the mode
+// asked for. Moving a kept value (not running) to Off changes nothing drawn, so it is only stored,
+// on Direct3D 12 too.
+bool NeedsRebuild() {
+  return settings[0].value != saved_settings[0].value ||
+         settings[2].value != saved_settings[2].value ||
+         RequestedMode(settings) != RequestedMode(saved_settings);
 }
 // The launcher's rates (#783), and the one in effect when it is not among them (a typed 72),
 // so opening the menu and saving keeps it.
@@ -858,6 +874,17 @@ constexpr const char *kMotionBlurLater = " Motion blur changes at the next start
 #else
 constexpr const char *kMotionBlurLater = " Motion blur changes the next time the game starts from the launcher.";
 #endif
+// The renderer's request: "id width height scale mode", for what the screen shows, a kept value
+// counted as off (RequestedMode).
+std::string RebuildRequest(uint64_t id) {
+  const auto &output = settings[0].value;
+  const auto width = output == "4k" ? "3840" : output == "720p" ? "1280" :
+      output == "1080p" ? "1920" : "2560";
+  const auto height = output == "4k" ? "2160" : output == "720p" ? "720" :
+      output == "1080p" ? "1080" : "1440";
+  return std::to_string(id) + " " + width + " " + height + " " + settings[2].value + " " +
+         RequestedMode();
+}
 // A successful Save's message, with the note when Motion blur differs from what the game draws.
 std::string WithMotionBlurNote(std::string message, bool success) {
   if (success && forza::MotionBlurWaitsForRestart()) message += kMotionBlurLater;
@@ -884,7 +911,10 @@ std::string Help(size_t i) {
       !LiveOutputSupported(settings[0].value))
     return "This launcher resolution is active. Live rendering changes require 1080p, 1440p or 4K. Use the launcher for other modes.";
   if (i == 1 || i == 2 || i == kAntiAliasing) {
-    const auto mode = BackendMode();
+    // What is drawn: a kept value (not running) counts as off.
+    const auto mode = RequestedMode();
+    const std::string kept = (i == 1 || i == kAntiAliasing) && IsKept(settings[i]) ?
+        "Set for this start but not running: the game draws natively. Leave it to keep it. " : "";
     const auto output = settings[0].value == "4k" ? "3840 x 2160" :
         settings[0].value == "720p" ? "1280 x 720" :
         settings[0].value == "1080p" ? "1920 x 1080" : "2560 x 1440";
@@ -898,7 +928,7 @@ std::string Help(size_t i) {
     } else {
       scene = "Upscaling uses a lower-resolution scene. MSAA scene resolution is unused.";
     }
-    return scene + " Output / HUD: " + output + ". Save applies; Back discards.";
+    return kept + scene + " Output / HUD: " + output + ". Save applies; Back discards.";
   }
   constexpr const char *help[] = {
       "Output and HUD resolution. Save applies changes; Back discards unsaved edits.",
@@ -935,7 +965,8 @@ bool Relevant(size_t i) {
   if ((i == 1 || i == 2 || i == 8 || i == kAntiAliasing) &&
       !LiveOutputSupported(settings[0].value)) return false;
 #endif
-  if (i == 2) return BackendMode() == "off";
+  // What is drawn decides: a kept value (not running) counts as off (RequestedMode).
+  if (i == 2) return RequestedMode() == "off";
   if (i == kAntiAliasing) return settings[1].value == "off";
   // The occlusion is a pass of the Vulkan renderer (SDK patch 0350) and of the ReGPU plugin.
   if (i == kAmbientOcclusion) return rex::cvar::GetFlagByName("gpu_backend") != "d3d12" ||
@@ -1066,14 +1097,18 @@ void SyncSettings(Native &ui, uint8_t *base) {
 // same Save, the whole Save is refused as before, and `message` names the rows. A preset picked and then edited by hand reads Custom
 // (SyncSettings), so its rows count as changed by hand: the refused ones go back, the rest stay.
 bool KeepOtherEdits(std::string &message) {
+  // Upscaling and Anti-aliasing count only when the mode asked for changes: moving a kept value
+  // (not running) to Off needs no Vulkan and is kept.
+  std::vector<size_t> rows{0, 2};
+  if (RequestedMode(settings) != RequestedMode(saved_settings)) rows = {0, 1, 2, kAntiAliasing};
   std::vector<std::string> moved;
-  for (const size_t i : {size_t(0), size_t(1), size_t(2), kAntiAliasing})
+  for (const size_t i : rows)
     if (settings[i].value != saved_settings[i].value) moved.push_back(settings[i].label);
   if (!moved.empty() && settings[8].value != saved_settings[8].value && settings[8].value != "custom") {
     message = save::PresetRefusal(moved);
     return false;
   }
-  for (const size_t i : {size_t(0), size_t(1), size_t(2), kAntiAliasing})
+  for (const size_t i : rows)
     settings[i].value = saved_settings[i].value;
   AntiAliasingChoices();
   return !unsaved_keys.empty() ||
@@ -1445,10 +1480,7 @@ void Tick(PPCContext& ctx, uint8_t* base) {
   bool success = false;
   if (applying_request.empty() && save_requested) {
     save_requested = false;
-    const bool rebuild = settings[0].value != saved_settings[0].value ||
-        settings[1].value != saved_settings[1].value ||
-        settings[2].value != saved_settings[2].value ||
-        settings[kAntiAliasing].value != saved_settings[kAntiAliasing].value;
+    const bool rebuild = NeedsRebuild();
     if (!rebuild) {
       success = CommitSettings();
       completed = true;
@@ -1477,14 +1509,8 @@ void Tick(PPCContext& ctx, uint8_t* base) {
       completed = true;
       message = scale;
     } else {
-      const auto output = settings[0].value;
-      const auto width = output == "4k" ? "3840" : output == "720p" ? "1280" :
-          output == "1080p" ? "1920" : "2560";
-      const auto height = output == "4k" ? "2160" : output == "720p" ? "720" :
-          output == "1080p" ? "1080" : "1440";
       applying_settings = settings;
-      applying_request = std::to_string(++request_id) + " " + width + " " + height +
-          " " + settings[2].value + " " + RequestedMode();
+      applying_request = RebuildRequest(++request_id);
       // A switch to DLSS takes the swap's old wait for the frame's replay first (src/main.cpp).
       forza::ApplyPresentOnSubmissionDefault(RequestedMode());
       if (!rex::cvar::SetFlagByName("fh1_graphics_request", applying_request)) {

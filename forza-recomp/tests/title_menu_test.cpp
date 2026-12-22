@@ -528,6 +528,7 @@ int main() {
     for (const auto &[row, value, label] :
          {std::tuple{size_t(1), "quality", "DLSS Quality (not running)"},
           std::tuple{kAntiAliasing, "dlaa", "NVIDIA DLAA (not running)"}}) {
+      saved_settings[0].value = "1080p";   // a live output, where these rows are in use
       saved_settings[1].value = "off";
       saved_settings[kAntiAliasing].value = "game";
       saved_settings[row].value = value;
@@ -545,14 +546,48 @@ int main() {
       // only Output; the kept value stays on its row and in the file.
       Check(BackendMode() == value && RequestedMode() == "off", "a rebuild asks for off, not the kept mode");
       fs::remove(pending_path);
-      settings[0].value = "1080p";
-      Check(RequestedMode() == "off" && commit() && stored() == "\"output\"=\"1080p\";" &&
+      settings[0].value = "1440p";
+      Check(NeedsRebuild() && RebuildRequest(7) == "7 2560 1440 1 off",
+            "the request the Save sends carries off for the kept mode");
+      Check(RequestedMode() == "off" && commit() && stored() == "\"output\"=\"1440p\";" &&
                 settings[row].value == value,
             "an Output-only Save stores only Output and keeps the DLSS value");
-      // A failed rebuild puts the saved rows back: the kept choice is still there.
+      // The other rows follow what is drawn (native, Game MSAA) at a live output.
+      Check(Relevant(2), "MSAA scene resolution can be changed while the kept value does not run");
+      if (row == 1)
+        Check(!Relevant(kAntiAliasing) && settings[kAntiAliasing].value == "game" &&
+                  settings[kAntiAliasing].choices.size() == 1 &&
+                  settings[kAntiAliasing].choices[0].label == "Game MSAA",
+              "with kept Upscaling, Anti-aliasing shows the game's MSAA and offers nothing else");
+      Check(Help(row).rfind("Set for this start but not running: the game draws natively.", 0) == 0 &&
+                Help(row).find("Selected MSAA scene: 1280 x 720.") != std::string::npos &&
+                Help(row).size() <= 240,
+            "the help says the value is not running and describes the native scene");
+      // A failed rebuild puts the saved rows back: the kept choice is still there, also from a state
+      // where the player had moved the row.
+      settings[row].value = row == 1 ? "off" : "game";
+      AntiAliasingChoices();
       settings = saved_settings;
       AntiAliasingChoices();
-      Check(IsKept(settings[row]), "the kept choice survives a restore");
+      Check(settings[row].value == value && IsKept(settings[row]), "the kept choice survives a restore");
+      // Moving the kept value away changes nothing drawn: no rebuild, only stored, with the pair.
+      settings[row].value = row == 1 ? "off" : "game";
+      AntiAliasingChoices();
+      fs::remove(pending_path);
+      Check(!NeedsRebuild() && commit() &&
+                stored() == "\"output\"=\"1440p\";\"upscaler\"=\"off\";\"anti_aliasing\"=\"game\";",
+            "moving a kept value to Off needs no rebuild and stores the pair");
+      // On Direct3D 12 an Output change goes back, the move away from the kept value stays.
+      saved_settings[row].value = value;
+      settings = saved_settings;
+      AntiAliasingChoices();
+      settings[row].value = row == 1 ? "off" : "game";
+      AntiAliasingChoices();
+      settings[0].value = "4k";
+      std::string d3d12;
+      Check(KeepOtherEdits(d3d12) && settings[0].value == "1440p" &&
+                settings[row].value == (row == 1 ? "off" : "game"),
+            "Direct3D 12 keeps a move away from the kept value");
       settings[0].value = saved_settings[0].value = "720p";
     }
     // The Anti-aliasing row keeps its added choice for the visit, like Upscaling: moved away and
