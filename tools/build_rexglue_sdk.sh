@@ -151,12 +151,15 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # and 1410 (ReIGlue #110): Linux: a commit on an existing reservation checks the range with one
 # PROCMAP_QUERY ioctl per mapping instead of reading all of /proc/self/maps under the global lock,
 # so the frame where the world comes back after a race quit is shorter (#1176).
-# The pin is ReIGlue main at #110's merge commit (1270, 1280, 1350, 1360, 1380, 1390, 1400, 1410
-# and an empty commit since c03b1cf).
+# and 1420 (ReIGlue #111): the window title and the F3 overlay's build line say "ReIGlue v..."
+# (were "rexglue-v..."); Windows only for now: Linux builds compile the base SDK's rex_app.cpp (#1195).
+# and 1430 (ReIGlue #112): the frame cost CSV (fh1_frame_cost_csv) on Direct3D 12 too, the same
+# 48 columns as Vulkan's; rows flushed once a second on both renderers (#1198).
+# The pin is ReIGlue main at #112's merge commit (1420 and 1430 since 460cf89).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=460cf89ff02e4a9bd9a1e72d3c918f8b76405191  # ReIGlue main at #110's merge: 5820a16 (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680) + 1230, 0681, 0690, 0691, 1201, 1210-1220, 1290, 1300, 1240, 1310, 1270, 1280, 1350, 1360, 1390, 1380, 1400, 1410
+REIGLUE_COMMIT=1259ae74306452cfe4d46faf56defc40d912d7aa  # ReIGlue main at #112's merge: 5820a16 (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680) + 1230, 0681, 0690, 0691, 1201, 1210-1220, 1290, 1300, 1240, 1310, 1270, 1280, 1350, 1360, 1390, 1380, 1400, 1410, 1420, 1430
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
