@@ -291,6 +291,24 @@ class InGameGraphicsTests(unittest.TestCase):
         outputs("1440p")
         self.assertFalse(self.pending.exists())
 
+    def test_a_kept_upscaler_stored_again_imports(self):
+        # The game's Graphics screen keeps a value it can't run in that start (DLSS without its runtime,
+        # FSR 3 on Direct3D 12): Off, Save, back to it, Save stores it with Anti-aliasing "integrated"
+        # (tests/title_menu_test.cpp writes the same rows). The launcher takes that pair in; with "game"
+        # beside an upscaler it would refuse both and keep them in the file.
+        cases = [("fsr3_quality", "integrated")]
+        if "fh1_upscaler" in schema.BY_KEY:
+            cases += [("quality", "integrated"), ("off", "dlaa")]
+        for upscaler, aa in cases:
+            self.request(output="1440p", upscaler=upscaler, anti_aliasing=aa)
+            errors = []
+            self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+            self.assertEqual(errors, [], (upscaler, aa))
+            self.assertFalse(self.pending.exists())
+        changes, rejected = ingame.translate_partial(
+            {"version": 1, "settings": {"upscaler": "fsr3_quality", "anti_aliasing": "game"}}, self.cfg.settings)
+        self.assertEqual({key for key, _ in rejected}, {"upscaler", "anti_aliasing"})
+
     def test_the_games_merged_file_imports_as_written(self):
         # A second in-game Save merges its rows into the first's file: what the game writes.
         self.pending.write_text('{\n  "version": 1,\n  "settings": {\n    "motion_blur": "false",\n'
