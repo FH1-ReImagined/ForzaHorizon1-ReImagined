@@ -1,5 +1,6 @@
 """The launcher's own configuration (launcher.json in the per-user config dir) and the
 forza.toml it generates from it."""
+import copy
 import json
 import os
 import sys
@@ -816,6 +817,24 @@ class Config:
     @property
     def settings(self):
         return self.d["settings"]
+
+    def with_settings(self, settings: dict) -> "Config":
+        """A view of this config with `settings` (that dict itself, not a copy) as its settings and every other part
+        this config's own: what a start plans from (game.build_plan) and what the Settings page checks a change on
+        (#1187). The live settings are neither replaced nor changed by it, so another thread reading them meanwhile
+        (the shader prebuild planning its start) sees the player's. The other parts are shared: only read them."""
+        view = copy.copy(self)
+        view.d = {**self.d, "settings": settings}
+        return view
+
+    def replace_settings(self, values: dict):
+        """The settings made equal to `values` in place (pages hold references to cfg.settings). The new values go
+        in first and the keys `values` lacks after, so another thread never reads them empty, as between a clear()
+        and an update() (#1187)."""
+        live = self.settings
+        live.update(values)
+        for key in [k for k in live if k not in values]:
+            del live[key]
 
     @property
     def online(self):
