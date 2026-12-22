@@ -147,8 +147,9 @@ Reading them:
   thread cycles is N% of GetThreadTimes'; timed per frame` line (the same check as the recorder's);
   before it the column holds the coarse clock's 15.6 ms steps, right only summed.
 - The `GPU minute` line adds `waits a frame: ring empty N ms, recorder's stores N ms (in the game
-  waits), present steps N ms; decoder N ms CPU (N us a draw)` in minutes the timers ran (so with the
-  CSV); otherwise it reads as before.
+  waits), present steps N ms` in minutes the timers ran (so with the CSV), followed by `; decoder N ms
+  CPU (N us a draw)` only with the split command processor (only when the decoder's CPU time is above
+  0); otherwise the line reads as before.
 
 - **Direct3D 12 does not measure everything yet.** There these columns are always 0, which means
   "not measured", not "none": `shaders`, `shader_ms`, `pipelines`, `pipeline_ms`, `render_targets`,
@@ -4763,6 +4764,8 @@ the benchmark (issue #1093); the hangs also happened with both options off (1 of
 For those device losses, `--d3d12_readback_release=keep` or `late` (ReIGlue 1450, a test switch, a restart setting)
 keeps the readback buffers no longer needed for reuse, or destroys them only `d3d12_readback_release_delay` (600)
 submissions later; `normal`, the default, releases them as before ([sdk_patches.md](sdk_patches.md)).
+The address log at a device loss (the readback buffers near the fault address, made or freed) is a switch of its own,
+`--d3d12_readback_address_log=true` (also a restart setting, off by default): `keep` or `late` alone record no address.
 
 ## The Intel UHD on Intel's legacy driver (#640, #1065, #725, 2026-12-09)
 

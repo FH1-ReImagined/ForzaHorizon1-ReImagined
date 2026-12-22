@@ -1761,8 +1761,12 @@ readback buffers had been. `normal` (the default) is the release of 1390, the co
 never destroys a readback buffer while the device lives and reuses it for the next buffer of the
 same size; `late` destroys it `d3d12_readback_release_delay` (new, default 600) submissions after
 its release. The log says which mode runs and how many bytes it keeps; the device loss report
-lists the kept or waiting buffers and an address log that dates a late free against the fault.
-Nothing in the game or the launcher sets it.
+lists the kept or waiting buffers. The address log is a switch of its own,
+`d3d12_readback_address_log` (new, `GPU/D3D12`, debug only, a restart setting, off by default):
+with it the plugin keeps the GPU addresses of the last readback buffers made and released, and a
+device loss with a page fault logs the ones near the fault address (dating a late free against the
+fault), the constants upload pages near it and the operations after the one the GPU was on; without
+it nothing is recorded, also with `late` or `keep`. Nothing in the game or the launcher sets these.
 
 1460 ([ReIGlue #115](https://github.com/FH1-ReImagined/ReIGlue/pull/115)): the frame cost CSV
 (`--fh1_frame_cost_csv`) gets five columns at its end, 53 in all, the same on both renderers:
