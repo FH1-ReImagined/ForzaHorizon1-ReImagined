@@ -384,6 +384,102 @@ crisper than 2x there. On the rear bumper, where the decal is small, the pack ch
 then), which is why the decal pack asks to be read at start (its `pack.toml`, SDK patch 0436).
 Without that the car showed the game's decal.
 
+### The paint job log (#1155)
+
+A player's paint job (Console, Vulkan, Windows) lost whole regions, the base paint showing there,
+each time the game drew it again after Dak's Garage or the Paint Shop, but not when it was first
+drawn after loading. The car is drawn with the DXT5 textures the CPU compresses from the render
+copies in guest memory (overwriting the compressed texture in a test build turned the car white),
+so the regions are either missing from the picture the CPU read or from the drawing. To tell from
+one `forza.log` which, `src/hooks/livery_bake.cpp` logs a few lines for each paint job drawn, at
+both levels:
+
+- `Paint job <setup>: mode <m>, kind <k>, layout <n>x<n>`: a paint job starts (kind -1 the Paint
+  Shop's editor, 1 a car's, 2 photo mode's copy);
+- `Paint job <setup> (mode, kind, step, scale): makes <name> <w>x<h>, <l> levels, object <o>`:
+  each texture its steps make, at the size made (2048 at 2x): the DXT5 textures (`LivPristineN`,
+  `LivDamageN`, made first) and the render copies (steps 11 and 12 the picture without damage at
+  2048 and 1024, 13 and 14 with damage); the object is the one a compression line names. The Paint
+  Shop's previews (kind -1, `ui_thumbnail`) make such lines too;
+- `Paint job compression <n>: object <o> (<w>x<h> at <address>) into object <o> (DXT5 at
+  <address>): parts <8 hashes>, <p>% texels 0, lower levels <hash>; DXT5 parts <8 hashes>`: after
+  the CPU's read, a hash of each eighth of the render copy's first level (each eighth is a band of
+  rows of the layout), its share of texels that are 0 (nothing drawn there), one hash of its other
+  levels (the compression reads every level: the car is drawn mostly from those at a distance),
+  and the eighths of the DXT5 texture it made, with the time the hashing took. A compression with
+  the same hashes as the last one into the same DXT5 texture gets a short line instead
+  (`... (DXT5 at <address>): the same hashes as the last compression into it`);
+- a warning with a sample taken just before the read (one word per 4 KB) when the render copy
+  changed during the read.
+
+The same design drawn again gives the same hashes (garage and Paint Shop round trips here gave the
+same eight every time, and so did a new game session with the same saved design; Lancia Delta S4
+with a seven-layer design, Linux, RADV). Another design gives other hashes in the bands it covers,
+and another graphics card or driver may draw the same design to other bytes: compare a player's
+redraw with the first drawing in the same log, not with hashes from another PC. So a redraw with
+missing regions shows whether the CPU got another picture than the first drawing, in which bands,
+and whether that picture was still arriving: a good render copy with a bad DXT5 texture means the
+picture changed under the read, a bad render copy that the picture in memory was bad.
+
+While a car's paint job is drawn (from its first texture until 2 s after its last compression) the
+Vulkan renderer logs every readback miss: `vulkan_readback_log_misses` is set, the window says so
+in a line (with the player's value) and the player's value is put back after it, in another line.
+With `readback_resolve = some` a resolve whose key was copied back before is not copied again and
+not logged. So a compression with no `Readback miss ... waited ... for the GPU` line for its
+address since its `makes` line got whatever was in memory: only a `waited` miss means the CPU had
+the picture in time; a `deferred, copied back when the GPU is done` miss lands later, and with
+`vulkan_readback_defer_skip` on a `not copied back` miss never does. The window opens only where
+it can say that: the Vulkan renderer of the xenos plugin (`gpu_backend = vulkan` and `gpu_plugin`
+xenos or unset: on Windows the setting also exists under Direct3D 12, and a forza.toml may name
+ReGPU without `gpu_backend = d3d12`; neither prints these lines), `readback_resolve = some`, a
+car's paint job (not the Paint Shop's previews), and not at 2x, where the hold above copies every
+resolve back (those are not misses). Overlapping paint jobs share one window; at most 64 windows
+of at most 20 s in a session, and none once the line budget below is nearly used up (a line says
+when the windows run out). At worst that is every readback miss of the game during 64 windows of
+20 s; here a window logged about 85 lines at the first paint job after loading and about 30 at a
+redraw. The settings overlay's Save to config pressed during a window would save the setting on
+(the SDK saves every setting not at its default; the 2x hold has the same exposure); that only
+makes the log longer, and a change of the setting made in the overlay during a window is undone
+when it closes.
+
+Cost, measured here with this version (Title Update 4, Linux; two compressions a paint job): just
+before the game's read, a sample of one word per 4 KB, 0.01 ms at Console and 0.03-1 ms at 2x;
+after it, the first level, the lower levels and the DXT5 texture in full, 0.5-0.6 ms at Console
+(the game's own read and compression took 22-25 ms) and 2.4-2.5 ms at 2x (four times the bytes;
+its read took 91-165 ms). The eight parts are hashed in one loop: 0.43 ms for 4 MB against 0.86 ms
+one part after the other, 1.8 ms against 3.5 ms for 16 MB (a test program on the same PC). The
+lines have two budgets in a session: 500 for paint jobs, their textures, the readback windows and
+the short lines of repeated compressions (a Console redraw makes 9: about 55 paint jobs; each
+Paint Shop preview takes one), and 400 for every compression looked at (a repeat counts too) and
+the warnings, so the hashing stops after at most 399 compressions; the last line of each says it
+is used up. Paint Shop previews (`ui_thumbnail`, kind -1) came one for each design saved or
+applied here; browsing the list of designs made none. The compressions run as a job
+(`sub_825AF270`) on another thread than the main loop's (another thread id for each compression in
+the logs), and the paint job's steps wait for the job, so the hashing delays the finished paint
+job, not a frame. The Paint Shop's editor draws its sides every frame without these steps: editing
+a design made no lines here; leaving the Paint Shop draws the car's paint job once. With the
+non-default `protect_on_release = true` a released physical page can stay without access, so the
+log reads no guest memory then and says so once.
+
+Seen while adding it (Linux, RADV, Title Update 4, not on Windows; #1174): at Console both
+compressions of a paint job read the render copy at the same address (`0DF11000`, `0D93D000` in
+other sessions) and read the same bytes before and after the conversion, and the damage copy's
+resolve got no readback miss of its own; with the 2x hold forced at Console in a test build the
+damage copy read its own picture (`DF417038 ...`, 28.3% texels 0, against `AD3E120F ...`, 42.5%,
+the first copy's picture of that design, which both compressions read without the hold). Without
+the hold the readback window shows a `Readback miss ... waited` line for the first copy's resolve
+and none for the damage copy's; with the hold forced neither has one (every resolve is copied
+back, not missed). Whether scratches show on screen was not settled: after the same set of hits on
+a barrier and a guardrail no scratches showed at Console or at 2x (cosmetic damage on), so the
+hits were too light to tell. Forcing the 2x hold at Console (a test build of the previous version
+of this log) kept it on 2.3 s from the first render copy; the frames in it took 33 ms (30 fps)
+with one of 58 ms after a Garage visit, against at most 38 ms without the hold, and the first
+paint job after loading had a 682 ms frame in the hold against 105 ms without it (one run each).
+At 2x the warning above fired at every car load (three, with the car's design complete). With the
+first version of this log (a full hash before the read instead of a sample), in 3 of 18 paint jobs
+drawn at Console the first compression's hashes at the start of the read were those of older
+memory contents, yet the car was drawn complete.
+
 ## Shadow softness (#380)
 
 **Settings > Graphics > World detail > Shadow softness** and the in-game **Graphics** screen
