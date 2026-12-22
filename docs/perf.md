@@ -4614,7 +4614,8 @@ replay; the disc build in the game (it compiles and links, with the same offsets
 
 The same laptop (Core i5-10300H with its Intel UHD Graphics, 10th generation; 8 GB as one memory module, single
 channel; Windows 11, mains power), the built-in benchmark (60 s measured), 540p 3D scene, Scene anti-aliasing Off,
-no frame cap, offline, **chase camera**, warm shader caches, one unmeasured warm-up run per graphics API, then 3
+no frame cap, offline, **chase camera**, warm shader caches (on Direct3D 12 the launcher's Setup > Prebuild shaders
+ran first, 1249 pipelines, and the runs did not add to the store), one unmeasured warm-up run per graphics API, then 3
 rounds with the order of the three settings rotated each round. "Shadow" is Shadow detail Very low, "Both" adds
 Reflection detail Very low. These are the paths players really get: Direct3D 12 on its default ROV path with Intel
 driver 26.20.100.7985 (that driver cannot run Vulkan), and Vulkan with Intel driver 31.0.101.2141.
@@ -4760,7 +4761,13 @@ Two arms, each from the game's own store and the game's driver cache folder (`D3
 
 - **The prebuild avoided #725 in these runs.** Without it the first two benchmark starts after an empty cache never got
   their race; the game kept drawing (about 11 to 13 fps in the menu world) and waited. With the step every race started
-  at once, and no frame took over 0.6 s in any session.
+  at once, and no frame took over 0.6 s in any session. On the 2020 driver 26.20.100.7985, the 10 benchmark runs of
+  the 2026-12-10 check (above; the step ran first, then warm shader caches, so not first starts) all raced too. On that
+  driver and on the legacy 31.0.101.2115, earlier game builds mostly did not get their race without the step (on 7985
+  from an empty driver cache, the 2026-11-06 and 2026-11-07 sections; on 2115 the ROV race never loaded even with warm
+  caches); the step itself was not measured from an empty cache on those drivers. This is why the Prebuild shaders card says "Recommended" before its first run to a player
+  the launcher put on Direct3D 12 for the Intel Vulkan driver ([launcher.md](launcher.md)), quoting only the 2 of 6 and
+  6 of 6 above.
 - **What the list does not remove:** a start after Windows or the driver cleared the shader cache waits for every
   stored pipeline again: with the seeded store of 1249 pipelines and the driver cache set aside, the next start was
   black for 190 s before the title (the launcher's card says "Recommended" again in that case). The list also makes
