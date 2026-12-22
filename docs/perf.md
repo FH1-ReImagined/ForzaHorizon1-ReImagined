@@ -1767,8 +1767,8 @@ counts with gdb:
   before it runs one (`sub_824469B0`), so the scene's own window and render target are already set
   when a list starts.
 
-**Change** (`src/hooks/scene_tiling.cpp`, `src/platform/scene_tiling.h`, launcher Display >
-Picture > "Scene anti-aliasing (MSAA)"): `scene_msaa = game` (default) keeps the game's 4x MSAA in
+**Change** (`src/hooks/scene_tiling.cpp`, `src/platform/scene_tiling.h`, launcher Settings >
+Graphics > Picture > "Scene anti-aliasing (MSAA)"): `scene_msaa = game` (default) keeps the game's 4x MSAA in
 three tiles; `2x` lowers the 4x scenario to the game's two-tile 2x MSAA one; `off` lowers 4x and 2x
 to its one-pass scenario without MSAA. The scenario is lowered right after the game reads it from
 the XML (`sub_82E40028`, for the setting whose name function is `sub_82E42F98`). Passes 3 and 5
@@ -1845,7 +1845,7 @@ was dropped when other games started):
 
 ## Scene resolution below 720p: `scene_resolution` (#347, 2026-10-24)
 
-**Status: experimental** (launcher Display > Picture, "3D scene resolution").
+**Status: experimental** (launcher Settings > Graphics > Picture, "3D scene resolution").
 `scene_resolution = "540"` draws the 3D scene and
 its effects at 960x540 under the 720p HUD. Free roam, the pause menu, the map, photo mode, car
 select, the event screens and races (loads, restarts, a full race, rewind, photo mode, the
@@ -4710,7 +4710,10 @@ The 540p scene with Scene anti-aliasing Off, three runs each:
 | Direct3D 12, ROV (Intel's default there) | 6.0 | 2.3 |
 | Direct3D 12, RTV | 7.8 to 8.1 | 4.3 to 4.9 |
 
-At 720p Vulkan ran 6.5 fps with Scene anti-aliasing Off and 5.4 with the game's anti-aliasing. RTV on this driver
+At 720p Vulkan ran 6.5 fps with Scene anti-aliasing Off and 5.4 with the game's anti-aliasing (3 runs each, alternated,
+after one unmeasured warm-up, with `--fh1_gpu_profile=5`: 5.35 / 5.52 / 5.33 fps, 1% low 3.05 / 3.28 / 3.29, GPU time
+103 / 102 / 104 ms a frame with the game's 4x; 6.46 / 6.49 / 6.62 fps, 1% low 2.67 / 3.22 / 4.20, 80 / 79 / 78 ms with
+it Off; the GPU time is the sum of the profile's zones a frame, median of the 5 s windows). RTV on this driver
 still shows its defects (black HUD bars, missing headlight pools at night, dark road blocks), so it is not the
 default; ROV is the only Direct3D 12 path with a correct picture, and Vulkan is 29% faster than it. A free-roam
 drive of 92 minutes (a 12.6 km loop through day and night, one game process) ended without a crash, device loss or
@@ -4773,30 +4776,45 @@ Two arms, each from the game's own store and the game's driver cache folder (`D3
 ## Scene anti-aliasing Off by default on integrated graphics (#640, 2026-12-21)
 
 **What changed (launcher only).** On integrated graphics a new launcher.json, Reset settings and "Use the
-recommended settings for this card" set Settings > Graphics > Scene anti-aliasing (MSAA) to Off
+recommended settings for this card" set Settings > Graphics > Picture > Scene anti-aliasing (MSAA) to Off
 (`scene_msaa = "off"`): the scene is drawn in one pass without MSAA. The project owner chose the speed over the
 picture: edges are rougher. A launcher.json that already holds the player's settings is never changed (the PC-specs
 banner's "Use recommended" does not set it either), discrete cards keep the game's 4x, and the Steam Deck had it
-already (its preset, #140). "Integrated" is the launcher's existing rule for the card the game would use
-(`specs.integrated_graphics`, the same one that gives these PCs the 540p 3D scene): on a laptop with a discrete
-card as well, the discrete card decides. Post-process anti-aliasing stays as it was (Anti-aliasing post effect None,
-Anti-aliasing "Game default"): FXAA is not on by default and its cost on these chips is not measured.
+already (its preset, #140).
+
+- **Which PCs.** A new launcher.json and Reset use the launcher's rule for the card the game would use
+  (`specs.integrated_graphics`), whatever card is chosen in Settings, "Other / not sure" included, exactly as the
+  540p 3D scene does; on a laptop with a discrete card as well, the discrete card decides. With "Other / not sure"
+  the card area says that the general defaults include it on integrated graphics. "Use the recommended settings for
+  this card" (and Yes when choosing a card) also counts the device the game takes for the chosen card in the Vulkan
+  probe (`Config.integrated_graphics`): on a laptop with an Intel UHD and a GeForce, choosing Intel sets Off,
+  choosing NVIDIA does not.
+- **Switching cards.** Off stays after a change from integrated to discrete graphics, as the 540p scene does: the
+  launcher cannot tell an Off it set from one the player chose. Reset settings brings back 4x.
+- **Classification fixes in the same change**, which also give these PCs the integrated tier and the 540p scene on
+  a new profile: Intel Arc A-series laptop cards (A370M, A550M, A730M, A770M, Pro A60M) were taken for integrated
+  graphics (no word boundary before the M; on Linux lspci drops the "DG2" prefix) and now count as discrete; on
+  Linux, lspci's names of Radeon APUs without a marketing name, "Phoenix1", "Phoenix2" (Radeon 740M to 780M),
+  "HawkPoint1", "HawkPoint2" (8040 series) and "Krackan2", now count as integrated whatever their memory carve-out
+  (before, only a carve-out of 2 GB or less did; names from the PCI ID database, hwdata `pci.ids` 2026.07.30).
+- Post-process anti-aliasing stays as it was (Anti-aliasing post effect None, Anti-aliasing "Game default"): FXAA
+  is not on by default and its cost on these chips is not measured.
 
 **The measurements behind it** (built-in benchmark; no new measurement was made for this change):
 
-| GPU | API, path, driver | 3D scene | Scene anti-aliasing: game -> Off | Runs | Source |
+| GPU | API, path, driver | 3D scene | Game's anti-aliasing -> with it Off | Runs | Source |
 | --- | --- | --- | --- | --- | --- |
-| Intel UHD (10th generation, i5-10300H) | Direct3D 12, RTV path (`--render_target_path_d3d12=rtv`, not Intel's default ROV), 31.0.101.2115 | 720p, 4x -> none | 5.7 -> 6.8 fps (1% low 2.2 -> 3.0) | 1 warm run each | [The Intel UHD on Intel's legacy driver](#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09) |
-| Intel UHD (the same laptop) | Vulkan, 31.0.101.2141 | 720p, 4x -> none | 5.40 -> 6.52 fps (1% low 3.05-3.29 -> 2.67-4.20); GPU time 102-104 -> 78-80 ms a frame | 3 alternated runs each, after a warm-up | the same section |
+| Intel UHD (10th generation, i5-10300H) | Direct3D 12, RTV path (`--render_target_path_d3d12=rtv`, not Intel's default ROV), 31.0.101.2115 | 720p, 4x -> none | 5.7 -> 6.8 fps (1% low 2.2 -> 3.0) | 1 each | [The Intel UHD on Intel's legacy driver](#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09) |
+| Intel UHD (the same laptop) | Vulkan, 31.0.101.2141 | 720p, 4x -> none | 5.40 -> 6.52 fps (1% low 3.05-3.29 -> 2.67-4.20); GPU time 102-104 -> 78-80 ms a frame | 3 alternated runs each, after a warm-up | the same section, "The same chip on Intel's driver 31.0.101.2141" |
 | AMD Radeon 740M (Ryzen 5 PRO 7540U, a player's PC) | Vulkan, AMD 32.0.31041.1004, Windows 11 | 540p, 2x (one pass) -> none | 32.6 -> 34.8 fps (1% low 21.7 -> 21.1) | 1 each | #1081 |
 
 The UHD runs: Windows 11, one 8 GB memory module (single channel), offline, `--gpu_vendor=intel` on that hybrid
-laptop (it also has a GTX 1650 Ti), AMD FSR 1, a 1280x720 window, no frame cap, warm shader caches. That is about a
-fifth more fps on the UHD (+19 to 21%, depending on rounding), at the 720p scene. The 740M run used the launcher's
-defaults for it (540p scene, AMD FSR 1, 60 fps cap): +7%, the 1% low no better; its log shows a PC limited by the
-command processor's CPU time (about 18-22 ms a frame), not by the GPU. The player reported the second run as
-"anti-aliasing off"; that run's log was not attached, and Scene anti-aliasing (MSAA) is the only anti-aliasing row
-with an Off choice.
+laptop (it also has a GTX 1650 Ti), AMD FSR 1, a 1280x720 window, no frame cap, warm shader caches. With it Off the
+UHD ran about a fifth faster (+19 to 21%, depending on rounding), at the 720p scene. The 740M run used the
+launcher's defaults for it (540p scene, AMD FSR 1, 60 fps cap): with it Off +7%, the 1% low no better; its log shows
+a PC limited by the command processor's CPU time (about 18-22 ms a frame), not by the GPU. The player reported the
+second run as "anti-aliasing off"; that run's log was not attached, and Scene anti-aliasing (MSAA) is the only
+anti-aliasing row with an Off choice.
 
 **Not measured:** a new profile on the UHD itself (540p scene, where the game's setting is 2x MSAA in one pass, not
 4x; only the 740M has that pair), Direct3D 12's default ROV path on Intel with and without it (every ROV figure above

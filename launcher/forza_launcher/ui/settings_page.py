@@ -914,7 +914,8 @@ class SettingsPage(QWidget):
         self.gpu_summary.setText(found + "Known problems of a card are marked on the options below; "
                                  "your own choices are never changed behind your back.")
         lines = ([f"Recommended: {self.cfg.preset_summary(vendor)}"] if p else
-                 ["No recommendation for this card: the launcher's general defaults apply."])
+                 ["No recommendation for this card: the launcher's general defaults apply." +
+                  (f" {specs.INTEGRATED_DEFAULTS_NOTE}" if specs.integrated_graphics(self.cfg.pc_specs()) else "")])
         for text, issue in (p.notes if p else []):
             lines.append(f"{text}{gpu.issue_text(issue)}")
         pc = self.cfg.pc_specs()
@@ -933,13 +934,15 @@ class SettingsPage(QWidget):
                 self, "Graphics card", f"Use the recommended settings for {p.label} now?\n\n"
                 f"{self.cfg.preset_summary(vendor)}\n\n"
                 f"This changes {', '.join(names)}; every other setting stays as it is.") == QMessageBox.Yes
-        self.cfg.set_gpu_vendor(vendor, apply_)
+        changed = self.cfg.set_gpu_vendor(vendor, apply_)
         if self.cfg.settings.get("fh1_upscaler", "off") != "off":
             self.set_value("fh1_upscaler", self.cfg.settings["fh1_upscaler"])
         self.touched()
         self.rebuild()
+        names = ", ".join(schema.BY_KEY[k].label for k in changed if k in schema.BY_KEY)
         self.window.status(f"Graphics card: {gpu.label(vendor)}" +
-                           (" (recommended settings applied)" if apply_ else ""), False)
+                           (f" (recommended settings applied: {names or 'nothing to change'})" if apply_ else ""),
+                           False)
 
     def refresh_intel_vulkan_texts(self):
         """After the Vulkan probe or "Use Direct3D 12": the "Recommended:" line, the Graphics API choices and

@@ -476,12 +476,28 @@ class Config:
             return ""
         return gpu.choice_note(vendor, key, value)
 
+    def integrated_graphics(self, vendor: str) -> bool:
+        """The game runs on integrated graphics with this card choice: the PC specs' card is integrated
+        (specs.integrated_graphics), or the Vulkan probe says the device the game takes for this vendor is (a laptop with
+        both, its integrated vendor chosen: --gpu_vendor). Without a probe result, the specs alone."""
+        if specs.integrated_graphics(self.pc_specs()):
+            return True
+        devices = self.gpu.get("vulkan")
+        if not isinstance(devices, list) or not devices:
+            return False
+        try:
+            index = int(self.settings.get("vulkan_device", -1))
+        except (TypeError, ValueError):
+            index = -1
+        device = gpu.game_vulkan_device(devices, vendor, index)
+        return device is not None and device.get("type") == gpu.VK_INTEGRATED
+
     def _integrated_settings(self, vendor: str) -> dict:
-        """What integrated graphics get on top of the vendor's preset (specs.INTEGRATED_SETTINGS, #640) when the card
-        the game uses is integrated and the vendor has a preset; {} elsewhere, and for what the preset already sets
-        (the Steam Deck's has Scene anti-aliasing Off)."""
+        """What integrated graphics get on top of the vendor's preset (specs.INTEGRATED_SETTINGS, #640) when the game
+        runs on integrated graphics (integrated_graphics) and the vendor has a preset; {} elsewhere, and for what the
+        preset already sets (the Steam Deck's has Scene anti-aliasing Off)."""
         preset = self.preset_settings(vendor)
-        if not preset or not specs.integrated_graphics(self.pc_specs()):
+        if not preset or not self.integrated_graphics(vendor):
             return {}
         return {k: v for k, v in specs.INTEGRATED_SETTINGS.items() if k not in preset}
 

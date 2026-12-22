@@ -92,12 +92,13 @@ def _gb(value: float) -> str:
 # --- classification --------------------------------------------------------------------------
 _INTEGRATED_NAME = re.compile(r"radeon(?:\(tm\))?\s+(?:graphics|\d{3}m)\b|\bvega\s*(?:3|6|7|8|10|11)\b|"
                               r"\buhd\b|\bhd graphics\b|\biris\b|arc(?:\(tm\))?\s+graphics\b|steam deck|"
-                              r"\b(?:van gogh|rembrandt|phoenix|raphael|renoir|cezanne|barcelo|lucienne)\b", re.I)
-_INTEL_DISCRETE = re.compile(r"\barc(?:\(tm\))?\s+(?:pro\s+)?[ab]\d{2,3}\b|\bdg[12]\b", re.I)
+                              r"\b(?:van gogh|rembrandt|phoenix\d?|hawkpoint\d?|krackan\d?|raphael|renoir|cezanne|"
+                              r"barcelo|lucienne)\b", re.I)
+_INTEL_DISCRETE = re.compile(r"\barc(?:\(tm\))?\s+(?:pro\s+)?[ab]\d{2,3}m?\b|\bdg[12]\b", re.I)
 # Cards of the GTX / GCN era: slow whatever the memory they carry
 _OLD_CARD = re.compile(r"\bgtx\b|\bgt\s?\d{3}\b|\brx\s?[45]\d{2}\b|\bvega\b|\br[579]\s?\d{3}\b|"
                        r"\bradeon\s+hd\b|\bhd\s?[5-7]\d{3}\b|\bfury\b|\btitan\b(?!\s+rtx)|\bgeforce\s+\d{3}", re.I)
-_NEW_CARD = re.compile(r"\brtx\b|\brx\s?[6-9]\d{3}\b|\barc(?:\(tm\))?\s+(?:pro\s+)?[ab]\d{2,3}\b", re.I)
+_NEW_CARD = re.compile(r"\brtx\b|\brx\s?[6-9]\d{3}\b|\barc(?:\(tm\))?\s+(?:pro\s+)?[ab]\d{2,3}m?\b", re.I)
 
 
 def is_integrated(vendor: str, name: str, vram_gb: float = 0.0):
@@ -163,15 +164,17 @@ def integrated_graphics(s: Specs) -> bool:
     return s.integrated is True or (s.integrated is None and bool(_INTEGRATED_NAME.search(s.gpu_name or "")))
 
 
-# Integrated graphics start with Scene anti-aliasing Off (#640): a new launcher.json, Reset settings and "Use the
-# recommended settings for this card" (Config.card_settings) set it; a player's launcher.json is never changed. In
-# the built-in benchmark at the 720p 3D scene a 10th-generation Intel UHD ran 5.7 -> 6.8 fps (Direct3D 12, RTV path)
-# and 5.4 -> 6.5 fps (Vulkan) without the game's 4x MSAA, and a player's Radeon 740M 32.6 -> 34.8 fps at 540p
-# (#1081; docs/perf.md). The edges are rougher.
+# Integrated graphics start with Scene anti-aliasing Off (#640): a new launcher.json and Reset settings (recommended,
+# whatever the vendor chosen, as the 540p 3D scene) and "Use the recommended settings for this card"
+# (Config.card_settings) set it; a player's launcher.json is never changed. The measurements and their conditions are in
+# docs/perf.md ("Scene anti-aliasing Off by default on integrated graphics"). The edges are rougher.
 INTEGRATED_SETTINGS = {"scene_msaa": "off"}
-INTEGRATED_SUMMARY = ("On integrated graphics also Scene anti-aliasing (MSAA) Off: faster, with rougher edges (in the "
-                      "benchmark an Intel UHD ran about a fifth faster with it at the 720p 3D scene, a Radeon 740M 7% "
-                      "faster at 540p). To turn it back on: Settings > Graphics > Scene anti-aliasing (MSAA).")
+SCENE_AA_PATH = "Settings > Graphics > Picture > Scene anti-aliasing (MSAA)"
+INTEGRATED_SUMMARY = ("On integrated graphics also Scene anti-aliasing (MSAA) Off: faster, with rougher edges. "
+                      f"To turn it back on: {SCENE_AA_PATH}.")
+# The card area with "Other / not sure" (no preset): a new launcher.json and Reset still set it there.
+INTEGRATED_DEFAULTS_NOTE = ("On integrated graphics they include Scene anti-aliasing (MSAA) Off: faster, with rougher "
+                            f"edges. To turn it back on: {SCENE_AA_PATH}.")
 
 
 def entry_card(s: Specs) -> bool:

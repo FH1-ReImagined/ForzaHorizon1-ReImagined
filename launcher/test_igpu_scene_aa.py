@@ -73,6 +73,11 @@ def first_start(tmp, vendor, machine, devices, windows=True, content=None):
     return c
 
 
+def config_first_run():
+    from forza_launcher import config
+    return dict(config.FIRST_RUN)
+
+
 def scene_aa(c):
     return c.settings.get("scene_msaa", GAME)
 
@@ -91,12 +96,60 @@ class Classification(unittest.TestCase):
         self.assertEqual(card.vendor, gpu.NVIDIA)
         self.assertFalse(machine.integrated)
 
-    def test_the_summary_names_the_real_setting(self):
+    def test_intel_arc_laptop_cards_are_discrete(self):
+        # Windows names, and what parse_lspci keeps from lspci -mm (the bracketed name: no "DG2")
+        lspci = "\n".join(f'0{i}:00.0 "VGA compatible controller" "Intel Corporation" "{dev}" -r05 "x" "y"'
+                          for i, dev in enumerate(("DG2 [Arc A770M]", "DG2 [Arc A370M]", "DG2 [Arc A550M]",
+                                                   "DG2 [Arc A730M]", "DG2 [Arc Pro A60M]", "DG2 [Arc A380]",
+                                                   "DG2 [Arc A770]", "Battlemage G21 [Arc B580]",
+                                                   "Meteor Lake-P [Intel Arc Graphics]",
+                                                   "Lunar Lake [Intel Arc Graphics 130V / 140V]")))
+        names = sorted(specs.parse_lspci(lspci).values())
+        self.assertIn("Arc A770M", names)
+        discrete = ["Intel(R) Arc(TM) A770M Graphics", "Intel(R) Arc(TM) A370M Graphics", "Intel(R) Arc(TM) A550M Graphics",
+                    "Intel(R) Arc(TM) A730M Graphics", "Intel(R) Arc(TM) Pro A60M Graphics", "Intel(R) Arc(TM) A380 Graphics",
+                    "Intel(R) Arc(TM) A770 Graphics", "Intel(R) Arc(TM) B580 Graphics",
+                    "Arc A770M", "Arc A370M", "Arc A550M", "Arc A730M", "Arc Pro A60M", "Arc A380", "Arc A770", "Arc B580"]
+        integrated = ["Intel(R) Arc(TM) Graphics", "Intel(R) Arc(TM) 140V GPU (16GB)", "Intel(R) Arc(TM) 130V GPU (8GB)",
+                      "Intel Arc Graphics", "Intel Arc Graphics 130V / 140V"]
+        self.assertEqual(sorted(discrete[8:] + integrated[3:]), names)
+        for name in discrete:
+            self.assertIs(specs.is_integrated(gpu.INTEL, name), False, name)
+            self.assertNotEqual(specs.gpu_tier(pc(name, gpu.INTEL, 8.0)), specs.LOW, name)
+        for name in integrated:
+            self.assertIs(specs.is_integrated(gpu.INTEL, name), True, name)
+
+    def test_radeon_apus_by_their_lspci_names(self):
+        # lspci -mm prints the PCI ID database's name (hwdata pci.ids): 1002:15bf Phoenix1, 15c8 Phoenix2 (Radeon 740M to
+        # 780M), 1900 HawkPoint1, 1901 HawkPoint2 (8040 series), 1902 Krackan2; with a carve-out above 2 GB too
+        lspci = "\n".join(f'0{i}:00.0 "VGA compatible controller" "Advanced Micro Devices, Inc. [AMD/ATI]" "{dev}" -rc4 "x" "y"'
+                          for i, dev in enumerate(("Phoenix1", "Phoenix2", "HawkPoint1", "HawkPoint2", "Krackan2")))
+        names = list(specs.parse_lspci(lspci).values())
+        self.assertEqual(names, ["Phoenix1", "Phoenix2", "HawkPoint1", "HawkPoint2", "Krackan2"])
+        for name in names:
+            for vram in (0.5, 4.0, 8.0):
+                self.assertIs(specs.is_integrated(gpu.AMD, name, vram), True, (name, vram))
+        for name in ("AMD Radeon(TM) 740M Graphics", "AMD Radeon 780M Graphics", "Radeon 880M / 890M"):
+            self.assertIs(specs.is_integrated(gpu.AMD, name, 4.0), True, name)
+        for name in ("Navi 23 [Radeon RX 6600/6600 XT/6600M]", "Radeon RX 7600"):
+            self.assertIs(specs.is_integrated(gpu.AMD, name, 8.0), False, name)
+
+    def test_the_texts_name_the_real_setting(self):
         row = schema.BY_KEY["scene_msaa"]
-        self.assertIn(f"Settings > Graphics > {row.label}", specs.INTEGRATED_SUMMARY)
-        self.assertIn(row.label + " Off", specs.INTEGRATED_SUMMARY)
+        from forza_launcher.ui.settings_page import TAB_SECTIONS
+        self.assertIn((row.group, row.section), TAB_SECTIONS["Graphics"])
+        path = f"Settings > Graphics > {row.section} > {row.label}"
+        self.assertEqual(specs.SCENE_AA_PATH, path)
+        self.assertEqual(specs.INTEGRATED_SUMMARY, "On integrated graphics also Scene anti-aliasing (MSAA) Off: faster, "
+                         f"with rougher edges. To turn it back on: {path}.")
+        self.assertIn(row.label + " Off", specs.INTEGRATED_DEFAULTS_NOTE)
+        self.assertIn(path, specs.INTEGRATED_DEFAULTS_NOTE)
         self.assertIn(OFF, [v for v, _ in row.choices])
-        self.assertIn("rougher edges", specs.INTEGRATED_SUMMARY)
+
+    def test_the_anti_aliasing_help_holds_with_scene_anti_aliasing_off(self):
+        text = schema.BY_KEY["forza_antialiasing"].help
+        self.assertNotIn("preserves guest MSAA", text)
+        self.assertIn("Game default uses the game's own anti-aliasing, as set in Scene anti-aliasing (MSAA).", text)
 
 
 class NewProfile(unittest.TestCase):
@@ -194,6 +247,31 @@ class UseRecommendedForThisCard(unittest.TestCase):
                 self.assertNotIn("scene_msaa", c.set_gpu_vendor(vendor, True))
                 self.assertEqual(scene_aa(c), "2x")
 
+    def test_hybrid_laptop_with_the_integrated_vendor_chosen(self):
+        # the specs' card is the GeForce; with Intel chosen the game takes the UHD (--gpu_vendor=intel)
+        for vendor, want in ((gpu.INTEL, OFF), (gpu.NVIDIA, "2x")):
+            with tempfile.TemporaryDirectory() as t:
+                c = first_start(t, gpu.NVIDIA, hybrid_laptop()[0], [UHD_2141, GTX1650TI_VK],
+                                content={"settings": {"scene_msaa": "2x"}})
+                self.assertEqual(c.integrated_graphics(vendor), want == OFF)
+                self.assertEqual(specs.INTEGRATED_SUMMARY in c.preset_summary(vendor), want == OFF)
+                c.set_gpu_vendor(vendor, True)
+                self.assertEqual(scene_aa(c), want, vendor)
+
+    def test_without_a_probe_result_the_specs_decide(self):
+        for devices, machine, want in ((None, hybrid_laptop()[0], False), ([], hybrid_laptop()[0], False),
+                                       (None, UHD, True)):
+            with tempfile.TemporaryDirectory() as t:
+                c = first_start(t, gpu.NVIDIA, machine, None, content={"settings": {}})
+                c.gpu["vulkan"] = devices
+                self.assertEqual(c.integrated_graphics(gpu.INTEL), want, (devices, machine.gpu_name))
+
+    def test_a_new_profile_keeps_the_specs_rule(self):
+        # the hybrid laptop's first start: the GeForce is detected and chosen, so 4x stays
+        with tempfile.TemporaryDirectory() as t:
+            c = first_start(t, gpu.NVIDIA, hybrid_laptop()[0], [UHD_2141, GTX1650TI_VK])
+            self.assertEqual(scene_aa(c), GAME)
+
     def test_other_not_sure_has_no_recommendation(self):
         with tempfile.TemporaryDirectory() as t:
             c = first_start(t, gpu.INTEL, UHD, [UHD_2141], content={"settings": {}})
@@ -211,6 +289,14 @@ class ResetRecommendation(unittest.TestCase):
         self.assertEqual(specs.recommended(RADEON_740M, {**defaults, **gpu.settings_for(gpu.AMD)}, gpu.AMD)
                          .get("scene_msaa"), OFF)
         self.assertNotIn("scene_msaa", specs.recommended(RX6600, {**defaults, **gpu.settings_for(gpu.AMD)}, gpu.AMD))
+
+    def test_other_not_sure_follows_the_540p_rule(self):
+        # no preset, so only recommended() applies: Off and the 540p scene alike, whatever the vendor
+        r = specs.recommended(UHD, {**schema.defaults(), **config_first_run()}, "")
+        self.assertEqual((r.get("scene_msaa"), r.get("scene_resolution")), (OFF, "540"))
+        r = specs.recommended(RX6600, {**schema.defaults(), **config_first_run()}, "")
+        self.assertNotIn("scene_msaa", r)
+        self.assertNotIn("scene_resolution", r)
 
 
 class GameFiles(unittest.TestCase):
@@ -237,7 +323,7 @@ class GameFiles(unittest.TestCase):
             self.assertEqual(path, "rov")
             shipped = SP.d3d12_list_path(path, SP.d3d12_scene_msaa(plan))
             self.assertIsNotNone(shipped)
-            self.assertEqual(shipped.name, "pipelines-4D5309C9.rov.d3d12.xpso")
+            self.assertIn(shipped.name, ("pipelines-4D5309C9.rov.d3d12.xpso", "pipelines-4D5309C9.rov.off.d3d12.xpso"))
             data = Path(t) / "forza_launcher" / "data"
             data.mkdir(parents=True)
             for name in ("rov", "rov.off", "rov.game"):
@@ -297,8 +383,25 @@ class SettingsPage(unittest.TestCase):
         self.assertIn(schema.BY_KEY["scene_msaa"].label, ask.call_args[0][2])
         self.assertIn(specs.INTEGRATED_SUMMARY, ask.call_args[0][2])
         self.assertEqual(scene_aa(cfg), GAME)            # No: nothing applied
-        win.settings.gpu_apply.click()
+        with mock.patch.object(win, "status") as status:
+            win.settings.gpu_apply.click()
         self.assertEqual(scene_aa(cfg), OFF)
+        text = status.call_args[0][0]
+        self.assertTrue(text.startswith("Graphics card: Intel (recommended settings applied: "), text)
+        self.assertIn(schema.BY_KEY["scene_msaa"].label, text)
+        with mock.patch.object(win, "status") as status:
+            win.settings.gpu_apply.click()                # again: nothing left to change
+        self.assertEqual(status.call_args[0][0], "Graphics card: Intel (recommended settings applied: nothing to change)")
+
+    def test_other_not_sure(self):
+        # no preset: the card area says what the general defaults set on integrated graphics (a new profile, Reset)
+        for machine, device, said in ((UHD, UHD_2141, True), (RX6600, RX6600_VK, False)):
+            win, cfg = self.window("", machine, device)
+            win.settings._gpu_texts()
+            text = win.settings.gpu_notes.text()
+            self.assertTrue(text.startswith("No recommendation for this card"), text)
+            self.assertEqual(specs.INTEGRATED_DEFAULTS_NOTE in text, said, machine.gpu_name)
+            self.assertFalse(win.settings.gpu_apply.isEnabled())
 
     def test_discrete(self):
         win, cfg = self.window(gpu.AMD, RX6600, RX6600_VK)

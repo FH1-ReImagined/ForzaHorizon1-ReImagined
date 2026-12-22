@@ -29,7 +29,7 @@ in-game settings UI is supplied in the dependent graphics-menu change.
 ## Scene MSAA (`scene_msaa`)
 
 Separate from the selector above: in free roam and races the game draws its 3D scene with 4x
-MSAA in three EDRAM tiles, and the emulated GPU processes the scene once per tile. Display >
+MSAA in three EDRAM tiles, and the emulated GPU processes the scene once per tile. Settings > Graphics >
 Picture > "Scene anti-aliasing (MSAA)" (`scene_msaa`) chooses `game` (4x, three tiles, the
 default), `2x` (two tiles, the game's own 2x scenario) or `off` (one pass without MSAA), with the
 least CPU and GPU time and the most jagged edges. The launcher starts integrated graphics on `off` (a new

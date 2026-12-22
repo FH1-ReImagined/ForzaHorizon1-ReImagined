@@ -1645,13 +1645,19 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   always win). On an entry card (low graphics, or a GTX / RX 400-500-era card with 4 GB; not a Steam Deck) it also gets
   the 540p 3D scene (#640: a GTX 1650 Ti laptop is limited by its GPU at the 720p scene, 46.8 -> 54.3 fps in the
   benchmark, docs/perf.md). On integrated graphics (the card the game would use; a Steam Deck too, whose preset
-  already has it) a new launcher, Reset settings and "Use the recommended settings for this card" also set Scene
-  anti-aliasing (MSAA) Off (#640, `specs.INTEGRATED_SETTINGS`): faster, with rougher edges. In the benchmark at the
-  720p scene a 10th-generation Intel UHD ran 5.7 -> 6.8 fps (Direct3D 12, RTV path) and 5.4 -> 6.5 fps (Vulkan)
-  without the game's 4x MSAA, and a player's Radeon 740M 32.6 -> 34.8 fps at the 540p scene (#1081; conditions in
-  [perf.md](perf.md#scene-anti-aliasing-off-by-default-on-integrated-graphics-640-2026-12-21)). The "Recommended:"
-  line says so and where to turn it back on; a launcher.json that already holds settings keeps its value (the
-  banner's "Use recommended" does not set it), and discrete cards keep 4x. An existing launcher.json on an entry
+  already has it) a new launcher and Reset settings also set Settings > Graphics > Picture > Scene anti-aliasing
+  (MSAA) Off (#640, `specs.INTEGRATED_SETTINGS`), whatever card is chosen, "Other / not sure" included, as with the
+  540p scene: faster, with rougher edges. In the benchmark at the 720p scene a 10th-generation Intel UHD ran
+  5.7 -> 6.8 fps (Direct3D 12, RTV path) and 5.4 -> 6.5 fps (Vulkan) with it Off instead of the game's 4x, and a
+  player's Radeon 740M 32.6 -> 34.8 fps with it Off at the 540p scene (#1081; conditions in
+  [perf.md](perf.md#scene-anti-aliasing-off-by-default-on-integrated-graphics-640-2026-12-21)). "Use the
+  recommended settings for this card" (and Yes when choosing a card) sets it too, also when the Vulkan probe says
+  the device the game takes for the chosen card is integrated (a laptop with a UHD and a GeForce, Intel chosen:
+  `Config.integrated_graphics`). The "Recommended:" line says so and where to turn it back on (with "Other / not
+  sure", the card area says the general defaults include it); a launcher.json that already holds settings keeps its
+  value (the banner's "Use recommended" does not set it), and discrete cards keep 4x. After a change from
+  integrated to discrete graphics Off stays, as the 540p scene does, and only Reset settings brings back 4x. An
+  existing launcher.json on an entry
   card gets the 540p scene too, once (`migrated.scene_540`),
   with a notice on the Play page that says where to change it back (Settings > Graphics > 3D scene resolution);
   a player who sets 720p again keeps it. Only where 540p is drawn: FSR 3, DLSS, a separate anti-aliasing method and
