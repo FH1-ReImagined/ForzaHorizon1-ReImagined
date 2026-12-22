@@ -8,9 +8,12 @@ presenter's spatial upscaling filter. Changes require restarting the game.
 These controls appear only for an NVIDIA GPU. A saved DLSS setting is inactive
 on AMD, Intel or an unknown GPU: it does not download the runtime or override
 the native renderer settings.
-The same holds on an NVIDIA card the launcher knows by name to be without RTX (a GeForce GTX or GT, an MX,
-a Quadro P or a T-series card): those cards cannot run DLSS, so it is not offered there. If the launcher knows only
-the vendor, DLSS stays offered (#1181).
+DLSS and DLAA are also not offered on an NVIDIA card the launcher knows by its current name to be without RTX
+(a GeForce GTX, GT or MX, a GeForce 9xx, a Quadro K, M, P or T card, a TITAN X, Xp or V, or an NVIDIA T400, T600,
+T1000 or T1200): such a card cannot run them. The name is the one of "Check this PC again", not the one of the first
+start. When the launcher has no name, only the vendor, or a datacenter card (Tesla T4, A10, L4), they stay offered
+(#1181). A saved DLSS mode or DLAA stays in launcher.json, but Play starts without it (the game's own
+anti-aliasing) and says so on the Play page; Settings shows the reason on the Anti-aliasing row.
 
 On first Play, the launcher downloads the runtime and its license directly from
 NVIDIA's public DLSS SDK, verifies pinned SHA-256 hashes, and stores them under

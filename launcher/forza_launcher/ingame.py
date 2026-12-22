@@ -2,7 +2,7 @@
 import hashlib
 import json
 
-from . import display, paths, power, schema
+from . import display, dlss, gpu, paths, power, schema
 
 FILENAME = "graphics-settings.json"
 KEYS = {"output", "upscaler", "resolution_scale", "frame_rate", "vsync",
@@ -18,7 +18,7 @@ MAX_ERROR_CHARS = 300
 from .antialiasing import configure_runtime
 
 
-def _translate_one(key, value, current, pc=None):
+def _translate_one(key, value, current, pc=None, dlss_ok=True):
     """Validate and translate a single in-game graphics setting key/value pair."""
     if not isinstance(value, str):
         raise ValueError(f"invalid {key}")
@@ -36,6 +36,8 @@ def _translate_one(key, value, current, pc=None):
             raise ValueError("unsupported upscaler")
         if value in NVIDIA and "fh1_upscaler" not in schema.BY_KEY:
             raise ValueError("NVIDIA reconstruction is unavailable on this platform")
+        if value in NVIDIA and not dlss_ok:
+            raise ValueError("NVIDIA DLSS needs an NVIDIA RTX card")
         out = {}
         if "fh1_upscaler" in schema.BY_KEY:
             out["fh1_upscaler"] = value if value in NVIDIA else "off"
@@ -49,6 +51,8 @@ def _translate_one(key, value, current, pc=None):
             raise ValueError("unsupported anti-aliasing")
         if value == "dlaa" and "fh1_upscaler" not in schema.BY_KEY:
             raise ValueError("NVIDIA anti-aliasing is unavailable on this platform")
+        if value == "dlaa" and not dlss_ok:
+            raise ValueError("NVIDIA DLAA needs an NVIDIA RTX card")
         return {"forza_antialiasing": "game" if value == "integrated" else value}
     if key == "forza_performance_overlay":
         if value not in {"off", "fps", "graph"}:
@@ -89,7 +93,7 @@ def _translate_one(key, value, current, pc=None):
     return {key: number}
 
 
-def translate_partial(document, current, pc=None):
+def translate_partial(document, current, pc=None, dlss_ok=True):
     """Validate an in-game graphics settings document one setting at a time (#1092).
     Returns (changes, rejected), where rejected is a list of (key, reason) pairs.
     Raises ValueError if the document envelope itself is invalid."""
@@ -107,7 +111,7 @@ def translate_partial(document, current, pc=None):
             rejected.append((key, "unknown setting"))
             continue
         try:
-            changes.update(_translate_one(key, value, current, pc))
+            changes.update(_translate_one(key, value, current, pc, dlss_ok))
         except ValueError as error:
             rejected.append((key, str(error)))
             continue
@@ -247,7 +251,8 @@ def import_pending(cfg, log=print, on_error=None):
             document = json.loads(raw.decode("utf-8"))
             changes, rejected = translate_partial(
                 document, cfg.settings,
-                cfg.pc_specs() if cfg.d["specs"].get("values") else None)
+                cfg.pc_specs() if cfg.d["specs"].get("values") else None,
+                dlss_ok=cfg.gpu_vendor() != gpu.NVIDIA or dlss.supported(cfg))
         except (OSError, ValueError, TypeError, RecursionError) as error:
             warn(f"Could not load in-game graphics settings: {error}")
             _save_stamp(cfg, stamp, warn)

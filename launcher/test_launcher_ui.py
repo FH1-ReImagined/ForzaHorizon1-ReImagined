@@ -408,17 +408,35 @@ class LauncherUITests(unittest.TestCase):
         self.window.set_busy(False)
 
     def test_dlss_rows_follow_the_card_name(self):
+        # Windows only: the DLSS rows are not in the schema elsewhere
         page = self.window.settings
         if "fh1_upscaler" not in page.rows:
             self.skipTest("the DLSS rows exist on Windows only")
+        self.cfg.gpu["name"] = "NVIDIA GeForce RTX 4070"   # the first start's card: not what decides (#1181)
         for name, offered in (("NVIDIA GeForce GTX 1650 Ti", False), ("NVIDIA GeForce RTX 3060", True), ("", True)):
-            self.cfg.gpu["name"] = name
+            self.cfg.d["specs"]["values"] = {"gpu_name": name}
             page._apply_dependencies()
             aa = page.rows["forza_antialiasing"].control
             self.assertEqual(not page.rows["fh1_upscaler"].isHidden(), offered, name)
             self.assertEqual(aa.model().item(aa.findData("dlaa")).isEnabled(), offered, name)
-            if not offered:
-                self.assertIn("Needs a GeForce RTX card", aa.toolTip())
+            self.assertNotIn("RTX card", aa.toolTip())
+            self.assertEqual(page.rows["forza_antialiasing"].warning.isVisible() and
+                             "need an NVIDIA RTX card" in page.rows["forza_antialiasing"].warning.text(), False)
+
+    def test_stored_dlss_on_a_gtx_shows_the_reason_and_frees_the_anti_aliasing_row(self):
+        page = self.window.settings
+        if "fh1_upscaler" not in page.rows:
+            self.skipTest("the DLSS rows exist on Windows only")
+        self.cfg.d["specs"]["values"] = {"gpu_name": "NVIDIA GeForce GTX 1650 Ti"}
+        self.cfg.settings.update(fh1_upscaler="quality", forza_antialiasing="game", forza_ultrawide=False)
+        page._apply_dependencies()
+        page._refresh_gpu_warnings()
+        row = page.rows["forza_antialiasing"]
+        self.assertTrue(row.control.isEnabled())
+        self.assertEqual(row.warning.text().count("NVIDIA DLSS and DLAA need an NVIDIA RTX card; this PC has "
+                                                  "NVIDIA GeForce GTX 1650 Ti."), 1)
+        self.assertEqual(self.cfg.settings["fh1_upscaler"], "quality")   # the player's value stays
+        self.assertEqual(page._play_refuses({**self.cfg.settings, "forza_antialiasing": "dlaa"}), "")
 
     def test_graphics_dependency_reasons_follow_selected_upscaler(self):
         from forza_launcher.paths import IS_WINDOWS

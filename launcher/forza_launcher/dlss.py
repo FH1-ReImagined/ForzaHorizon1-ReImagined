@@ -51,32 +51,70 @@ def runtime_dir(cfg) -> Path:
     return cfg.data_home() / "graphics" / "nvidia-dlss" / SDK_REVISION
 
 
-_NVIDIA_NAME = re.compile(r"\b(?:NVIDIA|GeForce|Quadro|TITAN|Tesla)\b", re.I)
-_RTX = re.compile(r"\bRTX\b", re.I)
+# A name the launcher knows is an NVIDIA consumer or workstation card: GeForce, Quadro or TITAN with a model after
+# it, or the T-series workstation cards (NVIDIA T400, T600, T1000, T1200). Datacenter cards (Tesla T4, A10, L4, A40,
+# L40S, GRID) and a bare vendor label ("NVIDIA graphics") are not here: whether DLSS runs on them is not known.
+_KNOWN_CARD = re.compile(r"\b(?:GeForce|Quadro|TITAN)\s+\S|\bNVIDIA\s+T\d{3,4}\b", re.I)
+_RTX = re.compile(r"(?<![A-Za-z])RTX(?![A-Za-z])", re.I)   # also RTX3060 written without a space
 
 
 def card_cannot_run_dlss(name: str) -> bool:
-    """True only when the launcher has a full NVIDIA card name without the word RTX (GeForce GTX 1650 Ti,
-    GeForce GT 1030, GeForce MX450, Quadro P2000, NVIDIA T600): DLSS needs the RTX tensor cores, and on such
-    a card NGX fails to start (#1181). An empty name, a name that is not an NVIDIA name, or the vendor alone
-    (Linux, failed detection) is never a reason to take DLSS away: a guess must not hide it from an RTX card."""
+    """True only when `name` is a GeForce, Quadro or TITAN name (or NVIDIA T400/T600/T1000/T1200) without RTX
+    (GeForce GTX 1650 Ti, GT 1030, MX450, 940MX, Quadro P2000, TITAN Xp): DLSS needs RTX tensor cores, and on such
+    a card NGX fails to start (#1181). Everything else is not known to lack them and DLSS stays offered: no
+    name, only the vendor ("NVIDIA graphics"), a datacenter card (Tesla T4, A10, L4), another maker's name.
+    A guess must never take DLSS from a card that has it."""
     name = gpu.display_name(name or "")
-    model = re.sub(r"\b(?:NVIDIA|Corporation)\b", "", name, flags=re.I).strip()   # "NVIDIA" alone names no card
-    return bool(model) and bool(_NVIDIA_NAME.search(name)) and not _RTX.search(name)
+    return bool(_KNOWN_CARD.search(name)) and not _RTX.search(name)
+
+
+def card_name(cfg) -> str:
+    """The graphics card as detected now (cfg.pc_specs(): detected again when the hardware changes and on "Check this
+    PC again"), not cfg.gpu["name"], which is written once at the first start and would keep a replaced card.
+    The best card the game would use: the discrete one on a laptop, the larger one with two. "" when detection found
+    no name (a Linux without lspci or nvidia-smi gives "NVIDIA graphics"; Windows gives "" when its query failed)."""
+    try:
+        return gpu.display_name(cfg.pc_specs().gpu_name or "")
+    except AttributeError:   # a config stand-in without specs
+        return ""
 
 
 def supported(cfg) -> bool:
     """Whether this PC can use DLSS and DLAA: an NVIDIA card not known to lack RTX."""
-    card = getattr(cfg, "gpu", None)
-    name = card.get("name", "") if isinstance(card, dict) else ""
-    return cfg.gpu_vendor() == gpu.NVIDIA and not card_cannot_run_dlss(name)
+    return cfg.gpu_vendor() == gpu.NVIDIA and not card_cannot_run_dlss(card_name(cfg))
 
 
 def unsupported_reason(cfg) -> str:
     """The sentence for a card known not to run DLSS ('' when DLSS is offered)."""
     if cfg.gpu_vendor() != gpu.NVIDIA or supported(cfg):
         return ""
-    return f"Needs a GeForce RTX card; this PC has {gpu.display_name(cfg.gpu.get('name', ''))}."
+    return f"NVIDIA DLSS and DLAA need an NVIDIA RTX card; this PC has {card_name(cfg)}."
+
+
+def fallback(cfg, settings=None) -> dict:
+    """The settings Play starts with instead of a stored DLSS mode or DLAA on a card known not to run them (as
+    fsr3.native_aa_fallback, #1180): the game's own anti-aliasing, DLSS off. {} when nothing is stored, the card can
+    run them, or the graphics card is not NVIDIA (that start keeps its error). launcher.json keeps the player's."""
+    if cfg.gpu_vendor() != gpu.NVIDIA or supported(cfg):
+        return {}
+    values = cfg.settings if settings is None else settings
+    out = {}
+    if values.get("forza_antialiasing") == "dlaa":
+        out["forza_antialiasing"] = "game"
+    if values.get("fh1_upscaler", "off") != "off":
+        out["fh1_upscaler"] = "off"
+    return out
+
+
+def fallback_text(cfg, settings=None) -> str:
+    """The Play page's note for fallback(), or ''."""
+    out = fallback(cfg, settings)
+    parts = []
+    if out.get("forza_antialiasing"):
+        parts.append("NVIDIA DLAA needs an NVIDIA RTX card: started with the game's own anti-aliasing.")
+    if out.get("fh1_upscaler"):
+        parts.append("NVIDIA DLSS needs an NVIDIA RTX card: started without it.")
+    return " ".join(parts)
 
 
 def enabled(cfg) -> bool:
