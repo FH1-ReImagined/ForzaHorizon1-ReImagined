@@ -94,12 +94,50 @@ def launch_context(cfg, plan):
     return {
         "private": tuple(str(p) for p in private if p),
         "pc": pc_summary(cfg.pc_specs()),
-        "gpu": cfg.gpu.get("name") or cfg.gpu_vendor() or "Unknown (add GPU and driver)",
+        "gpu": cfg.gpu.get("name") or cfg.gpu_vendor() or UNKNOWN_GPU,
         "settings": selected,
         "online": cfg.online.get("mode", "unknown"),
         "profile": cfg.profile.get("mode", "own"),
         "packaging": "Flatpak" if paths.IN_FLATPAK else "Packaged launcher" if paths.FROZEN else "Source",
     }
+
+
+# What the game logs once for the card it opened (SDK d3d12_provider.cpp / vulkan_provider.cpp, patch 0054):
+# "DXGI adapter in use: 1: NVIDIA GeForce GTX 1650 Ti (vendor 0x10DE, device 0x1F95)" and
+# "Vulkan device in use: 1: NVIDIA GeForce GTX 1650 Ti (vendor 0x10DE, device 0x1F95, discrete, API 1.3.0)".
+_IN_USE = re.compile(r"(?:DXGI adapter|Vulkan device) in use: \d+: (.+?) \(vendor 0x([0-9A-Fa-f]{4})")
+
+
+UNKNOWN_GPU = "Unknown (add GPU and driver)"
+
+
+def gpu_lines(detected, startup, clean=str):
+    """The report's graphics card lines (#1193). `detected` is what the launcher detected (one card, the
+    first it found). When the log names the card the game opened (the last such line wins), that is
+    "GPU (in use)", and the detection follows as "GPU (launcher detection)" only when it names another card:
+    another vendor, or the same vendor with a full name that differs. Without such a log line: the detection
+    line alone, as before."""
+    name = gpu.display_name(str(detected))
+    vendor = gpu.vendor_from_adapters([str(detected)])[0]
+    if not name:
+        name = f"{gpu.label(vendor)} graphics" if vendor in gpu.LABELS else UNKNOWN_GPU
+    old = f"- GPU (launcher detection): {clean(name)}\n"
+    found = _IN_USE.findall(startup)
+    if not found:
+        return old
+    used, vendor_id = gpu.display_name(found[-1][0].strip()), int(found[-1][1], 16)
+    if not used:
+        return old
+    line = f"- GPU (in use): {clean(used)}\n"
+    used_vendor = gpu.vendor_from_pci_id(vendor_id)
+    if not vendor:
+        # No vendor: the placeholder says nothing; any other name (Steam Deck) shows how the launcher saw the PC.
+        return line if name == UNKNOWN_GPU else line + old
+    vendor_only = name.casefold() in {f"{gpu.label(vendor)} graphics".casefold(), gpu.label(vendor).casefold(),
+                                      vendor}
+    if used_vendor == vendor and (vendor_only or name.casefold() == used.casefold()):
+        return line
+    return line + old
 
 
 def _message(line):
@@ -177,10 +215,7 @@ def collect(plan, code, context):
     # PNP IDs from cached detection add no useful information and can contain hardware identifiers; the maker
     # Windows adds after the name says nothing more (gpu.display_name, #1185). A name that was only a device id
     # gives the vendor's label instead (from the id's VEN_ part), never the id.
-    gpu_name = gpu.display_name(str(context["gpu"]))
-    if not gpu_name:
-        vendor = gpu.vendor_from_adapters([str(context["gpu"])])[0]
-        gpu_name = f"{gpu.label(vendor)} graphics" if vendor in gpu.LABELS else "Unknown (add GPU and driver)"
+    gpu_text = gpu_lines(context["gpu"], startup, clean)
     system = " ".join((platform.system(), platform.release(), platform.version(), platform.machine()))
     try:
         version = game.game_version(plan.game)
@@ -198,7 +233,7 @@ def collect(plan, code, context):
         "## System\n"
         f"- Launcher: {__version__} ({context['packaging']})\n"
         f"- Game: {clean(version)}\n- OS: {clean(system)}\n"
-        f"- GPU (launcher detection): {clean(gpu_name)}\n"
+        f"{gpu_text}"
         f"- CPU: {clean(context['pc']['cpu'])}\n- RAM: {clean(context['pc']['ram'])}\n"
         f"- VRAM: {clean(context['pc']['vram'])}\n"
         "- GPU driver: add version if not shown below\n"
