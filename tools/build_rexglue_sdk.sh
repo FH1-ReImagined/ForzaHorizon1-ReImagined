@@ -156,7 +156,7 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=72d42ac2942c6e527cd796b0544c0fd32434e069  # test only: ReIGlue branch d3d12-frame-cost-1430 (1430), a compile check; do not merge
+REIGLUE_COMMIT=42cc6b893aba9626874b9c0866296c595ef22dd4  # test only: ReIGlue branch d3d12-frame-cost-1430 (1430, review round 2), a compile check; do not merge
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
