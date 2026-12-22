@@ -8,6 +8,7 @@
 
 #include "forza_app.h"
 #include "hooks/frame_time.h"
+#include "debug/launch_cvars.h"
 #include "debug/performance_settings.h"
 #include "platform/cpu_cores.h"
 
@@ -108,7 +109,9 @@ void ApplyForzaCvarDefaults() {
   // at 30 fps until a graphics setting was changed); at 30 it stays.
   if (REXCVAR_GET(frame_rate) != 30) {
     const std::string hz = std::to_string(forza::frame_time::VblankHz());
-    SetSdkCvarDefault("video_mode_refresh_rate", hz);
+    // As the double cvar's getter prints it ("120.000000"), so that the value is the default.
+    SetSdkCvarDefault("video_mode_refresh_rate",
+                      std::to_string(double(forza::frame_time::VblankHz())));
     const double configured = REXCVAR_GET(video_mode_refresh_rate);
     if (configured != forza::frame_time::StartVblankHz()) {
       const bool set = rex::cvar::SetFlagByName("video_mode_refresh_rate", hz);
@@ -183,4 +186,11 @@ void LogForzaPerformanceSettings() {
   }, [](const std::string& line) {
     REXLOG_INFO("Performance settings at guest launch: {}", line);
   });
+  // #1131: every setting the player set to something other than its default (the command line,
+  // with the launcher's, forza.toml and REX_<name> variables), with values that could be private
+  // as <set>.
+  REXLOG_INFO(
+      "Settings set on the command line, in forza.toml or in REX_ variables, not at their "
+      "defaults: {}",
+      forza::launch_cvars::Line(forza::launch_cvars::FromRegistry(rex::cvar::GetRegistry())));
 }

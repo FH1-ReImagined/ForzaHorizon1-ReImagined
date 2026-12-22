@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from .. import radio
-from .widgets import label
+from .widgets import label, literal
 from .workers import Task
 
 
@@ -233,7 +233,7 @@ class RadioPage(QWidget):
             item.setText(f"{artist} – {title}    ({Path(song).name})")
         else:
             item.setText(song)
-        item.setToolTip(song)
+        item.setToolTip(literal(song))
 
     def _add(self, files):
         existing = set(self._paths())
