@@ -674,16 +674,21 @@ class MainWindow(QMainWindow):
         # values back at the next Play (#1092).
         self.settings._take_ingame_graphics()
         from .. import config, schema, specs
-        self.cfg.d["settings"] = {**schema.defaults(), **config.FIRST_RUN}
-        self.cfg.apply_preset(self.cfg.gpu_vendor())
-        self.cfg.apply_intel_vulkan_default()   # Direct3D 12 where a new launcher.json gets it (#1065)
-        self.cfg.settings.update(specs.recommended(self.cfg.pc_specs(), self.cfg.settings, self.cfg.gpu_vendor()))
+        # The new settings are made on a dict of their own and go in at the end in one step: the shader prebuild
+        # can plan from the live settings on its worker thread meanwhile, and must never see bare defaults (#1187).
+        # The view shares the rest of the config: the steps' changes to gpu, online and advanced are the live ones.
+        settings = {**schema.defaults(), **config.FIRST_RUN}
+        new = self.cfg.with_settings(settings)
+        new.apply_preset(new.gpu_vendor())
+        new.apply_intel_vulkan_default()   # Direct3D 12 where a new launcher.json gets it (#1065)
+        settings.update(specs.recommended(new.pc_specs(), settings, new.gpu_vendor()))
         # Leave cfg.online (the Servers page's choice: Offline, Local, Custom, Public) alone (#1091).
         self.cfg.d["profile"] = {"mode": "own", "xenia_content": "", "xenia_xuid": ""}
         for k in ("extra_args", "extra_env", "extras_toml"):
             self.cfg.advanced[k] = ""
-        self.cfg.apply_integrated_default()   # Scene anti-aliasing Off as the card's button sets it (#640)
-        online_features.keep_off_after_reset(self.cfg)
+        new.apply_integrated_default()   # Scene anti-aliasing Off as the card's button sets it (#640)
+        online_features.keep_off_after_reset(new)
+        self.cfg.d["settings"] = settings   # a new dict, as before: the page is rebuilt from it
         self.settings.rebuild()
         self.settings.flush()
 

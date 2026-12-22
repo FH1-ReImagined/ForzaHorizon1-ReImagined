@@ -805,7 +805,10 @@ and takes it out in Effects Mode (state 1), at the shutter (state 3 while the ph
 Big Shot keeps the front buffers to itself) and 250 ms after the screen's last frame (leaving
 photo mode). The setting holds one range, so the Big Shot, the online photo and FOCUS now ask
 for theirs through `src/platform/readback_wait.h`, which sets the range that covers all of them
-(`tests/readback_wait_test.cpp`). `FORZA_PHOTO_FOCUS_READBACK=0` switches it off.
+(`tests/readback_wait_test.cpp`). `FORZA_PHOTO_FOCUS_READBACK=0` switches it off. When the
+game cannot make the thread that ends the range (FOCUS) or its 10 minute limit (the Big Shot),
+FOCUS does not ask for the range (the next frame tries again) and the Big Shot gives it back at
+once, with one warning in the log (#1188).
 
 Cost: the depth's resolves wait for the GPU while the camera is up, and only there. In the
 camera, holding still (the preview accumulates), RX 9060 XT at render scale 1: at the default 60 fps
