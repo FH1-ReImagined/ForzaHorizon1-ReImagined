@@ -928,12 +928,86 @@ def read_log_tail(log: Path, lines=200, max_bytes=65536):
     return raw.decode("utf-8", errors="replace").splitlines()[-lines:]
 
 
+def _is_error_line(line):
+    return "[error]" in line or "[critical]" in line or "[fatal]" in line
+
+
+def _log_message(line):
+    """A log line without its [time] [level] [category] [thread] prefix."""
+    return re.sub(r"^(?:\[[^\]\n]*\]\s*)+", "", line).strip()
+
+
+# The game's fault and abort handlers (forza-recomp/src/debug/fault_guard.cpp: LogStack, LogGuestState)
+# log the host stack ("#12 forza.exe+0x..."), the guest registers and the guest call chain at error
+# level after the line that says what happened. They say nothing to a player, so "Last errors" skips
+# them; the crash report keeps them in its own "Call chain" section (crash_report.collect reads the tail).
+_STACK_LINE = re.compile(r"#\d+ \S|Guest thread [0-9A-Fa-f]+ registers \(|Guest call chain \(return addresses\)")
+
+
+def is_stack_line(line):
+    return bool(_STACK_LINE.match(_log_message(line)))
+
+
 def last_errors(tail, count=3):
-    """The last `count` error lines of a log tail that are not among the harmless ones."""
+    """The last `count` error lines of a log tail that are not among the harmless ones, nor the
+    fault handler's stack lines."""
     out = [ln.strip() for ln in tail
-           if ("[error]" in ln or "[critical]" in ln or "[fatal]" in ln)
-           and not any(h in ln for h in HARMLESS_ERRORS)]
+           if _is_error_line(ln) and not any(h in ln for h in HARMLESS_ERRORS)
+           and not is_stack_line(ln)]
     return out[-count:]
+
+
+# A graphics device loss (#1189). Every renderer of the SDK stops through
+# GraphicsSystem::OnHostGpuLossFromAnyThread, which logs DEVICE_LOST_LINE at critical level (ReIGlue 0104,
+# the same wording since 0.2.0) and aborts. Before it, Direct3D 12 logs the removed reason
+# (D3D12CommandProcessor::LogDeviceRemovalDiagnostics) and Vulkan one of the lines in _VULKAN_LOSS (the
+# command processor's fence check, submission or threaded submission, the presenter's acquire or present;
+# each of them is VK_ERROR_DEVICE_LOST). Only error lines count, so a log that names a setting such as
+# gpu_device_lost_breadcrumbs, or a device, is no loss.
+DEVICE_LOST_LINE = "Graphics device lost"
+_D3D12_REMOVED = re.compile(r"D3D12 device removed: HRESULT (0x[0-9A-Fa-f]{8})(?: - ([A-Z_]+))?")
+_VULKAN_LOSS = re.compile(r"Vulkan device lost\b|VulkanPresenter: Failed to \w+ the swapchain image as the "
+                          r"device has been lost|Failed to await submission completion Vulkan fences "
+                          r"\(VkResult -4\b")
+
+
+@dataclass(frozen=True)
+class DeviceLoss:
+    lines: tuple      # the log lines that say it: the renderer's own line (if any), then DEVICE_LOST_LINE
+    api: str | None   # "Direct3D 12", "Vulkan" or None (only DEVICE_LOST_LINE was logged)
+    detail: str       # "HRESULT 0x887A0005 DEVICE_REMOVED", "VK_ERROR_DEVICE_LOST" or ""
+
+
+def device_loss(tail):
+    """The graphics device loss this log tail ends with, or None."""
+    errors = [ln.strip() for ln in tail if _is_error_line(ln)]
+    lost = next((ln for ln in errors if _log_message(ln).startswith(DEVICE_LOST_LINE)), None)
+    d3d12 = next((ln for ln in errors if _D3D12_REMOVED.search(_log_message(ln))), None)
+    vulkan = next((ln for ln in errors if _VULKAN_LOSS.search(_log_message(ln))), None)
+    if lost is None and d3d12 is None and vulkan is None:
+        return None
+    if d3d12 is not None:
+        m = _D3D12_REMOVED.search(_log_message(d3d12))
+        api, detail, cause = "Direct3D 12", " ".join(filter(None, ("HRESULT " + m[1], m[2]))), d3d12
+    elif vulkan is not None:
+        api, detail, cause = "Vulkan", "VK_ERROR_DEVICE_LOST", vulkan
+    else:
+        api, detail, cause = None, "", None
+    return DeviceLoss(tuple(ln for ln in (cause, lost) if ln is not None), api, detail)
+
+
+DEVICE_LOSS_TEXT = ("The graphics driver reset or removed the graphics device while the game ran "
+                    "(a \"device lost\"), and the game cannot go on after that.")
+DEVICE_LOSS_SEND = "To report it, send forza.log (Open log folder) with the crash report."
+# Settings > Advanced > Log > Detailed GPU reset report (schema.py gpu_device_lost_setup_breadcrumbs).
+DEVICE_LOSS_VULKAN_SETTING = (" On an AMD graphics card, Settings > Advanced > Log > Detailed GPU reset report "
+                              "adds more about the next reset to the log.")
+
+
+def device_loss_summary(loss, code):
+    lines = "\n".join(loss.lines)
+    help_line = DEVICE_LOSS_SEND + (DEVICE_LOSS_VULKAN_SETTING if loss.api == "Vulkan" else "")
+    return f"The game stopped (exit code {code}). {DEVICE_LOSS_TEXT}\nIn the log:\n{lines}\n{help_line}"
 
 
 def closed_cleanly(plan: "LaunchPlan") -> bool:
@@ -1022,6 +1096,11 @@ def crash_reason(plan: "LaunchPlan", code) -> str:
                 "Details were written to forza.log.")
         if errors:
             text += "\nLast errors in the log:\n" + "\n".join(errors)
+        text += f"\nLog: {log}" if log is not None else "\nOpen the log folder: forza.log has the details."
+        return text
+    loss = device_loss(tail)
+    if loss is not None:
+        text = device_loss_summary(loss, code)
         text += f"\nLog: {log}" if log is not None else "\nOpen the log folder: forza.log has the details."
         return text
     text = f"The game stopped (exit code {code})."

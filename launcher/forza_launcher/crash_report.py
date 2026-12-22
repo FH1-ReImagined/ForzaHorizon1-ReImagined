@@ -106,6 +106,26 @@ def _message(line):
     return re.sub(r"^(?:\[[^\]\n]*\]\s*)+", "", line).strip()
 
 
+# The game's abort handler (forza-recomp/src/debug/fault_guard.cpp OnAbort): "Aborted (signal 22)" on
+# Windows, 6 on Linux. A stop that said why first (REX_FATAL's "[FATAL] ..." line, "Graphics device
+# lost") logs that line at critical level right before it.
+_ABORT_LINE = re.compile(r"Aborted \(signal \d+\)$")
+# How far before the abort line the critical line that says why may be, to count as the same stop.
+ABORT_CAUSE_WINDOW = 20
+
+
+def fault_line(tail, code, clean=str):
+    """The line that says what stopped the game: the last critical or fatal line, but the one before
+    the abort handler's own line when there is one close before it; else the last error line."""
+    faults = [(i, ln) for i, ln in enumerate(tail) if any(level in ln for level in ("[critical]", "[fatal]"))]
+    if len(faults) > 1 and _ABORT_LINE.match(_message(faults[-1][1])) \
+            and not _ABORT_LINE.match(_message(faults[-2][1])) \
+            and faults[-1][0] - faults[-2][0] <= ABORT_CAUSE_WINDOW:
+        faults.pop()
+    lines = [ln for _, ln in faults] or game.last_errors(tail)
+    return clean(_message(lines[-1]))[:400] if lines else f"Unexpected exit (code {code})"
+
+
 @dataclass(frozen=True)
 class CrashReport:
     title: str
@@ -143,10 +163,13 @@ def collect(plan, code, context):
                 startup = f.read(32768).decode("utf-8", errors="replace")
         except OSError:
             pass
-    faults = [ln for ln in tail if any(level in ln for level in ("[critical]", "[fatal]"))]
-    if not faults:
-        faults = game.last_errors(tail)
-    fault = clean(_message(faults[-1]))[:400] if faults else f"Unexpected exit (code {code})"
+    loss = game.device_loss(tail)
+    if loss is not None:
+        fault = "\n".join(clean(_message(ln))[:400] for ln in loss.lines)
+        title = "Crash: Graphics device lost" + (f" ({loss.detail})" if loss.detail else "")
+    else:
+        fault = fault_line(tail, code, clean)
+        title = "Crash: " + fault[:110]
     chain = [ln for ln in tail if "Guest call chain" in ln or re.search(r"\s#\d+\s", ln)]
     device = [ln for ln in startup.splitlines() if any(marker in ln.lower() for marker in
               ("adapter in use", "vulkan device '", "device name:", "driver version:",
@@ -185,7 +208,7 @@ def collect(plan, code, context):
         f"## Log tail (up to 200 lines / 64 KiB)\n```text\n{clean(chr(10).join(tail)) or note}\n```\n\n"
         f"## Full log\n{LOG_FILES_NOTE}\n"
     )
-    return CrashReport("Crash: " + fault[:110], body, log)
+    return CrashReport(title, body, log)
 
 
 def issue_url(title, body):
