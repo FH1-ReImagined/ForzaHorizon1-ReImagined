@@ -31,6 +31,7 @@
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
 #include <rex/system/kernel_state.h>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -202,6 +203,9 @@ private:
 
 struct Choice {
   std::string value, label;
+  // A value the row only keeps: set for this start (forza.toml) but not offered, not running
+  // (save::MissingChoice). Presets and rebuild requests leave it out.
+  bool kept = false;
 };
 struct Setting {
   std::string key, cvar, label, value;
@@ -315,17 +319,26 @@ constexpr size_t kLighting = 20;
 constexpr std::array<size_t, 21> kDisplayOrder{8, 0, 1, kAntiAliasing, 2, 5,
     kShadowSoftness, kAmbientOcclusion, kCarDetail, kLighting, kMotionBlur, 3, 4,
     kChaseNearFov, kChaseFarFov, kCockpitFov, kHoodFov, kBumperFov, 6, kMinimapOrientation, 7};
-// A value the row does not offer (DLSS or DLAA from forza.toml in a start without the DLSS runtime)
-// is shown as it is, so a Save that leaves the row alone keeps it. DLSS can't run there: the
-// renderer falls back to native rendering, and the label says "(not running)".
-void AddMissingChoice(Setting &setting) {
+// A value the row does not offer (DLSS or DLAA from forza.toml in a start without the DLSS runtime,
+// for example) is shown as it is, "(not running)", so a Save that leaves the row alone keeps it.
+// Both rows keep that choice for the whole visit, also after the player moved away from it.
+std::optional<Choice> MissingChoice(const Setting &setting) {
   std::vector<std::string> offered;
   for (const auto &choice : setting.choices) offered.push_back(choice.value);
-  if (const auto missing = save::MissingChoice(offered, setting.value, !save::IsDlssMode(setting.value)))
-    setting.choices.push_back({missing->value, missing->label});
+  const auto missing = save::MissingChoice(offered, setting.value);
+  if (!missing) return std::nullopt;
+  return Choice{missing->value, missing->label, true};
 }
-void AntiAliasingChoices() {
+bool IsKept(const Setting &setting) {
+  return std::any_of(setting.choices.begin(), setting.choices.end(), [&](const Choice &choice) {
+    return choice.kept && choice.value == setting.value;
+  });
+}
+std::optional<Choice> kept_anti_aliasing;  // the Anti-aliasing value kept for this visit
+// `opening`: the screen opens (Snapshot); the value it shows then decides what the row keeps.
+void AntiAliasingChoices(bool opening = false) {
   auto &aa = settings[kAntiAliasing];
+  if (opening) kept_anti_aliasing.reset();
   if (settings[1].value != "off") {
     aa.choices = {{"integrated", settings[1].value == "metalfx_spatial" ?
         "Game MSAA (spatial upscale)" : "Included (upscaler)"}};
@@ -341,11 +354,18 @@ void AntiAliasingChoices() {
 #endif
     aa.choices.push_back({"fsr3_native", "FSR Native AA (TAA)"});
   }
-  AddMissingChoice(aa);
+  if (opening) kept_anti_aliasing = MissingChoice(aa);
+  if (kept_anti_aliasing) aa.choices.push_back(*kept_anti_aliasing);
 }
 std::string BackendMode() {
   return settings[1].value != "off" ? settings[1].value :
       settings[kAntiAliasing].value == "game" ? "off" : settings[kAntiAliasing].value;
+}
+// What a rebuild request asks for: BackendMode, with a kept value (not running) counted as "off",
+// what the game draws with then (save::RequestedMode).
+std::string RequestedMode() {
+  return save::RequestedMode(settings[1].value, IsKept(settings[1]),
+                             settings[kAntiAliasing].value, IsKept(settings[kAntiAliasing]));
 }
 // The launcher's rates (#783), and the one in effect when it is not among them (a typed 72),
 // so opening the menu and saving keeps it.
@@ -522,9 +542,9 @@ void Snapshot() {
     scale.choices.push_back({scale.value, std::to_string(1280 * factor) + " x " +
         std::to_string(720 * factor) + " (" + scale.value + "x, current)"});
   }
-  AddMissingChoice(settings[1]);
+  if (const auto kept = MissingChoice(settings[1])) settings[1].choices.push_back(*kept);
   FrameRateMenuChoices(settings[3].value);
-  AntiAliasingChoices();
+  AntiAliasingChoices(true);
   RememberPreview();
   saved_settings = settings;
   save_requested = false;
@@ -838,6 +858,11 @@ constexpr const char *kMotionBlurLater = " Motion blur changes at the next start
 #else
 constexpr const char *kMotionBlurLater = " Motion blur changes the next time the game starts from the launcher.";
 #endif
+// A successful Save's message, with the note when Motion blur differs from what the game draws.
+std::string WithMotionBlurNote(std::string message, bool success) {
+  if (success && forza::MotionBlurWaitsForRestart()) message += kMotionBlurLater;
+  return message;
+}
 std::string Help(size_t i) {
   if (i == kCarDetail)
     return "How far other cars keep their detailed models: High twice the game's distance and twice as many detailed cars, Ultra four times. Console is the game's. Save applies this change.";
@@ -974,6 +999,22 @@ void RefreshRelevance(PPCContext &, uint8_t *base) {
     }
   }
 }
+// The Quality preset just picked sets Upscaling, Anti-aliasing, MSAA scene resolution and Texture
+// filtering. Only the modes the Upscaling row really offers count, not a value it only keeps.
+void ApplyPreset() {
+  const auto &modes = settings[1].choices;
+  auto available = [&](const char *mode) {
+    return std::any_of(modes.begin(), modes.end(), [&](const Choice &choice) {
+      return !choice.kept && choice.value == mode;
+    });
+  };
+  const auto preset = ChoosePreset(settings[8].value, settings[0].value,
+                                   available("quality"), available("fsr3_quality"));
+  settings[1].value = preset.mode;
+  settings[kAntiAliasing].value = "game";
+  settings[2].value = std::to_string(preset.scene_scale);
+  settings[5].value = std::to_string(preset.filtering);
+}
 void SyncSettings(Native &ui, uint8_t *base) {
   const auto previous_output = settings[0].value;
   const auto previous_mode = settings[1].value;
@@ -989,18 +1030,7 @@ void SyncSettings(Native &ui, uint8_t *base) {
   const auto old_aa_choices = settings[kAntiAliasing].choices;
   bool refresh = false;
   if (settings[8].value != previous_preset && settings[8].value != "custom") {
-    const auto &modes = settings[1].choices;
-    auto available = [&](const char *mode) {
-      return std::any_of(modes.begin(), modes.end(), [&](const Choice &choice) {
-        return choice.value == mode;
-      });
-    };
-    const auto preset = ChoosePreset(settings[8].value, settings[0].value,
-                                     available("quality"), available("fsr3_quality"));
-    settings[1].value = preset.mode;
-    settings[kAntiAliasing].value = "game";
-    settings[2].value = std::to_string(preset.scene_scale);
-    settings[5].value = std::to_string(preset.filtering);
+    ApplyPreset();
     refresh = true;
   } else if (settings[0].value != previous_output || settings[1].value != previous_mode || settings[2].value != previous_scale ||
              settings[5].value != previous_filtering || settings[kAntiAliasing].value != previous_aa) {
@@ -1454,9 +1484,9 @@ void Tick(PPCContext& ctx, uint8_t* base) {
           output == "1080p" ? "1080" : "1440";
       applying_settings = settings;
       applying_request = std::to_string(++request_id) + " " + width + " " + height +
-          " " + settings[2].value + " " + BackendMode();
+          " " + settings[2].value + " " + RequestedMode();
       // A switch to DLSS takes the swap's old wait for the frame's replay first (src/main.cpp).
-      forza::ApplyPresentOnSubmissionDefault(BackendMode());
+      forza::ApplyPresentOnSubmissionDefault(RequestedMode());
       if (!rex::cvar::SetFlagByName("fh1_graphics_request", applying_request)) {
         forza::ApplyPresentOnSubmissionDefault(rex::cvar::GetFlagByName("fh1_upscaler"));
         applying_request.clear();
@@ -1487,8 +1517,7 @@ void Tick(PPCContext& ctx, uint8_t* base) {
     applying_settings.clear();
   }
   if (!completed) return;
-  if (success && forza::MotionBlurWaitsForRestart())
-    message += kMotionBlurLater;
+  message = WithMotionBlurNote(message, success);
   if (!success) {
     RestorePreview();
     settings = saved_settings;

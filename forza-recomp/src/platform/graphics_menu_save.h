@@ -59,7 +59,8 @@ inline std::string RebuildFailureMessage(std::string_view status, std::string_vi
   return std::string(status);
 }
 
-// The screen's name for an upscaler or anti-aliasing value (the Upscaling and Anti-aliasing rows).
+// The screen's name for an upscaler or anti-aliasing value (the Upscaling and Anti-aliasing rows);
+// a value it does not know (a typo in forza.toml) is "Unknown", never the raw text.
 inline std::string ModeLabel(std::string_view mode) {
   static constexpr std::pair<std::string_view, std::string_view> kLabels[] = {
       {"quality", "DLSS Quality"}, {"balanced", "DLSS Balanced"}, {"dlss", "DLSS Performance"},
@@ -70,22 +71,33 @@ inline std::string ModeLabel(std::string_view mode) {
       {"metalfx_spatial", "MetalFX Spatial"}};
   for (const auto& [value, label] : kLabels)
     if (value == mode) return std::string(label);
-  return std::string(mode);
+  return "Unknown";
 }
 
-// The choice a row adds for the value it shows when that value is not among its choices (a DLSS
-// mode from forza.toml in a start without the DLSS runtime, for example), so the spinner shows it
-// and a Save that leaves the row alone keeps it. `running`: whether the game draws with it; DLSS
-// without its runtime falls back to native rendering, and the label says so. Empty value or one
-// already offered: nothing to add.
+// The choice the Upscaling or Anti-aliasing row adds for the value it shows when that value is not
+// among its choices, so the spinner shows it and a Save that leaves the row alone keeps it (and
+// stores nothing for it). Such a value is never drawn in that start: the rows offer every mode this
+// start can run (DLSS and DLAA need the runtime the launcher names, FSR 3 and SMAA Vulkan, FSR 1
+// ReGPU, MetalFX macOS), and the renderer draws natively instead. Hence "(not running)". Empty
+// value or one already offered: nothing to add.
 struct CurrentChoice {
   std::string value, label;
 };
 inline std::optional<CurrentChoice> MissingChoice(const std::vector<std::string>& offered,
-                                                  const std::string& value, bool running) {
+                                                  const std::string& value) {
   if (value.empty() || std::find(offered.begin(), offered.end(), value) != offered.end())
     return std::nullopt;
-  return CurrentChoice{value, ModeLabel(value) + (running ? " (current)" : " (not running)")};
+  return CurrentChoice{value, ModeLabel(value) + " (not running)"};
+}
+
+// The upscaler or anti-aliasing a rebuild request asks for: what the two rows show, except that a
+// value a row only keeps (not offered, not running) counts as "off", which is what the game draws
+// with then. The value stays on its row and in the settings files.
+inline std::string RequestedMode(std::string_view upscaler, bool upscaler_kept,
+                                 std::string_view anti_aliasing, bool anti_aliasing_kept) {
+  if (upscaler != "off") return upscaler_kept ? "off" : std::string(upscaler);
+  if (anti_aliasing == "game" || anti_aliasing_kept) return "off";
+  return std::string(anti_aliasing);
 }
 
 // Whether a Save's message stays in the description box on this input: until the cursor moves to

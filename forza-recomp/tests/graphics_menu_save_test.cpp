@@ -58,23 +58,35 @@ int main() {
   Check(RebuildFailureMessage(init_failed, "quality") == init_failed, "a request without fields has no mode");
   Check(dlss_failed.size() <= 240, "the DLSS text fits the screen's text limit");
 
-  // A value a row does not offer is added as it is (DLSS from forza.toml without the runtime).
+  // A value a row does not offer is added as it is (DLSS from forza.toml without the runtime), and
+  // it never runs in that start.
   const std::vector<std::string> upscalers{"off", "fsr3_quality", "fsr3_balanced", "fsr3_performance"};
-  auto missing = MissingChoice(upscalers, "quality", false);
-  Check(missing && missing->value == "quality" && missing->label == "DLSS Quality (not running)",
-        "DLSS Quality without the runtime shows as not running");
-  missing = MissingChoice(upscalers, "balanced", false);
-  Check(missing && missing->label == "DLSS Balanced (not running)", "DLSS Balanced is named");
-  missing = MissingChoice(upscalers, "dlss", false);
-  Check(missing && missing->label == "DLSS Performance (not running)", "DLSS Performance is named");
-  missing = MissingChoice({"game", "smaa", "fsr3_native"}, "dlaa", false);
+  for (const auto& [value, label] :
+       {std::pair{"quality", "DLSS Quality (not running)"}, std::pair{"balanced", "DLSS Balanced (not running)"},
+        std::pair{"dlss", "DLSS Performance (not running)"}, std::pair{"fsr1_quality", "FSR 1 Quality (not running)"},
+        std::pair{"metalfx_spatial", "MetalFX Spatial (not running)"}}) {
+    const auto missing = MissingChoice(upscalers, value);
+    Check(missing && missing->value == value && missing->label == label, "a mode the row does not offer is named");
+  }
+  auto missing = MissingChoice({"game", "fsr3_native"}, "dlaa");
   Check(missing && missing->label == "NVIDIA DLAA (not running)", "DLAA on the Anti-aliasing row");
-  missing = MissingChoice(upscalers, "fsr1_quality", true);
-  Check(missing && missing->label == "FSR 1 Quality (current)", "another mode that runs shows as current");
-  missing = MissingChoice(upscalers, "custom_mode", true);
-  Check(missing && missing->label == "custom_mode (current)", "an unknown value keeps its own name");
-  Check(!MissingChoice(upscalers, "fsr3_quality", true), "an offered value adds nothing");
-  Check(!MissingChoice(upscalers, "", true), "an empty value adds nothing");
+  missing = MissingChoice({"game"}, "smaa");
+  Check(missing && missing->label == "SMAA 1x (not running)", "SMAA where the row does not offer it");
+  missing = MissingChoice(upscalers, "custom_mode");
+  Check(missing && missing->value == "custom_mode" && missing->label == "Unknown (not running)",
+        "an unknown value gets a fixed label, not its own text");
+  missing = MissingChoice(upscalers, std::string(1000, 'x'));
+  Check(missing && missing->label == "Unknown (not running)", "a long unknown value never becomes the label");
+  Check(!MissingChoice(upscalers, "fsr3_quality"), "an offered value adds nothing");
+  Check(!MissingChoice(upscalers, ""), "an empty value adds nothing");
+
+  // A rebuild asks for what the game draws with: a kept (not running) value counts as off.
+  Check(RequestedMode("quality", true, "integrated", false) == "off", "kept DLSS asks for off");
+  Check(RequestedMode("off", false, "dlaa", true) == "off", "kept DLAA asks for off");
+  Check(RequestedMode("fsr3_quality", false, "integrated", false) == "fsr3_quality", "a real upscaler is asked for");
+  Check(RequestedMode("off", false, "smaa", false) == "smaa", "a real anti-aliasing is asked for");
+  Check(RequestedMode("off", false, "game", false) == "off", "Game MSAA asks for off");
+  Check(RequestedMode("quality", false, "integrated", false) == "quality", "offered DLSS is asked for");
 
   // The Save message stays until the cursor moves or a row changes.
   Check(KeepSaveMessage(true, false), "a shown message stays on an idle frame");

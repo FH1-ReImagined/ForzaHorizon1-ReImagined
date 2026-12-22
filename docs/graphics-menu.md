@@ -141,8 +141,14 @@ starts DLSS from nothing else; a start without it (not through the launcher, or
 a failed download) does not offer them. If such a start has a DLSS mode or
 DLAA set in `forza.toml` anyway, the renderer falls back to native rendering,
 and the row shows that value as "DLSS Quality (not running)" (or "NVIDIA DLAA
-(not running)"), so a Save that leaves the row alone keeps it and stores
-nothing for it; picking another choice works as usual. Whether the card runs
+(not running)"); the same for any Upscaling or Anti-aliasing value the row does
+not offer in that start (an unknown value reads "Unknown (not running)"). A
+Save that leaves the row alone keeps the value and stores nothing for it, and
+both rows keep that choice for the whole visit. A Save that needs a rebuild
+(Output changed, for example) asks the renderer for what the game draws with,
+native ("off"), and stores only the rows changed, so the kept value stays in
+`forza.toml`. A Quality preset counts only the modes the row offers (FSR 3 or
+none, not the kept DLSS value). Picking another choice works as usual. Whether the card runs
 DLSS (a GeForce RTX) is known only when NVIDIA's runtime starts it, and the
 renderer reports any failed part of the rebuild the same way, so a failed DLSS
 Save says "NVIDIA DLSS could not start. It needs a GeForce RTX card and a
