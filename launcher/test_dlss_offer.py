@@ -201,12 +201,13 @@ class InGameSave(unittest.TestCase):
         settings, _ = self.import_save(RTX, upscaler="quality", anti_aliasing="integrated")
         self.assertEqual(settings["fh1_upscaler"], "quality")
 
+    @unittest.skipUnless(WINDOWS_SETTINGS, "the DLSS settings exist on Windows only")
     def test_translate_partial_rejects_nvidia_modes_when_not_ok(self):
-        for key, value in (("upscaler", "quality"), ("upscaler", "dlaa"), ("anti_aliasing", "dlaa")):
+        for key, value, word in (("upscaler", "quality", "DLSS"), ("upscaler", "dlaa", "DLAA"),
+                                 ("anti_aliasing", "dlaa", "DLAA")):
             _, rejected = ingame.translate_partial({"version": 1, "settings": {key: value}}, {}, dlss_ok=False)
-            if WINDOWS_SETTINGS:
-                self.assertEqual([k for k, _ in rejected], [key])
-                self.assertIn("needs an NVIDIA RTX card", rejected[0][1])
+            self.assertEqual([k for k, _ in rejected], [key])
+            self.assertEqual(rejected[0][1], f"NVIDIA {word} needs an NVIDIA RTX card")
 
 
 if __name__ == "__main__":

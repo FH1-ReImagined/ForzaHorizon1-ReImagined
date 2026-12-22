@@ -13,7 +13,9 @@ DLSS and DLAA are also not offered on an NVIDIA card the launcher knows by its c
 T1000 or T1200): such a card cannot run them. The name is the one of "Check this PC again", not the one of the first
 start. When the launcher has no name, only the vendor, or a datacenter card (Tesla T4, A10, L4), they stay offered
 (#1181). A saved DLSS mode or DLAA stays in launcher.json, but Play starts without it (the game's own
-anti-aliasing) and says so on the Play page; Settings shows the reason on the Anti-aliasing row.
+anti-aliasing) and says so on the Play page; Settings shows the reason on the Anti-aliasing row. When the player
+then picks another method there (Anti-aliasing, Upscaling filter or Anti-aliasing post effect), that method is used
+and the saved DLSS value is cleared; other changes leave it alone.
 
 On first Play, the launcher downloads the runtime and its license directly from
 NVIDIA's public DLSS SDK, verifies pinned SHA-256 hashes, and stores them under

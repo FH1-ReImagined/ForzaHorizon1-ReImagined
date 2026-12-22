@@ -37,7 +37,8 @@ def _translate_one(key, value, current, pc=None, dlss_ok=True):
         if value in NVIDIA and "fh1_upscaler" not in schema.BY_KEY:
             raise ValueError("NVIDIA reconstruction is unavailable on this platform")
         if value in NVIDIA and not dlss_ok:
-            raise ValueError("NVIDIA DLSS needs an NVIDIA RTX card")
+            raise ValueError("NVIDIA DLAA needs an NVIDIA RTX card" if value == "dlaa"
+                             else "NVIDIA DLSS needs an NVIDIA RTX card")
         out = {}
         if "fh1_upscaler" in schema.BY_KEY:
             out["fh1_upscaler"] = value if value in NVIDIA else "off"

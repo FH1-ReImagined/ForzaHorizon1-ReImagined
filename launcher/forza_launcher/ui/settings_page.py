@@ -581,7 +581,11 @@ class SettingsPage(QWidget):
         out = dict(settings) if into is None else into
         notes = []
         with self._trying(out) as s:
+            hidden = dlss.fallback(self.cfg, s)   # a stored DLSS mode or DLAA this card can't run (#1181)
             s[key] = schema.coerce(schema.BY_KEY[key], value)
+            if hidden and key in ("forza_antialiasing", "present_effect", "swap_post_effect"):
+                # The player picks another method: it replaces the stored DLSS value, which has no row here to turn off
+                s.update({k: v for k, v in hidden.items() if k != key})
             if key in ("fh1_upscaler", "fh1_output_resolution", "forza_antialiasing") and dlss.enabled(self.cfg):
                 resolution, _, _, _ = dlss.output_settings(self.cfg)
                 s["gpu_backend"], s["resolution"] = "vulkan", resolution
@@ -598,7 +602,8 @@ class SettingsPage(QWidget):
                 s.update(antialiasing.for_backend(s))
                 notes.append(antialiasing.for_backend_note(s))
             scene_aa = s.get("forza_antialiasing", "game") != "game"
-            scaling = s.get("fh1_upscaler", "off") != "off" or s.get("present_effect") == "fsr3"
+            shown = {**s, **dlss.fallback(self.cfg, s)}   # what Play starts with: a hidden DLSS mode forces nothing
+            scaling = shown.get("fh1_upscaler", "off") != "off" or s.get("present_effect") == "fsr3"
             if scene_aa or scaling:
                 s["swap_post_effect"] = "none"
         return out, notes
@@ -1067,7 +1072,8 @@ class SettingsPage(QWidget):
                 f"{self.cfg.preset_summary(vendor)}\n\n"
                 f"This changes {', '.join(names)}; every other setting stays as it is.") == QMessageBox.Yes
         changed = self.cfg.set_gpu_vendor(vendor, apply_)
-        if self.cfg.settings.get("fh1_upscaler", "off") != "off":
+        if (self.cfg.settings.get("fh1_upscaler", "off") != "off" and
+                (vendor != gpu.NVIDIA or dlss.supported(self.cfg))):   # not the DLSS mode a card without RTX hides
             self.set_value("fh1_upscaler", self.cfg.settings["fh1_upscaler"])
         self.touched()
         self.rebuild()
