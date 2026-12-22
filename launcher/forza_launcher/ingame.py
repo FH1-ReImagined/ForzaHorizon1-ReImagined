@@ -162,12 +162,11 @@ def translate(document, current, pc=None):
 
 
 def _read_pending(path):
-    # A later Save can have the same values. Distinguish it by its write time as well.
+    # A later Save can have the same values. Distinguish it by its write time as well. More than MAX_FILE_BYTES
+    # read: too large (import_pending marks it as seen).
     stamp = path.stat().st_mtime_ns
     with path.open("rb") as stream:
         raw = stream.read(MAX_FILE_BYTES + 1)
-    if len(raw) > MAX_FILE_BYTES:
-        raise ValueError("graphics settings file is too large")
     return raw, f"{stamp}:{hashlib.sha256(raw).hexdigest()}"
 
 
@@ -214,6 +213,18 @@ def import_pending(cfg, log=print, on_error=None):
         raw, stamp = _read_pending(pending)
     except FileNotFoundError:
         return False
+    except OSError as error:
+        # The system could not read it (locked while the game writes it): not marked as seen, so the next import
+        # tries again; warned about once while the file stays as it is (every Settings change imports, #1092).
+        try:
+            st = pending.stat()
+            state = (st.st_mtime_ns, st.st_size, str(error))
+        except OSError:
+            state = (None, None, str(error))
+        if getattr(cfg, "_unreadable_graphics", None) != state:
+            cfg._unreadable_graphics = state
+            warn(f"Could not load in-game graphics settings: {error}")
+        return False
     except Exception as error:
         warn(f"Could not load in-game graphics settings: {error}")
         return False
@@ -222,6 +233,10 @@ def import_pending(cfg, log=print, on_error=None):
     if stamp == previous_stamp:
         return False
     retry_cleanup = previous_stamp == f"cleanup:{stamp}"
+    if len(raw) > MAX_FILE_BYTES:   # damaged: marked as seen, as a file that is not JSON
+        warn("Could not load in-game graphics settings: graphics settings file is too large")
+        _save_stamp(cfg, stamp, warn)
+        return False
 
     try:
         try:
@@ -253,7 +268,9 @@ def import_pending(cfg, log=print, on_error=None):
         applied = bool(changes) and not retry_cleanup
         if applied:
             previous = dict(cfg.settings)
-            cfg.settings.update(power.without_forced(changes, cfg.d["power"].get("applied") or {}))
+            # Values Battery saver or VR set for the last start only are not the player's choice (#1092).
+            forced = {**(cfg.d["power"].get("applied") or {}), **(cfg.d["vr"].get("applied") or {})}
+            cfg.settings.update(power.without_forced(changes, forced))
             cfg.d["last_graphics_import"] = f"cleanup:{stamp}"
             try:
                 cfg.save()
