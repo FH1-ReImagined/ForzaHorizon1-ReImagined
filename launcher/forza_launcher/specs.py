@@ -359,6 +359,12 @@ def linux_cards(sysfs: str = "/sys", lspci_text: str = "", smi_text: str = ""):
     return cards
 
 
+def vendor_fallback_name(name: str) -> bool:
+    """The name is only the card's vendor ("Intel graphics"): what detection gives when it found no card name
+    (linux_cards, gpu.detect_windows)."""
+    return (name or "").strip() in {f"{label} graphics" for label in gpu.LABELS.values()}
+
+
 def best_card(cards):
     """The card the game would use: discrete before integrated, then more memory, then NVIDIA, AMD, Intel."""
     rank = {gpu.NVIDIA: 0, gpu.AMD: 1, gpu.INTEL: 2}

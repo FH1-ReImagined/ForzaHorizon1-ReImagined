@@ -1687,9 +1687,12 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   recommended settings for this card" (and Yes when choosing a card) and Reset settings set it too, also when the
   stored Vulkan probe says the device the game takes for the chosen card is integrated (a laptop with a UHD and a
   GeForce, Intel chosen: `Config.integrated_graphics`; only on Vulkan and on Direct3D 12 without a device index of the
-  player's, never on ReGPU). A new launcher has no probe yet when it gets its defaults, so it goes by the specs alone.
+  player's, never on ReGPU, nor when the Advanced fields choose the GPU or can't be read). A new launcher has no probe yet when it gets its defaults, so it goes by the specs alone.
   The specs a launcher.json holds from an older launcher are detected once again (`specs.RULES`), at most once per
-  launcher run; a detection that finds nothing keeps the stored specs and is tried again at the next start. After it
+  launcher run. A detection that finds nothing, or only the card's vendor where a card name was stored (lspci
+  failed while /proc answered), keeps the stored specs and is tried again at the next start, at most at three starts
+  (`specs.tries`); then the stored specs are kept for these rules, so a query that keeps failing (PowerShell's 12 s
+  limit) does not hold up every start. After it
   the stored settings stay as they are, but (a) Match display follows the graphics tier, so a PC that moves out of the
   low or mid tier loses its 60 fps cap there and one that moves into them gets it; (b) a profile whose earlier
   detection had failed can now get the one-time move to the 540p 3D scene, with its notice; (c) the PC-specs banner can

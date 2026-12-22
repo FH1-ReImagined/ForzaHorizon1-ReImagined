@@ -1029,7 +1029,7 @@ class SettingsPage(QWidget):
                                  "your own choices are never changed behind your back.")
         lines = ([f"Recommended: {self.cfg.preset_summary(vendor)}"] if p else
                  ["No recommendation for this card: the launcher's general defaults apply." +
-                  (f" {specs.INTEGRATED_DEFAULTS_NOTE}" if specs.integrated_graphics(self.cfg.pc_specs()) else "")])
+                  (f" {specs.INTEGRATED_DEFAULTS_NOTE}" if self.cfg.integrated_after_reset() else "")])
         for text, issue in (p.notes if p else []):
             lines.append(f"{text}{gpu.issue_text(issue)}")
         pc = self.cfg.pc_specs()

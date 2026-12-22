@@ -401,6 +401,17 @@ class UseRecommendedForThisCard(unittest.TestCase):
                 self.assertNotIn("scene_msaa", c.set_gpu_vendor(gpu.INTEL, True), text)
                 self.assertEqual(scene_aa(c), GAME)
 
+    def test_flags_the_launcher_cannot_read(self):
+        # an unclosed quote: the flags may choose the GPU, so the probe is not trusted, and nothing raises
+        with tempfile.TemporaryDirectory() as t:
+            c = first_start(t, gpu.NVIDIA, hybrid_laptop()[0], [UHD_2141, GTX1650TI_VK], content={"settings": {}})
+            c.advanced["extra_args"] = '--log_file="C:/My Games/forza.log'
+            with self.assertRaises(ValueError):
+                game.split_args(c.advanced["extra_args"])
+            self.assertTrue(c.own_adapter_in_extras())
+            self.assertFalse(c.integrated_graphics(gpu.INTEL))
+            self.assertNotIn("scene_msaa", c.card_settings(gpu.INTEL))
+
     def test_a_discrete_card_named_by_its_codename_with_intel_chosen(self):
         navi = pc("Navi 33 [Radeon Graphics]", gpu.AMD, 8.0)
         navi_vk = {"name": "AMD Radeon Graphics (RADV NAVI33)", "vendor_id": 0x1002, "device_id": 0x7481, "type": 2,
@@ -568,6 +579,17 @@ class SettingsPage(unittest.TestCase):
         self.assertEqual(scene_aa(cfg), OFF)
         self.assertIn(schema.BY_KEY["scene_msaa"].label, status.call_args[0][0])
 
+    def test_other_not_sure_with_only_the_probe(self):
+        # unknown specs and only an integrated Vulkan device: Reset sets Off, and the note says so
+        win, cfg = self.window("", specs.Specs(), [UHD_2141])
+        self.assertTrue(cfg.integrated_after_reset())
+        win.settings._gpu_texts()
+        self.assertIn(specs.INTEGRATED_DEFAULTS_NOTE, win.settings.gpu_notes.text())
+        cfg.settings["scene_msaa"] = "2x"
+        with mock.patch("forza_launcher.ui.window.QMessageBox.question", return_value=QMessageBox.Yes):
+            win.reset_settings()
+        self.assertEqual(scene_aa(cfg), OFF)
+
     def test_other_not_sure(self):
         # no preset: the card area says what the general defaults set on integrated graphics (a new profile, Reset)
         for machine, device, said in ((UHD, UHD_2141, True), (RX6600, RX6600_VK, False)):
@@ -696,22 +718,69 @@ class RulesDetection(unittest.TestCase):
             c.save()
         return c, changed, detect.call_count
 
-    def test_a_failed_detection_keeps_the_stored_specs_and_tries_again(self):
+    def stored_specs(self, path):
+        return json.loads(path.read_text())["specs"]
+
+    def test_a_failed_detection_keeps_the_stored_specs_and_the_second_try_succeeds(self):
         with tempfile.TemporaryDirectory() as t:
             path, stored = self.file(t)
-            for _ in range(2):                         # two starts where the query finds nothing
-                c, changed, calls = self.run_start(path, specs.Specs())
-                self.assertEqual((changed, calls), (False, 1))
-                self.assertEqual(c.pc_specs(), stored)
-                self.assertEqual(json.loads(path.read_text())["specs"].get("rules", 0), 0)
+            c, changed, calls = self.run_start(path, specs.Specs())   # the query finds nothing
+            self.assertEqual((changed, calls), (False, 1))
+            self.assertEqual(c.pc_specs(), stored)
+            self.assertEqual((self.stored_specs(path)["rules"], self.stored_specs(path)["tries"]), (0, 1))
             now = pc("Intel(R) Arc(TM) A770M Graphics", gpu.INTEL, 16.0)
-            c, changed, calls = self.run_start(path, now)   # the next start succeeds
+            c, changed, calls = self.run_start(path, now)               # the next start succeeds
             self.assertEqual((changed, calls), (True, 1))
             self.assertIs(c.pc_specs().integrated, False)
-            self.assertEqual(json.loads(path.read_text())["specs"]["rules"], specs.RULES)
-            c, changed, calls = self.run_start(path, now)   # and then never again
+            self.assertEqual((self.stored_specs(path)["rules"], self.stored_specs(path)["tries"]), (specs.RULES, 0))
+            c, changed, calls = self.run_start(path, now)               # and then never again
             self.assertEqual((changed, calls), (False, 0))
             self.assertEqual(c.settings["scene_msaa"], "game")
+
+    def test_three_failed_starts_then_no_more_detection(self):
+        with tempfile.TemporaryDirectory() as t:
+            path, stored = self.file(t)
+            for tries in (1, 2):
+                c, changed, calls = self.run_start(path, specs.Specs())
+                self.assertEqual((changed, calls), (False, 1))
+                self.assertEqual((self.stored_specs(path)["rules"], self.stored_specs(path)["tries"]), (0, tries))
+            c, changed, calls = self.run_start(path, specs.Specs())    # the third: kept for these rules
+            self.assertEqual((changed, calls), (False, 1))
+            self.assertEqual(c.pc_specs(), stored)
+            self.assertEqual(self.stored_specs(path)["rules"], specs.RULES)
+            c, changed, calls = self.run_start(path, specs.Specs())    # no more detection
+            self.assertEqual((changed, calls), (False, 0))
+            self.assertEqual(c.pc_specs(), stored)
+
+    def test_only_the_vendor_from_linux_counts_as_a_failed_try(self):
+        # lspci gave nothing at that start (/proc answered): the card is only "Intel graphics", which would count as
+        # integrated; the stored Arc A770 desktop card stays
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            card = root / "sys" / "class" / "drm" / "card0" / "device"
+            card.mkdir(parents=True)
+            (card / "vendor").write_text("0x8086\n")
+            (card / "device").write_text("0x56a0\n")
+            (card / "uevent").write_text("PCI_SLOT_NAME=0000:03:00.0\n")
+            (root / "proc").mkdir()
+            (root / "proc" / "cpuinfo").write_text("model name\t: AMD Ryzen 7 5800X 8-Core Processor\nflags\t\t: avx2\n"
+                                                    "cpu cores\t: 8\nsiblings\t: 16\n")
+            (root / "proc" / "meminfo").write_text("MemTotal:       32768000 kB\n")
+            found = specs.detect_linux(str(root / "sys"), str(root / "proc"), lspci_text="", smi_text="")
+            self.assertEqual(found.gpu_name, "Intel graphics")
+            self.assertTrue(found.known())
+            self.assertTrue(specs.vendor_fallback_name(found.gpu_name))
+            path = root / "launcher.json"
+            stored = pc("Arc A770", gpu.INTEL, 16.0, "AMD Ryzen 7 5800X 8-Core Processor", 8)
+            path.write_text(json.dumps({
+                "settings": {"scene_msaa": "game"},
+                "gpu": {"vendor": gpu.INTEL, "detected": gpu.INTEL, "name": stored.gpu_name, "checked": True},
+                "specs": {"checked": True, "fingerprint": specs.fingerprint(), "values": dataclasses.asdict(stored)}}))
+            c, changed, calls = self.run_start(path, found)
+            self.assertEqual((changed, calls), (False, 1))
+            self.assertEqual(c.pc_specs(), stored)
+            self.assertNotEqual(specs.gpu_tier(c.pc_specs()), specs.LOW)
+            self.assertEqual((self.stored_specs(path)["rules"], self.stored_specs(path)["tries"]), (0, 1))
 
     def test_a_file_that_cannot_be_written_is_detected_once_per_run(self):
         with tempfile.TemporaryDirectory() as t:
