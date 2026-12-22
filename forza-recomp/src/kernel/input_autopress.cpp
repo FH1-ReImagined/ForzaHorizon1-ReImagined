@@ -681,7 +681,7 @@ extern "C" REX_FUNC(__imp__XamInputGetCapabilitiesEx) {
 
 // #997: compare the game's body motor requests across shifts with the raw SDK
 // results. A merged success alone can hide a failed slot or a scripted pad.
-// Deduplicated via rumble_trace::Tracker so the trace can stay on for a whole session.
+// rumble_trace::Tracker thins the lines out so the trace can stay on for a whole session.
 static void TraceRumble(uint8_t* base, uint16_t left, uint16_t right,
                         const int64_t (&results)[kSlots], bool per_user) {
   forza::telemetry::CarPhysicsView car{};
@@ -692,11 +692,17 @@ static void TraceRumble(uint8_t* base, uint16_t left, uint16_t right,
   static std::mutex trace_mutex;
   static forza::rumble_trace::Tracker tracker;
   std::lock_guard<std::mutex> lock(trace_mutex);
-  bool changed = false;
-  const uint64_t repeats = tracker.Record(sample, changed);
-  if (!changed) return;
-  if (repeats > 0) {
-    REXLOG_INFO("FORZA_RUMBLE same as before x{}", repeats);
+  const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now().time_since_epoch())
+                             .count();
+  forza::rumble_trace::Skipped skipped;
+  if (!tracker.Record(sample, now_ms, skipped)) return;
+  if (skipped.changed > 0) {
+    REXLOG_INFO("FORZA_RUMBLE skipped x{}, {} with other motor speeds: highest left={} right={}",
+                skipped.same + skipped.changed, skipped.changed, skipped.max_left,
+                skipped.max_right);
+  } else if (skipped.same > 0) {
+    REXLOG_INFO("FORZA_RUMBLE same as before x{}", skipped.same);
   }
   REXLOG_INFO("FORZA_RUMBLE mode={} gear={} rpm={:.0f} left={} right={} sdk={},{},{},{}",
               per_user ? "per_user" : "merged", sample.gear, valid ? car.rpm : -1.0f, left, right,

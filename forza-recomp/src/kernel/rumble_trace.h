@@ -1,16 +1,20 @@
-// forza - deduplicate FORZA_RUMBLE_TRACE lines so the trace can stay on for a whole session (#997).
+// forza - thin out FORZA_RUMBLE_TRACE lines so the trace can stay on for a whole session (#997).
 //
-// XamInputSetState is called ~60 times per second. Logging every unchanged repeat flushes 50+ INFO
-// lines/sec and rolls forza.log quickly. Tracker suppresses consecutive calls with identical
-// (mode, gear, left, right, sdk[0..3]) and reports how many identical requests preceded the next
-// change so timing and gaps remain visible. No SDK includes so tests/rumble_trace_test.cpp builds
-// standalone.
+// The game calls XamInputSetState about 60 times a second, and while a motor runs almost every
+// request has other values than the one before. Identical requests are not logged, and a change of
+// the motor speeds alone at most every kHoldMs. A gear, mode or SDK result change and a motor that
+// starts or stops are logged at once. What was skipped is counted, with the highest motor speeds
+// held back, so a kick shorter than kHoldMs still shows how strong it got. No SDK includes so
+// tests/rumble_trace_test.cpp builds standalone.
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 
 namespace forza::rumble_trace {
+
+constexpr int64_t kHoldMs = 100;
 
 struct Sample {
   int gear = -1;
@@ -20,40 +24,50 @@ struct Sample {
   bool per_user = false;
 };
 
-inline bool SameKey(const Sample& a, const Sample& b) {
-  return a.gear == b.gear && a.left == b.left && a.right == b.right && a.per_user == b.per_user &&
-         a.sdk[0] == b.sdk[0] && a.sdk[1] == b.sdk[1] && a.sdk[2] == b.sdk[2] &&
-         a.sdk[3] == b.sdk[3];
+// Requests skipped since the last logged one.
+struct Skipped {
+  uint64_t same = 0;     // identical to it
+  uint64_t changed = 0;  // with other motor speeds
+  uint16_t max_left = 0, max_right = 0;  // the highest of those other speeds
+};
+
+// Everything but the motor speeds, and whether each motor runs.
+inline bool SameState(const Sample& a, const Sample& b) {
+  return a.gear == b.gear && a.per_user == b.per_user && (a.left == 0) == (b.left == 0) &&
+         (a.right == 0) == (b.right == 0) && std::equal(a.sdk, a.sdk + 4, b.sdk);
 }
 
 class Tracker {
  public:
-  // Records `sample`. Sets `changed` to true when a new line should be logged, and returns the
-  // count of suppressed identical repeats since the previous logged line (0 when none).
-  uint64_t Record(const Sample& sample, bool& changed) {
-    if (!has_last_) {
-      last_ = sample;
-      has_last_ = true;
-      repeats_ = 0;
-      changed = true;
-      return 0;
+  // Records a request made at `now_ms` (a steady clock). True when it should be logged; `skipped`
+  // is then what was left out before it.
+  bool Record(const Sample& sample, int64_t now_ms, Skipped& skipped) {
+    skipped = {};
+    if (has_last_ && SameState(last_, sample)) {
+      if (sample.left == last_.left && sample.right == last_.right) {
+        ++skipped_.same;
+        return false;
+      }
+      if (now_ms - last_ms_ < kHoldMs) {
+        ++skipped_.changed;
+        skipped_.max_left = std::max(skipped_.max_left, sample.left);
+        skipped_.max_right = std::max(skipped_.max_right, sample.right);
+        return false;
+      }
     }
-    if (SameKey(last_, sample)) {
-      ++repeats_;
-      changed = false;
-      return 0;
-    }
-    const uint64_t prev_repeats = repeats_;
+    skipped = skipped_;
+    skipped_ = {};
     last_ = sample;
-    repeats_ = 0;
-    changed = true;
-    return prev_repeats;
+    last_ms_ = now_ms;
+    has_last_ = true;
+    return true;
   }
 
  private:
   Sample last_{};
+  int64_t last_ms_ = 0;
   bool has_last_ = false;
-  uint64_t repeats_ = 0;
+  Skipped skipped_{};
 };
 
 }  // namespace forza::rumble_trace

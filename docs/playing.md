@@ -25,10 +25,10 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
   title screen (with Steam Input or Sunshine virtual pads around, your pad is often not
   the first one, and the game used to ask that pad to sign in).
   `FORZA_PAD_PER_USER=1` gives each pad its own player again.
-- **Diagnosing controller vibration (#997)** — The trace is off by default and logs
-  player-one body motor requests whenever the motor speeds, gear, mode or an SDK result
-  changes (repeated identical requests collapse into a `FORZA_RUMBLE same as before xN`
-  line). On Windows, close the launcher, open PowerShell in the launcher's folder, run
+- **Diagnosing controller vibration (#997)** — The trace is off by default. It logs
+  player-one body motor requests: at once when the gear, mode or an SDK result changes or
+  a motor starts or stops, and at most every 100 ms when only the motor speeds change.
+  On Windows, close the launcher, open PowerShell in the launcher's folder, run
   `$env:FORZA_RUMBLE_TRACE='1'`, and start the launcher executable from that same
   PowerShell window (starting it from a shortcut will not inherit the variable). After
   testing, quit the launcher and run `Remove-Item Env:FORZA_RUMBLE_TRACE` in the same
@@ -44,15 +44,18 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
   and drive from pavement onto grass and back. Note when the vibration changes.
 
   Look for `FORZA_RUMBLE` in `forza.log`. Compare the lines before and after
-  each shift, including the time between calls and any `same as before xN`
-  repeat counts. A `same as before xN` line is written when the next change
-  arrives, so its timestamp marks the end of the repeated stretch (at about
-  60 requests a second, `N` divided by 60 is roughly how many seconds it
-  lasted; any count still pending when the game quits is not written). Gear 0
+  each shift, including the time between them. Requests that were not logged are
+  counted in a line just before the next logged one: `same as before xN` when they
+  were all identical to the last logged request, or
+  `skipped xN, M with other motor speeds: highest left=... right=...` when M of them
+  had other motor speeds, with the highest left and right speed among those M (not
+  always from the same request). The line's timestamp marks the end of the skipped
+  stretch (at about 60 requests a second, `N` divided by 60 is roughly how many
+  seconds it lasted; any count still pending when the game quits is not written). Gear 0
   is reverse, 9 is neutral, and -1 means car data was unavailable. Left and
   right are the game's requested motor speeds (0 to 65535). Two zeros request
-  a stop. A gap without a `same as before` line means the game sent no request
-  in that time.
+  a stop. A gap without a `same as before` or `skipped` line means the game sent no
+  request in that time.
   In `mode=merged` (default), the four `sdk=` results correspond to slots 0 to
   3 (`-1` never appears). With `FORZA_PAD_PER_USER=1` (`mode=per_user`), the
   first value is the result of the call made with the game's own user index
