@@ -1,0 +1,103 @@
+// forza - the decisions of the HUD command buffer ring guards in src/hooks/ffcb_wake.cpp (#582).
+// No runtime in here: forza-recomp/tests/ffcb_ring_test.cpp.
+//
+// The HUD's fixed-function command buffers (FFCB) are a ring of 12 slots. The HUD worker thread
+// records a slot (Begin ... End, End signals the slot) and the render thread applies the slots
+// in order (Consume: wait for the slot's event, replay its command buffer, consume index + 1).
+// Nothing keeps the two indices together, so when the render thread falls behind on slow
+// graphics a consume can wait for a slot no queued HUD frame will fill (the freeze of #582), or
+// replay a command buffer that has no recording (the `read of guest 0x00000004` of #582).
+
+#pragma once
+
+#include <cstdint>
+
+namespace forza::ffcb_ring {
+
+// --- F1: the replay of an empty HUD command buffer -------------------------------------------
+// RunCommandBuffer (TU4 sub_824469B0) takes a buffer whose header's low nibble is 10 down a path
+// of its own. Every other buffer, and a null one, is read as a recording: it walks the segment
+// chain at +0x74 and reads a segment's second word before it checks for the chain's end, so a
+// null chain reads guest 0x4 (a null buffer reads 0x18 first). Only the ring's apply is
+// guarded, told by its return address.
+constexpr uint32_t kHeaderTypeMask = 0xF;
+constexpr uint32_t kHeaderTypeOther = 10;
+
+struct Replay {
+  uint32_t return_address;  // the caller (lr)
+  uint32_t buffer;          // r4
+  uint32_t header;          // *(buffer + 0), read only when buffer != 0
+  uint32_t chain;           // *(buffer + 0x74), read only when buffer != 0
+};
+
+// True when the game's replay would read a null segment chain: skip it instead.
+inline bool EmptyRingReplay(const Replay& r, uint32_t ring_apply_return) {
+  if (r.return_address != ring_apply_return) return false;
+  if (r.buffer == 0) return true;
+  return (r.header & kHeaderTypeMask) != kHeaderTypeOther && r.chain == 0;
+}
+
+// --- F2: a consume no queued HUD frame can fill ----------------------------------------------
+// The slot the render thread waits for is signalled only by the HUD worker's End, which runs in
+// a HUD list the worker takes from its queue, one list per wake. When the worker is parked in
+// its wait for the next kick, its queue holds no list (neither a queued one nor a held one it
+// would replay) and no Begin is open, nothing that exists can fill the slot: only a HUD frame
+// the main loop has not made yet. Waiting for it is the freeze; the consume is skipped instead,
+// without moving the consume index, so the next HUD frame's End fills this same slot for the
+// next consume.
+struct RingState {
+  bool worker_parked;     // the worker sits in its wait for a kick, on this ring's event
+  uint64_t worker_wakes;  // how often a worker wait has returned so far
+  uint32_t queued;        // HUD queue: lists to take (render object +0xB00 +0x20)
+  uint32_t current;       // HUD queue: the list taken or held (+0xB00 +0x38)
+  bool begin_open;        // FFCB +0x460: a Begin without its End
+  uint32_t produce;       // FFCB +0x760
+  int64_t at_us;          // when this was read (steady clock, microseconds)
+};
+
+inline bool NothingCanFill(const RingState& s) {
+  return s.worker_parked && s.queued == 0 && s.current == 0 && !s.begin_open;
+}
+
+// How far apart the two reads must be.
+constexpr int64_t kSecondLookUs = 2000;
+
+// Fed one read of the ring after each timed-out slice of the slot wait. Says to skip the consume
+// once two reads at least kSecondLookUs apart both find nothing that can fill the slot, with no
+// worker wake and no produce in between. Any other read starts over.
+class SkipCheck {
+ public:
+  bool Observe(const RingState& s) {
+    if (!NothingCanFill(s)) {
+      have_first_ = false;
+      return false;
+    }
+    if (!have_first_ || first_.worker_wakes != s.worker_wakes || first_.produce != s.produce ||
+        s.at_us < first_.at_us) {
+      first_ = s;
+      have_first_ = true;
+      return false;
+    }
+    return s.at_us - first_.at_us >= kSecondLookUs;
+  }
+  // The last read found nothing that can fill the slot (the worker is not worth waking).
+  bool Pending() const { return have_first_; }
+
+ private:
+  RingState first_{};
+  bool have_first_ = false;
+};
+
+// How long the render thread may wait for one slot before it skips the consume anyway (the
+// game waits without a timeout; #512 waited 2 s, then without a timeout): 2 s while the worker
+// is parked (a wake every 2 ms has not made it fill the slot), else 10 s (a busy worker may be
+// waiting in its Begin for the GPU to finish with the buffer, as on a cold shader cache; the
+// main loop waits for a held render pass at most as long, frame_time.cpp). A slot filled after
+// such a skip is applied by the next consume, one frame late, from then on.
+constexpr int64_t kGiveUpIdleUs = 2000000;
+constexpr int64_t kGiveUpUs = 10000000;
+inline bool GiveUp(int64_t waited_us, bool worker_parked) {
+  return waited_us >= kGiveUpUs || (worker_parked && waited_us >= kGiveUpIdleUs);
+}
+
+}  // namespace forza::ffcb_ring

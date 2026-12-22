@@ -191,8 +191,19 @@ namespace {
 }
 }  // namespace
 
+#if FORZA_TU4
+namespace forza::ffcb {  // ffcb_wake.cpp (#582)
+bool SkipEmptyReplay(PPCContext& ctx, uint8_t* base);
+}  // namespace forza::ffcb
+#endif
+
 // r3 = the shader constant shadow the model is drawn with, r4 = the model.
 extern "C" REX_FUNC(DrawModelNow) {
+#if FORZA_TU4
+  // The HUD command buffer ring's apply (sub_8249E0E0) of a buffer with no recording: the replay
+  // would read guest 0x4 (#582, ffcb_wake.cpp).
+  if (ctx.lr == 0x8249E118 && forza::ffcb::SkipEmptyReplay(ctx, base)) [[unlikely]] return;
+#endif
   FORZA_D3D_TRACE_SCOPE(DrawModelNow);  // RunCommandBuffer in the D3D trace
   FORZA_LIST_TRACE_RUN();               // and in the list trace
 #if FORZA_TU4

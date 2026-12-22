@@ -225,6 +225,11 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/frame_pacing_test.cpp -o "$RUNNER_TEMP/frame-pacing-test"
           "$RUNNER_TEMP/frame-pacing-test"
       - if: runner.os == 'Linux'
+        name: HUD command buffer ring guards (#582)
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/ffcb_ring_test.cpp -o "$RUNNER_TEMP/ffcb-ring-test"
+          "$RUNNER_TEMP/ffcb-ring-test"
+      - if: runner.os == 'Linux'
         name: Title Update 4 car view statements
         run: |
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/car_view_test.cpp -o "$RUNNER_TEMP/car-view-test"

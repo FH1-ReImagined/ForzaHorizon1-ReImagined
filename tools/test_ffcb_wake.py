@@ -15,9 +15,10 @@ PREAMBLE = r'''
 #include <thread>
 #include <cstdio>
 union Reg { uint64_t u64=0; uint32_t u32; };
-struct PPCContext { Reg r1,r3,r4,r31; uint64_t lr=0; };
+struct PPCContext { Reg r1,r3,r4,r5,r7,r8,r31; uint64_t lr=0; };
 #define REX_FUNC(name) void name(PPCContext& ctx, uint8_t* base)
 #define REXLOG_INFO(...) ((void)0)
+#define REXLOG_WARN(...) ((void)0)
 namespace forza { uint8_t* GuestPtr(uint8_t* b,uint32_t a) { return b+a; } }
 // Observe the held-pass clock boundary while the guest wait actually runs.
 namespace forza::render_hold {
@@ -52,8 +53,12 @@ extern "C" REX_FUNC(RawWait) {
   }
   ctx.r31.u64=0xbad; // Raw-call volatile/context changes must not leak into caller.
 }
+uint32_t parked_seen=0;
 extern "C" REX_FUNC(OriginalSlotWait) {
   observed_worker_wait = forza::render_hold::begins > forza::render_hold::ends;
+#if FORZA_TU4
+  parked_seen=parked_event.load();
+#endif
   ++original_calls; int slot=int(Load32(base,ctx.r3.u32))-0x100;
   if(slot>=0 && slot<12 && signaled[slot]) { signaled[slot]=false;++taken;ctx.r3.u64=1; }
   else ctx.r3.u64=0; // Stand-in for an empty native wait; never hang the test.
@@ -62,6 +67,17 @@ extern "C" REX_FUNC(SetEventHandle) {
   ++wake_calls;CHECK(ctx.r3.u32==wakehandle);CHECK(ctx.r1.u32==0xec00);
   if(worker) signaled[Load32(base,consuming->object+0x75c)]=true;
 }
+#if FORZA_TU4
+int trace_calls=0;
+extern "C" REX_FUNC(OriginalWorkerRun) { ++trace_calls; }
+extern "C" REX_FUNC(OriginalFfcbKick) { ++trace_calls; }
+extern "C" REX_FUNC(OriginalQueueAppend) { ++trace_calls; }
+extern "C" REX_FUNC(OriginalFfcbBegin) { ++trace_calls; }
+extern "C" REX_FUNC(OriginalFfcbEnd) { ++trace_calls; }
+// The HUD worker parked in its wait for a kick on this ring's event, its queue empty (#582).
+void Park() { parked_event.store(wakeptr); }
+constexpr uint32_t render=wakeptr-0x1A0C;
+#endif
 extern "C" REX_FUNC(OriginalFfcbConsume) {
   ++native_consumes; const uint32_t r=ctx.r3.u32;
   if(throwing) throw 7;
@@ -96,9 +112,9 @@ int main(int argc,char** argv) {
     nested=true;FfcbConsume(c,memory);CHECK(c.r3.u32==1 && native_consumes==2 && taken==2 && wake_calls==2);
   } else if(!std::strcmp(mode,"throw")) {
     throwing=true;try { FfcbConsume(c,memory);CHECK(false); } catch(int) {}
-    CHECK(!consuming);throwing=false;
+    CHECK(!consuming);throwing=false;const int raw_before=raw_calls;
     c.r3.u64=object+0x470+28;c.r4.u64=0xffffffff;c.lr=kSlotWaitReturn;
-    SlotWait(c,memory);CHECK(original_calls==1 && raw_calls==0);
+    SlotWait(c,memory);CHECK(original_calls==1 && raw_calls==raw_before);
   } else if(!std::strcmp(mode,"unrelated")) {
     ConsumeScope scope(object,object+0x470+28);
     for(int route=0;route<3;++route) {
@@ -129,18 +145,95 @@ int main(int argc,char** argv) {
     signaled[0]=true;FfcbConsume(c,memory);
     CHECK(native_consumes==1 && original_calls==1 && raw_calls==0 && wake_calls==0 && taken==1);
   } else if(!std::strcmp(mode,"deadline")) {
-    worker=false;auto start=std::chrono::steady_clock::now();FfcbConsume(c,memory);
+    worker=false;
+#if FORZA_TU4
+    // A parked worker with a list queued that never fills the slot (a busy one gets 10 s).
+    Park();Store32(render+0xB20,1);
+#endif
+    auto start=std::chrono::steady_clock::now();FfcbConsume(c,memory);
     auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count();
-    CHECK(ms>=2000 && ms<3000 && wake_calls>0 && original_calls==1 && taken==0);
+    CHECK(ms>=2000 && ms<3000 && wake_calls>0 && taken==0);
+#if FORZA_TU4
+    // #582: no wait without a timeout. The consume is skipped: no apply, the index stays.
+    CHECK(original_calls==0 && native_consumes==0 && Load32(memory,object+0x75c)==0);
+    CHECK(skipped_given_up==1 && skipped_unfillable==0);
+#else
+    CHECK(original_calls==1);
+#endif
   }
+#if FORZA_TU4
+  else if(!std::strcmp(mode,"guards-off")) {
+    // FORZA_TEST_FFCB_SKIP=0: #512's wait, then the original one after 2 s; counted only.
+    worker=false;Park();auto start=std::chrono::steady_clock::now();FfcbConsume(c,memory);
+    auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count();
+    CHECK(ms>=2000 && ms<3000 && wake_calls>0 && original_calls==1 && native_consumes==1);
+    CHECK(would_unfillable==1 && would_given_up==1 && skipped_unfillable==0 && skipped_given_up==0);
+  } else if(!std::strcmp(mode,"unfillable")) {
+    // Worker parked, queue empty, no Begin open: skipped after two reads, the worker not woken.
+    worker=false;Park();auto start=std::chrono::steady_clock::now();FfcbConsume(c,memory);
+    auto us=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();
+    CHECK(us>=4000 && us<100000 && wake_calls==0 && raw_calls>=2 && raw_calls<=4);
+    CHECK(original_calls==0 && native_consumes==0 && Load32(memory,object+0x75c)==0);
+    CHECK(skipped_unfillable==1 && skipped_given_up==0);
+    // The next HUD frame's End fills this slot: the next consume applies it and moves on.
+    signaled[0]=true;c=Context();FfcbConsume(c,memory);
+    CHECK(native_consumes==1 && taken==1 && Load32(memory,object+0x75c)==1 && c.r3.u32==1);
+  } else if(!std::strcmp(mode,"fillable")) {
+    // Each of: a queued list, a held list, an open Begin, a busy worker: woken, as #512 does.
+    for(int field=0;field<4;++field) {
+      for(bool& state:signaled) state=false;
+      Store32(render+0xB20,field==0);Store32(render+0xB38,field==1?0x4000:0);
+      memory[object+0x460]=field==2;
+      if(field==3) parked_event.store(0); else Park();
+      const int wakes=wake_calls,consumes=native_consumes;
+      c=Context();FfcbConsume(c,memory);
+      CHECK(wake_calls==wakes+1 && native_consumes==consumes+1 && c.r3.u32==1);
+    }
+    CHECK(skipped_unfillable==0 && skipped_given_up==0);
+  } else if(!std::strcmp(mode,"worker-park")) {
+    // The worker's wait for a kick marks it parked while the native wait runs.
+    for(uint32_t lr: {0x824A2124u,0x824A20C4u}) {
+      const uint64_t wakes=worker_wakes;c.r3.u64=wakeptr;c.r4.u64=0xffffffff;c.lr=lr;parked_seen=0;
+      SlotWait(c,memory);
+      CHECK(parked_seen==wakeptr && parked_event==0 && worker_wakes==wakes+1);
+    }
+    c.r3.u64=wakeptr;c.lr=0x824A2128;parked_seen=0;SlotWait(c,memory);CHECK(parked_seen==0);
+    CHECK(forza::render_hold::begins==0);
+  } else if(!std::strcmp(mode,"replay")) {
+    // Ring apply of a buffer with no segment chain: skipped. Every other replay: run.
+    constexpr uint32_t cb=0x7000;
+    c.lr=0x8249E118;c.r4.u64=cb;Store32(cb,3);Store32(cb+0x74,0);
+    CHECK(forza::ffcb::SkipEmptyReplay(c,memory) && skipped_replays==1);
+    c.r4.u64=0;CHECK(forza::ffcb::SkipEmptyReplay(c,memory) && skipped_replays==2);
+    c.r4.u64=cb;Store32(cb+0x74,0x7100);CHECK(!forza::ffcb::SkipEmptyReplay(c,memory));
+    Store32(cb,10);Store32(cb+0x74,0);CHECK(!forza::ffcb::SkipEmptyReplay(c,memory));
+    Store32(cb,3);c.lr=0x8249E11C;CHECK(!forza::ffcb::SkipEmptyReplay(c,memory));
+    CHECK(skipped_replays==2 && would_replays==0);
+  } else if(!std::strcmp(mode,"replay-off")) {
+    constexpr uint32_t cb=0x7000;
+    c.lr=0x8249E118;c.r4.u64=cb;Store32(cb,3);Store32(cb+0x74,0);
+    CHECK(!forza::ffcb::SkipEmptyReplay(c,memory) && skipped_replays==0 && would_replays==1);
+  } else if(!std::strcmp(mode,"trace-off")) {
+    // Without FORZA_FFCB_TRACE the counting hooks only call the game's functions.
+    c=Context();WorkerRun(c,memory);FfcbKick(c,memory);QueueAppend(c,memory);
+    FfcbBegin(c,memory);FfcbEnd(c,memory);
+    CHECK(trace_calls==5 && trace.kicks==0 && trace.begins_other==0);
+  }
+#endif
   CHECK(!consuming || !std::strcmp(mode,"unrelated"));
   std::printf("%s: %s\n",mode,failures?"FAIL":"PASS");return failures?2:0;
 }
 '''
 MODES = ('ready', 'missing', 'set-race', 'error', 'other-status', 'wrap-reuse',
          'nested', 'throw', 'unrelated', 'held-pass', 'disabled', 'deadline')
+# Title Update 4 only (#582).
+TU4_MODES = ('guards-off', 'unfillable', 'fillable', 'worker-park', 'replay', 'replay-off',
+             'trace-off')
+OFF = {'guards-off', 'replay-off'}
 
-def fixture(source):
+def fixture(source, ring):
+    # The ring guards' decisions (no runtime) are compiled in as they are.
+    source = source.replace('#include "../platform/ffcb_ring.h"', ring)
     source = '\n'.join(line for line in source.splitlines()
                        if not line.startswith('#include "../platform/')
                        and not line.startswith('#include <rex/'))
@@ -151,13 +244,17 @@ def main():
     parser.add_argument('--compiler',default='clang++')
     parser.add_argument('--output',type=Path,required=True)
     args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=True)
-    source=(Path(__file__).resolve().parents[1]/'forza-recomp/src/hooks/ffcb_wake.cpp').read_text()
-    cpp=args.output/'ffcb_fixture.cpp';cpp.write_text(fixture(source))
+    src=Path(__file__).resolve().parents[1]/'forza-recomp/src'
+    source=(src/'hooks/ffcb_wake.cpp').read_text()
+    ring=(src/'platform/ffcb_ring.h').read_text().replace('#pragma once','')
+    cpp=args.output/'ffcb_fixture.cpp';cpp.write_text(fixture(source,ring))
     for tu in (0,1):
         exe=args.output/f'ffcb_fixture_{tu}.exe'
         subprocess.run([args.compiler,'-std=c++20','-O1','-pthread',f'-DFORZA_TU4={tu}',str(cpp),'-o',str(exe)],check=True)
-        for mode in MODES:
-            env=dict(os.environ,FORZA_FFCB_WAKE='0' if mode=='disabled' else '1')
+        for mode in MODES + (TU4_MODES if tu else ()):
+            env=dict(os.environ,FORZA_FFCB_WAKE='0' if mode=='disabled' else '1',
+                     FORZA_TEST_FFCB_SKIP='0' if mode in OFF else '1')
+            env.pop('FORZA_FFCB_TRACE',None)
             subprocess.run([str(exe),mode],env=env,check=True,timeout=5)
 
 if __name__=='__main__':
