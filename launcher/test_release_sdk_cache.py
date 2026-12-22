@@ -1,5 +1,6 @@
 """A release tag (v*) builds the SDK overlays fresh (#354): no actions/cache step of the release workflow may
-restore (or save) a cache on such a tag. Pull requests and runs by hand keep the cache.
+restore (or save) a cache on such a tag, a run by hand on one included. Everything but a v tag keeps the cache
+(pull requests, runs by hand on a branch). The Flatpak build keeps flatpak-builder's own cache off.
 Run: python3 -m unittest launcher/test_release_sdk_cache.py"""
 import re
 import unittest
@@ -16,7 +17,7 @@ def cache_steps(text):
     for job in re.split(r"(?m)^(?=  [A-Za-z_][A-Za-z0-9_-]*:[ \t]*(?:#.*)?$)", jobs):
         name = job.split(":", 1)[0].strip()
         for step in re.split(r"(?m)^(?=      - )", job):
-            if re.search(r"(?m)^\s*(?:- )?uses: actions/cache(?:/restore|/save)?@", step):
+            if re.search(r"""(?m)^\s*(?:-\s+)?uses:\s+["']?actions/cache(?:/restore|/save)?@""", step):
                 found.append((name, step))
     return found
 
@@ -29,6 +30,15 @@ class FreshOverlayOnReleaseTags(unittest.TestCase):
             condition = re.search(r"(?m)^\s*(?:- )?if: (.+)$", step)
             self.assertIsNotNone(condition, f"{job}: its cache step has no if:")
             self.assertEqual(condition.group(1).strip(), NOT_ON_A_RELEASE_TAG, job)
+
+    def test_the_flatpak_build_restores_nothing(self):
+        # flatpak-builder's action would restore its build folder from the Actions cache with cache: true, and the
+        # bundle it makes is a release file
+        text = RELEASE_YML.read_text(encoding="utf-8")
+        builder = [step for step in re.split(r"(?m)^(?=      - )", text) if "flatpak/flatpak-github-actions/flatpak-builder@" in step]
+        self.assertEqual(len(builder), 1)
+        self.assertRegex(builder[0], r"(?m)^          cache: false$")
+        self.assertNotRegex(builder[0], r"(?m)^          cache: (?!false$)")
 
     def test_the_build_runs_when_the_cache_step_is_skipped(self):
         # a skipped cache step has no cache-hit output, so every step that tests it must build when it is not 'true'
