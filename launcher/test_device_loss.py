@@ -6,9 +6,10 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from forza_launcher import crash_report, game, schema
+from forza_launcher import crash_report, game, paths, schema
 from forza_launcher.config import Config
 
 # Cut down from a Windows Direct3D 12 run that lost its device (the test switch
@@ -213,6 +214,101 @@ class CrashReportTests(LogTests):
         report = self.report()
         self.assertTrue(report.title.startswith("Crash: Unhandled read fault at host"), report.title)
         self.assertIn("#0 forza.exe+0x456", report.body)
+
+
+# Direct3D 12 with an HRESULT outside the SDK's five names: the SDK logs "Unknown" as the reason.
+D3D12_UNKNOWN = ("[2026-12-22 05:10:00.100] [error] [gpu] [t2516] D3D12 device removed: HRESULT 0x8007000E - Unknown")
+# The two Vulkan lines that name only a failed submission (SDK pin: command_processor.cpp, the queue submit and
+# the threaded submission); the SDK then reports the loss, so the critical line follows.
+VULKAN_SUBMIT = "[2026-12-20 21:14:03.512] [error] [gpu] Failed to submit a Vulkan command buffer"
+VULKAN_THREADED = ("[2026-12-20 21:14:03.512] [error] [gpu] Failed to replay/submit Vulkan work "
+                   "(submission 48213, threaded submission)")
+ABORT6 = "[2026-12-20 21:14:03.514] [critical] [core] Aborted (signal 6)"
+
+
+class MoreLossTests(LogTests):
+    def play(self, lines):
+        self.write(lines)
+        return game.crash_reason(self.plan, 134)
+
+    def test_direct3d12_unknown_reason_is_kept_whole(self):
+        loss = game.device_loss([D3D12_UNKNOWN, D3D12_LOST])
+        self.assertEqual(loss.detail, "HRESULT 0x8007000E Unknown")
+        self.write([D3D12_UNKNOWN, D3D12_LOST])
+        self.assertEqual(self.report().title, "Crash: Graphics device lost (HRESULT 0x8007000E)")
+        self.assertIn("In the log:\n" + D3D12_UNKNOWN + "\n" + D3D12_LOST + "\n", game.crash_reason(self.plan, 134))
+
+    def test_a_failed_vulkan_submission_with_the_device_lost_line(self):
+        for cause in (VULKAN_SUBMIT, VULKAN_THREADED):
+            with self.subTest(cause=cause):
+                text = self.play([cause, VULKAN_LOST, ABORT6])
+                self.assertIn("In the log:\n" + cause + "\n" + VULKAN_LOST + "\n", text)
+                self.assertIn(game.DEVICE_LOSS_VULKAN_SETTING, text)
+                report = self.report()
+                # The line does not say which result the submission had.
+                self.assertEqual(report.title, "Crash: Graphics device lost (Vulkan)")
+                self.assertNotIn("VK_ERROR_DEVICE_LOST", report.body.split("## Call chain")[0])
+
+    def test_a_threaded_device_lost_names_the_result(self):
+        threaded_lost = "[2026-12-20 21:14:03.513] [error] [gpu] Vulkan device lost (threaded submission)"
+        loss = game.device_loss([VULKAN_THREADED, threaded_lost, VULKAN_LOST])
+        self.assertEqual((loss.lines, loss.detail), ((threaded_lost, VULKAN_LOST), "VK_ERROR_DEVICE_LOST"))
+
+    def test_a_failed_submission_alone_is_no_loss(self):
+        for cause in (VULKAN_SUBMIT, VULKAN_THREADED):
+            with self.subTest(cause=cause):
+                self.assertIsNone(game.device_loss([cause, ABORT6]))
+                self.assertNotIn(game.DEVICE_LOSS_TEXT, self.play([cause, ABORT6]))
+
+    def test_the_renderer_comes_from_the_launch_when_the_log_does_not_name_it(self):
+        tail = [D3D12_LOST, "[2026-12-22 04:57:10.315] [critical] [core] [t2516] Aborted (signal 22)"]
+        with patch.object(paths, "IS_WINDOWS", True):
+            for toml, argv, title, asks in (
+                    ('gpu_backend = "d3d12"\n', [], "(Direct3D 12)", False),
+                    ("", [], "(Vulkan)", True),
+                    ('gpu_backend = "d3d12"\n', ["--gpu_backend=vulkan"], "(Vulkan)", True),
+                    ('gpu_backend = "d3d12"\ngpu_plugin = "regpu"\n', [], "", False)):
+                with self.subTest(toml=toml, argv=argv):
+                    self.plan.toml_text = toml
+                    self.plan.argv = ["forza", f"--log_file={self.log}", *argv]
+                    text = self.play(tail)
+                    self.assertEqual(game.DEVICE_LOSS_VULKAN_SETTING in text, asks, text)
+                    self.assertEqual(self.report().title, ("Crash: Graphics device lost " + title).strip())
+        with patch.object(paths, "IS_WINDOWS", False):
+            self.plan.toml_text = 'gpu_backend = "d3d12"\n'
+            self.assertEqual(game.plan_renderer(game.plan_settings(self.plan)), game.VULKAN)
+
+    def test_the_setting_sentence_is_left_out_when_it_cannot_help(self):
+        for toml, argv, asks in (("gpu_device_lost_setup_breadcrumbs = true\n", [], False),
+                                 ("", ["--gpu_device_lost_setup_breadcrumbs=true"], False),
+                                 ("", ["--gpu_device_lost_setup_breadcrumbs", "true"], False),
+                                 ("gpu_device_lost_setup_breadcrumbs = false\n", [], True),
+                                 ("", ["--gpu_vendor=nvidia"], False),
+                                 ("", ["--gpu_vendor=intel"], False),
+                                 ("", ["--gpu_vendor=amd"], True),
+                                 ("not toml [", [], True)):
+            with self.subTest(toml=toml, argv=argv):
+                self.plan.toml_text = toml
+                self.plan.argv = ["forza", f"--log_file={self.log}", *argv]
+                text = self.play(VULKAN_TAIL)
+                self.assertIn(game.DEVICE_LOSS_TEXT, text)
+                self.assertIn(game.DEVICE_LOSS_SEND, text)
+                self.assertEqual(game.DEVICE_LOSS_VULKAN_SETTING in text, asks, text)
+
+
+class GraphicsCardLineTests(LogTests):
+    def test_the_report_shows_the_card_name_only(self):
+        for detected, shown in (
+                # PowerShell: name, maker and device id (gpu.parse_powershell)
+                ("NVIDIA GeForce GTX 1650 Ti NVIDIA PCI\\VEN_10DE&DEV_1F95&SUBSYS_1E911043&REV_A1\\4&CEA572A&0&0008",
+                 "NVIDIA GeForce GTX 1650 Ti"),
+                # wmic: name and maker
+                ("AMD Radeon(TM) Graphics Advanced Micro Devices", "AMD Radeon(TM) Graphics"),
+                # Linux: the name as it is
+                ("AMD Radeon RX 9060 XT (RADV GFX1200)", "AMD Radeon RX 9060 XT (RADV GFX1200)")):
+            with self.subTest(detected=detected):
+                self.cfg.gpu.update(name=detected)
+                self.assertIn(f"- GPU (launcher detection): {shown}\n", self.report().body)
 
 
 if __name__ == "__main__":

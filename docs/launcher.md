@@ -690,10 +690,13 @@ A stop the abort handler ends ("Aborted (signal 22)" on Windows, 6 on Linux) is 
 line logged just before it, when there is one (a `[FATAL]` line, for example). After a graphics device loss
 (#1189: the game logs `Graphics device lost` and stops) the Play page says that the graphics driver reset or
 removed the graphics device, shows the renderer's line (Direct3D 12's `D3D12 device removed: HRESULT ...`,
-Vulkan's `VK_ERROR_DEVICE_LOST` lines) and the device-lost line, and says to send forza.log; on Vulkan it
-also names Settings > Advanced > Log > **Detailed GPU reset report** (AMD only). The report's title is
-"Crash: Graphics device lost (HRESULT 0x887A0005 DEVICE_REMOVED)" or "(VK_ERROR_DEVICE_LOST)", and its
-Fault holds the same lines. ReGPU logs its device loss to its own `regpu.log`, not forza.log, so the
+Vulkan's `VK_ERROR_DEVICE_LOST` lines, or its failed-submission line when the device-lost line follows it)
+and the device-lost line, and says to send forza.log; on Vulkan it also names Settings > Advanced > Log >
+**Detailed GPU reset report** (AMD only), unless that setting was on or the launch chose an NVIDIA or Intel
+card. The report's title is "Crash: Graphics device lost (HRESULT 0x887A0005 DEVICE_REMOVED)" or
+"(VK_ERROR_DEVICE_LOST)"; when the log does not say the result, it names the renderer the game started with
+("(Vulkan)", "(Direct3D 12)"). Its Fault holds the same lines, and its graphics card line shows the card's
+name only. ReGPU logs its device loss to its own `regpu.log`, not forza.log, so the
 launcher does not see it. Tests: `launcher/test_device_loss.py`.
 
 Known folders, profile IDs, custom server addresses and common secret fields are

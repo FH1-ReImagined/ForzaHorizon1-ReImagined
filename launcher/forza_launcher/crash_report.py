@@ -6,7 +6,7 @@ import platform
 import re
 from urllib.parse import urlencode
 
-from . import GITHUB_URL, __version__, dlccheck, game, paths, specs
+from . import GITHUB_URL, __version__, dlccheck, game, gpu, paths, specs
 from .config import flatten, parse_toml
 
 # Deliberately exclude profile IDs, paths, custom servers and arbitrary extra settings.
@@ -163,10 +163,10 @@ def collect(plan, code, context):
                 startup = f.read(32768).decode("utf-8", errors="replace")
         except OSError:
             pass
-    loss = game.device_loss(tail)
+    loss = game.device_loss(tail, game.plan_renderer(game.plan_settings(plan)))
     if loss is not None:
-        fault = "\n".join(clean(_message(ln))[:400] for ln in loss.lines)
-        title = "Crash: Graphics device lost" + (f" ({loss.detail})" if loss.detail else "")
+        fault = "\n".join(clean(_message(ln))[:400] for ln in loss.lines) or game.DEVICE_LOST_LINE
+        title = "Crash: " + loss.title()
     else:
         fault = fault_line(tail, code, clean)
         title = "Crash: " + fault[:110]
@@ -174,8 +174,9 @@ def collect(plan, code, context):
     device = [ln for ln in startup.splitlines() if any(marker in ln.lower() for marker in
               ("adapter in use", "vulkan device '", "device name:", "driver version:",
                "driver name:", "physical device:"))]
-    # PNP IDs from cached detection add no useful information and can contain hardware identifiers.
-    gpu_name = re.split(r"(?i)\s+(?:PCI|USB)\\", str(context["gpu"]))[0]
+    # PNP IDs from cached detection add no useful information and can contain hardware identifiers; the maker
+    # Windows adds after the name says nothing more (gpu.display_name, #1185).
+    gpu_name = gpu.display_name(str(context["gpu"])) or re.split(r"(?i)\s+(?:PCI|USB)\\", str(context["gpu"]))[0]
     system = " ".join((platform.system(), platform.release(), platform.version(), platform.machine()))
     try:
         version = game.game_version(plan.game)
