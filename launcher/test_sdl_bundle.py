@@ -6,7 +6,7 @@ import importlib.util
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
@@ -15,6 +15,19 @@ RELEASE_YML = REPO / ".github" / "workflows" / "release.yml"
 sys.path.insert(0, str(HERE))
 
 CORE = {"win32": "SDL2.dll", "linux": "libSDL2-2.0.so"}
+# The files of pysdl2-dll 2.32.10's dll/ folder in 0.5.0 (the Windows and the manylinux wheel).
+WHEEL_0_5_0 = {
+    "win32": ["SDL2.dll", "SDL2_gfx.dll", "SDL2_image.dll", "SDL2_mixer.dll", "SDL2_ttf.dll", "libavif-16.dll",
+              "libgme.dll", "libogg-0.dll", "libopus-0.dll", "libopusfile-0.dll", "libtiff-5.dll", "libwavpack-1.dll",
+              "libwebp-7.dll", "libwebpdemux-2.dll", "libxmp.dll"],
+    "linux": ["libSDL2-2.0.so", "libSDL2_gfx-1.0.so", "libSDL2_image-2.0.so", "libSDL2_mixer-2.0.so",
+              "libSDL2_ttf-2.0.so", "libavif.so.16", "libdav1d.so.6", "libgme.so.0", "libogg.so.0", "libopus.so.0",
+              "libopusfile.so.0", "libtiff.so.5", "libwavpack.so.1", "libwebp.so.1.0.3", "libwebpdemux.so.2.6.0",
+              "libxmp.so.4"],
+}
+# The spec's Path(dest) on each build machine: WindowsPath splits on "\\" and "/", PosixPath on "/" only, and
+# PyInstaller writes the destinations with the build machine's separator.
+BUILD_PATH = {"win32": (PureWindowsPath, ("\\", "/")), "linux": (PurePosixPath, ("/",))}
 
 
 def spec_allow_list():
@@ -22,6 +35,17 @@ def spec_allow_list():
         if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "SDL2_CORE_LIBS" for t in node.targets):
             return ast.literal_eval(node.value)
     raise AssertionError("forza-launcher.spec has no SDL2_CORE_LIBS")
+
+
+def spec_filter(path_class):
+    """The spec's own _sdl2_extra, run with path_class as its Path (the build machine's)."""
+    tree = ast.parse(SPEC.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == "_sdl2_extra":
+            namespace = {"Path": path_class, "SDL2_CORE_LIBS": spec_allow_list()}
+            exec(compile(ast.Module([node], type_ignores=[]), str(SPEC), "exec"), namespace)
+            return namespace["_sdl2_extra"]
+    raise AssertionError("forza-launcher.spec has no _sdl2_extra")
 
 
 def wheel_dll_folder():
@@ -59,18 +83,31 @@ class SpecTests(unittest.TestCase):
                         self.assertFalse(name.startswith(optional), f"{path}: imports {name}")
 
 
-class WheelTests(unittest.TestCase):
+class FilterTests(unittest.TestCase):
+    def check(self, platform, names):
+        path_class, separators = BUILD_PATH[platform]
+        extra = spec_filter(path_class)
+        for sep in separators:
+            kept = [n for n in names if not extra(sep.join(("sdl2dll", "dll", n)))]
+            self.assertEqual(kept, [CORE[platform]], f"{platform} build, separator {sep!r}")
+            # nothing outside the sdl2dll folder is touched
+            for dest in ("SDL2_image.dll", sep.join(("PySide6", "Qt6Core.dll")), sep.join(("lib", "libwebp.so.7"))):
+                self.assertFalse(extra(dest), f"{platform} build: {dest}")
+
+    def test_windows_build_keeps_sdl2_dll_only(self):
+        self.check("win32", WHEEL_0_5_0["win32"])
+
+    def test_linux_build_keeps_libsdl2_only(self):
+        self.check("linux", WHEEL_0_5_0["linux"])
+
     @unittest.skipUnless(sys.platform in CORE, "the launcher is built on Windows and Linux only")
-    def test_the_wheel_has_the_allowed_file_and_the_filter_drops_the_rest(self):
+    def test_the_installed_wheel_keeps_its_sdl2_and_drops_the_rest(self):
         folder = wheel_dll_folder()
         if folder is None:
             self.skipTest("pysdl2-dll with its libraries is not installed")
-        names = {p.name for p in folder.iterdir()}
-        allowed = spec_allow_list()
-        self.assertEqual(names & allowed, {CORE[sys.platform]})
-        dropped = names - allowed
-        self.assertTrue(any("SDL2_image" in n for n in dropped))
-        self.assertTrue(any("SDL2_mixer" in n for n in dropped))
+        names = sorted(p.name for p in folder.iterdir())
+        self.assertTrue(any("SDL2_image" in n for n in names) and any("SDL2_mixer" in n for n in names))
+        self.check(sys.platform, names)
 
 
 def load_smoke():

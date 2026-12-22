@@ -35,7 +35,8 @@ def sdl_report():
     sdl2.SDL_GetVersion(ctypes.byref(version))
     loaded = sdl2.get_dll_file()
     lines = [f"SDL {version.major}.{version.minor}.{version.patch} loaded from {loaded}"]
-    if getattr(sys, "frozen", False):
+    # the spec filters the SDL folder on these two only (SDL2_CORE_LIBS in forza-launcher.spec)
+    if getattr(sys, "frozen", False) and sys.platform in ("win32", "linux"):
         import sdl2dll
         folder = Path(sdl2dll.get_dllpath())
         problems = bundle_problems(folder, loaded)
