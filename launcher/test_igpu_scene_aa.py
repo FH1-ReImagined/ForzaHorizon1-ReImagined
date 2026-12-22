@@ -405,7 +405,7 @@ class UseRecommendedForThisCard(unittest.TestCase):
         # an unclosed quote: the flags may choose the GPU, so the probe is not trusted, and nothing raises
         with tempfile.TemporaryDirectory() as t:
             c = first_start(t, gpu.NVIDIA, hybrid_laptop()[0], [UHD_2141, GTX1650TI_VK], content={"settings": {}})
-            c.advanced["extra_args"] = '--log_file="C:/My Games/forza.log'
+            c.advanced["extra_args"] = '--fullscreen "--log_file=C:/My Games/forza.log'   # unclosed on both systems
             with self.assertRaises(ValueError):
                 game.split_args(c.advanced["extra_args"])
             self.assertTrue(c.own_adapter_in_extras())
