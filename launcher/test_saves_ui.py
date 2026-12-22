@@ -144,7 +144,7 @@ class SaveUITests(unittest.TestCase):
     def test_start_takes_fm4_circuit_states_out_and_still_starts_on_a_damaged_save(self):
         from forza_launcher import save_editor
         calls, launched = [], []
-        def trim(cfg, profile, keep, cancelled, progress, keep_automatic, owner, override):
+        def trim(cfg, profile, keep, cancelled, progress, keep_automatic, owner, overrides):
             calls.append((profile, keep, keep_automatic))
             return result
         plan = SimpleNamespace(save_profile=self.profile, fm4_track='suzuka')
@@ -172,7 +172,8 @@ class SaveUITests(unittest.TestCase):
         launched, failed, asked = [], [], []
         warning = save_editor.other_owner_text('E030000004B490FA', game.LOCAL_PROFILE, True)
         def ask(box):
-            asked.append((box.text(), [b.text() for b in box.buttons()], box.defaultButton().text()))
+            asked.append((box.text(), {b.text(): box.buttonRole(b) for b in box.buttons()},
+                          box.defaultButton().text(), box.escapeButton().text()))
             box.clicked = next(b for b in box.buttons() if b.text() == answer)
         for answer in ('Cancel', 'Play anyway'):
             with patch.object(save_editor, 'trim_circuit_states',
@@ -186,8 +187,27 @@ class SaveUITests(unittest.TestCase):
         self.assertEqual(launched, ['Play anyway'])
         self.assertEqual(failed, ['Launch cancelled.'])            # only the start that did not happen
         self.assertEqual([a[0] for a in asked], [warning]*2)
-        self.assertEqual(set(asked[0][1]), {'Play anyway', 'Cancel'})
-        self.assertEqual(asked[0][2], 'Cancel')
+        self.assertEqual(asked[0][1], {'Play anyway': QMessageBox.DestructiveRole, 'Cancel': QMessageBox.RejectRole})
+        self.assertEqual(asked[0][2:], ('Cancel', 'Cancel'))       # Enter, then Esc and the close button
+
+    def test_escape_and_the_close_button_do_not_start(self):
+        from PySide6.QtCore import Qt, QTimer
+        from PySide6.QtTest import QTest
+        def on_box(act):
+            def later():
+                box = QApplication.activeModalWidget()
+                if box is None:
+                    QTimer.singleShot(20, later)
+                else:
+                    act(box)
+            QTimer.singleShot(0, later)
+        press = lambda name: lambda box: next(b for b in box.buttons() if b.text() == name).click()
+        for name, act, plays in (('Esc', lambda box: QTest.keyClick(box, Qt.Key_Escape), False),
+                                 ('close', lambda box: box.close(), False), ('Cancel', press('Cancel'), False),
+                                 ('Play anyway', press('Play anyway'), True)):
+            with self.subTest(name):  # the real box, not a stand-in
+                on_box(act)
+                self.assertIs(self.page._play_refused_save('text'), plays)
 
     def test_a_repaired_save_starts_without_a_question(self):
         from forza_launcher import save_editor
@@ -207,17 +227,21 @@ class SaveUITests(unittest.TestCase):
             return SimpleNamespace(save_profile=self.profile, argv=list(argv), env=env or {}, toml_text=toml,
                                    log_dir=self.root)
         digits, both = '1234567890123456', ['--profile_xuid=E0300000BBBBBBBB']
-        cases = [(plan(), game.LOCAL_PROFILE, ''), (plan(['--profile_xuid='+owner]), owner, 'flag'),
-                 (plan(['--profile_xuid', owner]), owner, 'flag'),
-                 (plan(both, {'FORZA_XUID': owner}), owner, 'settings environment'),
-                 (plan(toml=f'profile_xuid = "{owner}"'), owner, 'forza.toml'),
+        cases = [(plan(), game.LOCAL_PROFILE, ()), (plan(['--profile_xuid='+owner]), owner, ('flag',)),
+                 (plan(['--profile_xuid', owner]), owner, ('flag',)),
+                 (plan(both, {'FORZA_XUID': owner}), owner, ('settings environment', 'flag')),
+                 (plan(both*2, {'FORZA_XUID': owner}, 'profile_xuid = "1"'), owner,
+                  ('settings environment', 'flag', 'forza.toml')),
+                 # set but empty: the game plays as its default profile, not as the flag's
+                 (plan(both, {'FORZA_XUID': ''}), game.LOCAL_PROFILE, ('settings environment', 'flag')),
+                 (plan(toml=f'profile_xuid = "{owner}"'), owner, ('forza.toml',)),
                  # unquoted: the game takes the digits as the text, so must the check
-                 (plan(toml=f'profile_xuid = {digits}'), digits, 'forza.toml'),
-                 (plan(toml='profile_xuid = 1.5'), '0'*15+'1', 'forza.toml'),
-                 (plan(['--profile_xuid=0x'+owner.lower()]), owner, 'flag'),  # as strtoull reads it
-                 (plan(['--profile_xuid=E03']), '0'*13+'E03', 'flag'),
-                 (plan(['--profile_xuid=nonsense']), game.LOCAL_PROFILE, 'flag'),
-                 (SimpleNamespace(save_profile=self.profile), None, '')]
+                 (plan(toml=f'profile_xuid = {digits}'), digits, ('forza.toml',)),
+                 (plan(toml='profile_xuid = 1.5'), '0'*15+'1', ('forza.toml',)),
+                 (plan(['--profile_xuid=0x'+owner.lower()]), owner, ('flag',)),  # as strtoull reads it
+                 (plan(['--profile_xuid=E03']), '0'*13+'E03', ('flag',)),
+                 (plan(['--profile_xuid=nonsense']), game.LOCAL_PROFILE, ('flag',)),
+                 (SimpleNamespace(save_profile=self.profile), None, ())]
         with patch.dict(os.environ), patch('forza_launcher.paths.log_error'):
             os.environ.pop('FORZA_XUID', None)
             for start, expected, source in cases:
@@ -226,13 +250,13 @@ class SaveUITests(unittest.TestCase):
                     self.page.before_launch(start, lambda: None)
                     self.wait_done()
                     self.assertEqual(trim.call_args.kwargs['owner'], expected and bytes.fromhex(expected))
-                    self.assertEqual(trim.call_args.kwargs['override'], source)
+                    self.assertEqual(trim.call_args.kwargs['overrides'], source)
             os.environ['FORZA_XUID'] = owner
             with patch.object(save_editor, 'trim_circuit_states', return_value=None) as trim:
                 self.page.before_launch(plan(both), lambda: None)
                 self.wait_done()
             self.assertEqual(trim.call_args.kwargs['owner'], bytes.fromhex(owner))
-            self.assertEqual(trim.call_args.kwargs['override'], 'environment')
+            self.assertEqual(trim.call_args.kwargs['overrides'], ('environment', 'flag'))
 
     def test_a_cancelled_backup_tells_the_start(self):
         gate, started = threading.Event(), threading.Event()

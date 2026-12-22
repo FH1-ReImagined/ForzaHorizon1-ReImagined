@@ -347,12 +347,12 @@ class SavesPage(QWidget):
 
     @staticmethod
     def _start_identity(plan):
-        """The profile XUID this start signs in with and what set it; None: take the one of the settings."""
+        """The profile XUID this start signs in with and what sets one; None: take the one of the settings."""
         try:
             return catalog_import.identity_for_plan(plan)
         except (AttributeError, TypeError, ValueError) as exc:  # the check must never stop a start
             paths.log_error('read the profile XUID of this start', exc)
-            return None, ''
+            return None, ()
 
     def _play_refused_save(self, text) -> bool:
         """The game will not take this save (another profile's, or damaged): True for Play anyway."""
@@ -364,6 +364,7 @@ class SavesPage(QWidget):
         anyway = box.addButton('Play anyway', QMessageBox.DestructiveRole)
         cancel = box.addButton('Cancel', QMessageBox.RejectRole)
         box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)  # Esc and the close button
         box.exec()
         return box.clickedButton() is anyway
 
@@ -381,7 +382,7 @@ class SavesPage(QWidget):
             launch()
             return
 
-        owner, override = self._start_identity(plan)
+        owner, overrides = self._start_identity(plan)
 
         def prepare(task):
             if automatic:
@@ -394,7 +395,7 @@ class SavesPage(QWidget):
                 return save_editor.trim_circuit_states(
                     self.cfg, profile, getattr(plan, 'fm4_track', '') or '', task.cancelled,
                     self._copy_progress(task), keep_automatic=keep, owner=owner,
-                    override=override)
+                    overrides=overrides)
             except saves.Cancelled:
                 raise
             except (saves.SaveError, OSError, ValueError, struct.error) as exc:

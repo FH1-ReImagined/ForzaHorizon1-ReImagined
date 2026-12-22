@@ -411,14 +411,14 @@ class OtherProfileTests(unittest.TestCase):
         with patch(__name__+'.KEYS', (aes, mac)):
             return profile_bytes()
 
-    def check(self, raw, owner=None, override=''):
+    def check(self, raw, owner=None, overrides=()):
         self.file.write_bytes(raw)
         def tree():  # the lock file of the save manager aside
             return {p.relative_to(self.root).as_posix(): p.read_bytes() if p.is_file() else None
                     for p in self.root.rglob('*') if 'save-backups' not in p.parts}
         before = tree()
         result = editor.trim_circuit_states(self.cfg, self.profile, owner=owner and bytes.fromhex(owner),
-                                            override=override)
+                                            overrides=overrides)
         self.assertEqual(tree(), before)  # only says it: no save, copy or identity is written or moved
         self.assertEqual(saves.snapshots(self.profile), ([], 0))
         return '' if result is None else result.note()
@@ -454,12 +454,35 @@ class OtherProfileTests(unittest.TestCase):
                                 (self.save_of(self.COPY), 'add --profile_xuid='+self.COPY),
                                 (self.save_of('E0300000CCCCCCCC'), 'restore a backup')):
                 with self.subTest(override=override, advice=advice):
-                    note = self.check(raw, self.STRANGER, override)
+                    note = self.check(raw, self.STRANGER, (override,))
                     self.assertIn('First remove '+place, note)
                     self.assertLess(note.index('First remove'), note.index(advice))
 
+    def test_several_overrides_are_named_together(self):
+        self.cfg.advanced['extra_args'] = '--profile_xuid='+self.STRANGER
+        note = self.check(self.save_of(self.XENIA), self.STRANGER, ('settings environment', 'flag'))
+        self.assertIn('First remove FORZA_XUID from Settings > Advanced > Environment variables and '
+                      '--profile_xuid from Settings > Advanced > Extra command-line flags: they override', note)
+
+    def test_circuits_leave_a_save_of_another_owner_that_the_start_signs_in_as(self):
+        aes, mac = editor._keys(self.cfg, bytes.fromhex(self.XENIA))[0]
+        with patch(__name__+'.KEYS', (aes, mac)):
+            raw = container(body(class_state(*FH1_STATE, circuit('Suzuka'), circuit('Alps'))), 8000)
+        self.file.write_bytes(raw)
+        # not signed in as its owner: refused, nothing written
+        refused = editor.trim_circuit_states(self.cfg, self.profile, owner=bytes.fromhex(self.STRANGER))
+        self.assertIn(self.XENIA, refused.note())
+        self.assertEqual(self.file.read_bytes(), raw)
+        result = editor.trim_circuit_states(self.cfg, self.profile, owner=bytes.fromhex(self.XENIA))
+        self.assertEqual((result.removed, result.note()), (('Alps', 'Suzuka'), ''))
+        self.assertEqual((result.backup.path/'save/ForzaProfile/ForzaProfile').read_bytes(), raw)
+        after = self.file.read_bytes()
+        self.assertEqual(editor.decode(self.profile, after, ((aes, mac),)).body, body(class_state(*FH1_STATE)))
+        with self.assertRaises(saves.SaveError):  # still its owner's, not the launcher's own profile's
+            editor.decode(self.profile, after, editor._keys(self.cfg, bytes.fromhex(editor.game.LOCAL_PROFILE)))
+
     def test_the_launchers_own_flag_is_not_an_override(self):
-        note = self.check(self.save_of(editor.game.LOCAL_PROFILE), self.XENIA, 'flag')
+        note = self.check(self.save_of(editor.game.LOCAL_PROFILE), self.XENIA, ('flag',))
         self.assertNotIn('First remove', note)
         self.assertIn('My own profile', note)
 

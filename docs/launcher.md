@@ -1207,7 +1207,8 @@ Xenia content folder or a `xenia-<XUID>` copy in the data folder, and says which
 When `FORZA_XUID`, `--profile_xuid` or `profile_xuid` overrides the profile settings, it says first where to remove it.
 The XUID cannot be read from the save itself, so for any other it says that the save is another
 profile's or damaged. The save is never changed. **Continue a Xenia Canary save** starts with the
-right XUID by itself and never asks.
+right XUID by itself, so it does not ask about the profile unless one of those overrides it; a damaged copy
+still gets the question.
 
 Format reference: [Pinyon Shift's FH1 save research](https://arcanite24.github.io/pinyon-shift/game-saves/).
 The editor's profile-table addresses and XUID derivation were checked against the local
