@@ -24,6 +24,9 @@ UHD_2115 = {"name": "Intel(R) UHD Graphics", "vendor_id": 0x8086, "device_id": 0
             "api": "1.3.215", "driver": (101 << 14) | 2115}
 GTX1650TI = {"name": "NVIDIA GeForce GTX 1650 Ti", "vendor_id": 0x10DE, "device_id": 0x1F95, "type": 2,
              "api": "1.3.278", "driver": 0}
+# Settings > Profile's save folder as Windows writes it, in a game data folder of the player's own (Advanced):
+# backslashes give the text no place to wrap
+WINDOWS_SAVES = r"Saves in E:\SteamLibrary\steamapps\common\ForzaHorizon1ReImagined\data\B13EBABEBABEBABE\4D5309C9"
 SMALLEST = (900, 620)    # MainWindow's minimum size (ui/window.py)
 
 
@@ -102,6 +105,7 @@ class PageWidthTests(unittest.TestCase):
             window = self.window(vendor)
             if vendor == gpu.INTEL:   # the longest "Recommended:" text: the old-driver advice and the iGPU line
                 self.assertIsNotNone(window.cfg.intel_vulkan_problem(gpu.INTEL))
+            window.settings.profile_folder.set_folder(WINDOWS_SAVES)
             for page_id in sorted(window._pages):
                 window.show_page(page_id)
                 if window._pages[page_id] is window.settings:

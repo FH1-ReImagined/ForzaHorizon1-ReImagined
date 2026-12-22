@@ -20,11 +20,11 @@ from . import theme
 class FolderLabel(QLabel):
     def set_folder(self, folder):
         self.setToolTip(str(folder))
-        self.setMinimumWidth(0)
+        self.setMinimumWidth(1)    # 0 would leave the minimum at the text's width: the label could never get narrower
         self._elide()
 
     def _elide(self):
-        self.setText(self.fontMetrics().elidedText(self.toolTip(), Qt.ElideMiddle, max(1, self.width())))
+        self.setText(self.fontMetrics().elidedText(self.toolTip(), Qt.ElideMiddle, max(1, self.contentsRect().width())))
 
     def resizeEvent(self, event):
         self._elide()

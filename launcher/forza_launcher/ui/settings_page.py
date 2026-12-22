@@ -14,6 +14,7 @@ from .. import (PUBLIC_SERVER, browser, display, dlss, fsr3, game, gamertag, gpu
                specs, vr)
 from ..config import Config, render_toml, validate_extras
 from . import file_dialogs, theme
+from .saves_page import FolderLabel
 from .settings_search import SettingsSearch
 from .widgets import Disclosure, DoubleSpinBox, SpinBox, Switch, card, label, page_tabs
 
@@ -1273,8 +1274,11 @@ class SettingsPage(QWidget):
         self.own = QRadioButton("My own profile")
         self.own.setStyleSheet("font-weight: 600;")
         lay.addWidget(self.own)
-        h = label(f"Saves in {self.cfg.data_home() / game.LOCAL_PROFILE / game.TITLE_ID}", "help")
+        # one line, shortened in the middle: a Windows path has no place to wrap (#1185); the tooltip holds all of it
+        h = self.profile_folder = FolderLabel()
+        h.setObjectName("help")
         h.setContentsMargins(26, 0, 0, 6)
+        h.set_folder(f"Saves in {self.cfg.data_home() / game.LOCAL_PROFILE / game.TITLE_ID}")
         lay.addWidget(h)
         self.xenia = QRadioButton("Continue a Xenia Canary save")
         self.xenia.setStyleSheet("font-weight: 600;")
