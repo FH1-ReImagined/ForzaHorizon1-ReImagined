@@ -4816,8 +4816,9 @@ already (its preset, #140).
     (1002:7481/7487/748b; `parse_lspci` keeps the codename when the bracket says only "Radeon Graphics").
   - launcher.json keeps the detected specs; those of an older launcher (no `specs.rules`, or one below `specs.RULES`)
     are detected once again at the next start (at most once per launcher run; a detection that finds nothing, or
-    only the card's vendor where a card name was stored, keeps the stored specs and is tried again at the next start,
-    at most at three starts, then the stored specs are kept for these rules), so a 0.5.0 profile gets the new classification too. The
+    no card name or only the card's vendor where a card name was stored, keeps the stored specs and is tried again
+    at the next start, at most at three starts, then the stored specs are kept for these rules), so a 0.5.0 profile
+    gets the new classification too. The
     stored settings stay as they are, but (a) Match display follows the graphics tier, so a PC that moves out of the
     low or mid tier loses its 60 fps cap there and one that moves into them gets it; (b) a profile whose earlier
     detection had failed can now get the one-time move to the 540p 3D scene, with its notice; (c) the PC-specs banner

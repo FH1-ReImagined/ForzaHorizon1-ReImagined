@@ -653,7 +653,8 @@ class Config:
         """Detect the PC's specs once; again when the graphics card changed or on request (force). A new
         launcher.json gets the recommended frame rate and render scale on top of the vendor's preset; one
         that already holds the player's settings keeps them (the banner offers the recommendation).
-        Returns True when the specs were (re)detected."""
+        Returns True when the specs were (re)detected; False also when a check on request found nothing (or no card
+        where one was stored), which keeps the stored specs."""
         cache = self.d["specs"]
         first = not cache.get("checked")
         older = not isinstance(cache.get("rules"), int) or cache["rules"] < specs.RULES   # e.g. 0.5.0's Arc A-M laptops
@@ -664,20 +665,21 @@ class Config:
         if not first and not force and detected is None and same and (not older or _RULES_DETECTION["done"]):
             return False
         found = detected or specs.detect()
+        lost = detected is None and not first and specs.lost_detection(found, self.pc_specs())
         if rules_only:
             _RULES_DETECTION["done"] = True
-            stored = self.pc_specs()
-            # nothing detected this time (a failed or slow query), or only the card's vendor (lspci failed while /proc
-            # answered) where a real name was stored: the stored specs stay, and a later launcher start tries again,
-            # up to RULES_TRIES starts; then the stored specs are kept for these rules, so a query that keeps failing
-            # does not hold up every start of the window
-            if not found.known() or (specs.vendor_fallback_name(found.gpu_name)
-                                     and stored.gpu_name and not specs.vendor_fallback_name(stored.gpu_name)):
+            # nothing detected this time (a failed or slow query), or no card name / only the card's vendor where a
+            # real name was stored (specs.lost_detection): the stored specs stay, and a later launcher start tries
+            # again, up to RULES_TRIES starts; then the stored specs are kept for these rules, so a query that keeps
+            # failing does not hold up every start of the window
+            if lost:
                 tries = cache.get("tries") if isinstance(cache.get("tries"), int) else 0
-                cache["tries"] = tries + 1
+                cache["tries"] = max(0, tries) + 1     # a hand-edited negative count gets no extra tries
                 if cache["tries"] >= RULES_TRIES:
                     cache.update(rules=specs.RULES, tries=0)
                 return False
+        if force and lost:
+            return False   # "Check this PC again" that found nothing: the known specs and their rules stay as they are
         cache.update(checked=True, fingerprint=specs.fingerprint(), values=asdict(found), rules=specs.RULES, tries=0)
         if first and not self.loaded:
             self.settings.update(specs.recommended(found, display.effective(self.settings, found), self.gpu_vendor()))

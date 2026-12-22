@@ -579,6 +579,20 @@ class SettingsPage(unittest.TestCase):
         self.assertEqual(scene_aa(cfg), OFF)
         self.assertIn(schema.BY_KEY["scene_msaa"].label, status.call_args[0][0])
 
+    def test_check_this_pc_again_that_finds_nothing(self):
+        win, cfg = self.window(gpu.INTEL, UHD, UHD_2141)
+        line = win.settings.specs_line.text()
+        with mock.patch.object(specs, "detect", return_value=specs.Specs()), \
+                mock.patch.object(win, "status") as status:
+            win.settings._recheck_specs()
+        self.assertEqual(status.call_args[0], ("Checking this PC again did not find the graphics card: the specs found "
+                                               "before are kept", True))
+        self.assertEqual(cfg.pc_specs(), UHD)
+        self.assertEqual(win.settings.specs_line.text(), line)        # the PC line still shows the specs kept
+        with mock.patch.object(specs, "detect", return_value=UHD), mock.patch.object(win, "status") as status:
+            win.settings._recheck_specs()
+        self.assertEqual(status.call_args[0], ("Checked this PC again", False))
+
     def test_other_not_sure_with_only_the_probe(self):
         # unknown specs and only an integrated Vulkan device: Reset sets Off, and the note says so
         win, cfg = self.window("", specs.Specs(), [UHD_2141])
@@ -833,6 +847,52 @@ class RulesDetection(unittest.TestCase):
             self.assertEqual(c.pc_specs(), stored)
             self.assertNotEqual(specs.gpu_tier(c.pc_specs()), specs.LOW)
             self.assertEqual((self.stored_specs(path)["rules"], self.stored_specs(path)["tries"]), (0, 1))
+
+    def test_no_card_from_windows_counts_as_a_failed_try(self):
+        # the video controller query answered nothing while the CPU and memory ones did: no card name at all
+        found = specs.parse_powershell(json.dumps({
+            "gpus": [], "board": "X", "ram": 8 * 1024 ** 3, "vram": [],
+            "cpus": [{"Name": "Intel(R) Core(TM) i5-10300H CPU @ 2.50GHz", "NumberOfCores": 4,
+                      "NumberOfLogicalProcessors": 8}]}))
+        self.assertEqual(found.gpu_name, "")
+        self.assertTrue(found.known())
+        with tempfile.TemporaryDirectory() as t:
+            path, stored = self.file(t)
+            c, saved, calls = self.run_start(path, found)
+            self.assertEqual((saved, calls), (True, 1))
+            self.assertEqual(c.pc_specs(), stored)
+            self.assertEqual((self.stored_specs(path)["rules"], self.stored_specs(path)["tries"]), (0, 1))
+
+    def test_a_negative_count_gets_no_extra_tries(self):
+        with tempfile.TemporaryDirectory() as t:
+            path, stored = self.file(t)
+            data = json.loads(path.read_text())
+            data["specs"]["tries"] = -5                       # edited by hand
+            path.write_text(json.dumps(data))
+            for tries in (1, 2):
+                self.run_start(path, specs.Specs())
+                self.assertEqual((self.stored_specs(path)["rules"], self.stored_specs(path)["tries"]), (0, tries))
+            self.run_start(path, specs.Specs())
+            self.assertEqual(self.stored_specs(path)["rules"], specs.RULES)
+
+    def test_check_this_pc_again_that_finds_nothing_keeps_the_specs(self):
+        # the forced check: nothing found, or no card where one was stored; the stored specs and their rules stay
+        no_card = dataclasses.replace(specs.Specs(), cpu_name="Intel(R) Core(TM) i5-10300H CPU @ 2.50GHz",
+                                      cpu_cores=4, ram_gb=8.0)
+        for found in (specs.Specs(), no_card):
+            with tempfile.TemporaryDirectory() as t:
+                path, stored = self.file(t)
+                with mock.patch.dict(config._RULES_DETECTION, {"done": True}), \
+                        mock.patch.object(specs, "detect", return_value=found) as detect:
+                    c = Config(path)
+                    self.assertFalse(c.detect_specs(force=True))
+                self.assertEqual(detect.call_count, 1)
+                self.assertEqual(c.pc_specs(), stored)
+                self.assertEqual((c.d["specs"]["rules"], c.d["specs"]["tries"]), (0, 0))   # not marked current
+                now = pc("Intel(R) Arc(TM) A770M Graphics", gpu.INTEL, 16.0)
+                with mock.patch.object(specs, "detect", return_value=now):
+                    self.assertTrue(c.detect_specs(force=True))                         # a check that works
+                self.assertEqual((c.pc_specs(), c.d["specs"]["rules"]), (now, specs.RULES))
 
     def test_a_file_that_cannot_be_written_is_detected_once_per_run(self):
         with tempfile.TemporaryDirectory() as t:

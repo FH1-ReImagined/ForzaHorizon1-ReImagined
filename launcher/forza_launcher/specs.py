@@ -360,9 +360,18 @@ def linux_cards(sysfs: str = "/sys", lspci_text: str = "", smi_text: str = ""):
 
 
 def vendor_fallback_name(name: str) -> bool:
-    """The name is only the card's vendor ("Intel graphics"): what detection gives when it found no card name
-    (linux_cards, gpu.detect_windows)."""
+    """The name is only the card's vendor ("Intel graphics"): what linux_cards gives when lspci found no card name.
+    (Windows gives an empty name instead when its video controller query answers nothing: parse_powershell.)"""
     return (name or "").strip() in {f"{label} graphics" for label in gpu.LABELS.values()}
+
+
+def lost_detection(found: Specs, stored: Specs) -> bool:
+    """A detection that should not replace the stored specs: it found nothing, or no card name (or only its vendor)
+    where a real card name was stored (one query failed while the CPU and RAM ones answered)."""
+    if not found.known():
+        return True
+    had_card = bool(stored.gpu_name) and not vendor_fallback_name(stored.gpu_name)
+    return had_card and (not (found.gpu_name or "").strip() or vendor_fallback_name(found.gpu_name))
 
 
 def best_card(cards):

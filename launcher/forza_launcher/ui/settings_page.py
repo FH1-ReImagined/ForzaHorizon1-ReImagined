@@ -1145,10 +1145,11 @@ class SettingsPage(QWidget):
         self._refresh_banner()
 
     def _recheck_specs(self):
-        self.cfg.detect_specs(force=True)
+        found = self.cfg.detect_specs(force=True)
         self.touched()
         self.rebuild()
-        self.window.status("Checked this PC again", False)
+        self.window.status("Checked this PC again" if found else
+                           "Checking this PC again did not find the graphics card: the specs found before are kept", not found)
 
     def _pad_block(self, lay):
         lay = section_card(lay, "Players", 1)
