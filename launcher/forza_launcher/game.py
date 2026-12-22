@@ -132,7 +132,8 @@ def source_commit() -> str:
 
 def installed_dlc(cfg: Config) -> int:
     from . import datafolder
-    return len(datafolder.dlc_packages(cfg.data_home()))
+    from .fm4cars import PACKAGE as FM4_CARS  # Import FM4 cars' own package is not DLC (#648)
+    return len(datafolder.dlc_packages(cfg.data_home()) - {FM4_CARS})
 
 
 # --- the Forza Live server --------------------------------------------------------------

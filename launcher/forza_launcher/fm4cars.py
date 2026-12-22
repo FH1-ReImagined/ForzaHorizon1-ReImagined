@@ -7,6 +7,7 @@ their database rows and names as one generated mod ("FM4 cars" on the Mods page)
 the mod hides the cars; remove() deletes both.
 Nothing is downloaded and nothing leaves this PC. docs/modding/fm4-cars.md has the details.
 """
+import contextlib
 import copy
 import errno
 import json
@@ -1244,11 +1245,64 @@ def _in_use(e):
                     "then import again.")
 
 
+IMPORT_LOCK = ".fm4-import.lock"
+
+
+class _LockUnknown(OSError):
+    """The mods folder's file system has no locks: whether an import runs cannot be told."""
+
+
+@contextlib.contextmanager
+def _import_lock(cfg, need=True):
+    """Held for a whole import, and while its cars are removed or a stopped one's are put back
+    (#1120): an operating-system lock on a file in the mods folder, so another launcher is told at
+    once and a launcher that was closed or killed never leaves it held. The file stays there
+    (deleting it would let two launchers lock two files of one name). Yields False when someone
+    else holds it. need=False: _LockUnknown on a file system without locks, where an import runs
+    without one, as before."""
+    folder = mods.mods_dir(cfg)
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / IMPORT_LOCK, "a+b") as f:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held = True
+        except OSError as e:
+            busy = (errno.EACCES, errno.EDEADLK) if os.name == "nt" else (errno.EWOULDBLOCK, errno.EAGAIN)
+            if e.errno in busy:
+                yield False
+                return
+            if not need:
+                raise _LockUnknown(str(e)) from e
+            held = False
+        try:
+            yield True
+        finally:
+            if held and os.name == "nt":  # closing the file frees it as well, but not always at once
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+_BUSY_IMPORT = "Another launcher is importing FM4 cars. Wait for it to finish, then try again."
+
+
 def build(cfg, disc1, disc2=None, progress=lambda n, total, text: None, cancelled=lambda: False,
           converter=None, dlc=None):
     """Convert every FM4 car FH1 lacks and publish them as the FM4 cars mod: those of the discs
     and, with dlc (a list of files and folders the player chose), those of their FM4 DLC packs.
     The previous import stays until the new one is complete. Returns a message for the player."""
+    with _import_lock(cfg) as mine:
+        if not mine:
+            raise Fm4Error(_BUSY_IMPORT)
+        return _import(cfg, disc1, disc2, progress, cancelled, converter, dlc)
+
+
+def _import(cfg, disc1, disc2, progress, cancelled, converter, dlc):
     tools = _tools()
     target = mods.mods_dir(cfg) / MOD
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -1272,27 +1326,23 @@ def build(cfg, disc1, disc2=None, progress=lambda n, total, text: None, cancelle
     return message
 
 
-_SWAP_TIME = 120  # seconds: an import's final swap, a few renames, is long over
-
-
 def restore(cfg):
     """Puts back the cars of an import that was stopped during its final swap when the Mods page
     loads, not only at the next import (#1120): until then the game had no FM4 cars, and the page
     showed none. True when something was put back. Nothing is waited for (this runs in the
-    window): a file in use raises Fm4Error, and the next visit of the page tries again."""
+    window): a file in use raises Fm4Error, and the next visit of the page tries again. While
+    another launcher imports, its swap is left alone, however long it takes. Without anything
+    moved aside, nothing is written."""
     target = mods.mods_dir(cfg) / MOD
     backup = target.with_name("." + MOD + ".previous")
-    for staged in target.parent.glob(".fm4-import-*/" + MOD):
-        try:
-            # another launcher's import may be in its swap right now: its new cars are complete and
-            # about to move in. One stopped there is older by the time the launcher is open again,
-            # or at the next visit of the page.
-            if 0 <= time.time() - staged.stat().st_mtime < _SWAP_TIME:
-                return False
-        except OSError:  # it has just moved in
-            return False
+    package, _ = _package(cfg)
+    if not backup.is_dir() and not package.with_name(package.name + ".previous").is_dir():
+        return False
     try:
-        return _restore_previous(cfg, target, backup, retry=lambda fn, *args: fn(*args))
+        with _import_lock(cfg, need=False) as mine:
+            return mine and _restore_previous(cfg, target, backup, retry=lambda fn, *args: fn(*args))
+    except _LockUnknown:  # an import may be running: the next one puts them back
+        return False
     except Fm4Error as e:  # _in_use's text is the import's
         raise Fm4Error(f"{getattr(e.__cause__, 'filename', None) or 'a file'} is in use by another program. "
                        "Open this page again in a minute.") from e
@@ -1428,11 +1478,12 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
                          "disabled": [f for f in state["disabled"] if f != MOD]}
         cfg.save()
     except BaseException as e:
-        if target.exists():
+        # only what this import moved in is deleted, and only what it moved aside goes back
+        if target.exists() and not staged.exists():
             _retry(shutil.rmtree, target)
-        if existed:
+        if existed and not target.exists():
             _retry(backup.rename, target)
-        if moved and package.exists():
+        if moved and package.exists() and (old_package.exists() or not had_package):
             _retry(shutil.rmtree, package)
         if old_package.exists():
             _retry(old_package.rename, package)
@@ -1460,6 +1511,13 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
 def remove(cfg):
     """Removes the imported cars (the mod and its package). Cars of them in a garage then show
     as missing content until they are imported again."""
+    with _import_lock(cfg) as mine:
+        if not mine:
+            raise mods.InstallError(_BUSY_IMPORT)
+        _remove_import(cfg)
+
+
+def _remove_import(cfg):
     package, header = _package(cfg)
     # the .previous folders first: one left behind would make the next import put them back (#1120)
     for old in (mods.mods_dir(cfg) / ("." + MOD + ".previous"), package.with_name(package.name + ".previous")):
