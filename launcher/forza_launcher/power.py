@@ -130,8 +130,9 @@ PAIR = ("present_effect", "fsr3_mode", "fh1_upscaler", "forza_antialiasing")
 
 def without_forced(changes: dict, applied: dict, settings: dict) -> dict:
     """The in-game graphics menu's changes (a Save of 0.5.0 and earlier: every value it showed) without the
-    ones battery saver forced at the last start, which are not the player's choice (frame rate 30 stays 60 on
-    mains). Upscaling and Anti-aliasing go in as one (#1169): when the changes move them from what that start
+    ones the last start forced for itself (`applied`: battery saver's, VR's, and the game's own anti-aliasing for
+    FSR Native AA at a Resolution preset it cannot run at, fsr3.native_aa_fallback), which are not the player's
+    choice (frame rate 30 stays 60 on mains). Upscaling and Anti-aliasing go in as one (#1169): when the changes move them from what that start
     ran, all of their values go in, a forced one included, as FSR 3 turned on in the game brings the game's
     own anti-aliasing (left out, the launcher would hold FSR 3 with SMAA, which a start without battery saver
     refuses; one with it turns SMAA into the game's own and runs).
