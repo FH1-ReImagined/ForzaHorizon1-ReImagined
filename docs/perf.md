@@ -113,6 +113,36 @@ session); `lock` is the time outside the statements, mostly waiting for another 
 logs every query with its time (about 200 a second in free roam). A FORZA_STALL chain in
 `sub_83146F20` / `sub_83146E30` (TU4 `sqlite3_step`) is a query; the FORZA_SQL line says which.
 
+## Frame cost CSV (`fh1_frame_cost_csv`)
+
+`--fh1_frame_cost_csv=<file>` (a testing setting, hidden) writes what the command processor did in
+every frame: a header line, then one row per frame. Vulkan and Direct3D 12 write it (Direct3D 12
+since ReIGlue 1430, #1198), with the same header byte for byte and the same 48 columns:
+
+`epoch,t,ms,cpu_ms,gpu_wait_ms,guest_wait_ms,draws,textures_created,texture_created_bytes,texture_create_ms,texture_loads,texture_load_bytes,texture_load_ms,textures_evicted,texture_evicted_bytes,upload_bytes,upload_ms,shaders,shader_ms,pipelines,pipeline_ms,render_targets,render_target_bytes,render_target_ms,render_target_trims,texture_total_mb,render_target_total_mb,render_target_count,readbacks,readback_bytes,readback_ms,readback_wait_ms,readbacks_skipped,cpu_per_frame,readbacks_deferred,bg_pipelines,bg_pipeline_ms,bg_pipeline_max_ms,cpu_write_faults,cpu_write_fault_ms,held,skipped_draws,queued_ahead,readback_buffers_created,readback_buffers_freed,readback_free_ms,cpu_invalidations,cpu_invalidation_ms`
+
+Vulkan can add its scene surface's `ss_*` columns after them (test only).
+
+- **Direct3D 12 does not measure everything yet.** There these columns are always 0, which means
+  "not measured", not "none": `shaders`, `shader_ms`, `pipelines`, `pipeline_ms`, `render_targets`,
+  `render_target_bytes`, `render_target_ms`, `render_target_trims`, `render_target_total_mb`,
+  `render_target_count`, `readbacks`, `readback_bytes`, `readback_ms`, `readback_wait_ms`,
+  `readbacks_skipped`, `readbacks_deferred`, `bg_pipelines`, `bg_pipeline_ms`, `bg_pipeline_max_ms`,
+  `held`, `skipped_draws`, `queued_ahead`, `readback_buffers_created`, `readback_buffers_freed` and
+  `readback_free_ms`. The others (frame time, `cpu_ms`, the GPU and game waits, draws, the texture
+  cache's columns, uploads, write faults and invalidations) are measured as on Vulkan. A pipeline
+  that Direct3D 12 creates on the command processor thread is inside that frame's `cpu_ms`.
+- **The file does not say which renderer wrote it.** The log does, once, when the file opens at the
+  first frame's end: `Frame cost CSV: the Direct3D 12 command processor writes every frame to <file>`
+  (or `Vulkan`). Keep the log with the CSV.
+- **Rows are flushed once a second.** The file is never closed (every way the game ends skips the C
+  runtime's buffers), so a forced end (a window close, the close watchdog, a device loss) loses at
+  most about a second of rows. Before ReIGlue 1430 the last 4 KB, about 20 rows, were always lost.
+- **The first row** has only that frame's counters, not the other threads' since the start.
+- **When the file cannot be written**, one warning line says so (`Frame cost CSV (<renderer>):
+  cannot open <file> for writing`), no file is written and the game plays on. A run that never ends
+  a frame writes no file and no line.
+
 ## Scenarios
 
 `tools/perf_scenario.sh SCENARIO DIR [cold|warm] [flags]` drives the game through the

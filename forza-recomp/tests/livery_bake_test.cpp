@@ -1,13 +1,19 @@
 // livery_bake_scale (src/hooks/livery_bake.cpp): the size of a car's paint job textures at
-// each scale (src/platform/livery_bake.h).
+// each scale (src/platform/livery_bake.h), and the 2x readback hold (src/platform/livery_hold.h).
 //   g++ -std=c++20 -I forza-recomp/src forza-recomp/tests/livery_bake_test.cpp
 #include "platform/livery_bake.h"
+#include "platform/livery_hold.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <functional>
 #include <initializer_list>
+#include <new>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 namespace l = forza::livery_bake;
@@ -214,6 +220,101 @@ int main() {
     // Words the eight equal parts leave over count in the last part.
     std::vector<uint8_t> odd(4 * 8 * 10 + 4 * 3, 1);
     CHECK(l::SummarizeBands(odd.data(), odd.size()).words == 8 * 10 + 3);
+  }
+
+  // The 2x hold (#680): a release thread that cannot be made (#1188) leaves nothing asked and
+  // nothing held, says so once, and the next paint job holds. The release thread's loop is run
+  // here, on this thread, when the test calls it.
+  {
+    enum class Start { kWorks, kThrows, kNoMemory, kFalse } start = Start::kThrows;
+    bool setting = true;
+    int asked = 0, given_back = 0, starts = 0;
+    int held_lines = 0, no_setting_lines = 0, no_thread_lines = 0;
+    std::function<void()> release;
+    l::Hold hold(
+        [&](bool on) {
+          if (!setting) return false;
+          ++(on ? asked : given_back);
+          return true;
+        },
+        [&](std::function<void()> loop) {
+          ++starts;
+          if (start == Start::kThrows) {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+          }
+          if (start == Start::kNoMemory) throw std::bad_alloc();
+          if (start == Start::kFalse) return false;
+          release = std::move(loop);
+          return true;
+        },
+        [&](l::Hold::Event event) {
+          ++(event == l::Hold::Event::kHeld        ? held_lines
+             : event == l::Hold::Event::kNoSetting ? no_setting_lines
+                                                    : no_thread_lines);
+        },
+        std::chrono::milliseconds(1), std::chrono::milliseconds(1));
+    auto lines = [&] { return held_lines + no_setting_lines + no_thread_lines; };
+
+    // The thread cannot be made: no throw out of the hook, no range asked, no hold, one line.
+    bool threw = false;
+    try {
+      hold.Touch(true);
+    } catch (...) {
+      threw = true;
+    }
+    CHECK(!threw);
+    CHECK(starts == 1);
+    CHECK(asked == 0 && given_back == 0);
+    CHECK(!hold.Held());
+    CHECK(no_thread_lines == 1 && lines() == 1);
+    CHECK(!release);
+    // The paint job's later steps keep no hold going and make no thread.
+    hold.Touch(false);
+    CHECK(starts == 1 && asked == 0 && !hold.Held() && lines() == 1);
+
+    // The next paint job holds: one thread, the range asked once, one line.
+    start = Start::kWorks;
+    hold.Touch(true);
+    CHECK(starts == 2 && asked == 1 && hold.Held());
+    CHECK(held_lines == 1 && lines() == 2);
+    CHECK(release);
+    // Its other steps keep it going: no second thread, nothing asked again.
+    hold.Touch(true);
+    hold.Touch(false);
+    CHECK(starts == 2 && asked == 1 && lines() == 2);
+    // No step for longer than `after`: the release thread gives the range back.
+    release();
+    CHECK(given_back == 1 && !hold.Held());
+    hold.Touch(false);
+    CHECK(!hold.Held() && starts == 2);
+
+    // No memory for the thread's state, or a start that says no: the same as a throw.
+    for (const Start failing : {Start::kNoMemory, Start::kFalse}) {
+      start = failing;
+      release = nullptr;
+      const int before = no_thread_lines;
+      hold.Touch(true);
+      CHECK(no_thread_lines == before + 1 && asked == 1 && !hold.Held() && !release);
+    }
+
+    // The SDK has no readback_resolve_wait_range: no hold, one line, and its thread leaves at
+    // once without giving anything back.
+    start = Start::kWorks;
+    setting = false;
+    hold.Touch(true);
+    CHECK(!hold.Held() && no_setting_lines == 1 && release);
+    const int starts_then = starts, lines_then = lines();
+    release();
+    CHECK(given_back == 1 && !hold.Held());
+    // The setting does not appear while the game runs: no hold is tried again, so the later
+    // steps and paint jobs make no thread, ask for nothing and log nothing.
+    setting = true;
+    release = nullptr;
+    for (int i = 0; i < 3; ++i) hold.Touch(true);
+    hold.Touch(false);
+    CHECK(starts == starts_then);
+    CHECK(lines() == lines_then);
+    CHECK(asked == 1 && !hold.Held() && !release);
   }
 
   std::puts("livery bake: ok");
