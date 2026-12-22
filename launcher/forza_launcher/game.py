@@ -425,8 +425,10 @@ def build_plan(cfg: Config, game: GameInstall, write=True, refresh_xenia=False, 
         ingame.import_pending(cfg, log)
     saver = power.decide(cfg.effective_settings()) if battery_saver else power.Saver()
     # FSR Native AA at a Resolution preset the renderer cannot reconstruct at: the game's own anti-aliasing (#1180)
-    native_aa = fsr3.native_aa_fallback({**cfg.settings, **saver.settings})
-    forced = {**saver.settings, **native_aa}
+    # A stored DLSS mode or DLAA on a card known not to run them: DLSS off, the game's own anti-aliasing (#1181)
+    no_dlss = dlss.fallback(cfg, {**cfg.settings, **saver.settings})
+    native_aa = fsr3.native_aa_fallback({**cfg.settings, **saver.settings, **no_dlss})
+    forced = {**saver.settings, **no_dlss, **native_aa}
     if write and battery_saver:
         if cfg.settings.get("battery_saver", power.OFF) != power.OFF:
             log(f"Battery saver: {'applies' if saver.active else 'off'} ({saver.reason})")
@@ -442,8 +444,10 @@ def build_plan(cfg: Config, game: GameInstall, write=True, refresh_xenia=False, 
     start.d = {**cfg.d, "settings": {**cfg.d["settings"], **forced}}
     try:
         plan = _build_plan(start, game, write, refresh_xenia, log, saver, vr)
+        if no_dlss:
+            plan.notes.append(dlss.fallback_text(cfg, cfg.settings))
         if native_aa:
-            plan.notes.append(fsr3.native_aa_text(cfg.settings))
+            plan.notes.append(fsr3.native_aa_text({**cfg.settings, **no_dlss}))
         vr_rows = vr_module.forced_rows(start, plan.argv) if vr else {}
     finally:
         if hasattr(start, "gamertag_cleaned"):

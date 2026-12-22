@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from forza_launcher import dlss
 try:
     from PySide6.QtCore import QCoreApplication, QEvent, QTimer
     from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
@@ -406,6 +407,94 @@ class LauncherUITests(unittest.TestCase):
         self.assertTrue(page.runtime_link.isHidden())
         page.task = None
         self.window.set_busy(False)
+
+    def test_dlss_rows_follow_the_card_name(self):
+        # Windows only: the DLSS rows are not in the schema elsewhere
+        page = self.window.settings
+        if "fh1_upscaler" not in page.rows:
+            self.skipTest("the DLSS rows exist on Windows only")
+        self.cfg.gpu["name"] = "NVIDIA GeForce RTX 4070"   # the first start's card: not what decides (#1181)
+        for name, offered in (("NVIDIA GeForce GTX 1650 Ti", False), ("NVIDIA GeForce RTX 3060", True), ("", True)):
+            self.cfg.d["specs"]["values"] = {"gpu_name": name}
+            page._apply_dependencies()
+            aa = page.rows["forza_antialiasing"].control
+            self.assertEqual(not page.rows["fh1_upscaler"].isHidden(), offered, name)
+            self.assertEqual(aa.model().item(aa.findData("dlaa")).isEnabled(), offered, name)
+            self.assertNotIn("RTX card", aa.toolTip())
+            self.assertEqual(page.rows["forza_antialiasing"].warning.text(), "")   # nothing stored: no reason
+
+    def gtx_page(self, name="NVIDIA GeForce GTX 1650 Ti", **settings):
+        page = self.window.settings
+        if "fh1_upscaler" not in page.rows:
+            self.skipTest("the DLSS rows exist on Windows only")
+        self.cfg.d["specs"]["values"] = {"gpu_name": name}
+        self.cfg.settings.update(dict(fh1_upscaler="quality", forza_antialiasing="game", present_effect="bilinear",
+                                      swap_post_effect="none", forza_ultrawide=False), **settings)
+        page._apply_dependencies()
+        page._refresh_gpu_warnings()
+        return page
+
+    def test_stored_dlss_on_a_gtx_shows_the_reason_and_frees_the_anti_aliasing_row(self):
+        page = self.gtx_page()
+        row = page.rows["forza_antialiasing"]
+        self.assertTrue(row.control.isEnabled())
+        self.assertEqual(row.warning.text().count("NVIDIA DLSS and DLAA need an NVIDIA RTX card; this PC has "
+                                                  "NVIDIA GeForce GTX 1650 Ti."), 1)
+        self.assertEqual(self.cfg.settings["fh1_upscaler"], "quality")   # the player's value stays
+        self.assertEqual(page._play_refuses({**self.cfg.settings, "forza_antialiasing": "dlaa"}), "")
+        self.cfg.d["specs"]["values"] = {"gpu_name": "NVIDIA GeForce RTX 3060"}
+        page._refresh_gpu_warnings()
+        self.assertEqual(row.warning.text(), "")
+
+    def test_gtx_post_effect_is_kept_and_the_hidden_dlss_mode_is_replaced(self):
+        page = self.gtx_page()
+        page.set_value("swap_post_effect", "fxaa")
+        self.assertEqual(self.cfg.settings["swap_post_effect"], "fxaa")
+        self.assertEqual(self.cfg.settings["fh1_upscaler"], "off")
+        self.assertEqual(page.rows["forza_antialiasing"].warning.text(), "")
+        self.assertEqual(dlss.fallback(self.cfg), {})
+
+    def test_gtx_anti_aliasing_choice_replaces_the_hidden_dlss_mode(self):
+        page = self.gtx_page()
+        page.set_value("forza_antialiasing", "smaa")
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "smaa")
+        self.assertEqual(self.cfg.settings["fh1_upscaler"], "off")
+        self.assertEqual(page.rows["forza_antialiasing"].warning.text(), "")
+
+    def test_gtx_stored_dlaa_goes_when_another_method_is_chosen(self):
+        for key, value in (("present_effect", "fsr3"), ("swap_post_effect", "fxaa")):
+            page = self.gtx_page(fh1_upscaler="off", forza_antialiasing="dlaa")
+            page.set_value(key, value)
+            self.assertEqual(self.cfg.settings["forza_antialiasing"], "game", key)
+            self.assertEqual(self.cfg.settings[key], value)
+            self.assertEqual(dlss.fallback(self.cfg), {})
+
+    def test_gtx_unrelated_change_keeps_the_stored_dlss_mode(self):
+        page = self.gtx_page(swap_post_effect="fxaa")
+        page.set_value("vsync", False)
+        page.set_value("frame_rate", 60)
+        self.assertEqual(self.cfg.settings["fh1_upscaler"], "quality")
+        self.assertEqual(self.cfg.settings["swap_post_effect"], "fxaa")   # not rewritten to none
+        self.assertEqual(dlss.fallback(self.cfg), {"fh1_upscaler": "off"})
+
+    def test_rtx_keeps_its_dlss_rules(self):
+        page = self.gtx_page("NVIDIA GeForce RTX 3060")
+        page.set_value("swap_post_effect", "fxaa")      # as on main: DLSS includes anti-aliasing, none stays
+        self.assertEqual((self.cfg.settings["swap_post_effect"], self.cfg.settings["fh1_upscaler"]), ("none", "quality"))
+        page.set_value("present_effect", "fsr3")
+        self.assertEqual((self.cfg.settings["present_effect"], self.cfg.settings["fh1_upscaler"],
+                          self.cfg.settings["forza_antialiasing"]), ("fsr3", "quality", "game"))
+
+    def test_graphics_card_change_does_not_reapply_a_hidden_dlss_mode(self):
+        page = self.gtx_page(forza_antialiasing="smaa", fh1_upscaler="quality")
+        with patch.object(page, "rebuild"), patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            page._gpu_chosen("nvidia", False)       # no preset applied: only the vendor is chosen again
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "smaa")
+        self.assertEqual(self.cfg.settings["fh1_upscaler"], "quality")
+        self.cfg.d["specs"]["values"] = {"gpu_name": "NVIDIA GeForce RTX 3060"}
+        with patch.object(page, "rebuild"), patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            page._gpu_chosen("nvidia", False)       # a card with RTX: the mode is applied as before
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
 
     def test_graphics_dependency_reasons_follow_selected_upscaler(self):
         from forza_launcher.paths import IS_WINDOWS
