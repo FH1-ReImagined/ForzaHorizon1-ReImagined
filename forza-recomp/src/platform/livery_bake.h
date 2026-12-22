@@ -89,6 +89,57 @@ inline Texture Scaled(Texture t, uint32_t scale) {
   return s;
 }
 
+// A texture's place and size from its fetch constant (words 1 and 2: the base address in the
+// upper bits of word 1, width - 1 and height - 1 in 13 bits each of word 2).
+struct Fetch {
+  uint32_t address;
+  uint32_t width;
+  uint32_t height;
+};
+inline Fetch DecodeFetch(uint32_t word1, uint32_t word2) {
+  return {word1 & 0x1FFFF000u, (word2 & 0x1FFF) + 1, ((word2 >> 13) & 0x1FFF) + 1};
+}
+
+// Bytes of the first level of a tiled 32-bit texture (rows and columns in tiles of 32).
+inline uint64_t Level0Bytes32(uint32_t width, uint32_t height) {
+  return uint64_t((width + 31) & ~31u) * ((height + 31) & ~31u) * 4;
+}
+
+// What the CPU sees of a paint job's render copy when it compresses it (#1155): a hash of
+// each of kBands equal parts of the first level and how many of its texels are 0. A tiled
+// texture keeps each row of 32-texel tiles together, so part i holds about rows
+// i * height / kBands to (i + 1) * height / kBands. The same design drawn again gives the same
+// hashes; a part the CPU got from an older picture (or none) gives other ones.
+constexpr uint32_t kBands = 8;
+struct BandSummary {
+  uint32_t hash[kBands];
+  uint64_t zero_texels;
+};
+inline BandSummary SummarizeBands(const uint8_t* data, uint64_t bytes) {
+  BandSummary s{};
+  const uint64_t words = bytes / 4;
+  for (uint32_t band = 0; band < kBands; ++band) {
+    const uint64_t begin = words * band / kBands, end = words * (band + 1) / kBands;
+    uint64_t h = 0xCBF29CE484222325ull ^ band;
+    for (uint64_t i = begin; i < end; ++i) {
+      const uint8_t* p = data + i * 4;
+      const uint32_t v = uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 |
+                         uint32_t(p[3]) << 24;
+      if (!v) ++s.zero_texels;
+      h = (h ^ v) * 0x100000001B3ull;
+    }
+    s.hash[band] = uint32_t(h ^ (h >> 32));
+  }
+  return s;
+}
+
+inline bool SameBands(const BandSummary& a, const BandSummary& b) {
+  for (uint32_t i = 0; i < kBands; ++i) {
+    if (a.hash[i] != b.hash[i]) return false;
+  }
+  return a.zero_texels == b.zero_texels;
+}
+
 // Guest memory of a texture of the chain with its mip chain: 4 bytes a texel, 1 for DXT5
 // (an upper bound for the levels below 32x32, which Xenos packs together).
 inline uint64_t Bytes(Texture t, uint32_t format) {

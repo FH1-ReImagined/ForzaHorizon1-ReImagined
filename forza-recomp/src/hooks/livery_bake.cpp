@@ -40,6 +40,12 @@
 // no scratches when driving (#680; with readback_resolve = full it has them). While a paint job
 // is drawn at 2x, from its first render copy until 2 s after its last compression, all of
 // physical memory is in readback_resolve_wait_range (src/platform/readback_wait.h).
+// The paint job log (#1155), at every scale, a few lines for each paint job drawn (at most 400 in
+// a session): its kind and layout, each render copy made, and what the CPU read of each render
+// copy when it compressed it (a hash of each eighth of its first level and its share of texels
+// that are 0; a second line if that picture changed while the CPU read it). The same design
+// drawn again gives the same hashes, so a redraw whose regions are missing shows in one log
+// whether the CPU got another picture than the first drawing of the same design.
 // The scale is read once. 4096 is not offered: the game's memory for render textures has no
 // room for them (the first 4096x4096 texture is not made and the game stops on the missing
 // livery). Memory: src/platform/livery_bake.h, docs/graphics-detail.md.
@@ -58,6 +64,7 @@
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -97,6 +104,8 @@ REXCVAR_DEFINE_INT32(livery_bake_scale, 1, "Display",
 #define OriginalStreamRead __imp__sub_82D3E878
 #define CompressTexture sub_825AC118
 #define OriginalCompressTexture __imp__sub_825AC118
+#define ConvertTexture sub_82CFAB18
+#define OriginalConvertTexture __imp__sub_82CFAB18
 #else
 #define RenderSetupStep sub_82C92390
 #define OriginalRenderSetupStep __imp__sub_82C92390
@@ -122,6 +131,8 @@ REXCVAR_DEFINE_INT32(livery_bake_scale, 1, "Display",
 #define OriginalStreamRead __imp__sub_82C7D618
 #define CompressTexture sub_8253C9D0
 #define OriginalCompressTexture __imp__sub_8253C9D0
+#define ConvertTexture sub_82C3A1A8
+#define OriginalConvertTexture __imp__sub_82C3A1A8
 #endif
 extern "C" REX_FUNC(OriginalRenderSetupStep);
 extern "C" REX_FUNC(OriginalCompressedSetupStep);
@@ -135,6 +146,7 @@ extern "C" REX_FUNC(OriginalSaveLayout);
 extern "C" REX_FUNC(OriginalLoadLayout);
 extern "C" REX_FUNC(OriginalStreamRead);
 extern "C" REX_FUNC(OriginalCompressTexture);
+extern "C" REX_FUNC(OriginalConvertTexture);
 
 namespace {
 namespace lb = forza::livery_bake;
@@ -147,6 +159,8 @@ constexpr uint32_t kPaintShopOffset = 236;
 constexpr uint32_t kSourceOffset = 12;
 // What the paint job is drawn for (sub_82D5B3D0 picks its final textures by it).
 constexpr uint32_t kModeOffset = 232;
+// The setup's step (the state of sub_82D5C5F8, which runs it).
+constexpr uint32_t kStepOffset = 228;
 // Each side's rectangle in the layout (in the paint job the blit gets): 4 floats a side.
 constexpr uint32_t kSideRectOffset = 284;
 constexpr uint32_t kSides = 5;
@@ -174,6 +188,17 @@ uint32_t SavedSize(uint32_t data) {
   return it == g_saved.end() ? 0 : it->second;
 }
 
+// The paint job log (#1155): a few lines for each paint job drawn, at any scale: which render
+// copies it made, and what the CPU read of each when it compressed it. At most kLogLines.
+constexpr uint32_t kLogLines = 400;
+std::atomic<uint32_t> g_log_lines{0};
+bool LogLine() { return g_log_lines.fetch_add(1, std::memory_order_relaxed) < kLogLines; }
+// Set while a step of a paint job (any) makes its render copies, and while one is compressed.
+thread_local uint32_t g_bake_setup = 0;
+thread_local bool g_compressing = false;
+thread_local bool g_summarized = false;
+std::atomic<uint32_t> g_compressions{0};
+
 // All of physical memory in readback_resolve_wait_range while a paint job is drawn at the
 // scale: from its first render copy until kHoldAfter after the last of its steps.
 using Clock = std::chrono::steady_clock;
@@ -197,6 +222,7 @@ void HoldReadback(bool start) {
     return;
   }
   g_held = true;
+  if (LogLine()) REXLOG_INFO("Paint job: every resolve copied back while it is drawn (#680)");
   const uint64_t generation = ++g_hold_generation;
   std::thread([generation] {
     for (;;) {
@@ -268,9 +294,12 @@ uint32_t CopySavedSize(uint8_t* base, uint32_t setup) {
 
 // One step of a car livery's setup: makes at most one of LivRenderPristineN/DamageN (or 0).
 extern "C" REX_FUNC(RenderSetupStep) {
-  g_in_livery = Scaled(base, ctx.r3.u32);
+  const uint32_t setup = ctx.r3.u32;
+  g_in_livery = Scaled(base, setup);
   if (g_in_livery && Scale() > 1) HoldReadback(true);
+  g_bake_setup = setup;
   OriginalRenderSetupStep(ctx, base);
+  g_bake_setup = 0;
   g_in_livery = false;
 }
 
@@ -299,6 +328,13 @@ extern "C" REX_FUNC(MakeLayoutTexture) {
   OriginalMakeLayoutTexture(ctx, base);
   g_in_livery = false;
   if (scaled) ScaleLayoutSize(base, setup);
+  // A paint job starts (#1155): its kind (-1 the Paint Shop's editor, 1 a car's, 2 photo
+  // mode's copy, which loads the layout its car saved instead of drawing the sides).
+  if (LogLine()) {
+    REXLOG_INFO("Paint job {:08X}: mode {}, kind {}, layout {}x{}", setup,
+                Load32(base, setup + kModeOffset), int32_t(Load32(base, setup + kPaintShopOffset)),
+                Load32(base, setup + kLayoutSizeOffset), Load32(base, setup + kLayoutSizeOffset));
+  }
 }
 
 // Photo mode's copy loads its layout from the save (r3 the paint job; one read of its layout's
@@ -369,6 +405,22 @@ extern "C" REX_FUNC(SaveLayout) {
 
 // Makes a render texture: r3 the slot, r4 width, r5 height, r6 format, r7 name, r9 levels.
 extern "C" REX_FUNC(MakeRenderTexture) {
+  const uint32_t setup = g_bake_setup;
+  if (setup && lb::IsLiveryFormat(ctx.r6.u32) && LogLine()) {
+    char name[33] = {};
+    if (ctx.r7.u32 >= 0x10000) {
+      const uint8_t* p = forza::GuestPtr(base, ctx.r7.u32);
+      for (size_t i = 0; i + 1 < sizeof(name) && p[i] >= 0x20 && p[i] < 0x7F; ++i) {
+        name[i] = char(p[i]);
+      }
+    }
+    // The step (sub_82D53420): 11 and 12 the picture without damage (the "0" variant at 2048,
+    // then the 1024 one), 13 and 14 the same with damage.
+    REXLOG_INFO("Paint job {:08X} (mode {}, kind {}, step {}, scale {}): makes {} {}x{}, {} levels",
+                setup, Load32(base, setup + kModeOffset),
+                int32_t(Load32(base, setup + kPaintShopOffset)), Load32(base, setup + kStepOffset),
+                Scale(), name[0] ? name : "(no name)", ctx.r4.u32, ctx.r5.u32, ctx.r9.u32);
+  }
   if (g_in_livery && Scale() > 1 && lb::IsLiveryFormat(ctx.r6.u32)) {
     const uint32_t scale = Scale();
     const lb::Texture game{ctx.r4.u32, ctx.r5.u32, ctx.r9.u32};
@@ -400,8 +452,53 @@ extern "C" REX_FUNC(MakeScratchTextures) {
 // Compresses one render copy into its DXT5 texture, on the CPU from guest memory.
 extern "C" REX_FUNC(CompressTexture) {
   HoldReadback(false);
+  g_compressing = true;
+  g_summarized = false;
   OriginalCompressTexture(ctx, base);
+  g_compressing = false;
   HoldReadback(false);
+}
+
+// Converts a texture into another of a different format (r3 the source, r4 the destination:
+// D3D textures, the fetch constant at +28). A compression makes one such call, from the render
+// copy (8:8:8:8) to the DXT5 texture. What the CPU reads of the render copy is logged (#1155):
+// the same design drawn again gives the same parts, so a redraw that lost regions shows which
+// parts of the picture the CPU got otherwise; if the picture changes while the CPU reads it (its
+// copy from the graphics card landing late), the parts after the conversion are logged too.
+extern "C" REX_FUNC(ConvertTexture) {
+  uint32_t n = 0, address = 0;
+  uint64_t bytes = 0;
+  lb::BandSummary before{};
+  if (g_compressing && !g_summarized && ctx.r3.u32 >= 0x10000) {
+    g_summarized = true;
+    const uint32_t texture = ctx.r3.u32;
+    const uint32_t word0 = Load32(base, texture + 28), word1 = Load32(base, texture + 32);
+    const lb::Fetch f = lb::DecodeFetch(word1, Load32(base, texture + 36));
+    const uint32_t pitch = ((word0 >> 22) & 0x1FF) << 5;
+    bytes = lb::Level0Bytes32(std::max(pitch, f.width), f.height);
+    n = g_compressions.fetch_add(1, std::memory_order_relaxed) + 1;
+    if ((word1 & 0x3F) == 6 && f.address && f.address + bytes <= 0x20000000 && LogLine()) {
+      address = f.address;
+      before = lb::SummarizeBands(forza::GuestPtr(base, 0xA0000000u + address), bytes);
+      REXLOG_INFO("Paint job compression {}: the CPU reads {}x{} at {:08X}: parts {:08X} {:08X} "
+                  "{:08X} {:08X} {:08X} {:08X} {:08X} {:08X}, {:.1f}% texels 0",
+                  n, f.width, f.height, address, before.hash[0], before.hash[1], before.hash[2],
+                  before.hash[3], before.hash[4], before.hash[5], before.hash[6], before.hash[7],
+                  100.0 * double(before.zero_texels) / double(bytes / 4));
+    }
+  }
+  OriginalConvertTexture(ctx, base);
+  if (address) {
+    const lb::BandSummary after =
+        lb::SummarizeBands(forza::GuestPtr(base, 0xA0000000u + address), bytes);
+    if (!lb::SameBands(before, after) && LogLine()) {
+      REXLOG_WARN("Paint job compression {}: the picture changed while the CPU read it: parts "
+                  "{:08X} {:08X} {:08X} {:08X} {:08X} {:08X} {:08X} {:08X}, {:.1f}% texels 0",
+                  n, after.hash[0], after.hash[1], after.hash[2], after.hash[3], after.hash[4],
+                  after.hash[5], after.hash[6], after.hash[7],
+                  100.0 * double(after.zero_texels) / double(bytes / 4));
+    }
+  }
 }
 
 // A texture header: r3 width, r4 height, r5 depth, r6 levels; returns the memory size.

@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <algorithm>
 #include <initializer_list>
 #include <vector>
 
@@ -105,6 +106,40 @@ int main() {
   CHECK(l::Bytes(n, l::kDxt5Format) == rgba_n / 4);
   CHECK(l::Bytes(l::Scaled(n, 2), l::kRgbaFormat) == 4u * 2048 * 2048 + rgba_n);
   CHECK(l::Bytes(layout, l::kRgbaFormat) == 4u * 1024 * 1024);
+
+  // The paint job log (#1155): a render copy's place and size from its fetch constant.
+  {
+    // A 1024x1024 at physical 1A6F6000 (word 1 also holds the format, 6, in its low bits).
+    const l::Fetch f = l::DecodeFetch(0x1A6F6000u | 6, (1023u << 13) | 1023u);
+    CHECK(f.address == 0x1A6F6000u && f.width == 1024 && f.height == 1024);
+    const l::Fetch g = l::DecodeFetch(0xBABB0006u, (2047u << 13) | 2047u);  // a mirror's bits off
+    CHECK(g.address == 0x1ABB0000u && g.width == 2048 && g.height == 2048);
+    CHECK(l::Level0Bytes32(1024, 1024) == 4u * 1024 * 1024);
+    CHECK(l::Level0Bytes32(640, 150) == 4u * 640 * 160);  // rows in tiles of 32
+  }
+  // What the CPU read of it, in parts: the same picture gives the same parts; a part that holds
+  // other data (an older picture, nothing) changes that part's hash only.
+  {
+    const uint64_t bytes = l::Level0Bytes32(64, 64);
+    std::vector<uint8_t> a(bytes), b;
+    for (size_t i = 0; i < a.size(); ++i) a[i] = uint8_t(i * 7 + 3);
+    b = a;
+    const l::BandSummary sa = l::SummarizeBands(a.data(), bytes);
+    const l::BandSummary sb = l::SummarizeBands(b.data(), bytes);
+    for (uint32_t i = 0; i < l::kBands; ++i) CHECK(sa.hash[i] == sb.hash[i]);
+    CHECK(l::SameBands(sa, sb));
+    // Part 5 of 8 holds zeros (as when its resolve never reached guest memory).
+    std::fill(b.begin() + bytes * 5 / 8, b.begin() + bytes * 6 / 8, uint8_t(0));
+    const l::BandSummary sc = l::SummarizeBands(b.data(), bytes);
+    for (uint32_t i = 0; i < l::kBands; ++i) CHECK((sc.hash[i] == sa.hash[i]) == (i != 5));
+    CHECK(sc.zero_texels == bytes / 4 / 8);
+    CHECK(!l::SameBands(sa, sc));
+    // Equal parts do not share a hash (each part's hash starts from its index).
+    std::vector<uint8_t> z(bytes, 0);
+    const l::BandSummary sz = l::SummarizeBands(z.data(), bytes);
+    CHECK(sz.zero_texels == bytes / 4);
+    for (uint32_t i = 1; i < l::kBands; ++i) CHECK(sz.hash[i] != sz.hash[0]);
+  }
 
   std::puts("livery bake: ok");
   return 0;

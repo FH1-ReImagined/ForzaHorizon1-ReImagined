@@ -384,6 +384,39 @@ crisper than 2x there. On the rear bumper, where the decal is small, the pack ch
 then), which is why the decal pack asks to be read at start (its `pack.toml`, SDK patch 0436).
 Without that the car showed the game's decal.
 
+### The paint job log (#1155)
+
+A player's paint job (Console, Vulkan, Windows) lost whole regions, the base paint showing there,
+each time the game drew it again after Dak's Garage or the Paint Shop, but not when it was first
+drawn after loading. To tell from one `forza.log` where such a picture goes wrong,
+`src/hooks/livery_bake.cpp` logs a few lines for each paint job drawn, at both levels (at most
+400 lines in a session):
+
+- `Paint job <setup>: mode <m>, kind <k>, layout <n>x<n>`: a paint job starts (kind -1 the
+  Paint Shop's editor, 1 a car's, 2 photo mode's copy);
+- `Paint job <setup> (mode, kind, step, scale): makes <name> <w>x<h>, <l> levels`: each render
+  copy (steps 11 and 12 the picture without damage at 2048 and 1024, 13 and 14 with damage);
+- `Paint job compression <n>: the CPU reads <w>x<h> at <address>: parts <8 hashes>, <p>% texels
+  0`: what the CPU compresses into the texture the car is drawn with: a hash of each eighth of
+  the first level (each eighth is a band of rows of the layout) and the share of texels that
+  are 0 (nothing drawn there);
+- a warning with the parts after the compression if the picture changed while the CPU read it.
+
+The same design drawn again gives the same parts (five garage and Paint Shop round trips here
+gave the same eight hashes every time, Lancia Delta S4 with a seven-layer design, Linux,
+RADV), so a redraw with missing regions shows whether the CPU got another picture than the
+first drawing, in which bands, and whether that picture was still arriving. Hashing costs a
+few milliseconds per compression, once per paint job drawn, never per frame.
+
+Seen while adding it (Linux, RADV, Title Update 4, not on Windows): at Console the damage copy is
+made at the address the first-level copy had (`0DF11000`, then `0D93D000` in another session)
+and the CPU read the same bytes for both in every bake (the same eight hashes), so `LivDamageN`
+holds the picture without scratches, as #680 found at 2x; with the readback hold of 2x
+forced at Console in a test build the two differed. At 2x the warning above fired at a car
+load (the picture changed while the CPU read it), with the car's design complete. In 3 of 18
+paint jobs drawn at Console the first-level copy's hashes at the start of the
+compression were those of another picture, yet the car was drawn complete.
+
 ## Shadow softness (#380)
 
 **Settings > Graphics > World detail > Shadow softness** and the in-game **Graphics** screen
