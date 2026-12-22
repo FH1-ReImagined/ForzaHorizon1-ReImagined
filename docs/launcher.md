@@ -1577,8 +1577,10 @@ keeps the player's own values, which the next start on mains power uses again, a
 still come last. Auto applies on a Steam Deck (as the GPU detection finds it) whose battery runs it: no charger in
 `/sys/class/power_supply` online (type Mains, USB, ...) and the system battery discharging; a controller's or a
 mouse's battery (scope Device) does not count. The power source is read once, at Play; Auto on another PC shows that
-it never applies there. The in-game Graphics menu saves every value it shows, so the values battery saver forced at
-the last start (kept in `launcher.json` under `power`) are not taken from it as the player's choice. The shader
+it never applies there. An in-game Graphics Save stores only the rows the player changed (#1092, see
+[graphics-menu.md](graphics-menu.md)), so battery saver's values reach it only in a row the player changed there; a
+file from an older build holds every row, so the values battery saver forced at the last start (kept in
+`launcher.json` under `power`) are still not taken from it as the player's choice. The shader
 prebuild plans with the player's own settings. Tests: `launcher/test_power.py` (fake sysfs).
 
 An in-game Graphics Save and a change in the launcher (#1092): the newer one wins. Besides taking the in-game

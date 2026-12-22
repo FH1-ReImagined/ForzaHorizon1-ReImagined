@@ -202,6 +202,63 @@ class InGameGraphicsTests(unittest.TestCase):
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
         self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
 
+    def test_a_save_of_only_the_changed_rows_leaves_the_others_alone(self):
+        # The game stores only the rows the player changed (#1092). Frame rate 90 set in the launcher
+        # while the game ran, then only Motion blur changed in game: the 90 stays.
+        self.cfg.settings.update(frame_rate=90, resolution_scale=1, motion_blur=True, vsync=True)
+        self.request(motion_blur="false")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        self.assertFalse(self.pending.exists())
+        saved = Config(self.cfg.path)
+        self.assertEqual(saved.settings["frame_rate"], 90)
+        self.assertEqual(saved.settings["resolution_scale"], 1)
+        self.assertFalse(saved.settings["motion_blur"])
+        self.assertTrue(saved.settings["vsync"])
+        self.assertEqual(saved.settings["frame_rate"], 90)
+
+    def test_upscaling_and_anti_aliasing_pair_as_the_game_writes_it(self):
+        # The game stores Upscaling and Anti-aliasing together when either changed (#1092): the
+        # launcher checks one against the other. Battery saver started the game with FSR 3 turned
+        # into FSR 1, so the screen showed Upscaling Off; the player picked SMAA.
+        self.cfg.settings.update(present_effect="fsr3", fsr3_mode="quality", forza_antialiasing="game",
+                                 frame_rate=90)
+        self.request(upscaler="off", anti_aliasing="smaa")
+        errors = []
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(errors, [])
+        self.assertFalse(self.pending.exists())
+        saved = Config(self.cfg.path)
+        self.assertEqual(saved.settings["forza_antialiasing"], "smaa")
+        self.assertEqual(saved.settings["present_effect"], "bilinear")
+        # FSR 3 Quality to Performance: Anti-aliasing "integrated" goes with it.
+        self.cfg.settings.update(present_effect="fsr3", fsr3_mode="quality", forza_antialiasing="game")
+        self.request(upscaler="fsr3_performance", anti_aliasing="integrated")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(errors, [])
+        saved = Config(self.cfg.path)
+        self.assertEqual(saved.settings["fsr3_mode"], "performance")
+        self.assertEqual(saved.settings["present_effect"], "fsr3")
+        self.assertEqual(saved.settings["forza_antialiasing"], "game")
+        self.assertEqual(saved.settings["frame_rate"], 90)
+        # An earlier build's lone anti_aliasing row against the launcher's FSR 3 stays refused; the
+        # pair the game now writes over it is taken in.
+        self.request(anti_aliasing="smaa")
+        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertTrue(self.pending.exists())
+        self.request(anti_aliasing="integrated", upscaler="fsr3_balanced")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        self.assertEqual(Config(self.cfg.path).settings["fsr3_mode"], "balanced")
+        self.assertFalse(self.pending.exists())
+
+    def test_the_games_merged_file_imports_as_written(self):
+        # A second in-game Save merges its rows into the first's file: what the game writes.
+        self.pending.write_text('{\n  "version": 1,\n  "settings": {\n    "motion_blur": "false",\n'
+                                '    "frame_rate": "120"\n  }\n}\n')
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        saved = Config(self.cfg.path)
+        self.assertEqual(saved.settings["frame_rate"], 120)
+        self.assertFalse(saved.settings["motion_blur"])
+
     def test_shadow_softness_is_imported_and_validated(self):
         for value in ("soft", "softer", "console"):
             with self.subTest(value=value):

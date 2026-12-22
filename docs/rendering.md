@@ -1394,7 +1394,8 @@ backend has it since ReIGlue 1300 (#1074).
   `NvOptimusEnablement`, and a plugin DLL can't export it for the exe. `REGPU_ADAPTER=<n>` picks
   another adapter. regpu.log (`<cache_root>/regpu/`) names the one in use.
 - **Resolution:** the output size, upscaler and MSAA scene size come from the in-game Graphics
-  screen's saved choices (`graphics-settings.json`), and otherwise from the launcher's settings.
+  screen's saved choices (`graphics-settings.json`), and otherwise from the launcher's settings, key by
+  key: a Save stores only the rows the player changed (#1092), so a key it lacks is the launcher's.
 - **First start:** ReGPU compiles every shader in the game files (1,688) behind a boot screen, then
   builds the 1,183 pipelines from its recorded seed. Both are stored, and later starts load them in
   about 20 s. The first drives also compile the shaders the game makes in play (about 125). Until
