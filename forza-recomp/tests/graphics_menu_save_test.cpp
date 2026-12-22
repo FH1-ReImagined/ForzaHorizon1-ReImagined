@@ -49,13 +49,46 @@ int main() {
   for (const char* mode : {"quality", "balanced", "dlss", "dlaa"})
     Check(RebuildFailureMessage(init_failed, std::string("7 2560 1440 1 ") + mode) == dlss_failed,
           "every DLSS mode and DLAA get the DLSS text");
+  const std::string other_failed =
+      "The renderer could not start these settings; the game log has the reason. The previous settings are back.";
   for (const char* mode : {"off", "smaa", "fsr3_quality", "fsr3_native", "fsr1_quality", ""})
-    Check(RebuildFailureMessage(init_failed, std::string("7 2560 1440 1 ") + mode) == init_failed,
-          "other modes keep the renderer's text");
+    Check(RebuildFailureMessage(init_failed, std::string("7 2560 1440 1 ") + mode) == other_failed,
+          "other modes' failure says so in plain words");
   Check(RebuildFailureMessage("error: unsupported graphics settings", "7 2560 1440 1 quality") ==
             "error: unsupported graphics settings",
         "another DLSS refusal keeps the renderer's text");
-  Check(RebuildFailureMessage(init_failed, "quality") == init_failed, "a request without fields has no mode");
+  Check(RebuildFailureMessage(init_failed, "quality") == other_failed, "a request without fields has no mode");
+  for (const char* status : {"error: could not finish pending GPU work",
+                             "error: live graphics currently requires standard 16:9 host rendering",
+                             "error: reconstruction and recovery failed; return to native rendering"})
+    Check(RebuildFailureMessage(status, "7 2560 1440 1 off") == status, "the other renderer texts stay as they are");
+
+  // DLSS that did not start in this run, from the renderer's status for the launcher (#1181).
+  for (const char* status : {"error: NVIDIA DLSS initialization failed; continuing with native rendering. See the game log.",
+                             "error: NVIDIA DLSS output/scale or render-target path is incompatible; continuing with native rendering.",
+                             "error: NVIDIA feature creation failed. This session uses bilinear scaling; turn DLSS off and restart for native rendering. See the game log.",
+                             "error: NVIDIA reconstruction stopped. This session uses bilinear scaling; turn DLSS off and restart for native rendering. See the game log."})
+    Check(DlssDidNotStart(status), "an NVIDIA error status means DLSS is not running");
+  for (const char* status : {"ready: quality active: 1706x960 -> 2560x1440", "", "error: AMD FSR 3 initialization failed; continuing with native rendering. See the game log."})
+    Check(!DlssDidNotStart(status), "a running DLSS or another backend's status does not");
+
+  // An output the renderer can't rebuild at (#1194): said before the renderer refuses it.
+  const std::string no_720p =
+      "Output 1280 x 720 can't change live: the renderer rebuilds at 1920 x 1080, 2560 x 1440 and 3840 x 2160 only. "
+      "Choose it in the launcher (Resolution preset).";
+  for (const char* mode : {"off", "fsr3_native", "smaa", "fsr3_quality"})
+    Check(LiveOutputProblem("720p", "1280 x 720", mode, false) == no_720p, "1280 x 720 is never live on Linux or Windows");
+  Check(LiveOutputProblem("720p", "1280 x 720", "off", true).empty(), "macOS rebuilds 1280 x 720 with Game MSAA");
+  Check(LiveOutputProblem("720p", "1280 x 720", "fsr3_native", true) ==
+            "At 1280 x 720 only Game MSAA without upscaling can change live. Choose an Output of 1920 x 1080 or more "
+            "first, or make this change in the launcher.",
+        "macOS 1280 x 720 with FSR Native AA");
+  for (const char* output : {"1080p", "1440p", "4k"})
+    for (const bool macos : {false, true})
+      Check(LiveOutputProblem(output, "x", "fsr3_native", macos).empty(), "1080p, 1440p and 4K rebuild everywhere");
+  Check(LiveOutputProblem("1600x900", "1600x900", "off", false).find("Output 1600x900 can't change live") == 0,
+        "a launcher size shown as current is named");
+  Check(no_720p.size() <= 240, "the text fits the screen's text limit");
   Check(dlss_failed.size() <= 240, "the DLSS text fits the screen's text limit");
 
   // A value a row does not offer is added as it is (DLSS from forza.toml without the runtime), and

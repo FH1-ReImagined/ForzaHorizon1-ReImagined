@@ -659,6 +659,55 @@ int main() {
           "the Motion blur note follows a successful Save");
     forza::test_motion_blur_waits = false;
     Check(WithMotionBlurNote("Settings saved.", true) == "Settings saved.", "no note when nothing waits");
+    // #1181: DLSS set for this start but NVIDIA's runtime did not start. The renderer says so in its
+    // status for the launcher; from then on the screen offers no DLSS and shows the value as kept.
+    {
+      const auto set_env = [](const char *name, const std::string &value) {
+#ifdef _WIN32
+        _putenv_s(name, value.c_str());
+#else
+        if (value.empty()) unsetenv(name); else setenv(name, value.c_str(), 1);
+#endif
+      };
+      const auto status_file = folder / "dlss.status";
+      set_env("FORZA_DLSS_RUNTIME", folder.string());
+      set_env("FORZA_DLSS_STATUS_FILE", status_file.string());
+      dlss_did_not_start = false;
+      { std::ofstream(status_file) << "ready: quality active: 1706x960 -> 2560x1440"; }
+      saved_settings[0].value = "1080p";
+      saved_settings[1].value = "quality";
+      saved_settings[kAntiAliasing].value = "integrated";
+      Snapshot();
+      Check(!dlss_did_not_start && DlssOffered(), "a running DLSS keeps its choices");
+      { std::ofstream(status_file) << "error: NVIDIA DLSS initialization failed; continuing with native rendering. See the game log."; }
+      Snapshot();
+      const auto at = std::find_if(settings[1].choices.begin(), settings[1].choices.end(),
+                                   [](const Choice &choice) { return choice.value == "quality"; });
+      Check(dlss_did_not_start && !DlssOffered() && settings[1].value == "quality" && IsKept(settings[1]) &&
+                at != settings[1].choices.end() && at->label == "DLSS Quality (not running)" &&
+                RequestedMode() == "off" && settings[kAntiAliasing].choices.size() == 1 &&
+                settings[kAntiAliasing].choices[0].label == "Game MSAA",
+            "DLSS that did not start is shown as not running, and no DLSS is offered");
+      { std::ofstream(status_file) << "ready: fsr3_quality active: 1706x960 -> 2560x1440"; }
+      Snapshot();
+      Check(dlss_did_not_start && !DlssOffered(), "for the rest of the run, also after another backend ran");
+      fs::remove(pending_path);
+      settings[0].value = "1440p";
+      Check(commit() && stored() == "\"output\"=\"1440p\";", "an Output-only Save stores only Output");
+      set_env("FORZA_DLSS_RUNTIME", "");
+      set_env("FORZA_DLSS_STATUS_FILE", "");
+      dlss_did_not_start = false;
+      saved_settings[0].value = "720p";
+      saved_settings[1].value = "off";
+      saved_settings[kAntiAliasing].value = "game";
+      Snapshot();
+    }
+    // #1194: an Output the renderer can't rebuild at is refused with a reason, before the renderer.
+    settings[0].value = "720p";
+    Check(LiveOutputProblem().rfind("Output 1280 x 720 can't change live", 0) == 0, "1280 x 720 is refused with a reason");
+    settings[0].value = "1440p";
+    Check(LiveOutputProblem().empty(), "1440p goes to the renderer");
+    settings = saved_settings;
     // A launcher Render scale of 4 to 8 is offered as it is, so an untouched Save keeps it.
     saved_settings[2].value = "4";
     Snapshot();

@@ -53,10 +53,39 @@ inline bool IsDlssMode(std::string_view mode) {
 // text). The renderer gives the same "initialization failed" for any part of the rebuild that fails;
 // for DLSS the likely causes are named without claiming which one it was.
 inline std::string RebuildFailureMessage(std::string_view status, std::string_view request) {
-  if (IsDlssMode(RequestMode(request)) && status.rfind("error: initialization failed", 0) == 0)
-    return "NVIDIA DLSS could not start. It needs a GeForce RTX card and a current NVIDIA driver; "
-           "the game log has the reason. The previous settings are back.";
+  if (status.rfind("error: initialization failed", 0) == 0) {
+    if (IsDlssMode(RequestMode(request)))
+      return "NVIDIA DLSS could not start. It needs a GeForce RTX card and a current NVIDIA driver; "
+             "the game log has the reason. The previous settings are back.";
+    return "The renderer could not start these settings; the game log has the reason. The previous "
+           "settings are back.";
+  }
   return std::string(status);
+}
+
+// Whether this start's DLSS or DLAA did not start, from the status the renderer writes for the
+// launcher (FORZA_DLSS_STATUS_FILE): "error: NVIDIA ..." when NVIDIA's runtime could not start or
+// stopped (the game then draws without it), "ready: ..." once it runs.
+inline bool DlssDidNotStart(std::string_view status) {
+  return status.rfind("error: NVIDIA", 0) == 0;
+}
+
+// The renderer rebuilds live only at 1920 x 1080, 2560 x 1440 and 3840 x 2160 (SDK patch 0075), and
+// on macOS also at 1280 x 720 without upscaling or a separate anti-aliasing (patch 0084): the outputs
+// the launcher allows FSR Native AA at too (fsr3.SIZES). A Save that would rebuild at another output
+// (1280 x 720, or a launcher size shown as current) stops with this message instead of the
+// renderer's "error: unsupported graphics settings"; empty when the output can be rebuilt.
+// `label`: the output as the row shows it; `mode`: what the request asks for (RequestedMode).
+inline std::string LiveOutputProblem(std::string_view output, std::string_view label,
+                                     std::string_view mode, bool macos) {
+  if (output == "1080p" || output == "1440p" || output == "4k") return {};
+  if (macos && output == "720p") {
+    if (mode == "off") return {};
+    return "At 1280 x 720 only Game MSAA without upscaling can change live. Choose an Output of "
+           "1920 x 1080 or more first, or make this change in the launcher.";
+  }
+  return "Output " + std::string(label) + " can't change live: the renderer rebuilds at 1920 x 1080, "
+         "2560 x 1440 and 3840 x 2160 only. Choose it in the launcher (Resolution preset).";
 }
 
 // The screen's name for an upscaler or anti-aliasing value (the Upscaling and Anti-aliasing rows);

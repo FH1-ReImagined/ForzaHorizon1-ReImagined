@@ -97,7 +97,13 @@ rebuilds as usual. On Linux and Windows it is greyed at Output 1280 x 720 too
 (any output other than 1080p, 1440p or 4K): pick an Output of 1080p or more and
 set MSAA scene resolution to 3x or lower in the same Save, or make the change in
 the launcher; Output 1280 x 720 itself is never a live change there (the Vulkan
-renderer rebuilds only for 1080p, 1440p and 4K), at any Render scale. With native ultrawide these
+renderer rebuilds only for 1080p, 1440p and 4K, the outputs the launcher allows
+FSR Native AA at as well), at any Render scale or anti-aliasing: a Save that
+asks for it stops before the renderer with "Output 1280 x 720 can't change
+live: the renderer rebuilds at 1920 x 1080, 2560 x 1440 and 3840 x 2160 only.
+Choose it in the launcher (Resolution preset)." (#1194; before, the renderer's
+"error: unsupported graphics settings"). On macOS 1280 x 720 changes live with
+Game MSAA and no upscaling. With native ultrawide these
 rows are fixed until restart, so the message does not come up there. ReGPU
 limits the scale itself and is not affected.
 
@@ -163,7 +169,14 @@ DLSS (a GeForce RTX) is known only when NVIDIA's runtime starts it, and the
 renderer reports any failed part of the rebuild the same way, so a failed DLSS
 Save says "NVIDIA DLSS could not start. It needs a GeForce RTX card and a
 current NVIDIA driver; the game log has the reason. The previous settings are
-back." Saved choices are written atomically to
+back." A failed rebuild in any other mode says "The renderer could not start
+these settings; the game log has the reason. The previous settings are back."
+When DLSS or DLAA was set for the start (through the launcher, which names the
+runtime) but NVIDIA's runtime did not start or stopped, the renderer says so in
+the status it writes for the launcher (`FORZA_DLSS_STATUS_FILE`, "error:
+NVIDIA ..."). The screen reads it when it opens: from then on in that run it
+offers no DLSS or DLAA choice, and the value set for the start is shown as
+"(not running)", exactly as in a start without the runtime (#1181). Saved choices are written atomically to
 `graphics-settings.json`; the launcher validates and imports them setting by
 setting at startup, on game exit, before Play, before Prebuild shaders and
 before a change made in the launcher (refreshing the Settings page). Any skipped or unsupported rows and ReGPU FSR

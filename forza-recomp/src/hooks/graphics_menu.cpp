@@ -319,6 +319,31 @@ constexpr size_t kLighting = 20;
 constexpr std::array<size_t, 21> kDisplayOrder{8, 0, 1, kAntiAliasing, 2, 5,
     kShadowSoftness, kAmbientOcclusion, kCarDetail, kLighting, kMotionBlur, 3, 4,
     kChaseNearFov, kChaseFarFov, kCockpitFov, kHoodFov, kBumperFov, 6, kMinimapOrientation, 7};
+// Set once NVIDIA's runtime failed or stopped in this run (the renderer's status for the launcher,
+// FORZA_DLSS_STATUS_FILE): from then on the DLSS choices are not offered, and a DLSS or DLAA value
+// this start set is shown as kept, "(not running)", as in a start without the runtime.
+bool dlss_did_not_start = false;
+void CheckDlssStatus() {
+  if (dlss_did_not_start) return;
+#ifdef _WIN32
+  const wchar_t *path = _wgetenv(L"FORZA_DLSS_STATUS_FILE");
+#else
+  const char *path = std::getenv("FORZA_DLSS_STATUS_FILE");
+#endif
+  if (!path || !*path) return;
+  std::ifstream in(std::filesystem::path(path), std::ios::binary);
+  std::string status(256, '\0');
+  in.read(status.data(), std::streamsize(status.size()));
+  status.resize(size_t(std::max<std::streamsize>(in.gcount(), 0)));
+  if (!save::DlssDidNotStart(status)) return;
+  dlss_did_not_start = true;
+  REXLOG_INFO("Graphics menu: DLSS did not start in this run ({}); its choices are not offered", status);
+}
+// DLSS starts only from the runtime folder the launcher prepares and names (FORZA_DLSS_RUNTIME;
+// the renderer refuses it otherwise), and not again once it failed in this run.
+[[maybe_unused]] bool DlssOffered() {
+  return std::getenv("FORZA_DLSS_RUNTIME") && !dlss_did_not_start;
+}
 // A value the row does not offer (DLSS or DLAA from forza.toml in a start without the DLSS runtime,
 // for example) is shown as it is, "(not running)", so a Save that leaves the row alone keeps it.
 // Both rows keep that choice for the whole visit, also after the player moved away from it.
@@ -361,7 +386,7 @@ void AntiAliasingChoices(bool opening = false) {
   if (rex::cvar::GetFlagByName("gpu_backend") == "vulkan") {
     aa.choices.push_back({"smaa", "SMAA 1x"});
 #ifdef _WIN32
-    if (std::getenv("FORZA_DLSS_RUNTIME")) aa.choices.push_back({"dlaa", "NVIDIA DLAA"});
+    if (DlssOffered()) aa.choices.push_back({"dlaa", "NVIDIA DLAA"});
 #endif
     aa.choices.push_back({"fsr3_native", "FSR Native AA (TAA)"});
   }
@@ -392,6 +417,7 @@ void FrameRateMenuChoices(const std::string &current) {
     rate.choices.push_back({std::to_string(fps), FrameRateLabel(fps)});
 }
 void Snapshot() {
+  CheckDlssStatus();
   settings = {
       {"output",
        "resolution",
@@ -465,9 +491,7 @@ void Snapshot() {
       settings[index].choices.push_back({std::to_string(degrees), std::to_string(degrees) + " degrees"});
   auto &modes = settings[1].choices;
 #ifdef _WIN32
-  // DLSS starts only from the runtime folder the launcher prepares and names (FORZA_DLSS_RUNTIME;
-  // the renderer refuses it otherwise), so without one it is not offered.
-  if (rex::cvar::GetFlagByName("gpu_backend") == "vulkan" && std::getenv("FORZA_DLSS_RUNTIME")) {
+  if (rex::cvar::GetFlagByName("gpu_backend") == "vulkan" && DlssOffered()) {
     modes.insert(modes.end(), {{"quality", "DLSS Quality"},
                                {"balanced", "DLSS Balanced"},
                                {"dlss", "DLSS Performance"}});
@@ -874,6 +898,17 @@ constexpr const char *kMotionBlurLater = " Motion blur changes at the next start
 #else
 constexpr const char *kMotionBlurLater = " Motion blur changes the next time the game starts from the launcher.";
 #endif
+// Why the renderer would refuse a rebuild at this Output (save::LiveOutputProblem); empty when it can
+// rebuild there. ReGPU answers every request itself.
+std::string LiveOutputProblem() {
+  if (rex::cvar::GetFlagByName("gpu_plugin") == "regpu") return {};
+#ifdef __APPLE__
+  constexpr bool macos = true;
+#else
+  constexpr bool macos = false;
+#endif
+  return save::LiveOutputProblem(settings[0].value, OutputLabel(settings[0].value), RequestedMode(), macos);
+}
 // The renderer's request: "id width height scale mode", for what the screen shows, a kept value
 // counted as off (RequestedMode).
 std::string RebuildRequest(uint64_t id) {
@@ -1502,6 +1537,10 @@ void Tick(PPCContext& ctx, uint8_t* base) {
           message = "Applied, but could not save settings.";
         }
       }
+    } else if (const auto output = LiveOutputProblem(); !output.empty()) {
+      // The renderer would refuse it as "unsupported graphics settings" (#1194).
+      completed = true;
+      message = output;
     } else if (const auto scale = save::LiveSceneScaleProblem(settings[2].value);
                !scale.empty() && rex::cvar::GetFlagByName("gpu_plugin") != "regpu") {
       // The renderer would refuse the request with its own text; say what to do instead. The
