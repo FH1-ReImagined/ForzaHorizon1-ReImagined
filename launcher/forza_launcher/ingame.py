@@ -268,9 +268,10 @@ def import_pending(cfg, log=print, on_error=None):
         applied = bool(changes) and not retry_cleanup
         if applied:
             previous = dict(cfg.settings)
-            # Values Battery saver or VR set for the last start only are not the player's choice (#1092).
+            # Values Battery saver or VR set for the last start only are not the player's choice (#1092),
+            # unless Upscaling and Anti-aliasing changed and need them (#1169).
             forced = {**(cfg.d["power"].get("applied") or {}), **(cfg.d["vr"].get("applied") or {})}
-            cfg.settings.update(power.without_forced(changes, forced))
+            cfg.settings.update(power.without_forced(changes, forced, cfg.settings))
             cfg.d["last_graphics_import"] = f"cleanup:{stamp}"
             try:
                 cfg.save()
