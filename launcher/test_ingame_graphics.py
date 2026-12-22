@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from forza_launcher import build_env, dlss, game, gpu, ingame, schema
+from forza_launcher import build_env, dlss, game, gpu, ingame, power, schema
 from forza_launcher.config import Config
 
 try:
@@ -219,7 +219,7 @@ class InGameGraphicsTests(unittest.TestCase):
     def test_upscaling_and_anti_aliasing_pair_as_the_game_writes_it(self):
         # The game stores Upscaling and Anti-aliasing together when either changed, with Output as the
         # screen showed it (#1092): the launcher checks one against the other, and the output row sets
-        # the launcher's Resolution, FSR 3's output and DLSS's output all at once.
+        # the launcher's Resolution, FSR 3's output and DLSS's output all at once (at 1080p and up).
         def outputs(expected):
             saved = Config(self.cfg.path).settings
             self.assertEqual(saved["resolution"], expected)
@@ -232,6 +232,9 @@ class InGameGraphicsTests(unittest.TestCase):
         # launcher, and its output (1440p) becomes 1080p.
         self.cfg.settings.update(present_effect="fsr3", fsr3_mode="quality", forza_antialiasing="game",
                                  frame_rate=90, resolution="1080p", fsr3_output_resolution="1440p")
+        # What Battery saver forced for that start, as the launcher keeps it (power.overrides).
+        self.cfg.d["power"]["applied"] = power.overrides(self.cfg.effective_settings())
+        self.assertEqual(self.cfg.d["power"]["applied"].get("present_effect"), "fsr")
         self.request(output="1080p", upscaler="off", anti_aliasing="smaa")
         errors = []
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
@@ -240,7 +243,21 @@ class InGameGraphicsTests(unittest.TestCase):
         saved = Config(self.cfg.path)
         self.assertEqual(saved.settings["forza_antialiasing"], "smaa")
         self.assertEqual(saved.settings["present_effect"], "bilinear")
+        self.assertEqual(saved.settings["frame_rate"], 90)
         outputs("1080p")
+        # The same at a start Resolution of 1280 x 720 (the default, as on a Steam Deck): the stored
+        # Output sets only Resolution, and FSR 3's output stays.
+        self.cfg.settings.update(present_effect="fsr3", fsr3_mode="quality", forza_antialiasing="game",
+                                 resolution="", fsr3_output_resolution="1440p")
+        self.cfg.d["power"]["applied"] = power.overrides(self.cfg.effective_settings())
+        self.request(output="720p", upscaler="off", anti_aliasing="smaa")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        saved = Config(self.cfg.path)
+        self.assertEqual(saved.settings["present_effect"], "bilinear")
+        self.assertEqual(saved.settings["forza_antialiasing"], "smaa")
+        self.assertEqual(saved.settings["resolution"], "720p")
+        self.assertEqual(saved.settings["fsr3_output_resolution"], "1440p")
+        self.cfg.d["power"]["applied"] = None
         # FSR 3 Quality to Performance at an output of 1440p: Anti-aliasing "integrated" and Output go
         # with it, so the launcher's Resolution becomes 1440p too, though only the FSR 3 mode changed.
         self.cfg.settings.update(present_effect="fsr3", fsr3_mode="quality", forza_antialiasing="game",

@@ -64,13 +64,15 @@ FSR 3 or a separate anti-aliasing method pass on the command line, and Battery
 saver's values. The one exception: when Upscaling or Anti-aliasing changed,
 both are stored, with Output, as the screen shows them, even over a launcher
 change made while the game runs. The launcher checks Anti-aliasing against
-Upscaling, and keeps one output per mode (Resolution, FSR 3's and DLSS's) that
-only the Output row sets, so the next start runs the new mode at the output the
-Save applied. The launcher sets all three from that one row at once
-(`ingame._translate_one`), not only the one of the mode in use: going from FSR 3
-Quality to Performance in the game also sets the launcher's Resolution to that
-output, and a Save that changes only Anti-aliasing sets the unused FSR 3 and
-DLSS outputs to it as well. (A Save that stored every row did the same.)
+Upscaling, and keeps one output per mode (Resolution, FSR 3's, and on Windows
+DLSS's) that only the Output row sets, so the next start runs the new mode at
+the output the Save applied. At an Output of 1080p and up the launcher sets all
+of them from that one row at once (`ingame._translate_one`), not only the one of
+the mode in use: going from FSR 3 Quality to Performance in the game also sets
+the launcher's Resolution to that output, and a Save that changes only
+Anti-aliasing sets the unused FSR 3 and DLSS outputs to it as well. At Output
+1280 x 720 it sets only Resolution; FSR 3's and DLSS's outputs stay as they
+were. (A Save that stored every row did the same.)
 
 A launcher Render scale of 4 to 8 shows in MSAA scene resolution as "5120 x
 2880 (4x, current)" and so on, and stays as it is when that row is not touched.
@@ -82,7 +84,13 @@ resolution to 3x or lower first, or make this change in the launcher." and
 nothing of it is applied; the game never lowers the scale on its own. MSAA
 scene resolution can be changed only with Upscaling Off and Anti-aliasing on
 Game MSAA (it is greyed otherwise), and a Save that sets it to 1x to 3x
-rebuilds as usual. ReGPU limits the scale itself and is not affected.
+rebuilds as usual. On Linux and Windows it is greyed at Output 1280 x 720 too
+(any output other than 1080p, 1440p or 4K): pick an Output of 1080p or more and
+set MSAA scene resolution to 3x or lower in the same Save, or make the change in
+the launcher; Output 1280 x 720 itself is never a live change there (the Vulkan
+renderer rebuilds only for 1080p, 1440p and 4K), at any Render scale. With native ultrawide these
+rows are fixed until restart, so the message does not come up there. ReGPU
+limits the scale itself and is not affected.
 
 A Save without a change writes nothing. A file the launcher would refuse (cut
 short, not JSON, another version, over 16384 bytes, not UTF-8), one the game

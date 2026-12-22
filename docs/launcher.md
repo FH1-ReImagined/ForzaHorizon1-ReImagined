@@ -1556,8 +1556,10 @@ it never applies there. An in-game Graphics Save stores only the rows the player
 [graphics-menu.md](graphics-menu.md)), so battery saver's values reach it only in a row the player changed there,
 with one exception: Upscaling, Anti-aliasing and Output are stored together as the screen shows them when either of the
 first two changed. Battery saver runs FSR 3 as FSR 1, so the screen shows Upscaling Off; if the player then picks SMAA,
-the stored Upscaling Off turns FSR 3 off in the launcher, and the stored Output sets FSR 3's output to that start's
-Resolution. A file from an older build holds every row, so the values battery saver forced at the last start (kept in
+the stored Upscaling Off turns FSR 3 off in the launcher, and at a start Resolution of 1080p and up the stored Output
+sets FSR 3's output to it. At 1280 x 720 (the usual case on a Steam Deck, whose preset leaves Resolution at the default)
+the stored Output sets only Resolution, to 720p, and FSR 3's output stays; an output the screen cannot store (a WxH
+Resolution) is not stored at all. A file from an older build holds every row, so the values battery saver forced at the last start (kept in
 `launcher.json` under `power`) are still not taken from it as the player's choice. The shader
 prebuild plans with the player's own settings. Tests: `launcher/test_power.py` (fake sysfs).
 
