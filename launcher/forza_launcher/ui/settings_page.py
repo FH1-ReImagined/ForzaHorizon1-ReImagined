@@ -1064,6 +1064,7 @@ class SettingsPage(QWidget):
         row = QHBoxLayout()
         row.setSpacing(12)
         self.server_status = QLabel("")
+        self.server_status.setTextFormat(Qt.PlainText)   # the address of a listed server
         self.server_status.setObjectName("settingLabel")
         self.server_status.setWordWrap(True)
         row.addWidget(self.server_status, 1)

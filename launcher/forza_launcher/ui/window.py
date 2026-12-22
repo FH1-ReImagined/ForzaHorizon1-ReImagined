@@ -705,7 +705,7 @@ class MainWindow(QMainWindow):
         'new' (start a new career there) or 'quit'."""
         box = QMessageBox(self)
         box.setWindowTitle("Your saves were not copied")
-        box.setText(f"Your saves were not copied into this copy's data folder {root}: {reason}.")
+        box.setText(literal(f"Your saves were not copied into this copy's data folder {root}: {reason}."))
         from .. import datafolder
         box.setInformativeText("If the game starts now, it starts a new career in that folder. Your saves are "
                                "still in their old folder, unchanged. " + datafolder.new_career_means(root))
@@ -1270,7 +1270,7 @@ def run(argv):
     try:
         win = MainWindow(cfg)
     except FirstRunImportError as exc:
-        QMessageBox.critical(None, APP_NAME, str(exc))
+        QMessageBox.critical(None, APP_NAME, literal(str(exc)))
         return 1
     from .gamepad import Navigation
     navigation = Navigation(win)

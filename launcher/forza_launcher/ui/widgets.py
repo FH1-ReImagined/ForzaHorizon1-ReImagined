@@ -130,6 +130,7 @@ def literal(text) -> str:
     text = str(text)
     if not QtGui.Qt.mightBeRichText(text):
         return text
+    text = text.replace("\r\n", "\n").replace("\r", "\n")   # one line break each, as in plain text
     return f'<span style="white-space:pre-wrap">{html.escape(text, quote=False)}</span>'
 
 

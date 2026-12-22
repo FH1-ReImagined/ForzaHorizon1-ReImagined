@@ -103,7 +103,7 @@ class CatalogModel(QAbstractListModel):
         if role == Qt.DisplayRole:
             return item.title
         if role == Qt.ToolTipRole:
-            return f'{item.title}\nCreator: {", ".join(item.creators) or "Not recorded"}'
+            return literal(f'{item.title}\nCreator: {", ".join(item.creators) or "Not recorded"}')
         if role == self.ItemRole:
             return item
         if role == self.SearchRole:

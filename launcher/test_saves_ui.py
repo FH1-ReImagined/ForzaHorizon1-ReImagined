@@ -63,6 +63,19 @@ class SaveUITests(unittest.TestCase):
         self.app.processEvents()
         self.assertFalse(self.page.busy(), 'Save thread did not finish')
 
+    def test_a_backup_named_like_html_shows_as_written(self):
+        from test_plain_text import outside_text_problems, outside_texts, shown
+        name = '<b>Before</b> &amp; after'
+        self.win.show_page(self.win.stack.indexOf(self.page))
+        self.wait_done()
+        self.page.name.setText(name)
+        self.page.create_button.click()
+        self.wait_done()
+        self.assertEqual(self.page.entries[0].label, name)
+        self.assertEqual(shown(self.page.table.item(0, 0).toolTip()), name)
+        self.assertGreater(outside_texts(self.page, (name,)), 0)
+        self.assertEqual(outside_text_problems(self.page, (name,)), [])
+
     def test_named_backup_restore_and_profile_change_guard(self):
         self.win.show_page(self.win.stack.indexOf(self.page))
         self.wait_done()

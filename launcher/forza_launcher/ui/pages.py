@@ -1207,9 +1207,10 @@ class SetupPage(QWidget):
         if tu:
             ok_tu, msg_tu = installer.inspect_title_update(tu)
             if not ok_tu:
-                QMessageBox.warning(self, "Title update",
-                                    msg_tu + "\n\nChoose a valid Title Update 4 package, or clear the field to build "
-                                    "the base game.")
+                from .widgets import literal
+                QMessageBox.warning(self, "Title update",   # (msg_tu can name a file inside the zip)
+                                    literal(msg_tu + "\n\nChoose a valid Title Update 4 package, or clear the field "
+                                            "to build the base game."))
                 return
         if self.ms is not None and not self.ms.isChecked():
             if not build_env.usable_vs_installed() and build_env.xwin_dirs(cfg.data_home() / "xwin") is None:

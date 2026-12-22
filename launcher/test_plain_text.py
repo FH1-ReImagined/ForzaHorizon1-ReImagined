@@ -19,11 +19,10 @@ from forza_launcher import mods, server_list, texture_compress, texture_packs  #
 from forza_launcher.config import Config  # noqa: E402
 
 try:
-    from PySide6.QtCore import QCoreApplication, QEvent, Qt
+    from PySide6.QtCore import QCoreApplication, QEvent, QModelIndex, Qt
     from PySide6.QtGui import QTextDocument
     from PySide6 import QtGui
-    from PySide6.QtWidgets import (QAbstractItemView, QApplication, QLabel, QListWidget, QMessageBox,
-                                   QTableWidget, QTreeWidget, QWidget)
+    from PySide6.QtWidgets import QAbstractItemView, QApplication, QLabel, QMessageBox, QWidget
 except ImportError:
     QApplication = None
 
@@ -58,26 +57,27 @@ def shown(text, fmt=None) -> str:
 
 
 def _item_tips(view):
-    if isinstance(view, QTableWidget):
-        items = (view.item(r, c) for r in range(view.rowCount()) for c in range(view.columnCount()))
-    elif isinstance(view, QListWidget):
-        items = (view.item(r) for r in range(view.count()))
-    elif isinstance(view, QTreeWidget):
-        items = []
-        stack = [view.topLevelItem(i) for i in range(view.topLevelItemCount())]
-        while stack:
-            it = stack.pop()
-            items += [(it, c) for c in range(view.columnCount())]
-            stack += [it.child(i) for i in range(it.childCount())]
-        return [(f"{view.objectName() or type(view).__name__} item", it.toolTip(c)) for it, c in items]
-    else:
+    """[(where, tooltip)] of every cell of an item view's model (item widgets and model views alike;
+    a tree's children too)."""
+    model, where = view.model(), f"{view.objectName() or type(view).__name__} item"
+    if model is None:
         return []
-    return [(f"{view.objectName() or type(view).__name__} item", it.toolTip()) for it in items if it is not None]
+    tips, parents = [], [QModelIndex()]
+    while parents:
+        parent = parents.pop()
+        for r in range(model.rowCount(parent)):
+            for c in range(model.columnCount(parent)):
+                index = model.index(r, c, parent)
+                tip = index.data(Qt.ToolTipRole)
+                if tip:
+                    tips.append((where, str(tip)))
+                if c == 0 and model.rowCount(index) > 0:
+                    parents.append(index)
+    return tips
 
 
-def outside_text_problems(root, markers=OUTSIDE) -> list:
-    """Every label and tooltip under `root` (item tooltips of lists and tables too) whose text holds
-    one of `markers` that it would not show as written: [] when all of them do."""
+def _texts(root):
+    """[(where, text, text format)] of every label and tooltip under `root` (item tooltips too)."""
     texts = []
     for w in [root] + root.findChildren(QWidget):
         name = w.objectName() or type(w).__name__
@@ -86,9 +86,15 @@ def outside_text_problems(root, markers=OUTSIDE) -> list:
         if w.toolTip():
             texts.append((f"tooltip of {name}", w.toolTip(), Qt.AutoText))
         if isinstance(w, QAbstractItemView):
-            texts += [(where, tip, Qt.AutoText) for where, tip in _item_tips(w) if tip]
+            texts += [(where, tip, Qt.AutoText) for where, tip in _item_tips(w)]
+    return texts
+
+
+def outside_text_problems(root, markers=OUTSIDE) -> list:
+    """Every label and tooltip under `root` (item tooltips of lists, tables and models too) whose
+    text holds one of `markers` that it would not show as written: [] when all of them do."""
     problems = []
-    for where, text, fmt in texts:
+    for where, text, fmt in _texts(root):
         lost = [m for m in markers if m in text and m not in shown(text, fmt)]
         if lost:
             problems.append(f"{where}: {text!r} does not show {lost}")
@@ -96,10 +102,9 @@ def outside_text_problems(root, markers=OUTSIDE) -> list:
 
 
 def outside_texts(root, markers=OUTSIDE) -> int:
-    """How many labels and tooltips under `root` hold a marker (so a check of none is not passed)."""
-    n = sum(1 for w in [root] + root.findChildren(QLabel) if isinstance(w, QLabel) and any(m in w.text() for m in markers))
-    return n + sum(1 for w in [root] + root.findChildren(QWidget) if any(m in w.toolTip() for m in markers)) + sum(
-        1 for v in root.findChildren(QAbstractItemView) for _, tip in _item_tips(v) if any(m in tip for m in markers))
+    """How many labels and tooltips under `root` hold a marker, as written or escaped (so that a
+    check that finds no problem has looked at something)."""
+    return sum(1 for _, text, fmt in _texts(root) if any(m in text or m in shown(text, fmt) for m in markers))
 
 
 class Questions:
@@ -128,6 +133,30 @@ class Literal(unittest.TestCase):
         for text in (NAME, VERSION, AUTHOR, DESCRIPTION, FOLDER, "Tom &lt;3", "  <b>x</b>  two  spaces\n\nend\n"):
             self.assertEqual(shown(literal(text)), text, text)
             self.assertNotEqual(literal(text), text) if QtGui.Qt.mightBeRichText(text) else None
+
+    def test_windows_line_ends_make_one_line_break_each(self):
+        from forza_launcher.ui.widgets import literal
+
+        def label_height(text, fmt):
+            lb = QLabel()
+            lb.setTextFormat(fmt)
+            lb.setText(text)
+            return lb.sizeHint().height()
+
+        def box_height(text, fmt):
+            box = QMessageBox()
+            self.addCleanup(box.deleteLater)
+            box.setTextFormat(fmt)
+            box.setText(text)
+            return box.findChild(QLabel, "qt_msgbox_label").sizeHint().height()
+
+        three = "<b>x</b> one\r\ntwo\r\nthree"
+        self.assertEqual(label_height(literal(three), Qt.AutoText), label_height(three, Qt.PlainText))
+        self.assertEqual(box_height(literal(three), Qt.AutoText), box_height(three, Qt.PlainText))
+        self.assertEqual(label_height(literal(three), Qt.AutoText), label_height(literal(three.replace("\r\n", "\n")), Qt.AutoText))
+        self.assertEqual(shown(literal(three)), three.replace("\r\n", "\n"))
+        lone = "<b>x</b> one\rtwo\rthree"   # a lone CR: three lines, as a message box shows it plain
+        self.assertEqual(box_height(literal(lone), Qt.AutoText), box_height(lone, Qt.PlainText))
 
     def test_the_label_helper_is_plain_and_link_labels_stay_rich(self):
         from forza_launcher.ui.mods_page import GUIDE_LINK, _link_label
@@ -362,7 +391,7 @@ class WindowTexts(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_the_status_line_the_damaged_dlc_warning_and_the_vr_runtime_show_text_as_written(self):
+    def test_status_line_boxes_and_settings_show_outside_text_as_written(self):
         from forza_launcher import build_env, vr
         from forza_launcher.ui import window as window_module
         tmp = tempfile.TemporaryDirectory()
@@ -391,6 +420,27 @@ class WindowTexts(unittest.TestCase):
                     page._finished(True, message)
                 self.assertEqual(warning.call_args.args[1], "Damaged DLC")
                 self.assertEqual(shown(warning.call_args.args[2]), message)
+                # Saves not copied into a portable copy: the system's words name the files
+                reason = "[Errno 13] Permission denied: 'content/<b>Pack</b> &amp; co'"
+                seen = []
+                with patch.object(QMessageBox, "exec", lambda box: seen.append(box.text())):
+                    win.carry_failure_choice(root, reason)
+                self.assertEqual(shown(seen[0]), f"Your saves were not copied into this copy's data folder {root}: {reason}.")
+                # Settings > Servers: Play uses a listed server's address
+                cfg.online["mode"], cfg.online["custom_server"] = "custom", "<b>x<i>.example:21200"
+                win.settings._show_server()
+                self.assertEqual(win.settings.server_status.textFormat(), Qt.PlainText)
+                self.assertEqual(win.settings.server_status.text(), "Play uses: Your server: <b>x<i>.example:21200")
+                # Build: a title update whose zip holds no valid package names the file inside it
+                win.setup.ms = None
+                with patch("forza_launcher.installer.check_game_folder", return_value=(True, "")), \
+                        patch("forza_launcher.installer.inspect_title_update",
+                              return_value=(False, "Could not read <b>tu</b>.bin: bad magic")), \
+                        patch.object(QMessageBox, "warning") as warning:
+                    cfg["tu_package"] = "tu.zip"
+                    win.setup._build()
+                self.assertEqual(warning.call_args.args[1], "Title update")
+                self.assertTrue(shown(warning.call_args.args[2]).startswith("Could not read <b>tu</b>.bin: bad magic\n\n"))
                 # Settings > VR: the name in the OpenXR runtime's manifest, in a label with links
                 with patch("forza_launcher.vr.detect", return_value=vr.Runtime("<b>Odd</b> &amp; XR", "/x.json")):
                     win.settings.rebuild()
