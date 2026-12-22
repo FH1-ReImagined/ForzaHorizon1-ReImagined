@@ -1293,6 +1293,11 @@ second address in `pins.py` (`_with_copy`).
   so the launcher downloads the same file from this repository's release `sdk-base-0.10.0.24`, with
   upstream's address as the second, #981) plus ReIGlue's plugin, runtime and codegen tool (the project's fork, built at its pinned commit) from
   `sdk-overlay/rexglue-overlay-<os>-amd64.tar.gz`, which CI builds and the installer carries.
+  On Linux the overlay also carries ReIGlue's headers (its entries of `include/`) and
+  `share/rexglue/` (the `rex_app.cpp` and entry point the game compiles); each replaces the
+  nightly's of the same name whole, so a Linux build compiles the SDK's sources as a Windows one
+  does (#1195; [sdk_patches.md](sdk_patches.md#what-a-linux-build-takes-from-reiglue)). The
+  Windows overlay is a whole ReIGlue install.
   ReIGlue's own FFmpeg submodule (the XMA decoder) is cloned from this organisation's fork,
   FH1-ReImagined/FFmpeg, not from the personal repository it started as (#985); `tools/build_rexglue_sdk.sh`
   runs `git submodule sync` first, so a source clone made earlier moves to the new address too.
