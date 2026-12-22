@@ -25,7 +25,7 @@ from .mods_page import ModsPage
 from .texture_packs_page import TexturePacksPage
 from .radio_page import RadioPage
 from .servers_page import ServersPage
-from .widgets import label, page_tabs
+from .widgets import label, literal, page_tabs
 
 MODS_PAGE_ID = 8
 TEXTURE_PACKS_PAGE_ID = 9
@@ -265,6 +265,7 @@ class MainWindow(QMainWindow):
         bl.addWidget(self._section_header())
         bl.addWidget(self.stack, 1)
         self.footer = QLabel("")
+        self.footer.setTextFormat(Qt.PlainText)   # task messages: file names, server words
         self.footer.setObjectName("muted")
         self.footer.setWordWrap(True)
         self.footer.hide()
@@ -709,7 +710,7 @@ class MainWindow(QMainWindow):
         'new' (start a new career there) or 'quit'."""
         box = QMessageBox(self)
         box.setWindowTitle("Your saves were not copied")
-        box.setText(f"Your saves were not copied into this copy's data folder {root}: {reason}.")
+        box.setText(literal(f"Your saves were not copied into this copy's data folder {root}: {reason}."))
         from .. import datafolder
         box.setInformativeText("If the game starts now, it starts a new career in that folder. Your saves are "
                                "still in their old folder, unchanged. " + datafolder.new_career_means(root))
@@ -1271,7 +1272,7 @@ def run(argv):
         if threading.current_thread() is not threading.main_thread():
             return   # a dialog must come from the GUI thread; the task wrappers report their own failures
         try:
-            QMessageBox.critical(None, "Unexpected error", f"{exc_type.__name__}: {exc}\n\nDetails: {log}")
+            QMessageBox.critical(None, "Unexpected error", literal(f"{exc_type.__name__}: {exc}\n\nDetails: {log}"))
         except Exception:
             pass
     sys.excepthook = report
@@ -1300,7 +1301,7 @@ def run(argv):
     try:
         win = MainWindow(cfg)
     except FirstRunImportError as exc:
-        QMessageBox.critical(None, APP_NAME, str(exc))
+        QMessageBox.critical(None, APP_NAME, literal(str(exc)))
         return 1
     from .gamepad import Navigation
     navigation = Navigation(win)
