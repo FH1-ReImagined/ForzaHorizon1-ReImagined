@@ -159,11 +159,18 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # headers and rex_app.cpp (before, Linux builds compiled the nightly's).
 # and 1430 (ReIGlue #112): the frame cost CSV (fh1_frame_cost_csv) on Direct3D 12 too, the same
 # 48 columns as Vulkan's; rows flushed once a second on both renderers (#1198).
-# The pin is ReIGlue main at #112's merge commit (1420 and 1430 since 460cf89).
+# and 1440 (ReIGlue #113): fh1_gpu_profile (GPU time per kind of work and per render pass) on
+# Direct3D 12 too, the same log lines and CSV as Vulkan's (#1085).
+# and 1450 (ReIGlue #114): d3d12_readback_release (a test switch, off by default): Direct3D 12
+# readback buffers no longer needed are kept for reuse or destroyed late, to test #1093's device losses.
+# and 1460 (ReIGlue #115): the frame cost CSV's four thread timers (53 columns now): the decoder's
+# CPU time, the time with the ring empty, the game waits for the recorder's stores and the present
+# step waits, only while the CSV is written (#607).
+# The pin is ReIGlue main at #115's merge commit (1440, 1450 and 1460 since 1259ae7).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=721f8efa984e20e03e94451a2f95267c29aa2f6e  # test only: ReIGlue branch deferred-no-zero-1470 (1470, merged with main at 1460), a compile check; do not merge
+REIGLUE_COMMIT=30aa91088bec4643be2cfeaac52bb31d0a931791  # test only: ReIGlue branch deferred-no-zero-1470 (1470, merged with main at 1490), a compile check; do not merge
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"

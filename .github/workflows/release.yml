@@ -437,7 +437,11 @@ jobs:
 
       - name: Test Linux dependency retry handling
         run: python3 -m unittest launcher/test_ci_linux_sdk_setup.py launcher/test_ci_toolchain_mirror.py
+      # A release tag (v*) builds the overlay fresh: no restore, and no save either, since a cache saved on a tag
+      # can only be restored by that same tag (#354). Everything but a v tag keeps the cache (pull requests, runs
+      # by hand on a branch); a run by hand on a v tag builds fresh too, as publish and SIGN_MODE treat it as a release.
       - id: cache
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         uses: actions/cache@v4
         with:
           path: rexglue-overlay-linux-amd64.tar.gz
@@ -663,7 +667,11 @@ jobs:
       # and git apply fails.
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
+      # A release tag (v*) builds the overlay fresh: no restore, and no save either, since a cache saved on a tag
+      # can only be restored by that same tag (#354). Everything but a v tag keeps the cache (pull requests, runs
+      # by hand on a branch); a run by hand on a v tag builds fresh too, as publish and SIGN_MODE treat it as a release.
       - id: cache
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         uses: actions/cache@v4
         with:
           path: rexglue-overlay-windows-amd64.tar.gz

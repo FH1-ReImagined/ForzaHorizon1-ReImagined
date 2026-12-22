@@ -1609,7 +1609,8 @@ first, which 1100's line says once the player turns on Detailed GPU reset report
 A measurement tool for the native renderer roadmap's first milestone (R0): per pass of the frame,
 the time of the three threads that limit it (the game's render thread, the GPU command decoder
 "GPU Commands" and the GPU recorder "GPU Recorder"; with the command processor not split, the
-decoder's column is the whole command processor), the GPU's time with `fh1_gpu_profile`, the
+decoder's column is the whole command processor), the GPU's time with `fh1_gpu_profile` (Vulkan, and
+Direct3D 12 since ReIGlue 1440), the
 draws the game submits per pass (counted where the game makes them, so the count does not change
 with the EDRAM tiles), and with the change-mask counter, per draw, which render state groups and
 recorder stages are unchanged since the previous draw. It ships off: without
