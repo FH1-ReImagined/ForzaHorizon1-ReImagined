@@ -3,8 +3,10 @@ project(overlay_sdk_compatibility LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Use the unmodified pinned nightly, just as the Linux launcher does. No game
-# files or generated guest code are needed to compile the actual HUD adapter.
+# CI configures this twice: with the SDK the Linux launcher stages (the pinned nightly with the
+# overlay's headers and share/rexglue over it, launcher/packaging/ci_stage_sdk.py, #1195) and with
+# the unmodified pinned nightly. No game files or generated guest code are needed to compile the
+# actual HUD adapter.
 find_package(rexglue 0.10.0 REQUIRED CONFIG)
 add_library(stock_sdk_overlay OBJECT
     ../../src/platform/cursor_idle.cpp

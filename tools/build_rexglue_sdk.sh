@@ -30,9 +30,12 @@
 # The defaults are this project's own clone and overlay: RecompiledHaloReach uses
 # ~/rexglue-sdk-src and ~/rexglue-sdk-patched, and the two may differ.
 #
-# Only the plugin, the runtime and bin/rexglue are taken from this build; every other SDK
-# file in the overlay is a symlink into the nightly, so they must be built from a ReIGlue
-# revision based on the nightly's exact commit to stay ABI-compatible with it.
+# The plugin, the runtime, bin/rexglue, the CMake helpers, the headers (include/) and the sources
+# the SDK gives a game to compile (share/rexglue/: rex_app.cpp, the entry point) are taken from
+# this build (#1195; on Windows the overlay is a whole ReIGlue install). Every other SDK file in
+# the overlay (the static libraries, the package files) is a symlink into the nightly, so they
+# must be built from a ReIGlue revision based on the nightly's exact commit to stay
+# ABI-compatible with it.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -151,8 +154,12 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # and 1410 (ReIGlue #110): Linux: a commit on an existing reservation checks the range with one
 # PROCMAP_QUERY ioctl per mapping instead of reading all of /proc/self/maps under the global lock,
 # so the frame where the world comes back after a race quit is shorter (#1176).
-# The pin is ReIGlue main at #110's merge commit (1270, 1280, 1350, 1360, 1380, 1390, 1400, 1410
-# and an empty commit since c03b1cf).
+# and 1420 (ReIGlue #111): the window title and the F3 overlay's build line say "ReIGlue v..."
+# (were "rexglue-v..."); on Linux the title since #1195, when the overlay started carrying ReIGlue's
+# headers and rex_app.cpp (before, Linux builds compiled the nightly's).
+# and 1430 (ReIGlue #112): the frame cost CSV (fh1_frame_cost_csv) on Direct3D 12 too, the same
+# 48 columns as Vulkan's; rows flushed once a second on both renderers (#1198).
+# The pin is ReIGlue main at #112's merge commit (1420 and 1430 since 460cf89).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
@@ -327,10 +334,58 @@ built="$SRC/out/linux-amd64/Release/librexgpu-xenos.so"
 mkdir -p "$OVERLAY/lib"
 for entry in "$NIGHTLY"/*; do
     case "$(basename "$entry")" in
-        lib|bin) ;;
+        lib|bin|include|share) ;;  # include and share: below
         *) ln -sfn "$entry" "$OVERLAY/$(basename "$entry")" ;;
     esac
 done
+# BEGIN sdk headers
+# The headers and share/rexglue/ come from ReIGlue's own install rules (#1195), as on Windows.
+# Before, they were the nightly's: a Linux game compiled the nightly's rex_app.cpp (no 0392 pad
+# check, no 1170 reason in the GPU plugin message) and its version.h, and code built against the
+# nightly's class layouts called ReIGlue's runtime, and the window title said rexglue-v (the pin
+# has 1420, which names ReIGlue there, but in version.h, which the game compiles).
+# Only the SDK's own install rules run (CMAKE_INSTALL_LOCAL_ONLY: the third-party projects' rules
+# want files this build does not make, such as SDL's test library), into a scratch prefix, with
+# HOME there too (the install registers the prefix in ~/.cmake/packages); only include/ and
+# share/rexglue/ are kept. Those rules install rex/ and the headers the SDK vendors (disruptorplus,
+# renderdoc, toml++, simde, xxHash, o1heap, imgui, spirv-tools); the headers that third-party
+# projects install themselves (fmt, spdlog, SDL3, Vulkan, VMA, Tracy, utf8cpp: submodules at the
+# nightly's commits) stay links to the nightly's, and so do share/'s other folders (licences, the
+# Vulkan registry: nothing a game compiles).
+headers_stage="$SRC/out/fh1-sdk-headers"
+rm -rf "$headers_stage"
+mkdir -p "$headers_stage/home"
+HOME="$headers_stage/home" cmake -DCMAKE_INSTALL_PREFIX="$headers_stage/prefix" \
+    -DCMAKE_INSTALL_CONFIG_NAME=Release -DCMAKE_INSTALL_LOCAL_ONLY=ON \
+    -P "$SRC/out/build/linux-amd64/cmake_install.cmake" > "$headers_stage/install.log" 2>&1 ||
+    { cat "$headers_stage/install.log" >&2; echo "installing ReIGlue's headers failed" >&2; exit 1; }
+for rel in include/rex/version.h include/rex/rex_app.h share/rexglue/rex_app.cpp; do
+    [ -f "$headers_stage/prefix/$rel" ] || { echo "ReIGlue's install has no $rel" >&2; exit 1; }
+done
+# Older overlays linked include/ and share/ to the nightly's: remove those links (only the
+# links), then swap the new trees in by rename.
+for dir in "$OVERLAY/include" "$OVERLAY/share"; do
+    [ -L "$dir" ] && rm "$dir"
+done
+rm -rf "$OVERLAY/.include.new" "$OVERLAY/.include.old"
+cp -a "$headers_stage/prefix/include" "$OVERLAY/.include.new"
+for entry in "$NIGHTLY"/include/*; do
+    [ -e "$OVERLAY/.include.new/$(basename "$entry")" ] || ln -s "$entry" "$OVERLAY/.include.new/"
+done
+[ -d "$OVERLAY/include" ] && mv "$OVERLAY/include" "$OVERLAY/.include.old"
+mv "$OVERLAY/.include.new" "$OVERLAY/include"
+rm -rf "$OVERLAY/.include.old"
+mkdir -p "$OVERLAY/share"
+for entry in "$NIGHTLY"/share/*; do
+    [ "$(basename "$entry")" = rexglue ] || ln -sfn "$entry" "$OVERLAY/share/$(basename "$entry")"
+done
+rm -rf "$OVERLAY/share/.rexglue.new"
+cp -a "$headers_stage/prefix/share/rexglue" "$OVERLAY/share/.rexglue.new"
+rm -rf "$OVERLAY/share/rexglue"
+mv "$OVERLAY/share/.rexglue.new" "$OVERLAY/share/rexglue"
+rm -rf "$headers_stage"
+echo "SDK headers and share/rexglue: $OVERLAY/include, $OVERLAY/share/rexglue"
+# END sdk headers
 for entry in "$NIGHTLY"/lib/*; do
     # The plugin and runtime are installed below (atomically); never swap them for a symlink.
     # lib/cmake is a directory of its own (below).

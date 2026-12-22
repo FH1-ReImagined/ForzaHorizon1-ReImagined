@@ -13,6 +13,42 @@
 > with the same numbers (tag `fh1-0.10.0.24-r2`; [vr.md](vr.md#the-sdk-side-reiglue-0390-0397)).
 > They have no file in `patches/rexglue-sdk/`; their rows below are their commit messages.
 
+## What a Linux build takes from ReIGlue
+
+On Windows the SDK overlay is a whole ReIGlue install. On Linux the launcher unpacks the pinned
+nightly and then the overlay that `tools/build_rexglue_sdk.sh` makes and
+`tools/package_sdk_overlay.sh` packs (`rexglue-overlay-linux-amd64.tar.gz`, inside the Linux
+package and the Flatpak). The overlay carries:
+
+- `lib/librexruntime.so`, `lib/librexgpu-xenos.so` (with `lib/fh1-native-scene.json`),
+  `bin/rexglue` and `lib/cmake/rexglue/rexglue_helpers.cmake`: built from ReIGlue;
+- `include/` and `share/rexglue/` (`rex_app.cpp`, `windowed_app_main_sdl.cpp`), since #1195:
+  what the SDK's own install rules install (`include/rex/` with the generated `version.h`, and
+  the headers it vendors: disruptorplus, renderdoc, toml++, simde, xxHash, o1heap, imgui,
+  spirv-tools), from ReIGlue. The headers that third-party projects install themselves (fmt,
+  spdlog, SDL3, Vulkan, VMA, Tracy, utf8cpp) are the nightly's copies: they are submodules at the
+  nightly's commits, and ReIGlue's SDL patches change no header. The archive carries only
+  ReIGlue's entries of `include/`; the launcher deletes the nightly's entries of the same names
+  (and `share/rexglue/`) before it unpacks it, so no nightly header stays among ReIGlue's;
+- `lib/libopenxr_loader.so.1` (VR) and `fh1-licenses/`.
+
+Everything else comes from the nightly: the static libraries and the package files
+(`rexglueConfig.cmake`, `rexglueTargets*.cmake`), and `share/`'s other folders (licences, the
+Vulkan registry). The game compiles none of them.
+
+Before #1195 the headers and `share/rexglue/` were the nightly's too, so a Linux game compiled the
+nightly's `rex_app.cpp` and `version.h` against ReIGlue's runtime: no 0392 pad check without focus
+and no reason in the 1170 GPU plugin message, and the window title still said `rexglue-v` after
+the pin moved to 1259ae7, which has 1420. Since #1195 Linux has all three, because the headers and
+`rex_app.cpp` come from ReIGlue. No commit
+gives a reason such as size, download time or licence for the partial overlay: it comes from
+RecompiledHaloReach, where only the GPU plugin was patched and every other file linked to the
+nightly, and the runtime, the codegen tool and the CMake helpers were added to it one at a time. ReIGlue
+kept the class layouts the game reads the nightly's on purpose (0419's presenter, the last member
+of `VulkanDevice`), so the mix worked; with the headers in the overlay that rule is no longer what
+keeps a Linux build right. The headers and `share/rexglue/` make the overlay 1.9 MB larger
+(8.6 MB to 10.5 MB packed, 26 MB to 40 MB unpacked; most of it is simde's headers).
+
 `patches/rexglue-sdk/` holds this project's patches to the ReXGlue SDK (nightly 0.10.0.24,
 commit `bd833a2`); `tools/build_rexglue_sdk.sh` applies them to the clone
 `~/rexglue-sdk-src-forza` and installs the patched GPU plugin, runtime and codegen tool into
@@ -259,10 +295,12 @@ presenter at a higher rate than the game.
 The hint lives in a private runtime side table, set through the optional C export
 `rexui_SetDialogContinuousRepaint` on the UI thread and forgotten when a dialog
 is removed or its drawer is destroyed. Neither ImGuiDialog nor ImGuiDrawer gains
-a public member or virtual function. The game compiles with the stock nightly
-headers; older runtimes without the export safely retain continuous repainting.
-Linux SDK CI compiles the actual HUD adapter against those stock headers, even
-on an SDK cache hit, and tests passive/mixed dialog policy and hint cleanup.
+a public member or virtual function. The game compiled with the stock nightly
+headers on Linux then (since #1195 it compiles ReIGlue's); older runtimes without the export
+safely retain continuous repainting.
+Linux SDK CI compiles the actual HUD adapter against the SDK the launcher stages
+(the nightly with the overlay, `launcher/packaging/ci_stage_sdk.py`) and against those stock
+headers, even on an SDK cache hit, and tests passive/mixed dialog policy and hint cleanup.
 
 0079 registers generated functions by iterating the existing null-terminated
 `PPCFuncMappings` table rather than emitting one virtual call per guest function.
@@ -1664,6 +1702,36 @@ Nothing in the game or the launcher sets `gpu_device_lost_fault_info`, `d3d12_ob
 `resolve_into_current_textures` or the three `spirv_` switches, and this pin adds no launcher
 option for them.
 
-Pinned at `460cf89`, ReIGlue main at #110's merge commit. Over `c03b1cf` it brings 1270, 1280,
-1350, 1360, 1380, 1390, 1400, 1410 and one empty commit ("Run CI again"). ReIGlue's own list now
-counts 247 commits.
+First pinned at `460cf89`, ReIGlue main at #110's merge commit. Over `c03b1cf` it brought 1270,
+1280, 1350, 1360, 1380, 1390, 1400, 1410 and one empty commit ("Run CI again"). ReIGlue's own list
+then counted 247 commits. The pin then moved to `1259ae7` (below).
+
+## ReIGlue 1420 and 1430: the window title says ReIGlue; the frame cost CSV on Direct3D 12 (#1198)
+
+Refs #1198.
+
+1420 ([ReIGlue #111](https://github.com/FH1-ReImagined/ReIGlue/pull/111)): the window title and
+the F3 overlay's build line name the fork: `forza [ReIGlue v<version>-<config>]` and
+`build: ReIGlue v<version>-<platform>-<config>@<time>` (they said `rexglue-v`), from
+`include/rex/version.h.in`. The app name in front of the title, which also names the user folder,
+the config file and the log, does not change. The title reached Windows with this pin and Linux
+with #1195, from which on Linux builds compile ReIGlue's `rex_app.cpp` and `version.h` (before,
+the nightly's, so the title said `rexglue-v` there). The build line is drawn by the runtime, which
+was already ReIGlue's on Linux. Nothing in the launcher or `tools/` reads the title or the build
+line.
+
+1430 ([ReIGlue #112](https://github.com/FH1-ReImagined/ReIGlue/pull/112)): the frame cost CSV
+(`--fh1_frame_cost_csv=<file>`) is written on Direct3D 12 too. Before, the switch was accepted
+there and no file was written (#1198). Both renderers write the same 48 columns with the same
+header; what Direct3D 12 does not measure yet stays 0 (the columns are in
+[perf.md](perf.md#frame-cost-csv-fh1_frame_cost_csv)). Its counters run only while the file is
+written, so without the switch nothing changes. On both renderers a row's end flushes the file
+when a second has passed since the last flush: the file is never closed, so a forced end (a window
+close, the close watchdog, a device loss) loses at most about a second of rows, where before it
+lost the last 4 KB (about 20 rows). The first row no longer carries the other threads' counters
+since the start (write faults, invalidations, background pipelines), which changes Vulkan's first
+row; Vulkan's other rows are written as before.
+
+Pinned at `1259ae7`, ReIGlue main at #112's merge commit. Over `460cf89` it brings 1420 (#111's
+merge `b1abe6c`) and 1430 (its two commits, `72d42ac` and `42cc6b8`). ReIGlue's own list now
+counts 249 commits.
