@@ -7,6 +7,7 @@
 //     forza-recomp/tests/fm4_track_mount_test.cpp forza-recomp/src/hooks/fm4_track_mount.cpp \
 //     forza-recomp/src/hooks/circuits.cpp -L$SDK/lib -lrexruntime -Wl,-rpath,$SDK/lib -fuse-ld=lld -o fm4-mount-test && ./fm4-mount-test
 #include "../src/hooks/fm4_file_error.h"
+#include "../src/hooks/fm4_file_table.h"
 #include "../src/hooks/fm4_track_mount.h"
 #include "../src/hooks/circuits.h"
 
@@ -92,6 +93,20 @@ int main() {
   CHECK(GameFatalFileError(1, 0, 1392) && GameFatalFileError(1, 0, 1393) && !GameFatalFileError(1, 0, 2));
   CHECK(GameFatalFileError(2, 0, 2) && GameFatalFileError(2, 0, 1392) && !GameFatalFileError(2, 1, 2));
   CHECK(!GameFatalFileError(1, 1, 1392) && !GameFatalFileError(3, 0, 2));
+
+  // the file count of a PVS header (tools/fm4_pvs.py write_fh1), which picks the circuits whose
+  // table of streamed files is raised (#1148)
+  {
+    using forza::fm4_track::PvsFileCount;
+    const uint8_t head[forza::fm4_track::kPvsHead] = {
+        'F', 'P', 'V', 'S', 0, 0, 0, 50, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0x26, 0x68};
+    CHECK(PvsFileCount(head, sizeof head) == 9832);  // Autopark's, before the converter's fix
+    CHECK(PvsFileCount(head, sizeof head - 1) == 0);
+    uint8_t other[sizeof head];
+    std::copy(std::begin(head), std::end(head), other);
+    other[7] = 27;  // FM4's version
+    CHECK(PvsFileCount(other, sizeof other) == 0);
+  }
 
   unsetenv("FORZA_TRACK_DIAG");
   rex::filesystem::VirtualFileSystem vfs;

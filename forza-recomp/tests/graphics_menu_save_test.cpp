@@ -1,0 +1,255 @@
+// What a Save of the Graphics screen stores (#1092): only the changed rows, merged into the file an
+// earlier Save left. Standalone: g++ -std=c++17 graphics_menu_save_test.cpp
+#include "../src/platform/graphics_menu_save.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
+using namespace forza::graphics_menu::save;
+
+namespace {
+int failures = 0;
+void Check(bool ok, const char* what) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL: %s\n", what);
+    ++failures;
+  }
+}
+// The screen's rows as a fresh visit shows them: a VR start's 72 fps and DLSS's render scale 2
+// came from the command line.
+std::vector<Row> Opened() {
+  return {{"output", "1440p"}, {"upscaler", "quality"}, {"resolution_scale", "2"}, {"frame_rate", "72"},
+          {"vsync", "true"}, {"anisotropic_override", "5"}, {"anti_aliasing", "integrated"},
+          {"motion_blur", "true"}, {"world_car_detail", "high"}};
+}
+std::vector<Row> With(std::vector<Row> rows, const std::string& key, const std::string& value) {
+  for (auto& row : rows)
+    if (row.key == key) row.value = value;
+  return rows;
+}
+std::string Settings(const std::string& text) {
+  const auto read = ReadSettingsFile(text);
+  if (!read) return "damaged";
+  std::string out;
+  for (const auto& entry : *read) out += entry.key + "=" + entry.value + ";";
+  return out;
+}
+}  // namespace
+
+int main() {
+  const auto opened = Opened();
+
+  // One row changed: only that row, not the forced 72 fps nor the render scale.
+  auto changed = ChangedRows(opened, With(opened, "motion_blur", "false"));
+  Check(changed.size() == 1 && changed[0].key == "motion_blur" && changed[0].value == "false",
+        "one changed row is the only row stored");
+  Check(ChangedRows(opened, opened).empty(), "an untouched screen stores nothing");
+
+  // Changed and changed back before Save: not a change.
+  Check(ChangedRows(opened, With(With(opened, "frame_rate", "90"), "frame_rate", "72")).empty(),
+        "a row changed and changed back is not stored");
+
+  // A row the player did change is stored even when it now equals a forced value elsewhere.
+  changed = ChangedRows(opened, With(opened, "frame_rate", "60"));
+  Check(changed.size() == 1 && changed[0].key == "frame_rate" && changed[0].value == "60",
+        "a forced row the player changed is stored");
+
+  // Rows that follow another row (Upscaling Off turns Anti-aliasing to the game's): both changed.
+  changed = ChangedRows(opened, With(With(opened, "upscaler", "off"), "anti_aliasing", "game"));
+  Check(changed.size() == 2 && changed[0].key == "upscaler" && changed[1].key == "anti_aliasing",
+        "dependent rows changed together are both stored, in screen order");
+
+  // A row the screen could not store when it opened (an output it cannot apply) counts as changed.
+  auto without_output = opened;
+  without_output.erase(without_output.begin());
+  changed = ChangedRows(without_output, opened);
+  Check(changed.size() == 1 && changed[0].key == "output", "a row missing from the baseline is a change");
+
+  // Rows an earlier Save applied but could not write are written by the next one.
+  changed = ChangedRows(opened, With(opened, "vsync", "false"), {"frame_rate"});
+  Check(changed.size() == 2 && changed[0].key == "frame_rate" && changed[0].value == "72" &&
+            changed[1].key == "vsync",
+        "unsaved rows are carried to the next Save");
+
+  // No file yet: only the changed rows.
+  bool damaged = true;
+  auto text = MergeSettingsFile("", {{"motion_blur", "false"}}, &damaged);
+  Check(!damaged, "no file is not damaged");
+  Check(text == "{\n  \"version\": 1,\n  \"settings\": {\n    \"motion_blur\": \"false\"\n  }\n}\n",
+        "a first Save writes the version and only its row");
+  Check(MergeSettingsFile("", {}).empty(), "nothing to write without a change or a file");
+
+  // A second Save of another row merges; a row saved again takes the new value in its place.
+  text = MergeSettingsFile(text, {{"frame_rate", "90"}});
+  Check(Settings(text) == "\"motion_blur\"=\"false\";\"frame_rate\"=\"90\";", "a second Save keeps the first");
+  text = MergeSettingsFile(text, {{"motion_blur", "true"}});
+  Check(Settings(text) == "\"motion_blur\"=\"true\";\"frame_rate\"=\"90\";",
+        "a row saved again is replaced in place");
+
+  // The file an older build wrote (every row) keeps every row this Save did not change.
+  const std::string full =
+      "{\n  \"version\": 1,\n  \"settings\": {\n    \"output\": \"1440p\",\n    \"upscaler\": \"off\",\n"
+      "    \"resolution_scale\": \"2\",\n    \"frame_rate\": \"120\",\n    \"vsync\": \"true\"\n  }\n}\n";
+  text = MergeSettingsFile(full, {{"vsync", "false"}, {"motion_blur", "false"}}, &damaged);
+  Check(!damaged && Settings(text) ==
+            "\"output\"=\"1440p\";\"upscaler\"=\"off\";\"resolution_scale\"=\"2\";\"frame_rate\"=\"120\";"
+            "\"vsync\"=\"false\";\"motion_blur\"=\"false\";",
+        "an older full file keeps its other rows");
+
+  // The launcher's rewrite (compact JSON, the rows it kept: ReGPU's FSR 1) and values that are not
+  // strings or are escaped stay as they were written.
+  text = MergeSettingsFile(
+      "{\"version\":1,\"settings\":{\"upscaler\":\"fsr1_quality\",\"anti_aliasing\":\"integrated\","
+      "\"x\":[1,{\"y\":null}],\"n\":-1.5e3,\"s\":\"a\\\"b\\u00e9\"}}",
+      {{"frame_rate", "60"}}, &damaged);
+  Check(!damaged && Settings(text) ==
+            "\"upscaler\"=\"fsr1_quality\";\"anti_aliasing\"=\"integrated\";\"x\"=[1,{\"y\":null}];"
+            "\"n\"=-1.5e3;\"s\"=\"a\\\"b\\u00e9\";\"frame_rate\"=\"60\";",
+        "the launcher's compact file and its kept rows survive");
+
+  // A damaged file: what the launcher could not read either is replaced by this Save's rows.
+  for (const char* bad : {"{\n  \"version\": 1,\n  \"settings\": {\n    \"vsync\": \"tr", "not json", "",
+                          "{\"version\":2,\"settings\":{\"vsync\":\"true\"}}",
+                          "{\"version\":\"1\",\"settings\":{\"vsync\":\"true\"}}",
+                          "{\"version\":1.0,\"settings\":{\"vsync\":\"true\"}}",
+                          "{\"version\":1,\"settings\":[\"vsync\"]}", "{\"version\":1}",
+                          "{\"version\":1,\"settings\":{}} trailing", "[1]",
+                          "\xEF\xBB\xBF{\"version\":1,\"settings\":{}}",
+                          "{\"version\":1,\"settings\":{\"a\":\"\x01\"}}",
+                          "{\"version\":1,\"settings\":{\"a\":01}}"}) {
+    const std::string existing(bad);
+    text = MergeSettingsFile(existing, {{"vsync", "false"}}, &damaged);
+    Check(damaged == !existing.empty(), "a damaged file is reported");
+    Check(Settings(text) == "\"vsync\"=\"false\";", "a damaged file holds only this Save's rows");
+  }
+  std::string deep = "{\"version\":1,\"settings\":{\"a\":";
+  for (int i = 0; i < 100000; ++i) deep += "[";
+  text = MergeSettingsFile(deep, {{"vsync", "false"}}, &damaged);
+  Check(damaged && Settings(text) == "\"vsync\"=\"false\";", "deep nesting is damaged, not a crash");
+
+  // Repeated keys: the last one is what Python's json reads; the changed row replaces both.
+  text = MergeSettingsFile("{\"version\":1,\"version\":1,\"settings\":{\"vsync\":\"true\",\"vsync\":\"false\"}}",
+                           {{"vsync", "true"}}, &damaged);
+  Check(!damaged && Settings(text) == "\"vsync\"=\"true\";\"vsync\"=\"true\";", "repeated keys are all replaced");
+
+  // A value the screen would never offer is still written as valid JSON.
+  text = MergeSettingsFile("", {{"output", "a\"b\\c\n"}});
+  Check(Settings(text) == "\"output\"=\"a\\\"b\\\\c\\u000a\";", "values are escaped");
+
+  // Upscaling and Anti-aliasing travel together (the launcher checks one against the other).
+  // The sequence: Battery saver started the game with FSR 3 turned into FSR 1, so the screen shows
+  // Upscaling Off; the player picks SMAA and Saves.
+  std::vector<Row> battery{{"upscaler", "off"}, {"resolution_scale", "1"}, {"anti_aliasing", "game"},
+                           {"motion_blur", "true"}};
+  auto smaa = With(battery, "anti_aliasing", "smaa");
+  changed = WithPairedRows(ChangedRows(battery, smaa), smaa);
+  Check(changed.size() == 2 && changed[0].key == "upscaler" && changed[0].value == "off" &&
+            changed[1].key == "anti_aliasing" && changed[1].value == "smaa",
+        "an Anti-aliasing change is stored with the Upscaling row the screen shows");
+  // A file an earlier build left with a lone anti_aliasing row (refused by the launcher, so kept):
+  // the next Save of only Upscaling (FSR 3 Quality to Performance) replaces both.
+  std::vector<Row> fsr3{{"upscaler", "fsr3_quality"}, {"resolution_scale", "1"},
+                        {"anti_aliasing", "integrated"}, {"motion_blur", "true"}};
+  auto performance = With(fsr3, "upscaler", "fsr3_performance");
+  changed = WithPairedRows(ChangedRows(fsr3, performance), performance);
+  text = MergeSettingsFile("{\"version\":1,\"settings\":{\"anti_aliasing\":\"smaa\"}}", changed);
+  Check(Settings(text) == "\"anti_aliasing\"=\"integrated\";\"upscaler\"=\"fsr3_performance\";",
+        "an Upscaling change replaces a stale lone Anti-aliasing row");
+  changed = WithPairedRows(ChangedRows(fsr3, With(fsr3, "motion_blur", "false")), fsr3);
+  Check(changed.size() == 1 && changed[0].key == "motion_blur", "other rows do not bring the pair");
+  changed = WithPairedRows(ChangedRows(fsr3, fsr3, {"anti_aliasing"}), fsr3);
+  Check(changed.size() == 2 && changed[0].key == "upscaler", "an unsaved Anti-aliasing row brings Upscaling");
+
+  // Output goes with the pair when it is a row the Save may store, as the screen shows it.
+  auto withOutput = Opened();
+  changed = WithPairedRows(ChangedRows(withOutput, With(withOutput, "upscaler", "fsr3_quality")),
+                           With(withOutput, "upscaler", "fsr3_quality"));
+  Check(changed.size() == 3 && changed[0].key == "output" && changed[0].value == "1440p" &&
+            changed[1].key == "upscaler" && changed[2].key == "anti_aliasing",
+        "an Upscaling change brings Output and Anti-aliasing");
+  changed = WithPairedRows(ChangedRows(withOutput, With(withOutput, "output", "4k")), With(withOutput, "output", "4k"));
+  Check(changed.size() == 1 && changed[0].key == "output", "an Output change alone is stored alone");
+  changed = WithPairedRows(ChangedRows(battery, smaa), smaa);
+  Check(changed.size() == 2, "an Output the Save may not store does not come with the pair");
+
+  // A merge that would be larger than the launcher reads keeps only this Save's rows.
+  std::string many = "{\"version\":1,\"settings\":{";
+  for (int i = 0; many.size() < kMaxFileBytes - 40; ++i) many += "\"k" + std::to_string(i) + "\":1,";
+  many += "\"z\":1}}";
+  Check(many.size() <= kMaxFileBytes && ReadSettingsFile(many), "a compact file just under the limit is read");
+  text = MergeSettingsFile(many, {{"vsync", "false"}}, &damaged);
+  Check(damaged && Settings(text) == "\"vsync\"=\"false\";", "a merge over 16384 bytes keeps only this Save's rows");
+  // Numbers: 32 characters at most (Python's json refuses very long integers).
+  Check(ReadSettingsFile("{\"version\":1,\"settings\":{\"n\":" + std::string(32, '9') + "}}").has_value(),
+        "a 32-character number is read");
+  Check(!ReadSettingsFile("{\"version\":1,\"settings\":{\"n\":" + std::string(33, '9') + "}}"),
+        "a longer number is damaged");
+  Check(!ReadSettingsFile("{\"version\":1,\"settings\":{\"n\":" + std::string(5000, '9') + "}}"),
+        "a 5000-digit number is damaged");
+
+  // The messages the screen shows.
+  Check(LiveSceneScaleProblem("3").empty() && LiveSceneScaleProblem("1").empty() &&
+            LiveSceneScaleProblem("9").empty() && LiveSceneScaleProblem("").empty(),
+        "scales the renderer rebuilds bring no message");
+  Check(LiveSceneScaleProblem("5") == "Render scale 5x from the launcher can't change live. With Upscaling Off, "
+                                     "set MSAA scene resolution to 3x or lower first, or make this change in the launcher.",
+        "Render scale 4x to 8x says what to do");
+  Check(LiveSceneScaleProblem("8").size() <= 240, "the message fits the screen's text limit");
+  Check(PresetRefusal({"MSAA scene resolution"}) ==
+            "Nothing saved: this Quality preset changes MSAA scene resolution, which needs the Vulkan renderer.",
+        "a preset refusal names its row");
+  Check(PresetRefusal({"Output resolution", "Upscaling", "MSAA scene resolution", "Anti-aliasing"}) ==
+            "Nothing saved: this Quality preset changes Output resolution, Upscaling, MSAA scene resolution and "
+            "Anti-aliasing, which need the Vulkan renderer.",
+        "a preset refusal names all its rows");
+
+  // Files the launcher refuses for good are damaged: larger than it reads, or not UTF-8.
+  std::string large = "{\"version\":1,\"settings\":{\"pad\":\"" + std::string(kMaxFileBytes, 'x') + "\"}}";
+  text = MergeSettingsFile(large, {{"vsync", "false"}}, &damaged);
+  Check(damaged && Settings(text) == "\"vsync\"=\"false\";", "a file over 16384 bytes is replaced");
+  std::string limit = "{\"version\":1,\"settings\":{\"pad\":\"\"}}";
+  limit.insert(limit.size() - 3, kMaxFileBytes - limit.size(), 'x');
+  Check(limit.size() == kMaxFileBytes && ReadSettingsFile(limit), "a file of exactly 16384 bytes is read");
+  for (const char* bad : {"\xC3", "\xC3\x28", "\xC0\xAF", "\xE0\x80\xAF", "\xED\xA0\x80", "\xF4\x90\x80\x80",
+                          "\xF8\x88\x80\x80\x80", "\xFF", "\x80", "\xE2\x82"}) {
+    text = MergeSettingsFile(std::string("{\"version\":1,\"settings\":{\"a\":\"") + bad + "\"}}",
+                             {{"vsync", "false"}}, &damaged);
+    Check(damaged && Settings(text) == "\"vsync\"=\"false\";", "a string that is not UTF-8 is damaged");
+  }
+  text = MergeSettingsFile("{\"version\":1,\"settings\":{\"a\":\"\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80\"}}",
+                           {{"vsync", "false"}}, &damaged);
+  Check(!damaged && Settings(text) == "\"a\"=\"\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80\";\"vsync\"=\"false\";",
+        "valid UTF-8 is kept as it is");
+
+  // Every prefix of the launcher's compact file and of the game's own output: damaged, except the
+  // complete text (with or without its last newline).
+  const auto trim = [](std::string value) {
+    while (!value.empty() && (value.back() == '\n' || value.back() == ' ')) value.pop_back();
+    return value;
+  };
+  const std::string compact =
+      "{\"version\":1,\"settings\":{\"upscaler\":\"fsr1_quality\",\"anti_aliasing\":\"integrated\","
+      "\"s\":\"a\\\"b\\u00e9\\\\\",\"n\":-1.5e3,\"x\":[true,false,null,{}]}}";
+  const std::string own = MergeSettingsFile("", {{"motion_blur", "false"}, {"frame_rate", "90"}});
+  for (const auto* whole : {&compact, &own}) {
+    Check(ReadSettingsFile(*whole).has_value(), "the complete text is read");
+    for (size_t length = 0; length < whole->size(); ++length) {
+      const auto prefix = whole->substr(0, length);
+      if (ReadSettingsFile(prefix).has_value() != (trim(prefix) == trim(*whole))) {
+        std::fprintf(stderr, "prefix %zu of %zu: %s\n", length, whole->size(), prefix.c_str());
+        Check(false, "every shorter prefix is damaged");
+      }
+    }
+  }
+  for (const char* cut : {"{\"version\":1,\"settings\":{\"a\":\"x\\", "{\"version\":1,\"settings\":{\"a\":\"\\u12",
+                          "{\"version\":1,\"settings\":{\"a\":\"\\u12\"}}", "{\"version\":1,\"settings\":{\"a\":\"\\x\"}}",
+                          "{\"version\":1,\"settings\":{\"a\":-}}", "{\"version\":1,\"settings\":{\"a\":1.}}",
+                          "{\"version\":1,\"settings\":{\"a\":1e}}", "{\"version\":1,\"settings\":{\"a\":tru}}",
+                          "{\"version\":1,\"settings\":{\"a\":[1,]}}", "{\"version\":1,\"settings\":{\"a\":1,}}"})
+    Check(!ReadSettingsFile(cut), "a cut or broken token is damaged");
+
+  if (failures) return EXIT_FAILURE;
+  std::fputs("graphics menu save: changed rows, merge, damaged files passed\n", stderr);
+  return EXIT_SUCCESS;
+}

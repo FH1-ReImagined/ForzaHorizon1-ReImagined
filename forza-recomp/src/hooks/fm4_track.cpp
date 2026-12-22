@@ -30,6 +30,7 @@
 
 #include "circuits.h"
 #include "fm4_file_error.h"
+#include "fm4_file_table.h"
 #include "fm4_stream_textures.h"
 #include "../platform/fixed_gpu_heap.h"
 
@@ -1650,14 +1651,45 @@ extern "C" REX_FUNC(sub_82E0B2A8) {
 // file number. The game does not check a number against it (sub_82E2D3B8). Circuits imported
 // before the converter counted the zone files of all their layouts have numbers past its end
 // (Top Gear 4531 of 4156, Autopark 13881 of 9832): the memory after it was read as pointers and
-// written, harmless while it was zero, a crash once another circuit had used it. The table gets
-// at least 20000 entries, the game's own default (80 KB; Colorado asks for 50120).
+// written, harmless while it was zero, a crash once another circuit had used it. A converted
+// circuit's table gets at least 20000 entries, the game's own default (80 KB; Colorado asks for
+// 50120). FH1's own scenes keep what they ask for, however few (the Autoshow 10, the paint shop
+// 6): the table is raised only for a count that a layout of a converted circuit in the game's
+// folder has in its PVS header. Whether the texture pack that sets world_track loads before
+// this call is not known, so it is not asked.
+namespace {
+using rex::X_STATUS;
+bool ConvertedCircuitAsksFor(uint32_t files) {
+  auto* vfs = rex::system::kernel_state()->file_system();
+  auto* tracks = vfs ? vfs->ResolvePath("game:\\media\\tracks") : nullptr;
+  if (!tracks) return false;
+  for (const auto& track : tracks->children()) {
+    if (!track->GetChild("fm4_stream_blocks.txt")) continue;  // the converter's marker
+    for (const auto& ribbon : track->children()) {
+      for (const auto& entry : ribbon->children()) {
+        std::string name = entry->name();
+        for (auto& ch : name) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+        if (name.size() < 4 || name.compare(name.size() - 4, 4, ".pvs") != 0) continue;
+        rex::filesystem::File* file = nullptr;
+        if (entry->Open(rex::filesystem::FileAccess::kFileReadData, &file) != X_STATUS_SUCCESS || !file)
+          continue;
+        uint8_t head[forza::fm4_track::kPvsHead] = {};
+        size_t read = 0;
+        file->ReadSync(std::span(head), 0, &read);
+        file->Destroy();
+        if (forza::fm4_track::PvsFileCount(head, read) == files) return true;
+      }
+    }
+  }
+  return false;
+}
+}  // namespace
 extern "C" REX_FUNC(__imp__sub_82E22E40);
 extern "C" REX_FUNC(sub_82E22E40) {
-  constexpr uint32_t kLeastFiles = 20000, kMostChanges = 0x1E00;  // the game's cap on r4
-  if (ctx.r5.u32 < kLeastFiles) {
+  using forza::fm4_track::kLeastFiles, forza::fm4_track::kMostFileChanges;
+  if (ctx.r5.u32 && ctx.r5.u32 < kLeastFiles && ConvertedCircuitAsksFor(ctx.r5.u32)) {
     REXLOG_INFO("FM4TRACK: streamed file table {} -> {} entries", ctx.r5.u32, kLeastFiles);
-    ctx.r4.u64 = kMostChanges;
+    ctx.r4.u64 = kMostFileChanges;
     ctx.r5.u64 = kLeastFiles;
   }
   __imp__sub_82E22E40(ctx, base);
