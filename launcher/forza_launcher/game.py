@@ -430,19 +430,24 @@ def build_plan(cfg: Config, game: GameInstall, write=True, refresh_xenia=False, 
     if write and import_graphics:
         ingame.import_pending(cfg, log)
     saver = power.decide(cfg.effective_settings()) if battery_saver else power.Saver()
+    # FSR Native AA at a Resolution preset the renderer cannot reconstruct at: the game's own anti-aliasing (#1180)
+    native_aa = fsr3.native_aa_fallback({**cfg.settings, **saver.settings})
+    forced = {**saver.settings, **native_aa}
     if write and battery_saver:
         if cfg.settings.get("battery_saver", power.OFF) != power.OFF:
             log(f"Battery saver: {'applies' if saver.active else 'off'} ({saver.reason})")
-        if (cfg.d["power"].get("applied") or {}) != saver.settings:
-            cfg.d["power"]["applied"] = dict(saver.settings) or None
+        if (cfg.d["power"].get("applied") or {}) != forced:
+            cfg.d["power"]["applied"] = dict(forced) or None
             try:
                 cfg.save()
             except OSError as e:
                 log(f"could not save launcher.json: {e}")
     real = cfg.d["settings"]
-    cfg.d["settings"] = {**real, **saver.settings}  # this start only; launcher.json keeps the player's
+    cfg.d["settings"] = {**real, **forced}  # this start only; launcher.json keeps the player's
     try:
         plan = _build_plan(cfg, game, write, refresh_xenia, log, saver, vr)
+        if native_aa:
+            plan.notes.append(fsr3.native_aa_text(real) + " Set Resolution preset to 1080p or higher to use it.")
         vr_rows = vr_module.forced_rows(cfg, plan.argv) if vr else {}
     finally:
         cfg.d["settings"] = real

@@ -433,6 +433,31 @@ class LauncherUITests(unittest.TestCase):
             self.assertTrue(page.rows[key].control.isEnabled())
             self.assertEqual(page.rows[key].dependency.text(), "")
 
+    def test_fsr_native_aa_keeps_resolution_preset_and_says_what_it_needs(self):
+        # #1180: FSR Native AA reconstructs at the Resolution preset (1080p, 1440p or 4K). The row stays
+        # reachable, both rows say what is needed, and Play is not refused at Default (it uses Game MSAA).
+        page = self.window.settings
+        self.cfg.settings.update(fh1_upscaler="off", present_effect="bilinear", forza_ultrawide=False, resolution="")
+        page._apply_dependencies()
+        page.set_value("forza_antialiasing", "fsr3_native")
+        row = page.rows["resolution"]
+        self.assertTrue(row.control.isEnabled())
+        self.assertEqual(row.dependency.text(), "")
+        for key in ("resolution", "forza_antialiasing"):
+            self.assertIn("FSR Native AA needs a Resolution preset of 1080p, 1440p or 4K; at Default Play uses "
+                          "Game default (MSAA) instead.", page.rows[key].warning.text())
+        self.assertEqual(page._play_refuses(dict(self.cfg.settings)), "")
+        page.set_value("resolution", "720p")
+        self.assertIn("at 720p Play uses", row.warning.text())
+        page.set_value("resolution", "1080p")
+        for key in ("resolution", "forza_antialiasing"):
+            self.assertNotIn("FSR Native AA needs", page.rows[key].warning.text())
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "fsr3_native")
+        # AMD FSR 3 as the upscaling filter still sets the output itself
+        page.set_value("present_effect", "fsr3")
+        self.assertFalse(row.control.isEnabled())
+        self.assertIn("FSR 3 output resolution", row.dependency.text())
+
     def test_settings_tabs_preserve_values_and_selected_page_after_rebuild(self):
         page = self.window.settings
         page.set_value("vsync", False)

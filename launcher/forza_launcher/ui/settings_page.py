@@ -527,7 +527,7 @@ class SettingsPage(QWidget):
         """What Play would refuse in `settings` (game._build_plan's checks of these settings), or ""; writes
         nothing."""
         from .. import antialiasing
-        with self._trying(dict(settings)):
+        with self._trying({**settings, **fsr3.native_aa_fallback(settings)}):   # as build_plan starts it (#1180)
             try:
                 dlss.configure(self.cfg, {}, [], [], write=False)
                 fsr3.configure(self.cfg, [], [])
@@ -695,7 +695,8 @@ class SettingsPage(QWidget):
         for key in ("fsr3_mode", "fsr3_output_resolution"):
             states[key] = (temporal, "Select AMD FSR 3 as the upscaling filter to use this setting.")
         for key in ("resolution", "resolution_scale"):
-            if temporal:
+            # FSR Native AA reconstructs at the Resolution preset (fsr3.configure), so that row stays (#1180)
+            if temporal and self.cfg.settings.get("present_effect") == "fsr3":
                 states[key] = (False, "Controlled by AMD FSR 3. Use the FSR 3 output resolution setting.")
         for key in ("gpu_backend", "resolution_scale"):
             if temporal:
@@ -1094,6 +1095,10 @@ class SettingsPage(QWidget):
         shadows = regpu.shadow_detail_warning(warning_settings)
         if shadows:
             found.setdefault("world_shadow_detail", []).append(shadows)
+        native_aa = fsr3.native_aa_text(self.cfg.settings)
+        if native_aa:
+            for key in ("resolution", "forza_antialiasing"):
+                found.setdefault(key, []).append(native_aa)
         saver = power.setting_warning(self.cfg.settings.get("battery_saver", power.OFF))
         if saver:
             found.setdefault("battery_saver", []).append(saver)

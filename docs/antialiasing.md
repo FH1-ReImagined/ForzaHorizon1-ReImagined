@@ -10,6 +10,13 @@ existing render path. Choosing a 1080p, 1440p or 4K output preset alone does not
 enable native-HUD rendering or override the scene/output scale arguments.
 SMAA, DLAA and FSR Native AA render at output resolution and disable the unused
 scene-scale control. Selecting DLAA preserves the stored MSAA scale.
+FSR Native AA's output is the Resolution preset, and the renderer reconstructs
+only at 1080p, 1440p and 4K. At Default (1280 x 720), 720p or a WxH preset,
+Play starts with Game default (MSAA) instead and says so in its notes, and the
+launcher keeps FSR Native AA as the setting. The Resolution preset row stays
+available with FSR Native AA, and it and the Anti-aliasing row say what is needed
+(#1180). The record of that start's Game MSAA (`launcher.json` `power.applied`)
+keeps an in-game Save of every row from taking it as the player's choice.
 Irrelevant launcher rows dim immediately, including their labels and values.
 
 SMAA uses the official high-preset three-pass spatial algorithm before HUD

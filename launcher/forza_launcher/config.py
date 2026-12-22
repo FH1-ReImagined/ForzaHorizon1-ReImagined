@@ -60,7 +60,8 @@ def _default():
         # The PC's CPU, RAM and card (#206): the detected specs plus what the player already answered
         # (dismissed: the warnings, world_detail: the offer of higher World detail; each a hardware signature).
         "specs": {"checked": False, "fingerprint": "", "dismissed": "", "world_detail": "", "values": None},
-        # Battery saver (#140): the settings it forced at the last start (power.py); None: none.
+        # Battery saver (#140): the settings it forced at the last start (power.py), with Game default (MSAA) for
+        # FSR Native AA at a Resolution preset under 1080p (fsr3.native_aa_fallback, #1180); None: none.
         "power": {"applied": None},
         # Saved with the imported settings so a locked file cannot replay them on restart.
         "last_graphics_import": "",
