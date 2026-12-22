@@ -30,7 +30,7 @@ from . import fm4cars, fm4tracks
 FOLDER = "Anthem"                 # both worlds' folder (FH2's codename); the game's track key "anthem"
 TOOL_KEY = "anthem"               # the tool's output: fm4-tracks/anthem and mods/fh2ff-anthem
 TOOL_MOD = "fh2ff-anthem"
-FORMAT = 1
+FORMAT = 2                        # 2: no lobby race off the zones (208 blank routes in 1)
 STREAM_BLOCKS = "fm4_stream_blocks.txt"   # in the world's folder: the converter's count for the game
 FF_TITLE, FH2_TITLE = 0x4D530AB5, 0x4D530AA4
 
@@ -201,6 +201,10 @@ def configure(info, env: dict, notes: list, room=""):
     if info.get("path") and not fm4cars._find_ci(Path(info["path"]), "media", "tracks", FOLDER, STREAM_BLOCKS):
         notes.append(f"{info.get('name', NAME)}'s world was imported by an earlier version and has no "
                      "collision or traffic that way: import it again on the Mods page.")
+    elif int(info.get("format", 1)) < FORMAT:
+        notes.append(f"{info.get('name', NAME)}'s world was imported by an earlier version and has races that "
+                     "do not work: import it again on the Mods page. Online, everyone in a room needs the "
+                     "same version.")
     online = bool(env.get("FORZA_SERVER"))
     if online:
         env["FORZA_ROOM"] = world_room(room, str(info.get("key", KEY)))

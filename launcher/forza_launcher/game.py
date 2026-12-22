@@ -329,7 +329,10 @@ class LaunchPlan:
     save_profile: object = None
     log_before_start: tuple | None = None  # identify a leftover log if this process never writes one
     roll_before_start: tuple | None = None  # the same for its roll (forza.1.log, session_roll)
-    fm4_track: str = ""  # the FM4 circuit this start drives on (#648), "" for Colorado
+    # the track folder of the circuit or world this start drives on (#648), "" for Colorado: the
+    # game names its state in the save by it (save_editor.trim_circuit_states). Both FH2 worlds'
+    # is Anthem, whatever their key.
+    fm4_track: str = ""
 
     def command_line(self) -> str:
         # Display only (the preview and `print-command`): the launcher starts self.argv as a list.
@@ -765,10 +768,12 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     args += extra
     own_env = parse_env(cfg.advanced.get("extra_env", ""))
     env.update(own_env)
-    if track is not None and track.get("kind") in ("fh2ff", "fh2") and own_env.get("FORZA_ROOM"):
-        # the player's own room keeps the world's ending: the server tells a world by it
+    if track is not None and track.get("kind") in ("fh2ff", "fh2") and env.get("FORZA_SERVER"):
+        # whichever server and room the player set (an empty FORZA_ROOM too), the room keeps the
+        # world's ending: the server tells a world by it, and keeps no results from one
         from . import fh2ffworld
-        env["FORZA_ROOM"] = fh2ffworld.world_room(own_env["FORZA_ROOM"], str(track["key"]))
+        room = own_env.get("FORZA_ROOM") or str(cfg.settings.get("live_room", "") or "")
+        env["FORZA_ROOM"] = fh2ffworld.world_room(room, str(track["key"]))
 
     if not paths.IS_WINDOWS:
         # play.sh: LD_LIBRARY_PATH="$SDK/lib:$BUILD" for a source build, "$DIR" for a package.
@@ -787,7 +792,7 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
         save_profile = saves.profile_for(cfg, root=root)
     return LaunchPlan(game, game.dir, [str(game.exe)] + args, env, unset, toml_path,
                       toml_text, server_argv, notes, home, dlss_status_file, dict(cfg.d['haptics']),
-                      save_profile=save_profile, fm4_track=track["key"] if track else "")
+                      save_profile=save_profile, fm4_track=str(track.get("folder") or track["key"]).lower() if track else "")
 
 
 def log_path_of(plan: "LaunchPlan"):

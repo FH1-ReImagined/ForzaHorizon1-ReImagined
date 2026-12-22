@@ -1,5 +1,6 @@
 """Import Fast & Furious (#821, experimental): the disc folders, the import with a stand-in
 converter, what a start in the world passes to the game, removal. Synthetic files only."""
+import json
 import os
 import sys
 import unittest
@@ -174,15 +175,28 @@ class World(WorldBase):
         self.assertEqual(fh2ffworld.world_room("é" * 40, "fh2"), "é" * 14 + "+fh2")
         self.cfg.settings["live_room"] = ""
         # a developer's own room wins, and keeps the world's ending the server goes by
-        for own, want in (("mine", "mine+anthem"), ("r" * 40, "r" * 25 + "+anthem")):
+        for own, want in (("mine", "mine+anthem"), ("r" * 40, "r" * 25 + "+anthem"), ("", "+anthem")):
             self.cfg.advanced["extra_env"] = "FORZA_ROOM=" + own
             self.assertEqual(self.plan().env["FORZA_ROOM"], want)
-        self.cfg.advanced["extra_env"] = ""
+        # a server of the extra environment alone has it too
         self.cfg.online["mode"] = "offline"
+        self.cfg.advanced["extra_env"] = "FORZA_SERVER=example.test:21200"
+        plan = self.plan()
+        self.assertEqual((plan.env["FORZA_SERVER"], plan.env["FORZA_ROOM"]), ("example.test:21200", "+anthem"))
+        self.cfg.advanced["extra_env"] = ""
+        plan = self.plan()
+        self.assertNotIn("FORZA_ROOM", plan.env)
         # the game reads those "0"s only with the world's block count: an import without it says so
         self.assertTrue(any("import it again" in n for n in plan.notes))
         (folder / "media" / "tracks" / "Anthem" / fh2ffworld.STREAM_BLOCKS).write_text("1000\n")
         self.assertFalse(any("import it again" in n for n in self.plan().notes))
+        # one from before the blank lobby routes were left out too
+        marker = folder / fm4tracks.MARKER
+        info = json.loads(marker.read_text())
+        self.assertEqual(info["format"], fh2ffworld.FORMAT)
+        marker.write_text(json.dumps(dict(info, format=1)))
+        self.assertTrue(any("import it again" in n for n in self.plan().notes))
+        marker.write_text(json.dumps(info))
         # a developer's switch in the extra environment still wins
         self.cfg.advanced["extra_env"] = "FORZA_TRACK_SPAWN=1,2,3"
         self.assertEqual(self.plan().env["FORZA_TRACK_SPAWN"], "1,2,3")
@@ -230,6 +244,10 @@ class World(WorldBase):
         self.assertIn(f"--fm4_track_dir={fm4tracks.store(self.cfg) / 'fh2'}", plan.argv)
         self.assertEqual(plan.env["FORZA_INSECURE_FILES"], "zipmanifest.xml|\\tracks\\anthem\\")
         self.assertTrue(any("Forza Horizon 2" in n for n in plan.notes))
+        # the save's trim keeps the state of the world's folder, which is not its key
+        self.assertEqual(plan.fm4_track, "anthem")
+        fm4tracks.select(self.cfg, "anthem")
+        self.assertEqual(self.plan(write=True).fm4_track, "anthem")
         with self.assertRaises(fh2ffworld.Fh2ffError):
             self.import_world(key="fh2", src=self.t / "FF")  # F&F's files given as FH2's
 

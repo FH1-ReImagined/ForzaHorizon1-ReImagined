@@ -695,17 +695,29 @@ def table_id(name):
     return h ^ 0xFFFF
 
 
+def string_zips(disc):
+    """{language, lower case: its string tables' zip}, whatever the case of the file's name."""
+    d = os.path.join(disc, "media", "stringtables")
+    return {f[:-4].lower(): os.path.join(d, f) for f in os.listdir(d) if f.lower().endswith(".zip")}
+
+
+def english_tracks(disc):
+    """The game's English names of its routes; without them no race can be told from a leftover."""
+    path = string_zips(disc).get("en")
+    data = fm4_cars.zip_member(path, "Tracks.str") if path else None
+    if data is None:
+        raise ValueError(f"{disc}: no Tracks.str in media/stringtables/EN.zip")
+    return fm4_cars.StringTable(data)
+
+
 def route_names(rows, ff_disc, fh1_disc, out_dir):
     """The rows' names, full and short, in the languages of the player's FH1 (English where the
     world's game has not the language), as FH1's NAME_TABLE with them added, written to
     out_dir/<language>/. Returns the rows with the references FH1 reads."""
-    def zips(disc):
-        d = os.path.join(disc, "media", "stringtables")
-        return {f[:-4].lower(): os.path.join(d, f) for f in os.listdir(d) if f.lower().endswith(".zip")}
-    theirs, columns = zips(ff_disc), ("DisplayName", "ShortDisplayName")
-    english = fm4_cars.StringTable(fm4_cars.zip_member(theirs["en"], "Tracks.str"))
+    theirs, columns = string_zips(ff_disc), ("DisplayName", "ShortDisplayName")
+    english = english_tracks(ff_disc)
     refs = {}
-    for lang, path in sorted(zips(fh1_disc).items()):
+    for lang, path in sorted(string_zips(fh1_disc).items()):
         data = fm4_cars.zip_member(path, NAME_TABLE + ".str")
         if data is None:
             continue
@@ -1344,7 +1356,7 @@ def _build_into(ff_disc, fh1_disc, update_zip, out, fh2_disc):
         # the world's own races and playground arenas: their rows and route files in FH1's terms
         resources.callback(fm4_cars.ZIPS.close, ff_disc, fh1_disc)      # the string tables' zips, read below
         lines = read_ai_lines(os.path.join(ff_disc, "media", "aiopenworld.zip"))
-        names = fm4_cars.StringTable(fm4_cars.zip_member(os.path.join(ff_disc, "media", "stringtables", "EN.zip"), "Tracks.str"))
+        names = english_tracks(ff_disc)
         routes = lobby_routes(world_routes(os.path.join(ff_disc, "media", "db", "gamedb.slt"), rb), names, rb,
                               lines, zone_cells(hexd, around=0))
         routes = route_names(routes, ff_disc, fh1_disc, os.path.join(mod, "media", "stringtables"))
