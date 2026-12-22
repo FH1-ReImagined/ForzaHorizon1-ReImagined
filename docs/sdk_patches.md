@@ -1588,12 +1588,13 @@ the switch, so with it off (the default) nothing changes.
 
 First pinned at `c03b1cf`, ReIGlue main at #104's merge commit. Besides 1240 and 1310 it brought two
 commits that change only ReIGlue's `docs/reiglue/commits.md` (the 1310 row and the count line). The
-pin then moved to `a8fbdb2` (below).
+pin then moved to `460cf89` (below).
 
-## ReIGlue 1270-1390: weak-GPU switches, device-loss reports and the close fix (#1079, #1093, #1131)
+## ReIGlue 1270-1410: weak-GPU switches, device-loss reports, the close fix and write faults (#1079, #1093, #1131, #1176)
 
-Refs #1031, #1032, #1079, #1093, #1131. Four of these change what a player sees or what the log
-says. The other two add switches for weak GPUs that are off by default and that nothing sets yet.
+Refs #1031, #1032, #1079, #1093, #1131, #1176. Five of these change what a player sees or what the
+log says, and one corrects a frame cost column. The other two add switches for weak GPUs that are off
+by default and that nothing sets yet.
 
 1360 ([ReIGlue #106](https://github.com/FH1-ReImagined/ReIGlue/pull/106)), Windows and Linux: a
 window close with keyboard and mouse on no longer deadlocks. SDL calls its event watchers while it
@@ -1641,10 +1642,28 @@ and that a resolve writes in part loads only the rows the resolve wrote, instead
 when next used (#1032). Measured at render scale 2 on an RX 9060 XT: 0.86 ms less GPU time a
 frame. It has not been measured on a weak GPU yet.
 
+1410 ([ReIGlue #110](https://github.com/FH1-ReImagined/ReIGlue/pull/110)), Linux: when the game
+commits memory inside a range it reserved earlier, the runtime checks that the range is mapped with
+the `PROCMAP_QUERY` ioctl (one call per mapping, as 1310 does for write faults) instead of reading
+and parsing all of `/proc/self/maps` (about 1,800 mappings in free roam) while the guest heap holds
+the global lock. What a player gets: the frame where the world comes back after quitting a race had
+52 to 61 such commits, and at the 120 fps cap on an RX 9060 XT it went from 39.6-40.3 ms to
+32.7-34.1 ms. Garage exit, race start and free roam were unchanged. Without the ioctl (a kernel
+older than 6.11) the file is read as before (#1176).
+
+1400 ([ReIGlue #110](https://github.com/FH1-ReImagined/ReIGlue/pull/110)), for developers: the
+frame cost CSV's `cpu_write_fault_ms` is now a write-watch fault's whole handling (the wait for the
+global lock, the protection lookup, the callbacks and the unprotect), counted and timed in
+nanoseconds by the access violation handler on every platform. It read 0 on Linux, because it timed
+only one callback and summed whole microseconds. `cpu_invalidation_ms` is timed in nanoseconds too.
+Both columns keep their names and their unit (ms). Nothing in this repository reads them: no tool
+in `tools/` and no part of `docs/perf.md`, and `tools/test_frame_cost.cpp` builds against the header
+unchanged (#1176).
+
 Nothing in the game or the launcher sets `gpu_device_lost_fault_info`, `d3d12_object_names`,
 `resolve_into_current_textures` or the three `spirv_` switches, and this pin adds no launcher
 option for them.
 
-Pinned at `a8fbdb2`, ReIGlue main at #108's merge commit. Over `c03b1cf` it brings 1270, 1280,
-1350, 1360, 1380, 1390 and one empty commit ("Run CI again"). ReIGlue's own list now counts 245
-commits.
+Pinned at `460cf89`, ReIGlue main at #110's merge commit. Over `c03b1cf` it brings 1270, 1280,
+1350, 1360, 1380, 1390, 1400, 1410 and one empty commit ("Run CI again"). ReIGlue's own list now
+counts 247 commits.
