@@ -95,11 +95,56 @@ def launch_context(cfg, plan):
         "private": tuple(str(p) for p in private if p),
         "pc": pc_summary(cfg.pc_specs()),
         "gpu": cfg.gpu.get("name") or cfg.gpu_vendor() or "Unknown (add GPU and driver)",
+        "gpu_vendor": cfg.gpu_vendor(),      # the card chosen in Settings; "" for Other (#1193)
         "settings": selected,
         "online": cfg.online.get("mode", "unknown"),
         "profile": cfg.profile.get("mode", "own"),
         "packaging": "Flatpak" if paths.IN_FLATPAK else "Packaged launcher" if paths.FROZEN else "Source",
     }
+
+
+# What the game logs once for the card it opened (SDK d3d12_provider.cpp / vulkan_provider.cpp, patch 0054):
+# "DXGI adapter in use: 1: NVIDIA GeForce GTX 1650 Ti (vendor 0x10DE, device 0x1F95)" and
+# "Vulkan device in use: 1: NVIDIA GeForce GTX 1650 Ti (vendor 0x10DE, device 0x1F95, discrete, API 1.3.0)".
+_IN_USE = re.compile(r"(?:DXGI adapter|Vulkan device) in use: \d+: (.+?) \(vendor 0x([0-9A-Fa-f]{4})")
+
+
+def installed_cards():
+    """The names of the graphics cards Windows lists (gpu.parse_powershell), without virtual or unknown ones.
+    Empty on Linux, where the launcher knows only the vendor. Runs on the worker: PowerShell can take seconds."""
+    if not gpu.IS_WINDOWS:
+        return []
+    try:
+        names = gpu.parse_powershell(gpu.powershell_text())[0]
+    except Exception:
+        return []
+    cards = []
+    for raw in names:
+        name = gpu.display_name(raw)
+        if name and gpu.vendor_from_adapters([raw])[0] and name.casefold() not in (c.casefold() for c in cards):
+            cards.append(name)
+    return cards
+
+
+def card_lines(cards, vendor, startup):
+    """The report's graphics card lines (#1193). With one card or none, today's single line stays with
+    what the launcher detected; with several, "in use" is the card the log says the game opened, else the
+    one of the vendor chosen in Settings, and the others follow as "also present". Returns [] when the
+    card in use is not known."""
+    if len(cards) < 2:
+        return []
+    in_use = ""
+    found = _IN_USE.findall(startup)
+    if found:
+        in_use = gpu.display_name(found[-1][0])
+        match = [c for c in cards if c.casefold() == in_use.casefold()]
+        in_use = match[0] if match else in_use
+    elif vendor:
+        in_use = next((c for c in cards if gpu.vendor_from_text(c) == vendor), "")
+    if not in_use:
+        return []
+    others = [c for c in cards if c.casefold() != in_use.casefold()]
+    return [("in use", in_use)] + [("also present", c) for c in others]
 
 
 def _message(line):
@@ -181,6 +226,12 @@ def collect(plan, code, context):
     if not gpu_name:
         vendor = gpu.vendor_from_adapters([str(context["gpu"])])[0]
         gpu_name = f"{gpu.label(vendor)} graphics" if vendor in gpu.LABELS else "Unknown (add GPU and driver)"
+    cards = card_lines(context["cards"] if "cards" in context else installed_cards(),
+                       context.get("gpu_vendor", ""), startup)
+    if cards:
+        gpu_lines = "".join(f"- GPU ({kind}): {clean(name)}\n" for kind, name in cards)
+    else:
+        gpu_lines = f"- GPU (launcher detection): {clean(gpu_name)}\n"
     system = " ".join((platform.system(), platform.release(), platform.version(), platform.machine()))
     try:
         version = game.game_version(plan.game)
@@ -198,7 +249,7 @@ def collect(plan, code, context):
         "## System\n"
         f"- Launcher: {__version__} ({context['packaging']})\n"
         f"- Game: {clean(version)}\n- OS: {clean(system)}\n"
-        f"- GPU (launcher detection): {clean(gpu_name)}\n"
+        f"{gpu_lines}"
         f"- CPU: {clean(context['pc']['cpu'])}\n- RAM: {clean(context['pc']['ram'])}\n"
         f"- VRAM: {clean(context['pc']['vram'])}\n"
         "- GPU driver: add version if not shown below\n"

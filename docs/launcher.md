@@ -675,7 +675,11 @@ indexes descriptions, not personal field values such as paths or server addresse
 After an unexpected game exit, **Play > Review crash report…** shows an editable report
 with the fault, host/guest call chain when logged, launcher/game versions, OS, GPU,
 launch-time graphics settings and the last 200 log lines (at most 64 KiB). Startup GPU
-and driver details are also collected from the first 32 KiB. Collection runs in the
+and driver details are also collected from the first 32 KiB. The GPU line is `GPU (launcher
+detection)`. On Windows with two or more graphics cards it is `GPU (in use)`, the card the log
+says the game opened (`DXGI adapter in use` / `Vulkan device in use`) or else the card of the
+vendor chosen in Settings, followed by `GPU (also present)` for each other card (#1193); when the card in use
+is not known the single detection line stays. Collection runs in the
 background; Play waits until collection finishes so another launch cannot replace
 the log being read. Navigation remains available. Normal closes, launcher Stop and
 successful game relaunches do not offer a crash report.

@@ -360,5 +360,53 @@ class GraphicsCardLineTests(LogTests):
                     self.assertNotIn(part, body)
 
 
+class TwoGraphicsCardsTests(LogTests):
+    """#1193: with two cards the report names the one the game ran on, not the first one found."""
+    CARDS = ["NVIDIA GeForce GTX 1650 Ti", "Intel(R) UHD Graphics"]
+    IN_USE_D3D12 = ("[2026-12-20 20:00:00.000] [info] [gpu] DXGI adapter in use: 0: Intel(R) UHD Graphics "
+                    "(vendor 0x8086, device 0x9BC4)")
+    IN_USE_VULKAN = ("[2026-12-20 20:00:00.000] [info] [gpu] Vulkan device in use: 1: NVIDIA GeForce GTX 1650 Ti "
+                     "(vendor 0x10DE, device 0x1F95, discrete, API 1.3.0)")
+
+    def report_with(self, cards, vendor="", log=()):
+        self.write(list(log) + D3D12_TAIL)
+        self.cfg.gpu.update(name="NVIDIA GeForce GTX 1650 Ti NVIDIA PCI\\VEN_10DE&DEV_1F95&SUBSYS_1\\4&1&0&0008")
+        context = {**crash_report.launch_context(self.cfg, self.plan), "cards": cards, "gpu_vendor": vendor}
+        return crash_report.collect(self.plan, 134, context).body
+
+    def test_the_chosen_card_is_the_one_in_use(self):
+        body = self.report_with(self.CARDS, "intel")
+        self.assertIn("- GPU (in use): Intel(R) UHD Graphics\n- GPU (also present): NVIDIA GeForce GTX 1650 Ti\n", body)
+        self.assertNotIn("launcher detection", body)
+
+    def test_the_card_the_log_names_wins_over_the_setting(self):
+        body = self.report_with(self.CARDS, "nvidia", [self.IN_USE_D3D12])
+        self.assertIn("- GPU (in use): Intel(R) UHD Graphics\n- GPU (also present): NVIDIA GeForce GTX 1650 Ti\n", body)
+        body = self.report_with(self.CARDS, "intel", [self.IN_USE_VULKAN])
+        self.assertIn("- GPU (in use): NVIDIA GeForce GTX 1650 Ti\n- GPU (also present): Intel(R) UHD Graphics\n", body)
+
+    def test_one_card_keeps_the_line_as_it_was(self):
+        body = self.report_with(["NVIDIA GeForce GTX 1650 Ti"], "nvidia", [self.IN_USE_VULKAN])
+        self.assertIn("- GPU (launcher detection): NVIDIA GeForce GTX 1650 Ti\n", body)
+        self.assertNotIn("in use)", body)
+
+    def test_nothing_known_keeps_the_fallback(self):
+        body = self.report_with([], "")
+        self.assertIn("- GPU (launcher detection): NVIDIA GeForce GTX 1650 Ti\n", body)
+        # Two cards but no choice and no log line: the card in use is not known, today's line stays.
+        body = self.report_with(self.CARDS, "")
+        self.assertIn("- GPU (launcher detection): NVIDIA GeForce GTX 1650 Ti\n", body)
+        self.assertNotIn("also present", body)
+
+    def test_installed_cards_skips_virtual_adapters_and_ids(self):
+        text = ('{"gpus": [{"Name": "NVIDIA GeForce GTX 1650 Ti", "AdapterCompatibility": "NVIDIA", '
+                '"PNPDeviceID": "PCI\\\\VEN_10DE&DEV_1F95\\\\4&1&0&0008"}, '
+                '{"Name": "Intel(R) UHD Graphics", "AdapterCompatibility": "Intel Corporation", "PNPDeviceID": ""}, '
+                '{"Name": "Microsoft Basic Display Adapter", "AdapterCompatibility": "Microsoft", "PNPDeviceID": ""}]}')
+        with patch.object(crash_report.gpu, "IS_WINDOWS", True), \
+                patch.object(crash_report.gpu, "powershell_text", return_value=text):
+            self.assertEqual(crash_report.installed_cards(), self.CARDS)
+
+
 if __name__ == "__main__":
     unittest.main()
