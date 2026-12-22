@@ -219,14 +219,20 @@ def _owner(cfg):
     return bytes.fromhex(owner)
 
 
-def _keys(cfg):
+def _material(cfg):
     executable = cfg.game_files()/'default.xex'
     try:
         info = executable.stat()
     except OSError as exc:
         raise saves.SaveError('Choose your FH1 game files in Setup before opening the editor.') from exc
-    owner = _owner(cfg)
-    material = _tables(str(executable.resolve()), info.st_size, info.st_mtime_ns)
+    return _tables(str(executable.resolve()), info.st_size, info.st_mtime_ns)
+
+
+def _keys(cfg, owner=None):
+    """The keys of the profiles `owner` signs (an XUID, 8 bytes; None: the one of the settings)."""
+    material = _material(cfg)
+    if owner is None:
+        owner = _owner(cfg)
     keys = []
     for window in material:
         table = window[TABLE_LEAD:]
@@ -255,7 +261,8 @@ class EditResult:
     document: Document
 
 
-def decode(profile, raw, keys):
+def _signed(raw):
+    """(the signed part, the body's length) of a whole ForzaProfile; SaveError when its layout is not one."""
     if not 76 <= len(raw) <= MAX_PROFILE or raw[:4] != b'cmss':
         raise saves.SaveError('Unsupported or damaged ForzaProfile file.')
     used = struct.unpack_from('>I', raw, 4)[0]
@@ -265,6 +272,11 @@ def decode(profile, raw, keys):
     length = reduce(operator.xor, struct.unpack_from('>5I', payload))
     if not 4 <= length <= MAX_PROFILE or 52 + ((length+15)//16)*16 != used:
         raise saves.SaveError('Invalid encrypted profile length.')
+    return payload, length
+
+
+def decode(profile, raw, keys):
+    payload, length = _signed(raw)
     for aes_key, mac_key in keys:
         if not hmac.compare_digest(hmac.digest(mac_key, payload, 'sha256'), raw[8:40]):
             continue
@@ -385,6 +397,70 @@ LAST_REBUILT_ENTRY = 'SteelworksToKHOutpostNighttime'
 DAMAGED = ('Your save\'s profile (ForzaProfile) does not pass the game\'s integrity check, so the game '
            'may close right after the title screen. In Library > Saves, restore a backup from before '
            'it happened (Your backups, then Restore selected).')
+
+
+# A save that another profile made (#1049). The game ties ForzaProfile to the XUID it was made with and
+# stops itself (exit code 77) a moment after START when it does not match, as with a damaged one: the
+# two look the same unless the XUID that signed the save is one this PC knows.
+UNKNOWN_OWNER = (
+    'The game cannot use this save: it was made under another profile, or it is damaged. '
+    'It would stop with an error right after the title screen.\n\n'
+    'If you copied the save from Xenia, choose Settings > Profile > Continue a Xenia Canary save instead.\n'
+    'If it was played under another profile elsewhere, add --profile_xuid= and that profile\'s 16-character ID '
+    'to Settings > Advanced > Extra command-line flags.\n'
+    'If it worked here before, restore a backup in Library > Saves.')
+
+
+def other_owner_text(owner, current, xenia):
+    """What to do about a save that `owner` made when the game starts as `current` (XUIDs in hex)."""
+    who = "the launcher's own profile" if current == game.LOCAL_PROFILE else current
+    text = (f'This save was made under another profile ({owner}). The game would start as {who} and stop '
+            'with an error right after the title screen.\n\n')
+    if owner == game.LOCAL_PROFILE:
+        return text + ('It belongs to the launcher\'s own profile: choose Settings > Profile > My own profile, '
+                       'and remove --profile_xuid from Settings > Advanced > Extra command-line flags if it is there.')
+    if xenia:
+        return text + ('To play your Xenia save, choose Settings > Profile > Continue a Xenia Canary save '
+                       f'and pick {owner}.')
+    return text + (f'To play it, add --profile_xuid={owner} to Settings > Advanced > Extra command-line flags.')
+
+
+def _known_owners(cfg):
+    """XUIDs whose saves this PC may have, as {hex: has a Forza Horizon save in Xenia}."""
+    from . import datafolder
+    known = {game.LOCAL_PROFILE: False}
+    try:
+        for copy in cfg.data_home().glob('xenia-*'):
+            if datafolder.XENIA_RE.fullmatch(copy.name):
+                known[copy.name[6:].upper()] = False
+    except OSError:
+        pass
+    try:
+        for xuid in game.xenia_candidates(Path(cfg.profile.get('xenia_content') or game.default_xenia_content())):
+            if re.fullmatch('[0-9a-fA-F]{16}', xuid):
+                known[xuid.upper()] = True
+    except OSError:
+        pass
+    return known
+
+
+def _mismatch(cfg, raw, owner):
+    """The question to ask before a start on a profile that fails its check with `owner`'s keys, which are
+    not the ones that signed it: names the XUID that did when this PC knows it."""
+    try:
+        _signed(raw)
+    except saves.SaveError:
+        return DAMAGED  # not whole, whoever made it
+    current = (owner or _owner(cfg)).hex().upper()
+    for xuid, xenia in _known_owners(cfg).items():
+        if xuid == current:
+            continue
+        try:
+            decode(None, raw, _keys(cfg, bytes.fromhex(xuid)))
+        except saves.SaveError:
+            continue
+        return other_owner_text(xuid, current, xenia)
+    return UNKNOWN_OWNER
 
 
 @dataclass(frozen=True)
@@ -517,10 +593,12 @@ def trimmed_states(body, keep='', salvaged=False):
 
 
 def trim_circuit_states(cfg, profile, keep='', cancelled=lambda: False, progress=lambda *_: None,
-                        keep_automatic=10):
+                        keep_automatic=10, owner=None):
     """Before a start: take the FM4 circuits' location states out of ForzaProfile (#850).
 
-    `keep` is the circuit being started (its state stays). Returns a CircuitTrim, or None when
+    `keep` is the circuit being started (its state stays), `owner` the XUID the game signs in with
+    (8 bytes; None: the one of the settings). A profile the game would refuse is left alone and
+    comes back as a warning, which names the profile that made it when it can (#1049). Returns a CircuitTrim, or None when
     the save needs nothing (or there is no profile, or no game files to read its keys from).
     A plain trim is backed up as an automatic backup (the same as the one the start just made,
     so no second copy, and rotated like the others: a trim can come with every start); a repair
@@ -532,7 +610,7 @@ def trim_circuit_states(cfg, profile, keep='', cancelled=lambda: False, progress
         except FileNotFoundError:
             return None
         try:
-            keys = _keys(cfg)
+            keys = _keys(cfg, owner)
         except saves.SaveError:
             return None
         saves._check(cancelled)
@@ -543,7 +621,7 @@ def trim_circuit_states(cfg, profile, keep='', cancelled=lambda: False, progress
         except saves.SaveError:
             salvaged = _salvage(raw, keys)
             if salvaged is None:
-                return CircuitTrim((), False, None, DAMAGED)
+                return CircuitTrim((), False, None, _mismatch(cfg, raw, owner))
             body, aes_key, mac_key = salvaged
         try:
             change = trimmed_states(body, keep, salvaged is not None)

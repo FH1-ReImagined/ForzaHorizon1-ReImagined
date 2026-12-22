@@ -144,13 +144,14 @@ class SaveUITests(unittest.TestCase):
     def test_start_takes_fm4_circuit_states_out_and_still_starts_on_a_damaged_save(self):
         from forza_launcher import save_editor
         calls, launched = [], []
-        def trim(cfg, profile, keep, cancelled, progress, keep_automatic):
+        def trim(cfg, profile, keep, cancelled, progress, keep_automatic, owner):
             calls.append((profile, keep, keep_automatic))
             return result
         plan = SimpleNamespace(save_profile=self.profile, fm4_track='suzuka')
         for result in (save_editor.CircuitTrim((), False, None, save_editor.DAMAGED),
                        save_editor.CircuitTrim(('Alps',), True, None)):
-            with patch.object(save_editor, 'trim_circuit_states', side_effect=trim):
+            with patch.object(save_editor, 'trim_circuit_states', side_effect=trim), \
+                    patch.object(self.page, '_play_refused_save', return_value=True):
                 self.page.before_launch(plan, lambda: launched.append(True))
                 self.wait_done()
             self.assertEqual(self.win.play.warn.text(), result.note())
@@ -164,6 +165,58 @@ class SaveUITests(unittest.TestCase):
             self.wait_done()
         self.assertEqual(launched, [True]*3)
         logged.assert_called_once()
+
+    def test_a_save_of_another_profile_asks_before_the_start(self):
+        from forza_launcher import save_editor
+        launched, failed, asked = [], [], []
+        warning = save_editor.other_owner_text('E030000004B490FA', game.LOCAL_PROFILE, True)
+        def ask(box):
+            asked.append((box.text(), [b.text() for b in box.buttons()], box.defaultButton().text()))
+            box.clicked = next(b for b in box.buttons() if b.text() == answer)
+        for answer in ('Cancel', 'Play anyway'):
+            with patch.object(save_editor, 'trim_circuit_states',
+                              return_value=save_editor.CircuitTrim((), False, None, warning)), \
+                    patch.object(QMessageBox, 'exec', ask), \
+                    patch.object(QMessageBox, 'clickedButton', lambda box: box.clicked):
+                self.page.before_launch(SimpleNamespace(save_profile=self.profile),
+                                        lambda: launched.append(answer), failed=failed.append)
+                self.wait_done()
+            self.assertEqual(self.win.play.warn.text(), warning)   # what to do stays on the page
+        self.assertEqual(launched, ['Play anyway'])
+        self.assertEqual(failed, ['Launch cancelled.'])            # only the start that did not happen
+        self.assertEqual([a[0] for a in asked], [warning]*2)
+        self.assertEqual(set(asked[0][1]), {'Play anyway', 'Cancel'})
+        self.assertEqual(asked[0][2], 'Cancel')
+
+    def test_a_repaired_save_starts_without_a_question(self):
+        from forza_launcher import save_editor
+        launched = []
+        with patch.object(save_editor, 'trim_circuit_states',
+                          return_value=save_editor.CircuitTrim(('Alps',), True, None)), \
+                patch.object(self.page, '_play_refused_save') as asked:
+            self.page.before_launch(SimpleNamespace(save_profile=self.profile), lambda: launched.append(True))
+            self.wait_done()
+        asked.assert_not_called()
+        self.assertEqual(launched, [True])
+
+    def test_the_check_uses_the_identity_the_start_signs_in_with(self):
+        from forza_launcher import save_editor
+        owner = 'E030000004B490FA'
+        def plan(argv=(), env=None, toml=''):
+            return SimpleNamespace(save_profile=self.profile, argv=list(argv), env=env or {}, toml_text=toml,
+                                   log_dir=self.root)
+        cases = [(plan(), game.LOCAL_PROFILE), (plan(['--profile_xuid='+owner]), owner),
+                 (plan(['--profile_xuid', owner]), owner), (plan(env={'FORZA_XUID': owner}), owner),
+                 (plan(toml=f'profile_xuid = "{owner}"'), owner), (plan(['--profile_xuid=nonsense']), None),
+                 (SimpleNamespace(save_profile=self.profile), None)]
+        with patch.dict(os.environ):
+            os.environ.pop('FORZA_XUID', None)
+            for start, expected in cases:
+                with self.subTest(expected=expected), \
+                        patch.object(save_editor, 'trim_circuit_states', return_value=None) as trim:
+                    self.page.before_launch(start, lambda: None)
+                    self.wait_done()
+                    self.assertEqual(trim.call_args.kwargs['owner'], expected and bytes.fromhex(expected))
 
     def test_a_cancelled_backup_tells_the_start(self):
         gate, started = threading.Event(), threading.Event()

@@ -42,7 +42,8 @@ class Target:
         return self.root / game.LOCAL_PROFILE / TITLE_ID / '00000001'
 
 
-def target_for_plan(plan):
+def _root_and_identity(plan):
+    """The save folder and the profile XUID (hex text) the game of this start uses."""
     import tomllib
     settings = tomllib.loads(getattr(plan, 'toml_text', ''))
     root = settings.get('user_data_root') or plan.log_dir
@@ -60,6 +61,19 @@ def target_for_plan(plan):
                 else:
                     identity = value
     identity = plan.env.get('FORZA_XUID', os.environ.get('FORZA_XUID', identity)) or identity
+    return root, identity
+
+
+def identity_for_plan(plan):
+    """The profile XUID the game of this start signs in with (8 bytes), or None when it is not valid."""
+    _root, identity = _root_and_identity(plan)
+    if not re.fullmatch('[0-9a-fA-F]{16}', identity) or int(identity, 16) == 0:
+        return None
+    return bytes.fromhex(identity)
+
+
+def target_for_plan(plan):
+    root, identity = _root_and_identity(plan)
     if not re.fullmatch('[0-9a-fA-F]{16}', identity) or int(identity, 16) == 0:
         raise ugc.CatalogError('Choose a valid offline profile identity in Settings.')
     root = Path(root)

@@ -1196,6 +1196,18 @@ until it is done (#237). Its progress is four step flags at the end of the profi
 the usual full backup, and changes nothing else. A save without that entry, or one whose
 entry does not parse exactly, shows nothing.
 
+**A save made under another profile (#1049).** The game ties `ForzaProfile` to the XUID it was made
+with and stops itself (exit code 77) right after the title screen when it is started as someone else,
+for example on a Xenia save copied by hand into the launcher's own profile folder. A damaged profile ends the same
+way. Before each start the launcher checks the profile with the XUID this start signs in with (the
+selected profile, `--profile_xuid`, `profile_xuid` in `forza.toml` or `FORZA_XUID`). If it does not match, a
+question comes before the game, with **Cancel** as the default and **Play anyway**. It names the
+profile that made the save when that is the launcher's own, one of the Xenia profiles found in the
+Xenia content folder or a `xenia-<XUID>` copy in the data folder, and says which setting plays it.
+The XUID cannot be read from the save itself, so for any other it says that the save is another
+profile's or damaged. The save is never changed. **Continue a Xenia Canary save** starts with the
+right XUID by itself and never asks.
+
 Format reference: [Pinyon Shift's FH1 save research](https://arcanite24.github.io/pinyon-shift/game-saves/).
 The editor's profile-table addresses and XUID derivation were checked against the local
 executables and a disposable game-generated profile. A no-edit round trip reproduced the

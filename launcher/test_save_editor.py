@@ -5,6 +5,7 @@ import hmac
 import os
 import struct
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -279,10 +280,12 @@ class CircuitStateTests(unittest.TestCase):
         patcher = patch.object(editor, '_keys', return_value=((bytes(16), bytes(32)), KEYS))
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.cfg = SimpleNamespace(profile={'mode': 'own', 'xenia_content': str(root/'no-xenia')},
+                                   advanced={}, data_home=lambda: root)
 
     def trim(self, raw, keep=''):
         self.file.write_bytes(raw)
-        return editor.trim_circuit_states(None, self.profile, keep)
+        return editor.trim_circuit_states(self.cfg, self.profile, keep)
 
     def states(self):
         document = editor.decode(self.profile, self.file.read_bytes(), (KEYS,))
@@ -357,7 +360,8 @@ class CircuitStateTests(unittest.TestCase):
         for name, raw in cases.items():
             with self.subTest(name):
                 result = self.trim(raw)
-                self.assertEqual(result.note(), editor.DAMAGED)
+                whole = name in ('tampered', 'wrong signature')  # another profile's save looks like that too
+                self.assertEqual(result.note(), editor.UNKNOWN_OWNER if whole else editor.DAMAGED)
                 self.assertIsNone(result.backup)
                 self.assertEqual(self.file.read_bytes(), raw)
         self.assertEqual(saves.snapshots(self.profile), ([], 0))
@@ -378,6 +382,77 @@ class CircuitStateTests(unittest.TestCase):
         with saves.locked(self.profile):
             with self.assertRaises(saves.SaveError):
                 editor.trim_circuit_states(None, self.profile)
+
+
+class OtherProfileTests(unittest.TestCase):
+    """A save made under another profile: named before the start (#1049)."""
+    XENIA, COPY, STRANGER = 'E030000004B490FA', 'E0300000AAAAAAAA', 'E0300000BBBBBBBB'
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.profile = saves.Profile(self.root, self.root/'data', 'local', 'Fixture')
+        self.file = self.profile.folder/'ForzaProfile/ForzaProfile'
+        self.file.parent.mkdir(parents=True)
+        (self.root/'xenia'/self.XENIA/editor.TITLE_ID/'00000001').mkdir(parents=True)
+        (self.root/('xenia-'+self.COPY)).mkdir()
+        # the player's online identity: not part of a save
+        (self.root/'live_identity.txt').write_bytes(b'xuid=0009000000000001\n')
+        self.cfg = SimpleNamespace(profile={'mode': 'own', 'xenia_content': str(self.root/'xenia')},
+                                   advanced={}, data_home=lambda: self.root)
+        # made-up key tables: the real derivation from an XUID, no game bytes
+        patcher = patch.object(editor, '_material', return_value=(bytes(range(96)), bytes(range(96, 192))))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def save_of(self, xuid, table=0):
+        aes, mac = editor._keys(self.cfg, bytes.fromhex(xuid))[table]
+        with patch(__name__+'.KEYS', (aes, mac)):
+            return profile_bytes()
+
+    def check(self, raw, owner=None):
+        self.file.write_bytes(raw)
+        def tree():  # the lock file of the save manager aside
+            return {p.relative_to(self.root).as_posix(): p.read_bytes() if p.is_file() else None
+                    for p in self.root.rglob('*') if 'save-backups' not in p.parts}
+        before = tree()
+        result = editor.trim_circuit_states(self.cfg, self.profile, owner=owner and bytes.fromhex(owner))
+        self.assertEqual(tree(), before)  # only says it: no save, copy or identity is written or moved
+        self.assertEqual(saves.snapshots(self.profile), ([], 0))
+        return '' if result is None else result.note()
+
+    def test_the_right_profile_starts_without_a_word(self):
+        for table in range(4):  # disc and TU4 images, each with a TU4 and a base-game signature
+            self.assertEqual(self.check(self.save_of(editor.game.LOCAL_PROFILE, table)), '')
+        self.assertEqual(self.check(self.save_of(self.STRANGER), self.STRANGER), '')
+
+    def test_a_xenia_save_names_the_setting_that_plays_it(self):
+        for table in range(4):
+            note = self.check(self.save_of(self.XENIA, table))
+            self.assertIn(self.XENIA, note)
+            self.assertIn("would start as the launcher's own profile", note)
+            self.assertIn('Continue a Xenia Canary save', note)
+
+    def test_a_save_of_a_xenia_copy_without_its_xenia_names_the_flag(self):
+        self.assertIn('--profile_xuid='+self.COPY, self.check(self.save_of(self.COPY)))
+
+    def test_the_launchers_own_save_under_another_identity(self):
+        note = self.check(self.save_of(editor.game.LOCAL_PROFILE), self.XENIA)
+        self.assertIn('My own profile', note)
+        self.assertIn(f'would start as {self.XENIA}', note)
+
+    def test_an_unknown_profile_and_damage_are_not_guessed(self):
+        self.assertEqual(self.check(self.save_of(self.STRANGER)), editor.UNKNOWN_OWNER)
+        raw = bytearray(self.save_of(editor.game.LOCAL_PROFILE))
+        raw[70] ^= 1
+        self.assertEqual(self.check(bytes(raw)), editor.UNKNOWN_OWNER)
+        self.assertEqual(self.check(bytes(raw[:60])), editor.DAMAGED)
+
+    def test_without_the_game_files_nothing_is_said(self):
+        raw = self.save_of(self.XENIA)
+        with patch.object(editor, '_material', side_effect=saves.SaveError('Choose your FH1 game files')):
+            self.assertEqual(self.check(raw), '')
 
 
 if __name__ == '__main__': unittest.main()
