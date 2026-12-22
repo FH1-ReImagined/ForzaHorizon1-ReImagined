@@ -321,7 +321,7 @@ Team roles:
 - Committers and reviewers: [Dyotson](https://github.com/Dyotson), [soconnor0919](https://github.com/soconnor0919). They are the repository's administrators: only they can change `main` without another person's review, and only they can create release tags.
 - Approvers: [Dyotson](https://github.com/Dyotson), [soconnor0919](https://github.com/soconnor0919). An approver approves each signing request in SignPath.
 
-Pull requests from people outside this team are reviewed by a team member before they are merged: every change to `main` needs the code owner's review ([`CODEOWNERS`](.github/CODEOWNERS)).
+Pull requests from people outside this team are reviewed by a team member before they are merged: GitHub lets such a pull request into `main` only with the code owner's approval ([`CODEOWNERS`](.github/CODEOWNERS)).
 
 Privacy: see our [privacy policy](PRIVACY.md). It says what the launcher and the game send, and it names the third-party services involved (GitHub, playit.gg, Discord) with links to their own policies. The Windows installer shows it before any choice and has an option that turns every online feature off.
 
