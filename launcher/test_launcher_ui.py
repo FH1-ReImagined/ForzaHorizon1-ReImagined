@@ -443,20 +443,47 @@ class LauncherUITests(unittest.TestCase):
         row = page.rows["resolution"]
         self.assertTrue(row.control.isEnabled())
         self.assertEqual(row.dependency.text(), "")
+        from forza_launcher import fsr3
         for key in ("resolution", "forza_antialiasing"):
-            self.assertIn("FSR Native AA needs a Resolution preset of 1080p, 1440p or 4K; at Default Play uses "
-                          "Game default (MSAA) instead.", page.rows[key].warning.text())
+            self.assertIn(fsr3.native_aa_text(self.cfg.settings), page.rows[key].warning.text())
+        self.assertIn("at Default, Play uses the game's own anti-aliasing", row.warning.text())
         self.assertEqual(page._play_refuses(dict(self.cfg.settings)), "")
+        # that start runs the game's own anti-aliasing with the stored Render scale and 3D scene resolution:
+        # both stay available (#1180)
+        for key in ("resolution_scale", "scene_resolution"):
+            if key in page.rows:
+                self.assertTrue(page.rows[key].control.isEnabled(), key)
         page.set_value("resolution", "720p")
-        self.assertIn("at 720p Play uses", row.warning.text())
+        self.assertIn("at 720p, Play uses", row.warning.text())
         page.set_value("resolution", "1080p")
         for key in ("resolution", "forza_antialiasing"):
             self.assertNotIn("FSR Native AA needs", page.rows[key].warning.text())
+        self.assertFalse(page.rows["resolution_scale"].control.isEnabled())   # FSR Native AA runs at 1080p
         self.assertEqual(self.cfg.settings["forza_antialiasing"], "fsr3_native")
         # AMD FSR 3 as the upscaling filter still sets the output itself
         page.set_value("present_effect", "fsr3")
         self.assertFalse(row.control.isEnabled())
         self.assertIn("FSR 3 output resolution", row.dependency.text())
+
+    def test_the_row_a_refused_anti_aliasing_names_stays_reachable(self):
+        # #1180: Play names the row that fixes a separate anti-aliasing method it refuses (antialiasing.refusal):
+        # Ultrawide gameplay, or Graphics API (Windows) with FSR Native AA, which AMD FSR 3 no longer greys there.
+        from forza_launcher import antialiasing
+        page = self.window.settings
+        self.cfg.settings.update(fh1_upscaler="off", present_effect="bilinear", forza_antialiasing="fsr3_native",
+                                 resolution="", forza_ultrawide=True)
+        page._apply_dependencies()
+        self.assertIn("Ultrawide gameplay", antialiasing.refusal(self.cfg.settings))
+        self.assertTrue(page.rows["forza_ultrawide"].control.isEnabled())
+        self.assertIn("Ultrawide gameplay", page._play_refuses(dict(self.cfg.settings)))
+        self.cfg.settings.update(forza_ultrawide=False, gpu_backend="d3d12")
+        page._apply_dependencies()
+        self.assertIn("needs Vulkan", page._play_refuses(dict(self.cfg.settings)))
+        if "gpu_backend" in page.rows:
+            self.assertTrue(page.rows["gpu_backend"].control.isEnabled())
+            page.set_value("gpu_backend", "vulkan")
+            self.assertEqual(page._play_refuses(dict(self.cfg.settings)), "")
+        self.cfg.settings["gpu_backend"] = "vulkan"
 
     def test_settings_tabs_preserve_values_and_selected_page_after_rebuild(self):
         page = self.window.settings

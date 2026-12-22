@@ -105,7 +105,9 @@ class IntelDriverNotice(QFrame):
         if not fix:
             return self.refresh()
         self._store(fix)
-        self.window.status("Graphics API: Direct3D 12 (Settings > Graphics)", False)
+        from .. import antialiasing
+        self.window.status("Graphics API: Direct3D 12 (Settings > Graphics)" +
+                           (". " + antialiasing.for_backend_note() if "forza_antialiasing" in fix else ""), False)
 
     def answer(self, use):
         if not self.cfg.vulkan_offer_text():

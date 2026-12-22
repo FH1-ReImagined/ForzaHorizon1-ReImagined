@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from forza_launcher import fsr3, game, gpu, ingame, power
+from forza_launcher import fsr3, game, gpu, ingame, power, schema
 from forza_launcher.config import Config, render_toml
 
 
@@ -53,8 +53,9 @@ class Fsr3Settings(unittest.TestCase):
 
 class NativeAaResolution(unittest.TestCase):
     """FSR Native AA reconstructs at the Resolution preset, which the renderer supports at 1080p, 1440p and 4K
-    only (#1180): Play at Default, 720p or a WxH preset starts with Game default (MSAA) and says so, instead of
-    stopping with "Unsupported AMD FSR 3 output resolution", and launcher.json keeps the player's choice."""
+    only (#1180): Play at Default, 720p or a WxH preset starts with the game's own anti-aliasing and says so,
+    instead of stopping with "Unsupported AMD FSR 3 output resolution", and launcher.json keeps the player's
+    choice. What a start refuses anyway gets the same answer at every preset, with a message that names the row."""
 
     def setUp(self):
         platform = patch.object(power, 'IS_WINDOWS', False)   # Battery saver as on Linux
@@ -84,7 +85,7 @@ class NativeAaResolution(unittest.TestCase):
                                              resolution=resolution, battery_saver=saver)
                     plan = self.plan()
                     native = '--fh1_upscaler=fsr3_native' in plan.argv
-                    needs = [n for n in plan.notes if 'FSR Native AA needs a Resolution preset' in n]
+                    needs = [n for n in plan.notes if 'FSR Native AA needs one of the' in n]
                     applied = Config(self.cfg.path).d['power']['applied'] or {}
                     self.assertEqual(Config(self.cfg.path).settings['forza_antialiasing'], 'fsr3_native')
                     if saver == 'on':   # Battery saver runs the game's own anti-aliasing anyway
@@ -100,14 +101,37 @@ class NativeAaResolution(unittest.TestCase):
                         self.assertFalse(native)
                         self.assertNotIn('--swap_post_effect=none', plan.argv)   # the Game MSAA start
                         self.assertEqual(len(needs), 1)
-                        self.assertIn(f"at {resolution or 'Default'} Play uses Game default (MSAA)", needs[0])
+                        self.assertEqual(needs, [fsr3.native_aa_text(self.cfg.settings)])
+                        self.assertIn(f"at {resolution or 'Default'}, Play uses the game's own anti-aliasing",
+                                      needs[0])
                         # an in-game Save during this start does not take Game MSAA as the player's (#1092)
                         self.assertEqual(applied, {'forza_antialiasing': 'game'})
                     self.plan(write=False, battery_saver=False)   # the shader prebuild plans for it too
-        # Ultrawide gameplay has no separate anti-aliasing at all (the Settings page turns it off): still refused
-        self.cfg.settings.update(battery_saver='off', resolution='', forza_ultrawide=True)
-        with self.assertRaises(RuntimeError):
+
+    def refused(self):
+        with self.assertRaises(RuntimeError) as caught:
             self.plan(write=False)
+        return str(caught.exception)
+
+    def test_what_is_refused_anyway_says_which_row_fixes_it(self):
+        # Ultrawide gameplay and Direct3D 12 have no separate anti-aliasing at any output; upscaling (DLSS
+        # stored on a card without it) includes its own: the same message at Default as at 1080p, never the
+        # unreadable "Unsupported AMD FSR 3 output resolution: ".
+        cases = [({'forza_ultrawide': True}, 'turn off Ultrawide gameplay'),
+                 ({'gpu_backend': 'd3d12'}, 'needs Vulkan: set'),
+                 ({'fh1_upscaler': 'quality'}, 'Upscaling includes anti-aliasing')]
+        for extra, words in cases:
+            answers = []
+            for resolution in ('', '720p', '1080p'):
+                with self.subTest(extra=extra, resolution=resolution):
+                    self.cfg = self.config()
+                    self.cfg.gpu['vendor'] = gpu.AMD
+                    self.cfg.settings.update(forza_antialiasing='fsr3_native', present_effect='bilinear',
+                                             resolution=resolution, **extra)
+                    self.assertEqual(fsr3.native_aa_fallback(self.cfg.settings), {})
+                    answers.append(self.refused())
+                    self.assertIn(words, answers[-1])
+            self.assertEqual(len(set(answers)), 1, answers)
 
     def test_an_older_launcher_json_and_the_steam_deck_preset(self):
         # The former combined FSR 3 "Native AA" mode migrates to FSR Native AA, with Resolution at Default.
@@ -121,6 +145,31 @@ class NativeAaResolution(unittest.TestCase):
         self.assertEqual((self.cfg.settings['forza_antialiasing'], self.cfg.settings['resolution']),
                          ('fsr3_native', ''))
         self.assertTrue(any('FSR Native AA needs' in n for n in self.plan().notes))
+
+    def test_a_typed_size_and_the_sentence(self):
+        # A typed 1920x1080 is not one of the choices the renderer reconstructs at by name: the sentence says so
+        for typed in ('1920x1080', '2560x1440'):
+            text = fsr3.native_aa_text(dict(forza_antialiasing='fsr3_native', resolution=typed))
+            self.assertIn('needs one of the Resolution preset choices 1080p, 1440p or 4K', text)
+            self.assertIn(f'at {typed}, Play uses', text)
+        # it promises the game's own anti-aliasing, as Scene anti-aliasing (MSAA) sets it (none on the Deck's Off)
+        self.assertIn(schema.BY_KEY['scene_msaa'].label, text)
+
+    def test_the_plan_never_swaps_the_live_settings(self):
+        # The shader prebuild plans on its worker thread while the Settings page may save launcher.json: this
+        # start's values (here the game's own anti-aliasing) never reach the live config (#1180).
+        self.cfg.settings.update(forza_antialiasing='fsr3_native', present_effect='bilinear', resolution='')
+        live = self.cfg.settings
+        seen = []
+        real = game._build_plan
+
+        def spy(cfg, *args, **kwargs):
+            seen.append((self.cfg.settings is live, self.cfg.settings['forza_antialiasing'],
+                         cfg.settings['forza_antialiasing']))
+            return real(cfg, *args, **kwargs)
+        with patch.object(game, '_build_plan', spy):
+            self.plan(write=False, battery_saver=False)
+        self.assertEqual(seen, [(True, 'fsr3_native', 'game')])
 
     def test_which_starts_fall_back(self):
         aa = dict(forza_antialiasing='fsr3_native', present_effect='bilinear', resolution='')

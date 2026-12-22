@@ -663,7 +663,10 @@ def warnings(s: Specs, settings: dict) -> list:
     if g == LOW and settings.get("present_effect") == "fsr3":
         out.append(Warn("present_effect", f"AMD FSR 3 is heavy for {_gpu_label(s)}; AMD FSR 1 costs far less.",
                         {"present_effect": "fsr"}))
-    if g == LOW and settings.get("forza_antialiasing") in ("smaa", "fsr3_native"):
+    from . import fsr3
+    # not FSR Native AA that starts with the game's own anti-aliasing anyway (#1180)
+    if g == LOW and settings.get("forza_antialiasing") in ("smaa", "fsr3_native") and \
+            not fsr3.native_aa_fallback(settings):
         out.append(Warn("forza_antialiasing", f"This anti-aliasing is an extra pass on every frame, and "
                         f"{_gpu_label(s)} has little to spare; the game's own is cheaper.",
                         {"forza_antialiasing": "game"}))

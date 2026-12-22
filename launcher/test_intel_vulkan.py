@@ -470,6 +470,15 @@ class Pages(unittest.TestCase):
         self.assertTrue(win.play.intel_driver.isHidden())
         self.assertTrue(win.setup.intel_driver.isHidden())
 
+    def test_use_direct3d_12_says_when_anti_aliasing_goes_back(self):
+        from forza_launcher import antialiasing
+        win, cfg = self.window(True, prepare=lambda c: c.settings.update(forza_antialiasing="fsr3_native"))
+        win.setup.intel_driver.use_d3d12.click()
+        self.assertEqual(cfg.settings["forza_antialiasing"], "game")
+        self.assertEqual(json.loads(cfg.path.read_text())["settings"]["forza_antialiasing"], "game")   # saved
+        self.assertIn(antialiasing.for_backend_note(), win.footer.text())
+        self.assertIn("Direct3D 12", win.footer.text())
+
     @staticmethod
     def gpu_backend_note(win, backend):
         # The Graphics API row only exists on Windows builds of the schema; a stand-in row takes its text.
@@ -741,6 +750,22 @@ class Direct3D12ForTheIntelDriver(unittest.TestCase):
         c.player_chose_graphics_api()
         c.apply_intel_vulkan_default()
         self.assertTrue(c.d3d12_for_intel_driver())
+
+    def test_direct3d_12_takes_a_separate_anti_aliasing_method_back_as_the_page_does(self):
+        # #1180: "Use Direct3D 12", the Intel preset and Reset's default on that driver apply the Settings page's
+        # rule (antialiasing.for_backend): never FSR Native AA or SMAA with Direct3D 12, which no start runs.
+        for aa in ("fsr3_native", "smaa"):
+            c = self.existing({"settings": {"gpu_backend": "vulkan", "forza_antialiasing": aa},
+                               "gpu": {"vendor": "intel", "checked": True}})
+            c.detect_vulkan([UHD_2020])
+            self.assertEqual(c.use_intel_vulkan_fix(), {"gpu_backend": "d3d12", "forza_antialiasing": "game"})
+            self.assertEqual(c.settings["forza_antialiasing"], "game")
+            c.settings.update(gpu_backend="vulkan", forza_antialiasing=aa)
+            self.assertIn("forza_antialiasing", c.apply_preset(gpu.INTEL))
+            self.assertEqual((c.settings["gpu_backend"], c.settings["forza_antialiasing"]), ("d3d12", "game"))
+            c.settings.update(gpu_backend="vulkan", forza_antialiasing=aa)
+            c.apply_intel_vulkan_default()
+            self.assertEqual(c.settings["forza_antialiasing"], "game")
 
     def test_never_for_other_cards_a_working_intel_driver_or_linux(self):
         for devices, vendor in (([XE_CURRENT], gpu.INTEL), ([UHD_2141], gpu.INTEL), ([VEGA_12], gpu.AMD),

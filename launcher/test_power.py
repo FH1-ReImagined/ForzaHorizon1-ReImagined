@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from forza_launcher import config, fsr3, game, gpu, ingame, power, schema
+from forza_launcher import config, game, gpu, ingame, power, schema
 from forza_launcher.config import Config
 
 
@@ -286,8 +286,10 @@ class LaunchPlan(unittest.TestCase):
             base = dict(before, resolution=resolution, fsr3_output_resolution="1440p", frame_rate=60,
                         resolution_scale=2)
             saver_values = power.overrides(base) if saver else {}
-            # launcher.json's power record, as game.build_plan writes it
-            saver_record = {**saver_values, **fsr3.native_aa_fallback({**base, **saver_values})}
+            # launcher.json's power record, as game.build_plan writes it: with FSR Native AA at Default or 720p
+            # (Battery saver off) the game's own anti-aliasing too
+            fallback = {"forza_antialiasing": "game"} if resolution != "1080p" and not saver else {}
+            saver_record = {**saver_values, **fallback}
             vr_record = {"frame_rate": 72, "resolution_scale": 2} if vr else {}   # vr.forced_rows
             forced = {**saver_record, **vr_record}
             screen = shown({**base, **forced})

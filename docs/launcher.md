@@ -1499,8 +1499,8 @@ quality (Quality, Balanced, Performance, Native AA) and output (1080p, 1440p, 4K
 `--resolution`, `--resolution_scale`, `--fh1_output_width/height`, `--fh1_upscaler=fsr3_<mode>`
 and keeps `--present_effect=fsr` as the presenter filter and fallback (`fsr3.py`; DLSS wins
 when it is on). Anti-aliasing > FSR Native AA (TAA) reconstructs at the Resolution preset instead,
-at 1080p, 1440p or 4K; at Default, 720p or a WxH preset Play starts with Game default (MSAA) and says so
-(`fsr3.native_aa_fallback`, #1180, see [antialiasing.md](antialiasing.md)). See [Rendering issues](rendering.md#temporal-upscaling-with-amd-fsr-3-51-2026-10-16).
+at 1080p, 1440p or 4K; at any other preset (Default, 720p, a WxH) Play uses the game's own anti-aliasing and
+says so (`fsr3.native_aa_fallback`, #1180, see [antialiasing.md](antialiasing.md)). See [Rendering issues](rendering.md#temporal-upscaling-with-amd-fsr-3-51-2026-10-16).
 Online: public (`forza-reimagined.playit.plus:56677`, written as `live_server` and `FORZA_SERVER`),
 local (the launcher starts the Forza Live server inside its own executable, or reuses one
 on port 21201, like `play.sh`), your own, or offline. **Online > Servers** (#587,

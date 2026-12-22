@@ -1,4 +1,5 @@
 """Finding the game binary and starting it the way tools/play.sh and play.bat do."""
+import copy
 import glob
 import os
 import re
@@ -442,15 +443,18 @@ def build_plan(cfg: Config, game: GameInstall, write=True, refresh_xenia=False, 
                 cfg.save()
             except OSError as e:
                 log(f"could not save launcher.json: {e}")
-    real = cfg.d["settings"]
-    cfg.d["settings"] = {**real, **forced}  # this start only; launcher.json keeps the player's
+    # This start's settings go in a copy of the config, never into the live one: launcher.json keeps the player's,
+    # also when the Settings page saves it while the shader prebuild plans on its worker thread.
+    start = copy.copy(cfg)
+    start.d = {**cfg.d, "settings": {**cfg.d["settings"], **forced}}
     try:
-        plan = _build_plan(cfg, game, write, refresh_xenia, log, saver, vr)
+        plan = _build_plan(start, game, write, refresh_xenia, log, saver, vr)
         if native_aa:
-            plan.notes.append(fsr3.native_aa_text(real) + " Set Resolution preset to 1080p or higher to use it.")
-        vr_rows = vr_module.forced_rows(cfg, plan.argv) if vr else {}
+            plan.notes.append(fsr3.native_aa_text(cfg.settings))
+        vr_rows = vr_module.forced_rows(start, plan.argv) if vr else {}
     finally:
-        cfg.d["settings"] = real
+        if hasattr(start, "gamertag_cleaned"):
+            cfg.gamertag_cleaned = start.gamertag_cleaned   # logged once
     plan.vr = bool(vr)
     # A real start only, as the power record: the shader prebuild (battery_saver=False) plans on a worker thread.
     if write and battery_saver and (cfg.d["vr"].get("applied") or {}) != vr_rows:
