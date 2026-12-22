@@ -133,8 +133,8 @@ struct Reader {
     while (at < text.size() && text[at] >= '0' && text[at] <= '9') ++at;
     return at > start;
   }
-  // At most 32 characters: Python's json refuses an integer of more than 4300 digits, and no
-  // writer of this file makes long numbers.
+  // At most 32 characters: the game treats a longer number as a damaged file (no writer of this
+  // file makes long numbers, and Python's json refuses an integer of more than 4300 digits).
   bool Number() {
     const size_t start = at;
     if (!NumberToken()) return false;
@@ -284,14 +284,15 @@ inline std::string MergeSettingsFile(std::string_view existing, const std::vecto
   return out;
 }
 
-// The message when Direct3D 12 refuses a whole Save because the Quality preset picked in it moves
-// rows that need the Vulkan renderer (`rows`: their labels on the screen).
+// The message when Direct3D 12 refuses a whole Save that picks a Quality preset while rows that
+// need the Vulkan renderer moved, whether the preset moved them or they were changed by hand in the
+// same Save (`rows`: their labels on the screen). A preset is applied whole or not at all.
 inline std::string PresetRefusal(const std::vector<std::string>& rows) {
   std::string names;
   for (size_t i = 0; i < rows.size(); ++i)
     names += (i == 0 ? "" : i + 1 == rows.size() ? " and " : ", ") + rows[i];
-  return "Nothing saved: this Quality preset changes " + names + ", which " +
-         (rows.size() == 1 ? "needs" : "need") + " the Vulkan renderer.";
+  return "Nothing saved: " + names + (rows.size() == 1 ? " needs" : " need") +
+         " the Vulkan renderer, and a Quality preset is applied whole or not at all.";
 }
 
 // The Vulkan renderer rebuilds live only at an MSAA scene of 1x to 3x (SDK patch 0075). A launcher
@@ -301,7 +302,8 @@ inline std::string PresetRefusal(const std::vector<std::string>& rows) {
 inline std::string LiveSceneScaleProblem(std::string_view scale) {
   if (scale.size() != 1 || scale[0] < '4' || scale[0] > '8') return {};
   return "Render scale " + std::string(scale) + "x from the launcher can't change live. With Upscaling "
-         "Off, set MSAA scene resolution to 3x or lower first, or make this change in the launcher.";
+         "Off and Anti-aliasing on Game MSAA, set MSAA scene resolution to 3x or lower first, or make "
+         "this change in the launcher.";
 }
 
 }  // namespace forza::graphics_menu::save

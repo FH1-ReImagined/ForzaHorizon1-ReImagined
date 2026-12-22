@@ -41,6 +41,8 @@ def _default():
         # FM4 circuits (#648, fm4tracks.py, experimental): the one Play starts on ("": FH1's Colorado).
         "fm4_tracks": {"selected": ""},
         "custom_radio": {"version": 1, "ffmpeg": "", "level": True, "stations": {}},
+        # The FM4 cars import (Mods page): its unicorn cars on sale at the next import (#868).
+        "fm4_cars": {"buy_unicorns": False},
         "check_updates": True,    # one background check per packaged launcher session
         "game_package": "",       # the Games on Demand package (file)
         "tu_package": "",         # the player's title update package (TU4)
