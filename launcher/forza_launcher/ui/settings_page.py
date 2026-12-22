@@ -1,4 +1,5 @@
 """The Settings page: every forza.toml key plus the launcher's own options, in groups."""
+import html
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -330,6 +331,20 @@ class SettingRow(QWidget):
         self.warning.setText(text)
         self.warning.setVisible(bool(text))
 
+    def set_note(self, text):
+        """A quiet line under the warning (help style): information, not a problem. Made on first use."""
+        note = getattr(self, "quiet_note", None)
+        if note is None and not text:
+            return
+        if note is None:
+            note = self.quiet_note = label("", "help")
+            note.setTextFormat(Qt.PlainText)     # it holds the GPU name the driver reports
+            note.setMinimumWidth(1)
+            col = self.layout().itemAt(0).layout()    # the label column: title, help, warning
+            col.insertWidget(col.indexOf(self.warning) + 1, note)
+        note.setText(text)
+        note.setVisible(bool(text))
+
     def set_available(self, available, reason=""):
         self.control.setEnabled(available)
         self.dependency.setText(reason if not available else "")
@@ -636,6 +651,8 @@ class SettingsPage(QWidget):
             if selected:
                 control.setCurrentIndex(0)
                 control.setEditText(control.itemText(0))
+        if key == "gpu_backend":
+            self.cfg.player_chose_graphics_api()   # no longer the Direct3D 12 the launcher chose (Vulkan offer)
         self._apply_dependencies()
         self.touched()
 
@@ -885,7 +902,7 @@ class SettingsPage(QWidget):
         self.vr_status.setOpenExternalLinks(True)
         self.vr_status.setTextInteractionFlags(Qt.TextBrowserInteraction)
         if runtime is not None:
-            self.vr_status.setText(f"\u2713 {runtime.name} found")
+            self.vr_status.setText(f"\u2713 {html.escape(runtime.name)} found")   # the runtime's own manifest
         else:
             self.vr_status.setText(
                 "No VR app found: install "
@@ -1067,6 +1084,9 @@ class SettingsPage(QWidget):
         driver = self.cfg.intel_vulkan_warning()
         if driver:
             found.setdefault("gpu_backend", []).append(driver)
+        api_row = self.rows.get("gpu_backend")
+        if api_row is not None:
+            api_row.set_note(self.cfg.intel_d3d12_note())   # Direct3D 12 for the Intel driver: why, quietly
         vendor_keys = set(found)    # the vendor's own warning on a setting says it already
         for w in specs.warnings(self.cfg.pc_specs(), warning_settings):
             if w.key and w.key not in vendor_keys:
@@ -1162,6 +1182,7 @@ class SettingsPage(QWidget):
         row = QHBoxLayout()
         row.setSpacing(12)
         self.server_status = QLabel("")
+        self.server_status.setTextFormat(Qt.PlainText)   # the address of a listed server
         self.server_status.setObjectName("settingLabel")
         self.server_status.setWordWrap(True)
         row.addWidget(self.server_status, 1)
