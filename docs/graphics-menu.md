@@ -107,10 +107,12 @@ Choose it in the launcher (Resolution preset)." (#1194; before, the renderer's
 was rebuilt at 2560 x 1440 without a word). When the Output is the start's own
 and another row needs the rebuild, it says "This change needs a rebuild, and at
 Output 1280 x 720 the renderer can't do one: ..." instead. As on Direct3D 12,
-Output, Upscaling, MSAA scene resolution and Anti-aliasing go back and the
-other edits of that Save are applied and saved ("Saved the rest. " before the
-reason), unless the Save picked a Quality preset, which applies whole or not at
-all. The Render scale 4x to 8x refusal above keeps the other edits the same way.
+Output and MSAA scene resolution go back (Upscaling and Anti-aliasing too when
+the mode asked for changes; a kept value moved to Off stays) and the other
+edits of that Save are applied and saved ("Saved the rest. " before the
+reason; when the file can't be written, "Applied, but could not save
+settings." and the reason), unless the Save picked a Quality preset, which
+applies whole or not at all. The Render scale 4x to 8x refusal above keeps the other edits the same way.
 On macOS 1280 x 720 changes live with Game MSAA and no upscaling. With native ultrawide these
 rows are fixed until restart, so the message does not come up there. ReGPU
 limits the scale itself and is not affected.
@@ -181,8 +183,12 @@ back." A failed rebuild in any other mode says "The renderer could not start
 these settings; the game log has the reason. The previous settings are back."
 When DLSS or DLAA was set for the start (through the launcher, which names the
 runtime) but NVIDIA's runtime did not start, the renderer says so in the status
-it writes for the launcher (`FORZA_DLSS_STATUS_FILE`: "error: NVIDIA ...
-continuing with native rendering"). The screen reads it when it opens, while
+it writes for the launcher (`FORZA_DLSS_STATUS_FILE`: "error: NVIDIA DLSS
+initialization failed; continuing with native rendering"). Only that status
+counts: "output/scale or render-target path is incompatible" is written before
+the runtime is tried (a start whose render scale or render-target path doesn't
+fit, which the launcher's own DLSS starts never are), and a live switch to DLSS
+may still work there. The screen reads it when it opens, while
 the session is still on that DLSS or DLAA mode (the renderer uses the same
 wording for a failed live rebuild in any mode but FSR 3, which must not count):
 from then on in that run it offers no DLSS or DLAA choice, and the value set for

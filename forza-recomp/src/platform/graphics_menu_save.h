@@ -65,14 +65,20 @@ inline std::string RebuildFailureMessage(std::string_view status, std::string_vi
 
 // Whether this start's DLSS or DLAA did not start, from the status the renderer writes for the
 // launcher (FORZA_DLSS_STATUS_FILE) and the upscaler the session holds (`session_mode`, the
-// fh1_upscaler setting). The renderer names its backend "NVIDIA DLSS" for every mode that is not
-// FSR 3, Off included, so the status alone says nothing when a later live rebuild failed: only a
-// session still on a DLSS or DLAA mode counts. And only the statuses after which the game draws
-// natively ("... continuing with native rendering"): after "reconstruction stopped" DLSS stays in
-// the pipeline and the frame is the scene scaled up, which is not the kept "(not running)" state.
+// fh1_upscaler setting). Only "error: NVIDIA DLSS initialization failed; continuing with native
+// rendering" counts: NVIDIA's runtime was tried and could not start, so it won't in this run.
+// - The renderer names its backend "NVIDIA DLSS" for every mode that is not FSR 3, Off included, so
+//   a status says nothing about DLSS once a later live rebuild failed: only a session still on a
+//   DLSS or DLAA mode counts.
+// - "output/scale or render-target path is incompatible" is written before the runtime is tried:
+//   the start's output, render scale or render-target path did not fit (the launcher always passes
+//   a matching scale, so only a hand-made start or an Advanced render-target path gets there), and a
+//   live switch to DLSS may still work. It does not count.
+// - After "reconstruction stopped" DLSS stays in the pipeline and the frame is the scene scaled up,
+//   which is not the kept "(not running)" state. It does not count.
 inline bool DlssDidNotStart(std::string_view status, std::string_view session_mode) {
   return IsDlssMode(session_mode) && status.rfind("error: NVIDIA", 0) == 0 &&
-         status.find("continuing with native rendering") != std::string_view::npos;
+         status.find("initialization failed; continuing with native rendering") != std::string_view::npos;
 }
 
 // The renderer rebuilds live only at 1920 x 1080, 2560 x 1440 and 3840 x 2160 (SDK patch 0075), and

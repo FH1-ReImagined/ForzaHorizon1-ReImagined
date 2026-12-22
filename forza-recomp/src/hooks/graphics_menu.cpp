@@ -1127,42 +1127,47 @@ void SyncSettings(Native &ui, uint8_t *base) {
     ui.Call(Read(base, Read(base, component + 0x6C) + 0x28), {component + 0x6C});
   }
 }
-// A Save the renderer would refuse on Vulkan (an Output or Render scale it can't rebuild at): Output,
-// Upscaling, MSAA scene resolution and Anti-aliasing go back to what the screen showed; true when
-// other edits are left to apply and save. A Quality preset picked in this Save is applied whole or
-// not at all, so then the whole Save is refused (false).
-bool KeepEditsWithoutRebuild() {
-  if (settings[8].value != saved_settings[8].value && settings[8].value != "custom")
-    return false;
-  for (const size_t i : {size_t(0), size_t(1), size_t(2), kAntiAliasing})
+// The rows that need a rebuild and go back when the renderer can't do it: Output and MSAA scene
+// resolution, and Upscaling and Anti-aliasing only when the mode asked for changes (a kept value
+// moved to Off changes nothing drawn and is kept: it is only stored).
+std::vector<size_t> RebuildRows() {
+  if (RequestedMode(settings) != RequestedMode(saved_settings)) return {0, 1, 2, kAntiAliasing};
+  return {0, 2};
+}
+bool PresetPicked() {
+  return settings[8].value != saved_settings[8].value && settings[8].value != "custom";
+}
+// Puts the rebuild rows back; true when other edits are left to apply and save.
+bool PutBackRebuildRows() {
+  for (const size_t i : RebuildRows())
     settings[i].value = saved_settings[i].value;
   AntiAliasingChoices();
   return !unsaved_keys.empty() ||
          !save::ChangedRows(StorableRows(saved_settings), StorableRows(settings)).empty();
 }
-// A Save Direct3D 12 cannot rebuild for: Output, Upscaling, MSAA scene resolution and
-// Anti-aliasing changed by hand go back to what the screen showed. True when other edits are left
-// to apply and save. The Quality preset row decides what counts as a preset: when it reads a
-// preset this Save picked (not Custom) and one of those rows moved, by the preset or by hand in the
-// same Save, the whole Save is refused as before, and `message` names the rows. A preset picked and then edited by hand reads Custom
-// (SyncSettings), so its rows count as changed by hand: the refused ones go back, the rest stay.
+// A Save the renderer would refuse on Vulkan (an Output or Render scale it can't rebuild at): the
+// rebuild rows go back; true when other edits are left to apply and save. A Quality preset picked
+// in this Save is applied whole or not at all, so then the whole Save is refused (false).
+bool KeepEditsWithoutRebuild() {
+  if (PresetPicked())
+    return false;
+  return PutBackRebuildRows();
+}
+// A Save Direct3D 12 cannot rebuild for: the rebuild rows changed by hand go back to what the screen
+// showed. True when other edits are left to apply and save. The Quality preset row decides what
+// counts as a preset: when it reads a preset this Save picked (not Custom) and one of those rows
+// moved, by the preset or by hand in the same Save, the whole Save is refused as before, and
+// `message` names the rows. A preset picked and then edited by hand reads Custom (SyncSettings), so
+// its rows count as changed by hand: the refused ones go back, the rest stay.
 bool KeepOtherEdits(std::string &message) {
-  // Upscaling and Anti-aliasing count only when the mode asked for changes: moving a kept value
-  // (not running) to Off needs no Vulkan and is kept.
-  std::vector<size_t> rows{0, 2};
-  if (RequestedMode(settings) != RequestedMode(saved_settings)) rows = {0, 1, 2, kAntiAliasing};
   std::vector<std::string> moved;
-  for (const size_t i : rows)
+  for (const size_t i : RebuildRows())
     if (settings[i].value != saved_settings[i].value) moved.push_back(settings[i].label);
-  if (!moved.empty() && settings[8].value != saved_settings[8].value && settings[8].value != "custom") {
+  if (!moved.empty() && PresetPicked()) {
     message = save::PresetRefusal(moved);
     return false;
   }
-  for (const size_t i : rows)
-    settings[i].value = saved_settings[i].value;
-  AntiAliasingChoices();
-  return !unsaved_keys.empty() ||
-         !save::ChangedRows(StorableRows(saved_settings), StorableRows(settings)).empty();
+  return PutBackRebuildRows();
 }
 // A Save's message stays in the description box until the cursor moves or a row changes. The game
 // calls the input handler below every frame, with or without a button, and it used to put the
@@ -1206,6 +1211,19 @@ void RefreshRows(Native &ui, uint8_t *base) {
   }
   const auto component = Read(base, graphics_screen + 0x16C);
   ui.Call(Read(base, Read(base, component + 0x6C) + 0x28), {component + 0x6C});
+}
+// The tail of a Save the renderer can't rebuild for, once the rebuild rows went back: the other edits
+// are applied and saved, the rows shown as they are now, and `message` says what was saved and why
+// the rest went back (`saved` then `reason`); when the file can't be written, it says so and still
+// gives the reason.
+bool SaveOtherEdits(Native &ui, uint8_t *base, std::string_view saved, const std::string &reason,
+                    std::string &message) {
+  const bool success = CommitSettings();
+  message = save::WithNote(success ? std::string(saved) : "Applied, but could not save settings.",
+                           " " + reason, "");
+  if (success)
+    RefreshRows(ui, base);
+  return success;
 }
 
 } // namespace
@@ -1543,15 +1561,9 @@ void Tick(PPCContext& ctx, uint8_t* base) {
       // the other edits of this Save are still applied and saved (#1092).
       completed = true;
       message = "Live graphics requires the updated Vulkan renderer.";
-      if (KeepOtherEdits(message)) {
-        success = CommitSettings();
-        if (success) {
-          message = "Saved. Output and MSAA scene resolution need the Vulkan renderer.";
-          RefreshRows(ui, base);
-        } else {
-          message = "Applied, but could not save settings.";
-        }
-      }
+      if (KeepOtherEdits(message))
+        success = SaveOtherEdits(ui, base, "Saved.",
+                                 "Output and MSAA scene resolution need the Vulkan renderer.", message);
     } else if (auto problem = LiveOutputProblem(); !problem.empty() ||
                (rex::cvar::GetFlagByName("gpu_plugin") != "regpu" &&
                 !(problem = save::LiveSceneScaleProblem(settings[2].value)).empty())) {
@@ -1561,15 +1573,8 @@ void Tick(PPCContext& ctx, uint8_t* base) {
       // edits are applied and saved, as on Direct3D 12.
       completed = true;
       message = problem;
-      if (KeepEditsWithoutRebuild()) {
-        success = CommitSettings();
-        if (success) {
-          message = "Saved the rest. " + problem;
-          RefreshRows(ui, base);
-        } else {
-          message = "Applied, but could not save settings.";
-        }
-      }
+      if (KeepEditsWithoutRebuild())
+        success = SaveOtherEdits(ui, base, "Saved the rest.", problem, message);
     } else {
       applying_settings = settings;
       applying_request = RebuildRequest(++request_id);

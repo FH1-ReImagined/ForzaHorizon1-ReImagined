@@ -68,9 +68,10 @@ int main() {
   const std::string init_status = "error: NVIDIA DLSS initialization failed; continuing with native rendering. See the game log.";
   const std::string scale_status = "error: NVIDIA DLSS output/scale or render-target path is incompatible; continuing with native rendering.";
   const std::string stopped_status = "error: NVIDIA reconstruction stopped. This session uses bilinear scaling; turn DLSS off and restart for native rendering. See the game log.";
-  for (const char* mode : {"quality", "balanced", "dlss", "dlaa"})
-    Check(DlssDidNotStart(init_status, mode) && DlssDidNotStart(scale_status, mode),
-          "a DLSS start that fell back to native rendering");
+  for (const char* mode : {"quality", "balanced", "dlss", "dlaa"}) {
+    Check(DlssDidNotStart(init_status, mode), "a DLSS start whose runtime failed");
+    Check(!DlssDidNotStart(scale_status, mode), "an output or scale that did not fit: the runtime was never tried");
+  }
   for (const char* mode : {"off", "smaa", "fsr3_quality", "fsr3_native", ""})
     Check(!DlssDidNotStart(init_status, mode), "a failed live rebuild in another mode is not a failed DLSS start");
   Check(!DlssDidNotStart(stopped_status, "quality"), "DLSS that stopped scales the frame up: not the native state");
