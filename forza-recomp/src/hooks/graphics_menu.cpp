@@ -335,7 +335,7 @@ void CheckDlssStatus() {
   std::string status(256, '\0');
   in.read(status.data(), std::streamsize(status.size()));
   status.resize(size_t(std::max<std::streamsize>(in.gcount(), 0)));
-  if (!save::DlssDidNotStart(status)) return;
+  if (!save::DlssDidNotStart(status, rex::cvar::GetFlagByName("fh1_upscaler"))) return;
   dlss_did_not_start = true;
   REXLOG_INFO("Graphics menu: DLSS did not start in this run ({}); its choices are not offered", status);
 }
@@ -907,7 +907,8 @@ std::string LiveOutputProblem() {
 #else
   constexpr bool macos = false;
 #endif
-  return save::LiveOutputProblem(settings[0].value, OutputLabel(settings[0].value), RequestedMode(), macos);
+  return save::LiveOutputProblem(settings[0].value, OutputLabel(settings[0].value), RequestedMode(), macos,
+                                 settings[0].value != saved_settings[0].value);
 }
 // The renderer's request: "id width height scale mode", for what the screen shows, a kept value
 // counted as off (RequestedMode).
@@ -922,7 +923,8 @@ std::string RebuildRequest(uint64_t id) {
 }
 // A successful Save's message, with the note when Motion blur differs from what the game draws.
 std::string WithMotionBlurNote(std::string message, bool success) {
-  if (success && forza::MotionBlurWaitsForRestart()) message += kMotionBlurLater;
+  if (success && forza::MotionBlurWaitsForRestart())
+    message = save::WithNote(message, kMotionBlurLater, " Motion blur: at the next start.");
   return message;
 }
 std::string Help(size_t i) {
@@ -1124,6 +1126,19 @@ void SyncSettings(Native &ui, uint8_t *base) {
     const auto component = Read(base, graphics_screen + 0x16C);
     ui.Call(Read(base, Read(base, component + 0x6C) + 0x28), {component + 0x6C});
   }
+}
+// A Save the renderer would refuse on Vulkan (an Output or Render scale it can't rebuild at): Output,
+// Upscaling, MSAA scene resolution and Anti-aliasing go back to what the screen showed; true when
+// other edits are left to apply and save. A Quality preset picked in this Save is applied whole or
+// not at all, so then the whole Save is refused (false).
+bool KeepEditsWithoutRebuild() {
+  if (settings[8].value != saved_settings[8].value && settings[8].value != "custom")
+    return false;
+  for (const size_t i : {size_t(0), size_t(1), size_t(2), kAntiAliasing})
+    settings[i].value = saved_settings[i].value;
+  AntiAliasingChoices();
+  return !unsaved_keys.empty() ||
+         !save::ChangedRows(StorableRows(saved_settings), StorableRows(settings)).empty();
 }
 // A Save Direct3D 12 cannot rebuild for: Output, Upscaling, MSAA scene resolution and
 // Anti-aliasing changed by hand go back to what the screen showed. True when other edits are left
@@ -1537,16 +1552,24 @@ void Tick(PPCContext& ctx, uint8_t* base) {
           message = "Applied, but could not save settings.";
         }
       }
-    } else if (const auto output = LiveOutputProblem(); !output.empty()) {
-      // The renderer would refuse it as "unsupported graphics settings" (#1194).
+    } else if (auto problem = LiveOutputProblem(); !problem.empty() ||
+               (rex::cvar::GetFlagByName("gpu_plugin") != "regpu" &&
+                !(problem = save::LiveSceneScaleProblem(settings[2].value)).empty())) {
+      // The renderer would refuse the request: at an Output it can't rebuild at (it used to answer
+      // "unsupported graphics settings", #1194), or at a launcher Render scale of 4x to 8x (never
+      // lowered without the player). Say why; the rows that need the rebuild go back and the other
+      // edits are applied and saved, as on Direct3D 12.
       completed = true;
-      message = output;
-    } else if (const auto scale = save::LiveSceneScaleProblem(settings[2].value);
-               !scale.empty() && rex::cvar::GetFlagByName("gpu_plugin") != "regpu") {
-      // The renderer would refuse the request with its own text; say what to do instead. The
-      // scale stays the launcher's: it is never lowered without the player.
-      completed = true;
-      message = scale;
+      message = problem;
+      if (KeepEditsWithoutRebuild()) {
+        success = CommitSettings();
+        if (success) {
+          message = "Saved the rest. " + problem;
+          RefreshRows(ui, base);
+        } else {
+          message = "Applied, but could not save settings.";
+        }
+      }
     } else {
       applying_settings = settings;
       applying_request = RebuildRequest(++request_id);

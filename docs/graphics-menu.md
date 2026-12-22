@@ -90,7 +90,8 @@ changes Output, Upscaling or Anti-aliasing (and leaves MSAA scene resolution at
 the launcher's scale) then stops with "Render scale 4x from the launcher can't
 change live. With Upscaling Off and Anti-aliasing on Game MSAA, set MSAA scene
 resolution to 3x or lower first, or make this change in the launcher." and
-nothing of it is applied; the game never lowers the scale on its own. MSAA
+none of those rows is applied (the edits that need no rebuild are, see below);
+the game never lowers the scale on its own. MSAA
 scene resolution can be changed only with Upscaling Off and Anti-aliasing on
 Game MSAA (it is greyed otherwise), and a Save that sets it to 1x to 3x
 rebuilds as usual. On Linux and Windows it is greyed at Output 1280 x 720 too
@@ -102,8 +103,15 @@ FSR Native AA at as well), at any Render scale or anti-aliasing: a Save that
 asks for it stops before the renderer with "Output 1280 x 720 can't change
 live: the renderer rebuilds at 1920 x 1080, 2560 x 1440 and 3840 x 2160 only.
 Choose it in the launcher (Resolution preset)." (#1194; before, the renderer's
-"error: unsupported graphics settings"). On macOS 1280 x 720 changes live with
-Game MSAA and no upscaling. With native ultrawide these
+"error: unsupported graphics settings", and a launcher WxH size shown as current
+was rebuilt at 2560 x 1440 without a word). When the Output is the start's own
+and another row needs the rebuild, it says "This change needs a rebuild, and at
+Output 1280 x 720 the renderer can't do one: ..." instead. As on Direct3D 12,
+Output, Upscaling, MSAA scene resolution and Anti-aliasing go back and the
+other edits of that Save are applied and saved ("Saved the rest. " before the
+reason), unless the Save picked a Quality preset, which applies whole or not at
+all. The Render scale 4x to 8x refusal above keeps the other edits the same way.
+On macOS 1280 x 720 changes live with Game MSAA and no upscaling. With native ultrawide these
 rows are fixed until restart, so the message does not come up there. ReGPU
 limits the scale itself and is not affected.
 
@@ -172,11 +180,15 @@ current NVIDIA driver; the game log has the reason. The previous settings are
 back." A failed rebuild in any other mode says "The renderer could not start
 these settings; the game log has the reason. The previous settings are back."
 When DLSS or DLAA was set for the start (through the launcher, which names the
-runtime) but NVIDIA's runtime did not start or stopped, the renderer says so in
-the status it writes for the launcher (`FORZA_DLSS_STATUS_FILE`, "error:
-NVIDIA ..."). The screen reads it when it opens: from then on in that run it
-offers no DLSS or DLAA choice, and the value set for the start is shown as
-"(not running)", exactly as in a start without the runtime (#1181). Saved choices are written atomically to
+runtime) but NVIDIA's runtime did not start, the renderer says so in the status
+it writes for the launcher (`FORZA_DLSS_STATUS_FILE`: "error: NVIDIA ...
+continuing with native rendering"). The screen reads it when it opens, while
+the session is still on that DLSS or DLAA mode (the renderer uses the same
+wording for a failed live rebuild in any mode but FSR 3, which must not count):
+from then on in that run it offers no DLSS or DLAA choice, and the value set for
+the start is shown as "(not running)", exactly as in a start without the runtime
+(#1181). DLSS that started and later stopped ("reconstruction stopped") still
+scales the frame up, so it keeps its normal row: Upscaling Off then rebuilds. Saved choices are written atomically to
 `graphics-settings.json`; the launcher validates and imports them setting by
 setting at startup, on game exit, before Play, before Prebuild shaders and
 before a change made in the launcher (refreshing the Settings page). Any skipped or unsupported rows and ReGPU FSR

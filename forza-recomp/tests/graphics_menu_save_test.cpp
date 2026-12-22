@@ -63,31 +63,51 @@ int main() {
                              "error: reconstruction and recovery failed; return to native rendering"})
     Check(RebuildFailureMessage(status, "7 2560 1440 1 off") == status, "the other renderer texts stay as they are");
 
-  // DLSS that did not start in this run, from the renderer's status for the launcher (#1181).
-  for (const char* status : {"error: NVIDIA DLSS initialization failed; continuing with native rendering. See the game log.",
-                             "error: NVIDIA DLSS output/scale or render-target path is incompatible; continuing with native rendering.",
-                             "error: NVIDIA feature creation failed. This session uses bilinear scaling; turn DLSS off and restart for native rendering. See the game log.",
-                             "error: NVIDIA reconstruction stopped. This session uses bilinear scaling; turn DLSS off and restart for native rendering. See the game log."})
-    Check(DlssDidNotStart(status), "an NVIDIA error status means DLSS is not running");
+  // DLSS that did not start in this run, from the renderer's status for the launcher (#1181): only
+  // while the session is still on a DLSS or DLAA mode, and only when the game then draws natively.
+  const std::string init_status = "error: NVIDIA DLSS initialization failed; continuing with native rendering. See the game log.";
+  const std::string scale_status = "error: NVIDIA DLSS output/scale or render-target path is incompatible; continuing with native rendering.";
+  const std::string stopped_status = "error: NVIDIA reconstruction stopped. This session uses bilinear scaling; turn DLSS off and restart for native rendering. See the game log.";
+  for (const char* mode : {"quality", "balanced", "dlss", "dlaa"})
+    Check(DlssDidNotStart(init_status, mode) && DlssDidNotStart(scale_status, mode),
+          "a DLSS start that fell back to native rendering");
+  for (const char* mode : {"off", "smaa", "fsr3_quality", "fsr3_native", ""})
+    Check(!DlssDidNotStart(init_status, mode), "a failed live rebuild in another mode is not a failed DLSS start");
+  Check(!DlssDidNotStart(stopped_status, "quality"), "DLSS that stopped scales the frame up: not the native state");
   for (const char* status : {"ready: quality active: 1706x960 -> 2560x1440", "", "error: AMD FSR 3 initialization failed; continuing with native rendering. See the game log."})
-    Check(!DlssDidNotStart(status), "a running DLSS or another backend's status does not");
+    Check(!DlssDidNotStart(status, "quality"), "a running DLSS or another backend's status does not");
+
+  // A note is added only when the message still fits the screen's 240 characters.
+  Check(WithNote("Settings saved.", " Long note.", " Short.") == "Settings saved. Long note.", "the note when it fits");
+  Check(WithNote(std::string(200, 'x'), std::string(60, 'n'), " Short.") == std::string(200, 'x') + " Short.",
+        "the short note when only it fits");
+  Check(WithNote(std::string(239, 'x'), " Long note.", " Short.") == std::string(239, 'x'), "no note when neither fits");
 
   // An output the renderer can't rebuild at (#1194): said before the renderer refuses it.
   const std::string no_720p =
       "Output 1280 x 720 can't change live: the renderer rebuilds at 1920 x 1080, 2560 x 1440 and 3840 x 2160 only. "
       "Choose it in the launcher (Resolution preset).";
   for (const char* mode : {"off", "fsr3_native", "smaa", "fsr3_quality"})
-    Check(LiveOutputProblem("720p", "1280 x 720", mode, false) == no_720p, "1280 x 720 is never live on Linux or Windows");
-  Check(LiveOutputProblem("720p", "1280 x 720", "off", true).empty(), "macOS rebuilds 1280 x 720 with Game MSAA");
-  Check(LiveOutputProblem("720p", "1280 x 720", "fsr3_native", true) ==
+    Check(LiveOutputProblem("720p", "1280 x 720", mode, false, true) == no_720p, "1280 x 720 is never live on Linux or Windows");
+  Check(LiveOutputProblem("720p", "1280 x 720", "off", true, true).empty(), "macOS rebuilds 1280 x 720 with Game MSAA");
+  Check(LiveOutputProblem("720p", "1280 x 720", "fsr3_native", true, true) ==
             "At 1280 x 720 only Game MSAA without upscaling can change live. Choose an Output of 1920 x 1080 or more "
             "first, or make this change in the launcher.",
         "macOS 1280 x 720 with FSR Native AA");
   for (const char* output : {"1080p", "1440p", "4k"})
     for (const bool macos : {false, true})
-      Check(LiveOutputProblem(output, "x", "fsr3_native", macos).empty(), "1080p, 1440p and 4K rebuild everywhere");
-  Check(LiveOutputProblem("1600x900", "1600x900", "off", false).find("Output 1600x900 can't change live") == 0,
-        "a launcher size shown as current is named");
+      Check(LiveOutputProblem(output, "x", "fsr3_native", macos, true).empty(), "1080p, 1440p and 4K rebuild everywhere");
+  Check(LiveOutputProblem("1600x900", "1600x900", "off", false, true).find("Output 1600x900 can't change live") == 0,
+        "a launcher size picked again is named");
+  const std::string kept_720p =
+      "This change needs a rebuild, and at Output 1280 x 720 the renderer can't do one: pick an Output of 1920 x 1080 "
+      "or more first, or change it in the launcher (Resolution preset).";
+  Check(LiveOutputProblem("720p", "1280 x 720", "off", false, false) == kept_720p,
+        "the start's 1280 x 720 with another row needing the rebuild says so");
+  for (const auto& text : {no_720p, kept_720p, LiveSceneScaleProblem("8")})
+    Check(WithNote("Saved the rest. " + text, " Motion blur changes the next time the game starts from the launcher.",
+                   " Motion blur: at the next start.").find("Motion blur") != std::string::npos,
+          "the refusal with the saved rest and a Motion blur note fits the screen");
   Check(no_720p.size() <= 240, "the text fits the screen's text limit");
   Check(dlss_failed.size() <= 240, "the DLSS text fits the screen's text limit");
 

@@ -13,6 +13,8 @@ FixtureMemory fixture_memory;
 // guest memory. No game files, generated functions, runtime or GPU are started.
 // This checks the modal/departure lifecycle, not native input repeat or drawing.
 #include "../src/hooks/graphics_menu.cpp"
+// The session's upscaler (the renderer defines it in the game; this test does not link the renderer).
+REXCVAR_DEFINE_STRING(fh1_upscaler, "off", "Display", "test: the session's upscaler");
 
 #include <cstdio>
 #include <filesystem>
@@ -673,13 +675,24 @@ int main() {
       set_env("FORZA_DLSS_RUNTIME", folder.string());
       set_env("FORZA_DLSS_STATUS_FILE", status_file.string());
       dlss_did_not_start = false;
+      rex::cvar::SetFlagByName("fh1_upscaler", "quality");
       { std::ofstream(status_file) << "ready: quality active: 1706x960 -> 2560x1440"; }
       saved_settings[0].value = "1080p";
       saved_settings[1].value = "quality";
       saved_settings[kAntiAliasing].value = "integrated";
       Snapshot();
       Check(!dlss_did_not_start && DlssOffered(), "a running DLSS keeps its choices");
+      // DLSS that stopped scales the frame up: still DLSS in the pipeline, not the kept state.
+      { std::ofstream(status_file) << "error: NVIDIA reconstruction stopped. This session uses bilinear scaling; turn DLSS off and restart for native rendering. See the game log."; }
+      Snapshot();
+      Check(!dlss_did_not_start && DlssOffered(), "DLSS that stopped is not latched as not started");
+      // A failed live rebuild after the session moved off DLSS: the status names NVIDIA DLSS for any
+      // mode but FSR 3, so it means nothing then.
+      rex::cvar::SetFlagByName("fh1_upscaler", "off");
       { std::ofstream(status_file) << "error: NVIDIA DLSS initialization failed; continuing with native rendering. See the game log."; }
+      Snapshot();
+      Check(!dlss_did_not_start && DlssOffered(), "a failed rebuild with the session off DLSS keeps the DLSS choices");
+      rex::cvar::SetFlagByName("fh1_upscaler", "quality");
       Snapshot();
       const auto at = std::find_if(settings[1].choices.begin(), settings[1].choices.end(),
                                    [](const Choice &choice) { return choice.value == "quality"; });
@@ -696,17 +709,53 @@ int main() {
       Check(commit() && stored() == "\"output\"=\"1440p\";", "an Output-only Save stores only Output");
       set_env("FORZA_DLSS_RUNTIME", "");
       set_env("FORZA_DLSS_STATUS_FILE", "");
+      rex::cvar::SetFlagByName("fh1_upscaler", "off");
       dlss_did_not_start = false;
       saved_settings[0].value = "720p";
       saved_settings[1].value = "off";
       saved_settings[kAntiAliasing].value = "game";
       Snapshot();
     }
-    // #1194: an Output the renderer can't rebuild at is refused with a reason, before the renderer.
+    // #1194: an Output the renderer can't rebuild at is refused with a reason, before the renderer;
+    // the edits that need no rebuild are still saved.
+    saved_settings[0].value = "1080p";
+    Snapshot();
     settings[0].value = "720p";
     Check(LiveOutputProblem().rfind("Output 1280 x 720 can't change live", 0) == 0, "1280 x 720 is refused with a reason");
+    settings[kMotionBlur].value = settings[kMotionBlur].value == "true" ? "false" : "true";
+    fs::remove(pending_path);
+    Check(KeepEditsWithoutRebuild() && settings[0].value == "1080p" && commit() &&
+              stored() == "\"motion_blur\"=\"" + settings[kMotionBlur].value + "\";",
+          "Motion blur and Output 1280 x 720 in one Save: Motion blur is saved, Output goes back");
+    settings[0].value = "720p";
+    Check(!KeepEditsWithoutRebuild() && settings[0].value == "1080p", "Output 1280 x 720 alone leaves nothing to save");
+    settings[0].value = "720p";
+    settings[8].value = "high";
+    settings[kMotionBlur].value = settings[kMotionBlur].value == "true" ? "false" : "true";
+    Check(!KeepEditsWithoutRebuild(), "a Quality preset picked in the Save refuses it whole");
+    settings = saved_settings;
     settings[0].value = "1440p";
     Check(LiveOutputProblem().empty(), "1440p goes to the renderer");
+    // The start's own 1280 x 720 with another row needing the rebuild says so in other words.
+    saved_settings[0].value = "720p";
+    Snapshot();
+    settings[2].value = "2";
+    Check(LiveOutputProblem().rfind("This change needs a rebuild, and at Output 1280 x 720", 0) == 0,
+          "an unchanged 1280 x 720 is not called this Save's choice");
+    // A launcher Render scale of 4x to 8x: the same, the other edits are kept.
+    saved_settings[0].value = "1080p";
+    saved_settings[2].value = "4";
+    Snapshot();
+    settings[0].value = "1440p";
+    settings[kMotionBlur].value = settings[kMotionBlur].value == "true" ? "false" : "true";
+    fs::remove(pending_path);
+    Check(!save::LiveSceneScaleProblem(settings[2].value).empty() && KeepEditsWithoutRebuild() &&
+              settings[0].value == "1080p" && settings[2].value == "4" && commit() &&
+              stored() == "\"motion_blur\"=\"" + settings[kMotionBlur].value + "\";",
+          "Render scale 4x with an Output change and Motion blur: Motion blur is saved");
+    saved_settings[0].value = "720p";
+    saved_settings[2].value = "1";
+    Snapshot();
     settings = saved_settings;
     // A launcher Render scale of 4 to 8 is offered as it is, so an untouched Save keeps it.
     saved_settings[2].value = "4";

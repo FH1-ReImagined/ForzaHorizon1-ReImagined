@@ -64,28 +64,39 @@ inline std::string RebuildFailureMessage(std::string_view status, std::string_vi
 }
 
 // Whether this start's DLSS or DLAA did not start, from the status the renderer writes for the
-// launcher (FORZA_DLSS_STATUS_FILE): "error: NVIDIA ..." when NVIDIA's runtime could not start or
-// stopped (the game then draws without it), "ready: ..." once it runs.
-inline bool DlssDidNotStart(std::string_view status) {
-  return status.rfind("error: NVIDIA", 0) == 0;
+// launcher (FORZA_DLSS_STATUS_FILE) and the upscaler the session holds (`session_mode`, the
+// fh1_upscaler setting). The renderer names its backend "NVIDIA DLSS" for every mode that is not
+// FSR 3, Off included, so the status alone says nothing when a later live rebuild failed: only a
+// session still on a DLSS or DLAA mode counts. And only the statuses after which the game draws
+// natively ("... continuing with native rendering"): after "reconstruction stopped" DLSS stays in
+// the pipeline and the frame is the scene scaled up, which is not the kept "(not running)" state.
+inline bool DlssDidNotStart(std::string_view status, std::string_view session_mode) {
+  return IsDlssMode(session_mode) && status.rfind("error: NVIDIA", 0) == 0 &&
+         status.find("continuing with native rendering") != std::string_view::npos;
 }
 
 // The renderer rebuilds live only at 1920 x 1080, 2560 x 1440 and 3840 x 2160 (SDK patch 0075), and
 // on macOS also at 1280 x 720 without upscaling or a separate anti-aliasing (patch 0084): the outputs
 // the launcher allows FSR Native AA at too (fsr3.SIZES). A Save that would rebuild at another output
-// (1280 x 720, or a launcher size shown as current) stops with this message instead of the
-// renderer's "error: unsupported graphics settings"; empty when the output can be rebuilt.
-// `label`: the output as the row shows it; `mode`: what the request asks for (RequestedMode).
+// stops there with this message. Before, 1280 x 720 reached the renderer and came back as
+// "error: unsupported graphics settings", and a launcher size the row showed as current (a WxH
+// Resolution preset) went out as 2560 x 1440 and was rebuilt there without a word.
+// `label`: the output as the row shows it; `mode`: what the request asks for (RequestedMode);
+// `changed`: this Save picked that output (else it is the start's, and another row needs the rebuild).
+// Empty when the output can be rebuilt.
 inline std::string LiveOutputProblem(std::string_view output, std::string_view label,
-                                     std::string_view mode, bool macos) {
+                                     std::string_view mode, bool macos, bool changed) {
   if (output == "1080p" || output == "1440p" || output == "4k") return {};
   if (macos && output == "720p") {
     if (mode == "off") return {};
     return "At 1280 x 720 only Game MSAA without upscaling can change live. Choose an Output of "
            "1920 x 1080 or more first, or make this change in the launcher.";
   }
-  return "Output " + std::string(label) + " can't change live: the renderer rebuilds at 1920 x 1080, "
-         "2560 x 1440 and 3840 x 2160 only. Choose it in the launcher (Resolution preset).";
+  if (changed)
+    return "Output " + std::string(label) + " can't change live: the renderer rebuilds at 1920 x 1080, "
+           "2560 x 1440 and 3840 x 2160 only. Choose it in the launcher (Resolution preset).";
+  return "This change needs a rebuild, and at Output " + std::string(label) + " the renderer can't do "
+         "one: pick an Output of 1920 x 1080 or more first, or change it in the launcher (Resolution preset).";
 }
 
 // The screen's name for an upscaler or anti-aliasing value (the Upscaling and Anti-aliasing rows);
@@ -127,6 +138,15 @@ inline std::string RequestedMode(std::string_view upscaler, bool upscaler_kept,
   if (upscaler != "off") return upscaler_kept ? "off" : std::string(upscaler);
   if (anti_aliasing == "game" || anti_aliasing_kept) return "off";
   return std::string(anti_aliasing);
+}
+
+// The screen shows at most 240 characters in one text (Native::Text). `note` is added when it fits,
+// else `short_note`, else nothing, so the message itself is always shown.
+constexpr size_t kMaxScreenText = 240;
+inline std::string WithNote(const std::string& message, std::string_view note, std::string_view short_note) {
+  if (message.size() + note.size() <= kMaxScreenText) return message + std::string(note);
+  if (message.size() + short_note.size() <= kMaxScreenText) return message + std::string(short_note);
+  return message;
 }
 
 // Whether a Save's message stays in the description box on this input: until the cursor moves to
