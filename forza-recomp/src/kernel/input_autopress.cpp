@@ -30,6 +30,7 @@
 
 #include "autopress_line.h"
 #include "input_caps.h"
+#include "input_own_read.h"
 #include "input_stall.h"
 #include "input_wheel_merge.h"
 #include "live.h"
@@ -438,15 +439,17 @@ uint32_t FindWheels(uint32_t slots) {
   static const auto wheel_users =
       reinterpret_cast<WheelUsers>(forza::SdkSymbol("ForzaInputWheelUsers"));
   if (wheel_users) return wheel_users() & slots;
-  // An SDK without it (ReIGlue 1370): a wheel in slot 0 is missed while the keyboard was used last.
-  uint32_t wheels = 0;
-  for (uint32_t slot = 0; slot < kSlots; ++slot) {
-    if ((slots >> slot & 1) && AnswersAsWheel(slot)) wheels |= 1u << slot;
-  }
-  return wheels;
+  // An SDK without it (ReIGlue 1370): asking the slots would take a wheel in slot 0 for unplugged
+  // after a key press, so no wheel leads, as before #878.
+  static std::once_flag warned;
+  std::call_once(warned, [] { REXLOG_WARN("Wheel: following a wheel requires an updated SDK build"); });
+  return 0;
 }
 
-// Updates the tracker after a read of player 1. True when this read has to report a disconnect.
+// Set while our own menus read the pad (OwnPadRead).
+thread_local bool own_pad_read = false;
+
+// Updates the tracker after a read of player 1 by the game. True when this read has to report a disconnect.
 bool WheelsChanged(uint32_t slots) {
   {
     std::lock_guard<std::mutex> lock(g_wheel_mutex);
@@ -519,7 +522,8 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
         Merge(state, pad);
       }
     }
-    reconnect = WheelsChanged(slots);
+    // A disconnect our own menus got would be lost: the game would not read the type again.
+    if (!own_pad_read) reconnect = WheelsChanged(slots);
   }
   if (user == 0 && record_file && connected) {
     static PadState last;
@@ -650,6 +654,12 @@ void Capabilities(GuestFunc sdk, PPCContext& ctx, uint8_t* base, forza::input_ca
   ctx.r3.u64 = kErrorDeviceNotConnected;
 }
 }  // namespace
+
+void forza::OwnPadRead(PPCContext& ctx, uint8_t* base) {
+  own_pad_read = true;
+  __imp__XamInputGetState(ctx, base);
+  own_pad_read = false;
+}
 
 // DWORD XamInputGetCapabilities(DWORD user_index, DWORD flags, X_INPUT_CAPABILITIES* caps)
 extern "C" REX_FUNC(__imp__XamInputGetCapabilities) {

@@ -166,6 +166,24 @@ int main() {
     plug(0b1010);
     Check(!t.Update(0b1111, 14, find, answers) && t.wheels == 0b1010, "a second wheel");
   }
+  {  // The game does not ask after a reconnect (it did not read player 1, or not yet).
+    WheelTracker t;
+    plug(0b0010);
+    t.Update(0b0011, 0, find, answers);
+    t.Answered(true, t.reconnects);
+    plug(0);
+    Check(t.Update(0b0001, 3, find, answers), "unplugged: reconnect");
+    for (double now = 3.5; now < 10; now += 0.5) {
+      plug(now < 6 ? 0b0010 : 0);  // the wheel comes back and leaves again meanwhile
+      Check(!t.Update(now < 6 ? 0b0011 : 0b0001, now, find, answers) && t.wheels == wheels,
+            "no more reconnects, the wheels are still followed");
+      Check(t.game_has_wheel && !t.type_known, "the game stays in the mode it was in");
+    }
+    t.Answered(false, t.reconnects);
+    Check(!t.game_has_wheel, "its late answer is the type");
+    plug(0b0010);
+    Check(t.Update(0b0011, 10, find, answers), "and the next change reconnects again");
+  }
   {  // The wheel is in slot 0, a pad in slot 1: the SDK's empty device keeps slot 0 answering.
     WheelTracker t;
     plug(0b0001);
