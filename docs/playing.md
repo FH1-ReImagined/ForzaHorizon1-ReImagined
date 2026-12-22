@@ -14,7 +14,9 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
 
 - **The log:** `forza.log` in the data folder (launcher: Play > **Open log folder**; with
   `tools/play.sh`, `~/.local/share/forza`) holds the current session only. Each start moves the
-  last one's to `forza.previous.log`, replacing the older copy (#609). A session that passes
+  last one's to `forza.previous.log`, replacing the older copy (#609). On Windows, when another
+  game still has the old file open, it stays and the new session is added to its end; the
+  launcher's crash message still reads only the new session (#1191). A session that passes
   50 MB rolls over to `forza.1.log` and starts a new `forza.log`, so one session's log stays under
   100 MB (`log_file_max_mb`, 0 = no limit). For a report, attach `forza.log`, and
   `forza.previous.log` if the problem happened in the session before.

@@ -34,6 +34,11 @@ LOG_FILES_NOTE = ("Attach `forza.log` from **Play > Open log folder**: it holds 
                   "started there); `forza.1.log` is the start of a session that reached 50 MB.")
 
 
+# Added under LOG_FILES_NOTE for a log the launcher could not move aside (game.session_start, #1191).
+KEPT_LOG_NOTE = ("`{name}` also holds the session before (the launcher could not move it aside); "
+                 "this session starts at byte {start} of it.")
+
+
 def redact(text, private=()):
     """Best effort removal of known folders/identifiers; the player still reviews the text."""
     text = str(text)
@@ -178,10 +183,15 @@ def collect(plan, code, context):
     log = game.log_path_of(plan)
     current = game.log_is_current(plan)
     # This session only (#609): the launcher moved the last one's to forza.previous.log. When the
-    # session reached the size limit its start is in forza.1.log (game.session_roll).
+    # session reached the size limit its start is in forza.1.log (game.session_roll). When the move
+    # failed, the kept file still holds the last session first: each read starts where this one began
+    # (game.session_start, #1191).
     roll = game.session_roll(plan) if current else None
+    starts = {p: game.session_start(plan, p) for p in (log, roll) if p is not None and current}
     try:
-        tail = game.read_log_tail(log) if log is not None and current else []
+        tail = []
+        if log is not None and current:
+            tail = game.read_log_tail(log, start=starts[log])
         note = "" if tail else "The log is empty or no log path was configured."
     except FileNotFoundError:
         tail, note = [], "The game wrote no log in this session."
@@ -189,7 +199,7 @@ def collect(plan, code, context):
         tail, note = [], "The game log could not be read."
     if roll is not None and len(tail) < 200:
         try:
-            tail = game.read_log_tail(roll, 200 - len(tail)) + tail
+            tail = game.read_log_tail(roll, 200 - len(tail), start=starts[roll]) + tail
         except OSError:
             pass
     startup = ""
@@ -197,7 +207,9 @@ def collect(plan, code, context):
         note = "No new log output was written. The previous run's log has been excluded."
     if log is not None and current:
         try:
-            with (roll or log).open("rb") as f:
+            first = roll or log
+            with first.open("rb") as f:
+                f.seek(starts[first])
                 startup = f.read(32768).decode("utf-8", errors="replace")
         except OSError:
             pass
@@ -222,6 +234,9 @@ def collect(plan, code, context):
     except OSError:
         version = "unknown build"
     settings = "\n".join(f"{k} = {v}" for k, v in context["settings"].items()) or "Not available"
+    # A log the launcher could not move aside (#1191) also holds the session before, first: say where this one
+    # starts, so whoever opens the attached file does not read the old session's end as this crash.
+    kept_note = "".join(KEPT_LOG_NOTE.format(name=clean(p.name), start=n) + "\n" for p, n in starts.items() if n)
     heap_failure = game.heap_failure_summary(tail)
     diagnosis = f"## Internal heap allocation failure\n{heap_failure}\n\n" if heap_failure else ""
     short_read = dlccheck.short_read_summary(tail)
@@ -247,6 +262,7 @@ def collect(plan, code, context):
         f"## Launch settings\n```text\n{clean(settings)}\n```\n\n"
         f"## Log tail (up to 200 lines / 64 KiB)\n```text\n{clean(chr(10).join(tail)) or note}\n```\n\n"
         f"## Full log\n{LOG_FILES_NOTE}\n"
+        f"{kept_note}"
     )
     return CrashReport(title, body, log)
 
