@@ -1393,6 +1393,32 @@ now stops the game the way the close button does: on Windows it posts WM_CLOSE t
 it is still there after 10 s; on Linux `terminate()` is SIGTERM, which SDL turns into the same close request. Not tested on
 a real Windows machine (the code is exercised with the window call stubbed).
 
+A close that never finishes (#1079: with Keyboard and mouse on, closing the focused window could deadlock in the SDK
+before "Window closing, shutting down...", and the game kept running) is ended by the game itself. The window's close
+request and the pause menu's Quit to desktop arm a watchdog (`src/platform/close_watchdog.cpp`); a normal close has ended
+the process about a quarter of a second later, so if the process is still there 10 s later the watchdog writes
+`FORZA: the close did not finish in 10 s; ending the process` to forza.log and ends it with exit code 0 (`TerminateProcess`
+on Windows, `_exit` on Linux and macOS), which the Play page treats like any other close. It waits longer, with
+`FORZA: the close is waiting for a game save to finish` (again every 30 s, with the time waited and what holds it), while
+one of the game's save calls runs (Title Update 4 builds, whatever the Native pause menu setting; the disc build has no
+such hook and relies on the file check) or while a file in a save folder (`<user data>/<profile>/4D5309C9`, for profile
+folders of 16 hex digits other than the DLC folder `0000000000000000`) changed its time or size, appeared or went away
+in the last 2 s. Changes count from the watchdog's first look on, a quarter of a second after the close. However long
+that wait, the process ends 60 s after the close request with `FORZA: the close was ended after 60 s; held by ...` (a
+save call still running, a save file still changing, the watchdog not answering, or "nothing the watchdog can see"
+when none of those shows): a thread of its own checks that, so a save call stuck behind the stuck close or a file look
+that hangs on a network folder cannot keep the game alive. A
+forced end loses what a Task Manager kill would: a save inside a hooked call is waited for (up to the 60 s), anything else
+stops where it is. Like a normal close, which also ends with `_Exit` 200 ms after telling the guest threads to stop, it
+runs no teardown; forza.log is flushed line by line, and the graphics settings and the Vulkan driver cache are written to
+a temporary file and renamed. The game's own restart (an invite, the benchmark) never arms it, and ends the process or
+replaces it with `execv`, which ends the watchdog with it. The launcher's Stop on Windows still ends the game 10 s after
+asking it to close (`STOP_GRACE_SECONDS` in `launcher/forza_launcher/game.py`), also while the game waits for a save; on
+Linux Stop sends the close request again, which does not end a close that waits for a save: the 60 s cap does. The
+deadlock itself is fixed once the SDK pin includes ReIGlue 1360; until then the watchdog is what ends such a close. To see
+the watchdog end a close, start the game with `FORZA_TEST_CLOSE_STALL=1` (test only: the close then stops right after
+arming it) and close the window. Tests: `forza-recomp/tests/close_watchdog_test.cpp`.
+
 "Last errors in the log" skips lines the game writes in normal play (`game.HARMLESS_ERRORS`: `ffmpeg:` audio frames,
 `Unimplemented XLIVEBASE/XAM message`, `ResolvePath(... device not found`, `[NtCreateFile] FAILED`, `STUB`), and shows
 no list when nothing else is left. Tests: `launcher/test_game_exit.py`.
@@ -1581,7 +1607,7 @@ Play, nor bring back what Reset or the recommended settings set. A Save made aft
 wins. On the Settings page the rows the Save changed show its values in place: the row being typed in or dragged is
 not rebuilt, and gets the whole value typed. A change there whose row the Save turned off (a separate Anti-aliasing
 method after a Save with FSR 3 or DLSS, Render scale after a Save with SMAA, FSR 3 quality after a Save with Upscaling
-Off) still wins, unless the Save already holds that value (Game MSAA after a Save with FSR 3 is what the Save made, so
+Off) still wins, unless the Save already holds that value (Anti-aliasing at Game default after a Save with FSR 3 is what the Save made, so
 it stays as it is). The Save's values of the settings that turn that row off are then put back, with what changing
 them on the page sets too (FSR 3 or DLSS back sets Anti-aliasing to the game's), and only if Play accepts the result;
 the rest of the Save stays. If no such put-back does, the whole Save is left out, as if it had not been waiting, and
@@ -1680,7 +1706,8 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   the button "Use the recommended settings for this card" applies them again. Reset settings restores the preset.
 * **PC specs** (#206, `launcher/forza_launcher/specs.py`, no Qt): the launcher also reads the CPU (name, physical cores,
   AVX2 as a stand-in for FMA3), the RAM and the card (name, video memory, integrated or not) and keeps them in
-  `launcher.json` under `specs`; they are detected again when the graphics card changes or with "Check this PC again".
+  `launcher.json` under `specs`; they are detected again when the graphics card changes or with "Check this PC again"
+  (a check that finds nothing, or no card where one was stored, keeps the specs found before and says so).
   Linux reads `/proc/cpuinfo`, `/proc/meminfo`, amdgpu's `mem_info_vram_total`, `nvidia-smi` and `lspci -mm`; Windows
   uses the same single PowerShell query (video memory from the display class registry key, as `AdapterRAM` stops at
   4 GB) and `IsProcessorFeaturePresent(40)`. `FORZA_SPECS="cpu_cores=4,avx2=0,ram=8,vram=4,integrated=0"` overrides.
@@ -1690,7 +1717,31 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   (low CPU) or 60 fps, and render scale 2 only with a high-end card, on top of the vendor preset (whose known problems
   always win). On an entry card (low graphics, or a GTX / RX 400-500-era card with 4 GB; not a Steam Deck) it also gets
   the 540p 3D scene (#640: a GTX 1650 Ti laptop is limited by its GPU at the 720p scene, 46.8 -> 54.3 fps in the
-  benchmark, docs/perf.md). An existing launcher.json on an entry card gets it too, once (`migrated.scene_540`),
+  benchmark, docs/perf.md). On integrated graphics (the card the game would use; a Steam Deck too, whose preset
+  already has it) a new launcher and Reset settings also set Settings > Graphics > Picture > Scene anti-aliasing
+  (MSAA) Off (#640, `specs.INTEGRATED_SETTINGS`), whatever card is chosen, "Other / not sure" included, as with the
+  540p scene: faster, with rougher edges. In the benchmark at the 720p scene a 10th-generation Intel UHD ran
+  5.7 -> 6.8 fps (Direct3D 12, RTV path) and 5.4 -> 6.5 fps (Vulkan) with it Off instead of the game's 4x, and a
+  player's Radeon 740M 32.6 -> 34.8 fps with it Off at the 540p scene (#1081; conditions in
+  [perf.md](perf.md#scene-anti-aliasing-off-by-default-on-integrated-graphics-640-2026-12-21)). "Use the
+  recommended settings for this card" (and Yes when choosing a card) and Reset settings set it too, also when the
+  stored Vulkan probe says the device the game takes for the chosen card is integrated (a laptop with a UHD and a
+  GeForce, Intel chosen: `Config.integrated_graphics`; only on Vulkan and on Direct3D 12 without a device index of the
+  player's, never on ReGPU, nor when the Advanced fields choose the GPU or can't be read). A new launcher has no probe yet when it gets its defaults, so it goes by the specs alone.
+  The specs a launcher.json holds from an older launcher are detected once again (`specs.RULES`), at most once per
+  launcher run. A detection that finds nothing, or no card name or only the card's vendor where a card name was
+  stored (one query failed while the CPU and RAM ones answered), keeps the stored specs and is tried again at the next start, at most at three starts
+  (`specs.tries`, saved as soon as the window is built: `Config.detect_specs_at_start`); then the stored specs are kept for these rules, so a query that keeps failing (PowerShell's 12 s
+  limit) does not hold up every start. After it
+  the stored settings stay as they are, but (a) Match display follows the graphics tier, so a PC that moves out of the
+  low or mid tier loses its 60 fps cap there and one that moves into them gets it; (b) a profile whose earlier
+  detection had failed can now get the one-time move to the 540p 3D scene, with its notice; (c) the PC-specs banner can
+  come back once for the hardware. The "Recommended:" line says so and where to change it (with "Other / not
+  sure", the card area says the general defaults include it); a launcher.json that already holds settings keeps its
+  value (the banner's "Use recommended" does not set it), and discrete cards keep 4x. After a change from
+  integrated to discrete graphics Off stays, as the 540p scene does, and only Reset settings brings back 4x. An
+  existing launcher.json on an entry
+  card gets the 540p scene too, once (`migrated.scene_540`),
   with a notice on the Play page that says where to change it back (Settings > Graphics > 3D scene resolution);
   a player who sets 720p again keeps it. Only where 540p is drawn: FSR 3, DLSS, a separate anti-aliasing method and
   Ultrawide gameplay keep 720p. With high-end graphics (not a Steam Deck) a new launcher also starts above the
@@ -1802,8 +1853,8 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
 | Card | Preset | Marked as a known problem |
 |---|---|---|
 | NVIDIA | Vulkan, render scale 1, AMD FSR 1, 60 fps, shader cache and background shader compilation on (scale 2 is the most you should need) | Direct3D 12 (Windows): flicker, green reflections on glass and paint (#46). Render scale 3 and above: flicker and coloured artifacts across the map (#47). Background compilation or the shader cache off: Vulkan stutter (#49, open: warm-cache stutter unmeasured). Traffic car glow in the distance (#48): no setting avoids it |
-| AMD (Linux and Windows) | Vulkan, render scale 1, AMD FSR 1, 60 fps | none; render scale 3 and 4 are clean on Radeon (Vulkan/RADV, and Direct3D 12 under vkd3d-proton at 3) |
-| Intel | Vulkan, render scale 1, AMD FSR 1, 30 fps (Direct3D 12 on Windows where the iGPU's driver is below Vulkan 1.3 or on Intel's legacy branch before 31.0.101.2141, above) | a driver below Vulkan 1.3 or on the legacy branch before 31.0.101.2141 (#669, #640, #1065); Direct3D 12 is marked as the slower render target path on Intel (the SDK puts Intel on its ROV path), ReGPU as untested and render scale 2 and up as slow. A note gives the measured speed: on Windows a 10th-generation UHD on Direct3D 12 runs free roam at about 7 fps even at the 540p scene with Scene anti-aliasing Off (#640, [perf.md](perf.md#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09)); newer Intel graphics and Linux are not measured. A second note points to Shadow detail Very low for a PC that cannot hold 30 fps (#1046, below); the preset never sets it |
+| AMD (Linux and Windows) | Vulkan, render scale 1, AMD FSR 1, 60 fps; on integrated graphics also Scene anti-aliasing Off (PC specs, above) | none; render scale 3 and 4 are clean on Radeon (Vulkan/RADV, and Direct3D 12 under vkd3d-proton at 3) |
+| Intel | Vulkan, render scale 1, AMD FSR 1, 30 fps (Direct3D 12 on Windows where the iGPU's driver is below Vulkan 1.3 or on Intel's legacy branch before 31.0.101.2141, above); on integrated graphics also Scene anti-aliasing Off (PC specs, above) | a driver below Vulkan 1.3 or on the legacy branch before 31.0.101.2141 (#669, #640, #1065); Direct3D 12 is marked as the slower render target path on Intel (the SDK puts Intel on its ROV path), ReGPU as untested and render scale 2 and up as slow. A note gives the measured speed: on Windows a 10th-generation UHD on Direct3D 12 runs free roam at about 7 fps even at the 540p scene with Scene anti-aliasing Off (#640, [perf.md](perf.md#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09)); newer Intel graphics and Linux are not measured. A second note points to Shadow detail Very low for a PC that cannot hold 30 fps (#1046, below); the preset never sets it |
 | Steam Deck | Vulkan, render scale 1, AMD FSR 1, 30 fps, Scene anti-aliasing Off, Console shadow and texture detail, 3D scene at 720p, Letterbox on, shader cache and background shader compilation on; Battery saver (above) stays off, as on every PC ([steam_deck.md](steam_deck.md)) | render scale above 1 and a frame rate above 40: the Deck ran 17 to 25 fps (#45); 40 suits its screen at 40 Hz (LCD) or 80 Hz (OLED) |
 
 Tests: `python3 -m unittest launcher/test_gpu.py` (detection from a fake sysfs and PowerShell / wmic output, presets

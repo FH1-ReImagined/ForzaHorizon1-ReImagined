@@ -37,12 +37,18 @@ def for_backend(values) -> dict:
     return {}
 
 
-def for_backend_note() -> str:
-    """What the player is told when for_backend changed Anti-aliasing outside the Settings page's own row."""
+def for_backend_reason(values) -> str:
+    """Why for_backend took a separate anti-aliasing method back in `values` (the settings after it)."""
+    if values.get("forza_ultrawide"):
+        return "a separate anti-aliasing method needs standard 16:9 output, not Ultrawide gameplay"
+    return "a separate anti-aliasing method needs Vulkan"
+
+
+def for_backend_note(values) -> str:
+    """What the player is told when for_backend changed Anti-aliasing in `values` (the settings after it)."""
     from . import schema
     s = schema.BY_KEY["forza_antialiasing"]
-    own = dict(s.choices).get("game", "game default")
-    return f"{s.label}: {own}, as a separate anti-aliasing method needs Vulkan."
+    return f"{s.label}: {dict(s.choices).get('game', 'game default')}, as {for_backend_reason(values)}."
 
 
 def configure_runtime(cfg, env, args, write=True):
