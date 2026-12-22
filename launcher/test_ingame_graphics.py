@@ -901,6 +901,82 @@ class InGameWindowSyncTests(unittest.TestCase):
                 self.assert_play_accepts(win)
                 win.close()
 
+    def test_a_save_value_the_change_overrides_is_named(self):
+        # The row stays on, but the page's own rules change a value the Save brought: SMAA from the Save, then AMD
+        # FSR 3 on the page sets Anti-aliasing back to the game's. The status line names the Save's SMAA.
+        win = self.page_with(present_effect="bilinear", forza_antialiasing="game", frame_rate=60)
+        self.ingame_save(anti_aliasing="smaa", frame_rate="120")
+        self.choose(win, "present_effect", "fsr3")
+        settings = win.cfg.settings
+        self.assertEqual((settings["present_effect"], settings["forza_antialiasing"], settings["frame_rate"]),
+                         ("fsr3", "game", 120))
+        self.assertIn("Kept your Upscaling filter change, which is newer than the in-game Save: left out the Save's "
+                      "Anti-aliasing.", win.footer.text())
+        self.assert_page_shows_the_settings(win, ("present_effect", "forza_antialiasing", "frame_rate"))
+        self.assert_play_accepts(win)
+
+    def test_no_status_line_when_nothing_of_the_save_is_overridden(self):
+        win = self.page_with(present_effect="bilinear", forza_antialiasing="game", frame_rate=60)
+        self.ingame_save(anti_aliasing="smaa", frame_rate="120")
+        self.choose(win, "world_car_detail", "high")
+        self.assertEqual((win.cfg.settings["forza_antialiasing"], win.cfg.settings["frame_rate"]), ("smaa", 120))
+        self.assertNotIn("left out", win.footer.text())
+
+    def turn_off_scene_aa(self, win, key, value):
+        """`key` set to `value` on the page: Direct3D 12, ReGPU or Ultrawide, with which separate scene
+        anti-aliasing cannot start."""
+        if schema.BY_KEY[key].kind == "bool":
+            win.settings.rows[key].control.setChecked(value)
+            self.app.processEvents()
+        else:
+            self.choose(win, key, value)
+
+    def scene_aa_cases(self):
+        cases = [("forza_ultrawide", True)]
+        if "gpu_backend" in schema.BY_KEY:
+            cases += [("gpu_backend", "d3d12"), ("gpu_backend", "regpu")]
+        return cases
+
+    def test_a_separate_aa_method_goes_with_a_renderer_that_cannot_run_it(self):
+        # Separate scene anti-aliasing needs Vulkan and 16:9 (antialiasing.configure_runtime): a Graphics API other
+        # than Vulkan, or Ultrawide, puts Anti-aliasing back to the game's, as upscaling does. By hand and with a
+        # Save that brought SMAA (then named on the status line).
+        for (key, value), from_save in [(case, save) for case in self.scene_aa_cases() for save in (False, True)]:
+            with self.subTest(key=key, value=value, from_save=from_save):
+                start = {"present_effect": "bilinear", "forza_antialiasing": "game" if from_save else "smaa",
+                         "forza_ultrawide": False}
+                if "gpu_backend" in schema.BY_KEY:
+                    start["gpu_backend"] = "vulkan"
+                win = self.page_with(**start)
+                if from_save:
+                    self.ingame_save(anti_aliasing="smaa", frame_rate="120")
+                self.turn_off_scene_aa(win, key, value)
+                settings = win.cfg.settings
+                self.assertEqual((settings[key], settings["forza_antialiasing"]), (value, "game"))
+                self.assert_page_shows_the_settings(win, ("forza_antialiasing",))
+                self.assertEqual("left out the Save's Anti-aliasing." in win.footer.text(), from_save)
+                if from_save:
+                    self.assertEqual(settings["frame_rate"], 120)
+                self.assert_play_accepts(win)
+                win.close()
+
+    def test_vulkan_16_9_and_smaa_stay(self):
+        # Going to Vulkan or 16:9, or another change, keeps SMAA.
+        cases = [("forza_ultrawide", False), ("world_car_detail", "high")]
+        if "gpu_backend" in schema.BY_KEY:
+            cases.append(("gpu_backend", "vulkan"))
+        for key, value in cases:
+            with self.subTest(key=key):
+                start = {"present_effect": "bilinear", "forza_antialiasing": "smaa",
+                         "forza_ultrawide": key == "forza_ultrawide"}
+                if "gpu_backend" in schema.BY_KEY:
+                    start["gpu_backend"] = "d3d12" if key == "gpu_backend" else "vulkan"
+                win = self.page_with(**start)
+                self.turn_off_scene_aa(win, key, value)
+                self.assertEqual(win.cfg.settings["forza_antialiasing"], "smaa")
+                self.assert_play_accepts(win)
+                win.close()
+
     def fake_import(self, win, changes):
         """The window's import, taking in `changes` once (a Save this platform's import cannot make)."""
         taken = []

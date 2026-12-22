@@ -118,11 +118,15 @@ class SaveUITests(unittest.TestCase):
         self.assertEqual(launched, [True])
         self.assertTrue(workers)
         self.assertNotIn(main_thread, workers)
+        failed = []
         with patch.object(saves, 'create', side_effect=saves.SaveError('Disk full')):
-            self.page.before_launch(SimpleNamespace(save_profile=self.profile), lambda: launched.append(False))
+            self.page.before_launch(SimpleNamespace(save_profile=self.profile), lambda: launched.append(False),
+                                    failed=failed.append)
             self.wait_done()
         self.assertEqual(launched, [True])
         self.assertIn('Disk full', self.win.play.warn.text())
+        self.assertEqual(len(failed), 1)          # the start that did not happen hears of it (#1092)
+        self.assertIn('Disk full', failed[0])
 
     def test_start_takes_fm4_circuit_states_out_and_still_starts_on_a_damaged_save(self):
         from forza_launcher import save_editor
@@ -148,14 +152,32 @@ class SaveUITests(unittest.TestCase):
         self.assertEqual(launched, [True]*3)
         logged.assert_called_once()
 
+    def test_a_cancelled_backup_tells_the_start(self):
+        gate, started = threading.Event(), threading.Event()
+        launched, failed = [], []
+        def slow(*args, **kwargs):
+            started.set()
+            gate.wait(3)
+        with patch.object(saves, 'create', side_effect=slow):
+            self.page.before_launch(SimpleNamespace(save_profile=self.profile), lambda: launched.append(True),
+                                    failed=failed.append)
+            self.assertTrue(started.wait(2))
+            self.page.cancel()
+            gate.set()
+            self.wait_done()
+        self.assertFalse(launched)
+        self.assertEqual(failed, ['Launch cancelled.'])
+
     def test_cancel_and_close_wait_for_worker_and_never_launch(self):
         gate, started = threading.Event(), threading.Event()
         launched = []
         def slow(*args, **kwargs):
             started.set()
             gate.wait(3)
+        failed = []
         with patch.object(saves, 'create', side_effect=slow):
-            self.page.before_launch(SimpleNamespace(save_profile=self.profile), lambda: launched.append(True))
+            self.page.before_launch(SimpleNamespace(save_profile=self.profile), lambda: launched.append(True),
+                                    failed=failed.append)
             self.assertTrue(started.wait(2))
             self.page.cancel()
             self.win.close()
@@ -163,6 +185,7 @@ class SaveUITests(unittest.TestCase):
             gate.set()
             self.wait_done()
         self.assertFalse(launched)
+        self.assertEqual(failed, ['Launch cancelled.'])   # also when the launcher closes (#1092)
 
     def test_running_game_blocks_write_buttons_and_preferences_persist(self):
         self.page.refresh()

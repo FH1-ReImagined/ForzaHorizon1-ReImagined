@@ -531,9 +531,13 @@ class SettingsPage(QWidget):
         d. If none is accepted, the whole Save is left out: the page as it was, with the change on top (what the
            page does with no Save waiting). The Save stays taken, so it does not come back."""
         imported = dict(self.cfg.settings)
-        if self._available(key, imported) or imported.get(key, _MISSING) == schema.coerce(schema.BY_KEY[key], value):
-            return self._changed(imported, key, value)
         saved = [k for k in imported if k != key and imported[k] != before.get(k, _MISSING)]
+        if self._available(key, imported) or imported.get(key, _MISSING) == schema.coerce(schema.BY_KEY[key], value):
+            trial, notes = self._changed(imported, key, value)
+            # the page's own rules for this change can still undo a value of the Save (AMD FSR 3 after its SMAA)
+            if any(trial.get(k, _MISSING) != imported[k] for k in saved):
+                notes.append(self._left_out_text(key, saved, imported, trial, whole=False))
+            return trial, notes
         depends = [k for k in saved if k in before and not self._available(key, {**before, k: imported[k]})]
         for put_back in [[k] for k in depends] + ([depends] if len(depends) > 1 else []):
             trial, notes = dict(imported), []
@@ -573,6 +577,10 @@ class SettingsPage(QWidget):
                 s["forza_antialiasing"] = "game"
             if key == "forza_ultrawide" and s[key] and "gpu_backend" in self.rows:
                 s["gpu_backend"] = "vulkan"
+            # Separate scene AA needs Vulkan and 16:9 (antialiasing.configure_runtime), as its row says.
+            if ((key == "gpu_backend" and s[key] != "vulkan") or (key == "forza_ultrawide" and s[key])) and \
+                    s.get("forza_antialiasing", "game") != "game":
+                s["forza_antialiasing"] = "game"
             scene_aa = s.get("forza_antialiasing", "game") != "game"
             scaling = s.get("fh1_upscaler", "off") != "off" or s.get("present_effect") == "fsr3"
             if scene_aa or scaling:

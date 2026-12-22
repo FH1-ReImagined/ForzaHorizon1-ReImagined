@@ -221,6 +221,8 @@ class SavesPage(QWidget):
             self.window.play.refresh()
             if self.closing:
                 self.closing = False
+                if failed is not None:   # the start did not happen: before the window goes (#1092)
+                    failed('Launch cancelled.')
                 self.window.close()
                 return
             ok, message = self._result
