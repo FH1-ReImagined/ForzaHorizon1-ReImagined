@@ -9,7 +9,11 @@ Use Up/Down to select a row and Left/Right to edit. **A / Save** applies and
 saves all edits together without restarting. **B / Back** discards unsaved
 edits. Spinner changes alone do not apply or save anything. Input is blocked
 briefly while a saved renderer change applies. Failure restores the preceding
-selections, displays the error and does not persist the failed request.
+selections, displays the error and does not persist the failed request. The
+Save's message ("Settings saved.", a refusal, an error) stays in the
+Description box until the cursor moves to another row or a row is changed.
+Before, the screen's input handler, which the game calls every frame, put the
+row's help back within one frame, so the message was never seen (#1092).
 
 Controls appear in this order: quality preset, output resolution, upscaling,
 anti-aliasing, MSAA scene resolution, texture filtering, shadow softness, ambient
@@ -131,7 +135,35 @@ and rebuilds affected caches together. Failure restores the previous state.
 Frame-cap changes reset timing history and update the guest vblank worker.
 On Windows/NVIDIA/Vulkan, the launcher prepares its pinned runtime before a
 native session too, allowing DLSS to be enabled later. Download failure still
-permits native play. Saved choices are written atomically to
+permits native play. The DLSS and DLAA choices appear only when the launcher
+named that runtime for the start (`FORZA_DLSS_RUNTIME`), since the renderer
+starts DLSS from nothing else; a start without it (not through the launcher, or
+a failed download) does not offer them. If such a start has a DLSS mode or
+DLAA set in `forza.toml` anyway, the renderer falls back to native rendering,
+and the row shows that value as "DLSS Quality (not running)" (or "NVIDIA DLAA
+(not running)"); the same for any Upscaling or Anti-aliasing value the row does
+not offer in that start (an unknown value reads "Unknown (not running)"). A
+Save that leaves the row alone keeps the value and stores nothing for it, and
+both rows keep that choice for the whole visit. The other rows follow what is
+drawn: with a kept Upscaling value, MSAA scene resolution can be changed and
+Anti-aliasing shows "Game MSAA" (greyed: another anti-aliasing would have to
+store an Upscaling the player did not pick; set Upscaling to Off first), and
+the help says the value is not running. A Save that needs a rebuild (Output
+changed, for example) asks the renderer for what the game draws with, native
+("off"), and stores only the rows changed, so the kept value stays in
+`forza.toml`. Moving a kept value to Off changes nothing drawn, so it needs no
+rebuild and is only stored, on Direct3D 12 too: that is how to clear a stale
+DLSS value in the game. A Quality preset counts only the modes the row offers
+(FSR 3 or none, not the kept DLSS value). Picking another choice works as
+usual. On macOS the app writes its own `forza.toml` from the values the
+renderer uses, so there a kept value is replaced by Off at the next Save that
+rebuilds, and a move to Off reaches that file only then (none of these values
+runs on macOS anyway). Whether the card runs
+DLSS (a GeForce RTX) is known only when NVIDIA's runtime starts it, and the
+renderer reports any failed part of the rebuild the same way, so a failed DLSS
+Save says "NVIDIA DLSS could not start. It needs a GeForce RTX card and a
+current NVIDIA driver; the game log has the reason. The previous settings are
+back." Saved choices are written atomically to
 `graphics-settings.json`; the launcher validates and imports them setting by
 setting at startup, on game exit, before Play, before Prebuild shaders and
 before a change made in the launcher (refreshing the Settings page). Any skipped or unsupported rows and ReGPU FSR

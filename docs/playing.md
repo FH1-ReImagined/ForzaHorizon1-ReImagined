@@ -412,7 +412,12 @@ apply when the game starts.
   [perf.md](perf.md#scene-resolution-below-720p-scene_resolution-347-2026-10-24).
 - **Motion blur** (`motion_blur = false` in `forza.toml` or Display > Picture, or the in-game
   Graphics screen): turns off high-speed blur while leaving tone mapping, bloom and vignette
-  untouched (#588). Useful for high refresh rates or players sensitive to motion blur.
+  untouched (#588). Useful for high refresh rates or players sensitive to motion blur. A change
+  in the in-game Graphics screen takes effect the next time the game starts from the launcher,
+  which takes the screen's choice in (a direct start keeps `forza.toml`'s value; the macOS app
+  writes its `forza.toml` itself, so there it is the next start): by then the game no longer reads
+  the constant the switch changes, so the screen says "Motion blur changes the next time the game
+  starts from the launcher." (#1092, #638).
 
 ## Steam Deck
 
