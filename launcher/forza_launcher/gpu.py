@@ -411,11 +411,24 @@ def legacy_intel_driver(device) -> bool:
     return major == 101 and INTEL_LEGACY_MINOR[0] <= minor < INTEL_LEGACY_MINOR[1]
 
 
+# Names Intel gives graphics that are never 6th to 10th generation (11th generation and newer), as words of the name.
+INTEL_NEWER_NAME = re.compile(r"\b(?:Xe|Arc)\b")
+
+
+def not_for_the_2141_package(device) -> bool:
+    """True when this Intel iGPU is surely not one Intel's 31.0.101.2141 package lists: a 6th generation (Skylake) id,
+    or a name that says Xe or Arc. Other names (plain "UHD Graphics") can't be told apart, so False."""
+    if not isinstance(device, dict):
+        return False
+    if isinstance(device.get("device_id"), int) and device["device_id"] & INTEL_SKYLAKE_ID_MASK == INTEL_SKYLAKE_ID:
+        return True
+    return bool(INTEL_NEWER_NAME.search(str(device.get("name") or "")))
+
+
 def intel_driver_hint(device) -> str:
-    """One sentence for a legacy-driver player: the newer driver that runs Vulkan. '' on 6th generation (Skylake)
-    graphics, which the 2141 package does not list."""
-    if isinstance(device, dict) and isinstance(device.get("device_id"), int) \
-            and device["device_id"] & INTEL_SKYLAKE_ID_MASK == INTEL_SKYLAKE_ID:
+    """One sentence for a legacy-driver player: the newer driver that runs Vulkan. '' on graphics the 2141 package
+    surely does not list (not_for_the_2141_package: 6th generation ids, Xe and Arc names)."""
+    if not_for_the_2141_package(device):
         return ""
     return ("Intel's driver 31.0.101.2141 (from Intel's website; Windows Update may not offer it) ran Vulkan "
             "without a crash on our 10th generation test laptop, faster than Direct3D 12's default (ROV) path.")
@@ -468,8 +481,11 @@ def old_api_driver_text() -> str:
 
 
 def intel_driver_advice(device, reason) -> str:
-    """The driver sentence for the reason, as its warning says it: intel_driver_hint on the legacy branch (6th to 10th
-    generation by definition; none on 6th), old_api_driver_text below Vulkan 1.3."""
+    """The driver sentence for the reason: intel_driver_hint on the legacy branch (6th to 10th generation by
+    definition), old_api_driver_text below Vulkan 1.3 (it names the generations, as the warning does). Neither where the
+    2141 package surely does not list the GPU (not_for_the_2141_package), the only driver the sentences name."""
+    if not_for_the_2141_package(device):
+        return ""
     return old_api_driver_text() if reason == OLD_API else intel_driver_hint(device)
 
 

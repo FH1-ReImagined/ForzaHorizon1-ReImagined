@@ -437,6 +437,7 @@ class Config:
         if gpu.IS_WINDOWS and self.intel_vulkan_problem() is not None:
             self.settings["gpu_backend"] = "d3d12"
             self.gpu["d3d12_for_driver"] = True
+            self.gpu["vulkan_offer"] = ""     # a new choice of the launcher's: a later working driver offers Vulkan once
 
     def use_intel_vulkan_fix(self) -> dict:
         """ "Use Direct3D 12" on Setup or Play: intel_vulkan_fix set, as the launcher's choice. Returns it."""
@@ -535,7 +536,8 @@ class Config:
         problem = self.intel_vulkan_problem(vendor) is not None
         changed = gpu.apply_preset(self.settings, vendor, problem)
         if gpu.preset_settings(vendor, problem).get("gpu_backend") == "d3d12":
-            self.gpu["d3d12_for_driver"] = True     # Intel's preset on that driver: the launcher's choice
+            self.gpu["d3d12_for_driver"] = True     # Intel's preset on that driver: the launcher's choice,
+            self.gpu["vulkan_offer"] = ""           # so a later working driver offers Vulkan once
         return changed
 
     def choice_note(self, vendor: str, key: str, value) -> str:

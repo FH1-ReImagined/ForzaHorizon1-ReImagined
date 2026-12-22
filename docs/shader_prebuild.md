@@ -850,8 +850,8 @@ started for it (item 1). A launcher of this version first asks to rebuild an old
 
 **Measured on the 10th-generation UHD** (driver 31.0.101.2141, 8 GB in one module, so single channel; ROV, the
 540p scene, Scene anti-aliasing Off, the launcher's 30 fps cap; [perf.md](perf.md#direct3d-12-shader-prebuild-on-the-intel-uhd-end-to-end-1074-725-2026-12-09)),
-from an empty store and driver cache (on the 2020 driver 26.20.100.7985, all 10 benchmark runs after the step raced
-too, but those had warm shader caches and no arm without the step: [perf.md](perf.md#the-windows-laptop-check-of-2026-12-10-1046)):
+from an empty store and driver cache (on the 2020 driver 26.20.100.7985, all 10 benchmark runs of a later check raced
+after the step, with warm shader caches, so not first starts: [perf.md](perf.md#the-windows-laptop-check-of-2026-12-10-1046)):
 
 | | Without the step | With the step |
 | --- | --- | --- |
