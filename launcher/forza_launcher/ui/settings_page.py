@@ -1,6 +1,5 @@
 """The Settings page: every forza.toml key plus the launcher's own options, in groups."""
 import html
-from contextlib import contextmanager
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QRegularExpression, QTimer, Qt, QUrl, Signal
@@ -511,15 +510,11 @@ class SettingsPage(QWidget):
         result = take(refresh=False) if callable(take) else None
         return isinstance(result, tuple) and result[0] is True
 
-    @contextmanager
-    def _trying(self, settings):
-        """The page's checks and set_value's rules on `settings` (a trial set) instead of the stored ones."""
-        real = self.cfg.d["settings"]
-        self.cfg.d["settings"] = settings
-        try:
-            yield settings
-        finally:
-            self.cfg.d["settings"] = real
+    def _trial(self, settings):
+        """The config the page's checks and set_value's rules read for `settings` (a trial set): those as its
+        settings, the rest the live config. The live settings are never swapped for a check: the shader prebuild
+        can plan its start from them on its worker thread at that moment (#1187)."""
+        return self.cfg.with_settings(settings)
 
     def _available(self, key, settings=None):
         return self._dependency_states(settings)[0].get(key, (True,))[0]
@@ -528,13 +523,13 @@ class SettingsPage(QWidget):
         """What Play would refuse in `settings` (game._build_plan's checks of these settings), or ""; writes
         nothing."""
         no_dlss = dlss.fallback(self.cfg, settings)   # a stored DLSS mode on a card without RTX (#1181)
-        with self._trying({**settings, **no_dlss, **fsr3.native_aa_fallback({**settings, **no_dlss})}):   # as build_plan starts it (#1180)
-            try:
-                dlss.configure(self.cfg, {}, [], [], write=False)
-                fsr3.configure(self.cfg, [], [])
-                antialiasing.configure_runtime(self.cfg, {}, [], write=False)
-            except RuntimeError as error:
-                return str(error)
+        cfg = self._trial({**settings, **no_dlss, **fsr3.native_aa_fallback({**settings, **no_dlss})})   # as build_plan starts it (#1180)
+        try:
+            dlss.configure(cfg, {}, [], [], write=False)
+            fsr3.configure(cfg, [], [])
+            antialiasing.configure_runtime(cfg, {}, [], write=False)
+        except RuntimeError as error:
+            return str(error)
         return ""
 
     def _with_save(self, key, value, before):
@@ -580,32 +575,32 @@ class SettingsPage(QWidget):
         place for these rules), as (a new dict, or `into` changed in place; status texts)."""
         out = dict(settings) if into is None else into
         notes = []
-        with self._trying(out) as s:
-            hidden = dlss.fallback(self.cfg, s)   # a stored DLSS mode or DLAA this card can't run (#1181)
-            s[key] = schema.coerce(schema.BY_KEY[key], value)
-            if hidden and key in ("forza_antialiasing", "present_effect", "swap_post_effect"):
-                # The player picks another method: it replaces the stored DLSS value, which has no row here to turn off
-                s.update({k: v for k, v in hidden.items() if k != key})
-            if key in ("fh1_upscaler", "fh1_output_resolution", "forza_antialiasing") and dlss.enabled(self.cfg):
-                resolution, _, _, _ = dlss.output_settings(self.cfg)
-                s["gpu_backend"], s["resolution"] = "vulkan", resolution
-            if key in ("present_effect", "forza_antialiasing") and fsr3.enabled(self.cfg) and regpu.selected(s):
-                s["gpu_backend"] = "vulkan"
-                notes.append("Switched Graphics API to Vulkan (required by AMD FSR 3).")
-            # Scene reconstruction already includes AA. Keep the selectors exclusive.
-            if key in ("fh1_upscaler", "present_effect") and s[key] not in ("off", "bilinear", "fsr", "cas"):
-                s["forza_antialiasing"] = "game"
-            if key == "forza_ultrawide" and s[key] and "gpu_backend" in self.rows:
-                s["gpu_backend"] = "vulkan"
-            # Separate scene AA needs Vulkan and 16:9 (antialiasing.refusal), as its row says.
-            if key in ("gpu_backend", "forza_ultrawide") and antialiasing.for_backend(s):
-                s.update(antialiasing.for_backend(s))
-                notes.append(antialiasing.for_backend_note(s))
-            scene_aa = s.get("forza_antialiasing", "game") != "game"
-            shown = {**s, **dlss.fallback(self.cfg, s)}   # what Play starts with: a hidden DLSS mode forces nothing
-            scaling = shown.get("fh1_upscaler", "off") != "off" or s.get("present_effect") == "fsr3"
-            if scene_aa or scaling:
-                s["swap_post_effect"] = "none"
+        s, cfg = out, self._trial(out)
+        hidden = dlss.fallback(cfg, s)   # a stored DLSS mode or DLAA this card can't run (#1181)
+        s[key] = schema.coerce(schema.BY_KEY[key], value)
+        if hidden and key in ("forza_antialiasing", "present_effect", "swap_post_effect"):
+            # The player picks another method: it replaces the stored DLSS value, which has no row here to turn off
+            s.update({k: v for k, v in hidden.items() if k != key})
+        if key in ("fh1_upscaler", "fh1_output_resolution", "forza_antialiasing") and dlss.enabled(cfg):
+            resolution, _, _, _ = dlss.output_settings(cfg)
+            s["gpu_backend"], s["resolution"] = "vulkan", resolution
+        if key in ("present_effect", "forza_antialiasing") and fsr3.enabled(cfg) and regpu.selected(s):
+            s["gpu_backend"] = "vulkan"
+            notes.append("Switched Graphics API to Vulkan (required by AMD FSR 3).")
+        # Scene reconstruction already includes AA. Keep the selectors exclusive.
+        if key in ("fh1_upscaler", "present_effect") and s[key] not in ("off", "bilinear", "fsr", "cas"):
+            s["forza_antialiasing"] = "game"
+        if key == "forza_ultrawide" and s[key] and "gpu_backend" in self.rows:
+            s["gpu_backend"] = "vulkan"
+        # Separate scene AA needs Vulkan and 16:9 (antialiasing.refusal), as its row says.
+        if key in ("gpu_backend", "forza_ultrawide") and antialiasing.for_backend(s):
+            s.update(antialiasing.for_backend(s))
+            notes.append(antialiasing.for_backend_note(s))
+        scene_aa = s.get("forza_antialiasing", "game") != "game"
+        shown = {**s, **dlss.fallback(cfg, s)}   # what Play starts with: a hidden DLSS mode forces nothing
+        scaling = shown.get("fh1_upscaler", "off") != "off" or s.get("present_effect") == "fsr3"
+        if scene_aa or scaling:
+            s["swap_post_effect"] = "none"
         return out, notes
 
     def _show(self, key):
@@ -641,8 +636,7 @@ class SettingsPage(QWidget):
             final, notes = self._with_save(key, value, before)
         else:
             final, notes = self._changed(before, key, value)
-        self.cfg.settings.clear()
-        self.cfg.settings.update(final)
+        self.cfg.replace_settings(final)   # never empty for a moment: the prebuild may read them now (#1187)
         # The rows whose values changed show them in place; the control of `key`, which the player may still be
         # typing in or dragging, is neither rebuilt nor touched.
         for k in self.cfg.settings:
@@ -688,16 +682,14 @@ class SettingsPage(QWidget):
     def _dependency_states(self, settings=None):
         """{row key: (available, reason)} for the rows other settings turn off, and whether this PC can set the
         3D scene's size (native_scene.available). settings: a set of values to try instead of the stored ones."""
-        if settings is not None:
-            with self._trying(settings):
-                return self._dependency_states()
-        no_dlss = dlss.fallback(self.cfg)   # Play starts without a stored DLSS mode or DLAA on a card without RTX (#1181)
-        fallback = {**no_dlss, **fsr3.native_aa_fallback({**self.cfg.settings, **no_dlss})}
+        cfg = self.cfg if settings is None else self._trial(settings)
+        no_dlss = dlss.fallback(cfg)   # Play starts without a stored DLSS mode or DLAA on a card without RTX (#1181)
+        fallback = {**no_dlss, **fsr3.native_aa_fallback({**cfg.settings, **no_dlss})}
         if fallback:   # FSR Native AA that Play starts with the game's own anti-aliasing: the rows follow it (#1180)
-            return self._dependency_states({**self.cfg.settings, **fallback})
-        active = dlss.enabled(self.cfg)
-        temporal = fsr3.enabled(self.cfg)
-        ultrawide = bool(self.cfg.settings.get("forza_ultrawide"))
+            return self._dependency_states({**cfg.settings, **fallback})
+        active = dlss.enabled(cfg)
+        temporal = fsr3.enabled(cfg)
+        ultrawide = bool(cfg.settings.get("forza_ultrawide"))
         states = {}
         states["fh1_output_resolution"] = (active, "Choose a DLSS or DLAA mode to set its output resolution.")
         for key in ("gpu_backend", "resolution", "resolution_scale", "present_effect"):
@@ -706,7 +698,7 @@ class SettingsPage(QWidget):
             states[key] = (temporal, "Select AMD FSR 3 as the upscaling filter to use this setting.")
         # FSR Native AA reconstructs at the Resolution preset (fsr3.configure), and its Graphics API row is the one
         # that fixes Direct3D 12 with it (antialiasing.refusal): AMD FSR 3 as the upscaling filter controls them (#1180)
-        upscaling = temporal and self.cfg.settings.get("present_effect") == "fsr3"
+        upscaling = temporal and cfg.settings.get("present_effect") == "fsr3"
         for key in ("resolution", "resolution_scale"):
             if upscaling:
                 states[key] = (False, "Controlled by AMD FSR 3. Use the FSR 3 output resolution setting.")
@@ -716,54 +708,54 @@ class SettingsPage(QWidget):
             elif ultrawide and not active:
                 states[key] = (False, "Controlled by Ultrawide gameplay. Turn it off to change this setting.")
         for key in ("forza_hud_safe_width", "forza_hud_safe_height", "forza_hud_offset_x", "forza_hud_offset_y"):
-            states[key] = (bool(self.cfg.settings.get("forza_hud_layout")), "Enable Customize HUD layout to adjust this setting.")
-        shifter = self.cfg.settings.get("wheel_shifter", "off")
-        states["wheel_invert_clutch"] = (bool(self.cfg.settings.get("wheel_clutch", True)),
+            states[key] = (bool(cfg.settings.get("forza_hud_layout")), "Enable Customize HUD layout to adjust this setting.")
+        shifter = cfg.settings.get("wheel_shifter", "off")
+        states["wheel_invert_clutch"] = (bool(cfg.settings.get("wheel_clutch", True)),
                                          "Turn on Clutch pedal to adjust this setting.")
         states["wheel_shifter_buttons"] = (shifter != "off", "Choose a shifter to set its buttons.")
         for key in ("wheel_shifter_device", "wheel_shifter_device_buttons"):
             states[key] = (shifter != "off", "Choose a shifter to set its device.")
         states["wheel_pedal_axes"] = (
-            str(self.cfg.settings.get("wheel_pedal_device", "")).strip().lower() not in ("none", "off", "wheel"),
+            str(cfg.settings.get("wheel_pedal_device", "")).strip().lower() not in ("none", "off", "wheel"),
             "Set Pedal device to a device (or empty) to set its axes.")
         states["wheel_shifter_clutch"] = (shifter == "h", "Choose the H-pattern shifter to use this setting.")
         states["wheel_shifter_follow_slot"] = (shifter == "h",
                                                "Choose the H-pattern shifter to use this setting.")
         states["wheel_handbrake_axis"] = (
-            str(self.cfg.settings.get("wheel_handbrake_device", "")).strip().lower() not in ("none", "off", "wheel"),
+            str(cfg.settings.get("wheel_handbrake_device", "")).strip().lower() not in ("none", "off", "wheel"),
             "Set Handbrake device to a device (or empty) to set its axis.")
         states["wheel_clutch_threshold"] = (
-            shifter == "h" and bool(self.cfg.settings.get("wheel_shifter_clutch")),
+            shifter == "h" and bool(cfg.settings.get("wheel_shifter_clutch")),
             "Turn on Gears need the clutch (H-pattern shifter) to adjust this setting.")
 
-        hdr_supported = self.cfg.settings.get("gpu_backend", "vulkan") == "vulkan"
+        hdr_supported = cfg.settings.get("gpu_backend", "vulkan") == "vulkan"
         states["present_hdr"] = (hdr_supported, "HDR output requires Vulkan.")
         states["texture_replace"] = (hdr_supported, "Texture packs require Vulkan.")
         for key in self.rows:
             if key.startswith("present_hdr_"):
-                states[key] = (hdr_supported and bool(self.cfg.settings.get("present_hdr")),
+                states[key] = (hdr_supported and bool(cfg.settings.get("present_hdr")),
                                "Enable HDR output with Vulkan to adjust this setting.")
 
         for key, dep in DEPENDS.items():
-            states[key] = (bool(self.cfg.settings.get(dep)), "")
-        scaling = self.cfg.settings.get("fh1_upscaler", "off") != "off" or self.cfg.settings.get("present_effect") == "fsr3"
-        install, _ = game.find_game(self.cfg)
-        saver_active = power.decide(self.cfg.effective_settings()).active
-        capable = native_scene.available(self.cfg, install)
+            states[key] = (bool(cfg.settings.get(dep)), "")
+        scaling = cfg.settings.get("fh1_upscaler", "off") != "off" or cfg.settings.get("present_effect") == "fsr3"
+        install, _ = game.find_game(cfg)
+        saver_active = power.decide(cfg.effective_settings()).active
+        capable = native_scene.available(cfg, install)
         native_ok = (capable and not scaling and not ultrawide and not saver_active and
-                     str(self.cfg.settings.get("scene_resolution", "720")) == "720" and
-                     self.cfg.settings.get("forza_antialiasing", "game") == "game")
+                     str(cfg.settings.get("scene_resolution", "720")) == "720" and
+                     cfg.settings.get("forza_antialiasing", "game") == "game")
         for key in (native_scene.WIDTH, native_scene.HEIGHT):
             states[key] = (native_ok, "Requires a compatible Vulkan renderer and the 720p guest scene with Anti-aliasing at Game default, without reconstruction, ultrawide or active battery saver. Play in VR uses the default scene size.")
-        supported = self.cfg.settings.get("gpu_backend", "vulkan") == "vulkan" and not ultrawide
+        supported = cfg.settings.get("gpu_backend", "vulkan") == "vulkan" and not ultrawide
         aa_reason = ("Upscaling includes anti-aliasing; turn it off to choose a separate method." if scaling else
                      "Separate scene AA currently requires Vulkan and standard 16:9 output." if not supported else "")
         states["forza_antialiasing"] = (not scaling and supported, aa_reason)
         states["swap_post_effect"] = (
-            not active and not temporal and self.cfg.settings.get("forza_antialiasing", "game") == "game",
+            not active and not temporal and cfg.settings.get("forza_antialiasing", "game") == "game",
             "Disable upscaling and choose the game's own anti-aliasing (Game default) to use this setting.")
-        scene_aa = (self.cfg.settings.get("gpu_backend", "vulkan") == "vulkan" and
-                    self.cfg.settings.get("forza_antialiasing", "game") != "game")
+        scene_aa = (cfg.settings.get("gpu_backend", "vulkan") == "vulkan" and
+                    cfg.settings.get("forza_antialiasing", "game") != "game")
         scene_reason = "Native AA renders at output resolution; this setting only affects the game's own anti-aliasing."
         if scene_aa:
             states["resolution_scale"] = (False, scene_reason)
@@ -772,12 +764,12 @@ class SettingsPage(QWidget):
                                       "NVIDIA DLSS, AMD FSR 3, a separate anti-aliasing method and "
                                       "Ultrawide gameplay keep the 3D scene at 720p or more.")
         states["vulkan_store_pipeline_cache"] = (
-            bool(self.cfg.settings.get("store_shaders")) and
-            self.cfg.settings.get("gpu_backend", "vulkan") == "vulkan",
+            bool(cfg.settings.get("store_shaders")) and
+            cfg.settings.get("gpu_backend", "vulkan") == "vulkan",
             "Enable shader storage with Vulkan to keep compiled pipelines.")
         for s in schema.S:
             if s.key.startswith("keybind_"):
-                states[s.key] = (bool(self.cfg.settings.get("mnk_mode")), "")
+                states[s.key] = (bool(cfg.settings.get("mnk_mode")), "")
         return states, capable
 
     def _apply_dependencies(self):
