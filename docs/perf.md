@@ -4804,17 +4804,23 @@ already (its preset, #140).
   on a new profile:
   - Intel Arc A-series laptop cards (A370M, A550M, A730M, A770M, Pro A60M) were taken for integrated graphics (no
     word boundary before the M; on Linux lspci drops the "DG2" prefix) and count as discrete.
-  - Panther Lake's integrated graphics, Arc B370 and Arc B390 (those two names), count as integrated; B570, B580
-    and the A-series stay discrete.
+  - Panther Lake's integrated graphics, Arc B370 and Arc B390, also as Arc Pro B370 / B390 (no other numbers), count
+    as integrated; B570, B580 and the A-series stay discrete. On Linux, lspci names whose bracket is only generic keep
+    their codename: "DG2 [Intel Xe Graphics]", "DG2 [Arc Xe Graphics]", "Battlemage G21 [Intel Graphics]" and "ACMP
+    [Xe Graphics]" count as discrete, "Lunar Lake [Intel Graphics]" and the like as integrated.
   - On Linux, lspci's names of Radeon APUs without a marketing name, "Phoenix1", "Phoenix2" (Radeon 740M to 780M),
     "HawkPoint1", "HawkPoint2" (8040 series) and "Krackan2", count as integrated whatever their memory carve-out
     (before, only a carve-out of 2 GB or less did; names from the PCI ID database, hwdata `pci.ids` 2026.07.30).
-  - Strix Halo (Radeon 8050S / 8060S) counts as discrete on both systems, also against the probe (Linux called it
-    integrated, Windows discrete), and so does a Navi chip whose lspci name is "Navi 33 [Radeon Graphics]"
+  - Strix Halo (Radeon 8050S / 8060S) counts as discrete on both systems, also against the probe (before, Linux
+    called it integrated, and Windows called it discrete only with a memory carve-out above 2 GB), and so does a Navi chip whose lspci name is "Navi 33 [Radeon Graphics]"
     (1002:7481/7487/748b; `parse_lspci` keeps the codename when the bracket says only "Radeon Graphics").
   - launcher.json keeps the detected specs; those of an older launcher (no `specs.rules`, or one below `specs.RULES`)
-    are detected once again at the next start, so a 0.5.0 profile gets the new classification too. That changes only
-    the stored specs, never a setting; the PC-specs banner may then offer its recommendations for the hardware once.
+    are detected once again at the next start (at most once per launcher run; a detection that finds nothing keeps
+    the stored specs and is tried again at the next start), so a 0.5.0 profile gets the new classification too. The
+    stored settings stay as they are, but (a) Match display follows the graphics tier, so a PC that moves out of the
+    low or mid tier loses its 60 fps cap there and one that moves into them gets it; (b) a profile whose earlier
+    detection had failed can now get the one-time move to the 540p 3D scene, with its notice; (c) the PC-specs banner
+    can come back once for the hardware.
 - Post-process anti-aliasing stays as it was (Anti-aliasing post effect None, Anti-aliasing "Game default"): FXAA
   is not on by default and its cost on these chips is not measured.
 

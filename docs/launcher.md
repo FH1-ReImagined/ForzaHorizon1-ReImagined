@@ -1568,7 +1568,7 @@ Play, nor bring back what Reset or the recommended settings set. A Save made aft
 wins. On the Settings page the rows the Save changed show its values in place: the row being typed in or dragged is
 not rebuilt, and gets the whole value typed. A change there whose row the Save turned off (a separate Anti-aliasing
 method after a Save with FSR 3 or DLSS, Render scale after a Save with SMAA, FSR 3 quality after a Save with Upscaling
-Off) still wins, unless the Save already holds that value (Game MSAA after a Save with FSR 3 is what the Save made, so
+Off) still wins, unless the Save already holds that value (Anti-aliasing at Game default after a Save with FSR 3 is what the Save made, so
 it stays as it is). The Save's values of the settings that turn that row off are then put back, with what changing
 them on the page sets too (FSR 3 or DLSS back sets Anti-aliasing to the game's), and only if Play accepts the result;
 the rest of the Save stays. If no such put-back does, the whole Save is left out, as if it had not been waiting, and
@@ -1688,8 +1688,12 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   stored Vulkan probe says the device the game takes for the chosen card is integrated (a laptop with a UHD and a
   GeForce, Intel chosen: `Config.integrated_graphics`; only on Vulkan and on Direct3D 12 without a device index of the
   player's, never on ReGPU). A new launcher has no probe yet when it gets its defaults, so it goes by the specs alone.
-  The specs a launcher.json holds from an older launcher are detected once again (`specs.RULES`), which changes no
-  setting. The "Recommended:" line says so and where to turn it back on (with "Other / not
+  The specs a launcher.json holds from an older launcher are detected once again (`specs.RULES`), at most once per
+  launcher run; a detection that finds nothing keeps the stored specs and is tried again at the next start. After it
+  the stored settings stay as they are, but (a) Match display follows the graphics tier, so a PC that moves out of the
+  low or mid tier loses its 60 fps cap there and one that moves into them gets it; (b) a profile whose earlier
+  detection had failed can now get the one-time move to the 540p 3D scene, with its notice; (c) the PC-specs banner can
+  come back once for the hardware. The "Recommended:" line says so and where to change it (with "Other / not
   sure", the card area says the general defaults include it); a launcher.json that already holds settings keeps its
   value (the banner's "Use recommended" does not set it), and discrete cards keep 4x. After a change from
   integrated to discrete graphics Off stays, as the 540p scene does, and only Reset settings brings back 4x. An

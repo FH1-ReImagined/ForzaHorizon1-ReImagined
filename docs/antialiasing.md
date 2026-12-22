@@ -18,7 +18,7 @@ include the MIT license. It needs no NVIDIA runtime. DLAA uses the existing
 automatic NVIDIA runtime setup; FSR Native AA uses the existing FSR 3 bridge.
 Old combined DLAA and FSR Native settings migrate to the separate selectors.
 
-Validation: launcher runtime tests cover unchanged Game MSAA arguments across
+Validation: launcher runtime tests cover unchanged Game default arguments across
 720p/1080p/1440p/4K, render scales 1/2/3 and AMD/Intel/Steam Deck/NVIDIA selections;
 upscalers retain their required post-AA override. They also cover native scene/output dimensions,
 exclusive upscaling/AA choices, legacy DLAA migration, and the ultrawide bypass.

@@ -21,6 +21,12 @@ ONLINE_MODES = ["public", "local", "custom", "offline"]
 FIRST_RUN = {"frame_rate": 60, "present_effect": "fsr"}
 
 
+# The Advanced fields that choose the GPU the game takes (Config.own_adapter_in_extras, game.gpu_vendor_arg)
+ADAPTER_KEYS = ("gpu_vendor", "vulkan_device", "d3d12_adapter")
+# Config.detect_specs: the one detection of specs stored with older rules was made in this launcher run
+_RULES_DETECTION = {"done": False}
+
+
 def _default():
     return {
         "version": 1,
@@ -58,7 +64,8 @@ def _default():
         # The PC's CPU, RAM and card (#206): the detected specs plus what the player already answered
         # (dismissed: the warnings, world_detail: the offer of higher World detail; each a hardware signature).
         # rules: the revision of specs.py's rules the values were detected with (specs.RULES); older ones are detected
-        # again once, which changes only these values, never a setting.
+        # again once (Config.detect_specs). No stored setting changes, but what follows the specs does: Match display's
+        # cap, the one-time 540p migration of a profile without known specs, the PC-specs banner.
         "specs": {"checked": False, "fingerprint": "", "dismissed": "", "world_detail": "", "values": None, "rules": 0},
         # Battery saver (#140): the settings it forced at the last start (power.py); None: none.
         "power": {"applied": None},
@@ -557,29 +564,39 @@ class Config:
             return ""
         return gpu.choice_note(vendor, key, value)
 
-    def integrated_graphics(self, vendor: str) -> bool:
-        """The game runs on integrated graphics with this card choice: the PC specs' card is integrated
-        (specs.integrated_graphics), or the stored Vulkan probe says the device the game takes for this vendor is (a
-        laptop with both, its integrated vendor chosen: --gpu_vendor). The probe counts only where it names the game's
-        device: on Vulkan, and on Direct3D 12 without a device index of the player's (the index, or d3d12_adapter,
-        makes the game take another adapter); never on ReGPU, which takes its own. Without a probe result, the specs
-        alone. A card specs.named calls discrete (Strix Halo) never counts."""
+    def own_adapter_in_extras(self, extra_args=None) -> bool:
+        """The player chose the GPU in the Advanced fields: gpu_vendor, vulkan_device or d3d12_adapter in the extra flags
+        (extra_args, else the Advanced field's) or in the other settings. The launcher then passes no --gpu_vendor
+        (game.gpu_vendor_arg) and integrated_graphics does not read the probe."""
+        if extra_args is None:
+            from .game import split_args
+            extra_args = split_args(self.advanced.get("extra_args", ""))
+        if any(a.lstrip("-").split("=", 1)[0] in ADAPTER_KEYS for a in extra_args):
+            return True
+        return any(line.split("=", 1)[0].strip() in ADAPTER_KEYS
+                   for line in self.advanced.get("extras_toml", "").splitlines())
+
+    def integrated_graphics(self, vendor: str, settings=None) -> bool:
+        """The game runs on integrated graphics with this card choice and these settings (the current ones when None):
+        the PC specs' card is integrated (specs.integrated_graphics), or the stored Vulkan probe says the device the
+        game takes for this vendor is (a laptop with both, its integrated vendor chosen: --gpu_vendor). The probe counts
+        only where it names the game's device: on Vulkan (with a vulkan_device index, that device), and on Direct3D 12
+        without an index; never on ReGPU, which takes its own adapter, nor when the Advanced fields choose the GPU
+        (own_adapter_in_extras). Without a probe result, the specs alone. Strix Halo is the PC's only GPU of its kind
+        and never counts; a probe device specs.named calls discrete never counts either."""
+        settings = self.settings if settings is None else settings
         pc = self.pc_specs()
-        if specs.named(pc.gpu_name) is False:
-            return False
         if specs.integrated_graphics(pc):
             return True
         devices = self.gpu.get("vulkan")
-        if not isinstance(devices, list) or not devices:
+        if specs.strix_halo(pc.gpu_name) or not isinstance(devices, list) or not devices:
             return False
         try:
-            index = int(self.settings.get("vulkan_device", -1))
+            index = int(settings.get("vulkan_device", -1))
         except (TypeError, ValueError):
             index = -1
-        backend = self.settings.get("gpu_backend", "vulkan") if gpu.IS_WINDOWS else "vulkan"
-        own_adapter = index >= 0 or any(line.split("=", 1)[0].strip() == "d3d12_adapter"
-                                        for line in self.advanced.get("extras_toml", "").splitlines())
-        if backend != "vulkan" and (backend != "d3d12" or own_adapter):
+        backend = settings.get("gpu_backend", "vulkan") if gpu.IS_WINDOWS else "vulkan"
+        if backend not in ("vulkan", "d3d12") or (backend == "d3d12" and index >= 0) or self.own_adapter_in_extras():
             return False
         device = gpu.game_vulkan_device(devices, vendor, index)
         return (device is not None and device.get("type") == gpu.VK_INTEGRATED
@@ -598,7 +615,8 @@ class Config:
         runs on integrated graphics (integrated_graphics) and the vendor has a preset; {} elsewhere, and for what the
         preset already sets (the Steam Deck's has Scene anti-aliasing Off)."""
         preset = self.preset_settings(vendor)
-        if not preset or not self.integrated_graphics(vendor):
+        # decided with the preset applied (Intel's sets Vulkan on Windows): the line, the question and the write agree
+        if not preset or not self.integrated_graphics(vendor, {**self.settings, **preset}):
             return {}
         return {k: v for k, v in specs.INTEGRATED_SETTINGS.items() if k not in preset}
 
@@ -619,9 +637,18 @@ class Config:
         cache = self.d["specs"]
         first = not cache.get("checked")
         older = not isinstance(cache.get("rules"), int) or cache["rules"] < specs.RULES   # e.g. 0.5.0's Arc A-M laptops
-        if not first and not force and detected is None and not older and cache.get("fingerprint") == specs.fingerprint():
+        same = cache.get("fingerprint") == specs.fingerprint()
+        # only for the older rules: once per launcher run, so a launcher.json that can't be written is not detected
+        # at every start of the window, only at every launcher start
+        rules_only = not first and not force and detected is None and same and older
+        if not first and not force and detected is None and same and (not older or _RULES_DETECTION["done"]):
             return False
         found = detected or specs.detect()
+        if rules_only:
+            _RULES_DETECTION["done"] = True
+            if not found.known():
+                return False   # nothing detected this time (a failed or slow query): the stored specs stay, and the
+                               # next launcher start tries again
         cache.update(checked=True, fingerprint=specs.fingerprint(), values=asdict(found), rules=specs.RULES)
         if first and not self.loaded:
             self.settings.update(specs.recommended(found, display.effective(self.settings, found), self.gpu_vendor()))

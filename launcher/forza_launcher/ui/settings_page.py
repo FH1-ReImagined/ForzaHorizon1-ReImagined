@@ -741,7 +741,7 @@ class SettingsPage(QWidget):
                      str(self.cfg.settings.get("scene_resolution", "720")) == "720" and
                      self.cfg.settings.get("forza_antialiasing", "game") == "game")
         for key in (native_scene.WIDTH, native_scene.HEIGHT):
-            states[key] = (native_ok, "Requires a compatible Vulkan renderer and the 720p guest scene with Game MSAA, without reconstruction, ultrawide or active battery saver. Play in VR uses the default scene size.")
+            states[key] = (native_ok, "Requires a compatible Vulkan renderer and the 720p guest scene with Anti-aliasing at Game default, without reconstruction, ultrawide or active battery saver. Play in VR uses the default scene size.")
         supported = self.cfg.settings.get("gpu_backend", "vulkan") == "vulkan" and not ultrawide
         aa_reason = ("Upscaling includes anti-aliasing; turn it off to choose a separate method." if scaling else
                      "Separate scene AA currently requires Vulkan and standard 16:9 output." if not supported else "")

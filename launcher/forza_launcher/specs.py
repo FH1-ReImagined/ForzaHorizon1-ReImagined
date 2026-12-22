@@ -82,6 +82,7 @@ def short_gpu(name: str) -> str:
     n = re.sub(r"\((?:R|TM|tm)\)", "", name or "")
     n = re.sub(r"\b(?:NVIDIA|AMD|Advanced Micro Devices, Inc\.|Intel|Corporation)\b", " ", n)
     n = re.sub(r"^\s*(?:\[|\])", "", n)
+    n = re.sub(r"\[\s+", "[", n)     # lspci's "DG2 [Intel Xe Graphics]" -> "DG2 [Xe Graphics]"
     return " ".join(n.split()) or (name or "").strip()
 
 
@@ -94,22 +95,27 @@ _INTEGRATED_NAME = re.compile(r"radeon(?:\(tm\))?\s+(?:graphics|\d{3}m)\b|\bvega
                               r"\buhd\b|\bhd graphics\b|\biris\b|arc(?:\(tm\))?\s+graphics\b|steam deck|"
                               r"\b(?:van gogh|rembrandt|phoenix\d?|hawkpoint\d?|krackan\d?|raphael|renoir|cezanne|"
                               r"barcelo|lucienne)\b", re.I)
-_INTEL_DISCRETE = re.compile(r"\barc(?:\(tm\))?\s+(?:pro\s+)?[ab]\d{2,3}m?\b|\bdg[12]\b", re.I)
+_INTEL_DISCRETE = re.compile(r"\barc(?:\(tm\))?\s+(?:pro\s+)?[ab]\d{2,3}m?\b|\bdg[12]\b|\bbattlemage\b|\bacmp\b", re.I)
 # Cards of the GTX / GCN era: slow whatever the memory they carry
 _OLD_CARD = re.compile(r"\bgtx\b|\bgt\s?\d{3}\b|\brx\s?[45]\d{2}\b|\bvega\b|\br[579]\s?\d{3}\b|"
                        r"\bradeon\s+hd\b|\bhd\s?[5-7]\d{3}\b|\bfury\b|\btitan\b(?!\s+rtx)|\bgeforce\s+\d{3}", re.I)
 _NEW_CARD = re.compile(r"\brtx\b|\brx\s?[6-9]\d{3}\b|\barc(?:\(tm\))?\s+(?:pro\s+)?[ab]\d{2,3}m?\b", re.I)
-# Names decided before the rules above. Panther Lake's integrated graphics are called Arc B370 and Arc B390 (pci.ids
-# "Panther Lake [Arc B390]"; exactly those two). Strix Halo's Radeon 8050S / 8060S count as discrete for the defaults
+# Names decided before the rules above. Panther Lake's integrated graphics are called Arc B370 and Arc B390, also
+# with "Pro" (pci.ids "Panther Lake [Arc B390]", "Panther Lake [Arc Pro B390]"; no other numbers). Strix Halo's Radeon 8050S / 8060S count as discrete for the defaults
 # (lspci "Radeon Graphics / Radeon 8050S Graphics / Radeon 8060S Graphics", Windows "AMD Radeon(TM) 8060S Graphics"),
 # and so does a Navi chip whatever its bracketed name says (lspci "Navi 33 [Radeon Graphics]", parse_lspci).
 # The revision of these rules: launcher.json keeps the specs detected with an older one (Config.detect_specs detects
 # them once again). 1: up to 0.5.0. 2: Arc A-M laptop cards discrete, lspci's Phoenix, HawkPoint and Krackan2
 # integrated, the names below (#640).
 RULES = 2
-_INTEGRATED_ARC = re.compile(r"\barc(?:\(tm\))?\s+b3[79]0\b", re.I)
+_INTEGRATED_ARC = re.compile(r"\barc(?:\(tm\))?\s+(?:pro\s+)?b3[79]0\b", re.I)
 _STRIX_HALO = re.compile(r"\bradeon(?:\(tm\))?\s+80[56]0s\b", re.I)
 _NOT_INTEGRATED = re.compile(_STRIX_HALO.pattern + r"|\bnavi\s?\d+\b", re.I)
+
+
+def strix_halo(name: str) -> bool:
+    """Strix Halo's graphics (Radeon 8050S / 8060S): the APU itself, so a Vulkan device of the PC says nothing else."""
+    return bool(_STRIX_HALO.search(name or ""))
 
 
 def named(name: str):
@@ -287,6 +293,9 @@ def parse_nvidia_smi(text: str):
     return out
 
 
+_GENERIC_BRACKET = re.compile(r"\s*(?:radeon|intel|intel xe|arc xe|xe) graphics\s*", re.I)
+
+
 def parse_lspci(text: str):
     """{PCI slot: name} for the display controllers in `lspci -mm`; the bracketed marketing name wins
     ('Navi 48 [Radeon RX 9070/9070 XT]' -> 'Radeon RX 9070/9070 XT')."""
@@ -299,9 +308,10 @@ def parse_lspci(text: str):
         if len(cells) < 4 or not re.search(r"vga|3d controller|display controller", cells[1], re.I):
             continue
         m = re.search(r"\[([^\]]+)\]", cells[3])
-        # a bracket that says only "Radeon Graphics" keeps the chip's codename: "Navi 33 [Radeon Graphics]" is a
-        # discrete card, "Granite Ridge [Radeon Graphics]" integrated graphics
-        keep = not m or re.fullmatch(r"\s*radeon graphics\s*", m.group(1), re.I)
+        # a bracket with only a generic name keeps the chip's codename, which decides: "Navi 33 [Radeon Graphics]",
+        # "DG2 [Intel Xe Graphics]", "DG2 [Arc Xe Graphics]" and "Battlemage G21 [Intel Graphics]" are discrete cards,
+        # "Granite Ridge [Radeon Graphics]" and "Lunar Lake [Intel Graphics]" integrated graphics
+        keep = not m or _GENERIC_BRACKET.fullmatch(m.group(1))
         out[re.sub(r"^[0-9a-f]{4}:(?=\S+:)", "", cells[0])] = cells[3] if keep else m.group(1)
     return out
 
