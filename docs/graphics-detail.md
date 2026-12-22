@@ -596,6 +596,80 @@ its passes. (They do report `VUID-vkCmdEndQuery-None-07007` once per host screen
 byte-identical in the disc's executable (`tools/fxobj_shaders.py` finds the same hashes), but
 the disc build was not run.
 
+## World lighting (#1022)
+
+**Settings > Graphics > World detail > Lighting** and the in-game **Graphics** screen offer
+Console (default) and Realistic (`world_lighting`, `console` or `realistic`). It applies live
+(Save in the in-game Graphics screen).
+
+FH1's sun, sky light, ground bounce and fog colours come from the track's time-of-day keys and
+are tinted warm: the midday sun has about 57% as much blue as red, the ground bounce and height
+fog are orange, and the zones' colour-grading lookups add a warm/teal tint on top. Realistic
+keeps each colour's brightness (Rec. 709 luma) and:
+
+| What | Where it is | Realistic |
+| --- | --- | --- |
+| Sun colour | presentation +0x3E0 (and the x0.5 copy at +0x490) | keeps 75% of its tint |
+| Sky light | +0x150 | keeps 85% |
+| Ground bounce | +0x160 | keeps 55% |
+| Flat ambient | +0x140 | recomputed with the game's 0.7 sky + 0.3 ground mix |
+| Fog and sun-scatter colour | +0x510, +0x530 | keeps 55%, then 15% toward the sky's hue |
+| Colour grading strength | `CDynamicPost` +0x30 / +0x34 | x0.7 |
+
+The colours are rewritten after `CTrackPresentation::SetAnimatedSettings` (TU4 `sub_82E114D8`,
+disc `sub_82D4F258`). The game writes all of them again every frame, so Console reads and
+writes nothing and the game's own values are back from the next frame. The grading amounts are
+scaled only for the `CDynamicPost::Update` call (TU4 `sub_8255D848`, disc `sub_824F1AE0`) and
+restored after it. The sun stays warm at sunrise and sunset because its tint is scaled, not
+removed. The math is in `src/platform/world_lighting.h`, checked by
+`tests/world_lighting_test.cpp`.
+
+**Shadows are not changed.** An earlier version also lowered TrackSettings `ShadowColor`
+(presentation +0x2E0, 0.35 grey in Colorado). In game it made no visible difference to the
+world: luma in shadow at the Autoshow entrance was the same (within 1 of 255) at the game's
+floor, at x0.75 and at 0: 35.8, 36.7 and 36.8 under a car, 79.8, 79.7 and 79.7 on concrete. The
+FH1 decompilation shows why:
+
+- The only reader of `ShadowColor` found in TU4 is
+  `CPresentationView::SetupSharedCarShaderConstants` (`sub_8243D5F0`, load at `0x8243DA30`).
+  It sends the value to the car shaders as pixel constant c70. `ApplyGlobalRenderSettings`
+  (`sub_824189E0`), which copies the other track settings the world shaders use, skips it.
+  (Searched: every load at +0x2E0 of a presentation and +0x220 of its settings in the
+  generated code.)
+- The world's sun shadows are a screen-space mask (`CCSM::RenderShadowMask`, `sub_824829D8`).
+  Its floor is `1 - ShadowIntensity` (`CPresentationView::PreRender`, `0x8247EA68`, stores
+  `CCSM::m_ShadowIntensityInv`). `ShadowIntensity` (presentation +0x184) is written every frame
+  by `SetAnimatedSettings` from the time-of-day `ShadowIntensity` key.
+- That key is 1.0 all clear day (`TimeOfDayA.xml`, 07:50 to 19:09), so in shadow the sun is
+  already fully removed. What is left there is the sky and ground light (the same colours as
+  in the table) and the baked lightmaps. Deeper shadows would need a change to those, which
+  also changes lit areas, so it is not part of this option.
+- Two other shadow colours do reach the renderer and are left alone. `ApplyGlobalRenderSettings`
+  copies `StaticShadowColor` (settings +0x230) to `CPresentation` +0x2190 (`0x82418AC8` ->
+  `0x82418AD0`); no reader of +0x2190 was found, so it may be unused. It copies
+  `DropShadowColor` (settings +0x240) to +0x21A0 (`0x82418AD8` -> `0x82418AE0`), which
+  `CPresentationView::RenderDropShadows` (`sub_82423808`, `0x82423C94`) reads for the dark
+  patch under each car. Neither one deepens the world's shadows.
+
+The (0.30, 0.33, 0.36) value seen in a log is `CTrackSettings::SetDefaults` (`sub_82E3B9F8`),
+the floor before the track's `TrackSettings.xml` is loaded. It is not a UI scene: in that
+run `SetAnimatedSettings` ran only for the world presentation, also in the Autoshow.
+
+The values were chosen from three rounds of side-by-side captures of the Recaro Rush benchmark
+race (FR02) with two reviewers each: less sun tint left sunlit dirt grey under a low sun, and
+more sky hue in the fog made the horizon milky. Those rounds also tuned a shadow floor (x0.75)
+and a sky hue in shadows. Their notes ("a darker floor lost the detail in shadows", "dirt looked
+lavender") are dropped: that write later proved to reach only the car shaders (c70), so those
+looks came from other changes or run-to-run spread. `FORZA_LIGHTING_TUNE="sun_sat=0.75,
+ground_sat=0.55,sky_sat=0.85,fog_sat=0.55,fog_hue=0.15,sun=1,sky=1,grade=0.7"` (a test aid)
+overrides them for comparisons.
+
+Cost: no GPU work (seven colours and two floats rewritten on the CPU per frame); the race
+benchmark at a 30 fps cap gave 29.7 fps Console and 30.0 Realistic on an RX 9070 XT, within
+run-to-run spread.
+Checked on Title Update 4 in a race; the disc addresses come from `tools/tu_address_map.py` and
+the disc build was not run.
+
 ## Very low shadow and reflection detail (#1046)
 
 **Settings > Graphics > World detail > Shadow detail** and **Reflection detail** each have a
