@@ -40,18 +40,21 @@
 // no scratches when driving (#680; with readback_resolve = full it has them). While a paint job
 // is drawn at 2x, from its first render copy until 2 s after its last compression, all of
 // physical memory is in readback_resolve_wait_range (src/platform/readback_wait.h).
-// The paint job log (#1155), at every scale, a few lines for each paint job drawn (at most 400 in
-// a session): its kind and layout, each render copy made, and what the CPU read of each render
-// copy when it compressed it (a hash of each eighth of its first level and its share of texels
-// that are 0; a second line if that picture changed while the CPU read it). The same design
-// drawn again gives the same hashes, so a redraw whose regions are missing shows in one log
-// whether the CPU got another picture than the first drawing of the same design.
+// The paint job log (#1155), at every scale: each paint job's kind and layout, each texture its
+// steps make (with the object a compression names), and for each compression what the CPU read
+// of the render copy (a hash of each eighth of its first level, one of its other levels, its
+// share of texels that are 0) and the eight parts of the DXT5 texture it made, with a warning if
+// the render copy changed during the read. The same design drawn again gives the same hashes, so
+// one log of a redraw whose regions are missing shows whether the CPU got another picture, which
+// parts, and whether it was still arriving. While a paint job is drawn the Vulkan renderer's
+// readback lines are all on (vulkan_readback_log_misses). Budgets and costs: below and
+// docs/graphics-detail.md.
 // The scale is read once. 4096 is not offered: the game's memory for render textures has no
 // room for them (the first 4096x4096 texture is not made and the game stops on the missing
 // livery). Memory: src/platform/livery_bake.h, docs/graphics-detail.md.
 // Disc build: sub_82C92390, sub_82C9A2D8, sub_82C8B028, sub_82C8D750, sub_82C38828,
-// sub_8252CC60, sub_82A40CB0, sub_82C90178, sub_82C8D7D8, sub_82C8D9F8, sub_82C7D618 and
-// sub_8253C9D0.
+// sub_8252CC60, sub_82A40CB0, sub_82C90178, sub_82C8D7D8, sub_82C8D9F8, sub_82C7D618,
+// sub_8253C9D0 and sub_82C3A1A8.
 // tu_address_map: TU4 addresses
 
 #include "../platform/guest_addr.h"
@@ -70,6 +73,8 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <optional>
+#include <string>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -188,16 +193,98 @@ uint32_t SavedSize(uint32_t data) {
   return it == g_saved.end() ? 0 : it->second;
 }
 
-// The paint job log (#1155): a few lines for each paint job drawn, at any scale: which render
-// copies it made, and what the CPU read of each when it compressed it. At most kLogLines.
-constexpr uint32_t kLogLines = 400;
+// The paint job log (#1155): a few lines for each paint job drawn, at any scale. Two budgets, so
+// the lines that say what a paint job made cannot use up the ones that say what the CPU read:
+// kLogLines for the paint jobs and their textures (5 a paint job at Console: about 100 paint
+// jobs), kCompressionLines for the compressions and their warnings (a compression that repeats
+// the last one into the same texture with the same hashes is only counted, not printed). The
+// hashing stops with its budget.
+constexpr uint32_t kLogLines = 500;
+constexpr uint32_t kCompressionLines = 400;
 std::atomic<uint32_t> g_log_lines{0};
+std::atomic<uint32_t> g_compression_lines{0};
 bool LogLine() { return g_log_lines.fetch_add(1, std::memory_order_relaxed) < kLogLines; }
-// Set while a step of a paint job (any) makes its render copies, and while one is compressed.
+bool CompressionBudget() {
+  return g_compression_lines.load(std::memory_order_relaxed) < kCompressionLines;
+}
+bool CompressionLine() {
+  return g_compression_lines.fetch_add(1, std::memory_order_relaxed) < kCompressionLines;
+}
+// Set while a step of a paint job (any) makes its textures.
 thread_local uint32_t g_bake_setup = 0;
+// Set while a render copy is compressed: its texture objects (the game's, as the steps' "makes"
+// lines name them) and whether its read was looked at yet.
 thread_local bool g_compressing = false;
 thread_local bool g_summarized = false;
+thread_local uint32_t g_compress_from = 0, g_compress_into = 0;
 std::atomic<uint32_t> g_compressions{0};
+// The last compression printed into each texture (its DXT5 address), to drop repeats.
+struct LastCompression {
+  uint32_t signature = 0;
+  uint32_t repeats = 0;
+};
+std::mutex g_last_mutex;
+std::unordered_map<uint32_t, LastCompression> g_last;  // guarded by g_last_mutex
+
+// The readback lines of the SDK's Vulkan renderer (vulkan_readback_log_misses, ReIGlue): with
+// readback_resolve = some it copies a resolve back only when its key is new and logs the first
+// 20 such copies, then one every 10 s; a resolve it does not copy back is never logged. From the
+// first texture of a paint job until kMissLogAfter after its last compression, every copy back
+// is logged, so a compression with no "Readback miss" line for its address since its "makes"
+// line got whatever was in memory. Overlapping paint jobs share one window: the setting is set
+// when the window opens and the player's own value put back when it closes, once. At most
+// kMissLogWindows windows in a session, each at most kMissLogLongest long. Direct3D 12 has no
+// such setting (the window does nothing there).
+constexpr auto kMissLogAfter = std::chrono::seconds(2);
+constexpr auto kMissLogLongest = std::chrono::seconds(20);
+constexpr uint32_t kMissLogWindows = 64;
+std::mutex g_miss_mutex;  // the five below
+bool g_miss_open = false;
+uint32_t g_miss_windows = 0;
+uint64_t g_miss_generation = 0;
+std::string g_miss_saved;
+std::chrono::steady_clock::time_point g_miss_opened, g_miss_last;
+
+// open: a paint job makes a texture (opens the window if it is closed); otherwise only keeps an
+// open one going.
+void TouchMissLog(bool open) {
+  std::lock_guard lock(g_miss_mutex);
+  const auto now = std::chrono::steady_clock::now();
+  if (g_miss_open) {
+    g_miss_last = now;
+    return;
+  }
+  if (!open) return;
+  if (g_miss_windows >= kMissLogWindows) return;
+  const std::string current = rex::cvar::GetFlagByName("vulkan_readback_log_misses");
+  if (current.empty() || current == "true") return;  // no such setting, or already on
+  if (!rex::cvar::SetFlagByName("vulkan_readback_log_misses", "true")) return;
+  ++g_miss_windows;
+  g_miss_open = true;
+  g_miss_saved = current;
+  g_miss_opened = g_miss_last = now;
+  const uint64_t generation = ++g_miss_generation;
+  std::thread([generation] {
+    for (;;) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      std::lock_guard lock(g_miss_mutex);
+      if (!g_miss_open || g_miss_generation != generation) return;
+      const auto now = std::chrono::steady_clock::now();
+      if (now - g_miss_last > kMissLogAfter || now - g_miss_opened > kMissLogLongest) {
+        rex::cvar::SetFlagByName("vulkan_readback_log_misses", g_miss_saved);
+        g_miss_open = false;
+        return;
+      }
+    }
+  }).detach();
+}
+
+// protect_on_release (not the default) can leave released physical pages without access: the
+// log does not read guest memory then.
+bool MayRead() {
+  static const bool ok = rex::cvar::GetFlagByName("protect_on_release") != "true";
+  return ok;
+}
 
 // All of physical memory in readback_resolve_wait_range while a paint job is drawn at the
 // scale: from its first render copy until kHoldAfter after the last of its steps.
@@ -306,8 +393,11 @@ extern "C" REX_FUNC(RenderSetupStep) {
 // One step of the compressed side: makes LivPristineN/DamageN (or 0). It runs before the
 // layout texture of the same paint job is made.
 extern "C" REX_FUNC(CompressedSetupStep) {
-  g_in_livery = Scaled(base, ctx.r3.u32);
+  const uint32_t setup = ctx.r3.u32;
+  g_in_livery = Scaled(base, setup);
+  g_bake_setup = setup;
   OriginalCompressedSetupStep(ctx, base);
+  g_bake_setup = 0;
   g_in_livery = false;
 }
 
@@ -406,20 +496,14 @@ extern "C" REX_FUNC(SaveLayout) {
 // Makes a render texture: r3 the slot, r4 width, r5 height, r6 format, r7 name, r9 levels.
 extern "C" REX_FUNC(MakeRenderTexture) {
   const uint32_t setup = g_bake_setup;
-  if (setup && lb::IsLiveryFormat(ctx.r6.u32) && LogLine()) {
-    char name[33] = {};
-    if (ctx.r7.u32 >= 0x10000) {
-      const uint8_t* p = forza::GuestPtr(base, ctx.r7.u32);
-      for (size_t i = 0; i + 1 < sizeof(name) && p[i] >= 0x20 && p[i] < 0x7F; ++i) {
-        name[i] = char(p[i]);
-      }
+  const uint32_t slot = ctx.r3.u32;
+  const bool logged = setup && lb::IsLiveryFormat(ctx.r6.u32);
+  char name[128] = {};
+  if (logged && ctx.r7.u32 >= 0x10000) {
+    const uint8_t* p = forza::GuestPtr(base, ctx.r7.u32);
+    for (size_t i = 0; i + 1 < sizeof(name) && p[i] >= 0x20 && p[i] < 0x7F; ++i) {
+      name[i] = char(p[i]);
     }
-    // The step (sub_82D53420): 11 and 12 the picture without damage (the "0" variant at 2048,
-    // then the 1024 one), 13 and 14 the same with damage.
-    REXLOG_INFO("Paint job {:08X} (mode {}, kind {}, step {}, scale {}): makes {} {}x{}, {} levels",
-                setup, Load32(base, setup + kModeOffset),
-                int32_t(Load32(base, setup + kPaintShopOffset)), Load32(base, setup + kStepOffset),
-                Scale(), name[0] ? name : "(no name)", ctx.r4.u32, ctx.r5.u32, ctx.r9.u32);
   }
   if (g_in_livery && Scale() > 1 && lb::IsLiveryFormat(ctx.r6.u32)) {
     const uint32_t scale = Scale();
@@ -437,7 +521,21 @@ extern "C" REX_FUNC(MakeRenderTexture) {
       }
     }
   }
+  const uint32_t width = ctx.r4.u32, height = ctx.r5.u32, levels = ctx.r9.u32;
   OriginalMakeRenderTexture(ctx, base);
+  if (!logged) return;
+  TouchMissLog(true);
+  if (LogLine()) {
+    // The step (sub_82D53420): 11 and 12 the picture without damage (the "0" variant at 2048,
+    // then the 1024 one), 13 and 14 the same with damage; the compressed side's steps make the
+    // DXT5 textures. The object is the one a compression line names.
+    REXLOG_INFO("Paint job {:08X} (mode {}, kind {}, step {}, scale {}): makes {} {}x{}, {} "
+                "levels, object {:08X}",
+                setup, Load32(base, setup + kModeOffset),
+                int32_t(Load32(base, setup + kPaintShopOffset)), Load32(base, setup + kStepOffset),
+                Scale(), name[0] ? name : "(no name)", width, height, levels,
+                slot >= 0x10000 ? Load32(base, slot) : 0);
+  }
 }
 
 // Makes the compression's two 1024x1024 scratch textures (once, until the compression frees
@@ -449,55 +547,122 @@ extern "C" REX_FUNC(MakeScratchTextures) {
   g_in_scratch = false;
 }
 
-// Compresses one render copy into its DXT5 texture, on the CPU from guest memory.
+// Compresses one render copy into its DXT5 texture, on the CPU from guest memory (r3 and r4 point
+// at the two textures' objects).
 extern "C" REX_FUNC(CompressTexture) {
   HoldReadback(false);
   g_compressing = true;
   g_summarized = false;
+  g_compress_from = ctx.r3.u32 >= 0x10000 ? Load32(base, ctx.r3.u32) : 0;
+  g_compress_into = ctx.r4.u32 >= 0x10000 ? Load32(base, ctx.r4.u32) : 0;
   OriginalCompressTexture(ctx, base);
   g_compressing = false;
   HoldReadback(false);
+  TouchMissLog(false);
 }
 
-// Converts a texture into another of a different format (r3 the source, r4 the destination:
-// D3D textures, the fetch constant at +28). A compression makes one such call, from the render
-// copy (8:8:8:8) to the DXT5 texture. What the CPU reads of the render copy is logged (#1155):
-// the same design drawn again gives the same parts, so a redraw that lost regions shows which
-// parts of the picture the CPU got otherwise; if the picture changes while the CPU reads it (its
-// copy from the graphics card landing late), the parts after the conversion are logged too.
+namespace {
+// One word in 1024 (one per 4 KB): what is read of the render copy just before the game reads it.
+constexpr uint64_t kSampleStride = 1024;
+
+void ReadFetch(uint8_t* base, uint32_t texture, uint32_t fetch[6]) {
+  for (uint32_t i = 0; i < 6; ++i) fetch[i] = Load32(base, texture + 28 + 4 * i);
+}
+
+const uint8_t* Physical(uint8_t* base, uint32_t address) {
+  return forza::GuestPtr(base, 0xA0000000u + address);
+}
+
+double Ms(std::chrono::steady_clock::duration d) {
+  return std::chrono::duration<double, std::milli>(d).count();
+}
+}  // namespace
+
+// Converts a texture into another of a different format, level by level (r3 the source, r4 the
+// destination: D3D textures, the fetch constant at +28). A compression makes one such call, from
+// the render copy (8:8:8:8, all its levels) to the DXT5 texture the car is drawn with. Logged
+// (#1155): a sample of the render copy just before the game reads it, then what it held after
+// (eight parts of its first level, one hash of its other levels) and the eight parts of the DXT5
+// texture made from it, with a warning when the sample changed during the read. The same design
+// drawn again gives the same hashes; a good render copy with a bad DXT5 texture means the
+// picture changed under the read, a bad render copy that the picture in memory was bad.
 extern "C" REX_FUNC(ConvertTexture) {
-  uint32_t n = 0, address = 0;
-  uint64_t bytes = 0;
-  lb::BandSummary before{};
-  if (g_compressing && !g_summarized && ctx.r3.u32 >= 0x10000) {
-    g_summarized = true;
-    const uint32_t texture = ctx.r3.u32;
-    const uint32_t word0 = Load32(base, texture + 28), word1 = Load32(base, texture + 32);
-    const lb::Fetch f = lb::DecodeFetch(word1, Load32(base, texture + 36));
-    const uint32_t pitch = ((word0 >> 22) & 0x1FF) << 5;
-    bytes = lb::Level0Bytes32(std::max(pitch, f.width), f.height);
-    n = g_compressions.fetch_add(1, std::memory_order_relaxed) + 1;
-    if ((word1 & 0x3F) == 6 && f.address && f.address + bytes <= 0x20000000 && LogLine()) {
-      address = f.address;
-      before = lb::SummarizeBands(forza::GuestPtr(base, 0xA0000000u + address), bytes);
-      REXLOG_INFO("Paint job compression {}: the CPU reads {}x{} at {:08X}: parts {:08X} {:08X} "
-                  "{:08X} {:08X} {:08X} {:08X} {:08X} {:08X}, {:.1f}% texels 0",
-                  n, f.width, f.height, address, before.hash[0], before.hash[1], before.hash[2],
-                  before.hash[3], before.hash[4], before.hash[5], before.hash[6], before.hash[7],
-                  100.0 * double(before.zero_texels) / double(bytes / 4));
-    }
+  if (!g_compressing || g_summarized || ctx.r3.u32 < 0x10000 || ctx.r4.u32 < 0x10000 ||
+      !MayRead() || !CompressionBudget()) {
+    OriginalConvertTexture(ctx, base);
+    return;
   }
+  g_summarized = true;
+  uint32_t from[6], into[6];
+  ReadFetch(base, ctx.r3.u32, from);
+  ReadFetch(base, ctx.r4.u32, into);
+  const std::optional<lb::Region> source = lb::Level0Region(from);
+  if (!source || (from[1] & 0x3F) != lb::kFetchRgba) {
+    OriginalConvertTexture(ctx, base);
+    return;
+  }
+  const std::optional<lb::Region> target = lb::Level0Region(into);
+  const std::optional<lb::Region> mips = lb::MipRegion(from);
+  using Clock = std::chrono::steady_clock;
+  const auto t0 = Clock::now();
+  const lb::BandSummary sample =
+      lb::SummarizeBands(Physical(base, source->address), source->bytes, kSampleStride);
+  const auto t1 = Clock::now();
   OriginalConvertTexture(ctx, base);
-  if (address) {
-    const lb::BandSummary after =
-        lb::SummarizeBands(forza::GuestPtr(base, 0xA0000000u + address), bytes);
-    if (!lb::SameBands(before, after) && LogLine()) {
-      REXLOG_WARN("Paint job compression {}: the picture changed while the CPU read it: parts "
-                  "{:08X} {:08X} {:08X} {:08X} {:08X} {:08X} {:08X} {:08X}, {:.1f}% texels 0",
-                  n, after.hash[0], after.hash[1], after.hash[2], after.hash[3], after.hash[4],
-                  after.hash[5], after.hash[6], after.hash[7],
-                  100.0 * double(after.zero_texels) / double(bytes / 4));
+  const auto t2 = Clock::now();
+  const lb::BandSummary sample_after =
+      lb::SummarizeBands(Physical(base, source->address), source->bytes, kSampleStride);
+  const lb::BandSummary picture =
+      lb::SummarizeBands(Physical(base, source->address), source->bytes);
+  const uint32_t mip_hash =
+      mips ? lb::HashAll(lb::SummarizeBands(Physical(base, mips->address), mips->bytes)) : 0;
+  lb::BandSummary made{};
+  if (target) made = lb::SummarizeBands(Physical(base, target->address), target->bytes);
+  const auto t3 = Clock::now();
+
+  const uint32_t n = g_compressions.fetch_add(1, std::memory_order_relaxed) + 1;
+  const bool changed = !lb::SameBands(sample, sample_after);
+  // Repeats of the last line into the same texture are counted, not printed.
+  uint32_t signature = mip_hash ^ uint32_t(picture.zero_words) ^ (changed ? 1u : 0u);
+  for (uint32_t i = 0; i < lb::kBands; ++i) {
+    signature = (signature ^ picture.hash[i]) * 0x01000193u;
+    signature = (signature ^ made.hash[i]) * 0x01000193u;
+  }
+  uint32_t repeats = 0;
+  {
+    std::lock_guard lock(g_last_mutex);
+    if (g_last.size() >= 256) g_last.clear();
+    LastCompression& last = g_last[target ? target->address : 0];
+    if (last.signature == signature && !changed) {
+      ++last.repeats;
+      return;
     }
+    repeats = last.repeats;
+    last = {signature, 0};
+  }
+  const lb::Fetch f = lb::DecodeFetch(from[1], from[2]);
+  if (CompressionLine()) {
+    REXLOG_INFO("Paint job compression {}: object {:08X} ({}x{} at {:08X}) into object {:08X} "
+                "(DXT5 at {:08X}): parts {:08X} {:08X} {:08X} {:08X} {:08X} {:08X} {:08X} {:08X}, "
+                "{:.1f}% texels 0, lower levels {:08X}; DXT5 parts {:08X} {:08X} {:08X} {:08X} "
+                "{:08X} {:08X} {:08X} {:08X}; {} repeats of the last line not printed; hashing "
+                "{:.2f} ms before the read, {:.2f} ms after (the read {:.2f} ms)",
+                n, g_compress_from, f.width, f.height, source->address, g_compress_into,
+                target ? target->address : 0, picture.hash[0], picture.hash[1], picture.hash[2],
+                picture.hash[3], picture.hash[4], picture.hash[5], picture.hash[6],
+                picture.hash[7],
+                picture.words ? 100.0 * double(picture.zero_words) / double(picture.words) : 0.0,
+                mip_hash, made.hash[0], made.hash[1], made.hash[2], made.hash[3], made.hash[4],
+                made.hash[5], made.hash[6], made.hash[7], repeats, Ms(t1 - t0), Ms(t3 - t2),
+                Ms(t2 - t1));
+  }
+  if (changed && CompressionLine()) {
+    REXLOG_WARN("Paint job compression {}: the render copy changed while the CPU read it: a "
+                "sample just before the read had parts {:08X} {:08X} {:08X} {:08X} {:08X} {:08X} "
+                "{:08X} {:08X}, {:.1f}% words 0",
+                n, sample.hash[0], sample.hash[1], sample.hash[2], sample.hash[3], sample.hash[4],
+                sample.hash[5], sample.hash[6], sample.hash[7],
+                sample.words ? 100.0 * double(sample.zero_words) / double(sample.words) : 0.0);
   }
 }
 

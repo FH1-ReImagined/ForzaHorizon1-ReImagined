@@ -2,7 +2,9 @@
 // car's paint job is drawn into for driving and photos.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <optional>
 
 namespace forza::livery_bake {
 
@@ -105,30 +107,102 @@ inline uint64_t Level0Bytes32(uint32_t width, uint32_t height) {
   return uint64_t((width + 31) & ~31u) * ((height + 31) & ~31u) * 4;
 }
 
-// What the CPU sees of a paint job's render copy when it compresses it (#1155): a hash of
-// each of kBands equal parts of the first level and how many of its texels are 0. A tiled
-// texture keeps each row of 32-texel tiles together, so part i holds about rows
-// i * height / kBands to (i + 1) * height / kBands. The same design drawn again gives the same
-// hashes; a part the CPU got from an older picture (or none) gives other ones.
+// The fetch constant's formats the paint job log reads: the render copies (8:8:8:8) and the
+// textures the car is drawn with (DXT4/5, 16 bytes a block of 4x4 texels).
+constexpr uint32_t kFetchRgba = 6;
+constexpr uint32_t kFetchDxt5 = 20;
+// The size of guest physical memory: a read must end inside it.
+constexpr uint64_t kPhysicalBytes = 0x20000000;
+
+// A run of guest physical memory to read.
+struct Region {
+  uint32_t address;
+  uint64_t bytes;
+};
+
+// The first level of a texture from its fetch constant (`fetch`, 6 words, as the game keeps it),
+// for the two formats above; nothing for any other format, no address, a size over 4096 or a
+// range that does not end inside physical memory. The pitch (word 0, in texels / 32) counts when
+// it is wider than the texture.
+inline std::optional<Region> Level0Region(const uint32_t fetch[6]) {
+  const uint32_t format = fetch[1] & 0x3F;
+  const Fetch f = DecodeFetch(fetch[1], fetch[2]);
+  if (!f.address || f.width > 4096 || f.height > 4096) return std::nullopt;
+  const uint32_t pitch = ((fetch[0] >> 22) & 0x1FF) << 5;
+  const uint32_t width = std::max(pitch, f.width);
+  uint64_t bytes;
+  if (format == kFetchRgba) {
+    bytes = Level0Bytes32(width, f.height);
+  } else if (format == kFetchDxt5) {
+    bytes = Level0Bytes32((width + 3) / 4, (f.height + 3) / 4) * 4;  // 16-byte blocks
+  } else {
+    return std::nullopt;
+  }
+  if (uint64_t(f.address) + bytes > kPhysicalBytes) return std::nullopt;
+  return Region{f.address, bytes};
+}
+
+// The levels below the first of an 8:8:8:8 texture (word 5's mip address, word 4's last level),
+// one after the other, each in whole tiles of 32x32: what the compression reads of them.
+inline std::optional<Region> MipRegion(const uint32_t fetch[6]) {
+  if ((fetch[1] & 0x3F) != kFetchRgba) return std::nullopt;
+  const Fetch f = DecodeFetch(fetch[1], fetch[2]);
+  const uint32_t address = fetch[5] & 0x1FFFF000u;
+  const uint32_t last = (fetch[4] >> 6) & 0xF;
+  if (!address || !last || f.width > 4096 || f.height > 4096) return std::nullopt;
+  uint64_t bytes = 0;
+  uint32_t w = f.width, h = f.height;
+  for (uint32_t level = 1; level <= last; ++level) {
+    w = w > 1 ? w / 2 : 1;
+    h = h > 1 ? h / 2 : 1;
+    bytes += Level0Bytes32(w, h);
+  }
+  if (uint64_t(address) + bytes > kPhysicalBytes) return std::nullopt;
+  return Region{address, bytes};
+}
+
+// What the CPU sees of a paint job's pictures when it compresses one (#1155): a hash of each of
+// kBands equal parts of a range and how many of its 32-bit words are 0. A tiled texture keeps
+// each row of tiles together, so part i holds about rows i * height / kBands to
+// (i + 1) * height / kBands. The same design drawn again gives the same hashes; a part the CPU
+// got from an older picture (or none) gives other ones. `stride` reads every stride-th word
+// only (a sample, cheap enough to take just before the game's own read); the eight parts are
+// hashed in one loop, eight independent chains.
 constexpr uint32_t kBands = 8;
 struct BandSummary {
   uint32_t hash[kBands];
-  uint64_t zero_texels;
+  uint64_t zero_words;
+  uint64_t words;  // the words read
 };
-inline BandSummary SummarizeBands(const uint8_t* data, uint64_t bytes) {
+inline BandSummary SummarizeBands(const uint8_t* data, uint64_t bytes, uint64_t stride = 1) {
   BandSummary s{};
+  if (!stride) stride = 1;
   const uint64_t words = bytes / 4;
-  for (uint32_t band = 0; band < kBands; ++band) {
-    const uint64_t begin = words * band / kBands, end = words * (band + 1) / kBands;
-    uint64_t h = 0xCBF29CE484222325ull ^ band;
-    for (uint64_t i = begin; i < end; ++i) {
-      const uint8_t* p = data + i * 4;
-      const uint32_t v = uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 |
-                         uint32_t(p[3]) << 24;
-      if (!v) ++s.zero_texels;
-      h = (h ^ v) * 0x100000001B3ull;
+  const uint64_t band_words = words / kBands;
+  uint64_t h[kBands], zero[kBands] = {};
+  for (uint32_t b = 0; b < kBands; ++b) h[b] = 0xCBF29CE484222325ull ^ b;
+  auto word = [&](uint64_t i) {
+    const uint8_t* p = data + i * 4;
+    return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+  };
+  for (uint64_t i = 0; i < band_words; i += stride) {
+    for (uint32_t b = 0; b < kBands; ++b) {
+      const uint32_t v = word(b * band_words + i);
+      zero[b] += v == 0;
+      h[b] = (h[b] ^ v) * 0x100000001B3ull;
     }
-    s.hash[band] = uint32_t(h ^ (h >> 32));
+    s.words += kBands;
+  }
+  // The words the equal parts leave over go to the last one.
+  for (uint64_t i = kBands * band_words; i < words; i += stride) {
+    const uint32_t v = word(i);
+    zero[kBands - 1] += v == 0;
+    h[kBands - 1] = (h[kBands - 1] ^ v) * 0x100000001B3ull;
+    ++s.words;
+  }
+  for (uint32_t b = 0; b < kBands; ++b) {
+    s.hash[b] = uint32_t(h[b] ^ (h[b] >> 32));
+    s.zero_words += zero[b];
   }
   return s;
 }
@@ -137,7 +211,14 @@ inline bool SameBands(const BandSummary& a, const BandSummary& b) {
   for (uint32_t i = 0; i < kBands; ++i) {
     if (a.hash[i] != b.hash[i]) return false;
   }
-  return a.zero_texels == b.zero_texels;
+  return a.zero_words == b.zero_words && a.words == b.words;
+}
+
+// One hash of a whole range (the mip levels).
+inline uint32_t HashAll(const BandSummary& s) {
+  uint64_t h = 0xCBF29CE484222325ull;
+  for (uint32_t i = 0; i < kBands; ++i) h = (h ^ s.hash[i]) * 0x100000001B3ull;
+  return uint32_t(h ^ (h >> 32));
 }
 
 // Guest memory of a texture of the chain with its mip chain: 4 bytes a texel, 1 for DXT5
