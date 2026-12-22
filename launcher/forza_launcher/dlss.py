@@ -51,15 +51,43 @@ def runtime_dir(cfg) -> Path:
     return cfg.data_home() / "graphics" / "nvidia-dlss" / SDK_REVISION
 
 
+_NVIDIA_NAME = re.compile(r"\b(?:NVIDIA|GeForce|Quadro|TITAN|Tesla)\b", re.I)
+_RTX = re.compile(r"\bRTX\b", re.I)
+
+
+def card_cannot_run_dlss(name: str) -> bool:
+    """True only when the launcher has a full NVIDIA card name without the word RTX (GeForce GTX 1650 Ti,
+    GeForce GT 1030, GeForce MX450, Quadro P2000, NVIDIA T600): DLSS needs the RTX tensor cores, and on such
+    a card NGX fails to start (#1181). An empty name, a name that is not an NVIDIA name, or the vendor alone
+    (Linux, failed detection) is never a reason to take DLSS away: a guess must not hide it from an RTX card."""
+    name = gpu.display_name(name or "")
+    model = re.sub(r"\b(?:NVIDIA|Corporation)\b", "", name, flags=re.I).strip()   # "NVIDIA" alone names no card
+    return bool(model) and bool(_NVIDIA_NAME.search(name)) and not _RTX.search(name)
+
+
+def supported(cfg) -> bool:
+    """Whether this PC can use DLSS and DLAA: an NVIDIA card not known to lack RTX."""
+    card = getattr(cfg, "gpu", None)
+    name = card.get("name", "") if isinstance(card, dict) else ""
+    return cfg.gpu_vendor() == gpu.NVIDIA and not card_cannot_run_dlss(name)
+
+
+def unsupported_reason(cfg) -> str:
+    """The sentence for a card known not to run DLSS ('' when DLSS is offered)."""
+    if cfg.gpu_vendor() != gpu.NVIDIA or supported(cfg):
+        return ""
+    return f"Needs a GeForce RTX card; this PC has {gpu.display_name(cfg.gpu.get('name', ''))}."
+
+
 def enabled(cfg) -> bool:
-    return (cfg.gpu_vendor() == gpu.NVIDIA and
+    return (supported(cfg) and
             (cfg.settings.get("fh1_upscaler", "off") != "off" or
              cfg.settings.get("forza_antialiasing") == "dlaa"))
 
 
 def menu_runtime_enabled(cfg) -> bool:
     """Prepare NGX before a native session so its menu can enable DLSS later."""
-    return (paths.IS_WINDOWS and cfg.gpu_vendor() == gpu.NVIDIA and
+    return (paths.IS_WINDOWS and supported(cfg) and
             cfg.settings.get("gpu_backend", "vulkan") == "vulkan")
 
 
@@ -140,8 +168,8 @@ def prepare(cfg, progress=lambda done, total: None, cancelled=lambda: False) -> 
     """Fetch on first use, repair changed files, and reuse verified files offline."""
     if not paths.IS_WINDOWS:
         raise RuntimeError("This DLSS integration currently supports Windows only.")
-    if cfg.gpu_vendor() != gpu.NVIDIA:
-        raise RuntimeError("DLSS runtime setup requires an NVIDIA graphics card.")
+    if not supported(cfg):
+        raise RuntimeError("DLSS runtime setup requires an NVIDIA RTX graphics card.")
     dest = runtime_dir(cfg)
     if ready(cfg):
         _remove_download_copies(cfg)

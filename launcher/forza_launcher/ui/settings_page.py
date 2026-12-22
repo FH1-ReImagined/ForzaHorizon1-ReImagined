@@ -784,7 +784,7 @@ class SettingsPage(QWidget):
             discord.warning.setVisible(bool(self.cfg.settings.get("discord_presence")) and not valid)
         for key in ("fh1_upscaler", "fh1_output_resolution"):
             if key in self.rows:
-                self.rows[key].setVisible(self.cfg.gpu_vendor() == gpu.NVIDIA)
+                self.rows[key].setVisible(dlss.supported(self.cfg))
         states, capable = self._dependency_states()
         for key in (native_scene.WIDTH, native_scene.HEIGHT):
             if key in self.rows:
@@ -795,8 +795,9 @@ class SettingsPage(QWidget):
             for index in range(aa_row.control.count()):
                 item = model.item(index)
                 if item:
-                    item.setEnabled(aa_row.control.itemData(index) != "dlaa" or self.cfg.gpu_vendor() == gpu.NVIDIA)
-            aa_row.control.setToolTip(states["forza_antialiasing"][1] or schema.BY_KEY["forza_antialiasing"].help)
+                    item.setEnabled(aa_row.control.itemData(index) != "dlaa" or dlss.supported(self.cfg))
+            aa_row.control.setToolTip(states["forza_antialiasing"][1] or dlss.unsupported_reason(self.cfg) or
+                                      schema.BY_KEY["forza_antialiasing"].help)
         if "resolution_scale" in self.rows:
             # as the states: the values Play starts with (FSR Native AA's fallback, #1180)
             values = {**self.cfg.settings, **fsr3.native_aa_fallback(self.cfg.settings)}

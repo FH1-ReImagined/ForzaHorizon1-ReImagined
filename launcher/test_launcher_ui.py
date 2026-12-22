@@ -407,6 +407,19 @@ class LauncherUITests(unittest.TestCase):
         page.task = None
         self.window.set_busy(False)
 
+    def test_dlss_rows_follow_the_card_name(self):
+        page = self.window.settings
+        if "fh1_upscaler" not in page.rows:
+            self.skipTest("the DLSS rows exist on Windows only")
+        for name, offered in (("NVIDIA GeForce GTX 1650 Ti", False), ("NVIDIA GeForce RTX 3060", True), ("", True)):
+            self.cfg.gpu["name"] = name
+            page._apply_dependencies()
+            aa = page.rows["forza_antialiasing"].control
+            self.assertEqual(not page.rows["fh1_upscaler"].isHidden(), offered, name)
+            self.assertEqual(aa.model().item(aa.findData("dlaa")).isEnabled(), offered, name)
+            if not offered:
+                self.assertIn("Needs a GeForce RTX card", aa.toolTip())
+
     def test_graphics_dependency_reasons_follow_selected_upscaler(self):
         from forza_launcher.paths import IS_WINDOWS
         page = self.window.settings

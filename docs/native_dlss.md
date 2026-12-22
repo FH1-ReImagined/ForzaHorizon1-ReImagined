@@ -8,6 +8,9 @@ presenter's spatial upscaling filter. Changes require restarting the game.
 These controls appear only for an NVIDIA GPU. A saved DLSS setting is inactive
 on AMD, Intel or an unknown GPU: it does not download the runtime or override
 the native renderer settings.
+The same holds on an NVIDIA card the launcher knows by name to be without RTX (a GeForce GTX or GT, an MX,
+a Quadro P or a T-series card): those cards cannot run DLSS, so it is not offered there. If the launcher knows only
+the vendor, DLSS stays offered (#1181).
 
 On first Play, the launcher downloads the runtime and its license directly from
 NVIDIA's public DLSS SDK, verifies pinned SHA-256 hashes, and stores them under
