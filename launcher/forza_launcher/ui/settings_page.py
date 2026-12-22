@@ -527,7 +527,8 @@ class SettingsPage(QWidget):
     def _play_refuses(self, settings):
         """What Play would refuse in `settings` (game._build_plan's checks of these settings), or ""; writes
         nothing."""
-        with self._trying({**settings, **fsr3.native_aa_fallback(settings)}):   # as build_plan starts it (#1180)
+        no_dlss = dlss.fallback(self.cfg, settings)   # a stored DLSS mode on a card without RTX (#1181)
+        with self._trying({**settings, **no_dlss, **fsr3.native_aa_fallback({**settings, **no_dlss})}):   # as build_plan starts it (#1180)
             try:
                 dlss.configure(self.cfg, {}, [], [], write=False)
                 fsr3.configure(self.cfg, [], [])
@@ -580,7 +581,11 @@ class SettingsPage(QWidget):
         out = dict(settings) if into is None else into
         notes = []
         with self._trying(out) as s:
+            hidden = dlss.fallback(self.cfg, s)   # a stored DLSS mode or DLAA this card can't run (#1181)
             s[key] = schema.coerce(schema.BY_KEY[key], value)
+            if hidden and key in ("forza_antialiasing", "present_effect", "swap_post_effect"):
+                # The player picks another method: it replaces the stored DLSS value, which has no row here to turn off
+                s.update({k: v for k, v in hidden.items() if k != key})
             if key in ("fh1_upscaler", "fh1_output_resolution", "forza_antialiasing") and dlss.enabled(self.cfg):
                 resolution, _, _, _ = dlss.output_settings(self.cfg)
                 s["gpu_backend"], s["resolution"] = "vulkan", resolution
@@ -597,7 +602,8 @@ class SettingsPage(QWidget):
                 s.update(antialiasing.for_backend(s))
                 notes.append(antialiasing.for_backend_note(s))
             scene_aa = s.get("forza_antialiasing", "game") != "game"
-            scaling = s.get("fh1_upscaler", "off") != "off" or s.get("present_effect") == "fsr3"
+            shown = {**s, **dlss.fallback(self.cfg, s)}   # what Play starts with: a hidden DLSS mode forces nothing
+            scaling = shown.get("fh1_upscaler", "off") != "off" or s.get("present_effect") == "fsr3"
             if scene_aa or scaling:
                 s["swap_post_effect"] = "none"
         return out, notes
@@ -685,7 +691,8 @@ class SettingsPage(QWidget):
         if settings is not None:
             with self._trying(settings):
                 return self._dependency_states()
-        fallback = fsr3.native_aa_fallback(self.cfg.settings)
+        no_dlss = dlss.fallback(self.cfg)   # Play starts without a stored DLSS mode or DLAA on a card without RTX (#1181)
+        fallback = {**no_dlss, **fsr3.native_aa_fallback({**self.cfg.settings, **no_dlss})}
         if fallback:   # FSR Native AA that Play starts with the game's own anti-aliasing: the rows follow it (#1180)
             return self._dependency_states({**self.cfg.settings, **fallback})
         active = dlss.enabled(self.cfg)
@@ -784,7 +791,7 @@ class SettingsPage(QWidget):
             discord.warning.setVisible(bool(self.cfg.settings.get("discord_presence")) and not valid)
         for key in ("fh1_upscaler", "fh1_output_resolution"):
             if key in self.rows:
-                self.rows[key].setVisible(self.cfg.gpu_vendor() == gpu.NVIDIA)
+                self.rows[key].setVisible(dlss.supported(self.cfg))
         states, capable = self._dependency_states()
         for key in (native_scene.WIDTH, native_scene.HEIGHT):
             if key in self.rows:
@@ -795,11 +802,12 @@ class SettingsPage(QWidget):
             for index in range(aa_row.control.count()):
                 item = model.item(index)
                 if item:
-                    item.setEnabled(aa_row.control.itemData(index) != "dlaa" or self.cfg.gpu_vendor() == gpu.NVIDIA)
+                    item.setEnabled(aa_row.control.itemData(index) != "dlaa" or dlss.supported(self.cfg))
             aa_row.control.setToolTip(states["forza_antialiasing"][1] or schema.BY_KEY["forza_antialiasing"].help)
         if "resolution_scale" in self.rows:
             # as the states: the values Play starts with (FSR Native AA's fallback, #1180)
-            values = {**self.cfg.settings, **fsr3.native_aa_fallback(self.cfg.settings)}
+            no_dlss = dlss.fallback(self.cfg)
+            values = {**self.cfg.settings, **no_dlss, **fsr3.native_aa_fallback({**self.cfg.settings, **no_dlss})}
             scene_aa = (values.get("gpu_backend", "vulkan") == "vulkan" and
                         values.get("forza_antialiasing", "game") != "game")
             self.rows["resolution_scale"].control.setToolTip(
@@ -1064,7 +1072,8 @@ class SettingsPage(QWidget):
                 f"{self.cfg.preset_summary(vendor)}\n\n"
                 f"This changes {', '.join(names)}; every other setting stays as it is.") == QMessageBox.Yes
         changed = self.cfg.set_gpu_vendor(vendor, apply_)
-        if self.cfg.settings.get("fh1_upscaler", "off") != "off":
+        if (self.cfg.settings.get("fh1_upscaler", "off") != "off" and
+                (vendor != gpu.NVIDIA or dlss.supported(self.cfg))):   # not the DLSS mode a card without RTX hides
             self.set_value("fh1_upscaler", self.cfg.settings["fh1_upscaler"])
         self.touched()
         self.rebuild()
@@ -1114,7 +1123,10 @@ class SettingsPage(QWidget):
         shadows = regpu.shadow_detail_warning(warning_settings)
         if shadows:
             found.setdefault("world_shadow_detail", []).append(shadows)
-        native_aa = fsr3.native_aa_text(self.cfg.settings)
+        no_dlss = dlss.fallback(self.cfg)
+        if no_dlss:   # the DLSS rows are hidden on this card: the reason sits on the visible row they affect
+            found.setdefault("forza_antialiasing", []).append(dlss.unsupported_reason(self.cfg))
+        native_aa = fsr3.native_aa_text({**self.cfg.settings, **no_dlss})
         if native_aa:
             for key in ("resolution", "forza_antialiasing"):
                 found.setdefault(key, []).append(native_aa)

@@ -1546,7 +1546,7 @@ The first time a checklist asks to start the VR app, connect and put on the head
 listing what VR overrides. The four settings are launcher-only
 (never written to forza.toml); an older config's `vr_mode` is just the chosen mode ([vr.md](vr.md)).
 On Windows, Display also offers DLSS Quality, Balanced, Performance and DLAA,
-with independent 1080p/1440p/4K output and automatic NVIDIA runtime setup. See [`native_dlss.md`](native_dlss.md).
+with independent 1080p/1440p/4K output and automatic NVIDIA runtime setup (not offered on an NVIDIA card the launcher knows by name to be without RTX, such as a GeForce GTX; a saved mode stays in launcher.json and Play starts without it and says so, until the player picks another anti-aliasing or upscaling method; `dlss.supported`, `dlss.fallback`). See [`native_dlss.md`](native_dlss.md).
 On every platform and GPU the Upscaling filter also offers **AMD FSR 3 (temporal)**, with FSR 3
 quality (Quality, Balanced, Performance, Native AA) and output (1080p, 1440p, 4K): Play adds
 `--resolution`, `--resolution_scale`, `--fh1_output_width/height`, `--fh1_upscaler=fsr3_<mode>`
