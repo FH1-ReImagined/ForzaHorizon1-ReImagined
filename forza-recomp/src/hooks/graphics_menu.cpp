@@ -342,9 +342,12 @@ void AntiAliasingChoices(bool opening = false) {
   // A kept Upscaling value (not running): the game draws natively with the game's MSAA, and that is
   // what the row shows. It offers nothing else there: a different anti-aliasing would have to store
   // an Upscaling the player did not pick (the launcher checks the two together). Upscaling Off first.
+  // The value stays "integrated", the one the launcher accepts beside an upscaler, should the pair
+  // be stored with the kept value (Off, Save, back to the kept value, Save); RequestedMode ignores
+  // Anti-aliasing while Upscaling is not off, and Upscaling Off turns it into "game" below.
   if (IsKept(settings[1])) {
-    aa.choices = {{"game", "Game MSAA"}};
-    aa.value = "game";
+    aa.choices = {{"integrated", "Game MSAA"}};
+    aa.value = "integrated";
     return;
   }
   if (settings[1].value != "off") {
@@ -365,11 +368,8 @@ void AntiAliasingChoices(bool opening = false) {
   if (opening) kept_anti_aliasing = MissingChoice(aa);
   if (kept_anti_aliasing) aa.choices.push_back(*kept_anti_aliasing);
 }
-std::string BackendMode() {
-  return settings[1].value != "off" ? settings[1].value :
-      settings[kAntiAliasing].value == "game" ? "off" : settings[kAntiAliasing].value;
-}
-// What a rebuild request asks for: BackendMode, with a kept value (not running) counted as "off",
+// What a rebuild request asks for: the Upscaling mode, else the Anti-aliasing one ("off" for the
+// game's MSAA), with a kept value (not running) counted as "off",
 // what the game draws with then (save::RequestedMode).
 std::string RequestedMode(const std::vector<Setting> &rows = settings) {
   return save::RequestedMode(rows[1].value, IsKept(rows[1]),

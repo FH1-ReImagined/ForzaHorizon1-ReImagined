@@ -544,7 +544,7 @@ int main() {
             "a Motion blur Save leaves the DLSS row alone");
       // An Output change needs a rebuild: it asks for what the game draws with ("off"), and stores
       // only Output; the kept value stays on its row and in the file.
-      Check(BackendMode() == value && RequestedMode() == "off", "a rebuild asks for off, not the kept mode");
+      Check(settings[row].value == value && RequestedMode() == "off", "a rebuild asks for off, not the kept mode");
       fs::remove(pending_path);
       settings[0].value = "1440p";
       Check(NeedsRebuild() && RebuildRequest(7) == "7 2560 1440 1 off",
@@ -555,7 +555,7 @@ int main() {
       // The other rows follow what is drawn (native, Game MSAA) at a live output.
       Check(Relevant(2), "MSAA scene resolution can be changed while the kept value does not run");
       if (row == 1)
-        Check(!Relevant(kAntiAliasing) && settings[kAntiAliasing].value == "game" &&
+        Check(!Relevant(kAntiAliasing) && settings[kAntiAliasing].value == "integrated" &&
                   settings[kAntiAliasing].choices.size() == 1 &&
                   settings[kAntiAliasing].choices[0].label == "Game MSAA",
               "with kept Upscaling, Anti-aliasing shows the game's MSAA and offers nothing else");
@@ -570,15 +570,7 @@ int main() {
       settings = saved_settings;
       AntiAliasingChoices();
       Check(settings[row].value == value && IsKept(settings[row]), "the kept choice survives a restore");
-      // Moving the kept value away changes nothing drawn: no rebuild, only stored, with the pair.
-      settings[row].value = row == 1 ? "off" : "game";
-      AntiAliasingChoices();
-      fs::remove(pending_path);
-      Check(!NeedsRebuild() && commit() &&
-                stored() == "\"output\"=\"1440p\";\"upscaler\"=\"off\";\"anti_aliasing\"=\"game\";",
-            "moving a kept value to Off needs no rebuild and stores the pair");
       // On Direct3D 12 an Output change goes back, the move away from the kept value stays.
-      saved_settings[row].value = value;
       settings = saved_settings;
       AntiAliasingChoices();
       settings[row].value = row == 1 ? "off" : "game";
@@ -588,10 +580,39 @@ int main() {
       Check(KeepOtherEdits(d3d12) && settings[0].value == "1440p" &&
                 settings[row].value == (row == 1 ? "off" : "game"),
             "Direct3D 12 keeps a move away from the kept value");
+      // Moving the kept value away changes nothing drawn: no rebuild, only stored, with the pair.
+      settings = saved_settings;
+      AntiAliasingChoices();
+      settings[row].value = row == 1 ? "off" : "game";
+      AntiAliasingChoices();
+      fs::remove(pending_path);
+      Check(!NeedsRebuild() && commit() &&
+                stored() == "\"output\"=\"1440p\";\"upscaler\"=\"off\";\"anti_aliasing\"=\"game\";",
+            "moving a kept value to Off needs no rebuild and stores the pair");
+      // Back to the kept value in the same visit (the row keeps it): stored as a pair the launcher
+      // accepts (an upscaler with "integrated"; Upscaling Off with DLAA).
+      settings[row].value = value;
+      AntiAliasingChoices();
+      Check(!NeedsRebuild() && commit() &&
+                stored() == (row == 1 ? "\"output\"=\"1440p\";\"upscaler\"=\"quality\";\"anti_aliasing\"=\"integrated\";"
+                                      : "\"output\"=\"1440p\";\"upscaler\"=\"off\";\"anti_aliasing\"=\"dlaa\";"),
+            "back to the kept value stores the pair the launcher accepts");
+      // Away again and Save, then reopen: the row reads Off (Game MSAA), nothing kept is left.
+      settings[row].value = row == 1 ? "off" : "game";
+      AntiAliasingChoices();
+      Check(commit(), "the second move away is saved");
+      Snapshot();
+      Check(settings[row].value == (row == 1 ? "off" : "game") &&
+                std::none_of(settings[row].choices.begin(), settings[row].choices.end(),
+                             [](const Choice &choice) { return choice.kept; }),
+            "a reopened screen shows Off and no kept choice");
       settings[0].value = saved_settings[0].value = "720p";
     }
     // The Anti-aliasing row keeps its added choice for the visit, like Upscaling: moved away and
     // back, and with Upscaling switched on and off again.
+    saved_settings[1].value = "off";
+    saved_settings[kAntiAliasing].value = "dlaa";
+    Snapshot();
     settings[kAntiAliasing].value = "game";
     AntiAliasingChoices();
     const auto aa_keeps = [&] {
