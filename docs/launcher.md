@@ -675,7 +675,11 @@ indexes descriptions, not personal field values such as paths or server addresse
 After an unexpected game exit, **Play > Review crash report…** shows an editable report
 with the fault, host/guest call chain when logged, launcher/game versions, OS, GPU,
 launch-time graphics settings and the last 200 log lines (at most 64 KiB). Startup GPU
-and driver details are also collected from the first 32 KiB. Collection runs in the
+and driver details are also collected from the first 32 KiB. When the log names the card the game opened (`DXGI adapter in use` / `Vulkan device in use`; the last such
+line wins), the first GPU line is `GPU (in use)` with that card's name, on every OS (#1193). `GPU (launcher
+detection)` follows only when it names another card (another vendor, or the same vendor with a different full
+name; a detection without a vendor, such as `Steam Deck`, always follows, the placeholder `Unknown (add GPU and
+driver)` does not). Without that log line the report has the single `GPU (launcher detection)` line. Collection runs in the
 background; Play waits until collection finishes so another launch cannot replace
 the log being read. Navigation remains available. Normal closes, launcher Stop and
 successful game relaunches do not offer a crash report.
@@ -686,6 +690,19 @@ from `forza.1.log` when the session rolled over. On Windows a `forza.log` that a
 still has open stays, `launcher.log` notes it, and the new session is added to its end. If
 startup fails before writing a new log, the previous run's log is excluded from both crash
 classification and the report. The report ends with which files to attach.
+A stop the abort handler ends ("Aborted (signal 22)" on Windows, 6 on Linux) is titled by the critical
+line logged just before it, when there is one (a `[FATAL]` line, for example). After a graphics device loss
+(#1189: the game logs `Graphics device lost` and stops) the Play page says that the graphics driver reset or
+removed the graphics device, shows the renderer's line (Direct3D 12's `D3D12 device removed: HRESULT ...`,
+Vulkan's `VK_ERROR_DEVICE_LOST` lines, or its failed-submission line when the device-lost line follows it)
+and the device-lost line, and says to send forza.log; on Vulkan it also names Settings > Advanced > Log >
+**Detailed GPU reset report** (AMD only), unless that setting was on or the launch chose an NVIDIA or Intel
+card. The report's title is "Crash: Graphics device lost (HRESULT 0x887A0005 DEVICE_REMOVED)" or
+"(VK_ERROR_DEVICE_LOST)"; when the log does not say the result, it names the renderer the game started with
+("(Vulkan)", "(Direct3D 12)"; on Windows only `gpu_backend = "vulkan"` or no `gpu_backend` is Vulkan, since the
+stock plugin starts Direct3D 12 for any other value). Its Fault holds the same lines, and its graphics card
+line shows the card's name only, or the vendor ("NVIDIA graphics") when Windows gave only a device id. ReGPU logs its device loss to its own `regpu.log`, not forza.log, so the
+launcher does not see it. Tests: `launcher/test_device_loss.py`.
 
 Known folders, profile IDs, custom server addresses and common secret fields are
 removed on a best-effort basis. Arbitrary environment variables, command lines,
@@ -1420,8 +1437,10 @@ the watchdog end a close, start the game with `FORZA_TEST_CLOSE_STALL=1` (test o
 arming it) and close the window. Tests: `forza-recomp/tests/close_watchdog_test.cpp`.
 
 "Last errors in the log" skips lines the game writes in normal play (`game.HARMLESS_ERRORS`: `ffmpeg:` audio frames,
-`Unimplemented XLIVEBASE/XAM message`, `ResolvePath(... device not found`, `[NtCreateFile] FAILED`, `STUB`), and shows
-no list when nothing else is left. Tests: `launcher/test_game_exit.py`.
+`Unimplemented XLIVEBASE/XAM message`, `ResolvePath(... device not found`, `[NtCreateFile] FAILED`, `STUB`,
+`XMsgStartIORequestEx: app 000000F1 undefined`, logged at start in normal play) and the
+fault handler's host stack, guest registers and guest call chain lines (those stay in the crash report's Call chain),
+and shows no list when nothing else is left. Tests: `launcher/test_game_exit.py`, `launcher/test_device_loss.py`.
 
 ## Settings
 
