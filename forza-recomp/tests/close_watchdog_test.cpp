@@ -79,6 +79,10 @@ int main() {
   CHECK(CapHeldBy(0, Ms(500), Ms(250)) == CapHeld::kFile);
   CHECK(CapHeldBy(1, Ms(500), Ms(5000)) == CapHeld::kWatchdogSilent);
   CHECK(CapHeldBy(0, Ms(60000), Ms(250)) == CapHeld::kUnknown);
+  // After the watchdog failed: the plain deadline, but a hooked save call still holds it.
+  CHECK(!PlainDeadlineEnds(Ms(9999), 0));
+  CHECK(PlainDeadlineEnds(Ms(10000), 0));
+  CHECK(!PlainDeadlineEnds(Ms(30000), 1));
 
   // The save wait is logged when it starts holding the close, then every 30 s.
   WaitLog log;

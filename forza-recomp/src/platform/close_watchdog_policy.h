@@ -31,6 +31,12 @@ constexpr Ms kSilent{2000};
 
 inline bool CapDue(Ms since_close) { return since_close >= kCap; }
 
+// After the watchdog failed (an exception in its look at the files): the deadline with the save
+// call count alone; a hooked save call still holds the end (the cap bounds it).
+inline bool PlainDeadlineEnds(Ms since_close, int saves_running) {
+  return since_close >= kDeadline && saves_running == 0;
+}
+
 // What held the close when the cap ended it, as far as the cap thread can tell.
 enum class CapHeld { kSaveCall, kFile, kWatchdogSilent, kUnknown };
 inline CapHeld CapHeldBy(int saves_running, Ms since_file_change, Ms since_watchdog_tick) {

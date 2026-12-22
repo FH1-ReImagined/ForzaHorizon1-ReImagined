@@ -1405,8 +1405,9 @@ such hook and relies on the file check) or while a file in a save folder (`<user
 folders of 16 hex digits other than the DLC folder `0000000000000000`) changed its time or size, appeared or went away
 in the last 2 s. Changes count from the watchdog's first look on, a quarter of a second after the close. However long
 that wait, the process ends 60 s after the close request with `FORZA: the close was ended after 60 s; held by ...` (a
-save call still running, a save file still changing, or the watchdog not answering): a thread of its own checks that, so
-a save call stuck behind the stuck close or a file look that hangs on a network folder cannot keep the game alive. A
+save call still running, a save file still changing, the watchdog not answering, or "nothing the watchdog can see"
+when none of those shows): a thread of its own checks that, so a save call stuck behind the stuck close or a file look
+that hangs on a network folder cannot keep the game alive. A
 forced end loses what a Task Manager kill would: a save inside a hooked call is waited for (up to the 60 s), anything else
 stops where it is. Like a normal close, which also ends with `_Exit` 200 ms after telling the guest threads to stop, it
 runs no teardown; forza.log is flushed line by line, and the graphics settings and the Vulkan driver cache are written to
