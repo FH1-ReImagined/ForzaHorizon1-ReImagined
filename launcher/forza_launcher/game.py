@@ -328,6 +328,7 @@ class LaunchPlan:
     save_profile: object = None
     log_before_start: tuple | None = None  # identify a leftover log if this process never writes one
     roll_before_start: tuple | None = None  # the same for its roll (forza.1.log, session_roll)
+    log_kept_end: bytes | None = None  # the last bytes of a log that could not be moved aside (session_start)
     fm4_track: str = ""  # the FM4 circuit this start drives on (#648), "" for Colorado
     vr: bool = False     # "Play in VR" (#1092: the window forgets its record when the game ends)
 
@@ -425,8 +426,10 @@ def build_plan(cfg: Config, game: GameInstall, write=True, refresh_xenia=False, 
         ingame.import_pending(cfg, log)
     saver = power.decide(cfg.effective_settings()) if battery_saver else power.Saver()
     # FSR Native AA at a Resolution preset the renderer cannot reconstruct at: the game's own anti-aliasing (#1180)
-    native_aa = fsr3.native_aa_fallback({**cfg.settings, **saver.settings})
-    forced = {**saver.settings, **native_aa}
+    # A stored DLSS mode or DLAA on a card known not to run them: DLSS off, the game's own anti-aliasing (#1181)
+    no_dlss = dlss.fallback(cfg, {**cfg.settings, **saver.settings})
+    native_aa = fsr3.native_aa_fallback({**cfg.settings, **saver.settings, **no_dlss})
+    forced = {**saver.settings, **no_dlss, **native_aa}
     if write and battery_saver:
         if cfg.settings.get("battery_saver", power.OFF) != power.OFF:
             log(f"Battery saver: {'applies' if saver.active else 'off'} ({saver.reason})")
@@ -442,8 +445,10 @@ def build_plan(cfg: Config, game: GameInstall, write=True, refresh_xenia=False, 
     start.d = {**cfg.d, "settings": {**cfg.d["settings"], **forced}}
     try:
         plan = _build_plan(start, game, write, refresh_xenia, log, saver, vr)
+        if no_dlss:
+            plan.notes.append(dlss.fallback_text(cfg, cfg.settings))
         if native_aa:
-            plan.notes.append(fsr3.native_aa_text(cfg.settings))
+            plan.notes.append(fsr3.native_aa_text({**cfg.settings, **no_dlss}))
         vr_rows = vr_module.forced_rows(start, plan.argv) if vr else {}
     finally:
         if hasattr(start, "gamertag_cleaned"):
@@ -871,12 +876,57 @@ def session_roll(plan):
     return rolled_log_path(log) if now is not None and now != getattr(plan, "roll_before_start", None) else None
 
 
+KEPT_END_BYTES = 64  # how much of a kept log's end prepare_log remembers, to know the file again
+
+
+def _end_bytes(path, size, count=KEPT_END_BYTES):
+    """The `count` bytes before offset `size` of `path`, or None."""
+    try:
+        with open(path, "rb") as f:
+            first = max(0, size - count)
+            f.seek(first)
+            data = f.read(size - first)
+    except (OSError, TypeError, ValueError):
+        return None
+    return data if len(data) == size - first else None
+
+
+def session_start(plan, path) -> int:
+    """Where this session begins in `path` (forza.log or its roll forza.1.log), in bytes (#1191).
+
+    When the last log could not be moved aside, the session is added to its end: it begins at the file's size
+    before the start (log_before_start), and prepare_log keeps the bytes just before that (log_kept_end). The
+    offset counts only for that same file (device and inode as before), at least that large, and with those
+    bytes still in place. In every other case this is 0, the whole file, as before #1191: the log was moved
+    (log_before_start None, the file is new), no plan or a plan that never ran prepare_log, `path` missing,
+    another file (a roll replaced it), a file that became smaller (truncated) or that was written again.
+    The game renames forza.log to forza.1.log when it reaches the size limit, so a kept file that rolled is
+    the roll now, with the same identity; its offset then counts there."""
+    before = getattr(plan, "log_before_start", None)
+    end = getattr(plan, "log_kept_end", None)
+    if not isinstance(end, bytes) or not end or path is None:
+        return 0
+    now = _file_signature(Path(path))
+    try:
+        if before is None or now is None or tuple(now[:2]) != tuple(before[:2]):
+            return 0
+        size = int(before[2])
+    except (TypeError, IndexError, ValueError):
+        return 0
+    if not len(end) <= size <= now[2]:
+        return 0
+    return size if _end_bytes(path, size, len(end)) == end else 0
+
+
 def prepare_log(plan, note=print):
     """Before a game process starts: move the last session's log aside, then remember what is left
-    (log_is_current, session_roll)."""
+    (log_is_current, session_roll, session_start)."""
     rotate_log(log_path_of(plan), note)
     plan.log_before_start = log_signature(plan)
     plan.roll_before_start = _roll_signature(plan)
+    # A log that is still there was kept (#1191): its end tells it apart from a file written again.
+    before = plan.log_before_start
+    plan.log_kept_end = _end_bytes(log_path_of(plan), before[2]) if before is not None and before[2] else None
 
 
 # Log lines at error level that the game writes in normal play (missing sound banks, audio frames the
@@ -903,7 +953,8 @@ def _log_tail(plan: "LaunchPlan", lines=200):
     log = log_path_of(plan)
     try:
         if log is not None and log_is_current(plan):
-            return read_log_tail(log, lines)
+            # Only this session (#1191): a log the launcher could not move aside still holds the last one.
+            return read_log_tail(log, lines, start=session_start(plan, log))
     except OSError:
         pass
     return []
@@ -919,14 +970,19 @@ def log_is_current(plan):
     return before is None or log_signature(plan) != before
 
 
-def read_log_tail(log: Path, lines=200, max_bytes=65536):
-    """Bound both I/O and memory, even when a fault loop produced a multi-GB log."""
+def read_log_tail(log: Path, lines=200, max_bytes=65536, start=0):
+    """Bound both I/O and memory, even when a fault loop produced a multi-GB log. Nothing before byte
+    `start` (session_start: where this session begins) is read. The session's first line begins there and
+    is kept whole; only a cut made by max_bytes drops an incomplete first line. The bytes are decoded as
+    before: UTF-8 with replacement characters, CRLF or LF."""
     with log.open("rb") as f:
         size = f.seek(0, os.SEEK_END)
-        start = max(0, size - max_bytes)
-        f.seek(start)
+        if start > size:
+            start = 0  # it shrank since the offset was taken: read it as a new file
+        first = max(start, size - max_bytes)
+        f.seek(first)
         raw = f.read(max_bytes)
-    if start:
+    if first > start:
         raw = raw.partition(b"\n")[2]  # discard an incomplete first line
     return raw.decode("utf-8", errors="replace").splitlines()[-lines:]
 
@@ -1320,7 +1376,8 @@ class Session:
         self._acquire_save_lease()
         prepare_log(plan, lambda text: (self.log(text), paths.log_error(text)))
         from .shader_warmup import Monitor
-        self.shader_warmup = Monitor(log_path_of(plan))
+        log_file = log_path_of(plan)
+        self.shader_warmup = Monitor(log_file, start=session_start(plan, log_file))
         env = cleanenv.clean_environment()
         for k in plan.unset:
             env.pop(k, None)

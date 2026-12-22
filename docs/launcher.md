@@ -687,9 +687,17 @@ Before each start (Play and the shader prebuild) the launcher moves `forza.log` 
 `forza.previous.log` and its 50 MB roll `forza.1.log` to `forza.previous.1.log`, replacing the
 older copies (#609), so the report reads this session only; it reads the start of the session
 from `forza.1.log` when the session rolled over. On Windows a `forza.log` that an older game
-still has open stays, `launcher.log` notes it, and the new session is added to its end. If
-startup fails before writing a new log, the previous run's log is excluded from both crash
-classification and the report. The report ends with which files to attach.
+still has open stays, `launcher.log` notes it, and the new session is added to its end. The
+launcher then remembers the file's size and last bytes before the start, and the crash reason,
+the report (its tail, startup part and GPU line), the clean-close check, the shader prebuild
+result and the shader progress read only from that point (#1191). At 50 MB the game renames the
+file to `forza.1.log`; once nothing else has it open that works, and the point counts in
+`forza.1.log`. While the older game still holds it the rename fails and the game empties
+`forza.log` in place instead; the session's earlier lines are then lost, and the file is read
+from its start. A file that became smaller, another file, or one whose bytes before that point
+changed is read from its start. When a kept part is skipped, the report's "Full log" part also
+says which file still holds the session before and at which byte this one starts. If startup fails before writing a
+new log, the previous run's log is excluded from both crash classification and the report. The report ends with which files to attach.
 A stop the abort handler ends ("Aborted (signal 22)" on Windows, 6 on Linux) is titled by the critical
 line logged just before it, when there is one (a `[FATAL]` line, for example). After a graphics device loss
 (#1189: the game logs `Graphics device lost` and stops) the Play page says that the graphics driver reset or
@@ -1543,7 +1551,7 @@ The first time a checklist asks to start the VR app, connect and put on the head
 listing what VR overrides. The four settings are launcher-only
 (never written to forza.toml); an older config's `vr_mode` is just the chosen mode ([vr.md](vr.md)).
 On Windows, Display also offers DLSS Quality, Balanced, Performance and DLAA,
-with independent 1080p/1440p/4K output and automatic NVIDIA runtime setup. See [`native_dlss.md`](native_dlss.md).
+with independent 1080p/1440p/4K output and automatic NVIDIA runtime setup (not offered on an NVIDIA card the launcher knows by name to be without RTX, such as a GeForce GTX; a saved mode stays in launcher.json and Play starts without it and says so, until the player picks another anti-aliasing or upscaling method; `dlss.supported`, `dlss.fallback`). See [`native_dlss.md`](native_dlss.md).
 On every platform and GPU the Upscaling filter also offers **AMD FSR 3 (temporal)**, with FSR 3
 quality (Quality, Balanced, Performance, Native AA) and output (1080p, 1440p, 4K): Play adds
 `--resolution`, `--resolution_scale`, `--fh1_output_width/height`, `--fh1_upscaler=fsr3_<mode>`

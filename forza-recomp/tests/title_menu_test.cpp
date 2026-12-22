@@ -17,6 +17,7 @@ FixtureMemory fixture_memory;
 #include <cstdio>
 #include <filesystem>
 #include <random>
+#include <tuple>
 
 namespace {
 using namespace forza::graphics_menu;
@@ -185,6 +186,9 @@ namespace forza {
 void UpdatePerformanceOverlay() { Check(graphics_snapshot, "title layout tick only"); }
 // Defined in main.cpp, which this test does not build (#1154: MSVC needs it to link).
 void ApplyPresentOnSubmissionDefault(std::string_view) {}
+// Defined in platform/motion_blur_fix.cpp, which this test does not build.
+bool test_motion_blur_waits = false;
+bool MotionBlurWaitsForRestart() { return test_motion_blur_waits; }
 }
 
 namespace {
@@ -519,6 +523,142 @@ int main() {
     { std::ofstream(pending_path, std::ios::binary) << std::string(save::kMaxFileBytes + 1, ' '); }
     settings[kCarDetail].value = "ultra";
     Check(commit() && stored() == "\"world_car_detail\"=\"ultra\";", "a file over 16384 bytes is replaced");
+    // DLSS or DLAA from forza.toml in a start without the DLSS runtime: offered as it is ("not
+    // running"), so a Save that leaves the row alone keeps it and stores nothing for it.
+    for (const auto &[row, value, label] :
+         {std::tuple{size_t(1), "quality", "DLSS Quality (not running)"},
+          std::tuple{kAntiAliasing, "dlaa", "NVIDIA DLAA (not running)"}}) {
+      saved_settings[0].value = "1080p";   // a live output, where these rows are in use
+      saved_settings[1].value = "off";
+      saved_settings[kAntiAliasing].value = "game";
+      saved_settings[row].value = value;
+      Snapshot();
+      const auto &shown = settings[row];
+      const auto at = std::find_if(shown.choices.begin(), shown.choices.end(),
+                                   [&](const Choice &choice) { return choice.value == value; });
+      Check(shown.value == value && at != shown.choices.end() && at->label == label && at->kept && IsKept(shown),
+            "a DLSS mode the screen does not offer is shown as it is");
+      fs::remove(pending_path);
+      settings[kMotionBlur].value = settings[kMotionBlur].value == "true" ? "false" : "true";
+      Check(commit() && stored() == "\"motion_blur\"=\"" + settings[kMotionBlur].value + "\";",
+            "a Motion blur Save leaves the DLSS row alone");
+      // An Output change needs a rebuild: it asks for what the game draws with ("off"), and stores
+      // only Output; the kept value stays on its row and in the file.
+      Check(settings[row].value == value && RequestedMode() == "off", "a rebuild asks for off, not the kept mode");
+      fs::remove(pending_path);
+      settings[0].value = "1440p";
+      Check(NeedsRebuild() && RebuildRequest(7) == "7 2560 1440 1 off",
+            "the request the Save sends carries off for the kept mode");
+      Check(RequestedMode() == "off" && commit() && stored() == "\"output\"=\"1440p\";" &&
+                settings[row].value == value,
+            "an Output-only Save stores only Output and keeps the DLSS value");
+      // The other rows follow what is drawn (native, Game MSAA) at a live output.
+      Check(Relevant(2), "MSAA scene resolution can be changed while the kept value does not run");
+      if (row == 1)
+        Check(!Relevant(kAntiAliasing) && settings[kAntiAliasing].value == "integrated" &&
+                  settings[kAntiAliasing].choices.size() == 1 &&
+                  settings[kAntiAliasing].choices[0].label == "Game MSAA",
+              "with kept Upscaling, Anti-aliasing shows the game's MSAA and offers nothing else");
+      Check(Help(row).rfind("Set for this start but not running: the game draws natively.", 0) == 0 &&
+                Help(row).find("Selected MSAA scene: 1280 x 720.") != std::string::npos &&
+                Help(row).size() <= 240,
+            "the help says the value is not running and describes the native scene");
+      // A failed rebuild puts the saved rows back: the kept choice is still there, also from a state
+      // where the player had moved the row.
+      settings[row].value = row == 1 ? "off" : "game";
+      AntiAliasingChoices();
+      settings = saved_settings;
+      AntiAliasingChoices();
+      Check(settings[row].value == value && IsKept(settings[row]), "the kept choice survives a restore");
+      // On Direct3D 12 an Output change goes back, the move away from the kept value stays.
+      settings = saved_settings;
+      AntiAliasingChoices();
+      settings[row].value = row == 1 ? "off" : "game";
+      AntiAliasingChoices();
+      settings[0].value = "4k";
+      std::string d3d12;
+      Check(KeepOtherEdits(d3d12) && settings[0].value == "1440p" &&
+                settings[row].value == (row == 1 ? "off" : "game"),
+            "Direct3D 12 keeps a move away from the kept value");
+      // Moving the kept value away changes nothing drawn: no rebuild, only stored, with the pair.
+      settings = saved_settings;
+      AntiAliasingChoices();
+      settings[row].value = row == 1 ? "off" : "game";
+      AntiAliasingChoices();
+      fs::remove(pending_path);
+      Check(!NeedsRebuild() && commit() &&
+                stored() == "\"output\"=\"1440p\";\"upscaler\"=\"off\";\"anti_aliasing\"=\"game\";",
+            "moving a kept value to Off needs no rebuild and stores the pair");
+      // Back to the kept value in the same visit (the row keeps it): stored as a pair the launcher
+      // accepts (an upscaler with "integrated"; Upscaling Off with DLAA).
+      settings[row].value = value;
+      AntiAliasingChoices();
+      Check(!NeedsRebuild() && commit() &&
+                stored() == (row == 1 ? "\"output\"=\"1440p\";\"upscaler\"=\"quality\";\"anti_aliasing\"=\"integrated\";"
+                                      : "\"output\"=\"1440p\";\"upscaler\"=\"off\";\"anti_aliasing\"=\"dlaa\";"),
+            "back to the kept value stores the pair the launcher accepts");
+      // Away again and Save, then reopen: the row reads Off (Game MSAA), nothing kept is left.
+      settings[row].value = row == 1 ? "off" : "game";
+      AntiAliasingChoices();
+      Check(commit(), "the second move away is saved");
+      Snapshot();
+      Check(settings[row].value == (row == 1 ? "off" : "game") &&
+                std::none_of(settings[row].choices.begin(), settings[row].choices.end(),
+                             [](const Choice &choice) { return choice.kept; }),
+            "a reopened screen shows Off and no kept choice");
+      settings[0].value = saved_settings[0].value = "720p";
+    }
+    // The Anti-aliasing row keeps its added choice for the visit, like Upscaling: moved away and
+    // back, and with Upscaling switched on and off again.
+    saved_settings[1].value = "off";
+    saved_settings[kAntiAliasing].value = "dlaa";
+    Snapshot();
+    settings[kAntiAliasing].value = "game";
+    AntiAliasingChoices();
+    const auto aa_keeps = [&] {
+      const auto &aa = settings[kAntiAliasing].choices;
+      return std::any_of(aa.begin(), aa.end(), [](const Choice &c) { return c.value == "dlaa" && c.kept; });
+    };
+    Check(aa_keeps() && RequestedMode() == "off", "DLAA stays offered after moving to Game MSAA");
+    settings[1].value = "fsr3_quality";
+    AntiAliasingChoices();
+    settings[1].value = "off";
+    AntiAliasingChoices();
+    Check(aa_keeps(), "DLAA stays offered after Upscaling went on and off");
+    settings[kAntiAliasing].value = "dlaa";
+    Check(RequestedMode() == "off", "moved back to the kept DLAA asks for off");
+    // A Quality preset counts only the modes the row offers, not the kept DLSS value.
+    saved_settings[1].value = "quality";
+    saved_settings[kAntiAliasing].value = "game";
+    Snapshot();
+    for (const char *mode : {"fsr3_quality", "fsr3_balanced", "fsr3_performance"})
+      settings[1].choices.push_back({mode, mode});   // the FSR 3 modes a Vulkan start offers
+    settings[0].value = "1440p";
+    for (const auto &[preset, expected] : {std::pair{"high", "fsr3_quality"}, std::pair{"medium", "fsr3_balanced"},
+                                           std::pair{"low", "fsr3_performance"}}) {
+      settings[1].value = "quality";
+      settings[8].value = preset;
+      ApplyPreset();
+      Check(settings[1].value == expected && RequestedMode() == expected,
+            "a preset picks FSR 3, not the DLSS value the row only keeps");
+    }
+    settings[1].choices.erase(settings[1].choices.end() - 3, settings[1].choices.end());
+    settings[1].value = "quality";
+    settings[8].value = "high";
+    ApplyPreset();
+    Check(settings[1].value == "off", "without FSR 3 a preset turns Upscaling off");
+    settings = saved_settings;
+    saved_settings[1].value = "off";
+    saved_settings[kAntiAliasing].value = "game";
+    Snapshot();
+    // The note a successful Save adds when Motion blur waits for the next start.
+    forza::test_motion_blur_waits = true;
+    Check(WithMotionBlurNote("Settings saved.", true) ==
+              "Settings saved. Motion blur changes the next time the game starts from the launcher." &&
+              WithMotionBlurNote("Could not save.", false) == "Could not save.",
+          "the Motion blur note follows a successful Save");
+    forza::test_motion_blur_waits = false;
+    Check(WithMotionBlurNote("Settings saved.", true) == "Settings saved.", "no note when nothing waits");
     // A launcher Render scale of 4 to 8 is offered as it is, so an untouched Save keeps it.
     saved_settings[2].value = "4";
     Snapshot();

@@ -54,7 +54,7 @@ def for_backend_note(values) -> str:
 def configure_runtime(cfg, env, args, write=True):
     """Keep native scene scale independent of the output/HUD, as the live menu does."""
     from . import dlss, fsr3, paths
-    if write and paths.IS_WINDOWS and "FORZA_DLSS_RUNTIME" not in env and dlss.ready(cfg):
+    if write and paths.IS_WINDOWS and "FORZA_DLSS_RUNTIME" not in env and dlss.supported(cfg) and dlss.ready(cfg):
         env.setdefault("FORZA_DLSS_RUNTIME", str(dlss.runtime_dir(cfg)))
     values = cfg.settings
     aa = values.get("forza_antialiasing", "game")
