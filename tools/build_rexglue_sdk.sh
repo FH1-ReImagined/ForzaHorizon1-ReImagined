@@ -155,7 +155,8 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # PROCMAP_QUERY ioctl per mapping instead of reading all of /proc/self/maps under the global lock,
 # so the frame where the world comes back after a race quit is shorter (#1176).
 # and 1420 (ReIGlue #111): the window title and the F3 overlay's build line say "ReIGlue v..."
-# (were "rexglue-v..."); Windows only for now: Linux builds compile the base SDK's rex_app.cpp (#1195).
+# (were "rexglue-v..."); on Linux the title since #1195, when the overlay started carrying ReIGlue's
+# headers and rex_app.cpp (before, Linux builds compiled the nightly's).
 # and 1430 (ReIGlue #112): the frame cost CSV (fh1_frame_cost_csv) on Direct3D 12 too, the same
 # 48 columns as Vulkan's; rows flushed once a second on both renderers (#1198).
 # The pin is ReIGlue main at #112's merge commit (1420 and 1430 since 460cf89).
@@ -341,8 +342,8 @@ done
 # The headers and share/rexglue/ come from ReIGlue's own install rules (#1195), as on Windows.
 # Before, they were the nightly's: a Linux game compiled the nightly's rex_app.cpp (no 0392 pad
 # check, no 1170 reason in the GPU plugin message) and its version.h, and code built against the
-# nightly's class layouts called ReIGlue's runtime. (The ReIGlue window title, 1420, is in
-# version.h.in from ReIGlue b1abe6c2 on: it comes with the pin that includes it.)
+# nightly's class layouts called ReIGlue's runtime, and the window title said rexglue-v (the pin
+# has 1420, which names ReIGlue there, but in version.h, which the game compiles).
 # Only the SDK's own install rules run (CMAKE_INSTALL_LOCAL_ONLY: the third-party projects' rules
 # want files this build does not make, such as SDL's test library), into a scratch prefix, with
 # HOME there too (the install registers the prefix in ~/.cmake/packages); only include/ and

@@ -38,9 +38,9 @@ Vulkan registry). The game compiles none of them.
 
 Before #1195 the headers and `share/rexglue/` were the nightly's too, so a Linux game compiled the
 nightly's `rex_app.cpp` and `version.h` against ReIGlue's runtime: no 0392 pad check without focus
-and no reason in the 1170 GPU plugin message. The window title that names ReIGlue (1420, in
-`version.h.in`) is not in the pinned revision 460cf89, on Windows either: it reaches both with the
-next pin bump, and on Linux only because the headers now come from ReIGlue. No commit
+and no reason in the 1170 GPU plugin message, and the window title still said `rexglue-v` after
+the pin moved to 1259ae7, which has 1420. Since #1195 Linux has all three, because the headers and
+`rex_app.cpp` come from ReIGlue. No commit
 gives a reason such as size, download time or licence for the partial overlay: it comes from
 RecompiledHaloReach, where only the GPU plugin was patched and every other file linked to the
 nightly, and the runtime, the codegen tool and the CMake helpers were added to it one at a time. ReIGlue
@@ -1714,10 +1714,11 @@ Refs #1198.
 the F3 overlay's build line name the fork: `forza [ReIGlue v<version>-<config>]` and
 `build: ReIGlue v<version>-<platform>-<config>@<time>` (they said `rexglue-v`), from
 `include/rex/version.h.in`. The app name in front of the title, which also names the user folder,
-the config file and the log, does not change. For now this reaches Windows only: Linux builds
-compile the base SDK's `rex_app.cpp`, which builds the title, so on Linux the title and the build
-line still say `rexglue-v` (#1195). Nothing in the launcher or `tools/` reads the title or the
-build line.
+the config file and the log, does not change. The title reached Windows with this pin and Linux
+with #1195, from which on Linux builds compile ReIGlue's `rex_app.cpp` and `version.h` (before,
+the nightly's, so the title said `rexglue-v` there). The build line is drawn by the runtime, which
+was already ReIGlue's on Linux. Nothing in the launcher or `tools/` reads the title or the build
+line.
 
 1430 ([ReIGlue #112](https://github.com/FH1-ReImagined/ReIGlue/pull/112)): the frame cost CSV
 (`--fh1_frame_cost_csv=<file>`) is written on Direct3D 12 too. Before, the switch was accepted
