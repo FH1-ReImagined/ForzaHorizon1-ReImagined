@@ -15,6 +15,8 @@ FixtureMemory fixture_memory;
 #include "../src/hooks/graphics_menu.cpp"
 
 #include <cstdio>
+#include <filesystem>
+#include <random>
 
 namespace {
 using namespace forza::graphics_menu;
@@ -196,6 +198,8 @@ bool Page(PPCContext&, uint8_t* base, uint32_t screen, bool) {
 }
 namespace forza {
 void UpdatePerformanceOverlay() { Check(graphics_snapshot, "title layout tick only"); }
+// Defined in main.cpp, which this test does not build (#1154: MSVC needs it to link).
+void ApplyPresentOnSubmissionDefault(std::string_view) {}
 }
 
 namespace {
@@ -376,5 +380,165 @@ int main() {
     }
     graphics_snapshot = false;
   }
-  std::fputs("title menu: modals, graphics open/failure/hide/back, benchmark and departure passed\n", stderr);
+  // #1092: a Save stores only the rows changed on this visit, merged into what an earlier Save left.
+  {
+    namespace fs = std::filesystem;
+    graphics_snapshot = true;
+    const auto folder = fs::temp_directory_path() /
+        ("title-menu-save-" + std::to_string(std::random_device{}()));
+    fs::create_directories(folder);
+    pending_path = folder / "graphics-settings.json";
+    auto file = [&] {
+      std::ifstream in(pending_path, std::ios::binary);
+      return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    auto stored = [&] {
+      std::string out;
+      if (const auto read = save::ReadSettingsFile(file()))
+        for (const auto &entry : *read) out += entry.key + "=" + entry.value + ";";
+      return out;
+    };
+    auto commit = [&] {   // CommitSettings' file step; the rest needs the renderer's flags
+      const bool ok = SaveChangedRows();
+      saved_settings = settings;
+      return ok;
+    };
+    saved_settings.clear();
+    unsaved_keys.clear();
+    Snapshot();
+    Check(commit() && !fs::exists(pending_path), "a Save without changes writes no file");
+    settings[kMotionBlur].value = "false";
+    Check(commit() && stored() == "\"motion_blur\"=\"false\";",
+          "one changed row: the file holds only it, not the frame rate or render scale it showed");
+    settings[5].value = "4";
+    Check(commit() && stored() == "\"motion_blur\"=\"false\";\"anisotropic_override\"=\"4\";",
+          "a second Save of another row merges");
+    const auto before = file();
+    settings[kCarDetail].value = "ultra";
+    settings[kCarDetail].value = saved_settings[kCarDetail].value;
+    Check(commit() && file() == before, "a row changed and changed back is not stored");
+    // A new visit starts from what the screen shows then; the earlier Save's rows stay.
+    Snapshot();
+    settings[4].value = "false";
+    Check(commit() && stored() ==
+              "\"motion_blur\"=\"false\";\"anisotropic_override\"=\"4\";\"vsync\"=\"false\";",
+          "a later visit keeps the rows the launcher has not taken in yet");
+    // A file the launcher could not read either: replaced by this Save's rows.
+    { std::ofstream(pending_path, std::ios::binary) << "{\"version\": 1, \"settings\": {\"vs"; }
+    settings[kShadowSoftness].value = "soft";
+    Check(commit() && stored() == "\"world_shadow_filter\"=\"soft\";", "a damaged file is replaced");
+    // A Save that could not write keeps its rows for the next Save.
+    const auto good_path = pending_path;
+    pending_path = folder / "graphics-settings.json" / "blocked" / "graphics-settings.json";
+    settings[kMinimapOrientation].value = "true";
+    Check(!commit() && unsaved_keys.count("forza_minimap_camera"), "a failed write remembers its rows");
+    pending_path = good_path;
+    Check(commit() && unsaved_keys.empty() &&
+              stored() == "\"world_shadow_filter\"=\"soft\";\"forza_minimap_camera\"=\"true\";",
+          "the next Save writes the rows a failed one could not");
+    // Direct3D 12 cannot rebuild for Output and MSAA scene resolution: rows changed by hand go back,
+    // the rest stay.
+    saved_settings = settings;
+    settings[0].value = "1440p";
+    settings[2].value = "2";
+    settings[5].value = "5";
+    settings[8].value = "custom";   // what SyncSettings shows after a change by hand
+    std::string refusal;
+    Check(KeepOtherEdits(refusal), "other edits are left to save");
+    Check(settings[0].value == saved_settings[0].value && settings[2].value == saved_settings[2].value &&
+              settings[5].value == "5",
+          "output and scene resolution go back, texture filtering stays");
+    Check(commit() && stored() == "\"world_shadow_filter\"=\"soft\";\"forza_minimap_camera\"=\"true\";"
+                                  "\"anisotropic_override\"=\"5\";",
+          "the kept edit is saved, the refused rows are not");
+    settings[0].value = "4k";
+    Check(!KeepOtherEdits(refusal) && settings[0].value == saved_settings[0].value,
+          "a Save of only refused rows has nothing else to keep");
+    // A Quality preset that moves a refused row: the whole Save is refused, nothing is put back here
+    // (the refusal restores every row).
+    settings = saved_settings;
+    settings[8].value = "low";
+    settings[2].value = saved_settings[2].value == "1" ? "2" : "1";
+    settings[5].value = "2";
+    const auto picked = settings;
+    refusal.clear();
+    Check(!KeepOtherEdits(refusal) && settings[5].value == picked[5].value && settings[2].value == picked[2].value,
+          "a preset that moves a refused row is refused whole");
+    Check(refusal == "Nothing saved: this Quality preset changes MSAA scene resolution, which needs the "
+                     "Vulkan renderer.", "the refusal names the row that needs Vulkan");
+    settings = saved_settings;
+    settings[8].value = "low";
+    settings[5].value = "2";
+    Check(KeepOtherEdits(refusal) && settings[5].value == "2", "a preset that moves no refused row is kept");
+    settings = saved_settings;
+    // Upscaling and Anti-aliasing are stored together.
+    fs::remove(pending_path);
+    settings[kAntiAliasing].choices.push_back({"smaa", "SMAA 1x"});
+    settings[kAntiAliasing].value = "smaa";
+    Check(commit() && stored() == "\"output\"=\"720p\";\"upscaler\"=\"off\";\"anti_aliasing\"=\"smaa\";",
+          "an Anti-aliasing change brings the Upscaling and Output rows");
+    // An output the screen cannot store stays out; an Output change alone is stored alone.
+    fs::remove(pending_path);
+    settings[0].value = saved_settings[0].value = "1600x900";
+    settings[kAntiAliasing].value = "game";
+    Check(commit() && stored() == "\"upscaler\"=\"off\";\"anti_aliasing\"=\"game\";",
+          "an output the Save cannot store does not come with the pair");
+    fs::remove(pending_path);
+    settings[0].value = saved_settings[0].value = "720p";
+    settings[0].value = "1080p";
+    Check(commit() && stored() == "\"output\"=\"1080p\";", "an Output change alone is stored alone");
+    settings[0].value = "720p";
+    saved_settings = settings;
+    // The launcher takes the file in between this Save's read and its rename: the Save merges again
+    // with what is there then (nothing), so the rows it read are not written back.
+    { std::ofstream(pending_path, std::ios::binary) << "{\"version\":1,\"settings\":{\"vsync\":\"false\"}}"; }
+    static bool removed = false;
+    removed = false;
+    before_rename_check = [] { if (!removed) { removed = true; std::filesystem::remove(pending_path); } };
+    settings[kShadowSoftness].value = "softer";
+    Check(commit() && removed && stored() == "\"world_shadow_filter\"=\"softer\";",
+          "a file taken in during the Save is merged again, without its old rows");
+    // The launcher rewrites it (rows it kept) meanwhile: those are merged in.
+    static int rewrites = 0;
+    rewrites = 0;
+    before_rename_check = [] {
+      if (rewrites++ == 0)
+        std::ofstream(pending_path, std::ios::binary) << "{\"version\":1,\"settings\":{\"upscaler\":\"fsr1_quality\"}}";
+    };
+    settings[kShadowSoftness].value = "soft";
+    Check(commit() && rewrites == 2 &&
+              stored() == "\"upscaler\"=\"fsr1_quality\";\"world_shadow_filter\"=\"soft\";",
+          "a file rewritten during the Save is merged again with what is there then");
+    before_rename_check = nullptr;
+    // A directory where the file goes: the Save fails without throwing, its rows wait for the next.
+    fs::remove(pending_path);
+    fs::create_directories(pending_path);
+    settings[kCarDetail].value = "high";
+    bool threw = false, saved = true;
+    try { saved = commit(); } catch (...) { threw = true; }
+    Check(!threw && !saved && unsaved_keys.count("world_car_detail"),
+          "a directory at the file's path fails the Save without an exception");
+    fs::remove(pending_path);
+    Check(commit() && unsaved_keys.empty() && stored() == "\"world_car_detail\"=\"high\";",
+          "the next Save writes the rows the failed one kept");
+    // A file larger than the launcher reads is replaced, not merged.
+    { std::ofstream(pending_path, std::ios::binary) << std::string(save::kMaxFileBytes + 1, ' '); }
+    settings[kCarDetail].value = "ultra";
+    Check(commit() && stored() == "\"world_car_detail\"=\"ultra\";", "a file over 16384 bytes is replaced");
+    // A launcher Render scale of 4 to 8 is offered as it is, so an untouched Save keeps it.
+    saved_settings[2].value = "4";
+    Snapshot();
+    const auto &scale = settings[2];
+    const auto found = std::find_if(scale.choices.begin(), scale.choices.end(),
+                                    [](const Choice &choice) { return choice.value == "4"; });
+    Check(scale.value == "4" && found != scale.choices.end() && found->label == "5120 x 2880 (4x, current)",
+          "Render scale 4 is a choice of MSAA scene resolution");
+    const auto mtime = fs::last_write_time(pending_path);
+    Check(commit() && fs::last_write_time(pending_path) == mtime && settings[2].value == "4",
+          "an untouched Save keeps Render scale 4 and writes nothing");
+    settings = saved_settings;
+    fs::remove_all(folder);
+    graphics_snapshot = false;
+  }
+  std::fputs("title menu: modals, graphics open/failure/hide/back, benchmark, departure and graphics Save passed\n", stderr);
 }

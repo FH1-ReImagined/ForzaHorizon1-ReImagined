@@ -357,6 +357,18 @@ class FileTable(unittest.TestCase):
                 self.assertLess(top, size)
 
 
+    def test_the_header_keeps_the_count_where_the_game_hook_reads_it(self):
+        # forza-recomp/src/hooks/fm4_file_table.h PvsFileCount: the game raises the table only
+        # for a count found at byte 24 of a converted circuit's PVS file, version 50
+        empty = {k: [] for k in ("list48", "cells", "textures", "shaders", "instances", "models",
+                                 "always", "models_a", "models_b", "always_placements", "dynamic",
+                                 "dynamic_placements", "names", "pairs", "zones")}
+        data = fm4_pvs.write_fh1(dict(empty, hdr=(1, 0), ribbon=3, pgeo=0, g1=1, g2=0, resources=9832,
+                                      rmodels=5, g3=0, a2=0x32, prefix="", b184=0, b216=0, b228=0))
+        self.assertEqual(struct.unpack_from(">4sI", data), (b"FPVS", 50))
+        self.assertEqual(struct.unpack_from(">I", data, 24), (9832,))
+
+
 class CaffTextures(unittest.TestCase):
     def test_records_get_flag_4_and_files_change(self):
         with tempfile.TemporaryDirectory() as d:
