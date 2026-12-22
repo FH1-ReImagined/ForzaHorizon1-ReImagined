@@ -402,6 +402,11 @@ RESETS = [   # (name, vendor, the PC's card, the Vulkan probe's devices, Windows
     ("nvidia", gpu.NVIDIA, machine("NVIDIA GeForce RTX 3060", gpu.NVIDIA, 12.0), [], False, True),
     ("nvidia, online features off", gpu.NVIDIA, machine("NVIDIA GeForce RTX 3060", gpu.NVIDIA, 12.0), [], False,
      False),
+    # a laptop with both: the specs name the GeForce, Intel is chosen and the probe's Intel device is integrated, so
+    # only apply_integrated_default turns Scene anti-aliasing Off
+    ("both, intel chosen", gpu.INTEL, machine("NVIDIA GeForce GTX 1650 Ti", gpu.NVIDIA, 4.0), [UHD_2141], False,
+     True),
+    ("other / not sure", "", machine("NVIDIA GeForce GTX 1650 Ti", gpu.NVIDIA, 4.0), [UHD_2141], False, True),
 ]
 
 
