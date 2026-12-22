@@ -100,6 +100,10 @@ void Hold(uint8_t* base) {  // g_mutex held
     warned = true;
     return;
   }
+  // Without the setting no hold is tried again (it does not appear while the game runs), so no
+  // thread is made for one on every frame.
+  static bool no_setting = false;
+  if (no_setting) return;
   // Leaving photo mode ends the screen's frames without a call here to say so: a thread gives
   // the range back. It is made first (#1188): when it cannot be, nothing is asked and the next
   // frame tries again. It waits for g_mutex and leaves if the hold did not start.
@@ -127,6 +131,7 @@ void Hold(uint8_t* base) {  // g_mutex held
   if (!forza::readback_wait::Request(forza::readback_wait::Owner::kPhotoFocus, range)) {
     if (!warned) REXLOG_WARN("Photo focus: the SDK has no readback_resolve_wait_range; FOCUS may pick the wrong object");
     warned = true;
+    no_setting = true;
     return;
   }
   g_held = true;

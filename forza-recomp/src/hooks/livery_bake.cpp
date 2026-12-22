@@ -393,12 +393,16 @@ lb::Hold& PaintJobHold() {
             warned = true;
             break;
           }
-          case lb::Hold::Event::kNoThread:
-            if (LogLine()) {
-              REXLOG_WARN("Paint job: no thread could be made for the readback hold, so this one is "
-                          "drawn without it (the car may show no scratches)");
+          case lb::Hold::Event::kNoThread: {
+            // Once a session; each later step still tries to make the thread.
+            static bool said = false;
+            if (!said) {
+              REXLOG_WARN("Paint job: no thread could be made for the readback hold, so a paint job "
+                          "is drawn without it until one can be (the car may show no scratches)");
             }
+            said = true;
             break;
+          }
         }
       },
       kHoldAfter, std::chrono::milliseconds(100));
@@ -548,6 +552,7 @@ extern "C" REX_FUNC(StreamRead) {
   } catch (const std::exception&) {
     REXLOG_WARN("livery_bake_scale: no memory to halve photo mode's {}x{} paint job save; it is "
                 "read at the game's size", from, from);
+    // The game's one read, as before #680: LoadLayout reads nothing else from this stream.
     OriginalStreamRead(ctx, base);
     return;
   }

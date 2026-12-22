@@ -297,20 +297,24 @@ int main() {
       CHECK(no_thread_lines == before + 1 && asked == 1 && !hold.Held() && !release);
     }
 
-    // The SDK has no readback_resolve_wait_range: no hold, one line.
+    // The SDK has no readback_resolve_wait_range: no hold, one line, and its thread leaves at
+    // once without giving anything back.
     start = Start::kWorks;
     setting = false;
     hold.Touch(true);
     CHECK(!hold.Held() && no_setting_lines == 1 && release);
-    const std::function<void()> stale = std::move(release);
-    // The next hold works; the thread of the one that did not start leaves it alone.
-    setting = true;
-    hold.Touch(true);
-    CHECK(asked == 2 && hold.Held() && release);
-    stale();
-    CHECK(given_back == 1 && hold.Held());
+    const int starts_then = starts, lines_then = lines();
     release();
-    CHECK(given_back == 2 && !hold.Held());
+    CHECK(given_back == 1 && !hold.Held());
+    // The setting does not appear while the game runs: no hold is tried again, so the later
+    // steps and paint jobs make no thread, ask for nothing and log nothing.
+    setting = true;
+    release = nullptr;
+    for (int i = 0; i < 3; ++i) hold.Touch(true);
+    hold.Touch(false);
+    CHECK(starts == starts_then);
+    CHECK(lines() == lines_then);
+    CHECK(asked == 1 && !hold.Held() && !release);
   }
 
   std::puts("livery bake: ok");

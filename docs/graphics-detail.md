@@ -310,8 +310,8 @@ of physical memory in `readback_resolve_wait_range` (`src/platform/readback_wait
 `kLiveryBake`), the way the online photo does at its shutter: those resolves wait for the GPU
 and are copied back. That is a car loading with a paint job at 2x, about a second; Console
 never asks for it. If the game cannot make the thread that ends this hold, the paint job is drawn
-without it (one warning in the log; the car may then show no scratches) and the next paint job
-tries again (#1188).
+without it (the car may then show no scratches; one warning in the log for the session), and the
+paint job's next step or the next paint job tries again (#1188).
 
 ### Memory
 

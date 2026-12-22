@@ -9,8 +9,9 @@
 //     range back (request(false)) and clears held_ once no step came for `after`.
 // A start makes the release thread first and asks for the range after (#1188): a thread that
 // cannot be made leaves the hold released with nothing asked, so the paint job is drawn without
-// it and the next step or paint job tries again. A release thread whose hold never started
-// (the range could not be asked) finds held_ false and leaves.
+// it and the next step or paint job tries again. When the range cannot be asked (the SDK has no
+// such setting, which does not change while the game runs) no hold is tried again in the
+// session, so no more threads are made for it; that one thread finds held_ false and leaves.
 #pragma once
 
 #include <chrono>
@@ -28,7 +29,8 @@ class Hold {
   using Clock = std::chrono::steady_clock;
   enum class Event {
     kHeld,       // the hold started
-    kNoSetting,  // the range could not be asked (the SDK has no readback_resolve_wait_range)
+    kNoSetting,  // the range could not be asked (the SDK has no readback_resolve_wait_range):
+                 // no hold for the rest of the session
     kNoThread,   // no release thread could be made: no hold for now
   };
   // request(true) asks for the range, request(false) gives it back; false when it cannot be set.
@@ -42,7 +44,7 @@ class Hold {
   // A step of a paint job drawn at the scale: starts the hold (start) or keeps a running one going.
   void Touch(bool start) {
     std::lock_guard lock(mutex_);
-    if (!held_ && !start) return;
+    if (no_setting_ || (!held_ && !start)) return;
     last_ = Clock::now();
     if (held_) return;
     const uint64_t generation = ++generation_;
@@ -56,6 +58,7 @@ class Hold {
       return;
     }
     if (!request_(true)) {
+      no_setting_ = true;
       log_(Event::kNoSetting);
       return;
     }
@@ -88,8 +91,9 @@ class Hold {
   const std::function<bool(std::function<void()>)> start_;
   const std::function<void(Event)> log_;
   const Clock::duration after_, poll_;
-  std::mutex mutex_;  // the three below
+  std::mutex mutex_;  // the four below
   bool held_ = false;
+  bool no_setting_ = false;
   uint64_t generation_ = 0;
   Clock::time_point last_;
 };
