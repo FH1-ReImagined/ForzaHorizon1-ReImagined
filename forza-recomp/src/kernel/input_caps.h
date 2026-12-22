@@ -118,7 +118,7 @@ struct WheelTracker {
     wheels = find_wheels(slots);
     if (!type_known || (wheels != 0) == game_has_wheel || now < next_reconnect) return false;
     // While the wheel shares slot 0 with a keyboard that was used last, the game would get the
-    // keyboard's answer and stay in gamepad mode: wait until the wheel moves.
+    // keyboard's answer and stay in gamepad mode: wait until the wheel is used.
     if (wheels && !answers_as_wheel(uint32_t(std::countr_zero(wheels)))) return false;
     type_known = false;
     ++reconnects;
