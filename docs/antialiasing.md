@@ -7,7 +7,7 @@ requires Vulkan and standard 16:9 output. Play then names the row that fixes it
 (Graphics API or Ultrawide gameplay, `antialiasing.refusal`), and choosing
 Direct3D 12 or Ultrawide gameplay puts Anti-aliasing back to the game's own, on
 the Settings page, with "Use Direct3D 12" and with the Intel preset on a driver
-that gets Direct3D 12 (`antialiasing.for_backend`; the last two say so).
+that gets Direct3D 12 (`antialiasing.for_backend`), and the status line says why.
 
 Game default keeps the game's own anti-aliasing (the MSAA that Scene anti-aliasing (MSAA) sets, none
 with Off), the configured render scale and the existing render path. Choosing a 1080p, 1440p or 4K output preset alone does not
