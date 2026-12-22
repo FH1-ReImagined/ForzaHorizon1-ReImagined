@@ -439,7 +439,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: rexglue-overlay-linux-amd64.tar.gz
-          key: sdk-overlay-linux-${{ github.event_name == 'pull_request' && 'noble' || 'jammy' }}-${{ hashFiles('tools/tests/auto-pause/**','forza-recomp/tests/auto_pause*','forza-recomp/src/platform/auto_pause*','forza-recomp/src/hooks/telemetry.cpp','forza-recomp/src/platform/camera_fov.h','forza-recomp/src/platform/driving_gate.h','forza-recomp/src/platform/guest_*.h','forza-recomp/src/platform/sdk_import.*','forza-recomp/src/platform/xr.h','forza-recomp/src/tu4_addresses.h','tools/test_presenter_reconnect.cpp', 'tools/build_rexglue_sdk.sh', 'tools/test_readback_history.cpp', 'tools/test_frame_cost.cpp', 'tools/test_world_ao.cpp', 'tools/test_vr_stereo.cpp', 'tools/test_texture_pack_dds.cpp', 'tools/test_shader_load_memo.cpp', 'tools/test_descriptor_memo.cpp', 'tools/test_pipeline_lookahead.cpp', 'forza-recomp/tests/wheel_ff_log_test.cpp', 'forza-recomp/tests/wheel_ff_reject_test.cpp', 'forza-recomp/tests/wheel_thrustmaster_test.cpp', 'forza-recomp/tests/wheel_rumble_test.cpp', 'forza-recomp/tests/wheel_rumble_pace_test.cpp', 'forza-recomp/tests/wheel_ff_test.cpp', 'forza-recomp/tests/wheel_devices_test.cpp', 'forza-recomp/tests/wheel_buttons_test.cpp', 'forza-recomp/tests/wheel_shifter_test.cpp', 'forza-recomp/tests/wheel_min_force_test.cpp', 'forza-recomp/tests/wheel_gear_request_test.cpp', 'forza-recomp/tests/wheel_handbrake_test.cpp', 'forza-recomp/tests/wheel_primary_test.cpp', 'tools/test_wait_wakeups.cpp', 'tools/test_driver_pipeline_cache.cpp', 'tools/test_pipeline_store.cpp', 'tools/test_fh1_screen_raster.cpp', 'tools/test_render_target_trim.cpp', 'tools/test_vulkan_memory_placement.cpp', 'tools/test_submission_watch.cpp', 'tools/test_device_lost_trail.cpp', 'tools/test_gamepad_remap.cpp', 'tools/test_pipeline_prebuild.cpp', 'tools/pipeline_list.py', 'tools/test_vfs_host_errors.cpp', 'tools/test_xma_invalid_input.cpp', 'launcher/packaging/ci_linux_sdk_setup.sh', 'launcher/packaging/ci_toolchain_debs.txt', 'launcher/packaging/ci_toolchain_sha256sums.txt', 'launcher/forza_launcher/pins.py') }}
+          key: sdk-overlay-linux-${{ github.event_name == 'pull_request' && 'noble' || 'jammy' }}-${{ hashFiles('tools/tests/auto-pause/**','forza-recomp/tests/auto_pause*','forza-recomp/src/platform/auto_pause*','forza-recomp/src/hooks/telemetry.cpp','forza-recomp/src/platform/camera_fov.h','forza-recomp/src/platform/driving_gate.h','forza-recomp/src/platform/guest_*.h','forza-recomp/src/platform/sdk_import.*','forza-recomp/src/platform/xr.h','forza-recomp/src/tu4_addresses.h','tools/test_presenter_reconnect.cpp', 'tools/build_rexglue_sdk.sh', 'tools/package_sdk_overlay.sh', 'tools/test_readback_history.cpp', 'tools/test_frame_cost.cpp', 'tools/test_world_ao.cpp', 'tools/test_vr_stereo.cpp', 'tools/test_texture_pack_dds.cpp', 'tools/test_shader_load_memo.cpp', 'tools/test_descriptor_memo.cpp', 'tools/test_pipeline_lookahead.cpp', 'forza-recomp/tests/wheel_ff_log_test.cpp', 'forza-recomp/tests/wheel_ff_reject_test.cpp', 'forza-recomp/tests/wheel_thrustmaster_test.cpp', 'forza-recomp/tests/wheel_rumble_test.cpp', 'forza-recomp/tests/wheel_rumble_pace_test.cpp', 'forza-recomp/tests/wheel_ff_test.cpp', 'forza-recomp/tests/wheel_devices_test.cpp', 'forza-recomp/tests/wheel_buttons_test.cpp', 'forza-recomp/tests/wheel_shifter_test.cpp', 'forza-recomp/tests/wheel_min_force_test.cpp', 'forza-recomp/tests/wheel_gear_request_test.cpp', 'forza-recomp/tests/wheel_handbrake_test.cpp', 'forza-recomp/tests/wheel_primary_test.cpp', 'tools/test_wait_wakeups.cpp', 'tools/test_driver_pipeline_cache.cpp', 'tools/test_pipeline_store.cpp', 'tools/test_fh1_screen_raster.cpp', 'tools/test_render_target_trim.cpp', 'tools/test_vulkan_memory_placement.cpp', 'tools/test_submission_watch.cpp', 'tools/test_device_lost_trail.cpp', 'tools/test_gamepad_remap.cpp', 'tools/test_pipeline_prebuild.cpp', 'tools/pipeline_list.py', 'tools/test_vfs_host_errors.cpp', 'tools/test_xma_invalid_input.cpp', 'launcher/packaging/ci_linux_sdk_setup.sh', 'launcher/packaging/ci_toolchain_debs.txt', 'launcher/packaging/ci_toolchain_sha256sums.txt', 'launcher/forza_launcher/pins.py') }}
       - if: steps.cache.outputs.cache-hit != 'true'
         name: Build dependencies, LLVM, CMake and the pinned SDK nightly
         run: |
@@ -556,9 +556,13 @@ jobs:
             -L"$overlay/lib" -lrexruntime -Wl,-rpath,"$overlay/lib" -o "$RUNNER_TEMP/presenter-reconnect-test"
           "$RUNNER_TEMP/presenter-reconnect-test"
           tools/package_sdk_overlay.sh "$PWD/rexglue-overlay-linux-amd64.tar.gz"
-      - name: Compile performance overlay against stock nightly headers
+      - name: Stage the SDK as the launcher does and compile the game's SDK hooks against it
         run: |
           # Also runs on an SDK cache hit: game sources aren't part of that cache key.
+          # The game-source tests here and in the steps below compile against the SDK a player's
+          # launcher stages: the pinned nightly with this job's overlay archive applied over it
+          # (builder.apply_overlay: ReIGlue's include/ trees and share/rexglue/ replace the
+          # nightly's, #1195). On a cache hit only the archive is restored, so it is staged from that.
           # LLVM first: on 22.04 the compiler setup points its clang at ~/gcc-14.
           if [ ! -x "$HOME/llvm/bin/clang++" ]; then
             python3 launcher/packaging/ci_fetch.py llvm-linux "$HOME/llvm" --strip 1
@@ -576,25 +580,37 @@ jobs:
           if [ ! -d "$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64/include" ]; then
             python3 launcher/packaging/ci_fetch.py sdk-linux "$HOME/rexglue-sdk-nightly/0.10.0.24"
           fi
+          python3 launcher/packaging/ci_stage_sdk.py "$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64" \
+            "$PWD/rexglue-overlay-linux-amd64.tar.gz" "$RUNNER_TEMP/staged-sdk"
+          echo "FORZA_CI_SDK=$RUNNER_TEMP/staged-sdk" >> "$GITHUB_ENV"
           tools/build_rexglue_sdk.sh --source-only
           "$HOME/cmake/bin/cmake" -S forza-recomp/tests/overlay-sdk -B "$RUNNER_TEMP/overlay-sdk" \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$HOME/llvm/bin/clang++" \
-            -DCMAKE_PREFIX_PATH="$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64" \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/staged-sdk" \
             -DFORZA_PATCHED_SDK_SOURCE="$HOME/rexglue-sdk-src-forza/sdk"
           "$HOME/cmake/bin/cmake" --build "$RUNNER_TEMP/overlay-sdk" --parallel 2
           "$HOME/cmake/bin/ctest" --test-dir "$RUNNER_TEMP/overlay-sdk" --output-on-failure
+          # The HUD adapter and the optional SDK imports also against the unmodified nightly (#133):
+          # sdk_import.cpp's exports are optional so the game runs on a runtime without them, and
+          # its code must not need ReIGlue's headers to compile either.
+          "$HOME/cmake/bin/cmake" -S forza-recomp/tests/overlay-sdk -B "$RUNNER_TEMP/overlay-sdk-stock" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$HOME/llvm/bin/clang++" \
+            -DCMAKE_PREFIX_PATH="$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64" \
+            -DFORZA_PATCHED_SDK_SOURCE="$HOME/rexglue-sdk-src-forza/sdk"
+          "$HOME/cmake/bin/cmake" --build "$RUNNER_TEMP/overlay-sdk-stock" --parallel 2
+          "$HOME/cmake/bin/ctest" --test-dir "$RUNNER_TEMP/overlay-sdk-stock" --output-on-failure
       - name: SDK-backed social, playlist and reconnect tests
         run: |
           "$HOME/cmake/bin/cmake" -S forza-recomp/tests/live-connection -B "$RUNNER_TEMP/live-connection" \
             -DFORZA_REQUIRE_LIVE_SDK=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$HOME/llvm/bin/clang++" \
-            -DCMAKE_PREFIX_PATH="$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64"
+            -DCMAKE_PREFIX_PATH="$FORZA_CI_SDK"
           "$HOME/cmake/bin/cmake" --build "$RUNNER_TEMP/live-connection" --parallel 2
           "$HOME/cmake/bin/ctest" --test-dir "$RUNNER_TEMP/live-connection" --output-on-failure
       - name: Minimap camera native adapter regressions
         run: |
           "$HOME/cmake/bin/cmake" -S forza-recomp/tests/minimap-camera -B "$RUNNER_TEMP/minimap-camera-tests" \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$HOME/llvm/bin/clang++" \
-            -DCMAKE_PREFIX_PATH="$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64"
+            -DCMAKE_PREFIX_PATH="$FORZA_CI_SDK"
           "$HOME/cmake/bin/cmake" --build "$RUNNER_TEMP/minimap-camera-tests" --parallel 2
           "$HOME/cmake/bin/ctest" --test-dir "$RUNNER_TEMP/minimap-camera-tests" --output-on-failure
       - name: Custom Race statements and native card context regressions
@@ -603,14 +619,14 @@ jobs:
           # Run on cache hits too, so every PR head exercises both tests.
           "$HOME/cmake/bin/cmake" -S forza-recomp/tests/custom-race -B "$RUNNER_TEMP/custom-race-tests" \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$HOME/llvm/bin/clang++" \
-            -DCMAKE_PREFIX_PATH="$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64"
+            -DCMAKE_PREFIX_PATH="$FORZA_CI_SDK"
           "$HOME/cmake/bin/cmake" --build "$RUNNER_TEMP/custom-race-tests" --parallel 2
           "$HOME/cmake/bin/ctest" --test-dir "$RUNNER_TEMP/custom-race-tests" --output-on-failure
       - name: FM4 circuits mounted into the game folder (#648)
         run: |
           # The mount against the SDK's own file system: the circuit's files listed and opened as
           # the game opens them, the game's own kept, the converted track's switch defaults.
-          sdk="$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64"
+          sdk="$FORZA_CI_SDK"
           "$HOME/llvm/bin/clang++" -std=gnu++23 -msse4.1 -pthread -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL \
             -isystem "$sdk/include" forza-recomp/tests/fm4_track_mount_test.cpp \
             forza-recomp/src/hooks/fm4_track_mount.cpp -L"$sdk/lib" -lrexruntime -Wl,-rpath,"$sdk/lib" \
@@ -620,14 +636,14 @@ jobs:
         run: |
           "$HOME/cmake/bin/cmake" -S forza-recomp/tests/benchmark -B "$RUNNER_TEMP/benchmark-tests" \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$HOME/llvm/bin/clang++" \
-            -DCMAKE_PREFIX_PATH="$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64"
+            -DCMAKE_PREFIX_PATH="$FORZA_CI_SDK"
           "$HOME/cmake/bin/cmake" --build "$RUNNER_TEMP/benchmark-tests" --parallel 2
           "$HOME/cmake/bin/ctest" --test-dir "$RUNNER_TEMP/benchmark-tests" --output-on-failure
       - name: Native quit allocation, forwarding and save-completion adapter
         run: |
           "$HOME/cmake/bin/cmake" -S forza-recomp/tests/native-quit -B "$RUNNER_TEMP/native-quit-tests" \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$HOME/llvm/bin/clang++" \
-            -DCMAKE_PREFIX_PATH="$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64"
+            -DCMAKE_PREFIX_PATH="$FORZA_CI_SDK"
           "$HOME/cmake/bin/cmake" --build "$RUNNER_TEMP/native-quit-tests" --parallel 2
           "$HOME/cmake/bin/ctest" --test-dir "$RUNNER_TEMP/native-quit-tests" --output-on-failure
       - uses: actions/upload-artifact@v4
