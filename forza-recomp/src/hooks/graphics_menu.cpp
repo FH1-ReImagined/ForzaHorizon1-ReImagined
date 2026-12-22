@@ -1012,7 +1012,7 @@ bool KeepOtherEdits(std::string &message) {
   for (const size_t i : {size_t(0), size_t(1), size_t(2), kAntiAliasing})
     if (settings[i].value != saved_settings[i].value) moved.push_back(settings[i].label);
   if (!moved.empty() && settings[8].value != saved_settings[8].value && settings[8].value != "custom") {
-    message = PresetRefusal(moved);
+    message = save::PresetRefusal(moved);
     return false;
   }
   for (const size_t i : {size_t(0), size_t(1), size_t(2), kAntiAliasing})
