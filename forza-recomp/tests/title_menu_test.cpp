@@ -17,6 +17,7 @@ FixtureMemory fixture_memory;
 #include <cstdio>
 #include <filesystem>
 #include <random>
+#include <tuple>
 
 namespace {
 using namespace forza::graphics_menu;
@@ -521,6 +522,27 @@ int main() {
     { std::ofstream(pending_path, std::ios::binary) << std::string(save::kMaxFileBytes + 1, ' '); }
     settings[kCarDetail].value = "ultra";
     Check(commit() && stored() == "\"world_car_detail\"=\"ultra\";", "a file over 16384 bytes is replaced");
+    // DLSS or DLAA from forza.toml in a start without the DLSS runtime: offered as it is ("not
+    // running"), so a Save that leaves the row alone keeps it and stores nothing for it.
+    for (const auto &[row, value, label] :
+         {std::tuple{size_t(1), "quality", "DLSS Quality (not running)"},
+          std::tuple{kAntiAliasing, "dlaa", "NVIDIA DLAA (not running)"}}) {
+      saved_settings[1].value = "off";
+      saved_settings[kAntiAliasing].value = "game";
+      saved_settings[row].value = value;
+      Snapshot();
+      const auto &shown = settings[row];
+      const auto at = std::find_if(shown.choices.begin(), shown.choices.end(),
+                                   [&](const Choice &choice) { return choice.value == value; });
+      Check(shown.value == value && at != shown.choices.end() && at->label == label,
+            "a DLSS mode the screen does not offer is shown as it is");
+      fs::remove(pending_path);
+      settings[kMotionBlur].value = settings[kMotionBlur].value == "true" ? "false" : "true";
+      Check(commit() && stored() == "\"motion_blur\"=\"" + settings[kMotionBlur].value + "\";",
+            "a Motion blur Save leaves the DLSS row alone");
+    }
+    saved_settings[1].value = "off";
+    saved_settings[kAntiAliasing].value = "game";
     // A launcher Render scale of 4 to 8 is offered as it is, so an untouched Save keeps it.
     saved_settings[2].value = "4";
     Snapshot();

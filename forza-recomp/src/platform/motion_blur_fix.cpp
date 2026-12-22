@@ -39,18 +39,18 @@ namespace forza {
 
 namespace {
 uint32_t blur_scale_addr = 0;
-// What the velocity scale in the image says now: the game's 5.0 until a change goes through.
-bool image_enabled = true;
+// What the game draws with for this whole run: decided once, at the start (blur on unless the
+// start-time write turned it off). A later write cannot change it: the game uses its own copies.
+bool drawn_enabled = true;
 
-
-void ApplyMotionBlurScale(bool enabled) {
-  if (!blur_scale_addr) return;
+bool ApplyMotionBlurScale(bool enabled) {
+  if (!blur_scale_addr) return false;
   auto* memory = rex::system::kernel_state()->memory();
-  if (!memory) return;
+  if (!memory) return false;
   uint8_t* base = memory->virtual_membase();
   constexpr uint32_t kPage = 0x1000;
   auto* h = memory->LookupHeap(blur_scale_addr);
-  if (!h) return;
+  if (!h) return false;
   uint32_t old_protect = 0;
   // By the time a menu can change it, this part of the image is released (its guest page reads
   // as free, host access none; seen on Linux and Windows, #1092) and the game draws with the copies
@@ -60,16 +60,16 @@ void ApplyMotionBlurScale(bool enabled) {
       !h->Protect(blur_scale_addr & ~(kPage - 1), kPage,
                   rex::memory::kMemoryProtectRead | rex::memory::kMemoryProtectWrite)) {
     REXLOG_WARN("motion blur: can't change it now (page not writable); it applies at the next start");
-    return;
+    return false;
   }
   const uint32_t val = enabled ? 0x40A00000 : 0x00000000;
   const uint8_t bytes[4] = {
       uint8_t(val >> 24), uint8_t(val >> 16), uint8_t(val >> 8), uint8_t(val)};
   std::memcpy(base + blur_scale_addr, bytes, 4);
   h->Protect(blur_scale_addr & ~(kPage - 1), kPage, old_protect);
-  image_enabled = enabled;
   REXLOG_INFO("motion blur: {} (velocity scale set to {})",
               enabled ? "enabled" : "disabled", enabled ? 5.0f : 0.0f);
+  return true;
 }
 }  // namespace
 
@@ -82,7 +82,7 @@ bool MotionBlurEnabled() {
 }
 
 bool MotionBlurWaitsForRestart() {
-  return blur_scale_addr && REXCVAR_GET(motion_blur) != image_enabled;
+  return blur_scale_addr && REXCVAR_GET(motion_blur) != drawn_enabled;
 }
 
 void PatchMotionBlurStencilThreshold() {
@@ -148,7 +148,10 @@ void PatchMotionBlurStencilThreshold() {
       }
 
       if (!REXCVAR_GET(motion_blur)) {
-        ApplyMotionBlurScale(false);
+        if (ApplyMotionBlurScale(false))
+          drawn_enabled = false;
+        else
+          REXLOG_WARN("motion blur: could not turn it off at the start; it stays on for this run");
       }
       rex::cvar::RegisterChangeCallback("motion_blur", [](std::string_view, std::string_view value) {
         const bool enabled = value != "false" && value != "0";

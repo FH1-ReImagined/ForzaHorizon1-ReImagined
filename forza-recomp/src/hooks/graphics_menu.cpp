@@ -315,6 +315,15 @@ constexpr size_t kLighting = 20;
 constexpr std::array<size_t, 21> kDisplayOrder{8, 0, 1, kAntiAliasing, 2, 5,
     kShadowSoftness, kAmbientOcclusion, kCarDetail, kLighting, kMotionBlur, 3, 4,
     kChaseNearFov, kChaseFarFov, kCockpitFov, kHoodFov, kBumperFov, 6, kMinimapOrientation, 7};
+// A value the row does not offer (DLSS or DLAA from forza.toml in a start without the DLSS runtime)
+// is shown as it is, so a Save that leaves the row alone keeps it. DLSS can't run there: the
+// renderer falls back to native rendering, and the label says "(not running)".
+void AddMissingChoice(Setting &setting) {
+  std::vector<std::string> offered;
+  for (const auto &choice : setting.choices) offered.push_back(choice.value);
+  if (const auto missing = save::MissingChoice(offered, setting.value, !save::IsDlssMode(setting.value)))
+    setting.choices.push_back({missing->value, missing->label});
+}
 void AntiAliasingChoices() {
   auto &aa = settings[kAntiAliasing];
   if (settings[1].value != "off") {
@@ -332,6 +341,7 @@ void AntiAliasingChoices() {
 #endif
     aa.choices.push_back({"fsr3_native", "FSR Native AA (TAA)"});
   }
+  AddMissingChoice(aa);
 }
 std::string BackendMode() {
   return settings[1].value != "off" ? settings[1].value :
@@ -512,6 +522,7 @@ void Snapshot() {
     scale.choices.push_back({scale.value, std::to_string(1280 * factor) + " x " +
         std::to_string(720 * factor) + " (" + scale.value + "x, current)"});
   }
+  AddMissingChoice(settings[1]);
   FrameRateMenuChoices(settings[3].value);
   AntiAliasingChoices();
   RememberPreview();
@@ -819,13 +830,21 @@ void PauseRows(Native &ui, uint8_t *base, bool show) {
     else title_layout_pending = true;
   }
 }
+// Motion blur can't change while the game runs (platform/motion_blur_fix.cpp). The macOS app writes
+// its forza.toml itself; elsewhere the launcher takes the Save in, and a direct start keeps
+// forza.toml's value.
+#ifdef __APPLE__
+constexpr const char *kMotionBlurLater = " Motion blur changes at the next start.";
+#else
+constexpr const char *kMotionBlurLater = " Motion blur changes the next time the game starts from the launcher.";
+#endif
 std::string Help(size_t i) {
   if (i == kCarDetail)
     return "How far other cars keep their detailed models: High twice the game's distance and twice as many detailed cars, Ultra four times. Console is the game's. Save applies this change.";
   if (i == kLighting)
     return "Console keeps the game's warm, hazy colours. Realistic gives neutral daylight, a less orange haze and lighter colour grading. Shadow depth stays the game's; shadows follow the sky light's colour. Save applies this change.";
   if (i == kMotionBlur)
-    return "Blur moving scenery and wheels while driving fast. Off eliminates speed blur trails while keeping tone mapping, bloom and vignette untouched. Save keeps the choice; it takes effect at the next start.";
+    return std::string("Blur moving scenery and wheels while driving fast. Off eliminates speed blur trails while keeping tone mapping, bloom and vignette untouched. Save keeps the choice.") + kMotionBlurLater;
   if (i == kMinimapOrientation)
     return "Vehicle keeps the stock minimap. Camera rotates it with where you look. TU4 desktop gameplay only; the full map stays unchanged. Save keeps the choice; Back discards.";
   if (std::find(kCameraFovs.begin(), kCameraFovs.end(), i) != kCameraFovs.end())
@@ -1040,7 +1059,7 @@ std::vector<std::string> ShownValues() {
   return values;
 }
 void ShowHelp(Native &ui, bool moved) {
-  if (save_message_shown && !moved)
+  if (save::KeepSaveMessage(save_message_shown, moved))
     return;
   save_message_shown = false;
   ui.Binding(graphics_screen + 0x17C, Help(selected_setting));
@@ -1453,8 +1472,7 @@ void Tick(PPCContext& ctx, uint8_t* base) {
     const auto prefix = applying_request + "|";
     if (result.rfind(prefix, 0) != 0) return;
     const auto status = result.substr(prefix.size());
-    // "id width height scale mode": the upscaler or anti-aliasing asked for.
-    const auto requested_mode = applying_request.substr(applying_request.rfind(' ') + 1);
+    const auto request = applying_request;
     applying_request.clear();
     completed = true;
     // The upscaler now in use: the new one, or the old one again after a failure.
@@ -1464,13 +1482,13 @@ void Tick(PPCContext& ctx, uint8_t* base) {
       success = CommitSettings();
       message = success ? "Settings saved." : "Applied, but could not save settings.";
     } else {
-      message = save::RebuildFailureMessage(status, requested_mode);
+      message = save::RebuildFailureMessage(status, request);
     }
     applying_settings.clear();
   }
   if (!completed) return;
   if (success && forza::MotionBlurWaitsForRestart())
-    message += " Motion blur changes at the next start.";
+    message += kMotionBlurLater;
   if (!success) {
     RestorePreview();
     settings = saved_settings;

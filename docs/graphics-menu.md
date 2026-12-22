@@ -134,10 +134,16 @@ native session too, allowing DLSS to be enabled later. Download failure still
 permits native play. The DLSS and DLAA choices appear only when the launcher
 named that runtime for the start (`FORZA_DLSS_RUNTIME`), since the renderer
 starts DLSS from nothing else; a start without it (not through the launcher, or
-a failed download) does not offer them. Whether the card runs DLSS (a GeForce
-RTX) is known only when NVIDIA's runtime starts it: on another card the Save
-says "NVIDIA DLSS could not start: it needs a GeForce RTX card and a current
-NVIDIA driver. The previous settings are back." Saved choices are written atomically to
+a failed download) does not offer them. If such a start has a DLSS mode or
+DLAA set in `forza.toml` anyway, the renderer falls back to native rendering,
+and the row shows that value as "DLSS Quality (not running)" (or "NVIDIA DLAA
+(not running)"), so a Save that leaves the row alone keeps it and stores
+nothing for it; picking another choice works as usual. Whether the card runs
+DLSS (a GeForce RTX) is known only when NVIDIA's runtime starts it, and the
+renderer reports any failed part of the rebuild the same way, so a failed DLSS
+Save says "NVIDIA DLSS could not start. It needs a GeForce RTX card and a
+current NVIDIA driver; the game log has the reason. The previous settings are
+back." Saved choices are written atomically to
 `graphics-settings.json`; the launcher validates and imports them setting by
 setting at startup, on game exit, before Play, before Prebuild shaders and
 before a change made in the launcher (refreshing the Settings page). Any skipped or unsupported rows and ReGPU FSR

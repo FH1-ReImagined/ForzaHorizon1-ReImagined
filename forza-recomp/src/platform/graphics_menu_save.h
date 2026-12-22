@@ -39,15 +39,59 @@ inline std::vector<Row> ChangedRows(const std::vector<Row>& baseline, const std:
   return out;
 }
 
-// What the screen says when the renderer refuses a rebuild (`status`, its "error: ..." text) for
-// `mode` (the upscaler or anti-aliasing asked for). DLSS can only be tried: NVIDIA's runtime says
-// whether the card runs it when it starts, so its failure gets a reason a player can act on.
-inline std::string RebuildFailureMessage(std::string_view status, std::string_view mode) {
-  const bool dlss = mode == "quality" || mode == "balanced" || mode == "dlss" || mode == "dlaa";
-  if (dlss && status.rfind("error: initialization failed", 0) == 0)
-    return "NVIDIA DLSS could not start: it needs a GeForce RTX card and a current NVIDIA driver. "
-           "The previous settings are back.";
+// The upscaler or anti-aliasing a rebuild request ("id width height scale mode") asks for.
+inline std::string_view RequestMode(std::string_view request) {
+  const auto space = request.rfind(' ');
+  return space == std::string_view::npos ? std::string_view() : request.substr(space + 1);
+}
+
+inline bool IsDlssMode(std::string_view mode) {
+  return mode == "quality" || mode == "balanced" || mode == "dlss" || mode == "dlaa";
+}
+
+// What the screen says when the renderer refuses a rebuild `request` with `status` (its "error: ..."
+// text). The renderer gives the same "initialization failed" for any part of the rebuild that fails;
+// for DLSS the likely causes are named without claiming which one it was.
+inline std::string RebuildFailureMessage(std::string_view status, std::string_view request) {
+  if (IsDlssMode(RequestMode(request)) && status.rfind("error: initialization failed", 0) == 0)
+    return "NVIDIA DLSS could not start. It needs a GeForce RTX card and a current NVIDIA driver; "
+           "the game log has the reason. The previous settings are back.";
   return std::string(status);
+}
+
+// The screen's name for an upscaler or anti-aliasing value (the Upscaling and Anti-aliasing rows).
+inline std::string ModeLabel(std::string_view mode) {
+  static constexpr std::pair<std::string_view, std::string_view> kLabels[] = {
+      {"quality", "DLSS Quality"}, {"balanced", "DLSS Balanced"}, {"dlss", "DLSS Performance"},
+      {"dlaa", "NVIDIA DLAA"}, {"fsr3_quality", "FSR 3 Quality"}, {"fsr3_balanced", "FSR 3 Balanced"},
+      {"fsr3_performance", "FSR 3 Performance"}, {"fsr3_native", "FSR Native AA (TAA)"},
+      {"smaa", "SMAA 1x"}, {"fsr1_quality", "FSR 1 Quality"}, {"fsr1_balanced", "FSR 1 Balanced"},
+      {"fsr1_performance", "FSR 1 Performance"}, {"metalfx_temporal", "MetalFX Temporal"},
+      {"metalfx_spatial", "MetalFX Spatial"}};
+  for (const auto& [value, label] : kLabels)
+    if (value == mode) return std::string(label);
+  return std::string(mode);
+}
+
+// The choice a row adds for the value it shows when that value is not among its choices (a DLSS
+// mode from forza.toml in a start without the DLSS runtime, for example), so the spinner shows it
+// and a Save that leaves the row alone keeps it. `running`: whether the game draws with it; DLSS
+// without its runtime falls back to native rendering, and the label says so. Empty value or one
+// already offered: nothing to add.
+struct CurrentChoice {
+  std::string value, label;
+};
+inline std::optional<CurrentChoice> MissingChoice(const std::vector<std::string>& offered,
+                                                  const std::string& value, bool running) {
+  if (value.empty() || std::find(offered.begin(), offered.end(), value) != offered.end())
+    return std::nullopt;
+  return CurrentChoice{value, ModeLabel(value) + (running ? " (current)" : " (not running)")};
+}
+
+// Whether a Save's message stays in the description box on this input: until the cursor moves to
+// another row or a row's value changes (the game calls the input handler every frame).
+inline bool KeepSaveMessage(bool shown, bool moved_or_changed) {
+  return shown && !moved_or_changed;
 }
 
 // Rows the launcher checks against each other: an Anti-aliasing row against the Upscaling row

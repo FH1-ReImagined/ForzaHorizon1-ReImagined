@@ -40,20 +40,46 @@ std::string Settings(const std::string& text) {
 int main() {
   const auto opened = Opened();
 
-  // A refused rebuild: DLSS's start failure says why; other refusals keep the renderer's text.
-  Check(RebuildFailureMessage("error: initialization failed; previous settings restored", "quality") ==
-            "NVIDIA DLSS could not start: it needs a GeForce RTX card and a current NVIDIA driver. The "
-            "previous settings are back.",
-        "a DLSS start failure says why");
-  Check(RebuildFailureMessage("error: initialization failed; previous settings restored", "dlaa") ==
-            RebuildFailureMessage("error: initialization failed; previous settings restored", "dlss"),
-        "DLAA and every DLSS mode say the same");
-  Check(RebuildFailureMessage("error: initialization failed; previous settings restored", "fsr3_quality") ==
-            "error: initialization failed; previous settings restored",
-        "an FSR 3 failure keeps the renderer's text");
-  Check(RebuildFailureMessage("error: unsupported graphics settings", "quality") ==
+  // A refused rebuild: a DLSS start failure names the likely causes without claiming one; other
+  // refusals keep the renderer's text. The request is the one the screen sends.
+  const std::string dlss_failed =
+      "NVIDIA DLSS could not start. It needs a GeForce RTX card and a current NVIDIA driver; the game log "
+      "has the reason. The previous settings are back.";
+  const std::string init_failed = "error: initialization failed; previous settings restored";
+  for (const char* mode : {"quality", "balanced", "dlss", "dlaa"})
+    Check(RebuildFailureMessage(init_failed, std::string("7 2560 1440 1 ") + mode) == dlss_failed,
+          "every DLSS mode and DLAA get the DLSS text");
+  for (const char* mode : {"off", "smaa", "fsr3_quality", "fsr3_native", "fsr1_quality", ""})
+    Check(RebuildFailureMessage(init_failed, std::string("7 2560 1440 1 ") + mode) == init_failed,
+          "other modes keep the renderer's text");
+  Check(RebuildFailureMessage("error: unsupported graphics settings", "7 2560 1440 1 quality") ==
             "error: unsupported graphics settings",
         "another DLSS refusal keeps the renderer's text");
+  Check(RebuildFailureMessage(init_failed, "quality") == init_failed, "a request without fields has no mode");
+  Check(dlss_failed.size() <= 240, "the DLSS text fits the screen's text limit");
+
+  // A value a row does not offer is added as it is (DLSS from forza.toml without the runtime).
+  const std::vector<std::string> upscalers{"off", "fsr3_quality", "fsr3_balanced", "fsr3_performance"};
+  auto missing = MissingChoice(upscalers, "quality", false);
+  Check(missing && missing->value == "quality" && missing->label == "DLSS Quality (not running)",
+        "DLSS Quality without the runtime shows as not running");
+  missing = MissingChoice(upscalers, "balanced", false);
+  Check(missing && missing->label == "DLSS Balanced (not running)", "DLSS Balanced is named");
+  missing = MissingChoice(upscalers, "dlss", false);
+  Check(missing && missing->label == "DLSS Performance (not running)", "DLSS Performance is named");
+  missing = MissingChoice({"game", "smaa", "fsr3_native"}, "dlaa", false);
+  Check(missing && missing->label == "NVIDIA DLAA (not running)", "DLAA on the Anti-aliasing row");
+  missing = MissingChoice(upscalers, "fsr1_quality", true);
+  Check(missing && missing->label == "FSR 1 Quality (current)", "another mode that runs shows as current");
+  missing = MissingChoice(upscalers, "custom_mode", true);
+  Check(missing && missing->label == "custom_mode (current)", "an unknown value keeps its own name");
+  Check(!MissingChoice(upscalers, "fsr3_quality", true), "an offered value adds nothing");
+  Check(!MissingChoice(upscalers, "", true), "an empty value adds nothing");
+
+  // The Save message stays until the cursor moves or a row changes.
+  Check(KeepSaveMessage(true, false), "a shown message stays on an idle frame");
+  Check(!KeepSaveMessage(true, true), "it gives way when the cursor moves or a row changes");
+  Check(!KeepSaveMessage(false, false), "without a message the help is shown");
 
   // One row changed: only that row, not the forced 72 fps nor the render scale.
   auto changed = ChangedRows(opened, With(opened, "motion_blur", "false"));
