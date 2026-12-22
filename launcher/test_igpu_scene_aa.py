@@ -358,6 +358,14 @@ class UseRecommendedForThisCard(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
             c = first_start(t, gpu.INTEL, UHD, [UHD_2141], windows=True)
             self.assertTrue(c.preset_summary(gpu.INTEL).endswith(specs.INTEGRATED_SUMMARY))
+        # the longest "Recommended:" line, a UHD on Intel's 2020 driver (Vulkan 1.2): 377 characters, four lines at a
+        # 900x620 window (measured offscreen)
+        old = dict(UHD_2141, api="1.2.131", driver=0)
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+            c = first_start(t, gpu.INTEL, UHD, [old], windows=True)
+            line = "Recommended: " + c.preset_summary(gpu.INTEL)
+            self.assertTrue(line.endswith(" " + specs.INTEGRATED_SUMMARY_SHORT), line)
+            self.assertLessEqual(len(line), 380, line)
 
     def test_other_not_sure_has_no_recommendation(self):
         with tempfile.TemporaryDirectory() as t:

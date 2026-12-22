@@ -645,12 +645,14 @@ class Pages(unittest.TestCase):
             self.assertTrue(text.startswith("Direct3D 12"), text)
             self.assertTrue(warning.endswith(gpu.old_api_driver_text()))          # the warning: as before
             self.assertNotIn("(from Intel's website", text)
+            # integrated graphics: the Scene anti-aliasing part comes after the driver sentence, in short (#640)
+            scene = specs.INTEGRATED_SUMMARY_SHORT if sentence else specs.INTEGRATED_SUMMARY
             if sentence:
-                self.assertTrue(text.endswith(" " + gpu.old_api_driver_text()), text)
+                self.assertTrue(text.endswith(" " + gpu.old_api_driver_text() + " " + scene), text)
             else:
                 self.assertNotIn("2141", text, device["name"])
                 self.assertNotIn("6th to 10th", text, device["name"])
-                self.assertTrue(text.endswith("the console's 30 fps."), text)
+                self.assertTrue(text.endswith("the console's 30 fps. " + scene), text)
         with mock.patch.object(gpu, "IS_WINDOWS", True):
             self.assertNotIn("2141", gpu.preset_summary(gpu.INTEL, True, None, None))
 
