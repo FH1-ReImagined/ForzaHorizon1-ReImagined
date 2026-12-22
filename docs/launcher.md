@@ -1697,7 +1697,7 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   use it?", after the warnings when there are some), only for the settings still at their default: a value the
   player chose stays. Either button answers it for this hardware (`specs.world_detail` in `launcher.json`, the
   hardware signature), and a new launcher counts as answered, so setting Console again later brings no offer.
-  The in-game Graphics screen's Car detail, Shadow softness, Ambient occlusion and Texture filtering start from
+  The in-game Graphics screen's Car detail, Lighting, Shadow softness, Ambient occlusion and Texture filtering start from
   the launcher's values and its Save writes them back into `launcher.json` (`graphics-settings.json`, imported
   setting by setting at startup, on game exit, before Play, before Prebuild shaders and before a change made in the
   launcher (#1092), refreshing the Settings page), so the two agree, except for skipped rows and ReGPU FSR 1 rows, which stay in `graphics-settings.json`.

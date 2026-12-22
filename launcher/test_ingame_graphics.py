@@ -348,6 +348,22 @@ class InGameGraphicsTests(unittest.TestCase):
                 self.assertEqual(self.cfg.settings["world_car_detail"], "console")
                 self.assertTrue(any("world_car_detail" in e for e in errors))
 
+    def test_lighting_is_imported_and_validated(self):
+        for value in ("realistic", "console"):
+            with self.subTest(value=value):
+                self.request(frame_rate="60", world_lighting=value)
+                self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+                self.assertEqual(Config(self.cfg.path).settings["world_lighting"], value)
+        for bad in ("neutral", "Realistic", ""):
+            with self.subTest(bad=bad):
+                self.cfg.settings["frame_rate"] = 60
+                errors = []
+                self.request(frame_rate="120", world_lighting=bad)
+                self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+                self.assertEqual(self.cfg.settings["frame_rate"], 120)
+                self.assertEqual(self.cfg.settings["world_lighting"], "console")
+                self.assertTrue(any("world_lighting" in e for e in errors))
+
     def test_20_and_40_fps_are_imported(self):
         for rate in (20, 40, 30):
             with self.subTest(rate=rate):
