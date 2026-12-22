@@ -126,6 +126,15 @@ struct WheelTracker {
     return true;
   }
 
+  // After a read by our own menus, which must not get the disconnect. When they are the first to see
+  // the slots change, the SDK has just sent its notification, and the game's next read can be the
+  // one in that notification's handler: the check waits kCheckSeconds, so it comes after it.
+  void OwnRead(uint32_t slots, double now) {
+    if (slots == connected) return;
+    connected = slots;
+    next_check = now + kCheckSeconds;
+  }
+
   // The game asked for player 1's capabilities when `reconnects` was `asked_at`. The first answer
   // after a connect is the type; one that was already under way at the reconnect does not count.
   void Answered(bool wheel, uint32_t asked_at) {

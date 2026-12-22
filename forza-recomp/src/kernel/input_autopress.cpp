@@ -442,7 +442,7 @@ uint32_t FindWheels(uint32_t slots) {
   // An SDK without it (ReIGlue 1370): asking the slots would take a wheel in slot 0 for unplugged
   // after a key press, so no wheel leads, as before #878.
   static std::once_flag warned;
-  std::call_once(warned, [] { REXLOG_WARN("Wheel: following a wheel requires an updated SDK build"); });
+  std::call_once(warned, [] { REXLOG_INFO("Wheel: following a wheel requires an updated SDK build"); });
   return 0;
 }
 
@@ -522,8 +522,13 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
         Merge(state, pad);
       }
     }
-    // A disconnect our own menus got would be lost: the game would not read the type again.
-    if (!own_pad_read) reconnect = WheelsChanged(slots);
+    if (own_pad_read) {
+      // A disconnect our own menus got would be lost: the game would not read the type again.
+      std::lock_guard<std::mutex> lock(g_wheel_mutex);
+      g_wheel.OwnRead(slots, Now());
+    } else {
+      reconnect = WheelsChanged(slots);
+    }
   }
   if (user == 0 && record_file && connected) {
     static PadState last;

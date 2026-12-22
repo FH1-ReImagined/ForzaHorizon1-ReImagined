@@ -184,6 +184,19 @@ int main() {
     plug(0b0010);
     Check(t.Update(0b0011, 10, find, answers), "and the next change reconnects again");
   }
+  {  // One of our own menus is open and reads player 1 too, before the game does.
+    WheelTracker t;
+    plug(0b0010);
+    t.Update(0b0011, 0, find, answers);
+    t.Answered(true, t.reconnects);
+    plug(0);
+    looks = 0;
+    t.OwnRead(0b0001, 3);
+    Check(looks == 0 && t.type_known, "our own read neither checks nor reconnects");
+    Check(!t.Update(0b0001, 3.01, find, answers), "the game's next read can be the handler's: wait");
+    for (double now = 3.1; now < 3.5; now += 0.1) t.OwnRead(0b0001, now);
+    Check(t.Update(0b0001, 3.5, find, answers), "0.5 s later: reconnect, also with the menu open");
+  }
   {  // The wheel is in slot 0, a pad in slot 1: the SDK's empty device keeps slot 0 answering.
     WheelTracker t;
     plug(0b0001);
