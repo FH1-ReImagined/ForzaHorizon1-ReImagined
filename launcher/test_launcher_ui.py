@@ -11,9 +11,8 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from forza_launcher import dlss
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from forza_launcher import dlss
 try:
     from PySide6.QtCore import QCoreApplication, QEvent, QTimer
     from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
