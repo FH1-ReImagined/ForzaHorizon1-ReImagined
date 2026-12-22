@@ -12,17 +12,23 @@
 // shader compiles: the frame before it was held 3.7-4.3 s, the one after it 6-11 s, and the
 // compiles ended about 17 s after the request. The world then paused, the game drew a steady
 // 12 fps for 30 minutes, every guest thread sat in its normal wait, and the load never began. In
-// the runs that raced, frames kept coming in that window. Two ways around it, test values of
-// FORZA_BENCHMARK_REQUEST until laptop runs show which one works; unset, the request goes out
-// kRequestAfterSeconds after the event appeared, as before (`fixed`):
-// - `gate` holds the request until the game has drawn without a gap over kSteadyGapSeconds for
-//   kSteadyWindowSeconds, at most kGateLimitSeconds after the event appeared;
+// the runs that raced, frames kept coming in that window. FORZA_BENCHMARK_REQUEST:
+// - `gate` (the default) holds the request until the game has drawn without a gap over
+//   kSteadyGapSeconds for kSteadyWindowSeconds, at most kGateLimitSeconds after the event appeared.
+//   With drawing already steady it asks at kRequestAfterSeconds, as before. On the same laptop,
+//   cold: the race loaded 3 of 3 times (held 66-79 s, gaps up to 18.5 s), against 0 of 3 with
+//   `fixed`; warm, `fixed` loaded in 3.7 s.
+// - `fixed` asks kRequestAfterSeconds after the event appeared, as before #725's fix.
 // - `retry` asks again kAskAgainSeconds after a request while the world is still paused, no loading
 //   has begun and frames are steady, at most kMaxAskAgain times (a try skipped because the script
-//   is busy counts);
+//   is busy counts). It does not help a cold Direct3D 12 start: the stuck script sits at status 5
+//   (inside the state's handler), which takes no request, so every try is skipped.
 // - `both` does both.
 // The event's script (its coroutine: activity + 0x164 -> + 0x2C) takes a request only at status 0
-// (+0x1C, idle; sub_82F10990), and goes back to 0 when its last handler ends (sub_82F11078).
+// (+0x1C, idle; sub_82F10990), and goes back to 0 when its last handler ends (sub_82F11078). The VM
+// step (sub_82F111F0) moves it 1 (start) -> 2 (waits for sub_82F13040) -> 3 -> 4 -> 5 (runs the
+// handler's body, sub_82F106A8, until it yields a result) -> 6 ... 9 -> 0. A healthy request waits at
+// 2 until the game removes the activity for the load (Linux, 3.2 s); the stuck laptop runs sat at 5.
 // Asking again reads that status first and makes no guest call unless it is 0.
 #pragma once
 
@@ -50,18 +56,19 @@ constexpr double kGateLimitSeconds = 120;    // after the event appeared: reques
 constexpr double kAskAgainSeconds = 60;      // after a request: still paused, ask once more
 constexpr int kMaxAskAgain = 2;
 constexpr double kLogEverySeconds = 10;      // a repeated line (the hold, a refused request)
+constexpr double kWaitLogSeconds = 30;       // the wait for the load after a request
 
 // How the benchmark asks for its event (FORZA_BENCHMARK_REQUEST).
 struct RequestMode {
-  bool gate = false, retry = false;
-  const char *name = "fixed";
+  bool gate = true, retry = false;
+  const char *name = "gate";
 };
 inline RequestMode ParseRequestMode(const char *value) {
   if (!value) return {};
-  if (!std::strcmp(value, "gate")) return {true, false, "gate"};
+  if (!std::strcmp(value, "fixed")) return {false, false, "fixed"};
   if (!std::strcmp(value, "retry")) return {false, true, "retry"};
   if (!std::strcmp(value, "both")) return {true, true, "both"};
-  return {};  // unset, empty, "fixed" or a value it does not know: as before
+  return {};  // unset, empty, "gate" or a value it does not know: the gate
 }
 
 // The presents, from OnSwap's clock (src/platform/benchmark.cpp).
@@ -80,9 +87,9 @@ inline bool Steady(const Drawing &d) {
 inline double LastGap(const Drawing &d) {
   return d.since_frame > kSteadyGapSeconds ? d.since_frame : d.gap;
 }
-// A line repeated while a state lasts: the first time, then every kLogEverySeconds.
-inline bool LogDue(double since_logged) {
-  return since_logged < 0 || since_logged >= kLogEverySeconds;
+// A line repeated while a state lasts: the first time, then every `every` seconds.
+inline bool LogDue(double since_logged, double every = kLogEverySeconds) {
+  return since_logged < 0 || since_logged >= every;
 }
 
 enum class Request { wait, held, go, go_unsteady };

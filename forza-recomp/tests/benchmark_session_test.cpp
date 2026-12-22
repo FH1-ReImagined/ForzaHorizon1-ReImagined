@@ -141,8 +141,8 @@ int main(int argc, char** argv) try {
         std::ofstream(root / "cache/shaders/prebuild/launcher.d3d12.json") << "{}";
         Completed(false, "benchmark_start_timeout", {});
         assert(Snapshot().advice.empty());
-        // Unset, the request goes out as before.
-        assert(std::string(RequestSummary().mode) == "fixed" && RequestSummary().taken == 0);
+        // Unset, the request waits for steady drawing (the gate).
+        assert(std::string(RequestSummary().mode) == "gate" && RequestSummary().taken == 0);
         Close();
         FlowTick(ctx, nullptr);
         assert(restarts == 1 && std::filesystem::exists(root / "benchmark-return.txt"));

@@ -3555,14 +3555,27 @@ from the golden save:
   alone do not make the event stick here.
 - the event's script in a healthy run (a temporary trace, every tick): status 1 when the request is taken, 2 from the
   next tick with one frame (the same handler), and still 2 when the activity leaves the list 3.2 s later (11 s with
-  the 10 s hold). It never went back to 0 while listed: the handler waits at status 2 until the game removes the
-  activity for the load. A stuck run at status 2 is waiting in that handler, and `retry` skips it there.
+  the 10 s hold). It never went back to 0 while listed: the script waits at status 2 until the game removes the
+  activity for the load. The stuck laptop runs sat at status 5 instead (below).
 
-**The workarounds, behind a test switch** (`benchmark_start.h`, `FORZA_BENCHMARK_REQUEST`, docs/benchmark.md;
-the default is the old request): `gate` waits until no frame over 1 s for 10 s (at most 2 minutes after the event
-appeared); `retry` asks again 60 s after a request while the world stays paused with steady frames (at most two tries, a skipped one included);
-`both` does both. Not measured yet on the laptop. A run that does not start (`benchmark_start_timeout`) on Direct3D
-12 (not ReGPU) without the launcher's prebuild stamp points to Setup > Build > Prebuild shaders.
+**The laptop comparison (2026-12-22).** The same laptop, driver 31.0.101.2141, Direct3D 12 (ROV), 540p, Scene
+anti-aliasing Off, 30 fps; each cold run with a new game folder, a fresh game cache and the driver's shader cache
+cleared, no prebuild (`FORZA_BENCHMARK_REQUEST`, `benchmark_start.h`):
+
+| Value | Cache | Race | Notes |
+| --- | --- | --- | --- |
+| `fixed` | cold | 0 of 3 | script at status 1 at the request, 5 at 2, 10 and 29 minutes; one run left to `benchmark_start_timeout` |
+| `gate` | cold | 2 of 2 | held 79 s and 75 s (gaps up to 18.5 s); load 3.6-4.2 s after the request; 5.1-5.3 fps |
+| `both` | cold | 1 of 1 | held 66 s; load 3.9 s after the request |
+| `retry` | cold | 0 of 1 | not asked again at 60 s and 120 s: the script at status 5 |
+| `fixed` | warm | 1 of 1 | load 3.7 s after the request |
+
+So the request has to wait for the burst of shader builds to end, and the gate does that: it is now the default.
+`retry` cannot help there: the stuck script is at status 5, inside the state's handler (sub_82F106A8 runs it until it
+yields), and takes no request. The healthy runs on Linux wait at status 2 instead, until the game removes the activity
+for the load. On a PC that already draws smoothly the gate asks at 8 s as before (held 0 s in every unforced Linux run).
+A run that still does not start (`benchmark_start_timeout`) on Direct3D 12 (not ReGPU) without the launcher's
+prebuild stamp points to Setup > Build > Prebuild shaders.
 ## The render thread held for seconds breaks the HUD command buffers (#725, #582, 2026-11-07)
 
 **The repro.** `FORZA_TEST_SWAP_STALLS="s:ms,..."` (testing only, `src/debug/frame_dump.cpp`) holds the render

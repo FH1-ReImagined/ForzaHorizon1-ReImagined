@@ -39,13 +39,13 @@ int main() {
   Check(StartTimeout(15 * 60, 1, false), "event_load_timeout", "event never requested");
   Check(StartTimeout(30 * 60, 1, true), "benchmark_start_timeout", "race never started");
 
-  // FORZA_BENCHMARK_REQUEST: unset, empty and unknown values keep the old request.
+  // FORZA_BENCHMARK_REQUEST: unset, empty and unknown values mean the gate (the default).
   const auto unset = ParseRequestMode(nullptr), fixed = ParseRequestMode("fixed"),
              gate = ParseRequestMode("gate"), retry = ParseRequestMode("retry"),
              both = ParseRequestMode("both");
-  Check(!unset.gate && !unset.retry && !std::strcmp(unset.name, "fixed"), "unset: fixed");
-  Check(!ParseRequestMode("").gate && !ParseRequestMode("").retry, "empty: fixed");
-  Check(!ParseRequestMode("x").gate && !ParseRequestMode("x").retry, "unknown: fixed");
+  Check(unset.gate && !unset.retry && !std::strcmp(unset.name, "gate"), "unset: gate");
+  Check(ParseRequestMode("").gate && !ParseRequestMode("").retry, "empty: gate");
+  Check(ParseRequestMode("x").gate && !ParseRequestMode("x").retry, "unknown: gate");
   Check(!fixed.gate && !fixed.retry && !std::strcmp(fixed.name, "fixed"), "fixed");
   Check(gate.gate && !gate.retry && !std::strcmp(gate.name, "gate"), "gate");
   Check(!retry.gate && retry.retry && !std::strcmp(retry.name, "retry"), "retry");
@@ -53,6 +53,8 @@ int main() {
 
   // A repeated line: the first time, then every 10 s.
   Check(LogDue(-1) && LogDue(10) && !LogDue(9.9), "a line every 10 s");
+  Check(LogDue(-1, kWaitLogSeconds) && LogDue(30, kWaitLogSeconds) && !LogDue(29.9, kWaitLogSeconds),
+        "the wait line every 30 s");
 
   // Steady drawing: a frame now, and no gap over 1 s in the last 10 s.
   Check(Steady(Draw(0.08, -1)), "never a gap: steady");

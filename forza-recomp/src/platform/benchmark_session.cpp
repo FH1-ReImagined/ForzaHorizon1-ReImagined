@@ -46,7 +46,8 @@ int stall_dumps = 0;
 // How the event is asked for (benchmark_start.h, FORZA_BENCHMARK_REQUEST): the first try, the
 // gate's hold, the last request (or skipped one), the counts, what loading did after the first.
 RequestMode request_mode = ParseRequestMode(std::getenv("FORZA_BENCHMARK_REQUEST"));
-[[maybe_unused]] Clock::time_point asked_at{}, hold_logged{}, refusal_logged{};
+[[maybe_unused]] Clock::time_point asked_at{}, hold_logged{}, refusal_logged{}, wait_logged{},
+    paused_at{};
 [[maybe_unused]] bool first_try = false, holding = false, load_begun = false,
                       seen_pause = false, unknown_logged = false;
 double held_seconds = 0;
@@ -593,6 +594,8 @@ void FlowTick(PPCContext &ctx, uint8_t *base) {
     Loading loading;
     loading.known = polled;
     loading.paused = state == telemetry::Drive::kPause;
+    if (loading.paused && !seen_pause)
+      paused_at = Clock::now();
     loading.seen_pause = seen_pause = seen_pause || loading.paused;
     loading.other = !loading.paused && state != telemetry::Drive::kUnknown;
     const uint32_t found = FindEvent(base);
@@ -603,6 +606,19 @@ void FlowTick(PPCContext &ctx, uint8_t *base) {
                   Since(requested_at),
                   found ? telemetry::DriveName(state) : "the event is no longer listed");
       return;
+    }
+    // Every 30 s while the load has not begun: how long the world has been paused, at which status
+    // of the event's script (#725: the stuck cold starts sat paused at status 5).
+    if (Since(requested_at) >= kWaitLogSeconds && LogDue(Since(wait_logged), kWaitLogSeconds)) {
+      wait_logged = Clock::now();
+      if (loading.paused)
+        REXLOG_INFO("BENCHMARK: no load {:.0f} s after the request: paused for {:.0f} s, the event's "
+                    "script at status {}", Since(requested_at), Since(paused_at),
+                    ScriptStatus(base, found));
+      else
+        REXLOG_INFO("BENCHMARK: no load {:.0f} s after the request: {}, the event's script at "
+                    "status {}", Since(requested_at), telemetry::DriveName(state),
+                    ScriptStatus(base, found));
     }
     if (!polled && request_mode.retry && !unknown_logged) {
       unknown_logged = true;

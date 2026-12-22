@@ -9,13 +9,19 @@ The first 15 seconds after the car moves are settling time. The next 60 seconds 
 ## How the race starts
 
 After the restart the game loads single player, and the benchmark waits until Recaro Rush is listed among the world's
-events. It asks for the event 8 seconds after that. The run gives up if no frame comes for 60 seconds, if the event is
-not requested within 15 minutes of the start, or if the race has not started within 30 minutes.
+events. It asks for the event once the game draws smoothly: at least 8 seconds after the event appeared, and with no
+frame over 1 second during the last 10 seconds. While it waits, the card says "Waiting for smooth frames". On a PC
+that already draws smoothly it asks at 8 seconds. While shaders are still being built it can wait a minute or more,
+and at most 2 minutes after the event appeared it asks anyway. The run gives up if no frame comes for 60 seconds, if
+the event is not requested within 15 minutes of the start, or if the race has not started within 30 minutes.
+
+On a laptop with a 10th-generation Intel UHD (Direct3D 12, every run from an empty shader cache, no prebuild), the race
+loaded in 3 of 3 runs with this wait (it waited 66-79 seconds) and in 0 of 3 when the event was asked for at 8
+seconds.
 
 On Windows with Direct3D 12 (not ReGPU), a race that never started (`benchmark_start_timeout`) without the launcher's
-shader prebuild ends with a line pointing to **Setup > Build > Prebuild shaders** (#725): on a laptop with a
-10th-generation Intel UHD the race did not start in 4 of 4 runs from an empty shader cache without it, and started in
-every run with it.
+shader prebuild ends with a line pointing to **Setup > Build > Prebuild shaders** (#725): with the prebuild the first
+start has no burst of shader builds to wait for.
 
 ## Comparing settings
 
@@ -58,14 +64,13 @@ the immediate second-open restart reported in #374, separately from its DLC setu
 ## The event's request (#725)
 
 `FORZA_BENCHMARK_REQUEST` (testing) chooses how the benchmark asks for its event
-(`forza-recomp/src/platform/benchmark_start.h`). Unset, empty or unknown values mean `fixed`; the other values are
-for comparing on the hardware where the race does not start, until runs show which one works:
+(`forza-recomp/src/platform/benchmark_start.h`). Unset, empty or unknown values mean `gate`:
 
 | Value | What it does |
 | --- | --- |
-| `fixed` (the default) | Asks 8 s after the event appeared, as before |
-| `gate` | Waits for steady drawing (no frame over 1 s for 10 s), at most 2 minutes after the event appeared; the card says "Waiting for smooth frames" meanwhile |
-| `retry` | Asks at 8 s, and again 60 s after a request while the world is still paused, no loading has begun and frames are steady, at most twice; a try skipped because the event's script is busy counts as one |
+| `gate` (the default) | Waits for steady drawing (no frame over 1 s for 10 s), at most 2 minutes after the event appeared; the card says "Waiting for smooth frames" meanwhile. With drawing already steady it asks at 8 s |
+| `fixed` | Asks 8 s after the event appeared, as before #725 |
+| `retry` | Asks at 8 s, and again 60 s after a request while the world is still paused, no loading has begun and frames are steady, at most twice; a try skipped because the event's script is busy counts as one. It does not help a cold Direct3D 12 start: there the script sits at status 5 and takes no request, so every try is skipped |
 | `both` | The gate and asking again |
 
 Each decision is logged:
@@ -80,6 +85,8 @@ Each decision is logged:
   the road, or the event is no longer listed;
 - `BENCHMARK: fixed event FR02 requested again (still paused after N s): taken` or `...: refused`, and
   `BENCHMARK: fixed event FR02 not asked again (still paused after N s): the event's script is at status N`;
+- `BENCHMARK: no load N s after the request: paused for N s, the event's script at status S` (or the world's state
+  instead of "paused"), every 30 s from 30 s after the request until the load begins;
 - `BENCHMARK: not asking again: the loading state is unknown (FORZA_WHEEL_DRIVING_GATE=0)`: that setting stops the
   pad polls that tell a loading screen, so `retry` does not ask again;
 - `BENCHMARK: event script XXXXXXXX: status N, F frame(s), top ... (handler ...)`, with each request and with the
@@ -100,6 +107,10 @@ What the guest calls do (Title Update 4):
   returns 0.
 - The status goes back to 0 when the coroutine's last handler ends (sub_82F11078). At 0, a request takes the same path
   as the first.
+- The VM step (sub_82F111F0) moves the status from 1 (start) to 2, which waits for a condition (sub_82F13040), then
+  through 3 and 4 to 5, which runs the state's handler (sub_82F106A8) until it yields a result. A healthy request
+  waits at 2 until the game removes the activity for the load (3.2 s on Linux). The stuck cold Direct3D 12 starts
+  went past 2 and sat at 5 for 30 minutes: inside the handler, where no request is taken.
 
 Asking again reads the status first. When it is not 0, it makes neither call, so nothing in the game changes.
 
