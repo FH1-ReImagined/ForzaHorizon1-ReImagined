@@ -9,7 +9,11 @@ Use Up/Down to select a row and Left/Right to edit. **A / Save** applies and
 saves all edits together without restarting. **B / Back** discards unsaved
 edits. Spinner changes alone do not apply or save anything. Input is blocked
 briefly while a saved renderer change applies. Failure restores the preceding
-selections, displays the error and does not persist the failed request.
+selections, displays the error and does not persist the failed request. The
+Save's message ("Settings saved.", a refusal, an error) stays in the
+Description box until the cursor moves to another row or a row is changed.
+Before, the screen's input handler, which the game calls every frame, put the
+row's help back within one frame, so the message was never seen (#1092).
 
 Controls appear in this order: quality preset, output resolution, upscaling,
 anti-aliasing, MSAA scene resolution, texture filtering, shadow softness, ambient
@@ -109,7 +113,13 @@ and rebuilds affected caches together. Failure restores the previous state.
 Frame-cap changes reset timing history and update the guest vblank worker.
 On Windows/NVIDIA/Vulkan, the launcher prepares its pinned runtime before a
 native session too, allowing DLSS to be enabled later. Download failure still
-permits native play. Saved choices are written atomically to
+permits native play. The DLSS and DLAA choices appear only when the launcher
+named that runtime for the start (`FORZA_DLSS_RUNTIME`), since the renderer
+starts DLSS from nothing else; a start without it (not through the launcher, or
+a failed download) does not offer them. Whether the card runs DLSS (a GeForce
+RTX) is known only when NVIDIA's runtime starts it: on another card the Save
+says "NVIDIA DLSS could not start: it needs a GeForce RTX card and a current
+NVIDIA driver. The previous settings are back." Saved choices are written atomically to
 `graphics-settings.json`; the launcher validates and imports them setting by
 setting at startup, on game exit, before Play, before Prebuild shaders and
 before a change made in the launcher (refreshing the Settings page). Any skipped or unsupported rows and ReGPU FSR

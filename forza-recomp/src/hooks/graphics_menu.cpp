@@ -12,6 +12,7 @@
 #include "../platform/graphics_presets.h"
 #include "../platform/graphics_resolution.h"
 #include "../platform/graphics_menu_save.h"
+#include "../platform/motion_blur.h"
 #include "../platform/frame_rate_choices.h"
 #include "../platform/ultrawide.h"
 #ifdef __APPLE__
@@ -290,8 +291,10 @@ bool ApplyPreview() {
     if (!IsLive(setting) ||
         rex::cvar::GetFlagByName(setting.cvar) == setting.value)
       continue;
+    // "set": the setting took the value; what it changes is up to its own code (Motion blur's
+    // waits for the next start, below).
     const bool applied = rex::cvar::SetFlagByName(setting.cvar, setting.value);
-    REXLOG_INFO("Graphics menu: live {}={} applied={}", setting.cvar,
+    REXLOG_INFO("Graphics menu: live {}={} set={}", setting.cvar,
                 setting.value, applied);
     success &= applied;
   }
@@ -412,9 +415,9 @@ void Snapshot() {
       settings[index].choices.push_back({std::to_string(degrees), std::to_string(degrees) + " degrees"});
   auto &modes = settings[1].choices;
 #ifdef _WIN32
-  if (rex::cvar::GetFlagByName("gpu_backend") == "vulkan" &&
-      (rex::cvar::GetFlagByName("gpu_vendor") == "nvidia" ||
-       std::getenv("FORZA_DLSS_RUNTIME"))) {
+  // DLSS starts only from the runtime folder the launcher prepares and names (FORZA_DLSS_RUNTIME;
+  // the renderer refuses it otherwise), so without one it is not offered.
+  if (rex::cvar::GetFlagByName("gpu_backend") == "vulkan" && std::getenv("FORZA_DLSS_RUNTIME")) {
     modes.insert(modes.end(), {{"quality", "DLSS Quality"},
                                {"balanced", "DLSS Balanced"},
                                {"dlss", "DLSS Performance"}});
@@ -816,7 +819,7 @@ std::string Help(size_t i) {
   if (i == kCarDetail)
     return "How far other cars keep their detailed models: High twice the game's distance and twice as many detailed cars, Ultra four times. Console is the game's. Save applies this change.";
   if (i == kMotionBlur)
-    return "Blur moving scenery and wheels while driving fast. Off eliminates speed blur trails while keeping tone mapping, bloom and vignette untouched. Save applies this change.";
+    return "Blur moving scenery and wheels while driving fast. Off eliminates speed blur trails while keeping tone mapping, bloom and vignette untouched. Save keeps the choice; it takes effect at the next start.";
   if (i == kMinimapOrientation)
     return "Vehicle keeps the stock minimap. Camera rotates it with where you look. TU4 desktop gameplay only; the full map stays unchanged. Save keeps the choice; Back discards.";
   if (std::find(kCameraFovs.begin(), kCameraFovs.end(), i) != kCameraFovs.end())
@@ -1021,6 +1024,21 @@ bool KeepOtherEdits(std::string &message) {
   return !unsaved_keys.empty() ||
          !save::ChangedRows(StorableRows(saved_settings), StorableRows(settings)).empty();
 }
+// A Save's message stays in the description box until the cursor moves or a row changes. The game
+// calls the input handler below every frame, with or without a button, and it used to put the
+// row's help back each time, so the message was gone within a frame and never seen (#1092).
+bool save_message_shown = false;
+std::vector<std::string> ShownValues() {
+  std::vector<std::string> values;
+  for (const auto &setting : settings) values.push_back(setting.value);
+  return values;
+}
+void ShowHelp(Native &ui, bool moved) {
+  if (save_message_shown && !moved)
+    return;
+  save_message_shown = false;
+  ui.Binding(graphics_screen + 0x17C, Help(selected_setting));
+}
 void Footer(Native &ui, uint8_t *base) {
   const auto footer = ui.Call(0x82746638, {graphics_screen});
   if (!footer) return;
@@ -1140,11 +1158,13 @@ extern "C" REX_FUNC(sub_82739190) {
     return;
   uint32_t component = Read(base, graphics_screen + 0x16C);
   if (ctx.r5.u32 == component + 8) {
+    const auto previous = selected_setting;
     selected_setting = ctx.r6.u32 < kDisplayOrder.size() ? kDisplayOrder[ctx.r6.u32] : 0;
-    ui.Binding(graphics_screen + 0x17C, Help(selected_setting));
+    ShowHelp(ui, selected_setting != previous);
   } else {
+    const auto before = ShownValues();
     SyncSettings(ui, base);
-    ui.Binding(graphics_screen + 0x17C, Help(selected_setting));
+    ShowHelp(ui, ShownValues() != before);
   }
 }
 extern "C" REX_FUNC(sub_827142C0) {
@@ -1178,6 +1198,7 @@ extern "C" REX_FUNC(sub_827142C0) {
   text_controls.clear();
   graphics_screen = 0;
   save_requested = false;
+  save_message_shown = false;
 }
 extern "C" REX_FUNC(sub_82736B08) {
   if (forza::custom_race::TryInput(ctx, base)) return;
@@ -1205,9 +1226,11 @@ extern "C" REX_FUNC(sub_82736B08) {
     return;
   }
   const auto component = Read(base, graphics_screen + 0x16C);
+  const auto before = ShownValues();
+  const auto previous = selected_setting;
   ui.Call(Read(base, Read(base, component) + 0x34), {component, ctx.r4.u32});
   SyncSettings(ui, base);
-  ui.Binding(graphics_screen + 0x17C, Help(selected_setting));
+  ShowHelp(ui, selected_setting != previous || ShownValues() != before);
 }
 namespace forza::graphics_menu {
 namespace {
@@ -1424,6 +1447,8 @@ void Tick(PPCContext& ctx, uint8_t* base) {
     const auto prefix = applying_request + "|";
     if (result.rfind(prefix, 0) != 0) return;
     const auto status = result.substr(prefix.size());
+    // "id width height scale mode": the upscaler or anti-aliasing asked for.
+    const auto requested_mode = applying_request.substr(applying_request.rfind(' ') + 1);
     applying_request.clear();
     completed = true;
     // The upscaler now in use: the new one, or the old one again after a failure.
@@ -1433,11 +1458,13 @@ void Tick(PPCContext& ctx, uint8_t* base) {
       success = CommitSettings();
       message = success ? "Settings saved." : "Applied, but could not save settings.";
     } else {
-      message = status;
+      message = save::RebuildFailureMessage(status, requested_mode);
     }
     applying_settings.clear();
   }
   if (!completed) return;
+  if (success && forza::MotionBlurWaitsForRestart())
+    message += " Motion blur changes at the next start.";
   if (!success) {
     RestorePreview();
     settings = saved_settings;
@@ -1447,6 +1474,7 @@ void Tick(PPCContext& ctx, uint8_t* base) {
   }
   REXLOG_INFO("Graphics menu: {}", message);
   ui.Binding(graphics_screen + 0x17C, message);
+  save_message_shown = true;
 }
 } // namespace forza::graphics_menu
 #else

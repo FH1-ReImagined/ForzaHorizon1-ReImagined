@@ -185,6 +185,8 @@ namespace forza {
 void UpdatePerformanceOverlay() { Check(graphics_snapshot, "title layout tick only"); }
 // Defined in main.cpp, which this test does not build (#1154: MSVC needs it to link).
 void ApplyPresentOnSubmissionDefault(std::string_view) {}
+// Defined in platform/motion_blur_fix.cpp, which this test does not build.
+bool MotionBlurWaitsForRestart() { return false; }
 }
 
 namespace {

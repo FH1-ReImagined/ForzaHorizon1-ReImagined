@@ -39,6 +39,17 @@ inline std::vector<Row> ChangedRows(const std::vector<Row>& baseline, const std:
   return out;
 }
 
+// What the screen says when the renderer refuses a rebuild (`status`, its "error: ..." text) for
+// `mode` (the upscaler or anti-aliasing asked for). DLSS can only be tried: NVIDIA's runtime says
+// whether the card runs it when it starts, so its failure gets a reason a player can act on.
+inline std::string RebuildFailureMessage(std::string_view status, std::string_view mode) {
+  const bool dlss = mode == "quality" || mode == "balanced" || mode == "dlss" || mode == "dlaa";
+  if (dlss && status.rfind("error: initialization failed", 0) == 0)
+    return "NVIDIA DLSS could not start: it needs a GeForce RTX card and a current NVIDIA driver. "
+           "The previous settings are back.";
+  return std::string(status);
+}
+
 // Rows the launcher checks against each other: an Anti-aliasing row against the Upscaling row
 // beside it, or against its own upscaler when the file has none (ingame.translate_partial). A row it
 // refuses stays in the file, so these two are stored together: when either is to be stored, the

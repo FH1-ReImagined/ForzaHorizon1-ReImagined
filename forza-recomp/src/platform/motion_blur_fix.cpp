@@ -39,6 +39,9 @@ namespace forza {
 
 namespace {
 uint32_t blur_scale_addr = 0;
+// What the velocity scale in the image says now: the game's 5.0 until a change goes through.
+bool image_enabled = true;
+
 
 void ApplyMotionBlurScale(bool enabled) {
   if (!blur_scale_addr) return;
@@ -49,9 +52,10 @@ void ApplyMotionBlurScale(bool enabled) {
   auto* h = memory->LookupHeap(blur_scale_addr);
   if (!h) return;
   uint32_t old_protect = 0;
-  // The page can't always be made writable later on (#638: on Windows the image page reads as
-  // uncommitted for this heap by the time the pause menu's toggle runs). Writing anyway faults;
-  // skip the change instead, and the setting takes effect at the next start.
+  // By the time a menu can change it, this part of the image is released (its guest page reads
+  // as free, host access none; seen on Linux and Windows, #1092) and the game draws with the copies
+  // it made of these constants when it created the shader. Writing here faults (#638) and would
+  // change nothing; skip it, and the setting takes effect at the next start.
   if (!h->QueryProtect(blur_scale_addr, &old_protect) ||
       !h->Protect(blur_scale_addr & ~(kPage - 1), kPage,
                   rex::memory::kMemoryProtectRead | rex::memory::kMemoryProtectWrite)) {
@@ -63,6 +67,7 @@ void ApplyMotionBlurScale(bool enabled) {
       uint8_t(val >> 24), uint8_t(val >> 16), uint8_t(val >> 8), uint8_t(val)};
   std::memcpy(base + blur_scale_addr, bytes, 4);
   h->Protect(blur_scale_addr & ~(kPage - 1), kPage, old_protect);
+  image_enabled = enabled;
   REXLOG_INFO("motion blur: {} (velocity scale set to {})",
               enabled ? "enabled" : "disabled", enabled ? 5.0f : 0.0f);
 }
@@ -74,6 +79,10 @@ void SetMotionBlurEnabled(bool enabled) {
 
 bool MotionBlurEnabled() {
   return REXCVAR_GET(motion_blur);
+}
+
+bool MotionBlurWaitsForRestart() {
+  return blur_scale_addr && REXCVAR_GET(motion_blur) != image_enabled;
 }
 
 void PatchMotionBlurStencilThreshold() {

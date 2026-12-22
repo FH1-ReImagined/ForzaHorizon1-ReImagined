@@ -40,6 +40,21 @@ std::string Settings(const std::string& text) {
 int main() {
   const auto opened = Opened();
 
+  // A refused rebuild: DLSS's start failure says why; other refusals keep the renderer's text.
+  Check(RebuildFailureMessage("error: initialization failed; previous settings restored", "quality") ==
+            "NVIDIA DLSS could not start: it needs a GeForce RTX card and a current NVIDIA driver. The "
+            "previous settings are back.",
+        "a DLSS start failure says why");
+  Check(RebuildFailureMessage("error: initialization failed; previous settings restored", "dlaa") ==
+            RebuildFailureMessage("error: initialization failed; previous settings restored", "dlss"),
+        "DLAA and every DLSS mode say the same");
+  Check(RebuildFailureMessage("error: initialization failed; previous settings restored", "fsr3_quality") ==
+            "error: initialization failed; previous settings restored",
+        "an FSR 3 failure keeps the renderer's text");
+  Check(RebuildFailureMessage("error: unsupported graphics settings", "quality") ==
+            "error: unsupported graphics settings",
+        "another DLSS refusal keeps the renderer's text");
+
   // One row changed: only that row, not the forced 72 fps nor the render scale.
   auto changed = ChangedRows(opened, With(opened, "motion_blur", "false"));
   Check(changed.size() == 1 && changed[0].key == "motion_blur" && changed[0].value == "false",
