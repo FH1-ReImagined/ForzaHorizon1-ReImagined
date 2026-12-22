@@ -789,7 +789,9 @@ jobs:
         run: |
           launcher/packaging/ci_apt.sh update && launcher/packaging/ci_apt.sh install -y libegl1 libxkbcommon0 libxcb-cursor0 libdbus-1-3
           QT_QPA_PLATFORM=offscreen python -m unittest discover -s launcher -p 'test_gamepad.py' -v
-          launcher/dist/forza-launcher/forza-launcher --run-script launcher/packaging/gamepad_smoke.py gamepad-smoke.txt
+          # also: SDL2 loads from the bundle, whose SDL folder holds SDL2 itself only (#354)
+          launcher/dist/forza-launcher/forza-launcher --run-script launcher/packaging/gamepad_smoke.py gamepad-smoke.txt || { cat gamepad-smoke.txt; exit 1; }
+          cat gamepad-smoke.txt
           test -s gamepad-smoke.txt
           QT_QPA_PLATFORM=offscreen timeout --kill-after=5s 10s launcher/dist/forza-launcher/forza-launcher || [ $? -eq 124 ]
       - name: Package
@@ -847,7 +849,9 @@ jobs:
           cd launcher
           pyinstaller --noconfirm forza-launcher.spec
           dist/forza-launcher/forza-launcher.exe --version
-          dist/forza-launcher/forza-launcher.exe --run-script packaging/gamepad_smoke.py gamepad-smoke.txt
+          # also: SDL2.dll loads from the bundle, whose SDL folder holds SDL2.dll only (#354)
+          dist/forza-launcher/forza-launcher.exe --run-script packaging/gamepad_smoke.py gamepad-smoke.txt || { cat gamepad-smoke.txt; exit 1; }
+          cat gamepad-smoke.txt
           test -s gamepad-smoke.txt
       # The spec gave forza-launcher.exe a Windows version resource (company, product, description, versions,
       # original file name) from forza_launcher/_version.py; fail the build if it did not land.
