@@ -328,30 +328,70 @@ level and its mips, 5,591,040 bytes at 1024x1024; the target keeps the format 8:
 until the CPU has compressed the copy. Only the resolves into it wait for the GPU and are copied
 back (the renderer copies such a resolve to guest memory before it goes on to the next command,
 as for the 2x hold); the rest of the frame and the picture without damage stay as they were.
-Seen here: the copy drawn at 0D93D000, 0DF11000 and 1EAEE000 in the same session, and the wait
-about 123 ms long each time. When the fetch constant is not what is expected, all of physical
-memory waits instead, until the same compression, with a warning. One line per paint job says so (`Paint job
-<setup>: its damage picture (object <o>, <address> +<bytes> bytes) was copied back for its
-compression, <t> ms after it was made (#1174)`). Several cars drawn at once wait for the range
-that covers all their damage copies. A damage copy whose compression does not come within 10 s
-(a paint job dropped half way) stops waiting, with a line. If the game cannot make the thread
-that ends such a wait, the copy is drawn without it (no scratches, as before; one warning in the
-log for the session) and the next copy tries again. The Paint Shop's previews (kind -1) and photo
-mode's copy (mode 7, which draws its own uncompressed damage texture and always had the
-scratches) are left as they were; a car without a paint job draws none. 2x keeps its hold and
-asks for nothing more.
+The range is set from the copy to its compression, about 123 ms here; that is how long the
+setting holds the range, not a stall (the frames in it are below). One line per paint job says
+so (`Paint job <setup>: its damage picture (object <o>, <address> +<bytes> bytes) was copied back
+for its compression; the range was set <t> ms, from the copy to its compression (#1174)`). Seen
+here: the copy at 0D93D000, 0DF11000 and 1EAEE000 in the same session. When the fetch constant
+is not a 32-bit texture of the size made, all of physical memory waits instead, until the same
+compression, with a warning that gives the words read; that never happened here and was not
+timed (the 2x hold forced at Console once made a 682 ms frame, below). If the game cannot make
+the thread that ends a late wait, the copy is drawn without it (no scratches, as before; one
+warning in the log for the session) and the next copy tries again. The Paint Shop's previews
+(kind -1) and photo mode's copy (mode 7, which draws its own uncompressed damage texture and
+always had the scratches) are left as they were; a car without a paint job draws none. 2x keeps
+its hold and asks for nothing more. The decision is `WaitsForDamageCopy` in
+`src/platform/livery_bake.h`, tested in `tests/livery_bake_test.cpp`.
 
-Checked (Title Update 4, Linux, RADV, Vulkan, 30 fps, the Lancia Delta S4 with a one-layer
-design, Cosmetic Damage on, the same spot and camera as for the report): with the car's damage
-forced to 1.0 through a local test hook, Console now shows the scratches on the whole body, as
-2x does, where before it showed none; the two compressions have different hashes at every
-paint job (`DF417038 ...` for the damage picture against `AD3E120F ...`); real hits on the
-barriers and a guardrail at Console, nothing forced, scratched the painted body; photo mode, 2x
-(the hold's line, no wait line) and an unpainted car (no paint job, no wait) look as before. A
-Garage visit and a car change draw the paint job again, and each time the wait ends at the
-damage compression (one line each). Cost, Console, the frames from 0.5 s before a paint job
-starts to 1 s after its last compression (about 1.8 s, 55 frames), 3 runs each with and without
-the wait (a local test switch), the median of the runs' medians and of their worst frames:
+Three lines should never come; each names the paint job, the damage copy's object and its range,
+and they are outside the paint job log's budget (at most 20 of each in a session): a wait that
+ended because its compression did not come within 10 s (a paint job dropped half way), a
+compression that came after that (`... after its wait had ended: the car may show no
+scratches`), and a damage copy that waits while another one still does (`... waits while another
+one does: the range is <address> +<bytes>`).
+
+One paint job at a time: the game's paint job queue (`sub_825C3220`, TU4) takes the paint job at
+its front, runs its steps (`sub_82D5C5F8`, the only caller of the render steps) for as long as
+they make progress, and removes it only when its state is 18, done; the next one starts after
+that. The same function also gives one step at a time to the paint jobs of a
+second list that are in another phase (4 or 5); whether those can be at steps 13 and 14 was not
+followed. In every log here, the steps of two paint jobs never interleaved, and step 13 (the
+2048 picture with damage) never came: each driving paint job made its picture without damage
+(step 12), compressed it, made the damage copy (step 14) and compressed that, and the wait ended
+at that compression (copy 52.665, compression and end of the wait 52.788 in one disc build
+paint job). If two waits ever overlapped, the range would cover both until the later
+compression (from 0D93D000 to the end of a copy at 1EAEE000 that is about 290 MB, the world's
+depth target included), and the line above would say so.
+
+Checked (Linux, RX 9060 XT with RADV, Vulkan, 30 fps, the Lancia Delta S4 with a one-layer
+design, Cosmetic Damage on, the same spot and camera as for the report), on Title Update 4 and on
+the disc build:
+
+- With the car's damage forced to 1.0 through a local test hook, Console now shows the scratches
+  on the whole body, as 2x does, where before it showed none. The two compressions have
+  different hashes at every paint job (`DF417038 ...` for the damage picture against
+  `AD3E120F ...`); with the wait switched off (a local test switch) they are the same again, on
+  both builds.
+- Disc build: the copy's memory read through the same +168 and +4 (its counterpart of
+  `sub_82F12410` is `sub_82D6ADD0`), at 0D93D000 and 0DF11000, 5,591,040 bytes, no warning.
+- Title Update 4: real hits on the barriers and a guardrail at Console, nothing forced,
+  scratched the painted body; photo mode, 2x (the hold's line, no wait line) and an unpainted car
+  (no paint job, no wait) look as before. A Garage visit and a car change draw the paint job
+  again, and each time the wait ends at the damage compression (one line each).
+
+When a paint job is drawn: offline only the player's own car has one (the CPU cars of a race and
+the traffic have none), and every one here was drawn in a load or a menu: after loading, after the
+Garage, after a car change, after the Paint Shop. Online, another player's car with a paint job
+that joins free roam is drawn while you drive; that was not run here, so what the waits cost
+inside a frame while driving was not measured. What they cost in a menu or a load (disc build,
+frame cost CSV): the damage picture's six copies (its first level and five mips, 5,591,040 bytes)
+come back in one frame, and the command processor waited 1.3 to 3.0 ms for the GPU for them and
+spent 0.3 to 0.4 ms copying; without the wait that frame copies nothing back. While driving, each
+of those six waits would also wait for the GPU work queued before it.
+
+Frames, Title Update 4, Console, from 0.5 s before a paint job starts to 1 s after its last
+compression (about 1.8 s, 55 frames), 3 runs each with and without the wait, the median of the
+runs' medians and of their worst frames:
 
 | Paint job | Without the wait | With the wait |
 | --- | --- | --- |
@@ -359,10 +399,8 @@ the wait (a local test switch), the median of the runs' medians and of their wor
 | After a Garage visit (leaving the outpost) | 33.5 ms, worst 84.8 ms (84.3, 84.8, 85.7) | 33.6 ms, worst 84.8 ms (85.7, 84.8, 84.7) |
 | After a car change (in the outpost's menu) | 33.4 ms, worst 39.8 ms (36.8, 39.8, 42.4) | 33.6 ms, worst 41.2 ms (40.4, 41.8, 41.2) |
 
-The differences are inside the noise of these runs; all three paint jobs come during a load or in
-a menu, not while driving. Not checked: Direct3D 12, Windows, other graphics cards, online
-players' cars, several painted cars drawn at once, and the disc build (its object offsets are
-taken to be the same; if they are not, the warning above says so and all of memory waits).
+The differences are inside the noise of these runs. Not checked: Direct3D 12, Windows, other
+graphics cards, online players' cars, two paint jobs drawn at once, and a frame while driving.
 
 ### Memory
 
