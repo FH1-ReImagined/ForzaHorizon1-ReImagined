@@ -1732,6 +1732,53 @@ lost the last 4 KB (about 20 rows). The first row no longer carries the other th
 since the start (write faults, invalidations, background pipelines), which changes Vulkan's first
 row; Vulkan's other rows are written as before.
 
-Pinned at `1259ae7`, ReIGlue main at #112's merge commit. Over `460cf89` it brings 1420 (#111's
-merge `b1abe6c`) and 1430 (its two commits, `72d42ac` and `42cc6b8`). ReIGlue's own list now
-counts 249 commits.
+First pinned at `1259ae7`, ReIGlue main at #112's merge commit. Over `460cf89` it brought 1420
+(#111's merge `b1abe6c`) and 1430 (its two commits, `72d42ac` and `42cc6b8`). ReIGlue's own list
+then counted 249 commits. The pin then moved to `426d063` (below).
+
+## ReIGlue 1440, 1450 and 1460: the GPU profile on Direct3D 12, a readback test switch, the frame cost CSV's thread timers (#1085, #1093, #607)
+
+Refs #607, #1085, #1093. None of the three changes what a player sees: 1440 and 1460 measure only
+when their testing switch is set, and 1450 adds a test switch whose default is the code as before.
+
+1440 ([ReIGlue #113](https://github.com/FH1-ReImagined/ReIGlue/pull/113)): `fh1_gpu_profile`
+(GPU time per kind of work and per render pass, [perf.md](perf.md)) measures on Direct3D 12 too.
+There the switch was accepted and measured nothing, so the GPU time of the players on older Intel
+graphics, who run Direct3D 12, was never measured (#1085). Both renderers write the same log lines
+and the same CSV, so `tools/pass_cost_report.py` reads a Direct3D 12 run as it reads a Vulkan one.
+Direct3D 12 times with one timestamp query heap for 32 submissions of at most 8,192 timestamps
+each, read only after a submission's fence has passed (nothing waits for the GPU). Three changes to
+Vulkan's numbers as well: a pass ledger mark always gets its timestamp (a new segment drawn on an
+unchanged render pass was added to the previous segment's rows), a submission that runs out of
+timestamps counts once in "full", and the log line says how many frames the submissions not
+measured belong to (`N not measured in M frames`). Off (the default) it makes nothing and costs a
+test per recorded command. Not yet run on Windows.
+
+1450 ([ReIGlue #114](https://github.com/FH1-ReImagined/ReIGlue/pull/114)): `d3d12_readback_release`
+(new, `GPU/D3D12`, debug only, a restart setting), a test switch for #1093's device losses on an
+Intel UHD with Intel's 2020 driver, where the faults were at addresses where only freed resolve
+readback buffers had been. `normal` (the default) is the release of 1390, the code as before. `keep`
+never destroys a readback buffer while the device lives and reuses it for the next buffer of the
+same size; `late` destroys it `d3d12_readback_release_delay` (new, default 600) submissions after
+its release. The log says which mode runs and how many bytes it keeps; the device loss report
+lists the kept or waiting buffers. The address log is a switch of its own,
+`d3d12_readback_address_log` (new, `GPU/D3D12`, debug only, a restart setting, off by default):
+with it the plugin keeps the GPU addresses of the last readback buffers made and released, and a
+device loss with a page fault logs the ones near the fault address (dating a late free against the
+fault), the constants upload pages near it and the operations after the one the GPU was on; without
+it nothing is recorded, also with `late` or `keep`. Nothing in the game or the launcher sets these.
+
+1460 ([ReIGlue #115](https://github.com/FH1-ReImagined/ReIGlue/pull/115)): the frame cost CSV
+(`--fh1_frame_cost_csv`) gets five columns at its end, 53 in all, the same on both renderers:
+`decoder_cpu_ms`, `ring_empty_ms`, `guest_wait_store_ms`, `guest_wait_other_ms` and
+`present_wait_ms`, which say whether a frame waited for the recorder, the decoder, the game's
+commands or the present step (#607; what each is and how to read them is in
+[perf.md](perf.md#frame-cost-csv-fh1_frame_cost_csv)). The timers run only while the CSV is
+written; a player without the switch reads no new clock, and the `GPU minute` line is as before
+unless the timers ran in that minute. With the split command processor, the decoder now hands its
+game waits to the frame of the swap it decoded, so `guest_wait_ms` no longer picks up some of the
+next frame's waits. The game's `tools/test_frame_cost.cpp` passes unchanged.
+
+Pinned at `426d063`, ReIGlue main at #115's merge commit. Over `1259ae7` it brings 1440 (#113's
+merge `2bd3379`), 1450 (#114's merge `6d2336f`) and 1460 (#115's merge `426d063`). ReIGlue's own
+list now counts 252 commits.
