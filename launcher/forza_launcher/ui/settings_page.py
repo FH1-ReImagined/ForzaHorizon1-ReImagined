@@ -1293,7 +1293,7 @@ class SettingsPage(QWidget):
         self.own.setStyleSheet("font-weight: 600;")
         lay.addWidget(self.own)
         # one line, shortened in the middle: a Windows path has no place to wrap (#1185); the tooltip holds all of it
-        h = self.profile_folder = FolderLabel()
+        h = FolderLabel()
         h.setObjectName("help")
         h.setContentsMargins(26, 0, 0, 6)
         h.set_folder(f"Saves in {self.cfg.data_home() / game.LOCAL_PROFILE / game.TITLE_ID}")

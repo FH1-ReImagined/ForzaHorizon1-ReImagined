@@ -18,6 +18,12 @@ from . import theme
 
 
 class FolderLabel(QLabel):
+    """A folder on one line, shortened in the middle, the whole path in its tooltip; selectable, shown as written."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setTextFormat(Qt.PlainText)
+        self.setTextInteractionFlags(Qt.TextSelectableByMouse)
+
     def set_folder(self, folder):
         self.setToolTip(str(folder))
         self.setMinimumWidth(1)    # 0 would leave the minimum at the text's width: the label could never get narrower
@@ -55,7 +61,6 @@ class SavesPage(QWidget):
         row.addWidget(self.edit_button)
         self.location = FolderLabel()
         self.location.setObjectName('muted')
-        self.location.setTextInteractionFlags(Qt.TextSelectableByMouse)
         cl.addLayout(row)
         cl.addWidget(self.location)
         cl.addWidget(label('Uses the profile selected in Settings. Xenia backups use the launcher’s copy; '
