@@ -1553,9 +1553,20 @@ still come last. Auto applies on a Steam Deck (as the GPU detection finds it) wh
 `/sys/class/power_supply` online (type Mains, USB, ...) and the system battery discharging; a controller's or a
 mouse's battery (scope Device) does not count. The power source is read once, at Play; Auto on another PC shows that
 it never applies there. An in-game Graphics Save stores only the rows the player changed (#1092, see
-[graphics-menu.md](graphics-menu.md)), so battery saver's values reach it only in a row the player changed there; a
-file from an older build holds every row, so the values battery saver forced at the last start (kept in
-`launcher.json` under `power`) are still not taken from it as the player's choice. The shader
+[graphics-menu.md](graphics-menu.md)), so battery saver's values reach it only in a row the player changed there,
+with one exception: Upscaling, Anti-aliasing and Output are stored together as the screen shows them when either of the
+first two changed. Battery saver runs FSR 3 as FSR 1, so the screen shows Upscaling Off; if the player then picks SMAA,
+the stored Upscaling Off turns FSR 3 off in the launcher, and at a start Resolution of 1080p and up the stored Output
+sets FSR 3's output to it. At 1280 x 720 (the usual case on a Steam Deck, whose preset leaves Resolution at the default)
+the stored Output sets only Resolution, to 720p, and FSR 3's output stays; an output the screen cannot store (a WxH
+Resolution) is not stored at all. A Save of 0.5.0 and earlier holds every row, so the values battery saver forced at the last start (kept in
+`launcher.json` under `power`) are still not taken from it as the player's choice. Upscaling and Anti-aliasing go
+in together, though: when a Save changed them from what the start ran, all of their values go in, battery saver's
+included, so FSR 3 turned on in the game brings the game's own anti-aliasing, which battery saver had set too, and
+the launcher does not hold FSR 3 with SMAA, which the next start without battery saver (on mains power, for Auto)
+refuses; a start with it turns SMAA into the game's own and runs (#1169; `power.without_forced`). A Save of 0.5.0 and
+earlier, which holds every row, also holds the Upscaling Off the screen showed for battery saver's FSR 1, and that Off
+still turns FSR 3 off in the launcher. The shader
 prebuild plans with the player's own settings. Tests: `launcher/test_power.py` (fake sysfs).
 
 An in-game Graphics Save and a change in the launcher (#1092): the newer one wins. Besides taking the in-game
