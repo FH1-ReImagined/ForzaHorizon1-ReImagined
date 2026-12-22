@@ -1586,5 +1586,65 @@ upscaling off is copied (`vkCmdCopyImage`) instead of blitted, and the log says 
 not qualify, and every later one, use the normal blit. Nothing in the game or the launcher sets
 the switch, so with it off (the default) nothing changes.
 
-Pinned at `c03b1cf`, ReIGlue main at #104's merge commit. Besides 1240 and 1310 it brings two
-commits that change only ReIGlue's `docs/reiglue/commits.md` (the 1310 row and the count line).
+First pinned at `c03b1cf`, ReIGlue main at #104's merge commit. Besides 1240 and 1310 it brought two
+commits that change only ReIGlue's `docs/reiglue/commits.md` (the 1310 row and the count line). The
+pin then moved to `a8fbdb2` (below).
+
+## ReIGlue 1270-1390: weak-GPU switches, device-loss reports and the close fix (#1079, #1093, #1131)
+
+Refs #1031, #1032, #1079, #1093, #1131. Four of these change what a player sees or what the log
+says. The other two add switches for weak GPUs that are off by default and that nothing sets yet.
+
+1360 ([ReIGlue #106](https://github.com/FH1-ReImagined/ReIGlue/pull/106)), Windows and Linux: a
+window close with keyboard and mouse on no longer deadlocks. SDL calls its event watchers while it
+holds the watcher list's lock, and the close was handled inside the watcher. There it waited for
+the keyboard and mouse driver's lock, while the guest's input poll held that lock and waited to
+wake the UI thread. With the game window focused, an X or Alt+F4 close stopped at "Window lost
+focus" and the game kept running (#1079). On Windows and Linux the quit is now handled outside the
+watcher, and the input driver posts its mouse capture update after releasing its lock; macOS keeps
+its own path. The game's close watchdog (#1168) stays as the backstop: it is armed first in
+`OnWindowCloseRequested`, and a close that has not finished in 10 s still ends the game.
+
+1380 ([ReIGlue #108](https://github.com/FH1-ReImagined/ReIGlue/pull/108)), Direct3D 12: the
+renderer's objects get short names, so that a device-lost report says what was at the fault
+address instead of `unnamed` (#1093). That covers textures with their size and format, render
+targets, pool pages, shared memory and its heaps, readback and scratch buffers, descriptor heaps,
+pipelines, command objects and the presenter's textures. Names are set only while DRED or the
+debug layer is on (`gpu_device_lost_breadcrumbs`, on by default) and `d3d12_object_names` is on
+(new, `UI/D3D12`, on by default, a restart setting). The report groups the objects DRED lists at
+the fault address and gives DRED's device state where Windows has it, and the log counts the time
+spent naming. Vulkan, Linux and macOS are unchanged.
+
+1390 ([ReIGlue #109](https://github.com/FH1-ReImagined/ReIGlue/pull/109)), Direct3D 12: a readback
+buffer that leaves its map is released only after the last copy into it has run. Past 256 keys
+the map evicted keys whatever their age, so a buffer could be released while the GPU was still
+copying into it. The device-lost report gets a `Readback maps:` line (keys now and at most, and
+the buffers evicted with a copy in flight), and a map that passes its cap logs a warning once.
+This is probably not the cause of #1093's device losses: those faults were on draws, and a draw
+never reads a readback buffer.
+
+1350 ([ReIGlue #105](https://github.com/FH1-ReImagined/ReIGlue/pull/105)), Vulkan: after a device
+loss the log lists the draws that were in flight with the unfinished one (shaders, counts,
+primitive type, geometry shader, render pass). The GPU can have many later draws in flight, and
+the one that hangs may be any of them (#1131). With `gpu_device_lost_fault_info` (new, `GPU`, off
+by default) the driver's own fault report (`VK_EXT_device_fault`) is logged too where the driver
+offers it, and a start line says whether it does.
+
+1270 ([ReIGlue #95](https://github.com/FH1-ReImagined/ReIGlue/pull/95)), Vulkan: three SPIR-V
+shortcuts for weak GPUs, `spirv_specialize_texture_signs`, `spirv_fast_pixel_math` and
+`spirv_implicit_lod_2d_quad` (#1031). Each is off by default and is a restart setting of its own.
+With all three off the shaders and pipelines are byte for byte as before.
+
+1280 ([ReIGlue #96](https://github.com/FH1-ReImagined/ReIGlue/pull/96)), Vulkan:
+`resolve_into_current_textures`, off by default (a restart setting). A texture that was up to date
+and that a resolve writes in part loads only the rows the resolve wrote, instead of loading whole
+when next used (#1032). Measured at render scale 2 on an RX 9060 XT: 0.86 ms less GPU time a
+frame. It has not been measured on a weak GPU yet.
+
+Nothing in the game or the launcher sets `gpu_device_lost_fault_info`, `d3d12_object_names`,
+`resolve_into_current_textures` or the three `spirv_` switches, and this pin adds no launcher
+option for them.
+
+Pinned at `a8fbdb2`, ReIGlue main at #108's merge commit. Over `c03b1cf` it brings 1270, 1280,
+1350, 1360, 1380, 1390 and one empty commit ("Run CI again"). ReIGlue's own list now counts 245
+commits.

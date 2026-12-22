@@ -132,11 +132,26 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # and 1310 (ReIGlue #102): Linux: the PROCMAP_QUERY lookup of 0028 is always built (headers older
 # than Linux 6.11 compiled it out), so on kernel 6.11 or newer a write-watch fault no longer reads
 # all of /proc/self/maps; older kernels fall back to reading it, as before (#559).
-# The pin is ReIGlue main at #104's merge commit (1240, 1310 and two docs-only commits since a3d8a64).
+# and 1270 (ReIGlue #95): three SPIR-V shortcuts for weak GPUs (spirv_specialize_texture_signs,
+# spirv_fast_pixel_math, spirv_implicit_lod_2d_quad), each off by default; off, the shaders are
+# byte for byte as before (#1031).
+# and 1280 (ReIGlue #96): resolve_into_current_textures (Vulkan, off by default): a texture a resolve
+# writes in part loads only the rows it wrote instead of loading whole when next used (#1032).
+# and 1350 (ReIGlue #105): after a Vulkan device loss the log lists the draws that were in flight
+# with the unfinished one; gpu_device_lost_fault_info (off by default) adds the driver's own fault
+# report where VK_EXT_device_fault is offered (#1131).
+# and 1360 (ReIGlue #106): a window close with keyboard and mouse on no longer deadlocks (the game
+# kept running after X or Alt+F4 with the window focused); the close watchdog stays the backstop (#1079).
+# and 1380 (ReIGlue #108): Direct3D 12 objects get names (d3d12_object_names, on by default, only
+# while DRED is on), so a device loss report says what was at the fault address (#1093).
+# and 1390 (ReIGlue #109): Direct3D 12 readback buffers are released only after their last copy has
+# run, and the device loss report says how full the readback maps were (#1093).
+# The pin is ReIGlue main at #108's merge commit (1270, 1280, 1350, 1360, 1380, 1390 and an empty
+# commit since c03b1cf).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=c03b1cf030f6aff4a176877a450e953b15aada90  # ReIGlue main at #104's merge: 5820a16 (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680) + 1230, 0681, 0690, 0691, 1201, 1210-1220, 1290, 1300, 1240, 1310
+REIGLUE_COMMIT=a8fbdb280d11dfb7918eaee9d4cae9614211f3b5  # ReIGlue main at #108's merge: 5820a16 (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680) + 1230, 0681, 0690, 0691, 1201, 1210-1220, 1290, 1300, 1240, 1310, 1270, 1280, 1350, 1360, 1390, 1380
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
