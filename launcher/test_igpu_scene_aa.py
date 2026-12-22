@@ -134,6 +134,56 @@ class Classification(unittest.TestCase):
         for name in ("Navi 23 [Radeon RX 6600/6600 XT/6600M]", "Radeon RX 7600"):
             self.assertIs(specs.is_integrated(gpu.AMD, name, 8.0), False, name)
 
+    def test_panther_lake_arc_b370_and_b390_are_integrated(self):
+        names = specs.parse_lspci("\n".join(
+            f'0{i}:02.0 "VGA compatible controller" "Intel Corporation" "{dev}" -r04 "x" "y"'
+            for i, dev in enumerate(("Panther Lake [Arc B390]", "Panther Lake [Arc B370]"))))
+        self.assertEqual(sorted(names.values()), ["Arc B370", "Arc B390"])
+        for name in ("Arc B370", "Arc B390", "Intel(R) Arc(TM) B390 GPU", "Intel(R) Arc(TM) B370 GPU",
+                     "Intel(R) Arc(TM) B390 Graphics"):
+            self.assertIs(specs.is_integrated(gpu.INTEL, name, 0.5), True, name)
+            self.assertTrue(specs.integrated_graphics(pc(name, gpu.INTEL)), name)
+        for name in ("Arc B570", "Arc B580", "Intel(R) Arc(TM) B570 Graphics", "Intel(R) Arc(TM) B580 Graphics",
+                     "Arc B380", "Arc A380"):
+            self.assertIs(specs.is_integrated(gpu.INTEL, name, 10.0), False, name)
+
+    def test_strix_halo_is_not_integrated_on_either_system(self):
+        line = ('c4:00.0 "Display controller" "Advanced Micro Devices, Inc. [AMD/ATI]" '
+                '"Strix Halo [Radeon Graphics / Radeon 8050S Graphics / Radeon 8060S Graphics]" -rc1 "x" "y"')
+        linux = list(specs.parse_lspci(line).values())[0]
+        for name in (linux, "AMD Radeon(TM) 8060S Graphics", "AMD Radeon(TM) 8050S Graphics"):
+            for vram in (0.5, 4.0, 32.0):
+                self.assertIs(specs.is_integrated(gpu.AMD, name, vram), False, (name, vram))
+            for vram in (0.5, 16.0):   # a small carve-out on Windows, or most of the memory
+                machine = pc(name, gpu.AMD, vram, "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S", 16)
+                self.assertNotEqual(specs.gpu_tier(machine), specs.LOW, (name, vram))
+                r = specs.recommended(machine, {**schema.defaults(), **config_first_run()}, gpu.AMD)
+                self.assertNotIn("scene_msaa", r)
+                self.assertNotIn("scene_resolution", r)
+        # the probe (an integrated device) does not make it integrated on the button either
+        strix_vk = {"name": "AMD Radeon(TM) 8060S Graphics", "vendor_id": 0x1002, "device_id": 0x1586, "type": 1,
+                    "api": "1.4.308", "driver": 0}
+        with tempfile.TemporaryDirectory() as t:
+            c = first_start(t, gpu.AMD, pc("AMD Radeon(TM) 8060S Graphics", gpu.AMD, 16.0), [strix_vk],
+                            content={"settings": {}})
+            self.assertFalse(c.integrated_graphics(gpu.AMD))
+            self.assertNotIn("scene_msaa", c.set_gpu_vendor(gpu.AMD, True))
+
+    def test_a_navi_chip_called_radeon_graphics_is_discrete(self):
+        lines = "\n".join((
+            '03:00.0 "VGA compatible controller" "Advanced Micro Devices, Inc. [AMD/ATI]" "Navi 33 [Radeon Graphics]" '
+            '-rc1 "x" "y"',
+            '0e:00.0 "VGA compatible controller" "Advanced Micro Devices, Inc. [AMD/ATI]" "Granite Ridge [Radeon Graphics]" '
+            '-rc5 "x" "y"',
+            '0f:00.0 "VGA compatible controller" "Advanced Micro Devices, Inc. [AMD/ATI]" "Navi 48 [Radeon RX 9070/9070 XT]" '
+            '-rc0 "x" "y"'))
+        names = specs.parse_lspci(lines)
+        self.assertEqual(names, {"03:00.0": "Navi 33 [Radeon Graphics]", "0e:00.0": "Granite Ridge [Radeon Graphics]",
+                                 "0f:00.0": "Radeon RX 9070/9070 XT"})
+        self.assertIs(specs.is_integrated(gpu.AMD, names["03:00.0"], 8.0), False)
+        self.assertIs(specs.is_integrated(gpu.AMD, names["0e:00.0"], 0.5), True)
+        self.assertIs(specs.is_integrated(gpu.AMD, names["0f:00.0"], 16.0), False)
+
     def test_the_texts_name_the_real_setting(self):
         row = schema.BY_KEY["scene_msaa"]
         from forza_launcher.ui.settings_page import TAB_SECTIONS
@@ -141,12 +191,17 @@ class Classification(unittest.TestCase):
         path = f"Settings > Graphics > {row.section} > {row.label}"
         self.assertEqual(specs.SCENE_AA_PATH, path)
         self.assertEqual(specs.INTEGRATED_SUMMARY, "On integrated graphics also Scene anti-aliasing (MSAA) Off: faster, "
-                         f"with rougher edges. To turn it back on: {path}.")
+                         f"with rougher edges. To change it: {path}.")
+        self.assertEqual(specs.INTEGRATED_SUMMARY_SHORT,
+                         "Scene anti-aliasing (MSAA) Off on integrated graphics: faster, with rougher edges.")
+        for text in (specs.INTEGRATED_SUMMARY, specs.INTEGRATED_SUMMARY_SHORT, specs.INTEGRATED_DEFAULTS_NOTE):
+            self.assertNotIn("back on", text)        # true also for a player whose value never was Off
         self.assertIn(row.label + " Off", specs.INTEGRATED_DEFAULTS_NOTE)
         self.assertIn(path, specs.INTEGRATED_DEFAULTS_NOTE)
         self.assertIn(OFF, [v for v, _ in row.choices])
 
-    def test_the_anti_aliasing_help_holds_with_scene_anti_aliasing_off(self):
+    def test_the_anti_aliasing_texts_hold_with_scene_anti_aliasing_off(self):
+        self.assertIn(("game", "Game default"), schema.BY_KEY["forza_antialiasing"].choices)
         text = schema.BY_KEY["forza_antialiasing"].help
         self.assertNotIn("preserves guest MSAA", text)
         self.assertIn("Game default uses the game's own anti-aliasing, as set in Scene anti-aliasing (MSAA).", text)
@@ -272,6 +327,39 @@ class UseRecommendedForThisCard(unittest.TestCase):
             c = first_start(t, gpu.NVIDIA, hybrid_laptop()[0], [UHD_2141, GTX1650TI_VK])
             self.assertEqual(scene_aa(c), GAME)
 
+    def test_the_probe_counts_only_where_it_names_the_games_device(self):
+        # the hybrid laptop with Intel chosen, by Graphics API and device index
+        cases = (({}, True, True),                                      # Vulkan
+                 ({"gpu_backend": "d3d12"}, True, True),                # Direct3D 12, the game picks by --gpu_vendor
+                 ({"gpu_backend": "d3d12", "vulkan_device": 0}, True, False),   # an index: no --gpu_vendor
+                 ({"gpu_backend": "regpu"}, True, False),               # ReGPU takes its own adapter
+                 ({"vulkan_device": 0}, True, True),                    # Vulkan, the index names the UHD
+                 ({"vulkan_device": 1}, True, False),                   # Vulkan, the index names the GeForce
+                 ({"gpu_backend": "d3d12"}, False, True))               # Linux: no Graphics API choice, Vulkan
+        for settings, windows, want in cases:
+            with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", windows):
+                c = first_start(t, gpu.NVIDIA, hybrid_laptop()[0], [UHD_2141, GTX1650TI_VK], windows,
+                                content={"settings": {}})
+                c.settings.update(settings)
+                self.assertEqual(c.integrated_graphics(gpu.INTEL), want, (settings, windows))
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+            c = first_start(t, gpu.NVIDIA, hybrid_laptop()[0], [UHD_2141, GTX1650TI_VK], content={"settings": {}})
+            c.settings["gpu_backend"] = "d3d12"
+            c.advanced["extras_toml"] = "d3d12_adapter = 1"
+            self.assertFalse(c.integrated_graphics(gpu.INTEL))
+
+    def test_the_short_form_after_the_driver_sentence(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+            c = first_start(t, gpu.INTEL, UHD, [UHD_2115], windows=True)
+            text = c.preset_summary(gpu.INTEL)
+            hint = gpu.intel_driver_hint(UHD_2115)
+            self.assertIn(hint, text)
+            self.assertTrue(text.endswith(f"{hint} {specs.INTEGRATED_SUMMARY_SHORT}"), text)
+            self.assertNotIn(specs.SCENE_AA_PATH, text)
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
+            c = first_start(t, gpu.INTEL, UHD, [UHD_2141], windows=True)
+            self.assertTrue(c.preset_summary(gpu.INTEL).endswith(specs.INTEGRATED_SUMMARY))
+
     def test_other_not_sure_has_no_recommendation(self):
         with tempfile.TemporaryDirectory() as t:
             c = first_start(t, gpu.INTEL, UHD, [UHD_2141], content={"settings": {}})
@@ -349,21 +437,23 @@ class SettingsPage(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
+        devices = device if isinstance(device, list) else [device]
         build_env.forget_tools()
         self.addCleanup(build_env.forget_tools)
         for p in (mock.patch("forza_launcher.paths.config_dir", return_value=root),
                   mock.patch.object(build_env, "_detect_tools", return_value=build_env.Tools()),
                   mock.patch("forza_launcher.game.find_game", return_value=(None, [])),
                   mock.patch.object(gpu, "IS_WINDOWS", False),
-                  mock.patch.object(gpu, "vulkan_devices", return_value=[device])):
+                  mock.patch.object(gpu, "vulkan_devices", return_value=devices),
+                  mock.patch.object(specs, "detect", side_effect=AssertionError("this PC's own specs were read"))):
             p.start()
             self.addCleanup(p.stop)
         # a player's launcher.json, its PC already detected (this PC's own specs are never read)
         (root / "launcher.json").write_text(json.dumps({
             "settings": {"scene_msaa": "game"},
-            "gpu": {"vendor": vendor, "detected": vendor, "name": machine.gpu_name, "checked": True},
+            "gpu": {"vendor": vendor, "detected": vendor, "name": machine.gpu_name, "checked": True, "vulkan": devices},
             "specs": {"checked": True, "fingerprint": specs.fingerprint(), "dismissed": "", "world_detail": "",
-                      "values": dataclasses.asdict(machine)}}))
+                      "values": dataclasses.asdict(machine), "rules": specs.RULES}}))
         cfg = Config(root / "launcher.json")
         cfg.d["check_updates"] = False
         cfg.advanced["data_root"] = str(root / "data")
@@ -413,6 +503,99 @@ class SettingsPage(unittest.TestCase):
         self.assertNotIn(schema.BY_KEY["scene_msaa"].label, ask.call_args[0][2])
         win.settings.gpu_apply.click()
         self.assertEqual(scene_aa(cfg), GAME)
+
+
+
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
+class StoredSpecsFrom050(unittest.TestCase):
+    """A launcher.json of 0.5.0 holds the specs detected with its rules (no "rules" revision): an Arc A770M laptop
+    stored as integrated graphics, a Phoenix1 APU with a 4 GB carve-out stored as discrete. The first start of this
+    launcher detects them once again; the player's settings stay exactly as they were."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    SETTINGS = {"scene_msaa": "game", "frame_rate": 60, "scene_resolution": "720", "resolution_scale": 1,
+                "present_effect": "fsr"}
+
+    def start(self, vendor, stored, now, devices):
+        from forza_launcher.ui.window import MainWindow
+        tmp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        build_env.forget_tools()
+        self.addCleanup(build_env.forget_tools)
+        self.detect = mock.Mock(return_value=now)
+        for p in (mock.patch("forza_launcher.paths.config_dir", return_value=root),
+                  mock.patch.object(build_env, "_detect_tools", return_value=build_env.Tools()),
+                  mock.patch("forza_launcher.game.find_game", return_value=(None, [])),
+                  mock.patch.object(gpu, "IS_WINDOWS", False),
+                  mock.patch.object(gpu, "vulkan_devices", return_value=devices),
+                  mock.patch.object(specs, "detect", self.detect)):
+            p.start()
+            self.addCleanup(p.stop)
+        (root / "launcher.json").write_text(json.dumps({
+            "settings": dict(self.SETTINGS),
+            "gpu": {"vendor": vendor, "detected": vendor, "name": stored.gpu_name, "checked": True, "vulkan": devices},
+            "specs": {"checked": True, "fingerprint": specs.fingerprint(), "dismissed": "", "world_detail": "",
+                      "values": dataclasses.asdict(stored)},
+            "migrated": {"scene_540": True, "paint_job_2x": True, "discord_application_id": True,
+                         "gpu_wait_blocking": True, "nvidia_pipeline_cache": True}}))
+        before = dict(Config(root / "launcher.json").settings)
+        cfg = Config(root / "launcher.json")
+        cfg.d["check_updates"] = False
+        cfg.advanced["data_root"] = str(root / "data")
+        win = MainWindow(cfg)
+        self.addCleanup(win.close)
+        self.app.processEvents()
+        return win, cfg, before
+
+    def check(self, vendor, stored, now, devices, integrated_now):
+        win, cfg, before = self.start(vendor, stored, now, devices)
+        self.assertEqual(self.detect.call_count, 1)                    # once, for the older rules
+        self.assertEqual(cfg.d["specs"]["rules"], specs.RULES)
+        self.assertIs(cfg.pc_specs().integrated, integrated_now)
+        self.assertEqual(cfg.settings, before)                         # no setting changed
+        self.assertEqual(json.loads(cfg.path.read_text())["specs"]["rules"], specs.RULES)   # saved
+        self.assertFalse(cfg.detect_specs())                           # and not again
+        win.settings.gpu_apply.click()                                 # the card's button
+        self.assertEqual(scene_aa(cfg), OFF if integrated_now else GAME)
+        cfg.settings["scene_msaa"] = "2x"
+        with mock.patch("forza_launcher.ui.window.QMessageBox.question", return_value=QMessageBox.Yes):
+            win.reset_settings()
+        self.assertEqual(scene_aa(cfg), OFF if integrated_now else GAME)
+        self.assertEqual(self.detect.call_count, 1)
+
+    def test_arc_a770m_stored_as_integrated(self):
+        name = "Intel(R) Arc(TM) A770M Graphics"
+        stored = dataclasses.replace(pc(name, gpu.INTEL, 16.0), integrated=True)    # 0.5.0's rules
+        now = pc(name, gpu.INTEL, 16.0)
+        self.assertIs(now.integrated, False)
+        arc = {"name": name, "vendor_id": 0x8086, "device_id": 0x5690, "type": 2, "api": "1.3.289", "driver": 0}
+        self.check(gpu.INTEL, stored, now, [arc], False)
+
+    def test_phoenix1_stored_as_discrete(self):
+        stored = dataclasses.replace(pc("Phoenix1", gpu.AMD, 4.0, "AMD Ryzen 7 7840HS", 8), integrated=False)
+        now = pc("Phoenix1", gpu.AMD, 4.0, "AMD Ryzen 7 7840HS", 8)
+        self.assertIs(now.integrated, True)
+        # no probe result: the specs alone decide
+        self.check(gpu.AMD, stored, now, None, True)
+
+
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
+class ResetFollowsTheButton(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_hybrid_laptop_with_intel_chosen(self):
+        # the specs' card is the GeForce; the stored probe says the game takes the UHD with Intel chosen
+        for vendor, want in ((gpu.INTEL, OFF), (gpu.NVIDIA, GAME)):
+            win, cfg = SettingsPage.window(self, vendor, hybrid_laptop()[0], [UHD_2141, GTX1650TI_VK])
+            with mock.patch("forza_launcher.ui.window.QMessageBox.question", return_value=QMessageBox.Yes):
+                win.reset_settings()
+            self.assertEqual(scene_aa(cfg), want, vendor)
 
 
 if __name__ == "__main__":

@@ -99,6 +99,26 @@ _INTEL_DISCRETE = re.compile(r"\barc(?:\(tm\))?\s+(?:pro\s+)?[ab]\d{2,3}m?\b|\bd
 _OLD_CARD = re.compile(r"\bgtx\b|\bgt\s?\d{3}\b|\brx\s?[45]\d{2}\b|\bvega\b|\br[579]\s?\d{3}\b|"
                        r"\bradeon\s+hd\b|\bhd\s?[5-7]\d{3}\b|\bfury\b|\btitan\b(?!\s+rtx)|\bgeforce\s+\d{3}", re.I)
 _NEW_CARD = re.compile(r"\brtx\b|\brx\s?[6-9]\d{3}\b|\barc(?:\(tm\))?\s+(?:pro\s+)?[ab]\d{2,3}m?\b", re.I)
+# Names decided before the rules above. Panther Lake's integrated graphics are called Arc B370 and Arc B390 (pci.ids
+# "Panther Lake [Arc B390]"; exactly those two). Strix Halo's Radeon 8050S / 8060S count as discrete for the defaults
+# (lspci "Radeon Graphics / Radeon 8050S Graphics / Radeon 8060S Graphics", Windows "AMD Radeon(TM) 8060S Graphics"),
+# and so does a Navi chip whatever its bracketed name says (lspci "Navi 33 [Radeon Graphics]", parse_lspci).
+# The revision of these rules: launcher.json keeps the specs detected with an older one (Config.detect_specs detects
+# them once again). 1: up to 0.5.0. 2: Arc A-M laptop cards discrete, lspci's Phoenix, HawkPoint and Krackan2
+# integrated, the names below (#640).
+RULES = 2
+_INTEGRATED_ARC = re.compile(r"\barc(?:\(tm\))?\s+b3[79]0\b", re.I)
+_STRIX_HALO = re.compile(r"\bradeon(?:\(tm\))?\s+80[56]0s\b", re.I)
+_NOT_INTEGRATED = re.compile(_STRIX_HALO.pattern + r"|\bnavi\s?\d+\b", re.I)
+
+
+def named(name: str):
+    """True / False when the name alone decides (the names above), else None."""
+    if _NOT_INTEGRATED.search(name or ""):
+        return False
+    if _INTEGRATED_ARC.search(name or ""):
+        return True
+    return None
 
 
 def is_integrated(vendor: str, name: str, vram_gb: float = 0.0):
@@ -108,6 +128,8 @@ def is_integrated(vendor: str, name: str, vram_gb: float = 0.0):
         return True
     if vendor == gpu.NVIDIA:
         return False
+    if named(n) is not None:
+        return named(n)
     if _INTEGRATED_NAME.search(n) and not _INTEL_DISCRETE.search(n) and not _NEW_CARD.search(n):
         return True
     if vendor == gpu.INTEL:
@@ -149,7 +171,8 @@ def gpu_tier(s: Specs) -> str:
         return LOW
     if s.vram_gb > 0:
         if s.vram_gb < 3.5:
-            return LOW
+            # Strix Halo's memory is the system's: a small carve-out says nothing about it (no low tier, #640)
+            return MID if _STRIX_HALO.search(name) else LOW
         if s.vram_gb < 7.5 or _OLD_CARD.search(name):
             return MID
         return HIGH
@@ -161,6 +184,8 @@ def gpu_tier(s: Specs) -> str:
 def integrated_graphics(s: Specs) -> bool:
     """The card the game would use (detect: discrete before integrated) is integrated graphics, a Steam Deck's
     too: the detected flag, else its name when the flag is unknown. False when nothing is known."""
+    if named(s.gpu_name) is not None:
+        return named(s.gpu_name)
     return s.integrated is True or (s.integrated is None and bool(_INTEGRATED_NAME.search(s.gpu_name or "")))
 
 
@@ -170,11 +195,14 @@ def integrated_graphics(s: Specs) -> bool:
 # docs/perf.md ("Scene anti-aliasing Off by default on integrated graphics"). The edges are rougher.
 INTEGRATED_SETTINGS = {"scene_msaa": "off"}
 SCENE_AA_PATH = "Settings > Graphics > Picture > Scene anti-aliasing (MSAA)"
+# What the recommended settings hold, true whatever the player's own value is now.
 INTEGRATED_SUMMARY = ("On integrated graphics also Scene anti-aliasing (MSAA) Off: faster, with rougher edges. "
-                      f"To turn it back on: {SCENE_AA_PATH}.")
+                      f"To change it: {SCENE_AA_PATH}.")
+# The same in short, for a "Recommended:" line that already has the Intel driver sentence.
+INTEGRATED_SUMMARY_SHORT = "Scene anti-aliasing (MSAA) Off on integrated graphics: faster, with rougher edges."
 # The card area with "Other / not sure" (no preset): a new launcher.json and Reset still set it there.
 INTEGRATED_DEFAULTS_NOTE = ("On integrated graphics they include Scene anti-aliasing (MSAA) Off: faster, with rougher "
-                            f"edges. To turn it back on: {SCENE_AA_PATH}.")
+                            f"edges. To change it: {SCENE_AA_PATH}.")
 
 
 def entry_card(s: Specs) -> bool:
@@ -270,7 +298,10 @@ def parse_lspci(text: str):
         if len(cells) < 4 or not re.search(r"vga|3d controller|display controller", cells[1], re.I):
             continue
         m = re.search(r"\[([^\]]+)\]", cells[3])
-        out[re.sub(r"^[0-9a-f]{4}:(?=\S+:)", "", cells[0])] = m.group(1) if m else cells[3]
+        # a bracket that says only "Radeon Graphics" keeps the chip's codename: "Navi 33 [Radeon Graphics]" is a
+        # discrete card, "Granite Ridge [Radeon Graphics]" integrated graphics
+        keep = not m or re.fullmatch(r"\s*radeon graphics\s*", m.group(1), re.I)
+        out[re.sub(r"^[0-9a-f]{4}:(?=\S+:)", "", cells[0])] = cells[3] if keep else m.group(1)
     return out
 
 

@@ -4782,21 +4782,32 @@ picture: edges are rougher. A launcher.json that already holds the player's sett
 banner's "Use recommended" does not set it either), discrete cards keep the game's 4x, and the Steam Deck had it
 already (its preset, #140).
 
-- **Which PCs.** A new launcher.json and Reset use the launcher's rule for the card the game would use
-  (`specs.integrated_graphics`), whatever card is chosen in Settings, "Other / not sure" included, exactly as the
-  540p 3D scene does; on a laptop with a discrete card as well, the discrete card decides. With "Other / not sure"
-  the card area says that the general defaults include it on integrated graphics. "Use the recommended settings for
-  this card" (and Yes when choosing a card) also counts the device the game takes for the chosen card in the Vulkan
-  probe (`Config.integrated_graphics`): on a laptop with an Intel UHD and a GeForce, choosing Intel sets Off,
-  choosing NVIDIA does not.
+- **Which PCs.** A new launcher.json uses the launcher's rule for the card the game would use
+  (`specs.integrated_graphics`; the Vulkan probe does not exist yet at that moment), whatever card is chosen,
+  "Other / not sure" included, exactly as the 540p 3D scene does; on a laptop with a discrete card as well, the
+  discrete card decides. "Use the recommended settings for this card", Yes when choosing a card, and Reset settings
+  also count the device the game takes for the chosen card in the stored Vulkan probe (`Config.integrated_graphics`):
+  on a laptop with an Intel UHD and a GeForce, choosing Intel sets Off, choosing NVIDIA does not. The probe counts
+  only where it names the game's device: on Vulkan, and on Direct3D 12 without a device index or `d3d12_adapter` of
+  the player's; never on ReGPU, which takes its own adapter. With "Other / not sure" the card area says that the
+  general defaults include it on integrated graphics.
 - **Switching cards.** Off stays after a change from integrated to discrete graphics, as the 540p scene does: the
   launcher cannot tell an Off it set from one the player chose. Reset settings brings back 4x.
-- **Classification fixes in the same change**, which also give these PCs the integrated tier and the 540p scene on
-  a new profile: Intel Arc A-series laptop cards (A370M, A550M, A730M, A770M, Pro A60M) were taken for integrated
-  graphics (no word boundary before the M; on Linux lspci drops the "DG2" prefix) and now count as discrete; on
-  Linux, lspci's names of Radeon APUs without a marketing name, "Phoenix1", "Phoenix2" (Radeon 740M to 780M),
-  "HawkPoint1", "HawkPoint2" (8040 series) and "Krackan2", now count as integrated whatever their memory carve-out
-  (before, only a carve-out of 2 GB or less did; names from the PCI ID database, hwdata `pci.ids` 2026.07.30).
+- **Classification fixes in the same change**, which also change the graphics tier and the 540p scene of these PCs
+  on a new profile:
+  - Intel Arc A-series laptop cards (A370M, A550M, A730M, A770M, Pro A60M) were taken for integrated graphics (no
+    word boundary before the M; on Linux lspci drops the "DG2" prefix) and count as discrete.
+  - Panther Lake's integrated graphics, Arc B370 and Arc B390 (those two names), count as integrated; B570, B580
+    and the A-series stay discrete.
+  - On Linux, lspci's names of Radeon APUs without a marketing name, "Phoenix1", "Phoenix2" (Radeon 740M to 780M),
+    "HawkPoint1", "HawkPoint2" (8040 series) and "Krackan2", count as integrated whatever their memory carve-out
+    (before, only a carve-out of 2 GB or less did; names from the PCI ID database, hwdata `pci.ids` 2026.07.30).
+  - Strix Halo (Radeon 8050S / 8060S) counts as discrete on both systems, also against the probe (Linux called it
+    integrated, Windows discrete), and so does a Navi chip whose lspci name is "Navi 33 [Radeon Graphics]"
+    (1002:7481/7487/748b; `parse_lspci` keeps the codename when the bracket says only "Radeon Graphics").
+  - launcher.json keeps the detected specs; those of an older launcher (no `specs.rules`, or one below `specs.RULES`)
+    are detected once again at the next start, so a 0.5.0 profile gets the new classification too. That changes only
+    the stored specs, never a setting; the PC-specs banner may then offer its recommendations for the hardware once.
 - Post-process anti-aliasing stays as it was (Anti-aliasing post effect None, Anti-aliasing "Game default"): FXAA
   is not on by default and its cost on these chips is not measured.
 

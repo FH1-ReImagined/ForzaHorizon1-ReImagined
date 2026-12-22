@@ -1651,9 +1651,12 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   5.7 -> 6.8 fps (Direct3D 12, RTV path) and 5.4 -> 6.5 fps (Vulkan) with it Off instead of the game's 4x, and a
   player's Radeon 740M 32.6 -> 34.8 fps with it Off at the 540p scene (#1081; conditions in
   [perf.md](perf.md#scene-anti-aliasing-off-by-default-on-integrated-graphics-640-2026-12-21)). "Use the
-  recommended settings for this card" (and Yes when choosing a card) sets it too, also when the Vulkan probe says
-  the device the game takes for the chosen card is integrated (a laptop with a UHD and a GeForce, Intel chosen:
-  `Config.integrated_graphics`). The "Recommended:" line says so and where to turn it back on (with "Other / not
+  recommended settings for this card" (and Yes when choosing a card) and Reset settings set it too, also when the
+  stored Vulkan probe says the device the game takes for the chosen card is integrated (a laptop with a UHD and a
+  GeForce, Intel chosen: `Config.integrated_graphics`; only on Vulkan and on Direct3D 12 without a device index of the
+  player's, never on ReGPU). A new launcher has no probe yet when it gets its defaults, so it goes by the specs alone.
+  The specs a launcher.json holds from an older launcher are detected once again (`specs.RULES`), which changes no
+  setting. The "Recommended:" line says so and where to turn it back on (with "Other / not
   sure", the card area says the general defaults include it); a launcher.json that already holds settings keeps its
   value (the banner's "Use recommended" does not set it), and discrete cards keep 4x. After a change from
   integrated to discrete graphics Off stays, as the 540p scene does, and only Reset settings brings back 4x. An

@@ -662,10 +662,10 @@ class SettingsPage(QWidget):
             aa_row.control.setToolTip(aa_reason or schema.BY_KEY["forza_antialiasing"].help)
         states["swap_post_effect"] = (
             not active and not temporal and self.cfg.settings.get("forza_antialiasing", "game") == "game",
-            "Disable upscaling and select Game MSAA to use this setting.")
+            "Disable upscaling and choose the game's own anti-aliasing (Game default) to use this setting.")
         scene_aa = (self.cfg.settings.get("gpu_backend", "vulkan") == "vulkan" and
                     self.cfg.settings.get("forza_antialiasing", "game") != "game")
-        scene_reason = "Native AA renders at output resolution; this setting only affects Game MSAA."
+        scene_reason = "Native AA renders at output resolution; this setting only affects the game's own anti-aliasing."
         if scene_aa:
             states["resolution_scale"] = (False, scene_reason)
         if active or temporal or ultrawide or scene_aa:

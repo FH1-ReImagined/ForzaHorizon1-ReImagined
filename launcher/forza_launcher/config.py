@@ -54,7 +54,9 @@ def _default():
         "gpu": {"vendor": "", "detected": "", "name": "", "checked": False, "vulkan": None},
         # The PC's CPU, RAM and card (#206): the detected specs plus what the player already answered
         # (dismissed: the warnings, world_detail: the offer of higher World detail; each a hardware signature).
-        "specs": {"checked": False, "fingerprint": "", "dismissed": "", "world_detail": "", "values": None},
+        # rules: the revision of specs.py's rules the values were detected with (specs.RULES); older ones are detected
+        # again once, which changes only these values, never a setting.
+        "specs": {"checked": False, "fingerprint": "", "dismissed": "", "world_detail": "", "values": None, "rules": 0},
         # Battery saver (#140): the settings it forced at the last start (power.py); None: none.
         "power": {"applied": None},
         # Saved with the imported settings so a locked file cannot replay them on restart.
@@ -461,7 +463,10 @@ class Config:
         """The preset's line for Settings > Graphics card, as card_settings applies it."""
         problem = self.intel_vulkan_problem(vendor)
         text = gpu.preset_summary(vendor, problem is not None, *(problem or (None, None)))
-        return f"{text} {specs.INTEGRATED_SUMMARY}" if self._integrated_settings(vendor) else text
+        if not self._integrated_settings(vendor):
+            return text
+        hint = gpu.intel_driver_hint(problem[0]) if problem else ""
+        return f"{text} {specs.INTEGRATED_SUMMARY_SHORT if hint and hint in text else specs.INTEGRATED_SUMMARY}"
 
     def apply_preset(self, vendor: str) -> list:
         """Write preset_settings into the settings; returns the keys that changed."""
@@ -478,9 +483,15 @@ class Config:
 
     def integrated_graphics(self, vendor: str) -> bool:
         """The game runs on integrated graphics with this card choice: the PC specs' card is integrated
-        (specs.integrated_graphics), or the Vulkan probe says the device the game takes for this vendor is (a laptop with
-        both, its integrated vendor chosen: --gpu_vendor). Without a probe result, the specs alone."""
-        if specs.integrated_graphics(self.pc_specs()):
+        (specs.integrated_graphics), or the stored Vulkan probe says the device the game takes for this vendor is (a
+        laptop with both, its integrated vendor chosen: --gpu_vendor). The probe counts only where it names the game's
+        device: on Vulkan, and on Direct3D 12 without a device index of the player's (the index, or d3d12_adapter,
+        makes the game take another adapter); never on ReGPU, which takes its own. Without a probe result, the specs
+        alone. A card specs.named calls discrete (Strix Halo) never counts."""
+        pc = self.pc_specs()
+        if specs.named(pc.gpu_name) is False:
+            return False
+        if specs.integrated_graphics(pc):
             return True
         devices = self.gpu.get("vulkan")
         if not isinstance(devices, list) or not devices:
@@ -489,8 +500,22 @@ class Config:
             index = int(self.settings.get("vulkan_device", -1))
         except (TypeError, ValueError):
             index = -1
+        backend = self.settings.get("gpu_backend", "vulkan") if gpu.IS_WINDOWS else "vulkan"
+        own_adapter = index >= 0 or any(line.split("=", 1)[0].strip() == "d3d12_adapter"
+                                        for line in self.advanced.get("extras_toml", "").splitlines())
+        if backend != "vulkan" and (backend != "d3d12" or own_adapter):
+            return False
         device = gpu.game_vulkan_device(devices, vendor, index)
-        return device is not None and device.get("type") == gpu.VK_INTEGRATED
+        return (device is not None and device.get("type") == gpu.VK_INTEGRATED
+                and specs.named(device.get("name", "")) is not False)
+
+    def apply_integrated_default(self):
+        """Reset settings: Scene anti-aliasing Off where the game runs on integrated graphics by the rule
+        "Use the recommended settings for this card" follows (integrated_graphics, the probe stored by then), for the
+        chosen card or "Other / not sure"; a new launcher.json has no probe yet and goes by the specs
+        (specs.recommended)."""
+        if self.integrated_graphics(self.gpu_vendor()):
+            self.settings.update(specs.INTEGRATED_SETTINGS)
 
     def _integrated_settings(self, vendor: str) -> dict:
         """What integrated graphics get on top of the vendor's preset (specs.INTEGRATED_SETTINGS, #640) when the game
@@ -517,10 +542,11 @@ class Config:
         Returns True when the specs were (re)detected."""
         cache = self.d["specs"]
         first = not cache.get("checked")
-        if not first and not force and detected is None and cache.get("fingerprint") == specs.fingerprint():
+        older = not isinstance(cache.get("rules"), int) or cache["rules"] < specs.RULES   # e.g. 0.5.0's Arc A-M laptops
+        if not first and not force and detected is None and not older and cache.get("fingerprint") == specs.fingerprint():
             return False
         found = detected or specs.detect()
-        cache.update(checked=True, fingerprint=specs.fingerprint(), values=asdict(found))
+        cache.update(checked=True, fingerprint=specs.fingerprint(), values=asdict(found), rules=specs.RULES)
         if first and not self.loaded:
             self.settings.update(specs.recommended(found, display.effective(self.settings, found), self.gpu_vendor()))
             cache["world_detail"] = self.pc_specs().signature()   # it has them now: a later Console is the choice

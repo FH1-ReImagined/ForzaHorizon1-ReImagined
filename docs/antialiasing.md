@@ -1,12 +1,12 @@
 # Scene anti-aliasing
 
 The launcher separates upscaling from anti-aliasing. With upscaling off, choose
-Game MSAA, SMAA 1x, NVIDIA DLAA, or FSR Native AA. Upscaling supplies its own
+Game default, SMAA 1x, NVIDIA DLAA, or FSR Native AA. Upscaling supplies its own
 anti-aliasing and disables the separate selector. Separate scene AA currently
 requires Vulkan and standard 16:9 output.
 
-Game MSAA preserves guest sample counts, the configured render scale and the
-existing render path. Choosing a 1080p, 1440p or 4K output preset alone does not
+Game default keeps the game's own anti-aliasing (the MSAA that Scene anti-aliasing (MSAA) sets, none
+with Off), the configured render scale and the existing render path. Choosing a 1080p, 1440p or 4K output preset alone does not
 enable native-HUD rendering or override the scene/output scale arguments.
 SMAA, DLAA and FSR Native AA render at output resolution and disable the unused
 scene-scale control. Selecting DLAA preserves the stored MSAA scale.

@@ -677,6 +677,7 @@ class MainWindow(QMainWindow):
         self.cfg.d["profile"] = {"mode": "own", "xenia_content": "", "xenia_xuid": ""}
         for k in ("extra_args", "extra_env", "extras_toml"):
             self.cfg.advanced[k] = ""
+        self.cfg.apply_integrated_default()   # Scene anti-aliasing Off as the card's button sets it (#640)
         online_features.keep_off_after_reset(self.cfg)
         self.settings.rebuild()
         self.settings.flush()
