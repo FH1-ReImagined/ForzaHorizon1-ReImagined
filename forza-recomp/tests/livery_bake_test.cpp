@@ -1,5 +1,6 @@
 // livery_bake_scale (src/hooks/livery_bake.cpp): the size of a car's paint job textures at
-// each scale (src/platform/livery_bake.h), and the 2x readback hold (src/platform/livery_hold.h).
+// each scale (src/platform/livery_bake.h), the 2x readback hold and the Console wait for the
+// damage picture (src/platform/livery_hold.h).
 //   g++ -std=c++20 -I forza-recomp/src forza-recomp/tests/livery_bake_test.cpp
 #include "platform/livery_bake.h"
 #include "platform/livery_hold.h"
@@ -12,7 +13,9 @@
 #include <functional>
 #include <initializer_list>
 #include <new>
+#include <optional>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -315,6 +318,128 @@ int main() {
     CHECK(starts == starts_then);
     CHECK(lines() == lines_then);
     CHECK(asked == 1 && !hold.Held() && !release);
+  }
+
+  // The Console wait for the damage picture (#1174): each copy's own memory from when it is made
+  // until its compression, the cover of all copies waited for at once, nothing for other
+  // compressions; a thread that cannot be made skips the wait. The thread's loop is run here.
+  {
+    enum class Start { kWorks, kThrows, kNoMemory, kFalse } start = Start::kWorks;
+    bool setting = true;
+    int starts = 0, sets = 0, no_setting_lines = 0, no_thread_lines = 0, expired_lines = 0;
+    uint64_t asked = 0;
+    std::function<void()> loop;
+    auto make = [&](std::chrono::milliseconds longest) {
+      return l::CopyWait(
+          [&](uint64_t range) {
+            if (!setting) return false;
+            ++sets;
+            asked = range;
+            return true;
+          },
+          [&](std::function<void()> f) {
+            ++starts;
+            if (start == Start::kThrows) {
+              throw std::system_error(
+                  std::make_error_code(std::errc::resource_unavailable_try_again));
+            }
+            if (start == Start::kNoMemory) throw std::bad_alloc();
+            if (start == Start::kFalse) return false;
+            loop = std::move(f);
+            return true;
+          },
+          [&](l::CopyWait::Event event) {
+            ++(event == l::CopyWait::Event::kNoSetting  ? no_setting_lines
+               : event == l::CopyWait::Event::kNoThread ? no_thread_lines
+                                                         : expired_lines);
+          },
+          longest, std::chrono::milliseconds(1));
+    };
+    constexpr uint64_t kCopy = uint64_t(0x0DF11000) << 32 | 0x555000;  // 1024x1024 + mips
+    {
+      l::CopyWait wait = make(std::chrono::hours(1));
+      // A damage copy made: one thread, its range asked.
+      CHECK(wait.Add(0x2E45FF00, 0x404AB5A0, 0x0DF11000, 0x555000));
+      CHECK(starts == 1 && sets == 1 && asked == kCopy && wait.Range() == kCopy);
+      // Made again (the same object): still one thread, the same range.
+      CHECK(wait.Add(0x2E45FF00, 0x404AB5A0, 0x0DF11000, 0x555000));
+      CHECK(starts == 1 && asked == kCopy);
+      // Another car's damage copy at the same time: the cover of both.
+      CHECK(wait.Add(0x2E500000, 0x40500000, 0x0E000000, 0x555000));
+      CHECK(starts == 1 && asked == (uint64_t(0x0DF11000) << 32 | (0x0E555000 - 0x0DF11000)));
+      // A compression of something else (the picture without damage): nothing changes.
+      const int sets_then = sets;
+      CHECK(!wait.Done(0x2E2A2D20));
+      CHECK(sets == sets_then && wait.Range() == asked);
+      // The first copy compressed: what it was, and only the other's range stays.
+      const std::optional<l::CopyWait::Copy> first = wait.Done(0x2E45FF00);
+      CHECK(first && first->tag == 0x404AB5A0 && first->address == 0x0DF11000 &&
+            first->bytes == 0x555000);
+      CHECK(asked == (uint64_t(0x0E000000) << 32 | 0x555000));
+      CHECK(!wait.Done(0x2E45FF00));  // once only
+      // The other compressed: nothing asked; the thread leaves at its next look.
+      CHECK(wait.Done(0x2E500000));
+      CHECK(asked == 0 && wait.Range() == 0);
+      CHECK(loop);
+      loop();
+      // The next copy makes a new thread.
+      loop = nullptr;
+      CHECK(wait.Add(0x2E45FF00, 0x404AB5A0, 0x0DF11000, 0x555000));
+      CHECK(starts == 2 && asked == kCopy && loop);
+      CHECK(wait.Done(0x2E45FF00) && asked == 0);
+      loop();
+      CHECK(no_setting_lines == 0 && no_thread_lines == 0 && expired_lines == 0);
+
+      // The thread cannot be made: no throw out of the hook, no range asked, a line each time
+      // (the hook says it once a session), and the next copy tries again.
+      for (const Start failing : {Start::kThrows, Start::kNoMemory, Start::kFalse}) {
+        start = failing;
+        loop = nullptr;
+        const int sets_before = sets, lines_before = no_thread_lines;
+        bool threw = false, waited = true;
+        try {
+          waited = wait.Add(0x2E45FF00, 0x404AB5A0, 0x0DF11000, 0x555000);
+        } catch (...) {
+          threw = true;
+        }
+        CHECK(!threw && !waited && !loop);
+        CHECK(sets == sets_before && asked == 0 && wait.Range() == 0);
+        CHECK(no_thread_lines == lines_before + 1);
+        CHECK(!wait.Done(0x2E45FF00));
+      }
+      start = Start::kWorks;
+      CHECK(wait.Add(0x2E45FF00, 0x404AB5A0, 0x0DF11000, 0x555000) && asked == kCopy);
+      CHECK(wait.Done(0x2E45FF00) && asked == 0);
+      loop();
+      // An empty or too large range is not asked.
+      CHECK(!wait.Add(0x2E45FF00, 0x404AB5A0, 0x0DF11000, 0));
+      CHECK(asked == 0 && wait.Range() == 0);
+    }
+    {
+      // A copy whose compression does not come: its wait ends after `longest`, once.
+      l::CopyWait wait = make(std::chrono::milliseconds(1));
+      loop = nullptr;
+      CHECK(wait.Add(0x2E45FF00, 0x404AB5A0, 0x0DF11000, 0x555000) && asked == kCopy);
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      loop();
+      CHECK(expired_lines == 1 && asked == 0 && wait.Range() == 0);
+      CHECK(!wait.Done(0x2E45FF00));
+    }
+    {
+      // The SDK has no readback_resolve_wait_range: no wait, one line, and no thread or line for
+      // the later copies of the session.
+      l::CopyWait wait = make(std::chrono::hours(1));
+      loop = nullptr;
+      setting = false;
+      const int starts_then = starts;
+      CHECK(!wait.Add(0x2E45FF00, 0x404AB5A0, 0x0DF11000, 0x555000));
+      CHECK(no_setting_lines == 1 && starts == starts_then + 1 && wait.Range() == 0 && loop);
+      loop();  // finds nothing to wait for and leaves
+      setting = true;
+      loop = nullptr;
+      for (int i = 0; i < 3; ++i) CHECK(!wait.Add(0x2E45FF00, 0x404AB5A0, 0x0DF11000, 0x555000));
+      CHECK(starts == starts_then + 1 && no_setting_lines == 1 && !loop && wait.Range() == 0);
+    }
   }
 
   std::puts("livery bake: ok");

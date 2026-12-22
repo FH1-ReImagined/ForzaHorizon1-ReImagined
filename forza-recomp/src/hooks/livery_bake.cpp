@@ -43,6 +43,15 @@
 // physical memory is in readback_resolve_wait_range (src/platform/readback_wait.h,
 // src/platform/livery_hold.h); when no thread can be made to end that hold, the paint job is
 // drawn without it.
+// At Console the same happened to every car with a paint job (#1174): the picture with damage
+// (step 14, LivRenderDamageN) is drawn into the memory the one without damage (step 12) was
+// drawn into and compressed from, so its resolves have the same keys and are not copied back,
+// and LivDamageN got the picture without damage. At Console only that copy's own memory (its
+// first level and its mips) is in readback_resolve_wait_range (owner kLiveryDamage), from when
+// step 13 or 14 makes it until its compression is done (lb::CopyWait): those resolves wait for
+// the GPU and are copied back, as the 2x hold does for all of them. A copy whose compression
+// does not come within kDamageWaitLongest stops waiting; when no thread can be made for that,
+// the copy is drawn without the wait.
 // The paint job log (#1155), at every scale: each paint job's kind and layout, each texture its
 // steps make (with the object a compression names), and for each compression what the CPU read
 // of the render copy (a hash of each eighth of its first level, one of its other levels, its
@@ -179,6 +188,8 @@ constexpr uint32_t kSides = 5;
 
 // Set while a step of a paint job outside the Paint Shop makes its textures.
 thread_local bool g_in_livery = false;
+// Set while a render step (RenderSetupStep, the render copies) runs.
+thread_local bool g_render_step = false;
 thread_local bool g_in_scratch = false;
 // The last layout made or reset is not scaled (the Paint Shop's editor, photo mode): the sides'
 // blits into it and the compression's scratch textures are left as they are until the next
@@ -186,6 +197,10 @@ thread_local bool g_in_scratch = false;
 std::atomic<bool> g_unscaled_layout{false};
 
 std::atomic<uint32_t> g_logged{0};
+
+double Ms(std::chrono::steady_clock::duration d) {
+  return std::chrono::duration<double, std::milli>(d).count();
+}
 
 // Set while photo mode's copy loads a layout saved at twice its own size: the save's size.
 thread_local uint32_t g_halve_from = 0;
@@ -412,6 +427,47 @@ lb::Hold& PaintJobHold() {
 // Starts the hold (start) or keeps a running one going.
 void HoldReadback(bool start) { PaintJobHold().Touch(start); }
 
+// At Console, the damage picture's render copy waits from when it is made until its compression
+// (#1174, lb::CopyWait), or at most kDamageWaitLongest. Never freed, as the hold above.
+constexpr auto kDamageWaitLongest = std::chrono::seconds(10);
+lb::CopyWait& DamageWait() {
+  static lb::CopyWait* const wait = new lb::CopyWait(
+      [](uint64_t range) {
+        return forza::readback_wait::Request(forza::readback_wait::Owner::kLiveryDamage, range);
+      },
+      [](std::function<void()> loop) {
+        std::thread(std::move(loop)).detach();
+        return true;
+      },
+      [](lb::CopyWait::Event event) {
+        switch (event) {
+          case lb::CopyWait::Event::kNoSetting: {
+            static bool warned = false;
+            if (!warned) REXLOG_WARN("Paint job: the SDK has no readback_resolve_wait_range; cars with a paint job may show no scratches");
+            warned = true;
+            break;
+          }
+          case lb::CopyWait::Event::kNoThread: {
+            static bool said = false;
+            if (!said) {
+              REXLOG_WARN("Paint job: no thread could be made for the damage picture's wait, so it "
+                          "is drawn without it until one can be (the car may show no scratches)");
+            }
+            said = true;
+            break;
+          }
+          case lb::CopyWait::Event::kExpired:
+            if (LogLine()) {
+              REXLOG_INFO("Paint job: a damage picture was not compressed within {} s; its wait "
+                          "ended", std::chrono::seconds(kDamageWaitLongest).count());
+            }
+            break;
+        }
+      },
+      kDamageWaitLongest, std::chrono::milliseconds(100));
+  return *wait;
+}
+
 uint32_t Scale() {
   static const uint32_t scale = [] {
     const uint32_t s = lb::ParseScale(REXCVAR_GET(livery_bake_scale));
@@ -423,6 +479,10 @@ uint32_t Scale() {
 
 bool Active() { return Scale() > 1 && !g_unscaled_layout.load(std::memory_order_relaxed); }
 
+// The steps of sub_82D53420 that make the picture with damage (13 the "0" variant at 2048, 14
+// the 1024 one).
+bool DamageStep(uint32_t step) { return step == 13 || step == 14; }
+
 uint32_t Load32(uint8_t* base, uint32_t address) {
   const auto* p = forza::GuestPtr(base, address);
   return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
@@ -433,6 +493,25 @@ void Store32(uint8_t* base, uint32_t address, uint32_t value) {
   p[1] = uint8_t(value >> 16);
   p[2] = uint8_t(value >> 8);
   p[3] = uint8_t(value);
+}
+
+// The memory a render copy (a texture object, its fetch constant at +28) holds: its first level
+// and its mips, when the fetch constant is an 8:8:8:8 texture of the size made.
+std::optional<lb::Region> CopyMemory(uint8_t* base, uint32_t object, uint32_t width,
+                                     uint32_t height) {
+  if (object < 0x10000) return std::nullopt;
+  uint32_t fetch[6];
+  for (uint32_t i = 0; i < 6; ++i) fetch[i] = Load32(base, object + 28 + 4 * i);
+  const std::optional<lb::Region> first = lb::Level0Region(fetch);
+  if (!first || (fetch[1] & 0x3F) != lb::kFetchRgba) return std::nullopt;
+  const lb::Fetch f = lb::DecodeFetch(fetch[1], fetch[2]);
+  if (f.width != width || f.height != height) return std::nullopt;
+  uint64_t start = first->address, end = first->address + first->bytes;
+  if (const std::optional<lb::Region> mips = lb::MipRegion(fetch)) {
+    start = std::min<uint64_t>(start, mips->address);
+    end = std::max<uint64_t>(end, mips->address + mips->bytes);
+  }
+  return lb::Region{uint32_t(start), end - start};
 }
 
 // Whether a paint job (setup) is drawn at the scale: not the Paint Shop's (whose +236 is -1),
@@ -472,7 +551,9 @@ extern "C" REX_FUNC(RenderSetupStep) {
   g_in_livery = Scaled(base, setup);
   if (g_in_livery && Scale() > 1) HoldReadback(true);
   g_bake_setup = setup;
+  g_render_step = true;
   OriginalRenderSetupStep(ctx, base);
+  g_render_step = false;
   g_bake_setup = 0;
   g_in_livery = false;
 }
@@ -621,6 +702,25 @@ extern "C" REX_FUNC(MakeRenderTexture) {
   const uint32_t width = ctx.r4.u32, height = ctx.r5.u32, levels = ctx.r9.u32;
   OriginalMakeRenderTexture(ctx, base);
   if (!logged) return;
+  // At Console, a car's picture with damage waits for its own resolves until its compression
+  // (#1174). Not at 2x, where the hold above covers it.
+  const uint32_t object = slot >= 0x10000 ? Load32(base, slot) : 0;
+  if (g_render_step && Scale() <= 1 && Scaled(base, setup) &&
+      DamageStep(Load32(base, setup + kStepOffset)) && object) {
+    const std::optional<lb::Region> memory = CopyMemory(base, object, width, height);
+    // The whole of physical memory when its fetch constant does not say where it is.
+    const lb::Region range = memory ? *memory : lb::Region{0, lb::kPhysicalBytes};
+    if (!memory) {
+      static bool said = false;
+      if (!said) {
+        REXLOG_WARN("Paint job {:08X}: the damage picture's copy (object {:08X}) has no fetch "
+                    "constant of its size; all of physical memory waits until its compression",
+                    setup, object);
+      }
+      said = true;
+    }
+    DamageWait().Add(object, setup, range.address, uint32_t(range.bytes));
+  }
   // The readback lines for a car's paint job (kind 1), not for the Paint Shop's previews, and not
   // while the 2x hold copies every resolve back.
   if (Load32(base, setup + kPaintShopOffset) == 1 && !(Scale() > 1 && Scaled(base, setup))) {
@@ -660,6 +760,13 @@ extern "C" REX_FUNC(CompressTexture) {
   g_compressing = false;
   HoldReadback(false);
   TouchMissLog(false);
+  if (const std::optional<lb::CopyWait::Copy> copy = DamageWait().Done(g_compress_from)) {
+    if (LogLine()) {
+      REXLOG_INFO("Paint job {:08X}: its damage picture (object {:08X}, {:08X} +{} bytes) was "
+                  "copied back for its compression, {:.1f} ms after it was made (#1174)",
+                  copy->tag, g_compress_from, copy->address, copy->bytes, Ms(copy->waited));
+    }
+  }
 }
 
 namespace {
@@ -672,10 +779,6 @@ void ReadFetch(uint8_t* base, uint32_t texture, uint32_t fetch[6]) {
 
 const uint8_t* Physical(uint8_t* base, uint32_t address) {
   return forza::GuestPtr(base, 0xA0000000u + address);
-}
-
-double Ms(std::chrono::steady_clock::duration d) {
-  return std::chrono::duration<double, std::milli>(d).count();
 }
 }  // namespace
 
