@@ -30,7 +30,7 @@ Each run writes an independent profile and its reports under `user_data_root/ben
 - `session.txt`: route, output size, AA/upscaler and frame cap.
 - `frames.csv`: elapsed time and each measured frame interval, in milliseconds.
 - `result.json`: validity, timing summary and stall counts, and how the event was requested (`start_request`,
-  `start_held_seconds`, `start_requests`).
+  `start_held_seconds`, `start_requests`, `start_refused`, `start_not_asked`).
 
 Writable profiles are copied byte-for-byte; no profile is hard-linked. Installed DLC packages may be hard-linked as immutable inputs. No downloaded profile, game assets or screenshots are needed in the source repository.
 
@@ -64,8 +64,8 @@ for comparing on the hardware where the race does not start, until runs show whi
 | Value | What it does |
 | --- | --- |
 | `fixed` (the default) | Asks 8 s after the event appeared, as before |
-| `gate` | Waits for steady drawing (no frame over 1 s for 10 s), at most 2 minutes after the event appeared; the card says "Waiting for smooth frames to start the race" meanwhile |
-| `retry` | Asks at 8 s, and again 60 s after a request while the world is still paused, no loading has begun and frames are steady, at most twice |
+| `gate` | Waits for steady drawing (no frame over 1 s for 10 s), at most 2 minutes after the event appeared; the card says "Waiting for smooth frames" meanwhile |
+| `retry` | Asks at 8 s, and again 60 s after a request while the world is still paused, no loading has begun and frames are steady, at most twice; a try skipped because the event's script is busy counts as one |
 | `both` | The gate and asking again |
 
 Each decision is logged:
@@ -76,8 +76,8 @@ Each decision is logged:
 - `BENCHMARK: fixed event FR02 requested (request <value>)`, or `BENCHMARK: fixed event FR02 rejected (N time(s) so
   far)` every 10 s while the first request is refused (it is tried again on every tick, as before);
 - `BENCHMARK: the event's load began N s after the request (<state>)`: the world went from the request's pause to a
-  loading screen (`menu or loading`, `loading`: the Wheel lines' states, `src/platform/driving_gate.h`), or the event
-  is no longer listed;
+  loading screen (`menu or loading`, `loading`: the Wheel lines' states, `src/platform/driving_gate.h`) or straight to
+  the road, or the event is no longer listed;
 - `BENCHMARK: fixed event FR02 requested again (still paused after N s): taken` or `...: refused`, and
   `BENCHMARK: fixed event FR02 not asked again (still paused after N s): the event's script is at status N`;
 - `BENCHMARK: not asking again: the loading state is unknown (FORZA_WHEEL_DRIVING_GATE=0)`: that setting stops the

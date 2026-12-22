@@ -18,7 +18,8 @@
 // - `gate` holds the request until the game has drawn without a gap over kSteadyGapSeconds for
 //   kSteadyWindowSeconds, at most kGateLimitSeconds after the event appeared;
 // - `retry` asks again kAskAgainSeconds after a request while the world is still paused, no loading
-//   has begun and frames are steady, at most kMaxAskAgain times;
+//   has begun and frames are steady, at most kMaxAskAgain times (a try skipped because the script
+//   is busy counts);
 // - `both` does both.
 // The event's script (its coroutine: activity + 0x164 -> + 0x2C) takes a request only at status 0
 // (+0x1C, idle; sub_82F10990), and goes back to 0 when its last handler ends (sub_82F11078).
@@ -106,11 +107,12 @@ struct Loading {
   bool listed = true;     // the event is still in the activity list
   bool seen_pause = false;  // the world was in its pause ("pause") since the first request
   bool paused = false;    // it is now
-  bool screen = false;    // a loading screen now: "menu or loading" or "loading"
+  bool other = false;     // it is in another known state now: a loading screen ("menu or
+                          // loading", "loading"), driving, a rewind, stopped
 };
-// The event's load has begun: the world went from the request's pause to a loading screen, or
-// the event is no longer listed.
-inline bool LoadBegun(const Loading &l) { return !l.listed || (l.seen_pause && l.screen); }
+// The event's load has begun: the world left the request's pause (for a loading screen, or for
+// the road without one), or the event is no longer listed.
+inline bool LoadBegun(const Loading &l) { return !l.listed || (l.seen_pause && l.other); }
 
 enum class Again { no, ask, script_busy };
 // Whether to ask again `since_request` seconds after the last request (or skipped one), and

@@ -6,6 +6,7 @@
 
 REXCVAR_DEFINE_INT32(frame_rate, 30, "Display", "Test frame cap");
 REXCVAR_DEFINE_STRING(gpu_backend, "d3d12", "GPU", "Test graphics API");
+REXCVAR_DEFINE_STRING(gpu_plugin, "", "GPU", "Test GPU plugin (the game's comes from the SDK's app)");
 
 namespace { int restarts = 0; }
 namespace forza {

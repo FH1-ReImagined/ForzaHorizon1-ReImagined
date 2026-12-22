@@ -86,19 +86,22 @@ int main() {
   Check(HeldSeconds(fixed, 11.7) == 0 && HeldSeconds(retry, 11.7) == 0, "held: no gate, 0");
   Check(HeldSeconds(gate, 8) == 0, "held: at 8 s, 0");
 
-  // Loading began: the world went from the request's pause to a loading screen, or the event
-  // is no longer listed. A loading screen before the pause is the world's own load.
+  // Loading began: the world left the request's pause (a loading screen, or the road), or the
+  // event is no longer listed. Another state before the pause is the world before the request.
   Loading still;
   still.seen_pause = still.paused = true;
   Loading loaded = still;
   loaded.paused = false;
-  loaded.screen = true;
+  loaded.other = true;
   Loading early;
-  early.screen = true;
+  early.other = true;
   Loading gone = still;
   gone.listed = false;
   Check(!LoadBegun(still) && LoadBegun(loaded) && !LoadBegun(early) && LoadBegun(gone),
         "load began");
+  Loading unsure = still;  // the gate's state unknown (no frame yet): not a change
+  unsure.paused = false;
+  Check(!LoadBegun(unsure), "an unknown state is not a load");
 
   // Asking again: still paused 60 s after the request, no loading, frames steady, at most twice,
   // and a guest call only while the event's script is idle (status 0).

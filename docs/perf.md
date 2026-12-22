@@ -3543,9 +3543,24 @@ again reads the status first and makes no call unless it is 0. What the stuck sc
 script data; the benchmark now logs the coroutine's status, frames and top handler with each request and with the
 thread dumps (`BENCHMARK: event script ...`), which the next stuck run will show.
 
+**Linux runs (2026-12-22).** A desktop Radeon RX 9060 XT (RADV), Vulkan, the benchmark at its default 30 fps cap,
+from the golden save:
+- the default request 4 times (warm caches): the same flow as a benchmark log of main from 2026-12-14, to within
+  0.3 s: the request, the pause 0.13 s later, the event no longer listed 3.2-3.3 s after it, the race at 4.7 s;
+- `both` from an empty game cache and Mesa shader cache, and `both`, `gate` and `retry` warm: no hold (no gap over
+  1 s on this GPU, even cold), loading 3.2-3.3 s after the request, nothing asked again;
+- the render thread held with `FORZA_TEST_SWAP_STALLS` (4 s, 4 s, 6 s, around the event's appearance): `gate` held
+  22 s and asked 10 s after the last hold; with `fixed` and the stuck runs' timing (the request right after a 4 s
+  hold, then a 10 s hold 1 s after it) the race still loaded, 11 s after the request, at the end of the hold. Holds
+  alone do not make the event stick here.
+- the event's script in a healthy run (a temporary trace, every tick): status 1 when the request is taken, 2 from the
+  next tick with one frame (the same handler), and still 2 when the activity leaves the list 3.2 s later (11 s with
+  the 10 s hold). It never went back to 0 while listed: the handler waits at status 2 until the game removes the
+  activity for the load. A stuck run at status 2 is waiting in that handler, and `retry` skips it there.
+
 **The workarounds, behind a test switch** (`benchmark_start.h`, `FORZA_BENCHMARK_REQUEST`, docs/benchmark.md;
 the default is the old request): `gate` waits until no frame over 1 s for 10 s (at most 2 minutes after the event
-appeared); `retry` asks again 60 s after a request while the world stays paused with steady frames (at most twice);
+appeared); `retry` asks again 60 s after a request while the world stays paused with steady frames (at most two tries, a skipped one included);
 `both` does both. Not measured yet on the laptop. A run that does not start (`benchmark_start_timeout`) on Direct3D
 12 (not ReGPU) without the launcher's prebuild stamp points to Setup > Build > Prebuild shaders.
 ## The render thread held for seconds breaks the HUD command buffers (#725, #582, 2026-11-07)

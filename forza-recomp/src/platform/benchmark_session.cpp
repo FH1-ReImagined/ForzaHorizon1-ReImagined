@@ -542,7 +542,7 @@ void FlowTick(PPCContext &ctx, uint8_t *base) {
     if (when == Request::held) {
       if (!holding) {
         holding = true;
-        Status("Waiting for smooth frames to start the race", Screen::running);
+        Status("Waiting for smooth frames", Screen::running);
       }
       if (LogDue(Since(hold_logged))) {
         hold_logged = Clock::now();
@@ -581,9 +581,9 @@ void FlowTick(PPCContext &ctx, uint8_t *base) {
     return;
   }
   if (event_started && !race_progress.load() && !load_begun) {
-    // Loading has begun when the world goes from the pause the request brings to a loading screen
-    // (the Wheel lines' "menu or loading": the world no longer updates while the pad is polled;
-    // "loading": its started flag clear), or the event is no longer listed. The pad polls do not
+    // Loading has begun when the world leaves the pause the request brings (the Wheel lines'
+    // "menu or loading": the world no longer updates while the pad is polled; "loading": its
+    // started flag clear; or straight to the road), or the event is no longer listed. The pad polls do not
     // feed that state with FORZA_WHEEL_DRIVING_GATE=0 (wheel_bridge.cpp): then it is unknown.
     static const bool polled = [] {
       const char *gate = std::getenv("FORZA_WHEEL_DRIVING_GATE");
@@ -594,7 +594,7 @@ void FlowTick(PPCContext &ctx, uint8_t *base) {
     loading.known = polled;
     loading.paused = state == telemetry::Drive::kPause;
     loading.seen_pause = seen_pause = seen_pause || loading.paused;
-    loading.screen = state == telemetry::Drive::kMenu || state == telemetry::Drive::kLoading;
+    loading.other = !loading.paused && state != telemetry::Drive::kUnknown;
     const uint32_t found = FindEvent(base);
     loading.listed = found != 0;
     if (LoadBegun(loading)) {
