@@ -678,7 +678,8 @@ launch-time graphics settings and the last 200 log lines (at most 64 KiB). Start
 and driver details are also collected from the first 32 KiB. When the log names the card the game opened (`DXGI adapter in use` / `Vulkan device in use`; the last such
 line wins), the first GPU line is `GPU (in use)` with that card's name, on every OS (#1193). `GPU (launcher
 detection)` follows only when it names another card (another vendor, or the same vendor with a different full
-name). Without that log line the report has the single `GPU (launcher detection)` line. Collection runs in the
+name; a detection without a vendor, such as `Steam Deck`, always follows, the placeholder `Unknown (add GPU and
+driver)` does not). Without that log line the report has the single `GPU (launcher detection)` line. Collection runs in the
 background; Play waits until collection finishes so another launch cannot replace
 the log being read. Navigation remains available. Normal closes, launcher Stop and
 successful game relaunches do not offer a crash report.

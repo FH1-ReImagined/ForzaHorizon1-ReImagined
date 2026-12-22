@@ -408,6 +408,27 @@ class CardInUseTests(LogTests):
                          ["- GPU (in use): Microsoft Basic Render Driver",
                           "- GPU (launcher detection): NVIDIA GeForce GTX 1650 Ti"])
 
+    def test_a_steam_deck_detection_stays_the_placeholder_does_not(self):
+        log = ("[2026-12-20 20:00:00.000] [info] [core] Vulkan device in use: 0: AMD Custom GPU 0405 (RADV VANGOGH) "
+               "(vendor 0x1002, device 0x163F, integrated, API 1.3.0)")
+        self.assertEqual(self.gpu_lines("Steam Deck", log),
+                         ["- GPU (in use): AMD Custom GPU 0405 (RADV VANGOGH)",
+                          "- GPU (launcher detection): Steam Deck"])
+        self.assertEqual(self.gpu_lines("Unknown (add GPU and driver)", log),
+                         ["- GPU (in use): AMD Custom GPU 0405 (RADV VANGOGH)"])
+
+    def test_an_empty_name_in_the_log_gives_the_old_line(self):
+        log = "[2026-12-20 20:00:00.000] [info] [gpu] DXGI adapter in use: 0:    (vendor 0x8086, device 0x9BC4)"
+        self.assertEqual(self.gpu_lines(self.NVIDIA, log), ["- GPU (launcher detection): NVIDIA GeForce GTX 1650 Ti"])
+
+    def test_the_in_use_line_in_the_rolled_log_counts(self):
+        self.write(D3D12_TAIL)
+        (self.root / "forza.1.log").write_text(self.D3D12_INTEL + "\n", encoding="utf-8")
+        self.cfg.gpu.update(name=self.NVIDIA)
+        lines = [ln for ln in self.report().body.splitlines() if ln.startswith("- GPU (")]
+        self.assertEqual(lines, ["- GPU (in use): Intel(R) UHD Graphics",
+                                 "- GPU (launcher detection): NVIDIA GeForce GTX 1650 Ti"])
+
     def test_without_an_in_use_line_the_old_line(self):
         self.assertEqual(self.gpu_lines(self.NVIDIA), ["- GPU (launcher detection): NVIDIA GeForce GTX 1650 Ti"])
 

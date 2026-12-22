@@ -94,7 +94,7 @@ def launch_context(cfg, plan):
     return {
         "private": tuple(str(p) for p in private if p),
         "pc": pc_summary(cfg.pc_specs()),
-        "gpu": cfg.gpu.get("name") or cfg.gpu_vendor() or "Unknown (add GPU and driver)",
+        "gpu": cfg.gpu.get("name") or cfg.gpu_vendor() or UNKNOWN_GPU,
         "settings": selected,
         "online": cfg.online.get("mode", "unknown"),
         "profile": cfg.profile.get("mode", "own"),
@@ -108,6 +108,9 @@ def launch_context(cfg, plan):
 _IN_USE = re.compile(r"(?:DXGI adapter|Vulkan device) in use: \d+: (.+?) \(vendor 0x([0-9A-Fa-f]{4})")
 
 
+UNKNOWN_GPU = "Unknown (add GPU and driver)"
+
+
 def gpu_lines(detected, startup, clean=str):
     """The report's graphics card lines (#1193). `detected` is what the launcher detected (one card, the
     first it found). When the log names the card the game opened (the last such line wins), that is
@@ -117,16 +120,19 @@ def gpu_lines(detected, startup, clean=str):
     name = gpu.display_name(str(detected))
     vendor = gpu.vendor_from_adapters([str(detected)])[0]
     if not name:
-        name = f"{gpu.label(vendor)} graphics" if vendor in gpu.LABELS else "Unknown (add GPU and driver)"
+        name = f"{gpu.label(vendor)} graphics" if vendor in gpu.LABELS else UNKNOWN_GPU
     old = f"- GPU (launcher detection): {clean(name)}\n"
     found = _IN_USE.findall(startup)
     if not found:
         return old
-    used, vendor_id = gpu.display_name(found[-1][0]), int(found[-1][1], 16)
+    used, vendor_id = gpu.display_name(found[-1][0].strip()), int(found[-1][1], 16)
+    if not used:
+        return old
     line = f"- GPU (in use): {clean(used)}\n"
     used_vendor = gpu.vendor_from_pci_id(vendor_id)
     if not vendor:
-        return line
+        # No vendor: the placeholder says nothing; any other name (Steam Deck) shows how the launcher saw the PC.
+        return line if name == UNKNOWN_GPU else line + old
     vendor_only = name.casefold() in {f"{gpu.label(vendor)} graphics".casefold(), gpu.label(vendor).casefold(),
                                       vendor}
     if used_vendor == vendor and (vendor_only or name.casefold() == used.casefold()):
