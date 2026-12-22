@@ -410,15 +410,8 @@ def gpu_vendor_arg(cfg: Config, extra_args=()) -> str:
     vendor = cfg.gpu_vendor()
     if vendor not in gpu.SDK_VENDORS:
         return ""
-    mine = ("gpu_vendor", "vulkan_device", "d3d12_adapter")
-    if int(cfg.settings.get("vulkan_device", -1)) >= 0:
+    if int(cfg.settings.get("vulkan_device", -1)) >= 0 or cfg.own_adapter_in_extras(list(extra_args)):
         return ""
-    for a in extra_args:
-        if a.lstrip("-").split("=", 1)[0] in mine:
-            return ""
-    for line in cfg.advanced.get("extras_toml", "").splitlines():
-        if line.split("=", 1)[0].strip() in mine:
-            return ""
     return f"--gpu_vendor={gpu.SDK_VENDORS[vendor]}"
 
 

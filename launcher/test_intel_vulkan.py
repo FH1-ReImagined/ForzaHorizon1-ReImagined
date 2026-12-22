@@ -379,7 +379,8 @@ class RecommendedSettings(unittest.TestCase):
             c.set_gpu_vendor(gpu.INTEL, True)
             self.assertEqual(c.settings.get("gpu_backend", "vulkan"), "vulkan")
             self.assertEqual(c.preset_settings(gpu.INTEL), gpu.settings_for(gpu.INTEL))
-            self.assertEqual(c.preset_summary(gpu.INTEL), gpu.preset(gpu.INTEL).summary)
+            # the iGPU's own sentence (Scene anti-aliasing Off, #640) follows; the Vulkan line is the preset's
+            self.assertEqual(c.preset_summary(gpu.INTEL), f"{gpu.preset(gpu.INTEL).summary} {specs.INTEGRATED_SUMMARY}")
         with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
             # the #640 laptop on its GeForce: the Intel iGPU is not the game's device
             c = ConfigFlow.cfg(self, t, {"settings": {"gpu_backend": "d3d12"}}, vendor=gpu.NVIDIA)
@@ -393,9 +394,9 @@ class RecommendedSettings(unittest.TestCase):
                 before = dict(c.settings)
                 self.assertEqual(c.preset_settings(gpu.INTEL), gpu.settings_for(gpu.INTEL))
                 self.assertNotIn("gpu_backend", c.preset_settings(gpu.INTEL))
-                self.assertEqual(c.preset_summary(gpu.INTEL), gpu.preset(gpu.INTEL).summary)
+                self.assertEqual(c.preset_summary(gpu.INTEL), f"{gpu.preset(gpu.INTEL).summary} {specs.INTEGRATED_SUMMARY}")
                 c.set_gpu_vendor(gpu.INTEL, True)
-                self.assertEqual(c.settings, before)
+                self.assertEqual(c.settings, {**before, **specs.INTEGRATED_SETTINGS})   # only the iGPU's Off (#640)
 
     def test_specs_recommendation_and_a_new_card_never_touch_the_graphics_api(self):
         # "Use recommended" on the specs banner sets only the warnings' fixes; a re-detection of the PC or
@@ -644,12 +645,14 @@ class Pages(unittest.TestCase):
             self.assertTrue(text.startswith("Direct3D 12"), text)
             self.assertTrue(warning.endswith(gpu.old_api_driver_text()))          # the warning: as before
             self.assertNotIn("(from Intel's website", text)
+            # integrated graphics: the Scene anti-aliasing part comes after the driver sentence, in short (#640)
+            scene = specs.INTEGRATED_SUMMARY_SHORT if sentence else specs.INTEGRATED_SUMMARY
             if sentence:
-                self.assertTrue(text.endswith(" " + gpu.old_api_driver_text()), text)
+                self.assertTrue(text.endswith(" " + gpu.old_api_driver_text() + " " + scene), text)
             else:
                 self.assertNotIn("2141", text, device["name"])
                 self.assertNotIn("6th to 10th", text, device["name"])
-                self.assertTrue(text.endswith("the console's 30 fps."), text)
+                self.assertTrue(text.endswith("the console's 30 fps. " + scene), text)
         with mock.patch.object(gpu, "IS_WINDOWS", True):
             self.assertNotIn("2141", gpu.preset_summary(gpu.INTEL, True, None, None))
 
