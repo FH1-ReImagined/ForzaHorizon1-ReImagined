@@ -84,10 +84,10 @@ struct CursorIdle::Impl {
     // weak reference, so shutdown cannot leave a callback with a dead window.
     // Apple's libc++ does not yet provide jthread/stop_token. The owner stops
     // and joins this thread before releasing state or the app context.
-    // The post is made without `mutex`: CallInUIThreadDeferred wakes the UI thread through
-    // SDL_PushEvent, which waits while the UI thread is in an SDL event watcher, and the UI
-    // thread takes `mutex` to stop this thread (#1079: a lock held across that wakeup deadlocked
-    // the window close).
+    // The post is made without `mutex`, as a precaution: CallInUIThreadDeferred wakes the UI
+    // thread through SDL_PushEvent, which can wait for the UI thread (while it is in an SDL event
+    // watcher), and the UI thread takes `mutex` to stop this thread. That only happens in
+    // OnShutdown today, after the message loop; #1079's deadlock was another lock of this kind.
     timer = std::thread([this, weak = std::weak_ptr<State>(state), context] {
       std::unique_lock lock(mutex);
       while (!stopping) {

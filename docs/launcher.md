@@ -1394,17 +1394,21 @@ it is still there after 10 s; on Linux `terminate()` is SIGTERM, which SDL turns
 a real Windows machine (the code is exercised with the window call stubbed).
 
 A close that never finishes (#1079: with Keyboard and mouse on, closing the focused window could deadlock in the SDK
-before "Window closing, shutting down...", and the game kept running without a window) is ended by the game itself. The
-window's close request and the pause menu's Quit to desktop arm a watchdog (`src/platform/close_watchdog.cpp`); a normal
-close has ended the process about a quarter of a second later, so if the process is still there 10 s later the watchdog
-writes `FORZA: the close did not finish in 10 s; ending the process` to forza.log and ends it with exit code 0
-(`TerminateProcess` on Windows, `_exit` on Linux and macOS), which the Play page treats like any other close. It waits
-longer, with `FORZA: the close is waiting for a game save to finish`, while one of the game's save calls runs (Title
-Update 4 builds) or a file in a save folder (`<user data>/<profile>/4D5309C9`) was written in the last 2 s. This loses
-no more than a normal close does: that one also ends with `_Exit` 200 ms after telling the guest threads to stop, with no
+before "Window closing, shutting down...", and the game kept running) is ended by the game itself. The window's close
+request and the pause menu's Quit to desktop arm a watchdog (`src/platform/close_watchdog.cpp`); a normal close has ended
+the process about a quarter of a second later, so if the process is still there 10 s later the watchdog writes
+`FORZA: the close did not finish in 10 s; ending the process` to forza.log and ends it with exit code 0 (`TerminateProcess`
+on Windows, `_exit` on Linux and macOS), which the Play page treats like any other close. It waits longer, with
+`FORZA: the close is waiting for a game save to finish` (again every 30 s, with the time waited and what holds it), while
+one of the game's save calls runs (Title Update 4 builds with the native pause menu on, the default) or while a file in a
+save folder (`<user data>/<profile>/4D5309C9`, not the DLC folder `0000000000000000`) changed its time or size in the last
+2 s. A forced end loses what a Task Manager kill would: a save inside a hooked call is waited for, anything else stops
+where it is. Like a normal close, which also ends with `_Exit` 200 ms after telling the guest threads to stop, it runs no
 teardown; forza.log is flushed line by line, and the graphics settings and the Vulkan driver cache are written to a
 temporary file and renamed. The game's own restart (an invite, the benchmark) never arms it, and ends the process or
-replaces it with `execv`, which ends the watchdog with it. The deadlock itself is gone with ReIGlue 1360 in the SDK; to
+replaces it with `execv`, which ends the watchdog with it. The launcher's Stop on Windows still ends the game 10 s after
+asking it to close (`STOP_GRACE_SECONDS` in `launcher/forza_launcher/game.py`), also while the game waits for a save.
+The deadlock itself is fixed once the SDK pin includes ReIGlue 1360; until then the watchdog is what ends such a close. To
 see the watchdog end a close, start the game with `FORZA_TEST_CLOSE_STALL=1` (test only: the close then stops right after
 arming it) and close the window. Tests: `forza-recomp/tests/close_watchdog_test.cpp`.
 

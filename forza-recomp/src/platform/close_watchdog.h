@@ -5,8 +5,8 @@
 // with keyboard and mouse on can deadlock before it gets there, and the game keeps running. The
 // watchdog is armed by the close request and by the pause menu's Quit to desktop; if the
 // process is still alive 10 s later it writes one error line to the log and ends the process
-// with exit code 0, as a normal close would. A game save in its call, or one that wrote a save
-// file in the last 2 s, is waited for (src/platform/close_watchdog_policy.h).
+// with exit code 0, as a normal close would. A game save inside a hooked call, or a save file
+// that changed in the last 2 s, is waited for (src/platform/close_watchdog_policy.h).
 
 #pragma once
 
@@ -19,6 +19,9 @@ void SetSaveRoot(const std::filesystem::path& user_data_root);
 
 // Starts the watchdog on the first call; later calls do nothing. `why` goes into the log.
 void Arm(const char* why);
+
+// The SDK's OnClosing has started: the title is being terminated (ForzaApp::OnClosing).
+void TitleTerminating();
 
 // Test only: with FORZA_TEST_CLOSE_STALL=1 in the environment the close stops here for good, as
 // the deadlock did, so the watchdog can be seen ending it (called right after Arm).
