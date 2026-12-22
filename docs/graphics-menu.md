@@ -13,7 +13,7 @@ selections, displays the error and does not persist the failed request.
 
 Controls appear in this order: quality preset, output resolution, upscaling,
 anti-aliasing, MSAA scene resolution, texture filtering, shadow softness, ambient
-occlusion, car detail, motion blur, frame limit, VSync, and ultrawide HUD placement. Irrelevant rows dim immediately without requiring
+occlusion, car detail, lighting, motion blur, frame limit, VSync, and ultrawide HUD placement. Irrelevant rows dim immediately without requiring
 hover or selection, and restore when relevant. Inactive values are retained.
 The game's font cache is updated separately from native row input state.
 
@@ -47,7 +47,8 @@ Quality above it, according to available reconstruction features. It is not a
 benchmark. Without reconstruction, Low uses a 1x scene; the other presets use
 output-sized scene scaling. These presets do not change model, shadow or
 reflection quality. Shadow softness (Console, Soft, Softer) applies on Save; see
-[Shadow softness](graphics-detail.md#shadow-softness-380). Ambient occlusion (Off, Low, High)
+[Shadow softness](graphics-detail.md#shadow-softness-380). Lighting (Console, Realistic) also applies on Save; see
+[World lighting](graphics-detail.md#world-lighting-1022). Ambient occlusion (Off, Low, High)
 also applies on Save (Vulkan; dimmed on Direct3D 12); see
 [Ambient occlusion](graphics-detail.md#ambient-occlusion-380). Car detail (Console, High,
 Ultra) also applies on Save; see [Car detail](graphics-detail.md#car-detail-361). Manual image-quality edits return the preset to Custom.
@@ -68,23 +69,39 @@ when they differ from what the start ran, a value Battery saver set for that
 start goes in with them, so FSR 3 turned on under Battery saver brings the
 game's own anti-aliasing (left out, the launcher would hold FSR 3 with SMAA,
 which the next start refuses; #1169). The launcher checks Anti-aliasing against
-Upscaling, and keeps one output per mode (Resolution, FSR 3's and DLSS's) that
-only the Output row sets, so the next start runs the new mode at the output the
-Save applied.
+Upscaling, and keeps one output per mode (Resolution, FSR 3's, and on Windows
+DLSS's) that only the Output row sets, so the next start runs the new mode at
+the output the Save applied. At an Output of 1080p and up the launcher sets all
+of them from that one row at once (`ingame._translate_one`), not only the one of
+the mode in use: going from FSR 3 Quality to Performance in the game also sets
+the launcher's Resolution to that output, and a Save that changes only
+Anti-aliasing sets the unused FSR 3 and DLSS outputs to it as well. At Output
+1280 x 720 it sets only Resolution; FSR 3's and DLSS's outputs stay as they
+were. (A Save that stored every row did the same.)
 
 A launcher Render scale of 4 to 8 shows in MSAA scene resolution as "5120 x
 2880 (4x, current)" and so on, and stays as it is when that row is not touched.
 The Vulkan renderer rebuilds live only at 1x to 3x, so on Vulkan a Save that
-changes Output, Upscaling, MSAA scene resolution or Anti-aliasing then stops
-with "Render scale 4x from the launcher can't change live. With Upscaling Off,
-set MSAA scene resolution to 3x or lower first, or make this change in the
-launcher." and nothing of it is applied; the game never lowers the scale on its
-own. ReGPU limits the scale itself and is not affected.
+changes Output, Upscaling or Anti-aliasing (and leaves MSAA scene resolution at
+the launcher's scale) then stops with "Render scale 4x from the launcher can't
+change live. With Upscaling Off and Anti-aliasing on Game MSAA, set MSAA scene
+resolution to 3x or lower first, or make this change in the launcher." and
+nothing of it is applied; the game never lowers the scale on its own. MSAA
+scene resolution can be changed only with Upscaling Off and Anti-aliasing on
+Game MSAA (it is greyed otherwise), and a Save that sets it to 1x to 3x
+rebuilds as usual. On Linux and Windows it is greyed at Output 1280 x 720 too
+(any output other than 1080p, 1440p or 4K): pick an Output of 1080p or more and
+set MSAA scene resolution to 3x or lower in the same Save, or make the change in
+the launcher; Output 1280 x 720 itself is never a live change there (the Vulkan
+renderer rebuilds only for 1080p, 1440p and 4K), at any Render scale. With native ultrawide these
+rows are fixed until restart, so the message does not come up there. ReGPU
+limits the scale itself and is not affected.
 
 A Save without a change writes nothing. A file the launcher would refuse (cut
-short, not JSON, another version, over 16384 bytes, not UTF-8, a number longer
-than 32 characters), or one the merge would make larger than 16384 bytes, is
-replaced by the Save's rows, with a warning in the log; one that exists but
+short, not JSON, another version, over 16384 bytes, not UTF-8), one the game
+treats as damaged (a number longer than 32 characters, which no writer of this
+file makes), or one the merge would make larger than 16384 bytes, is replaced by
+the Save's rows, with a warning in the log; one that exists but
 cannot be read is left alone and the Save reports that it could not save, and
 its rows go with the next Save. The launcher may take the file in while the
 game writes it: the file is checked again right before it is replaced, and a
@@ -102,11 +119,12 @@ and Anti-aliasing) back and still applies and saves its other edits, saying
 "Saved. Output and MSAA scene resolution need the Vulkan renderer." A Save of
 only those rows is refused as a whole as before ("Live graphics requires the
 updated Vulkan renderer."). So is one whose Quality preset row reads a preset
-picked in this Save that moves one of those rows, saying which, for example
-"Nothing saved: this Quality preset changes MSAA scene resolution, which needs
-the Vulkan renderer." A preset picked and then edited by hand reads Custom, so
-its rows count as changed by hand: the ones that need Vulkan go back and the
-rest are saved.
+picked in this Save while one of those rows moved, whether the preset moved it
+or it was changed by hand before the preset was picked (a preset never sets
+Output), saying which, for example "Nothing saved: MSAA scene resolution needs
+the Vulkan renderer, and a Quality preset is applied whole or not at all." A
+preset picked and then edited by hand reads Custom, so its rows count as
+changed by hand: the ones that need Vulkan go back and the rest are saved.
 
 The renderer applies one complete request between frames, waits for GPU work,
 and rebuilds affected caches together. Failure restores the previous state.

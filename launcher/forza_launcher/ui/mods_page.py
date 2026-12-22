@@ -7,7 +7,7 @@ import html
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFileDialog, QHBoxLayout, QHeaderView,
                                QMessageBox, QProgressBar, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
@@ -418,6 +418,19 @@ class ModsPage(FolderListPage):
         lay.addStretch()
         self.refresh()
 
+    def refresh(self):
+        restored, problem = False, ""
+        if self.fm4_task is None and not self._game_running():
+            try:  # the cars of an import that was stopped half way through its last step (#1120)
+                restored = fm4cars.restore(self.cfg)
+            except (OSError, ValueError) as e:
+                problem = f"The FM4 cars of an import that was stopped could not be put back yet: {e}"
+        super().refresh()
+        if restored or problem:
+            self._fm4_state()
+        if problem:
+            self.fm4_message.setText(problem)
+
     # ---- Forza Motorsport 4 cars (#648) ---------------------------------------------------------
     def _fm4_card(self):
         c, cl = card(spacing=10)
@@ -427,6 +440,14 @@ class ModsPage(FolderListPage):
                            "its files), then Disc 2 for its car packs, then Add FM4 DLC for the car packs you "
                            "bought for FM4; skip either. The cars are converted on this PC and appear as the "
                            "\"FM4 cars\" mod: untick it to hide them, remove it to delete them.", "muted"))
+        self.fm4_unicorns = QCheckBox("Sell FM4's unicorn cars in the Autoshow")
+        self.fm4_unicorns.setToolTip("FM4 gave these 14 cars only as gifts or through its auction house (the "
+                                     "Murciélago LP640 and the Shelby GT500, for example). Off, they are "
+                                     "imported but not for sale. On, they cost what FM4's own data says, "
+                                     "14,000 to 350,000 Cr, and CPU drivers may use them too.")
+        self.fm4_unicorns.setChecked(fm4cars.buy_unicorns(self.cfg))
+        self.fm4_unicorns.toggled.connect(self._fm4_unicorns_toggled)
+        cl.addWidget(self.fm4_unicorns)
         row = QHBoxLayout()
         row.setSpacing(12)
         self.fm4_button = QPushButton("Import FM4 cars…")
@@ -455,6 +476,10 @@ class ModsPage(FolderListPage):
         if play is not None and hasattr(play, "track_picker"):
             play.track_picker.refresh()
 
+    def _fm4_unicorns_toggled(self, on):
+        fm4cars.set_buy_unicorns(self.cfg, on)
+        self._fm4_state()
+
     def _fm4_state(self):
         info = fm4cars.status(self.cfg)
         self.fm4_remove.setEnabled(bool(info) and self.fm4_task is None)
@@ -480,6 +505,8 @@ class ModsPage(FolderListPage):
                 if fm4cars.mirrored_hull(self.cfg):
                     text += (" They were imported with an older version: import again to update their "
                              "collision shape (many cars will handle a little differently).")
+                if fm4cars.buy_unicorns(self.cfg) != bool(info.get("buy_unicorns")):
+                    text += " Import again for your choice about the unicorn cars to take effect."
                 if fm4cars.dark_at_night(self.cfg):
                     text += (" Their lamps and dashboards stay dark at night: import again to have them "
                              "light up with the headlights.")

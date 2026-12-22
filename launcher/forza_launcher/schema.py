@@ -294,6 +294,14 @@ add("world_car_detail", "Car detail", "Display", "choice", "console",
     "in-game Graphics screen, where it applies without a restart.",
     "World detail",
     choices=[("console", "Console"), ("high", "High"), ("ultra", "Ultra")])
+add("world_lighting", "Lighting", "Display", "choice", "console",
+    "Console is the game's own look: a warm, yellow tint on the sun, the ground bounce and the "
+    "haze. Realistic keeps each light's brightness but makes its colour closer to real daylight "
+    "(the sun stays warm at sunrise and sunset) and lightens the colour grading. Shadow depth "
+    "stays the game's; shadows follow the sky light's colour. It adds no GPU work. Also in the "
+    "in-game Graphics screen, where it applies without a restart. See docs/graphics-detail.md.",
+    "World detail",
+    choices=[("console", "Console"), ("realistic", "Realistic")])
 add("livery_bake_scale", "Paint job detail", "Display", "choice", 1,
     "Sharper vinyls and decals on cars in free roam and races. The Paint Shop shows your "
     "design at full detail, but for driving the game draws it into a 1024x1024 texture per car, "
