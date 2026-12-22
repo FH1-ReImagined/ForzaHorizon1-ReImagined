@@ -53,9 +53,32 @@ int main() {
   CHECK(files.Look(added) == std::optional<std::string>("p/4D5309C9/00000001/ForzaProfile/journal"));
   CHECK(files.Look(grown) == std::optional<std::string>("p/4D5309C9/00000001/ForzaProfile/journal"));
   CHECK(!files.Look(grown));
-  // The DLC packages are not saves.
-  CHECK(SkipProfileFolder("0000000000000000"));
-  CHECK(!SkipProfileFolder("B13EBABEBABEBABE"));
+  // Profile folders: 16 hex digits; not the DLC packages, nor the launcher's leftovers of them.
+  CHECK(ScanProfileFolder("B13EBABEBABEBABE"));
+  CHECK(ScanProfileFolder("e030000004b490fa"));
+  CHECK(!ScanProfileFolder("0000000000000000"));
+  CHECK(!ScanProfileFolder("0000000000000000.old"));
+  CHECK(!ScanProfileFolder("0000000000000000.old1"));
+  CHECK(!ScanProfileFolder("B13EBABEBABEBABG"));
+  CHECK(!ScanProfileFolder("textures"));
+  CHECK(!ScanProfileFolder("B13EBABEBABEBABE0"));  // 17 digits
+  CHECK(!ScanProfileFolder("B13EBABE"));
+  // A file's key comes from the names alone: each file its own key, the full path when the
+  // file is not below the root.
+  CHECK(FileKey("/ud/B13EBABEBABEBABE/4D5309C9/00000001/ForzaProfile/ForzaProfile", "/ud") ==
+        "B13EBABEBABEBABE/4D5309C9/00000001/ForzaProfile/ForzaProfile");
+  CHECK(FileKey("/ud/B13EBABEBABEBABE/4D5309C9/Headers/00000001", "/ud") !=
+        FileKey("/ud/B13EBABEBABEBABE/4D5309C9/00000001/ForzaProfile/journal", "/ud"));
+  CHECK(FileKey("/elsewhere/4D5309C9/x", "/ud") == "/elsewhere/4D5309C9/x");
+
+  // The cap: 60 s after the close, whatever holds it; the watchdog itself still waits for a save.
+  CHECK(!CapDue(Ms(59999)));
+  CHECK(CapDue(Ms(60000)));
+  CHECK(at(600000, 1) == Verdict::kWaitForSave);
+  CHECK(CapHeldBy(1, none, Ms(250)) == CapHeld::kSaveCall);
+  CHECK(CapHeldBy(0, Ms(500), Ms(250)) == CapHeld::kFile);
+  CHECK(CapHeldBy(1, Ms(500), Ms(5000)) == CapHeld::kWatchdogSilent);
+  CHECK(CapHeldBy(0, Ms(60000), Ms(250)) == CapHeld::kUnknown);
 
   // The save wait is logged when it starts holding the close, then every 30 s.
   WaitLog log;

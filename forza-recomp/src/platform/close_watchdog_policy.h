@@ -1,10 +1,11 @@
 // forza - when the close watchdog ends the game (src/platform/close_watchdog.cpp, #1079).
-// No SDK, clock, file system or thread here, so tests/close_watchdog_test.cpp reaches all of it.
+// No SDK, clock, file access or thread here, so tests/close_watchdog_test.cpp reaches all of it.
 
 #pragma once
 
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <string>
@@ -21,6 +22,23 @@ constexpr Ms kDeadline{10000};
 constexpr Ms kSaveSettle{2000};
 // While a save holds the close, the wait is logged again this often.
 constexpr Ms kWaitLogEvery{30000};
+// The hard cap: 60 s after the close request the process ends whatever holds it (a save call
+// blocked by the stuck close itself, a count a stopped thread never took back, a file look that
+// hangs on a network folder). A thread of its own checks it, not the watchdog's.
+constexpr Ms kCap{60000};
+// The watchdog thread looks every 250 ms; silent for this long, it counts as not answering.
+constexpr Ms kSilent{2000};
+
+inline bool CapDue(Ms since_close) { return since_close >= kCap; }
+
+// What held the close when the cap ended it, as far as the cap thread can tell.
+enum class CapHeld { kSaveCall, kFile, kWatchdogSilent, kUnknown };
+inline CapHeld CapHeldBy(int saves_running, Ms since_file_change, Ms since_watchdog_tick) {
+  if (since_watchdog_tick >= kSilent) return CapHeld::kWatchdogSilent;
+  if (saves_running > 0) return CapHeld::kSaveCall;
+  if (since_file_change < kSaveSettle) return CapHeld::kFile;
+  return CapHeld::kUnknown;
+}
 
 enum class Verdict { kWait, kWaitForSave, kEnd };
 
@@ -77,8 +95,24 @@ class FileActivity {
   bool have_last_ = false;
 };
 
-// The profile folders the scan skips: 0000000000000000 holds the DLC packages (read only).
-inline bool SkipProfileFolder(const std::string& name) { return name == "0000000000000000"; }
+// The profile folders the scan looks into: 16 hex digits, not 0000000000000000 (the DLC
+// packages, read only). The launcher's 0000000000000000.old, .old1, ... are skipped too.
+inline bool ScanProfileFolder(const std::string& name) {
+  if (name.size() != 16 || name == "0000000000000000") return false;
+  for (char c : name) {
+    const bool hex = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+    if (!hex) return false;
+  }
+  return true;
+}
+
+// A save file's key: its path below the root, worked out from the names alone (no file access,
+// cannot fail); the full path when it is not below the root.
+inline std::string FileKey(const std::filesystem::path& file, const std::filesystem::path& root) {
+  const std::filesystem::path relative = file.lexically_relative(root);
+  if (relative.empty() || *relative.begin() == "..") return file.generic_string();
+  return relative.generic_string();
+}
 
 // The save wait's log line: the first time it holds the close, then every 30 s.
 class WaitLog {
