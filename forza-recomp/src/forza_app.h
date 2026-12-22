@@ -13,6 +13,7 @@
 #include "platform/discord_presence.h"
 #include "platform/cursor_idle.h"
 #include "platform/auto_pause.h"
+#include "platform/close_watchdog.h"
 #include "platform/hud_overlay.h"
 #include "platform/resume.h"
 #include "platform/native_quit.h"
@@ -114,7 +115,10 @@ class ForzaApp : public rex::ReXApp {
       const auto alive=lifetime.lock();if(!alive||!alive->load())return;
       context->CallInUIThread([game_window,lifetime,generation]{
         const auto current=lifetime.lock();
-        if(current&&current->load()&&forza::native_quit::Consume(generation))game_window->RequestClose();
+        if(!current||!current->load()||!forza::native_quit::Consume(generation))return;
+        // This close skips OnWindowCloseRequested (the save has finished, native_quit.cpp).
+        forza::close_watch::Arm("Quit to desktop");
+        game_window->RequestClose();
       });
     });
     forza::InstallFriendsKey();
@@ -155,6 +159,9 @@ class ForzaApp : public rex::ReXApp {
   // frame statistics summary is written here, and where each guest thread is (a game that
   // loads forever is closed this way, #76).
   bool OnWindowCloseRequested() override {
+    // First, so a close that stalls in anything below is ended too (#1079).
+    forza::close_watch::Arm("window close");
+    forza::close_watch::StallForTest();
     // Detach, do not destroy: the window is still notifying a snapshot of its listeners
     // and would call the destroyed observer next (#598).
     if (auto_pause_) auto_pause_->Detach();
@@ -176,6 +183,7 @@ class ForzaApp : public rex::ReXApp {
   // raw Cache0/Cache1 partitions with a null device), so cache:\ fails with "device
   // not found". Mount a host folder there as Xenia does with mount_cache.
   void OnPreLaunchModule() override {
+    forza::close_watch::SetSaveRoot(user_data_root());
     forza::graphics_menu::Initialize(user_data_root());
     forza::benchmark::Initialize(user_data_root());
     forza::discord::Initialize();

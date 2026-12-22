@@ -8,7 +8,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from . import OLD_PUBLIC_SERVERS, PUBLIC_SERVER, display, gpu, languages, online_features, paths, regpu, schema, specs
+from . import OLD_PUBLIC_SERVERS, PUBLIC_SERVER, antialiasing, display, gpu, languages, online_features, paths, regpu, schema, specs
 from .haptics.settings import DEFAULTS as HAPTICS_DEFAULTS, normalize as normalize_haptics
 
 # Settings of the launcher itself: not game cvars, never written to forza.toml.
@@ -19,6 +19,14 @@ LAUNCHER_ONLY = ("fh1_native_scene_width", "fh1_native_scene_height",
 ONLINE_MODES = ["public", "local", "custom", "offline"]
 # First-run values that differ from the game's own defaults.
 FIRST_RUN = {"frame_rate": 60, "present_effect": "fsr"}
+
+
+# The Advanced fields that choose the GPU the game takes (Config.own_adapter_in_extras, game.gpu_vendor_arg)
+ADAPTER_KEYS = ("gpu_vendor", "vulkan_device", "d3d12_adapter")
+# Config.detect_specs: the one detection of specs stored with older rules was made in this launcher run; and the
+# launcher starts it is tried at, at most, while it finds nothing (specs.tries)
+_RULES_DETECTION = {"done": False}
+RULES_TRIES = 3
 
 
 def _default():
@@ -59,8 +67,14 @@ def _default():
                 "d3d12_for_driver": False, "vulkan_offer": ""},
         # The PC's CPU, RAM and card (#206): the detected specs plus what the player already answered
         # (dismissed: the warnings, world_detail: the offer of higher World detail; each a hardware signature).
-        "specs": {"checked": False, "fingerprint": "", "dismissed": "", "world_detail": "", "values": None},
-        # Battery saver (#140): the settings it forced at the last start (power.py); None: none.
+        # rules: the revision of specs.py's rules the values were detected with (specs.RULES); older ones are detected
+        # again once (Config.detect_specs). No stored setting changes, but what follows the specs does: Match display's
+        # cap, the one-time 540p migration of a profile without known specs, the PC-specs banner.
+        "specs": {"checked": False, "fingerprint": "", "dismissed": "", "world_detail": "", "values": None, "rules": 0,
+                  "tries": 0},
+        # The settings the last start forced for itself (None: none): Battery saver's (#140, power.py), and the
+        # game's own anti-aliasing for FSR Native AA at a Resolution preset other than 1080p, 1440p and 4K
+        # (fsr3.native_aa_fallback, #1180). The in-game import leaves them out (power.without_forced).
         "power": {"applied": None},
         # Saved with the imported settings so a locked file cannot replay them on restart.
         "last_graphics_import": "",
@@ -443,9 +457,12 @@ class Config:
             self.gpu["vulkan_offer"] = ""     # a new choice of the launcher's: a later working driver offers Vulkan once
 
     def use_intel_vulkan_fix(self) -> dict:
-        """ "Use Direct3D 12" on Setup or Play: intel_vulkan_fix set, as the launcher's choice. Returns it."""
+        """ "Use Direct3D 12" on Setup or Play: intel_vulkan_fix set, as the launcher's choice, with what Direct3D 12
+        needs as the Settings page does it (antialiasing.for_backend: a separate anti-aliasing method goes back to
+        the game's own). Returns what it set."""
         fix = self.intel_vulkan_fix()
         if fix:
+            fix = {**fix, **antialiasing.for_backend({**self.settings, **fix})}
             self.settings.update(fix)
             self.gpu["d3d12_for_driver"] = True
             self.gpu["vulkan_offer"] = ""     # a new choice of the launcher's: a later working driver offers Vulkan once
@@ -530,14 +547,23 @@ class Config:
         return gpu.preset_settings(vendor, self.intel_vulkan_problem(vendor) is not None)
 
     def preset_summary(self, vendor: str) -> str:
-        """The preset's line for Settings > Graphics card, as preset_settings applies it."""
+        """The preset's line for Settings > Graphics card, as card_settings applies it."""
         problem = self.intel_vulkan_problem(vendor)
-        return gpu.preset_summary(vendor, problem is not None, *(problem or (None, None)))
+        text = gpu.preset_summary(vendor, problem is not None, *(problem or (None, None)))
+        if not self._integrated_settings(vendor):
+            return text
+        # a line that already has the Intel driver sentence (the text beyond the plain preset line) gets the short form
+        driver = text != gpu.preset_summary(vendor, problem is not None)
+        return f"{text} {specs.INTEGRATED_SUMMARY_SHORT if driver else specs.INTEGRATED_SUMMARY}"
 
     def apply_preset(self, vendor: str) -> list:
         """Write preset_settings into the settings; returns the keys that changed."""
         problem = self.intel_vulkan_problem(vendor) is not None
         changed = gpu.apply_preset(self.settings, vendor, problem)
+        back = antialiasing.for_backend(self.settings)   # Intel's Direct3D 12 on that driver, as the page does it
+        if back:
+            self.settings.update(back)
+            changed.append("forza_antialiasing")
         if gpu.preset_settings(vendor, problem).get("gpu_backend") == "d3d12":
             self.gpu["d3d12_for_driver"] = True     # Intel's preset on that driver: the launcher's choice,
             self.gpu["vulkan_offer"] = ""           # so a later working driver offers Vulkan once
@@ -552,6 +578,82 @@ class Config:
             return ""
         return gpu.choice_note(vendor, key, value)
 
+    def own_adapter_in_extras(self, extra_args=None) -> bool:
+        """The player chose the GPU in the Advanced fields: gpu_vendor, vulkan_device or d3d12_adapter in the extra flags
+        (extra_args, else the Advanced field's) or in the other settings. The launcher then passes no --gpu_vendor
+        (game.gpu_vendor_arg) and integrated_graphics does not read the probe."""
+        if extra_args is None:
+            from .game import split_args
+            try:
+                extra_args = split_args(self.advanced.get("extra_args", ""))
+            except ValueError:
+                # flags the launcher can't read (an unclosed quote): they may choose the GPU, so the probe is not
+                # trusted, as when they do (the game itself gets these flags as they are)
+                return True
+        if any(a.lstrip("-").split("=", 1)[0] in ADAPTER_KEYS for a in extra_args):
+            return True
+        return any(line.split("=", 1)[0].strip() in ADAPTER_KEYS
+                   for line in self.advanced.get("extras_toml", "").splitlines())
+
+    def integrated_graphics(self, vendor: str, settings=None, extras=True) -> bool:
+        """The game runs on integrated graphics with this card choice and these settings (the current ones when None):
+        the PC specs' card is integrated (specs.integrated_graphics), or the stored Vulkan probe says the device the
+        game takes for this vendor is (a laptop with both, its integrated vendor chosen: --gpu_vendor). The probe counts
+        only where it names the game's device: on Vulkan (with a vulkan_device index, that device), and on Direct3D 12
+        without an index; never on ReGPU, which takes its own adapter, nor when the Advanced fields choose the GPU
+        (own_adapter_in_extras; not asked with extras False, for Reset, which clears them). Without a probe result, the
+        specs alone. Strix Halo is the PC's only GPU of its kind
+        and never counts; a probe device specs.named calls discrete never counts either."""
+        settings = self.settings if settings is None else settings
+        pc = self.pc_specs()
+        if specs.integrated_graphics(pc):
+            return True
+        devices = self.gpu.get("vulkan")
+        if specs.strix_halo(pc.gpu_name) or not isinstance(devices, list) or not devices:
+            return False
+        try:
+            index = int(settings.get("vulkan_device", -1))
+        except (TypeError, ValueError):
+            index = -1
+        backend = settings.get("gpu_backend", "vulkan") if gpu.IS_WINDOWS else "vulkan"
+        if (backend not in ("vulkan", "d3d12") or (backend == "d3d12" and index >= 0)
+                or (extras and self.own_adapter_in_extras())):
+            return False
+        device = gpu.game_vulkan_device(devices, vendor, index)
+        return (device is not None and device.get("type") == gpu.VK_INTEGRATED
+                and specs.named(device.get("name", "")) is not False)
+
+    def apply_integrated_default(self):
+        """Reset settings: Scene anti-aliasing Off where the game runs on integrated graphics by the rule
+        "Use the recommended settings for this card" follows (integrated_graphics, the probe stored by then), for the
+        chosen card or "Other / not sure"; a new launcher.json has no probe yet and goes by the specs
+        (specs.recommended)."""
+        if self.integrated_graphics(self.gpu_vendor()):
+            self.settings.update(specs.INTEGRATED_SETTINGS)
+
+    def integrated_after_reset(self) -> bool:
+        """Whether Reset settings would set Scene anti-aliasing Off (apply_integrated_default): the same rule, on the
+        settings Reset leaves (the defaults and the card's preset; the Advanced fields cleared). For the "Other / not
+        sure" note on the Settings page."""
+        vendor = self.gpu_vendor()
+        return self.integrated_graphics(vendor, {**schema.defaults(), **FIRST_RUN, **self.preset_settings(vendor)},
+                                        extras=False)
+
+    def _integrated_settings(self, vendor: str) -> dict:
+        """What integrated graphics get on top of the vendor's preset (specs.INTEGRATED_SETTINGS, #640) when the game
+        runs on integrated graphics (integrated_graphics) and the vendor has a preset; {} elsewhere, and for what the
+        preset already sets (the Steam Deck's has Scene anti-aliasing Off)."""
+        preset = self.preset_settings(vendor)
+        # decided with the preset applied (Intel's sets Vulkan on Windows): the line, the question and the write agree
+        if not preset or not self.integrated_graphics(vendor, {**self.settings, **preset}):
+            return {}
+        return {k: v for k, v in specs.INTEGRATED_SETTINGS.items() if k not in preset}
+
+    def card_settings(self, vendor: str) -> dict:
+        """What "Use the recommended settings for this card" (and Yes to a new card's question) writes: the vendor's
+        preset_settings, with Scene anti-aliasing Off on integrated graphics, as a new launcher.json gets it."""
+        return {**self.preset_settings(vendor), **self._integrated_settings(vendor)}
+
     # --- PC specs (#206) ---
     def pc_specs(self) -> specs.Specs:
         return specs.specs_from_dict(self.d["specs"].get("values"))
@@ -560,19 +662,49 @@ class Config:
         """Detect the PC's specs once; again when the graphics card changed or on request (force). A new
         launcher.json gets the recommended frame rate and render scale on top of the vendor's preset; one
         that already holds the player's settings keeps them (the banner offers the recommendation).
-        Returns True when the specs were (re)detected."""
+        Returns True when the specs were (re)detected; False also when a check on request found nothing (or no card
+        where one was stored), which keeps the stored specs."""
         cache = self.d["specs"]
         first = not cache.get("checked")
-        if not first and not force and detected is None and cache.get("fingerprint") == specs.fingerprint():
+        older = not isinstance(cache.get("rules"), int) or cache["rules"] < specs.RULES   # e.g. 0.5.0's Arc A-M laptops
+        same = cache.get("fingerprint") == specs.fingerprint()
+        # only for the older rules: once per launcher run, so a launcher.json that can't be written is not detected
+        # at every start of the window, only at every launcher start
+        rules_only = not first and not force and detected is None and same and older
+        if not first and not force and detected is None and same and (not older or _RULES_DETECTION["done"]):
             return False
         found = detected or specs.detect()
-        cache.update(checked=True, fingerprint=specs.fingerprint(), values=asdict(found))
+        lost = detected is None and not first and specs.lost_detection(found, self.pc_specs())
+        if rules_only:
+            _RULES_DETECTION["done"] = True
+            # nothing detected this time (a failed or slow query), or no card name / only the card's vendor where a
+            # real name was stored (specs.lost_detection): the stored specs stay, and a later launcher start tries
+            # again, up to RULES_TRIES starts; then the stored specs are kept for these rules, so a query that keeps
+            # failing does not hold up every start of the window
+            if lost:
+                tries = cache.get("tries") if isinstance(cache.get("tries"), int) else 0
+                cache["tries"] = max(0, tries) + 1     # a hand-edited negative count gets no extra tries
+                if cache["tries"] >= RULES_TRIES:
+                    cache.update(rules=specs.RULES, tries=0)
+                return False
+        if force and lost:
+            return False   # "Check this PC again" that found nothing: the known specs and their rules stay as they are
+        cache.update(checked=True, fingerprint=specs.fingerprint(), values=asdict(found), rules=specs.RULES, tries=0)
         if first and not self.loaded:
             self.settings.update(specs.recommended(found, display.effective(self.settings, found), self.gpu_vendor()))
             cache["world_detail"] = self.pc_specs().signature()   # it has them now: a later Console is the choice
         elif self.loaded:
             self._migrate_scene_540()   # a launcher.json from before the specs were detected (#206)
         return True
+
+    def detect_specs_at_start(self) -> bool:
+        """The window's start step: detect_specs, and whether launcher.json must be saved now: the specs were
+        (re)detected, a one-time change was made (notices), or only what is stored about the detection changed (a
+        failed try for older rules raises specs.tries, the last one stores specs.rules). Saved at once, so a session
+        that ends without another save still counts the try."""
+        before = json.dumps(self.d["specs"], sort_keys=True)
+        detected = self.detect_specs()
+        return detected or bool(self.notices) or json.dumps(self.d["specs"], sort_keys=True) != before
 
     def _migrate_scene_540(self):
         """Up to 0.2.6 every launcher.json saved the 720p scene; on an entry card the 540p one is the
@@ -663,10 +795,16 @@ class Config:
         return changed
 
     def set_gpu_vendor(self, vendor: str, apply_defaults: bool) -> list:
-        """The player's choice ('' = other / not sure). Returns the settings the preset changed."""
+        """The player's choice ('' = other / not sure). With apply_defaults, card_settings is written over the
+        settings it holds; returns the keys that changed."""
         self.gpu["vendor"] = vendor if vendor in gpu.VENDORS else ""
         self.gpu["checked"] = True
-        return self.apply_preset(vendor) if apply_defaults else []
+        if not apply_defaults:
+            return []
+        changed = self.apply_preset(vendor)
+        extra = {k: v for k, v in self._integrated_settings(vendor).items() if self.settings.get(k) != v}
+        self.settings.update(extra)
+        return changed + list(extra)
 
     # --- accessors ---
     def __getitem__(self, key):
