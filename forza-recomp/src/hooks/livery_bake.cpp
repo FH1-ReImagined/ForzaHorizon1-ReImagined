@@ -13,10 +13,11 @@
 //     damage, 1024x1024 with 6 mip levels, 8:8:8:8 (sub_82D54030 draws them with
 //     sub_82D50040, in strips that fit EDRAM, then each mip from the one above);
 //   LivPristineN / LivDamageN (sub_82D5B3D0): the same compressed to DXT5, 1024x1024 with 6
-//     levels: the textures the car is drawn with. The compression (sub_825AC118, then
-//     sub_82CFAB18 per level) goes through two scratch textures, 1024x1024 linear 8:8:8:8 and
-//     DXT5, that sub_8259A318 makes for it (sub_82AFE400 gives their headers and sizes) and
-//     frees after; they must be as large as the level they hold.
+//     levels: the textures the car is drawn with. The compression (sub_825AC118, which makes one
+//     sub_82CFAB18 call for all the levels when the two formats differ) goes through two scratch
+//     textures, 1024x1024 linear 8:8:8:8 and DXT5, that sub_8259A318 makes for it (sub_82AFE400
+//     gives their headers and sizes) and frees after; they must be as large as the level they
+//     hold.
 // (The "0" variants, 2048x2048, are made only when the setup's flags ask for them; never seen.)
 // The Paint Shop instead draws the edited side into a 2048x2048 texture every frame, so small
 // decals there have twice the texels they get on the car.
@@ -195,20 +196,43 @@ uint32_t SavedSize(uint32_t data) {
 
 // The paint job log (#1155): a few lines for each paint job drawn, at any scale. Two budgets, so
 // the lines that say what a paint job made cannot use up the ones that say what the CPU read:
-// kLogLines for the paint jobs, their textures and the readback windows (7 a paint job at
-// Console: about 70 paint jobs), kCompressionLines for the compressions and their warnings (a
-// compression that repeats the last one into the same texture with the same hashes is only
-// counted, not printed). The hashing stops with its budget.
+// kLogLines for the paint jobs, their textures, the readback windows and the short line of a
+// compression that repeats the last one into the same texture (9 a paint job at Console: about
+// 55 paint jobs), kCompressionLines for the compressions that print their hashes and their
+// warnings. The last line of each budget says it is used up; the hashing stops with its budget.
 constexpr uint32_t kLogLines = 500;
 constexpr uint32_t kCompressionLines = 400;
 std::atomic<uint32_t> g_log_lines{0};
 std::atomic<uint32_t> g_compression_lines{0};
-bool LogLine() { return g_log_lines.fetch_add(1, std::memory_order_relaxed) < kLogLines; }
+bool LogLine() {
+  const uint32_t n = g_log_lines.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n < kLogLines) return true;
+  if (n == kLogLines) {
+    REXLOG_INFO("Paint job log: its {} lines for this session are used up; no more paint job, "
+                "texture, repeat or readback window lines", kLogLines);
+  }
+  return false;
+}
+uint32_t LogLinesLeft() {
+  const uint32_t n = g_log_lines.load(std::memory_order_relaxed) + 1;
+  return n < kLogLines ? kLogLines - n : 0;
+}
+bool CompressionLine();
+// Whether a compression may still be looked at (the budget's last line says it is used up).
 bool CompressionBudget() {
-  return g_compression_lines.load(std::memory_order_relaxed) < kCompressionLines;
+  const uint32_t n = g_compression_lines.load(std::memory_order_relaxed) + 1;
+  if (n < kCompressionLines) return true;
+  if (n == kCompressionLines) CompressionLine();
+  return false;
 }
 bool CompressionLine() {
-  return g_compression_lines.fetch_add(1, std::memory_order_relaxed) < kCompressionLines;
+  const uint32_t n = g_compression_lines.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n < kCompressionLines) return true;
+  if (n == kCompressionLines) {
+    REXLOG_INFO("Paint job log: its {} compression lines for this session are used up; what the "
+                "CPU reads is not looked at any more", kCompressionLines);
+  }
+  return false;
 }
 // Set while a step of a paint job (any) makes its textures.
 thread_local uint32_t g_bake_setup = 0;
@@ -218,37 +242,43 @@ thread_local bool g_compressing = false;
 thread_local bool g_summarized = false;
 thread_local uint32_t g_compress_from = 0, g_compress_into = 0;
 std::atomic<uint32_t> g_compressions{0};
-// The last compression printed into each texture (its DXT5 address), to drop repeats.
-struct LastCompression {
-  uint32_t signature = 0;
-  uint32_t repeats = 0;
-};
+// The hashes of the last compression into each texture (its DXT5 address): a repeat gets a short
+// line instead of the hashes.
 std::mutex g_last_mutex;
-std::unordered_map<uint32_t, LastCompression> g_last;  // guarded by g_last_mutex
+std::unordered_map<uint32_t, uint32_t> g_last;  // guarded by g_last_mutex
 
 // The readback lines of the SDK's Vulkan renderer (vulkan_readback_log_misses, ReIGlue): with
-// readback_resolve = some it copies a resolve back only when its key is new and logs the first
-// 20 such copies, then one every 10 s; a resolve it does not copy back is never logged. From the
-// first texture of a paint job until kMissLogAfter after its last compression, every copy back
-// is logged, so a compression with no "Readback miss" line for its address since its "makes"
-// line got whatever was in memory. Only a car's paint job (kind 1) opens the window, not the
-// Paint Shop's previews (kind -1, about 45 readback lines each). Overlapping paint jobs share one
-// window: the setting is set when the window opens and the player's own value put back when it
-// closes, once. At most kMissLogWindows windows in a session, each at most kMissLogLongest long
-// (here about 85 readback lines at the first paint job after loading, 30 at a redraw).
-// Direct3D 12 has no such setting (the window does nothing there).
+// readback_resolve = some it copies a resolve back only when its key is new (or its buffer was
+// dropped) and logs the first 20 such misses, then one every 10 s; a resolve it does not copy back
+// is never logged. From the first texture of a car's paint job until kMissLogAfter after its last
+// compression, every miss is logged, so a compression with no "Readback miss ... waited ... for
+// the GPU" line for its address since its "makes" line got whatever was in memory (a "deferred"
+// miss lands later, and one "not copied back" never). Only when it can say that: the Vulkan
+// renderer (on Windows the setting also exists under Direct3D 12 and ReGPU, which never print
+// such lines), readback_resolve = some, and not while the 2x hold copies every resolve back
+// (those are not misses). Not for the Paint Shop's previews (kind -1, about 45 readback lines
+// each). Overlapping paint jobs share one window: the setting is set when the window opens and
+// the player's own value put back when it closes, once. At most kMissLogWindows windows in a
+// session, each at most kMissLogLongest long, and none once the line budget is nearly used up
+// (here about 85 readback lines at the first paint job after loading, 30 at a redraw; at worst
+// every miss of 64 windows of 20 s). The settings overlay's "Save to config" pressed inside a
+// window would save the setting on (the SDK saves every setting not at its default; the 2x hold
+// has the same exposure); that costs only log size.
 constexpr auto kMissLogAfter = std::chrono::seconds(2);
 constexpr auto kMissLogLongest = std::chrono::seconds(20);
 constexpr uint32_t kMissLogWindows = 64;
-std::mutex g_miss_mutex;  // the five below
+// Lines a window needs from the budget: its open and close lines, and the paint job's own.
+constexpr uint32_t kMissLogLinesNeeded = 10;
+std::mutex g_miss_mutex;  // the six below
 bool g_miss_open = false;
+bool g_miss_windows_out_said = false;
 uint32_t g_miss_windows = 0;
 uint64_t g_miss_generation = 0;
 std::string g_miss_saved;
 std::chrono::steady_clock::time_point g_miss_opened, g_miss_last;
 
-// open: a paint job makes a texture (opens the window if it is closed); otherwise only keeps an
-// open one going.
+// open: a car's paint job makes a texture (opens the window if it is closed and it can say
+// something); otherwise only keeps an open one going.
 void TouchMissLog(bool open) {
   std::lock_guard lock(g_miss_mutex);
   const auto now = std::chrono::steady_clock::now();
@@ -257,20 +287,25 @@ void TouchMissLog(bool open) {
     return;
   }
   if (!open) return;
-  if (g_miss_windows >= kMissLogWindows) return;
+  if (rex::cvar::GetFlagByName("gpu_backend") != "vulkan" ||
+      rex::cvar::GetFlagByName("readback_resolve") != "some" ||
+      LogLinesLeft() < kMissLogLinesNeeded) {
+    return;
+  }
+  if (g_miss_windows >= kMissLogWindows) {
+    if (!g_miss_windows_out_said && LogLine()) {
+      REXLOG_INFO("Paint job log: the {} readback windows of this session are used up",
+                  kMissLogWindows);
+    }
+    g_miss_windows_out_said = true;
+    return;
+  }
   const std::string current = rex::cvar::GetFlagByName("vulkan_readback_log_misses");
   if (current.empty() || current == "true") return;  // no such setting, or already on
-  if (!rex::cvar::SetFlagByName("vulkan_readback_log_misses", "true")) return;
-  ++g_miss_windows;
-  if (LogLine()) {
-    REXLOG_INFO("Paint job: every resolve copied back is logged until 2 s after its last "
-                "compression (vulkan_readback_log_misses, {} until then)", current);
-  }
-  g_miss_open = true;
-  g_miss_saved = current;
-  g_miss_opened = g_miss_last = now;
+  // The thread first: if it cannot be made, the setting is not touched. It waits for this lock,
+  // and leaves at once if the window did not open.
   const uint64_t generation = ++g_miss_generation;
-  std::thread([generation] {
+  std::thread closer([generation] {
     for (;;) {
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
       std::lock_guard lock(g_miss_mutex);
@@ -286,13 +321,30 @@ void TouchMissLog(bool open) {
         return;
       }
     }
-  }).detach();
+  });
+  closer.detach();
+  if (!rex::cvar::SetFlagByName("vulkan_readback_log_misses", "true")) return;
+  ++g_miss_windows;
+  if (LogLine()) {
+    REXLOG_INFO("Paint job: every readback miss is logged until 2 s after its last compression "
+                "(vulkan_readback_log_misses, {} until then)", current);
+  }
+  g_miss_open = true;
+  g_miss_saved = current;
+  g_miss_opened = g_miss_last = now;
 }
 
 // protect_on_release (not the default) can leave released physical pages without access: the
-// log does not read guest memory then.
+// log does not read guest memory then (and says so once).
 bool MayRead() {
-  static const bool ok = rex::cvar::GetFlagByName("protect_on_release") != "true";
+  static const bool ok = [] {
+    const bool on = rex::cvar::GetFlagByName("protect_on_release") == "true";
+    if (on) {
+      REXLOG_INFO("Paint job log: protect_on_release is on, so what the CPU reads of a paint job "
+                  "is not looked at");
+    }
+    return !on;
+  }();
   return ok;
 }
 
@@ -534,8 +586,11 @@ extern "C" REX_FUNC(MakeRenderTexture) {
   const uint32_t width = ctx.r4.u32, height = ctx.r5.u32, levels = ctx.r9.u32;
   OriginalMakeRenderTexture(ctx, base);
   if (!logged) return;
-  // The readback lines for a car's paint job (kind 1), not for the Paint Shop's previews.
-  if (Load32(base, setup + kPaintShopOffset) == 1) TouchMissLog(true);
+  // The readback lines for a car's paint job (kind 1), not for the Paint Shop's previews, and not
+  // while the 2x hold copies every resolve back.
+  if (Load32(base, setup + kPaintShopOffset) == 1 && !(Scale() > 1 && Scaled(base, setup))) {
+    TouchMissLog(true);
+  }
   if (LogLine()) {
     // The step (sub_82D53420): 11 and 12 the picture without damage (the "0" variant at 2048,
     // then the 1024 one), 13 and 14 the same with damage; the compressed side's steps make the
@@ -633,38 +688,42 @@ extern "C" REX_FUNC(ConvertTexture) {
 
   const uint32_t n = g_compressions.fetch_add(1, std::memory_order_relaxed) + 1;
   const bool changed = !lb::SameBands(sample, sample_after);
-  // Repeats of the last line into the same texture are counted, not printed.
+  // A repeat of the last compression into the same texture gets a short line.
   uint32_t signature = mip_hash ^ uint32_t(picture.zero_words) ^ (changed ? 1u : 0u);
   for (uint32_t i = 0; i < lb::kBands; ++i) {
     signature = (signature ^ picture.hash[i]) * 0x01000193u;
     signature = (signature ^ made.hash[i]) * 0x01000193u;
   }
-  uint32_t repeats = 0;
+  const uint32_t dxt5 = target ? target->address : 0;
   {
     std::lock_guard lock(g_last_mutex);
     if (g_last.size() >= 256) g_last.clear();
-    LastCompression& last = g_last[target ? target->address : 0];
-    if (last.signature == signature && !changed) {
-      ++last.repeats;
+    const auto [it, inserted] = g_last.try_emplace(dxt5, signature);
+    const bool repeat = !inserted && it->second == signature && !changed;
+    it->second = signature;
+    if (repeat) {
+      if (LogLine()) {
+        REXLOG_INFO("Paint job compression {}: object {:08X} into object {:08X} (DXT5 at {:08X}): "
+                    "the same hashes as the last compression into it", n, g_compress_from,
+                    g_compress_into, dxt5);
+      }
       return;
     }
-    repeats = last.repeats;
-    last = {signature, 0};
   }
   const lb::Fetch f = lb::DecodeFetch(from[1], from[2]);
   if (CompressionLine()) {
     REXLOG_INFO("Paint job compression {}: object {:08X} ({}x{} at {:08X}) into object {:08X} "
                 "(DXT5 at {:08X}): parts {:08X} {:08X} {:08X} {:08X} {:08X} {:08X} {:08X} {:08X}, "
                 "{:.1f}% texels 0, lower levels {:08X}; DXT5 parts {:08X} {:08X} {:08X} {:08X} "
-                "{:08X} {:08X} {:08X} {:08X}; {} repeats of the last line not printed; hashing "
+                "{:08X} {:08X} {:08X} {:08X}; hashing "
                 "{:.2f} ms before the read, {:.2f} ms after (the read {:.2f} ms)",
                 n, g_compress_from, f.width, f.height, source->address, g_compress_into,
-                target ? target->address : 0, picture.hash[0], picture.hash[1], picture.hash[2],
+                dxt5, picture.hash[0], picture.hash[1], picture.hash[2],
                 picture.hash[3], picture.hash[4], picture.hash[5], picture.hash[6],
                 picture.hash[7],
                 picture.words ? 100.0 * double(picture.zero_words) / double(picture.words) : 0.0,
                 mip_hash, made.hash[0], made.hash[1], made.hash[2], made.hash[3], made.hash[4],
-                made.hash[5], made.hash[6], made.hash[7], repeats, Ms(t1 - t0), Ms(t3 - t2),
+                made.hash[5], made.hash[6], made.hash[7], Ms(t1 - t0), Ms(t3 - t2),
                 Ms(t2 - t1));
   }
   if (changed && CompressionLine()) {

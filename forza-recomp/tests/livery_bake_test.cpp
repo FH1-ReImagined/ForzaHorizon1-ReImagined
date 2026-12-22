@@ -147,6 +147,10 @@ int main() {
     CHECK(!l::Level0Region(none.data()));
     auto huge = fetch(0x01000000u, l::kFetchRgba, 8192, 16, 8192);
     CHECK(!l::Level0Region(huge.data()));
+    auto tall = fetch(0x01000000u, l::kFetchRgba, 16, 8192, 32);
+    CHECK(!l::Level0Region(tall.data()));
+    auto largest = fetch(0x01000000u, l::kFetchDxt5, 4096, 4096, 4096);
+    CHECK(l::Level0Region(largest.data()));
     // The read must end inside physical memory: the last 4 MB fits, 4 KB further does not.
     auto end = fetch(0x1FC00000u, l::kFetchRgba, 1024, 1024, 1024);
     CHECK(l::Level0Region(end.data()) && l::Level0Region(end.data())->address == 0x1FC00000u);
@@ -160,6 +164,21 @@ int main() {
     CHECK(m && m->address == 0x0DD3D000u &&
           m->bytes == 4u * (512 * 512 + 256 * 256 + 128 * 128 + 64 * 64 + 32 * 32));
     CHECK(!l::MipRegion(rgba.data()));  // no levels below the first
+    auto mipped_dxt = mipped;           // only 8:8:8:8 render copies
+    mipped_dxt[1] = (mipped_dxt[1] & ~0x3Fu) | l::kFetchDxt5;
+    CHECK(!l::MipRegion(mipped_dxt.data()));
+    auto one_level = mipped;            // a mip address but no level below the first
+    one_level[4] = 0;
+    CHECK(!l::MipRegion(one_level.data()));
+    auto no_mips = mipped;              // no mip address
+    no_mips[5] = 0;
+    CHECK(!l::MipRegion(no_mips.data()));
+    auto wide_mips = mipped;            // a width over 4096
+    wide_mips[2] = (1023u << 13) | 8191u;
+    CHECK(!l::MipRegion(wide_mips.data()));
+    auto tall_mips = mipped;            // a height over 4096
+    tall_mips[2] = (8191u << 13) | 1023u;
+    CHECK(!l::MipRegion(tall_mips.data()));
     mipped[5] = 0x1FFFF000u;
     CHECK(!l::MipRegion(mipped.data()));
   }
