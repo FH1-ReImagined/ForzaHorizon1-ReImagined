@@ -695,8 +695,9 @@ and the device-lost line, and says to send forza.log; on Vulkan it also names Se
 **Detailed GPU reset report** (AMD only), unless that setting was on or the launch chose an NVIDIA or Intel
 card. The report's title is "Crash: Graphics device lost (HRESULT 0x887A0005 DEVICE_REMOVED)" or
 "(VK_ERROR_DEVICE_LOST)"; when the log does not say the result, it names the renderer the game started with
-("(Vulkan)", "(Direct3D 12)"). Its Fault holds the same lines, and its graphics card line shows the card's
-name only. ReGPU logs its device loss to its own `regpu.log`, not forza.log, so the
+("(Vulkan)", "(Direct3D 12)"; on Windows only `gpu_backend = "vulkan"` or no `gpu_backend` is Vulkan, since the
+stock plugin starts Direct3D 12 for any other value). Its Fault holds the same lines, and its graphics card
+line shows the card's name only, or the vendor ("NVIDIA graphics") when Windows gave only a device id. ReGPU logs its device loss to its own `regpu.log`, not forza.log, so the
 launcher does not see it. Tests: `launcher/test_device_loss.py`.
 
 Known folders, profile IDs, custom server addresses and common secret fields are
@@ -1432,7 +1433,8 @@ the watchdog end a close, start the game with `FORZA_TEST_CLOSE_STALL=1` (test o
 arming it) and close the window. Tests: `forza-recomp/tests/close_watchdog_test.cpp`.
 
 "Last errors in the log" skips lines the game writes in normal play (`game.HARMLESS_ERRORS`: `ffmpeg:` audio frames,
-`Unimplemented XLIVEBASE/XAM message`, `ResolvePath(... device not found`, `[NtCreateFile] FAILED`, `STUB`) and the
+`Unimplemented XLIVEBASE/XAM message`, `ResolvePath(... device not found`, `[NtCreateFile] FAILED`, `STUB`,
+`XMsgStartIORequestEx: app 000000F1 undefined`, logged at start in normal play) and the
 fault handler's host stack, guest registers and guest call chain lines (those stay in the crash report's Call chain),
 and shows no list when nothing else is left. Tests: `launcher/test_game_exit.py`, `launcher/test_device_loss.py`.
 

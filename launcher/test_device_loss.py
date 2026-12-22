@@ -267,7 +267,16 @@ class MoreLossTests(LogTests):
                     ('gpu_backend = "d3d12"\n', [], "(Direct3D 12)", False),
                     ("", [], "(Vulkan)", True),
                     ('gpu_backend = "d3d12"\n', ["--gpu_backend=vulkan"], "(Vulkan)", True),
-                    ('gpu_backend = "d3d12"\ngpu_plugin = "regpu"\n', [], "", False)):
+                    ('gpu_backend = "d3d12"\ngpu_plugin = "regpu"\n', [], "", False),
+                    # The stock plugin by name; only exactly "vulkan" asks it for Vulkan, any other value
+                    # gets nothing from it and the SDK falls back to "any", which is Direct3D 12.
+                    ('gpu_plugin = "xenos"\n', [], "(Vulkan)", True),
+                    ('gpu_plugin = "xenos"\ngpu_backend = "d3d12"\n', [], "(Direct3D 12)", False),
+                    ('gpu_backend = "Vulkan"\n', [], "(Direct3D 12)", False),
+                    ('gpu_backend = "dx12"\n', [], "(Direct3D 12)", False),
+                    ('gpu_backend = ""\n', [], "(Direct3D 12)", False),
+                    ("", ["--gpu_backend", "d3d12"], "(Direct3D 12)", False),
+                    ('gpu_plugin = ""\n', [], "(Vulkan)", True)):
                 with self.subTest(toml=toml, argv=argv):
                     self.plan.toml_text = toml
                     self.plan.argv = ["forza", f"--log_file={self.log}", *argv]
@@ -281,7 +290,14 @@ class MoreLossTests(LogTests):
     def test_the_setting_sentence_is_left_out_when_it_cannot_help(self):
         for toml, argv, asks in (("gpu_device_lost_setup_breadcrumbs = true\n", [], False),
                                  ("", ["--gpu_device_lost_setup_breadcrumbs=true"], False),
-                                 ("", ["--gpu_device_lost_setup_breadcrumbs", "true"], False),
+                                 # The GPU plugin's boolean is read as the game reads a late cvar: a bare
+                                 # flag is on, --no- is off, the next word is never its value.
+                                 ("", ["--gpu_device_lost_setup_breadcrumbs"], False),
+                                 ("", ["--gpu_device_lost_setup_breadcrumbs", "--gpu_vendor=amd"], False),
+                                 ("", ["--gpu_device_lost_setup_breadcrumbs", "false"], False),
+                                 ("gpu_device_lost_setup_breadcrumbs = true\n",
+                                  ["--no-gpu_device_lost_setup_breadcrumbs"], True),
+                                 ("", ["--gpu_device_lost_setup_breadcrumbs=false"], True),
                                  ("gpu_device_lost_setup_breadcrumbs = false\n", [], True),
                                  ("", ["--gpu_vendor=nvidia"], False),
                                  ("", ["--gpu_vendor=intel"], False),
@@ -294,6 +310,28 @@ class MoreLossTests(LogTests):
                 self.assertIn(game.DEVICE_LOSS_TEXT, text)
                 self.assertIn(game.DEVICE_LOSS_SEND, text)
                 self.assertEqual(game.DEVICE_LOSS_VULKAN_SETTING in text, asks, text)
+
+
+class StartupLineTests(LogTests):
+    def test_the_online_start_line_is_not_a_last_error(self):
+        # The shape of a real unhandled-fault log: the start line of normal play, then the fault 76 s later.
+        self.write([
+            "[2026-11-06 18:27:42.309] [error] [fs] [t8720] ResolvePath(\\Device) failed - device not found",
+            "[2026-11-06 18:27:43.711] [error] [krnl] [t8720] XMsgStartIORequestEx: app 000000F1 undefined",
+            "[2026-11-06 18:28:30.000] [info] [core] [t8720] DISCORD: activity updated: At the main menu",
+            "[2026-11-06 18:28:59.081] [error] [sys] [t9112] Unhandled guest access violation: read of guest "
+            "0x00000004 (host 0x0000000100000004) on thread 0xF80011AC",
+            "[2026-11-06 18:28:59.081] [critical] [core] [t9112] Unhandled read fault at host 0x100000004 = guest "
+            "0x00000004 (pc forza.exe+0x1EEACCE)",
+            "[2026-11-06 18:28:59.082] [error] [core] [t9112] Guest thread F80011AC registers (lr=82012340 ctr=0):",
+            "[2026-11-06 18:28:59.082] [error] [core] [t9112] Guest call chain (return addresses): 82012340",
+            "[2026-11-06 18:28:59.083] [error] [core] [t9112]   #0 forza.exe+0x1EEACCE"])
+        self.assertIn("XMsgStartIORequestEx: app 000000F1 undefined", game.HARMLESS_ERRORS)
+        errors = [crash_report._message(e) for e in game.last_errors(self.log.read_text().splitlines())]
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(errors[0].startswith("Unhandled guest access violation"), errors)
+        self.assertNotIn("XMsgStartIORequestEx", game.crash_reason(self.plan, 134))
+        self.assertTrue(self.report().title.startswith("Crash: Unhandled read fault"))
 
 
 class GraphicsCardLineTests(LogTests):
@@ -309,6 +347,17 @@ class GraphicsCardLineTests(LogTests):
             with self.subTest(detected=detected):
                 self.cfg.gpu.update(name=detected)
                 self.assertIn(f"- GPU (launcher detection): {shown}\n", self.report().body)
+
+    def test_a_device_id_alone_gives_the_vendor_never_the_id(self):
+        for detected, shown in (("PCI\\VEN_10DE&DEV_1F95&SUBSYS_1E911043&REV_A1\\4&CEA572A&0&0008", "NVIDIA graphics"),
+                                ("PCI\\VEN_1002&DEV_1638\\4&2B1C9F3&0&0041", "AMD graphics"),
+                                ("PCI\\VEN_1234&DEV_0001\\4&1A2B3C&0&0008", "Unknown (add GPU and driver)")):
+            with self.subTest(detected=detected):
+                self.cfg.gpu.update(name=detected)
+                body = self.report().body
+                self.assertIn(f"- GPU (launcher detection): {shown}\n", body)
+                for part in ("VEN_", "SUBSYS", "4&"):
+                    self.assertNotIn(part, body)
 
 
 if __name__ == "__main__":

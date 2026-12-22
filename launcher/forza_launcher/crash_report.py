@@ -175,8 +175,12 @@ def collect(plan, code, context):
               ("adapter in use", "vulkan device '", "device name:", "driver version:",
                "driver name:", "physical device:"))]
     # PNP IDs from cached detection add no useful information and can contain hardware identifiers; the maker
-    # Windows adds after the name says nothing more (gpu.display_name, #1185).
-    gpu_name = gpu.display_name(str(context["gpu"])) or re.split(r"(?i)\s+(?:PCI|USB)\\", str(context["gpu"]))[0]
+    # Windows adds after the name says nothing more (gpu.display_name, #1185). A name that was only a device id
+    # gives the vendor's label instead (from the id's VEN_ part), never the id.
+    gpu_name = gpu.display_name(str(context["gpu"]))
+    if not gpu_name:
+        vendor = gpu.vendor_from_adapters([str(context["gpu"])])[0]
+        gpu_name = f"{gpu.label(vendor)} graphics" if vendor in gpu.LABELS else "Unknown (add GPU and driver)"
     system = " ".join((platform.system(), platform.release(), platform.version(), platform.machine()))
     try:
         version = game.game_version(plan.game)

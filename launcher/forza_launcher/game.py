@@ -890,6 +890,9 @@ HARMLESS_ERRORS = (
     "device not found",
     "[NtCreateFile] FAILED",
     "STUB",
+    # Logged at start in normal play (745 sessions of the test logs, healthy ones too; #1190): with the fault
+    # handler's stack lines skipped it was the first of a fault's "Last errors", long before the fault.
+    "XMsgStartIORequestEx: app 000000F1 undefined",
 )
 
 # Log lines the game writes when it closes by itself, after the player closed the window or chose to quit.
@@ -1012,6 +1015,7 @@ def device_loss(tail, renderer=None):
 
 
 _PLAN_KEYS = ("gpu_backend", "gpu_plugin", "gpu_vendor", "gpu_device_lost_setup_breadcrumbs")
+_LATE_BOOLEANS = ("gpu_device_lost_setup_breadcrumbs",)   # defined in the GPU plugin (graphics/vulkan)
 
 
 def plan_settings(plan) -> dict:
@@ -1025,8 +1029,14 @@ def plan_settings(plan) -> dict:
     argv = getattr(plan, "argv", None)
     argv = [str(a) for a in argv] if isinstance(argv, (list, tuple)) else []
     for i, arg in enumerate(argv):
-        key, sep, value = arg.lstrip("-").partition("=")
-        if arg.startswith("--") and key in _PLAN_KEYS:
+        if not arg.startswith("--"):
+            continue
+        key, sep, value = arg[2:].partition("=")
+        if key in _LATE_BOOLEANS or key.startswith("no-") and key[3:] in _LATE_BOOLEANS:
+            # A cvar of the GPU plugin registers after the command line is read (SDK src/core/cvar.cpp Init):
+            # --name=value, --name (on) and --no-name (off); the next word is never its value.
+            settings[key.removeprefix("no-")] = value if sep else ("false" if key.startswith("no-") else "true")
+        elif key in _PLAN_KEYS:
             settings[key] = value if sep else (argv[i + 1] if i + 1 < len(argv) else "")
     return settings
 
@@ -1036,13 +1046,16 @@ def _on(value) -> bool:
 
 
 def plan_renderer(settings):
-    """The renderer the game started with (gpu_backend, forza-recomp/src/main.cpp: Vulkan by default and
-    always off Windows); None for ReGPU (gpu_plugin), which logs to its own regpu.log."""
+    """The renderer the game started with. Off Windows always Vulkan. On Windows the game asks its GPU plugin
+    (gpu_plugin; "" is the stock "xenos", forza-recomp/src/forza_app.h OnPreSetup) for exactly the gpu_backend
+    string ("vulkan" when the key is absent, src/main.cpp); xenos knows "vulkan" and "d3d12" and gives nothing
+    for any other value, and the SDK then asks it for "any", which is Direct3D 12 (SDK src/graphics/plugin_main.cpp,
+    src/ui/rex_app.cpp SetupPresentation). None for another plugin (ReGPU), which logs to its own regpu.log."""
     if not paths.IS_WINDOWS:
         return VULKAN
-    if settings.get("gpu_plugin"):
+    if str(settings.get("gpu_plugin", "") or "") not in ("", "xenos"):
         return None
-    return DIRECT3D12 if str(settings.get("gpu_backend", "vulkan")).lower() == "d3d12" else VULKAN
+    return VULKAN if settings.get("gpu_backend", "vulkan") == "vulkan" else DIRECT3D12
 
 
 DEVICE_LOSS_TEXT = ("The graphics driver reset or removed the graphics device while the game ran "
