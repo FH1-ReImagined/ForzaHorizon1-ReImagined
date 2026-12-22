@@ -161,6 +161,27 @@ class Order(unittest.TestCase):
         permissions = job[job.index("    permissions:\n"):job.index("    steps:\n")]
         self.assertEqual(re.findall(r"(?m)^      ([a-z-]+): ([a-z]+)", permissions), [("contents", "read"), ("actions", "read")])
 
+    def test_every_job_runs_on_a_github_hosted_runner(self):
+        # SignPath checks for open source projects that all jobs leading up to a signing request ran on
+        # GitHub-hosted runners. No job of the workflow may run on a self-hosted one.
+        text = RELEASE_YML.read_text(encoding="utf-8")
+        jobs = re.findall(r"(?m)^  ([a-z][a-z0-9-]*):\n", text[text.index("\njobs:\n"):])
+        self.assertIn("launcher-windows", jobs)
+        hosted = re.compile(r"^(ubuntu|windows|macos)-[0-9.]+(-arm)?$")
+        for job in jobs:
+            body = job_text(job)
+            runs_on = re.search(r"(?m)^    runs-on: (.+)$", body).group(1)
+            if runs_on == "${{ matrix.os }}":
+                labels = re.search(r"(?m)^        os: \[(.*)\]$", body).group(1).split(",")
+            else:
+                # an expression "cond && 'label' || 'label'": the labels are what && and || give
+                labels = re.findall(r"(?:&&|\|\|)\s*'([^']+)'", runs_on) if runs_on.startswith("${{") else [runs_on]
+            labels = [label.strip() for label in labels]
+            self.assertTrue(labels, job)
+            for label in labels:
+                self.assertRegex(label, hosted, f"{job} runs on {label}")
+        self.assertIn("needs: sdk-windows", job_text("launcher-windows"))
+
 
 class Release(unittest.TestCase):
     def test_unsigned_uploads_are_never_published(self):
@@ -171,6 +192,25 @@ class Release(unittest.TestCase):
         self.assertIn("rm -rf artifacts/unsigned-*", collect)
         self.assertLess(index(job, "Collect the release files"), index(job, "Release"))
         self.assertLess(collect.index("rm -rf artifacts/unsigned-*"), collect.index("mv"))
+
+    def test_every_release_page_names_the_code_signing_policy(self):
+        # SignPath Foundation's terms: the term "Code signing policy" on the release pages too.
+        run = steps("publish")[index(steps("publish"), "Release")]["run"]
+        notes = re.search(r'(?m)^notes="(.*)"$', run).group(1)
+        self.assertIn("Code signing policy: https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined#code-signing-policy", notes)
+        # notes written by hand get the links added when they lack them, after the release exists
+        self.assertIn("grep -qF 'Code signing policy'", run)
+        self.assertLess(run.index("gh release create"), run.index("--notes-file release-notes.md"))
+        self.assertLess(run.index("--notes-file release-notes.md"), run.index("gh release upload"))
+
+    def test_readme_has_the_policy_signpath_asks_for(self):
+        readme = (HERE.parent / "README.md").read_text(encoding="utf-8")
+        policy = readme[readme.index("\n## Code signing policy\n"):]
+        policy = policy[:policy.index("\n## ", 1)]
+        self.assertIn("Free code signing provided by [SignPath.io](https://about.signpath.io), "
+                      "certificate by [SignPath Foundation](https://signpath.org).", policy)
+        for words in ("Committers and reviewers:", "Approvers:", "[privacy policy](PRIVACY.md)"):
+            self.assertIn(words, policy)
 
     def test_installer_test_checks_the_signatures_of_a_signed_build(self):
         run = steps("installer-test")[-1]["run"]

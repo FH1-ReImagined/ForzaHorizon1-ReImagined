@@ -313,17 +313,17 @@ The launcher and the game have no analytics or telemetry. With the default setti
 
 Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
-What we sign: the Windows launcher `forza-launcher.exe`, the installer `ForzaHorizon1-ReImagined-Setup-<version>.exe` and its uninstaller `unins000.exe`. They are built by GitHub Actions from this repository ([release workflow](.github/workflows/release.yml)), and a maintainer approves each release by hand before it is signed.
+What we sign: the Windows launcher `forza-launcher.exe`, the installer `ForzaHorizon1-ReImagined-Setup-<version>.exe` and its uninstaller `unins000.exe`. They are built by GitHub Actions on GitHub-hosted runners from this repository ([release workflow](.github/workflows/release.yml)), and a maintainer approves each release by hand before it is signed. Releases published before SignPath Foundation's release certificate is in place are not signed.
 
-What we don't sign: third-party files we ship (Python, Qt/PySide6, SDL2, the Microsoft Visual C++ runtime) are included as their publishers released them, with the publishers' own signatures where they have one. `forza.exe`, which the launcher builds on your PC from your own copy of the game, is never signed by us. The Linux packages are not code-signed; check them against `SHA256SUMS` (see [Install with the launcher](#install-with-the-launcher)).
+What we don't sign: third-party files we ship are included as their publishers released them, with the publishers' own signatures where they have one. They are Python and its libraries, Qt/PySide6, SDL2 and the libraries that come with it, and the Microsoft Visual C++ runtime and its installer. The SDK the launcher builds the game with (`sdk-overlay/` in the packages) is not signed either. The same workflow builds it from [ReIGlue](https://github.com/FH1-ReImagined/ReIGlue), the project's fork of ReXGlue. It holds the OpenXR loader, the Tracy profiler client and AMD FidelityFX code, and `rexgpu-xenos.dll` has NVIDIA's DLSS (NGX) loader library linked in, under NVIDIA's license (see [`NOTICE.md`](NOTICE.md) and [`docs/native_dlss.md`](docs/native_dlss.md)). `forza.exe`, which the launcher builds on your PC from your own copy of the game, is never signed by us. The Linux packages are not code-signed; check them against `SHA256SUMS` (see [Install with the launcher](#install-with-the-launcher)).
 
 Team roles:
-- Committers and reviewers: [Dyotson](https://github.com/Dyotson), [soconnor0919](https://github.com/soconnor0919)
-- Approvers: [Dyotson](https://github.com/Dyotson), [soconnor0919](https://github.com/soconnor0919)
+- Committers and reviewers: [Dyotson](https://github.com/Dyotson), [soconnor0919](https://github.com/soconnor0919). They are the repository's administrators: only they can change `main` without another person's review, and only they can create release tags.
+- Approvers: [Dyotson](https://github.com/Dyotson), [soconnor0919](https://github.com/soconnor0919). An approver approves each signing request in SignPath.
 
-Pull requests from people outside this team are reviewed by a team member before they are merged.
+Pull requests from people outside this team are reviewed by a team member before they are merged: every change to `main` needs the code owner's review ([`CODEOWNERS`](.github/CODEOWNERS)).
 
-Privacy: see our [privacy policy](PRIVACY.md).
+Privacy: see our [privacy policy](PRIVACY.md). It says what the launcher and the game send, and it names the third-party services involved (GitHub, playit.gg, Discord) with links to their own policies. The Windows installer shows it before any choice and has an option that turns every online feature off.
 
 ## License
 

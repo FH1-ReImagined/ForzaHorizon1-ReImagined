@@ -1114,6 +1114,18 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "$notes" "${pre[@]}"
           fi
+          # SignPath Foundation's terms want "Code signing policy" on every release page (#354). Notes written
+          # by hand get the two policy links at the end when they do not have them. A failure here only warns.
+          policy="Code signing policy: https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined#code-signing-policy. Privacy policy: https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/blob/main/PRIVACY.md"
+          if body=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq .body); then
+            if ! grep -qF 'Code signing policy' <<< "$body"; then
+              printf '%s\n\n%s\n' "$body" "$policy" > release-notes.md
+              gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md ||
+                echo "::warning::Could not add the code signing policy to the release notes"
+            fi
+          else
+            echo "::warning::Could not read the release notes to add the code signing policy"
+          fi
           # The SDK overlays are artifacts only for the packaging jobs; every package carries its own.
           rm -f assets/rexglue-overlay-*.tar.gz
           python3 launcher/packaging/release_checksums.py assets
