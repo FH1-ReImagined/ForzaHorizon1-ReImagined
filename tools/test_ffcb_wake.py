@@ -19,8 +19,10 @@ union Reg { uint64_t u64=0; uint32_t u32; };
 struct PPCContext { Reg r1,r3,r4,r5,r7,r8,r31; uint64_t lr=0; };
 #define REX_FUNC(name) void name(PPCContext& ctx, uint8_t* base)
 inline int log_lines = 0;
-#define REXLOG_INFO(...) ((void)++log_lines)
-#define REXLOG_WARN(...) ((void)0)
+// The log calls' arguments are still compiled (an undeclared name in one fails here too).
+template <class... A> void LogArgs(const A&...) {}
+#define REXLOG_INFO(...) (LogArgs(__VA_ARGS__), (void)++log_lines)
+#define REXLOG_WARN(...) LogArgs(__VA_ARGS__)
 #include <string>
 // on_guest_read: a test may act on a guest read (a worker wake in the middle of ReadRing).
 inline void (*on_guest_read)(uint32_t) = nullptr;
