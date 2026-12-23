@@ -2013,8 +2013,6 @@ First pinned at `4f53094`, ReIGlue main at #126's merge commit. Over `70505a7` i
 
 ## ReIGlue 1590: clear views on their 1x owner by default (#1221)
 
-Closes #1221.
-
 1590 ([ReIGlue #127](https://github.com/FH1-ReImagined/ReIGlue/pull/127)): `vulkan_clear_view_on_owner`
 (1510, above) is on by default. Where it applies, the sun shadow map's clears no longer cost a
 4x <- 1x and a 1x <- 4x depth transfer each, and the picture does not change. It applies on Vulkan at
