@@ -39,14 +39,15 @@ int main() {
     }
     CHECK(submissions == 6 && in_submission == 500);
   }
-  // Records of the last 64 submissions.
+  // Records of the last 512 submissions (ReIGlue 1560: at 100 draws a submission a frame is
+  // 36-65 submissions, and the wait at a frame's start is for the frame three back).
   {
-    w::Watch watch;
+    static w::Watch watch;
     CHECK(!watch.Find(1) && !watch.Find(0));
-    for (uint64_t s = 1; s <= 100; ++s) watch.Submitted(s, uint32_t(s * 10), int64_t(s));
-    CHECK(watch.Find(100) && watch.Find(100)->draws == 1000 && watch.Find(100)->submitted_ms == 100);
-    CHECK(watch.Find(37) && watch.Find(37)->draws == 370);
-    CHECK(!watch.Find(36));  // overwritten by 100
+    for (uint64_t s = 1; s <= 600; ++s) watch.Submitted(s, uint32_t(s * 10), int64_t(s));
+    CHECK(watch.Find(600) && watch.Find(600)->draws == 6000 && watch.Find(600)->submitted_ms == 600);
+    CHECK(watch.Find(89) && watch.Find(89)->draws == 890);
+    CHECK(!watch.Find(88));  // overwritten by 600
   }
   // Slow waits: 250 ms or more, logged at most every 10 s and 50 times; the count covers the
   // slow waits between the logged ones.
