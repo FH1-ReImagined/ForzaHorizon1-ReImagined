@@ -3525,6 +3525,8 @@ without running out of memory.
 - **Device lost on Direct3D 12 (#725).** Vulkan ends a submission after 1000 draws on integrated GPUs
   (`vulkan_submission_draw_limit`, #268) so that none runs past Windows' 2 s GPU timeout; the Direct3D 12 path had
   no such limit. ReIGlue 0441 (now in the pinned SDK) adds `d3d12_submission_draw_limit` (-1 = 1000 on UMA GPUs).
+  Since ReIGlue 1560 (#1131) the automatic value on Windows is 100 on every integrated GPU, on both renderers
+  (docs/sdk_patches.md); Linux and Wine keep 1000 on integrated GPUs with a small carve-out (UMA on Direct3D 12).
   Benchmark race starts on the Intel UHD, warm caches, the SDK DLLs of one toolchain with and without it,
   alternated: without the limit 1 of 10 lost the device, with it 0 of 10 (4.8-5.1 fps either way). With the earlier
   runs without it (5 of 36) that is 6 of 46 without and 0 of 10 with: a hint, not proof. On the GeForce (not UMA, so

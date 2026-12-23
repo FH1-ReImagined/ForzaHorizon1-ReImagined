@@ -1085,7 +1085,9 @@ class MainWindow(QMainWindow):
         self.session = None
         # a session that drove an imported FM4 circuit (#648, #1127) sends no shader list: its
         # shaders are FM4's. Co-op results are as in any session
-        fm4_circuit = False
+        # (a Forza Horizon 2 world's are FH2's, and its co-op results count nowhere, #821)
+        world = bool(getattr(self.session_plan, "fh2_world", ""))
+        fm4_circuit = world
         if getattr(self.session_plan, "fm4_circuits", ()):
             from .. import fm4tracks
             fm4_circuit = fm4tracks.drove_circuit(game.log_path_of(self.session_plan),
@@ -1096,14 +1098,15 @@ class MainWindow(QMainWindow):
         except Exception as e:
             paths.log_error("start the shader list upload", e)
         try:  # co-op campaign results (#309): the player's own festival event results to its save
-            profile = getattr(self.session_plan, "save_profile", None)
-            coop_grant.record_session(self.cfg, profile, getattr(self, "_session_started", 0),
-                                      time.time())
-            notes = self._coop_notes = []
-            self._coop_thread = coop_grant.after_session_in_background(
-                self.cfg, profile, lambda line: (print(line), notes.append(line)))
-            if self._coop_thread is not None:
-                self._coop_timer.start()
+            if not world:
+                profile = getattr(self.session_plan, "save_profile", None)
+                coop_grant.record_session(self.cfg, profile, getattr(self, "_session_started", 0),
+                                          time.time())
+                notes = self._coop_notes = []
+                self._coop_thread = coop_grant.after_session_in_background(
+                    self.cfg, profile, lambda line: (print(line), notes.append(line)))
+                if self._coop_thread is not None:
+                    self._coop_timer.start()
         except Exception as e:
             paths.log_error("start applying co-op results", e)
         self.play.challenges.refresh(force=True)  # the session's results are on the server now
