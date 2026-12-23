@@ -11,8 +11,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import PUBLIC_SERVER, TITLE_ID, challenges, cleanenv, gpu, paths, dlss, fsr3, power, tuning_status
-from .config import Config, parse_toml, render_toml, write_toml
+from . import PUBLIC_SERVER, TITLE_ID, challenges, cleanenv, gpu, paths, dlss, fsr3, power, schema, tuning_status
+from .config import Config, flatten, parse_settings, parse_toml, render_toml, too_big_text, write_toml
 
 EXE = "forza.exe" if paths.IS_WINDOWS else "forza"
 LOCAL_PROFILE = "B13EBABEBABEBABE"  # the runtime's own profile folder
@@ -131,11 +131,9 @@ def source_commit() -> str:
 
 
 def installed_dlc(cfg: Config) -> int:
-    d = cfg.data_home() / "0000000000000000" / TITLE_ID / "00000002"
-    try:
-        return sum(1 for p in d.iterdir() if p.is_dir())
-    except OSError:
-        return 0
+    from . import datafolder
+    from .fm4cars import PACKAGE as FM4_CARS  # Import FM4 cars' own package is not DLC (#648)
+    return len(datafolder.dlc_packages(cfg.data_home()) - {FM4_CARS})
 
 
 # --- the Forza Live server --------------------------------------------------------------
@@ -329,7 +327,11 @@ class LaunchPlan:
     save_profile: object = None
     log_before_start: tuple | None = None  # identify a leftover log if this process never writes one
     roll_before_start: tuple | None = None  # the same for its roll (forza.1.log, session_roll)
-    fm4_track: str = ""  # the FM4 circuit this start drives on (#648), "" for Colorado
+    # the track folder of the circuit or world this start drives on (#648), "" for Colorado: the
+    # game names its state in the save by it (save_editor.trim_circuit_states). Both FH2 worlds'
+    # is Anthem, whatever their key.
+    fm4_track: str = ""
+    log_kept_end: bytes | None = None  # the last bytes of a log that could not be moved aside (session_start)
     vr: bool = False     # "Play in VR" (#1092: the window forgets its record when the game ends)
 
     def command_line(self) -> str:
@@ -412,15 +414,8 @@ def gpu_vendor_arg(cfg: Config, extra_args=()) -> str:
     vendor = cfg.gpu_vendor()
     if vendor not in gpu.SDK_VENDORS:
         return ""
-    mine = ("gpu_vendor", "vulkan_device", "d3d12_adapter")
-    if int(cfg.settings.get("vulkan_device", -1)) >= 0:
+    if int(cfg.settings.get("vulkan_device", -1)) >= 0 or cfg.own_adapter_in_extras(list(extra_args)):
         return ""
-    for a in extra_args:
-        if a.lstrip("-").split("=", 1)[0] in mine:
-            return ""
-    for line in cfg.advanced.get("extras_toml", "").splitlines():
-        if line.split("=", 1)[0].strip() in mine:
-            return ""
     return f"--gpu_vendor={gpu.SDK_VENDORS[vendor]}"
 
 
@@ -432,22 +427,38 @@ def build_plan(cfg: Config, game: GameInstall, write=True, refresh_xenia=False, 
     if write and import_graphics:
         ingame.import_pending(cfg, log)
     saver = power.decide(cfg.effective_settings()) if battery_saver else power.Saver()
+    # FSR Native AA at a Resolution preset the renderer cannot reconstruct at: the game's own anti-aliasing (#1180)
+    # A stored DLSS mode or DLAA on a card known not to run them: DLSS off, the game's own anti-aliasing (#1181)
+    no_dlss = dlss.fallback(cfg, {**cfg.settings, **saver.settings})
+    native_aa = fsr3.native_aa_fallback({**cfg.settings, **saver.settings, **no_dlss})
+    forced = {**saver.settings, **no_dlss, **native_aa}
     if write and battery_saver:
         if cfg.settings.get("battery_saver", power.OFF) != power.OFF:
             log(f"Battery saver: {'applies' if saver.active else 'off'} ({saver.reason})")
-        if (cfg.d["power"].get("applied") or {}) != saver.settings:
-            cfg.d["power"]["applied"] = dict(saver.settings) or None
+        if (cfg.d["power"].get("applied") or {}) != forced:
+            cfg.d["power"]["applied"] = dict(forced) or None
             try:
                 cfg.save()
             except OSError as e:
                 log(f"could not save launcher.json: {e}")
-    real = cfg.d["settings"]
-    cfg.d["settings"] = {**real, **saver.settings}  # this start only; launcher.json keeps the player's
+    # This start's settings go in a copy of the config, never into the live one: launcher.json keeps the player's,
+    # also when the Settings page saves it while the shader prebuild plans on its worker thread.
+    start = cfg.with_settings({**cfg.d["settings"], **forced})
+    # forza.toml keeps the player's values of what Battery saver changes; its values go on the command line
+    # (_build_plan), where the game takes them as set for this start: a Frame rate saved on the in-game Graphics
+    # screen does not override them, and a Save there does not store them (#1092).
+    own = {**cfg.d["settings"], **no_dlss, **native_aa}
+    restore = {k: own.get(k, _UNSET) for k in saver.settings}
     try:
-        plan = _build_plan(cfg, game, write, refresh_xenia, log, saver, vr)
-        vr_rows = vr_module.forced_rows(cfg, plan.argv) if vr else {}
+        plan = _build_plan(start, game, write, refresh_xenia, log, saver, vr, restore)
+        if no_dlss:
+            plan.notes.append(dlss.fallback_text(cfg, cfg.settings))
+        if native_aa:
+            plan.notes.append(fsr3.native_aa_text({**cfg.settings, **no_dlss}))
+        vr_rows = vr_module.forced_rows(start, plan.argv) if vr else {}
     finally:
-        cfg.d["settings"] = real
+        if hasattr(start, "gamertag_cleaned"):
+            cfg.gamertag_cleaned = start.gamertag_cleaned   # logged once
     plan.vr = bool(vr)
     # A real start only, as the power record: the shader prebuild (battery_saver=False) plans on a worker thread.
     if write and battery_saver and (cfg.d["vr"].get("applied") or {}) != vr_rows:
@@ -472,7 +483,7 @@ def texture_packs_used(cfg: Config) -> bool:
 
 def native_update_requested(cfg: Config, toml_text: str, keys=("forza_car_tuning",)) -> bool:
     """Use the same config/environment/CLI precedence as the runtime flags."""
-    values = parse_toml(toml_text)
+    values = parse_settings(cfg, toml_text)
     environment = {**os.environ, **parse_env(cfg.advanced.get("extra_env", ""))}
     for key in keys:
         name = "REX_" + key.upper()
@@ -578,7 +589,10 @@ def native_tuning_needs_build(cfg: Config, install: GameInstall) -> bool:
     if any(a.startswith("--update_data_root") for a in split_args(cfg.advanced.get("extra_args", ""))):
         return False
     text = render_toml(cfg)
-    if not native_update_requested(cfg, text):
+    try:
+        if not native_update_requested(cfg, text):
+            return False
+    except ValueError:   # Other settings makes forza.toml unreadable: Play says so, the page still opens
         return False
     status = tuning_status.read(install.dir)
     if status and status["code"] == "disc_pressure":
@@ -608,7 +622,37 @@ def _portable(cfg) -> bool:
     return bool(fn()) if callable(fn) else False
 
 
-def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver, vr=False) -> LaunchPlan:
+_UNSET = object()
+
+
+def saver_flags(forced_toml: str, own_toml: str, named) -> list:
+    """The command-line flags that make the game run what `forced_toml` (this start's settings, Battery saver's
+    values in) has where forza.toml holds `own_toml` (the player's): --key=value for each key whose value differs,
+    the default for one the forced text leaves out. A key in `named` (VR's, FSR 3's, the extra arguments', a REX_
+    variable of the extra environment) is left to that value, which outranked forza.toml before: a second flag would
+    not do what either asked (the game takes neither value of an option such as frame_rate given twice, and combines
+    a repeated boolean flag) or would outrank the player's REX_ variable."""
+    forced, own = flatten(parse_toml(forced_toml)), flatten(parse_toml(own_toml))
+    out = []
+    for key in [*forced, *(k for k in own if k not in forced)]:
+        if forced.get(key, _UNSET) == own.get(key, _UNSET) or key in named:
+            continue
+        if key in forced:
+            value = forced[key]
+        elif key in schema.BY_KEY:
+            value = schema.BY_KEY[key].default
+        else:
+            continue   # not a setting the launcher writes
+        out.append(f"--{key}={str(value).lower() if isinstance(value, bool) else value}")
+    return out
+
+
+def _named(args) -> set:
+    return {str(a)[2:].split("=", 1)[0] for a in args if str(a).startswith("--")}
+
+
+def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver, vr=False,
+                restore=None) -> LaunchPlan:
     from . import ingame
     if cfg.gamertag_cleaned:
         log("The saved Gamertag %r is not plain ASCII (letters, digits, spaces, at most 15): "
@@ -625,10 +669,27 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
         regpu_note = f"{who} requires Vulkan: switched Graphics API from ReGPU (experimental) to Vulkan for this start."
     else:
         regpu_note = regpu.fall_back(cfg.d["settings"], game.dir)
-    toml_text = write_toml(cfg, toml_path) if write else render_toml(cfg)
+    toml_cfg, forced_toml = cfg, None
+    if restore:
+        own = dict(cfg.d["settings"])
+        for key, value in restore.items():
+            if value is _UNSET:
+                own.pop(key, None)
+            else:
+                own[key] = value
+        forced_toml, toml_cfg = render_toml(cfg), cfg.with_settings(own)
+    # Refused here, before the steps below copy a save or a DLC. (forza.toml itself may already have this text:
+    # Settings writes it at every change.)
+    parse_settings(toml_cfg, render_toml(toml_cfg))
+    if forced_toml:
+        parse_settings(cfg, forced_toml, saver=restore)
+    toml_text = write_toml(toml_cfg, toml_path) if write else render_toml(toml_cfg)
 
     args = [f"--game_data_root={data}"]
     notes = [regpu_note] if regpu_note else []
+    too_big = too_big_text(toml_text)   # one saved before Settings refused it (#1049)
+    if too_big:
+        notes.append(f"In Settings > Advanced > Other settings, {too_big}")
     env, unset = {}, []
     playlist = challenges.enabled(cfg)
     env["FORZA_LIVE_CHALLENGES"] = "1" if playlist else "0"
@@ -680,13 +741,14 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     # outranks it); local starts a Forza Live server on this PC; offline uses none.
     server_argv = None
     mode = cfg.play_mode()   # None until the welcome is answered: no server of any kind (#1122)
+    from .config import scalar_text   # a server address is text: a lone surrogate as U+FFFD, as in forza.toml (#1248)
     # The Join tile exists only in the prepared TU4 native menu.
     if mode == "offline" and prepared_playlist(cfg, game, toml_text):
-        env["FORZA_JOIN_SERVER"] = cfg.online.get("custom_server", "").strip() or PUBLIC_SERVER
+        env["FORZA_JOIN_SERVER"] = scalar_text(cfg.online.get("custom_server", "").strip() or PUBLIC_SERVER)
     else:
         unset.append("FORZA_JOIN_SERVER")
     if mode in ("public", "custom") and cfg.server_spec():
-        env["FORZA_SERVER"] = cfg.server_spec()
+        env["FORZA_SERVER"] = scalar_text(cfg.server_spec())
     elif mode == "local":
         script = server_script(game)
         if script is None:
@@ -730,7 +792,13 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     if vendor_arg:
         args.append(vendor_arg)
     if saver.active:
-        args += saver.flags
+        # The player's own values win, as they did over forza.toml: the extra arguments and the extra environment's
+        # REX_<NAME> variables (the command line outranks those in the game).
+        named = _named(args) | _named(extra) | {k[4:].lower() for k in parse_env(cfg.advanced.get("extra_env", ""))
+                                                 if k.startswith("REX_")}
+        args += [f for f in saver.flags if f[2:].split("=", 1)[0] not in named]
+        if forced_toml is not None:
+            args += saver_flags(forced_toml, toml_text, named)
         notes.append(saver.note())
     if not any(a == "--log_file" or a.startswith("--log_file=") for a in extra):
         args.append(f"--log_file={log_file}")
@@ -773,10 +841,18 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     # and switches, offline. Colorado (the default) changes nothing here.
     from . import fm4tracks
     track = fm4tracks.configure(cfg, env, args, unset, notes, write)
-    if track is not None:
-        server_argv = None
+    if track is not None and not env.get("FORZA_SERVER"):
+        server_argv = None     # a circuit is offline; an FH2 world keeps the Online settings' server
     args += extra
-    env.update(parse_env(cfg.advanced.get("extra_env", "")))
+    own_env = parse_env(cfg.advanced.get("extra_env", ""))
+    env.update(own_env)
+    if track is not None and track.get("kind") in ("fh2ff", "fh2"):
+        # whichever server and room the player set (an empty FORZA_ROOM too), the room keeps the
+        # world's ending: the server tells a world by it, and keeps no results from one. Offline
+        # too: the pause menu can still join a server from there (FORZA_JOIN_SERVER)
+        from . import fh2ffworld
+        room = own_env.get("FORZA_ROOM") or str(cfg.settings.get("live_room", "") or "")
+        env["FORZA_ROOM"] = fh2ffworld.world_room(room, str(track["key"]))
 
     if not paths.IS_WINDOWS:
         # play.sh: LD_LIBRARY_PATH="$SDK/lib:$BUILD" for a source build, "$DIR" for a package.
@@ -795,7 +871,7 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
         save_profile = saves.profile_for(cfg, root=root)
     return LaunchPlan(game, game.dir, [str(game.exe)] + args, env, unset, toml_path,
                       toml_text, server_argv, notes, home, dlss_status_file, dict(cfg.d['haptics']),
-                      save_profile=save_profile, fm4_track=track["key"] if track else "")
+                      save_profile=save_profile, fm4_track=str(track.get("folder") or track["key"]).lower() if track else "")
 
 
 def log_path_of(plan: "LaunchPlan"):
@@ -873,12 +949,57 @@ def session_roll(plan):
     return rolled_log_path(log) if now is not None and now != getattr(plan, "roll_before_start", None) else None
 
 
+KEPT_END_BYTES = 64  # how much of a kept log's end prepare_log remembers, to know the file again
+
+
+def _end_bytes(path, size, count=KEPT_END_BYTES):
+    """The `count` bytes before offset `size` of `path`, or None."""
+    try:
+        with open(path, "rb") as f:
+            first = max(0, size - count)
+            f.seek(first)
+            data = f.read(size - first)
+    except (OSError, TypeError, ValueError):
+        return None
+    return data if len(data) == size - first else None
+
+
+def session_start(plan, path) -> int:
+    """Where this session begins in `path` (forza.log or its roll forza.1.log), in bytes (#1191).
+
+    When the last log could not be moved aside, the session is added to its end: it begins at the file's size
+    before the start (log_before_start), and prepare_log keeps the bytes just before that (log_kept_end). The
+    offset counts only for that same file (device and inode as before), at least that large, and with those
+    bytes still in place. In every other case this is 0, the whole file, as before #1191: the log was moved
+    (log_before_start None, the file is new), no plan or a plan that never ran prepare_log, `path` missing,
+    another file (a roll replaced it), a file that became smaller (truncated) or that was written again.
+    The game renames forza.log to forza.1.log when it reaches the size limit, so a kept file that rolled is
+    the roll now, with the same identity; its offset then counts there."""
+    before = getattr(plan, "log_before_start", None)
+    end = getattr(plan, "log_kept_end", None)
+    if not isinstance(end, bytes) or not end or path is None:
+        return 0
+    now = _file_signature(Path(path))
+    try:
+        if before is None or now is None or tuple(now[:2]) != tuple(before[:2]):
+            return 0
+        size = int(before[2])
+    except (TypeError, IndexError, ValueError):
+        return 0
+    if not len(end) <= size <= now[2]:
+        return 0
+    return size if _end_bytes(path, size, len(end)) == end else 0
+
+
 def prepare_log(plan, note=print):
     """Before a game process starts: move the last session's log aside, then remember what is left
-    (log_is_current, session_roll)."""
+    (log_is_current, session_roll, session_start)."""
     rotate_log(log_path_of(plan), note)
     plan.log_before_start = log_signature(plan)
     plan.roll_before_start = _roll_signature(plan)
+    # A log that is still there was kept (#1191): its end tells it apart from a file written again.
+    before = plan.log_before_start
+    plan.log_kept_end = _end_bytes(log_path_of(plan), before[2]) if before is not None and before[2] else None
 
 
 # Log lines at error level that the game writes in normal play (missing sound banks, audio frames the
@@ -892,6 +1013,9 @@ HARMLESS_ERRORS = (
     "device not found",
     "[NtCreateFile] FAILED",
     "STUB",
+    # Logged at start in normal play (745 sessions of the test logs, healthy ones too; #1190): with the fault
+    # handler's stack lines skipped it was the first of a fault's "Last errors", long before the fault.
+    "XMsgStartIORequestEx: app 000000F1 undefined",
 )
 
 # Log lines the game writes when it closes by itself, after the player closed the window or chose to quit.
@@ -902,7 +1026,8 @@ def _log_tail(plan: "LaunchPlan", lines=200):
     log = log_path_of(plan)
     try:
         if log is not None and log_is_current(plan):
-            return read_log_tail(log, lines)
+            # Only this session (#1191): a log the launcher could not move aside still holds the last one.
+            return read_log_tail(log, lines, start=session_start(plan, log))
     except OSError:
         pass
     return []
@@ -918,24 +1043,167 @@ def log_is_current(plan):
     return before is None or log_signature(plan) != before
 
 
-def read_log_tail(log: Path, lines=200, max_bytes=65536):
-    """Bound both I/O and memory, even when a fault loop produced a multi-GB log."""
+def read_log_tail(log: Path, lines=200, max_bytes=65536, start=0):
+    """Bound both I/O and memory, even when a fault loop produced a multi-GB log. Nothing before byte
+    `start` (session_start: where this session begins) is read. The session's first line begins there and
+    is kept whole; only a cut made by max_bytes drops an incomplete first line. The bytes are decoded as
+    before: UTF-8 with replacement characters, CRLF or LF."""
     with log.open("rb") as f:
         size = f.seek(0, os.SEEK_END)
-        start = max(0, size - max_bytes)
-        f.seek(start)
+        if start > size:
+            start = 0  # it shrank since the offset was taken: read it as a new file
+        first = max(start, size - max_bytes)
+        f.seek(first)
         raw = f.read(max_bytes)
-    if start:
+    if first > start:
         raw = raw.partition(b"\n")[2]  # discard an incomplete first line
     return raw.decode("utf-8", errors="replace").splitlines()[-lines:]
 
 
+def _is_error_line(line):
+    return "[error]" in line or "[critical]" in line or "[fatal]" in line
+
+
+def _log_message(line):
+    """A log line without its [time] [level] [category] [thread] prefix."""
+    return re.sub(r"^(?:\[[^\]\n]*\]\s*)+", "", line).strip()
+
+
+# The game's fault and abort handlers (forza-recomp/src/debug/fault_guard.cpp: LogStack, LogGuestState)
+# log the host stack ("#12 forza.exe+0x..."), the guest registers and the guest call chain at error
+# level after the line that says what happened. They say nothing to a player, so "Last errors" skips
+# them; the crash report keeps them in its own "Call chain" section (crash_report.collect reads the tail).
+_STACK_LINE = re.compile(r"#\d+ \S|Guest thread [0-9A-Fa-f]+ registers \(|Guest call chain \(return addresses\)")
+
+
+def is_stack_line(line):
+    return bool(_STACK_LINE.match(_log_message(line)))
+
+
 def last_errors(tail, count=3):
-    """The last `count` error lines of a log tail that are not among the harmless ones."""
+    """The last `count` error lines of a log tail that are not among the harmless ones, nor the
+    fault handler's stack lines."""
     out = [ln.strip() for ln in tail
-           if ("[error]" in ln or "[critical]" in ln or "[fatal]" in ln)
-           and not any(h in ln for h in HARMLESS_ERRORS)]
+           if _is_error_line(ln) and not any(h in ln for h in HARMLESS_ERRORS)
+           and not is_stack_line(ln)]
     return out[-count:]
+
+
+# A graphics device loss (#1189). Every renderer of the SDK stops through
+# GraphicsSystem::OnHostGpuLossFromAnyThread, which logs DEVICE_LOST_LINE at critical level (ReIGlue 0104,
+# the same wording since 0.2.0) and aborts. Before it, Direct3D 12 logs the removed reason
+# (D3D12CommandProcessor::LogDeviceRemovalDiagnostics; "Unknown" for an HRESULT outside its five names) and
+# Vulkan one of the lines in _VULKAN_LOSS (the command processor's fence check or threaded submission, the
+# presenter's acquire or present; each of them is VK_ERROR_DEVICE_LOST). Two Vulkan lines name only a failed
+# submission (_VULKAN_SUBMIT_FAILED: a vkQueueSubmit, which the SDK takes for a loss on VK_ERROR_DEVICE_LOST
+# only, and a threaded submission, which it takes for one on any result): they count only with
+# DEVICE_LOST_LINE, since a failed submission alone is no loss. A Direct3D 12 loss first seen at Present logs
+# no line of its own. Only error lines count, so a log that names a setting such as
+# gpu_device_lost_breadcrumbs, or a device, is no loss.
+DEVICE_LOST_LINE = "Graphics device lost"
+_D3D12_REMOVED = re.compile(r"D3D12 device removed: HRESULT (0x[0-9A-Fa-f]{8})(?: - ([A-Za-z_]+))?")
+_VULKAN_LOSS = re.compile(r"Vulkan device lost\b|VulkanPresenter: Failed to \w+ the swapchain image as the "
+                          r"device has been lost|Failed to await submission completion Vulkan fences "
+                          r"\(VkResult -4\b")
+_VULKAN_SUBMIT_FAILED = re.compile(r"Failed to submit a Vulkan command buffer|Failed to replay/submit Vulkan work\b")
+DIRECT3D12, VULKAN = "Direct3D 12", "Vulkan"
+
+
+@dataclass(frozen=True)
+class DeviceLoss:
+    lines: tuple      # the log lines that say it: the renderer's own line (if any), then DEVICE_LOST_LINE
+    api: str | None   # DIRECT3D12, VULKAN or None (not in the log, and the caller did not know the renderer)
+    detail: str       # "HRESULT 0x887A0005 DEVICE_REMOVED", "VK_ERROR_DEVICE_LOST" or "" (the log does not say)
+
+    def title(self) -> str:
+        """For the crash report: "Graphics device lost (HRESULT 0x887A0005 DEVICE_REMOVED)"."""
+        detail = re.sub(r" Unknown$", "", self.detail) or self.api
+        return DEVICE_LOST_LINE + (f" ({detail})" if detail else "")
+
+
+def device_loss(tail, renderer=None):
+    """The graphics device loss this log tail ends with, or None. renderer (DIRECT3D12 or VULKAN, from the
+    launch's settings: plan_renderer) names the API when the log lines do not."""
+    errors = [ln.strip() for ln in tail if _is_error_line(ln)]
+    find = lambda pattern: next((ln for ln in errors if pattern.search(_log_message(ln))), None)
+    lost = next((ln for ln in errors if _log_message(ln).startswith(DEVICE_LOST_LINE)), None)
+    d3d12, vulkan = find(_D3D12_REMOVED), find(_VULKAN_LOSS)
+    submit = find(_VULKAN_SUBMIT_FAILED) if lost is not None else None
+    if lost is None and d3d12 is None and vulkan is None:
+        return None
+    if d3d12 is not None:
+        m = _D3D12_REMOVED.search(_log_message(d3d12))
+        api, detail, cause = DIRECT3D12, " ".join(filter(None, ("HRESULT " + m[1], m[2]))), d3d12
+    elif vulkan is not None:
+        api, detail, cause = VULKAN, "VK_ERROR_DEVICE_LOST", vulkan
+    elif submit is not None:
+        api, detail, cause = VULKAN, "", submit
+    else:
+        api, detail, cause = renderer, "", None
+    return DeviceLoss(tuple(ln for ln in (cause, lost) if ln is not None), api, detail)
+
+
+_PLAN_KEYS = ("gpu_backend", "gpu_plugin", "gpu_vendor", "gpu_device_lost_setup_breadcrumbs")
+_LATE_BOOLEANS = ("gpu_device_lost_setup_breadcrumbs",)   # defined in the GPU plugin (graphics/vulkan)
+
+
+def plan_settings(plan) -> dict:
+    """The few settings a stop's explanation reads, as the game got them: forza.toml, then the command line."""
+    text = getattr(plan, "toml_text", "")
+    try:
+        settings = {k: v for k, v in flatten(parse_toml(text)).items() if k in _PLAN_KEYS} \
+            if isinstance(text, str) else {}
+    except (ValueError, TypeError):
+        settings = {}
+    argv = getattr(plan, "argv", None)
+    argv = [str(a) for a in argv] if isinstance(argv, (list, tuple)) else []
+    for i, arg in enumerate(argv):
+        if not arg.startswith("--"):
+            continue
+        key, sep, value = arg[2:].partition("=")
+        if key in _LATE_BOOLEANS or key.startswith("no-") and key[3:] in _LATE_BOOLEANS:
+            # A cvar of the GPU plugin registers after the command line is read (SDK src/core/cvar.cpp Init):
+            # --name=value, --name (on) and --no-name (off); the next word is never its value.
+            settings[key.removeprefix("no-")] = value if sep else ("false" if key.startswith("no-") else "true")
+        elif key in _PLAN_KEYS:
+            settings[key] = value if sep else (argv[i + 1] if i + 1 < len(argv) else "")
+    return settings
+
+
+def _on(value) -> bool:
+    return value is True or str(value).strip().lower() in ("true", "1", "yes", "on")
+
+
+def plan_renderer(settings):
+    """The renderer the game started with. Off Windows always Vulkan. On Windows the game asks its GPU plugin
+    (gpu_plugin; "" is the stock "xenos", forza-recomp/src/forza_app.h OnPreSetup) for exactly the gpu_backend
+    string ("vulkan" when the key is absent, src/main.cpp); xenos knows "vulkan" and "d3d12" and gives nothing
+    for any other value, and the SDK then asks it for "any", which is Direct3D 12 (SDK src/graphics/plugin_main.cpp,
+    src/ui/rex_app.cpp SetupPresentation). None for another plugin (ReGPU), which logs to its own regpu.log."""
+    if not paths.IS_WINDOWS:
+        return VULKAN
+    if str(settings.get("gpu_plugin", "") or "") not in ("", "xenos"):
+        return None
+    return VULKAN if settings.get("gpu_backend", "vulkan") == "vulkan" else DIRECT3D12
+
+
+DEVICE_LOSS_TEXT = ("The graphics driver reset or removed the graphics device while the game ran "
+                    "(a \"device lost\"), and the game cannot go on after that.")
+DEVICE_LOSS_SEND = "To report it, send forza.log (Open log folder) with the crash report."
+# Settings > Advanced > Log > Detailed GPU reset report (schema.py gpu_device_lost_setup_breadcrumbs).
+DEVICE_LOSS_VULKAN_SETTING = (" On an AMD graphics card, Settings > Advanced > Log > Detailed GPU reset report "
+                              "adds more about the next reset to the log.")
+
+
+def device_loss_summary(loss, code, settings=None):
+    """The Play page's text. The Detailed GPU reset report sentence is for a Vulkan loss only, and not when the
+    setting was on already or the launch chose an NVIDIA or Intel card (--gpu_vendor, gpu_vendor_arg)."""
+    settings = settings or {}
+    lines = "\n".join(loss.lines)
+    ask = loss.api == VULKAN and not _on(settings.get("gpu_device_lost_setup_breadcrumbs", False)) \
+        and str(settings.get("gpu_vendor", "")).lower() not in ("nvidia", "intel")
+    help_line = DEVICE_LOSS_SEND + (DEVICE_LOSS_VULKAN_SETTING if ask else "")
+    return f"The game stopped (exit code {code}). {DEVICE_LOSS_TEXT}\nIn the log:\n{lines}\n{help_line}"
 
 
 def closed_cleanly(plan: "LaunchPlan") -> bool:
@@ -1024,6 +1292,12 @@ def crash_reason(plan: "LaunchPlan", code) -> str:
                 "Details were written to forza.log.")
         if errors:
             text += "\nLast errors in the log:\n" + "\n".join(errors)
+        text += f"\nLog: {log}" if log is not None else "\nOpen the log folder: forza.log has the details."
+        return text
+    settings = plan_settings(plan)
+    loss = device_loss(tail, plan_renderer(settings))
+    if loss is not None:
+        text = device_loss_summary(loss, code, settings)
         text += f"\nLog: {log}" if log is not None else "\nOpen the log folder: forza.log has the details."
         return text
     text = f"The game stopped (exit code {code})."
@@ -1175,7 +1449,8 @@ class Session:
         self._acquire_save_lease()
         prepare_log(plan, lambda text: (self.log(text), paths.log_error(text)))
         from .shader_warmup import Monitor
-        self.shader_warmup = Monitor(log_path_of(plan))
+        log_file = log_path_of(plan)
+        self.shader_warmup = Monitor(log_file, start=session_start(plan, log_file))
         env = cleanenv.clean_environment()
         for k in plan.unset:
             env.pop(k, None)

@@ -5,6 +5,8 @@
 #include <vector>
 
 REXCVAR_DEFINE_INT32(frame_rate, 30, "Display", "Test frame cap");
+REXCVAR_DEFINE_STRING(gpu_backend, "d3d12", "GPU", "Test graphics API");
+REXCVAR_DEFINE_STRING(gpu_plugin, "", "GPU", "Test GPU plugin (the game's comes from the SDK's app)");
 
 namespace { int restarts = 0; }
 namespace forza {
@@ -16,6 +18,7 @@ bool Enabled() { return automatic.load(); }
 void Cancel() {}
 void Fail(const char*) {}
 double SecondsSinceSwap() { return 0; }
+Drawing DrawingNow() { return {}; }
 }
 #if FORZA_TITLE_UPDATE == 4
 extern "C" REX_FUNC(__imp__sub_8281CF68) {}
@@ -25,6 +28,7 @@ int main(int argc, char** argv) try {
   using namespace forza::benchmark;
   assert(argc == 3);
   const std::string scenario = argv[1];
+  std::string effect;   // a present_effect for the snapshot (see below)
   const bool success = scenario.starts_with("success");
   const auto root = std::filesystem::path(argv[2]) /
       std::to_string(Clock::now().time_since_epoch().count());
@@ -32,6 +36,7 @@ int main(int argc, char** argv) try {
   std::filesystem::create_directories(root);
   rex::PathConfig paths;
   paths.user_data_root = root;
+  paths.cache_root = root / "cache";
   PPCContext ctx{};
   if (scenario == "confirmation") {
     ConfigurePaths(paths);
@@ -58,7 +63,14 @@ int main(int argc, char** argv) try {
     if (success) {
       std::filesystem::create_directories(profile);
       std::ofstream(profile / "save") << "original profile";
-      std::ofstream(root / "benchmark-settings.txt") << "\"frame_rate\" \"37\"\n";
+      // present_effect: a session whose FSR 3 the game took from its saved choices runs it as "fsr"
+      // without the launcher's --present_effect (#1092); the benchmark keeps it. A value other than the
+      // default that this SDK build allows (a build without FidelityFX allows fewer).
+      for (const char* value : {"fsr", "cas"})
+        if (effect.empty() && rex::cvar::SetFlagByName("present_effect", value)) effect = value;
+      rex::cvar::ResetToDefault("present_effect");
+      std::ofstream(root / "benchmark-settings.txt")
+          << "\"frame_rate\" \"37\"\n" << (effect.empty() ? "" : "\"present_effect\" \"" + effect + "\"\n");
     }
     const auto package = std::filesystem::path("0000000000000000/4D5309C9/00000002") /
         std::string(40, 'A') / "Media/DLCZips/1600_pri_65/Media/UI/Textures/Horizon/Map/Icons/RallyMapIcons/CHT" /
@@ -94,6 +106,10 @@ int main(int argc, char** argv) try {
         }
         PrepareRuntime();
         assert(rex::cvar::GetFlagByName("frame_rate") == "37");
+        assert(effect.empty() || rex::cvar::GetFlagByName("present_effect") == effect);
+        // The settings a session took from its saved choices without the launcher's flags (#1092).
+        for (const char* key : {"present_effect", "motion_blur", "forza_minimap_camera", "fh1_upscaler", "resolution"})
+          assert(GraphicsFlag(key));
         // The title list (#540): FlowTick must not run the choice handler on the tick that
         // listed the rows (its scene is not loaded yet; the game closed). Boot's A presses
         // choose Single Player, and the menu leaving the listed state (12) for Single
@@ -119,6 +135,26 @@ int main(int argc, char** argv) try {
           FlowTick(ctx, arena.data());
           assert(title_started && !boot_input.load());
         }
+        // A race that never started on Direct3D 12 points to the launcher's prebuild on its own
+        // line (#725), on Windows only (Linux always runs Vulkan), until the prebuild's stamp is
+        // in the cache root, and not with ReGPU or for other reasons.
+        Completed(false, "benchmark_start_timeout", {});
+        assert(Snapshot().status == "Benchmark incomplete: benchmark_start_timeout");
+#ifdef _WIN32
+        assert(Snapshot().advice.find("Setup > Build > Prebuild shaders") != std::string::npos);
+        rex::cvar::SetFlagByName("gpu_plugin", "regpu");
+        Completed(false, "benchmark_start_timeout", {});
+        assert(Snapshot().advice.empty());
+        rex::cvar::SetFlagByName("gpu_plugin", "");
+#endif
+        Completed(false, "event_load_timeout", {});
+        assert(Snapshot().advice.empty());
+        std::filesystem::create_directories(root / "cache/shaders/prebuild");
+        std::ofstream(root / "cache/shaders/prebuild/launcher.d3d12.json") << "{}";
+        Completed(false, "benchmark_start_timeout", {});
+        assert(Snapshot().advice.empty());
+        // Unset, the request waits for steady drawing (the gate).
+        assert(std::string(RequestSummary().mode) == "gate" && RequestSummary().taken == 0);
         Close();
         FlowTick(ctx, nullptr);
         assert(restarts == 1 && std::filesystem::exists(root / "benchmark-return.txt"));

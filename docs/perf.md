@@ -113,6 +113,64 @@ session); `lock` is the time outside the statements, mostly waiting for another 
 logs every query with its time (about 200 a second in free roam). A FORZA_STALL chain in
 `sub_83146F20` / `sub_83146E30` (TU4 `sqlite3_step`) is a query; the FORZA_SQL line says which.
 
+## Frame cost CSV (`fh1_frame_cost_csv`)
+
+`--fh1_frame_cost_csv=<file>` (a testing setting, hidden) writes what the command processor did in
+every frame: a header line, then one row per frame. Vulkan and Direct3D 12 write it (Direct3D 12
+since ReIGlue 1430, #1198), with the same header byte for byte and the same 53 columns (48 before
+ReIGlue 1460, which added the last five):
+
+`epoch,t,ms,cpu_ms,gpu_wait_ms,guest_wait_ms,draws,textures_created,texture_created_bytes,texture_create_ms,texture_loads,texture_load_bytes,texture_load_ms,textures_evicted,texture_evicted_bytes,upload_bytes,upload_ms,shaders,shader_ms,pipelines,pipeline_ms,render_targets,render_target_bytes,render_target_ms,render_target_trims,texture_total_mb,render_target_total_mb,render_target_count,readbacks,readback_bytes,readback_ms,readback_wait_ms,readbacks_skipped,cpu_per_frame,readbacks_deferred,bg_pipelines,bg_pipeline_ms,bg_pipeline_max_ms,cpu_write_faults,cpu_write_fault_ms,held,skipped_draws,queued_ahead,readback_buffers_created,readback_buffers_freed,readback_free_ms,cpu_invalidations,cpu_invalidation_ms,decoder_cpu_ms,ring_empty_ms,guest_wait_store_ms,guest_wait_other_ms,present_wait_ms`
+
+Vulkan can add its scene surface's `ss_*` columns after them (test only).
+
+**Which thread a frame waits for (ReIGlue 1460, #607).** The last five columns, timed only while the
+CSV is written (a player without the switch runs none of these clocks):
+
+| Column | What it is | Vulkan | Direct3D 12 |
+| --- | --- | --- | --- |
+| `decoder_cpu_ms` | With the split command processor (`gpu_split_command_processor`), the decoder thread's ("GPU Commands") CPU time between two swaps it decodes, from the same clocks as `cpu_ms`, which is then the recorder's ("GPU Recorder"). 0 without the split: the decode is part of `cpu_ms`. | split only | 0 (no split) |
+| `ring_empty_ms` | Wall-clock time the decoder (the command processor thread without the split) waited with the ring empty, for the game's commands. | yes | yes |
+| `guest_wait_store_ms` | The part of `guest_wait_ms` (game waits, `WAIT_REG_MEM`) spent waiting for a memory word the recorder still had to store (a fence, a scratch write-back). | split only | 0 |
+| `guest_wait_other_ms` | `guest_wait_ms` minus that: the game, the vblank. | yes | = `guest_wait_ms` |
+| `present_wait_ms` | Wall-clock time the swap waited for the previous frame's present step on the submission thread (present on that thread is the default without VR or DLSS). | yes | 0 |
+
+Reading them:
+- `decoder_cpu_ms` is the thread's CPU time, not its decode work: it includes the stall loop's yields
+  and the spin loops inside the waits, time that is also inside `ring_empty_ms` and
+  `guest_wait_store_ms`. So decoder CPU plus game waits plus ring empty counts the spinning twice and
+  can exceed the frame.
+- With the split, `decoder_cpu_ms`, `ring_empty_ms` and the game waits belong to the decoder's frame
+  (from one swap it decodes to the next), `ms` to the recorder's: a row's `ring_empty_ms` can exceed
+  its `ms` when the recorder runs behind. Sum over many rows.
+- On Windows a single row's `decoder_cpu_ms` counts only after the log's `GPU decoder: CPU time from
+  thread cycles is N% of GetThreadTimes'; timed per frame` line (the same check as the recorder's);
+  before it the column holds the coarse clock's 15.6 ms steps, right only summed.
+- The `GPU minute` line adds `waits a frame: ring empty N ms, recorder's stores N ms (in the game
+  waits), present steps N ms` in minutes the timers ran (so with the CSV), followed by `; decoder N ms
+  CPU (N us a draw)` only with the split command processor (only when the decoder's CPU time is above
+  0); otherwise the line reads as before.
+
+- **Direct3D 12 does not measure everything yet.** There these columns are always 0, which means
+  "not measured", not "none": `shaders`, `shader_ms`, `pipelines`, `pipeline_ms`, `render_targets`,
+  `render_target_bytes`, `render_target_ms`, `render_target_trims`, `render_target_total_mb`,
+  `render_target_count`, `readbacks`, `readback_bytes`, `readback_ms`, `readback_wait_ms`,
+  `readbacks_skipped`, `readbacks_deferred`, `bg_pipelines`, `bg_pipeline_ms`, `bg_pipeline_max_ms`,
+  `held`, `skipped_draws`, `queued_ahead`, `readback_buffers_created`, `readback_buffers_freed` and
+  `readback_free_ms`. The others (frame time, `cpu_ms`, the GPU and game waits, draws, the texture
+  cache's columns, uploads, write faults and invalidations) are measured as on Vulkan. A pipeline
+  that Direct3D 12 creates on the command processor thread is inside that frame's `cpu_ms`.
+- **The file does not say which renderer wrote it.** The log does, once, when the file opens at the
+  first frame's end: `Frame cost CSV: the Direct3D 12 command processor writes every frame to <file>`
+  (or `Vulkan`). Keep the log with the CSV.
+- **Rows are flushed once a second.** The file is never closed (every way the game ends skips the C
+  runtime's buffers), so a forced end (a window close, the close watchdog, a device loss) loses at
+  most about a second of rows. Before ReIGlue 1430 the last 4 KB, about 20 rows, were always lost.
+- **The first row** has only that frame's counters, not the other threads' since the start.
+- **When the file cannot be written**, one warning line says so (`Frame cost CSV (<renderer>):
+  cannot open <file> for writing`), no file is written and the game plays on. A run that never ends
+  a frame writes no file and no line.
+
 ## Scenarios
 
 `tools/perf_scenario.sh SCENARIO DIR [cold|warm] [flags]` drives the game through the
@@ -1267,11 +1325,12 @@ Checked equal: `tools/check_car_view.py` (the game's statement from the update's
 the hook, TU4's gamedb plain, with the 17 database patches of the update and all DLC, and with edge cases: parts
 missing, duplicate level 4 parts, extra drivetrains with and without a level 4 transmission, no drivetrain, cars
 not drivable): columns and rows identical (PASS x3), the cars with several such drivetrains compared with the
-one the rewrite takes. It also replays
+one the rewrite takes. Such a car in the game's own data, outside the edge cases, is a FAIL. It also replays
 the rebuild (the stored view text is the hook's statement; the 4 indexes come back; the rows stay the same). In the game, a
 debug build hashed every value the recordsets read (type, integer, double, text): the 251 rows of the main loop's
 query hash the same with either view, and so does every other statement of the session except reads of
-`sqlite_master` (the schema lists 4 more indexes). The other game queries on the four tables look rows up by `Id`
+`sqlite_master` (the schema lists 4 more indexes). That hash is from 2026-10-23, with the rewrite as it was
+before the one-drivetrain rule above (#924), and so are the times below; neither was taken again since. The other game queries on the four tables look rows up by `Id`
 or by one `Ordinal` / `DrivetrainID` and return at most one row, so the new indexes do not change their order.
 
 **Measured** (TU4, Ryzen 7 7800X3D, RX 9060 XT, Linux, the test save with all 23 DLC packages, 30 fps, no other
@@ -1772,8 +1831,8 @@ counts with gdb:
   before it runs one (`sub_824469B0`), so the scene's own window and render target are already set
   when a list starts.
 
-**Change** (`src/hooks/scene_tiling.cpp`, `src/platform/scene_tiling.h`, launcher Display >
-Picture > "Scene anti-aliasing (MSAA)"): `scene_msaa = game` (default) keeps the game's 4x MSAA in
+**Change** (`src/hooks/scene_tiling.cpp`, `src/platform/scene_tiling.h`, launcher Settings >
+Graphics > Picture > "Scene anti-aliasing (MSAA)"): `scene_msaa = game` (default) keeps the game's 4x MSAA in
 three tiles; `2x` lowers the 4x scenario to the game's two-tile 2x MSAA one; `off` lowers 4x and 2x
 to its one-pass scenario without MSAA. The scenario is lowered right after the game reads it from
 the XML (`sub_82E40028`, for the setting whose name function is `sub_82E42F98`). Passes 3 and 5
@@ -1850,7 +1909,7 @@ was dropped when other games started):
 
 ## Scene resolution below 720p: `scene_resolution` (#347, 2026-10-24)
 
-**Status: experimental** (launcher Display > Picture, "3D scene resolution").
+**Status: experimental** (launcher Settings > Graphics > Picture, "3D scene resolution").
 `scene_resolution = "540"` draws the 3D scene and
 its effects at 960x540 under the 720p HUD. Free roam, the pause menu, the map, photo mode, car
 select, the event screens and races (loads, restarts, a full race, rewind, photo mode, the
@@ -3472,6 +3531,8 @@ without running out of memory.
 - **Device lost on Direct3D 12 (#725).** Vulkan ends a submission after 1000 draws on integrated GPUs
   (`vulkan_submission_draw_limit`, #268) so that none runs past Windows' 2 s GPU timeout; the Direct3D 12 path had
   no such limit. ReIGlue 0441 (now in the pinned SDK) adds `d3d12_submission_draw_limit` (-1 = 1000 on UMA GPUs).
+  Since ReIGlue 1560 (#1131) the automatic value on Windows is 100 on every integrated GPU, on both renderers
+  (docs/sdk_patches.md); Linux and Wine keep 1000 on integrated GPUs with a small carve-out (UMA on Direct3D 12).
   Benchmark race starts on the Intel UHD, warm caches, the SDK DLLs of one toolchain with and without it,
   alternated: without the limit 1 of 10 lost the device, with it 0 of 10 (4.8-5.1 fps either way). With the earlier
   runs without it (5 of 36) that is 6 of 46 without and 0 of 10 with: a hint, not proof. On the GeForce (not UMA, so
@@ -3525,6 +3586,62 @@ the script waits for is the next step.
 gives up, the log lists every guest thread's call chain:
 `BENCHMARK: the race has not started N s after the event's request (...); guest threads below (#725)`. Players' logs
 then show where it waits. Laptop runs ended with `terminate()` never reached the dump at window close.
+
+**Cold starts without the prebuild (2026-12-22).** A laptop with a 10th-generation Intel UHD, driver 31.0.101.2141,
+Direct3D 12 (ROV), 540p, 30 fps, each run from an empty shader cache (the game's and the driver's), no Prebuild
+shaders: the race did not start in 4 of 4 runs (one left for the full 30 minutes, then `benchmark_start_timeout`;
+one with `FORZA_MAIN_WAITS_RENDER=0`). In all four the 8 s after the event appeared ran out inside a hold of
+3.7-4.3 s, the request went out on the first tick after it, and the next frame was held 6-11 s; the compiles ended
+about 17 s after the request. The pause line came 0.1 s after the request, `menu or loading` never came, and the
+game then drew a steady 12 fps with every guest thread in its normal wait. In the runs that raced in December,
+frames kept coming in that window and `menu or loading` came 4-5 s after the request.
+
+**The state machine, read again.** The object at state machine + 0x2C is not one object per state: it is the
+script coroutine that runs the machine, the same for the event's whole life, so it staying the same says nothing by
+itself. Its status (+0x1C) is 0 while idle; a request (sub_82997058 -> sub_82F10990) is taken only then: it pushes
+the state's handler as a frame (sub_82F108A8: +0x8 first frame, +0xC last, +0x10-0x18 its stack) and sets the
+status to 1. The VM step (sub_82F111F0, through 829BB2A0) moves the status through 1-9; some of its steps poll a
+condition and return until it holds, and 10 or 11 end it (11 also after 16384 steps in one call). When the last
+frame's handler ends, sub_82F11078 pops it and sets the status back to 0, so the script is idle again; a request
+then takes the same path as the first. Before sub_82F10990 refuses a request, sub_8296B130 (the activity marked
+chosen, the route cleared, the name passed on) and sub_82997058's three script variables have already run, so asking
+again reads the status first and makes no call unless it is 0. What the stuck script waits for is in the event's
+script data; the benchmark now logs the coroutine's status, frames and top handler with each request and with the
+thread dumps (`BENCHMARK: event script ...`), which the next stuck run will show.
+
+**Linux runs (2026-12-22).** A desktop Radeon RX 9060 XT (RADV), Vulkan, the benchmark at its default 30 fps cap,
+from the golden save:
+- the default request 4 times (warm caches): the same flow as a benchmark log of main from 2026-12-14, to within
+  0.3 s: the request, the pause 0.13 s later, the event no longer listed 3.2-3.3 s after it, the race at 4.7 s;
+- `both` from an empty game cache and Mesa shader cache, and `both`, `gate` and `retry` warm: no hold (no gap over
+  1 s on this GPU, even cold), loading 3.2-3.3 s after the request, nothing asked again;
+- the render thread held with `FORZA_TEST_SWAP_STALLS` (4 s, 4 s, 6 s, around the event's appearance): `gate` held
+  22 s and asked 10 s after the last hold; with `fixed` and the stuck runs' timing (the request right after a 4 s
+  hold, then a 10 s hold 1 s after it) the race still loaded, 11 s after the request, at the end of the hold. Holds
+  alone do not make the event stick here.
+- the event's script in a healthy run (a temporary trace, every tick): status 1 when the request is taken, 2 from the
+  next tick with one frame (the same handler), and still 2 when the activity leaves the list 3.2 s later (11 s with
+  the 10 s hold). It never went back to 0 while listed: the script waits at status 2 until the game removes the
+  activity for the load. The stuck laptop runs sat at status 5 instead (below).
+
+**The laptop comparison (2026-12-22).** The same laptop, driver 31.0.101.2141, Direct3D 12 (ROV), 540p, Scene
+anti-aliasing Off, 30 fps; each cold run with a new game folder, a fresh game cache and the driver's shader cache
+cleared, no prebuild (`FORZA_BENCHMARK_REQUEST`, `benchmark_start.h`):
+
+| Value | Cache | Race | Notes |
+| --- | --- | --- | --- |
+| `fixed` | cold | 0 of 3 | script at status 1 at the request, 5 at 2, 10 and 29 minutes; one run left to `benchmark_start_timeout` |
+| `gate` | cold | 2 of 2 | held 79 s and 75 s (gaps up to 18.5 s); load 3.6-4.2 s after the request; 5.1-5.3 fps |
+| `both` | cold | 1 of 1 | held 66 s; load 3.9 s after the request |
+| `retry` | cold | 0 of 1 | not asked again at 60 s and 120 s: the script at status 5 |
+| `fixed` | warm | 1 of 1 | load 3.7 s after the request |
+
+So the request has to wait for the burst of shader builds to end, and the gate does that: it is now the default.
+`retry` cannot help there: the stuck script is at status 5, inside the state's handler (sub_82F106A8 runs it until it
+yields), and takes no request. The healthy runs on Linux wait at status 2 instead, until the game removes the activity
+for the load. On a PC that already draws smoothly the gate asks at 8 s as before (held 0 s in every unforced Linux run).
+A run that still does not start (`benchmark_start_timeout`) on Direct3D 12 (not ReGPU) without the launcher's
+prebuild stamp points to Setup > Build > Prebuild shaders.
 ## The render thread held for seconds breaks the HUD command buffers (#725, #582, 2026-11-07)
 
 **The repro.** `FORZA_TEST_SWAP_STALLS="s:ms,..."` (testing only, `src/debug/frame_dump.cpp`) holds the render
@@ -3717,9 +3834,9 @@ change.
 
 ## Where the GPU frame goes on a GTX 1650 Ti, and the stencil of render target transfers (#640, 2026-11-08)
 
-**Tool.** `--fh1_gpu_profile=5` (ReIGlue 0460) logs every 5 s the GPU time of a frame's command
-processor submissions, by kind and by render pass, from Vulkan timestamps written where the kind
-of work changes; `--fh1_gpu_profile_csv=FILE` also appends the reports to a CSV,
+**Tool.** `--fh1_gpu_profile=5` (ReIGlue 0460; on Direct3D 12 too since ReIGlue 1440, #1085, with the
+same log lines and CSV) logs every 5 s the GPU time of a frame's command processor submissions, by
+kind and by render pass, from timestamps written where the kind of work changes; `--fh1_gpu_profile_csv=FILE` also appends the reports to a CSV,
 `--fh1_gpu_profile_shaders=true` splits render passes by pixel shader. The presenter's own work
 (FSR 1 to the window) is outside those submissions. On, it costs the benchmark about 3% (53.2-53.9
 fps against 55.3-55.8 without it).
@@ -4652,6 +4769,11 @@ for the paths players get; the earlier tables stay as the record.
 
 On Direct3D 12 with driver 26.20.100.7985 the graphics device hung in 3 of 8 drives of the picture route, and never in
 the benchmark (issue #1093); the hangs also happened with both options off (1 of 2 drives; 2 of 2 with both on).
+For those device losses, `--d3d12_readback_release=keep` or `late` (ReIGlue 1450, a test switch, a restart setting)
+keeps the readback buffers no longer needed for reuse, or destroys them only `d3d12_readback_release_delay` (600)
+submissions later; `normal`, the default, releases them as before ([sdk_patches.md](sdk_patches.md)).
+The address log at a device loss (the readback buffers near the fault address, made or freed) is a switch of its own,
+`--d3d12_readback_address_log=true` (also a restart setting, off by default): `keep` or `late` alone record no address.
 
 ## The Intel UHD on Intel's legacy driver (#640, #1065, #725, 2026-12-09)
 
@@ -4716,7 +4838,10 @@ The 540p scene with Scene anti-aliasing Off, three runs each:
 | Direct3D 12, ROV (Intel's default there) | 6.0 | 2.3 |
 | Direct3D 12, RTV | 7.8 to 8.1 | 4.3 to 4.9 |
 
-At 720p Vulkan ran 6.5 fps with Scene anti-aliasing Off and 5.4 with the game's anti-aliasing. RTV on this driver
+At 720p Vulkan ran 6.5 fps with Scene anti-aliasing Off and 5.4 with the game's anti-aliasing (3 runs each, alternated,
+after one unmeasured warm-up, with `--fh1_gpu_profile=5`: 5.35 / 5.52 / 5.33 fps, 1% low 3.05 / 3.28 / 3.29, GPU time
+103 / 102 / 104 ms a frame with the game's 4x; 6.46 / 6.49 / 6.62 fps, 1% low 2.67 / 3.22 / 4.20, 80 / 79 / 78 ms with
+it Off; the GPU time is the sum of the profile's zones a frame, median of the 5 s windows). RTV on this driver
 still shows its defects (black HUD bars, missing headlight pools at night, dark road blocks), so it is not the
 default; ROV is the only Direct3D 12 path with a correct picture, and Vulkan is 29% faster than it. A free-roam
 drive of 92 minutes (a 12.6 km loop through day and night, one game process) ended without a crash, device loss or
@@ -4781,3 +4906,76 @@ Two arms, each from the game's own store and the game's driver cache folder (`D3
   cap, chase camera, one benchmark each after all the runs above: 46.9 fps (1% low 32.0) on Direct3D 12 (RTV, which
   has no list) and 59.9 (37.3) on Vulkan, against 48.2 (33.2) and 61.7 (34.4) in the first runs of the day, within
   3%.
+
+## Scene anti-aliasing Off by default on integrated graphics (#640, 2026-12-21)
+
+**What changed (launcher only).** On integrated graphics a new launcher.json, Reset settings and "Use the
+recommended settings for this card" set Settings > Graphics > Picture > Scene anti-aliasing (MSAA) to Off
+(`scene_msaa = "off"`): the scene is drawn in one pass without MSAA. The project owner chose the speed over the
+picture: edges are rougher. A launcher.json that already holds the player's settings is never changed (the PC-specs
+banner's "Use recommended" does not set it either), discrete cards keep the game's 4x, and the Steam Deck had it
+already (its preset, #140).
+
+- **Which PCs.** A new launcher.json uses the launcher's rule for the card the game would use
+  (`specs.integrated_graphics`; the Vulkan probe does not exist yet at that moment), whatever card is chosen,
+  "Other / not sure" included, exactly as the 540p 3D scene does; on a laptop with a discrete card as well, the
+  discrete card decides. "Use the recommended settings for this card", Yes when choosing a card, and Reset settings
+  also count the device the game takes for the chosen card in the stored Vulkan probe (`Config.integrated_graphics`):
+  on a laptop with an Intel UHD and a GeForce, choosing Intel sets Off, choosing NVIDIA does not. The probe counts
+  only where it names the game's device: on Vulkan, and on Direct3D 12 without a device index or `d3d12_adapter` of
+  the player's; never on ReGPU, which takes its own adapter. With "Other / not sure" the card area says that the
+  general defaults include it on integrated graphics.
+- **Switching cards.** Off stays after a change from integrated to discrete graphics, as the 540p scene does: the
+  launcher cannot tell an Off it set from one the player chose. Reset settings brings back 4x.
+- **Classification fixes in the same change**, which also change the graphics tier and the 540p scene of these PCs
+  on a new profile:
+  - Intel Arc A-series laptop cards (A370M, A550M, A730M, A770M, Pro A60M) were taken for integrated graphics (no
+    word boundary before the M; on Linux lspci drops the "DG2" prefix) and count as discrete.
+  - Panther Lake's integrated graphics, Arc B370 and Arc B390, also as Arc Pro B370 / B390 (no other numbers), count
+    as integrated; B570, B580 and the A-series stay discrete. On Linux, lspci names whose bracket is only generic keep
+    their codename: "DG2 [Intel Xe Graphics]", "DG2 [Arc Xe Graphics]", "Battlemage G21 [Intel Graphics]" and "ACMP
+    [Xe Graphics]" count as discrete, "Lunar Lake [Intel Graphics]" and the like as integrated.
+  - On Linux, lspci's names of Radeon APUs without a marketing name, "Phoenix1", "Phoenix2" (Radeon 740M to 780M),
+    "HawkPoint1", "HawkPoint2" (8040 series) and "Krackan2", count as integrated whatever their memory carve-out
+    (before, only a carve-out of 2 GB or less did; names from the PCI ID database, hwdata `pci.ids` 2026.07.30).
+  - Strix Halo (Radeon 8050S / 8060S) counts as discrete on both systems, also against the probe (before, Linux
+    called it integrated, and Windows called it discrete only with a memory carve-out above 2 GB), and so does a Navi chip whose lspci name is "Navi 33 [Radeon Graphics]"
+    (1002:7481/7487/748b; `parse_lspci` keeps the codename when the bracket says only "Radeon Graphics").
+  - launcher.json keeps the detected specs; those of an older launcher (no `specs.rules`, or one below `specs.RULES`)
+    are detected once again at the next start (at most once per launcher run; a detection that finds nothing, or
+    no card name or only the card's vendor where a card name was stored, keeps the stored specs and is tried again
+    at the next start, at most at three starts, then the stored specs are kept for these rules), so a 0.5.0 profile
+    gets the new classification too. The
+    stored settings stay as they are, but (a) Match display follows the graphics tier, so a PC that moves out of the
+    low or mid tier loses its 60 fps cap there and one that moves into them gets it; (b) a profile whose earlier
+    detection had failed can now get the one-time move to the 540p 3D scene, with its notice; (c) the PC-specs banner
+    can come back once for the hardware.
+- Post-process anti-aliasing stays as it was (Anti-aliasing post effect None, Anti-aliasing "Game default"): FXAA
+  is not on by default and its cost on these chips is not measured.
+
+**The measurements behind it** (built-in benchmark; no new measurement was made for this change):
+
+| GPU | API, path, driver | 3D scene | Game's anti-aliasing -> with it Off | Runs | Source |
+| --- | --- | --- | --- | --- | --- |
+| Intel UHD (10th generation, i5-10300H) | Direct3D 12, RTV path (`--render_target_path_d3d12=rtv`, not Intel's default ROV), 31.0.101.2115 | 720p, 4x -> none | 5.7 -> 6.8 fps (1% low 2.2 -> 3.0) | 1 each | [The Intel UHD on Intel's legacy driver](#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09) |
+| Intel UHD (the same laptop) | Vulkan, 31.0.101.2141 | 720p, 4x -> none | 5.40 -> 6.52 fps (1% low 3.05-3.29 -> 2.67-4.20); GPU time 102-104 -> 78-80 ms a frame | 3 alternated runs each, after a warm-up | the same section, "The same chip on Intel's driver 31.0.101.2141" |
+| AMD Radeon 740M (Ryzen 5 PRO 7540U, a player's PC) | Vulkan, AMD 32.0.31041.1004, Windows 11 | 540p, 2x (one pass) -> none | 32.6 -> 34.8 fps (1% low 21.7 -> 21.1) | 1 each | #1081 |
+
+The UHD runs: Windows 11, one 8 GB memory module (single channel), offline, `--gpu_vendor=intel` on that hybrid
+laptop (it also has a GTX 1650 Ti), AMD FSR 1, a 1280x720 window, no frame cap, warm shader caches. With it Off the
+UHD ran about a fifth faster (+19 to 21%, depending on rounding), at the 720p scene. The 740M run used the
+launcher's defaults for it (540p scene, AMD FSR 1, 60 fps cap): with it Off +7%, the 1% low no better; its log shows
+a PC limited by the command processor's CPU time (about 18-22 ms a frame), not by the GPU. The player reported the
+second run as "anti-aliasing off"; that run's log was not attached, and Scene anti-aliasing (MSAA) is the only
+anti-aliasing row with an Off choice.
+
+**Not measured:** a new profile on the UHD itself (540p scene, where the game's setting is 2x MSAA in one pass, not
+4x; only the 740M has that pair), Direct3D 12's default ROV path on Intel with and without it (every ROV figure above
+already has it Off), Iris Xe, Arc integrated graphics, other Radeon integrated graphics, and Linux. A run on an
+integrated GPU with the new default is owed.
+
+**Direct3D 12 shader prebuild.** The launcher picks a list by the Scene anti-aliasing mode
+(`shader_prebuild.d3d12_list_path`, #1090) and falls back to the combined list of the render target path. Only the
+combined ROV list is shipped; it holds the Off captures' 1-sample pipelines (666 of its 1234,
+[shader_prebuild.md](shader_prebuild.md#direct3d-12-1074)), so an Intel player on Direct3D 12 gets it with Off as with
+4x. The Vulkan list does not depend on the setting. Tests: `launcher/test_igpu_scene_aa.py`.

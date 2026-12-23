@@ -38,7 +38,7 @@ move for an import, Play does not look again until the garage file changes (done
 size and time, so a restored backup is looked at again); the save editor always does.
 """
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import re
 import sqlite3
@@ -89,16 +89,19 @@ class Result:
     purchased: int = 0     # Career_PurchasedParts rows changed
     skipped: tuple = ()    # (garage id, old car id, why)
     backup: object = None
+    resets: tuple = ()     # (garage id, MediaName, what changes on the car besides the ids): parts back to stock, a swap
 
     def changed(self):
         return bool(self.moved or self.repaired or self.purchased)
 
     def cars(self):
         """One line per garage car that changes."""
-        lines = [f'{name} (garage car {gid}): id {old} → {new}' for gid, name, old, new in self.moved]
+        resets = {gid: '; ' + ', '.join(what) for gid, _, what in self.resets}
+        lines = [f'{name} (garage car {gid}): id {old} → {new}' + resets.get(gid, '')
+                 for gid, name, old, new in self.moved]
         moved = {gid for gid, _, _, _ in self.moved}
         lines += [f'{name} (garage car {gid}): its upgrades follow its new engine or drivetrain id'
-                  for gid, name, _ in self.repaired if gid not in moved]
+                  + resets.get(gid, '') for gid, name, _ in self.repaired if gid not in moved]
         return lines
 
     def question(self):
@@ -121,10 +124,11 @@ class Result:
     def note(self):
         """What a finished move or check says."""
         skipped = ''.join(f' Garage car {gid} was left as it is: {why}.' for gid, _, why in self.skipped)
+        resets = ''.join(f' {name} (garage car {gid}): {", ".join(what)}.' for gid, name, what in self.resets)
         if not self.changed():
             return 'No FM4 car of this save needs a new id. Nothing was changed.' + skipped
         return (f'Moved {len(self.moved)} FM4 car(s) to their new ids and fixed the upgrades of '
-                f'{len(self.repaired)}. A “{LABEL}” backup was kept.' + skipped)
+                f'{len(self.repaired)}. A “{LABEL}” backup was kept.' + resets + skipped)
 
 
 def _tools():
@@ -406,6 +410,24 @@ def _move_part(source, table, column, v, s, p):
     return garage._stock_part(source, table, column, p)['Id']
 
 
+def _label(t):
+    """A part type's column in words: FrontBumper -> Front Bumper."""
+    return re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', PARTS[t][0])
+
+
+def _reset(source, table, v, w, kept):
+    """Whether upgrade v became the new part's stock part w (kept: the id of v's own n there): not
+    when it is the same upgrade, and not when v was a stock part itself."""
+    if w in (v, kept):
+        return False
+    return not any(stock == 1 for stock, in _select(source, table, 'Id', v, 'IsStock'))
+
+
+def _swapped(source, table, v):
+    """Whether part v is a row that is not its car's stock one."""
+    return any(stock == 0 for stock, in _select(source, table, 'Id', v, 'IsStock'))
+
+
 def _work(cfg, db, source, renumbered):
     """Rules A-C on the open save db (changed in place, not committed). Returns a Result."""
     cars = {r['old']: r for r in renumbered if r.get('by') == BY and r.get('kind', 'car') == 'car'}
@@ -429,10 +451,10 @@ def _work(cfg, db, source, renumbered):
         return names[cid]
 
     columns = ['Id', 'CarId', 'Thumbnail', 'CurbWeight'] + [c for c, _ in PARTS]
-    moved, repaired, skipped, touched = [], [], [], {}
+    moved, repaired, skipped, touched, resets = [], [], [], {}, []
     for row in [dict(r) for r in db.execute(
             'SELECT ' + ','.join(f'"{c}"' for c in columns) + ' FROM Career_Garage ORDER BY Id')]:
-        gid, cid, update = row['Id'], row['CarId'], {}
+        gid, cid, update, what = row['Id'], row['CarId'], {}, []
         old = None
         if cid in cars:
             r = cars[cid]
@@ -477,7 +499,9 @@ def _work(cfg, db, source, renumbered):
                     body = _parent(source, 'List_UpgradeCarBody', 'CarBodyID', update.get('CarBody', row['CarBody']))
                 v = row[PARTS[t][0]]
                 if _in(v, old):
-                    update[PARTS[t][0]] = _car_part(source, t, v, old, cid, body)
+                    w = update[PARTS[t][0]] = _car_part(source, t, v, old, cid, body)
+                    if _reset(source, PARTS[t][1], v, w, cid * 1000 + (v - old * 1000)):
+                        what.append(_label(t) + ': back to stock')
             moved.append((gid, name(cid), old, cid))
         if old is None and cid not in subs:
             continue
@@ -488,14 +512,25 @@ def _work(cfg, db, source, renumbered):
             if p not in source_of:
                 continue
             s = source_of[p]
+            before = fixed
             for t in types:
                 col, table = PARTS[t]
                 v = _move_part(source, table, parent, row[col], s, p)
                 if v != row[col]:
+                    if _reset(source, table, row[col], v, p * 1000 + (row[col] - s * 1000)):
+                        what.append(_label(t) + ': back to stock')
                     update[col] = v
                     fixed += 1
+            # a drivetrain swap keeps its place but is FM4's own drivetrain now: the old import's
+            # had the id of one of FH1's, and the game used that one (the 959's AWD became RWD).
+            # The new import does that, with Not now too: the Move only fits the parts to it.
+            swap = update.get(column, row[column])
+            if kind == 'drivetrain' and fixed > before and _swapped(source, 'List_Upgrade' + column, swap):
+                what.append("Drivetrain swap: the new import has FM4's own version, moved or not, which can drive other wheels")
         if fixed:
             repaired.append((gid, name(cid), fixed))
+        if what:
+            resets.append((gid, name(cid), tuple(what)))
         touched[gid] = (old, cid, subs.get(cid, {}))
         if update:
             names_ = list(update)
@@ -521,7 +556,7 @@ def _work(cfg, db, source, renumbered):
                 if w != v:
                     db.execute('UPDATE Career_PurchasedParts SET PartId=? WHERE rowid=?', (w, rowid))
                     purchased += 1
-    return Result(tuple(moved), tuple(repaired), purchased, tuple(skipped))
+    return Result(tuple(moved), tuple(repaired), purchased, tuple(skipped), resets=tuple(resets))
 
 
 def _run(cfg, profile, write, cancelled, progress):
@@ -558,7 +593,7 @@ def _run(cfg, profile, write, cancelled, progress):
         finally:
             db.close()
         backup = garage._replace_garage(profile, original, edited, LABEL, cancelled, progress)
-        return Result(result.moved, result.repaired, result.purchased, result.skipped, backup)
+        return replace(result, backup=backup)
 
 
 def check(cfg, profile, cancelled=lambda: False):
