@@ -741,13 +741,14 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     # outranks it); local starts a Forza Live server on this PC; offline uses none.
     server_argv = None
     mode = cfg.play_mode()   # None until the welcome is answered: no server of any kind (#1122)
+    from .config import scalar_text   # a server address is text: a lone surrogate as U+FFFD, as in forza.toml (#1248)
     # The Join tile exists only in the prepared TU4 native menu.
     if mode == "offline" and prepared_playlist(cfg, game, toml_text):
-        env["FORZA_JOIN_SERVER"] = cfg.online.get("custom_server", "").strip() or PUBLIC_SERVER
+        env["FORZA_JOIN_SERVER"] = scalar_text(cfg.online.get("custom_server", "").strip() or PUBLIC_SERVER)
     else:
         unset.append("FORZA_JOIN_SERVER")
     if mode in ("public", "custom") and cfg.server_spec():
-        env["FORZA_SERVER"] = cfg.server_spec()
+        env["FORZA_SERVER"] = scalar_text(cfg.server_spec())
     elif mode == "local":
         script = server_script(game)
         if script is None:
