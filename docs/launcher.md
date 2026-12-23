@@ -1222,12 +1222,6 @@ profile's or damaged. The save is never changed. **Continue a Xenia Canary save*
 right XUID by itself, so it does not ask about the profile unless one of those overrides it; a damaged copy
 still gets the question.
 
-**A key that Other settings and the launcher both write.** The game cannot read a `forza.toml` with the same key
-twice, and ignores all of it. The launcher writes each setting that is not at its default, `live_server` with a
-public or custom server, `gpu_backend` and `gpu_plugin` with ReGPU, and for a start on battery what Battery saver
-changes. With such a key in Other settings too, the start and the editors stop and name it, and **What Play runs**
-shows the same message.
-
 Format reference: [Pinyon Shift's FH1 save research](https://arcanite24.github.io/pinyon-shift/game-saves/).
 The editor's profile-table addresses and XUID derivation were checked against the local
 executables and a disposable game-generated profile. A no-edit round trip reproduced the
@@ -1507,6 +1501,17 @@ World switches), Profile (own save or a copy of a Xenia Canary save, gamertag, l
 Advanced (log, GPU, game/data folders, extra command-line flags, environment variables,
 a free-form "other settings" box for any further `forza.toml` key, a live preview of the
 generated `forza.toml` and command line). Keys that hold their default are not written.
+Online > **Room** and the other text values (not the Gamertag, which stays plain ASCII) may hold any letter or
+emoji: `forza.toml` is UTF-8 (#1248). A file an older launcher wrote with an emoji, which neither the launcher nor
+the game could read, is written again when the launcher starts.
+
+**A key that Other settings and the launcher both set.** The game cannot read a `forza.toml` with the same key
+twice, and ignores all of it. The launcher writes each setting that is not at its default, `live_server` with a
+public or custom server, and `gpu_backend` and `gpu_plugin` with ReGPU. With such a key in Other settings too, the
+start and the save editors stop and name it, and **What Play runs** shows the same message. While Battery saver
+applies, the start also refuses a key that it changes: its values go on the command line, not in `forza.toml`, but
+the launcher checks them the same way. The save editors still open then.
+
 Display > Picture > **Cockpit gauges always lit** (`cockpit_gauges_lit`, off by default, #183)
 keeps the instrument backlight of your own car on by day too; the headlights and other cars
 stay as the game draws them ([how](rendering.md#cockpit-gauges-lit-by-day-183)).
