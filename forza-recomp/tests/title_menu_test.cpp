@@ -36,6 +36,18 @@ REXCVAR_DEFINE_STRING(forza_chase_far_fov, "0", "Display", "test");
 REXCVAR_DEFINE_STRING(forza_hood_fov, "0", "Display", "test");
 REXCVAR_DEFINE_STRING(forza_bumper_fov, "0", "Display", "test");
 REXCVAR_DEFINE_STRING(forza_minimap_camera, "false", "Display", "test");
+// The renderer's and the game's settings the saved Output, Upscaling, MSAA scene resolution and
+// Anti-aliasing set at start (save::RenderStartFlags); `resolution` and `present_effect` are the SDK's.
+REXCVAR_DEFINE_STRING(resolution_scale, "1", "GPU", "test");
+REXCVAR_DEFINE_STRING(fh1_output_width, "0", "GPU", "test");
+REXCVAR_DEFINE_STRING(fh1_output_height, "0", "GPU", "test");
+REXCVAR_DEFINE_STRING(swap_post_effect, "", "GPU", "test");
+REXCVAR_DEFINE_STRING(fh1_scene_720p_native_hud, "false", "GPU", "test");
+REXCVAR_DEFINE_STRING(fh1_native_scene_scale, "1", "GPU", "test");
+REXCVAR_DEFINE_STRING(gpu_plugin, "", "GPU", "test");
+REXCVAR_DEFINE_STRING(vr_mode, "off", "VR", "test");
+REXCVAR_DEFINE_STRING(forza_ultrawide, "false", "Display", "test");
+REXCVAR_DEFINE_STRING(shader_prebuild_only, "false", "GPU", "test");
 
 #include <cstdio>
 #include <filesystem>
@@ -992,7 +1004,8 @@ int main() {
     Check(rex::cvar::GetFlagByName("vsync") == "true", "the command line wins over the saved choice");
     Check(rex::cvar::GetFlagByName("forza_hood_fov") == "70", "a row the file does not have keeps forza.toml's");
     Check(rex::cvar::GetFlagByName("motion_blur") == "true", "a value the screen does not offer is not applied");
-    Check(rex::cvar::GetFlagByName("fh1_upscaler") == "off", "Upscaling is not taken at start yet");
+    Check(rex::cvar::GetFlagByName("fh1_upscaler") == "off",
+          "Upscaling is not taken by the first call, and alone (no Anti-aliasing row) not at all");
     // The Graphics screen then shows what the start runs.
     graphics_snapshot = true;
     saved_settings.clear();  // a fresh visit
@@ -1059,6 +1072,108 @@ int main() {
             "a setting this build does not have is refused by the second call");
       Check(rex::cvar::RegisterFlag(aniso).has_value(), "test: anisotropic_override back");
       rex::cvar::ResetToDefault("anisotropic_override");
+    }
+
+    // #1092 step 2b: Output, Upscaling, MSAA scene resolution and Anti-aliasing, all four by the second call
+    // (the renderer's settings exist only once its plugin is loaded), as the launcher's flags set them.
+    {
+      const char *render[] = {"resolution", "resolution_scale", "fh1_upscaler", "fh1_output_width",
+                              "fh1_output_height", "present_effect", "swap_post_effect",
+                              "fh1_scene_720p_native_hud", "fh1_native_scene_scale", "gpu_backend"};
+      const auto reset_render = [&] {
+        reset();
+        for (const char *name : render) rex::cvar::ResetToDefault(name);
+        rex::cvar::SetFlagByName("gpu_backend", "vulkan");
+        rex::cvar::ResetToDefault("frame_rate");
+      };
+      const auto get = [](const char *name) { return rex::cvar::GetFlagByName(name); };
+      const std::string smaa = "{\"version\":1,\"settings\":{\"output\":\"1440p\",\"upscaler\":\"off\","
+                               "\"anti_aliasing\":\"smaa\",\"frame_rate\":\"60\"}}";
+      reset_render();
+      write(folder / "graphics-settings.json", smaa);
+      ApplySavedChoices(folder, false);
+      Check(get("frame_rate") == "60" && get("resolution").empty() && get("fh1_upscaler") == "off",
+            "the first call leaves the four rows for the second");
+      ApplySavedChoices(folder, true);
+      Check(get("resolution") == "1440p" && get("fh1_upscaler") == "smaa" && get("resolution_scale") == "2" &&
+                get("fh1_output_width") == "2560" && get("fh1_output_height") == "1440" &&
+                get("fh1_scene_720p_native_hud") == "true" && get("fh1_native_scene_scale") == "2" &&
+                get("swap_post_effect") == "none",
+            "a saved SMAA at 1440p starts as the launcher starts it");
+      graphics_snapshot = true;
+      saved_settings.clear();
+      Snapshot();
+      Check(settings[0].value == "1440p" && settings[1].value == "off" && settings[kAntiAliasing].value == "smaa",
+            "the Graphics screen shows the saved Output and Anti-aliasing");
+      graphics_snapshot = false;
+
+      // One of the settings on the command line (VR's render scale, Battery saver's): all four stay.
+      reset_render();
+      Check(rex::cvar::SetFlagFromCommandLine("resolution_scale", "2"), "test: command-line render scale");
+      ApplySavedChoices(folder, true);
+      Check(get("resolution").empty() && get("fh1_upscaler") == "off" && get("resolution_scale") == "2",
+            "a render setting set for this start keeps all four rows");
+
+      // Direct3D 12: Output and MSAA scene resolution yes, a separate anti-aliasing method no.
+      reset_render();
+      rex::cvar::SetFlagByName("gpu_backend", "d3d12");
+      ApplySavedChoices(folder, true);
+      Check(get("resolution").empty() && get("fh1_upscaler") == "off", "SMAA needs Vulkan: nothing of the four");
+      reset_render();
+      rex::cvar::SetFlagByName("gpu_backend", "d3d12");
+      write(folder / "graphics-settings.json",
+            "{\"version\":1,\"settings\":{\"output\":\"1080p\",\"resolution_scale\":\"3\"}}");
+      ApplySavedChoices(folder, true);
+      Check(get("resolution") == "1080p" && get("resolution_scale") == "3",
+            "Direct3D 12 takes the saved Output and MSAA scene resolution");
+
+      // DLSS without NVIDIA's runtime (any start here: Linux, or Windows without the launcher's variable).
+      reset_render();
+      write(folder / "graphics-settings.json", "{\"version\":1,\"settings\":{\"output\":\"1440p\","
+                                               "\"upscaler\":\"quality\",\"anti_aliasing\":\"integrated\"}}");
+      ApplySavedChoices(folder, true);
+      Check(get("resolution").empty() && get("fh1_upscaler") == "off", "DLSS without its runtime: forza.toml's");
+
+      // All or none: a setting that is missing puts back the ones already set.
+      reset_render();
+      write(folder / "graphics-settings.json", smaa);
+      rex::cvar::FlagEntry height = *rex::cvar::GetFlagInfo("fh1_output_height");
+      height.source = rex::cvar::Source::kDefault;
+      rex::cvar::UnregisterFlag("fh1_output_height");
+      ApplySavedChoices(folder, true);
+      Check(get("resolution").empty() && get("fh1_upscaler") == "off" && get("resolution_scale") == "1" &&
+                get("fh1_output_width") == "0",
+            "a refused setting puts the others back");
+      Check(rex::cvar::GetFlagSource("fh1_upscaler") == rex::cvar::Source::kDefault &&
+                rex::cvar::GetFlagSource("resolution") == rex::cvar::Source::kDefault,
+            "a default put back is a default again");
+      Check(rex::cvar::RegisterFlag(height).has_value(), "test: fh1_output_height back");
+
+      // The launcher's shader prebuild run (shader_prebuild_only) builds the launcher's settings.
+      reset_render();
+      write(folder / "graphics-settings.json", smaa);
+      rex::cvar::SetFlagByName("shader_prebuild_only", "true");
+      ApplySavedChoices(folder, true);
+      Check(get("resolution").empty() && get("fh1_upscaler") == "off", "a shader prebuild run takes none of the four");
+      rex::cvar::ResetToDefault("shader_prebuild_only");
+
+      // After a launcher Play with FSR 3, forza.toml says present_effect = "fsr3": a saved SMAA turns it off.
+      reset_render();
+      write(folder / "forza.toml", "present_effect = \"fsr3\"\n");
+      rex::cvar::LoadConfig(folder / "forza.toml");
+      write(folder / "graphics-settings.json", smaa);
+      ApplySavedChoices(folder, true);
+      Check(get("fh1_upscaler") == "smaa" && get("present_effect") == "bilinear",
+            "a saved SMAA after FSR 3 in forza.toml turns FSR 3's present effect off");
+      graphics_snapshot = true;
+      saved_settings.clear();
+      Snapshot();
+      Check(settings[1].value == "off" && settings[kAntiAliasing].value == "smaa",
+            "the screen shows Upscaling Off and SMAA");
+      graphics_snapshot = false;
+      rex::cvar::ResetToDefault("present_effect");
+      reset_render();
+      rex::cvar::ResetToDefault("gpu_backend");
     }
 
     // A damaged, empty or oversized file: nothing from it, and it is left as it is for the next Save.
