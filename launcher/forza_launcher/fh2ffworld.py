@@ -181,8 +181,9 @@ def world_room(room: str, key: str) -> str:
     other and never the players in Colorado. The game keeps the first 32 bytes of the UTF-8
     string (kernel/identity.cpp), so the player's room is cut by its bytes, never in the middle of
     a letter: the "+key" ending always reaches the server, which keeps no results from a world."""
+    from .config import scalar_text     # a lone surrogate (launcher.json edited by hand) as U+FFFD (#1248)
     ending = ("+" + key).encode("utf-8")[:32]
-    kept = room.encode("utf-8")[:32 - len(ending)].decode("utf-8", errors="ignore")
+    kept = scalar_text(room).encode("utf-8")[:32 - len(ending)].decode("utf-8", errors="ignore")
     return kept + ending.decode("utf-8", errors="ignore")
 
 
