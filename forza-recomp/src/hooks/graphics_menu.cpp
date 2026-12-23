@@ -51,9 +51,14 @@ std::filesystem::path pending_path;
 std::filesystem::path native_config_path;
 #endif
 // The file a Save writes and a start reads: FORZA_GRAPHICS_SETTINGS (the launcher sets it) or
-// graphics-settings.json in the user data folder.
+// graphics-settings.json in the user data folder. Read wide on Windows: a folder with letters outside
+// the ANSI code page survives (ApplySavedChoices sets it wide).
 std::filesystem::path SettingsPath(const std::filesystem::path &root) {
+#ifdef _WIN32
+  const wchar_t *path = _wgetenv(L"FORZA_GRAPHICS_SETTINGS");
+#else
   const char *path = std::getenv("FORZA_GRAPHICS_SETTINGS");
+#endif
   return path && *path ? std::filesystem::path(path) : root / "graphics-settings.json";
 }
 }

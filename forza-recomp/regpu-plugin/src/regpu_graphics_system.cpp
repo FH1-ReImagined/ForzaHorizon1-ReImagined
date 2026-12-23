@@ -188,12 +188,15 @@ void ApplyRenderChoice(regpu::Config& config, uint32_t outW, uint32_t outH, int 
 void MenuRenderSettings(regpu::Config& config)
 {
     const auto saved = SavedGraphicsSettings();
-    // What the graphics screen saved wins; without it the launcher's settings (forza.toml, the command
-    // line: resolution, fh1_upscaler, resolution_scale) stay, not the console's 720p. The launcher's
-    // upscaler is a Vulkan one (DLSS, FSR 3) unless it is one of ReGPU's FSR 1 modes.
+    // What the graphics screen saved wins over forza.toml (the launcher's settings) and the default, not
+    // the console's 720p; a value on the command line or in a REX_ variable is for this start and wins
+    // over the saved one, as for every other row (forza::graphics_menu::save::SavedChoiceApplies). The
+    // launcher's upscaler is a Vulkan one (DLSS, FSR 3) unless it is one of ReGPU's FSR 1 modes.
     const auto get = [&](const char* key, const char* flag) {
+        const auto source = rex::cvar::GetFlagSource(flag);
+        const bool forStart = source == rex::cvar::Source::kCommandLine || source == rex::cvar::Source::kEnvironment;
         const auto it = saved.find(key);
-        return it != saved.end() && !it->second.empty() ? it->second : rex::cvar::GetFlagByName(flag);
+        return !forStart && it != saved.end() && !it->second.empty() ? it->second : rex::cvar::GetFlagByName(flag);
     };
     std::string output = get("output", "resolution"), upscaler = get("upscaler", "fh1_upscaler"),
                 scale = get("resolution_scale", "resolution_scale");

@@ -219,7 +219,9 @@ resolution and Anti-aliasing are not yet: the launcher passes more values with
 them (the DLSS runtime, FSR 3's mode, the output size), so they still come from
 the launcher at Play. ReGPU reads its Output, Upscaling and MSAA scene
 resolution from the same file itself, also without the launcher: the game points
-it there (`FORZA_GRAPHICS_SETTINGS`) when the launcher did not. A damaged, empty
+it there (`FORZA_GRAPHICS_SETTINGS`) when the launcher did not. As for the other
+rows, a value on the command line or in a `REX_` variable (`--resolution`,
+`--fh1_upscaler`, `--resolution_scale`) wins over the saved one. A damaged, empty
 or oversized file is left alone and the start runs on `forza.toml`; the next Save
 replaces it. The game log says what was applied ("Graphics menu: saved choices
 applied at start: ..."), what the command line kept ("not applied, set for this
@@ -228,9 +230,10 @@ values, so they are not in the log's "Settings set on the command line, in
 forza.toml or in REX_ variables" line; the "applied at start" line has them. Not on
 macOS, whose Save also writes `forza.toml`, and not on builds without Title
 Update 4. With the launcher nothing changes: it takes the file in at Play, so
-`forza.toml` already holds the saved choices. Battery saver's values still reach
-the game through `forza.toml`; they hold because Play takes the file in (and
-removes it) first.
+`forza.toml` already holds the saved choices. Battery saver's values go on the
+command line (#1228), so they win over a saved choice; a launcher without that
+change writes them into `forza.toml`, and they hold there because Play takes the
+file in (and removes it) first.
 
 The native macOS app also updates its external `forza.toml` on Save, since it
 starts without the Python launcher. Mac-only choices include native 720p output
