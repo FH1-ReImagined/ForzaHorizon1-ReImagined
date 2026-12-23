@@ -1967,5 +1967,45 @@ What was run:
 Not run: a Ryzen APU (the reporter's sessions with the flag are what shows 100 holds there), Wine or
 Proton, the stencil-bit mask fallback (that driver has stencil export). macOS was not built.
 
-Pinned at `70505a7`, ReIGlue main at #125's merge commit. Over `6dee89c` it brings 1560 (#125's merge
-`70505a7`). ReIGlue's own list now counts 259 commits.
+First pinned at `70505a7`, ReIGlue main at #125's merge commit. Over `6dee89c` it brought 1560
+(#125's merge `70505a7`). ReIGlue's own list then counted 259 commits. The pin then moved to
+`4f53094` (below).
+
+## ReIGlue 1570: FORZA_TEST_A2M, a test aid for the green cockpit (#1235)
+
+Refs #1235. With this pin nothing changes for players: the test aid is off unless its environment
+variable is set, and it is never for play. Unset, it costs one pointer test where each renderer
+makes a draw's alpha-to-mask constant and one at the swap, and no line is written.
+
+1570 ([ReIGlue #126](https://github.com/FH1-ReImagined/ReIGlue/pull/126)), Direct3D 12 and Vulkan.
+In the green cockpit's shots exactly one pixel of every 2x2 block of the 1280x720 picture is wrong,
+the top-left one: the order in which the translated shaders' alpha-to-mask emulation covers the
+pixels of a block at 1x MSAA with the dithered offsets 3,1,0,2. `FORZA_TEST_A2M` shows which draws
+use that emulation, and whether turning it off or undithering it removes the pattern:
+- `log` counts every draw with alpha to mask on and changes nothing. Each new combination gets one
+  line for the first 256: the pixel and vertex shader (whether it writes colour 0, and whether the
+  host takes a pixel shader at all), RB_MODECONTROL's EDRAM mode, the MSAA, the offsets and the
+  registers RB_COLORCONTROL, RB_COLOR_MASK, RB_DEPTHCONTROL, RB_BLENDCONTROL0, RB_ALPHA_REF,
+  RB_SURFACE_INFO and RB_COLOR_INFO. Later combinations are counted (up to 4096) but not named. Every
+  10 s a line counts the draws by MSAA, the dithered ones (the four offsets not all equal) and those
+  of combinations not named, and names the busiest combinations of those 10 s, the dithered ones
+  first. The counts are an upper bound: a draw is counted where its constant is made.
+- `off` gives the shaders 0. That is not a clean frame: every draw with alpha to mask on then writes
+  every pixel it covers (the trees' alpha cards turn solid), so it only shows whether a pattern
+  comes from alpha to mask.
+- `nodither` gives the offsets 2,2,2,2: one threshold (0.5 at 1x) for every pixel of a block.
+- Any other value leaves it off, with a warning for a value that is not empty.
+
+The frame trace (`FORZA_GPU_FRAME_TRACE`) also ends each draw line with `cc=` (RB_COLORCONTROL),
+`bc=` (RB_BLENDCONTROL0) and `aref=` (RB_ALPHA_REF). It writes no draw lines while the split command
+processor is on, so a traced Vulkan run needs `--gpu_split_command_processor=false`.
+
+Run on Linux (Ryzen 7 7800X3D, RX 9060 XT, Vulkan), free roam in the chase and cockpit cameras at
+the 540p scene without MSAA and at the defaults: `log`, `off`, `nodither`, unset and a wrong value,
+with and without the split command processor, no error. `off` turns the trees' alpha cards solid, as
+it should. The only dithered draws there were car and scene objects drawn at the 960x540 scene size,
+one of them in a depth and stencil pass with colour writes off. The Direct3D 12 part has only been
+compiled, by the Windows build, and has run on no GPU yet.
+
+Pinned at `4f53094`, ReIGlue main at #126's merge commit. Over `70505a7` it brings 1570 (#126's
+merge `4f53094`). ReIGlue's own list now counts 260 commits.
