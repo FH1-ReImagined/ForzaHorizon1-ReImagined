@@ -1840,5 +1840,43 @@ decides whether the switch goes on by default. On that chip the saving is an est
 9.5-10 ms a frame (about 8.1 to 8.8 fps), from a test on that chip that left out the shadow passes'
 transfers and resolves.
 
-Pinned at `35c06dc`, ReIGlue main at #120's merge commit. Over `e040161` it brings 1510 (its
-commits up to `5b33e73`). ReIGlue's own list now counts 255 commits.
+First pinned at `35c06dc`, ReIGlue main at #120's merge commit. Over `e040161` it brought 1510 (its
+commits up to `5b33e73`). ReIGlue's own list then counted 255 commits. The pin then moved to
+`1500d27` (below).
+
+## ReIGlue 1370: the guest users that have a racing wheel, an export the game does not call yet (#878)
+
+Refs #878. With this pin nothing changes for players: nothing calls the export yet; #1135 will.
+
+1370 ([ReIGlue #107](https://github.com/FH1-ReImagined/ReIGlue/pull/107)): `ForzaInputWheelUsers()`,
+an optional read-only C export like `ForzaInputDisconnectSequence`, returns one bit for each guest user
+that has a racing wheel among its devices (0 before the input system exists). `GetCapabilities`
+answers for the device a user used last, and guest user 0 also has the keyboard and mouse, so after
+a key press it read as a gamepad although its wheel was still connected; the game could not tell
+that from an unplugged wheel. The export goes through each user's devices from the last read under
+the input system's lock and does not enumerate devices. No class layout changes. Tested in ReIGlue
+(`tests/input_wheel_users_test.cpp`) and with a Logitech G29 on Windows (the disc build).
+
+## ReIGlue 1550: a test aid that turns the sun shadow maps' round trip off, for timing (#1233)
+
+Refs #1233. With this pin nothing changes for players: the test aid is off unless its environment
+variable is set, and it is never for play.
+
+1550 ([ReIGlue #124](https://github.com/FH1-ReImagined/ReIGlue/pull/124)), Vulkan only. The game
+resolves its four sun shadow maps (1x D24S8 depth, 1024x1024 destinations at `1D6C5000`,
+`1D295000`, `1CE95000` and `1CA95000`) into guest memory every frame, and the shadow mask loads each
+back as a texture. On an Intel UHD (Windows, Vulkan, the 540p scene without MSAA) the GPU profile
+puts those resolves at 5.1 ms and those loads at 7.4 ms of a 124 ms frame. With
+`FORZA_TEST_SHADOW_CEILING=1` each map's first 8 resolves run as usual, every later one does
+nothing, and the maps' textures are then not loaded again (each texture object is loaded once
+first), so the shadows stay as drawn in the first frames: the picture is wrong by design. It
+measures the most any change to that round trip could save. The log warns at start, says when the
+first resolve is skipped, and counts what was skipped once a minute. Unset, the two places it
+touches cost one pointer test each and no line is written.
+
+Checked on Linux (RX 9060 XT, the benchmark at the 540p scene without MSAA): with it on, the shadow
+maps' resolve rows and their texture-load row leave the GPU profile, and the picture shows normal
+but stale shadows. Not run yet: the Intel UHD session it is for.
+
+Pinned at `1500d27`, ReIGlue main at #124's merge commit. Over `35c06dc` it brings 1370 (#107's
+merge `4feae76`) and 1550 (#124's merge `1500d27`). ReIGlue's own list now counts 257 commits.

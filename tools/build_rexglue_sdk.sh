@@ -173,11 +173,15 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # and 1510 (ReIGlue #120): Vulkan: Direct3D's clear view of a 1x depth buffer drawn on that 1x render
 # target where that is exact (vulkan_clear_view_on_owner, off by default: no change until it is
 # turned on) (#1221).
-# The pin is ReIGlue main at #120's merge commit (1510 since e040161).
+# and 1370 (ReIGlue #107): ForzaInputWheelUsers(), an optional read-only export of the guest users that
+# have a racing wheel (unused by the game until #1135: no change) (#878).
+# and 1550 (ReIGlue #124): FORZA_TEST_SHADOW_CEILING, a Vulkan test aid that turns the sun shadow maps'
+# resolves and reloads off for a timing measurement (off unless the variable is set: no change) (#1233).
+# The pin is ReIGlue main at #124's merge commit (1370 and 1550 since 35c06dc).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=35c06dc20bc674cbbfdafc12f959f543541d3574  # ReIGlue main at #120's merge: 5820a16 (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680) + 1230, 0681, 0690, 0691, 1201, 1210-1220, 1290, 1300, 1240, 1310, 1270, 1280, 1350, 1360, 1390, 1380, 1400, 1410, 1420, 1430, 1440, 1450, 1460, 1490, 1500, 1510
+REIGLUE_COMMIT=1500d2771fc53ff3866201c4a10a8681e8ae18fe  # ReIGlue main at #124's merge: 5820a16 (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680) + 1230, 0681, 0690, 0691, 1201, 1210-1220, 1290, 1300, 1240, 1310, 1270, 1280, 1350, 1360, 1390, 1380, 1400, 1410, 1420, 1430, 1440, 1450, 1460, 1490, 1500, 1510, 1370, 1550
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
