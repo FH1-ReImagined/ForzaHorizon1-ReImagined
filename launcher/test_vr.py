@@ -293,7 +293,8 @@ class VrStartInGameSaveTest(unittest.TestCase):
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
         self.assertEqual((self.cfg.settings["frame_rate"], self.cfg.settings["resolution_scale"]), (60, 1))
         self.assertEqual(self.cfg.settings["anisotropic_override"], 4)
-        self.assertFalse(self.pending.exists())
+        from test_ingame_graphics import assert_file_agrees
+        assert_file_agrees(self, self.cfg)
         saved = config.Config(self.cfg.path)
         self.assertEqual((saved.settings["frame_rate"], saved.settings["anisotropic_override"]), (60, 4))
         self.assertEqual(saved.d["vr"]["applied"], {"frame_rate": 72, "resolution_scale": 2})

@@ -1683,10 +1683,30 @@ undo one for a change that does not conflict (AMD FSR 3 or a DLSS mode after a S
 Upscaling and a separate scene Anti-aliasing method apart, and also put Anti-aliasing back to the game's when the
 Graphics API becomes Direct3D 12 or ReGPU or Ultrawide is turned on, since separate scene AA starts only on Vulkan at
 16:9 (Play refuses it otherwise).
-A game started without the launcher reads the file itself (Title Update 4, not macOS): its rows other than Output,
-Upscaling, MSAA scene resolution and Anti-aliasing replace `forza.toml`'s values for that start, and the command line
-still wins ([graphics-menu.md](graphics-menu.md)). With the launcher nothing changes: Play takes the file in first,
-so `forza.toml` already has those values.
+**One record, two editors (#1092).** `graphics-settings.json` is the one record of the rows the in-game Graphics screen
+owns (Frame rate, Vertical sync, Anisotropic filtering, Expand HUD to ultrawide edges, Performance overlay, Shadow
+softness, Ambient occlusion, Car detail, Lighting, Motion blur, Camera-facing minimap, the five base FOVs, and the
+output, Render scale, Upscaling and Anti-aliasing). The game's Save writes the rows changed there; the launcher writes
+a row whenever its value of it changes (a Settings row, Reset all settings to defaults, Use the recommended settings
+for this card, a card's preset, the banner's Use recommended: `ingame.record_changes`, from `Config.save`), merged
+row by row. It takes the file in as above but never deletes it; after taking a new Save in it writes back the rows it
+holds differently (a value forced for that start, a Save left out for a newer change here), so launcher.json, the
+file and `forza.toml` agree. No row is locked: on a build with the Graphics screen (Title Update 4) each of these
+rows says "Also on Pause > Graphics in the game." A launcher value the file can't hold removes the row, so
+`forza.toml` and the launcher's flags decide it, as before the first Save: Match display and frame rates outside 20,
+30, 40 and 60-240, a Default or typed Resolution preset (then the output, Upscaling, Anti-aliasing and Render scale rows
+all go, as the game's start takes them together), Render scale 4 to 8. The output row is the output the start
+reconstructs to: FSR 3 output resolution with FSR 3, the DLSS output with DLSS, else Resolution preset. A value in
+the file the launcher can't show (ReGPU's FSR 1, a DLSS mode on a card without RTX, a refused value) stays there and
+its row says "In game: ..."; changing that row here replaces or removes it. A damaged file, or one of another version,
+is neither written nor deleted (the game's next Save replaces a damaged one). The record of what was last written
+(`graphics_rows` in launcher.json) starts from launcher.json's values when it loads, with no write, so an update
+changes nothing until a row changes; a new launcher.json's one-time steps (the card's preset, the recommended
+settings, forza.toml's import) write nothing either. A Save's rows still at the record's value are no news, so a
+launcher change still waiting to be written when a Save lands is not undone by the file's older copy of its row. Battery saver's and VR's values for one start never reach it.
+A game started without the launcher reads the file itself (Title Update 4, not macOS) over `forza.toml`, and the
+command line still wins ([graphics-menu.md](graphics-menu.md)); with every launcher change in the file, it starts as
+Play would.
 "Play in VR" sets 72 fps and render scale 2 for that start only (no render scale with FSR 3, DLSS or the cockpit's
 Sharp and Sharpest pictures). Like Battery saver's values they are kept in `launcher.json` (under `vr`, `applied`) and
 not taken from an in-game Save as the player's choice. With a separate anti-aliasing method VR still passes render

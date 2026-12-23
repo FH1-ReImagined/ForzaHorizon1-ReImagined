@@ -127,9 +127,9 @@ its rows go with the next Save. The launcher may take the file in while the
 game writes it: the file is checked again right before it is replaced, and a
 Save merges again with what is there if it changed since it was read. No lock
 is shared with the launcher, so in rare timing a Save that lands just while the
-launcher takes the file in can be taken in twice, or (if it lands between the
-launcher's check and its clean-up) be lost although the screen said "Settings
-saved."; both were possible before as well. Code:
+launcher takes the file in can be taken in twice; the launcher writes into the
+file only after checking it did not change since it read it, so a Save is not
+written over. Code:
 `src/platform/graphics_menu_save.h`; tests: `tests/graphics_menu_save_test.cpp`
 and `tests/title_menu_test.cpp`.
 
@@ -201,9 +201,11 @@ stopped ("reconstruction stopped") still scales the frame up, so it keeps its
 normal row: Upscaling Off then rebuilds. Saved choices are written atomically to
 `graphics-settings.json`; the launcher validates and imports them setting by
 setting at startup, on game exit, before Play, before Prebuild shaders and
-before a change made in the launcher (refreshing the Settings page). Any skipped or unsupported rows and ReGPU FSR
-1 rows remain in `graphics-settings.json` (unknown keys are not kept when the
-file is rewritten), while unrelated configuration and profile data remain.
+before a change made in the launcher (refreshing the Settings page). The file
+stays: it is the one record of these rows, which the launcher also writes when
+one of them changes there (see [launcher.md](launcher.md), "One record, two
+editors"). Skipped or unsupported rows and ReGPU FSR 1 rows stay as the game
+wrote them, while unrelated configuration and profile data remain.
 
 Every start also reads `graphics-settings.json` itself, before the window opens
 (#1092), so a Save holds when the game starts without the launcher (a shortcut,
@@ -267,11 +269,10 @@ start") and what was refused. Rows applied from the file count as the game's own
 values, so they are not in the log's "Settings set on the command line, in
 forza.toml or in REX_ variables" line; the "applied at start" line has them. Not on
 macOS, whose Save also writes `forza.toml`, and not on builds without Title
-Update 4. With the launcher nothing changes: it takes the file in at Play, so
-`forza.toml` already holds the saved choices. Battery saver's values go on the
-command line (#1228), so they win over a saved choice; a launcher without that
-change writes them into `forza.toml`, and they hold there because Play takes the
-file in (and removes it) first.
+Update 4. With the launcher nothing changes: it takes the file in at Play and
+writes every change of its own into it, so the file and `forza.toml` agree.
+Battery saver's values go on the command line (#1228), so they win over a saved
+choice.
 
 The native macOS app also updates its external `forza.toml` on Save, since it
 starts without the Python launcher. Mac-only choices include native 720p output

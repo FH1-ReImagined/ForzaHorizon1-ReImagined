@@ -629,6 +629,10 @@ class MainWindow(QMainWindow):
         applied = online_features.take_installer_choice(self.cfg, new)
         if new:
             self.cfg.d["new_profile"] = False     # only the welcome is still pending
+            # A new profile's one-time steps (forza.toml's import, the card's preset) are where its values start, not
+            # changes of the in-game rows: nothing goes into the in-game file for them (#1092).
+            from .. import ingame
+            self.cfg.d["graphics_rows"] = ingame.first_record(self.cfg.settings)
         if new or applied:
             # These pages were created before the installer choice was applied.
             self.settings.rebuild()

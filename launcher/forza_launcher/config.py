@@ -79,6 +79,9 @@ def _default():
         "power": {"applied": None},
         # Saved with the imported settings so a locked file cannot replay them on restart.
         "last_graphics_import": "",
+        # The in-game graphics file's rows as the launcher last wrote or took them in (ingame.file_rows; None until
+        # the first save): a launcher change of one goes into the file (ingame.record_changes, #1092).
+        "graphics_rows": None,
         # Play in VR (vr.py): the first-time checklist was answered with "Don't show again"; applied: the
         # in-game Graphics rows the last start set for VR only (vr.forced_rows), None: a flat start.
         "vr": {"checklist_hidden": False, "applied": None},
@@ -357,6 +360,10 @@ class Config:
         online = self.d["online"]
         if online.get("mode") == "custom" and online.get("custom_server", "").strip() in OLD_PUBLIC_SERVERS:
             online["mode"], online["custom_server"] = "public", ""
+        from . import ingame
+        if not isinstance(self.d.get("graphics_rows"), dict):
+            # a launcher.json from before (or a new one): the record starts from its values, nothing is written
+            self.d["graphics_rows"] = ingame.first_record(self.d["settings"])
         self._base = self._stored()
         self.ingame_import_error = ""
         from . import ingame
@@ -380,7 +387,17 @@ class Config:
         """Write launcher.json. When another launcher wrote it since this one read or wrote it (a window left open
         while --prepare or a second window saved, #1062), only what this launcher changed since is written over
         that newer file, and this launcher takes the rest of it; a file that is missing or not valid is written
-        whole, as is the file of a launcher alone."""
+        whole, as is the file of a launcher alone. A change of a row the in-game Graphics screen owns goes into its
+        file too (ingame.record_changes, #1092), after launcher.json was written, so both editors keep one record."""
+        from . import ingame
+        # The rows changed here go into the in-game file first, so launcher.json saves the record of what it holds.
+        try:
+            ingame.record_changes(self, warn=lambda message: setattr(self, "ingame_import_error", message))
+        except Exception as error:   # never in the way of saving launcher.json
+            paths.log_error("record in-game graphics settings", error)
+        self._save_launcher_json()
+
+    def _save_launcher_json(self):
         mine = self._stored()
         now = _read_bytes(self.path)
         theirs = _parse(now) if now != self._disk else None
@@ -825,6 +842,7 @@ class Config:
         (the shader prebuild planning its start) sees the player's. The other parts are shared: only read them."""
         view = copy.copy(self)
         view.d = {**self.d, "settings": settings}
+        view.settings_view = True   # a start's or a check's settings: never the player's record (ingame.py)
         return view
 
     def replace_settings(self, values: dict):

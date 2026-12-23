@@ -298,7 +298,8 @@ class TwoLaunchers(unittest.TestCase):
                 mock.patch.object(config_mod.os, "replace", side_effect=PermissionError(13, "denied")) as rep:
             with self.assertRaises(PermissionError):
                 window.save()
-        self.assertEqual(rep.call_count, 3)
+        # launcher.json's three tries (the in-game graphics file is written before it, #1092, and fails alike)
+        self.assertEqual(sum(1 for c in rep.call_args_list if Path(c.args[1]) == self.path), 3)
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(sorted(x.name for x in self.path.parent.iterdir()), ["launcher.json"])
 
