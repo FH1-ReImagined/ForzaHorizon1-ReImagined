@@ -1779,6 +1779,29 @@ unless the timers ran in that minute. With the split command processor, the deco
 game waits to the frame of the swap it decoded, so `guest_wait_ms` no longer picks up some of the
 next frame's waits. The game's `tools/test_frame_cost.cpp` passes unchanged.
 
-Pinned at `426d063`, ReIGlue main at #115's merge commit. Over `1259ae7` it brings 1440 (#113's
-merge `2bd3379`), 1450 (#114's merge `6d2336f`) and 1460 (#115's merge `426d063`). ReIGlue's own
-list now counts 252 commits.
+First pinned at `426d063`, ReIGlue main at #115's merge commit. Over `1259ae7` it brought 1440
+(#113's merge `2bd3379`), 1450 (#114's merge `6d2336f`) and 1460 (#115's merge `426d063`). ReIGlue's
+own list then counted 252 commits. The pin then moved to `e040161` (below).
+
+## ReIGlue 1490 and 1500: Vulkan query order and readback buffer release (#1216, #1182)
+
+Refs #1216, #1182. On the default settings a player sees no change.
+
+1490 ([ReIGlue #118](https://github.com/FH1-ReImagined/ReIGlue/pull/118)): on Vulkan, an occlusion
+query still open when a submission ends is now ended outside the render pass, as it was begun.
+`EndSubmission` used to end the query before the render pass, which the validation layer reports
+as `VUID-vkCmdEndQuery-None-07007`; the two commands only swap places, so the query counts the same
+draws. The query resources' shutdown no longer ends the same query twice. Debug builds assert that
+no render pass is open at every query begin and end.
+
+1500 ([ReIGlue #119](https://github.com/FH1-ReImagined/ReIGlue/pull/119)): on Vulkan, a resolve
+readback buffer that is let go of (past 256 readback keys the eviction drops one whatever its age;
+with `vulkan_readback_reuse_buffers` off or the spares full it is destroyed instead of kept) is
+destroyed only once the GPU is done with the last copy into it, as 1390 does on Direct3D 12. Before,
+with `readback_resolve=fast` and many keys, a buffer could be destroyed while its copy was still
+recorded or in flight: an invalid buffer in the copy, then a crash. The log says so once when a
+buffer waits: `Vulkan: a readback buffer let go with its copy in flight is destroyed after
+submission N (M done)`.
+
+Pinned at `e040161`, ReIGlue main at #119's merge commit. Over `426d063` it brings 1490 (#118's
+merge `c8975b8`) and 1500 (#119's merge `e040161`). ReIGlue's own list now counts 254 commits.
