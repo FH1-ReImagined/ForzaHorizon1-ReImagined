@@ -98,64 +98,129 @@ int main() {
     }
   }
 
-  // #582: a render pass waiting at its end for the HUD worker for 1 s or more while frames are
-  // missing is logged once a gap, with the chains if the gap has none yet; nothing of it while
-  // frames come.
+  // #582: the gap logic around the render pass's wait at its end for the HUD worker. Each phase
+  // has a watchdog of its own (its dump spacing and per-gap state start fresh).
   {
     using forza::ffcb::pass_end_ms;
     using forza::ffcb::pass_end_polls;
-    using forza::ffcb::pass_end_lines;
     {
       std::lock_guard lock(gate_mutex);
       released = true;  // reads no longer block
       reads = 0;
     }
+    auto lines = [](const char* format) {
+      std::lock_guard lock(stall_test_log_mutex);
+      int n = 0;
+      for (const auto& line : stall_test_log_lines) n += line == format;
+      return n;
+    };
+    auto read_count = [] {
+      std::lock_guard lock(gate_mutex);
+      return reads;
+    };
+    const char* kHeader = "FORZA_STALL: no frame for {} ms at t={:.1f}s (main loop {} frames since the "
+                          "last one){}";
+    const char* kAbsent = "FORZA_STALL: no frame for {:.0f} s at t={:.1f}s, not presenting";
+    const char* kPassEnd = "FORZA_STALL:   {}";
+    const char* kPassEndCap =
+        "FORZA_STALL: more render pass waits for the HUD worker this session are not logged";
+    g_first_swap = Now() - kGrace - kStall - 100 * 1000 * kMs;
     g_absent_gap = 0;
-    pass_end_polls = 0;
-    g_first_swap = Now() - kGrace - kStall;
-    g_last_swap = Now();
-    Watchdog watchdog;
-    watchdog.Start();
-    // Frames coming: no poll at all.
-    pass_end_ms = 5000;
-    for (int i = 0; i < 6; ++i) {
-      g_last_swap = Now();
-      std::this_thread::sleep_for(30ms);
-    }
-    assert(pass_end_polls == 0);
-    // A gap: its first look dumps the chains (3 reads); the pass end is under 1 s.
-    pass_end_ms = 300;
-    g_last_swap = Now() - kStall;
-    std::this_thread::sleep_for(400ms);
+
+    // Frames coming (the last swap ahead of the clock): no poll at all.
     {
-      std::lock_guard lock(gate_mutex);
-      assert(reads == 3);
+      pass_end_polls = 0;
+      pass_end_ms = 5000;
+      g_last_swap = Now() + 10000 * kMs;
+      Watchdog watchdog;
+      watchdog.Start();
+      std::this_thread::sleep_for(300ms);
+      watchdog.Stop();
+      assert(pass_end_polls == 0);
     }
-    assert(pass_end_lines == 0);
-    // At 1 s: one line, and no second dump (this gap has its chains).
-    pass_end_ms = 1000;
-    std::this_thread::sleep_for(400ms);
-    assert(pass_end_lines == 1);
+
+    // A gap: its first look dumps the chains (three reads, the pass end under 1 s in the dump);
+    // at 1 s the pass end's line alone, once, and no second dump.
     {
-      std::lock_guard lock(gate_mutex);
-      assert(reads == 3);
+      const int r0 = read_count(), h0 = lines(kHeader), p0 = lines(kPassEnd);
+      pass_end_ms = 300;
+      g_last_swap = Now() - kStall;
+      Watchdog watchdog;
+      watchdog.Start();
+      std::this_thread::sleep_for(400ms);
+      assert(read_count() == r0 + 3 && lines(kHeader) == h0 + 1 && lines(kPassEnd) == p0 + 1);
+      pass_end_ms = 1000;
+      std::this_thread::sleep_for(400ms);
+      watchdog.Stop();
+      assert(read_count() == r0 + 3 && lines(kHeader) == h0 + 1 && lines(kPassEnd) == p0 + 2);
     }
-    // A new gap less than 10 s after that dump: no chains at its first look, but the pass end's
-    // line brings them, once.
-    pass_end_ms = 200;
-    g_last_swap = Now() - kStall;
-    std::this_thread::sleep_for(400ms);
+
+    // The pass end at 1 s brings the chains to a gap without them, printing its line once; a
+    // second such gap within 10 s gets the line alone; the lines alone stop at 20 a session.
     {
-      std::lock_guard lock(gate_mutex);
-      assert(reads == 3);
+      const int r0 = read_count(), h0 = lines(kHeader), p0 = lines(kPassEnd);
+      pass_end_ms = 1500;
+      g_last_swap = Now() - kStall;
+      Watchdog watchdog;
+      watchdog.Start();
+      std::this_thread::sleep_for(400ms);
+      assert(read_count() == r0 + 3 && lines(kHeader) == h0 + 1 && lines(kPassEnd) == p0 + 1);
+      g_last_swap = Now() - kStall - kMs;  // the next gap, 0.4 s later
+      std::this_thread::sleep_for(400ms);
+      assert(read_count() == r0 + 3 && lines(kHeader) == h0 + 1 && lines(kPassEnd) == p0 + 2);
+      for (int i = 2; i < 26; ++i) {
+        g_last_swap = Now() - kStall - i * kMs;
+        std::this_thread::sleep_for(120ms);
+      }
+      watchdog.Stop();
+      assert(read_count() == r0 + 3 && lines(kHeader) == h0 + 1);
+      assert(lines(kPassEnd) == p0 + 1 + 20 && lines(kPassEndCap) == 1);
     }
-    pass_end_ms = 1500;
-    std::this_thread::sleep_for(400ms);
-    assert(pass_end_lines == 2);
+
+    // "not presenting": a gap without chains gets them there (three reads); a gap that already
+    // has them gets the pass end's line instead.
     {
-      std::lock_guard lock(gate_mutex);
-      assert(reads == 6);
+      const int r0 = read_count(), a0 = lines(kAbsent), p0 = lines(kPassEnd);
+      pass_end_ms = -1;
+      g_last_swap = Now() - kNotPresenting;
+      Watchdog watchdog;
+      watchdog.Start();
+      std::this_thread::sleep_for(400ms);
+      watchdog.Stop();
+      assert(lines(kAbsent) == a0 + 1 && read_count() == r0 + 3 && lines(kPassEnd) == p0);
     }
-    watchdog.Stop();
+    {
+      const int r0 = read_count(), a0 = lines(kAbsent), p0 = lines(kPassEnd);
+      pass_end_ms = -1;
+      g_last_swap = Now() - kNotPresenting + 500 * kMs;
+      Watchdog watchdog;
+      watchdog.Start();
+      std::this_thread::sleep_for(250ms);
+      assert(read_count() == r0 + 3 && lines(kAbsent) == a0);  // its first look
+      pass_end_ms = 500;
+      std::this_thread::sleep_for(500ms);
+      watchdog.Stop();
+      assert(lines(kAbsent) == a0 + 1 && read_count() == r0 + 3 && lines(kPassEnd) == p0 + 1);
+    }
+
+    // A gap whose first look falls within 10 s of the last dump gets its chains once the 10 s
+    // have passed, inside the gap.
+    {
+      const int r0 = read_count(), a0 = lines(kAbsent);
+      pass_end_ms = -1;
+      g_last_swap = Now() - kStall;
+      Watchdog watchdog;
+      watchdog.Start();
+      std::this_thread::sleep_for(300ms);
+      assert(read_count() == r0 + 3);
+      g_last_swap = Now() + 10000 * kMs;  // frames again
+      std::this_thread::sleep_for(1700ms);
+      g_last_swap = Now() - kStall;  // a new gap about 2 s after the dump
+      std::this_thread::sleep_for(400ms);
+      assert(read_count() == r0 + 3);
+      std::this_thread::sleep_for(8000ms);  // 10 s after the dump, the gap about 8 s old
+      watchdog.Stop();
+      assert(read_count() == r0 + 6 && lines(kAbsent) == a0);  // not from "not presenting"
+    }
   }
 }
