@@ -573,7 +573,8 @@ Any wheel SDL sees as a joystick (Logitech, Thrustmaster, Fanatec, Moza, ...) is
 SubType 2 with the force feedback and wireless flags, which is what FH1 checks for. Steering comes in on the
 left stick X over its full range, throttle and brake on the right and left trigger, the buttons on A B X Y,
 the bumpers, Back and Start, and a hat as the d-pad. The clutch pedal and an H-pattern shifter go in the way
-the game reads them from the 360 wheel (below). Gamepads and keyboard and mouse work as before.
+the game reads them from the 360 wheel (below). Gamepads and keyboard and mouse work as before, unless a wheel
+is also connected (see *Which device is the wheel* below).
 
 The game then treats it as a wheel: My Profile, Options, Controls shows the *Wheel layout* (the paddles shift,
 the face buttons are clutch, handbrake, Activate and Rewind), its Advanced wheel options (steering, pedal and
@@ -669,7 +670,17 @@ and whether the launcher's axis and button numbers match the game's (the log's `
 reads devices with SDL 2 and the game with SDL 3; on Linux both gave the same numbers and GUIDs.
 
 **Which device is the wheel (#306).** Each wheel the driver takes is a controller of its own, and the first one
-is the first player's and the one pedals, a shifter or a handbrake on their own USB device are read with. With
+is the first player's and the one pedals, a shifter or a handbrake on their own USB device are read with. When a
+wheel and a gamepad are both connected, the wheel wins over a controller that came first (#878), so player 1 gets
+the game's wheel mode. In that mode the other controllers' sticks are zeroed inside a standard dead zone without
+rescaling (so pad steering does nothing until about a quarter of the way, then jumps, and left stick up/down is the
+handbrake). This follows the wheel during the game: unplug it and player 1 is a gamepad again, switch it on later and
+player 1 becomes a wheel, each within about half a second (two seconds after a quick unplug and replug, and with
+*Keyboard and mouse* on not until you press a pedal or a button on it). *Racing wheel: Off* (takes effect after a
+restart) lets the first connected controller win, but the SDK then does not load the wheel driver at all, so the wheel
+loses its wheel layout and force feedback. With *Racing wheel: On* every joystick without a gamepad mapping counts as a
+wheel, also a button box, a flight stick or vJoy, so a gamepad plus one of those plays in wheel mode with the dead
+zone on the gamepad. With
 *Racing wheel: On* a virtual joystick (vJoy, which SimHub feeds with pedals, a handbrake and a shifter) or a button
 box that came before the wheel base in the system's order became the wheel. Now the wheel base comes first by
 itself: a device with force feedback, then one SDL lists as a wheel, then the system's order (SDK patch 0134); a
@@ -827,8 +838,9 @@ shifter or clutch pedal yet: please report the model and what works.
 The shifter type is read when the game first sees the wheel, so restart the game after changing it. The clutch
 and gear are sent only once the game has read the wheel's capabilities (the log says `Wheel: the game asked for
 capabilities`); a game that took the wheel for a gamepad would turn them into right stick movement. They share
-the right stick with any other controller connected at the same time (the stick pushed furthest wins), so a
-gamepad whose right stick drifts can disturb the gear: unplug it while driving with the wheel. The stick
+the sticks with any other controller connected at the same time (the stick pushed furthest wins); when a wheel
+leads, small stick movements from other controllers are ignored inside a standard dead zone (#878), so only
+larger drift or a pushed stick still gets through. The stick
 deadzones (`left_stick_deadzone_percentage`, `right_stick_deadzone_percentage`) apply only to gamepads, not to
 the wheel (SDK 1150, #952): the right one used to zero a forward gear whenever the clutch was fully up, so the
 car fell to neutral the moment the clutch came out, with or without *Gears need the clutch*.
