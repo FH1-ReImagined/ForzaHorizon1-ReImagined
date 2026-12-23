@@ -154,7 +154,8 @@ class World(WorldBase):
         self.cfg.online["mode"] = "offline"
         plan = self.plan()
         self.assertFalse(plan.env.get("FORZA_SERVER"))
-        self.assertNotIn("FORZA_ROOM", plan.env)
+        # the pause menu can join a server from an offline start: never in Colorado's room
+        self.assertEqual(plan.env["FORZA_ROOM"], "+anthem")
         self.assertTrue(any("Fast & Furious" in n and "offline" in n for n in plan.notes))
         self.cfg.online["mode"], self.cfg.online["custom_server"] = "custom", "example.test:21200"
         plan = self.plan()
@@ -184,8 +185,10 @@ class World(WorldBase):
         plan = self.plan()
         self.assertEqual((plan.env["FORZA_SERVER"], plan.env["FORZA_ROOM"]), ("example.test:21200", "+anthem"))
         self.cfg.advanced["extra_env"] = ""
+        self.cfg.settings["live_room"] = "club"
         plan = self.plan()
-        self.assertNotIn("FORZA_ROOM", plan.env)
+        self.assertFalse(plan.env.get("FORZA_SERVER"))
+        self.assertEqual(plan.env["FORZA_ROOM"], "club+anthem")
         # the game reads those "0"s only with the world's block count: an import without it says so
         self.assertTrue(any("import it again" in n for n in plan.notes))
         (folder / "media" / "tracks" / "Anthem" / fh2ffworld.STREAM_BLOCKS).write_text("1000\n")

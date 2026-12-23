@@ -782,9 +782,10 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     args += extra
     own_env = parse_env(cfg.advanced.get("extra_env", ""))
     env.update(own_env)
-    if track is not None and track.get("kind") in ("fh2ff", "fh2") and env.get("FORZA_SERVER"):
+    if track is not None and track.get("kind") in ("fh2ff", "fh2"):
         # whichever server and room the player set (an empty FORZA_ROOM too), the room keeps the
-        # world's ending: the server tells a world by it, and keeps no results from one
+        # world's ending: the server tells a world by it, and keeps no results from one. Offline
+        # too: the pause menu can still join a server from there (FORZA_JOIN_SERVER)
         from . import fh2ffworld
         room = own_env.get("FORZA_ROOM") or str(cfg.settings.get("live_room", "") or "")
         env["FORZA_ROOM"] = fh2ffworld.world_room(room, str(track["key"]))

@@ -128,7 +128,8 @@ wrong picture:
   The launcher keeps the Online settings' server for a start in a world and gives the world a
   room of its own on it (`FORZA_ROOM`, the player's room and `+anthem` or `+fh2`,
   `fh2ffworld.world_room`): players meet only others in their room, so those in a world meet
-  each other and never the players in Colorado, whose sessions are another map.
+  each other and never the players in Colorado, whose sessions are another map. An offline start
+  has it too, for the pause menu's "Connect to your server".
 - **Races and playground arenas.** FH1's races and its King,
   Infected and Cat & Mouse arenas are Tracks rows (RibbonConfiguration 0 a circuit, 2 point to
   point, 7 an arena) with a `TrackRouteNNN.xml` in the ribbon. F&F's and FH2's databases have the

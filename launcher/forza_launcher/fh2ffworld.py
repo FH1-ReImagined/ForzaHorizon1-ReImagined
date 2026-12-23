@@ -190,7 +190,8 @@ def configure(info, env: dict, notes: list, room=""):
     """A start in a world (fm4tracks.configure calls this for its kinds): its own switches. The
     server chosen in the Online settings stays: the game's Single Player and its online free
     roam both start on the world's road (the game's teleport hook places the car, hooks/
-    fm4_track.cpp). Online the world has a room of its own (world_room)."""
+    fm4_track.cpp). The world has a room of its own (world_room), also in an offline start: the
+    pause menu can join a server from it."""
     env["FORZA_INSECURE_FILES"] = "zipmanifest.xml|\\tracks\\" + FOLDER.lower() + "\\"
     if info.get("spawn"):
         env["FORZA_TRACK_SPAWN"] = info["spawn"]
@@ -206,8 +207,7 @@ def configure(info, env: dict, notes: list, room=""):
                      "do not work: import it again on the Mods page. Online, everyone in a room needs the "
                      "same version.")
     online = bool(env.get("FORZA_SERVER"))
-    if online:
-        env["FORZA_ROOM"] = world_room(room, str(info.get("key", KEY)))
+    env["FORZA_ROOM"] = world_room(room, str(info.get("key", KEY)))
     notes.append(f"Starting in {info.get('name', NAME)}'s world (experimental, "
                  + ("online: Multiplayer's free roam meets only players who started in this world too"
                     if online else "offline") + "). Choose FH1's Colorado on the Play page to drive in "
