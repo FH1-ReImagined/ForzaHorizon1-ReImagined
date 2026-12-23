@@ -608,8 +608,9 @@ game must be built. This is the Vulkan step; Direct3D 12 has its own ([below](#d
    driver cache files (`shaders/local/*.vkpc`, named after the GPU and driver), whether the
    pack was on and the packs this run wrote.
 
-The card shows Optional, Done (pipelines, "their shaders translated" when the pack is there,
-and time), or Recommended with the reason: the graphics settings changed, the launcher or the
+The card shows Done (pipelines, "their shaders translated" when the pack is there, and time), or
+Recommended with the reason: it has never run (#1258, [measured below](#the-first-drive-with-and-without-it-1258);
+Play shows a note then too), the graphics settings changed, the launcher or the
 game (plugin) was updated, the driver changed (the SDK deletes the driver cache file of an
 earlier driver of the same GPU, so the stamp's files are gone), the translated shaders were
 deleted, or the pack setting was off at the last prebuild and is on now. Every start imports
@@ -680,6 +681,29 @@ while the festival loaded included.
 
 The list costs about 170 ms per start here. On the Windows AMD driver of #167 the warm-up
 took 7.2 s for 867 pipelines: that is where Windows and NVIDIA measurements are needed.
+
+### The first drive, with and without it (#1258)
+
+Windows 11, Core i5-12500H, GeForce RTX 4050 Laptop (driver 621.47), 16 GB RAM. The base game built by the launcher of
+#1142's CI (`36f35a6`), Vulkan with the NVIDIA preset, 60 fps cap, 1280x720 scene, windowed. The same timed input each
+run (menus, free roam, full throttle), a copy of the same save, an empty cache root and an empty
+`__GL_SHADER_DISK_CACHE_PATH`. One run each; the 60 s from the load into free roam (65 to 125 s of
+`RECOMP_PERF_CSV`, `present`):
+
+| | Without prebuild | With prebuild |
+| --- | --- | --- |
+| Frames over 50 ms / over 100 ms | 38 / 25 | 17 / 9 |
+| Longest frame | 4.6 s | 2.3 s |
+| Frames shown | 2,512 | 3,278 |
+| Pipelines the game logged as built, whole session | 338 | 1,439: the 1,327 prebuilt ones and 112 more |
+| The step | | 34 s: 1,327 pipelines (1,666 of the 2,831 listed have their shaders in the base game's files) |
+
+What the 112 others are was not looked at.
+
+A player who has driven for hours gains less, because every start builds the stored pipelines first. So the card says
+Optional and Play shows no note once the game's own store holds 1,000 (`shader_prebuild.played`, from the file's size).
+The limit is a choice, not a measurement: the run above stored 339, and an install with 437 still built 238 more in 21
+minutes of play.
 
 ## Direct3D 12 (#1074)
 
@@ -847,7 +871,7 @@ started for it (item 1). A launcher of this version first asks to rebuild an old
    `Config.d3d12_for_intel_driver`): there it says Recommended ("Recommended on this PC.", status
    `recommended`), with the reason measured below (with Intel's driver 31.0.101.2141 the race did not start in 2
    of 6 starts from an empty shader cache without the step, and started in all 6 with it, #725). A Direct3D 12 the
-   player chose, another card chosen under Graphics card, every other card and Vulkan keep Optional.
+   player chose, another card chosen under Graphics card, and every other card keep Optional. (Vulkan says Recommended before its first run, #1258.)
 
 **Measured on the 10th-generation UHD** (driver 31.0.101.2141, 8 GB in one module, so single channel; ROV, the
 540p scene, Scene anti-aliasing Off, the launcher's 30 fps cap; [perf.md](perf.md#direct3d-12-shader-prebuild-on-the-intel-uhd-end-to-end-1074-725-2026-12-09)),

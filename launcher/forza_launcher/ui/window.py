@@ -273,6 +273,7 @@ class MainWindow(QMainWindow):
         h.addWidget(body, 1)
 
         self.play.goto_setup.connect(lambda: self.show_page(1))
+        self.play.prebuild.prebuild.connect(self._prebuild_from_play)
         self.play.play_requested.connect(lambda: self.start_game(False))
         self.play.play_vr_requested.connect(self.play_in_vr)
         self.setup.changed.connect(self.refresh_all)
@@ -489,6 +490,11 @@ class MainWindow(QMainWindow):
         self.servers.fill()
         self._server_chosen()
         self.play.show_message("Online features are on again: Play now uses the Public server.")
+
+    def _prebuild_from_play(self):
+        """Play's "Prebuild shaders" note: Setup shows the step and its progress."""
+        self.show_page(1)
+        self.setup.start_prebuild()
 
     def _vulkan_result(self, devices):
         if devices and self.cfg.detect_vulkan(devices):

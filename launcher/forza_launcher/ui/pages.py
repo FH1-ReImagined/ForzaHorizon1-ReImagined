@@ -16,6 +16,7 @@ from ..config import Config
 from . import theme, workers
 from .challenges_card import ChallengesCard
 from .fan_dlc_notice import FanDlcNotice
+from .prebuild_notice import PrebuildNotice
 from .widgets import Disclosure, Hero, SpinBox, StatusRow, card, label, page_tabs
 
 
@@ -54,8 +55,8 @@ def human_time(seconds):
     return f"{m // 60} h {m % 60} min" if m >= 60 else f"{m} min"
 
 
-# Setup > Build > Prebuild shaders, after "Optional." or, for the Direct3D 12 the launcher chose for the Intel Vulkan
-# driver, "Recommended on this PC." (shader_prebuild's "recommended" state).
+# Setup > Build > Prebuild shaders, after "Optional." or, before the first run on Vulkan and on the Direct3D 12 the
+# launcher chose for the Intel Vulkan driver, "Recommended on this PC." (shader_prebuild's "recommended" state).
 PREBUILD_LEAD = ("Builds the graphics pipelines the game uses before you play, so that new "
                  "places, cars and cameras do not stutter the first time you see them. The shaders "
                  "come from your own game files. Takes from seconds to a few minutes, depending on the "
@@ -167,6 +168,8 @@ class PlayPage(QWidget):
         self.fan_dlc = FanDlcNotice(cfg, window)
         self.fan_dlc.moved.connect(self.show_message)
         lay.addWidget(self.fan_dlc)
+        self.prebuild = PrebuildNotice(cfg, window)   # Prebuild shaders has never run (#1258)
+        lay.addWidget(self.prebuild)
         self.warn = label("", "warn")
         self.warn.hide()
         lay.addWidget(self.warn)
@@ -323,6 +326,7 @@ class PlayPage(QWidget):
         self.r_files.set(files_ok, files_msg)
         state, detail = builder.build_status(cfg.data_home(), cfg["tu_package"])
         install, looked = game.find_game(cfg)
+        self.prebuild.refresh(install if files_ok else None)
         tuning_needs_build = install is not None and game.native_tuning_needs_build(cfg, install)
         if tuning_needs_build:
             self.tuning_notice.setText(game.native_tuning_warning(cfg, install))
@@ -892,15 +896,7 @@ class SetupPage(QWidget):
 
     def _refresh_prebuild(self, busy):
         g, _looked = game.find_game(self.cfg)
-        state, text = "unavailable", "Build the game first."
-        if g is not None:
-            try:
-                state, text = shader_prebuild.status(shader_prebuild.status_plan(self.cfg, g),
-                                                     shader_prebuild.build_problem(self.cfg),
-                                                     vendor=self.cfg.gpu_vendor(),
-                                                     recommend_first=self.cfg.d3d12_for_intel_driver())
-            except Exception as e:  # a settings combination the plan refuses: say so, do not break the page
-                state, text = "unavailable", str(e)
+        state, text = shader_prebuild.card_state(self.cfg, g)
         badge = {"none": ("Optional", None), "recommended": ("Recommended", None), "stale": ("Recommended", None),
                  "done": ("Done", True), "unavailable": ("Unavailable", None),
                  "rebuild": ("Rebuild first", None)}[state]
@@ -1282,6 +1278,20 @@ class SetupPage(QWidget):
         self.t0 = time.time()
         self.timer.start()
         self._start(t, self.bar3, self.cancel3, self.status3, status_to=self.status3)
+
+    def start_prebuild(self):
+        """Play's note: the step as its button here starts it (not while that button is off)."""
+        if self.go4.isEnabled():
+            self._prebuild()
+        QTimer.singleShot(0, self._show_prebuild)   # once the tab and the progress bar have their place
+
+    def _show_prebuild(self):
+        """Scroll to the step: it is the last card of its tab, below the window's edge."""
+        area = self.c4.frame.parentWidget()
+        while area is not None and not isinstance(area, QScrollArea):
+            area = area.parentWidget()
+        if area is not None:
+            area.ensureWidgetVisible(self.c4.frame)
 
     def _prebuild(self):
         if getattr(self.window, "running", lambda: False)():

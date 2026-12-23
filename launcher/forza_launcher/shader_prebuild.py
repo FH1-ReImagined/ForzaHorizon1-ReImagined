@@ -509,10 +509,49 @@ def status_plan(cfg, game):
     return game_mod.build_plan(cfg, game, write=False, battery_saver=False)
 
 
+# Vulkan, before the first prebuild (#1258): measured with an empty cache in docs/shader_prebuild.md.
+VULKAN_FIRST = "Without it, the game builds its pipelines while you play, and new places and cars can stutter."
+# The same for a player whose game has stored PLAYED_PIPELINES or more: every start builds those already.
+VULKAN_PLAYED = ("Your game already stored the pipelines of the places and cars you have seen. This adds the others, "
+                 "so it helps mostly with new ones.")
+PLAYED_PIPELINES = 1000
+XPSO_RECORD = 68   # bytes of one stored pipeline on Windows (66 elsewhere: close enough for played())
+
+
+def played(plan) -> bool:
+    """The game has stored most of the pipelines a player meets (Vulkan). From the size of its stores: one for each
+    output size and render scale with split scene/HUD rendering (scene and ui), of which the fullest counts."""
+    root = cache_root(plan)
+
+    def stored(folders):
+        size = 0
+        for d in folders:
+            for f in d.glob(f"shaders/shareable/{TITLE_ID}.*.vk.xpso"):
+                try:
+                    size += f.stat().st_size
+                except OSError:
+                    pass
+        return size // XPSO_RECORD
+    return max(stored(g) for g in [[root], *([d / "scene", d / "ui"] for d in root.glob("fh1-live-*"))]) \
+        >= PLAYED_PIPELINES
+
+
+def card_state(cfg, game) -> tuple:
+    """status() for these settings and the game Play starts (None: not built yet): what Setup's Prebuild shaders card
+    and Play's note show."""
+    if game is None:
+        return "unavailable", "Build the game first."
+    try:
+        return status(status_plan(cfg, game), build_problem(cfg), vendor=cfg.gpu_vendor(),
+                      recommend_first=cfg.d3d12_for_intel_driver())
+    except Exception as e:  # a settings combination the plan refuses: say so, do not break the page
+        return "unavailable", str(e)
+
+
 def status(plan, build_problem_text="", vendor="", recommend_first=False) -> tuple:
-    """(state, text): 'unavailable', 'none' (never prebuilt here), 'recommended' (never prebuilt, on Direct3D 12
-    with recommend_first: see d3d12_status), 'stale' (offer it again: the text says why) or 'done'. 'rebuild' when
-    the game's build is missing or out of date (build_problem).
+    """(state, text): 'unavailable', 'none' (never prebuilt here), 'recommended' (the same on Vulkan (#1258) unless
+    played(), and on Direct3D 12 with recommend_first: see d3d12_status), 'stale' (offer it again: the text says
+    why) or 'done'. 'rebuild' when the game's build is missing or out of date (build_problem).
     vendor: the graphics card chosen in Settings (Direct3D 12's render target path depends on it)."""
     if build_problem_text:
         return "rebuild", build_problem_text
@@ -529,7 +568,7 @@ def status(plan, build_problem_text="", vendor="", recommend_first=False) -> tup
                                "would not use either.")
     stamp = read_stamp(plan)
     if not stamp:
-        return "none", ""
+        return ("none", VULKAN_PLAYED) if played(plan) else ("recommended", VULKAN_FIRST)
     now = identity(plan, lst)
     if stamp.get("stores") != now["stores"]:
         return "stale", "Your graphics settings changed since the last prebuild."

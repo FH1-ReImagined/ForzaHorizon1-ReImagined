@@ -261,9 +261,32 @@ class OfferAgainTests(unittest.TestCase):
         self.assertEqual(shader_prebuild.status(wider)[0], "stale")
         self.assertEqual(shader_prebuild.status(taller)[0], "stale")
 
+    def store(self, name, pipelines):
+        f = shader_prebuild.cache_root(plan_in(self.tmp)) / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"\0" * (20 + 68 * pipelines))
+
+    def test_played(self):
+        plan = plan_in(self.tmp)
+        self.assertFalse(shader_prebuild.played(plan))
+        # Split scene/HUD rendering: scene and ui of one output size count together, two sizes do not.
+        self.store("fh1-live-v1-1920x1080-1x1/scene/shaders/shareable/4D5309C9.fbo.vk.xpso", 600)
+        self.store("fh1-live-v1-1280x720-1x1/scene/shaders/shareable/4D5309C9.fbo.vk.xpso", 600)
+        self.assertFalse(shader_prebuild.played(plan))
+        self.store("fh1-live-v1-1920x1080-1x1/ui/shaders/shareable/4D5309C9.fbo.vk.xpso", 450)
+        self.assertTrue(shader_prebuild.played(plan))
+
+    def test_played_counts_vulkan_only(self):
+        self.store("shaders/shareable/4D5309C9.rov.d3d12.xpso", 2000)
+        self.assertFalse(shader_prebuild.played(plan_in(self.tmp)))
+
     def test_states(self):
         plan = plan_in(self.tmp)
-        self.assertEqual(shader_prebuild.status(plan)[0], "none")
+        self.assertEqual(shader_prebuild.status(plan), ("recommended", shader_prebuild.VULKAN_FIRST))   # never run (#1258)
+        self.store("shaders/shareable/4D5309C9.fbo.vk.xpso", 675)     # some play: a session still builds many
+        self.assertEqual(shader_prebuild.status(plan)[0], "recommended")
+        self.store("shaders/shareable/4D5309C9.fbo.vk.xpso", 1100)    # hours of play: Optional, so no note on Play
+        self.assertEqual(shader_prebuild.status(plan), ("none", shader_prebuild.VULKAN_PLAYED))
         self.stamp(plan)
         state, text = shader_prebuild.status(plan)
         self.assertEqual(state, "done")
