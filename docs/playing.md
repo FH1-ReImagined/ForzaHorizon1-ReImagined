@@ -29,7 +29,7 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
   player-one body motor requests: at once when the gear, mode or an SDK result changes or
   a motor starts or stops, and at most every 100 ms when only the motor speeds change.
   On Windows, close the launcher, open PowerShell in the launcher's folder (with the installer
-  `%LOCALAPPDATA%\Programs\ForzaHorizon1-ReImagined` by default), run
+  by default `cd "$env:LOCALAPPDATA\Programs\ForzaHorizon1-ReImagined"`), run
   `$env:FORZA_RUMBLE_TRACE='1'`, and start `.\forza-launcher.exe` from that same
   PowerShell window (starting it from a shortcut will not inherit the variable). After
   testing, quit the launcher and run `Remove-Item Env:FORZA_RUMBLE_TRACE` in the same
