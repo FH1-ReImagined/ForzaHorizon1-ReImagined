@@ -166,7 +166,11 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # and 1460 (ReIGlue #115): the frame cost CSV's four thread timers (53 columns now): the decoder's
 # CPU time, the time with the ring empty, the game waits for the recorder's stores and the present
 # step waits, only while the CSV is written (#607).
-# The pin is ReIGlue main at #115's merge commit (1440, 1450 and 1460 since 1259ae7).
+# and 1490 (ReIGlue #118): Vulkan: an occlusion query open at a submission's end is ended outside
+# the render pass, as it was begun (a validation error, no visible change) (#1216).
+# and 1500 (ReIGlue #119): Vulkan: a readback buffer let go of is destroyed only after the GPU is done
+# with its last copy (a crash with readback_resolve=fast past 256 readback keys) (#1182).
+# The pin is ReIGlue main at #119's merge commit (1490 and 1500 since 426d063).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
