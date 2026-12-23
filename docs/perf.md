@@ -3763,8 +3763,8 @@ game, 60 fps, the benchmark route, `FORZA_TEST_SKIP_PASS` off, 6 starts with the
 The bursts are the cause: each skip spends a render list's consume without taking a slot, while the worker keeps
 producing, so 12 or more of them let the worker run a full ring ahead. The render thread then applies slots the
 worker is beginning again: one caught replay logged `produce 5 consume 5 begin open 1`, Begin open on the slot being
-replayed. A slot Begin resets during the replay passes a check made before it, which is the crash. The worker-slot
-rule above skips those replays; the main build without these guards crashed the same way on that machine.
+replayed. A slot Begin resets during the replay passes a check made before it, which is the crash. The marks above
+keep the replay and that Begin apart; the main build without these guards crashed the same way on that machine.
 
 **No change in a healthy run** (the guards on): 5 minutes of free roam with driving, two pauses and the map, 30.0 fps,
 22,440 consumes, every slot ready at once, no #512 wake, the close line `0 consumes skipped ..., 0 skipped after 2 or
@@ -3817,19 +3817,27 @@ build keeps #512's wait):
   (+0x1A18) is written only there (to 0).
 - RunCommandBuffer (sub_824469B0, the hook in `cockpit_gauges.cpp`) called from the ring's apply (lr `8249E118`)
   does not replay:
-  - a slot the HUD worker may be writing: the worker writes only slot `produce` (Begin resets that buffer's
-    segment chain to null and records into it until End), so the replay of slot `consume` is skipped when
-    produce - consume (mod 12) is 0 (the worker's next slot: the render thread is a full ring behind and the
-    slot's signal is a lap old) or 11 (one End away from it). A ring in step has 1 to 10 there, since the slot
-    was ended. Checked first. `FFCB: skipped a HUD command buffer of a slot the HUD worker may be writing, not
-    replayed (#582, N so far; produce P consume C begin open B)`;
+  - the slot the HUD worker is recording: the worker writes only one slot at a time, from its Begin (which resets
+    the buffer's segment chain to null) to its End. The render thread marks the slot it is about to replay, then
+    reads the worker's mark; the worker (the Begin hook) marks the slot it is about to begin, then reads the
+    render thread's. Both marks are sequentially consistent, so at least one side sees the other: the replay of a
+    slot being recorded is skipped, and a Begin of a slot being replayed waits until that replay has returned.
+    A ring that has lapped then replays complete, older buffers. Checked first. `FFCB: skipped a HUD command
+    buffer of a slot the HUD worker is recording, not replayed (#582, N so far; produce P consume C begin open
+    B)`. A `FORZA_D3D_TRACE` build, whose Begin and End hooks are that trace's, skips the replay instead when
+    produce - consume (mod 12) is 0 or 11 (the worker's next slot, or one End away from it);
   - a null buffer, or a buffer whose header type is not 10 and whose segment chain (+0x74) is null: the game's
     replay reads the chain's second word before it checks for its end. `... with no recording, not replayed`.
   The two checks are the last thing before the call. Before the first, a Windows run (below) crashed on the read
   of guest 0x4 one second after the empty-chain check had caught a first buffer: a slot reset by Begin while it
-  was being replayed passes a check made before the replay.
+  was being replayed passes a check made before the replay. A first version skipped every replay at a lead of 0
+  or 11; once the ring had lapped that was every replay (1463 in one forced run), and the HUD's command-buffer
+  part stayed undrawn. On Linux (RX 9060 XT) with `FORZA_TEST_FFCB_FORCE_SKIPS` (10, 11 and 12 consumes skipped
+  10 s into free roam, 33 per arm), the replay guard off and on alternated: no crash in either arm (the race did not
+  come to a crash here); with the guard on, two replays of a slot the worker was recording were skipped in one run,
+  no Begin had to wait, and the HUD was drawn after the forced lap.
 - At close: `FFCB guards (#582): N consumes skipped ..., N skipped after 2 or 10 s, N replays of an empty command
-  buffer or of the worker's slot skipped`.
+  buffer or of a slot being recorded skipped, N Begins held for a replay`.
 - `FORZA_TEST_FFCB_SKIP=0` (testing): none of the three, #512's behaviour, and the close line counts what they
   would have done. `FORZA_FFCB_WAKE=0` keeps the game's own wait and turns these off too.
 

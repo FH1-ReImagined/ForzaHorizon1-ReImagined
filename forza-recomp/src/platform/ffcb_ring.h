@@ -40,7 +40,9 @@ inline bool EmptyRingReplay(const Replay& r, uint32_t ring_apply_return) {
   return (r.header & kHeaderTypeMask) != kHeaderTypeOther && r.chain == 0;
 }
 
-// The ring's replay of slot `slot` (the consume index, before it moves on) while the worker's
+// FORZA_D3D_TRACE builds only (elsewhere ffcb_wake.cpp keeps the replay and the worker's Begin
+// of the same slot apart; that trace owns the Begin and End hooks there). The ring's replay of
+// slot `slot` (the consume index, before it moves on) while the worker's
 // next slot is `produce`. The worker writes only slot `produce`: Begin resets that slot's buffer
 // (its segment chain goes null) and records into it until End. A slot it may be writing during
 // the replay is not replayed: the worker's next slot itself (lead 0: the render thread is a full
