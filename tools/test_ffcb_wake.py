@@ -347,6 +347,9 @@ int main(int argc,char** argv) {
     forza::ffcb::EndReplay();
     Store32(cb+0x74,0);Store32(object+0x75c,6);
     CHECK(!forza::ffcb::SkipEmptyReplay(c,memory) && would_replays==2);forza::ffcb::EndReplay();
+    // No resync either: a slot taken at lead 0 is applied, as without the guard.
+    Store32(object+0x75c,0);Store32(object+0x760,0);signaled[0]=true;c=Context();FfcbConsume(c,memory);
+    CHECK(resyncs==0 && native_consumes==1);
   } else if(!std::strcmp(mode,"resync")) {
     // Taken at lead 0 outside End's tail: a ring old. The consume is skipped with the signal put
     // back and the index kept; once produce has passed the slot it applies.

@@ -3839,7 +3839,7 @@ build keeps #512's wait):
     pass's lock (+0x9B8) is not one the worker takes, the replay does not wait for the worker, and the native
     renderer's flush point around the replay (`native_device.cpp` FlushScope) only marks passes and writes host
     packets on the render thread (making room in the device ring waits for the GPU, never for the worker).
-    A ring that has lapped then replays complete, older buffers. Checked first. `FFCB: skipped a HUD command
+    A ring that has lapped then replays complete, older buffers (until the resync below). Checked first. `FFCB: skipped a HUD command
     buffer of a slot the HUD worker is recording, not replayed (#582, N so far; produce P consume C begin open
     B)`. A `FORZA_D3D_TRACE` build, whose Begin and End hooks are that trace's, skips the replay instead when
     produce - consume (mod 12) is 0 or 11 (the worker's next slot, or one End away from it);
@@ -3853,16 +3853,29 @@ build keeps #512's wait):
   10 s into free roam, 33 per arm), the replay guard off and on alternated: no crash in either arm (the race did not
   come to a crash here); with the guard on, two replays of a slot the worker was recording were skipped in one run,
   no Begin had to wait, and the HUD was drawn after the forced lap.
+- The resync after a lap. A lapped ring does not come back by itself: in a forced lap here (11 consumes skipped
+  10 s into free roam, 30 fps, 5400 consumes a minute, about 3 a frame) a third of all consumes, 1800 a minute for
+  the rest of the 5 minutes, took their slot's signal at once at lead 0 and replayed the buffer the worker had
+  ended a ring earlier (about 4 frames, 130 ms, old), the slot the worker's Begin takes next; no owned skip or held
+  Begin came of it in that run. Now a consume that takes its slot at lead 0 outside End's tail (marked from End's
+  signal until End returns with produce moved on) is skipped once more with the signal put back: at the next consume
+  of that slot produce has passed it, and the ring is in step (`... whose signal was a ring old, to bring the ring
+  back in step`). In the same forced lap that fired once, and the ring-old replays went from 1800 a minute to 0-1;
+  in a normal 5-minute run it fired 0 times. A ring in step never takes a slot at lead 0 outside End's tail, so the
+  cost there is one load and compare per consume.
 - At close: `FFCB guards (#582): N consumes skipped ..., N skipped after 2 or 10 s, N replays of an empty command
-  buffer or of a slot being recorded skipped, N Begins held for a replay (longest N ms, N went on after 2 s)`.
+  buffer or of a slot being recorded skipped, N Begins held for a replay (longest N ms, N of 100 ms or more, N went
+  on after 2 s), N consumes skipped to bring a lapped ring back in step, N Begins on another thread than the HUD
+  worker, N on another object than the ring` (the last two: what would show the one-object, one-thread
+  assumption breaking; 0 in every run here).
 - `FORZA_TEST_FFCB_SKIP=0` (testing): none of the three, #512's behaviour, and the close line counts what they
   would have done. `FORZA_FFCB_WAKE=0` keeps the game's own wait and turns these off too.
 
 **Test switches** (testing only, off by default):
 - `FORZA_TEST_FFCB_FORCE_SKIPS=s:n`: from `s` seconds after the first consume, the next `n` consumes are skipped
   whatever the ring says, as a burst of the consume guard's skips would; `FORZA_TEST_FFCB_REPLAY_GUARD=0`: the
-  replay guard only counts (with the consume guard on): no skip of a slot being recorded, no hold, and no
-  skip of an empty chain either; the marks are kept, so its close line counts both kinds as "would".
+  replay guard only counts (with the consume guard on): no skip of a slot being recorded, no hold, no skip of an
+  empty chain and no resync either; the marks are kept, so its close line counts both replay kinds as "would".
 - `FORZA_TEST_SWAP_DELAY_MS=ms[:s]` (`src/debug/frame_dump.cpp`): every guest swap is held `ms`, from `s` seconds
   after the first swap on, as integrated graphics with slow frames do.
 - `FORZA_FFCB_TRACE=1` (`src/hooks/ffcb_wake.cpp`): every 10 s, the consumes (ready at once or after a wait, the

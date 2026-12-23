@@ -475,7 +475,7 @@ bool WaitBeforeConsume(PPCContext& ctx, uint8_t* base, ConsumeScope& scope, uint
       // A slot taken at lead 0 outside End's tail is a lap old (the render thread a full ring
       // behind): skip this consume once more and put the signal back, so the ring is in step at
       // the next consume of the slot (src/platform/ffcb_ring.h, LappedTake).
-      if (call.r3.u32 == 0) {
+      if (call.r3.u32 == 0 && ReplayGuardOn()) {  // FORZA_TEST_FFCB_REPLAY_GUARD=0: off too
         const bool tail = end_signalling.load(std::memory_order_seq_cst) ==
                           forza::ffcb_ring::SlotMark(scope.object, slot);
         if (forza::ffcb_ring::LappedTake(Load32(base, scope.object + kProduceIndex), slot, tail)) {
