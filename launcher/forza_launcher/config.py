@@ -185,22 +185,10 @@ def _parse(raw):
     if raw is None:
         return None
     try:
-        data = _scalar_texts(json.loads(raw.decode("utf-8")))
+        data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return None
     return data if isinstance(data, dict) else None
-
-
-def _scalar_texts(value):
-    """Parsed launcher.json `value` with every text as scalar_text makes it: JSON can hold a lone surrogate
-    ("\\ud83c" written by hand), which can't go into forza.toml, the environment or the command line (#1248)."""
-    if isinstance(value, str):
-        return scalar_text(value)
-    if isinstance(value, list):
-        return [_scalar_texts(v) for v in value]
-    if isinstance(value, dict):
-        return {scalar_text(k): _scalar_texts(v) for k, v in value.items()}
-    return value
 
 
 def _atomic_write(path: Path, text: str):
@@ -288,7 +276,7 @@ class Config:
         try:
             if self._disk is None:
                 raise OSError("launcher.json is missing or cannot be read")
-            data = _scalar_texts(json.loads(self._disk.decode("utf-8")))
+            data = json.loads(self._disk.decode("utf-8"))
         except (OSError, ValueError):
             # A new launcher.json starts with today's defaults: nothing to migrate later.
             self.d["migrated"].update(discord_application_id=True, gpu_wait_blocking=True,
@@ -370,9 +358,12 @@ class Config:
         online = self.d["online"]
         if online.get("mode") == "custom" and online.get("custom_server", "").strip() in OLD_PUBLIC_SERVERS:
             online["mode"], online["custom_server"] = "public", ""
+        # Other settings goes into forza.toml as it is: an older launcher's import of an emoji is read again, and a
+        # lone surrogate (only a launcher.json edited by hand has one in this text) can't be written to the file,
+        # which then could not be written at all (#1248). Paths and folder names elsewhere are kept as they are.
         advanced = self.d["advanced"]
-        if isinstance(advanced.get("extras_toml"), str):   # an older launcher's import of an emoji (#1248)
-            advanced["extras_toml"] = old_launcher_toml(advanced["extras_toml"])
+        if isinstance(advanced.get("extras_toml"), str):
+            advanced["extras_toml"] = old_launcher_toml(scalar_text(advanced["extras_toml"]))
         self._base = self._stored()
         self.ingame_import_error = ""
         from . import ingame
@@ -900,8 +891,10 @@ class Config:
 # --- forza.toml -----------------------------------------------------------------------
 
 def scalar_text(text: str) -> str:
-    """`text` with each pair of surrogates joined into its character and a lone surrogate replaced by U+FFFD: only
-    a launcher.json edited by hand holds one, and neither UTF-8, TOML nor the game has such a character (#1248)."""
+    """Text setting `text` with each pair of surrogates joined into its character and a lone surrogate replaced by
+    U+FFFD, for forza.toml and the game's environment: a lone one comes from a launcher.json edited by hand, and
+    neither TOML nor the game takes it (#1248). Never for a path: on Linux Python holds a file name's bytes that are
+    not UTF-8 as U+DC80-U+DCFF, and on Windows a name can hold half of a UTF-16 pair; both must stay as they are."""
     return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
 
 
@@ -931,6 +924,9 @@ def toml_value(v):
 # the u), or a lone one for a lone surrogate, which TOML forbids (#1248). old_launcher_toml reads them as the character.
 _OLD_SURROGATE = re.compile(r"(?<!\\)((?:\\\\)*)\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})"
                             r"|(?<!\\)((?:\\\\)*)\\u(d[89a-f][0-9a-f]{2})", re.IGNORECASE)
+# The parts of a TOML text, in order: basic strings ("""...""" and "..."), where escapes are read, then literal
+# strings and comments, where a backslash is plain text and old_launcher_toml changes nothing.
+_TOML_PARTS = re.compile(r'"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"|\'\'\'.*?\'\'\'|\'[^\'\n]*\'|#[^\n]*', re.DOTALL)
 
 
 def _joined(m) -> str:
@@ -948,7 +944,8 @@ def old_launcher_toml(text: str) -> str:
         parse_toml(text)
         return text
     except ValueError:
-        fixed = _OLD_SURROGATE.sub(_joined, text)
+        fixed = _TOML_PARTS.sub(lambda part: _OLD_SURROGATE.sub(_joined, part[0]) if part[0][0] == '"' else part[0],
+                                text)
     try:
         parse_toml(fixed)
     except ValueError:

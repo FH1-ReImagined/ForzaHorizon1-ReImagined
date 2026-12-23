@@ -196,36 +196,96 @@ class Settings(Folder):
 
 
 class LoneSurrogate(Folder):
-    """A launcher.json edited by hand can hold a lone surrogate ("\\ud83c"), which no UTF-8 file, environment or
-    command line can carry: the launcher reads it as U+FFFD, the replacement character."""
+    """A launcher.json edited by hand can hold a lone surrogate ("\\ud83c") in a text setting. No UTF-8 file can
+    carry it: the launcher writes it as U+FFFD, the replacement character, where a text setting goes to the game
+    (forza.toml, the Room of a world and the server address in the environment), and keeps launcher.json as it is."""
 
-    def test_it_is_read_as_the_replacement_character_everywhere(self):
+    def test_a_text_setting_goes_to_the_game_as_the_replacement_character(self):
         cfg = self.config({"settings": {"live_room": "club \ud83c"},
                            "online": {"mode": "custom", "custom_server": "host\udfc1:1"},
-                           "advanced": {"extra_env": "FORZA_X=\ud83c", "extras_toml": 'my_key = "\ud83c"'}})
-        self.assertEqual(cfg.settings["live_room"], "club \ufffd")
-        self.assertEqual(cfg.online["custom_server"], "host\ufffd:1")
-        self.assertEqual(cfg.advanced["extra_env"], "FORZA_X=\ufffd")
+                           "advanced": {"extras_toml": 'my_key = "\ud83c"'}})
+        self.assertEqual((cfg.settings["live_room"], cfg.online["custom_server"]), ("club \ud83c", "host\udfc1:1"))
+        self.assertEqual(cfg.advanced["extras_toml"], 'my_key = "\ufffd"')   # Other settings goes in as it is
         flat = self.rendered(cfg)
         self.assertEqual((flat["live_room"], flat["live_server"], flat["my_key"]),
                          ("club \ufffd", "host\ufffd:1", "\ufffd"))
         write_toml(cfg, self.root / "game" / "forza.toml")     # a UTF-8 file can hold it
-        self.assertEqual(fh2ffworld.world_room(cfg.settings["live_room"], "anthem"), "club \ufffd+anthem")
-        for value in (cfg.settings["live_room"], cfg.online["custom_server"], cfg.advanced["extra_env"]):
-            value.encode("utf-8")     # as the environment of the game's start takes it on Linux
 
-    def test_the_file_is_saved_with_the_replacement_character(self):
-        cfg = self.config({"settings": {"live_room": "\ud83c", "gamertag": "Sam"}})
+    def test_the_room_of_a_world_is_the_replacement_character_too(self):
+        """FORZA_ROOM of a world start (fh2ffworld.world_room), which encoded the Room as UTF-8 and failed."""
+        for room in ("club \ud83c", "club \udce9"):
+            value = fh2ffworld.world_room(room, "anthem")
+            self.assertEqual(value, "club \ufffd+anthem")
+            self.assertEqual(spawned_env({"FORZA_ROOM": value})["FORZA_ROOM"], value)
+
+    def test_launcher_json_keeps_the_text_as_it_was(self):
+        cfg = self.config({"settings": {"live_room": "\ud83c"}})
         cfg.settings["live_friends_key"] = "F7"
         cfg.save()
         saved = json.loads((self.root / "launcher.json").read_text(encoding="utf-8"))
-        self.assertEqual((saved["settings"]["live_room"], saved["settings"]["live_friends_key"]), ("\ufffd", "F7"))
+        self.assertEqual((saved["settings"]["live_room"], saved["settings"]["live_friends_key"]), ("\ud83c", "F7"))
 
     def test_a_pair_saved_as_escapes_is_the_character(self):
         """json.dumps (launcher.json) writes an emoji as "\\ud83c\\udfc1", which JSON reads as the character."""
         cfg = self.config({"settings": {"live_room": FLAG}})
         self.assertIn('"\\ud83c\\udfc1"', (self.root / "launcher.json").read_text(encoding="utf-8"))
         self.assertEqual(cfg.settings["live_room"], FLAG)
+
+
+# A Linux file name whose bytes are not UTF-8 (Python holds b"\xe9" as U+DCE9) and a Windows one with half of a UTF-16
+# pair: launcher.json must keep both as they are, or the folder is not found again.
+LINUX_NAME = os.fsdecode(b"caf\xe9") if os.name != "nt" else "caf\udce9"
+WINDOWS_NAME = "half\ud800pair"
+
+
+def spawned_env(values: dict) -> dict:
+    """`values` as a program started with them in its environment sees them (back as text, UTF-8)."""
+    import subprocess
+    env = {**os.environ, **values}
+    code = ("import json, os, sys; sys.stdout.buffer.write(json.dumps({k: os.environ[k] for k in %r}).encode())"
+            % sorted(values))
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, check=True).stdout
+    return json.loads(out)
+
+
+class FolderNames(Folder):
+    """Paths and the folder names of mods and texture packs stay as launcher.json has them (#1248)."""
+
+    def test_paths_and_folder_names_survive_a_load_and_a_save(self):
+        data = {"game_root": str(self.root / LINUX_NAME / "game"), "tu_package": str(self.root / WINDOWS_NAME),
+                "advanced": {"data_root": str(self.root / LINUX_NAME)},
+                "mods": {"order": [LINUX_NAME, "other", WINDOWS_NAME], "disabled": [LINUX_NAME, WINDOWS_NAME]},
+                "texture_packs": {"order": [WINDOWS_NAME, LINUX_NAME], "disabled": [LINUX_NAME]}}
+        path = self.root / "launcher.json"
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        cfg = Config(path)
+        cfg.settings["live_friends_key"] = "F7"      # a change, so the file is written again
+        cfg.save()
+        for saved in (json.loads(path.read_text(encoding="utf-8")), Config(path).d):
+            self.assertEqual((saved["game_root"], saved["tu_package"], saved["advanced"]["data_root"]),
+                             (data["game_root"], data["tu_package"], data["advanced"]["data_root"]))
+            self.assertEqual((saved["mods"], saved["texture_packs"]), (data["mods"], data["texture_packs"]))
+
+    def test_a_turned_off_mod_stays_off_in_its_place(self):
+        from types import SimpleNamespace
+        from forza_launcher import mods
+        names = [LINUX_NAME, "other", WINDOWS_NAME]
+        self.config({"mods": {"order": names, "disabled": [LINUX_NAME, WINDOWS_NAME]}})
+        cfg = Config(self.root / "launcher.json")
+        cfg.save()
+        found = [SimpleNamespace(folder=n, enabled=True) for n in reversed(names)]
+        got = mods.ordered(Config(self.root / "launcher.json"), found)
+        self.assertEqual([(m.folder, m.enabled) for m in got], [(LINUX_NAME, False), ("other", True),
+                                                                 (WINDOWS_NAME, False)])
+
+    @unittest.skipIf(os.name == "nt", "a file name's bytes that are not UTF-8: Linux")
+    def test_such_a_folder_is_found_again(self):
+        folder = self.root / LINUX_NAME
+        folder.mkdir()
+        self.config({"advanced": {"data_root": str(folder)}})
+        cfg = Config(self.root / "launcher.json")
+        cfg.save()
+        self.assertTrue(Path(Config(self.root / "launcher.json").advanced["data_root"]).is_dir())
 
 
 class OlderLauncherFiles(Folder):
@@ -284,6 +344,15 @@ class OlderLauncherFiles(Folder):
         self.assertIsNone(validate_extras(cfg.advanced["extras_toml"]))
         self.assertEqual(self.rendered(cfg)["my_own_text"], FLAG)
 
+    def test_a_literal_string_next_to_an_old_escape_stays_as_written(self):
+        """In a literal string ('...', \'\'\'...\'\'\') and a comment a backslash is plain text."""
+        text = ('a = \'C:\\udead\'\nb = "\\ud83c\\udfc1"\nc = \'\'\'x\\ud83c\\udfc1\'\'\'\n# "\\ud83c" \'\\udead\'\n'
+                'd = """two\\ud83c\\udfc1\nlines \\" \\ud83c"""\n')
+        fixed = old_launcher_toml(text)
+        self.assertEqual(parse_toml(fixed), {"a": "C:\\udead", "b": FLAG, "c": "x\\ud83c\\udfc1",
+                                             "d": f"two{FLAG}\nlines \" \ufffd"})
+        self.assertEqual(fixed.splitlines()[3], '# "\\ud83c" \'\\udead\'')
+
     def test_other_settings_the_player_wrote_stay_as_written(self):
         for extras in ('my_key = "\\\\ud83c"', "my_key = 'C:\\udc00'", "[broken"):
             self.config({"advanced": {"extras_toml": extras}})
@@ -336,6 +405,18 @@ class Window(Folder):
         plan = game.build_plan(cfg, self.install, write=True)
         self.assertEqual(parse_toml(plan.toml_text)["live_room"], FLAG)
         self.assertEqual(parse_toml(toml.read_text(encoding="utf-8"))["live_room"], FLAG)
+
+    def test_a_start_with_a_lone_surrogate_in_room_and_server(self):
+        """Play's start: forza.toml readable, and the server address in the environment a program can be started
+        with (Linux encodes the environment as UTF-8, where a lone surrogate failed)."""
+        cfg = self.config({"settings": {"live_room": "club \ud83c"},
+                           "online": {"mode": "custom", "custom_server": "host\ud83c:1"}})
+        plan = game.build_plan(cfg, self.install, write=True)
+        written = parse_toml((self.install.dir / "forza.toml").read_text(encoding="utf-8"))
+        self.assertEqual((written["live_room"], written["live_server"]), ("club \ufffd", "host\ufffd:1"))
+        self.assertEqual(plan.env["FORZA_SERVER"], "host\ufffd:1")
+        forza = {k: v for k, v in plan.env.items() if k.startswith("FORZA_")}
+        self.assertEqual(spawned_env(forza), forza)
 
 
 if __name__ == "__main__":
