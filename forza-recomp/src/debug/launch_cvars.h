@@ -46,8 +46,8 @@ inline bool ChoiceString(std::string_view name) {
       "native_render",           "radio_station_switch",    "render_target_path_d3d12",
       "render_target_path_vulkan", "resolution",            "scene_msaa",
       "scene_resolution",        "video_driver",            "world_ambient_occlusion",
-      "world_car_detail",        "world_reflection_detail", "world_shadow_detail",
-      "world_shadow_filter",     "world_texture_detail",
+      "world_car_detail",        "world_lighting",          "world_reflection_detail",
+      "world_shadow_detail",     "world_shadow_filter",     "world_texture_detail",
   };
   return std::find(std::begin(names), std::end(names), name) != std::end(names);
 }

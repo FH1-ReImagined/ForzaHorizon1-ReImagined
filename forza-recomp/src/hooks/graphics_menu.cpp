@@ -14,6 +14,7 @@
 #include "../platform/graphics_presets.h"
 #include "../platform/graphics_resolution.h"
 #include "../platform/graphics_menu_save.h"
+#include "../platform/motion_blur.h"
 #include "../platform/frame_rate_choices.h"
 #include "../platform/ultrawide.h"
 #ifdef __APPLE__
@@ -32,6 +33,7 @@
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
 #include <rex/system/kernel_state.h>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -203,6 +205,9 @@ private:
 
 struct Choice {
   std::string value, label;
+  // A value the row only keeps: set for this start (forza.toml) but not offered, not running
+  // (save::MissingChoice). Presets and rebuild requests leave it out.
+  bool kept = false;
 };
 struct Setting {
   std::string key, cvar, label, value;
@@ -263,7 +268,8 @@ bool IsLive(const Setting &setting) {
   return setting.key == "vsync" || setting.key == "anisotropic_override" ||
          setting.key == "forza_hud_edges" || setting.key == "forza_performance_overlay" ||
          setting.key == "world_shadow_filter" || setting.key == "world_ambient_occlusion" ||
-         setting.key == "world_car_detail" || setting.key == "motion_blur" ||
+         setting.key == "world_car_detail" || setting.key == "world_lighting" ||
+         setting.key == "motion_blur" ||
          setting.key == "forza_cockpit_fov" || setting.key == "forza_chase_near_fov" ||
          setting.key == "forza_chase_far_fov" || setting.key == "forza_hood_fov" ||
          setting.key == "forza_bumper_fov" || setting.key == "forza_minimap_camera";
@@ -293,8 +299,10 @@ bool ApplyPreview() {
     if (!IsLive(setting) ||
         rex::cvar::GetFlagByName(setting.cvar) == setting.value)
       continue;
+    // "set": the setting took the value; what it changes is up to its own code (Motion blur's
+    // waits for the next start, below).
     const bool applied = rex::cvar::SetFlagByName(setting.cvar, setting.value);
-    REXLOG_INFO("Graphics menu: live {}={} applied={}", setting.cvar,
+    REXLOG_INFO("Graphics menu: live {}={} set={}", setting.cvar,
                 setting.value, applied);
     success &= applied;
   }
@@ -310,11 +318,68 @@ constexpr std::array<size_t, 5> kCameraFovs{kChaseNearFov, kChaseFarFov, kCockpi
 constexpr size_t kMinimapOrientation = 17;
 constexpr size_t kMotionBlur = 18;
 constexpr size_t kCarDetail = 19;
-constexpr std::array<size_t, 20> kDisplayOrder{8, 0, 1, kAntiAliasing, 2, 5,
-    kShadowSoftness, kAmbientOcclusion, kCarDetail, kMotionBlur, 3, 4,
+constexpr size_t kLighting = 20;
+constexpr std::array<size_t, 21> kDisplayOrder{8, 0, 1, kAntiAliasing, 2, 5,
+    kShadowSoftness, kAmbientOcclusion, kCarDetail, kLighting, kMotionBlur, 3, 4,
     kChaseNearFov, kChaseFarFov, kCockpitFov, kHoodFov, kBumperFov, 6, kMinimapOrientation, 7};
-void AntiAliasingChoices() {
+// Set once the renderer's status for the launcher (FORZA_DLSS_STATUS_FILE) says this start's DLSS
+// or DLAA is not running: "initialization failed" or "output/scale or render-target path is
+// incompatible", both "continuing with native rendering", while the session is still on that mode
+// (save::DlssDidNotStart). From then on the DLSS choices are not offered, and the value this start
+// set is shown as kept, "(not running)", as in a start without the runtime.
+bool dlss_did_not_start = false;
+void CheckDlssStatus() {
+  if (dlss_did_not_start) return;
+#ifdef _WIN32
+  const wchar_t *path = _wgetenv(L"FORZA_DLSS_STATUS_FILE");
+#else
+  const char *path = std::getenv("FORZA_DLSS_STATUS_FILE");
+#endif
+  if (!path || !*path) return;
+  std::ifstream in(std::filesystem::path(path), std::ios::binary);
+  std::string status(256, '\0');
+  in.read(status.data(), std::streamsize(status.size()));
+  status.resize(size_t(std::max<std::streamsize>(in.gcount(), 0)));
+  if (!save::DlssDidNotStart(status, rex::cvar::GetFlagByName("fh1_upscaler"))) return;
+  dlss_did_not_start = true;
+  REXLOG_INFO("Graphics menu: DLSS did not start in this run ({}); its choices are not offered", status);
+}
+// DLSS starts only from the runtime folder the launcher prepares and names (FORZA_DLSS_RUNTIME;
+// the renderer refuses it otherwise), and not again once it failed in this run.
+[[maybe_unused]] bool DlssOffered() {
+  return std::getenv("FORZA_DLSS_RUNTIME") && !dlss_did_not_start;
+}
+// A value the row does not offer (DLSS or DLAA from forza.toml in a start without the DLSS runtime,
+// for example) is shown as it is, "(not running)", so a Save that leaves the row alone keeps it.
+// Both rows keep that choice for the whole visit, also after the player moved away from it.
+std::optional<Choice> MissingChoice(const Setting &setting) {
+  std::vector<std::string> offered;
+  for (const auto &choice : setting.choices) offered.push_back(choice.value);
+  const auto missing = save::MissingChoice(offered, setting.value);
+  if (!missing) return std::nullopt;
+  return Choice{missing->value, missing->label, true};
+}
+bool IsKept(const Setting &setting) {
+  return std::any_of(setting.choices.begin(), setting.choices.end(), [&](const Choice &choice) {
+    return choice.kept && choice.value == setting.value;
+  });
+}
+std::optional<Choice> kept_anti_aliasing;  // the Anti-aliasing value kept for this visit
+// `opening`: the screen opens (Snapshot); the value it shows then decides what the row keeps.
+void AntiAliasingChoices(bool opening = false) {
   auto &aa = settings[kAntiAliasing];
+  if (opening) kept_anti_aliasing.reset();
+  // A kept Upscaling value (not running): the game draws natively with the game's MSAA, and that is
+  // what the row shows. It offers nothing else there: a different anti-aliasing would have to store
+  // an Upscaling the player did not pick (the launcher checks the two together). Upscaling Off first.
+  // The value stays "integrated", the one the launcher accepts beside an upscaler, should the pair
+  // be stored with the kept value (Off, Save, back to the kept value, Save); RequestedMode ignores
+  // Anti-aliasing while Upscaling is not off, and Upscaling Off turns it into "game" below.
+  if (IsKept(settings[1])) {
+    aa.choices = {{"integrated", "Game MSAA"}};
+    aa.value = "integrated";
+    return;
+  }
   if (settings[1].value != "off") {
     aa.choices = {{"integrated", settings[1].value == "metalfx_spatial" ?
         "Game MSAA (spatial upscale)" : "Included (upscaler)"}};
@@ -326,14 +391,27 @@ void AntiAliasingChoices() {
   if (rex::cvar::GetFlagByName("gpu_backend") == "vulkan") {
     aa.choices.push_back({"smaa", "SMAA 1x"});
 #ifdef _WIN32
-    if (std::getenv("FORZA_DLSS_RUNTIME")) aa.choices.push_back({"dlaa", "NVIDIA DLAA"});
+    if (DlssOffered()) aa.choices.push_back({"dlaa", "NVIDIA DLAA"});
 #endif
     aa.choices.push_back({"fsr3_native", "FSR Native AA (TAA)"});
   }
+  if (opening) kept_anti_aliasing = MissingChoice(aa);
+  if (kept_anti_aliasing) aa.choices.push_back(*kept_anti_aliasing);
 }
-std::string BackendMode() {
-  return settings[1].value != "off" ? settings[1].value :
-      settings[kAntiAliasing].value == "game" ? "off" : settings[kAntiAliasing].value;
+// What a rebuild request asks for: the Upscaling mode, else the Anti-aliasing one ("off" for the
+// game's MSAA), with a kept value (not running) counted as "off",
+// what the game draws with then (save::RequestedMode).
+std::string RequestedMode(const std::vector<Setting> &rows = settings) {
+  return save::RequestedMode(rows[1].value, IsKept(rows[1]),
+                             rows[kAntiAliasing].value, IsKept(rows[kAntiAliasing]));
+}
+// A Save needs the renderer when what it draws changes: Output, MSAA scene resolution, or the mode
+// asked for. Moving a kept value (not running) to Off changes nothing drawn, so it is only stored,
+// on Direct3D 12 too.
+bool NeedsRebuild() {
+  return settings[0].value != saved_settings[0].value ||
+         settings[2].value != saved_settings[2].value ||
+         RequestedMode(settings) != RequestedMode(saved_settings);
 }
 // The launcher's rates (#783), and the one in effect when it is not among them (a typed 72),
 // so opening the menu and saving keeps it.
@@ -344,6 +422,7 @@ void FrameRateMenuChoices(const std::string &current) {
     rate.choices.push_back({std::to_string(fps), FrameRateLabel(fps)});
 }
 void Snapshot() {
+  CheckDlssStatus();
   settings = {
       {"output",
        "resolution",
@@ -408,6 +487,8 @@ void Snapshot() {
        {{"true", "On"}, {"false", "Off"}}},
       {"world_car_detail", "world_car_detail", "Car detail", "",
        {{"console", "Console"}, {"high", "High"}, {"ultra", "Ultra"}}},
+      {"world_lighting", "world_lighting", "Lighting", "",
+       {{"console", "Console"}, {"realistic", "Realistic"}}},
   };
   FrameRateMenuChoices(rex::cvar::GetFlagByName("frame_rate"));
   for (const auto index : kCameraFovs)
@@ -415,9 +496,7 @@ void Snapshot() {
       settings[index].choices.push_back({std::to_string(degrees), std::to_string(degrees) + " degrees"});
   auto &modes = settings[1].choices;
 #ifdef _WIN32
-  if (rex::cvar::GetFlagByName("gpu_backend") == "vulkan" &&
-      (rex::cvar::GetFlagByName("gpu_vendor") == "nvidia" ||
-       std::getenv("FORZA_DLSS_RUNTIME"))) {
+  if (rex::cvar::GetFlagByName("gpu_backend") == "vulkan" && DlssOffered()) {
     modes.insert(modes.end(), {{"quality", "DLSS Quality"},
                                {"balanced", "DLSS Balanced"},
                                {"dlss", "DLSS Performance"}});
@@ -458,7 +537,7 @@ void Snapshot() {
   }
   // A value the screen does not offer would be saved back as it is; show and keep the
   // game's look (Console, Off).
-  for (const size_t world : {kShadowSoftness, kAmbientOcclusion, kCarDetail}) {
+  for (const size_t world : {kShadowSoftness, kAmbientOcclusion, kCarDetail, kLighting}) {
     auto &setting = settings[world];
     if (std::none_of(setting.choices.begin(), setting.choices.end(),
                      [&](const Choice &choice) { return choice.value == setting.value; }))
@@ -508,8 +587,9 @@ void Snapshot() {
     scale.choices.push_back({scale.value, std::to_string(1280 * factor) + " x " +
         std::to_string(720 * factor) + " (" + scale.value + "x, current)"});
   }
+  if (const auto kept = MissingChoice(settings[1])) settings[1].choices.push_back(*kept);
   FrameRateMenuChoices(settings[3].value);
-  AntiAliasingChoices();
+  AntiAliasingChoices(true);
   RememberPreview();
   saved_settings = settings;
   save_requested = false;
@@ -672,13 +752,13 @@ bool SaveNativeConfig() {
       "fh1_native_scene_scale", "swap_post_effect", "anisotropic_override", "vsync",
       "forza_hud_edges", "forza_performance_overlay", "world_shadow_filter", "world_ambient_occlusion",
       "world_car_detail", "forza_cockpit_fov", "forza_chase_near_fov", "forza_chase_far_fov", "forza_hood_fov", "forza_bumper_fov",
-      "forza_minimap_camera", "motion_blur"}) {
+      "forza_minimap_camera", "motion_blur", "world_lighting"}) {
     auto value = rex::cvar::GetFlagByName(name);
     if (value.empty()) continue;
     const std::string key(name);
     if (key == "resolution" || key == "fh1_upscaler" || key == "swap_post_effect" ||
         key == "forza_performance_overlay" || key == "world_shadow_filter" ||
-        key == "world_ambient_occlusion" || key == "world_car_detail")
+        key == "world_ambient_occlusion" || key == "world_car_detail" || key == "world_lighting")
       value = "\"" + value + "\"";
     updates.emplace_back(key, value);
   }
@@ -815,11 +895,50 @@ void PauseRows(Native &ui, uint8_t *base, bool show) {
     else title_layout_pending = true;
   }
 }
+// Motion blur can't change while the game runs (platform/motion_blur_fix.cpp). The macOS app writes
+// its forza.toml itself; elsewhere the launcher takes the Save in, and a direct start keeps
+// forza.toml's value.
+#ifdef __APPLE__
+constexpr const char *kMotionBlurLater = " Motion blur changes at the next start.";
+#else
+constexpr const char *kMotionBlurLater = " Motion blur changes the next time the game starts from the launcher.";
+#endif
+// Why the renderer would refuse a rebuild at this Output (save::LiveOutputProblem); empty when it can
+// rebuild there. ReGPU answers every request itself.
+std::string LiveOutputProblem() {
+  if (rex::cvar::GetFlagByName("gpu_plugin") == "regpu") return {};
+#ifdef __APPLE__
+  constexpr bool macos = true;
+#else
+  constexpr bool macos = false;
+#endif
+  return save::LiveOutputProblem(settings[0].value, OutputLabel(settings[0].value), RequestedMode(), macos,
+                                 settings[0].value != saved_settings[0].value);
+}
+// The renderer's request: "id width height scale mode", for what the screen shows, a kept value
+// counted as off (RequestedMode).
+std::string RebuildRequest(uint64_t id) {
+  const auto &output = settings[0].value;
+  const auto width = output == "4k" ? "3840" : output == "720p" ? "1280" :
+      output == "1080p" ? "1920" : "2560";
+  const auto height = output == "4k" ? "2160" : output == "720p" ? "720" :
+      output == "1080p" ? "1080" : "1440";
+  return std::to_string(id) + " " + width + " " + height + " " + settings[2].value + " " +
+         RequestedMode();
+}
+// A successful Save's message, with the note when Motion blur differs from what the game draws.
+std::string WithMotionBlurNote(std::string message, bool success) {
+  if (success && forza::MotionBlurWaitsForRestart())
+    message = save::WithNote(message, kMotionBlurLater, " Motion blur: at the next start.");
+  return message;
+}
 std::string Help(size_t i) {
   if (i == kCarDetail)
     return "How far other cars keep their detailed models: High twice the game's distance and twice as many detailed cars, Ultra four times. Console is the game's. Save applies this change.";
+  if (i == kLighting)
+    return "Console keeps the game's warm, hazy colours. Realistic gives neutral daylight, a less orange haze and lighter colour grading. Shadow depth stays the game's; shadows follow the sky light's colour. Save applies this change.";
   if (i == kMotionBlur)
-    return "Blur moving scenery and wheels while driving fast. Off eliminates speed blur trails while keeping tone mapping, bloom and vignette untouched. Save applies this change.";
+    return std::string("Blur moving scenery and wheels while driving fast. Off eliminates speed blur trails while keeping tone mapping, bloom and vignette untouched. Save keeps the choice.") + kMotionBlurLater;
   if (i == kMinimapOrientation)
     return "Vehicle keeps the stock minimap. Camera rotates it with where you look. TU4 desktop gameplay only; the full map stays unchanged. Save keeps the choice; Back discards.";
   if (std::find(kCameraFovs.begin(), kCameraFovs.end(), i) != kCameraFovs.end())
@@ -834,7 +953,10 @@ std::string Help(size_t i) {
       !LiveOutputSupported(settings[0].value))
     return "This launcher resolution is active. Live rendering changes require 1080p, 1440p or 4K. Use the launcher for other modes.";
   if (i == 1 || i == 2 || i == kAntiAliasing) {
-    const auto mode = BackendMode();
+    // What is drawn: a kept value (not running) counts as off.
+    const auto mode = RequestedMode();
+    const std::string kept = (i == 1 || i == kAntiAliasing) && IsKept(settings[i]) ?
+        "Set for this start but not running: the game draws natively. Leave it to keep it. " : "";
     const auto output = settings[0].value == "4k" ? "3840 x 2160" :
         settings[0].value == "720p" ? "1280 x 720" :
         settings[0].value == "1080p" ? "1920 x 1080" : "2560 x 1440";
@@ -848,7 +970,7 @@ std::string Help(size_t i) {
     } else {
       scene = "Upscaling uses a lower-resolution scene. MSAA scene resolution is unused.";
     }
-    return scene + " Output / HUD: " + output + ". Save applies; Back discards.";
+    return kept + scene + " Output / HUD: " + output + ". Save applies; Back discards.";
   }
   constexpr const char *help[] = {
       "Output and HUD resolution. Save applies changes; Back discards unsaved edits.",
@@ -885,7 +1007,8 @@ bool Relevant(size_t i) {
   if ((i == 1 || i == 2 || i == 8 || i == kAntiAliasing) &&
       !LiveOutputSupported(settings[0].value)) return false;
 #endif
-  if (i == 2) return BackendMode() == "off";
+  // What is drawn decides: a kept value (not running) counts as off (RequestedMode).
+  if (i == 2) return RequestedMode() == "off";
   if (i == kAntiAliasing) return settings[1].value == "off";
   // The occlusion is a pass of the Vulkan renderer (SDK patch 0350) and of the ReGPU plugin.
   if (i == kAmbientOcclusion) return rex::cvar::GetFlagByName("gpu_backend") != "d3d12" ||
@@ -949,6 +1072,22 @@ void RefreshRelevance(PPCContext &, uint8_t *base) {
     }
   }
 }
+// The Quality preset just picked sets Upscaling, Anti-aliasing, MSAA scene resolution and Texture
+// filtering. Only the modes the Upscaling row really offers count, not a value it only keeps.
+void ApplyPreset() {
+  const auto &modes = settings[1].choices;
+  auto available = [&](const char *mode) {
+    return std::any_of(modes.begin(), modes.end(), [&](const Choice &choice) {
+      return !choice.kept && choice.value == mode;
+    });
+  };
+  const auto preset = ChoosePreset(settings[8].value, settings[0].value,
+                                   available("quality"), available("fsr3_quality"));
+  settings[1].value = preset.mode;
+  settings[kAntiAliasing].value = "game";
+  settings[2].value = std::to_string(preset.scene_scale);
+  settings[5].value = std::to_string(preset.filtering);
+}
 void SyncSettings(Native &ui, uint8_t *base) {
   const auto previous_output = settings[0].value;
   const auto previous_mode = settings[1].value;
@@ -964,18 +1103,7 @@ void SyncSettings(Native &ui, uint8_t *base) {
   const auto old_aa_choices = settings[kAntiAliasing].choices;
   bool refresh = false;
   if (settings[8].value != previous_preset && settings[8].value != "custom") {
-    const auto &modes = settings[1].choices;
-    auto available = [&](const char *mode) {
-      return std::any_of(modes.begin(), modes.end(), [&](const Choice &choice) {
-        return choice.value == mode;
-      });
-    };
-    const auto preset = ChoosePreset(settings[8].value, settings[0].value,
-                                     available("quality"), available("fsr3_quality"));
-    settings[1].value = preset.mode;
-    settings[kAntiAliasing].value = "game";
-    settings[2].value = std::to_string(preset.scene_scale);
-    settings[5].value = std::to_string(preset.filtering);
+    ApplyPreset();
     refresh = true;
   } else if (settings[0].value != previous_output || settings[1].value != previous_mode || settings[2].value != previous_scale ||
              settings[5].value != previous_filtering || settings[kAntiAliasing].value != previous_aa) {
@@ -1004,25 +1132,62 @@ void SyncSettings(Native &ui, uint8_t *base) {
     ui.Call(Read(base, Read(base, component + 0x6C) + 0x28), {component + 0x6C});
   }
 }
-// A Save Direct3D 12 cannot rebuild for: Output, Upscaling, MSAA scene resolution and
-// Anti-aliasing changed by hand go back to what the screen showed. True when other edits are left
-// to apply and save. The Quality preset row decides what counts as a preset: when it reads a
-// preset this Save picked (not Custom) and one of those rows moved, the whole Save is refused as
-// before, and `message` names the rows. A preset picked and then edited by hand reads Custom
-// (SyncSettings), so its rows count as changed by hand: the refused ones go back, the rest stay.
-bool KeepOtherEdits(std::string &message) {
-  std::vector<std::string> moved;
-  for (const size_t i : {size_t(0), size_t(1), size_t(2), kAntiAliasing})
-    if (settings[i].value != saved_settings[i].value) moved.push_back(settings[i].label);
-  if (!moved.empty() && settings[8].value != saved_settings[8].value && settings[8].value != "custom") {
-    message = save::PresetRefusal(moved);
-    return false;
-  }
-  for (const size_t i : {size_t(0), size_t(1), size_t(2), kAntiAliasing})
+// The rows that need a rebuild and go back when the renderer can't do it: Output and MSAA scene
+// resolution, and Upscaling and Anti-aliasing only when the mode asked for changes (a kept value
+// moved to Off changes nothing drawn and is kept: it is only stored).
+std::vector<size_t> RebuildRows() {
+  if (RequestedMode(settings) != RequestedMode(saved_settings)) return {0, 1, 2, kAntiAliasing};
+  return {0, 2};
+}
+bool PresetPicked() {
+  return settings[8].value != saved_settings[8].value && settings[8].value != "custom";
+}
+// Puts the rebuild rows back; true when other edits are left to apply and save.
+bool PutBackRebuildRows() {
+  for (const size_t i : RebuildRows())
     settings[i].value = saved_settings[i].value;
   AntiAliasingChoices();
   return !unsaved_keys.empty() ||
          !save::ChangedRows(StorableRows(saved_settings), StorableRows(settings)).empty();
+}
+// A Save the renderer would refuse on Vulkan (an Output or Render scale it can't rebuild at): the
+// rebuild rows go back; true when other edits are left to apply and save. A Quality preset picked
+// in this Save is applied whole or not at all, so then the whole Save is refused (false).
+bool KeepEditsWithoutRebuild() {
+  if (PresetPicked())
+    return false;
+  return PutBackRebuildRows();
+}
+// A Save Direct3D 12 cannot rebuild for: the rebuild rows changed by hand go back to what the screen
+// showed. True when other edits are left to apply and save. The Quality preset row decides what
+// counts as a preset: when it reads a preset this Save picked (not Custom) and one of those rows
+// moved, by the preset or by hand in the same Save, the whole Save is refused as before, and
+// `message` names the rows. A preset picked and then edited by hand reads Custom (SyncSettings), so
+// its rows count as changed by hand: the refused ones go back, the rest stay.
+bool KeepOtherEdits(std::string &message) {
+  std::vector<std::string> moved;
+  for (const size_t i : RebuildRows())
+    if (settings[i].value != saved_settings[i].value) moved.push_back(settings[i].label);
+  if (!moved.empty() && PresetPicked()) {
+    message = save::PresetRefusal(moved);
+    return false;
+  }
+  return PutBackRebuildRows();
+}
+// A Save's message stays in the description box until the cursor moves or a row changes. The game
+// calls the input handler below every frame, with or without a button, and it used to put the
+// row's help back each time, so the message was gone within a frame and never seen (#1092).
+bool save_message_shown = false;
+std::vector<std::string> ShownValues() {
+  std::vector<std::string> values;
+  for (const auto &setting : settings) values.push_back(setting.value);
+  return values;
+}
+void ShowHelp(Native &ui, bool moved) {
+  if (save::KeepSaveMessage(save_message_shown, moved))
+    return;
+  save_message_shown = false;
+  ui.Binding(graphics_screen + 0x17C, Help(selected_setting));
 }
 void Footer(Native &ui, uint8_t *base) {
   const auto footer = ui.Call(0x82746638, {graphics_screen});
@@ -1051,6 +1216,19 @@ void RefreshRows(Native &ui, uint8_t *base) {
   }
   const auto component = Read(base, graphics_screen + 0x16C);
   ui.Call(Read(base, Read(base, component + 0x6C) + 0x28), {component + 0x6C});
+}
+// The tail of a Save the renderer can't rebuild for, once the rebuild rows went back: the other edits
+// are applied and saved, the rows shown as they are now, and `message` says what was saved and why
+// the rest went back (`saved` then `reason`); when the file can't be written, it says so and still
+// gives the reason.
+bool SaveOtherEdits(Native &ui, uint8_t *base, std::string_view saved, const std::string &reason,
+                    std::string &message) {
+  const bool success = CommitSettings();
+  message = save::WithNote(success ? std::string(saved) : "Applied, but could not save settings.",
+                           " " + reason, "");
+  if (success)
+    RefreshRows(ui, base);
+  return success;
 }
 
 } // namespace
@@ -1145,11 +1323,13 @@ extern "C" REX_FUNC(sub_82739190) {
     return;
   uint32_t component = Read(base, graphics_screen + 0x16C);
   if (ctx.r5.u32 == component + 8) {
+    const auto previous = selected_setting;
     selected_setting = ctx.r6.u32 < kDisplayOrder.size() ? kDisplayOrder[ctx.r6.u32] : 0;
-    ui.Binding(graphics_screen + 0x17C, Help(selected_setting));
+    ShowHelp(ui, selected_setting != previous);
   } else {
+    const auto before = ShownValues();
     SyncSettings(ui, base);
-    ui.Binding(graphics_screen + 0x17C, Help(selected_setting));
+    ShowHelp(ui, ShownValues() != before);
   }
 }
 extern "C" REX_FUNC(sub_827142C0) {
@@ -1184,6 +1364,7 @@ extern "C" REX_FUNC(sub_827142C0) {
   text_controls.clear();
   graphics_screen = 0;
   save_requested = false;
+  save_message_shown = false;
 }
 extern "C" REX_FUNC(sub_82736B08) {
   if (forza::circuit_race::TryInput(ctx, base)) return;
@@ -1212,9 +1393,11 @@ extern "C" REX_FUNC(sub_82736B08) {
     return;
   }
   const auto component = Read(base, graphics_screen + 0x16C);
+  const auto before = ShownValues();
+  const auto previous = selected_setting;
   ui.Call(Read(base, Read(base, component) + 0x34), {component, ctx.r4.u32});
   SyncSettings(ui, base);
-  ui.Binding(graphics_screen + 0x17C, Help(selected_setting));
+  ShowHelp(ui, selected_setting != previous || ShownValues() != before);
 }
 namespace forza::graphics_menu {
 namespace {
@@ -1390,10 +1573,7 @@ void Tick(PPCContext& ctx, uint8_t* base) {
   bool success = false;
   if (applying_request.empty() && save_requested) {
     save_requested = false;
-    const bool rebuild = settings[0].value != saved_settings[0].value ||
-        settings[1].value != saved_settings[1].value ||
-        settings[2].value != saved_settings[2].value ||
-        settings[kAntiAliasing].value != saved_settings[kAntiAliasing].value;
+    const bool rebuild = NeedsRebuild();
     if (!rebuild) {
       success = CommitSettings();
       completed = true;
@@ -1406,32 +1586,25 @@ void Tick(PPCContext& ctx, uint8_t* base) {
       // the other edits of this Save are still applied and saved (#1092).
       completed = true;
       message = "Live graphics requires the updated Vulkan renderer.";
-      if (KeepOtherEdits(message)) {
-        success = CommitSettings();
-        if (success) {
-          message = "Saved. Output and MSAA scene resolution need the Vulkan renderer.";
-          RefreshRows(ui, base);
-        } else {
-          message = "Applied, but could not save settings.";
-        }
-      }
-    } else if (const auto scale = save::LiveSceneScaleProblem(settings[2].value);
-               !scale.empty() && rex::cvar::GetFlagByName("gpu_plugin") != "regpu") {
-      // The renderer would refuse the request with its own text; say what to do instead. The
-      // scale stays the launcher's: it is never lowered without the player.
+      if (KeepOtherEdits(message))
+        success = SaveOtherEdits(ui, base, "Saved.",
+                                 "Output and MSAA scene resolution need the Vulkan renderer.", message);
+    } else if (auto problem = LiveOutputProblem(); !problem.empty() ||
+               (rex::cvar::GetFlagByName("gpu_plugin") != "regpu" &&
+                !(problem = save::LiveSceneScaleProblem(settings[2].value)).empty())) {
+      // The renderer would refuse the request: at an Output it can't rebuild at (it used to answer
+      // "unsupported graphics settings", #1194), or at a launcher Render scale of 4x to 8x (never
+      // lowered without the player). Say why; the rows that need the rebuild go back and the other
+      // edits are applied and saved, as on Direct3D 12.
       completed = true;
-      message = scale;
+      message = problem;
+      if (KeepEditsWithoutRebuild())
+        success = SaveOtherEdits(ui, base, "Saved the rest.", problem, message);
     } else {
-      const auto output = settings[0].value;
-      const auto width = output == "4k" ? "3840" : output == "720p" ? "1280" :
-          output == "1080p" ? "1920" : "2560";
-      const auto height = output == "4k" ? "2160" : output == "720p" ? "720" :
-          output == "1080p" ? "1080" : "1440";
       applying_settings = settings;
-      applying_request = std::to_string(++request_id) + " " + width + " " + height +
-          " " + settings[2].value + " " + BackendMode();
+      applying_request = RebuildRequest(++request_id);
       // A switch to DLSS takes the swap's old wait for the frame's replay first (src/main.cpp).
-      forza::ApplyPresentOnSubmissionDefault(BackendMode());
+      forza::ApplyPresentOnSubmissionDefault(RequestedMode());
       if (!rex::cvar::SetFlagByName("fh1_graphics_request", applying_request)) {
         forza::ApplyPresentOnSubmissionDefault(rex::cvar::GetFlagByName("fh1_upscaler"));
         applying_request.clear();
@@ -1447,6 +1620,7 @@ void Tick(PPCContext& ctx, uint8_t* base) {
     const auto prefix = applying_request + "|";
     if (result.rfind(prefix, 0) != 0) return;
     const auto status = result.substr(prefix.size());
+    const auto request = applying_request;
     applying_request.clear();
     completed = true;
     // The upscaler now in use: the new one, or the old one again after a failure.
@@ -1456,11 +1630,12 @@ void Tick(PPCContext& ctx, uint8_t* base) {
       success = CommitSettings();
       message = success ? "Settings saved." : "Applied, but could not save settings.";
     } else {
-      message = status;
+      message = save::RebuildFailureMessage(status, request);
     }
     applying_settings.clear();
   }
   if (!completed) return;
+  message = WithMotionBlurNote(message, success);
   if (!success) {
     RestorePreview();
     settings = saved_settings;
@@ -1470,6 +1645,7 @@ void Tick(PPCContext& ctx, uint8_t* base) {
   }
   REXLOG_INFO("Graphics menu: {}", message);
   ui.Binding(graphics_screen + 0x17C, message);
+  save_message_shown = true;
 }
 } // namespace forza::graphics_menu
 #else

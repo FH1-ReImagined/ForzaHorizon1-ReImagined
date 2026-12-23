@@ -13,6 +13,42 @@
 > with the same numbers (tag `fh1-0.10.0.24-r2`; [vr.md](vr.md#the-sdk-side-reiglue-0390-0397)).
 > They have no file in `patches/rexglue-sdk/`; their rows below are their commit messages.
 
+## What a Linux build takes from ReIGlue
+
+On Windows the SDK overlay is a whole ReIGlue install. On Linux the launcher unpacks the pinned
+nightly and then the overlay that `tools/build_rexglue_sdk.sh` makes and
+`tools/package_sdk_overlay.sh` packs (`rexglue-overlay-linux-amd64.tar.gz`, inside the Linux
+package and the Flatpak). The overlay carries:
+
+- `lib/librexruntime.so`, `lib/librexgpu-xenos.so` (with `lib/fh1-native-scene.json`),
+  `bin/rexglue` and `lib/cmake/rexglue/rexglue_helpers.cmake`: built from ReIGlue;
+- `include/` and `share/rexglue/` (`rex_app.cpp`, `windowed_app_main_sdl.cpp`), since #1195:
+  what the SDK's own install rules install (`include/rex/` with the generated `version.h`, and
+  the headers it vendors: disruptorplus, renderdoc, toml++, simde, xxHash, o1heap, imgui,
+  spirv-tools), from ReIGlue. The headers that third-party projects install themselves (fmt,
+  spdlog, SDL3, Vulkan, VMA, Tracy, utf8cpp) are the nightly's copies: they are submodules at the
+  nightly's commits, and ReIGlue's SDL patches change no header. The archive carries only
+  ReIGlue's entries of `include/`; the launcher deletes the nightly's entries of the same names
+  (and `share/rexglue/`) before it unpacks it, so no nightly header stays among ReIGlue's;
+- `lib/libopenxr_loader.so.1` (VR) and `fh1-licenses/`.
+
+Everything else comes from the nightly: the static libraries and the package files
+(`rexglueConfig.cmake`, `rexglueTargets*.cmake`), and `share/`'s other folders (licences, the
+Vulkan registry). The game compiles none of them.
+
+Before #1195 the headers and `share/rexglue/` were the nightly's too, so a Linux game compiled the
+nightly's `rex_app.cpp` and `version.h` against ReIGlue's runtime: no 0392 pad check without focus
+and no reason in the 1170 GPU plugin message, and the window title still said `rexglue-v` after
+the pin moved to 1259ae7, which has 1420. Since #1195 Linux has all three, because the headers and
+`rex_app.cpp` come from ReIGlue. No commit
+gives a reason such as size, download time or licence for the partial overlay: it comes from
+RecompiledHaloReach, where only the GPU plugin was patched and every other file linked to the
+nightly, and the runtime, the codegen tool and the CMake helpers were added to it one at a time. ReIGlue
+kept the class layouts the game reads the nightly's on purpose (0419's presenter, the last member
+of `VulkanDevice`), so the mix worked; with the headers in the overlay that rule is no longer what
+keeps a Linux build right. The headers and `share/rexglue/` make the overlay 1.9 MB larger
+(8.6 MB to 10.5 MB packed, 26 MB to 40 MB unpacked; most of it is simde's headers).
+
 `patches/rexglue-sdk/` holds this project's patches to the ReXGlue SDK (nightly 0.10.0.24,
 commit `bd833a2`); `tools/build_rexglue_sdk.sh` applies them to the clone
 `~/rexglue-sdk-src-forza` and installs the patched GPU plugin, runtime and codegen tool into
@@ -259,10 +295,12 @@ presenter at a higher rate than the game.
 The hint lives in a private runtime side table, set through the optional C export
 `rexui_SetDialogContinuousRepaint` on the UI thread and forgotten when a dialog
 is removed or its drawer is destroyed. Neither ImGuiDialog nor ImGuiDrawer gains
-a public member or virtual function. The game compiles with the stock nightly
-headers; older runtimes without the export safely retain continuous repainting.
-Linux SDK CI compiles the actual HUD adapter against those stock headers, even
-on an SDK cache hit, and tests passive/mixed dialog policy and hint cleanup.
+a public member or virtual function. The game compiled with the stock nightly
+headers on Linux then (since #1195 it compiles ReIGlue's); older runtimes without the export
+safely retain continuous repainting.
+Linux SDK CI compiles the actual HUD adapter against the SDK the launcher stages
+(the nightly with the overlay, `launcher/packaging/ci_stage_sdk.py`) and against those stock
+headers, even on an SDK cache hit, and tests passive/mixed dialog policy and hint cleanup.
 
 0079 registers generated functions by iterating the existing null-terminated
 `PPCFuncMappings` table rather than emitting one virtual call per guest function.
@@ -1586,5 +1624,184 @@ upscaling off is copied (`vkCmdCopyImage`) instead of blitted, and the log says 
 not qualify, and every later one, use the normal blit. Nothing in the game or the launcher sets
 the switch, so with it off (the default) nothing changes.
 
-Pinned at `c03b1cf`, ReIGlue main at #104's merge commit. Besides 1240 and 1310 it brings two
-commits that change only ReIGlue's `docs/reiglue/commits.md` (the 1310 row and the count line).
+First pinned at `c03b1cf`, ReIGlue main at #104's merge commit. Besides 1240 and 1310 it brought two
+commits that change only ReIGlue's `docs/reiglue/commits.md` (the 1310 row and the count line). The
+pin then moved to `460cf89` (below).
+
+## ReIGlue 1270-1410: weak-GPU switches, device-loss reports, the close fix and write faults (#1079, #1093, #1131, #1176)
+
+Refs #1031, #1032, #1079, #1093, #1131, #1176. Five of these change what a player sees or what the
+log says, and one corrects a frame cost column. The other two add switches for weak GPUs that are off
+by default and that nothing sets yet.
+
+1360 ([ReIGlue #106](https://github.com/FH1-ReImagined/ReIGlue/pull/106)), Windows and Linux: a
+window close with keyboard and mouse on no longer deadlocks. SDL calls its event watchers while it
+holds the watcher list's lock, and the close was handled inside the watcher. There it waited for
+the keyboard and mouse driver's lock, while the guest's input poll held that lock and waited to
+wake the UI thread. With the game window focused, an X or Alt+F4 close stopped at "Window lost
+focus" and the game kept running (#1079). On Windows and Linux the quit is now handled outside the
+watcher, and the input driver posts its mouse capture update after releasing its lock; macOS keeps
+its own path. The game's close watchdog (#1168) stays as the backstop: it is armed first in
+`OnWindowCloseRequested`, and a close that has not finished in 10 s still ends the game.
+
+1380 ([ReIGlue #108](https://github.com/FH1-ReImagined/ReIGlue/pull/108)), Direct3D 12: the
+renderer's objects get short names, so that a device-lost report says what was at the fault
+address instead of `unnamed` (#1093). That covers textures with their size and format, render
+targets, pool pages, shared memory and its heaps, readback and scratch buffers, descriptor heaps,
+pipelines, command objects and the presenter's textures. Names are set only while DRED or the
+debug layer is on (`gpu_device_lost_breadcrumbs`, on by default) and `d3d12_object_names` is on
+(new, `UI/D3D12`, on by default, a restart setting). The report groups the objects DRED lists at
+the fault address and gives DRED's device state where Windows has it, and the log counts the time
+spent naming. Vulkan, Linux and macOS are unchanged.
+
+1390 ([ReIGlue #109](https://github.com/FH1-ReImagined/ReIGlue/pull/109)), Direct3D 12: a readback
+buffer that leaves its map is released only after the last copy into it has run. Past 256 keys
+the map evicted keys whatever their age, so a buffer could be released while the GPU was still
+copying into it. The device-lost report gets a `Readback maps:` line (keys now and at most, and
+the buffers evicted with a copy in flight), and a map that passes its cap logs a warning once.
+This is probably not the cause of #1093's device losses: those faults were on draws, and a draw
+never reads a readback buffer.
+
+1350 ([ReIGlue #105](https://github.com/FH1-ReImagined/ReIGlue/pull/105)), Vulkan: after a device
+loss the log lists the draws that were in flight with the unfinished one (shaders, counts,
+primitive type, geometry shader, render pass). The GPU can have many later draws in flight, and
+the one that hangs may be any of them (#1131). With `gpu_device_lost_fault_info` (new, `GPU`, off
+by default) the driver's own fault report (`VK_EXT_device_fault`) is logged too where the driver
+offers it, and a start line says whether it does.
+
+1270 ([ReIGlue #95](https://github.com/FH1-ReImagined/ReIGlue/pull/95)), Vulkan: three SPIR-V
+shortcuts for weak GPUs, `spirv_specialize_texture_signs`, `spirv_fast_pixel_math` and
+`spirv_implicit_lod_2d_quad` (#1031). Each is off by default and is a restart setting of its own.
+With all three off the shaders and pipelines are byte for byte as before.
+
+1280 ([ReIGlue #96](https://github.com/FH1-ReImagined/ReIGlue/pull/96)), Vulkan:
+`resolve_into_current_textures`, off by default (a restart setting). A texture that was up to date
+and that a resolve writes in part loads only the rows the resolve wrote, instead of loading whole
+when next used (#1032). Measured at render scale 2 on an RX 9060 XT: 0.86 ms less GPU time a
+frame. It has not been measured on a weak GPU yet.
+
+1410 ([ReIGlue #110](https://github.com/FH1-ReImagined/ReIGlue/pull/110)), Linux: when the game
+commits memory inside a range it reserved earlier, the runtime checks that the range is mapped with
+the `PROCMAP_QUERY` ioctl (one call per mapping, as 1310 does for write faults) instead of reading
+and parsing all of `/proc/self/maps` (about 1,800 mappings in free roam) while the guest heap holds
+the global lock. What a player gets: the frame where the world comes back after quitting a race had
+52 to 61 such commits, and at the 120 fps cap on an RX 9060 XT it went from 39.6-40.3 ms to
+32.7-34.1 ms. Garage exit, race start and free roam were unchanged. Without the ioctl (a kernel
+older than 6.11) the file is read as before (#1176).
+
+1400 ([ReIGlue #110](https://github.com/FH1-ReImagined/ReIGlue/pull/110)), for developers: the
+frame cost CSV's `cpu_write_fault_ms` is now a write-watch fault's whole handling (the wait for the
+global lock, the protection lookup, the callbacks and the unprotect), counted and timed in
+nanoseconds by the access violation handler on every platform. It read 0 on Linux, because it timed
+only one callback and summed whole microseconds. `cpu_invalidation_ms` is timed in nanoseconds too.
+Both columns keep their names and their unit (ms). Nothing in this repository reads them: no tool
+in `tools/` and no part of `docs/perf.md`, and `tools/test_frame_cost.cpp` builds against the header
+unchanged (#1176).
+
+Nothing in the game or the launcher sets `gpu_device_lost_fault_info`, `d3d12_object_names`,
+`resolve_into_current_textures` or the three `spirv_` switches, and this pin adds no launcher
+option for them.
+
+First pinned at `460cf89`, ReIGlue main at #110's merge commit. Over `c03b1cf` it brought 1270,
+1280, 1350, 1360, 1380, 1390, 1400, 1410 and one empty commit ("Run CI again"). ReIGlue's own list
+then counted 247 commits. The pin then moved to `1259ae7` (below).
+
+## ReIGlue 1420 and 1430: the window title says ReIGlue; the frame cost CSV on Direct3D 12 (#1198)
+
+Refs #1198.
+
+1420 ([ReIGlue #111](https://github.com/FH1-ReImagined/ReIGlue/pull/111)): the window title and
+the F3 overlay's build line name the fork: `forza [ReIGlue v<version>-<config>]` and
+`build: ReIGlue v<version>-<platform>-<config>@<time>` (they said `rexglue-v`), from
+`include/rex/version.h.in`. The app name in front of the title, which also names the user folder,
+the config file and the log, does not change. The title reached Windows with this pin and Linux
+with #1195, from which on Linux builds compile ReIGlue's `rex_app.cpp` and `version.h` (before,
+the nightly's, so the title said `rexglue-v` there). The build line is drawn by the runtime, which
+was already ReIGlue's on Linux. Nothing in the launcher or `tools/` reads the title or the build
+line.
+
+1430 ([ReIGlue #112](https://github.com/FH1-ReImagined/ReIGlue/pull/112)): the frame cost CSV
+(`--fh1_frame_cost_csv=<file>`) is written on Direct3D 12 too. Before, the switch was accepted
+there and no file was written (#1198). Both renderers write the same 48 columns with the same
+header; what Direct3D 12 does not measure yet stays 0 (the columns are in
+[perf.md](perf.md#frame-cost-csv-fh1_frame_cost_csv)). Its counters run only while the file is
+written, so without the switch nothing changes. On both renderers a row's end flushes the file
+when a second has passed since the last flush: the file is never closed, so a forced end (a window
+close, the close watchdog, a device loss) loses at most about a second of rows, where before it
+lost the last 4 KB (about 20 rows). The first row no longer carries the other threads' counters
+since the start (write faults, invalidations, background pipelines), which changes Vulkan's first
+row; Vulkan's other rows are written as before.
+
+First pinned at `1259ae7`, ReIGlue main at #112's merge commit. Over `460cf89` it brought 1420
+(#111's merge `b1abe6c`) and 1430 (its two commits, `72d42ac` and `42cc6b8`). ReIGlue's own list
+then counted 249 commits. The pin then moved to `426d063` (below).
+
+## ReIGlue 1440, 1450 and 1460: the GPU profile on Direct3D 12, a readback test switch, the frame cost CSV's thread timers (#1085, #1093, #607)
+
+Refs #607, #1085, #1093. None of the three changes what a player sees: 1440 and 1460 measure only
+when their testing switch is set, and 1450 adds a test switch whose default is the code as before.
+
+1440 ([ReIGlue #113](https://github.com/FH1-ReImagined/ReIGlue/pull/113)): `fh1_gpu_profile`
+(GPU time per kind of work and per render pass, [perf.md](perf.md)) measures on Direct3D 12 too.
+There the switch was accepted and measured nothing, so the GPU time of the players on older Intel
+graphics, who run Direct3D 12, was never measured (#1085). Both renderers write the same log lines
+and the same CSV, so `tools/pass_cost_report.py` reads a Direct3D 12 run as it reads a Vulkan one.
+Direct3D 12 times with one timestamp query heap for 32 submissions of at most 8,192 timestamps
+each, read only after a submission's fence has passed (nothing waits for the GPU). Three changes to
+Vulkan's numbers as well: a pass ledger mark always gets its timestamp (a new segment drawn on an
+unchanged render pass was added to the previous segment's rows), a submission that runs out of
+timestamps counts once in "full", and the log line says how many frames the submissions not
+measured belong to (`N not measured in M frames`). Off (the default) it makes nothing and costs a
+test per recorded command. Not yet run on Windows.
+
+1450 ([ReIGlue #114](https://github.com/FH1-ReImagined/ReIGlue/pull/114)): `d3d12_readback_release`
+(new, `GPU/D3D12`, debug only, a restart setting), a test switch for #1093's device losses on an
+Intel UHD with Intel's 2020 driver, where the faults were at addresses where only freed resolve
+readback buffers had been. `normal` (the default) is the release of 1390, the code as before. `keep`
+never destroys a readback buffer while the device lives and reuses it for the next buffer of the
+same size; `late` destroys it `d3d12_readback_release_delay` (new, default 600) submissions after
+its release. The log says which mode runs and how many bytes it keeps; the device loss report
+lists the kept or waiting buffers. The address log is a switch of its own,
+`d3d12_readback_address_log` (new, `GPU/D3D12`, debug only, a restart setting, off by default):
+with it the plugin keeps the GPU addresses of the last readback buffers made and released, and a
+device loss with a page fault logs the ones near the fault address (dating a late free against the
+fault), the constants upload pages near it and the operations after the one the GPU was on; without
+it nothing is recorded, also with `late` or `keep`. Nothing in the game or the launcher sets these.
+
+1460 ([ReIGlue #115](https://github.com/FH1-ReImagined/ReIGlue/pull/115)): the frame cost CSV
+(`--fh1_frame_cost_csv`) gets five columns at its end, 53 in all, the same on both renderers:
+`decoder_cpu_ms`, `ring_empty_ms`, `guest_wait_store_ms`, `guest_wait_other_ms` and
+`present_wait_ms`, which say whether a frame waited for the recorder, the decoder, the game's
+commands or the present step (#607; what each is and how to read them is in
+[perf.md](perf.md#frame-cost-csv-fh1_frame_cost_csv)). The timers run only while the CSV is
+written; a player without the switch reads no new clock, and the `GPU minute` line is as before
+unless the timers ran in that minute. With the split command processor, the decoder now hands its
+game waits to the frame of the swap it decoded, so `guest_wait_ms` no longer picks up some of the
+next frame's waits. The game's `tools/test_frame_cost.cpp` passes unchanged.
+
+First pinned at `426d063`, ReIGlue main at #115's merge commit. Over `1259ae7` it brought 1440
+(#113's merge `2bd3379`), 1450 (#114's merge `6d2336f`) and 1460 (#115's merge `426d063`). ReIGlue's
+own list then counted 252 commits. The pin then moved to `e040161` (below).
+
+## ReIGlue 1490 and 1500: Vulkan query order and readback buffer release (#1216, #1182)
+
+Refs #1216, #1182. On the default settings a player sees no change.
+
+1490 ([ReIGlue #118](https://github.com/FH1-ReImagined/ReIGlue/pull/118)): on Vulkan, an occlusion
+query still open when a submission ends is now ended outside the render pass, as it was begun.
+`EndSubmission` used to end the query before the render pass, which the validation layer reports
+as `VUID-vkCmdEndQuery-None-07007`; the two commands only swap places, so the query counts the same
+draws. The query resources' shutdown no longer ends the same query twice. Debug builds assert that
+no render pass is open at every query begin and end.
+
+1500 ([ReIGlue #119](https://github.com/FH1-ReImagined/ReIGlue/pull/119)): on Vulkan, a resolve
+readback buffer that is let go of (past 256 readback keys the eviction drops one whatever its age;
+with `vulkan_readback_reuse_buffers` off or the spares full it is destroyed instead of kept) is
+destroyed only once the GPU is done with the last copy into it, as 1390 does on Direct3D 12. Before,
+with `readback_resolve=fast` and many keys, a buffer could be destroyed while its copy was still
+recorded or in flight: an invalid buffer in the copy, then a crash. The log says so once when a
+buffer waits: `Vulkan: a readback buffer let go with its copy in flight is destroyed after
+submission N (M done)`.
+
+Pinned at `e040161`, ReIGlue main at #119's merge commit. Over `426d063` it brings 1490 (#118's
+merge `c8975b8`) and 1500 (#119's merge `e040161`). ReIGlue's own list now counts 254 commits.
