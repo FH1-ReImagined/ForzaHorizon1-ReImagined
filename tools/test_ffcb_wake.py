@@ -44,7 +44,8 @@ constexpr uint32_t object=0x1000, wakeptr=0x6000, wakehandle=0x4321;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %d: %s\n",__LINE__,#c); ++failures; } } while(false)
 void Store32(uint32_t a,uint32_t v) { for(int i=3;i>=0;--i) { memory[a+i]=uint8_t(v);v>>=8; } }
 void Init(uint32_t r) {
-  Store32(r+0x75c,0); Store32(r+0x764,wakeptr); Store32(wakeptr,wakehandle);
+  // A ring in step: produce one past the slot consumed next.
+  Store32(r+0x75c,0); Store32(r+0x760,1); Store32(r+0x764,wakeptr); Store32(wakeptr,wakehandle);
   for(int i=0;i<12;++i) Store32(r+0x470+60*i+28,0x100+i);
 }
 PPCContext Context(uint32_t r=object) { PPCContext c;c.r1.u64=0xf000;c.r3.u64=r;c.r31.u64=0x12345678;return c; }
@@ -77,9 +78,13 @@ extern "C" REX_FUNC(OriginalSlotWait) {
   if(slot>=0 && slot<12 && signaled[slot]) { signaled[slot]=false;++taken;ctx.r3.u64=1; }
   else ctx.r3.u64=0; // Stand-in for an empty native wait; never hang the test.
 }
+int slot_sets=0;
 extern "C" REX_FUNC(SetEventHandle) {
-  ++wake_calls;CHECK(ctx.r3.u32==wakehandle);CHECK(ctx.r1.u32==0xec00);
-  if(worker) signaled[Load32(base,consuming->object+0x75c)]=true;
+  CHECK(ctx.r1.u32==0xec00);
+  if(ctx.r3.u32>=0x100 && ctx.r3.u32<0x10C) { ++slot_sets;signaled[ctx.r3.u32-0x100]=true;return; }  // a slot's signal put back
+  ++wake_calls;CHECK(ctx.r3.u32==wakehandle);
+  // The woken worker ends the slot: its signal, then produce one past it.
+  if(worker) { const uint32_t s=Load32(base,consuming->object+0x75c);signaled[s]=true;Store32(consuming->object+0x760,(s+1)%12); }
 }
 #if FORZA_TU4
 int trace_calls=0;
@@ -133,7 +138,8 @@ int main(int argc,char** argv) {
     forced_status=!std::strcmp(mode,"error")?-1:0x101;FfcbConsume(c,memory);
     CHECK(c.r3.u32==0 && taken==0 && wake_calls==0 && raw_calls==1 && original_calls==0);
   } else if(!std::strcmp(mode,"wrap-reuse")) {
-    for(int i=0;i<25;++i) { signaled[i%12]=true;c=Context();FfcbConsume(c,memory);CHECK(c.r3.u32==1); }
+    // Each slot signalled with produce one past it, as End leaves it.
+    for(int i=0;i<25;++i) { signaled[i%12]=true;Store32(object+0x760,(i%12+1)%12);c=Context();FfcbConsume(c,memory);CHECK(c.r3.u32==1); }
     CHECK(Load32(memory,object+0x75c)==1 && taken==25 && wake_calls==0);
     // Discard old pending slots, reinitialize at the identical address, then wake.
     for(bool& state:signaled) state=false;Init(object);c=Context();FfcbConsume(c,memory);
@@ -341,6 +347,19 @@ int main(int argc,char** argv) {
     forza::ffcb::EndReplay();
     Store32(cb+0x74,0);Store32(object+0x75c,6);
     CHECK(!forza::ffcb::SkipEmptyReplay(c,memory) && would_replays==2);forza::ffcb::EndReplay();
+  } else if(!std::strcmp(mode,"resync")) {
+    // Taken at lead 0 outside End's tail: a ring old. The consume is skipped with the signal put
+    // back and the index kept; once produce has passed the slot it applies.
+    Store32(object+0x760,0);signaled[0]=true;FfcbConsume(c,memory);
+    CHECK(native_consumes==0 && signaled[0] && slot_sets==1 && resyncs==1 && Load32(memory,object+0x75c)==0);
+    // In End's tail (signalled, produce not yet moved on): fresh, applied.
+    end_signalling.store(forza::ffcb_ring::SlotMark(object,0));
+    c=Context();FfcbConsume(c,memory);
+    CHECK(native_consumes==1 && resyncs==1 && Load32(memory,object+0x75c)==1);
+    end_signalling.store(0);
+    // Produce past the slot: applied, no resync.
+    Store32(object+0x760,3);signaled[1]=true;c=Context();FfcbConsume(c,memory);
+    CHECK(native_consumes==2 && resyncs==1);
   } else if(!std::strcmp(mode,"forced-skips")) {
     // FORZA_TEST_FFCB_FORCE_SKIPS=0:3: the first three consumes are skipped whatever the ring says
     // (the slot is ready), the fourth applies.
@@ -429,7 +448,7 @@ MODES = ('ready', 'missing', 'set-race', 'error', 'other-status', 'wrap-reuse',
 # Title Update 4 only (#582).
 TU4_MODES = ('guards-off', 'unfillable', 'fillable', 'worker-park', 'replay', 'replay-off',
              'read-ring', 'pass-end', 'trace-cap', 'trace-off', 'replay-owned', 'end-signal',
-             'replay-hold', 'hold-limit', 'replay-guard-off', 'forced-skips')
+             'replay-hold', 'hold-limit', 'replay-guard-off', 'forced-skips', 'resync')
 OFF = {'guards-off', 'replay-off'}
 
 def fixture(source, ring):

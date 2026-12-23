@@ -3766,7 +3766,8 @@ slots the worker is beginning again: one caught replay logged `produce 5 consume
 slot being replayed. A slot Begin resets during the replay passes a check made before it, which is the crash. Laps
 also come without any skip: the main build without these guards crashed the same way on that machine, and the #725
 section has the same chain from a render thread held for seconds. The marks below cover any lap, as long as the
-worker is between its Begin and the end of its End when the replay starts.
+worker is between its Begin and End's signal when the replay starts; a Begin that comes during a replay is held
+until the replay is over.
 
 **No change in a healthy run** (the guards on): 5 minutes of free roam with driving, two pauses and the map, 30.0 fps,
 22,440 consumes, every slot ready at once, no #512 wake, the close line `0 consumes skipped ..., 0 skipped after 2 or
@@ -3824,11 +3825,14 @@ build keeps #512's wait):
     reads the worker's mark; the worker (the Begin hook) marks the slot it is about to begin, then reads the
     render thread's. Both marks are sequentially consistent, so at least one side sees the other: the replay of a
     slot being recorded is skipped, and a Begin of a slot being replayed waits until that replay has returned
-    (`src/platform/ffcb_ring.h` SlotMarks; a two-thread test fails with either side's store and load swapped or
-    a relaxed store). A mark holds the FFCB object and the slot; End clears only the mark its thread's Begin set
-    for that object, just before End signals the slot (the SetEvent wrapper sub_824A0310 called from `82419904`,
-    for that slot's event, after sub_8241A4A0 has finished the buffer): a render thread that this signal wakes
-    replays its complete slot. A held Begin logs after 100 ms (`FFCB: a HUD worker Begin waits for the replay of
+    (`src/platform/ffcb_ring.h` SlotMarks; a two-thread race test, a replayer and a recorder on one slot for
+    300,000 rounds, caught either side's store and load swapped and a relaxed store on either side in 3 of 3
+    runs here; it is a race test, not one that fails by construction, and a relaxed load is not caught on
+    x86). A mark holds the FFCB object and the slot. It is cleared just before End signals the slot (the SetEvent
+    wrapper sub_824A0310 called from `82419904`, after sub_8241A4A0 has finished the buffer), as the mark of
+    End's object (r31 there) and of the slot whose event r3 is, whichever thread set it; an End that does not
+    signal (no Begin open) clears the mark of its object and produce index read before it. A render thread that
+    the signal wakes replays its complete slot. A held Begin logs after 100 ms (`FFCB: a HUD worker Begin waits for the replay of
     its slot`), shows in the stall dump (`HUD worker Begin held N ms for the replay of slot S`), and goes on after
     2 s with a warning (as without the guard). By reading, the hold cannot close a cycle: the worker holds no lock
     of its queue at a Begin (sub_824A4070 releases it before the list runs; sub_8247F818 takes none), the render

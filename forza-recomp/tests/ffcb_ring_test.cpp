@@ -188,6 +188,18 @@ void MarksExclude() {
   std::printf("marks: %ld replays, %ld skips, %ld holds\n", replays.load(), skips.load(), holds.load());
 }
 
+void Lapped() {
+  // Taken at lead 0 outside End's tail: a lap old.
+  CHECK(LappedTake(4, 4, false));
+  CHECK(LappedTake(0, 0, false));
+  // End's tail (signalled, produce not yet moved on): a fresh slot.
+  CHECK(!LappedTake(4, 4, true));
+  // A ring in step: produce has passed the slot.
+  for (uint32_t lead = 1; lead < 12; ++lead) CHECK(!LappedTake((4 + lead) % 12, 4, false));
+  // Not a ring index.
+  CHECK(!LappedTake(12, 12, false));
+}
+
 void Parked() {
   CHECK(kTu4ApplyReplayReturn == 0x8249E118);
   // Parked on this ring's event, no worker wait returned during the read.
@@ -306,6 +318,7 @@ int main() {
   TwoReads();
   WorkerSlot();
   MarksExclude();
+  Lapped();
   Parked();
   GiveUps();
   std::printf("ffcb ring: %s\n", failures ? "FAIL" : "PASS");

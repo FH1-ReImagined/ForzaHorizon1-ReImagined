@@ -101,6 +101,18 @@ class SlotMarks {
 constexpr int64_t kHoldLogUs = 100000;
 constexpr int64_t kHoldGiveUpUs = 2000000;
 
+// --- The resync after a lap ---------------------------------------------------------------
+// A consume took its slot's signal at once although produce has not passed the slot (lead 0):
+// in a ring in step that happens only in End's tail (End signals, then moves produce on), which
+// the End hook marks. Otherwise the render thread is a full ring behind (after a burst of consume
+// skips, or a render thread held for seconds): the slot holds the buffer the worker ended a ring
+// ago and is the worker's next Begin. The consume is then skipped once more, with the signal put
+// back, so the lead at the next consume of that slot is 1 to 3 again and the ring is back in
+// step. `end_signalling`: End's signal of this slot is in progress (read before `produce`).
+inline bool LappedTake(uint32_t produce, uint32_t slot, bool end_signalling) {
+  return slot < 12 && produce == slot && !end_signalling;
+}
+
 // --- F2: a consume no queued HUD frame can fill ----------------------------------------------
 // The slot the render thread waits for is signalled only by the HUD worker's End, which runs in
 // a HUD list the worker takes from its queue, one list per wake. When the worker is parked in
