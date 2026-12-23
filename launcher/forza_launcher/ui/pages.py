@@ -105,7 +105,9 @@ class IntelDriverNotice(QFrame):
         if not fix:
             return self.refresh()
         self._store(fix)
-        self.window.status("Graphics API: Direct3D 12 (Settings > Graphics)", False)
+        from .. import antialiasing
+        self.window.status("Graphics API: Direct3D 12 (Settings > Graphics)" +
+                           (". " + antialiasing.for_backend_note(self.cfg.settings) if "forza_antialiasing" in fix else ""), False)
 
     def answer(self, use):
         if not self.cfg.vulkan_offer_text():
@@ -218,6 +220,11 @@ class PlayPage(QWidget):
         row.addWidget(self.stop, 0, Qt.AlignVCenter)
         row.addStretch(1)
         cl.addLayout(row)
+        # Where free roam starts: FH1's Colorado, or an imported Forza Horizon 2 world (#821,
+        # experimental). Hidden until one is imported (Mods > Mods).
+        from .fm4_tracks import WorldPicker
+        self.world_picker = WorldPicker(cfg)
+        cl.addWidget(self.world_picker)
         self.vr_note = label("VR is experimental: it is playable, but expect rough edges. "
                              "Take a break if you feel motion sickness.", "warn")
         self.vr_note.hide()
@@ -305,6 +312,7 @@ class PlayPage(QWidget):
         cfg = self.cfg
         self.intel_driver.refresh()
         self.offline_notice.refresh()
+        self.world_picker.refresh()
         root = cfg.game_files()
         if (root / "default.xex").is_file():
             files_ok, files_msg = installer.check_game_folder(root)
@@ -887,7 +895,7 @@ class SetupPage(QWidget):
         state, text = "unavailable", "Build the game first."
         if g is not None:
             try:
-                state, text = shader_prebuild.status(game.build_plan(self.cfg, g, write=False),
+                state, text = shader_prebuild.status(shader_prebuild.status_plan(self.cfg, g),
                                                      shader_prebuild.build_problem(self.cfg),
                                                      vendor=self.cfg.gpu_vendor(),
                                                      recommend_first=self.cfg.d3d12_for_intel_driver())

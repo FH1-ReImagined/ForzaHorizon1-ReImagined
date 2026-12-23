@@ -158,8 +158,22 @@ def _tree_size(p: Path) -> int:
 
 # ---- What is installed --------------------------------------------------------------------------
 
+WORLD_KINDS = ("fh2ff", "fh2")    # track.json's kind of a Forza Horizon 2 world (fh2ffworld.py)
+
+
+def is_world(info: dict) -> bool:
+    """Whether an import is one of Forza Horizon 2's worlds (#821), not a circuit: its database
+    has free roam's row 317 on the world, and nothing of a circuit is done to it."""
+    return info.get("kind") in WORLD_KINDS
+
+
 def installed(cfg) -> list:
     """The imported circuits, by name: each its track.json (key, folder, name, size, spawn...)."""
+    return [i for i in imports(cfg) if not is_world(i)]
+
+
+def imports(cfg) -> list:
+    """Everything in the store: the circuits and Forza Horizon 2's worlds (fh2ffworld.py)."""
     out = []
     try:
         dirs = sorted(store(cfg).iterdir())
@@ -180,7 +194,7 @@ def installed(cfg) -> list:
 
 
 def find(cfg, key: str):
-    return next((i for i in installed(cfg) if i["key"] == key), None)
+    return next((i for i in imports(cfg) if i["key"] == key), None)
 
 
 def total_size(cfg) -> int:

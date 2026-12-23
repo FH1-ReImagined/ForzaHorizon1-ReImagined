@@ -501,6 +501,14 @@ def d3d12_status(plan, vendor="", recommend_first=False) -> tuple:
                     + (f", built in {stamp['seconds']:.0f} s" if stamp.get("seconds") else "") + ".")
 
 
+def status_plan(cfg, game):
+    """The plan the prebuild's status compares with its record: the player's settings, as the prebuild builds for them
+    (battery_saver=False below). Battery saver's --resolution_scale=1 (#1092) would otherwise look like a change of
+    settings since the last prebuild on every start on battery."""
+    from . import game as game_mod
+    return game_mod.build_plan(cfg, game, write=False, battery_saver=False)
+
+
 def status(plan, build_problem_text="", vendor="", recommend_first=False) -> tuple:
     """(state, text): 'unavailable', 'none' (never prebuilt here), 'recommended' (never prebuilt, on Direct3D 12
     with recommend_first: see d3d12_status), 'stale' (offer it again: the text says why) or 'done'. 'rebuild' when
@@ -617,11 +625,11 @@ def run_game(plan, progress=None, cancelled=None, log=print, poll=0.25, d3d12=No
     d3d12: a Direct3D 12 run, {"limit": s, "stall": s, "exit": s} (D3D12_*_LIMIT): it is stopped
     when it takes longer in all, when its progress stops for `stall` once it started, or when it
     has not exited `exit` after the replay was complete (a game that ignored the flag)."""
-    from .game import clean_shm, log_is_current, log_path_of, prepare_log
+    from .game import clean_shm, log_is_current, log_path_of, prepare_log, session_start
     from .shader_warmup import Monitor
     log_file = log_path_of(plan)
     prepare_log(plan, log)
-    monitor = Monitor(log_file)
+    monitor = Monitor(log_file, start=session_start(plan, log_file))
     env = cleanenv.clean_environment()
     for k in plan.unset:
         env.pop(k, None)
@@ -683,7 +691,8 @@ def run_game(plan, progress=None, cancelled=None, log=print, poll=0.25, d3d12=No
     # before the start) and been written since it started: a run that ended moments ago leaves a
     # recent log, which must not count as this one's (#298 review).
     fresh = log_is_current(plan) and _written_since(log_file, started_at)
-    tail = _log_tail(log_file) if fresh else []
+    # A log that could not be moved aside still holds the last session first: read from where this run began.
+    tail = _log_tail(log_file, start=session_start(plan, log_file)) if fresh else []
     if proc.returncode != 0 or not any(DONE_LINE in line for line in tail):
         if not tail:
             low = console.lower()
@@ -728,12 +737,13 @@ def _console_text(f, max_bytes=16 * 1024) -> str:
         f.close()
 
 
-def _log_tail(log_file, max_bytes=256 * 1024):
+def _log_tail(log_file, max_bytes=256 * 1024, start=0):
+    """The run's last lines, nothing before byte `start` (game.session_start, #1191)."""
     try:
         with open(log_file, "rb") as f:
             f.seek(0, os.SEEK_END)
             size = f.tell()
-            f.seek(max(0, size - max_bytes))
+            f.seek(max(start if start <= size else 0, size - max_bytes))
             data = f.read()
     except (OSError, TypeError):
         return []

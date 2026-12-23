@@ -135,9 +135,9 @@ class MainWindow(QMainWindow):
                 cfg.save()
             except OSError:
                 pass
-        if cfg.detect_specs() or cfg.notices:   # once, and again when the graphics card changed (#206)
+        if cfg.detect_specs_at_start():   # once, and again when the graphics card changed (#206)
             try:
-                cfg.save()   # a one-time change (cfg.notices) is saved at once, so it is never made again
+                cfg.save()   # a one-time change (cfg.notices, a failed try of specs.tries) is saved at once
             except OSError:
                 pass
         # The Vulkan driver's API version (#672): before the first settings are written on a new
@@ -674,15 +674,21 @@ class MainWindow(QMainWindow):
         # values back at the next Play (#1092).
         self.settings._take_ingame_graphics()
         from .. import config, schema, specs
-        self.cfg.d["settings"] = {**schema.defaults(), **config.FIRST_RUN}
-        self.cfg.apply_preset(self.cfg.gpu_vendor())
-        self.cfg.apply_intel_vulkan_default()   # Direct3D 12 where a new launcher.json gets it (#1065)
-        self.cfg.settings.update(specs.recommended(self.cfg.pc_specs(), self.cfg.settings, self.cfg.gpu_vendor()))
+        # The new settings are made on a dict of their own and go in at the end in one step: the shader prebuild
+        # can plan from the live settings on its worker thread meanwhile, and must never see bare defaults (#1187).
+        # The view shares the rest of the config: the steps' changes to gpu, online and advanced are the live ones.
+        settings = {**schema.defaults(), **config.FIRST_RUN}
+        new = self.cfg.with_settings(settings)
+        new.apply_preset(new.gpu_vendor())
+        new.apply_intel_vulkan_default()   # Direct3D 12 where a new launcher.json gets it (#1065)
+        settings.update(specs.recommended(new.pc_specs(), settings, new.gpu_vendor()))
         # Leave cfg.online (the Servers page's choice: Offline, Local, Custom, Public) alone (#1091).
         self.cfg.d["profile"] = {"mode": "own", "xenia_content": "", "xenia_xuid": ""}
         for k in ("extra_args", "extra_env", "extras_toml"):
             self.cfg.advanced[k] = ""
-        online_features.keep_off_after_reset(self.cfg)
+        new.apply_integrated_default()   # Scene anti-aliasing Off as the card's button sets it (#640)
+        online_features.keep_off_after_reset(new)
+        self.cfg.d["settings"] = settings   # a new dict, as before: the page is rebuilt from it
         self.settings.rebuild()
         self.settings.flush()
 
@@ -1079,7 +1085,9 @@ class MainWindow(QMainWindow):
         self.session = None
         # a session that drove an imported FM4 circuit (#648, #1127) sends no shader list: its
         # shaders are FM4's. Co-op results are as in any session
-        fm4_circuit = False
+        # (a Forza Horizon 2 world's are FH2's, and its co-op results count nowhere, #821)
+        world = bool(getattr(self.session_plan, "fh2_world", ""))
+        fm4_circuit = world
         if getattr(self.session_plan, "fm4_circuits", ()):
             from .. import fm4tracks
             fm4_circuit = fm4tracks.drove_circuit(game.log_path_of(self.session_plan),
@@ -1090,14 +1098,15 @@ class MainWindow(QMainWindow):
         except Exception as e:
             paths.log_error("start the shader list upload", e)
         try:  # co-op campaign results (#309): the player's own festival event results to its save
-            profile = getattr(self.session_plan, "save_profile", None)
-            coop_grant.record_session(self.cfg, profile, getattr(self, "_session_started", 0),
-                                      time.time())
-            notes = self._coop_notes = []
-            self._coop_thread = coop_grant.after_session_in_background(
-                self.cfg, profile, lambda line: (print(line), notes.append(line)))
-            if self._coop_thread is not None:
-                self._coop_timer.start()
+            if not world:
+                profile = getattr(self.session_plan, "save_profile", None)
+                coop_grant.record_session(self.cfg, profile, getattr(self, "_session_started", 0),
+                                          time.time())
+                notes = self._coop_notes = []
+                self._coop_thread = coop_grant.after_session_in_background(
+                    self.cfg, profile, lambda line: (print(line), notes.append(line)))
+                if self._coop_thread is not None:
+                    self._coop_timer.start()
         except Exception as e:
             paths.log_error("start applying co-op results", e)
         self.play.challenges.refresh(force=True)  # the session's results are on the server now
