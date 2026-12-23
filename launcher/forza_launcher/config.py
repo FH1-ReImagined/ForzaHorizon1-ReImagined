@@ -901,7 +901,7 @@ def parse_toml(text: str) -> dict:
 def flatten(table: dict, prefix="") -> dict:
     """Nested tables join their names with '_' (a [gpu] table's vsync is gpu_vsync): the SDK's rule."""
     out = {}
-    for k, v in table.items():
+    for k, v in sorted(table.items()):  # the SDK's order: of a name given both ways, the last one counts
         key = prefix + k
         if isinstance(v, dict):
             out.update(flatten(v, key + "_"))
@@ -954,11 +954,19 @@ def _too_big(value) -> int | None:
     return value if isinstance(value, int) and not -2**63 <= value < 2**63 else None
 
 
-def too_big_setting(table: dict):
-    """(name, integer) of the first integer in parsed TOML that does not fit in 64 bits, or None. tomllib takes
-    any size, but the game's parser refuses the file, and the game then starts without any setting of
-    forza.toml (#1049)."""
-    return next(((k, _too_big(v)) for k, v in flatten(table).items() if _too_big(v) is not None), None)
+def too_big_setting(table: dict, path=()):
+    """(name, integer) of the first integer in parsed TOML that does not fit in 64 bits, or None; the name is
+    `key` or `[table] key`, as the player wrote it. tomllib takes any size, but the game's parser refuses the
+    file, and the game then starts without any setting of forza.toml (#1049)."""
+    for k, v in table.items():
+        if isinstance(v, dict):
+            found = too_big_setting(v, path + (k,))
+        else:
+            big = _too_big(v)
+            found = None if big is None else (f"[{'.'.join(path)}] {k}" if path else k, big)
+        if found is not None:
+            return found
+    return None
 
 
 def too_big_text(text: str) -> str:
@@ -967,9 +975,9 @@ def too_big_text(text: str) -> str:
     if found is None:
         return ""
     name, big = found
-    if name == "profile_xuid" and 0 < big < 2**64:
+    if name in ("profile_xuid", "[profile] xuid") and 0 < big < 2**64:
         return (f"{name} = 0x{big:016X} is a number too big for the game, which then ignores every setting of "
-                f"forza.toml. Write the ID with quotes: {name} = \"{big:016X}\"")
+                f"forza.toml. Put the ID in quotes there: \"{big:016X}\"")
     return f"{name} has a number too big for the game ({big}), which then ignores every setting of forza.toml."
 
 

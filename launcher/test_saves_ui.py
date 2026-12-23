@@ -253,6 +253,46 @@ class SaveUITests(unittest.TestCase):
                 start = SimpleNamespace(argv=argv, env=env, toml_text=text, log_dir=self.root)
                 self.assertEqual(catalog_import.identity_refusal(start), '', (argv, env, text))
 
+    def refusal(self, argv=(), env=None, text=''):
+        from forza_launcher import catalog_import
+        with patch.dict(os.environ):
+            os.environ.pop('FORZA_XUID', None)
+            os.environ.pop('REX_PROFILE_XUID', None)
+            return catalog_import.identity_refusal(SimpleNamespace(
+                argv=list(argv), env=env or {}, toml_text=text, log_dir=self.root))
+
+    def test_a_short_id_says_what_keeps_its_career(self):
+        full = '0000000000000E03'
+        for args, says in (((['--profile_xuid=E03'],), full+'.'), (((), {'FORZA_XUID': '0xe03'}), full+'.'),
+                           (((), {'REX_PROFILE_XUID': 'E03'}), full+'.'),
+                           (((), None, 'profile_xuid = "E03"'), f'"{full}".'),
+                           (((), None, 'profile_xuid = 3587'), '"0000000000003587".'),  # the digits are the text
+                           (((), None, '[profile]\nxuid = "E03"'), f'"{full}".')):
+            with self.subTest(args=args):
+                self.assertTrue(self.refusal(*args).endswith('To keep a career made under it, write '+says))
+        for value in ('nonsense', '-1', '0'*16, 'F'*17):
+            self.assertNotIn('career', self.refusal(['--profile_xuid='+value]))
+        self.assertIn('remove xuid of [profile] from', self.refusal(text='[profile]\nxuid = "E03"'))
+
+    def test_the_launchers_own_xenia_flag_is_not_sent_to_the_flags(self):
+        for xuid in ('E03', '0'*16):
+            own = [f'--user_data_root={self.root/("xenia-"+xuid)}', '--cache_root=c', '--profile_xuid='+xuid]
+            says = self.refusal(own)
+            self.assertIn('Settings > Profile > Continue a Xenia Canary save', says)
+            self.assertNotIn('Extra command-line flags', says)
+            self.assertNotIn('career', says)
+            self.assertIn('Extra command-line flags', self.refusal([f'--user_data_root={self.root}', own[2]]))
+
+    def test_a_zero_in_forza_toml_is_the_default_profile(self):
+        from forza_launcher import catalog_import
+        for value in ('0', '0.0', '"0"', '"0000000000000000"', '0x0', '""'):
+            for text in ('profile_xuid = '+value, '[profile]\nxuid = '+value):
+                with self.subTest(text):
+                    self.assertEqual(self.refusal(text=text), '')
+                    self.assertEqual(catalog_import.identity_for_plan(SimpleNamespace(
+                        argv=[], env={}, toml_text=text, log_dir=self.root)), (bytes.fromhex(game.LOCAL_PROFILE), ()))
+        self.assertNotEqual(self.refusal(text='profile_xuid = 0.5'), '')
+
     def test_a_repaired_save_starts_without_a_question(self):
         from forza_launcher import save_editor
         launched = []
@@ -263,6 +303,23 @@ class SaveUITests(unittest.TestCase):
             self.wait_done()
         asked.assert_not_called()
         self.assertEqual(launched, [True])
+
+    def test_an_empty_sdk_variable_is_unset_on_windows_only(self):
+        from forza_launcher import catalog_import, paths
+        owner, system = 'E030000004B490FA', '1234567890123456'
+        for windows, value, expected in (
+                (True, '', (owner, ('forza.toml',))), (False, '', (game.LOCAL_PROFILE, (
+                    'SDK settings environment', 'SDK environment', 'forza.toml'))),
+                (True, system, (system, ('SDK settings environment', 'SDK environment', 'forza.toml')))):
+            with self.subTest(windows=windows, value=value), patch.object(paths, 'IS_WINDOWS', windows), \
+                    patch.dict(os.environ, {'REX_PROFILE_XUID': system}):
+                os.environ.pop('FORZA_XUID', None)
+                start = SimpleNamespace(argv=[], env={'REX_PROFILE_XUID': value}, log_dir=self.root,
+                                        toml_text=f'profile_xuid = "{owner}"')
+                identity, sources = catalog_import.identity_for_plan(start)
+                self.assertEqual((identity.hex().upper(), sources), expected)
+                start.env = {'FORZA_XUID': ''}  # the game reads this one itself: empty is its default profile
+                self.assertEqual(catalog_import.identity_for_plan(start)[0].hex().upper(), game.LOCAL_PROFILE)
 
     def test_the_check_uses_the_identity_the_start_signs_in_with(self):
         from forza_launcher import save_editor
@@ -285,7 +342,14 @@ class SaveUITests(unittest.TestCase):
                  (plan(toml=f'profile_xuid = 0x{owner}'), game.LOCAL_PROFILE, ()),
                  (plan(toml=f'profile_xuid = "{owner}"\nother = [{{a = 0x{owner}}}]'), game.LOCAL_PROFILE, ()),
                  (plan(['--profile_xuid=0x'+owner.lower()]), owner, ('flag',)),  # as strtoull reads it
-                 (plan(toml=f'[profile]\nxuid = "{owner}"'), owner, ('forza.toml',)),  # joined, as the SDK does
+                 (plan(toml=f'[profile]\nxuid = "{owner}"'), owner, ('forza.toml table',)),  # joined, as the SDK does
+                 # both: the top one counts, also when it says the default profile
+                 (plan(toml=f'profile_xuid = "{owner}"\n[profile]\nxuid = "{digits}"'), owner,
+                  ('forza.toml', 'forza.toml table')),
+                 (plan(toml=f'profile_xuid = ""\n[profile]\nxuid = "{digits}"'), game.LOCAL_PROFILE,
+                  ('forza.toml', 'forza.toml table')),
+                 (plan(toml=f'profile_xuid = 1979-05-27\n[profile]\nxuid = "{digits}"'), digits, ('forza.toml table',)),
+                 (plan(toml=f'profile_xuid = "{owner}"\n[profile]\nxuid = 0x{owner}'), game.LOCAL_PROFILE, ()),
                  (plan(env={'REX_PROFILE_XUID': owner}, toml='profile_xuid = "1"'), owner,
                   ('SDK settings environment', 'forza.toml')),
                  (plan(['--profile_xuid='+owner], {'REX_PROFILE_XUID': digits}), owner,

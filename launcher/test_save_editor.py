@@ -449,7 +449,8 @@ class OtherProfileTests(unittest.TestCase):
         for override, place in (('environment', 'the FORZA_XUID environment variable from your system'),
                                 ('settings environment', 'FORZA_XUID from Settings > Advanced > Environment variables'),
                                 ('flag', '--profile_xuid from Settings > Advanced > Extra command-line flags'),
-                                ('forza.toml', 'profile_xuid from Settings > Advanced > Other settings')):
+                                ('forza.toml', 'profile_xuid from Settings > Advanced > Other settings'),
+                                ('forza.toml table', 'xuid of [profile] from Settings > Advanced > Other settings')):
             for raw, advice in ((own, 'My own profile'), (xenia, f'pick {self.XENIA}'),
                                 (self.save_of('E0300000CCCCCCCC'), 'restore a backup')):
                 if (override, advice) == ('flag', 'restore a backup'):
@@ -475,11 +476,22 @@ class OtherProfileTests(unittest.TestCase):
         self.cfg.profile['mode'] = 'xenia'
         for raw in (self.save_of(self.COPY), self.save_of('E0300000CCCCCCCC')):
             note = self.check(raw, self.XENIA, ('flag',))
-            self.assertIn('choose Settings > Profile > My own profile, then add --profile_xuid=', note)
+            # My own profile would play another save than the copy that was checked
+            self.assertNotIn('My own profile', note)
+            self.assertIn('set FORZA_XUID', note)
+            self.assertIn('in Settings > Advanced > Environment variables', note)
+            self.assertNotIn('--profile_xuid', note)
             self.assertNotIn('First remove', note)
             self.assertNotIn('change --profile_xuid', note)
         self.assertIn('pick the profile it came from', note)
         self.assertIn(f'and pick {self.XENIA}', self.check(self.save_of(self.XENIA), self.STRANGER, ('flag',)))
+        # FORZA_XUID beats whatever else is set, one from the system too: nothing to remove first
+        for xuid in (self.COPY, editor.game.LOCAL_PROFILE):
+            for overrides in (('flag',), ('environment', 'flag'), ('settings environment', 'flag', 'forza.toml')):
+                note = self.check(self.save_of(xuid), self.XENIA, overrides)
+                self.assertIn(f'To play it, set FORZA_XUID={xuid} in Settings > Advanced > Environment', note)
+                self.assertNotIn('First remove', note)
+                self.assertNotIn('My own profile', note)
 
     def test_several_overrides_are_named_together(self):
         self.cfg.advanced['extra_args'] = '--profile_xuid='+self.STRANGER

@@ -409,7 +409,8 @@ OVERRIDES = {'environment': 'the FORZA_XUID environment variable from your syste
              'flag': f'--profile_xuid from {FLAGS}',
              'SDK environment': 'the REX_PROFILE_XUID environment variable from your system (then restart the launcher)',
              'SDK settings environment': 'REX_PROFILE_XUID from Settings > Advanced > Environment variables',
-             'forza.toml': 'profile_xuid from Settings > Advanced > Other settings'}
+             'forza.toml': 'profile_xuid from Settings > Advanced > Other settings',
+             'forza.toml table': 'xuid of [profile] from Settings > Advanced > Other settings'}
 
 
 def _remove_first(overrides):
@@ -421,13 +422,16 @@ def _remove_first(overrides):
 
 
 def _set_flag(xuid, overrides, continues_xenia):
-    """How to start as `xuid` ('' for one the player must know) with --profile_xuid. The game takes none of
-    two, so one that is there is changed, and Continue a Xenia Canary save, which passes its own, is left."""
+    """How to start as `xuid` ('' for one the player must know) with the save that was checked. The game takes
+    none of two --profile_xuid, so one that is there is changed. Continue a Xenia Canary save passes its own,
+    and My own profile would play another save than its copy: there FORZA_XUID, which beats the flag."""
+    if continues_xenia:
+        return (f'set FORZA_XUID={xuid} in' if xuid else 'set FORZA_XUID to that profile\'s 16-character ID in'
+                )+' Settings > Advanced > Environment variables'
     value = '--profile_xuid='+xuid if xuid else 'that profile\'s 16-character ID'
     if 'flag' in overrides:
         return f'change --profile_xuid in {FLAGS} to {value}'
-    add = f'add {value if xuid else "--profile_xuid= and "+value} to {FLAGS}'
-    return f'choose Settings > Profile > My own profile, then {add}' if continues_xenia else add
+    return f'add {value if xuid else "--profile_xuid= and "+value} to {FLAGS}'
 
 
 def unknown_owner_text(overrides=(), continues_xenia=False):
@@ -447,14 +451,15 @@ def other_owner_text(owner, current, xenia, overrides=(), continues_xenia=False)
     who = "the launcher's own profile" if current == game.LOCAL_PROFILE else current
     text = (f'This save was made under another profile ({owner}). The game would start as {who} and stop '
             'with an error right after the title screen.\n\n')
-    if owner == game.LOCAL_PROFILE:
+    if owner == game.LOCAL_PROFILE and not continues_xenia:
         return (text + _remove_first(overrides)
                 + 'It belongs to the launcher\'s own profile: choose Settings > Profile > My own profile.')
     if xenia:
         return text + _remove_first(overrides) + (
             'To play your Xenia save, choose Settings > Profile > Continue a Xenia Canary save '
             f'and pick {owner}.')
-    return (text + _remove_first([o for o in overrides if o != 'flag'])
+    # FORZA_XUID in Settings beats all the others, so nothing has to go first
+    return (text + ('' if continues_xenia else _remove_first([o for o in overrides if o != 'flag']))
             + f'To play it, {_set_flag(owner, overrides, continues_xenia)}.')
 
 
