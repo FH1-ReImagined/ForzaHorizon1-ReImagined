@@ -309,7 +309,105 @@ drawn at 2x, from its first render copy until 2 s after its last compression, th
 of physical memory in `readback_resolve_wait_range` (`src/platform/readback_wait.h`, owner
 `kLiveryBake`), the way the online photo does at its shutter: those resolves wait for the GPU
 and are copied back. That is a car loading with a paint job at 2x, about a second; Console
-never asks for it.
+never asks for it. If the game cannot make the thread that ends this hold, the paint job is drawn
+without it (the car may then show no scratches; one warning in the log for the session), and the
+paint job's next step or the next paint job tries again (#1188).
+
+At Console the same happened to every car with a paint job (#1174): driving, the car showed no
+scratches anywhere on its body (dents still showed), while photo mode had them. The game draws
+the picture with damage (step 14, `LivRenderDamageN`) into the same render target as the one
+without damage (step 12), a moment after it compressed that one: the copy's object keeps the
+target at +168 and the target its D3D texture at +4, the same for both copies. So the second
+picture's resolves have the keys of the first and are not copied back: both compressions read
+the first picture, and `LivPristineN` and `LivDamageN` had the same hashes in the paint job log.
+Console does not take the 2x hold. It waits only for the damage picture: when step 13 or 14
+makes the damage copy, the hook reads that target's memory from its fetch constant (its first
+level and its mips, 5,591,040 bytes at 1024x1024; the target keeps the format 8:8:8:8 as
+16:16:16:16 then, which the compression switches to 8:8:8:8 for its read) and puts it in
+`readback_resolve_wait_range` (owner `kLiveryDamage`, `src/platform/livery_hold.h` `CopyWait`)
+until the CPU has compressed the copy. Only the resolves into it wait for the GPU and are copied
+back (the renderer copies such a resolve to guest memory before it goes on to the next command,
+as for the 2x hold); the rest of the frame and the picture without damage stay as they were.
+The range is set from the copy to its compression, about 123 ms here; that is how long the
+setting holds the range, not a stall (the frames in it are below). One line per paint job says
+so (`Paint job <setup>: its damage picture (object <o>, <address> +<bytes> bytes) was copied back
+for its compression; the range was set <t> ms, from the copy to its compression (#1174)`). Seen
+here: the copy at 0D93D000, 0DF11000 and 1EAEE000 in the same session. When the fetch constant
+is not a 32-bit texture of the size made, all of physical memory waits instead, until the same
+compression, with a warning that gives the words read; that never happened here and was not
+timed (the 2x hold forced at Console once made a 682 ms frame, below). If the game cannot make
+the thread that ends a late wait, the copy is drawn without it (no scratches, as before; one
+warning in the log for the session) and the next copy tries again. The Paint Shop's previews
+(kind -1) and photo mode's copy (mode 7, which draws its own uncompressed damage texture and
+always had the scratches) are left as they were; a car without a paint job draws none. 2x keeps
+its hold and asks for nothing more. The decision is `WaitsForDamageCopy` in
+`src/platform/livery_bake.h`, tested in `tests/livery_bake_test.cpp`.
+
+Three lines should never come; each names the paint job, the damage copy's object and its range,
+and they are outside the paint job log's budget (at most 20 of each in a session): a wait that
+ended because its compression did not come within 10 s (a paint job dropped half way), a
+compression of that same copy that came after that (`... after its wait had ended: the car may
+show no scratches`), and a damage copy that waits while another one still does (`... waits
+while another one does: the range is <address> +<bytes>`). The game reuses objects (the next
+paint job's picture without damage often gets the object of the last damage copy), so an ended
+wait is forgotten as soon as any render texture is made at its object: only a compression of
+the very copy whose wait ended is told late.
+
+One paint job at a time: the game's paint job queue (`sub_825C3220`, TU4) takes the paint job at
+its front, runs its steps (`sub_82D5C5F8`, the only caller of the render steps) for as long as
+they make progress, and removes it only when its state is 18, done; the next one starts after
+that. The same function also gives one step at a time to the paint jobs of a
+second list that are in another phase (4 or 5); whether those can be at steps 13 and 14 was not
+followed. In every log here, the steps of two paint jobs never interleaved, and step 13 (the
+2048 picture with damage) never came: each driving paint job made its picture without damage
+(step 12), compressed it, made the damage copy (step 14) and compressed that, and the wait ended
+at that compression (copy 52.665, compression and end of the wait 52.788 in one disc build
+paint job). If two waits ever overlapped, the range would cover both until the first of the two
+compressions, which shrinks it to the copy left (from 0D93D000 to the end of a copy at 1EAEE000
+that is about 290 MB, the world's depth target included), and the line above would say so.
+
+Checked (Linux, RX 9060 XT with RADV, Vulkan, 30 fps, the Lancia Delta S4 with a one-layer
+design, Cosmetic Damage on, the same spot and camera as for the report), on Title Update 4 and on
+the disc build:
+
+- With the car's damage forced to 1.0 through a local test hook, Console now shows the scratches
+  on the whole body, as 2x does, where before it showed none. The two compressions have
+  different hashes at every paint job (`DF417038 ...` for the damage picture against
+  `AD3E120F ...`); with the wait switched off (a local test switch) they are the same again, on
+  both builds.
+- Disc build: the copy's memory read through the same +168 and +4 (its counterpart of
+  `sub_82F12410` is `sub_82D6ADD0`), at 0D93D000 and 0DF11000, 5,591,040 bytes, no warning.
+- Title Update 4: real hits on the barriers and a guardrail at Console, nothing forced,
+  scratched the painted body; photo mode, 2x (the hold's line, no wait line) and an unpainted car
+  (no paint job, no wait) look as before. A Garage visit and a car change draw the paint job
+  again, and each time the wait ends at the damage compression (one line each).
+
+When a paint job is drawn: every one here was drawn in a load or a menu (after loading, after
+the Garage, after a car change, after the Paint Shop), and in the test save only the player's
+own car has a paint job. That CPU cars and traffic have none is not from the game's code: in the
+checks of #659 below a race with 7 CPU cars ran 35 s with no paint job made (at 2x); no race was
+run for this change. Online, another player's car with a paint job that joins free roam is drawn
+while you drive; that was not run here, so what the waits cost inside a frame while driving was
+not measured. What they cost in a load or a menu (disc build, frame cost CSV): the damage
+picture's six copies (its first level and five mips, 5,591,040 bytes) come back in one frame,
+and the command processor waited 1.3 to 3.0 ms for the GPU for them and spent about 0.3 ms
+copying. Without the wait, the paint job after the Garage copied nothing back between its damage
+copy and its compression; in the load other resolves were copied back in that time (28, 36.4 MB,
+11.5 ms of waiting), and which frames they fell in was not kept. While driving, each of the six
+waits would also wait for the GPU work queued before it.
+
+Frames, Title Update 4, Console, from 0.5 s before a paint job starts to 1 s after its last
+compression (about 1.8 s, 55 frames), 3 runs each with and without the wait, the median of the
+runs' medians and of their worst frames:
+
+| Paint job | Without the wait | With the wait |
+| --- | --- | --- |
+| First after loading (in the load into free roam) | 33.5 ms, worst 108.2 ms (66.1, 109.1, 108.2) | 33.4 ms, worst 67.8 ms (66.9, 70.2, 67.8) |
+| After a Garage visit (leaving the outpost) | 33.5 ms, worst 84.8 ms (84.3, 84.8, 85.7) | 33.6 ms, worst 84.8 ms (85.7, 84.8, 84.7) |
+| After a car change (in the outpost's menu) | 33.4 ms, worst 39.8 ms (36.8, 39.8, 42.4) | 33.6 ms, worst 41.2 ms (40.4, 41.8, 41.2) |
+
+The differences are inside the noise of these runs. Not checked: Direct3D 12, Windows, other
+graphics cards, online players' cars, two paint jobs drawn at once, and a frame while driving.
 
 ### Memory
 
@@ -383,6 +481,103 @@ registered mark readable, where the game's decal shows soft, stepped edges; 4x i
 crisper than 2x there. On the rear bumper, where the decal is small, the pack changes little. The pack must be in memory when the car loads (the paint job is drawn once
 then), which is why the decal pack asks to be read at start (its `pack.toml`, SDK patch 0436).
 Without that the car showed the game's decal.
+
+### The paint job log (#1155)
+
+A player's paint job (Console, Vulkan, Windows) lost whole regions, the base paint showing there,
+each time the game drew it again after Dak's Garage or the Paint Shop, but not when it was first
+drawn after loading. The car is drawn with the DXT5 textures the CPU compresses from the render
+copies in guest memory (overwriting the compressed texture in a test build turned the car white),
+so the regions are either missing from the picture the CPU read or from the drawing. To tell from
+one `forza.log` which, `src/hooks/livery_bake.cpp` logs a few lines for each paint job drawn, at
+both levels:
+
+- `Paint job <setup>: mode <m>, kind <k>, layout <n>x<n>`: a paint job starts (kind -1 the Paint
+  Shop's editor, 1 a car's, 2 photo mode's copy);
+- `Paint job <setup> (mode, kind, step, scale): makes <name> <w>x<h>, <l> levels, object <o>`:
+  each texture its steps make, at the size made (2048 at 2x): the DXT5 textures (`LivPristineN`,
+  `LivDamageN`, made first) and the render copies (steps 11 and 12 the picture without damage at
+  2048 and 1024, 13 and 14 with damage); the object is the one a compression line names. The Paint
+  Shop's previews (kind -1, `ui_thumbnail`) make such lines too;
+- `Paint job compression <n>: object <o> (<w>x<h> at <address>) into object <o> (DXT5 at
+  <address>): parts <8 hashes>, <p>% texels 0, lower levels <hash>; DXT5 parts <8 hashes>`: after
+  the CPU's read, a hash of each eighth of the render copy's first level (each eighth is a band of
+  rows of the layout), its share of texels that are 0 (nothing drawn there), one hash of its other
+  levels (the compression reads every level: the car is drawn mostly from those at a distance),
+  and the eighths of the DXT5 texture it made, with the time the hashing took. A compression with
+  the same hashes as the last one into the same DXT5 texture gets a short line instead
+  (`... (DXT5 at <address>): the same hashes as the last compression into it`);
+- a warning with a sample taken just before the read (one word per 4 KB) when the render copy
+  changed during the read.
+
+The same design drawn again gives the same hashes (garage and Paint Shop round trips here gave the
+same eight every time, and so did a new game session with the same saved design; Lancia Delta S4
+with a seven-layer design, Linux, RADV). Another design gives other hashes in the bands it covers,
+and another graphics card or driver may draw the same design to other bytes: compare a player's
+redraw with the first drawing in the same log, not with hashes from another PC. So a redraw with
+missing regions shows whether the CPU got another picture than the first drawing, in which bands,
+and whether that picture was still arriving: a good render copy with a bad DXT5 texture means the
+picture changed under the read, a bad render copy that the picture in memory was bad.
+
+While a car's paint job is drawn (from its first texture until 2 s after its last compression) the
+Vulkan renderer logs every readback miss: `vulkan_readback_log_misses` is set, the window says so
+in a line (with the player's value) and the player's value is put back after it, in another line.
+With `readback_resolve = some` a resolve whose key was copied back before is not copied again and
+not logged. So a compression with no `Readback miss ... waited ... for the GPU` line for its
+address since its `makes` line got whatever was in memory: only a `waited` miss means the CPU had
+the picture in time; a `deferred, copied back when the GPU is done` miss lands later, and with
+`vulkan_readback_defer_skip` on a `not copied back` miss never does. The window opens only where
+it can say that: the Vulkan renderer of the xenos plugin (`gpu_backend = vulkan` and `gpu_plugin`
+xenos or unset: on Windows the setting also exists under Direct3D 12, and a forza.toml may name
+ReGPU without `gpu_backend = d3d12`; neither prints these lines), `readback_resolve = some`, a
+car's paint job (not the Paint Shop's previews), and not at 2x, where the hold above copies every
+resolve back (those are not misses; at Console the damage copy's resolves are not misses either
+since #1174). Overlapping paint jobs share one window; at most 64 windows
+of at most 20 s in a session, and none once the line budget below is nearly used up (a line says
+when the windows run out). At worst that is every readback miss of the game during 64 windows of
+20 s; here a window logged about 85 lines at the first paint job after loading and about 30 at a
+redraw. The settings overlay's Save to config pressed during a window would save the setting on
+(the SDK saves every setting not at its default; the 2x hold has the same exposure); that only
+makes the log longer, and a change of the setting made in the overlay during a window is undone
+when it closes.
+
+Cost, measured here with this version (Title Update 4, Linux; two compressions a paint job): just
+before the game's read, a sample of one word per 4 KB, 0.01 ms at Console and 0.03-1 ms at 2x;
+after it, the first level, the lower levels and the DXT5 texture in full, 0.5-0.6 ms at Console
+(the game's own read and compression took 22-25 ms) and 2.4-2.5 ms at 2x (four times the bytes;
+its read took 91-165 ms). The eight parts are hashed in one loop: 0.43 ms for 4 MB against 0.86 ms
+one part after the other, 1.8 ms against 3.5 ms for 16 MB (a test program on the same PC). The
+lines have two budgets in a session: 500 for paint jobs, their textures, the readback windows and
+the short lines of repeated compressions (a Console redraw makes 10: about 50 paint jobs; each
+Paint Shop preview takes one), and 400 for every compression looked at (a repeat counts too) and
+the warnings, so the hashing stops after at most 399 compressions; the last line of each says it
+is used up. Paint Shop previews (`ui_thumbnail`, kind -1) came one for each design saved or
+applied here; browsing the list of designs made none. The compressions run as a job
+(`sub_825AF270`) on another thread than the main loop's (another thread id for each compression in
+the logs), and the paint job's steps wait for the job, so the hashing delays the finished paint
+job, not a frame. The Paint Shop's editor draws its sides every frame without these steps: editing
+a design made no lines here; leaving the Paint Shop draws the car's paint job once. With the
+non-default `protect_on_release = true` a released physical page can stay without access, so the
+log reads no guest memory then and says so once.
+
+Seen while adding it (Linux, RADV, Title Update 4, not on Windows; #1174, since fixed by the Console
+wait above): at Console both compressions of a paint job read the render copy at the same
+address (`0DF11000`, `0D93D000` in other sessions) and read the same bytes before and after the
+conversion, and the damage copy's resolve got no readback miss of its own; with the 2x hold
+forced at Console in a test build the damage copy read its own picture (`DF417038 ...`, 28.3% texels 0, against `AD3E120F ...`, 42.5%,
+the first copy's picture of that design, which both compressions read without the hold). Without
+the hold the readback window shows a `Readback miss ... waited` line for the first copy's resolve
+and none for the damage copy's; with the hold forced neither has one (every resolve is copied
+back, not missed). Whether scratches show on screen was not settled: after the same set of hits on
+a barrier and a guardrail no scratches showed at Console or at 2x (cosmetic damage on), so the
+hits were too light to tell. Forcing the 2x hold at Console (a test build of the previous version
+of this log) kept it on 2.3 s from the first render copy; the frames in it took 33 ms (30 fps)
+with one of 58 ms after a Garage visit, against at most 38 ms without the hold, and the first
+paint job after loading had a 682 ms frame in the hold against 105 ms without it (one run each).
+At 2x the warning above fired at every car load (three, with the car's design complete). With the
+first version of this log (a full hash before the read instead of a sample), in 3 of 18 paint jobs
+drawn at Console the first compression's hashes at the start of the read were those of older
+memory contents, yet the car was drawn complete.
 
 ## Shadow softness (#380)
 
@@ -561,6 +756,80 @@ softness), RADV; the validation layers (with synchronization validation) report 
 its passes. (They do report `VUID-vkCmdEndQuery-None-07007` once per host screenshot,
 `FORZA_SCREENSHOT_TRIGGER`, with the occlusion off as well.) The seven shadow-pass shaders are
 byte-identical in the disc's executable (`tools/fxobj_shaders.py` finds the same hashes), but
+the disc build was not run.
+
+## World lighting (#1022)
+
+**Settings > Graphics > World detail > Lighting** and the in-game **Graphics** screen offer
+Console (default) and Realistic (`world_lighting`, `console` or `realistic`). It applies live
+(Save in the in-game Graphics screen).
+
+FH1's sun, sky light, ground bounce and fog colours come from the track's time-of-day keys and
+are tinted warm: the midday sun has about 57% as much blue as red, the ground bounce and height
+fog are orange, and the zones' colour-grading lookups add a warm/teal tint on top. Realistic
+keeps each colour's brightness (Rec. 709 luma) and:
+
+| What | Where it is | Realistic |
+| --- | --- | --- |
+| Sun colour | presentation +0x3E0 (and the x0.5 copy at +0x490) | keeps 75% of its tint |
+| Sky light | +0x150 | keeps 85% |
+| Ground bounce | +0x160 | keeps 55% |
+| Flat ambient | +0x140 | recomputed with the game's 0.7 sky + 0.3 ground mix |
+| Fog and sun-scatter colour | +0x510, +0x530 | keeps 55%, then 15% toward the sky's hue |
+| Colour grading strength | `CDynamicPost` +0x30 / +0x34 | x0.7 |
+
+The colours are rewritten after `CTrackPresentation::SetAnimatedSettings` (TU4 `sub_82E114D8`,
+disc `sub_82D4F258`). The game writes all of them again every frame, so Console reads and
+writes nothing and the game's own values are back from the next frame. The grading amounts are
+scaled only for the `CDynamicPost::Update` call (TU4 `sub_8255D848`, disc `sub_824F1AE0`) and
+restored after it. The sun stays warm at sunrise and sunset because its tint is scaled, not
+removed. The math is in `src/platform/world_lighting.h`, checked by
+`tests/world_lighting_test.cpp`.
+
+**Shadows are not changed.** An earlier version also lowered TrackSettings `ShadowColor`
+(presentation +0x2E0, 0.35 grey in Colorado). In game it made no visible difference to the
+world: luma in shadow at the Autoshow entrance was the same (within 1 of 255) at the game's
+floor, at x0.75 and at 0: 35.8, 36.7 and 36.8 under a car, 79.8, 79.7 and 79.7 on concrete. The
+FH1 decompilation shows why:
+
+- The only reader of `ShadowColor` found in TU4 is
+  `CPresentationView::SetupSharedCarShaderConstants` (`sub_8243D5F0`, load at `0x8243DA30`).
+  It sends the value to the car shaders as pixel constant c70. `ApplyGlobalRenderSettings`
+  (`sub_824189E0`), which copies the other track settings the world shaders use, skips it.
+  (Searched: every load at +0x2E0 of a presentation and +0x220 of its settings in the
+  generated code.)
+- The world's sun shadows are a screen-space mask (`CCSM::RenderShadowMask`, `sub_824829D8`).
+  Its floor is `1 - ShadowIntensity` (`CPresentationView::PreRender`, `0x8247EA68`, stores
+  `CCSM::m_ShadowIntensityInv`). `ShadowIntensity` (presentation +0x184) is written every frame
+  by `SetAnimatedSettings` from the time-of-day `ShadowIntensity` key.
+- That key is 1.0 all clear day (`TimeOfDayA.xml`, 07:50 to 19:09), so in shadow the sun is
+  already fully removed. What is left there is the sky and ground light (the same colours as
+  in the table) and the baked lightmaps. Deeper shadows would need a change to those, which
+  also changes lit areas, so it is not part of this option.
+- Two other shadow colours do reach the renderer and are left alone. `ApplyGlobalRenderSettings`
+  copies `StaticShadowColor` (settings +0x230) to `CPresentation` +0x2190 (`0x82418AC8` ->
+  `0x82418AD0`); no reader of +0x2190 was found, so it may be unused. It copies
+  `DropShadowColor` (settings +0x240) to +0x21A0 (`0x82418AD8` -> `0x82418AE0`), which
+  `CPresentationView::RenderDropShadows` (`sub_82423808`, `0x82423C94`) reads for the dark
+  patch under each car. Neither one deepens the world's shadows.
+
+The (0.30, 0.33, 0.36) value seen in a log is `CTrackSettings::SetDefaults` (`sub_82E3B9F8`),
+the floor before the track's `TrackSettings.xml` is loaded. It is not a UI scene: in that
+run `SetAnimatedSettings` ran only for the world presentation, also in the Autoshow.
+
+The values were chosen from three rounds of side-by-side captures of the Recaro Rush benchmark
+race (FR02) with two reviewers each: less sun tint left sunlit dirt grey under a low sun, and
+more sky hue in the fog made the horizon milky. Those rounds also tuned a shadow floor (x0.75)
+and a sky hue in shadows. Their notes ("a darker floor lost the detail in shadows", "dirt looked
+lavender") are dropped: that write later proved to reach only the car shaders (c70), so those
+looks came from other changes or run-to-run spread. `FORZA_LIGHTING_TUNE="sun_sat=0.75,
+ground_sat=0.55,sky_sat=0.85,fog_sat=0.55,fog_hue=0.15,sun=1,sky=1,grade=0.7"` (a test aid)
+overrides them for comparisons.
+
+Cost: no GPU work (seven colours and two floats rewritten on the CPU per frame); the race
+benchmark at a 30 fps cap gave 29.7 fps Console and 30.0 Realistic on an RX 9070 XT, within
+run-to-run spread.
+Checked on Title Update 4 in a race; the disc addresses come from `tools/tu_address_map.py` and
 the disc build was not run.
 
 ## Very low shadow and reflection detail (#1046)

@@ -379,7 +379,8 @@ class RecommendedSettings(unittest.TestCase):
             c.set_gpu_vendor(gpu.INTEL, True)
             self.assertEqual(c.settings.get("gpu_backend", "vulkan"), "vulkan")
             self.assertEqual(c.preset_settings(gpu.INTEL), gpu.settings_for(gpu.INTEL))
-            self.assertEqual(c.preset_summary(gpu.INTEL), gpu.preset(gpu.INTEL).summary)
+            # the iGPU's own sentence (Scene anti-aliasing Off, #640) follows; the Vulkan line is the preset's
+            self.assertEqual(c.preset_summary(gpu.INTEL), f"{gpu.preset(gpu.INTEL).summary} {specs.INTEGRATED_SUMMARY}")
         with tempfile.TemporaryDirectory() as t, mock.patch.object(gpu, "IS_WINDOWS", True):
             # the #640 laptop on its GeForce: the Intel iGPU is not the game's device
             c = ConfigFlow.cfg(self, t, {"settings": {"gpu_backend": "d3d12"}}, vendor=gpu.NVIDIA)
@@ -393,9 +394,9 @@ class RecommendedSettings(unittest.TestCase):
                 before = dict(c.settings)
                 self.assertEqual(c.preset_settings(gpu.INTEL), gpu.settings_for(gpu.INTEL))
                 self.assertNotIn("gpu_backend", c.preset_settings(gpu.INTEL))
-                self.assertEqual(c.preset_summary(gpu.INTEL), gpu.preset(gpu.INTEL).summary)
+                self.assertEqual(c.preset_summary(gpu.INTEL), f"{gpu.preset(gpu.INTEL).summary} {specs.INTEGRATED_SUMMARY}")
                 c.set_gpu_vendor(gpu.INTEL, True)
-                self.assertEqual(c.settings, before)
+                self.assertEqual(c.settings, {**before, **specs.INTEGRATED_SETTINGS})   # only the iGPU's Off (#640)
 
     def test_specs_recommendation_and_a_new_card_never_touch_the_graphics_api(self):
         # "Use recommended" on the specs banner sets only the warnings' fixes; a re-detection of the PC or
@@ -469,6 +470,15 @@ class Pages(unittest.TestCase):
         self.assertEqual(json.loads(cfg.path.read_text())["settings"]["gpu_backend"], "d3d12")   # saved
         self.assertTrue(win.play.intel_driver.isHidden())
         self.assertTrue(win.setup.intel_driver.isHidden())
+
+    def test_use_direct3d_12_says_when_anti_aliasing_goes_back(self):
+        from forza_launcher import antialiasing
+        win, cfg = self.window(True, prepare=lambda c: c.settings.update(forza_antialiasing="fsr3_native"))
+        win.setup.intel_driver.use_d3d12.click()
+        self.assertEqual(cfg.settings["forza_antialiasing"], "game")
+        self.assertEqual(json.loads(cfg.path.read_text())["settings"]["forza_antialiasing"], "game")   # saved
+        self.assertIn(antialiasing.for_backend_note(cfg.settings), win.footer.text())
+        self.assertIn("Direct3D 12", win.footer.text())
 
     @staticmethod
     def gpu_backend_note(win, backend):
@@ -644,12 +654,14 @@ class Pages(unittest.TestCase):
             self.assertTrue(text.startswith("Direct3D 12"), text)
             self.assertTrue(warning.endswith(gpu.old_api_driver_text()))          # the warning: as before
             self.assertNotIn("(from Intel's website", text)
+            # integrated graphics: the Scene anti-aliasing part comes after the driver sentence, in short (#640)
+            scene = specs.INTEGRATED_SUMMARY_SHORT if sentence else specs.INTEGRATED_SUMMARY
             if sentence:
-                self.assertTrue(text.endswith(" " + gpu.old_api_driver_text()), text)
+                self.assertTrue(text.endswith(" " + gpu.old_api_driver_text() + " " + scene), text)
             else:
                 self.assertNotIn("2141", text, device["name"])
                 self.assertNotIn("6th to 10th", text, device["name"])
-                self.assertTrue(text.endswith("the console's 30 fps."), text)
+                self.assertTrue(text.endswith("the console's 30 fps. " + scene), text)
         with mock.patch.object(gpu, "IS_WINDOWS", True):
             self.assertNotIn("2141", gpu.preset_summary(gpu.INTEL, True, None, None))
 
@@ -741,6 +753,19 @@ class Direct3D12ForTheIntelDriver(unittest.TestCase):
         c.player_chose_graphics_api()
         c.apply_intel_vulkan_default()
         self.assertTrue(c.d3d12_for_intel_driver())
+
+    def test_direct3d_12_takes_a_separate_anti_aliasing_method_back_as_the_page_does(self):
+        # #1180: "Use Direct3D 12" and the Intel preset on that driver apply the Settings page's rule
+        # (antialiasing.for_backend): never FSR Native AA or SMAA with Direct3D 12, which no start runs.
+        for aa in ("fsr3_native", "smaa"):
+            c = self.existing({"settings": {"gpu_backend": "vulkan", "forza_antialiasing": aa},
+                               "gpu": {"vendor": "intel", "checked": True}})
+            c.detect_vulkan([UHD_2020])
+            self.assertEqual(c.use_intel_vulkan_fix(), {"gpu_backend": "d3d12", "forza_antialiasing": "game"})
+            self.assertEqual(c.settings["forza_antialiasing"], "game")
+            c.settings.update(gpu_backend="vulkan", forza_antialiasing=aa)
+            self.assertIn("forza_antialiasing", c.apply_preset(gpu.INTEL))
+            self.assertEqual((c.settings["gpu_backend"], c.settings["forza_antialiasing"]), ("d3d12", "game"))
 
     def test_never_for_other_cards_a_working_intel_driver_or_linux(self):
         for devices, vendor in (([XE_CURRENT], gpu.INTEL), ([UHD_2141], gpu.INTEL), ([VEGA_12], gpu.AMD),

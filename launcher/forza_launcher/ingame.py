@@ -2,12 +2,12 @@
 import hashlib
 import json
 
-from . import display, paths, power, schema
+from . import display, dlss, gpu, paths, power, schema
 
 FILENAME = "graphics-settings.json"
 KEYS = {"output", "upscaler", "resolution_scale", "frame_rate", "vsync",
         "anisotropic_override", "forza_hud_edges", "forza_performance_overlay", "anti_aliasing",
-        "world_shadow_filter", "world_ambient_occlusion", "world_car_detail", "motion_blur", "forza_minimap_camera", *schema.CAMERA_FOV_KEYS}
+        "world_shadow_filter", "world_ambient_occlusion", "world_car_detail", "world_lighting", "motion_blur", "forza_minimap_camera", *schema.CAMERA_FOV_KEYS}
 NVIDIA = {"quality", "balanced", "dlss", "dlaa"}
 FSR3 = {"fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_native"}
 FSR1 = {"fsr1_quality", "fsr1_balanced", "fsr1_performance"}
@@ -18,7 +18,7 @@ MAX_ERROR_CHARS = 300
 from .antialiasing import configure_runtime
 
 
-def _translate_one(key, value, current, pc=None):
+def _translate_one(key, value, current, pc=None, dlss_ok=True):
     """Validate and translate a single in-game graphics setting key/value pair."""
     if not isinstance(value, str):
         raise ValueError(f"invalid {key}")
@@ -36,6 +36,9 @@ def _translate_one(key, value, current, pc=None):
             raise ValueError("unsupported upscaler")
         if value in NVIDIA and "fh1_upscaler" not in schema.BY_KEY:
             raise ValueError("NVIDIA reconstruction is unavailable on this platform")
+        if value in NVIDIA and not dlss_ok:
+            raise ValueError("NVIDIA DLAA needs an NVIDIA RTX card" if value == "dlaa"
+                             else "NVIDIA DLSS needs an NVIDIA RTX card")
         out = {}
         if "fh1_upscaler" in schema.BY_KEY:
             out["fh1_upscaler"] = value if value in NVIDIA else "off"
@@ -49,6 +52,8 @@ def _translate_one(key, value, current, pc=None):
             raise ValueError("unsupported anti-aliasing")
         if value == "dlaa" and "fh1_upscaler" not in schema.BY_KEY:
             raise ValueError("NVIDIA anti-aliasing is unavailable on this platform")
+        if value == "dlaa" and not dlss_ok:
+            raise ValueError("NVIDIA DLAA needs an NVIDIA RTX card")
         return {"forza_antialiasing": "game" if value == "integrated" else value}
     if key == "forza_performance_overlay":
         if value not in {"off", "fps", "graph"}:
@@ -65,6 +70,10 @@ def _translate_one(key, value, current, pc=None):
     if key == "world_car_detail":
         if value not in {"console", "high", "ultra"}:
             raise ValueError("unsupported car detail")
+        return {key: value}
+    if key == "world_lighting":
+        if value not in {"console", "realistic"}:
+            raise ValueError("unsupported lighting")
         return {key: value}
     if key in {"vsync", "forza_hud_edges", "motion_blur", "forza_minimap_camera"}:
         if value not in ("true", "false"):
@@ -85,7 +94,7 @@ def _translate_one(key, value, current, pc=None):
     return {key: number}
 
 
-def translate_partial(document, current, pc=None):
+def translate_partial(document, current, pc=None, dlss_ok=True):
     """Validate an in-game graphics settings document one setting at a time (#1092).
     Returns (changes, rejected), where rejected is a list of (key, reason) pairs.
     Raises ValueError if the document envelope itself is invalid."""
@@ -103,7 +112,7 @@ def translate_partial(document, current, pc=None):
             rejected.append((key, "unknown setting"))
             continue
         try:
-            changes.update(_translate_one(key, value, current, pc))
+            changes.update(_translate_one(key, value, current, pc, dlss_ok))
         except ValueError as error:
             rejected.append((key, str(error)))
             continue
@@ -243,7 +252,8 @@ def import_pending(cfg, log=print, on_error=None):
             document = json.loads(raw.decode("utf-8"))
             changes, rejected = translate_partial(
                 document, cfg.settings,
-                cfg.pc_specs() if cfg.d["specs"].get("values") else None)
+                cfg.pc_specs() if cfg.d["specs"].get("values") else None,
+                dlss_ok=cfg.gpu_vendor() != gpu.NVIDIA or dlss.supported(cfg))
         except (OSError, ValueError, TypeError, RecursionError) as error:
             warn(f"Could not load in-game graphics settings: {error}")
             _save_stamp(cfg, stamp, warn)
@@ -268,15 +278,16 @@ def import_pending(cfg, log=print, on_error=None):
         applied = bool(changes) and not retry_cleanup
         if applied:
             previous = dict(cfg.settings)
-            # Values Battery saver or VR set for the last start only are not the player's choice (#1092).
+            # Values the last start set for itself only (Battery saver's, VR's, and the game's own anti-aliasing
+            # for FSR Native AA at a Resolution preset it cannot run at, #1180) are not the player's choice
+            # (#1092), unless Upscaling and Anti-aliasing changed and need them (#1169).
             forced = {**(cfg.d["power"].get("applied") or {}), **(cfg.d["vr"].get("applied") or {})}
-            cfg.settings.update(power.without_forced(changes, forced))
+            cfg.settings.update(power.without_forced(changes, forced, cfg.settings))
             cfg.d["last_graphics_import"] = f"cleanup:{stamp}"
             try:
                 cfg.save()
             except OSError as error:
-                cfg.settings.clear()
-                cfg.settings.update(previous)
+                cfg.replace_settings(previous)
                 cfg.d["last_graphics_import"] = previous_stamp
                 warn(f"Could not save in-game graphics settings: {error}")
                 return False
