@@ -1616,8 +1616,9 @@ screen 30 does not divide (a Deck at 40 Hz). Its values go on this start's comma
 `forza.toml`, which keeps the player's own, as `launcher.json` does; the next start on mains power uses them again
 (#1092). On the command line the game takes them as set for this start: a Frame rate saved on its Graphics screen does
 not override them, and a Save there does not store them unless the player changes that row. A flag that VR or the
-player's own extra flags already give is left to them (the game takes neither value of a flag given twice), so those
-still win, as they did over `forza.toml`. Auto applies on a Steam Deck (as the GPU detection finds it) whose battery runs it: no charger in
+player's own extra flags or a `REX_` variable in their extra environment already give is left to them, so those still
+win, as they did over `forza.toml` (a second flag would not do what either asked: the game takes neither value of an
+option such as `frame_rate` given twice, and combines a repeated boolean flag). Auto applies on a Steam Deck (as the GPU detection finds it) whose battery runs it: no charger in
 `/sys/class/power_supply` online (type Mains, USB, ...) and the system battery discharging; a controller's or a
 mouse's battery (scope Device) does not count. The power source is read once, at Play; Auto on another PC shows that
 it never applies there. An in-game Graphics Save stores only the rows the player changed (#1092, see

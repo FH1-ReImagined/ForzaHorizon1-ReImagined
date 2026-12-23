@@ -220,19 +220,63 @@ class LaunchPlan(unittest.TestCase):
         flags = self.flags(argv)
         self.assertEqual(len(flags), len(set(flags)), "no flag twice")
 
-    def test_off_passes_no_battery_flags(self):
-        plan = self.plan()
-        for flag in ("--frame_rate=30", "--resolution_scale=1", "--scene_msaa=off"):
-            self.assertNotIn(flag, plan.argv)
+    def test_a_start_without_battery_saver_is_unchanged(self):
+        # Off, Auto on mains power and the shader prebuild's plan (battery_saver=False): the same command line and
+        # forza.toml, no Battery saver flag.
+        base = self.plan()
+        for flag in ("--frame_rate=30", "--resolution_scale=1", "--scene_msaa=off", "--gpu_wait_blocking=true"):
+            self.assertNotIn(flag, base.argv)
+        self.cfg.settings["battery_saver"] = "auto"
+        deck(self.sysfs, 1, "Charging")
+        for plan in (self.plan(), self.plan(battery_saver=False)):
+            self.assertEqual((plan.argv, plan.toml_text), (base.argv, base.toml_text))
+        self.cfg.settings["battery_saver"] = "on"
+        plan = self.plan(battery_saver=False)
+        self.assertEqual((plan.argv, plan.toml_text), (base.argv, base.toml_text))
 
     def test_values_at_the_players_own_need_no_flag(self):
-        # Match display (frame_rate 0) at a 30 Hz rate, or a rate the saver keeps, changes nothing.
+        # A rate the saver keeps (40 for a 40 Hz screen) and render scale 1 change nothing.
         self.cfg.settings.update(battery_saver="on", frame_rate=40, resolution_scale=1)
         plan = self.plan()
         self.assertIn("frame_rate = 40", plan.toml_text)
         self.assertNotIn("frame_rate", self.flags(plan.argv))
         self.assertNotIn("resolution_scale", self.flags(plan.argv))
         self.assertIn("--scene_msaa=off", plan.argv)
+
+    def test_match_display_under_battery_saver(self):
+        # Match display (frame_rate 0): forza.toml gets the player's own rate as a start without Battery saver
+        # writes it, and the command line 30 unless that rate is one the saver keeps (or 30 already).
+        self.cfg.settings.update(frame_rate=0)
+        own = self.plan()
+        self.cfg.settings["battery_saver"] = "on"
+        plan = self.plan(write=True)
+        self.assertEqual(plan.toml_text, own.toml_text)
+        rate = self.cfg.effective_settings()["frame_rate"]
+        if rate in (20, 30, 40):
+            self.assertNotIn("frame_rate", self.flags(plan.argv))
+        else:
+            self.assertIn("--frame_rate=30", plan.argv)
+        self.assertEqual(Config(self.cfg.path).settings["frame_rate"], 0)   # Match display stays the choice
+
+    def test_a_rex_variable_in_the_extra_environment_still_wins(self):
+        # REX_FRAME_RATE beat forza.toml's 30 before; a --frame_rate=30 would beat it, so it is left out.
+        self.cfg.settings["battery_saver"] = "on"
+        self.cfg.advanced["extra_env"] = "REX_FRAME_RATE=60\nREX_GPU_WAIT_BLOCKING=false"
+        plan = self.plan()
+        flags = self.flags(plan.argv)
+        self.assertNotIn("frame_rate", flags)
+        self.assertNotIn("gpu_wait_blocking", flags)
+        self.assertIn("--resolution_scale=1", plan.argv)
+        self.assertEqual(plan.env.get("REX_FRAME_RATE"), "60")
+
+    def test_the_prebuild_status_plans_for_the_players_settings(self):
+        # The Setup page compares the prebuild's record with this plan: Battery saver's --resolution_scale=1 would
+        # say "Your graphics settings changed since the last prebuild" on every start on battery.
+        from forza_launcher import shader_prebuild
+        self.cfg.settings["battery_saver"] = "on"
+        built = shader_prebuild.store_key(self.plan(battery_saver=False))
+        self.assertEqual(shader_prebuild.store_key(shader_prebuild.status_plan(self.cfg, self.install)), built)
+        self.assertNotEqual(shader_prebuild.store_key(self.plan()), built)
 
     def test_fsr3_becomes_fsr1_on_the_command_line(self):
         self.cfg.settings.update(battery_saver="on", present_effect="fsr3", fsr3_mode="quality", resolution="1080p",

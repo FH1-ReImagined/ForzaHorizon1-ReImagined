@@ -625,9 +625,10 @@ _UNSET = object()
 def saver_flags(forced_toml: str, own_toml: str, named) -> list:
     """The command-line flags that make the game run what `forced_toml` (this start's settings, Battery saver's
     values in) has where forza.toml holds `own_toml` (the player's): --key=value for each key whose value differs,
-    the default for one the forced text leaves out. A key in `named` (VR's, FSR 3's, the extra arguments') is left
-    to that flag: the command line already outranks forza.toml there, and the game takes neither value of a flag
-    given twice."""
+    the default for one the forced text leaves out. A key in `named` (VR's, FSR 3's, the extra arguments', a REX_
+    variable of the extra environment) is left to that value, which outranked forza.toml before: a second flag would
+    not do what either asked (the game takes neither value of an option such as frame_rate given twice, and combines
+    a repeated boolean flag) or would outrank the player's REX_ variable."""
     forced, own = flatten(parse_toml(forced_toml)), flatten(parse_toml(own_toml))
     out = []
     for key in [*forced, *(k for k in own if k not in forced)]:
@@ -779,7 +780,10 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     if vendor_arg:
         args.append(vendor_arg)
     if saver.active:
-        named = _named(args) | _named(extra)
+        # The player's own values win, as they did over forza.toml: the extra arguments and the extra environment's
+        # REX_<NAME> variables (the command line outranks those in the game).
+        named = _named(args) | _named(extra) | {k[4:].lower() for k in parse_env(cfg.advanced.get("extra_env", ""))
+                                                 if k.startswith("REX_")}
         args += [f for f in saver.flags if f[2:].split("=", 1)[0] not in named]
         if forced_toml is not None:
             args += saver_flags(forced_toml, toml_text, named)
