@@ -29,7 +29,9 @@
 // reset), facing (fx, 0, fz) when given, and logs every vehicle teleport. Called from the teleport hook in teleport_velocity.cpp.
 
 #include "fm4_file_error.h"
+#include "fm4_file_table.h"
 #include "fm4_stream_textures.h"
+#include "fm4_track_mount.h"
 #include "../platform/fixed_gpu_heap.h"
 
 #include "../platform/guest_addr.h"
@@ -1573,6 +1575,31 @@ extern "C" REX_FUNC(sub_82E0B2A8) {
   }
   if (std::getenv("FORZA_FM4_COL")) ctx.r5.u64 = 0;
   __imp__sub_82E0B2A8(ctx, base);
+}
+#endif
+
+#if FORZA_TU4
+// The table of a track's streamed files (sub_82E22E40, CExtraFileStreamingManager::Initialise:
+// r4 the most changes in one update, r5 the files, from the PVS file's header), one pointer per
+// file number. The game does not check a number against it (sub_82E2D3B8). Circuits imported
+// before the converter counted the zone files of all their layouts have numbers past its end
+// (Top Gear 4531 of 4156, Autopark 13881 of 9832): the memory after it was read as pointers and
+// written, harmless while it was zero, a crash once another circuit had used it. A converted
+// circuit's table gets at least 20000 entries, the game's own default (80 KB; Colorado asks for
+// 50120). FH1's own scenes keep what they ask for, however few (the Autoshow 10, the paint shop
+// 6): the table is raised only for a count that a layout of a converted circuit in the game's
+// folder has in its PVS header (fm4_track_mount.cpp). Whether the texture pack that sets
+// world_track loads before this call is not known, so it is not asked.
+extern "C" REX_FUNC(__imp__sub_82E22E40);
+extern "C" REX_FUNC(sub_82E22E40) {
+  using forza::fm4_track::kLeastFiles, forza::fm4_track::kMostFileChanges;
+  if (ctx.r5.u32 && ctx.r5.u32 < kLeastFiles &&
+      forza::fm4_mount::ConvertedCircuitAsksFor(rex::system::kernel_state()->file_system(), ctx.r5.u32)) {
+    REXLOG_INFO("FM4TRACK: streamed file table {} -> {} entries", ctx.r5.u32, kLeastFiles);
+    ctx.r4.u64 = kMostFileChanges;
+    ctx.r5.u64 = kLeastFiles;
+  }
+  __imp__sub_82E22E40(ctx, base);
 }
 #endif
 

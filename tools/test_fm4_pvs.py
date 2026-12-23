@@ -314,6 +314,61 @@ class GroundCopyInTheReach(unittest.TestCase):
             self.assertEqual(reach, "their own and their neighbours' instances")
 
 
+class FileTable(unittest.TestCase):
+    """The game's table of streamed files holds every file number the zones use: the zone files
+    of all the layouts are files of the archive too."""
+
+    def test_holds_the_zone_files_of_every_layout(self):
+        fxo = b"\0" * 4
+        rnd = random.Random(7)
+        points = [(rnd.uniform(0, 3000), rnd.uniform(0, 3000)) for _ in range(60)]
+        with tempfile.TemporaryDirectory() as d:
+            root = os.path.join(d, "mod", "media", "tracks", "t")
+            os.makedirs(os.path.join(root, "bin"))
+            for k in range(len(points)):
+                with open(os.path.join(root, "bin", f"t.{k:05d}.rmb.bin"), "wb") as f:
+                    f.write(fxo)
+            for nn in range(4):
+                os.makedirs(os.path.join(root, f"Ribbon_{nn:02d}"))
+                with open(os.path.join(root, f"Ribbon_{nn:02d}", f"t_{nn:02d}.pvs"), "wb") as f:
+                    f.write(b"FPVS" + struct.pack(">I", 27))
+            os.makedirs(os.path.join(d, "fh1", "media"))
+            with open(os.path.join(d, "fh1", "media", "zipmanifest.xml"), "w") as f:
+                f.write("<ZipFiles></ZipFiles>")
+            same = mock.DEFAULT
+            with mock.patch.multiple(
+                    fm4_pvs, VISIBLE=False, SKY=False, GROUND=False, FIXUP_DROP=(), PASS_GROUPS=False,
+                    read_fm4=lambda data: dict(synthetic_ribbon(points), textures=[(0, 0, 0, 0, 0, 0, 0)]),
+                    write_track_settings=same, write_time_of_day=same,
+                    caff_textures=lambda *a: 0, lightmap_sampler_map=lambda *a: 0,
+                    lightmap_rect_copies=lambda *a: {}, lightmap_uv_copies=lambda *a: 0,
+                    draw_decals=lambda *a: (0, 0), fix_prepass_scissors=lambda *a: 0,
+                    write_track_zip=lambda *a: (0, 0, 0), write_cell=lambda w, cell, g2: None,
+                    write_fh1=lambda P: struct.pack(">I", P["resources"])):
+                fm4_pvs.convert_mod(os.path.join(d, "mod"), os.path.join(d, "fh1"), os.path.join(d, "loose"))
+            for nn in range(4):
+                ribbon = os.path.join(root, f"Ribbon_{nn:02d}")
+                with open(os.path.join(ribbon, f"t_{nn:02d}.pvs"), "rb") as f:
+                    size, = struct.unpack(">I", f.read(4))
+                with open(os.path.join(ribbon, f"PVSZLookup_{nn:02d}.dat"), "rb") as f:
+                    lookup = f.read()
+                top = max(n for n, _ in struct.iter_unpack(">II", lookup))
+                self.assertGreater(top, len(points) + 65)  # what the table held before
+                self.assertLess(top, size)
+
+
+    def test_the_header_keeps_the_count_where_the_game_hook_reads_it(self):
+        # forza-recomp/src/hooks/fm4_file_table.h PvsFileCount: the game raises the table only
+        # for a count found at byte 24 of a converted circuit's PVS file, version 50
+        empty = {k: [] for k in ("list48", "cells", "textures", "shaders", "instances", "models",
+                                 "always", "models_a", "models_b", "always_placements", "dynamic",
+                                 "dynamic_placements", "names", "pairs", "zones")}
+        data = fm4_pvs.write_fh1(dict(empty, hdr=(1, 0), ribbon=3, pgeo=0, g1=1, g2=0, resources=9832,
+                                      rmodels=5, g3=0, a2=0x32, prefix="", b184=0, b216=0, b228=0))
+        self.assertEqual(struct.unpack_from(">4sI", data), (b"FPVS", 50))
+        self.assertEqual(struct.unpack_from(">I", data, 24), (9832,))
+
+
 class CaffTextures(unittest.TestCase):
     def test_records_get_flag_4_and_files_change(self):
         with tempfile.TemporaryDirectory() as d:
