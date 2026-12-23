@@ -28,7 +28,8 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
 - **Diagnosing controller vibration (#997)** — The trace is off by default. It logs
   player-one body motor requests: at once when the gear, mode or an SDK result changes or
   a motor starts or stops, and at most every 100 ms when only the motor speeds change.
-  On Windows, close the launcher, open PowerShell in the launcher's folder, run
+  On Windows, close the launcher, open PowerShell in the launcher's folder (with the installer
+  `%LOCALAPPDATA%\Programs\ForzaHorizon1-ReImagined` by default), run
   `$env:FORZA_RUMBLE_TRACE='1'`, and start `.\forza-launcher.exe` from that same
   PowerShell window (starting it from a shortcut will not inherit the variable). After
   testing, quit the launcher and run `Remove-Item Env:FORZA_RUMBLE_TRACE` in the same
@@ -57,8 +58,9 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
   not written. Gear 0
   is reverse, 9 is neutral, and -1 means car data was unavailable. Left and
   right are the game's requested motor speeds (0 to 65535). Two zeros request
-  a stop. A time between two lines that `same as before` or `skipped` doesn't cover means the
-  game sent no request in it.
+  a stop. T leaves out about one request interval on each side, so only a gap longer than a
+  couple of frames that `same as before` or `skipped` doesn't cover means the game stopped
+  sending requests.
   In `mode=merged` (default), the four `sdk=` results correspond to slots 0 to
   3 (`-1` never appears). With `FORZA_PAD_PER_USER=1` (`mode=per_user`), the
   first value is the result of the call made with the game's own user index

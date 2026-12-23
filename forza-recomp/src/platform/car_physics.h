@@ -97,4 +97,24 @@ bool ReadCarGear(uint32_t car, bool tu4, Reader read, uint8_t& gear, float& rpm)
   rpm = speed * 9.5492965855f;
   return true;
 }
+
+// The car a caller of CarGear found last, and when.
+struct CarRef {
+  uint32_t car = 0;
+  uint64_t time = 0;
+};
+
+// The gear and rpm of the car `find(car)` gives, looked up again every 500 ms or when it is no car any
+// more. After a change of car, one whose object still looks like a car is used until then, so the gear
+// and rpm can be the last car's for up to 500 ms.
+template<class Reader, class Find>
+bool CarGear(CarRef& ref, uint64_t now, bool tu4, Reader read, Find find, uint8_t& gear, float& rpm) {
+  if (ref.car && now - ref.time < 500 && ReadCarGear(ref.car, tu4, read, gear, rpm)) return true;
+  if (!find(ref.car)) {
+    ref.car = 0;
+    return false;
+  }
+  ref.time = now;
+  return ReadCarGear(ref.car, tu4, read, gear, rpm);
+}
 }  // namespace forza::telemetry

@@ -56,6 +56,30 @@ int main() {
     word(0, tu4 ? 0x8224a6e4 : 0x8223759c);
     assert(gear_of(car));
     word(0, tu4 ? 0x82003f0c : 0x82003eec);
+    // The car is looked up once, then again after 500 ms or when it is gone.
+    forza::telemetry::CarRef ref;
+    unsigned finds = 0;
+    bool loaded = true;
+    auto gear_at = [&](uint64_t now) {
+      return forza::telemetry::CarGear(ref, now, tu4, counted,
+          [&](uint32_t& found) { ++finds; found = car; return loaded; }, gear, rpm);
+    };
+    assert(gear_at(1000) && finds == 1 && gear == 3 && rpm == sample.rpm);
+    bytes[2240] = 4;
+    reads = 0;
+    assert(gear_at(1499) && finds == 1 && gear == 4 && reads == 3);  // the gear is read every time
+    assert(gear_at(1500) && finds == 2);
+    assert(gear_at(1999) && finds == 2);
+    ref.car = car + 0x1000;  // no car there: looked up at once
+    assert(gear_at(1999) && finds == 3 && ref.car == car);
+    word(0, 0);
+    loaded = false;
+    assert(!gear_at(2000) && finds == 4 && ref.car == 0);
+    word(0, tu4 ? 0x82003f0c : 0x82003eec);
+    assert(!gear_at(2001) && finds == 5);  // none loaded: not kept from before
+    loaded = true;
+    assert(gear_at(2002) && finds == 6);
+    bytes[2240] = 3;
     for (float v : sample.suspension) assert(std::abs(v - .08f) < .0001f);
     assert(std::abs(sample.rpm - 4774.648f) < .1f);
     for (unsigned i = 0; i < 4; ++i) assert(sample.slip[i] == float(i) + .25f);
