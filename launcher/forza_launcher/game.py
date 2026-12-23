@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import PUBLIC_SERVER, TITLE_ID, challenges, cleanenv, gpu, paths, dlss, fsr3, power, tuning_status
+from . import PUBLIC_SERVER, TITLE_ID, challenges, cleanenv, gpu, paths, dlss, fsr3, power, schema, tuning_status
 from .config import Config, flatten, parse_toml, render_toml, write_toml
 
 EXE = "forza.exe" if paths.IS_WINDOWS else "forza"
@@ -327,8 +327,11 @@ class LaunchPlan:
     save_profile: object = None
     log_before_start: tuple | None = None  # identify a leftover log if this process never writes one
     roll_before_start: tuple | None = None  # the same for its roll (forza.1.log, session_roll)
+    # the track folder of the circuit or world this start drives on (#648), "" for Colorado: the
+    # game names its state in the save by it (save_editor.trim_circuit_states). Both FH2 worlds'
+    # is Anthem, whatever their key.
+    fm4_track: str = ""
     log_kept_end: bytes | None = None  # the last bytes of a log that could not be moved aside (session_start)
-    fm4_track: str = ""  # the FM4 circuit this start drives on (#648), "" for Colorado
     vr: bool = False     # "Play in VR" (#1092: the window forgets its record when the game ends)
 
     def command_line(self) -> str:
@@ -441,8 +444,13 @@ def build_plan(cfg: Config, game: GameInstall, write=True, refresh_xenia=False, 
     # This start's settings go in a copy of the config, never into the live one: launcher.json keeps the player's,
     # also when the Settings page saves it while the shader prebuild plans on its worker thread.
     start = cfg.with_settings({**cfg.d["settings"], **forced})
+    # forza.toml keeps the player's values of what Battery saver changes; its values go on the command line
+    # (_build_plan), where the game takes them as set for this start: a Frame rate saved on the in-game Graphics
+    # screen does not override them, and a Save there does not store them (#1092).
+    own = {**cfg.d["settings"], **no_dlss, **native_aa}
+    restore = {k: own.get(k, _UNSET) for k in saver.settings}
     try:
-        plan = _build_plan(start, game, write, refresh_xenia, log, saver, vr)
+        plan = _build_plan(start, game, write, refresh_xenia, log, saver, vr, restore)
         if no_dlss:
             plan.notes.append(dlss.fallback_text(cfg, cfg.settings))
         if native_aa:
@@ -611,7 +619,37 @@ def _portable(cfg) -> bool:
     return bool(fn()) if callable(fn) else False
 
 
-def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver, vr=False) -> LaunchPlan:
+_UNSET = object()
+
+
+def saver_flags(forced_toml: str, own_toml: str, named) -> list:
+    """The command-line flags that make the game run what `forced_toml` (this start's settings, Battery saver's
+    values in) has where forza.toml holds `own_toml` (the player's): --key=value for each key whose value differs,
+    the default for one the forced text leaves out. A key in `named` (VR's, FSR 3's, the extra arguments', a REX_
+    variable of the extra environment) is left to that value, which outranked forza.toml before: a second flag would
+    not do what either asked (the game takes neither value of an option such as frame_rate given twice, and combines
+    a repeated boolean flag) or would outrank the player's REX_ variable."""
+    forced, own = flatten(parse_toml(forced_toml)), flatten(parse_toml(own_toml))
+    out = []
+    for key in [*forced, *(k for k in own if k not in forced)]:
+        if forced.get(key, _UNSET) == own.get(key, _UNSET) or key in named:
+            continue
+        if key in forced:
+            value = forced[key]
+        elif key in schema.BY_KEY:
+            value = schema.BY_KEY[key].default
+        else:
+            continue   # not a setting the launcher writes
+        out.append(f"--{key}={str(value).lower() if isinstance(value, bool) else value}")
+    return out
+
+
+def _named(args) -> set:
+    return {str(a)[2:].split("=", 1)[0] for a in args if str(a).startswith("--")}
+
+
+def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver, vr=False,
+                restore=None) -> LaunchPlan:
     from . import ingame
     if cfg.gamertag_cleaned:
         log("The saved Gamertag %r is not plain ASCII (letters, digits, spaces, at most 15): "
@@ -628,7 +666,16 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
         regpu_note = f"{who} requires Vulkan: switched Graphics API from ReGPU (experimental) to Vulkan for this start."
     else:
         regpu_note = regpu.fall_back(cfg.d["settings"], game.dir)
-    toml_text = write_toml(cfg, toml_path) if write else render_toml(cfg)
+    toml_cfg, forced_toml = cfg, None
+    if restore:
+        own = dict(cfg.d["settings"])
+        for key, value in restore.items():
+            if value is _UNSET:
+                own.pop(key, None)
+            else:
+                own[key] = value
+        forced_toml, toml_cfg = render_toml(cfg), cfg.with_settings(own)
+    toml_text = write_toml(toml_cfg, toml_path) if write else render_toml(toml_cfg)
 
     args = [f"--game_data_root={data}"]
     notes = [regpu_note] if regpu_note else []
@@ -733,7 +780,13 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     if vendor_arg:
         args.append(vendor_arg)
     if saver.active:
-        args += saver.flags
+        # The player's own values win, as they did over forza.toml: the extra arguments and the extra environment's
+        # REX_<NAME> variables (the command line outranks those in the game).
+        named = _named(args) | _named(extra) | {k[4:].lower() for k in parse_env(cfg.advanced.get("extra_env", ""))
+                                                 if k.startswith("REX_")}
+        args += [f for f in saver.flags if f[2:].split("=", 1)[0] not in named]
+        if forced_toml is not None:
+            args += saver_flags(forced_toml, toml_text, named)
         notes.append(saver.note())
     if not any(a == "--log_file" or a.startswith("--log_file=") for a in extra):
         args.append(f"--log_file={log_file}")
@@ -774,10 +827,18 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     # and switches, offline. Colorado (the default) changes nothing here.
     from . import fm4tracks
     track = fm4tracks.configure(cfg, env, args, unset, notes, write)
-    if track is not None:
-        server_argv = None
+    if track is not None and not env.get("FORZA_SERVER"):
+        server_argv = None     # a circuit is offline; an FH2 world keeps the Online settings' server
     args += extra
-    env.update(parse_env(cfg.advanced.get("extra_env", "")))
+    own_env = parse_env(cfg.advanced.get("extra_env", ""))
+    env.update(own_env)
+    if track is not None and track.get("kind") in ("fh2ff", "fh2"):
+        # whichever server and room the player set (an empty FORZA_ROOM too), the room keeps the
+        # world's ending: the server tells a world by it, and keeps no results from one. Offline
+        # too: the pause menu can still join a server from there (FORZA_JOIN_SERVER)
+        from . import fh2ffworld
+        room = own_env.get("FORZA_ROOM") or str(cfg.settings.get("live_room", "") or "")
+        env["FORZA_ROOM"] = fh2ffworld.world_room(room, str(track["key"]))
 
     if not paths.IS_WINDOWS:
         # play.sh: LD_LIBRARY_PATH="$SDK/lib:$BUILD" for a source build, "$DIR" for a package.
@@ -796,7 +857,7 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
         save_profile = saves.profile_for(cfg, root=root)
     return LaunchPlan(game, game.dir, [str(game.exe)] + args, env, unset, toml_path,
                       toml_text, server_argv, notes, home, dlss_status_file, dict(cfg.d['haptics']),
-                      save_profile=save_profile, fm4_track=track["key"] if track else "")
+                      save_profile=save_profile, fm4_track=str(track.get("folder") or track["key"]).lower() if track else "")
 
 
 def log_path_of(plan: "LaunchPlan"):
