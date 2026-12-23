@@ -327,8 +327,11 @@ class LaunchPlan:
     save_profile: object = None
     log_before_start: tuple | None = None  # identify a leftover log if this process never writes one
     roll_before_start: tuple | None = None  # the same for its roll (forza.1.log, session_roll)
+    # the track folder of the circuit or world this start drives on (#648), "" for Colorado: the
+    # game names its state in the save by it (save_editor.trim_circuit_states). Both FH2 worlds'
+    # is Anthem, whatever their key.
+    fm4_track: str = ""
     log_kept_end: bytes | None = None  # the last bytes of a log that could not be moved aside (session_start)
-    fm4_track: str = ""  # the FM4 circuit this start drives on (#648), "" for Colorado
     vr: bool = False     # "Play in VR" (#1092: the window forgets its record when the game ends)
 
     def command_line(self) -> str:
@@ -774,10 +777,18 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     # and switches, offline. Colorado (the default) changes nothing here.
     from . import fm4tracks
     track = fm4tracks.configure(cfg, env, args, unset, notes, write)
-    if track is not None:
-        server_argv = None
+    if track is not None and not env.get("FORZA_SERVER"):
+        server_argv = None     # a circuit is offline; an FH2 world keeps the Online settings' server
     args += extra
-    env.update(parse_env(cfg.advanced.get("extra_env", "")))
+    own_env = parse_env(cfg.advanced.get("extra_env", ""))
+    env.update(own_env)
+    if track is not None and track.get("kind") in ("fh2ff", "fh2"):
+        # whichever server and room the player set (an empty FORZA_ROOM too), the room keeps the
+        # world's ending: the server tells a world by it, and keeps no results from one. Offline
+        # too: the pause menu can still join a server from there (FORZA_JOIN_SERVER)
+        from . import fh2ffworld
+        room = own_env.get("FORZA_ROOM") or str(cfg.settings.get("live_room", "") or "")
+        env["FORZA_ROOM"] = fh2ffworld.world_room(room, str(track["key"]))
 
     if not paths.IS_WINDOWS:
         # play.sh: LD_LIBRARY_PATH="$SDK/lib:$BUILD" for a source build, "$DIR" for a package.
@@ -796,7 +807,7 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
         save_profile = saves.profile_for(cfg, root=root)
     return LaunchPlan(game, game.dir, [str(game.exe)] + args, env, unset, toml_path,
                       toml_text, server_argv, notes, home, dlss_status_file, dict(cfg.d['haptics']),
-                      save_profile=save_profile, fm4_track=track["key"] if track else "")
+                      save_profile=save_profile, fm4_track=str(track.get("folder") or track["key"]).lower() if track else "")
 
 
 def log_path_of(plan: "LaunchPlan"):
