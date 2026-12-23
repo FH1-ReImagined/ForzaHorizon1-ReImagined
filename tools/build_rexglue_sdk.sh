@@ -177,7 +177,7 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=474f24078928e623880cd73ac60ce441a03a4aff  # TEST ONLY (draft, not for merge): ReIGlue branch fix/1131-windows-integrated-draw-limit (1560, the draw limit per submission on Windows integrated GPUs) on main 1500d27 (#124's merge, 1550)
+REIGLUE_COMMIT=dd5520f671a93d935fba076775525919e705d08e  # TEST ONLY (draft, not for merge): ReIGlue branch fix/1131-windows-integrated-draw-limit (1560, the draw limit per submission on Windows integrated GPUs) on main 1500d27 (#124's merge, 1550)
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
