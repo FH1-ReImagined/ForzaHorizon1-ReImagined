@@ -35,6 +35,7 @@
 #include "circuits.h"
 #include "fm4_lap_timer.h"
 
+#include "../kernel/live.h"
 #include "../platform/guest_memory.h"
 #include "../platform/mod_archive.h"
 
@@ -282,6 +283,8 @@ Clock::time_point world_ready{};
 std::atomic<bool> race_armed{false};           // the TEMP shadows are in place
 bool race_seen = false;                        // its race world loaded since
 Clock::time_point race_requested{};
+uint32_t race_event = 0;    // the event the armed race runs as
+bool race_pays = false;     // ... and whether it pays that event's prize (circuits::PaysPrize)
 
 std::string Label(Kind kind, uint32_t value) {
   namespace cr = forza::custom_race;
@@ -531,6 +534,18 @@ void Disarm(Ui& ui, const char* why) {
   REXLOG_INFO("CIRCUITS: race shadow tables dropped ({})", why);
 }
 
+bool OnlineNow() { return NetworkOn() || LiveCurrentSession().has_value(); }
+
+// The profile's best finish in `event` is 1st: the title card's own BEST FINISH query, as in
+// custom_race.cpp's Eligible.
+bool EventWon(Ui& ui, uint32_t event) {
+  const uint32_t profile = ui.Call(0x8274B680);
+  if (!profile) return false;
+  Write(ui.base(), ui.scratch(), 0);
+  const bool found = (ui.Call(0x82522108, {profile, event, ui.scratch()}) & 0xFF) != 0;
+  return found && Read(ui.base(), ui.scratch()) == 1;
+}
+
 void StartRace(Ui& ui) {
   const auto* circuit = circuits::Current();
   // the free drive must be on the road: a race requested under its loading screen hung there
@@ -548,8 +563,13 @@ void StartRace(Ui& ui) {
   if (world_ready == Clock::time_point{}) world_ready = Clock::now();
   if (Clock::now() - world_ready < std::chrono::seconds(6)) return;
   race_pending = false;
+  const bool won = EventWon(ui, event), online = OnlineNow();
+  race_event = event;
+  race_pays = circuits::PaysPrize(won, online, false);
+  REXLOG_INFO("CIRCUITS: the race {} (event {} {}, {})", race_pays ? "pays the event's prize" : "pays nothing",
+              event, won ? "won before" : "never won", online ? "online" : "offline");
   bool ok = true;
-  for (const auto& sql : circuits::RaceStatements(race_settings, event, circuit->info.race_row))
+  for (const auto& sql : circuits::RaceStatements(race_settings, event, circuit->info.race_row, race_pays))
     ok = ui.Sql(sql) && ok;
   race_armed = true;
   race_seen = false;
@@ -578,7 +598,9 @@ void StartRace(Ui& ui) {
 }  // namespace
 
 bool TitleEntry() { return circuits::Any(); }
-bool RaceOn() { return race_armed || circuits::InRace(); }
+// The session ends at the title, InRace() only at the next LoadTrack: after Pause > Quit no other
+// race's result is dropped.
+bool RaceOn() { return race_armed || (circuits::InRace() && circuits::Session()); }
 
 void Open(PPCContext& ctx, uint8_t* base, uint32_t menu) {
   REXLOG_INFO("CIRCUITS: title entry chosen");
@@ -734,6 +756,14 @@ void Tick(PPCContext& ctx, uint8_t* base) {
   if (race_pending && session && current == session && circuits::FreeDrive()) {
     Ui ui(ctx, base);
     if (ui) StartRace(ui);
+  }
+  // went online after the race was set up: no prize any more, also when offline again
+  if (race_armed && race_pays && OnlineNow()) {
+    Ui ui(ctx, base);
+    if (ui && ui.Sql(circuits::NoPrizeStatement(race_event))) {
+      race_pays = false;
+      REXLOG_INFO("CIRCUITS: online now: the race pays nothing");
+    }
   }
   if (race_armed) {
     if (circuits::InRace()) race_seen = true;

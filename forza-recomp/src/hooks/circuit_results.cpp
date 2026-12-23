@@ -3,8 +3,9 @@
 // tu_address_map: TU4 addresses
 //
 // A circuit race is a career event the game knows (FR02, event 26) with its race, laps and
-// opponents replaced (circuit_race.cpp). It pays as a Custom Race of an event already won does,
-// but the result is not FR02's. While one is set up (circuit_race::RaceOn) the game's writers
+// opponents replaced (circuit_race.cpp). It pays the event's prize by Custom Race's rule: only
+// offline and only when the profile has already won the event (circuits::PaysPrize), else nothing.
+// The result is not FR02's either way. While one is set up (circuit_race::RaceOn) the game's writers
 // that go by the event's id do nothing (names from the FH1 decompilation):
 //
 // - CCareerComponent::OnPostRaceContinue (sub_826B06A8): UpdateRaceResults, which puts the place

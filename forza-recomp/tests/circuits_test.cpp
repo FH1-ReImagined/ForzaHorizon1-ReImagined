@@ -77,7 +77,7 @@ int main() {
   CHECK(empty.circuit.empty() && empty.opponents == 7 && empty.laps == 3);
 
   // the race: FR02 (event 26) on the circuit's race row, 3 opponents, the player at the back
-  const auto sql = c::RaceStatements(s, 26, 20211);
+  const auto sql = c::RaceStatements(s, 26, 20211, true);
   CHECK(Has(sql, "CREATE TEMP TABLE Events AS SELECT * FROM Events"));
   CHECK(Has(sql, "UPDATE temp.Races SET TrackId=20211, NumLaps=2 WHERE EventId=26"));
   CHECK(Has(sql, "UPDATE temp.Events SET PlayerGridPosition=4 WHERE Id=26"));
@@ -86,7 +86,17 @@ int main() {
   CHECK(Has(sql, "AISkillPro=71, AITemperamentPro=6 WHERE Id=26"));
   CHECK(!Has(sql, "UPDATE Events") && !Has(sql, "UPDATE Races") && !Has(sql, "UPDATE Tracks"));  // only the shadows
   s.difficulty = 0;  // the profile's own setting: the event's skill columns stay
-  CHECK(!Has(c::RaceStatements(s, 26, 20211), "AISkill"));
+  CHECK(!Has(c::RaceStatements(s, 26, 20211, true), "AISkill"));
+  // the prize: Custom Race's rule (only offline, only an event already won), in the shadow only
+  const auto pays = [&](bool won, bool network, bool session) {
+    return !Has(c::RaceStatements(s, 26, 20211, c::PaysPrize(won, network, session)), "CashPrize");
+  };
+  CHECK(pays(true, false, false));    // offline and won: the event's own prize stays
+  CHECK(!pays(false, false, false));  // offline, never won: nothing
+  CHECK(!pays(true, true, false) && !pays(true, false, true) && !pays(false, true, true));  // online: nothing
+  const auto unpaid = c::RaceStatements(s, 26, 20211, false);
+  CHECK(unpaid.back() == "UPDATE temp.Events SET CashPrize=0 WHERE Id=26");  // after the shadow exists
+  CHECK(unpaid.back() == c::NoPrizeStatement(26) && !Has(unpaid, "UPDATE Events"));
   const auto off = c::DisarmStatements();
   CHECK(Has(off, "DROP TABLE IF EXISTS temp.Events") && Has(off, "DROP TABLE IF EXISTS temp.Races"));
 

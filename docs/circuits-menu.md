@@ -34,8 +34,9 @@ screen, and **SINGLE PLAYER** there is Colorado.
 The game first loads the circuit's free drive, then, a few seconds later, the race: the game's
 own pre-race screen, countdown, race and results, with your current car and the CPU opponents
 in cars of the class you chose, you at the back of the grid. The race is the festival race
-FR02 (Recaro Rush) set up for the circuit. It pays credits as a Custom Race does, and counts in
-your profile's races and wins, but it is not a result of FR02: no place, best time, festival
+FR02 (Recaro Rush) set up for the circuit. It pays the prize of FR02 only by Custom Race's
+rule: **offline, and only when your profile has already won FR02**. Online, or on a profile that has
+never won it, the race runs the same and pays no credits. The race counts in your profile's races and wins, but it is not a result of FR02: no place, best time, festival
 points, unlock or 1000 Club challenge is stored for it, and no lap, race time or race stats go to
 the server. A profile that has not won FR02 still has not won it afterwards. After the results you are back in the circuit's free drive. **Pause > Quit** takes you to
 the title screen.
@@ -86,7 +87,8 @@ with them.
   GRAPHICS and Custom Race use). A race shadows FR02 with Custom Race's TEMP tables (the race on
   the circuit's race row, laps, opponents, class, skill, time of day) and starts it from the
   circuit's free drive as the benchmark starts FR02; the shadow tables are dropped when the
-  free drive is back.
+  free drive is back. When the race may not pay, `CashPrize` is 0 in the shadow `Events` row, which
+  the game's payout reads; going online during the race does the same.
 - `src/hooks/circuit_results.cpp` keeps a circuit race from being stored or sent as a result of the
   event it runs as, the speed traps and zones off on a circuit, and the circuits' free-roam
   progress (8 KB each, which overflowed ForzaProfile at the fourth) out of what the game saves.

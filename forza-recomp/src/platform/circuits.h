@@ -197,11 +197,22 @@ inline Settings FromJson(const std::string& json) {
   return Sanitize(s);
 }
 
+// Whether a circuit race pays the prize of the event it runs as: Custom Race's rule, only offline
+// and only for an event the profile has already won. The race itself runs either way.
+inline bool PaysPrize(bool won, bool network, bool session) { return won && !network && !session; }
+
+// The armed race's prize taken out: the post-race payout (sub_826C0C00) reads Events.CashPrize
+// (sub_825353B8), and every place's credits are a share of it. Only the shadow changes.
+inline std::string NoPrizeStatement(uint32_t event) {
+  return "UPDATE temp.Events SET CashPrize=0 WHERE Id=" + std::to_string(event);
+}
+
 // The SQL that turns career event `event` (a festival race whose activation the circuit's
 // free drive has: the copy of Colorado's game modes) into the circuit's race: Custom Race's
 // TEMP shadows (opponents of the class, no restrictions, time of day) and its race on the
 // circuit's race row with the laps and the opponents' skill. The player starts at the back.
-inline std::vector<std::string> RaceStatements(const Settings& in, uint32_t event, int race_row) {
+// Without `pays` the event's prize is 0 in the shadow, which the game's payout reads (PaysPrize).
+inline std::vector<std::string> RaceStatements(const Settings& in, uint32_t event, int race_row, bool pays) {
   const Settings s = Sanitize(in);
   forza::custom_race::Settings c;
   c.event = event;
@@ -224,6 +235,7 @@ inline std::vector<std::string> RaceStatements(const Settings& in, uint32_t even
     }
     sql.push_back(u.substr(0, u.size() - 2) + " WHERE Id=" + e);
   }
+  if (!pays) sql.push_back(NoPrizeStatement(event));
   return sql;
 }
 
