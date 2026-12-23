@@ -32,6 +32,30 @@ int main() {
     }
     auto sample = forza::telemetry::ReadCarPhysics(car, tu4, read);
     assert(sample.valid && sample.abs && sample.gear == 3);
+    unsigned reads = 0;
+    auto counted = [&](uint32_t address, void* target, size_t n) {
+      ++reads;
+      return read(address, target, n);
+    };
+    uint8_t gear = 0;
+    float rpm = 0;
+    auto gear_of = [&](uint32_t address) {
+      return forza::telemetry::ReadCarGear(address, tu4, counted, gear, rpm);
+    };
+    assert(gear_of(car) && gear == sample.gear && rpm == sample.rpm && reads == 3);
+    bytes[2240] = 10;
+    assert(!gear_of(car));
+    bytes[2240] = 3;
+    for (float bad : {-1.f, 10001.f, std::numeric_limits<float>::quiet_NaN()}) {
+      number(324, bad);
+      assert(!gear_of(car));
+    }
+    number(324, 500);
+    word(0, 0);
+    assert(!gear_of(car) && !gear_of(0) && !gear_of(0xffffffff));
+    word(0, tu4 ? 0x8224a6e4 : 0x8223759c);
+    assert(gear_of(car));
+    word(0, tu4 ? 0x82003f0c : 0x82003eec);
     for (float v : sample.suspension) assert(std::abs(v - .08f) < .0001f);
     assert(std::abs(sample.rpm - 4774.648f) < .1f);
     for (unsigned i = 0; i < 4; ++i) assert(sample.slip[i] == float(i) + .25f);

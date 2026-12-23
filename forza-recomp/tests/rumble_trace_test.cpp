@@ -30,6 +30,9 @@ int main() {
            skipped.max_right == right;
   };
 
+  // From the first to the last skipped request.
+  const auto Span = [&](int64_t ms) { return skipped.last_ms - skipped.first_ms == ms; };
+
   Sample s{3, 0, 2000, {0, 1167, 1167, 1167}, false};
   Check(Logs(s, 0) && Counts(0, 0, 0, 0), "the first request is logged");
 
@@ -38,7 +41,8 @@ int main() {
 
   // More than 100 ms after the last line a motor change is logged at once.
   s.right = 2100;
-  Check(Logs(s, 16) && Counts(20, 0, 0, 0), "a change after the hold, with the repeats before it");
+  Check(Logs(s, 16) && Counts(20, 0, 0, 0) && Span(19 * 16),
+        "a change after the hold, with the repeats before it and how long they lasted");
 
   // Within 100 ms motor-only changes are held back; the next line has the count and the peaks.
   s.right = 2500;
@@ -49,7 +53,13 @@ int main() {
   Check(!Logs(s, 16), "back at the logged value: identical");
   s.right = 2200;
   Check(!Logs(s, 35), "99 ms: still held back");
-  Check(Logs(s, 1) && Counts(1, 4, 0, 2500), "100 ms: logged, with the peak of the held changes");
+  Check(Logs(s, 1) && Counts(1, 4, 0, 2500) && Span(83),
+        "100 ms: logged, with the peak of the held changes and how long they lasted");
+
+  // The game stops sending for a while: the span ends at the last skipped request.
+  Check(!Logs(s, 16) && !Logs(s, 16), "identical requests");
+  s.right = 2600;
+  Check(Logs(s, 5000) && Counts(2, 0, 0, 0) && Span(16), "the pause is not part of the span");
 
   // A kick shorter than 100 ms: start and stop at once, and its strength is kept.
   s.right = 0;
@@ -66,6 +76,18 @@ int main() {
   s.left = 100;
   s.right = 100;
   Check(Logs(s, 16) && Counts(1, 0, 0, 0), "the peak does not carry over to the next line");
+
+  // One motor starts or stops while the other keeps running (the kick of a shift): at once.
+  s.left = 17039;
+  s.right = 0;
+  Check(Logs(s, 16), "the right motor stops while the left one runs");
+  s.right = 332;
+  Check(Logs(s, 16), "the right motor starts while the left one runs");
+  s.left = 0;
+  Check(Logs(s, 16), "the left motor stops while the right one runs");
+  s.left = 100;
+  s.right = 100;
+  Check(Logs(s, 16), "the left motor starts while the right one runs");
 
   // Left and right peaks are kept apart.
   s.left = 300;

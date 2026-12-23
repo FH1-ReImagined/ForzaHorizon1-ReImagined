@@ -72,4 +72,29 @@ CarPhysics ReadCarPhysics(uint32_t car, bool tu4, Reader read) {
   out.valid = true;
   return out;
 }
+
+// Only the gear and rpm of ReadCarPhysics, in three reads instead of 37, for a caller at every
+// rumble request (#997). False when `car` is no car any more.
+template<class Reader>
+bool ReadCarGear(uint32_t car, bool tu4, Reader read, uint8_t& gear, float& rpm) {
+  if (car < 0x100a60 || car > 0xefff0000) return false;
+  auto word = [&](uint32_t address, uint32_t& value) {
+    std::array<uint8_t, 4> bytes{};
+    if (!read(address, bytes.data(), bytes.size())) return false;
+    value = uint32_t(bytes[0]) << 24 | uint32_t(bytes[1]) << 16 |
+            uint32_t(bytes[2]) << 8 | bytes[3];
+    return true;
+  };
+  uint32_t vtable, bits;
+  uint8_t g;
+  if (!word(car, vtable) ||
+      (vtable != (tu4 ? 0x82003f0cu : 0x82003eecu) &&
+       vtable != (tu4 ? 0x8224a6e4u : 0x8223759cu)) ||
+      !word(car + 324, bits) || !read(car + 2240, &g, 1)) return false;
+  const float speed = std::bit_cast<float>(bits);  // rad/s
+  if (!(speed >= 0 && speed <= 10000) || g > 9) return false;
+  gear = g;
+  rpm = speed * 9.5492965855f;
+  return true;
+}
 }  // namespace forza::telemetry

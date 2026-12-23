@@ -29,13 +29,16 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
   player-one body motor requests: at once when the gear, mode or an SDK result changes or
   a motor starts or stops, and at most every 100 ms when only the motor speeds change.
   On Windows, close the launcher, open PowerShell in the launcher's folder, run
-  `$env:FORZA_RUMBLE_TRACE='1'`, and start the launcher executable from that same
+  `$env:FORZA_RUMBLE_TRACE='1'`, and start `.\forza-launcher.exe` from that same
   PowerShell window (starting it from a shortcut will not inherit the variable). After
   testing, quit the launcher and run `Remove-Item Env:FORZA_RUMBLE_TRACE` in the same
   window.
 
-  On Linux, either start the launcher from a terminal with `FORZA_RUMBLE_TRACE=1` set
-  and open `forza.log` via Play > **Open log folder**, or for a source build run
+  On Linux, close the launcher and start it from a terminal: for the Flatpak
+  `flatpak run --env=FORZA_RUMBLE_TRACE=1 io.github.dyotson.ForzaHorizon1ReImagined`, for the
+  `.tar.gz` installed with `install.sh`
+  `FORZA_RUMBLE_TRACE=1 ~/.local/share/forza-reimagined/app/forza-launcher`.
+  Open `forza.log` via Play > **Open log folder**. For a source build run
   `FORZA_RUMBLE_TRACE=1 tools/play.sh` and read `~/.local/share/forza/forza.log` (as
   described under **The log** above).
 
@@ -45,17 +48,17 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
 
   Look for `FORZA_RUMBLE` in `forza.log`. Compare the lines before and after
   each shift, including the time between them. Requests that were not logged are
-  counted in a line just before the next logged one: `same as before xN` when they
+  counted in a line just before the next logged one: `same as before xN over T ms` when they
   were all identical to the last logged request, or
-  `skipped xN, M with other motor speeds: highest left=... right=...` when M of them
-  had other motor speeds, with the highest left and right speed among those M (not
-  always from the same request). The line's timestamp marks the end of the skipped
-  stretch (at about 60 requests a second, `N` divided by 60 is roughly how many
-  seconds it lasted; any count still pending when the game quits is not written). Gear 0
+  `skipped xN over T ms, M with other motor speeds: highest left=... right=...` when M
+  of them had other motor speeds, with the highest left and right speed among those M
+  (not always from the same request). T is the time from the first to the last skipped
+  request (0 when there was only one). Any count still pending when the game quits is
+  not written. Gear 0
   is reverse, 9 is neutral, and -1 means car data was unavailable. Left and
   right are the game's requested motor speeds (0 to 65535). Two zeros request
-  a stop. A gap without a `same as before` or `skipped` line means the game sent no
-  request in that time.
+  a stop. A time between two lines that `same as before` or `skipped` doesn't cover means the
+  game sent no request in it.
   In `mode=merged` (default), the four `sdk=` results correspond to slots 0 to
   3 (`-1` never appears). With `FORZA_PAD_PER_USER=1` (`mode=per_user`), the
   first value is the result of the call made with the game's own user index

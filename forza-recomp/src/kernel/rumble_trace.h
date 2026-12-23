@@ -29,6 +29,7 @@ struct Skipped {
   uint64_t same = 0;     // identical to it
   uint64_t changed = 0;  // with other motor speeds
   uint16_t max_left = 0, max_right = 0;  // the highest of those other speeds
+  int64_t first_ms = 0, last_ms = 0;  // when the first and the last of them were made
 };
 
 // Everything but the motor speeds, and whether each motor runs.
@@ -45,10 +46,12 @@ class Tracker {
     skipped = {};
     if (has_last_ && SameState(last_, sample)) {
       if (sample.left == last_.left && sample.right == last_.right) {
+        Skip(now_ms);
         ++skipped_.same;
         return false;
       }
       if (now_ms - last_ms_ < kHoldMs) {
+        Skip(now_ms);
         ++skipped_.changed;
         skipped_.max_left = std::max(skipped_.max_left, sample.left);
         skipped_.max_right = std::max(skipped_.max_right, sample.right);
@@ -64,6 +67,11 @@ class Tracker {
   }
 
  private:
+  void Skip(int64_t now_ms) {
+    if (skipped_.same + skipped_.changed == 0) skipped_.first_ms = now_ms;
+    skipped_.last_ms = now_ms;
+  }
+
   Sample last_{};
   int64_t last_ms_ = 0;
   bool has_last_ = false;
