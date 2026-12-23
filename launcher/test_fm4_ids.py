@@ -25,7 +25,7 @@ ROWS = {
             CarBody=1606000, Brakes=1606003, FrontBumper=1606010, Camshaft=1066003, Valves=1066001,
             Intake=1066002, Exhaust=-1, Clutch=1014000, Transmission=1014000, WheelStyle=-1),
     2: dict(CarId=1435, Engine=1435000, Drivetrain=1435000, Clutch=946000, Transmission=946002,
-            Driveline=946003, Differential=946000),
+            Driveline=946003, Differential=946005),
     3: dict(CarId=269, Engine=269000, Drivetrain=269001, Clutch=947000),
     4: dict(CarId=1540, Drivetrain=1540000, Transmission=946001),
     5: dict(CarId=1363, Engine=1363000, Camshaft=36004),
@@ -88,7 +88,8 @@ def import_database(path):
                 'List_UpgradeDrivetrainTransmission': [(56014000, 56014, 1), (55946000, 55946, 1),
                                                        (946000, 946, 1), (946001, 946, 0), (946002, 946, 0)],
                 'List_UpgradeDrivetrainDriveline': [(55946000, 55946, 1), (55946003, 55946, 0), (946003, 946, 0)],
-                'List_UpgradeDrivetrainDifferential': [(55946000, 55946, 1), (946000, 946, 1)]}
+                # the stock part under another n: FM4's 55946 has no 55946005
+                'List_UpgradeDrivetrainDifferential': [(55946000, 55946, 1), (946005, 946, 1)]}
         for table, values in rows.items():
             db.executemany(f'INSERT INTO {table} VALUES (?,?,?)', values)
         db.commit()
@@ -169,6 +170,20 @@ class Fm4IdsTests(unittest.TestCase):
                                   (1, 30, 56014000, -1, 0), (2, 31, 946002, -1, 10), (2, 32, 55946003, -1, 10),
                                   (4, 31, 946001, -1, 10), (5, 12, 36004, -1, 10), (1, 43, 7, 3, 10)])
         self.assertIn('Moved 2 FM4 car(s)', result.note())
+        # what the player loses is named, before the move and after it: the parts FM4 has no row for
+        # and the 959's drivetrain swap; not the parts that keep their n, nor stock ones (the
+        # Beetle's differential, whose n FM4 does not have)
+        self.assertEqual(found.resets, (
+            (1, 'VIP_91_Viper_13', ('Valves: back to stock', 'Intake: back to stock')),
+            (2, 'VW_Beetle_63', ('Transmission: back to stock',)),
+            (3, 'POR_959_87', ("Drivetrain swap: the new import has FM4's own version, moved or not, which can "
+                               'drive other wheels',))))
+        self.assertEqual(result.resets, found.resets)
+        self.assertIn('id 1606 → 56606; Valves: back to stock, Intake: back to stock\n', found.question())
+        self.assertIn('new engine or drivetrain id; Transmission: back to stock\n', found.question())
+        self.assertIn('VW_Beetle_63 (garage car 2): Transmission: back to stock.', result.note())
+        self.assertIn("POR_959_87 (garage car 3): Drivetrain swap: the new import has FM4's own version", result.note())
+        self.assertNotIn('VIP_93_Viper_13 (garage car 6)', result.note())
         # a second run finds nothing, writes nothing and keeps no second backup
         moved = self.path.read_bytes()
         again = fm4_ids.move(self.cfg, self.profile)

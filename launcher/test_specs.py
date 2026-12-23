@@ -285,6 +285,13 @@ class Warnings(unittest.TestCase):
         self.assertNotIn("forza_antialiasing", self.texts(S(8), forza_antialiasing="smaa"))
         self.assertNotIn("resolution_scale", self.texts(IRIS, resolution_scale=2, present_effect="fsr3"))
 
+    def test_no_heavy_anti_aliasing_warning_when_the_start_uses_the_games_own(self):
+        # #1180: FSR Native AA at Resolution preset Default or 720p starts with the game's own anti-aliasing
+        for resolution in ("", "720p"):
+            self.assertNotIn("forza_antialiasing",
+                             self.texts(IRIS, forza_antialiasing="fsr3_native", resolution=resolution))
+        self.assertIn("forza_antialiasing", self.texts(IRIS, forza_antialiasing="fsr3_native", resolution="1080p"))
+
     def test_no_540p_warning(self):
         # #640: an existing launcher.json gets the 540p scene once (Flow below); a player who sets 720p again
         # gets no banner about it

@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLab
                                QMessageBox, QProgressBar, QPushButton, QSpinBox,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from .. import fm4_ids, paths, save_editor, saves
+from .. import catalog_import, fm4_ids, paths, save_editor, saves
 from ..fetch import Cancelled
 from ..installer import InstallError
 from .pages import open_folder, scroll_page
@@ -18,13 +18,19 @@ from . import theme
 
 
 class FolderLabel(QLabel):
+    """A folder on one line, shortened in the middle, the whole path in its tooltip; selectable, shown as written."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setTextFormat(Qt.PlainText)
+        self.setTextInteractionFlags(Qt.TextSelectableByMouse)
+
     def set_folder(self, folder):
         self.setToolTip(str(folder))
-        self.setMinimumWidth(0)
+        self.setMinimumWidth(1)    # 0 would leave the minimum at the text's width: the label could never get narrower
         self._elide()
 
     def _elide(self):
-        self.setText(self.fontMetrics().elidedText(self.toolTip(), Qt.ElideMiddle, max(1, self.width())))
+        self.setText(self.fontMetrics().elidedText(self.toolTip(), Qt.ElideMiddle, max(1, self.contentsRect().width())))
 
     def resizeEvent(self, event):
         self._elide()
@@ -55,7 +61,6 @@ class SavesPage(QWidget):
         row.addWidget(self.edit_button)
         self.location = FolderLabel()
         self.location.setObjectName('muted')
-        self.location.setTextInteractionFlags(Qt.TextSelectableByMouse)
         cl.addLayout(row)
         cl.addWidget(self.location)
         cl.addWidget(label('Uses the profile selected in Settings. Xenia backups use the launcher’s copy; '
@@ -340,8 +345,42 @@ class SavesPage(QWidget):
         self.editor.show()
         self.editor.reload()
 
+    @staticmethod
+    def _start_identity(plan):
+        """The profile XUID this start signs in with and what sets one; None: take the one of the settings."""
+        try:
+            return catalog_import.identity_for_plan(plan)
+        except (AttributeError, TypeError, ValueError) as exc:  # the check must never stop a start
+            paths.log_error('read the profile XUID of this start', exc)
+            return None, ()
+
+    def _play_refused_save(self, text) -> bool:
+        """The game will not take this save (another profile's, or damaged): True for Play anyway."""
+        box = QMessageBox(self.window)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle('The game cannot use this save')
+        box.setTextFormat(Qt.PlainText)
+        box.setText(text)
+        anyway = box.addButton('Play anyway', QMessageBox.DestructiveRole)
+        cancel = box.addButton('Cancel', QMessageBox.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)  # Esc and the close button
+        box.exec()
+        return box.clickedButton() is anyway
+
     def before_launch(self, plan, launch, failed=None):
         """launch() after the save backup or check; failed(message) when it failed or was cancelled."""
+        try:
+            refusal = catalog_import.identity_refusal(plan)
+        except (AttributeError, TypeError, ValueError) as exc:
+            paths.log_error('read the profile XUID of this start', exc)
+            refusal = ''
+        if refusal:  # before a backup or a question about the save (#1049)
+            self.message.setText(refusal)
+            self.window.play.show_message(refusal, True, keep=True)
+            if failed is not None:
+                failed(refusal)
+            return
         profile = plan.save_profile
         if profile is None:
             launch()
@@ -354,6 +393,8 @@ class SavesPage(QWidget):
             launch()
             return
 
+        owner, overrides = self._start_identity(plan)
+
         def prepare(task):
             if automatic:
                 saves.create(profile, kind='automatic', keep=keep, cancelled=task.cancelled,
@@ -364,7 +405,8 @@ class SavesPage(QWidget):
             try:
                 trim = save_editor.trim_circuit_states(
                     self.cfg, profile, getattr(plan, 'fm4_track', '') or '', task.cancelled,
-                    self._copy_progress(task), keep_automatic=keep)
+                    self._copy_progress(task), keep_automatic=keep, owner=owner,
+                    overrides=overrides)
             except saves.Cancelled:
                 raise
             except (saves.SaveError, OSError, ValueError, struct.error) as exc:
@@ -384,6 +426,13 @@ class SavesPage(QWidget):
         def complete(result):
             trim, ids = result
             note = trim.note() if trim is not None else ''
+            # the game stops on such a save: say so before it starts, not under its window (#1049)
+            if trim is not None and trim.warning and not self._play_refused_save(note):
+                self.message.setText('Launch cancelled.')
+                self.window.play.show_message(note, True, keep=True)
+                if failed is not None:
+                    failed('Launch cancelled.')
+                return
             if note:  # before the start, so a start error still shows over it
                 self.message.setText(note)
                 self.window.play.show_message(note, True, keep=True)

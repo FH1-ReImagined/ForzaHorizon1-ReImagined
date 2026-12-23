@@ -805,7 +805,10 @@ and takes it out in Effects Mode (state 1), at the shutter (state 3 while the ph
 Big Shot keeps the front buffers to itself) and 250 ms after the screen's last frame (leaving
 photo mode). The setting holds one range, so the Big Shot, the online photo and FOCUS now ask
 for theirs through `src/platform/readback_wait.h`, which sets the range that covers all of them
-(`tests/readback_wait_test.cpp`). `FORZA_PHOTO_FOCUS_READBACK=0` switches it off.
+(`tests/readback_wait_test.cpp`). `FORZA_PHOTO_FOCUS_READBACK=0` switches it off. When the
+game cannot make the thread that ends the range (FOCUS) or its 10 minute limit (the Big Shot),
+FOCUS does not ask for the range (the next frame tries again) and the Big Shot gives it back at
+once, with one warning in the log (#1188).
 
 Cost: the depth's resolves wait for the GPU while the camera is up, and only there. In the
 camera, holding still (the preview accumulates), RX 9060 XT at render scale 1: at the default 60 fps
@@ -1606,7 +1609,8 @@ first, which 1100's line says once the player turns on Detailed GPU reset report
 A measurement tool for the native renderer roadmap's first milestone (R0): per pass of the frame,
 the time of the three threads that limit it (the game's render thread, the GPU command decoder
 "GPU Commands" and the GPU recorder "GPU Recorder"; with the command processor not split, the
-decoder's column is the whole command processor), the GPU's time with `fh1_gpu_profile`, the
+decoder's column is the whole command processor), the GPU's time with `fh1_gpu_profile` (Vulkan, and
+Direct3D 12 since ReIGlue 1440), the
 draws the game submits per pass (counted where the game makes them, so the count does not change
 with the EDRAM tiles), and with the change-mask counter, per draw, which render state groups and
 recorder stages are unchanged since the previous draw. It ships off: without
@@ -1749,3 +1753,21 @@ registered with the plugin before the hook returns.
 
     FORZA_TEST_SKIP_PASS=shadow,copies forza ... --fh1_pass_cost_csv=pass.csv
     FORZA_TEST_SKIP_LIST_GROUPS=18,19,20 forza ... --fh1_pass_cost_csv=pass.csv
+
+## Clear views on their 1x owner (#1221)
+
+The game's D3D Clear of a 1x depth buffer draws a 1x rectangle list and then a rectangle list on
+a 4x surface of half the pitch over the same EDRAM tiles (each 4x pixel a 2x2 block of 1x pixels).
+On Vulkan, ReIGlue 1510 can draw that 4x view on the 1x render target at twice its coordinates when
+the result is bit for bit the same (depth only, z ALWAYS, stencil off, axis-aligned rectangles on
+the half grid of the 4x pixels, one depth, a pass-through vertex shader; render scale 1, no VR, no
+scene/HUD split), so the sun shadow map's clears no longer move it between a 4x and a 1x render
+target. The switch `vulkan_clear_view_on_owner` is on by default since ReIGlue 1590 and applies at
+Render scale 1 on host render targets, without AMD FSR 3, NVIDIA DLSS or a separate Anti-aliasing
+method, and outside VR; `false` draws the 4x view as before. Measured with the switch off against
+on: on Windows on an Intel UHD the built-in benchmark went from 8.0 to 8.9 fps; on a GeForce GTX
+1650 Ti the shadow map's transfer rows went to 0 with the frame rate unchanged (that run is limited
+by the CPU); the pictures and the resolved shadow maps were byte-identical on all three GPUs
+(also a Radeon RX 9060 XT on Linux).
+[sdk_patches.md](sdk_patches.md#reiglue-1510-direct3ds-clear-view-drawn-on-its-1x-owner-off-by-default-1221)
+and [the 1590 section](sdk_patches.md#reiglue-1590-clear-views-on-their-1x-owner-by-default-1221) have what was measured.

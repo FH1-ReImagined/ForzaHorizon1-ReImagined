@@ -434,7 +434,7 @@ it met that the prebuild had not imported (it never stores imported ones).
 | | #614's list (2 runs) | This list (2 runs) |
 | --- | --- | --- |
 | Pipelines built in play, whole session (boot, menus, sign-ups, loads included) | 57 / 57 | **6 / 6** |
-| Pipelines the command processor created in the four scenes (`--fh1_frame_cost_csv`) | 12 / 12 | **1 / 1** |
+| Pipelines the command processor created in the four scenes (`--fh1_frame_cost_csv`, Vulkan) | 12 / 12 | **1 / 1** |
 | Frames over 25 ms in the four scenes (4 min 1 s) | 3 / 1, worst 32 ms | 0 / 5, worst 48 ms |
 | Prebuild: shaders from the game files, then the game (`--shader_prebuild_only`) | 1.8 s + 2.7-2.9 s, 876 pipelines in a 1.7-1.8 s warm-up | 1.8 s + 3.3-3.4 s, 1230 pipelines in a 2.4 s warm-up |
 | Warm-up at the first start after the prebuild | 395 / 391 ms | 479 ms |
@@ -494,7 +494,8 @@ at 12:00, Goodyear Mountain Blast, Finley Dam at 23:00, Rockstar Cliff Run; the 
 lengths), each run from an empty cache root and driver cache: the prebuild as the launcher does it
 (the files, then the game with `--shader_prebuild_only`, offline), then the game from the boot with
 the same driver cache. Two runs per list, alternating; frames from `FORZA_FRAMETIME_CSV`,
-pipelines from `--fh1_frame_cost_csv`.
+pipelines from `--fh1_frame_cost_csv` (on Vulkan: on Direct3D 12 its pipeline columns stay 0, see
+[perf.md](perf.md#frame-cost-csv-fh1_frame_cost_csv)).
 
 | | Shipped list (2 runs) | With the Windows capture (2 runs) |
 | --- | --- | --- |
