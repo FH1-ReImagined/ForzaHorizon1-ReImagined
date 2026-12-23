@@ -1803,5 +1803,42 @@ recorded or in flight: an invalid buffer in the copy, then a crash. The log says
 buffer waits: `Vulkan: a readback buffer let go with its copy in flight is destroyed after
 submission N (M done)`.
 
-Pinned at `e040161`, ReIGlue main at #119's merge commit. Over `426d063` it brings 1490 (#118's
-merge `c8975b8`) and 1500 (#119's merge `e040161`). ReIGlue's own list now counts 254 commits.
+First pinned at `e040161`, ReIGlue main at #119's merge commit. Over `426d063` it brought 1490
+(#118's merge `c8975b8`) and 1500 (#119's merge `e040161`). ReIGlue's own list then counted 254
+commits. The pin then moved to `35c06dc` (below).
+
+## ReIGlue 1510: Direct3D's clear view drawn on its 1x owner, off by default (#1221)
+
+Refs #1221. With this pin nothing changes for players: the switch is off by default.
+
+1510 ([ReIGlue #120](https://github.com/FH1-ReImagined/ReIGlue/pull/120)), Vulkan only. The game's
+Direct3D clears a 1x depth buffer with a 1x rectangle list and then a "clear view": a rectangle list
+on a 4x surface of half the pitch over the same EDRAM tiles (each 4x pixel is a 2x2 block of 1x
+pixels). The render target cache draws that view on a 4x render target of its own, so each clear
+costs a 4x <- 1x transfer of the tiles and the next 1x draw a 1x <- 4x one. The sun shadow map is
+cleared this way about 5.4 times a frame; on an Intel UHD (Core i5-10300H, Windows, Vulkan, the
+540p scene without MSAA) the GPU profile puts those two transfers at 7.3-7.5 and 6.2-6.3 ms of a
+123-127 ms frame.
+
+With `vulkan_clear_view_on_owner` on (a GPU/Vulkan setting, off by default, it can be changed while
+the game runs), the view is drawn on the 1x render target at twice its coordinates, so nothing is
+copied. It is taken only where the result is exact, bit for bit: a depth-only window-space
+rectangle list with z ALWAYS, stencil off and solid fill on a D24S8 buffer, whose vertex shader
+passes the fetched position through, with axis-aligned rectangles on the half grid of the 4x
+pixels and one depth. Everything else, and render scale above 1, the fractional raster, the
+scene/HUD split, VR and the fsi path, is drawn as before. Direct3D 12 is unchanged (it has the same
+two transfers). With the switch on, the log says once when it starts and once a minute how many
+clear views were drawn on their owner. With it off, no line is written.
+
+Measured so far, on Linux only (RX 9060 XT): with the switch flipped in paused photo mode, the
+pictures and the resolved shadow map are byte-identical off and on at 720p with 4x MSAA and at the
+540p scene without MSAA. At 540p the minute line reads `Clear views: 7207 of 18047 in the last
+minute drawn on their 1x owner; stock: stencil 10840`: the shadow map's clears are taken, and the
+scene's and pre-pass clears, which write stencil, stay as before. In the benchmark the shadow map's
+two transfer rows go to 0. Not run yet: anything on Windows or Intel graphics. The Intel UHD run
+decides whether the switch goes on by default. On that chip the saving is an estimate: about
+9.5-10 ms a frame (about 8.1 to 8.8 fps), from a test on that chip that left out the shadow passes'
+transfers and resolves.
+
+Pinned at `35c06dc`, ReIGlue main at #120's merge commit. Over `e040161` it brings 1510 (its
+commits up to `5b33e73`). ReIGlue's own list now counts 255 commits.
