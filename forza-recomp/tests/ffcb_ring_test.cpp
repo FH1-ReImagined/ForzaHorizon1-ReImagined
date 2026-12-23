@@ -119,6 +119,24 @@ void TwoReads() {
   }
 }
 
+void WorkerSlot() {
+  // The worker's next slot, and the one before it (one End away): not replayed.
+  CHECK(WorkerMayWriteSlot(4, 4));
+  CHECK(WorkerMayWriteSlot(3, 4));
+  CHECK(WorkerMayWriteSlot(0, 0));
+  CHECK(WorkerMayWriteSlot(11, 0));
+  CHECK(WorkerMayWriteSlot(0, 1));
+  // A ring in step: the slot was ended, produce has moved past it (lead 1 to 10).
+  for (uint32_t lead = 1; lead <= 10; ++lead) {
+    CHECK(!WorkerMayWriteSlot((5 + lead) % 12, 5));
+    CHECK(!WorkerMayWriteSlot((11 + lead) % 12, 11));
+  }
+  // Not ring indices: the game's own replay.
+  CHECK(!WorkerMayWriteSlot(12, 12));
+  CHECK(!WorkerMayWriteSlot(12, 0));
+  CHECK(!WorkerMayWriteSlot(0, 12));
+}
+
 void Parked() {
   CHECK(kTu4ApplyReplayReturn == 0x8249E118);
   // Parked on this ring's event, no worker wait returned during the read.
@@ -235,6 +253,7 @@ int main() {
   EmptyReplay();
   NothingCanFillEachCondition();
   TwoReads();
+  WorkerSlot();
   Parked();
   GiveUps();
   std::printf("ffcb ring: %s\n", failures ? "FAIL" : "PASS");

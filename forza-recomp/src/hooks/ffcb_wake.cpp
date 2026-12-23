@@ -133,6 +133,32 @@ bool Enabled() {
   static const bool on = !EnvOff("FORZA_TEST_FFCB_SKIP");
   return on;
 }
+// FORZA_TEST_FFCB_REPLAY_GUARD=0 (testing): the replay guard counts only, with the consume's on.
+[[maybe_unused]] bool ReplayGuardOn() {
+  static const bool on = !EnvOff("FORZA_TEST_FFCB_REPLAY_GUARD");
+  return on;
+}
+// FORZA_TEST_FFCB_FORCE_SKIPS="s:n" (testing): from s seconds after the first consume, skip the
+// next n consumes whatever the ring says (as a burst of the consume guard's skips would), to
+// drive the ring out of step and check the replay guard.
+struct ForcedSkips {
+  int64_t after_us = -1;
+  int count = 0;
+};
+[[maybe_unused]] const ForcedSkips& ForcedSkipsWanted() {
+  static const ForcedSkips wanted = [] {
+    ForcedSkips f;
+    if (const char* v = std::getenv("FORZA_TEST_FFCB_FORCE_SKIPS")) {
+      const char* colon = std::strchr(v, ':');
+      if (colon) {
+        f.after_us = int64_t(std::atof(v) * 1e6);
+        f.count = std::atoi(colon + 1);
+      }
+    }
+    return f;
+  }();
+  return wanted;
+}
 enum class Slot : uint8_t { kWait, kTaken, kFailed, kNativeWait };
 struct ConsumeScope;
 thread_local const ConsumeScope* consuming = nullptr;
@@ -384,6 +410,19 @@ bool WaitBeforeConsume(PPCContext& ctx, uint8_t* base, ConsumeScope& scope, uint
   static Rate unfillable_rate, given_up_rate;
   const uint32_t wake = Load32(base, scope.object + kWorkerWake);
   if (!wake) return false;  // the game's wait (no worker to wake or read)
+  if (ForcedSkipsWanted().count > 0) [[unlikely]] {
+    // FORZA_TEST_FFCB_FORCE_SKIPS (testing).
+    static int64_t first_us = 0;
+    static int left = ForcedSkipsWanted().count;
+    const int64_t now = NowUs();
+    if (!first_us) first_us = now;
+    if (left > 0 && now - first_us >= ForcedSkipsWanted().after_us) {
+      --left;
+      REXLOG_WARN("FORZA_TEST_FFCB_FORCE_SKIPS: consume skipped ({} left; {})", left,
+                  RingText(base, scope.object));
+      return true;
+    }
+  }
   const uint32_t handle = Load32(base, scope.event);
   const int64_t start = NowUs();
   forza::ffcb_ring::SkipCheck check;
@@ -622,21 +661,32 @@ namespace forza::ffcb {
 // cockpit_gauges.cpp's RunCommandBuffer hook, for calls from the ring's apply (lr kReplayReturn):
 // true when the replay would read a null segment chain and is skipped (#582).
 bool SkipEmptyReplay(PPCContext& ctx, uint8_t* base) {
-  static Rate rate;
+  static Rate empty_rate, owned_rate;
+  if (uint32_t(ctx.lr) != kReplayReturn) return false;
+  // The slot first: one the HUD worker may write during the replay is never read (its Begin
+  // resets the chain the replay walks). The consume index is still the slot being applied.
+  const uint32_t object = consuming ? consuming->object : 0;
+  const bool owned = object && forza::ffcb_ring::WorkerMayWriteSlot(
+                                   Load32(base, object + kProduceIndex),
+                                   Load32(base, object + kConsumeIndex));
+  // Then the buffer the replay will read, as it is now: no chain, no replay.
   forza::ffcb_ring::Replay r{uint32_t(ctx.lr), ctx.r4.u32, 0, 0};
   if (r.buffer) {
     r.header = Load32(base, r.buffer);
     r.chain = Load32(base, r.buffer + 0x74);
   }
-  if (!forza::ffcb_ring::EmptyRingReplay(r, kReplayReturn)) return false;
-  if (!Enabled() || !GuardsOn()) {
+  const bool empty = forza::ffcb_ring::EmptyRingReplay(r, kReplayReturn);
+  if (!owned && !empty) return false;
+  if (!Enabled() || !GuardsOn() || !ReplayGuardOn()) {
     would_replays.fetch_add(1, std::memory_order_relaxed);
     return false;
   }
-  // Which ring state led here: a slot whose recording Begin had just reset (a lap) or one
-  // never recorded.
-  LogSkip(rate, "with no recording, not replayed", skipped_replays,
-          RingText(base, consuming ? consuming->object : 0));
+  if (owned) {
+    LogSkip(owned_rate, "of a slot the HUD worker may be writing, not replayed", skipped_replays,
+            RingText(base, object) + (empty ? ", no recording" : ""));
+  } else {
+    LogSkip(empty_rate, "with no recording, not replayed", skipped_replays, RingText(base, object));
+  }
   return true;
 }
 #endif
@@ -669,11 +719,16 @@ void LogSummary() {
 #if FORZA_TU4
   if (Enabled() && GuardsOn()) {
     REXLOG_INFO("FFCB guards (#582): {} consumes skipped that no queued HUD frame could fill, {} "
-                "skipped after 2 or 10 s, {} replays of an empty command buffer skipped",
-                skipped_unfillable.load(), skipped_given_up.load(), skipped_replays.load());
+                "skipped after 2 or 10 s, {} replays of an empty command buffer or of the worker's "
+                "slot skipped{}",
+                skipped_unfillable.load(), skipped_given_up.load(), skipped_replays.load(),
+                ReplayGuardOn() ? std::string()
+                                : " (replay guard off: " + std::to_string(would_replays.load()) +
+                                      " would have been)");
   } else {
     REXLOG_INFO("FFCB guards (#582) off: would have skipped {} consumes that no queued HUD frame "
-                "could fill, {} waits of 2 s went on without a timeout, {} replays of an empty command buffer",
+                "could fill, {} waits of 2 s went on without a timeout, {} replays of an empty "
+                "command buffer or of the worker's slot",
                 would_unfillable.load(), would_given_up.load(), would_replays.load());
   }
 #endif

@@ -40,6 +40,19 @@ inline bool EmptyRingReplay(const Replay& r, uint32_t ring_apply_return) {
   return (r.header & kHeaderTypeMask) != kHeaderTypeOther && r.chain == 0;
 }
 
+// The ring's replay of slot `slot` (the consume index, before it moves on) while the worker's
+// next slot is `produce`. The worker writes only slot `produce`: Begin resets that slot's buffer
+// (its segment chain goes null) and records into it until End. A slot it may be writing during
+// the replay is not replayed: the worker's next slot itself (lead 0: the render thread is a full
+// ring behind, the slot's signal is a lap old, and Begin resets it now or next), and the slot
+// after it (lead 11: one End away from that). In a ring in step the lead at a replay is 1 to 10
+// (the slot was ended, so produce has moved past it).
+inline bool WorkerMayWriteSlot(uint32_t produce, uint32_t slot) {
+  if (produce >= 12 || slot >= 12) return false;  // not a ring index: leave it to the game
+  const uint32_t lead = (produce + 12 - slot) % 12;
+  return lead == 0 || lead == 11;
+}
+
 // --- F2: a consume no queued HUD frame can fill ----------------------------------------------
 // The slot the render thread waits for is signalled only by the HUD worker's End, which runs in
 // a HUD list the worker takes from its queue, one list per wake. When the worker is parked in

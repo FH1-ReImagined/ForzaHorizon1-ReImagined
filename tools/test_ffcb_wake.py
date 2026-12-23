@@ -230,6 +230,40 @@ int main(int argc,char** argv) {
     // A header of 11 with no chain is a recording: skipped (the type test is not a mask of 10).
     c.lr=0x8249E118;c.r4.u64=cb;Store32(cb,0xB);Store32(cb+0x74,0);
     CHECK(forza::ffcb::SkipEmptyReplay(c,memory) && skipped_replays==3);
+  } else if(!std::strcmp(mode,"replay-owned")) {
+    // In the apply (a consume scope): a slot the worker may be writing is never replayed, even
+    // with a chain; a slot in step is.
+    constexpr uint32_t cb=0x7000;
+    Store32(cb,3);Store32(cb+0x74,0x7100);
+    ConsumeScope scope(object,object+0x470+28);
+    c.lr=0x8249E118;c.r4.u64=cb;
+    Store32(object+0x75c,4);
+    Store32(object+0x760,4);CHECK(forza::ffcb::SkipEmptyReplay(c,memory) && skipped_replays==1);
+    Store32(object+0x760,3);CHECK(forza::ffcb::SkipEmptyReplay(c,memory) && skipped_replays==2);
+    for(uint32_t lead=1;lead<=10;++lead) {
+      Store32(object+0x760,(4+lead)%12);CHECK(!forza::ffcb::SkipEmptyReplay(c,memory));
+    }
+    // In step but no chain: still the empty-buffer skip.
+    Store32(object+0x760,6);Store32(cb+0x74,0);CHECK(forza::ffcb::SkipEmptyReplay(c,memory) && skipped_replays==3);
+    // Another caller of RunCommandBuffer: untouched, whatever the ring says.
+    Store32(object+0x760,4);c.lr=0x8249E11C;CHECK(!forza::ffcb::SkipEmptyReplay(c,memory));
+    CHECK(would_replays==0);
+  } else if(!std::strcmp(mode,"replay-guard-off")) {
+    // FORZA_TEST_FFCB_REPLAY_GUARD=0: counted, replayed.
+    constexpr uint32_t cb=0x7000;
+    Store32(cb,3);Store32(cb+0x74,0x7100);
+    ConsumeScope scope(object,object+0x470+28);
+    c.lr=0x8249E118;c.r4.u64=cb;Store32(object+0x75c,4);Store32(object+0x760,4);
+    CHECK(!forza::ffcb::SkipEmptyReplay(c,memory) && would_replays==1 && skipped_replays==0);
+  } else if(!std::strcmp(mode,"forced-skips")) {
+    // FORZA_TEST_FFCB_FORCE_SKIPS=0:3: the first three consumes are skipped whatever the ring says
+    // (the slot is ready), the fourth applies.
+    for(int i=0;i<3;++i) {
+      signaled[0]=true;c=Context();FfcbConsume(c,memory);
+      CHECK(native_consumes==0 && Load32(memory,object+0x75c)==0 && signaled[0]);
+    }
+    c=Context();FfcbConsume(c,memory);
+    CHECK(native_consumes==1 && taken==1 && Load32(memory,object+0x75c)==1);
   } else if(!std::strcmp(mode,"replay-off")) {
     constexpr uint32_t cb=0x7000;
     c.lr=0x8249E118;c.r4.u64=cb;Store32(cb,3);Store32(cb+0x74,0);
@@ -308,7 +342,8 @@ MODES = ('ready', 'missing', 'set-race', 'error', 'other-status', 'wrap-reuse',
          'nested', 'throw', 'unrelated', 'held-pass', 'disabled', 'deadline')
 # Title Update 4 only (#582).
 TU4_MODES = ('guards-off', 'unfillable', 'fillable', 'worker-park', 'replay', 'replay-off',
-             'read-ring', 'pass-end', 'trace-cap', 'trace-off')
+             'read-ring', 'pass-end', 'trace-cap', 'trace-off', 'replay-owned', 'replay-guard-off',
+             'forced-skips')
 OFF = {'guards-off', 'replay-off'}
 
 def fixture(source, ring):
@@ -336,6 +371,9 @@ def main():
                      FORZA_TEST_FFCB_SKIP='0' if mode in OFF else '1')
             env.pop('FORZA_FFCB_TRACE',None)
             if mode=='trace-cap': env['FORZA_FFCB_TRACE']='1'
+            env.pop('FORZA_TEST_FFCB_REPLAY_GUARD',None);env.pop('FORZA_TEST_FFCB_FORCE_SKIPS',None)
+            if mode=='replay-guard-off': env['FORZA_TEST_FFCB_REPLAY_GUARD']='0'
+            if mode=='forced-skips': env['FORZA_TEST_FFCB_FORCE_SKIPS']='0:3'
             subprocess.run([str(exe),mode],env=env,check=True,timeout=5)
 
 if __name__=='__main__':
