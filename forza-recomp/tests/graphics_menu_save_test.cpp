@@ -106,7 +106,7 @@ int main() {
   Check(LiveOutputProblem("720p", "1280 x 720", "off", false, false) == kept_720p,
         "the start's 1280 x 720 with another row needing the rebuild says so");
   for (const auto& text : {no_720p, kept_720p, LiveSceneScaleProblem("8")})
-    Check(WithNote("Saved the rest. " + text, " Motion blur changes the next time the game starts from the launcher.",
+    Check(WithNote("Saved the rest. " + text, " Motion blur changes at the next start.",
                    " Motion blur: at the next start.").find("Motion blur") != std::string::npos,
           "the refusal with the saved rest and a Motion blur note fits the screen");
   Check(no_720p.size() <= 240, "the text fits the screen's text limit");
@@ -360,7 +360,80 @@ int main() {
                           "{\"version\":1,\"settings\":{\"a\":[1,]}}", "{\"version\":1,\"settings\":{\"a\":1,}}"})
     Check(!ReadSettingsFile(cut), "a cut or broken token is damaged");
 
+  // #1092 step 2: what a start takes from the file.
+  {
+    const auto start = ReadStartChoices(
+        "{\"version\": 1, \"settings\": {\"output\": \"1440p\", \"frame_rate\": \"120\", \"upscaler\": \"quality\", "
+        "\"vsync\": \"false\", \"world_car_detail\": \"ultra\", \"anti_aliasing\": \"integrated\", "
+        "\"forza_hood_fov\": \"70\", \"anisotropic_override\": \"-1\", \"unknown_row\": \"x\"}}");
+    std::string rows;
+    for (const auto& row : start.rows) rows += row.key + "=" + row.value + ";";
+    Check(!start.damaged && rows == "frame_rate=120;vsync=false;world_car_detail=ultra;forza_hood_fov=70;"
+                                    "anisotropic_override=-1;",
+          "a start takes the rows of one setting each, in the file's order");
+    Check(start.later == std::vector<std::string>{"output", "upscaler", "anti_aliasing"} && start.refused.empty(),
+          "Output, Upscaling and Anti-aliasing wait for the launcher; an unknown row is ignored");
+  }
+  for (const auto& [key, value] : std::vector<std::pair<std::string, std::string>>{
+           {"frame_rate", "50"}, {"frame_rate", "241"}, {"frame_rate", "0120"}, {"frame_rate", "1e2"},
+           {"vsync", "maybe"}, {"vsync", "True"}, {"anisotropic_override", "6"}, {"anisotropic_override", "-2"},
+           {"forza_cockpit_fov", "39"}, {"forza_cockpit_fov", "91"}, {"forza_bumper_fov", "-0"},
+           {"world_shadow_filter", "ultra"}, {"world_lighting", "high"}, {"forza_performance_overlay", "on"},
+           {"world_ambient_occlusion", ""}, {"world_car_detail", "\\u0068igh"}}) {
+    const auto start = ReadStartChoices("{\"version\":1,\"settings\":{\"" + key + "\":\"" + value + "\"}}");
+    Check(start.rows.empty() && start.refused.size() == 1 && !start.damaged,
+          "a value the Graphics screen does not offer is refused");
+  }
+  for (const auto& [key, value] : std::vector<std::pair<std::string, std::string>>{
+           {"frame_rate", "20"}, {"frame_rate", "40"}, {"frame_rate", "60"}, {"frame_rate", "240"},
+           {"vsync", "true"}, {"anisotropic_override", "5"}, {"anisotropic_override", "0"},
+           {"forza_chase_far_fov", "0"}, {"forza_chase_far_fov", "40"}, {"forza_chase_far_fov", "90"},
+           {"world_shadow_filter", "softer"}, {"world_ambient_occlusion", "high"}, {"world_lighting", "realistic"},
+           {"forza_performance_overlay", "graph"}, {"forza_hud_edges", "true"}, {"motion_blur", "false"},
+           {"forza_minimap_camera", "true"}, {"forza_chase_near_fov", "55"}, {"forza_cockpit_fov", "62"}}) {
+    const auto start = ReadStartChoices("{\"version\":1,\"settings\":{\"" + key + "\":\"" + value + "\"}}");
+    Check(start.rows.size() == 1 && start.rows[0].value == value && start.refused.empty(),
+          "every value the Graphics screen offers is taken");
+  }
+  Check(ReadStartChoices("{\"version\":1,\"settings\":{\"vsync\":\"\\u0074rue\"}}").refused ==
+            std::vector<std::string>{"vsync=(not plain text)"},
+        "an escaped value is refused, not passed on");
+  Check(ReadStartChoices("{\"version\":1,\"settings\":{\"frame_rate\":120}}").refused ==
+            std::vector<std::string>{"frame_rate=(not plain text)"},
+        "a number where the game writes text is refused");
+  {
+    const auto twice = ReadStartChoices(
+        "{\"version\":1,\"settings\":{\"frame_rate\":\"60\",\"vsync\":\"false\",\"frame_rate\":\"144\","
+        "\"vsync\":\"no\"}}");
+    Check(twice.rows.size() == 1 && twice.rows[0].key == "frame_rate" && twice.rows[0].value == "144" &&
+              twice.refused == std::vector<std::string>{"vsync=no"},
+          "a repeated row counts with its last value, as the launcher reads it");
+  }
+  for (const std::string& damaged : {std::string(), std::string("{\"version\":1,\"settings\":{\"frame_rate\":\"120\""),
+                                    std::string("{\"version\":2,\"settings\":{\"frame_rate\":\"120\"}}"),
+                                    "{\"version\":1,\"settings\":{\"frame_rate\":\"120\"}}" +
+                                        std::string(kMaxFileBytes, ' ')}) {
+    const auto start = ReadStartChoices(damaged);
+    Check(start.damaged && start.rows.empty(), "a damaged, empty or oversized file gives a start nothing");
+  }
+  Check(SavedChoiceApplies(Origin::kDefault) && SavedChoiceApplies(Origin::kConfig),
+        "a saved choice replaces the default and forza.toml");
+  Check(!SavedChoiceApplies(Origin::kCommandLine) && !SavedChoiceApplies(Origin::kEnvironment) &&
+            !SavedChoiceApplies(Origin::kRuntime),
+        "the command line, a REX_ variable and the start's own values win");
+  // A start whose command line forces 72 fps (VR) shows 72; a Save that changes another row stores
+  // only that row, and the saved 120 comes back at the next start.
+  {
+    const std::string file = "{\"version\":1,\"settings\":{\"frame_rate\":\"120\",\"vsync\":\"false\"}}";
+    const std::vector<Row> shown = {{"frame_rate", "72"}, {"vsync", "false"}, {"world_car_detail", "high"}};
+    const auto saved = MergeSettingsFile(file, ChangedRows(shown, With(shown, "world_car_detail", "ultra")));
+    const auto next = ReadStartChoices(saved);
+    Check(next.rows.size() == 3 && next.rows[0].key == "frame_rate" && next.rows[0].value == "120" &&
+              next.rows[2].value == "ultra",
+          "a value forced for one start is not stored over the saved choice");
+  }
+
   if (failures) return EXIT_FAILURE;
-  std::fputs("graphics menu save: changed rows, merge, damaged files passed\n", stderr);
+  std::fputs("graphics menu save: changed rows, merge, damaged files, start choices passed\n", stderr);
   return EXIT_SUCCESS;
 }
