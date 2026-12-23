@@ -169,6 +169,18 @@ class Fm4IdsTests(unittest.TestCase):
                                   (1, 30, 56014000, -1, 0), (2, 31, 946002, -1, 10), (2, 32, 55946003, -1, 10),
                                   (4, 31, 946001, -1, 10), (5, 12, 36004, -1, 10), (1, 43, 7, 3, 10)])
         self.assertIn('Moved 2 FM4 car(s)', result.note())
+        # what the player loses is named, before the move and after it: the parts FM4 has no row for
+        # and the 959's drivetrain swap; not the parts that keep their n, nor stock ones
+        self.assertEqual(found.resets, (
+            (1, 'VIP_91_Viper_13', ('Valves: back to stock', 'Intake: back to stock')),
+            (2, 'VW_Beetle_63', ('Transmission: back to stock',)),
+            (3, 'POR_959_87', ("Drivetrain swap: FM4's own version now, which can drive other wheels",))))
+        self.assertEqual(result.resets, found.resets)
+        self.assertIn('id 1606 → 56606; Valves: back to stock, Intake: back to stock\n', found.question())
+        self.assertIn('new engine or drivetrain id; Transmission: back to stock\n', found.question())
+        self.assertIn('VW_Beetle_63 (garage car 2): Transmission: back to stock.', result.note())
+        self.assertIn("POR_959_87 (garage car 3): Drivetrain swap: FM4's own version now", result.note())
+        self.assertNotIn('VIP_93_Viper_13 (garage car 6)', result.note())
         # a second run finds nothing, writes nothing and keeps no second backup
         moved = self.path.read_bytes()
         again = fm4_ids.move(self.cfg, self.profile)
