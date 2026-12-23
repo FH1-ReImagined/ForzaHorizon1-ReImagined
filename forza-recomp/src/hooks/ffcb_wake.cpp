@@ -293,6 +293,17 @@ void Max(std::atomic<uint64_t>& m, uint64_t v) {
 }
 uint64_t Take(std::atomic<uint64_t>& a) { return a.exchange(0, std::memory_order_relaxed); }
 
+// A count for a log line, or "not counted" in a FORZA_D3D_TRACE build, whose own hooks of Begin
+// and End leave the replay guard's and the resync's counters at 0.
+[[maybe_unused]] std::string Counted(uint64_t n) {
+#if FORZA_D3D_TRACE
+  (void)n;
+  return "not counted";
+#else
+  return std::to_string(n);
+#endif
+}
+
 // Every 10 s, from whichever traced call comes first.
 void TraceSummary(uint8_t* base) {
   const int64_t now = NowUs();
@@ -358,17 +369,6 @@ void TraceSummary(uint8_t* base) {
                 "state 3/4), {} dropped (null payload or object) | recorder {:08X}",
                 kNames[k], q, a, s, n, trace.recorder[k].load(std::memory_order_relaxed));
   }
-}
-
-// A count for a log line, or "not counted" in a FORZA_D3D_TRACE build, whose own hooks of Begin
-// and End leave the replay guard's and the resync's counters at 0.
-[[maybe_unused]] std::string Counted(uint64_t n) {
-#if FORZA_D3D_TRACE
-  (void)n;
-  return "not counted";
-#else
-  return std::to_string(n);
-#endif
 }
 
 forza::ffcb_ring::RingState ReadRing(uint8_t* base, uint32_t object, uint32_t wake) {
