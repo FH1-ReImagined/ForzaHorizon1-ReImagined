@@ -47,6 +47,7 @@ REXCVAR_DEFINE_STRING(fh1_native_scene_scale, "1", "GPU", "test");
 REXCVAR_DEFINE_STRING(gpu_plugin, "", "GPU", "test");
 REXCVAR_DEFINE_STRING(vr_mode, "off", "VR", "test");
 REXCVAR_DEFINE_STRING(forza_ultrawide, "false", "Display", "test");
+REXCVAR_DEFINE_STRING(shader_prebuild_only, "false", "GPU", "test");
 
 #include <cstdio>
 #include <filesystem>
@@ -1143,7 +1144,34 @@ int main() {
       Check(get("resolution").empty() && get("fh1_upscaler") == "off" && get("resolution_scale") == "1" &&
                 get("fh1_output_width") == "0",
             "a refused setting puts the others back");
+      Check(rex::cvar::GetFlagSource("fh1_upscaler") == rex::cvar::Source::kDefault &&
+                rex::cvar::GetFlagSource("resolution") == rex::cvar::Source::kDefault,
+            "a default put back is a default again");
       Check(rex::cvar::RegisterFlag(height).has_value(), "test: fh1_output_height back");
+
+      // The launcher's shader prebuild run (shader_prebuild_only) builds the launcher's settings.
+      reset_render();
+      write(folder / "graphics-settings.json", smaa);
+      rex::cvar::SetFlagByName("shader_prebuild_only", "true");
+      ApplySavedChoices(folder, true);
+      Check(get("resolution").empty() && get("fh1_upscaler") == "off", "a shader prebuild run takes none of the four");
+      rex::cvar::ResetToDefault("shader_prebuild_only");
+
+      // After a launcher Play with FSR 3, forza.toml says present_effect = "fsr3": a saved SMAA turns it off.
+      reset_render();
+      write(folder / "forza.toml", "present_effect = \"fsr3\"\n");
+      rex::cvar::LoadConfig(folder / "forza.toml");
+      write(folder / "graphics-settings.json", smaa);
+      ApplySavedChoices(folder, true);
+      Check(get("fh1_upscaler") == "smaa" && get("present_effect") == "bilinear",
+            "a saved SMAA after FSR 3 in forza.toml turns FSR 3's present effect off");
+      graphics_snapshot = true;
+      saved_settings.clear();
+      Snapshot();
+      Check(settings[1].value == "off" && settings[kAntiAliasing].value == "smaa",
+            "the screen shows Upscaling Off and SMAA");
+      graphics_snapshot = false;
+      rex::cvar::ResetToDefault("present_effect");
       reset_render();
       rex::cvar::ResetToDefault("gpu_backend");
     }

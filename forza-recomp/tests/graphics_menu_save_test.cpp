@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <tuple>
+#include <vector>
 
 using namespace forza::graphics_menu::save;
 
@@ -443,14 +445,14 @@ int main() {
              {"upscaler", "balanced"}, {"upscaler", "dlss"}, {"upscaler", "fsr3_quality"},
              {"upscaler", "fsr3_balanced"}, {"upscaler", "fsr3_performance"}, {"anti_aliasing", "game"},
              {"anti_aliasing", "integrated"}, {"anti_aliasing", "smaa"}, {"anti_aliasing", "dlaa"},
-             {"anti_aliasing", "fsr3_native"}}) {
+             {"anti_aliasing", "fsr3_native"}, {"upscaler", "fsr1_quality"}, {"upscaler", "fsr1_performance"}}) {
       const auto start = ReadStartChoices("{\"version\":1,\"settings\":{\"" + key + "\":\"" + value + "\"}}");
       Check(start.render.size() == 1 && start.render[0].value == value && start.refused.empty(),
             "every Output, Upscaling, MSAA and Anti-aliasing value the screen saves is read");
     }
     for (const auto& [key, value] : std::vector<std::pair<std::string, std::string>>{
              {"output", "1600x900"}, {"output", "8k"}, {"resolution_scale", "4"}, {"resolution_scale", "0"},
-             {"upscaler", "fsr1_quality"}, {"upscaler", "metalfx_spatial"}, {"upscaler", "smaa"},
+             {"upscaler", "fsr1_ultra"}, {"upscaler", "metalfx_spatial"}, {"upscaler", "smaa"},
              {"anti_aliasing", "msaa"}, {"anti_aliasing", ""}}) {
       const auto start = ReadStartChoices("{\"version\":1,\"settings\":{\"" + key + "\":\"" + value + "\"}}");
       Check(start.render.empty() && start.refused.size() == 1,
@@ -536,6 +538,75 @@ int main() {
     Check(keeps(bad_pair) && keeps(bad_off), "a pair the screen never saves is not taken");
     Check(keeps(output_1080p, dlss_start), "Output alone with the start's upscaling waits for the launcher");
     Check(flags({}).empty(), "nothing saved: nothing to do");
+    RenderStart prebuild;
+    prebuild.prebuild = true;
+    Check(flags(smaa, prebuild) == "keep: a shader prebuild builds the launcher's settings" &&
+              keeps(output_only, prebuild),
+          "the launcher's shader prebuild run takes none of the four");
+    // ReGPU's FSR 1, which the launcher keeps in the file: one reason, not a refused value or a lone row.
+    const std::vector<Row> fsr1 = {{"output", "1440p"}, {"upscaler", "fsr1_quality"}, {"anti_aliasing", "integrated"}};
+    Check(flags(fsr1) == "keep: FSR 1 is ReGPU's upscaler", "FSR 1 on Vulkan: ReGPU's, kept");
+    Check(flags(fsr1, regpu) == "keep: ReGPU reads its Output, Upscaling and MSAA scene resolution itself",
+          "FSR 1 on ReGPU: read by ReGPU");
+    Check(ReadStartChoices("{\"version\":1,\"settings\":{\"upscaler\":\"fsr1_quality\",\"anti_aliasing\":"
+                           "\"integrated\"}}").refused.empty(),
+          "FSR 1 rows are not refused values");
+    // Output alone: Game MSAA, and the log says why (a launcher-only method is not in the file).
+    Check(!RenderStartFlags(output_1080p, RenderStart{}).note.empty() &&
+              RenderStartFlags(smaa, RenderStart{}).note.empty(),
+          "Output without the Upscaling and Anti-aliasing rows says the start has Game MSAA");
+    // After a launcher Play with FSR 3 forza.toml has present_effect = "fsr3": every other mode turns it to
+    // bilinear, as the launcher does (ingame.py), or FSR 3's temporal path would stay on.
+    RenderStart fsr3_toml;
+    fsr3_toml.present_effect = "fsr3";
+    RenderStart fsr3_toml_windows = fsr3_toml;
+    fsr3_toml_windows.windows = fsr3_toml_windows.dlss_runtime = true;
+    const std::vector<Row> dlaa = {{"output", "1440p"}, {"upscaler", "off"}, {"anti_aliasing", "dlaa"}};
+    for (const auto& [saved, start, mode] : std::vector<std::tuple<std::vector<Row>, RenderStart, std::string>>{
+             {smaa, fsr3_toml, "smaa"}, {dlaa, fsr3_toml_windows, "dlaa"}, {dlss, fsr3_toml_windows, "quality"}}) {
+      const auto text = flags(saved, start);
+      Check(text.find("fh1_upscaler=" + mode + ";") != std::string::npos &&
+                text.find("present_effect=bilinear;") != std::string::npos,
+            "a separate method or DLSS after FSR 3 in forza.toml turns FSR 3's present effect off");
+    }
+    Check(flags({{"output", "1440p"}, {"upscaler", "fsr3_balanced"}, {"anti_aliasing", "integrated"}}, fsr3_toml)
+              .find("present_effect=fsr;") != std::string::npos,
+          "FSR 3 keeps its present effect");
+    // Every mode at every output from one table of sizes (fsr3.SIZES, dlss.output_settings,
+    // antialiasing.configure_runtime), so a wrong size or factor fails.
+    struct Out { const char *name, *width, *height, *scale; };
+    const Out outputs[] = {{"720p", "1280", "720", "1"}, {"1080p", "1920", "1080", "2"},
+                           {"1440p", "2560", "1440", "2"}, {"4k", "3840", "2160", "3"}};
+    for (const auto& o : outputs) {
+      const std::string sized = std::string("resolution=") + o.name + ";resolution_scale=" + o.scale +
+                                ";fh1_output_width=" + o.width + ";fh1_output_height=" + o.height + ";";
+      const bool small = std::string(o.name) == "720p";
+      for (const char* fsr3 : {"fsr3_quality", "fsr3_balanced", "fsr3_performance"}) {
+        const auto text = flags({{"output", o.name}, {"upscaler", fsr3}, {"anti_aliasing", "integrated"}});
+        Check(small ? text.rfind("keep: ", 0) == 0
+                    : text == sized + "fh1_upscaler=" + fsr3 + ";swap_post_effect=none;present_effect=fsr;",
+              "FSR 3 at every output and mode");
+      }
+      for (const char* nvidia : {"quality", "balanced", "dlss"}) {
+        const auto text = flags({{"output", o.name}, {"upscaler", nvidia}, {"anti_aliasing", "integrated"}}, windows);
+        Check(small ? text.rfind("keep: ", 0) == 0 : text == sized + "fh1_upscaler=" + nvidia + ";swap_post_effect=none;",
+              "DLSS at every output and mode");
+      }
+      const auto dlaa_text = flags({{"output", o.name}, {"upscaler", "off"}, {"anti_aliasing", "dlaa"}}, windows);
+      Check(small ? dlaa_text.rfind("keep: ", 0) == 0 : dlaa_text == sized + "fh1_upscaler=dlaa;swap_post_effect=none;",
+            "DLAA at every output");
+      const auto native = flags({{"output", o.name}, {"upscaler", "off"}, {"anti_aliasing", "fsr3_native"}});
+      Check(native == (small ? std::string("resolution=720p;resolution_scale=1;")
+                             : sized + "fh1_upscaler=fsr3_native;swap_post_effect=none;present_effect=fsr;"),
+            "FSR Native AA at every output (the game's own at 720p)");
+      Check(flags({{"output", o.name}, {"upscaler", "off"}, {"anti_aliasing", "smaa"}}) ==
+                sized + "fh1_upscaler=smaa;swap_post_effect=none;fh1_scene_720p_native_hud=true;"
+                        "fh1_native_scene_scale=" + o.scale + ";",
+            "SMAA at every output");
+      Check(flags({{"output", o.name}, {"upscaler", "off"}, {"anti_aliasing", "game"}, {"resolution_scale", "3"}}) ==
+                std::string("resolution=") + o.name + ";resolution_scale=3;",
+            "Off with Game MSAA keeps the saved scene scale at every output");
+    }
     Check(flags({{"resolution_scale", "3"}}) == "resolution=720p;resolution_scale=3;",
           "MSAA scene resolution alone, at the start's output (Default is 1280 x 720)");
   }

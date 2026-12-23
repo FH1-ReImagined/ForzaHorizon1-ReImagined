@@ -432,10 +432,9 @@ inline std::string LiveSceneScaleProblem(std::string_view scale) {
 
 // --- At start (#1092 step 2) ---
 // Every start reads the file before the window opens, with or without the launcher, and its rows
-// replace the built-in defaults and forza.toml. These rows only: each is one setting of the same
-// name. Output, Upscaling, MSAA scene resolution and Anti-aliasing are not taken at start yet: the
-// launcher passes more values with them (the DLSS runtime, FSR 3's mode, the output size), so they
-// still come from the launcher at Play.
+// replace the built-in defaults and forza.toml. These rows each set one setting of the same name;
+// Output, Upscaling, MSAA scene resolution and Anti-aliasing set several and are taken together once
+// the renderer's settings exist (RenderRow, RenderStartFlags below).
 inline bool TakenAtStart(std::string_view key) {
   static constexpr std::string_view kKeys[] = {
       "frame_rate", "vsync", "anisotropic_override", "forza_hud_edges", "forza_performance_overlay",
@@ -489,7 +488,8 @@ inline bool ValidAtStart(std::string_view key, std::string_view value) {
 inline bool RenderRow(std::string_view key) {
   return key == "output" || key == "upscaler" || key == "resolution_scale" || key == "anti_aliasing";
 }
-// The values the screen writes for them on Vulkan and Direct3D 12 (not ReGPU's FSR 1 or macOS's MetalFX).
+// The values the screen writes for them (FSR 1 is ReGPU's, which the launcher keeps in the file; not
+// macOS's MetalFX).
 inline bool ValidRenderValue(std::string_view key, std::string_view value) {
   const auto among = [&](std::initializer_list<std::string_view> values) {
     return std::find(values.begin(), values.end(), value) != values.end();
@@ -497,7 +497,8 @@ inline bool ValidRenderValue(std::string_view key, std::string_view value) {
   if (key == "output") return among({"720p", "1080p", "1440p", "4k"});
   if (key == "resolution_scale") return among({"1", "2", "3"});
   if (key == "upscaler")
-    return among({"off", "quality", "balanced", "dlss", "fsr3_quality", "fsr3_balanced", "fsr3_performance"});
+    return among({"off", "quality", "balanced", "dlss", "fsr3_quality", "fsr3_balanced", "fsr3_performance",
+                  "fsr1_quality", "fsr1_balanced", "fsr1_performance"});   // FSR 1: ReGPU's, kept in the file
   if (key == "anti_aliasing") return among({"game", "integrated", "smaa", "dlaa", "fsr3_native"});
   return false;
 }
@@ -582,14 +583,16 @@ struct RenderStart {
   bool ultrawide = false;           // forza_ultrawide: native ultrawide owns the output
   bool windows = false;
   bool dlss_runtime = false;        // FORZA_DLSS_RUNTIME names NVIDIA's runtime (the launcher sets it)
+  bool prebuild = false;            // shader_prebuild_only: the launcher's shader prebuild run
   std::string resolution, resolution_scale, upscaler = "off", present_effect;   // the start's values
   std::vector<std::string> set_for_start;   // kRenderSettings set on the command line or in REX_ variables
 };
 // What the four saved rows set at this start: `set` (setting, value) in order, or `reason` (why the start
 // keeps forza.toml's values for all four; empty with nothing to apply when none of the four is saved).
+// `note`: something worth a word next to what was set (the start's separate method is not in the file).
 struct RenderFlags {
   std::vector<Row> set;
-  std::string reason;
+  std::string reason, note;
 };
 inline RenderFlags RenderStartFlags(const std::vector<Row>& saved, const RenderStart& start) {
   RenderFlags out;
@@ -603,7 +606,13 @@ inline RenderFlags RenderStartFlags(const std::vector<Row>& saved, const RenderS
     out.reason = std::move(reason);
     return out;
   };
+  // The prebuild builds the pipelines of the launcher's plan and records that plan's settings; it takes
+  // the file in before it starts, and a file still there (an import that could not finish) must not
+  // move the run to other pipelines than the ones its record names.
+  if (start.prebuild) return keep("a shader prebuild builds the launcher's settings");
   if (start.regpu) return keep("ReGPU reads its Output, Upscaling and MSAA scene resolution itself");
+  if (const auto up = get("upscaler"); up && up->rfind("fsr1_", 0) == 0)
+    return keep("FSR 1 is ReGPU's upscaler");
   if (start.vr) return keep("a VR start sets them itself");
   if (start.ultrawide) return keep("Ultrawide gameplay sets the output");
   if (!start.set_for_start.empty()) {
@@ -621,6 +630,9 @@ inline RenderFlags RenderStartFlags(const std::vector<Row>& saved, const RenderS
     mode = *upscaler != "off" ? *upscaler : *aa == "game" ? "off" : *aa;
   } else if (start.upscaler != "off" || start.present_effect == "fsr3") {
     return keep("this start's upscaling needs the launcher");
+  } else {
+    out.note = "Upscaling and Anti-aliasing are not in the file, so this start has Game MSAA (an anti-aliasing "
+               "method chosen in the launcher comes with the launcher's Play)";
   }
   const std::string output = get("output").value_or(start.resolution.empty() ? "720p" : start.resolution);
   const std::string scale = get("resolution_scale").value_or(start.resolution_scale.empty() ? "1" : start.resolution_scale);
@@ -635,7 +647,11 @@ inline RenderFlags RenderStartFlags(const std::vector<Row>& saved, const RenderS
   const bool dlss = IsDlssMode(mode);
   // FSR Native AA reconstructs only at 1080p and up: below, the game's own anti-aliasing (#1180).
   if (mode == "fsr3_native" && size->name == "720p") mode = "off";
-  if (mode != "off" && start.backend != "vulkan") return keep(ModeLabel(mode) + " needs Vulkan");
+  // On Direct3D 12 the saved Output is the size this mode reconstructs to from a smaller render: taken
+  // alone it would render natively at that size, so none of the four is taken.
+  if (mode != "off" && start.backend != "vulkan")
+    return keep(ModeLabel(mode) + " needs Vulkan, and the Output saved with it is the size it reconstructs "
+                "to, so Output and MSAA scene resolution stay too");
   if (dlss && !(start.windows && start.dlss_runtime))
     return keep(ModeLabel(mode) + " needs NVIDIA's runtime, which the launcher sets up");
   if ((dlss || mode.rfind("fsr3_", 0) == 0) && size->name == "720p")
@@ -655,6 +671,7 @@ inline RenderFlags RenderStartFlags(const std::vector<Row>& saved, const RenderS
   set("fh1_upscaler", mode);
   set("swap_post_effect", "none");
   if (mode.rfind("fsr3_", 0) == 0) set("present_effect", "fsr");
+  else if (start.present_effect == "fsr3") set("present_effect", "bilinear");   // as the launcher (ingame.py)
   if (mode == "smaa") {
     set("fh1_scene_720p_native_hud", "true");
     set("fh1_native_scene_scale", size->scale);

@@ -1689,6 +1689,7 @@ void ApplyRenderChoices() {
   save::RenderStart start;
   start.backend = flag("gpu_backend");
   start.regpu = flag("gpu_plugin") == "regpu";
+  start.prebuild = flag("shader_prebuild_only") == "true";
   start.vr = !flag("vr_mode").empty() && flag("vr_mode") != "off";
   start.ultrawide = flag("forza_ultrawide") == "true";
 #ifdef _WIN32
@@ -1712,21 +1713,32 @@ void ApplyRenderChoices() {
                 flags.reason);
     return;
   }
-  std::vector<std::pair<std::string, std::string>> previous;
+  struct Before {
+    std::string name, value;
+    bool was_default;
+  };
+  std::vector<Before> previous;
   std::vector<std::string> applied;
   for (const auto &[name, value] : flags.set) {
     const auto before = flag(name);
+    const bool was_default = OriginOf(name) == save::Origin::kDefault;
     if (!rex::cvar::GetFlagInfo(name) || !rex::cvar::SetFlagByName(name, value)) {
-      for (auto it = previous.rbegin(); it != previous.rend(); ++it)
-        rex::cvar::SetFlagByName(it->first, it->second);
+      // A default goes back as a default (value and source). A forza.toml value gets its value back but
+      // counts as set at run time afterwards: the SDK has no call that sets a value as the config's, so
+      // it drops out of the "Settings set on the command line, in forza.toml ..." line.
+      for (auto it = previous.rbegin(); it != previous.rend(); ++it) {
+        if (it->was_default) rex::cvar::ResetToDefault(it->name);
+        else rex::cvar::SetFlagByName(it->name, it->value);
+      }
       REXLOG_WARN("Graphics menu: saved {} not applied: {} refused {}; this start keeps forza.toml's",
                   Joined(saved), name, value);
       return;
     }
-    previous.emplace_back(name, before);
+    previous.push_back({name, before, was_default});
     applied.push_back(name + "=" + value);
   }
-  REXLOG_INFO("Graphics menu: saved {} applied at start: {}", Joined(saved), Joined(applied));
+  REXLOG_INFO("Graphics menu: saved {} applied at start: {}{}", Joined(saved), Joined(applied),
+              flags.note.empty() ? "" : "; " + flags.note);
 }
 } // namespace
 

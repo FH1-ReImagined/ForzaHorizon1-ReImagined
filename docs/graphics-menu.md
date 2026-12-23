@@ -224,22 +224,40 @@ Game MSAA; for FSR 3, FSR Native AA, SMAA, DLSS and DLAA the renderer's
 `fh1_upscaler`, `fh1_output_width` / `fh1_output_height`, `swap_post_effect`, and
 for FSR 3 `present_effect = fsr`, for SMAA the native HUD scene at the output's
 scale, as `fsr3.configure`, `dlss.configure` and
-`antialiasing.configure_runtime` do. The four stay as `forza.toml` has them, with
-one line in the log ("saved ... not applied: <why>; this start keeps forza.toml's"),
-when the game can't start them alone: one of those settings came from the
-command line or a `REX_` variable (VR, Battery saver, the launcher's FSR 3, DLSS
-or anti-aliasing flags, extra arguments: the four go together); ReGPU (it reads
-its own Output, Upscaling and MSAA scene resolution from the same file, and the
-game points it there with `FORZA_GRAPHICS_SETTINGS` when the launcher did not);
-VR or Ultrawide gameplay on; FSR 3, FSR Native AA, SMAA, DLSS or DLAA on Direct3D
-12 (they need Vulkan); DLSS or DLAA without NVIDIA's runtime, which only the
-launcher sets up (`FORZA_DLSS_RUNTIME`, Windows); FSR 3 at 1280 x 720; Upscaling
-without its Anti-aliasing row (a hand edit) or a pair the screen never saves.
+`antialiasing.configure_runtime` do. Any mode but FSR 3 turns a `present_effect
+= "fsr3"` left in `forza.toml` by a launcher Play with FSR 3 back to `bilinear`,
+as the launcher does. The four stay as `forza.toml` has them, with one line in
+the log ("saved ... not applied: <why>; this start keeps forza.toml's"), when the
+game can't start them alone:
+- one of those settings came from the command line or a `REX_` variable (VR,
+  Battery saver, the launcher's FSR 3, DLSS or anti-aliasing flags, extra
+  arguments): the four go together;
+- the launcher's shader prebuild run (`shader_prebuild_only`), which builds the
+  pipelines of the launcher's own settings and records them;
+- ReGPU: it reads its own Output, Upscaling and MSAA scene resolution from the
+  same file (the game points it there with `FORZA_GRAPHICS_SETTINGS` when the
+  launcher did not), and FSR 1, ReGPU's upscaler, which the launcher keeps in the
+  file, is left to it on other renderers too;
+- VR or Ultrawide gameplay on;
+- FSR 3, FSR Native AA, SMAA, DLSS or DLAA on Direct3D 12: they need Vulkan, and
+  the Output saved with them is the size they reconstruct to from a smaller
+  render, so Output and MSAA scene resolution stay at `forza.toml`'s too (taken
+  alone they would render natively at that size);
+- DLSS or DLAA without NVIDIA's runtime, which only the launcher sets up
+  (`FORZA_DLSS_RUNTIME`, Windows);
+- FSR 3, DLSS or DLAA at 1280 x 720;
+- Upscaling without its Anti-aliasing row (a hand edit), or a pair the screen
+  never saves.
+
 FSR Native AA at 1280 x 720 starts with the game's own anti-aliasing, as the
-launcher does (#1180). The shader prebuild is not involved: the launcher compares
-its record with its own plan, so after a start without it the next Play takes
-the Save in and the Setup page offers the prebuild again if the pipelines
-changed, as for any in-game Save.
+launcher does (#1180). A Save that changed only Output or MSAA scene resolution
+has no Upscaling and Anti-aliasing rows: the start then has Game MSAA (an
+anti-aliasing method chosen in the launcher, which `forza.toml` doesn't hold,
+comes with the launcher's Play), and the "applied at start" line says so. The
+shader prebuild's "offer again" is not changed: the launcher compares its record
+with its own plan, so after a start without it the next Play takes the Save in
+and the Setup page offers the prebuild again if the pipelines changed, as for any
+in-game Save.
 
 A damaged, empty
 or oversized file is left alone and the start runs on `forza.toml`; the next Save
