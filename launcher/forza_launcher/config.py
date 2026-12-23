@@ -1,14 +1,16 @@
 """The launcher's own configuration (launcher.json in the per-user config dir) and the
 forza.toml it generates from it."""
+import copy
 import json
 import os
+import re
 import sys
 import tempfile
 import time
 from dataclasses import asdict
 from pathlib import Path
 
-from . import OLD_PUBLIC_SERVERS, PUBLIC_SERVER, display, gpu, languages, online_features, paths, regpu, schema, specs
+from . import OLD_PUBLIC_SERVERS, PUBLIC_SERVER, antialiasing, display, gpu, languages, online_features, paths, regpu, schema, specs
 from .haptics.settings import DEFAULTS as HAPTICS_DEFAULTS, normalize as normalize_haptics
 
 # Settings of the launcher itself: not game cvars, never written to forza.toml.
@@ -19,6 +21,14 @@ LAUNCHER_ONLY = ("fh1_native_scene_width", "fh1_native_scene_height",
 ONLINE_MODES = ["public", "local", "custom", "offline"]
 # First-run values that differ from the game's own defaults.
 FIRST_RUN = {"frame_rate": 60, "present_effect": "fsr"}
+
+
+# The Advanced fields that choose the GPU the game takes (Config.own_adapter_in_extras, game.gpu_vendor_arg)
+ADAPTER_KEYS = ("gpu_vendor", "vulkan_device", "d3d12_adapter")
+# Config.detect_specs: the one detection of specs stored with older rules was made in this launcher run; and the
+# launcher starts it is tried at, at most, while it finds nothing (specs.tries)
+_RULES_DETECTION = {"done": False}
+RULES_TRIES = 3
 
 
 def _default():
@@ -33,6 +43,8 @@ def _default():
         # FM4 circuits (#648, fm4tracks.py, experimental): the one Play starts on ("": FH1's Colorado).
         "fm4_tracks": {"selected": ""},
         "custom_radio": {"version": 1, "ffmpeg": "", "level": True, "stations": {}},
+        # The FM4 cars import (Mods page): its unicorn cars on sale at the next import (#868).
+        "fm4_cars": {"buy_unicorns": False},
         "check_updates": True,    # one background check per packaged launcher session
         "game_package": "",       # the Games on Demand package (file)
         "tu_package": "",         # the player's title update package (TU4)
@@ -57,8 +69,14 @@ def _default():
                 "d3d12_for_driver": False, "vulkan_offer": ""},
         # The PC's CPU, RAM and card (#206): the detected specs plus what the player already answered
         # (dismissed: the warnings, world_detail: the offer of higher World detail; each a hardware signature).
-        "specs": {"checked": False, "fingerprint": "", "dismissed": "", "world_detail": "", "values": None},
-        # Battery saver (#140): the settings it forced at the last start (power.py); None: none.
+        # rules: the revision of specs.py's rules the values were detected with (specs.RULES); older ones are detected
+        # again once (Config.detect_specs). No stored setting changes, but what follows the specs does: Match display's
+        # cap, the one-time 540p migration of a profile without known specs, the PC-specs banner.
+        "specs": {"checked": False, "fingerprint": "", "dismissed": "", "world_detail": "", "values": None, "rules": 0,
+                  "tries": 0},
+        # The settings the last start forced for itself (None: none): Battery saver's (#140, power.py), and the
+        # game's own anti-aliasing for FSR Native AA at a Resolution preset other than 1080p, 1440p and 4K
+        # (fsr3.native_aa_fallback, #1180). The in-game import leaves them out (power.without_forced).
         "power": {"applied": None},
         # Saved with the imported settings so a locked file cannot replay them on restart.
         "last_graphics_import": "",
@@ -345,6 +363,12 @@ class Config:
         online = self.d["online"]
         if online.get("mode") == "custom" and online.get("custom_server", "").strip() in OLD_PUBLIC_SERVERS:
             online["mode"], online["custom_server"] = "public", ""
+        # Other settings goes into forza.toml as it is: an older launcher's import of an emoji is read again, and a
+        # lone surrogate (only a launcher.json edited by hand has one in this text) can't be written to the file,
+        # which then could not be written at all (#1248). Paths and folder names elsewhere are kept as they are.
+        advanced = self.d["advanced"]
+        if isinstance(advanced.get("extras_toml"), str):
+            advanced["extras_toml"] = old_launcher_toml(scalar_text(advanced["extras_toml"]))
         self._base = self._stored()
         self.ingame_import_error = ""
         from . import ingame
@@ -446,9 +470,12 @@ class Config:
             self.gpu["vulkan_offer"] = ""     # a new choice of the launcher's: a later working driver offers Vulkan once
 
     def use_intel_vulkan_fix(self) -> dict:
-        """ "Use Direct3D 12" on Setup or Play: intel_vulkan_fix set, as the launcher's choice. Returns it."""
+        """ "Use Direct3D 12" on Setup or Play: intel_vulkan_fix set, as the launcher's choice, with what Direct3D 12
+        needs as the Settings page does it (antialiasing.for_backend: a separate anti-aliasing method goes back to
+        the game's own). Returns what it set."""
         fix = self.intel_vulkan_fix()
         if fix:
+            fix = {**fix, **antialiasing.for_backend({**self.settings, **fix})}
             self.settings.update(fix)
             self.gpu["d3d12_for_driver"] = True
             self.gpu["vulkan_offer"] = ""     # a new choice of the launcher's: a later working driver offers Vulkan once
@@ -533,14 +560,23 @@ class Config:
         return gpu.preset_settings(vendor, self.intel_vulkan_problem(vendor) is not None)
 
     def preset_summary(self, vendor: str) -> str:
-        """The preset's line for Settings > Graphics card, as preset_settings applies it."""
+        """The preset's line for Settings > Graphics card, as card_settings applies it."""
         problem = self.intel_vulkan_problem(vendor)
-        return gpu.preset_summary(vendor, problem is not None, *(problem or (None, None)))
+        text = gpu.preset_summary(vendor, problem is not None, *(problem or (None, None)))
+        if not self._integrated_settings(vendor):
+            return text
+        # a line that already has the Intel driver sentence (the text beyond the plain preset line) gets the short form
+        driver = text != gpu.preset_summary(vendor, problem is not None)
+        return f"{text} {specs.INTEGRATED_SUMMARY_SHORT if driver else specs.INTEGRATED_SUMMARY}"
 
     def apply_preset(self, vendor: str) -> list:
         """Write preset_settings into the settings; returns the keys that changed."""
         problem = self.intel_vulkan_problem(vendor) is not None
         changed = gpu.apply_preset(self.settings, vendor, problem)
+        back = antialiasing.for_backend(self.settings)   # Intel's Direct3D 12 on that driver, as the page does it
+        if back:
+            self.settings.update(back)
+            changed.append("forza_antialiasing")
         if gpu.preset_settings(vendor, problem).get("gpu_backend") == "d3d12":
             self.gpu["d3d12_for_driver"] = True     # Intel's preset on that driver: the launcher's choice,
             self.gpu["vulkan_offer"] = ""           # so a later working driver offers Vulkan once
@@ -555,6 +591,82 @@ class Config:
             return ""
         return gpu.choice_note(vendor, key, value)
 
+    def own_adapter_in_extras(self, extra_args=None) -> bool:
+        """The player chose the GPU in the Advanced fields: gpu_vendor, vulkan_device or d3d12_adapter in the extra flags
+        (extra_args, else the Advanced field's) or in the other settings. The launcher then passes no --gpu_vendor
+        (game.gpu_vendor_arg) and integrated_graphics does not read the probe."""
+        if extra_args is None:
+            from .game import split_args
+            try:
+                extra_args = split_args(self.advanced.get("extra_args", ""))
+            except ValueError:
+                # flags the launcher can't read (an unclosed quote): they may choose the GPU, so the probe is not
+                # trusted, as when they do (the game itself gets these flags as they are)
+                return True
+        if any(a.lstrip("-").split("=", 1)[0] in ADAPTER_KEYS for a in extra_args):
+            return True
+        return any(line.split("=", 1)[0].strip() in ADAPTER_KEYS
+                   for line in self.advanced.get("extras_toml", "").splitlines())
+
+    def integrated_graphics(self, vendor: str, settings=None, extras=True) -> bool:
+        """The game runs on integrated graphics with this card choice and these settings (the current ones when None):
+        the PC specs' card is integrated (specs.integrated_graphics), or the stored Vulkan probe says the device the
+        game takes for this vendor is (a laptop with both, its integrated vendor chosen: --gpu_vendor). The probe counts
+        only where it names the game's device: on Vulkan (with a vulkan_device index, that device), and on Direct3D 12
+        without an index; never on ReGPU, which takes its own adapter, nor when the Advanced fields choose the GPU
+        (own_adapter_in_extras; not asked with extras False, for Reset, which clears them). Without a probe result, the
+        specs alone. Strix Halo is the PC's only GPU of its kind
+        and never counts; a probe device specs.named calls discrete never counts either."""
+        settings = self.settings if settings is None else settings
+        pc = self.pc_specs()
+        if specs.integrated_graphics(pc):
+            return True
+        devices = self.gpu.get("vulkan")
+        if specs.strix_halo(pc.gpu_name) or not isinstance(devices, list) or not devices:
+            return False
+        try:
+            index = int(settings.get("vulkan_device", -1))
+        except (TypeError, ValueError):
+            index = -1
+        backend = settings.get("gpu_backend", "vulkan") if gpu.IS_WINDOWS else "vulkan"
+        if (backend not in ("vulkan", "d3d12") or (backend == "d3d12" and index >= 0)
+                or (extras and self.own_adapter_in_extras())):
+            return False
+        device = gpu.game_vulkan_device(devices, vendor, index)
+        return (device is not None and device.get("type") == gpu.VK_INTEGRATED
+                and specs.named(device.get("name", "")) is not False)
+
+    def apply_integrated_default(self):
+        """Reset settings: Scene anti-aliasing Off where the game runs on integrated graphics by the rule
+        "Use the recommended settings for this card" follows (integrated_graphics, the probe stored by then), for the
+        chosen card or "Other / not sure"; a new launcher.json has no probe yet and goes by the specs
+        (specs.recommended)."""
+        if self.integrated_graphics(self.gpu_vendor()):
+            self.settings.update(specs.INTEGRATED_SETTINGS)
+
+    def integrated_after_reset(self) -> bool:
+        """Whether Reset settings would set Scene anti-aliasing Off (apply_integrated_default): the same rule, on the
+        settings Reset leaves (the defaults and the card's preset; the Advanced fields cleared). For the "Other / not
+        sure" note on the Settings page."""
+        vendor = self.gpu_vendor()
+        return self.integrated_graphics(vendor, {**schema.defaults(), **FIRST_RUN, **self.preset_settings(vendor)},
+                                        extras=False)
+
+    def _integrated_settings(self, vendor: str) -> dict:
+        """What integrated graphics get on top of the vendor's preset (specs.INTEGRATED_SETTINGS, #640) when the game
+        runs on integrated graphics (integrated_graphics) and the vendor has a preset; {} elsewhere, and for what the
+        preset already sets (the Steam Deck's has Scene anti-aliasing Off)."""
+        preset = self.preset_settings(vendor)
+        # decided with the preset applied (Intel's sets Vulkan on Windows): the line, the question and the write agree
+        if not preset or not self.integrated_graphics(vendor, {**self.settings, **preset}):
+            return {}
+        return {k: v for k, v in specs.INTEGRATED_SETTINGS.items() if k not in preset}
+
+    def card_settings(self, vendor: str) -> dict:
+        """What "Use the recommended settings for this card" (and Yes to a new card's question) writes: the vendor's
+        preset_settings, with Scene anti-aliasing Off on integrated graphics, as a new launcher.json gets it."""
+        return {**self.preset_settings(vendor), **self._integrated_settings(vendor)}
+
     # --- PC specs (#206) ---
     def pc_specs(self) -> specs.Specs:
         return specs.specs_from_dict(self.d["specs"].get("values"))
@@ -563,19 +675,49 @@ class Config:
         """Detect the PC's specs once; again when the graphics card changed or on request (force). A new
         launcher.json gets the recommended frame rate and render scale on top of the vendor's preset; one
         that already holds the player's settings keeps them (the banner offers the recommendation).
-        Returns True when the specs were (re)detected."""
+        Returns True when the specs were (re)detected; False also when a check on request found nothing (or no card
+        where one was stored), which keeps the stored specs."""
         cache = self.d["specs"]
         first = not cache.get("checked")
-        if not first and not force and detected is None and cache.get("fingerprint") == specs.fingerprint():
+        older = not isinstance(cache.get("rules"), int) or cache["rules"] < specs.RULES   # e.g. 0.5.0's Arc A-M laptops
+        same = cache.get("fingerprint") == specs.fingerprint()
+        # only for the older rules: once per launcher run, so a launcher.json that can't be written is not detected
+        # at every start of the window, only at every launcher start
+        rules_only = not first and not force and detected is None and same and older
+        if not first and not force and detected is None and same and (not older or _RULES_DETECTION["done"]):
             return False
         found = detected or specs.detect()
-        cache.update(checked=True, fingerprint=specs.fingerprint(), values=asdict(found))
+        lost = detected is None and not first and specs.lost_detection(found, self.pc_specs())
+        if rules_only:
+            _RULES_DETECTION["done"] = True
+            # nothing detected this time (a failed or slow query), or no card name / only the card's vendor where a
+            # real name was stored (specs.lost_detection): the stored specs stay, and a later launcher start tries
+            # again, up to RULES_TRIES starts; then the stored specs are kept for these rules, so a query that keeps
+            # failing does not hold up every start of the window
+            if lost:
+                tries = cache.get("tries") if isinstance(cache.get("tries"), int) else 0
+                cache["tries"] = max(0, tries) + 1     # a hand-edited negative count gets no extra tries
+                if cache["tries"] >= RULES_TRIES:
+                    cache.update(rules=specs.RULES, tries=0)
+                return False
+        if force and lost:
+            return False   # "Check this PC again" that found nothing: the known specs and their rules stay as they are
+        cache.update(checked=True, fingerprint=specs.fingerprint(), values=asdict(found), rules=specs.RULES, tries=0)
         if first and not self.loaded:
             self.settings.update(specs.recommended(found, display.effective(self.settings, found), self.gpu_vendor()))
             cache["world_detail"] = self.pc_specs().signature()   # it has them now: a later Console is the choice
         elif self.loaded:
             self._migrate_scene_540()   # a launcher.json from before the specs were detected (#206)
         return True
+
+    def detect_specs_at_start(self) -> bool:
+        """The window's start step: detect_specs, and whether launcher.json must be saved now: the specs were
+        (re)detected, a one-time change was made (notices), or only what is stored about the detection changed (a
+        failed try for older rules raises specs.tries, the last one stores specs.rules). Saved at once, so a session
+        that ends without another save still counts the try."""
+        before = json.dumps(self.d["specs"], sort_keys=True)
+        detected = self.detect_specs()
+        return detected or bool(self.notices) or json.dumps(self.d["specs"], sort_keys=True) != before
 
     def _migrate_scene_540(self):
         """Up to 0.2.6 every launcher.json saved the 720p scene; on an entry card the 540p one is the
@@ -666,10 +808,16 @@ class Config:
         return changed
 
     def set_gpu_vendor(self, vendor: str, apply_defaults: bool) -> list:
-        """The player's choice ('' = other / not sure). Returns the settings the preset changed."""
+        """The player's choice ('' = other / not sure). With apply_defaults, card_settings is written over the
+        settings it holds; returns the keys that changed."""
         self.gpu["vendor"] = vendor if vendor in gpu.VENDORS else ""
         self.gpu["checked"] = True
-        return self.apply_preset(vendor) if apply_defaults else []
+        if not apply_defaults:
+            return []
+        changed = self.apply_preset(vendor)
+        extra = {k: v for k, v in self._integrated_settings(vendor).items() if self.settings.get(k) != v}
+        self.settings.update(extra)
+        return changed + list(extra)
 
     # --- accessors ---
     def __getitem__(self, key):
@@ -681,6 +829,24 @@ class Config:
     @property
     def settings(self):
         return self.d["settings"]
+
+    def with_settings(self, settings: dict) -> "Config":
+        """A view of this config with `settings` (that dict itself, not a copy) as its settings and every other part
+        this config's own: what a start plans from (game.build_plan) and what the Settings page checks a change on
+        (#1187). The live settings are neither replaced nor changed by it, so another thread reading them meanwhile
+        (the shader prebuild planning its start) sees the player's. The other parts are shared: only read them."""
+        view = copy.copy(self)
+        view.d = {**self.d, "settings": settings}
+        return view
+
+    def replace_settings(self, values: dict):
+        """The settings made equal to `values` in place (pages hold references to cfg.settings). The new values go
+        in first and the keys `values` lacks after, so another thread never reads them empty, as between a clear()
+        and an update() (#1187)."""
+        live = self.settings
+        live.update(values)
+        for key in [k for k in live if k not in values]:
+            del live[key]
 
     @property
     def online(self):
@@ -729,6 +895,26 @@ class Config:
 
 # --- forza.toml -----------------------------------------------------------------------
 
+def scalar_text(text: str) -> str:
+    """Text setting `text` with each pair of surrogates joined into its character and a lone surrogate replaced by
+    U+FFFD, for forza.toml and the game's environment: a lone one comes from a launcher.json edited by hand, and
+    neither TOML nor the game takes it (#1248). Never for a path: on Linux Python holds a file name's bytes that are
+    not UTF-8 as U+DC80-U+DCFF, and on Windows a name can hold half of a UTF-16 pair; both must stay as they are."""
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
+# A TOML basic string escapes the quote, the backslash and the control characters U+0000-U+001F and U+007F; every
+# other character is written as itself (forza.toml is UTF-8). json.dumps wrote an emoji as a surrogate pair
+# ("\ud83c\udfc1"), which TOML forbids: then neither the launcher nor the game could read the file (#1248).
+_TOML_ESCAPED = re.compile('["\\\\\x00-\x1f\x7f]')
+_TOML_SHORT = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\t": "\\t", "\n": "\\n", "\f": "\\f", "\r": "\\r"}
+
+
+def toml_string(text: str) -> str:
+    """`text` as a TOML basic string (lone surrogates as scalar_text makes them)."""
+    return '"' + _TOML_ESCAPED.sub(lambda m: _TOML_SHORT.get(m[0]) or f"\\u{ord(m[0]):04X}", scalar_text(text)) + '"'
+
+
 def toml_value(v):
     if isinstance(v, bool):
         return "true" if v else "false"
@@ -736,7 +922,40 @@ def toml_value(v):
         return str(v)
     if isinstance(v, float):
         return repr(round(v, 6))
-    return json.dumps(str(v))  # a TOML basic string
+    return toml_string(str(v))
+
+
+# What an older launcher wrote for an emoji: a pair of \uXXXX surrogate escapes (an odd number of backslashes before
+# the u), or a lone one for a lone surrogate, which TOML forbids (#1248). old_launcher_toml reads them as the character.
+_OLD_SURROGATE = re.compile(r"(?<!\\)((?:\\\\)*)\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})"
+                            r"|(?<!\\)((?:\\\\)*)\\u(d[89a-f][0-9a-f]{2})", re.IGNORECASE)
+# The parts of a TOML text, in order: basic strings ("""...""" and "..."), where escapes are read, then literal
+# strings and comments, where a backslash is plain text and old_launcher_toml changes nothing.
+_TOML_PARTS = re.compile(r'"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"|\'\'\'.*?\'\'\'|\'[^\'\n]*\'|#[^\n]*', re.DOTALL)
+
+
+def _joined(m) -> str:
+    if m[2]:
+        return f"{m[1]}\\U{0x10000 + (int(m[2], 16) - 0xD800) * 0x400 + int(m[3], 16) - 0xDC00:08X}"
+    return f"{m[4]}\\uFFFD"
+
+
+def old_launcher_toml(text: str) -> str:
+    """`text`, or when only an older launcher's surrogate escapes keep it from being read (#1248), `text` with
+    those written as TOML reads them: \\U0001F3C1 for "\\ud83c\\udfc1", \\uFFFD for a lone one."""
+    if not _OLD_SURROGATE.search(text):
+        return text
+    try:
+        parse_toml(text)
+        return text
+    except ValueError:
+        fixed = _TOML_PARTS.sub(lambda part: _OLD_SURROGATE.sub(_joined, part[0]) if part[0][0] == '"' else part[0],
+                                text)
+    try:
+        parse_toml(fixed)
+    except ValueError:
+        return text
+    return fixed
 
 
 def parse_toml(text: str) -> dict:
@@ -747,7 +966,7 @@ def parse_toml(text: str) -> dict:
 def flatten(table: dict, prefix="") -> dict:
     """Nested tables join their names with '_' (a [gpu] table's vsync is gpu_vsync): the SDK's rule."""
     out = {}
-    for k, v in table.items():
+    for k, v in sorted(table.items()):  # the SDK's order: of a name given both ways, the last one counts
         key = prefix + k
         if isinstance(v, dict):
             out.update(flatten(v, key + "_"))
@@ -792,20 +1011,88 @@ def render_toml(cfg: Config) -> str:
     return "\n".join(lines) + "\n"
 
 
+class SettingsError(RuntimeError, ValueError):
+    """A forza.toml the game could not read. Both kinds, for Play (RuntimeError) and what reads a file (ValueError)."""
+
+
+def parse_settings(cfg: Config, text: str, saver=()) -> dict:
+    """parse_toml of a render_toml(cfg). When Other settings makes it unreadable, the SettingsError says what to
+    change there: tomllib's own message counts the lines of the whole file, and Settings checks that text alone.
+    `saver` has the keys that Battery saver sets in `text`, for this start only."""
+    try:
+        return parse_toml(text)
+    except ValueError as e:  # tomllib.TOMLDecodeError
+        error = e
+    where = "Settings > Advanced > Other settings"
+    extras = cfg.advanced.get("extras_toml", "")
+    try:
+        own = parse_toml(extras)
+    except ValueError as e:
+        raise SettingsError(f"{where} cannot be read: {e}. Correct it there.") from e
+    try:
+        ours = parse_toml(text.removesuffix(extras.strip() + "\n"))
+    except ValueError as e:   # the launcher's own lines: nothing to correct in Other settings
+        raise SettingsError(f"forza.toml cannot be read: {e}") from e
+    twice = [key for key in own if key in ours]
+    if not twice:
+        raise SettingsError(f"forza.toml cannot be read: {error}") from error
+    names = " and ".join(filter(None, (", ".join(twice[:-1]), twice[-1])))
+    one = len(twice) == 1
+    if all(key in saver for key in twice):
+        raise SettingsError(f"{names} in {where} {'is one' if one else 'are ones'} that Battery saver sets for this "
+                            f"start. Remove {'it' if one else 'them'} there, or turn Battery saver off.") from error
+    raise SettingsError(f"{names} in {where} {'is one' if one else 'are ones'} the launcher already sets. "
+                        f"Remove {'it' if one else 'them'} there.") from error
+
+
+def _too_big(value) -> int | None:
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return next((big for big in map(_too_big, value) if big is not None), None)
+    return value if isinstance(value, int) and not -2**63 <= value < 2**63 else None
+
+
+def too_big_setting(table: dict, path=()):
+    """(name, integer) of the first integer in parsed TOML that does not fit in 64 bits, or None; the name is
+    `key` or `[table] key`, as the player wrote it. tomllib takes any size, but the game's parser refuses the
+    file, and the game then starts without any setting of forza.toml (#1049)."""
+    for k, v in table.items():
+        if isinstance(v, dict):
+            found = too_big_setting(v, path + (k,))
+        else:
+            big = _too_big(v)
+            found = None if big is None else (f"[{'.'.join(path)}] {k}" if path else k, big)
+        if found is not None:
+            return found
+    return None
+
+
+def too_big_text(text: str) -> str:
+    """What to say about a forza.toml, or a part of one, with such an integer, else ''."""
+    found = too_big_setting(parse_toml(text))
+    if found is None:
+        return ""
+    name, big = found
+    if name in ("profile_xuid", "[profile] xuid") and 0 < big < 2**64:
+        return (f"{name} = 0x{big:016X} is a number too big for the game, which then ignores every setting of "
+                f"forza.toml. Put the ID in quotes there: \"{big:016X}\"")
+    return f"{name} has a number too big for the game ({big}), which then ignores every setting of forza.toml."
+
+
 def validate_extras(text: str) -> str | None:
-    """An error message when the 'other settings' text is not valid TOML, else None."""
+    """An error message when the 'other settings' text is not one the game can read, else None."""
     if not text.strip():
         return None
     try:
-        parse_toml(text)
+        return too_big_text(text) or None
     except Exception as e:  # tomllib.TOMLDecodeError
-        return str(e)
-    return None
+        return f"Not valid TOML yet: {e}"
 
 
 def import_toml(cfg: Config, text: str) -> None:
     """Adopt an existing forza.toml. Let first launch handle parse errors before saving over it."""
-    flat = flatten(parse_toml(text))
+    flat = flatten(parse_toml(old_launcher_toml(text)))
     if PENDING_MARK in text.splitlines():
         # written before the welcome's answer (#1122): its Discord value is the launcher's, not the player's
         for key, value in online_features.BEFORE_THE_ANSWER.items():

@@ -522,10 +522,11 @@ def _work(cfg, db, source, renumbered):
                     update[col] = v
                     fixed += 1
             # a drivetrain swap keeps its place but is FM4's own drivetrain now: the old import's
-            # had the id of one of FH1's, and the game used that one (the 959's AWD became RWD)
+            # had the id of one of FH1's, and the game used that one (the 959's AWD became RWD).
+            # The new import does that, with Not now too: the Move only fits the parts to it.
             swap = update.get(column, row[column])
             if kind == 'drivetrain' and fixed > before and _swapped(source, 'List_Upgrade' + column, swap):
-                what.append("Drivetrain swap: FM4's own version now, which can drive other wheels")
+                what.append("Drivetrain swap: the new import has FM4's own version, moved or not, which can drive other wheels")
         if fixed:
             repaired.append((gid, name(cid), fixed))
         if what:

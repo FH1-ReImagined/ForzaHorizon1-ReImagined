@@ -6,7 +6,8 @@
 # launcher builds the game on the player's computer from their own copy of Forza Horizon.
 #
 # Runs on tags v* (and creates the release), on pull requests to main (the required checks,
-# artifacts only) and by hand (artifacts only).
+# artifacts only) and by hand (artifacts only). A run by hand on a tag that does not start with v is
+# treated as a run by hand on a branch: a development version, no release, test-signing at most (#354).
 name: release
 
 on:
@@ -35,11 +36,12 @@ permissions:
 # A tag uses the release-signing policy (a maintainer approves each request in SignPath, while the job waits);
 # a run by hand uses test-signing (SignPath's untrusted test certificate, no approval) to try the pipeline.
 env:
-  # Tags sign with release-signing only once SignPath has the production certificate
-  # (repository variable SIGNPATH_RELEASE_SIGNING=true); until then tags build unsigned and a run by
-  # hand signs with test-signing.
-  SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && github.event_name != 'pull_request' && (github.ref_type != 'tag' || vars.SIGNPATH_RELEASE_SIGNING == 'true') }}
-  SIGN_MODE: ${{ github.ref_type == 'tag' && 'release' || 'test' }}
+  # Release tags (v*, the only tags the "Release tags" ruleset keeps to the administrators) sign with
+  # release-signing only once SignPath has the production certificate (repository variable
+  # SIGNPATH_RELEASE_SIGNING=true); until then they build unsigned. A run by hand signs with test-signing,
+  # and so does a run by hand on any other tag: it is treated like a branch (#354).
+  SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && github.event_name != 'pull_request' && (!startsWith(github.ref, 'refs/tags/v') || vars.SIGNPATH_RELEASE_SIGNING == 'true') }}
+  SIGN_MODE: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'test' }}
 
 jobs:
   launcher-tests:
@@ -118,6 +120,8 @@ jobs:
           python tools/hook_duplicates.py
       - name: FM4 circuits' road lines and edges (decals; synthetic models, no game files, #648)
         run: python -m unittest discover -s tools -p 'test_fm4_decals.py' -v
+      - name: Fast & Furious's world (synthetic files, no game files, #821)
+        run: python -m unittest discover -s tools -p 'test_fh2ff_world.py' -v
       - name: FM4 circuits' depth pre-pass scissor (synthetic models, no game files, #827)
         run: python -m unittest discover -s tools -p 'test_fm4_prepass.py' -v
       - name: Track model command lists and their offline check (a made-up model, no game files)
@@ -310,6 +314,11 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/world_detail_test.cpp -o "$RUNNER_TEMP/world-detail-test"
           "$RUNNER_TEMP/world-detail-test"
       - if: runner.os == 'Linux'
+        name: World lighting colours
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/world_lighting_test.cpp -o "$RUNNER_TEMP/world-lighting-test"
+          "$RUNNER_TEMP/world-lighting-test"
+      - if: runner.os == 'Linux'
         name: Cockpit gauges and the car-lights gate
         run: |
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/cockpit_gauges_test.cpp -o "$RUNNER_TEMP/cockpit-gauges-test"
@@ -432,11 +441,15 @@ jobs:
 
       - name: Test Linux dependency retry handling
         run: python3 -m unittest launcher/test_ci_linux_sdk_setup.py launcher/test_ci_toolchain_mirror.py
+      # A release tag (v*) builds the overlay fresh: no restore, and no save either, since a cache saved on a tag
+      # can only be restored by that same tag (#354). Everything but a v tag keeps the cache (pull requests, runs
+      # by hand on a branch); a run by hand on a v tag builds fresh too, as publish and SIGN_MODE treat it as a release.
       - id: cache
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         uses: actions/cache@v4
         with:
           path: rexglue-overlay-linux-amd64.tar.gz
-          key: sdk-overlay-linux-${{ github.event_name == 'pull_request' && 'noble' || 'jammy' }}-${{ hashFiles('tools/tests/auto-pause/**','forza-recomp/tests/auto_pause*','forza-recomp/src/platform/auto_pause*','forza-recomp/src/hooks/telemetry.cpp','forza-recomp/src/platform/camera_fov.h','forza-recomp/src/platform/driving_gate.h','forza-recomp/src/platform/guest_*.h','forza-recomp/src/platform/sdk_import.*','forza-recomp/src/platform/xr.h','forza-recomp/src/tu4_addresses.h','tools/test_presenter_reconnect.cpp', 'tools/build_rexglue_sdk.sh', 'tools/test_readback_history.cpp', 'tools/test_frame_cost.cpp', 'tools/test_world_ao.cpp', 'tools/test_vr_stereo.cpp', 'tools/test_texture_pack_dds.cpp', 'tools/test_shader_load_memo.cpp', 'tools/test_descriptor_memo.cpp', 'tools/test_pipeline_lookahead.cpp', 'forza-recomp/tests/wheel_ff_log_test.cpp', 'forza-recomp/tests/wheel_ff_reject_test.cpp', 'forza-recomp/tests/wheel_thrustmaster_test.cpp', 'forza-recomp/tests/wheel_rumble_test.cpp', 'forza-recomp/tests/wheel_rumble_pace_test.cpp', 'forza-recomp/tests/wheel_ff_test.cpp', 'forza-recomp/tests/wheel_devices_test.cpp', 'forza-recomp/tests/wheel_buttons_test.cpp', 'forza-recomp/tests/wheel_shifter_test.cpp', 'forza-recomp/tests/wheel_min_force_test.cpp', 'forza-recomp/tests/wheel_gear_request_test.cpp', 'forza-recomp/tests/wheel_handbrake_test.cpp', 'forza-recomp/tests/wheel_primary_test.cpp', 'tools/test_wait_wakeups.cpp', 'tools/test_driver_pipeline_cache.cpp', 'tools/test_pipeline_store.cpp', 'tools/test_fh1_screen_raster.cpp', 'tools/test_render_target_trim.cpp', 'tools/test_vulkan_memory_placement.cpp', 'tools/test_submission_watch.cpp', 'tools/test_device_lost_trail.cpp', 'tools/test_gamepad_remap.cpp', 'tools/test_pipeline_prebuild.cpp', 'tools/pipeline_list.py', 'tools/test_vfs_host_errors.cpp', 'tools/test_xma_invalid_input.cpp', 'launcher/packaging/ci_linux_sdk_setup.sh', 'launcher/packaging/ci_toolchain_debs.txt', 'launcher/packaging/ci_toolchain_sha256sums.txt', 'launcher/forza_launcher/pins.py') }}
+          key: sdk-overlay-linux-${{ github.event_name == 'pull_request' && 'noble' || 'jammy' }}-${{ hashFiles('tools/tests/auto-pause/**','forza-recomp/tests/auto_pause*','forza-recomp/src/platform/auto_pause*','forza-recomp/src/hooks/telemetry.cpp','forza-recomp/src/platform/camera_fov.h','forza-recomp/src/platform/driving_gate.h','forza-recomp/src/platform/guest_*.h','forza-recomp/src/platform/sdk_import.*','forza-recomp/src/platform/xr.h','forza-recomp/src/tu4_addresses.h','tools/test_presenter_reconnect.cpp', 'tools/build_rexglue_sdk.sh', 'tools/package_sdk_overlay.sh', 'tools/test_readback_history.cpp', 'tools/test_frame_cost.cpp', 'tools/test_world_ao.cpp', 'tools/test_vr_stereo.cpp', 'tools/test_texture_pack_dds.cpp', 'tools/test_shader_load_memo.cpp', 'tools/test_descriptor_memo.cpp', 'tools/test_pipeline_lookahead.cpp', 'forza-recomp/tests/wheel_ff_log_test.cpp', 'forza-recomp/tests/wheel_ff_reject_test.cpp', 'forza-recomp/tests/wheel_thrustmaster_test.cpp', 'forza-recomp/tests/wheel_rumble_test.cpp', 'forza-recomp/tests/wheel_rumble_pace_test.cpp', 'forza-recomp/tests/wheel_ff_test.cpp', 'forza-recomp/tests/wheel_devices_test.cpp', 'forza-recomp/tests/wheel_buttons_test.cpp', 'forza-recomp/tests/wheel_shifter_test.cpp', 'forza-recomp/tests/wheel_min_force_test.cpp', 'forza-recomp/tests/wheel_gear_request_test.cpp', 'forza-recomp/tests/wheel_handbrake_test.cpp', 'forza-recomp/tests/wheel_primary_test.cpp', 'tools/test_wait_wakeups.cpp', 'tools/test_driver_pipeline_cache.cpp', 'tools/test_pipeline_store.cpp', 'tools/test_fh1_screen_raster.cpp', 'tools/test_render_target_trim.cpp', 'tools/test_vulkan_memory_placement.cpp', 'tools/test_submission_watch.cpp', 'tools/test_device_lost_trail.cpp', 'tools/test_gamepad_remap.cpp', 'tools/test_pipeline_prebuild.cpp', 'tools/pipeline_list.py', 'tools/test_vfs_host_errors.cpp', 'tools/test_xma_invalid_input.cpp', 'launcher/packaging/ci_linux_sdk_setup.sh', 'launcher/packaging/ci_toolchain_debs.txt', 'launcher/packaging/ci_toolchain_sha256sums.txt', 'launcher/forza_launcher/pins.py') }}
       - if: steps.cache.outputs.cache-hit != 'true'
         name: Build dependencies, LLVM, CMake and the pinned SDK nightly
         run: |
@@ -553,9 +566,13 @@ jobs:
             -L"$overlay/lib" -lrexruntime -Wl,-rpath,"$overlay/lib" -o "$RUNNER_TEMP/presenter-reconnect-test"
           "$RUNNER_TEMP/presenter-reconnect-test"
           tools/package_sdk_overlay.sh "$PWD/rexglue-overlay-linux-amd64.tar.gz"
-      - name: Compile performance overlay against stock nightly headers
+      - name: Stage the SDK as the launcher does and compile the game's SDK hooks against it
         run: |
           # Also runs on an SDK cache hit: game sources aren't part of that cache key.
+          # The game-source tests here and in the steps below compile against the SDK a player's
+          # launcher stages: the pinned nightly with this job's overlay archive applied over it
+          # (builder.apply_overlay: ReIGlue's include/ trees and share/rexglue/ replace the
+          # nightly's, #1195). On a cache hit only the archive is restored, so it is staged from that.
           # LLVM first: on 22.04 the compiler setup points its clang at ~/gcc-14.
           if [ ! -x "$HOME/llvm/bin/clang++" ]; then
             python3 launcher/packaging/ci_fetch.py llvm-linux "$HOME/llvm" --strip 1
@@ -573,25 +590,37 @@ jobs:
           if [ ! -d "$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64/include" ]; then
             python3 launcher/packaging/ci_fetch.py sdk-linux "$HOME/rexglue-sdk-nightly/0.10.0.24"
           fi
+          python3 launcher/packaging/ci_stage_sdk.py "$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64" \
+            "$PWD/rexglue-overlay-linux-amd64.tar.gz" "$RUNNER_TEMP/staged-sdk"
+          echo "FORZA_CI_SDK=$RUNNER_TEMP/staged-sdk" >> "$GITHUB_ENV"
           tools/build_rexglue_sdk.sh --source-only
           "$HOME/cmake/bin/cmake" -S forza-recomp/tests/overlay-sdk -B "$RUNNER_TEMP/overlay-sdk" \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$HOME/llvm/bin/clang++" \
-            -DCMAKE_PREFIX_PATH="$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64" \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/staged-sdk" \
             -DFORZA_PATCHED_SDK_SOURCE="$HOME/rexglue-sdk-src-forza/sdk"
           "$HOME/cmake/bin/cmake" --build "$RUNNER_TEMP/overlay-sdk" --parallel 2
           "$HOME/cmake/bin/ctest" --test-dir "$RUNNER_TEMP/overlay-sdk" --output-on-failure
+          # The HUD adapter and the optional SDK imports also against the unmodified nightly (#133):
+          # sdk_import.cpp's exports are optional so the game runs on a runtime without them, and
+          # its code must not need ReIGlue's headers to compile either.
+          "$HOME/cmake/bin/cmake" -S forza-recomp/tests/overlay-sdk -B "$RUNNER_TEMP/overlay-sdk-stock" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$HOME/llvm/bin/clang++" \
+            -DCMAKE_PREFIX_PATH="$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64" \
+            -DFORZA_PATCHED_SDK_SOURCE="$HOME/rexglue-sdk-src-forza/sdk"
+          "$HOME/cmake/bin/cmake" --build "$RUNNER_TEMP/overlay-sdk-stock" --parallel 2
+          "$HOME/cmake/bin/ctest" --test-dir "$RUNNER_TEMP/overlay-sdk-stock" --output-on-failure
       - name: SDK-backed social, playlist and reconnect tests
         run: |
           "$HOME/cmake/bin/cmake" -S forza-recomp/tests/live-connection -B "$RUNNER_TEMP/live-connection" \
             -DFORZA_REQUIRE_LIVE_SDK=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$HOME/llvm/bin/clang++" \
-            -DCMAKE_PREFIX_PATH="$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64"
+            -DCMAKE_PREFIX_PATH="$FORZA_CI_SDK"
           "$HOME/cmake/bin/cmake" --build "$RUNNER_TEMP/live-connection" --parallel 2
           "$HOME/cmake/bin/ctest" --test-dir "$RUNNER_TEMP/live-connection" --output-on-failure
       - name: Minimap camera native adapter regressions
         run: |
           "$HOME/cmake/bin/cmake" -S forza-recomp/tests/minimap-camera -B "$RUNNER_TEMP/minimap-camera-tests" \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$HOME/llvm/bin/clang++" \
-            -DCMAKE_PREFIX_PATH="$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64"
+            -DCMAKE_PREFIX_PATH="$FORZA_CI_SDK"
           "$HOME/cmake/bin/cmake" --build "$RUNNER_TEMP/minimap-camera-tests" --parallel 2
           "$HOME/cmake/bin/ctest" --test-dir "$RUNNER_TEMP/minimap-camera-tests" --output-on-failure
       - name: Custom Race statements and native card context regressions
@@ -600,14 +629,14 @@ jobs:
           # Run on cache hits too, so every PR head exercises both tests.
           "$HOME/cmake/bin/cmake" -S forza-recomp/tests/custom-race -B "$RUNNER_TEMP/custom-race-tests" \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$HOME/llvm/bin/clang++" \
-            -DCMAKE_PREFIX_PATH="$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64"
+            -DCMAKE_PREFIX_PATH="$FORZA_CI_SDK"
           "$HOME/cmake/bin/cmake" --build "$RUNNER_TEMP/custom-race-tests" --parallel 2
           "$HOME/cmake/bin/ctest" --test-dir "$RUNNER_TEMP/custom-race-tests" --output-on-failure
       - name: FM4 circuits mounted into the game folder (#648)
         run: |
           # The mount against the SDK's own file system: the circuit's files listed and opened as
           # the game opens them, the game's own kept, the converted track's switch defaults.
-          sdk="$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64"
+          sdk="$FORZA_CI_SDK"
           "$HOME/llvm/bin/clang++" -std=gnu++23 -msse4.1 -pthread -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL \
             -isystem "$sdk/include" forza-recomp/tests/fm4_track_mount_test.cpp \
             forza-recomp/src/hooks/fm4_track_mount.cpp -L"$sdk/lib" -lrexruntime -Wl,-rpath,"$sdk/lib" \
@@ -617,14 +646,14 @@ jobs:
         run: |
           "$HOME/cmake/bin/cmake" -S forza-recomp/tests/benchmark -B "$RUNNER_TEMP/benchmark-tests" \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$HOME/llvm/bin/clang++" \
-            -DCMAKE_PREFIX_PATH="$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64"
+            -DCMAKE_PREFIX_PATH="$FORZA_CI_SDK"
           "$HOME/cmake/bin/cmake" --build "$RUNNER_TEMP/benchmark-tests" --parallel 2
           "$HOME/cmake/bin/ctest" --test-dir "$RUNNER_TEMP/benchmark-tests" --output-on-failure
       - name: Native quit allocation, forwarding and save-completion adapter
         run: |
           "$HOME/cmake/bin/cmake" -S forza-recomp/tests/native-quit -B "$RUNNER_TEMP/native-quit-tests" \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$HOME/llvm/bin/clang++" \
-            -DCMAKE_PREFIX_PATH="$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64"
+            -DCMAKE_PREFIX_PATH="$FORZA_CI_SDK"
           "$HOME/cmake/bin/cmake" --build "$RUNNER_TEMP/native-quit-tests" --parallel 2
           "$HOME/cmake/bin/ctest" --test-dir "$RUNNER_TEMP/native-quit-tests" --output-on-failure
       - uses: actions/upload-artifact@v4
@@ -642,7 +671,11 @@ jobs:
       # and git apply fails.
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
+      # A release tag (v*) builds the overlay fresh: no restore, and no save either, since a cache saved on a tag
+      # can only be restored by that same tag (#354). Everything but a v tag keeps the cache (pull requests, runs
+      # by hand on a branch); a run by hand on a v tag builds fresh too, as publish and SIGN_MODE treat it as a release.
       - id: cache
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         uses: actions/cache@v4
         with:
           path: rexglue-overlay-windows-amd64.tar.gz
@@ -750,7 +783,7 @@ jobs:
           path: overlay
       - name: Version
         run: |
-          v="${GITHUB_REF_NAME#v}"; [ "$GITHUB_REF_TYPE" = tag ] || v="0.0.0-dev.${GITHUB_SHA::7}"
+          case "$GITHUB_REF" in refs/tags/v*) v="${GITHUB_REF_NAME#v}" ;; *) v="0.0.0-dev.${GITHUB_SHA::7}" ;; esac
           printf '"""Launcher version."""\n__version__ = "%s"\n' "$v" > launcher/forza_launcher/_version.py
           echo "VERSION=$v" >> "$GITHUB_ENV"
       - name: Build the launcher
@@ -768,7 +801,9 @@ jobs:
         run: |
           launcher/packaging/ci_apt.sh update && launcher/packaging/ci_apt.sh install -y libegl1 libxkbcommon0 libxcb-cursor0 libdbus-1-3
           QT_QPA_PLATFORM=offscreen python -m unittest discover -s launcher -p 'test_gamepad.py' -v
-          launcher/dist/forza-launcher/forza-launcher --run-script launcher/packaging/gamepad_smoke.py gamepad-smoke.txt
+          # also: SDL2 loads from the bundle, whose SDL folder holds SDL2 itself only (#354)
+          launcher/dist/forza-launcher/forza-launcher --run-script launcher/packaging/gamepad_smoke.py gamepad-smoke.txt || { cat gamepad-smoke.txt; exit 1; }
+          cat gamepad-smoke.txt
           test -s gamepad-smoke.txt
           QT_QPA_PLATFORM=offscreen timeout --kill-after=5s 10s launcher/dist/forza-launcher/forza-launcher || [ $? -eq 124 ]
       - name: Package
@@ -801,7 +836,7 @@ jobs:
       - name: Version
         shell: bash
         run: |
-          v="${GITHUB_REF_NAME#v}"; [ "$GITHUB_REF_TYPE" = tag ] || v="0.0.0-dev.${GITHUB_SHA::7}"
+          case "$GITHUB_REF" in refs/tags/v*) v="${GITHUB_REF_NAME#v}" ;; *) v="0.0.0-dev.${GITHUB_SHA::7}" ;; esac
           printf '"""Launcher version."""\n__version__ = "%s"\n' "$v" > launcher/forza_launcher/_version.py
           echo "VERSION=$v" >> "$GITHUB_ENV"
       # PyInstaller's stock Windows bootloader is the same binary in every program it has packed, malware
@@ -826,7 +861,9 @@ jobs:
           cd launcher
           pyinstaller --noconfirm forza-launcher.spec
           dist/forza-launcher/forza-launcher.exe --version
-          dist/forza-launcher/forza-launcher.exe --run-script packaging/gamepad_smoke.py gamepad-smoke.txt
+          # also: SDL2.dll loads from the bundle, whose SDL folder holds SDL2.dll only (#354)
+          dist/forza-launcher/forza-launcher.exe --run-script packaging/gamepad_smoke.py gamepad-smoke.txt || { cat gamepad-smoke.txt; exit 1; }
+          cat gamepad-smoke.txt
           test -s gamepad-smoke.txt
       # The spec gave forza-launcher.exe a Windows version resource (company, product, description, versions,
       # original file name) from forza_launcher/_version.py; fail the build if it did not land.
@@ -1046,7 +1083,7 @@ jobs:
           path: overlay
       - name: Stage the files the Flatpak installs
         run: |
-          v="${GITHUB_REF_NAME#v}"; [ "$GITHUB_REF_TYPE" = tag ] || v="0.0.0-dev.$(echo "$GITHUB_SHA" | cut -c1-7)"
+          case "$GITHUB_REF" in refs/tags/v*) v="${GITHUB_REF_NAME#v}" ;; *) v="0.0.0-dev.$(echo "$GITHUB_SHA" | cut -c1-7)" ;; esac
           # the SDK's license (BSD-3-Clause), reproduced with its patched pieces; the pinned commit of pins.SDK_TAG,
           # else the project's copy next to the SDK archive (release sdk-base-0.10.0.24, #981); either must be that text
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o rexglue-sdk-LICENSE https://raw.githubusercontent.com/rexglue/rexglue-sdk/bd833a2ab69d305f99ddf57418fc38ffec8af93d/LICENSE ||
@@ -1065,7 +1102,8 @@ jobs:
           path: ForzaHorizon1-ReImagined-x86_64.flatpak
 
   publish:
-    if: github.ref_type == 'tag'
+    # Release tags only (v*): a run by hand on another tag publishes nothing (#354).
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: [launcher-tests, launcher-linux, launcher-windows, installer-test, flatpak]
     runs-on: ubuntu-24.04
     permissions:
@@ -1110,6 +1148,19 @@ jobs:
             fi
           else
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "$notes" "${pre[@]}"
+          fi
+          # SignPath Foundation's terms want "Code signing policy" on every release page (#354). Notes written
+          # by hand that do not link to the policy (#code-signing-policy) get the two links at the end; a line that
+          # only mentions the words does not count. A failure here only warns.
+          policy="Code signing policy: https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined#code-signing-policy. Privacy policy: https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/blob/main/PRIVACY.md"
+          if body=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq .body); then
+            if ! grep -qF '#code-signing-policy' <<< "$body"; then
+              printf '%s\n\n%s\n' "$body" "$policy" > release-notes.md
+              gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md ||
+                echo "::warning::Could not add the code signing policy to the release notes"
+            fi
+          else
+            echo "::warning::Could not read the release notes to add the code signing policy"
           fi
           # The SDK overlays are artifacts only for the packaging jobs; every package carries its own.
           rm -f assets/rexglue-overlay-*.tar.gz
