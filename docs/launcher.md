@@ -1222,6 +1222,12 @@ profile's or damaged. The save is never changed. **Continue a Xenia Canary save*
 right XUID by itself, so it does not ask about the profile unless one of those overrides it; a damaged copy
 still gets the question.
 
+**A key that Other settings and the launcher both write.** The game cannot read a `forza.toml` with the same key
+twice, and ignores all of it. The launcher writes each setting that is not at its default, `live_server` with a
+public or custom server, `gpu_backend` and `gpu_plugin` with ReGPU, and for a start on battery what Battery saver
+changes. With such a key in Other settings too, the start and the editors stop and name it, and **What Play runs**
+shows the same message.
+
 Format reference: [Pinyon Shift's FH1 save research](https://arcanite24.github.io/pinyon-shift/game-saves/).
 The editor's profile-table addresses and XUID derivation were checked against the local
 executables and a disposable game-generated profile. A no-edit round trip reproduced the

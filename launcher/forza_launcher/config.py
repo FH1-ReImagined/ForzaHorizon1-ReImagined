@@ -967,6 +967,40 @@ def render_toml(cfg: Config) -> str:
     return "\n".join(lines) + "\n"
 
 
+class SettingsError(RuntimeError, ValueError):
+    """A forza.toml the game could not read. Both kinds, for Play (RuntimeError) and what reads a file (ValueError)."""
+
+
+def parse_settings(cfg: Config, text: str, saver=()) -> dict:
+    """parse_toml of a render_toml(cfg). When Other settings makes it unreadable, the SettingsError says what to
+    change there: tomllib's own message counts the lines of the whole file, and Settings checks that text alone.
+    `saver` has the keys that Battery saver sets in `text`, for this start only."""
+    try:
+        return parse_toml(text)
+    except ValueError as e:  # tomllib.TOMLDecodeError
+        error = e
+    where = "Settings > Advanced > Other settings"
+    extras = cfg.advanced.get("extras_toml", "")
+    try:
+        own = parse_toml(extras)
+    except ValueError as e:
+        raise SettingsError(f"{where} cannot be read: {e}. Correct it there.") from e
+    try:
+        ours = parse_toml(text.removesuffix(extras.strip() + "\n"))
+    except ValueError as e:   # the launcher's own lines: nothing to correct in Other settings
+        raise SettingsError(f"forza.toml cannot be read: {e}") from e
+    twice = [key for key in own if key in ours]
+    if not twice:
+        raise SettingsError(f"forza.toml cannot be read: {error}") from error
+    names = " and ".join(filter(None, (", ".join(twice[:-1]), twice[-1])))
+    one = len(twice) == 1
+    if all(key in saver for key in twice):
+        raise SettingsError(f"{names} in {where} {'is one' if one else 'are ones'} that Battery saver sets for this "
+                            f"start. Remove {'it' if one else 'them'} there, or turn Battery saver off.") from error
+    raise SettingsError(f"{names} in {where} {'is one' if one else 'are ones'} the launcher already sets. "
+                        f"Remove {'it' if one else 'them'} there.") from error
+
+
 def _too_big(value) -> int | None:
     if isinstance(value, dict):
         value = list(value.values())
