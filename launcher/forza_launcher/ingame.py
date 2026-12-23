@@ -543,7 +543,7 @@ def _after_write(cfg, record, now, changed, result, stamp, merged=None, reset=Fa
             rows = record.get("file") or {}
         if rows is not None:
             unseen = dict(record.get("unseen") or {})
-            for row in changed:
+            for row in (set(changed) | set(RENDER)) if set(changed) & set(RENDER) else changed:   # a group as one
                 if row not in unseen or unseen[row][1] != now["wanted"].get(row) or reset:   # a new change
                     unseen[row] = [rows.get(row), now["wanted"].get(row)]
             record["unseen"] = unseen
@@ -595,6 +595,12 @@ def record_changes(cfg, warn=None):
     _settle_held(cfg, record)
     now = _record(cfg)
     changed = _changes(cfg, record, now)
+    if record.get("look_failed"):
+        # The last look could not see the file as it is: a row the launcher changed since is newer than whatever the
+        # file holds there, even when it is back at the value the record knew.
+        for row in ROWS:
+            if any(record.get("launcher", {}).get(k) != now["launcher"].get(k) for k in _sources_of(row)):
+                changed.update({k: now["wanted"].get(k) for k in (RENDER if row in RENDER else (row,))})
     reset = getattr(cfg, "graphics_reset", False)
     if reset:
         cfg.graphics_reset = False   # Reset all settings to defaults sets every row: the newest change of each
@@ -896,8 +902,10 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
     newer = {row for row in missed if row in unseen and managed.get(row) == unseen[row]}
     if any(row in unseen and managed.get(row) != unseen[row] for row in RENDER):
         newer -= set(RENDER)   # a Save changed the render group since: the group is the Save's (it goes as one)
-    elif newer & set(RENDER):
-        newer |= set(RENDER) & set(missed)
+    elif newer & set(RENDER) or any(row in unseen for row in RENDER):
+        # the launcher's newer change of a render row: its render rows go in as one, over the Save's
+        newer |= set(RENDER)
+        missed.update({k: before_take["wanted"].get(k) for k in RENDER})
     for row in newer:
         news.pop(row, None)
     taken, held = {}, {}
@@ -985,8 +993,9 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
     else:
         writes = {}   # before the welcome's answer the launcher's values are not changes of the rows (#1122)
     record_now = _keep_pending(now, set(writes), base)
-    if writes:   # newer than the file as it is now
-        record_now["unseen"] = {k: [file_rows_now.get(k), now["wanted"].get(k)] for k in writes}
+    if writes:   # newer than the file as it is now (the render rows as one group)
+        rows = (set(writes) | set(RENDER)) if set(writes) & set(RENDER) else set(writes)
+        record_now["unseen"] = {k: [file_rows_now.get(k), now["wanted"].get(k)] for k in rows}
     if behind:
         record_now["look_failed"] = True   # a change made next is newer than that Save
     held_now = {k: v for k, v in held_now.items() if k in file_rows_now}

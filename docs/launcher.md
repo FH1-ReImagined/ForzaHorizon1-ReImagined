@@ -1715,7 +1715,8 @@ fixed depth and checks the rules after each step):
    and a retry would land on that Save.
 2. A row is written only with the launcher's value of it, when that value changed since the record (or the file holds
    another value the launcher replaces by a change of that row, or the take-in at a look completed it: the other row
-   of the pair, the Render scale SMAA runs at, a pair only Play's flags carry that the file lacks).
+   of the pair, the Render scale SMAA runs at, a pair only Play's flags carry that the file lacks). Reset all settings
+   to defaults writes every row: it is the newest change of each.
 3. A Save's value is either what the game's start runs on this PC, and then the launcher takes it in (it is the
    newer change, and what every start runs), or the start does not apply it here, and then it stays in the file and
    its row says "In game: ..." with the reason: ReGPU's FSR 1, a DLSS mode or DLAA without an RTX card and NVIDIA's

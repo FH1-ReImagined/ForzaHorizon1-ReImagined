@@ -370,6 +370,7 @@ class Walk:
             for key in TRACKED:   # Reset sets every setting: the newest change of each
                 w.ledger[key] = ("L", w.cfg.settings.get(key), None)
             w.cfg.save()
+            w.note_file_values()
 
         def preset():
             w.launcher(lambda cfg: cfg.apply_preset("intel"))
@@ -391,6 +392,7 @@ class Walk:
             for key in moved:
                 w.ledger[key] = ("L", w.cfg.settings.get(key), None)
             w.cfg.save()
+            w.note_file_values()
 
         def other_page():
             w.cfg.d["check_updates"] = not w.cfg.d.get("check_updates")
