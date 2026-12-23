@@ -501,6 +501,14 @@ def d3d12_status(plan, vendor="", recommend_first=False) -> tuple:
                     + (f", built in {stamp['seconds']:.0f} s" if stamp.get("seconds") else "") + ".")
 
 
+def status_plan(cfg, game):
+    """The plan the prebuild's status compares with its record: the player's settings, as the prebuild builds for them
+    (battery_saver=False below). Battery saver's --resolution_scale=1 (#1092) would otherwise look like a change of
+    settings since the last prebuild on every start on battery."""
+    from . import game as game_mod
+    return game_mod.build_plan(cfg, game, write=False, battery_saver=False)
+
+
 def status(plan, build_problem_text="", vendor="", recommend_first=False) -> tuple:
     """(state, text): 'unavailable', 'none' (never prebuilt here), 'recommended' (never prebuilt, on Direct3D 12
     with recommend_first: see d3d12_status), 'stale' (offer it again: the text says why) or 'done'. 'rebuild' when
