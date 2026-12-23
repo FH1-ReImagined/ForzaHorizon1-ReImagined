@@ -572,7 +572,7 @@ def _settle_held(cfg, record, replace=False) -> bool:
     if still.keys() & {"upscaler", "anti_aliasing"}:
         return False   # still not what a start runs here
     since = record.get("held_launcher") or record.get("launcher", {})
-    moved = {k for k in RENDER_SOURCES if cfg.settings.get(k) != since.get(k)}
+    moved = {k for k in RENDER_SOURCES if cfg.settings.get(k) != since.get(k)} or since.get("superseded")
     record["held"] = {k: v for k, v in held.items() if k not in RENDER or k in still}
     if moved or replace:   # (Reset is a change of every row)
         record["pair"] = [None, "replaced"]   # the launcher's pair goes in over the Save's (_changes)
@@ -601,6 +601,11 @@ def record_changes(cfg, warn=None):
     if record.get("folder") != _folder(cfg):
         return   # another data folder: its file is taken in first (invariant 1); a file not looked at yet
                  # (UNKNOWN) is refused by write_rows, and the change waits for the look
+    held = record.get("held") or {}
+    if set(held) & set(RENDER) and any(cfg.settings.get(k) != record.get("launcher", {}).get(k)
+                                       for k in RENDER_SOURCES):
+        # a launcher change of the render rows while a group is held: newer than that Save, also if undone later
+        record["held_launcher"] = {**(record.get("held_launcher") or {}), "superseded": True}
     _settle_held(cfg, record, replace=getattr(cfg, "graphics_reset", False))
     now = _record(cfg)
     changed = _changes(cfg, record, now)
