@@ -657,6 +657,23 @@ class PreparedFirstStartSteps(PreparedWindow):
         self.assertEqual(prepared, self.first_window_without_prepare())
         self.assertIn("my_extra_key = 7", prepared["advanced"]["extras_toml"])
 
+    def test_a_data_folders_saved_graphics_win_over_a_new_profiles_steps(self):
+        """launcher.json deleted, the data folder keeping an in-game Save: the game runs that file at every start, so
+        the new profile shows it over its card preset and recommended settings, and the status line says so (#1092)."""
+        from forza_launcher import ingame
+        self.on_pc("nvidia, Windows")
+        self.first_setup()
+        home = Config().data_home()
+        (home / ingame.FILENAME).write_text(json.dumps({"version": 1, "settings": {
+            "frame_rate": "144", "world_car_detail": "ultra"}}), encoding="utf-8")
+        (self.p / "config" / "launcher.json").unlink()
+        self.window("classic")
+        settings = self.settings()["settings"]
+        self.assertEqual((settings["frame_rate"], settings["world_car_detail"]), (144, "ultra"))
+        self.assertIn("Applied the graphics settings saved in the game's pause menu.", self.win.footer.text())
+        self.assertEqual(json.loads((home / ingame.FILENAME).read_text(encoding="utf-8"))["settings"],
+                         {"frame_rate": "144", "world_car_detail": "ultra"})   # written by nothing here
+
     def test_a_config_from_an_older_prepare_stays_as_it_is(self):
         """A launcher.json of 0.4.4's --prepare has no mark: it cannot be told from a player's, so it is not new."""
         self.on_pc("intel legacy driver, Windows")

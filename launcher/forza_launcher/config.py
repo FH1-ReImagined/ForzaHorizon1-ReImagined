@@ -363,11 +363,12 @@ class Config:
         from . import ingame
         if not isinstance(self.d.get("graphics_rows"), dict):
             # a launcher.json from before (or a new one): the record starts from its values, nothing is written
-            self.d["graphics_rows"] = ingame.first_record(self.d["settings"])
+            self.d["graphics_rows"] = ingame.first_record(self)
         self._base = self._stored()
-        self.ingame_import_error = ""
+        self.ingame_import_error = self.ingame_import_notice = ""
         from . import ingame
-        ingame.import_pending(self, on_error=lambda msg: setattr(self, "ingame_import_error", msg))
+        ingame.import_pending(self, log=lambda msg: setattr(self, "ingame_import_notice", msg),
+                              on_error=lambda msg: setattr(self, "ingame_import_error", msg))
 
     def mark_new_profile(self):
         """--prepare is about to create this launcher.json with the defaults (no usable file in the data folder,
@@ -388,11 +389,13 @@ class Config:
         while --prepare or a second window saved, #1062), only what this launcher changed since is written over
         that newer file, and this launcher takes the rest of it; a file that is missing or not valid is written
         whole, as is the file of a launcher alone. A change of a row the in-game Graphics screen owns goes into its
-        file too (ingame.record_changes, #1092), after launcher.json was written, so both editors keep one record."""
+        file too (ingame.record_changes, #1092), written before launcher.json, so launcher.json saves the record of
+        what the file holds; a change that could not reach the file is in graphics_write_warning (the Settings page
+        shows it in the status line)."""
         from . import ingame
         # The rows changed here go into the in-game file first, so launcher.json saves the record of what it holds.
         try:
-            ingame.record_changes(self, warn=lambda message: setattr(self, "ingame_import_error", message))
+            ingame.record_changes(self, warn=lambda message: setattr(self, "graphics_write_warning", message))
         except Exception as error:   # never in the way of saving launcher.json
             paths.log_error("record in-game graphics settings", error)
         self._save_launcher_json()

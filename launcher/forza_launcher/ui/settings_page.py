@@ -676,6 +676,10 @@ class SettingsPage(QWidget):
             self.cfg.save()
         except OSError as e:
             self.window.status(f"Could not save launcher settings: {e}", True)
+        warning = getattr(self.cfg, "graphics_write_warning", "")
+        if warning:   # a change that could not reach the in-game graphics file (#1092)
+            self.cfg.graphics_write_warning = ""
+            self.window.status(warning, True)
         self.window.write_toml()
         self.changed.emit()
 
@@ -837,7 +841,9 @@ class SettingsPage(QWidget):
             notes = ingame.in_game_notes(self.cfg)
         except Exception:
             notes = {}
-        for key in ingame.LAUNCHER_ROWS:
+        # DLSS's rows where the game's screen offers DLSS: Windows with an RTX card (graphics_menu.cpp DlssOffered)
+        dlss_rows = ("fh1_upscaler", "fh1_output_resolution") if dlss.supported(self.cfg) else ()
+        for key in (*ingame.LAUNCHER_ROWS, *dlss_rows):
             row = self.rows.get(key)
             if row is None:
                 continue

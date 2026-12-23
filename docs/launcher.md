@@ -1699,10 +1699,17 @@ all go, as the game's start takes them together), Render scale 4 to 8. The outpu
 reconstructs to: FSR 3 output resolution with FSR 3, the DLSS output with DLSS, else Resolution preset. A value in
 the file the launcher can't show (ReGPU's FSR 1, a DLSS mode on a card without RTX, a refused value) stays there and
 its row says "In game: ..."; changing that row here replaces or removes it. A damaged file, or one of another version,
-is neither written nor deleted (the game's next Save replaces a damaged one). The record of what was last written
+is neither written nor deleted (the game's next Save replaces a damaged one; the record then holds none of its rows,
+so whatever that Save writes is taken in). A change that can't reach the file now (locked, read-only) is said in the
+status line when it is made and written at the next change or Play. The pair is written when one of its own
+settings changes (Upscaling filter, FSR 3 quality, Anti-aliasing, NVIDIA DLSS) or what Play runs for it does (DLSS on
+a card that runs it comes before FSR 3; SMAA or FSR Native AA that Play drops is left out); an Output or Render scale
+change alone writes those rows, and a pair the launcher can't show stays. The record of what was last written
 (`graphics_rows` in launcher.json) starts from launcher.json's values when it loads, with no write, so an update
 changes nothing until a row changes; a new launcher.json's one-time steps (the card's preset, the recommended
-settings, forza.toml's import) write nothing either. A Save's rows still at the record's value are no news, so a
+settings, forza.toml's import) write nothing either, and nothing is written before the welcome's answer (#1122). The
+file belongs to its data folder: when launcher.json is gone, or another data folder holding a Save is chosen, the
+launcher takes that file in (over a new profile's preset too) and the status line says so once. A Save's rows still at the record's value are no news, so a
 launcher change still waiting to be written when a Save lands is not undone by the file's older copy of its row. Battery saver's and VR's values for one start never reach it.
 A game started without the launcher reads the file itself (Title Update 4, not macOS) over `forza.toml`, and the
 command line still wins ([graphics-menu.md](graphics-menu.md)); with every launcher change in the file, it starts as

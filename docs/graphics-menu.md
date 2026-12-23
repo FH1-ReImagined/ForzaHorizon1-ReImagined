@@ -127,9 +127,9 @@ its rows go with the next Save. The launcher may take the file in while the
 game writes it: the file is checked again right before it is replaced, and a
 Save merges again with what is there if it changed since it was read. No lock
 is shared with the launcher, so in rare timing a Save that lands just while the
-launcher takes the file in can be taken in twice; the launcher writes into the
-file only after checking it did not change since it read it, so a Save is not
-written over. Code:
+launcher takes the file in can be taken in twice, or (if it lands between the
+launcher's check and its own write of a row changed there) be written over
+although the screen said "Settings saved."; both were possible before as well. Code:
 `src/platform/graphics_menu_save.h`; tests: `tests/graphics_menu_save_test.cpp`
 and `tests/title_menu_test.cpp`.
 

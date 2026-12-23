@@ -293,6 +293,9 @@ class MainWindow(QMainWindow):
         if getattr(cfg, "ingame_import_error", ""):
             self.status(cfg.ingame_import_error, True)
             self.play.show_message(cfg.ingame_import_error, True, keep=True)
+        elif getattr(cfg, "ingame_import_notice", ""):
+            # the in-game graphics settings of this data folder were taken in when the launcher started (#1092)
+            self.status(cfg.ingame_import_notice, False)
         if cfg.loaded:
             from .. import gpu
             from .workers import Probe
@@ -630,9 +633,16 @@ class MainWindow(QMainWindow):
         if new:
             self.cfg.d["new_profile"] = False     # only the welcome is still pending
             # A new profile's one-time steps (forza.toml's import, the card's preset) are where its values start, not
-            # changes of the in-game rows: nothing goes into the in-game file for them (#1092).
+            # changes of the in-game rows: nothing goes into the in-game file for them (#1092). A file this data
+            # folder already holds (launcher.json deleted, another data folder chosen) is what the game runs at
+            # every start, so it is taken in again over them; the status line says so once.
             from .. import ingame
-            self.cfg.d["graphics_rows"] = ingame.first_record(self.cfg.settings)
+            self.cfg.d["graphics_rows"] = ingame.first_record(self.cfg)
+            if (self.cfg.data_home() / ingame.FILENAME).exists():
+                self.cfg.d["last_graphics_import"] = ""
+                self.cfg.ingame_import_notice = ""
+                ingame.import_pending(self.cfg, log=lambda t: setattr(self.cfg, "ingame_import_notice", t),
+                                      on_error=lambda m: setattr(self.cfg, "ingame_import_error", m))
         if new or applied:
             # These pages were created before the installer choice was applied.
             self.settings.rebuild()

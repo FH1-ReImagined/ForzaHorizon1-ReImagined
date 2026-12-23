@@ -79,6 +79,10 @@ def card_name(cfg) -> str:
         return ""
 
 
+# The names of the DLSS modes, as the game's Graphics screen shows them (graphics_menu_save.h's ModeLabel).
+MODE_LABELS = {"quality": "DLSS Quality", "balanced": "DLSS Balanced", "dlss": "DLSS Performance"}
+
+
 def supported(cfg) -> bool:
     """Whether this PC can use DLSS and DLAA: an NVIDIA card not known to lack RTX."""
     return cfg.gpu_vendor() == gpu.NVIDIA and not card_cannot_run_dlss(card_name(cfg))
@@ -163,8 +167,7 @@ def configure(cfg, env, args, notes, write=True):
     env["FORZA_DLSS_STATUS_FILE"] = str(status)
     args += [f"--fh1_upscaler={mode}", "--gpu_backend=vulkan", f"--resolution={resolution}", f"--resolution_scale={scale}",
              f"--fh1_output_width={width}", f"--fh1_output_height={height}"]
-    label = {"quality": "DLSS Quality", "balanced": "DLSS Balanced", "dlss": "DLSS Performance",
-             "dlaa": "DLAA"}[mode]
+    label = {**MODE_LABELS, "dlaa": "DLAA"}[mode]
     notes.append(f"{label}: {resolution} output and native {resolution} UI. " +
                  ("Output-sized NGX input." if mode == "dlaa" else
                   "NVIDIA selects the DLSS input; the scene raster rounds up to an integer scale."))

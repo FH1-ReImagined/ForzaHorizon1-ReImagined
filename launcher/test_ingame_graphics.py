@@ -23,7 +23,7 @@ def assert_file_agrees(test, cfg, path=None):
     skip = {k for k, _ in rejected}
     if skip & set(ingame.PAIR) or ingame._is_regpu_fsr1(rows):
         skip |= set(ingame.PAIR)
-    wanted = ingame.file_rows(cfg.settings)
+    wanted = ingame.rows_of(cfg)
     for key in ingame.ROWS:
         if key in rows and key not in skip:
             test.assertEqual(rows[key], wanted[key], key)
@@ -1364,7 +1364,7 @@ class InGameWindowSyncTests(unittest.TestCase):
         self.ingame_save(upscaler="fsr1_quality", anti_aliasing="integrated")
         win._import_ingame_graphics()
         win.settings.rebuild()
-        self.assertTrue(line(win, "present_effect").startswith(ingame.ALSO_IN_GAME + " In game: fsr1_quality"))
+        self.assertTrue(line(win, "present_effect").startswith(ingame.ALSO_IN_GAME + " In game: FSR 1 Quality"))
 
     def test_launcher_edit_after_an_ingame_save_wins_at_play(self):
         # Example 2: an in-game Save the launcher has not taken in yet (a game started without this launcher)
