@@ -1111,6 +1111,71 @@ class RoundFourTests(RecordBase):
         self.assertEqual(self.cfg.settings["forza_antialiasing"], "smaa")
         self.assertEqual(ingame.in_game_notes(self.cfg), {})
 
+    # --- found by the walk (test_ingame_walk.py), not by a review -------------------------------------------------
+    def test_a_change_after_a_look_that_could_not_read_the_file_is_newer(self):
+        self.game_save(frame_rate="60")
+        self.take_in()
+        self.game_save(frame_rate="120")   # a Save the launcher's next look can't read
+        with patch.object(ingame, "_read_pending", side_effect=PermissionError(13, "locked")):
+            ingame.import_pending(self.cfg, lambda _: None, lambda _m: None)
+        self.cfg.settings["frame_rate"] = 90   # made after that Save
+        self.cfg.save()
+        self.take_in()
+        self.assertEqual((self.cfg.settings["frame_rate"], self.rows()["frame_rate"]), (90, "90"))
+
+    def test_a_save_made_while_the_launcher_writes_is_newer(self):
+        self.game_save(frame_rate="60", world_car_detail="ultra")
+        self.take_in()
+        real = ingame.write_rows
+
+        def and_a_save(cfg, updates, warn=None, expected=ingame.UNKNOWN):
+            self.game_save(world_car_detail="high")   # the Save lands between the change and its write
+            return real(cfg, updates, warn, expected)
+
+        self.cfg.settings["world_car_detail"] = "console"
+        with patch.object(ingame, "write_rows", side_effect=and_a_save):
+            self.cfg.save()
+        self.take_in()
+        self.assertEqual(self.cfg.settings["world_car_detail"], "high")
+        self.assert_agree()
+
+    def test_a_damaged_file_is_said_again_in_a_new_window(self):
+        self.file.write_bytes(b"{\"version\": 1, \"settings\": {")
+        first, second = [], []
+        ingame.import_pending(self.cfg, lambda _: None, first.append)
+        ingame.import_pending(self.cfg, lambda _: None, first.append)
+        self.assertEqual(len(first), 1)
+        cfg = Config(self.cfg.path)   # a new window: its first look says it again (shown when the window opens)
+        self.assertIn("forza.toml only", cfg.ingame_import_error)
+        ingame.import_pending(cfg, lambda _: None, second.append)
+        self.assertEqual(second, [])
+
+    def test_a_pair_only_plays_flags_carry_goes_into_a_file_without_one(self):
+        # The update from main's launcher, which deleted the file and kept a refused row: the launcher's SMAA is in no
+        # file, so a start without the launcher would run the game's anti-aliasing. The first look writes the pair.
+        self.cfg.settings["forza_antialiasing"] = "smaa"
+        self.cfg.save()
+        self.file.write_text(json.dumps({"version": 1, "settings": {"world_shadow_filter": "ultra"}}))
+        data = json.loads(self.cfg.path.read_text())
+        data.pop("graphics_rows", None)
+        data["last_graphics_import"] = ingame._read_pending(self.file)[1]
+        self.cfg.path.write_text(json.dumps(data))
+        cfg = Config(self.cfg.path)
+        rows = json.loads(self.file.read_text())["settings"]
+        self.assertEqual((rows["upscaler"], rows["anti_aliasing"], rows["world_shadow_filter"]), ("off", "smaa", "ultra"))
+        self.assert_agree(cfg)
+
+    def test_reset_writes_every_row(self):
+        self.game_save(frame_rate="60", world_car_detail="ultra")
+        self.take_in()
+        self.cfg.replace_settings({**schema.defaults(), "frame_rate": 60})
+        self.cfg.graphics_reset = True   # MainWindow.reset_settings
+        self.cfg.save()
+        rows = self.rows()
+        self.assertEqual(rows["frame_rate"], "60")   # at the value it had: still the newest change of that row
+        self.assertEqual(rows["world_car_detail"], "console")
+        self.assertIn("world_lighting", rows)
+
 
 if __name__ == "__main__":
     unittest.main()

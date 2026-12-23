@@ -245,9 +245,19 @@ class World:
                     self.ledger[key] = ("G~", setting, (row, wait[0]))
                     continue
                 self.ledger[key] = ("G", setting, row)
+        if set(rows) & set(ingame.RENDER):
+            # the render rows go as one: the file's group after this Save is the newest change of each of them
+            for key, row in (("resolution", "output"), ("forza_antialiasing", "anti_aliasing"),
+                             ("resolution_scale", "resolution_scale")):
+                if row in current and row not in rows:
+                    value = current[row]
+                    setting = int(value) if key == "resolution_scale" else (
+                        "game" if value == "integrated" else value)
+                    self.ledger[key] = ("G", setting, row)
         if "anti_aliasing" in rows and self.ledger.get("resolution_scale", (None, None, None))[2] == "anti_aliasing":
             del self.ledger["resolution_scale"]   # the scale an earlier Save of SMAA ran at: this pair replaces it
-        if rows.get("anti_aliasing") == "smaa" and self.cfg.settings.get("resolution_scale") not in (1, 2, 3):
+        if rows.get("anti_aliasing") == "smaa" and self.cfg.settings.get("resolution_scale") not in (1, 2, 3) and \
+                "resolution_scale" not in current:
             # SMAA runs at the output's own scale: what the game runs with that Save (RenderStartFlags)
             output = rows.get("output") or self.cfg.settings.get("resolution") or "720p"
             self.ledger["resolution_scale"] = ("G", int(ingame.SCALE_OF.get(output, "1")), "anti_aliasing")
@@ -387,7 +397,7 @@ class Walk:
             else:
                 w.cfg.settings["gpu_backend"] = "vulkan"
             moved = [key for key in TRACKED if w.cfg.settings.get(key) != before[key]]
-            if set(moved) & set(RENDER_KEYS) or "gpu_backend" in moved:   # what Play runs for the render rows moved
+            if set(moved) & set(RENDER_KEYS):   # the render rows go as one (the Graphics API is not one of them)
                 moved = sorted(set(moved) | set(RENDER_KEYS))
             for key in moved:
                 w.ledger[key] = ("L", w.cfg.settings.get(key), None)

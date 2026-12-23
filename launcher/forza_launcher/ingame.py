@@ -550,7 +550,7 @@ def _after_write(cfg, record, now, changed, result, stamp, merged=None, reset=Fa
     # "failed": the record stays, so the change is still a change; the next look decides it against that file
 
 
-def _settle_held(cfg, record) -> bool:
+def _settle_held(cfg, record, replace=False) -> bool:
     """A held render group the start applies now (the Graphics API went back to Vulkan, ...) can't stay held: when
     the launcher changed none of those rows' own settings since, it is what runs and the launcher takes it in; when
     it did (Reset, a new Resolution preset), that change is newer and its rows replace the group. True when
@@ -565,7 +565,7 @@ def _settle_held(cfg, record) -> bool:
         return False   # still not what a start runs here
     moved = {k for k in RENDER_SOURCES if cfg.settings.get(k) != record.get("launcher", {}).get(k)}
     record["held"] = {k: v for k, v in held.items() if k not in RENDER or k in still}
-    if moved:
+    if moved or replace:   # (Reset is a change of every row)
         record["pair"] = [None, "replaced"]   # the launcher's pair goes in over the Save's (_changes)
         return False
     before = dict(cfg.settings)
@@ -592,7 +592,7 @@ def record_changes(cfg, warn=None):
     if record.get("folder") != _folder(cfg):
         return   # another data folder: its file is taken in first (invariant 1); a file not looked at yet
                  # (UNKNOWN) is refused by write_rows, and the change waits for the look
-    _settle_held(cfg, record)
+    _settle_held(cfg, record, replace=getattr(cfg, "graphics_reset", False))
     now = _record(cfg)
     changed = _changes(cfg, record, now)
     if record.get("look_failed"):
