@@ -1878,5 +1878,43 @@ Checked on Linux (RX 9060 XT, the benchmark at the 540p scene without MSAA): wit
 maps' resolve rows and their texture-load row leave the GPU profile, and the picture shows normal
 but stale shadows. Not run yet: the Intel UHD session it is for.
 
-Pinned at `1500d27`, ReIGlue main at #124's merge commit. Over `35c06dc` it brings 1370 (#107's
-merge `4feae76`) and 1550 (#124's merge `1500d27`). ReIGlue's own list now counts 257 commits.
+First pinned at `1500d27`, ReIGlue main at #124's merge commit. Over `35c06dc` it brought 1370
+(#107's merge `4feae76`) and 1550 (#124's merge `1500d27`). ReIGlue's own list then counted 257
+commits. The pin then moved to `6dee89c` (below).
+
+## ReIGlue 1470: the deferred command stream grows without a zero fill (#607)
+
+Refs #607. With this pin nothing visible changes for players: the game draws the same pictures, with
+a little less CPU per draw on both renderers.
+
+1470 ([ReIGlue #116](https://github.com/FH1-ReImagined/ReIGlue/pull/116)), Vulkan and Direct3D 12.
+The deferred command streams (`DeferredCommandBuffer` on Vulkan, `DeferredCommandList` on
+Direct3D 12) grew their word vectors with `resize`, which zeroed every new word of every command
+before the command wrote it. They now use the allocator of 0451 (moved to
+`rex/graphics/uninitialized_allocator.h`), whose `resize` leaves the new words alone. Nothing reads a
+word a command did not write: every command writer sets each field its replay reads, and the one
+partly written field, the stencil clear's `VkClearValue` in the render target transfers, is now
+written whole. Measured on Linux (Ryzen 7 7800X3D, RX 9060 XT, Vulkan, split command processor, the
+benchmark), alternating the fill on and off inside each run: the zero fill cost 0.013 us a draw
+(standard error 0.003, three runs, 47 paired windows), about 1.3% of the recorder's CPU time.
+
+`fh1_deferred_stream_fill` is a test setting (hidden, hot reload, read when a submission starts):
+0 no fill (the default), 1 zeros as before, 2 0xCD bytes, so that a field a command does not write
+breaks something visibly instead of holding a plausible old value. It is to be removed later.
+
+What was run:
+- Vulkan (Linux): the 7 render test scenes with the default and with the pattern, all passing, and
+  the Vulkan validation layer with both: the same message ids in both settings, none with the
+  pattern only.
+- Direct3D 12 on Windows 11 (Core i5-10300H, GeForce GTX 1650 Ti on the default path, Intel UHD on
+  both render target paths), the benchmark and free roam with the default, the pattern and zeros: no
+  difference between them and no device loss.
+- The green cockpit of #1235 was checked against this change on Direct3D 12 (GeForce GTX 1650 Ti),
+  59 sessions in a fixed alternating order: green in 12 of 20 sessions without the fill and 10 of 19
+  with zeros (one-sided Fisher P = 0.44), and in 2 of 7 on the 0.5.0 release, which zero-fills. So
+  the tint is older than this change and the fill does not change its rate.
+
+Not run: the Direct3D 12 debug layer. macOS was not built.
+
+Pinned at `6dee89c`, ReIGlue main at #116's merge commit. Over `1500d27` it brings 1470 (#116's
+merge `6dee89c`). ReIGlue's own list now counts 258 commits.
