@@ -479,7 +479,7 @@ class OtherProfileTests(unittest.TestCase):
             # My own profile would play another save than the copy that was checked
             self.assertNotIn('My own profile', note)
             self.assertIn('set FORZA_XUID', note)
-            self.assertIn('in Settings > Advanced > Environment variables', note)
+            self.assertIn('in Settings > Advanced > Environment variables. Remove it again before you choose', note)
             self.assertNotIn('--profile_xuid', note)
             self.assertNotIn('First remove', note)
             self.assertNotIn('change --profile_xuid', note)
@@ -492,6 +492,43 @@ class OtherProfileTests(unittest.TestCase):
                 self.assertIn(f'To play it, set FORZA_XUID={xuid} in Settings > Advanced > Environment', note)
                 self.assertNotIn('First remove', note)
                 self.assertNotIn('My own profile', note)
+
+    def test_an_unknown_save_in_a_xenia_copy_is_not_told_to_remove_and_set_the_same(self):
+        self.cfg.profile['mode'] = 'xenia'
+        place = 'FORZA_XUID from Settings > Advanced > Environment variables'
+        for overrides in (('settings environment',), ('settings environment', 'flag')):
+            note = self.check(self.save_of('E0300000CCCCCCCC'), self.STRANGER, overrides)
+            self.assertNotIn('First remove', note)
+            self.assertIn(f'If you copied the save from Xenia, remove {place} and pick the profile', note)
+            self.assertIn('played under another profile elsewhere, set FORZA_XUID to', note)
+            self.assertEqual(note.count('remove '), 1)
+
+    def test_the_editors_open_the_save_as_the_start_signs_in(self):
+        own, digits = editor.game.LOCAL_PROFILE, '1234567890123456'
+        self.cfg.profile['xenia_xuid'] = self.XENIA
+        cases = (('own', {}, own), ('xenia', {}, self.XENIA),
+                 ('xenia', {'extra_env': 'FORZA_XUID='+own}, own), ('own', {'extra_env': 'FORZA_XUID='+digits}, digits),
+                 ('own', {'extra_args': '--profile_xuid='+digits, 'extra_env': 'FORZA_XUID='}, own),
+                 ('own', {'extra_args': '--profile_xuid 0x'+digits}, digits),
+                 ('own', {'extras_toml': f'[profile]\nxuid = "{digits}"'}, digits),
+                 ('xenia', {'extras_toml': f'profile_xuid = "{digits}"'}, self.XENIA))
+        with patch.dict(os.environ):
+            os.environ.pop('FORZA_XUID', None)
+            os.environ.pop('REX_PROFILE_XUID', None)
+            for mode, advanced, xuid in cases:
+                with self.subTest(mode=mode, advanced=advanced):
+                    self.cfg.profile['mode'], self.cfg.advanced = mode, advanced
+                    self.file.write_bytes(self.save_of(xuid))
+                    self.assertEqual(editor.load(self.cfg, self.profile).original, self.file.read_bytes())
+            for mode, advanced, says in (('own', {'extra_args': '--profile_xuid=E03'}, 'not a valid profile ID'),
+                                         ('own', {'extras_toml': 'a = '}, 'cannot be read'),
+                                         ('xenia', {'extra_args': '--profile_xuid='+digits}, 'given 2 times')):
+                self.cfg.profile['mode'], self.cfg.advanced = mode, advanced
+                with self.assertRaisesRegex(saves.SaveError, says):
+                    editor.load(self.cfg, self.profile)
+            os.environ['FORZA_XUID'] = digits
+            self.cfg.profile['mode'], self.cfg.advanced = 'own', {}
+            self.assertEqual(editor._owner(self.cfg).hex(), digits)
 
     def test_several_overrides_are_named_together(self):
         self.cfg.advanced['extra_args'] = '--profile_xuid='+self.STRANGER

@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import struct
+from types import SimpleNamespace
 import uuid
 
 from . import TITLE_ID, game, paths, saves
@@ -207,16 +208,20 @@ def _tables(path, size, modified):
 
 
 def _owner(cfg):
-    owner = saves._xuid(cfg) if cfg.profile['mode'] == 'xenia' else game.LOCAL_PROFILE
-    args = game.split_args(cfg.advanced.get('extra_args', ''))
-    for i, arg in enumerate(args):
-        if arg.startswith('--profile_xuid='):
-            owner = arg.split('=', 1)[1]
-        elif arg == '--profile_xuid' and i+1 < len(args):
-            owner = args[i+1]
-    if not re.fullmatch('[0-9a-fA-F]{16}', owner):
-        raise saves.SaveError('Choose a valid profile XUID before editing a save.')
-    return bytes.fromhex(owner)
+    """The XUID (8 bytes) a start with these settings signs in with: the editors and the co-op results open the
+    save the game plays (#1049)."""
+    from . import catalog_import
+    args = [] if cfg.profile['mode'] != 'xenia' else ['--profile_xuid='+saves._xuid(cfg)]
+    start = SimpleNamespace(argv=args+game.split_args(cfg.advanced.get('extra_args', '')), log_dir=None,
+                            env=game.parse_env(cfg.advanced.get('extra_env', '')),
+                            toml_text=cfg.advanced.get('extras_toml', ''))
+    try:
+        refusal = catalog_import.identity_refusal(start)
+        if not refusal:
+            return catalog_import.identity_for_plan(start)[0]
+    except ValueError as exc:
+        raise saves.SaveError(f'Other settings (Advanced) cannot be read: {exc}') from exc
+    raise saves.SaveError(refusal)
 
 
 def _material(cfg):
@@ -427,7 +432,8 @@ def _set_flag(xuid, overrides, continues_xenia):
     and My own profile would play another save than its copy: there FORZA_XUID, which beats the flag."""
     if continues_xenia:
         return (f'set FORZA_XUID={xuid} in' if xuid else 'set FORZA_XUID to that profile\'s 16-character ID in'
-                )+' Settings > Advanced > Environment variables'
+                )+(' Settings > Advanced > Environment variables. Remove it again before you choose another '
+                   'profile, or that one starts under this ID too')
     value = '--profile_xuid='+xuid if xuid else 'that profile\'s 16-character ID'
     if 'flag' in overrides:
         return f'change --profile_xuid in {FLAGS} to {value}'
@@ -435,13 +441,15 @@ def _set_flag(xuid, overrides, continues_xenia):
 
 
 def unknown_owner_text(overrides=(), continues_xenia=False):
+    others = [o for o in overrides if o != 'flag']
+    first = overrides if continues_xenia else [o for o in overrides if o == 'flag']  # only for the save from Xenia
+    first = f'remove {" and ".join(OVERRIDES[o] for o in first)} and ' if first else ''
     xenia = ('pick the profile it came from under Settings > Profile > Continue a Xenia Canary save'
              if continues_xenia else 'choose Settings > Profile > Continue a Xenia Canary save instead')
     return ('The game cannot use this save: it was made under another profile, or it is damaged. '
             'It would stop with an error right after the title screen.\n\n'
-            + _remove_first([o for o in overrides if o != 'flag'])
-            + f'If you copied the save from Xenia, {"remove --profile_xuid from "+FLAGS+" and " if "flag" in overrides else ""}'
-              f'{xenia}.\n'
+            + ('' if continues_xenia else _remove_first(others))
+            + f'If you copied the save from Xenia, {first}{xenia}.\n'
               f'If it was played under another profile elsewhere, {_set_flag("", overrides, continues_xenia)}.\n'
               'If it worked here before, restore a backup in Library > Saves.')
 

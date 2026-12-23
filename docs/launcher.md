@@ -1207,12 +1207,16 @@ Xenia content folder or a `xenia-<XUID>` copy in the data folder, and says which
 When `FORZA_XUID`, `--profile_xuid`, `REX_PROFILE_XUID` or `profile_xuid` overrides the profile settings, it says first where to remove it.
 In **Continue a Xenia Canary save** it advises `FORZA_XUID` in Environment variables: that beats the launcher's own
 flag and keeps playing the copy, while **My own profile** would play the save in the launcher's own folder.
+Remove that variable again before you choose another profile: it stays for every start, and a new career would be
+made under that ID.
 `profile_xuid` in Other settings needs quotes: as `0xE030000004B490FA` it does not fit in 64 bits, and the game
 would ignore the whole `forza.toml`. Settings refuses such a number, and a start with one saved earlier says so.
 `[profile]` with `xuid` is the same setting; with both, `profile_xuid` counts.
 A profile ID that is not 16 hex digits stops the start with where it is set, or a new career would be made under a
-mistyped ID. For a shorter hex number it also says the 16-digit ID that keeps a career already made under it. So does
-`--profile_xuid` given twice: the game then takes none of them, and can ignore other flags after it too.
+mistyped ID. So does `--profile_xuid` given twice: the game then takes none of them, and can ignore other flags after
+it too. For a shorter hex number, and when there is a save, the message also gives the 16-digit ID that keeps a career
+already made under it.
+The save editors and the co-op results use the same XUID as the start.
 The XUID cannot be read from the save itself, so for any other it says that the save is another
 profile's or damaged. The save is never changed. **Continue a Xenia Canary save** starts with the
 right XUID by itself, so it does not ask about the profile unless one of those overrides it; a damaged copy

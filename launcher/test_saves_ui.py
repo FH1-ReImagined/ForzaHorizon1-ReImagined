@@ -253,13 +253,13 @@ class SaveUITests(unittest.TestCase):
                 start = SimpleNamespace(argv=argv, env=env, toml_text=text, log_dir=self.root)
                 self.assertEqual(catalog_import.identity_refusal(start), '', (argv, env, text))
 
-    def refusal(self, argv=(), env=None, text=''):
+    def refusal(self, argv=(), env=None, text='', profile=None):
         from forza_launcher import catalog_import
         with patch.dict(os.environ):
             os.environ.pop('FORZA_XUID', None)
             os.environ.pop('REX_PROFILE_XUID', None)
             return catalog_import.identity_refusal(SimpleNamespace(
-                argv=list(argv), env=env or {}, toml_text=text, log_dir=self.root))
+                argv=list(argv), env=env or {}, toml_text=text, log_dir=self.root, save_profile=profile or self.profile))
 
     def test_a_short_id_says_what_keeps_its_career(self):
         full = '0000000000000E03'
@@ -270,6 +270,9 @@ class SaveUITests(unittest.TestCase):
                            (((), None, '[profile]\nxuid = "E03"'), f'"{full}".')):
             with self.subTest(args=args):
                 self.assertTrue(self.refusal(*args).endswith('To keep a career made under it, write '+says))
+        # no save yet: the sentence would send a typo to a career under the wrong ID
+        fresh = saves.Profile(self.root, self.root/'fresh', 'local', 'New')
+        self.assertNotIn('career', self.refusal(['--profile_xuid=E030000004B490F'], profile=fresh))
         for value in ('nonsense', '-1', '0'*16, 'F'*17):
             self.assertNotIn('career', self.refusal(['--profile_xuid='+value]))
         self.assertIn('remove xuid of [profile] from', self.refusal(text='[profile]\nxuid = "E03"'))

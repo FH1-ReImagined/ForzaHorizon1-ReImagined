@@ -133,7 +133,9 @@ def identity_refusal(plan):
     if source == 'flag' and _own_flag(plan, text):
         return wrong+'Correct the profile XUID in Settings > Profile > Continue a Xenia Canary save.'
     value, keep = int(text, 16) if re.fullmatch('(0[xX])?[0-9a-fA-F]+', text) else 0, ''
-    if 0 < value < 2**64:  # the game took it with zeros in front, and saved under that
+    save = getattr(plan, 'save_profile', None)
+    if 0 < value < 2**64 and save is not None and save.folder.exists():
+        # the game took it with zeros in front, and saved under that; with no save it is only a typo
         quote = '"' if source.startswith('forza.toml') else ''
         keep = f' To keep a career made under it, write {quote}{value:016X}{quote}.'
     return wrong+f'Correct or remove {OVERRIDES[source]}.'+keep
