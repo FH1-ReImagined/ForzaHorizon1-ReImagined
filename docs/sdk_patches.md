@@ -111,7 +111,7 @@ project's alone):
 | 0181 | Back from the map without copying the scene's resolves back (Vulkan, #45) | `readback_resolve = some` copies a resolve back to guest memory (a wait for the GPU, a new readback buffer, a copy) when its key (address, length, source, format) is first seen or its buffer was dropped after 60 unused frames. A key resolved in 150 frames in a row (one frame of gap allowed) is a scene render target: when it comes back after its buffer was dropped it counts as copied, with no wait and no copy (`src/graphics/vulkan/fh1_readback_history.h`; keys are forgotten after 54,000 frames unused, at most 2,048 kept). One-off resolves (car pictures, photos) never run that long, and the car picture's own resolves already copy every time. `vulkan_readback_skip_render_targets` (hidden, default on) turns it off. `tools/test_readback_history.cpp` (Linux SDK CI job). No public header changes | Back from the map (over 60 frames without the world) the first frame copied the scene's 9-10 resolves back again: 23-24 MB, 29-31 ms of the command processor and 7-11 ms of GPU waits, a 50 ms frame on a 5 GHz desktop core; with it 34 ms and 14-16 ms (the 4 depth resolves made only when the world starts, 7.8 MB, still copy). [Measurements](perf.md#steam-deck-frame-collapses-45-2026-10-23) |
 | 0200 | Once a minute, what the GPU emulation holds and what a frame cost (Vulkan, #45) | The command processor logs one info line a minute (the first a minute after the first frame): the minute's frame rate, 1% low and worst frame; per frame on average its CPU time (and per draw), GPU waits, waits for the game, draws, guest memory uploads, resolve readbacks and the shared memory watch nodes that writes to guest memory walked; per second the textures created, loaded and evicted and the pipelines made; and what is held now: textures (count, MB), render targets, shaders, pipelines, framebuffers, watched ranges, readback buffers and readback keys, the reserved guest memory (virtual heaps, physical), the GPU's memory use (device-local of its budget, system), the process's resident memory (Linux, macOS), and on Linux the fastest CPU's clock and the GPU's clock, temperature and power (the hwmon of the DRM card with the Vulkan device's PCI ids; amdgpu: sclk, edge, PPT): `GPU minute 30: 30.0 fps (1% low 29.3, worst 35 ms); a frame: command processor 4.4 ms CPU (1.68 us a draw), 0.0 ms GPU waits, 28.5 ms game waits, 2598 draws, ...; now: textures 7939 (384 MB), render targets 39 (553 MB), ...; clocks: CPU up to 4.97 GHz, GPU 1.01 GHz 39 C 30.0 W`. The counts are kept by the caches (relaxed atomics where objects are made or destroyed, one atomic add per write to guest memory for the watch walk); the rest is read when the line is due. Policy and text in `src/graphics/fh1_frame_cost.h` (`Summary`), `tools/test_frame_cost.cpp` (Linux SDK CI job). No public header changes | Steam Deck players see the frame rate fall after 10-30 minutes (#45). Soaks of 45-60 minutes on four cores (30 fps and uncapped) found no cost that grows with play time (the texture cache fills to its 384 MB limit in about 20 minutes and then evicts), so a player's log has to tell the rest: whether something grew, whether a frame of the same work got dearer (the cost per draw), or whether the device got hotter and slower. [Measurements](perf.md#long-sessions-45-2026-10-23) |
 | 0210 | Guest thread scheduling (runtime, #367) | `XThread::SetActiveCpu` logs its "too few processor cores" warning (fewer than 6 logical processors, where guest threads are not pinned) once per process instead of on every call, and names the processor count: `4 logical processors: guest threads are not pinned to cores (scheduling will be wonky; this is logged once)`. Behaviour otherwise unchanged; no other per-call warning depends on the processor count. No public header changes | A player's log on a 4-thread i5-6500 had 28,466 of these lines in 90 s (one every 3-7 ms), costing CPU time and disk writes on a machine that has none to spare |
-| 0230 | Integrated GPUs: room in the carve-out, smaller submissions (#268) | On an integrated GPU with a small carve-out (0138's rule, or the test cap) new textures no longer go to device-local memory, and render targets and guest memory pages only while a device-local heap stays under half its budget (hidden settings `vulkan_integrated_texture_percent`, default 0, and `vulkan_integrated_device_local_percent`, default 50; 0138 used 80 and 95). A submission there is ended after 1000 draws, outside occlusion queries, and the next draw starts a new one, as after a copied-back resolve (hidden `vulkan_submission_draw_limit`: -1 = that on integrated GPUs and no limit elsewhere, 0 = none). A wait of the command processor for the GPU of 250 ms or more is logged (at most every 10 s, 50 a session; 2 s and more always) with the draws of each submission waited for and how long ago it was submitted, the device-local and system memory use, the slow waits since the last line and the submissions split (`FORZA_TEST_SLOW_WAIT_MS` lowers the threshold for tests). Policy in `src/graphics/vulkan/fh1_submission_watch.h` and `fh1_memory_placement.h`; `tools/test_submission_watch.cpp` and `tools/test_vulkan_memory_placement.cpp` (Linux SDK CI job). No public header changes; discrete GPUs and RADV's APUs unchanged | With 0138 the #268 player's Vega 7 laptop (Windows, 512 MB carve-out as two 256 MB heaps, budgets 243 MB each) held 227 and 229 MB of them and still lost the device: frames of 200-450 ms, then one submission the GPU took 3.8 s to finish and Windows reset the driver (its timeout is 2 s), twice in an evening (once more with 0.1.31, before 0138). AMD's driver reports a fixed budget of 95 % of each heap, which leaves out the compositor and other programs in the same carve-out, so a nearly full carve-out pages; and a frame of 2000-6000 draws reached the GPU in a few submissions, each one long enough to run past the timeout when the driver pages |
+| 0230 | Integrated GPUs: room in the carve-out, smaller submissions (#268) | On an integrated GPU with a small carve-out (0138's rule, or the test cap) new textures no longer go to device-local memory, and render targets and guest memory pages only while a device-local heap stays under half its budget (hidden settings `vulkan_integrated_texture_percent`, default 0, and `vulkan_integrated_device_local_percent`, default 50; 0138 used 80 and 95). A submission there is ended after 1000 draws, outside occlusion queries, and the next draw starts a new one, as after a copied-back resolve (hidden `vulkan_submission_draw_limit`: -1 = that on integrated GPUs and no limit elsewhere, 0 = none). A wait of the command processor for the GPU of 250 ms or more is logged (at most every 10 s, 50 a session; 2 s and more always) with the draws of each submission waited for and how long ago it was submitted, the device-local and system memory use, the slow waits since the last line and the submissions split (`FORZA_TEST_SLOW_WAIT_MS` lowers the threshold for tests). Policy in `src/graphics/vulkan/fh1_submission_watch.h` and `fh1_memory_placement.h`; `tools/test_submission_watch.cpp` and `tools/test_vulkan_memory_placement.cpp` (Linux SDK CI job). No public header changes; discrete GPUs and RADV's APUs unchanged | With 0138 the #268 player's Vega 7 laptop (Windows, 512 MB carve-out as two 256 MB heaps, budgets 243 MB each) held 227 and 229 MB of them and still lost the device: frames of 200-450 ms, then one submission the GPU took 3.8 s to finish and Windows reset the driver (its timeout is 2 s), twice in an evening (once more with 0.1.31, before 0138). AMD's driver reports a fixed budget of 95 % of each heap, which leaves out the compositor and other programs in the same carve-out, so a nearly full carve-out pages; and a frame of 2000-6000 draws reached the GPU in a few submissions, each one long enough to run past the timeout when the driver pages. Since ReIGlue 1560 (#1131, below) the automatic limit on Windows is 100 on every integrated GPU |
 | 0270 | Pipelines of queued draws built ahead (Vulkan, #378) | When a draw needs a pipeline that does not exist yet (`VulkanPipelineCache::ConfigurePipeline`), the command processor first walks the commands the game has already queued behind it: the rest of the indirect buffers being executed (`src/graphics/fh1_command_cursor.h` keeps their readers), the ring up to the write pointer and the indirect buffers those call (4 deep), with predication, the context registers (written into its own register file and restored before the draw goes on; no other thread reads them) and the shaders loaded. For each draw whose state changed it works out the pipeline as the draw will (`IssueDraw` up to `ConfigurePipeline`, with what the primitive processor and the render target cache would choose worked out from the registers: `RenderTargetCache::PredictUpdate`, which follows the render targets `Update` accumulates, and `VulkanRenderTargetCache::PredictRenderPassKey`), translates its shaders and hands every pipeline not built yet to the creation threads together, without a placeholder (`QueuePipelineAhead`). A draw that meets one still being built is skipped as with a placeholder (asynchronous creation) or waits for it; with synchronous creation (`async_shader_compilation` off, or `sync_pipeline_creation`) the draw that started the walk makes its own pipeline and then waits once for the whole set. A pipeline built ahead is stored when a draw first uses it, so a wrong guess is never stored. A walk that reached the write pointer keeps its state, and the next one walks only what was queued since; a walk stops at 262,144 packets (padding words included), 4,096 draws looked at, 64 pipelines, 8 ms (checked every 64 packets of any kind and after each draw), a wait for a value the game has not written yet (what follows may not be complete) and where FH1's split rendering changes partition. `vulkan_pipeline_lookahead` (default on) turns it off; hidden: `vulkan_pipeline_lookahead_packets`, `_draws`, `_pipelines`, `_ms`, `_past_waits`. Every 10 s while pipelines are built the log sums up: `Pipelines: 405 built, 325 of them ahead of their draws (323 drawn with so far, 0 failed), 77 placeholders; 2086 draws skipped and 79 of 5010 frames not shown while pipelines were built; lookahead: 118 walks (...)`. The idea is ReGPU's (github.com/zer0ducksgiven/ReGPU, MIT, `GpuLookahead`). Direct3D 12 not covered. `src/graphics/vulkan/fh1_pipeline_lookahead.{h,cpp}`, `tools/test_pipeline_lookahead.cpp` (Linux SDK CI job) | With an empty cache (a first start, a new driver, no *Prebuild shaders*) the pipelines of a new place were found one draw at a time: each cost the command processor a placeholder pipeline before the next draw (or, with synchronous creation, the whole pipeline), and frames were held until the last one was built (#167, #226). [Measurements](perf.md#pipelines-built-ahead-of-their-draws-378-2026-10-24) |
 | 0280 | Texture packs: dump and replace textures (Vulkan; dumping also Direct3D 12, #384) | When the texture cache loads a guest texture's data (`CommitPreparedTextureLoad`: on creation and on a reload after the game wrote its memory, never per draw) it fingerprints it: xxHash3 of the base level's visible blocks as the game wrote them, with format, size, pitch, tiling and endianness, not the address. `texture_dump` writes each new fingerprint once to `<texture_pack_root>/dump/<fingerprint>.dds` (untiled, endian-swapped, every mip level; DXT1/3/5, ATI1/2, RGBA8, R8, RG8), a `.png` of the largest level (`texture_dump_png`) and a line in `index.tsv`, untiled and written on a worker thread from a copy the command processor makes into reused buffers (the worker must not read guest memory the game may free; at most 4,096 textures or 256 MiB waiting, more are dropped, counted, and dumped when they load again). `texture_replace` lists `<fingerprint>.dds/.png` under the folder at start; a texture with a file gets it read and decoded on a second worker (DDS BC1-5/7, RGBA8, BGRA8, R8, RG8, uncompressed rows padded as the header's pitch says, 4-byte padding in every level, other padding without mips, headers that do not match the data refused; PNG via a private stb_image; mips made for uncompressed files without them; aspect ratio checked; the DDS code is `pack_format.{h,cpp}`, without SDK dependencies, tested by `tools/test_texture_pack_dds.cpp` in the Linux SDK CI job), uploaded at a frame start (32 MiB a frame) into its own image kept in SHADER_READ_ONLY_OPTIMAL, and bound in place of the guest texture's unsigned view (`UpdateTextureBindingsImpl`); the guest texture still loads as before, so nothing the guest sees changes. `texture_replace_preload` reads every file at start. Skipped: cube, 3D, array and scaled-resolve textures, GPU-written ranges, screen-sized textures, textures reloaded 3 times a second, other formats. A summary line once a minute (`Texture packs: command processor time ...`). New `SharedMemory::IsRangeGpuWritten`, `GuestData`; `TextureCache::Texture::PackState` and three virtual hooks; no other public header changes. Applies with #192's 0094 in either order (identical trees) | Higher-resolution textures for terrain, rocks, roads, trees and signs without the game's 512 MB or archive limits (#361, #377 can't carry them). Fingerprints were the same in two runs of the race: 1,189 textures seen in both, byte-identical dumps; the 54 and 38 seen in one run only are the random traffic's and opponents' cars (hashing the padding too, as a first version did, gave 30 small textures a different name in each run). Command processor cost in the race from boot: 6.4 ms in 3 minutes replacing (hashing 5.8 ms, 1.2 us a frame), 36 ms dumping (the copies), nothing with both off; per-draw CPU time unchanged. [docs/texture_packs.md](texture_packs.md) |
 | 0290 | The picture after a minimize and restore (#221) | `Window::OnRestored` paints (forced) before it calls its listeners, and a forced paint (a restore, or the window system's expose) connects the presenter again when an earlier attempt left it unconnected (`kUnconnectedRetryAtStateChange`), not only after an outdated present. While it stays minimized nothing is retried in a loop: guest frames ask for no paint while unconnected, and an expose finds no area and leaves it so. `FORZA_TEST_MINIMIZED_SURFACE_EMPTY=1` makes a minimized window's surface report no area on Linux too and drops the connection at the minimize, as on Windows, to test it there (`src/ui/fh1_minimized_surface.h`). `UpdateSurfacePaintConnectionFromUIThread` no longer writes through a null `repaint_needed_out` on a first connection. `tools/test_presenter_reconnect.cpp` (fake presenter, surface and window; Linux SDK CI job). No public header changes; Direct3D 12's present does not fail on a minimized window, so it was not stuck, and gets the same reconnection | #221 (0.1.33, Windows, NVIDIA, Vulkan): after Show Desktop or a minimize from the taskbar, the game ran on (menus, sounds) but the picture stayed frozen. The present at the minimize failed as outdated, and the reconnection found the minimized window's client area 0x0 and left the presenter unconnected until the surface's state changed. SDL ignores the size of a minimized Win32 window, so neither the minimize nor the restore reaches `Window::OnActualSizeUpdate`, and nothing tried again: no `Created ... swapchain` after `Window restored` in the player's log, 8 times in 8 sessions. Not specific to FIFO latest ready |
@@ -1878,5 +1878,134 @@ Checked on Linux (RX 9060 XT, the benchmark at the 540p scene without MSAA): wit
 maps' resolve rows and their texture-load row leave the GPU profile, and the picture shows normal
 but stale shadows. Not run yet: the Intel UHD session it is for.
 
-Pinned at `1500d27`, ReIGlue main at #124's merge commit. Over `35c06dc` it brings 1370 (#107's
-merge `4feae76`) and 1550 (#124's merge `1500d27`). ReIGlue's own list now counts 257 commits.
+First pinned at `1500d27`, ReIGlue main at #124's merge commit. Over `35c06dc` it brought 1370
+(#107's merge `4feae76`) and 1550 (#124's merge `1500d27`). ReIGlue's own list then counted 257
+commits. The pin then moved to `6dee89c` (below).
+
+## ReIGlue 1470: the deferred command stream grows without a zero fill (#607)
+
+Refs #607. With this pin nothing visible changes for players: the game draws the same pictures, with
+a little less CPU per draw on both renderers.
+
+1470 ([ReIGlue #116](https://github.com/FH1-ReImagined/ReIGlue/pull/116)), Vulkan and Direct3D 12.
+The deferred command streams (`DeferredCommandBuffer` on Vulkan, `DeferredCommandList` on
+Direct3D 12) grew their word vectors with `resize`, which zeroed every new word of every command
+before the command wrote it. They now use the allocator of 0451 (moved to
+`rex/graphics/uninitialized_allocator.h`), whose `resize` leaves the new words alone. Nothing reads a
+word a command did not write: every command writer sets each field its replay reads, and the one
+partly written field, the stencil clear's `VkClearValue` in the render target transfers, is now
+written whole. Measured on Linux (Ryzen 7 7800X3D, RX 9060 XT, Vulkan, split command processor, the
+benchmark), alternating the fill on and off inside each run: the zero fill cost 0.013 us a draw
+(standard error 0.003, three runs, 47 paired windows), about 1.3% of the recorder's CPU time.
+
+`fh1_deferred_stream_fill` is a test setting (hidden, hot reload, read when a submission starts):
+0 no fill (the default), 1 zeros as before, 2 0xCD bytes, so that a field a command does not write
+breaks something visibly instead of holding a plausible old value. It is to be removed later.
+
+What was run:
+- Vulkan (Linux): the 7 render test scenes with the default and with the pattern, all passing, and
+  the Vulkan validation layer with both: the same message ids in both settings, none with the
+  pattern only.
+- Direct3D 12 on Windows 11 (Core i5-10300H, GeForce GTX 1650 Ti on the default path, Intel UHD on
+  both render target paths), the benchmark and free roam with the default, the pattern and zeros: no
+  difference between them and no device loss.
+- The green cockpit of #1235 was checked against this change on Direct3D 12 (GeForce GTX 1650 Ti),
+  59 sessions in a fixed alternating order: green in 12 of 20 sessions without the fill and 10 of 19
+  with zeros (one-sided Fisher P = 0.44), and in 2 of 7 on the 0.5.0 release, which zero-fills. So
+  the tint is older than this change and the fill does not change its rate.
+
+Not run: the Direct3D 12 debug layer. macOS was not built.
+
+First pinned at `6dee89c`, ReIGlue main at #116's merge commit. Over `1500d27` it brought 1470
+(#116's merge `6dee89c`). ReIGlue's own list then counted 258 commits. The pin then moved to
+`70505a7` (below).
+
+## ReIGlue 1560: every integrated GPU on Windows gets the draw limit per submission, now 100 (#1131)
+
+Refs #1131. For players: on Windows every integrated GPU (Intel graphics, AMD Ryzen APUs) now hands
+its work to the GPU in batches of at most 100 draws, on Vulkan and on Direct3D 12, so that no batch
+runs into Windows' 2-second GPU timeout ("device lost", the driver reset). Before, Vulkan used 1000 on
+an integrated GPU with a small carve-out and no limit on the others (an Intel UHD had none), and
+Direct3D 12 used 1000. A player with a Ryzen 5 5500U lost the device at Red Rock on both renderers
+with 1000 and played clean with `--vulkan_submission_draw_limit=100`. Dedicated graphics cards, Linux
+(the Steam Deck included) and the Windows build under Wine or Proton keep what they had. The settings
+`vulkan_submission_draw_limit` and `d3d12_submission_draw_limit` keep their meaning (-1 automatic, 0
+no limit, a number), and the start of `forza.log` says which limit is in force and why, for example
+`Vulkan submissions: at most 100 draws each (automatic: an integrated GPU on Windows, ...)`.
+
+1560 ([ReIGlue #125](https://github.com/FH1-ReImagined/ReIGlue/pull/125)):
+- One rule for both renderers, given the platform, Wine and the device type: on a Windows build 100
+  on every integrated GPU (Vulkan: the device type or 0230's carve-out rule; Direct3D 12: UMA), none
+  on a discrete GPU; elsewhere and under Wine (ntdll's `wine_get_version`) 1000 on an integrated GPU
+  with a small carve-out (UMA on Direct3D 12), else none, as before. Vulkan's test budget cap and
+  Direct3D 12's software adapter count as integrated and are named as such in the start-up line.
+- Direct3D 12 counted only the game's draws, while a device-removed report counts all the draws of
+  the command list, render target transfers and clears included: it now splits on the larger count.
+  A split put off while pipelines are still being created waits only until the submission holds
+  twice the limit. Inside an open occlusion query a split is still put off, on both renderers.
+- A split line (the first split, then at most one every 5 minutes) counts the splits, the
+  submissions that held more than the limit and those ended at twice it while pipelines were being
+  created. The slow-wait line's records and the device-lost report's submission ranges keep 512
+  submissions (64 before), so at 100 the report still names the hung draw's place in its submission.
+  The once-a-minute stencil line also counts the transfers whose stencil-bit masks fell back to every
+  bit. `FORZA_TEST_INTEGRATED_GPU=1|windows` is a test switch (unset by default).
+- `tools/test_submission_watch.cpp` changes with this pin: the records are 512 now.
+
+What was run:
+- Linux, Ryzen 7 7800X3D, RX 9060 XT, Vulkan, the limit forced, the benchmark with the frame cap off
+  (two to four runs a limit, alternating): one more submission costs about 0.03-0.04 ms of CPU; at 100
+  the benchmark has 35-44 more submissions a frame than without a limit, at 250 13-15; the frame
+  rates of none, 1000, 250 and 100 stayed inside the runs' own spread. Free roam at the Festival and at
+  Red Rock: 20.0 and 16.6 extra submissions a frame at 100. No device loss.
+- Windows 11, Core i5-10300H, Intel UHD (driver 31.0.101.2141), both renderers, ten benchmark runs:
+  the start-up line right in all of them, splits only with the automatic limit, no device loss and no
+  device-removed report. Against no limit Vulkan -0.95 % (18.65 more submissions a frame, about 0.08 ms
+  of CPU each) and Direct3D 12 +2.5 %, both inside the pairs' own spread. A Direct3D 12 first start with
+  an empty pipeline cache had fewer long frames than main (over 250 ms: 23 against 28; max 961 against
+  2303 ms) and no submission over 200 draws; 12.5 splits a frame standing in free roam.
+
+Not run: a Ryzen APU (the reporter's sessions with the flag are what shows 100 holds there), Wine or
+Proton, the stencil-bit mask fallback (that driver has stencil export). macOS was not built.
+
+First pinned at `70505a7`, ReIGlue main at #125's merge commit. Over `6dee89c` it brought 1560
+(#125's merge `70505a7`). ReIGlue's own list then counted 259 commits. The pin then moved to
+`4f53094` (below).
+
+## ReIGlue 1570: FORZA_TEST_A2M, a test aid for the green cockpit (#1235)
+
+Refs #1235. With this pin nothing changes for players: the test aid is off unless its environment
+variable is set, and it is never for play. Unset, it costs one pointer test where each renderer
+makes a draw's alpha-to-mask constant and one at the swap, and no line is written.
+
+1570 ([ReIGlue #126](https://github.com/FH1-ReImagined/ReIGlue/pull/126)), Direct3D 12 and Vulkan.
+In the green cockpit's shots exactly one pixel of every 2x2 block of the 1280x720 picture is wrong,
+the top-left one: the order in which the translated shaders' alpha-to-mask emulation covers the
+pixels of a block at 1x MSAA with the dithered offsets 3,1,0,2. `FORZA_TEST_A2M` shows which draws
+use that emulation, and whether turning it off or undithering it removes the pattern:
+- `log` counts every draw with alpha to mask on and changes nothing. Each new combination gets one
+  line for the first 256: the pixel and vertex shader (whether it writes colour 0, and whether the
+  host takes a pixel shader at all), RB_MODECONTROL's EDRAM mode, the MSAA, the offsets and the
+  registers RB_COLORCONTROL, RB_COLOR_MASK, RB_DEPTHCONTROL, RB_BLENDCONTROL0, RB_ALPHA_REF,
+  RB_SURFACE_INFO and RB_COLOR_INFO. Later combinations are counted (up to 4096) but not named. Every
+  10 s a line counts the draws by MSAA, the dithered ones (the four offsets not all equal) and those
+  of combinations not named, and names the busiest combinations of those 10 s, the dithered ones
+  first. The counts are an upper bound: a draw is counted where its constant is made.
+- `off` gives the shaders 0. That is not a clean frame: every draw with alpha to mask on then writes
+  every pixel it covers (the trees' alpha cards turn solid), so it only shows whether a pattern
+  comes from alpha to mask.
+- `nodither` gives the offsets 2,2,2,2: one threshold (0.5 at 1x) for every pixel of a block.
+- Any other value leaves it off, with a warning for a value that is not empty.
+
+The frame trace (`FORZA_GPU_FRAME_TRACE`) also ends each draw line with `cc=` (RB_COLORCONTROL),
+`bc=` (RB_BLENDCONTROL0) and `aref=` (RB_ALPHA_REF). It writes no draw lines while the split command
+processor is on, so a traced Vulkan run needs `--gpu_split_command_processor=false`.
+
+Run on Linux (Ryzen 7 7800X3D, RX 9060 XT, Vulkan), free roam in the chase and cockpit cameras at
+the 540p scene without MSAA and at the defaults: `log`, `off`, `nodither`, unset and a wrong value,
+with and without the split command processor, no error. `off` turns the trees' alpha cards solid, as
+it should. The only dithered draws there were car and scene objects drawn at the 960x540 scene size,
+one of them in a depth and stencil pass with colour writes off. The Direct3D 12 part has only been
+compiled, by the Windows build, and has run on no GPU yet.
+
+Pinned at `4f53094`, ReIGlue main at #126's merge commit. Over `70505a7` it brings 1570 (#126's
+merge `4f53094`). ReIGlue's own list now counts 260 commits.

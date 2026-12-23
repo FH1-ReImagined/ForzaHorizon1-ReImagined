@@ -539,7 +539,7 @@ class OtherProfileTests(unittest.TestCase):
                                          ('own', {'extras_toml': 'a = '}, 'cannot be read'),
                                          # also in the launcher's part of forza.toml: unreadable for the game
                                          ('own', {'extras_toml': f'frame_rate = 30\nprofile_xuid = "{digits}"'},
-                                          'cannot be read'),
+                                          '^frame_rate in .* is one the launcher already sets'),
                                          ('xenia', {'extra_args': '--profile_xuid='+digits}, 'given 2 times')):
                 self.cfg.profile['mode'], self.cfg.d['advanced'] = mode, advanced
                 with self.assertRaisesRegex(saves.SaveError, says) as refused:

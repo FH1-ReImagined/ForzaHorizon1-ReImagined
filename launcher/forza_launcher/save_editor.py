@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import uuid
 
 from . import TITLE_ID, game, paths, saves
-from .config import render_toml
+from .config import SettingsError, parse_settings, render_toml
 
 MAX_PROFILE = 16 * 1024**2
 TABLE_LEAD = 32  # key table windows (_tables) start this far before each table
@@ -218,14 +218,15 @@ def _owner(cfg):
         args = [f'--user_data_root={cfg.data_home()/("xenia-"+xuid)}', '--profile_xuid='+xuid]
     start = SimpleNamespace(argv=args+game.split_args(cfg.advanced.get('extra_args', '')), log_dir=None,
                             env=game.parse_env(cfg.advanced.get('extra_env', '')))
+    start.toml_text = render_toml(cfg)
     try:
-        start.toml_text = render_toml(cfg)  # all of forza.toml: a key given twice makes it unreadable
-        refusal = catalog_import.identity_refusal(start)
-        if not refusal:
-            return catalog_import.identity_for_plan(start)[0]
-    except ValueError as exc:
-        raise saves.SaveError(f'Other settings (Advanced) cannot be read: {exc}') from exc
-    raise saves.SaveError(refusal)
+        parse_settings(cfg, start.toml_text)  # all of forza.toml: the start refuses it with the same words
+    except SettingsError as exc:
+        raise saves.SaveError(str(exc)) from exc
+    refusal = catalog_import.identity_refusal(start)
+    if refusal:
+        raise saves.SaveError(refusal)
+    return catalog_import.identity_for_plan(start)[0]
 
 
 def _material(cfg):
