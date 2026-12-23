@@ -92,11 +92,15 @@ extern "C" REX_FUNC(OriginalFfcbBegin) { ++trace_calls; }
 bool (*on_slot_signal)() = nullptr;
 bool signal_saw_owned = false;
 extern "C" REX_FUNC(OriginalSetSlotEvent) { if(on_slot_signal) signal_saw_owned = on_slot_signal(); }
+bool no_signal_end=false;
 extern "C" REX_FUNC(OriginalFfcbEnd) {
   ++trace_calls;
-  // r3 of the signal: the event of slot `produce` of this object.
-  PPCContext call=ctx;call.lr=0x82419904;
+  if(no_signal_end) { ctx.r3.u64=0;return; }  // no Begin open: returns at once (r3 clobbered)
+  // At the signal r31 is End's object and r3 the event of slot `produce`; then produce moves on
+  // and r3 holds the wrapper's result, as in sub_824198A8.
+  PPCContext call=ctx;call.lr=0x82419904;call.r31.u64=ctx.r3.u32;
   call.r3.u64=ctx.r3.u32+0x470+60*Load32(base,ctx.r3.u32+0x760)+28;SetSlotEvent(call,base);
+  ctx.r3.u64=1;
 }
 // The HUD worker parked in its wait for a kick on this ring's event, its queue empty (#582).
 void Park() { parked_event.store(wakeptr); }
@@ -269,13 +273,19 @@ int main(int argc,char** argv) {
     on_slot_signal=[]{ const bool owned=forza::ffcb::SkipEmptyReplay(r,memory);forza::ffcb::EndReplay();return owned; };
     worker=Context();FfcbEnd(worker,memory);
     CHECK(!signal_saw_owned && skipped_replays==0 && marks.Recording()==0);
-    // An End with no signal (no Begin open) still clears this object's mark; another object's
-    // End does not.
+    // Another object's End does not clear this one's mark; an End of this object on another
+    // thread does (no thread state).
     on_slot_signal=nullptr;
     worker=Context();FfcbBegin(worker,memory);CHECK(marks.Recording()!=0);
     auto other=Context(object+0x2000);FfcbEnd(other,memory);
     CHECK(marks.Recording()==forza::ffcb_ring::SlotMark(object,4));
-    // (the stand-in End always signals; the no-signal path is the hook's own check after it)
+    std::thread([&]{ auto w=Context();FfcbEnd(w,memory); }).join();
+    CHECK(marks.Recording()==0);
+    // The no-signal fallback after End compares the object End was called with, not r3 after it.
+    no_signal_end=true;
+    worker=Context();FfcbBegin(worker,memory);CHECK(marks.Recording()!=0);
+    worker=Context();FfcbEnd(worker,memory);CHECK(marks.Recording()==0);
+    no_signal_end=false;
   } else if(!std::strcmp(mode,"replay-hold")) {
     // A Begin of the slot being replayed waits until the replay is over (the other half of the
     // pair), then runs; a Begin of another slot does not wait.
@@ -291,11 +301,16 @@ int main(int argc,char** argv) {
     Store32(object+0x760,4);
     std::atomic<bool> began{false};
     std::thread t([&]{ auto w=Context();FfcbBegin(w,memory);began=true; });
-    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    // Wait (bounded, well under the 2 s limit) until the held Begin shows 100 ms in the stall
+    // dump's text, however late the thread started.
+    for(int i=0;i<150 && forza::ffcb::HeldBeginText().empty();++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
     CHECK(!began && trace_calls==2 && !forza::ffcb::HeldBeginText().empty());
     forza::ffcb::EndReplay();
     t.join();
-    CHECK(began && trace_calls==3 && begins_held==1 && longest_hold_us>=140000 && holds_given_up==0);
+    // The wait proved 100 ms of hold (HeldBeginText); allow the thread's own start.
+    CHECK(began && trace_calls==3 && begins_held==1 && longest_hold_us>=100000 && holds_given_up==0);
+    CHECK(long_holds==1);
     CHECK(forza::ffcb::HeldBeginText().empty());
   } else if(!std::strcmp(mode,"hold-limit")) {
     // A replay that never ends: the Begin goes on after 2 s.

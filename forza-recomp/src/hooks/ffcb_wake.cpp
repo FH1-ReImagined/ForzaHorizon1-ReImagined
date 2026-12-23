@@ -237,9 +237,10 @@ std::atomic<int64_t> pass_end_since_us{0};
 // (cleared just before End signals the slot). Set whenever the wake is on, so the off arms
 // count; only the hold and the skip need the guards.
 [[maybe_unused]] forza::ffcb_ring::SlotMarks marks;
-thread_local uint64_t recording_mark = 0;  // the mark this thread's Begin set (End clears it)
-std::atomic<uint64_t> begins_held{0}, holds_given_up{0}, longest_hold_us{0};
+std::atomic<uint64_t> begins_held{0}, holds_given_up{0}, longest_hold_us{0}, long_holds{0};
+// What would show the one-object, one-thread assumption breaking (in the close line).
 std::atomic<uint64_t> other_objects{0};  // Begins on another object than the ring's
+std::atomic<uint64_t> begins_off_worker{0};  // Begins on another thread than the HUD worker
 std::atomic<uint32_t> ring_object{0};    // the FFCB object the consumes run on
 // A Begin held now (for the stall dump): since when, and its mark.
 std::atomic<int64_t> held_since_us{0};
@@ -264,6 +265,9 @@ struct Trace {
   // Worker runs by the render thread's skip flag: with a list (by the produces in it), empty.
   std::atomic<uint64_t> runs_produce0[2]{}, runs_produce1[2]{}, runs_produce2[2]{}, runs_empty[2]{};
   std::atomic<uint64_t> kicks{0}, kicks_merged{0}, our_wakes{0};
+  // The replay guard per window: replays of a slot whose signal is a lap old (lead 0 when the
+  // slot was taken), replays of a slot being recorded skipped, Begins held and the longest hold.
+  std::atomic<uint64_t> stale_replays{0}, owned_skips{0}, holds{0}, hold_max_us{0};
   std::atomic<uint64_t> entries[kKinds][kFates]{};
   std::atomic<uint32_t> recorder[kKinds]{};
   std::atomic<uint32_t> object{0};
@@ -324,6 +328,10 @@ void TraceSummary(uint8_t* base) {
               Take(trace.produces_other), Take(trace.ends_without_begin),
               other_objects.load(std::memory_order_relaxed));
 #endif
+  REXLOG_INFO("FFCB trace: replay guard: {} replays of a slot a lap old, {} of a slot being recorded "
+              "skipped, {} Begins held (longest {} ms)",
+              Take(trace.stale_replays), Take(trace.owned_skips), Take(trace.holds),
+              Take(trace.hold_max_us) / 1000);
   REXLOG_INFO("FFCB trace: worker runs skip0: list p0 {} p1 {} p2+ {} empty {}; skip1: list p0 {} "
               "p1 {} p2+ {} empty {} | kicks {} merged {} | our wakes {}",
               Take(trace.runs_produce0[0]), Take(trace.runs_produce1[0]),
@@ -461,6 +469,8 @@ bool WaitBeforeConsume(PPCContext& ctx, uint8_t* base, ConsumeScope& scope, uint
       // permits a wake; errors must not be retried.
       scope.slot = call.r3.u32 == 0 ? Slot::kTaken : Slot::kFailed;
       if (woke) LogWake(call.r3.u32 == 0 ? Woke::kSlotReady : Woke::kNativeWait, waited);
+      if (kTrace && call.r3.u32 == 0 && Load32(base, scope.object + kProduceIndex) == slot)
+        trace.stale_replays.fetch_add(1, std::memory_order_relaxed);  // produce has not passed it
       if (kTrace) {
         if (first.at_us) TraceWait(base, scope.object, wake, slot, waited, WaitEnd::kReady, first);
         else trace.ready_at_once.fetch_add(1, std::memory_order_relaxed);
@@ -707,6 +717,7 @@ bool SkipEmptyReplay(PPCContext& ctx, uint8_t* base) {
   }
   marks.EndReplay();
   if (owned) {
+    if (kTrace) trace.owned_skips.fetch_add(1, std::memory_order_relaxed);
     LogSkip(owned_rate, "of a slot the HUD worker is recording, not replayed", skipped_replays,
             RingText(base, object) + (empty ? ", no recording" : ""));
   } else {
@@ -761,17 +772,22 @@ void LogSummary() {
   if (Enabled() && GuardsOn()) {
     REXLOG_INFO("FFCB guards (#582): {} consumes skipped that no queued HUD frame could fill, {} "
                 "skipped after 2 or 10 s, {} replays of an empty command buffer or of a slot being "
-                "recorded skipped, {} Begins held for a replay (longest {} ms, {} went on after 2 s){}",
+                "recorded skipped, {} Begins held for a replay (longest {} ms, {} of 100 ms or more, {} "
+                "went on after 2 s), {} Begins on another thread than the HUD worker, {} on another "
+                "object than the ring{}",
                 skipped_unfillable.load(), skipped_given_up.load(), skipped_replays.load(),
-                begins_held.load(), longest_hold_us.load() / 1000, holds_given_up.load(),
+                begins_held.load(), longest_hold_us.load() / 1000, long_holds.load(),
+                holds_given_up.load(), begins_off_worker.load(), other_objects.load(),
                 ReplayGuardOn() ? std::string()
                                 : " (replay guard off: " + std::to_string(would_replays.load()) +
                                       " would have been)");
   } else {
     REXLOG_INFO("FFCB guards (#582) off: would have skipped {} consumes that no queued HUD frame "
                 "could fill, {} waits of 2 s went on without a timeout, {} replays of an empty "
-                "command buffer or of a slot being recorded",
-                would_unfillable.load(), would_given_up.load(), would_replays.load());
+                "command buffer or of a slot being recorded; {} Begins on another thread than the HUD "
+                "worker, {} on another object than the ring",
+                would_unfillable.load(), would_given_up.load(), would_replays.load(),
+                begins_off_worker.load(), other_objects.load());
   }
 #endif
 }
@@ -850,10 +866,15 @@ void HoldBegin(uint8_t* base, uint32_t object, uint64_t mark) {
     held = NowUs() - start;
     if (!logged && held >= forza::ffcb_ring::kHoldLogUs) {
       logged = true;
+      long_holds.fetch_add(1, std::memory_order_relaxed);
       uint64_t more;
       if (const uint64_t n = log_rate.Add(more); n && !more)
         REXLOG_WARN("FFCB: a HUD worker Begin waits for the replay of its slot (#582, {} so far; {})",
                     n, RingText(base, object));
+      else if (n)
+        REXLOG_WARN("FFCB: {} more HUD worker Begins waited for the replay of their slot (#582, {} "
+                    "so far)",
+                    more, n);
     }
     if (held >= forza::ffcb_ring::kHoldGiveUpUs) {
       holds_given_up.fetch_add(1, std::memory_order_relaxed);
@@ -862,12 +883,20 @@ void HoldBegin(uint8_t* base, uint32_t object, uint64_t mark) {
         REXLOG_WARN("FFCB: a HUD worker Begin went on after waiting 2 s for the replay of its slot "
                     "(#582, {} so far; {})",
                     n, RingText(base, object));
+      else if (n)
+        REXLOG_WARN("FFCB: {} more HUD worker Begins went on after waiting 2 s (#582, {} so far)",
+                    more, n);
       break;
     }
     std::this_thread::yield();
   }
   held_since_us.store(0, std::memory_order_release);
-  Max(longest_hold_us, uint64_t(NowUs() - start));
+  const uint64_t us = uint64_t(NowUs() - start);
+  Max(longest_hold_us, us);
+  if (kTrace) {
+    trace.holds.fetch_add(1, std::memory_order_relaxed);
+    Max(trace.hold_max_us, us);
+  }
 }
 }  // namespace
 
@@ -881,12 +910,11 @@ extern "C" REX_FUNC(FfcbBegin) {
     const uint32_t object = ctx.r3.u32;
     const uint32_t ring = ring_object.load(std::memory_order_relaxed);
     if (ring && object != ring) other_objects.fetch_add(1, std::memory_order_relaxed);
+    if (!is_worker) begins_off_worker.fetch_add(1, std::memory_order_relaxed);
     const uint32_t slot = Load32(base, object + kProduceIndex);
-    recording_mark = 0;
     if (slot < 12) {
       // The replay guard (#582): never while the render thread replays that slot.
       const uint64_t mark = forza::ffcb_ring::SlotMark(object, slot);
-      recording_mark = mark;
       if (marks.BeginRecord(mark) && GuardsOn() && ReplayGuardOn()) HoldBegin(base, object, mark);
     }
   }
@@ -902,12 +930,13 @@ extern "C" REX_FUNC(FfcbEnd) {
       trace.ends_without_begin.fetch_add(1, std::memory_order_relaxed);
     }
   }
+  // The object and its slot as End finds them (End clobbers r3 and moves produce on).
+  const uint32_t object = ctx.r3.u32;
+  const uint32_t slot = Enabled() ? Load32(base, object + kProduceIndex) : 12;
   OriginalFfcbEnd(ctx, base);
-  // An End that did not signal (no Begin open): this thread's mark of this object goes now.
-  if (recording_mark && uint32_t(recording_mark >> 32) == ctx.r3.u32) {
-    marks.EndRecord(recording_mark);
-    recording_mark = 0;
-  }
+  // An End that did not signal (no Begin open) leaves no mark of this object's slot behind
+  // (a value compare-exchange: another object's or slot's mark stays).
+  if (slot < 12) marks.EndRecord(forza::ffcb_ring::SlotMark(object, slot));
 }
 
 // The game's SetEvent wrapper. From End (lr 0x82419904): the buffer is finished (sub_8241A4A0
@@ -915,13 +944,13 @@ extern "C" REX_FUNC(FfcbEnd) {
 // signal wakes never finds its own complete slot marked as being recorded.
 extern "C" REX_FUNC(OriginalSetSlotEvent);
 extern "C" REX_FUNC(SetSlotEvent) {
-  if (ctx.lr == kEndSignalReturn && recording_mark) [[unlikely]] {
-    // Only the event of the marked slot (r3: object + 0x470 + 60 * slot + 0x1C).
-    const uint32_t object = uint32_t(recording_mark >> 32), slot = uint32_t(recording_mark);
-    if (ctx.r3.u32 == object + kRingSlots + 60 * slot + 28) {
-      marks.EndRecord(recording_mark);
-      recording_mark = 0;
-    }
+  if (ctx.lr == kEndSignalReturn) [[unlikely]] {
+    // At this call (sub_824198A8) r31 is End's object and r3 the slot's event: object + 0x470 +
+    // 60 * slot + 0x1C. The mark of that object and slot goes, whichever thread set it.
+    const uint32_t object = ctx.r31.u32;
+    const uint32_t offset = ctx.r3.u32 - object - kRingSlots - 28;
+    if (offset % 60 == 0 && offset / 60 < 12)
+      marks.EndRecord(forza::ffcb_ring::SlotMark(object, offset / 60));
   }
   OriginalSetSlotEvent(ctx, base);
 }
