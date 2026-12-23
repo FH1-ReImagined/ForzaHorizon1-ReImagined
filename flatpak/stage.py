@@ -33,7 +33,7 @@ TOOLS = ("xcontent_extract.py", "xiso_extract.py", "install_dlc.py", "apply_titl
          "carbin_dump.py", "native_menu_scene.py", "native_sponsor_marks.py", "offline_cars_flow.py", "native_tuning_assets.py", "fm4_track_mod.py", "fm4_pvs.py",
          "fm4_caff.py", "fm4_col.py", "fm4_shaders.py", "fm4_spawn.py", "fm4_timing.py", "fm4_routes.py",
          "circuit_ids.py", "circuit_ids.json",
-         "fm1_tracks.py", "fm1_tex.py", "fm4_line.py", "fm4_gauges.py")
+         "fm1_tracks.py", "fm1_tex.py", "fm4_line.py", "fm4_gauges.py", "fh2ff_world.py")
 ASSETS = ("logo.svg", "logo.png", "logo-mark.png", "social-preview.png")
 
 
