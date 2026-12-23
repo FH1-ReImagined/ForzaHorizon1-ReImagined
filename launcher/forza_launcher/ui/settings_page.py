@@ -839,13 +839,14 @@ class SettingsPage(QWidget):
             notes = {}
         # DLSS's rows where the game's screen offers DLSS: Vulkan on Windows with an RTX card (graphics_menu.cpp
         # DlssOffered, with the runtime the launcher sets up)
-        dlss_rows = (("fh1_upscaler", "fh1_output_resolution") if dlss.offered_in_game(self.cfg) else ())
-        for key in (*ingame.LAUNCHER_ROWS, *dlss_rows):
+        offered = dlss.offered_in_game(self.cfg)
+        for key in (*ingame.LAUNCHER_ROWS, "fh1_upscaler", "fh1_output_resolution"):
             row = self.rows.get(key)
             if row is None:
                 continue
-            lines = ([ingame.ALSO_IN_GAME] if self._graphics_screen else []) + ([notes[key]] if key in notes else [])
-            row.set_note(" ".join(lines))
+            also = self._graphics_screen and (offered or key not in ("fh1_upscaler", "fh1_output_resolution"))
+            lines = ([ingame.ALSO_IN_GAME] if also else []) + ([notes[key]] if key in notes else [])
+            row.set_note(" ".join(lines))   # also clears a line that no longer applies (the Graphics API changed)
 
     def _rows(self, lay, tab, skip=()):
         for section, settings in tab_settings(tab):

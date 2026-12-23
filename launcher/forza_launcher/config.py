@@ -194,18 +194,20 @@ def _parse(raw):
     return data if isinstance(data, dict) else None
 
 
-def _atomic_write(path: Path, text: str):
+def _atomic_write(path: Path, text: str, retries=None):
+    """`retries`: how often a refused replace is tried again (Windows); None: _RETRIES."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+    retries = _RETRIES if retries is None else retries
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
-        for attempt in range(_RETRIES + 1):
+        for attempt in range(retries + 1):
             try:
                 os.replace(tmp, path)
                 break
             except PermissionError:   # Windows: another launcher reads or replaces `path` at this instant
-                if attempt == _RETRIES:
+                if attempt == retries:
                     raise
                 time.sleep(_RETRY_DELAY)
     except BaseException:

@@ -89,10 +89,12 @@ def supported(cfg) -> bool:
 
 
 def offered_in_game(cfg) -> bool:
-    """Whether the game's Graphics screen offers DLSS's rows at Play: Vulkan with the DLSS runtime the launcher sets
-    up (graphics_menu.cpp, DlssOffered with FORZA_DLSS_RUNTIME; antialiasing.configure_runtime passes it on
+    """Whether the game's Graphics screen offers DLSS's rows at Play: Vulkan as the start runs it (ReGPU chosen but
+    not in the build falls back to Vulkan, game._build_plan) with the DLSS runtime the launcher sets up
+    (graphics_menu.cpp, DlssOffered with FORZA_DLSS_RUNTIME; antialiasing.configure_runtime passes it on
     Windows), on a card that runs it."""
-    if not (paths.IS_WINDOWS and supported(cfg) and cfg.settings.get("gpu_backend", "vulkan") == "vulkan"):
+    from . import ingame
+    if not (paths.IS_WINDOWS and supported(cfg) and ingame._start_backend(cfg, cfg.settings)[0] == "vulkan"):
         return False
     try:
         return ready(cfg)

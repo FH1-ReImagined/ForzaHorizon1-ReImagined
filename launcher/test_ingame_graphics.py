@@ -68,6 +68,9 @@ class InGameGraphicsTests(unittest.TestCase):
         launcher saves every change: here its values set in the test count as written, #1092)."""
         agreed(self.cfg)
         self.pending.write_text(json.dumps({"version": 1, "settings": values}))
+        # The file as the launcher wrote it (its record says so) with the Save merged in: none of its rows gone.
+        self.cfg.d["graphics_rows"]["file"] = {k: v for k, v in self.cfg.d["graphics_rows"]["file"].items()
+                                               if k in values}
 
     def test_native_output_and_filtering_are_imported_and_persisted(self):
         self.cfg.settings["present_effect"] = "fsr3"
@@ -197,34 +200,25 @@ class InGameGraphicsTests(unittest.TestCase):
             self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
             self.assertEqual(self.cfg.settings, previous)
             self.assertTrue(errors)
-        # An invalid AA value paired with upscaler=off applies upscaler and preserves the existing AA.
-        self.cfg.settings.update(present_effect="fsr3", forza_antialiasing="smaa")
+        # An invalid AA value paired with upscaler=off: the game's start refuses that pair (it keeps the launcher's
+        # values for all four render rows), so the launcher keeps its own too and names the Save's.
+        self.cfg.settings.update(present_effect="fsr3", forza_antialiasing="game")
         errors = []
         self.request(upscaler="off", anti_aliasing="msaa8x")
-        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
-        self.assertEqual(self.cfg.settings["present_effect"], "bilinear")
-        self.assertEqual(self.cfg.settings["forza_antialiasing"], "smaa")
-        self.assertTrue(any("anti_aliasing" in e for e in errors))
-        # When AA is rejected alongside an active upscaler, AA is forced to "game" so they stay exclusive.
-        errors = []
-        self.request(upscaler="fsr3_quality", anti_aliasing="msaa8x")
-        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.assertEqual(self.cfg.settings["present_effect"], "fsr3")
         self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
         self.assertTrue(any("anti_aliasing" in e for e in errors))
-        # Legacy combined upscaler ("fsr3_native" / "dlaa") still remaps even when anti_aliasing is rejected.
-        errors = []
-        self.request(upscaler="fsr3_native", anti_aliasing="msaa8x")
-        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
-        self.assertEqual(self.cfg.settings["present_effect"], "bilinear")
-        self.assertEqual(self.cfg.settings["forza_antialiasing"], "fsr3_native")
-        self.assertTrue(any("anti_aliasing" in e for e in errors))
-        if "fh1_upscaler" in schema.BY_KEY:
+        # An upscaler beside a refused Anti-aliasing value (also the legacy combined "fsr3_native" / "dlaa"): the
+        # start refuses the pair, so the launcher keeps its values and names the Save's.
+        modes = ["fsr3_quality", "fsr3_native"] + (["dlaa"] if "fh1_upscaler" in schema.BY_KEY else [])
+        for mode in modes:
             errors = []
-            self.request(upscaler="dlaa", anti_aliasing="msaa8x")
-            self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
-            self.assertEqual(self.cfg.settings["fh1_upscaler"], "off")
-            self.assertEqual(self.cfg.settings["forza_antialiasing"], "dlaa")
-            self.assertTrue(any("anti_aliasing" in e for e in errors))
+            previous = dict(self.cfg.settings)
+            self.request(upscaler=mode, anti_aliasing="msaa8x")
+            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+            self.assertEqual(self.cfg.settings, previous, mode)
+            self.assertTrue(any("anti_aliasing" in e for e in errors), mode)
         self.cfg.settings.update(present_effect="fsr3", fsr3_mode="quality", fh1_upscaler="off",
                                  forza_antialiasing="game")   # as the page sets FSR 3
         self.request(anti_aliasing="smaa")
@@ -501,19 +495,20 @@ class InGameGraphicsTests(unittest.TestCase):
                     if mode == "fsr3_native":
                         self.assertEqual(settings["fsr3_mode"], "quality")
 
-    def test_a_saves_row_the_launcher_shows_otherwise_stays_in_the_file(self):
-        # Match display in the launcher and the Save's 60 fps (the display's): the launcher keeps Match display, and
-        # the Save's row stays as the game wrote it (a row of a Save is replaced only by a later launcher change of
-        # that row, #1092). Taken in once: the next looks are quiet.
+    def test_a_saved_rate_under_match_display_is_taken_and_a_refused_row_stays(self):
+        # Match display in the launcher and a Save of 60 fps: the Save stores only rows changed there, so 60 is the
+        # player's newer choice and what every start runs: taken in (#1092 round 4). Its refused row stays in the
+        # file, named once; the next looks are quiet.
         self.cfg.settings["frame_rate"] = 0
         self.request(frame_rate="60", upscaler="bogus")
         errors = []
         with patch.object(ingame.display, "effective", return_value={"frame_rate": 60}):
-            for _ in range(3):
+            self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, errors.append))
+            for _ in range(2):
                 self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, errors.append))
             self.assertEqual(sum("upscaler" in e for e in errors), 1)
         self.assertEqual(json.loads(self.pending.read_text())["settings"], {"frame_rate": "60", "upscaler": "bogus"})
-        self.assertEqual(self.cfg.settings["frame_rate"], 0)
+        self.assertEqual(self.cfg.settings["frame_rate"], 60)
         self.cfg.settings["frame_rate"] = 90   # a later launcher change of that row replaces it
         self.cfg.save()
         self.assertEqual(json.loads(self.pending.read_text())["settings"], {"frame_rate": "90", "upscaler": "bogus"})
@@ -667,7 +662,7 @@ class InGameGraphicsTests(unittest.TestCase):
     def test_unexpected_exception_logs_traceback_and_stamps(self):
         errors = []
         self.request(frame_rate="120")
-        with patch.object(ingame, "translate_partial", side_effect=KeyError("missing")), \
+        with patch.object(ingame, "_row_valid", side_effect=KeyError("missing")), \
              patch.object(ingame.paths, "log_error") as log_error:
             self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
             self.assertEqual(len(errors), 1)
@@ -681,12 +676,10 @@ class InGameGraphicsTests(unittest.TestCase):
             log_error.assert_called_once()
 
     def test_no_change_with_skipped_row_uses_accurate_message(self):
-        # Match display (0 -> 60 Hz) produces no settings change, while upscaler is skipped.
-        self.cfg.settings["frame_rate"] = 0
+        # Only a refused row in the Save: nothing changes, and the message says so.
         errors = []
-        with patch.object(ingame.display, "effective", return_value={"frame_rate": 60}):
-            self.request(frame_rate="60", upscaler="bogus_upscaler")
-            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
+        self.request(upscaler="bogus_upscaler")
+        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
         self.assertTrue(any(e.startswith("Some in-game graphics settings were skipped:") for e in errors))
         # A second import with the rewritten kept file stays quiet.
         errors.clear()
@@ -1383,6 +1376,36 @@ class InGameWindowSyncTests(unittest.TestCase):
                         patch.object(dlss, "supported", return_value=True), \
                         patch.object(dlss, "ready", return_value=ready):
                     self.assertEqual(dlss.offered_in_game(self.cfg), said)
+        # ReGPU chosen but not in this build: the start falls back to Vulkan (game._build_plan), where the screen
+        # offers DLSS; with the plugin there it runs Direct3D 12, where it does not.
+        from forza_launcher import regpu
+        self.cfg.settings["gpu_backend"] = "regpu"
+        for available, said in ((False, True), (True, False)):
+            with self.subTest(regpu_available=available):
+                with patch.object(dlss.paths, "IS_WINDOWS", True), \
+                        patch.object(dlss, "supported", return_value=True), \
+                        patch.object(dlss, "ready", return_value=True), \
+                        patch.object(dlss, "enabled", return_value=False), \
+                        patch.object(regpu, "available", return_value=available), \
+                        patch("forza_launcher.game.find_game",
+                              return_value=(game.GameInstall(self.root, self.root / game.EXE), [])):
+                    self.assertEqual(dlss.offered_in_game(self.cfg), said)
+
+    @unittest.skipUnless("fh1_upscaler" in schema.BY_KEY, "Windows NVIDIA setting")
+    def test_the_dlss_rows_line_goes_when_the_game_stops_offering_dlss(self):
+        from forza_launcher import dlss
+        win = self.window()
+        self.cfg["tu_package"] = str(self.root / "tu4.bin")
+
+        def line():
+            note = getattr(win.settings.rows["fh1_upscaler"], "quiet_note", None)
+            return note.text() if note is not None and not note.isHidden() else ""
+        with patch.object(dlss, "offered_in_game", return_value=True):
+            win.settings.rebuild()
+            self.assertEqual(line(), ingame.ALSO_IN_GAME)
+            with patch.object(dlss, "offered_in_game", return_value=False):
+                win.settings._refresh_in_game_lines()   # the Graphics API changed: no rebuild
+                self.assertEqual(line(), "")
 
     def test_launcher_edit_after_an_ingame_save_wins_at_play(self):
         # Example 2: an in-game Save the launcher has not taken in yet (a game started without this launcher)

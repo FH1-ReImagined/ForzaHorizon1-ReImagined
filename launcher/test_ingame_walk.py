@@ -1,0 +1,748 @@
+"""#1092: a bounded exhaustive walk over the launcher and the game both editing graphics-settings.json.
+
+From a few starting points, every sequence of the events below up to a fixed depth is run (states that are the
+same are walked once), and after each step the invariants of ingame.py are checked:
+
+1. the launcher writes only into the file as it last looked at it (checked at every replace of the file);
+2. every row it writes holds its own value of that row;
+5. what the launcher shows is what a start runs, with Play and with the game's exe started alone: for every
+   setting the start model below gives the value of Play without the file, or the row is held (the start does
+   not apply the file's value here, and the row says so), or a change still waits for the file and the status
+   line says so;
+6. no change is dropped without a word: the latest change of each setting (a launcher change, a Save) is what
+   the launcher shows, or the Save's row is held with its note, or the launcher's change still waits with the
+   warning showing.
+
+The start model (graphics_menu_save.h on main): the file's rows replace forza.toml's values, a value on the command
+line wins, and Output, Upscaling, MSAA scene resolution and Anti-aliasing go through game_start_render unless the
+command line sets one of the render settings (RenderStartFlags' "set for this start").
+
+FORZA_WALK_DEPTH sets the depth (default: the CI depth below); FORZA_WALK_EVENTS=all walks every event at it.
+"""
+import copy
+import hashlib
+import json
+import zlib
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from forza_launcher import antialiasing, config as config_mod, display, game, ingame, schema
+from forza_launcher.config import Config, flatten, parse_toml, render_toml
+from test_ingame_record import game_start_render
+
+_real_read = ingame._read_pending
+_cache = {}
+
+
+def _read(path):
+    """The walk's own reads (never a failure it injects), cached while the file stays the same."""
+    st = os.stat(path)
+    key = (str(path), st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
+    if key not in _cache:
+        if len(_cache) > 4096:
+            _cache.clear()
+        _cache[key] = _real_read(Path(path))
+    return _cache[key]
+
+
+def read_rows(path):
+    """The file's rows as the game's start reads them ({} when missing or damaged)."""
+    try:
+        raw, _stamp = _read(path)
+        document = json.loads(raw.decode("utf-8"))
+        if not isinstance(document, dict):
+            return {}
+        rows = document["settings"] if document.get("version") == 1 else {}
+        return dict(rows) if isinstance(rows, dict) else {}
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return {}
+
+# The settings a start runs that the rows decide (the start model's keys).
+RUN_KEYS = ("world_car_detail", "frame_rate", "world_shadow_filter", "vsync", "resolution", "resolution_scale",
+            "fh1_upscaler", "present_effect", "fh1_output_width", "fh1_output_height", "fh1_native_scene_scale",
+            "swap_post_effect", "fh1_scene_720p_native_hud")
+RENDER_RUN = ("resolution", "resolution_scale", "fh1_upscaler", "present_effect", "fh1_output_width",
+              "fh1_output_height", "fh1_native_scene_scale", "swap_post_effect", "fh1_scene_720p_native_hud")
+DEFAULT_RUN = {"resolution": "", "resolution_scale": "1", "fh1_upscaler": "off", "present_effect": "bilinear",
+               "fh1_output_width": "2560", "fh1_output_height": "1440", "fh1_native_scene_scale": "1",
+               "swap_post_effect": "none", "fh1_scene_720p_native_hud": "false"}
+# The launcher settings the ledger follows (what the launcher shows for the walk's rows).
+RENDER_KEYS = ("resolution", "resolution_scale", "forza_antialiasing")
+TRACKED = ("world_car_detail", "frame_rate", "world_shadow_filter", "resolution", "resolution_scale",
+           "forza_antialiasing", *(("gpu_backend",) if "gpu_backend" in schema.BY_KEY else ()))
+VALID_AT_START = {"world_car_detail": ("console", "high", "ultra"), "world_shadow_filter": ("console", "soft", "softer"),
+                  "vsync": ("true", "false")}
+RENDER_VALUES = {"output": ("720p", "1080p", "1440p", "4k"), "resolution_scale": ("1", "2", "3"),
+                 "upscaler": ("off", "quality", "balanced", "dlss", "fsr3_quality", "fsr3_balanced",
+                              "fsr3_performance", "fsr1_quality", "fsr1_balanced", "fsr1_performance"),
+                 "anti_aliasing": ("game", "integrated", "smaa", "dlaa", "fsr3_native")}
+
+
+def _text(value):
+    return str(value).lower() if isinstance(value, bool) else str(value)
+
+
+def valid_at_start(key, value):
+    """graphics_menu_save.h ValidAtStart for the walk's rows."""
+    if key == "frame_rate":
+        return value.isdigit() and not value.startswith("0") and (int(value) in (20, 30, 40) or 60 <= int(value) <= 240)
+    return value in VALID_AT_START.get(key, ())
+
+
+def same_run(a, b, key):
+    """Two values of a start's setting that run the same: Resolution preset Default is 1280 x 720."""
+    if key == "resolution":
+        return (a or "720p") == (b or "720p")
+    return a == b
+
+
+def start_run(toml_text, argv, rows):
+    """What a start runs: forza.toml, the command line over it, the file's rows over forza.toml (not over the
+    command line), and the render rows as one group (game_start_render) unless the command line sets one of the
+    render settings."""
+    run = {k: _text(v) for k, v in flatten(parse_toml(toml_text)).items()}
+    line = {}
+    for arg in argv:
+        if str(arg).startswith("--") and "=" in str(arg):
+            key, value = str(arg)[2:].split("=", 1)
+            line[key] = value
+    run.update(line)
+    for key, value in rows.items():
+        if key not in ingame.RENDER and isinstance(value, str) and valid_at_start(key, value) and key not in line:
+            run[key] = value
+    render = {k: v for k, v in rows.items() if k in ingame.RENDER and isinstance(v, str) and v in RENDER_VALUES[k]}
+    if not set(line) & set(RENDER_RUN):
+        run.update(game_start_render(render, run) or {})
+    return run
+
+
+def copy_config(cfg):
+    """A copy of a Config: launcher.json's dict by JSON (fast), every other attribute as deepcopy has it."""
+    new = object.__new__(type(cfg))
+    for key, value in cfg.__dict__.items():
+        if key == "d":
+            new.__dict__[key] = json.loads(json.dumps(value))
+        elif callable(value) or isinstance(value, (str, int, float, bool, bytes, type(None), Path)):
+            new.__dict__[key] = value
+        else:
+            new.__dict__[key] = copy.deepcopy(value)
+    return new
+
+
+class World:
+    """One launcher (its launcher.json, the window's steps as functions), its data folder's file, the game."""
+
+    def __init__(self, root):
+        self.root = root
+        self.a, self.b = root / "A", root / "B"
+        self.a.mkdir()
+        self.b.mkdir()
+        self.path = root / "launcher.json"
+        self.install = game.GameInstall(root / "rt", root / "rt" / game.EXE)
+        (root / "rt").mkdir()
+        self.session = "play"
+        self.locked = False
+        self.armed = ""
+        self.ledger = {}
+        self.waiting_file = {}
+        self.seen = {}
+        self.tick = 0
+        self.problems = []
+        self.cfg = None
+        self.writing = None
+        self.looking = False
+
+    # --- the file -------------------------------------------------------------------------------------------
+    def file(self, folder=None):
+        return (folder or Path(self.cfg.data_home())) / ingame.FILENAME
+
+    def rows(self):
+        return read_rows(self.file())
+
+    def stamp(self, folder=None):
+        try:
+            return _read(self.file(folder))[1]
+        except OSError:
+            return None
+
+    def write_file(self, data: bytes, folder=None):
+        path = self.file(folder)
+        path.write_bytes(data)
+        self.tick += 1
+        ns = 1_800_000_000_000_000_000 + self.tick * 1_000_000_000
+        os.utime(path, ns=(ns, ns))
+
+    # --- the launcher ---------------------------------------------------------------------------------------
+    def load(self):
+        self.cfg = Config(self.path)
+        self.cfg.on_graphics_warning = lambda message: None
+        return self.cfg
+
+    def look(self):
+        """The window's look at the file (game exit, before a change on the page, Play)."""
+        ingame.import_pending(self.cfg, lambda _t: None, lambda _m: None)
+
+    def tracked(self):
+        return {k: self.cfg.settings.get(k) for k in TRACKED}
+
+    def launcher(self, change):
+        """A launcher change as the page makes it: the look first, then the change, then the save."""
+        self.look()
+        before = self.tracked()
+        change(self.cfg)
+        after = self.tracked()
+        moved = [key for key in TRACKED if after[key] != before[key]]
+        if set(moved) & set(RENDER_KEYS):   # the render rows go as one: the launcher's change of one is of them all
+            moved = sorted(set(moved) | set(RENDER_KEYS))
+        for key in moved:
+            self.ledger[key] = ("L", after[key], None)
+        self.cfg.save()
+        self.note_file_values()
+
+    def note_file_values(self):
+        """For each launcher change still waiting, the file's value it has to replace (the known window: two Saves
+        that change that row away and back to it look like no Save to the launcher)."""
+        rows = self.rows()
+        for key, (kind, value, row) in list(self.ledger.items()):
+            if kind == "L" and row is None:
+                self.ledger[key] = ("L", value, ("file", self.file_value(key, rows)))
+                self.waiting_file[key] = (value, self.file_value(key, rows))
+
+    def shows(self):
+        """What the game's screen shows in this session: what its start runs (Play's or the exe's)."""
+        try:
+            run = self.run(self.session == "play")
+        except RuntimeError:
+            run = self.run(False)
+        mode = run.get("fh1_upscaler", "off")
+        return {"world_car_detail": run.get("world_car_detail"), "frame_rate": run.get("frame_rate"),
+                "resolution_scale": run.get("resolution_scale"), "output": run.get("resolution") or "720p",
+                "anti_aliasing": mode if mode in ("smaa",) else "game"}
+
+    def game_save(self, rows, changed_only=True):
+        """A Save on the game's Graphics screen: the rows changed there (ChangedRows: a value the screen already
+        shows is not stored; the pair and Output together, as WithPairedRows stores them) merged into the file as
+        it is now."""
+        if changed_only:
+            shown = self.shows()
+            if all(shown.get(k) == v for k, v in rows.items() if k in shown and k not in ("upscaler", "output")):
+                return   # nothing changed on the screen: a Save stores nothing
+        old = read_rows(self.file())
+        current = {**old, **rows}
+        self.write_file(json.dumps({"version": 1, "settings": current}).encode())
+        for row, value in rows.items():
+            for key, setting in self.saved_settings(row, value, rows).items():
+                wait = self.waiting_file.get(key)
+                if wait and wait[1] == self.file_value(key, current) and self.file_value(key, old) is not None and \
+                        self.file_value(key, old) != wait[1] and self.cfg.settings.get(key) == wait[0]:
+                    # away and back to the value the file had when the launcher's change was made: the known window
+                    self.ledger[key] = ("G~", setting, (row, wait[0]))
+                    continue
+                self.ledger[key] = ("G", setting, row)
+        if "anti_aliasing" in rows and self.ledger.get("resolution_scale", (None, None, None))[2] == "anti_aliasing":
+            del self.ledger["resolution_scale"]   # the scale an earlier Save of SMAA ran at: this pair replaces it
+        if rows.get("anti_aliasing") == "smaa" and self.cfg.settings.get("resolution_scale") not in (1, 2, 3):
+            # SMAA runs at the output's own scale: what the game runs with that Save (RenderStartFlags)
+            output = rows.get("output") or self.cfg.settings.get("resolution") or "720p"
+            self.ledger["resolution_scale"] = ("G", int(ingame.SCALE_OF.get(output, "1")), "anti_aliasing")
+
+    @staticmethod
+    def file_value(key, rows):
+        """The file's row for a launcher setting the walk follows."""
+        return rows.get({"resolution": "output", "forza_antialiasing": "anti_aliasing"}.get(key, key))
+
+    @staticmethod
+    def saved_settings(row, value, rows):
+        """The launcher settings a Save's row stands for (the ones the walk follows)."""
+        if row == "world_car_detail":
+            return {row: value}
+        if row == "world_shadow_filter":
+            return {row: value}
+        if row == "frame_rate":
+            return {row: int(value)}
+        if row == "output":
+            return {"resolution": value}
+        if row == "resolution_scale" and rows.get("anti_aliasing") not in ("smaa",):
+            return {row: int(value)}
+        if row == "anti_aliasing":
+            return {"forza_antialiasing": "game" if value == "integrated" else value}
+        return {}
+
+    def screen_pair(self):
+        """Output as the game's screen shows it in this session (the start's resolution)."""
+        run = self.run(self.session == "play")
+        output = run.get("resolution") or "720p"
+        return output if output in RENDER_VALUES["output"] else None
+
+    def run(self, play, with_file=True, plan=None):
+        rows = self.rows() if with_file else {}
+        if play:
+            plan = plan or self.plan()
+            return start_run(plan.toml_text, plan.argv, rows)
+        return start_run(render_toml(self.cfg), [], rows)
+
+    def plan(self):
+        """Play's plan (it does not depend on the file: the import before it is a step of its own here)."""
+        return game.build_plan(self.cfg, self.install, write=False, log=lambda _t: None, import_graphics=False)
+
+    # --- snapshots --------------------------------------------------------------------------------------------
+    def snapshot(self):
+        files = {}
+        for folder in (self.a, self.b):
+            path = folder / ingame.FILENAME
+            files[str(folder)] = (path.read_bytes(), path.stat().st_mtime_ns) if path.exists() else None
+        cfg = copy_config(self.cfg)
+        cfg.d = zlib.compress(json.dumps(cfg.d).encode())   # small while it waits in the frontier
+        return (cfg, zlib.compress(self.path.read_bytes()) if self.path.exists() else None, files,
+                (self.session, self.locked, self.armed, dict(self.ledger), dict(self.seen), self.tick,
+                 dict(self.waiting_file)))
+
+    def restore(self, snap):
+        cfg, launcher_json, files, (self.session, self.locked, self.armed, ledger, seen, self.tick, waiting) = snap
+        self.waiting_file = dict(waiting)
+        packed, cfg.d = cfg.d, None
+        self.cfg = copy_config(cfg)
+        cfg.d = packed
+        self.cfg.d = json.loads(zlib.decompress(packed))
+        self.ledger, self.seen = dict(ledger), dict(seen)
+        if launcher_json is None:
+            self.path.unlink(missing_ok=True)
+        else:
+            self.path.write_bytes(zlib.decompress(launcher_json))
+        for folder, data in files.items():
+            path = Path(folder) / ingame.FILENAME
+            if data is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(data[0])
+                os.utime(path, ns=(data[1], data[1]))
+
+    def key(self):
+        """The state, for walking each one once: the files, launcher.json's settings and record (stamps as
+        "the file's now" or not), and the walk's own state."""
+        now = self.stamp()
+        record = dict(self.cfg.d.get("graphics_rows") or {})
+        for name in ("stamp",):
+            record[name] = "now" if record.get(name) == now else str(record.get(name) is None)
+        record.pop("folder", None)
+        record["here"] = (self.cfg.d.get("graphics_rows") or {}).get("folder") == str(self.cfg.data_home())
+        files = []
+        for folder in (self.a, self.b):
+            path = folder / ingame.FILENAME
+            files.append(path.read_text(errors="replace") if path.exists() else None)
+        return json.dumps([files, self.cfg.settings, record, self.cfg.advanced.get("data_root"),
+                           self.cfg.d.get("last_graphics_import") == now, self.session, self.locked, self.armed,
+                           sorted(self.ledger.items()), sorted(self.waiting_file.items()),
+                           getattr(self.cfg, "_graphics_write_state", None) is not None,
+                           {k: v == self.stamp(Path(k)) for k, v in self.seen.items()}],
+                          sort_keys=True, default=str)
+
+
+class Walk:
+    """The events and the checks, over a World."""
+
+    def __init__(self, world, test):
+        self.w, self.t = world, test
+
+    # --- the events -------------------------------------------------------------------------------------------
+    def events(self):
+        w = self.w
+
+        def toggle(key, a, b):
+            def change(cfg):
+                value = b if cfg.settings.get(key) == a else a
+                if key == "forza_antialiasing" and antialiasing.refusal({**cfg.settings, key: value}):
+                    return   # the page offers a separate method only on Vulkan at 16:9
+                cfg.settings[key] = value
+            return lambda: w.launcher(change)
+
+        def reset():
+            w.look()
+            w.cfg.replace_settings({**schema.defaults(), **config_mod.FIRST_RUN,
+                                    "swap_post_effect": "fxaa"})   # (the walk's post effect, kept)
+            w.cfg.graphics_reset = True   # as MainWindow.reset_settings: every row is the newest change
+            for key in TRACKED:   # Reset sets every setting: the newest change of each
+                w.ledger[key] = ("L", w.cfg.settings.get(key), None)
+            w.cfg.save()
+
+        def preset():
+            w.launcher(lambda cfg: cfg.apply_preset("intel"))
+
+        def recommended():
+            w.launcher(lambda cfg: cfg.settings.update(frame_rate=40))   # a card's fix, as the banner applies it
+
+        def backend():
+            # Use Direct3D 12 / Use Vulkan (ui/pages.py): apply_external + flush, no look first.
+            before = w.tracked()
+            if w.cfg.settings.get("gpu_backend", "vulkan") == "vulkan":
+                w.cfg.settings["gpu_backend"] = "d3d12"
+                w.cfg.settings.update(antialiasing.for_backend(w.cfg.settings))
+            else:
+                w.cfg.settings["gpu_backend"] = "vulkan"
+            moved = [key for key in TRACKED if w.cfg.settings.get(key) != before[key]]
+            if set(moved) & set(RENDER_KEYS) or "gpu_backend" in moved:   # what Play runs for the render rows moved
+                moved = sorted(set(moved) | set(RENDER_KEYS))
+            for key in moved:
+                w.ledger[key] = ("L", w.cfg.settings.get(key), None)
+            w.cfg.save()
+
+        def other_page():
+            w.cfg.d["check_updates"] = not w.cfg.d.get("check_updates")
+            w.cfg.save()
+
+        def play():
+            w.cfg.save()   # the page's flush
+            game.build_plan(w.cfg, w.install, write=True, log=lambda _t: None)
+            w.session = "play"
+
+        def exe():
+            w.session = "exe"
+
+        def other():
+            return w.b if w.cfg.advanced.get("data_root") == str(w.a) else w.a
+
+        def switch():
+            here = w.cfg.advanced.get("data_root")
+            w.cfg.advanced["data_root"] = str(other())
+            w.cfg.save()
+            w.look()
+            w.cfg.advanced["data_root"] = here
+            w.cfg.save()
+            w.look()
+            w.ledger.clear()   # another data folder's file is what runs there: the launcher takes it, and says so
+            w.waiting_file.clear()
+
+        def switch_copy():
+            # Setup's data folder moved to a folder holding a copy of this one's file (same bytes and time)
+            import shutil
+            there = other()
+            (there / ingame.FILENAME).unlink(missing_ok=True)
+            if w.file().exists():
+                shutil.copy2(w.file(), there / ingame.FILENAME)
+            w.cfg.advanced["data_root"] = str(there)
+            w.cfg.save()
+            w.look()
+            w.ledger.clear()
+            w.waiting_file.clear()
+
+        def restart():
+            w.load()
+            w.look()   # the window's first look (load imported already; a second look is quiet)
+
+        def update():
+            # The update from main's launcher: it took the file in, deleted it and kept the rows it refused
+            # (stamp saved as its last import), and its launcher.json has no record.
+            w.look()
+            w.write_file(json.dumps({"version": 1, "settings": {"world_shadow_filter": "ultra"}}).encode())
+            data = json.loads(w.path.read_text())
+            data.pop("graphics_rows", None)
+            data["last_graphics_import"] = w.stamp()
+            w.path.write_text(json.dumps(data))
+            w.ledger = {k: v for k, v in w.ledger.items() if v[0] != "G" or w.cfg.settings.get(k) == v[1]}
+            w.ledger["world_shadow_filter"] = ("G", "ultra", "world_shadow_filter")
+            w.load()
+
+        def save(rows):
+            return lambda: w.game_save(rows)
+
+        def save_pair(aa):
+            def run():
+                output = w.screen_pair()
+                w.game_save({"upscaler": "off", "anti_aliasing": aa, **({"output": output} if output else {})})
+            return run
+
+        def save_car():
+            value = "high" if w.rows().get("world_car_detail") == "ultra" else "ultra"
+            w.game_save({"world_car_detail": value})
+
+        def lock():
+            w.locked = not w.locked
+
+        def arm(kind):
+            def run():
+                w.armed = kind
+            return run
+
+        def damage():
+            w.write_file(b"{\"version\": 1, \"settings\": {")
+            w.ledger = {k: v for k, v in w.ledger.items() if v[0] != "G" or w.cfg.settings.get(k) == v[1]}
+
+        return {
+            "car": toggle("world_car_detail", "console", "ultra"), "fr90": toggle("frame_rate", 60, 90),
+            "match": toggle("frame_rate", 60, 0), "scale": toggle("resolution_scale", 1, 4),
+            "default": toggle("resolution", "1440p", ""), "smaa": toggle("forza_antialiasing", "game", "smaa"),
+            "reset": reset, "preset": preset, "recommended": recommended,
+            **({"backend": backend} if "gpu_backend" in schema.BY_KEY else {}),   # a setting on Windows only
+            "other": other_page, "play": play, "exit": lambda: w.look(), "exe": exe, "switch": switch,
+            "switch-copy": switch_copy,
+            "restart": restart, "update": update,
+            "g-car": save_car, "g-fr120": save({"frame_rate": "120"}), "g-fr60": save({"frame_rate": "60"}),
+            "g-scale": save({"resolution_scale": "2"}), "g-output": save({"output": "1080p"}),
+            "g-smaa": save_pair("smaa"), "g-game": save_pair("game"),
+            "lock": lock, "i-write": arm("write"), "i-replace": arm("replace"), "i-read": arm("read"),
+            "damage": damage,
+        }
+
+    # --- the hooks: failures injected, invariants 1 and 2 at every write --------------------------------------
+    def hooks(self):
+        w = self
+        world = self.w
+        real_replace, real_read, real_write_rows = os.replace, ingame._read_pending, ingame.write_rows
+        real_import = ingame.import_pending
+
+        def replace(src, dst):
+            if Path(dst).name == ingame.FILENAME:
+                if world.armed == "replace":
+                    world.armed = ""
+                    save_car_now()   # the game holds the file open while it Saves, then renames its Save in
+                    raise PermissionError(13, "in use by the game")
+                if world.locked:
+                    raise PermissionError(13, "locked")
+                w.check_write(Path(dst), Path(src))
+                real_replace(src, dst)
+                world.seen[str(Path(dst).parent)] = world.stamp(Path(dst).parent)
+                return
+            real_replace(src, dst)
+
+        def read(path):
+            if Path(path).name == ingame.FILENAME and world.armed == "read":
+                world.armed = ""
+                raise PermissionError(13, "read lock")
+            out = real_read(path)
+            if world.looking and Path(path).name == ingame.FILENAME:
+                world.looking = False
+                world.seen[str(Path(path).parent)] = out[1]   # the import's look at the file
+            return out
+
+        def write_rows(cfg, updates, warn=None, expected=ingame.UNKNOWN):
+            if world.armed == "write":
+                world.armed = ""
+                save_car_now()   # a Save lands between the launcher's look and its write
+            world.writing = cfg
+            try:
+                return real_write_rows(cfg, updates, warn, expected)
+            finally:
+                world.writing = None
+
+        def import_pending(cfg, *args, **kwargs):
+            world.looking = True
+            try:
+                return real_import(cfg, *args, **kwargs)
+            finally:
+                world.looking = False
+
+        def save_car_now():
+            value = "high" if world.rows().get("world_car_detail") == "ultra" else "ultra"
+            world.game_save({"world_car_detail": value})
+
+        # plain functions, not mocks: a mock keeps every call, and the walk makes millions
+        return [patch("os.replace", new=replace), patch.object(ingame, "_read_pending", new=read),
+                patch.object(ingame, "write_rows", new=write_rows),
+                patch.object(ingame, "import_pending", new=import_pending),
+                patch.object(display, "screen_rates", new=lambda *_a, **_k: [60.0])]
+
+    def problem(self, text):
+        self.w.problems.append(text)
+
+    def check_write(self, path, src):
+        """Invariants 1 and 2, at the replace of the file."""
+        w = self.w
+        folder = str(path.parent)
+        before = w.stamp(path.parent)
+        if before != w.seen.get(folder, "unseen") and not (before is None and w.seen.get(folder) is None):
+            self.problem(f"1: wrote over a file the launcher had not looked at ({folder[-1]})")
+        old = read_rows(path)
+        new = json.loads(src.read_text())["settings"]
+        wanted = ingame.rows_of(w.writing or w.cfg)
+        for key in set(old) | set(new):
+            if key in ingame.ROWS and old.get(key) != new.get(key) and new.get(key) != wanted.get(key):
+                self.problem(f"2: wrote {key}={new.get(key)!r}, the launcher has {wanted.get(key)!r}")
+
+    # --- invariants 5 and 6 -------------------------------------------------------------------------------------
+    def settled(self):
+        """The launcher has looked at its data folder's file as it is now."""
+        w = self.w
+        record = w.cfg.d.get("graphics_rows") or {}
+        return record.get("folder") == str(w.cfg.data_home()) and record.get("stamp") == w.stamp()
+
+    def check(self):
+        armed, self.w.armed = self.w.armed, ""   # the checks' own reads never meet an injected failure
+        try:
+            self._check()
+        finally:
+            self.w.armed = armed
+
+    def _check(self):
+        w = self.w
+        if not self.settled():
+            return
+        record = w.cfg.d["graphics_rows"]
+        held = record.get("held") or {}
+        warning = getattr(w.cfg, "_graphics_write_state", None) is not None
+        pending = ingame.waiting(w.cfg)
+        broken = w.stamp() is not None and not read_rows(w.file()) and w.file().read_bytes()[:20] != b'{"version": 1, "set'
+        if broken and warning:
+            pending = set(ingame.ROWS)   # a damaged file can't take a change until the game's next Save replaces it
+        waits = warning and pending
+        notes = ingame.in_game_notes(w.cfg)
+        rows = w.rows()
+        try:
+            plan = w.plan()
+            intended, play = w.run(True, with_file=False, plan=plan), w.run(True, plan=plan)
+        except RuntimeError as error:
+            self.problem(f"5: Play refuses to start: {error}")
+            return
+        exe = w.run(False)
+        render_held = bool(set(held) & set(ingame.RENDER))
+        alone = start_run(render_toml(w.cfg), [], {k: v for k, v in rows.items() if k not in ingame.RENDER})
+        for key in RUN_KEYS:
+            row = "render" if key in RENDER_RUN else key
+            waiting = waits and (row == "render" and pending & set(ingame.RENDER) or key in pending)
+            default = DEFAULT_RUN.get(key, _text(schema.BY_KEY[key].default) if key in schema.BY_KEY else None)
+            want = intended.get(key, default)
+            if not same_run(play.get(key, default), want, key) and not waiting:
+                self.problem(f"5: Play runs {key}={play.get(key, default)!r}, the launcher shows {want!r}")
+            exe_want = alone.get(key, default) if (row == "render" and render_held) else want
+            if not same_run(exe.get(key, default), exe_want, key) and not waiting:
+                self.problem(f"5: the exe runs {key}={exe.get(key, default)!r}, the launcher shows {exe_want!r}")
+        for key, reason in held.items():
+            value = rows.get(key)
+            if key in ingame.RENDER:
+                if game_start_render({k: v for k, v in rows.items() if k in ingame.RENDER and v in RENDER_VALUES[k]},
+                                     w.run(False, with_file=False)) is not None and key in ("upscaler", "anti_aliasing"):
+                    self.problem(f"5: {key}={value!r} held, but a start runs it")
+            elif isinstance(value, str) and valid_at_start(key, value):
+                self.problem(f"5: {key}={value!r} held, but a start runs it")
+            if ingame.SHOWN_IN.get(key, key) not in notes and key != "output":
+                self.problem(f"5: {key} held without a note")
+        for key, (kind, value, row) in w.ledger.items():
+            shown = w.cfg.settings.get(key)
+            if shown == value:
+                continue
+            if kind == "G" and row in held:
+                continue
+            if kind == "G~" and shown == row[1]:
+                continue   # the known window: a waiting change, then Saves away and back to the file's value
+            if kind == "L" and waits:
+                continue
+            self.problem(f"6: the latest change {key}={value!r} ({'Save' if kind == 'G' else 'launcher'}) "
+                         f"is lost: the launcher shows {shown!r}")
+
+
+class WalkTests(unittest.TestCase):
+    CI_DEPTH = 3
+    # The events walked in CI at CI_DEPTH (every event at depth 2); FORZA_WALK_EVENTS=all walks every event deeper.
+    CI_EVENTS = ("car", "fr90", "scale", "default", "smaa", "backend", "play", "exit", "switch-copy", "restart",
+                 "update", "g-car", "g-fr60", "g-smaa", "lock", "i-write", "i-replace", "i-read", "damage")
+    CI_STARTS = ("fresh", "taken in", "waiting, locked", "fresh, waiting")
+
+    def world(self):
+        temp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
+        self.addCleanup(temp.cleanup)
+        w = World(Path(temp.name))
+        cfg = Config(w.path)
+        cfg.advanced["data_root"] = str(w.a)
+        cfg.online["mode"] = "offline"
+        cfg.settings.update(frame_rate=60, resolution="1440p", resolution_scale=1, world_car_detail="console",
+                            forza_antialiasing="game", swap_post_effect="fxaa")
+        cfg.d["new_profile"] = False
+        cfg.save()
+        w.load()
+        return w
+
+    def starts(self, w, events):
+        """The starting points: a fresh launcher with no file; one that took a Save in; one with a change waiting
+        for the file (Frame rate 90 set while it was locked), the file still locked and free again."""
+        out = []
+        ingame.import_pending(w.cfg, lambda _t: None, lambda _m: None)
+        out.append(("fresh", w.snapshot()))
+        events["lock"]()
+        events["fr90"]()
+        events["lock"]()
+        out.append(("fresh, waiting", w.snapshot()))
+        w.restore(out[0][1])
+        w.game_save({"frame_rate": "60", "world_car_detail": "ultra"}, changed_only=False)
+        w.look()
+        out.append(("taken in", w.snapshot()))
+        events["lock"]()
+        events["fr90"]()
+        out.append(("waiting, locked", w.snapshot()))
+        events["lock"]()
+        out.append(("waiting", w.snapshot()))
+        return out
+
+    def walk(self, depth, names):
+        w = self.world()
+        walk = Walk(w, self)
+        hooks = walk.hooks()
+        for hook in hooks:
+            hook.start()
+        self.addCleanup(lambda: [hook.stop() for hook in hooks])
+        events = walk.events()
+        starts = self.starts(w, events)
+        if os.environ.get("FORZA_WALK_EVENTS") != "all":
+            starts = [(name, snap) for name, snap in starts if name in self.CI_STARTS]
+        names = [n for n in names if n in events]
+        found, seen, steps = {}, set(), 0
+        frontier = [(name, (), snap) for name, snap in starts]
+        began = time.monotonic()
+        for level in range(depth):
+            nxt = []
+            for start, path, snap in frontier:
+                for name in names:
+                    w.restore(snap)
+                    w.problems = []
+                    try:
+                        events[name]()
+                    except Exception as error:   # an event that raises is a finding too
+                        w.problems.append(f"raised {type(error).__name__}: {error}")
+                    steps += 1
+                    key = hashlib.sha1(w.key().encode()).digest() if not w.problems else None
+                    if key in seen:
+                        continue   # walked already: the same checks, the same steps after it
+                    walk.check()
+                    seq = (start, *path, name)
+                    for problem in w.problems:
+                        found.setdefault(problem, seq)
+                    if w.problems:
+                        continue   # its later steps would repeat the finding
+                    seen.add(key)
+                    if level + 1 < depth:   # the last level is not walked on: no snapshot to keep
+                        nxt.append((start, (*path, name), w.snapshot()))
+            frontier = nxt
+        self.stats = (depth, len(names), steps, len(seen), time.monotonic() - began)
+        return found
+
+    def report(self, found):
+        return "\n".join(f"{problem}\n    after: {' > '.join(seq)}" for problem, seq in sorted(found.items()))
+
+    def test_every_sequence_keeps_the_invariants(self):
+        depth = int(os.environ.get("FORZA_WALK_DEPTH", self.CI_DEPTH))
+        names = list(Walk(None, self).events_names()) if os.environ.get("FORZA_WALK_EVENTS") == "all" else \
+            list(self.CI_EVENTS)
+        found = self.walk(depth, names)
+        if os.environ.get("FORZA_WALK_STATS"):
+            print("\nwalk: depth %d, %d events, %d steps, %d states, %.1f s" % self.stats, file=sys.stderr)
+        self.assertFalse(found, "\n" + self.report(found))
+
+    def test_every_event_once_and_twice(self):
+        found = self.walk(2, list(Walk(None, self).events_names()))
+        self.assertFalse(found, "\n" + self.report(found))
+
+
+def _names(self):
+    fake = World.__new__(World)
+    return Walk(fake, None).events().keys()
+
+
+Walk.events_names = _names
+
+
+if __name__ == "__main__":
+    unittest.main()

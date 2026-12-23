@@ -310,10 +310,11 @@ class Warnings(unittest.TestCase):
 class Flow(unittest.TestCase):
     def cfg(self, tmp, content=None):
         path = Path(tmp) / "launcher.json"
-        if content is not None:
+        if content is not None:   # its data folder in its own temporary folder, not the shared one (#1092)
+            content = {**content, "advanced": {**content.get("advanced", {}), "data_root": str(Path(tmp) / "data")}}
             path.write_text(json.dumps(content))
         c = Config(path)
-        c.advanced["data_root"] = str(Path(tmp) / "data")   # its saves stay out of the shared data folder (#1092)
+        c.advanced["data_root"] = str(Path(tmp) / "data")
         return c
 
     def test_new_launcher_gets_the_recommended_settings(self):

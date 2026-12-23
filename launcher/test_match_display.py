@@ -98,14 +98,16 @@ class ConfigTests(unittest.TestCase):
             self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
         self.assertEqual(Config(self.cfg.path).settings["frame_rate"], 120)
 
-    def test_ingame_apply_without_change_keeps_match_display(self):
+    def test_a_saved_display_rate_is_the_players_number(self):
+        # The game's Save stores a row only when it was changed there (#1092): a number saved under Match display is
+        # the player's newer choice and what every start runs, even when it is the display's rate now.
         from unittest.mock import patch
         self.cfg.settings["frame_rate"] = 0
         with patch.object(display, "screen_rates", return_value=[180.0]):
             self.request(frame_rate="180", vsync="false")
             self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
         saved = Config(self.cfg.path).settings
-        self.assertEqual(saved["frame_rate"], 0)
+        self.assertEqual(saved["frame_rate"], 180)
         self.assertFalse(saved["vsync"])
 
     def test_use_recommended_keeps_match_display_when_safe(self):

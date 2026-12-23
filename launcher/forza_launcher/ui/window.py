@@ -650,11 +650,11 @@ class MainWindow(QMainWindow):
             # every start, so it is taken in again over them; the status line says so once.
             from .. import ingame
             self.cfg.d["graphics_rows"] = ingame.first_record(self.cfg)
-            if (self.cfg.data_home() / ingame.FILENAME).exists():
-                self.cfg.d["last_graphics_import"] = ""
-                self.cfg.ingame_import_notice = ""
-                ingame.import_pending(self.cfg, log=lambda t: setattr(self.cfg, "ingame_import_notice", t),
-                                      on_error=lambda m: setattr(self.cfg, "ingame_import_error", m))
+            self.cfg.d["last_graphics_import"] = ""
+            self.cfg.ingame_import_notice = ""
+            # also without a file: the look records that there is none, so the first change may create it
+            ingame.import_pending(self.cfg, log=lambda t: setattr(self.cfg, "ingame_import_notice", t),
+                                  on_error=lambda m: setattr(self.cfg, "ingame_import_error", m))
         if new or applied:
             # These pages were created before the installer choice was applied.
             self.settings.rebuild()
@@ -715,6 +715,7 @@ class MainWindow(QMainWindow):
         new.apply_integrated_default()   # Scene anti-aliasing Off as the card's button sets it (#640)
         online_features.keep_off_after_reset(new)
         self.cfg.d["settings"] = settings   # a new dict, as before: the page is rebuilt from it
+        self.cfg.graphics_reset = True      # every in-game row too, also one at the same value (#1092)
         self.settings.rebuild()
         self.settings.flush()
 
