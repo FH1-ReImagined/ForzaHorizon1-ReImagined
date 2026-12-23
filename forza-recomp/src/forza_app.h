@@ -76,8 +76,12 @@ class ForzaApp : public rex::ReXApp {
         PPCImageConfig));
   }
 
-  // Runs after forza.toml and the command line are applied, before the window opens.
-  void OnPostInitLogging() override { ApplyForzaCvarDefaults(); }
+  // Runs after forza.toml and the command line are applied, before the window opens. The Graphics
+  // screen's saved choices first: the defaults below depend on frame_rate.
+  void OnPostInitLogging() override {
+    forza::graphics_menu::ApplySavedChoices(user_data_root(), false);
+    ApplyForzaCvarDefaults();
+  }
 
   void OnConfigureFonts(ImFontAtlas* atlas) override {
     forza::ConfigurePerformanceFont(atlas);
@@ -99,6 +103,8 @@ class ForzaApp : public rex::ReXApp {
 #endif
     }
     graphics_ = config.graphics.get();
+    // The saved choices for the renderer's own settings, defined now that its plugin is loaded.
+    forza::graphics_menu::ApplySavedChoices(user_data_root(), true);
     ApplyForzaGpuCvarDefaults();
     forza::benchmark::PrepareRuntime();
   }

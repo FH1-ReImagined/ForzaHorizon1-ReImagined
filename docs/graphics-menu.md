@@ -205,6 +205,36 @@ before a change made in the launcher (refreshing the Settings page). Any skipped
 1 rows remain in `graphics-settings.json` (unknown keys are not kept when the
 file is rewritten), while unrelated configuration and profile data remain.
 
+Every start also reads `graphics-settings.json` itself, before the window opens
+(#1092), so a Save holds when the game starts without the launcher (a shortcut,
+a script, a restart from outside it). Its rows replace the game's defaults and
+`forza.toml`; a value on the command line (the launcher's VR, DLSS, FSR 3 and
+extra arguments) or in a `REX_` variable wins for that start, and a Save then
+stores that row only if you change it, so the saved choice is back at the next
+start. Taken at start: Frame rate limit, Vertical sync, Texture filtering,
+Ultrawide HUD, Performance overlay, Shadow softness, Ambient occlusion, Car
+detail, Lighting, Motion blur, Minimap orientation and the five base FOVs, each
+only with a value the screen offers. Output resolution, Upscaling, MSAA scene
+resolution and Anti-aliasing are not yet: the launcher passes more values with
+them (the DLSS runtime, FSR 3's mode, the output size), so they still come from
+the launcher at Play. ReGPU reads its Output, Upscaling and MSAA scene
+resolution from the same file itself, also without the launcher: the game points
+it there (`FORZA_GRAPHICS_SETTINGS`) when the launcher did not. As for the other
+rows, a value on the command line or in a `REX_` variable (`--resolution`,
+`--fh1_upscaler`, `--resolution_scale`) wins over the saved one. A damaged, empty
+or oversized file is left alone and the start runs on `forza.toml`; the next Save
+replaces it. The game log says what was applied ("Graphics menu: saved choices
+applied at start: ..."), what the command line kept ("not applied, set for this
+start") and what was refused. Rows applied from the file count as the game's own
+values, so they are not in the log's "Settings set on the command line, in
+forza.toml or in REX_ variables" line; the "applied at start" line has them. Not on
+macOS, whose Save also writes `forza.toml`, and not on builds without Title
+Update 4. With the launcher nothing changes: it takes the file in at Play, so
+`forza.toml` already holds the saved choices. Battery saver's values go on the
+command line (#1228), so they win over a saved choice; a launcher without that
+change writes them into `forza.toml`, and they hold there because Play takes the
+file in (and removes it) first.
+
 The native macOS app also updates its external `forza.toml` on Save, since it
 starts without the Python launcher. Mac-only choices include native 720p output
 and MetalFX Temporal/Spatial reconstruction at 1440p or 4K output. Unsupported
