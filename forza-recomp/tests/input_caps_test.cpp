@@ -119,6 +119,15 @@ int main() {
         "no wheel: a pad answered");
   Check(calls.size() == 1 && calls[0].user == 0, "no wheel: slot 0 only");
 
+  // No slot is a wheel (Racing wheel: Off, or an SDK without the wheel export), but the slot that
+  // answers reports one, as a wheel that SDL opens as a gamepad does: still not a wheel.
+  calls.clear();
+  caps[1] = kSubTypeWheel;
+  ctx = PPCContext{};
+  Check(LeadingSlot(FakeSdk, ctx, nullptr, CapabilitiesArgs(ctx), 4, 0, caps, wheel) && !wheel,
+        "no wheel slots: a slot that reports a wheel is not one");
+  caps[1] = 1;
+
   // The wheel's slot no longer answers: the pad does.
   calls.clear();
   ctx = PPCContext{};
