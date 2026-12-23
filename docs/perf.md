@@ -3747,7 +3747,10 @@ with them off. The Intel UHD runs (Direct3D 12 ROV, 720p, 4x MSAA, the benchmark
 `FORZA_TEST_SKIP_PASS` on, so not stock runs) differ: the consumes kept waiting, 77-160 ms at a steady 120 wakes per
 10 s in one, 11-55 ms at 450 per 10 s in another, and no frame came. Whether the worker was parked with an empty queue
 there (the guard fires) or busy (for example in Begin's wait for the GPU's fence, sub_824192A0; then only the 10 s
-limit applies, and only to a single wait) is what a run there with `FORZA_FFCB_TRACE=1` shows.
+limit applies, and only to a single wait) is what a run there with `FORZA_FFCB_TRACE=1` shows: the reports' start
+without `FORZA_TEST_SKIP_PASS`, 3 starts with the guards on and 3 with `FORZA_TEST_FFCB_SKIP=0`, alternated (the
+guards-off arm has to freeze at least once, or pairs are added until it does), one normal start at those settings
+(a count above zero there is the guard working) and one at settings that do not freeze (counters all zero).
 
 **No change in a healthy run** (the guards on): 5 minutes of free roam with driving, two pauses and the map, 30.0 fps,
 22,440 consumes, every slot ready at once, no #512 wake, the close line `0 consumes skipped ..., 0 skipped after 2 or
@@ -3788,9 +3791,11 @@ build keeps #512's wait):
   A limit there is not added: returning from it while the worker still runs the frame's HUD list could let the main
   loop reuse that frame's memory under it (the pass releases the queue and records the frame as taken right after),
   and the worker's late signal would then answer the next pass's wait, so the two would stay one list apart from
-  then on. Neither is shown safe. It is logged instead: while the render thread is in that wait, the stall dump
-  (`FORZA_STALL` chains, and the "not presenting" line) adds `render pass waiting N s for the HUD worker (worker
-  parked|busy, queue Q+H)`, and the chains include the HUD worker's thread (start `826000A0`, loop sub_824A2080).
+  then on. Neither is shown safe. It is logged instead: while frames are missing, the stall watchdog polls that wait
+  and, the first time in a gap that the render thread has been in it for 1 s or more, logs `FORZA_STALL:   render
+  pass waiting N s for the HUD worker (worker parked|busy, queue Q+H)`, with the call chains if this gap has none
+  yet (within the session's 50 dumps); the chain dumps and the "not presenting" line add it too when it is 0.1 s
+  or more. Nothing of this runs while frames come. The chains include the HUD worker's thread (start `826000A0`, loop sub_824A2080).
   That thread lives for the whole session, as the stall watchdog requires: the render object that starts it is made
   once, at the main loop thread's start (sub_825CEC88 -> sub_824B3C00 -> sub_8261E320), and its loop's quit flag
   (+0x1A18) is written only there (to 0).
@@ -3812,7 +3817,9 @@ build keeps #512's wait):
   `FORZA_D3D_TRACE` build, which wraps Begin and End itself), the worker's runs by skip
   flag and produces, the kicks (and those merged into a pending one), and the FFCB calls the main loop queued, run
   at once or dropped (sub_82424B80); one line per wait over 20 ms with the ring at its first timed-out slice, at
-  most 30 per 10 s window (then a count of the rest), so the lines keep coming through a long hang.
+  most 30 per 10 s window (then a count of the rest), the window ending at the next traced call after 10 s (the
+  main loop's queue appends keep that going in a hang). `given up` and `native wait (no timeout)` lines (at most
+  one per 10 s or 2 s) are always printed.
 
 ## Descriptor reuse in the command processor (#192, #179, 2026-11-08)
 

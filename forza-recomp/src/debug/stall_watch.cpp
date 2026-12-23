@@ -21,8 +21,9 @@
 // can only be taken by interrupting it with a signal.
 //
 // Nothing is logged in the first 60 s after the first frame (boot and the first loads).
-// At most one chain dump every 10 s and 50 a session, at most 100 "frame took" lines a
-// session. No frame for 10 s logs "not presenting" once (a long load, or the window not
+// At most one chain dump every 10 s at a gap's start and 50 a session, at most 100 "frame took"
+// lines a session. A gap with no chains yet also gets them at its "not presenting" line and when
+// the render pass has waited 1 s or more at its end for the HUD worker (#582, logged once a gap). No frame for 10 s logs "not presenting" once (a long load, or the window not
 // drawing) and the end of it "presenting again". Long loads in the session log lines too.
 //
 // FORZA_STALL_TEST=1 makes the main loop sleep 500 ms once, 90 s after the first frame,
@@ -44,7 +45,7 @@
 namespace forza {
 std::string DescribeGuestThread(rex::system::XThread& thread);  // src/debug/fault_guard.cpp
 namespace ffcb {
-std::string PassEndWaitText();  // src/hooks/ffcb_wake.cpp (#582)
+std::string PassEndWaitText(int64_t min_ms);  // src/hooks/ffcb_wake.cpp (#582)
 }
 }
 
@@ -89,42 +90,67 @@ void LogThread(const char* name, uint32_t handle) {
   if (!line.empty()) REXLOG_WARN("FORZA_STALL:   {} {}", name, line);
 }
 
-// #582: the render pass waiting at its end for the HUD worker, how long, and the worker's state.
-void LogPassEndWait() {
-  const std::string line = forza::ffcb::PassEndWaitText();
-  if (!line.empty()) REXLOG_WARN("FORZA_STALL:   {}", line);
+// #582: the render pass waiting at its end for the HUD worker, how long, and the worker's state
+// (empty when it is not, or has waited less than min_ms).
+constexpr int64_t kPassEndLogMs = 1000;  // the poll's threshold while frames are missing
+bool LogPassEndWait(int64_t min_ms) {
+  const std::string line = forza::ffcb::PassEndWaitText(min_ms);
+  if (line.empty()) return false;
+  REXLOG_WARN("FORZA_STALL:   {}", line);
+  return true;
+}
+
+struct Dumps {
+  int count = 0;
+  int64_t last = 0;        // when the last chains were dumped
+  int64_t chains_gap = 0;  // the gap (g_last_swap) the last chains were dumped for
+};
+
+// The chains of the threads that live for the whole session, at most kMaxDumps a session.
+void DumpChains(Dumps& d, int64_t now, int64_t last) {
+  if (d.count >= kMaxDumps) return;
+  ++d.count;
+  d.last = now;
+  d.chains_gap = last;
+  g_dumped_gap = last;
+  REXLOG_WARN("FORZA_STALL: no frame for {} ms at t={:.1f}s (main loop {} frames since the "
+              "last one){}",
+              (now - last) / kMs, Seconds(now),
+              g_main_frames.load() - g_main_frames_at_swap.load(),
+              d.count == kMaxDumps ? "; the last call chains this session" : "");
+  LogThread("main loop", g_main_thread.load());
+  LogThread("render", g_render_thread.load());
+  LogThread("HUD worker", g_hud_worker.load());
+  LogPassEndWait(100);
 }
 
 void Watch(const std::atomic<bool>& stop) {
-  int dumps = 0;
-  int64_t last_dump = 0, seen_gap = 0;
+  Dumps dumps;
+  int64_t seen_gap = 0, pass_end_gap = 0;
   while (!stop.load(std::memory_order_relaxed)) {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     if (stop.load(std::memory_order_relaxed)) return;
     const int64_t first = g_first_swap.load(), last = g_last_swap.load();
     const int64_t now = Now();
     if (!first || !last || now - first < kGrace || now - last < kStall) continue;
+    // From here on frames are missing (nothing of this runs while they come).
     if (now - last >= kNotPresenting && g_absent_gap.load() != last) {
       g_absent_gap = last;
       REXLOG_WARN("FORZA_STALL: no frame for {:.0f} s at t={:.1f}s, not presenting",
                   double(now - last) / 1e9, Seconds(now));
-      LogPassEndWait();
+      if (dumps.chains_gap != last) DumpChains(dumps, now, last);
+      else LogPassEndWait(100);
     }
-    if (seen_gap == last) continue;  // this gap is handled
+    // #582: the render pass in its end's wait for the HUD worker for 1 s or more, once a gap,
+    // with the chains if this gap has none yet.
+    if (pass_end_gap != last && LogPassEndWait(kPassEndLogMs)) {
+      pass_end_gap = last;
+      if (dumps.chains_gap != last) DumpChains(dumps, now, last);
+    }
+    if (seen_gap == last) continue;  // this gap had its first look
     seen_gap = last;
-    if (dumps >= kMaxDumps || (last_dump && now - last_dump < kDumpInterval)) continue;
-    ++dumps;
-    last_dump = now;
-    g_dumped_gap = last;
-    REXLOG_WARN("FORZA_STALL: no frame for {} ms at t={:.1f}s (main loop {} frames since the "
-                "last one){}",
-                (now - last) / kMs, Seconds(now),
-                g_main_frames.load() - g_main_frames_at_swap.load(),
-                dumps == kMaxDumps ? "; the last call chains this session" : "");
-    LogThread("main loop", g_main_thread.load());
-    LogThread("render", g_render_thread.load());
-    LogThread("HUD worker", g_hud_worker.load());
-    LogPassEndWait();
+    if (dumps.last && now - dumps.last < kDumpInterval) continue;
+    DumpChains(dumps, now, last);
   }
 }
 

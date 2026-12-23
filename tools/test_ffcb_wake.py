@@ -14,10 +14,12 @@ PREAMBLE = r'''
 #include <chrono>
 #include <thread>
 #include <cstdio>
+#include <cstdlib>
 union Reg { uint64_t u64=0; uint32_t u32; };
 struct PPCContext { Reg r1,r3,r4,r5,r7,r8,r31; uint64_t lr=0; };
 #define REX_FUNC(name) void name(PPCContext& ctx, uint8_t* base)
-#define REXLOG_INFO(...) ((void)0)
+inline int log_lines = 0;
+#define REXLOG_INFO(...) ((void)++log_lines)
 #define REXLOG_WARN(...) ((void)0)
 #include <string>
 // on_guest_read: a test may act on a guest read (a worker wake in the middle of ReadRing).
@@ -58,12 +60,15 @@ extern "C" REX_FUNC(RawWait) {
   ctx.r31.u64=0xbad; // Raw-call volatile/context changes must not leak into caller.
 }
 uint32_t parked_seen=0,pass_end_text_lr=0;
-std::string pass_end_text;
-namespace forza::ffcb { std::string PassEndWaitText(); }
+bool throw_in_wait=false;
+std::string pass_end_text,pass_end_text_short;
+namespace forza::ffcb { std::string PassEndWaitText(int64_t min_ms); }
 extern "C" REX_FUNC(OriginalSlotWait) {
   observed_worker_wait = forza::render_hold::begins > forza::render_hold::ends;
   if(pass_end_text_lr && ctx.lr==pass_end_text_lr) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(120));pass_end_text=forza::ffcb::PassEndWaitText();
+    pass_end_text_short=forza::ffcb::PassEndWaitText(100);  // just begun: under 100 ms
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));pass_end_text=forza::ffcb::PassEndWaitText(100);
+    if(throw_in_wait) throw 9;
   }
 #if FORZA_TU4
   parked_seen=parked_event.load();
@@ -248,19 +253,46 @@ int main(int argc,char** argv) {
   } else if(!std::strcmp(mode,"pass-end")) {
     // The pass end's wait for the worker is timed for the stall dump (log only), and keeps the
     // game's wait and one held-pass pause.
-    CHECK(forza::ffcb::PassEndWaitText().empty());
+    CHECK(forza::ffcb::PassEndWaitText(0).empty());
     Store32(render+0xB20,1);Store32(render+0xB38,0);parked_event.store(0);
     for(uint32_t lr: {0x82616B9Cu,0x82616C28u}) {
       const int before=forza::render_hold::begins,calls=original_calls;
       c=Context(render+0x1A10);c.r4.u64=0xffffffff;c.lr=lr;
       pass_end_text_lr=lr;SlotWait(c,memory);
       CHECK(original_calls==calls+1 && forza::render_hold::begins==before+1);
-      CHECK(pass_end_text.find("render pass waiting 0.1 s for the HUD worker (worker busy, queue 1+0)")==0);
+      // "render pass waiting N.N s for the HUD worker (worker busy, queue 1+0)", N.N >= 0.1.
+      const std::string head="render pass waiting ",tail=" s for the HUD worker (worker busy, queue 1+0)";
+      CHECK(pass_end_text.rfind(head,0)==0 && pass_end_text.size()>head.size()+tail.size() &&
+            pass_end_text.compare(pass_end_text.size()-tail.size(),tail.size(),tail)==0);
+      const std::string n=pass_end_text.substr(head.size(),pass_end_text.size()-head.size()-tail.size());
+      CHECK(n.find('.')!=std::string::npos && std::atof(n.c_str())>=0.1);
+      CHECK(pass_end_text_short.empty());
     }
-    CHECK(forza::ffcb::PassEndWaitText().empty());
+    CHECK(forza::ffcb::PassEndWaitText(0).empty());
+    // An exception through the wait still ends the held-pass pause and clears the time.
+    throw_in_wait=true;pass_end_text_lr=0x82616B9C;
+    c=Context(render+0x1A10);c.r4.u64=0xffffffff;c.lr=0x82616B9C;
+    try { SlotWait(c,memory);CHECK(false); } catch(int) {}
+    throw_in_wait=false;pass_end_text_lr=0;
+    CHECK(forza::ffcb::PassEndWaitText(0).empty());
+    CHECK(forza::render_hold::begins==forza::render_hold::ends);
     // The worker's first park registers its thread with the stall watchdog, once.
     c.r3.u64=wakeptr;c.lr=0x824A2124;SlotWait(c,memory);SlotWait(c,memory);
     CHECK(forza::stall::hud_worker_calls==1);
+  } else if(!std::strcmp(mode,"trace-cap")) {
+    // FORZA_FFCB_TRACE=1: wait lines capped per 10 s window, but "given up" and "native wait"
+    // always printed.
+    forza::ffcb_ring::RingState first{};
+    for(int i=0;i<35;++i) TraceWait(memory,object,wakeptr,0,30000,WaitEnd::kReady,first);
+    CHECK(log_lines==int(kTraceLinesPerWindow));
+    TraceWait(memory,object,wakeptr,0,30000,WaitEnd::kUnfillable,first);
+    CHECK(log_lines==int(kTraceLinesPerWindow));
+    TraceWait(memory,object,wakeptr,0,10000000,WaitEnd::kGivenUp,first);
+    TraceWait(memory,object,wakeptr,0,2000000,WaitEnd::kNativeWait,first);
+    CHECK(log_lines==int(kTraceLinesPerWindow)+2);
+    // Short ready waits are not lines at all.
+    trace.lines.store(0);log_lines=0;
+    TraceWait(memory,object,wakeptr,0,5000,WaitEnd::kReady,first);CHECK(log_lines==0);
   } else if(!std::strcmp(mode,"trace-off")) {
     // Without FORZA_FFCB_TRACE the counting hooks only call the game's functions.
     c=Context();WorkerRun(c,memory);FfcbKick(c,memory);QueueAppend(c,memory);
@@ -276,7 +308,7 @@ MODES = ('ready', 'missing', 'set-race', 'error', 'other-status', 'wrap-reuse',
          'nested', 'throw', 'unrelated', 'held-pass', 'disabled', 'deadline')
 # Title Update 4 only (#582).
 TU4_MODES = ('guards-off', 'unfillable', 'fillable', 'worker-park', 'replay', 'replay-off',
-             'read-ring', 'pass-end', 'trace-off')
+             'read-ring', 'pass-end', 'trace-cap', 'trace-off')
 OFF = {'guards-off', 'replay-off'}
 
 def fixture(source, ring):
@@ -303,6 +335,7 @@ def main():
             env=dict(os.environ,FORZA_FFCB_WAKE='0' if mode=='disabled' else '1',
                      FORZA_TEST_FFCB_SKIP='0' if mode in OFF else '1')
             env.pop('FORZA_FFCB_TRACE',None)
+            if mode=='trace-cap': env['FORZA_FFCB_TRACE']='1'
             subprocess.run([str(exe),mode],env=env,check=True,timeout=5)
 
 if __name__=='__main__':
