@@ -17,6 +17,10 @@ int reads = 0;
 }
 
 namespace forza {
+namespace ffcb {
+// src/hooks/ffcb_wake.cpp (#582): not in a pass end's wait for the HUD worker.
+std::string PassEndWaitText() { return {}; }
+}  // namespace ffcb
 std::string DescribeGuestThread(rex::system::XThread&) {
   std::unique_lock lock(gate_mutex);
   ++reads;
