@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import PUBLIC_SERVER, TITLE_ID, challenges, cleanenv, gpu, paths, dlss, fsr3, power, schema, tuning_status
-from .config import Config, flatten, parse_toml, render_toml, write_toml
+from .config import Config, flatten, parse_toml, render_toml, too_big_text, write_toml
 
 EXE = "forza.exe" if paths.IS_WINDOWS else "forza"
 LOCAL_PROFILE = "B13EBABEBABEBABE"  # the runtime's own profile folder
@@ -679,6 +679,12 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
 
     args = [f"--game_data_root={data}"]
     notes = [regpu_note] if regpu_note else []
+    try:
+        too_big = too_big_text(toml_text)   # one saved before Settings refused it (#1049)
+    except ValueError:
+        too_big = ""
+    if too_big:
+        notes.append(f"In Settings > Advanced > Other settings, {too_big}")
     env, unset = {}, []
     playlist = challenges.enabled(cfg)
     env["FORZA_LIVE_CHALLENGES"] = "1" if playlist else "0"
