@@ -514,13 +514,21 @@ def waiting(cfg) -> set:
     return set(_changes(cfg, record, now)) | set(pair)
 
 
+def _carried(record) -> dict:
+    """What the record knows beyond the launcher's values, kept while nothing is written: a failed look, the file
+    values a waiting change is newer than, the file as last seen by a write, the launcher's render settings when a
+    group was held."""
+    return {k: record[k] for k in ("look_failed", "unseen", "observed", "held_launcher") if k in record}
+
+
 def _after_write(cfg, record, now, changed, result, stamp, merged=None, reset=False):
     """The record after a write of `changed` (`merged`: the rows the launcher wrote)."""
     if result == "ok":
         file_now = {k: v for k, v in (merged or {}).items() if k in ROWS}
         held = {k: v for k, v in (record.get("held") or {}).items() if k not in changed}
         cfg.d["graphics_rows"] = {**now, "stamp": stamp if stamp is not None else "written", "file": file_now,
-                                  "held": held}
+                                  "held": held, **({"held_launcher": record["held_launcher"]} if
+                                                   set(held) & set(RENDER) and record.get("held_launcher") else {})}
     elif result == "refused":
         # A damaged or newer file holds none of the rows: whatever the game's next Save writes into it is news. The
         # change runs anyway: the start ignores such a file and runs forza.toml.
@@ -563,7 +571,8 @@ def _settle_held(cfg, record, replace=False) -> bool:
     taken, still = _take_render(cfg, group)
     if still.keys() & {"upscaler", "anti_aliasing"}:
         return False   # still not what a start runs here
-    moved = {k for k in RENDER_SOURCES if cfg.settings.get(k) != record.get("launcher", {}).get(k)}
+    since = record.get("held_launcher") or record.get("launcher", {})
+    moved = {k for k in RENDER_SOURCES if cfg.settings.get(k) != since.get(k)}
     record["held"] = {k: v for k, v in held.items() if k not in RENDER or k in still}
     if moved or replace:   # (Reset is a change of every row)
         record["pair"] = [None, "replaced"]   # the launcher's pair goes in over the Save's (_changes)
@@ -587,7 +596,7 @@ def record_changes(cfg, warn=None):
     if not _may_write(cfg):
         now = _record(cfg)
         cfg.d["graphics_rows"] = {**now, "stamp": record.get("stamp"), "file": record.get("file"),
-                                  "held": record.get("held") or {}}
+                                  "held": record.get("held") or {}, **_carried(record)}
         return
     if record.get("folder") != _folder(cfg):
         return   # another data folder: its file is taken in first (invariant 1); a file not looked at yet
@@ -607,7 +616,7 @@ def record_changes(cfg, warn=None):
         changed = {k: now["wanted"].get(k) for k in ROWS}
     if not changed:
         cfg.d["graphics_rows"] = {**now, "stamp": record.get("stamp"), "file": record.get("file"),
-                                  "held": record.get("held") or {}}
+                                  "held": record.get("held") or {}, **_carried(record)}
         return
     # Written only into the file as the launcher last looked at it (invariant 1): a Save that landed since is taken
     # in first, and the next import decides this change against it. A file it can't read now is said at once.
@@ -1005,6 +1014,11 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
         # no file, nothing written: the record notes it (a new file is then the launcher's or a Save, both news)
         cfg.d["graphics_rows"] = {**record_now, "stamp": None, "file": {}, "held": {}}
         return False
+    if set(held_now) & set(RENDER):
+        # the launcher's render settings when the group was held: a change of them since is newer than that Save
+        record_now["held_launcher"] = (record.get("held_launcher") if set(was_held) & set(RENDER) and
+                                       record.get("held_launcher") else
+                                       {k: cfg.settings.get(k) for k in RENDER_SOURCES})
     stored = store({**record_now, "stamp": file_stamp, "file": file_rows_now, "held": held_now},
                    file_stamp if file_stamp not in (None, "written") else (stamp if stamp is not None else None))
     if not stored:
