@@ -170,11 +170,27 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # the render pass, as it was begun (a validation error, no visible change) (#1216).
 # and 1500 (ReIGlue #119): Vulkan: a readback buffer let go of is destroyed only after the GPU is done
 # with its last copy (a crash with readback_resolve=fast past 256 readback keys) (#1182).
-# The pin is ReIGlue main at #119's merge commit (1490 and 1500 since 426d063).
+# and 1510 (ReIGlue #120): Vulkan: Direct3D's clear view of a 1x depth buffer drawn on that 1x render
+# target where that is exact (vulkan_clear_view_on_owner; on by default since 1590) (#1221).
+# and 1370 (ReIGlue #107): ForzaInputWheelUsers(), an optional read-only export of the guest users that
+# have a racing wheel (unused by the game until #1135: no change) (#878).
+# and 1550 (ReIGlue #124): FORZA_TEST_SHADOW_CEILING, a Vulkan test aid that turns the sun shadow maps'
+# resolves and reloads off for a timing measurement (off unless the variable is set: no change) (#1233).
+# and 1470 (ReIGlue #116): Vulkan and Direct3D 12: the deferred command stream grows without a zero
+# fill (a little less CPU per draw; fh1_deferred_stream_fill, a test setting, 0 by default) (#607).
+# and 1560 (ReIGlue #125): on Windows every integrated GPU gets the draw limit of 100 per submission on
+# both renderers (Linux and Wine unchanged; tools/test_submission_watch.cpp: 512 records) (#1131).
+# and 1570 (ReIGlue #126): FORZA_TEST_A2M (log, off, nodither), a test aid for the green cockpit that
+# logs and can change the alpha-to-mask constant on both renderers (off unless the variable is set: no
+# change) (#1235).
+# and 1590 (ReIGlue #127): Vulkan: vulkan_clear_view_on_owner (1510) on by default: at render scale 1
+# without the upscalers' separate scene and HUD or VR, the sun shadow map's clears no longer cost two
+# depth transfers each (about 12 ms a frame on an Intel UHD) (#1221).
+# The pin is ReIGlue main at #127's merge commit (1590 since 4f53094).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=9a654d1a9f267c6f6145e161e22747270e6c4f51  # test only: ReIGlue branch d3d12-readback-skip-repeats-1540 (1540), a compile check; do not merge
+REIGLUE_COMMIT=cf5a00f0ad80303d1ed3d38ffc8c508f2542c230  # test only: ReIGlue branch d3d12-readback-skip-repeats-1540 (1540, on ReIGlue main 60c63cb), a compile check; do not merge
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
