@@ -170,7 +170,10 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # the render pass, as it was begun (a validation error, no visible change) (#1216).
 # and 1500 (ReIGlue #119): Vulkan: a readback buffer let go of is destroyed only after the GPU is done
 # with its last copy (a crash with readback_resolve=fast past 256 readback keys) (#1182).
-# The pin is ReIGlue main at #119's merge commit (1490 and 1500 since 426d063).
+# and 1510 (ReIGlue #120): Vulkan: Direct3D's clear view of a 1x depth buffer drawn on that 1x render
+# target where that is exact (vulkan_clear_view_on_owner, off by default: no change until it is
+# turned on) (#1221).
+# The pin is ReIGlue main at #120's merge commit (1510 since e040161).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=

@@ -1657,6 +1657,10 @@ undo one for a change that does not conflict (AMD FSR 3 or a DLSS mode after a S
 Upscaling and a separate scene Anti-aliasing method apart, and also put Anti-aliasing back to the game's when the
 Graphics API becomes Direct3D 12 or ReGPU or Ultrawide is turned on, since separate scene AA starts only on Vulkan at
 16:9 (Play refuses it otherwise).
+A game started without the launcher reads the file itself (Title Update 4, not macOS): its rows other than Output,
+Upscaling, MSAA scene resolution and Anti-aliasing replace `forza.toml`'s values for that start, and the command line
+still wins ([graphics-menu.md](graphics-menu.md)). With the launcher nothing changes: Play takes the file in first,
+so `forza.toml` already has those values.
 "Play in VR" sets 72 fps and render scale 2 for that start only (no render scale with FSR 3, DLSS or the cockpit's
 Sharp and Sharpest pictures). Like Battery saver's values they are kept in `launcher.json` (under `vr`, `applied`) and
 not taken from an in-game Save as the player's choice. With a separate anti-aliasing method VR still passes render
