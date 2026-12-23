@@ -14,7 +14,9 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
 
 - **The log:** `forza.log` in the data folder (launcher: Play > **Open log folder**; with
   `tools/play.sh`, `~/.local/share/forza`) holds the current session only. Each start moves the
-  last one's to `forza.previous.log`, replacing the older copy (#609). A session that passes
+  last one's to `forza.previous.log`, replacing the older copy (#609). On Windows, when another
+  game still has the old file open, it stays and the new session is added to its end; the
+  launcher's crash message still reads only the new session (#1191). A session that passes
   50 MB rolls over to `forza.1.log` and starts a new `forza.log`, so one session's log stays under
   100 MB (`log_file_max_mb`, 0 = no limit). For a report, attach `forza.log`, and
   `forza.previous.log` if the problem happened in the session before.
@@ -412,7 +414,12 @@ apply when the game starts.
   [perf.md](perf.md#scene-resolution-below-720p-scene_resolution-347-2026-10-24).
 - **Motion blur** (`motion_blur = false` in `forza.toml` or Display > Picture, or the in-game
   Graphics screen): turns off high-speed blur while leaving tone mapping, bloom and vignette
-  untouched (#588). Useful for high refresh rates or players sensitive to motion blur.
+  untouched (#588). Useful for high refresh rates or players sensitive to motion blur. A change
+  in the in-game Graphics screen takes effect the next time the game starts from the launcher,
+  which takes the screen's choice in (a direct start keeps `forza.toml`'s value; the macOS app
+  writes its `forza.toml` itself, so there it is the next start): by then the game no longer reads
+  the constant the switch changes, so the screen says "Motion blur changes the next time the game
+  starts from the launcher." (#1092, #638).
 
 ## Steam Deck
 

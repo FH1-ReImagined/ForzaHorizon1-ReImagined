@@ -39,6 +39,129 @@ inline std::vector<Row> ChangedRows(const std::vector<Row>& baseline, const std:
   return out;
 }
 
+// The upscaler or anti-aliasing a rebuild request ("id width height scale mode") asks for.
+inline std::string_view RequestMode(std::string_view request) {
+  const auto space = request.rfind(' ');
+  return space == std::string_view::npos ? std::string_view() : request.substr(space + 1);
+}
+
+inline bool IsDlssMode(std::string_view mode) {
+  return mode == "quality" || mode == "balanced" || mode == "dlss" || mode == "dlaa";
+}
+
+// What the screen says when the renderer refuses a rebuild `request` with `status` (its "error: ..."
+// text). The renderer gives the same "initialization failed" for any part of the rebuild that fails;
+// for DLSS the likely causes are named without claiming which one it was.
+inline std::string RebuildFailureMessage(std::string_view status, std::string_view request) {
+  if (status.rfind("error: initialization failed", 0) == 0) {
+    if (IsDlssMode(RequestMode(request)))
+      return "NVIDIA DLSS could not start. It needs a GeForce RTX card and a current NVIDIA driver; "
+             "the game log has the reason. The previous settings are back.";
+    return "The renderer could not start these settings; the game log has the reason. The previous "
+           "settings are back.";
+  }
+  return std::string(status);
+}
+
+// Whether this start's DLSS or DLAA is not running, from the status the renderer writes for the
+// launcher (FORZA_DLSS_STATUS_FILE) and the upscaler the session holds (`session_mode`, the
+// fh1_upscaler setting). The two statuses that end in "continuing with native rendering" count:
+// - "initialization failed": NVIDIA's runtime was tried and could not start;
+// - "output/scale or render-target path is incompatible": written before the runtime is tried. With
+//   another render-target path (render_target_path_vulkan in the extra arguments) every live rebuild
+//   is refused as well; after a hand-made start whose render scale didn't fit, a live switch to
+//   DLSS could work, but the screen then offers it only after a restart.
+// Either way DLSS is not running in this run: the screen offers no DLSS or DLAA choice and keeps
+// the value as "(not running)". Not counted:
+// - the same texts once the session left DLSS: the renderer names its backend "NVIDIA DLSS" for
+//   every mode but FSR 3, Off included, so they then come from a failed live rebuild;
+// - "reconstruction stopped": DLSS stays in the pipeline and the frame is the scene scaled up,
+//   which is not the kept state.
+inline bool DlssDidNotStart(std::string_view status, std::string_view session_mode) {
+  return IsDlssMode(session_mode) && status.rfind("error: NVIDIA", 0) == 0 &&
+         status.find("continuing with native rendering") != std::string_view::npos;
+}
+
+// The renderer rebuilds live only at 1920 x 1080, 2560 x 1440 and 3840 x 2160 (SDK patch 0075), and
+// on macOS also at 1280 x 720 without upscaling or a separate anti-aliasing (patch 0084): the outputs
+// the launcher allows FSR Native AA at too (fsr3.SIZES). A Save that would rebuild at another output
+// stops there with this message. Before, 1280 x 720 reached the renderer and came back as
+// "error: unsupported graphics settings", and a launcher size the row showed as current (a WxH
+// Resolution preset) went out as 2560 x 1440 and was rebuilt there without a word.
+// `label`: the output as the row shows it; `mode`: what the request asks for (RequestedMode);
+// `changed`: this Save picked that output (else it is the start's, and another row needs the rebuild).
+// Empty when the output can be rebuilt.
+inline std::string LiveOutputProblem(std::string_view output, std::string_view label,
+                                     std::string_view mode, bool macos, bool changed) {
+  if (output == "1080p" || output == "1440p" || output == "4k") return {};
+  if (macos && output == "720p") {
+    if (mode == "off") return {};
+    return "At 1280 x 720 only Game MSAA without upscaling can change live. Choose an Output of "
+           "1920 x 1080 or more first, or make this change in the launcher.";
+  }
+  if (changed)
+    return "Output " + std::string(label) + " can't change live: the renderer rebuilds at 1920 x 1080, "
+           "2560 x 1440 and 3840 x 2160 only. Choose it in the launcher (Resolution preset).";
+  return "This change needs a rebuild, and at Output " + std::string(label) + " the renderer can't do "
+         "one: pick an Output of 1920 x 1080 or more first, or change it in the launcher (Resolution preset).";
+}
+
+// The screen's name for an upscaler or anti-aliasing value (the Upscaling and Anti-aliasing rows);
+// a value it does not know (a typo in forza.toml) is "Unknown", never the raw text.
+inline std::string ModeLabel(std::string_view mode) {
+  static constexpr std::pair<std::string_view, std::string_view> kLabels[] = {
+      {"quality", "DLSS Quality"}, {"balanced", "DLSS Balanced"}, {"dlss", "DLSS Performance"},
+      {"dlaa", "NVIDIA DLAA"}, {"fsr3_quality", "FSR 3 Quality"}, {"fsr3_balanced", "FSR 3 Balanced"},
+      {"fsr3_performance", "FSR 3 Performance"}, {"fsr3_native", "FSR Native AA (TAA)"},
+      {"smaa", "SMAA 1x"}, {"fsr1_quality", "FSR 1 Quality"}, {"fsr1_balanced", "FSR 1 Balanced"},
+      {"fsr1_performance", "FSR 1 Performance"}, {"metalfx_temporal", "MetalFX Temporal"},
+      {"metalfx_spatial", "MetalFX Spatial"}};
+  for (const auto& [value, label] : kLabels)
+    if (value == mode) return std::string(label);
+  return "Unknown";
+}
+
+// The choice the Upscaling or Anti-aliasing row adds for the value it shows when that value is not
+// among its choices, so the spinner shows it and a Save that leaves the row alone keeps it (and
+// stores nothing for it). Such a value is never drawn in that start: the rows offer every mode this
+// start can run (DLSS and DLAA need the runtime the launcher names, FSR 3 and SMAA Vulkan, FSR 1
+// ReGPU, MetalFX macOS), and the renderer draws natively instead. Hence "(not running)". Empty
+// value or one already offered: nothing to add.
+struct CurrentChoice {
+  std::string value, label;
+};
+inline std::optional<CurrentChoice> MissingChoice(const std::vector<std::string>& offered,
+                                                  const std::string& value) {
+  if (value.empty() || std::find(offered.begin(), offered.end(), value) != offered.end())
+    return std::nullopt;
+  return CurrentChoice{value, ModeLabel(value) + " (not running)"};
+}
+
+// The upscaler or anti-aliasing a rebuild request asks for: what the two rows show, except that a
+// value a row only keeps (not offered, not running) counts as "off", which is what the game draws
+// with then. The value stays on its row and in the settings files.
+inline std::string RequestedMode(std::string_view upscaler, bool upscaler_kept,
+                                 std::string_view anti_aliasing, bool anti_aliasing_kept) {
+  if (upscaler != "off") return upscaler_kept ? "off" : std::string(upscaler);
+  if (anti_aliasing == "game" || anti_aliasing_kept) return "off";
+  return std::string(anti_aliasing);
+}
+
+// The screen shows at most 240 characters in one text (Native::Text). `note` is added when it fits,
+// else `short_note`, else nothing, so the message itself is always shown.
+constexpr size_t kMaxScreenText = 240;
+inline std::string WithNote(const std::string& message, std::string_view note, std::string_view short_note) {
+  if (message.size() + note.size() <= kMaxScreenText) return message + std::string(note);
+  if (message.size() + short_note.size() <= kMaxScreenText) return message + std::string(short_note);
+  return message;
+}
+
+// Whether a Save's message stays in the description box on this input: until the cursor moves to
+// another row or a row's value changes (the game calls the input handler every frame).
+inline bool KeepSaveMessage(bool shown, bool moved_or_changed) {
+  return shown && !moved_or_changed;
+}
+
 // Rows the launcher checks against each other: an Anti-aliasing row against the Upscaling row
 // beside it, or against its own upscaler when the file has none (ingame.translate_partial). A row it
 // refuses stays in the file, so these two are stored together: when either is to be stored, the
@@ -133,8 +256,8 @@ struct Reader {
     while (at < text.size() && text[at] >= '0' && text[at] <= '9') ++at;
     return at > start;
   }
-  // At most 32 characters: Python's json refuses an integer of more than 4300 digits, and no
-  // writer of this file makes long numbers.
+  // At most 32 characters: the game treats a longer number as a damaged file (no writer of this
+  // file makes long numbers, and Python's json refuses an integer of more than 4300 digits).
   bool Number() {
     const size_t start = at;
     if (!NumberToken()) return false;
@@ -284,14 +407,15 @@ inline std::string MergeSettingsFile(std::string_view existing, const std::vecto
   return out;
 }
 
-// The message when Direct3D 12 refuses a whole Save because the Quality preset picked in it moves
-// rows that need the Vulkan renderer (`rows`: their labels on the screen).
+// The message when Direct3D 12 refuses a whole Save that picks a Quality preset while rows that
+// need the Vulkan renderer moved, whether the preset moved them or they were changed by hand in the
+// same Save (`rows`: their labels on the screen). A preset is applied whole or not at all.
 inline std::string PresetRefusal(const std::vector<std::string>& rows) {
   std::string names;
   for (size_t i = 0; i < rows.size(); ++i)
     names += (i == 0 ? "" : i + 1 == rows.size() ? " and " : ", ") + rows[i];
-  return "Nothing saved: this Quality preset changes " + names + ", which " +
-         (rows.size() == 1 ? "needs" : "need") + " the Vulkan renderer.";
+  return "Nothing saved: " + names + (rows.size() == 1 ? " needs" : " need") +
+         " the Vulkan renderer, and a Quality preset is applied whole or not at all.";
 }
 
 // The Vulkan renderer rebuilds live only at an MSAA scene of 1x to 3x (SDK patch 0075). A launcher
@@ -301,7 +425,8 @@ inline std::string PresetRefusal(const std::vector<std::string>& rows) {
 inline std::string LiveSceneScaleProblem(std::string_view scale) {
   if (scale.size() != 1 || scale[0] < '4' || scale[0] > '8') return {};
   return "Render scale " + std::string(scale) + "x from the launcher can't change live. With Upscaling "
-         "Off, set MSAA scene resolution to 3x or lower first, or make this change in the launcher.";
+         "Off and Anti-aliasing on Game MSAA, set MSAA scene resolution to 3x or lower first, or make "
+         "this change in the launcher.";
 }
 
 }  // namespace forza::graphics_menu::save

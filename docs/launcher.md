@@ -675,7 +675,11 @@ indexes descriptions, not personal field values such as paths or server addresse
 After an unexpected game exit, **Play > Review crash report…** shows an editable report
 with the fault, host/guest call chain when logged, launcher/game versions, OS, GPU,
 launch-time graphics settings and the last 200 log lines (at most 64 KiB). Startup GPU
-and driver details are also collected from the first 32 KiB. Collection runs in the
+and driver details are also collected from the first 32 KiB. When the log names the card the game opened (`DXGI adapter in use` / `Vulkan device in use`; the last such
+line wins), the first GPU line is `GPU (in use)` with that card's name, on every OS (#1193). `GPU (launcher
+detection)` follows only when it names another card (another vendor, or the same vendor with a different full
+name; a detection without a vendor, such as `Steam Deck`, always follows, the placeholder `Unknown (add GPU and
+driver)` does not). Without that log line the report has the single `GPU (launcher detection)` line. Collection runs in the
 background; Play waits until collection finishes so another launch cannot replace
 the log being read. Navigation remains available. Normal closes, launcher Stop and
 successful game relaunches do not offer a crash report.
@@ -683,9 +687,30 @@ Before each start (Play and the shader prebuild) the launcher moves `forza.log` 
 `forza.previous.log` and its 50 MB roll `forza.1.log` to `forza.previous.1.log`, replacing the
 older copies (#609), so the report reads this session only; it reads the start of the session
 from `forza.1.log` when the session rolled over. On Windows a `forza.log` that an older game
-still has open stays, `launcher.log` notes it, and the new session is added to its end. If
-startup fails before writing a new log, the previous run's log is excluded from both crash
-classification and the report. The report ends with which files to attach.
+still has open stays, `launcher.log` notes it, and the new session is added to its end. The
+launcher then remembers the file's size and last bytes before the start, and the crash reason,
+the report (its tail, startup part and GPU line), the clean-close check, the shader prebuild
+result and the shader progress read only from that point (#1191). At 50 MB the game renames the
+file to `forza.1.log`; once nothing else has it open that works, and the point counts in
+`forza.1.log`. While the older game still holds it the rename fails and the game empties
+`forza.log` in place instead; the session's earlier lines are then lost, and the file is read
+from its start. A file that became smaller, another file, or one whose bytes before that point
+changed is read from its start. When a kept part is skipped, the report's "Full log" part also
+says which file still holds the session before and at which byte this one starts. If startup fails before writing a
+new log, the previous run's log is excluded from both crash classification and the report. The report ends with which files to attach.
+A stop the abort handler ends ("Aborted (signal 22)" on Windows, 6 on Linux) is titled by the critical
+line logged just before it, when there is one (a `[FATAL]` line, for example). After a graphics device loss
+(#1189: the game logs `Graphics device lost` and stops) the Play page says that the graphics driver reset or
+removed the graphics device, shows the renderer's line (Direct3D 12's `D3D12 device removed: HRESULT ...`,
+Vulkan's `VK_ERROR_DEVICE_LOST` lines, or its failed-submission line when the device-lost line follows it)
+and the device-lost line, and says to send forza.log; on Vulkan it also names Settings > Advanced > Log >
+**Detailed GPU reset report** (AMD only), unless that setting was on or the launch chose an NVIDIA or Intel
+card. The report's title is "Crash: Graphics device lost (HRESULT 0x887A0005 DEVICE_REMOVED)" or
+"(VK_ERROR_DEVICE_LOST)"; when the log does not say the result, it names the renderer the game started with
+("(Vulkan)", "(Direct3D 12)"; on Windows only `gpu_backend = "vulkan"` or no `gpu_backend` is Vulkan, since the
+stock plugin starts Direct3D 12 for any other value). Its Fault holds the same lines, and its graphics card
+line shows the card's name only, or the vendor ("NVIDIA graphics") when Windows gave only a device id. ReGPU logs its device loss to its own `regpu.log`, not forza.log, so the
+launcher does not see it. Tests: `launcher/test_device_loss.py`.
 
 Known folders, profile IDs, custom server addresses and common secret fields are
 removed on a best-effort basis. Arbitrary environment variables, command lines,
@@ -872,6 +897,10 @@ modal dialogs, game launch signals and input suspension. Run it on either OS wit
 platform. Release CI also runs `launcher/packaging/gamepad_smoke.py` through each frozen
 launcher to verify its bundled SDL library. These automated virtual-device checks do not
 replace a physical-controller/Steam Deck acceptance check.
+The standalone bundles ship SDL2 itself only (`SDL2.dll`, `libSDL2-2.0.so`; `SDL2_CORE_LIBS` in
+`forza-launcher.spec`), not the wheel's SDL2_image, SDL2_mixer, SDL2_ttf, SDL2_gfx and their codec
+libraries, which the launcher never loads (#354). The smoke script prints the SDL version and the file it
+loaded, and fails when that file is not the bundle's or when the bundle's SDL folder holds anything else.
 
 ## Controller guide
 
@@ -1276,6 +1305,11 @@ second address in `pins.py` (`_with_copy`).
   so the launcher downloads the same file from this repository's release `sdk-base-0.10.0.24`, with
   upstream's address as the second, #981) plus ReIGlue's plugin, runtime and codegen tool (the project's fork, built at its pinned commit) from
   `sdk-overlay/rexglue-overlay-<os>-amd64.tar.gz`, which CI builds and the installer carries.
+  On Linux the overlay also carries ReIGlue's headers (its entries of `include/`) and
+  `share/rexglue/` (the `rex_app.cpp` and entry point the game compiles); each replaces the
+  nightly's of the same name whole, so a Linux build compiles the SDK's sources as a Windows one
+  does (#1195; [sdk_patches.md](sdk_patches.md#what-a-linux-build-takes-from-reiglue)). The
+  Windows overlay is a whole ReIGlue install.
   ReIGlue's own FFmpeg submodule (the XMA decoder) is cloned from this organisation's fork,
   FH1-ReImagined/FFmpeg, not from the personal repository it started as (#985); `tools/build_rexglue_sdk.sh`
   runs `git submodule sync` first, so a source clone made earlier moves to the new address too.
@@ -1393,9 +1427,37 @@ now stops the game the way the close button does: on Windows it posts WM_CLOSE t
 it is still there after 10 s; on Linux `terminate()` is SIGTERM, which SDL turns into the same close request. Not tested on
 a real Windows machine (the code is exercised with the window call stubbed).
 
+A close that never finishes (#1079: with Keyboard and mouse on, closing the focused window could deadlock in the SDK
+before "Window closing, shutting down...", and the game kept running) is ended by the game itself. The window's close
+request and the pause menu's Quit to desktop arm a watchdog (`src/platform/close_watchdog.cpp`); a normal close has ended
+the process about a quarter of a second later, so if the process is still there 10 s later the watchdog writes
+`FORZA: the close did not finish in 10 s; ending the process` to forza.log and ends it with exit code 0 (`TerminateProcess`
+on Windows, `_exit` on Linux and macOS), which the Play page treats like any other close. It waits longer, with
+`FORZA: the close is waiting for a game save to finish` (again every 30 s, with the time waited and what holds it), while
+one of the game's save calls runs (Title Update 4 builds, whatever the Native pause menu setting; the disc build has no
+such hook and relies on the file check) or while a file in a save folder (`<user data>/<profile>/4D5309C9`, for profile
+folders of 16 hex digits other than the DLC folder `0000000000000000`) changed its time or size, appeared or went away
+in the last 2 s. Changes count from the watchdog's first look on, a quarter of a second after the close. However long
+that wait, the process ends 60 s after the close request with `FORZA: the close was ended after 60 s; held by ...` (a
+save call still running, a save file still changing, the watchdog not answering, or "nothing the watchdog can see"
+when none of those shows): a thread of its own checks that, so a save call stuck behind the stuck close or a file look
+that hangs on a network folder cannot keep the game alive. A
+forced end loses what a Task Manager kill would: a save inside a hooked call is waited for (up to the 60 s), anything else
+stops where it is. Like a normal close, which also ends with `_Exit` 200 ms after telling the guest threads to stop, it
+runs no teardown; forza.log is flushed line by line, and the graphics settings and the Vulkan driver cache are written to
+a temporary file and renamed. The game's own restart (an invite, the benchmark) never arms it, and ends the process or
+replaces it with `execv`, which ends the watchdog with it. The launcher's Stop on Windows still ends the game 10 s after
+asking it to close (`STOP_GRACE_SECONDS` in `launcher/forza_launcher/game.py`), also while the game waits for a save; on
+Linux Stop sends the close request again, which does not end a close that waits for a save: the 60 s cap does. The
+deadlock itself is fixed once the SDK pin includes ReIGlue 1360; until then the watchdog is what ends such a close. To see
+the watchdog end a close, start the game with `FORZA_TEST_CLOSE_STALL=1` (test only: the close then stops right after
+arming it) and close the window. Tests: `forza-recomp/tests/close_watchdog_test.cpp`.
+
 "Last errors in the log" skips lines the game writes in normal play (`game.HARMLESS_ERRORS`: `ffmpeg:` audio frames,
-`Unimplemented XLIVEBASE/XAM message`, `ResolvePath(... device not found`, `[NtCreateFile] FAILED`, `STUB`), and shows
-no list when nothing else is left. Tests: `launcher/test_game_exit.py`.
+`Unimplemented XLIVEBASE/XAM message`, `ResolvePath(... device not found`, `[NtCreateFile] FAILED`, `STUB`,
+`XMsgStartIORequestEx: app 000000F1 undefined`, logged at start in normal play) and the
+fault handler's host stack, guest registers and guest call chain lines (those stay in the crash report's Call chain),
+and shows no list when nothing else is left. Tests: `launcher/test_game_exit.py`, `launcher/test_device_loss.py`.
 
 ## Settings
 
@@ -1493,12 +1555,14 @@ The first time a checklist asks to start the VR app, connect and put on the head
 listing what VR overrides. The four settings are launcher-only
 (never written to forza.toml); an older config's `vr_mode` is just the chosen mode ([vr.md](vr.md)).
 On Windows, Display also offers DLSS Quality, Balanced, Performance and DLAA,
-with independent 1080p/1440p/4K output and automatic NVIDIA runtime setup. See [`native_dlss.md`](native_dlss.md).
+with independent 1080p/1440p/4K output and automatic NVIDIA runtime setup (not offered on an NVIDIA card the launcher knows by name to be without RTX, such as a GeForce GTX; a saved mode stays in launcher.json and Play starts without it and says so, until the player picks another anti-aliasing or upscaling method; `dlss.supported`, `dlss.fallback`). See [`native_dlss.md`](native_dlss.md).
 On every platform and GPU the Upscaling filter also offers **AMD FSR 3 (temporal)**, with FSR 3
 quality (Quality, Balanced, Performance, Native AA) and output (1080p, 1440p, 4K): Play adds
 `--resolution`, `--resolution_scale`, `--fh1_output_width/height`, `--fh1_upscaler=fsr3_<mode>`
 and keeps `--present_effect=fsr` as the presenter filter and fallback (`fsr3.py`; DLSS wins
-when it is on). See [Rendering issues](rendering.md#temporal-upscaling-with-amd-fsr-3-51-2026-10-16).
+when it is on). Anti-aliasing > FSR Native AA (TAA) reconstructs at the Resolution preset instead,
+at 1080p, 1440p or 4K; at any other preset (Default, 720p, a WxH) Play uses the game's own anti-aliasing and
+says so (`fsr3.native_aa_fallback`, #1180, see [antialiasing.md](antialiasing.md)). See [Rendering issues](rendering.md#temporal-upscaling-with-amd-fsr-3-51-2026-10-16).
 Online: public (`forza-reimagined.playit.plus:56677`, written as `live_server` and `FORZA_SERVER`),
 local (the launcher starts the Forza Live server inside its own executable, or reuses one
 on port 21201, like `play.sh`), your own, or offline. **Online > Servers** (#587,
@@ -1553,9 +1617,20 @@ still come last. Auto applies on a Steam Deck (as the GPU detection finds it) wh
 `/sys/class/power_supply` online (type Mains, USB, ...) and the system battery discharging; a controller's or a
 mouse's battery (scope Device) does not count. The power source is read once, at Play; Auto on another PC shows that
 it never applies there. An in-game Graphics Save stores only the rows the player changed (#1092, see
-[graphics-menu.md](graphics-menu.md)), so battery saver's values reach it only in a row the player changed there; a
-file from an older build holds every row, so the values battery saver forced at the last start (kept in
-`launcher.json` under `power`) are still not taken from it as the player's choice. The shader
+[graphics-menu.md](graphics-menu.md)), so battery saver's values reach it only in a row the player changed there,
+with one exception: Upscaling, Anti-aliasing and Output are stored together as the screen shows them when either of the
+first two changed. Battery saver runs FSR 3 as FSR 1, so the screen shows Upscaling Off; if the player then picks SMAA,
+the stored Upscaling Off turns FSR 3 off in the launcher, and at a start Resolution of 1080p and up the stored Output
+sets FSR 3's output to it. At 1280 x 720 (the usual case on a Steam Deck, whose preset leaves Resolution at the default)
+the stored Output sets only Resolution, to 720p, and FSR 3's output stays; an output the screen cannot store (a WxH
+Resolution) is not stored at all. A Save of 0.5.0 and earlier holds every row, so the values battery saver forced at the last start (kept in
+`launcher.json` under `power`) are still not taken from it as the player's choice. Upscaling and Anti-aliasing go
+in together, though: when a Save changed them from what the start ran, all of their values go in, battery saver's
+included, so FSR 3 turned on in the game brings the game's own anti-aliasing, which battery saver had set too, and
+the launcher does not hold FSR 3 with SMAA, which the next start without battery saver (on mains power, for Auto)
+refuses; a start with it turns SMAA into the game's own and runs (#1169; `power.without_forced`). A Save of 0.5.0 and
+earlier, which holds every row, also holds the Upscaling Off the screen showed for battery saver's FSR 1, and that Off
+still turns FSR 3 off in the launcher. The shader
 prebuild plans with the player's own settings. Tests: `launcher/test_power.py` (fake sysfs).
 
 An in-game Graphics Save and a change in the launcher (#1092): the newer one wins. Besides taking the in-game
@@ -1568,7 +1643,7 @@ Play, nor bring back what Reset or the recommended settings set. A Save made aft
 wins. On the Settings page the rows the Save changed show its values in place: the row being typed in or dragged is
 not rebuilt, and gets the whole value typed. A change there whose row the Save turned off (a separate Anti-aliasing
 method after a Save with FSR 3 or DLSS, Render scale after a Save with SMAA, FSR 3 quality after a Save with Upscaling
-Off) still wins, unless the Save already holds that value (Game MSAA after a Save with FSR 3 is what the Save made, so
+Off) still wins, unless the Save already holds that value (Anti-aliasing at Game default after a Save with FSR 3 is what the Save made, so
 it stays as it is). The Save's values of the settings that turn that row off are then put back, with what changing
 them on the page sets too (FSR 3 or DLSS back sets Anti-aliasing to the game's), and only if Play accepts the result;
 the rest of the Save stays. If no such put-back does, the whole Save is left out, as if it had not been waiting, and
@@ -1667,7 +1742,8 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   the button "Use the recommended settings for this card" applies them again. Reset settings restores the preset.
 * **PC specs** (#206, `launcher/forza_launcher/specs.py`, no Qt): the launcher also reads the CPU (name, physical cores,
   AVX2 as a stand-in for FMA3), the RAM and the card (name, video memory, integrated or not) and keeps them in
-  `launcher.json` under `specs`; they are detected again when the graphics card changes or with "Check this PC again".
+  `launcher.json` under `specs`; they are detected again when the graphics card changes or with "Check this PC again"
+  (a check that finds nothing, or no card where one was stored, keeps the specs found before and says so).
   Linux reads `/proc/cpuinfo`, `/proc/meminfo`, amdgpu's `mem_info_vram_total`, `nvidia-smi` and `lspci -mm`; Windows
   uses the same single PowerShell query (video memory from the display class registry key, as `AdapterRAM` stops at
   4 GB) and `IsProcessorFeaturePresent(40)`. `FORZA_SPECS="cpu_cores=4,avx2=0,ram=8,vram=4,integrated=0"` overrides.
@@ -1677,7 +1753,31 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   (low CPU) or 60 fps, and render scale 2 only with a high-end card, on top of the vendor preset (whose known problems
   always win). On an entry card (low graphics, or a GTX / RX 400-500-era card with 4 GB; not a Steam Deck) it also gets
   the 540p 3D scene (#640: a GTX 1650 Ti laptop is limited by its GPU at the 720p scene, 46.8 -> 54.3 fps in the
-  benchmark, docs/perf.md). An existing launcher.json on an entry card gets it too, once (`migrated.scene_540`),
+  benchmark, docs/perf.md). On integrated graphics (the card the game would use; a Steam Deck too, whose preset
+  already has it) a new launcher and Reset settings also set Settings > Graphics > Picture > Scene anti-aliasing
+  (MSAA) Off (#640, `specs.INTEGRATED_SETTINGS`), whatever card is chosen, "Other / not sure" included, as with the
+  540p scene: faster, with rougher edges. In the benchmark at the 720p scene a 10th-generation Intel UHD ran
+  5.7 -> 6.8 fps (Direct3D 12, RTV path) and 5.4 -> 6.5 fps (Vulkan) with it Off instead of the game's 4x, and a
+  player's Radeon 740M 32.6 -> 34.8 fps with it Off at the 540p scene (#1081; conditions in
+  [perf.md](perf.md#scene-anti-aliasing-off-by-default-on-integrated-graphics-640-2026-12-21)). "Use the
+  recommended settings for this card" (and Yes when choosing a card) and Reset settings set it too, also when the
+  stored Vulkan probe says the device the game takes for the chosen card is integrated (a laptop with a UHD and a
+  GeForce, Intel chosen: `Config.integrated_graphics`; only on Vulkan and on Direct3D 12 without a device index of the
+  player's, never on ReGPU, nor when the Advanced fields choose the GPU or can't be read). A new launcher has no probe yet when it gets its defaults, so it goes by the specs alone.
+  The specs a launcher.json holds from an older launcher are detected once again (`specs.RULES`), at most once per
+  launcher run. A detection that finds nothing, or no card name or only the card's vendor where a card name was
+  stored (one query failed while the CPU and RAM ones answered), keeps the stored specs and is tried again at the next start, at most at three starts
+  (`specs.tries`, saved as soon as the window is built: `Config.detect_specs_at_start`); then the stored specs are kept for these rules, so a query that keeps failing (PowerShell's 12 s
+  limit) does not hold up every start. After it
+  the stored settings stay as they are, but (a) Match display follows the graphics tier, so a PC that moves out of the
+  low or mid tier loses its 60 fps cap there and one that moves into them gets it; (b) a profile whose earlier
+  detection had failed can now get the one-time move to the 540p 3D scene, with its notice; (c) the PC-specs banner can
+  come back once for the hardware. The "Recommended:" line says so and where to change it (with "Other / not
+  sure", the card area says the general defaults include it); a launcher.json that already holds settings keeps its
+  value (the banner's "Use recommended" does not set it), and discrete cards keep 4x. After a change from
+  integrated to discrete graphics Off stays, as the 540p scene does, and only Reset settings brings back 4x. An
+  existing launcher.json on an entry
+  card gets the 540p scene too, once (`migrated.scene_540`),
   with a notice on the Play page that says where to change it back (Settings > Graphics > 3D scene resolution);
   a player who sets 720p again keeps it. Only where 540p is drawn: FSR 3, DLSS, a separate anti-aliasing method and
   Ultrawide gameplay keep 720p. With high-end graphics (not a Steam Deck) a new launcher also starts above the
@@ -1692,7 +1792,7 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   use it?", after the warnings when there are some), only for the settings still at their default: a value the
   player chose stays. Either button answers it for this hardware (`specs.world_detail` in `launcher.json`, the
   hardware signature), and a new launcher counts as answered, so setting Console again later brings no offer.
-  The in-game Graphics screen's Car detail, Shadow softness, Ambient occlusion and Texture filtering start from
+  The in-game Graphics screen's Car detail, Lighting, Shadow softness, Ambient occlusion and Texture filtering start from
   the launcher's values and its Save writes them back into `launcher.json` (`graphics-settings.json`, imported
   setting by setting at startup, on game exit, before Play, before Prebuild shaders and before a change made in the
   launcher (#1092), refreshing the Settings page), so the two agree, except for skipped rows and ReGPU FSR 1 rows, which stay in `graphics-settings.json`.
@@ -1789,8 +1889,8 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
 | Card | Preset | Marked as a known problem |
 |---|---|---|
 | NVIDIA | Vulkan, render scale 1, AMD FSR 1, 60 fps, shader cache and background shader compilation on (scale 2 is the most you should need) | Direct3D 12 (Windows): flicker, green reflections on glass and paint (#46). Render scale 3 and above: flicker and coloured artifacts across the map (#47). Background compilation or the shader cache off: Vulkan stutter (#49, open: warm-cache stutter unmeasured). Traffic car glow in the distance (#48): no setting avoids it |
-| AMD (Linux and Windows) | Vulkan, render scale 1, AMD FSR 1, 60 fps | none; render scale 3 and 4 are clean on Radeon (Vulkan/RADV, and Direct3D 12 under vkd3d-proton at 3) |
-| Intel | Vulkan, render scale 1, AMD FSR 1, 30 fps (Direct3D 12 on Windows where the iGPU's driver is below Vulkan 1.3 or on Intel's legacy branch before 31.0.101.2141, above) | a driver below Vulkan 1.3 or on the legacy branch before 31.0.101.2141 (#669, #640, #1065); Direct3D 12 is marked as the slower render target path on Intel (the SDK puts Intel on its ROV path), ReGPU as untested and render scale 2 and up as slow. A note gives the measured speed: on Windows a 10th-generation UHD on Direct3D 12 runs free roam at about 7 fps even at the 540p scene with Scene anti-aliasing Off (#640, [perf.md](perf.md#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09)); newer Intel graphics and Linux are not measured. A second note points to Shadow detail Very low for a PC that cannot hold 30 fps (#1046, below); the preset never sets it |
+| AMD (Linux and Windows) | Vulkan, render scale 1, AMD FSR 1, 60 fps; on integrated graphics also Scene anti-aliasing Off (PC specs, above) | none; render scale 3 and 4 are clean on Radeon (Vulkan/RADV, and Direct3D 12 under vkd3d-proton at 3) |
+| Intel | Vulkan, render scale 1, AMD FSR 1, 30 fps (Direct3D 12 on Windows where the iGPU's driver is below Vulkan 1.3 or on Intel's legacy branch before 31.0.101.2141, above); on integrated graphics also Scene anti-aliasing Off (PC specs, above) | a driver below Vulkan 1.3 or on the legacy branch before 31.0.101.2141 (#669, #640, #1065); Direct3D 12 is marked as the slower render target path on Intel (the SDK puts Intel on its ROV path), ReGPU as untested and render scale 2 and up as slow. A note gives the measured speed: on Windows a 10th-generation UHD on Direct3D 12 runs free roam at about 7 fps even at the 540p scene with Scene anti-aliasing Off (#640, [perf.md](perf.md#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09)); newer Intel graphics and Linux are not measured. A second note points to Shadow detail Very low for a PC that cannot hold 30 fps (#1046, below); the preset never sets it |
 | Steam Deck | Vulkan, render scale 1, AMD FSR 1, 30 fps, Scene anti-aliasing Off, Console shadow and texture detail, 3D scene at 720p, Letterbox on, shader cache and background shader compilation on; Battery saver (above) stays off, as on every PC ([steam_deck.md](steam_deck.md)) | render scale above 1 and a frame rate above 40: the Deck ran 17 to 25 fps (#45); 40 suits its screen at 40 Hz (LCD) or 80 Hz (OLED) |
 
 Tests: `python3 -m unittest launcher/test_gpu.py` (detection from a fake sysfs and PowerShell / wmic output, presets
@@ -1831,8 +1931,9 @@ draws the console's picture. The measurements and the cause of each change are i
 * `release.yml` (PRs to `main`, tags `v*`, manual): `launcher-tests` runs the Python unit
   and offscreen Qt tests on Windows and Linux without waiting for an SDK build; release
   publishing requires both test jobs to pass. `sdk-linux` (`tools/build_rexglue_sdk.sh` +
-  `tools/package_sdk_overlay.sh`, cached on the patches), `sdk-windows` (clang-cl on a Windows
-  runner), then `launcher-linux` (PyInstaller, `launcher/packaging/make_package.py` makes
+  `tools/package_sdk_overlay.sh`), `sdk-windows` (clang-cl on a Windows runner; both keep the overlay in
+  the Actions cache, keyed on the patches and the files they test, except on a release tag `v*`, which
+  builds both fresh, #354), then `launcher-linux` (PyInstaller, `launcher/packaging/make_package.py` makes
   `ForzaHorizon1-ReImagined-linux-x86_64.tar.gz` with `install.sh`, `.desktop`, icon) and
   `launcher-windows` (PyInstaller, Inno Setup `launcher/packaging/installer.iss`: per-user
   install with Start menu and optional desktop shortcut, bundled VC++ 2015-2022 x64
@@ -1898,6 +1999,8 @@ draws the console's picture. The measurements and the cause of each change are i
   back (`test_installer.ps1` reads both programs' resources from the installed files). `installer.iss` sets the installer's own (`VersionInfoVersion` from `/DVersionNumeric`, company,
   product, description, original file name). Linux is untouched: the spec only passes `version=` on
   Windows, and the Linux job and the Flatpak build use the stock PyInstaller wheel or none.
+  Two of the files flagged in the 0.5.0 zip were `SDL2_image.dll` and `SDL2_mixer.dll` from
+  `pysdl2-dll`, which the launcher never used; since #354 the spec keeps only `SDL2.dll` from that wheel.
   Code signing (#354) goes through SignPath Foundation and is off until the repository variable
   `SIGNPATH_ORGANIZATION_ID` and the secret `SIGNPATH_API_TOKEN` exist (`SIGNPATH_PROJECT_SLUG` if the
   SignPath project is not `ForzaHorizon1-ReImagined`); it never runs on pull requests, so until then

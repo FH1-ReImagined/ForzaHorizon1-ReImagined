@@ -51,7 +51,7 @@ datas += [(str(root / 'forza_launcher' / 'haptics' / 'vendor' / name), 'forza_la
 if sys.platform != 'linux':
     hidden += ['hid']
 hidden += ["certifi"] + collect_submodules("truststore")
-# PySDL2 loads SDL through ctypes; retain the wheel's DLL directory and licenses.
+# PySDL2 loads SDL through ctypes from the wheel's library folder; only SDL2 itself is kept (SDL2_CORE_LIBS, #354).
 datas += collect_data_files("sdl2dll")
 hidden += ["sdl2dll"]
 
@@ -128,6 +128,27 @@ if sys.platform == "win32":
 LINUX_SYSTEM_LIBS = {"libstdc++.so.6", "libgcc_s.so.1", "libgbm.so.1"}
 if sys.platform.startswith("linux"):
     a.binaries = [entry for entry in a.binaries if Path(entry[0]).name not in LINUX_SYSTEM_LIBS]
+# The pysdl2-dll wheel holds SDL2 and also SDL2_image, SDL2_mixer, SDL2_ttf, SDL2_gfx and the codec libraries
+# they need (libavif, libwebp, libtiff, libopus, libxmp...). The launcher uses SDL2 itself only, to read
+# controllers (forza_launcher/gamepad.py), and PySDL2 loads the other four only from sdl2.sdlimage,
+# sdl2.sdlmixer, sdl2.sdlttf and sdl2.sdlgfx, which nothing imports. SDL2.dll needs none of them. So only
+# SDL2 is shipped: antivirus engines flagged the unused SDL2_image.dll and SDL2_mixer.dll of 0.5.0 (#354).
+# A new use of an SDL2_* library needs its file (and the ones it links to) added here and in
+# packaging/gamepad_smoke.py, which fails the release build when the folder holds anything else. Windows and
+# Linux only: there is no macOS launcher build, and its wheel names the files differently.
+SDL2_CORE_LIBS = {"SDL2.dll", "libSDL2-2.0.so"}
+
+
+def _sdl2_extra(dest):
+    p = Path(dest)
+    return "sdl2dll" in p.parts and p.name not in SDL2_CORE_LIBS
+
+
+if sys.platform in ("win32", "linux"):
+    a.binaries = [entry for entry in a.binaries if not _sdl2_extra(entry[0])]
+    a.datas = [entry for entry in a.datas if not _sdl2_extra(entry[0])]
+    if not any("sdl2dll" in Path(entry[0]).parts for entry in a.binaries + a.datas):
+        raise SystemExit("pysdl2-dll has no " + " or ".join(sorted(SDL2_CORE_LIBS)) + ": update SDL2_CORE_LIBS (#354)")
 pyz = PYZ(a.pure)
 # The Windows version resource (company, product, description, versions, original file name) of
 # forza-launcher.exe, generated from forza_launcher/_version.py (#482, #354). Windows only: the Linux

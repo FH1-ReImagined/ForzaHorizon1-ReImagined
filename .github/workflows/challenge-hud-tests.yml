@@ -73,6 +73,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\frame-rate-choices-test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          clang-cl /nologo /std:c++17 /EHsc /W4 /WX forza-recomp/tests/close_watchdog_test.cpp /Fe:close-watchdog-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\close-watchdog-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           clang-cl /nologo /std:c++17 /EHsc /W4 /WX forza-recomp/tests/graphics_menu_save_test.cpp /Fe:graphics-menu-save-test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\graphics-menu-save-test.exe
@@ -95,6 +99,8 @@ jobs:
           ./auto-pause-test
           g++ -std=c++17 -Wall -Wextra -Werror forza-recomp/tests/frame_rate_choices_test.cpp -o frame-rate-choices-test
           ./frame-rate-choices-test
+          g++ -std=c++17 -Wall -Wextra -Werror forza-recomp/tests/close_watchdog_test.cpp -o close-watchdog-test
+          ./close-watchdog-test
           g++ -std=c++17 -Wall -Wextra -Werror forza-recomp/tests/graphics_menu_save_test.cpp -o graphics-menu-save-test
           ./graphics-menu-save-test
       - if: runner.os == 'Linux'

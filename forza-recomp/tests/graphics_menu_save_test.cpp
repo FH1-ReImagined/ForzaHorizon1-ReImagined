@@ -40,6 +40,113 @@ std::string Settings(const std::string& text) {
 int main() {
   const auto opened = Opened();
 
+  // A refused rebuild: a DLSS start failure names the likely causes without claiming one; other
+  // refusals keep the renderer's text. The request is the one the screen sends.
+  const std::string dlss_failed =
+      "NVIDIA DLSS could not start. It needs a GeForce RTX card and a current NVIDIA driver; the game log "
+      "has the reason. The previous settings are back.";
+  const std::string init_failed = "error: initialization failed; previous settings restored";
+  for (const char* mode : {"quality", "balanced", "dlss", "dlaa"})
+    Check(RebuildFailureMessage(init_failed, std::string("7 2560 1440 1 ") + mode) == dlss_failed,
+          "every DLSS mode and DLAA get the DLSS text");
+  const std::string other_failed =
+      "The renderer could not start these settings; the game log has the reason. The previous settings are back.";
+  for (const char* mode : {"off", "smaa", "fsr3_quality", "fsr3_native", "fsr1_quality", ""})
+    Check(RebuildFailureMessage(init_failed, std::string("7 2560 1440 1 ") + mode) == other_failed,
+          "other modes' failure says so in plain words");
+  Check(RebuildFailureMessage("error: unsupported graphics settings", "7 2560 1440 1 quality") ==
+            "error: unsupported graphics settings",
+        "another DLSS refusal keeps the renderer's text");
+  Check(RebuildFailureMessage(init_failed, "quality") == other_failed, "a request without fields has no mode");
+  for (const char* status : {"error: could not finish pending GPU work",
+                             "error: live graphics currently requires standard 16:9 host rendering",
+                             "error: reconstruction and recovery failed; return to native rendering"})
+    Check(RebuildFailureMessage(status, "7 2560 1440 1 off") == status, "the other renderer texts stay as they are");
+
+  // DLSS that did not start in this run, from the renderer's status for the launcher (#1181): only
+  // while the session is still on a DLSS or DLAA mode, and only when the game then draws natively.
+  const std::string init_status = "error: NVIDIA DLSS initialization failed; continuing with native rendering. See the game log.";
+  const std::string scale_status = "error: NVIDIA DLSS output/scale or render-target path is incompatible; continuing with native rendering.";
+  const std::string stopped_status = "error: NVIDIA reconstruction stopped. This session uses bilinear scaling; turn DLSS off and restart for native rendering. See the game log.";
+  for (const char* mode : {"quality", "balanced", "dlss", "dlaa"}) {
+    Check(DlssDidNotStart(init_status, mode), "a DLSS start whose runtime failed");
+    Check(DlssDidNotStart(scale_status, mode), "a DLSS start whose output, scale or render-target path did not fit");
+  }
+  for (const char* mode : {"off", "smaa", "fsr3_quality", "fsr3_native", ""})
+    Check(!DlssDidNotStart(init_status, mode), "a failed live rebuild in another mode is not a failed DLSS start");
+  Check(!DlssDidNotStart(stopped_status, "quality"), "DLSS that stopped scales the frame up: not the native state");
+  for (const char* status : {"ready: quality active: 1706x960 -> 2560x1440", "", "error: AMD FSR 3 initialization failed; continuing with native rendering. See the game log."})
+    Check(!DlssDidNotStart(status, "quality"), "a running DLSS or another backend's status does not");
+
+  // A note is added only when the message still fits the screen's 240 characters.
+  Check(WithNote("Settings saved.", " Long note.", " Short.") == "Settings saved. Long note.", "the note when it fits");
+  Check(WithNote(std::string(200, 'x'), std::string(60, 'n'), " Short.") == std::string(200, 'x') + " Short.",
+        "the short note when only it fits");
+  Check(WithNote(std::string(239, 'x'), " Long note.", " Short.") == std::string(239, 'x'), "no note when neither fits");
+
+  // An output the renderer can't rebuild at (#1194): said before the renderer refuses it.
+  const std::string no_720p =
+      "Output 1280 x 720 can't change live: the renderer rebuilds at 1920 x 1080, 2560 x 1440 and 3840 x 2160 only. "
+      "Choose it in the launcher (Resolution preset).";
+  for (const char* mode : {"off", "fsr3_native", "smaa", "fsr3_quality"})
+    Check(LiveOutputProblem("720p", "1280 x 720", mode, false, true) == no_720p, "1280 x 720 is never live on Linux or Windows");
+  Check(LiveOutputProblem("720p", "1280 x 720", "off", true, true).empty(), "macOS rebuilds 1280 x 720 with Game MSAA");
+  Check(LiveOutputProblem("720p", "1280 x 720", "fsr3_native", true, true) ==
+            "At 1280 x 720 only Game MSAA without upscaling can change live. Choose an Output of 1920 x 1080 or more "
+            "first, or make this change in the launcher.",
+        "macOS 1280 x 720 with FSR Native AA");
+  for (const char* output : {"1080p", "1440p", "4k"})
+    for (const bool macos : {false, true})
+      Check(LiveOutputProblem(output, "x", "fsr3_native", macos, true).empty(), "1080p, 1440p and 4K rebuild everywhere");
+  Check(LiveOutputProblem("1600x900", "1600x900", "off", false, true).find("Output 1600x900 can't change live") == 0,
+        "a launcher size picked again is named");
+  const std::string kept_720p =
+      "This change needs a rebuild, and at Output 1280 x 720 the renderer can't do one: pick an Output of 1920 x 1080 "
+      "or more first, or change it in the launcher (Resolution preset).";
+  Check(LiveOutputProblem("720p", "1280 x 720", "off", false, false) == kept_720p,
+        "the start's 1280 x 720 with another row needing the rebuild says so");
+  for (const auto& text : {no_720p, kept_720p, LiveSceneScaleProblem("8")})
+    Check(WithNote("Saved the rest. " + text, " Motion blur changes the next time the game starts from the launcher.",
+                   " Motion blur: at the next start.").find("Motion blur") != std::string::npos,
+          "the refusal with the saved rest and a Motion blur note fits the screen");
+  Check(no_720p.size() <= 240, "the text fits the screen's text limit");
+  Check(dlss_failed.size() <= 240, "the DLSS text fits the screen's text limit");
+
+  // A value a row does not offer is added as it is (DLSS from forza.toml without the runtime), and
+  // it never runs in that start.
+  const std::vector<std::string> upscalers{"off", "fsr3_quality", "fsr3_balanced", "fsr3_performance"};
+  for (const auto& [value, label] :
+       {std::pair{"quality", "DLSS Quality (not running)"}, std::pair{"balanced", "DLSS Balanced (not running)"},
+        std::pair{"dlss", "DLSS Performance (not running)"}, std::pair{"fsr1_quality", "FSR 1 Quality (not running)"},
+        std::pair{"metalfx_spatial", "MetalFX Spatial (not running)"}}) {
+    const auto missing = MissingChoice(upscalers, value);
+    Check(missing && missing->value == value && missing->label == label, "a mode the row does not offer is named");
+  }
+  auto missing = MissingChoice({"game", "fsr3_native"}, "dlaa");
+  Check(missing && missing->label == "NVIDIA DLAA (not running)", "DLAA on the Anti-aliasing row");
+  missing = MissingChoice({"game"}, "smaa");
+  Check(missing && missing->label == "SMAA 1x (not running)", "SMAA where the row does not offer it");
+  missing = MissingChoice(upscalers, "custom_mode");
+  Check(missing && missing->value == "custom_mode" && missing->label == "Unknown (not running)",
+        "an unknown value gets a fixed label, not its own text");
+  missing = MissingChoice(upscalers, std::string(1000, 'x'));
+  Check(missing && missing->label == "Unknown (not running)", "a long unknown value never becomes the label");
+  Check(!MissingChoice(upscalers, "fsr3_quality"), "an offered value adds nothing");
+  Check(!MissingChoice(upscalers, ""), "an empty value adds nothing");
+
+  // A rebuild asks for what the game draws with: a kept (not running) value counts as off.
+  Check(RequestedMode("quality", true, "integrated", false) == "off", "kept DLSS asks for off");
+  Check(RequestedMode("off", false, "dlaa", true) == "off", "kept DLAA asks for off");
+  Check(RequestedMode("fsr3_quality", false, "integrated", false) == "fsr3_quality", "a real upscaler is asked for");
+  Check(RequestedMode("off", false, "smaa", false) == "smaa", "a real anti-aliasing is asked for");
+  Check(RequestedMode("off", false, "game", false) == "off", "Game MSAA asks for off");
+  Check(RequestedMode("quality", false, "integrated", false) == "quality", "offered DLSS is asked for");
+
+  // The Save message stays until the cursor moves or a row changes.
+  Check(KeepSaveMessage(true, false), "a shown message stays on an idle frame");
+  Check(!KeepSaveMessage(true, true), "it gives way when the cursor moves or a row changes");
+  Check(!KeepSaveMessage(false, false), "without a message the help is shown");
+
   // One row changed: only that row, not the forced 72 fps nor the render scale.
   auto changed = ChangedRows(opened, With(opened, "motion_blur", "false"));
   Check(changed.size() == 1 && changed[0].key == "motion_blur" && changed[0].value == "false",
@@ -192,17 +299,21 @@ int main() {
   Check(LiveSceneScaleProblem("3").empty() && LiveSceneScaleProblem("1").empty() &&
             LiveSceneScaleProblem("9").empty() && LiveSceneScaleProblem("").empty(),
         "scales the renderer rebuilds bring no message");
-  Check(LiveSceneScaleProblem("5") == "Render scale 5x from the launcher can't change live. With Upscaling Off, "
-                                     "set MSAA scene resolution to 3x or lower first, or make this change in the launcher.",
+  Check(LiveSceneScaleProblem("5") == "Render scale 5x from the launcher can't change live. With Upscaling Off "
+                                     "and Anti-aliasing on Game MSAA, set MSAA scene resolution to 3x or lower "
+                                     "first, or make this change in the launcher.",
         "Render scale 4x to 8x says what to do");
   Check(LiveSceneScaleProblem("8").size() <= 240, "the message fits the screen's text limit");
   Check(PresetRefusal({"MSAA scene resolution"}) ==
-            "Nothing saved: this Quality preset changes MSAA scene resolution, which needs the Vulkan renderer.",
+            "Nothing saved: MSAA scene resolution needs the Vulkan renderer, and a Quality preset is applied "
+            "whole or not at all.",
         "a preset refusal names its row");
   Check(PresetRefusal({"Output resolution", "Upscaling", "MSAA scene resolution", "Anti-aliasing"}) ==
-            "Nothing saved: this Quality preset changes Output resolution, Upscaling, MSAA scene resolution and "
-            "Anti-aliasing, which need the Vulkan renderer.",
+            "Nothing saved: Output resolution, Upscaling, MSAA scene resolution and Anti-aliasing need the "
+            "Vulkan renderer, and a Quality preset is applied whole or not at all.",
         "a preset refusal names all its rows");
+  Check(PresetRefusal({"Output resolution", "Upscaling", "MSAA scene resolution", "Anti-aliasing"}).size() <= 240,
+        "the longest preset refusal fits the screen's text limit");
 
   // Files the launcher refuses for good are damaged: larger than it reads, or not UTF-8.
   std::string large = "{\"version\":1,\"settings\":{\"pad\":\"" + std::string(kMaxFileBytes, 'x') + "\"}}";
