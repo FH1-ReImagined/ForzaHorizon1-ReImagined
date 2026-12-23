@@ -895,7 +895,7 @@ class SetupPage(QWidget):
         state, text = "unavailable", "Build the game first."
         if g is not None:
             try:
-                state, text = shader_prebuild.status(game.build_plan(self.cfg, g, write=False),
+                state, text = shader_prebuild.status(shader_prebuild.status_plan(self.cfg, g),
                                                      shader_prebuild.build_problem(self.cfg),
                                                      vendor=self.cfg.gpu_vendor(),
                                                      recommend_first=self.cfg.d3d12_for_intel_driver())

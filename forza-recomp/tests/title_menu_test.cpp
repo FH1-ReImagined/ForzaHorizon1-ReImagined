@@ -13,6 +13,29 @@ FixtureMemory fixture_memory;
 // guest memory. No game files, generated functions, runtime or GPU are started.
 // This checks the modal/departure lifecycle, not native input repeat or drawing.
 #include "../src/hooks/graphics_menu.cpp"
+// Settings the game's other files and its renderer define; this test links neither. Their defaults
+// are what the screen shows for an unset value (its first choice, or empty), so Snapshot sees the
+// same rows as without them. They are not all the game's defaults: gpu_backend and frame_rate stay
+// empty (the game has "vulkan" and 30, src/main.cpp) so the cases that need a backend set it.
+REXCVAR_DEFINE_STRING(fh1_upscaler, "off", "Display", "test: the session's upscaler");
+REXCVAR_DEFINE_STRING(gpu_backend, "", "GPU", "test");
+REXCVAR_DEFINE_STRING(fh1_graphics_request, "", "Display", "test");
+REXCVAR_DEFINE_STRING(frame_rate, "", "Display", "test");
+REXCVAR_DEFINE_STRING(vsync, "true", "Display", "test");
+REXCVAR_DEFINE_STRING(anisotropic_override, "-1", "Display", "test");
+REXCVAR_DEFINE_STRING(forza_hud_edges, "false", "Display", "test");
+REXCVAR_DEFINE_STRING(forza_performance_overlay, "off", "Display", "test");
+REXCVAR_DEFINE_STRING(world_shadow_filter, "console", "Display", "test");
+REXCVAR_DEFINE_STRING(world_ambient_occlusion, "off", "Display", "test");
+REXCVAR_DEFINE_STRING(world_car_detail, "console", "Display", "test");
+REXCVAR_DEFINE_STRING(world_lighting, "console", "Display", "test");
+REXCVAR_DEFINE_STRING(motion_blur, "true", "Display", "test");
+REXCVAR_DEFINE_STRING(forza_cockpit_fov, "0", "Display", "test");
+REXCVAR_DEFINE_STRING(forza_chase_near_fov, "0", "Display", "test");
+REXCVAR_DEFINE_STRING(forza_chase_far_fov, "0", "Display", "test");
+REXCVAR_DEFINE_STRING(forza_hood_fov, "0", "Display", "test");
+REXCVAR_DEFINE_STRING(forza_bumper_fov, "0", "Display", "test");
+REXCVAR_DEFINE_STRING(forza_minimap_camera, "false", "Display", "test");
 
 #include <cstdio>
 #include <filesystem>
@@ -43,6 +66,14 @@ void Check(bool ok, const char* message) {
   }
 }
 void Unexpected() { Check(false, "unexpected guest/runtime path"); }
+// Sets an environment variable for this process; an empty value removes it.
+void SetEnv(const char *name, const std::string &value) {
+#ifdef _WIN32
+  _putenv_s(name, value.c_str());
+#else
+  if (value.empty()) unsetenv(name); else setenv(name, value.c_str(), 1);
+#endif
+}
 
 float Position(uint32_t address) {
   return std::bit_cast<float>(Read(memory.data(), address));
@@ -160,9 +191,11 @@ namespace forza::ultrawide {
 Extent OutputSize() { Check(graphics_snapshot, "snapshot only for Graphics"); return {}; }
 Extent DrawingSize() { Unexpected(); return {}; }
 }
+bool allow_commit = false;   // CommitSettings, from the Save test through Tick
+std::string last_binding;    // the last text bound to a field (the description box)
 namespace forza::frame_time {
-int VblankHz() { Unexpected(); return 60; }
-void ResetRenderTiming() { Unexpected(); }
+int VblankHz() { Check(allow_commit, "vblank only while committing"); return 60; }
+void ResetRenderTiming() { Check(allow_commit, "timing reset only while committing"); }
 }
 // The shared row bridge probes whether the active menu belongs to native pause.
 // This fixture owns only the title menu, so these checked probes return false.
@@ -193,10 +226,19 @@ bool MotionBlurWaitsForRestart() { return test_motion_blur_waits; }
 
 namespace {
 REX_FUNC(FixtureAllocate) {
-  Check(ctx.r3.u32 == 0x88 || ctx.r3.u32 == 0x38 || ctx.r3.u32 == 16,
+  Check(ctx.r3.u32 == 0x88 || ctx.r3.u32 == 0x38 || ctx.r3.u32 == 16 ||
+            (allow_commit && ctx.r3.u32 == 0x28),
         "only expected native allocations");
   ctx.r3.u32 = ctx.r3.u32 == 0x88 ? (fail_params ? 0 : 0x7000) :
-               ctx.r3.u32 == 0x38 ? (fail_empty ? 0 : 0x7200) : 0x7100;
+               ctx.r3.u32 == 0x38 ? (fail_empty ? 0 : 0x7200) :
+               ctx.r3.u32 == 0x28 ? 0x7300 : 0x7100;
+}
+// Native::Binding: the text Native::Text left at the scratch block (UTF-16BE at +32).
+REX_FUNC(FixtureBinding) {
+  Check(allow_commit, "field bindings only in the Save test");
+  last_binding.clear();
+  for (uint32_t at = 0x6000 + 32; at + 1 < 0x8000 && (base[at] || base[at + 1]); at += 2)
+    last_binding += char(base[at + 1]);
 }
 REX_FUNC(FixtureNoop) {}
 REX_FUNC(FixtureCount) { ctx.r3.u32 = expected_rows; }
@@ -222,6 +264,10 @@ PPCFunc* ResolveIndirectFunction(uint32_t address) {
     case 0x828EED20: return FixtureEmptySource;
     case 0x828B82C8: return FixtureBindSource;
     case 0x11111114: return FixtureCount;
+    case 0x82F3A728: return FixtureBinding;
+    case 0x828DD2A8: case 0x828DDCA8:
+      Check(allow_commit, "choice lists only in the Save test");
+      return FixtureNoop;
     case 0x825A5640: case 0x82D6DE20: case 0x82555B90:
     case 0x82471820: case 0x824CEAB0: case 0x11111112:
     case 0x11111113: case 0x11111115:
@@ -654,11 +700,244 @@ int main() {
     // The note a successful Save adds when Motion blur waits for the next start.
     forza::test_motion_blur_waits = true;
     Check(WithMotionBlurNote("Settings saved.", true) ==
-              "Settings saved. Motion blur changes the next time the game starts from the launcher." &&
+              "Settings saved. Motion blur changes at the next start." &&
               WithMotionBlurNote("Could not save.", false) == "Could not save.",
           "the Motion blur note follows a successful Save");
     forza::test_motion_blur_waits = false;
     Check(WithMotionBlurNote("Settings saved.", true) == "Settings saved.", "no note when nothing waits");
+    // #1181: DLSS set for this start but NVIDIA's runtime did not start. The renderer says so in its
+    // status for the launcher; from then on the screen offers no DLSS and shows the value as kept.
+    {
+      const auto status_file = folder / "dlss.status";
+      SetEnv("FORZA_DLSS_RUNTIME", folder.string());
+      SetEnv("FORZA_DLSS_STATUS_FILE", status_file.string());
+      dlss_did_not_start = false;
+      rex::cvar::SetFlagByName("fh1_upscaler", "quality");
+      { std::ofstream(status_file) << "ready: quality active: 1706x960 -> 2560x1440"; }
+      saved_settings[0].value = "1080p";
+      saved_settings[1].value = "quality";
+      saved_settings[kAntiAliasing].value = "integrated";
+      Snapshot();
+      Check(!dlss_did_not_start && DlssOffered(), "a running DLSS keeps its choices");
+      // DLSS that stopped scales the frame up: still DLSS in the pipeline, not the kept state.
+      { std::ofstream(status_file) << "error: NVIDIA reconstruction stopped. This session uses bilinear scaling; turn DLSS off and restart for native rendering. See the game log."; }
+      Snapshot();
+      Check(!dlss_did_not_start && DlssOffered(), "DLSS that stopped is not latched as not started");
+      // A failed live rebuild after the session moved off DLSS: the status names NVIDIA DLSS for any
+      // mode but FSR 3, so it means nothing then.
+      rex::cvar::SetFlagByName("fh1_upscaler", "off");
+      { std::ofstream(status_file) << "error: NVIDIA DLSS initialization failed; continuing with native rendering. See the game log."; }
+      Snapshot();
+      Check(!dlss_did_not_start && DlssOffered(), "a failed rebuild with the session off DLSS keeps the DLSS choices");
+      rex::cvar::SetFlagByName("fh1_upscaler", "quality");
+      Snapshot();
+      const auto at = std::find_if(settings[1].choices.begin(), settings[1].choices.end(),
+                                   [](const Choice &choice) { return choice.value == "quality"; });
+      Check(dlss_did_not_start && !DlssOffered() && settings[1].value == "quality" && IsKept(settings[1]) &&
+                at != settings[1].choices.end() && at->label == "DLSS Quality (not running)" &&
+                RequestedMode() == "off" && settings[kAntiAliasing].choices.size() == 1 &&
+                settings[kAntiAliasing].choices[0].label == "Game MSAA",
+            "DLSS that did not start is shown as not running, and no DLSS is offered");
+      { std::ofstream(status_file) << "ready: fsr3_quality active: 1706x960 -> 2560x1440"; }
+      Snapshot();
+      Check(dlss_did_not_start && !DlssOffered(), "for the rest of the run, also after another backend ran");
+      fs::remove(pending_path);
+      settings[0].value = "1440p";
+      Check(commit() && stored() == "\"output\"=\"1440p\";", "an Output-only Save stores only Output");
+      SetEnv("FORZA_DLSS_RUNTIME", "");
+      SetEnv("FORZA_DLSS_STATUS_FILE", "");
+      rex::cvar::SetFlagByName("fh1_upscaler", "off");
+      dlss_did_not_start = false;
+      saved_settings[0].value = "720p";
+      saved_settings[1].value = "off";
+      saved_settings[kAntiAliasing].value = "game";
+      Snapshot();
+    }
+    // #1194: an Output the renderer can't rebuild at is refused with a reason, before the renderer;
+    // the edits that need no rebuild are still saved.
+    saved_settings[0].value = "1080p";
+    Snapshot();
+    settings[0].value = "720p";
+    Check(LiveOutputProblem().rfind("Output 1280 x 720 can't change live", 0) == 0, "1280 x 720 is refused with a reason");
+    settings[kMotionBlur].value = settings[kMotionBlur].value == "true" ? "false" : "true";
+    fs::remove(pending_path);
+    Check(KeepEditsWithoutRebuild() && settings[0].value == "1080p" && commit() &&
+              stored() == "\"motion_blur\"=\"" + settings[kMotionBlur].value + "\";",
+          "Motion blur and Output 1280 x 720 in one Save: Motion blur is saved, Output goes back");
+    settings[0].value = "720p";
+    Check(!KeepEditsWithoutRebuild() && settings[0].value == "1080p", "Output 1280 x 720 alone leaves nothing to save");
+    settings[0].value = "720p";
+    settings[8].value = "high";
+    settings[kMotionBlur].value = settings[kMotionBlur].value == "true" ? "false" : "true";
+    Check(!KeepEditsWithoutRebuild(), "a Quality preset picked in the Save refuses it whole");
+    settings = saved_settings;
+    settings[0].value = "1440p";
+    Check(LiveOutputProblem().empty(), "1440p goes to the renderer");
+    // The start's own 1280 x 720 with another row needing the rebuild says so in other words.
+    saved_settings[0].value = "720p";
+    Snapshot();
+    settings[2].value = "2";
+    Check(LiveOutputProblem().rfind("This change needs a rebuild, and at Output 1280 x 720", 0) == 0,
+          "an unchanged 1280 x 720 is not called this Save's choice");
+    // A launcher Render scale of 4x to 8x: the same, the other edits are kept.
+    saved_settings[0].value = "1080p";
+    saved_settings[2].value = "4";
+    Snapshot();
+    settings[0].value = "1440p";
+    settings[kMotionBlur].value = settings[kMotionBlur].value == "true" ? "false" : "true";
+    fs::remove(pending_path);
+    Check(!save::LiveSceneScaleProblem(settings[2].value).empty() && KeepEditsWithoutRebuild() &&
+              settings[0].value == "1080p" && settings[2].value == "4" && commit() &&
+              stored() == "\"motion_blur\"=\"" + settings[kMotionBlur].value + "\";",
+          "Render scale 4x with an Output change and Motion blur: Motion blur is saved");
+    // Rows changed with Output 1280 x 720 that need a rebuild go back and are not stored; a kept
+    // value moved to Off needs none and is stored.
+    saved_settings[2].value = "1";
+    saved_settings[1].value = "off";
+    saved_settings[kAntiAliasing].value = "game";
+    Snapshot();
+    settings[0].value = "720p";
+    settings[kAntiAliasing].value = "smaa";
+    settings[kMotionBlur].value = settings[kMotionBlur].value == "true" ? "false" : "true";
+    fs::remove(pending_path);
+    Check(KeepEditsWithoutRebuild() && settings[kAntiAliasing].value == "game" && commit() &&
+              stored() == "\"motion_blur\"=\"" + settings[kMotionBlur].value + "\";",
+          "Anti-aliasing changed with Output 1280 x 720 goes back and is not stored");
+    settings[0].value = "720p";
+    settings[2].value = "2";
+    settings[kMotionBlur].value = settings[kMotionBlur].value == "true" ? "false" : "true";
+    fs::remove(pending_path);
+    Check(KeepEditsWithoutRebuild() && settings[2].value == "1" && commit() &&
+              stored() == "\"motion_blur\"=\"" + settings[kMotionBlur].value + "\";",
+          "MSAA scene resolution changed with Output 1280 x 720 goes back and is not stored");
+    // Saves through Tick, the screen's frame step: the refusals, what they save and say, and the rows
+    // they put back on the screen.
+    {
+      // Opens the screen on `backend` with Upscaling and Anti-aliasing as saved, the list component
+      // and one native row per setting in fixture memory.
+      const auto open_screen = [&](const char *backend, const char *upscaler, const char *aa) {
+        rex::cvar::SetFlagByName("gpu_backend", backend);
+        rex::cvar::SetFlagByName("motion_blur", "true");
+        saved_settings[0].value = "1080p";
+        saved_settings[1].value = upscaler;
+        saved_settings[2].value = "1";
+        saved_settings[kAntiAliasing].value = aa;
+        Snapshot();
+        graphics_screen = 0x5000;
+        Write(memory.data(), graphics_screen + 0x16C, 0x5800);   // the list component
+        Write(memory.data(), 0x5800 + 0x130, 0);                  // no row nodes: RefreshRelevance waits
+        Write(memory.data(), 0x5800 + 0x6C, 0x5900);              // its refresh method
+        Write(memory.data(), 0x5900 + 0x28, 0x11111115);
+        native_rows.assign(settings.size(), 0);
+        for (size_t i = 0; i < native_rows.size(); ++i) native_rows[i] = 0x5400 + uint32_t(i) * 0x20;
+      };
+      // Saves what the rows show now, as the Save button does, and runs one frame.
+      const auto save_now = [&] {
+        save_requested = true;
+        title_layout_pending = false;
+        allow_commit = true;
+        last_binding.clear();
+        PPCContext ctx{};
+        Tick(ctx, memory.data());
+        allow_commit = false;
+      };
+      const auto index_of = [&](size_t row) {
+        const auto &choices = settings[row].choices;
+        for (size_t j = 0; j < choices.size(); ++j)
+          if (choices[j].value == settings[row].value) return uint32_t(j);
+        return uint32_t(~0u);
+      };
+      const std::string no_720p = "Output 1280 x 720 can't change live: the renderer rebuilds at 1920 x 1080, "
+                                  "2560 x 1440 and 3840 x 2160 only. Choose it in the launcher (Resolution preset).";
+      // Vulkan: a kept DLSS value moved to Off, Motion blur and Output 1280 x 720.
+      open_screen("vulkan", "quality", "integrated");
+      Check(IsKept(settings[1]), "DLSS Quality is kept (this test has no DLSS runtime)");
+      settings[1].value = "off";
+      AntiAliasingChoices();
+      settings[kMotionBlur].value = "false";
+      settings[0].value = "720p";
+      fs::remove(pending_path);
+      save_now();
+      Check(last_binding == "Saved the rest. " + no_720p, "the Save says what it saved and why Output went back");
+      Check(settings[0].value == "1080p" && Read(memory.data(), native_rows[0] + 8) == 1 &&
+                settings[1].value == "off" && save_message_shown,
+            "Output is back at 1920 x 1080 on the screen, Upscaling stays Off");
+      Check(stored() == "\"output\"=\"1080p\";\"upscaler\"=\"off\";\"anti_aliasing\"=\"game\";"
+                        "\"motion_blur\"=\"false\";",
+            "the kept value moved to Off and Motion blur are stored, Output 1280 x 720 is not");
+      // The same Save when the file can't be written: it says so and still gives the reason.
+      open_screen("vulkan", "quality", "integrated");
+      settings[1].value = "off";
+      AntiAliasingChoices();
+      settings[kMotionBlur].value = "false";
+      settings[0].value = "720p";
+      fs::remove(pending_path);
+      fs::create_directories(pending_path);
+      save_now();
+      fs::remove(pending_path);
+      Check(last_binding == "Applied, but could not save settings. " + no_720p,
+            "a failed write says so and still gives the reason");
+      Check(settings[0].value == "1080p" && Read(memory.data(), native_rows[0] + 8) == 1,
+            "after a failed write Output is back at 1920 x 1080 on the screen");
+      unsaved_keys.clear();
+      // Direct3D 12: the same Save goes through its own branch, with its own text.
+      open_screen("d3d12", "quality", "integrated");
+      settings[1].value = "off";
+      AntiAliasingChoices();
+      settings[kMotionBlur].value = "false";
+      settings[0].value = "1440p";
+      save_now();
+      Check(last_binding == "Saved. Output and MSAA scene resolution need the Vulkan renderer.",
+            "Direct3D 12 says what needs Vulkan");
+      Check(settings[0].value == "1080p" && Read(memory.data(), native_rows[0] + 8) == 1 &&
+                settings[1].value == "off" &&
+                stored() == "\"output\"=\"1080p\";\"upscaler\"=\"off\";\"anti_aliasing\"=\"game\";"
+                            "\"motion_blur\"=\"false\";",
+            "Direct3D 12 puts Output back and saves the move to Off and Motion blur");
+      // Direct3D 12 and a Quality preset that moves MSAA scene resolution: refused whole, its own text.
+      open_screen("d3d12", "off", "game");
+      settings[8].value = "high";
+      ApplyPreset();
+      Check(settings[2].value == "2", "High at 1920 x 1080 sets MSAA scene resolution 2x");
+      fs::remove(pending_path);
+      save_now();
+      Check(last_binding == "Nothing saved: MSAA scene resolution needs the Vulkan renderer, and a Quality preset "
+                            "is applied whole or not at all." &&
+                settings[2].value == "1" && settings[8].value == "custom" && !fs::exists(pending_path),
+            "Direct3D 12 refuses a preset that needs Vulkan whole");
+      // Upscaling put back to another mode: FSR 3 Quality saved, Off picked with Output 1280 x 720 and
+      // Motion blur. Upscaling goes back to FSR 3, and Anti-aliasing to its list for an upscaler.
+      open_screen("vulkan", "fsr3_quality", "integrated");
+      Check(!IsKept(settings[1]), "FSR 3 Quality is offered on Vulkan");
+      settings[1].value = "off";
+      AntiAliasingChoices();
+      settings[kMotionBlur].value = "false";
+      settings[0].value = "720p";
+      fs::remove(pending_path);
+      save_now();
+      Check(last_binding == "Saved the rest. " + no_720p && settings[1].value == "fsr3_quality" &&
+                Read(memory.data(), native_rows[1] + 8) == index_of(1),
+            "Upscaling is back at FSR 3 Quality on the screen");
+      Check(settings[kAntiAliasing].value == "integrated" && settings[kAntiAliasing].choices.size() == 1 &&
+                settings[kAntiAliasing].choices[0].value == "integrated" &&
+                Read(memory.data(), native_rows[kAntiAliasing] + 8) == 0,
+            "Anti-aliasing is back with the upscaler's single choice");
+      Check(stored() == "\"motion_blur\"=\"false\";", "only Motion blur is stored");
+      graphics_screen = 0;
+      native_rows.clear();
+      retired_choices.clear();
+      save_message_shown = false;
+      rex::cvar::SetFlagByName("gpu_backend", "");
+      rex::cvar::SetFlagByName("motion_blur", "true");
+      rex::cvar::SetFlagByName("resolution", "");
+      rex::cvar::SetFlagByName("frame_rate", "");
+    }
+    saved_settings[0].value = "720p";
+    saved_settings[1].value = "off";
+    saved_settings[kAntiAliasing].value = "game";
+    saved_settings[2].value = "1";
+    Snapshot();
+    settings = saved_settings;
     // A launcher Render scale of 4 to 8 is offered as it is, so an untouched Save keeps it.
     saved_settings[2].value = "4";
     Snapshot();
@@ -674,5 +953,135 @@ int main() {
     fs::remove_all(folder);
     graphics_snapshot = false;
   }
-  std::fputs("title menu: modals, graphics open/failure/hide/back, benchmark, departure and graphics Save passed\n", stderr);
+  // #1092 step 2: every start applies the saved choices over the defaults and forza.toml; the
+  // command line and REX_ variables win. With the SDK's own settings registry and config reader.
+  {
+    namespace fs = std::filesystem;
+    const auto folder = fs::temp_directory_path() /
+        ("title-menu-start-" + std::to_string(std::random_device{}()));
+    fs::create_directories(folder);
+    const char *touched[] = {"frame_rate", "vsync", "world_car_detail", "world_lighting",
+                             "forza_minimap_camera", "motion_blur", "fh1_upscaler", "forza_hood_fov"};
+    auto reset = [&] {
+      for (const char *name : touched) rex::cvar::ResetToDefault(name);
+      start_choices.reset();
+      SetEnv("FORZA_GRAPHICS_SETTINGS", "");
+    };
+    auto write = [&](const fs::path &path, const std::string &text) {
+      std::ofstream(path, std::ios::binary) << text;
+    };
+    reset();
+    // forza.toml as the launcher writes it, and a command-line value for this start (VR's vsync).
+    write(folder / "forza.toml", "frame_rate = 60\nworld_lighting = \"realistic\"\nforza_hood_fov = 70\n");
+    rex::cvar::LoadConfig(folder / "forza.toml");
+    Check(rex::cvar::SetFlagFromCommandLine("vsync", "true"), "test: command-line vsync");
+    write(folder / "graphics-settings.json",
+          "{\"version\": 1, \"settings\": {\"frame_rate\": \"120\", \"vsync\": \"false\", "
+          "\"world_car_detail\": \"ultra\", \"world_lighting\": \"console\", \"motion_blur\": \"maybe\", "
+          "\"upscaler\": \"quality\"}}");
+    ApplySavedChoices(folder, false);
+    Check(rex::cvar::GetFlagByName("frame_rate") == "120", "a saved Frame rate replaces forza.toml's");
+    {
+      const char *named = std::getenv("FORZA_GRAPHICS_SETTINGS");
+      Check(named && fs::path(named) == folder / "graphics-settings.json",
+            "the start names its file for ReGPU when the launcher did not");
+    }
+    Check(rex::cvar::GetFlagByName("world_lighting") == "console",
+          "a saved choice equal to the default still replaces forza.toml's");
+    Check(rex::cvar::GetFlagByName("world_car_detail") == "ultra", "a saved choice replaces the default");
+    Check(rex::cvar::GetFlagByName("vsync") == "true", "the command line wins over the saved choice");
+    Check(rex::cvar::GetFlagByName("forza_hood_fov") == "70", "a row the file does not have keeps forza.toml's");
+    Check(rex::cvar::GetFlagByName("motion_blur") == "true", "a value the screen does not offer is not applied");
+    Check(rex::cvar::GetFlagByName("fh1_upscaler") == "off", "Upscaling is not taken at start yet");
+    // The Graphics screen then shows what the start runs.
+    graphics_snapshot = true;
+    saved_settings.clear();  // a fresh visit
+    Snapshot();
+    Check(settings[3].value == "120" && settings[kCarDetail].value == "ultra" && settings[4].value == "true",
+          "the Graphics screen shows the saved choices and the command line's vsync");
+    graphics_snapshot = false;
+    // The second call (once the GPU plugin is loaded) applies nothing twice.
+    rex::cvar::ResetToDefault("frame_rate");
+    ApplySavedChoices(folder, true);
+    Check(rex::cvar::GetFlagByName("frame_rate").empty(), "the second call does not apply a row again");
+
+    // A REX_ variable wins too; FORZA_GRAPHICS_SETTINGS names the file.
+    reset();
+    write(folder / "other.json", "{\"version\":1,\"settings\":{\"forza_minimap_camera\":\"true\",\"world_car_detail\":\"high\"}}");
+    SetEnv("FORZA_GRAPHICS_SETTINGS", (folder / "other.json").string());
+    SetEnv("REX_FORZA_MINIMAP_CAMERA", "false");
+    rex::cvar::ApplyEnvironment();
+    ApplySavedChoices(folder / "unused", true);
+    Check(rex::cvar::GetFlagByName("forza_minimap_camera") == "false", "a REX_ variable wins over the saved choice");
+    Check(rex::cvar::GetFlagByName("world_car_detail") == "high", "FORZA_GRAPHICS_SETTINGS names the file");
+    Check(std::getenv("FORZA_GRAPHICS_SETTINGS") == (folder / "other.json").string(),
+          "the launcher's file name is left as it is");
+    SetEnv("REX_FORZA_MINIMAP_CAMERA", "");
+
+    // A renderer setting (Vertical sync, Texture filtering) is defined only once the GPU plugin is
+    // loaded: the first call leaves it for the second, which applies it, or keeps the command line's
+    // value the SDK replays when the plugin defines it. Without the plugin it is refused.
+    {
+      rex::cvar::FlagEntry aniso = *rex::cvar::GetFlagInfo("anisotropic_override");
+      aniso.source = rex::cvar::Source::kDefault;
+      write(folder / "graphics-settings.json",
+            "{\"version\":1,\"settings\":{\"anisotropic_override\":\"5\",\"frame_rate\":\"60\"}}");
+      char program[] = "title_menu_test";
+      char *no_arguments[] = {program};
+      for (const bool command_line : {false, true}) {
+        reset();
+        rex::cvar::ResetToDefault("anisotropic_override");
+        rex::cvar::UnregisterFlag("anisotropic_override");
+        // The command line as the SDK reads it at start: a setting not defined yet waits for its plugin.
+        char argument[] = "--anisotropic_override=2";
+        char *with_argument[] = {program, argument};
+        rex::cvar::Init(command_line ? 2 : 1, command_line ? with_argument : no_arguments);
+        ApplySavedChoices(folder, false);
+        Check(rex::cvar::GetFlagByName("frame_rate") == "60" && start_choices->rows.size() == 1 &&
+                  start_choices->rows[0].key == "anisotropic_override",
+              "the first call leaves a setting that is not defined yet for the second");
+        Check(rex::cvar::RegisterFlag(aniso).has_value(), "test: the plugin defines anisotropic_override");
+        Check(rex::cvar::GetFlagByName("anisotropic_override") == (command_line ? "2" : "-1"),
+              "test: the SDK replays the command line when the plugin defines the setting");
+        ApplySavedChoices(folder, true);
+        Check(rex::cvar::GetFlagByName("anisotropic_override") == (command_line ? "2" : "5"),
+              command_line ? "the second call keeps the command line's value"
+                           : "the second call applies a renderer setting");
+        Check(start_choices->rows.empty(), "the second call deals with every row");
+      }
+      // No such setting in this build: the second call drops it.
+      reset();
+      rex::cvar::ResetToDefault("anisotropic_override");
+      rex::cvar::UnregisterFlag("anisotropic_override");
+      ApplySavedChoices(folder, false);
+      ApplySavedChoices(folder, true);
+      Check(start_choices->rows.empty() && !rex::cvar::GetFlagInfo("anisotropic_override"),
+            "a setting this build does not have is refused by the second call");
+      Check(rex::cvar::RegisterFlag(aniso).has_value(), "test: anisotropic_override back");
+      rex::cvar::ResetToDefault("anisotropic_override");
+    }
+
+    // A damaged, empty or oversized file: nothing from it, and it is left as it is for the next Save.
+    for (const std::string& damaged : {std::string("{\"version\":1,\"settings\":{\"frame_rate\":\"120\""),
+                                      std::string(),
+                                      "{\"version\":1,\"settings\":{\"frame_rate\":\"120\"}}" +
+                                          std::string(save::kMaxFileBytes, ' ')}) {
+      reset();
+      write(folder / "graphics-settings.json", damaged);
+      ApplySavedChoices(folder, true);
+      Check(rex::cvar::GetFlagByName("frame_rate").empty() && start_choices && start_choices->damaged,
+            "a damaged file applies nothing");
+      Check(fs::file_size(folder / "graphics-settings.json") == damaged.size(), "a damaged file is left alone");
+    }
+    // No file: nothing applied, nothing damaged.
+    reset();
+    fs::remove(folder / "graphics-settings.json");
+    ApplySavedChoices(folder, true);
+    Check(rex::cvar::GetFlagByName("frame_rate").empty() && start_choices && !start_choices->damaged,
+          "no file: the defaults stay");
+    reset();
+    fs::remove_all(folder);
+  }
+  std::fputs("title menu: modals, graphics open/failure/hide/back, benchmark, departure, graphics Save "
+             "and saved choices at start passed\n", stderr);
 }

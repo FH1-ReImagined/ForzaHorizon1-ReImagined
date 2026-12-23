@@ -211,7 +211,8 @@ bool GraphicsFlag(const std::string &key) {
          key == "world_shadow_filter" || key == "world_ambient_occlusion" ||
          key == "world_car_detail" || key == "world_lighting" || key == "frame_rate" || key == "video_mode_refresh_rate" ||
          key == "resolution" || key == "resolution_scale" || key == "vsync" ||
-         key == "anisotropic_override" || key == "swap_post_effect";
+         key == "anisotropic_override" || key == "swap_post_effect" ||
+         key == "motion_blur" || key == "forza_minimap_camera";
 }
 void SaveSettings() {
   std::ofstream out(source_root / "benchmark-settings.txt", std::ios::trunc);

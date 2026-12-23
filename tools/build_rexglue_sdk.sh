@@ -159,11 +159,29 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # headers and rex_app.cpp (before, Linux builds compiled the nightly's).
 # and 1430 (ReIGlue #112): the frame cost CSV (fh1_frame_cost_csv) on Direct3D 12 too, the same
 # 48 columns as Vulkan's; rows flushed once a second on both renderers (#1198).
-# The pin is ReIGlue main at #112's merge commit (1420 and 1430 since 460cf89).
+# and 1440 (ReIGlue #113): fh1_gpu_profile (GPU time per kind of work and per render pass) on
+# Direct3D 12 too, the same log lines and CSV as Vulkan's (#1085).
+# and 1450 (ReIGlue #114): d3d12_readback_release (a test switch, off by default): Direct3D 12
+# readback buffers no longer needed are kept for reuse or destroyed late, to test #1093's device losses.
+# and 1460 (ReIGlue #115): the frame cost CSV's four thread timers (53 columns now): the decoder's
+# CPU time, the time with the ring empty, the game waits for the recorder's stores and the present
+# step waits, only while the CSV is written (#607).
+# and 1490 (ReIGlue #118): Vulkan: an occlusion query open at a submission's end is ended outside
+# the render pass, as it was begun (a validation error, no visible change) (#1216).
+# and 1500 (ReIGlue #119): Vulkan: a readback buffer let go of is destroyed only after the GPU is done
+# with its last copy (a crash with readback_resolve=fast past 256 readback keys) (#1182).
+# and 1510 (ReIGlue #120): Vulkan: Direct3D's clear view of a 1x depth buffer drawn on that 1x render
+# target where that is exact (vulkan_clear_view_on_owner, off by default: no change until it is
+# turned on) (#1221).
+# and 1370 (ReIGlue #107): ForzaInputWheelUsers(), an optional read-only export of the guest users that
+# have a racing wheel (unused by the game until #1135: no change) (#878).
+# and 1550 (ReIGlue #124): FORZA_TEST_SHADOW_CEILING, a Vulkan test aid that turns the sun shadow maps'
+# resolves and reloads off for a timing measurement (off unless the variable is set: no change) (#1233).
+# The pin is ReIGlue main at #124's merge commit (1370 and 1550 since 35c06dc).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=1259ae74306452cfe4d46faf56defc40d912d7aa  # ReIGlue main at #112's merge: 5820a16 (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680) + 1230, 0681, 0690, 0691, 1201, 1210-1220, 1290, 1300, 1240, 1310, 1270, 1280, 1350, 1360, 1390, 1380, 1400, 1410, 1420, 1430
+REIGLUE_COMMIT=1500d2771fc53ff3866201c4a10a8681e8ae18fe  # ReIGlue main at #124's merge: 5820a16 (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680) + 1230, 0681, 0690, 0691, 1201, 1210-1220, 1290, 1300, 1240, 1310, 1270, 1280, 1350, 1360, 1390, 1380, 1400, 1410, 1420, 1430, 1440, 1450, 1460, 1490, 1500, 1510, 1370, 1550
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"

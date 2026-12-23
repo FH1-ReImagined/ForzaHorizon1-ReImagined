@@ -1609,7 +1609,8 @@ first, which 1100's line says once the player turns on Detailed GPU reset report
 A measurement tool for the native renderer roadmap's first milestone (R0): per pass of the frame,
 the time of the three threads that limit it (the game's render thread, the GPU command decoder
 "GPU Commands" and the GPU recorder "GPU Recorder"; with the command processor not split, the
-decoder's column is the whole command processor), the GPU's time with `fh1_gpu_profile`, the
+decoder's column is the whole command processor), the GPU's time with `fh1_gpu_profile` (Vulkan, and
+Direct3D 12 since ReIGlue 1440), the
 draws the game submits per pass (counted where the game makes them, so the count does not change
 with the EDRAM tiles), and with the change-mask counter, per draw, which render state groups and
 recorder stages are unchanged since the previous draw. It ships off: without
@@ -1752,3 +1753,15 @@ registered with the plugin before the hook returns.
 
     FORZA_TEST_SKIP_PASS=shadow,copies forza ... --fh1_pass_cost_csv=pass.csv
     FORZA_TEST_SKIP_LIST_GROUPS=18,19,20 forza ... --fh1_pass_cost_csv=pass.csv
+
+## Clear views on their 1x owner (#1221)
+
+The game's D3D Clear of a 1x depth buffer draws a 1x rectangle list and then a rectangle list on
+a 4x surface of half the pitch over the same EDRAM tiles (each 4x pixel a 2x2 block of 1x pixels).
+On Vulkan, ReIGlue 1510 can draw that 4x view on the 1x render target at twice its coordinates when
+the result is bit for bit the same (depth only, z ALWAYS, stencil off, axis-aligned rectangles on
+the half grid of the 4x pixels, one depth, a pass-through vertex shader; render scale 1, no VR, no
+scene/HUD split), so the sun shadow map's clears no longer move it between a 4x and a 1x render
+target. The switch `vulkan_clear_view_on_owner` is off by default until it has run on Windows and
+Intel graphics; [sdk_patches.md](sdk_patches.md#reiglue-1510-direct3ds-clear-view-drawn-on-its-1x-owner-off-by-default-1221)
+has what was measured.

@@ -169,33 +169,134 @@ class LaunchPlan(unittest.TestCase):
         self.assertIn("frame_rate = 60", plan.toml_text)
         self.assertNotIn("--gpu_wait_blocking=true", plan.argv)
 
+    def flags(self, argv):
+        """The --name of each flag in argv, in order (a flag the game would get twice shows twice)."""
+        return [a[2:].split("=", 1)[0] for a in argv if a.startswith("--")]
+
     def test_on_starts_light_and_keeps_the_players_settings(self):
+        # #1092 step 4: Battery saver's values go on the command line, where the game takes them as set for this
+        # start (a Frame rate saved in the game's Graphics screen does not override them, and a Save there does
+        # not store them); forza.toml keeps the player's own.
         self.cfg.settings["battery_saver"] = "on"
         plan = self.plan(write=True)
-        self.assertNotIn("frame_rate", plan.toml_text)        # 30, the default
-        self.assertNotIn("resolution_scale", plan.toml_text)  # 1, the default
+        self.assertIn("frame_rate = 60", plan.toml_text)
+        self.assertIn("resolution_scale = 2", plan.toml_text)
+        self.assertNotIn("scene_msaa", plan.toml_text)
         self.assertNotIn("battery_saver", plan.toml_text)     # the launcher's own
-        self.assertIn("--gpu_wait_blocking=true", plan.argv)
+        self.assertEqual(plan.toml_text, (self.install.dir / "forza.toml").read_text(encoding="utf-8"))
+        for flag in ("--frame_rate=30", "--resolution_scale=1", "--scene_msaa=off", "--gpu_wait_blocking=true"):
+            self.assertIn(flag, plan.argv)
+        flags = self.flags(plan.argv)
+        self.assertEqual(len(flags), len(set(flags)), "no flag twice")
+        # what the game gets: forza.toml, then the command line over it (the crash report's view)
+        from forza_launcher import crash_report
+        sent = crash_report.launch_context(self.cfg, plan)["settings"]
+        self.assertEqual((str(sent["frame_rate"]), str(sent["scene_msaa"])), ("30", "off"))
         self.assertTrue(any("Battery saver" in n for n in plan.notes))
         self.assertEqual((self.cfg.settings["frame_rate"], self.cfg.settings["resolution_scale"]), (60, 2))
         saved = Config(self.cfg.path)
         self.assertEqual(saved.settings["frame_rate"], 60)
         self.assertEqual(saved.d["power"]["applied"], {"frame_rate": 30, "resolution_scale": 1, "scene_msaa": "off"})
-        self.assertIn('scene_msaa = "off"', plan.toml_text)
 
     def test_extra_arguments_still_win(self):
+        # The game takes neither value of a flag given twice: Battery saver leaves a flag the extra arguments name.
         self.cfg.settings["battery_saver"] = "on"
-        self.cfg.advanced["extra_args"] = "--gpu_wait_blocking=false"
+        self.cfg.advanced["extra_args"] = "--gpu_wait_blocking=false --frame_rate=40"
         argv = self.plan().argv
-        self.assertLess(argv.index("--gpu_wait_blocking=true"), argv.index("--gpu_wait_blocking=false"))
+        self.assertIn("--gpu_wait_blocking=false", argv)
+        self.assertIn("--frame_rate=40", argv)
+        self.assertIn("--resolution_scale=1", argv)
+        flags = self.flags(argv)
+        self.assertEqual(flags.count("gpu_wait_blocking"), 1)
+        self.assertEqual(flags.count("frame_rate"), 1)
+
+    def test_vr_values_win_over_battery_saver(self):
+        # VR passes 72 fps and render scale 2 on the command line: they stay, once each.
+        self.cfg.settings.update(battery_saver="on", vr_picture="game")
+        argv = self.plan(vr=True).argv
+        self.assertIn("--frame_rate=72", argv)
+        self.assertIn("--resolution_scale=2", argv)
+        self.assertIn("--scene_msaa=off", argv)
+        flags = self.flags(argv)
+        self.assertEqual(len(flags), len(set(flags)), "no flag twice")
+
+    def test_a_start_without_battery_saver_is_unchanged(self):
+        # Off, Auto on mains power and the shader prebuild's plan (battery_saver=False): the same command line and
+        # forza.toml, no Battery saver flag.
+        base = self.plan()
+        for flag in ("--frame_rate=30", "--resolution_scale=1", "--scene_msaa=off", "--gpu_wait_blocking=true"):
+            self.assertNotIn(flag, base.argv)
+        self.cfg.settings["battery_saver"] = "auto"
+        deck(self.sysfs, 1, "Charging")
+        for plan in (self.plan(), self.plan(battery_saver=False)):
+            self.assertEqual((plan.argv, plan.toml_text), (base.argv, base.toml_text))
+        self.cfg.settings["battery_saver"] = "on"
+        plan = self.plan(battery_saver=False)
+        self.assertEqual((plan.argv, plan.toml_text), (base.argv, base.toml_text))
+
+    def test_values_at_the_players_own_need_no_flag(self):
+        # A rate the saver keeps (40 for a 40 Hz screen) and render scale 1 change nothing.
+        self.cfg.settings.update(battery_saver="on", frame_rate=40, resolution_scale=1)
+        plan = self.plan()
+        self.assertIn("frame_rate = 40", plan.toml_text)
+        self.assertNotIn("frame_rate", self.flags(plan.argv))
+        self.assertNotIn("resolution_scale", self.flags(plan.argv))
+        self.assertIn("--scene_msaa=off", plan.argv)
+
+    def test_match_display_under_battery_saver(self):
+        # Match display (frame_rate 0): forza.toml gets the player's own rate as a start without Battery saver
+        # writes it, and the command line 30 unless that rate is one the saver keeps (or 30 already).
+        self.cfg.settings.update(frame_rate=0)
+        own = self.plan()
+        self.cfg.settings["battery_saver"] = "on"
+        plan = self.plan(write=True)
+        self.assertEqual(plan.toml_text, own.toml_text)
+        rate = self.cfg.effective_settings()["frame_rate"]
+        if rate in (20, 30, 40):
+            self.assertNotIn("frame_rate", self.flags(plan.argv))
+        else:
+            self.assertIn("--frame_rate=30", plan.argv)
+        self.assertEqual(Config(self.cfg.path).settings["frame_rate"], 0)   # Match display stays the choice
+
+    def test_a_rex_variable_in_the_extra_environment_still_wins(self):
+        # REX_FRAME_RATE beat forza.toml's 30 before; a --frame_rate=30 would beat it, so it is left out.
+        self.cfg.settings["battery_saver"] = "on"
+        self.cfg.advanced["extra_env"] = "REX_FRAME_RATE=60\nREX_GPU_WAIT_BLOCKING=false"
+        plan = self.plan()
+        flags = self.flags(plan.argv)
+        self.assertNotIn("frame_rate", flags)
+        self.assertNotIn("gpu_wait_blocking", flags)
+        self.assertIn("--resolution_scale=1", plan.argv)
+        self.assertEqual(plan.env.get("REX_FRAME_RATE"), "60")
+
+    def test_the_prebuild_status_plans_for_the_players_settings(self):
+        # The Setup page compares the prebuild's record with this plan: Battery saver's --resolution_scale=1 would
+        # say "Your graphics settings changed since the last prebuild" on every start on battery.
+        from forza_launcher import shader_prebuild
+        self.cfg.settings["battery_saver"] = "on"
+        built = shader_prebuild.store_key(self.plan(battery_saver=False))
+        self.assertEqual(shader_prebuild.store_key(shader_prebuild.status_plan(self.cfg, self.install)), built)
+        self.assertNotEqual(shader_prebuild.store_key(self.plan()), built)
+
+    def test_fsr3_becomes_fsr1_on_the_command_line(self):
+        self.cfg.settings.update(battery_saver="on", present_effect="fsr3", fsr3_mode="quality", resolution="1080p",
+                                 fsr3_output_resolution="1080p")
+        plan = self.plan()
+        self.assertIn('present_effect = "fsr3"', plan.toml_text)
+        self.assertIn("--present_effect=fsr", plan.argv)
+        self.assertFalse(any(a.startswith("--fsr3_mode") for a in plan.argv))
 
     def test_auto_on_a_deck_follows_the_charger(self):
         self.cfg.settings["battery_saver"] = "auto"
         deck(self.sysfs, 0, "Discharging")
-        self.assertNotIn("frame_rate", self.plan().toml_text)
+        plan = self.plan()
+        self.assertIn("frame_rate = 60", plan.toml_text)
+        self.assertIn("--frame_rate=30", plan.argv)
         (self.sysfs / "class/power_supply/ACAD/online").write_text("1\n")
         (self.sysfs / "class/power_supply/BAT1/status").write_text("Charging\n")
-        self.assertIn("frame_rate = 60", self.plan().toml_text)
+        plan = self.plan()
+        self.assertIn("frame_rate = 60", plan.toml_text)
+        self.assertNotIn("--frame_rate=30", plan.argv)
 
     def test_shader_prebuild_plans_for_the_players_settings(self):
         self.cfg.settings["battery_saver"] = "on"

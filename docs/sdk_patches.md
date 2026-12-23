@@ -1732,6 +1732,151 @@ lost the last 4 KB (about 20 rows). The first row no longer carries the other th
 since the start (write faults, invalidations, background pipelines), which changes Vulkan's first
 row; Vulkan's other rows are written as before.
 
-Pinned at `1259ae7`, ReIGlue main at #112's merge commit. Over `460cf89` it brings 1420 (#111's
-merge `b1abe6c`) and 1430 (its two commits, `72d42ac` and `42cc6b8`). ReIGlue's own list now
-counts 249 commits.
+First pinned at `1259ae7`, ReIGlue main at #112's merge commit. Over `460cf89` it brought 1420
+(#111's merge `b1abe6c`) and 1430 (its two commits, `72d42ac` and `42cc6b8`). ReIGlue's own list
+then counted 249 commits. The pin then moved to `426d063` (below).
+
+## ReIGlue 1440, 1450 and 1460: the GPU profile on Direct3D 12, a readback test switch, the frame cost CSV's thread timers (#1085, #1093, #607)
+
+Refs #607, #1085, #1093. None of the three changes what a player sees: 1440 and 1460 measure only
+when their testing switch is set, and 1450 adds a test switch whose default is the code as before.
+
+1440 ([ReIGlue #113](https://github.com/FH1-ReImagined/ReIGlue/pull/113)): `fh1_gpu_profile`
+(GPU time per kind of work and per render pass, [perf.md](perf.md)) measures on Direct3D 12 too.
+There the switch was accepted and measured nothing, so the GPU time of the players on older Intel
+graphics, who run Direct3D 12, was never measured (#1085). Both renderers write the same log lines
+and the same CSV, so `tools/pass_cost_report.py` reads a Direct3D 12 run as it reads a Vulkan one.
+Direct3D 12 times with one timestamp query heap for 32 submissions of at most 8,192 timestamps
+each, read only after a submission's fence has passed (nothing waits for the GPU). Three changes to
+Vulkan's numbers as well: a pass ledger mark always gets its timestamp (a new segment drawn on an
+unchanged render pass was added to the previous segment's rows), a submission that runs out of
+timestamps counts once in "full", and the log line says how many frames the submissions not
+measured belong to (`N not measured in M frames`). Off (the default) it makes nothing and costs a
+test per recorded command. Not yet run on Windows.
+
+1450 ([ReIGlue #114](https://github.com/FH1-ReImagined/ReIGlue/pull/114)): `d3d12_readback_release`
+(new, `GPU/D3D12`, debug only, a restart setting), a test switch for #1093's device losses on an
+Intel UHD with Intel's 2020 driver, where the faults were at addresses where only freed resolve
+readback buffers had been. `normal` (the default) is the release of 1390, the code as before. `keep`
+never destroys a readback buffer while the device lives and reuses it for the next buffer of the
+same size; `late` destroys it `d3d12_readback_release_delay` (new, default 600) submissions after
+its release. The log says which mode runs and how many bytes it keeps; the device loss report
+lists the kept or waiting buffers. The address log is a switch of its own,
+`d3d12_readback_address_log` (new, `GPU/D3D12`, debug only, a restart setting, off by default):
+with it the plugin keeps the GPU addresses of the last readback buffers made and released, and a
+device loss with a page fault logs the ones near the fault address (dating a late free against the
+fault), the constants upload pages near it and the operations after the one the GPU was on; without
+it nothing is recorded, also with `late` or `keep`. Nothing in the game or the launcher sets these.
+
+1460 ([ReIGlue #115](https://github.com/FH1-ReImagined/ReIGlue/pull/115)): the frame cost CSV
+(`--fh1_frame_cost_csv`) gets five columns at its end, 53 in all, the same on both renderers:
+`decoder_cpu_ms`, `ring_empty_ms`, `guest_wait_store_ms`, `guest_wait_other_ms` and
+`present_wait_ms`, which say whether a frame waited for the recorder, the decoder, the game's
+commands or the present step (#607; what each is and how to read them is in
+[perf.md](perf.md#frame-cost-csv-fh1_frame_cost_csv)). The timers run only while the CSV is
+written; a player without the switch reads no new clock, and the `GPU minute` line is as before
+unless the timers ran in that minute. With the split command processor, the decoder now hands its
+game waits to the frame of the swap it decoded, so `guest_wait_ms` no longer picks up some of the
+next frame's waits. The game's `tools/test_frame_cost.cpp` passes unchanged.
+
+First pinned at `426d063`, ReIGlue main at #115's merge commit. Over `1259ae7` it brought 1440
+(#113's merge `2bd3379`), 1450 (#114's merge `6d2336f`) and 1460 (#115's merge `426d063`). ReIGlue's
+own list then counted 252 commits. The pin then moved to `e040161` (below).
+
+## ReIGlue 1490 and 1500: Vulkan query order and readback buffer release (#1216, #1182)
+
+Refs #1216, #1182. On the default settings a player sees no change.
+
+1490 ([ReIGlue #118](https://github.com/FH1-ReImagined/ReIGlue/pull/118)): on Vulkan, an occlusion
+query still open when a submission ends is now ended outside the render pass, as it was begun.
+`EndSubmission` used to end the query before the render pass, which the validation layer reports
+as `VUID-vkCmdEndQuery-None-07007`; the two commands only swap places, so the query counts the same
+draws. The query resources' shutdown no longer ends the same query twice. Debug builds assert that
+no render pass is open at every query begin and end.
+
+1500 ([ReIGlue #119](https://github.com/FH1-ReImagined/ReIGlue/pull/119)): on Vulkan, a resolve
+readback buffer that is let go of (past 256 readback keys the eviction drops one whatever its age;
+with `vulkan_readback_reuse_buffers` off or the spares full it is destroyed instead of kept) is
+destroyed only once the GPU is done with the last copy into it, as 1390 does on Direct3D 12. Before,
+with `readback_resolve=fast` and many keys, a buffer could be destroyed while its copy was still
+recorded or in flight: an invalid buffer in the copy, then a crash. The log says so once when a
+buffer waits: `Vulkan: a readback buffer let go with its copy in flight is destroyed after
+submission N (M done)`.
+
+First pinned at `e040161`, ReIGlue main at #119's merge commit. Over `426d063` it brought 1490
+(#118's merge `c8975b8`) and 1500 (#119's merge `e040161`). ReIGlue's own list then counted 254
+commits. The pin then moved to `35c06dc` (below).
+
+## ReIGlue 1510: Direct3D's clear view drawn on its 1x owner, off by default (#1221)
+
+Refs #1221. With this pin nothing changes for players: the switch is off by default.
+
+1510 ([ReIGlue #120](https://github.com/FH1-ReImagined/ReIGlue/pull/120)), Vulkan only. The game's
+Direct3D clears a 1x depth buffer with a 1x rectangle list and then a "clear view": a rectangle list
+on a 4x surface of half the pitch over the same EDRAM tiles (each 4x pixel is a 2x2 block of 1x
+pixels). The render target cache draws that view on a 4x render target of its own, so each clear
+costs a 4x <- 1x transfer of the tiles and the next 1x draw a 1x <- 4x one. The sun shadow map is
+cleared this way about 5.4 times a frame; on an Intel UHD (Core i5-10300H, Windows, Vulkan, the
+540p scene without MSAA) the GPU profile puts those two transfers at 7.3-7.5 and 6.2-6.3 ms of a
+123-127 ms frame.
+
+With `vulkan_clear_view_on_owner` on (a GPU/Vulkan setting, off by default, it can be changed while
+the game runs), the view is drawn on the 1x render target at twice its coordinates, so nothing is
+copied. It is taken only where the result is exact, bit for bit: a depth-only window-space
+rectangle list with z ALWAYS, stencil off and solid fill on a D24S8 buffer, whose vertex shader
+passes the fetched position through, with axis-aligned rectangles on the half grid of the 4x
+pixels and one depth. Everything else, and render scale above 1, the fractional raster, the
+scene/HUD split, VR and the fsi path, is drawn as before. Direct3D 12 is unchanged (it has the same
+two transfers). With the switch on, the log says once when it starts and once a minute how many
+clear views were drawn on their owner. With it off, no line is written.
+
+Measured so far, on Linux only (RX 9060 XT): with the switch flipped in paused photo mode, the
+pictures and the resolved shadow map are byte-identical off and on at 720p with 4x MSAA and at the
+540p scene without MSAA. At 540p the minute line reads `Clear views: 7207 of 18047 in the last
+minute drawn on their 1x owner; stock: stencil 10840`: the shadow map's clears are taken, and the
+scene's and pre-pass clears, which write stencil, stay as before. In the benchmark the shadow map's
+two transfer rows go to 0. Not run yet: anything on Windows or Intel graphics. The Intel UHD run
+decides whether the switch goes on by default. On that chip the saving is an estimate: about
+9.5-10 ms a frame (about 8.1 to 8.8 fps), from a test on that chip that left out the shadow passes'
+transfers and resolves.
+
+First pinned at `35c06dc`, ReIGlue main at #120's merge commit. Over `e040161` it brought 1510 (its
+commits up to `5b33e73`). ReIGlue's own list then counted 255 commits. The pin then moved to
+`1500d27` (below).
+
+## ReIGlue 1370: the guest users that have a racing wheel, an export the game does not call yet (#878)
+
+Refs #878. With this pin nothing changes for players: nothing calls the export yet; #1135 will.
+
+1370 ([ReIGlue #107](https://github.com/FH1-ReImagined/ReIGlue/pull/107)): `ForzaInputWheelUsers()`,
+an optional read-only C export like `ForzaInputDisconnectSequence`, returns one bit for each guest user
+that has a racing wheel among its devices (0 before the input system exists). `GetCapabilities`
+answers for the device a user used last, and guest user 0 also has the keyboard and mouse, so after
+a key press it read as a gamepad although its wheel was still connected; the game could not tell
+that from an unplugged wheel. The export goes through each user's devices from the last read under
+the input system's lock and does not enumerate devices. No class layout changes. Tested in ReIGlue
+(`tests/input_wheel_users_test.cpp`) and with a Logitech G29 on Windows (the disc build).
+
+## ReIGlue 1550: a test aid that turns the sun shadow maps' round trip off, for timing (#1233)
+
+Refs #1233. With this pin nothing changes for players: the test aid is off unless its environment
+variable is set, and it is never for play.
+
+1550 ([ReIGlue #124](https://github.com/FH1-ReImagined/ReIGlue/pull/124)), Vulkan only. The game
+resolves its four sun shadow maps (1x D24S8 depth, 1024x1024 destinations at `1D6C5000`,
+`1D295000`, `1CE95000` and `1CA95000`) into guest memory every frame, and the shadow mask loads each
+back as a texture. On an Intel UHD (Windows, Vulkan, the 540p scene without MSAA) the GPU profile
+puts those resolves at 5.1 ms and those loads at 7.4 ms of a 124 ms frame. With
+`FORZA_TEST_SHADOW_CEILING=1` each map's first 8 resolves run as usual, every later one does
+nothing, and the maps' textures are then not loaded again (each texture object is loaded once
+first), so the shadows stay as drawn in the first frames: the picture is wrong by design. It
+measures the most any change to that round trip could save. The log warns at start, says when the
+first resolve is skipped, and counts what was skipped once a minute. Unset, the two places it
+touches cost one pointer test each and no line is written.
+
+Checked on Linux (RX 9060 XT, the benchmark at the 540p scene without MSAA): with it on, the shadow
+maps' resolve rows and their texture-load row leave the GPU profile, and the picture shows normal
+but stale shadows. Not run yet: the Intel UHD session it is for.
+
+Pinned at `1500d27`, ReIGlue main at #124's merge commit. Over `35c06dc` it brings 1370 (#107's
+merge `4feae76`) and 1550 (#124's merge `1500d27`). ReIGlue's own list now counts 257 commits.

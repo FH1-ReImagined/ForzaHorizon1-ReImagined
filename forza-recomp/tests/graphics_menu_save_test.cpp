@@ -49,13 +49,67 @@ int main() {
   for (const char* mode : {"quality", "balanced", "dlss", "dlaa"})
     Check(RebuildFailureMessage(init_failed, std::string("7 2560 1440 1 ") + mode) == dlss_failed,
           "every DLSS mode and DLAA get the DLSS text");
+  const std::string other_failed =
+      "The renderer could not start these settings; the game log has the reason. The previous settings are back.";
   for (const char* mode : {"off", "smaa", "fsr3_quality", "fsr3_native", "fsr1_quality", ""})
-    Check(RebuildFailureMessage(init_failed, std::string("7 2560 1440 1 ") + mode) == init_failed,
-          "other modes keep the renderer's text");
+    Check(RebuildFailureMessage(init_failed, std::string("7 2560 1440 1 ") + mode) == other_failed,
+          "other modes' failure says so in plain words");
   Check(RebuildFailureMessage("error: unsupported graphics settings", "7 2560 1440 1 quality") ==
             "error: unsupported graphics settings",
         "another DLSS refusal keeps the renderer's text");
-  Check(RebuildFailureMessage(init_failed, "quality") == init_failed, "a request without fields has no mode");
+  Check(RebuildFailureMessage(init_failed, "quality") == other_failed, "a request without fields has no mode");
+  for (const char* status : {"error: could not finish pending GPU work",
+                             "error: live graphics currently requires standard 16:9 host rendering",
+                             "error: reconstruction and recovery failed; return to native rendering"})
+    Check(RebuildFailureMessage(status, "7 2560 1440 1 off") == status, "the other renderer texts stay as they are");
+
+  // DLSS that did not start in this run, from the renderer's status for the launcher (#1181): only
+  // while the session is still on a DLSS or DLAA mode, and only when the game then draws natively.
+  const std::string init_status = "error: NVIDIA DLSS initialization failed; continuing with native rendering. See the game log.";
+  const std::string scale_status = "error: NVIDIA DLSS output/scale or render-target path is incompatible; continuing with native rendering.";
+  const std::string stopped_status = "error: NVIDIA reconstruction stopped. This session uses bilinear scaling; turn DLSS off and restart for native rendering. See the game log.";
+  for (const char* mode : {"quality", "balanced", "dlss", "dlaa"}) {
+    Check(DlssDidNotStart(init_status, mode), "a DLSS start whose runtime failed");
+    Check(DlssDidNotStart(scale_status, mode), "a DLSS start whose output, scale or render-target path did not fit");
+  }
+  for (const char* mode : {"off", "smaa", "fsr3_quality", "fsr3_native", ""})
+    Check(!DlssDidNotStart(init_status, mode), "a failed live rebuild in another mode is not a failed DLSS start");
+  Check(!DlssDidNotStart(stopped_status, "quality"), "DLSS that stopped scales the frame up: not the native state");
+  for (const char* status : {"ready: quality active: 1706x960 -> 2560x1440", "", "error: AMD FSR 3 initialization failed; continuing with native rendering. See the game log."})
+    Check(!DlssDidNotStart(status, "quality"), "a running DLSS or another backend's status does not");
+
+  // A note is added only when the message still fits the screen's 240 characters.
+  Check(WithNote("Settings saved.", " Long note.", " Short.") == "Settings saved. Long note.", "the note when it fits");
+  Check(WithNote(std::string(200, 'x'), std::string(60, 'n'), " Short.") == std::string(200, 'x') + " Short.",
+        "the short note when only it fits");
+  Check(WithNote(std::string(239, 'x'), " Long note.", " Short.") == std::string(239, 'x'), "no note when neither fits");
+
+  // An output the renderer can't rebuild at (#1194): said before the renderer refuses it.
+  const std::string no_720p =
+      "Output 1280 x 720 can't change live: the renderer rebuilds at 1920 x 1080, 2560 x 1440 and 3840 x 2160 only. "
+      "Choose it in the launcher (Resolution preset).";
+  for (const char* mode : {"off", "fsr3_native", "smaa", "fsr3_quality"})
+    Check(LiveOutputProblem("720p", "1280 x 720", mode, false, true) == no_720p, "1280 x 720 is never live on Linux or Windows");
+  Check(LiveOutputProblem("720p", "1280 x 720", "off", true, true).empty(), "macOS rebuilds 1280 x 720 with Game MSAA");
+  Check(LiveOutputProblem("720p", "1280 x 720", "fsr3_native", true, true) ==
+            "At 1280 x 720 only Game MSAA without upscaling can change live. Choose an Output of 1920 x 1080 or more "
+            "first, or make this change in the launcher.",
+        "macOS 1280 x 720 with FSR Native AA");
+  for (const char* output : {"1080p", "1440p", "4k"})
+    for (const bool macos : {false, true})
+      Check(LiveOutputProblem(output, "x", "fsr3_native", macos, true).empty(), "1080p, 1440p and 4K rebuild everywhere");
+  Check(LiveOutputProblem("1600x900", "1600x900", "off", false, true).find("Output 1600x900 can't change live") == 0,
+        "a launcher size picked again is named");
+  const std::string kept_720p =
+      "This change needs a rebuild, and at Output 1280 x 720 the renderer can't do one: pick an Output of 1920 x 1080 "
+      "or more first, or change it in the launcher (Resolution preset).";
+  Check(LiveOutputProblem("720p", "1280 x 720", "off", false, false) == kept_720p,
+        "the start's 1280 x 720 with another row needing the rebuild says so");
+  for (const auto& text : {no_720p, kept_720p, LiveSceneScaleProblem("8")})
+    Check(WithNote("Saved the rest. " + text, " Motion blur changes at the next start.",
+                   " Motion blur: at the next start.").find("Motion blur") != std::string::npos,
+          "the refusal with the saved rest and a Motion blur note fits the screen");
+  Check(no_720p.size() <= 240, "the text fits the screen's text limit");
   Check(dlss_failed.size() <= 240, "the DLSS text fits the screen's text limit");
 
   // A value a row does not offer is added as it is (DLSS from forza.toml without the runtime), and
@@ -306,7 +360,80 @@ int main() {
                           "{\"version\":1,\"settings\":{\"a\":[1,]}}", "{\"version\":1,\"settings\":{\"a\":1,}}"})
     Check(!ReadSettingsFile(cut), "a cut or broken token is damaged");
 
+  // #1092 step 2: what a start takes from the file.
+  {
+    const auto start = ReadStartChoices(
+        "{\"version\": 1, \"settings\": {\"output\": \"1440p\", \"frame_rate\": \"120\", \"upscaler\": \"quality\", "
+        "\"vsync\": \"false\", \"world_car_detail\": \"ultra\", \"anti_aliasing\": \"integrated\", "
+        "\"forza_hood_fov\": \"70\", \"anisotropic_override\": \"-1\", \"unknown_row\": \"x\"}}");
+    std::string rows;
+    for (const auto& row : start.rows) rows += row.key + "=" + row.value + ";";
+    Check(!start.damaged && rows == "frame_rate=120;vsync=false;world_car_detail=ultra;forza_hood_fov=70;"
+                                    "anisotropic_override=-1;",
+          "a start takes the rows of one setting each, in the file's order");
+    Check(start.later == std::vector<std::string>{"output", "upscaler", "anti_aliasing"} && start.refused.empty(),
+          "Output, Upscaling and Anti-aliasing wait for the launcher; an unknown row is ignored");
+  }
+  for (const auto& [key, value] : std::vector<std::pair<std::string, std::string>>{
+           {"frame_rate", "50"}, {"frame_rate", "241"}, {"frame_rate", "0120"}, {"frame_rate", "1e2"},
+           {"vsync", "maybe"}, {"vsync", "True"}, {"anisotropic_override", "6"}, {"anisotropic_override", "-2"},
+           {"forza_cockpit_fov", "39"}, {"forza_cockpit_fov", "91"}, {"forza_bumper_fov", "-0"},
+           {"world_shadow_filter", "ultra"}, {"world_lighting", "high"}, {"forza_performance_overlay", "on"},
+           {"world_ambient_occlusion", ""}, {"world_car_detail", "\\u0068igh"}}) {
+    const auto start = ReadStartChoices("{\"version\":1,\"settings\":{\"" + key + "\":\"" + value + "\"}}");
+    Check(start.rows.empty() && start.refused.size() == 1 && !start.damaged,
+          "a value the Graphics screen does not offer is refused");
+  }
+  for (const auto& [key, value] : std::vector<std::pair<std::string, std::string>>{
+           {"frame_rate", "20"}, {"frame_rate", "40"}, {"frame_rate", "60"}, {"frame_rate", "240"},
+           {"vsync", "true"}, {"anisotropic_override", "5"}, {"anisotropic_override", "0"},
+           {"forza_chase_far_fov", "0"}, {"forza_chase_far_fov", "40"}, {"forza_chase_far_fov", "90"},
+           {"world_shadow_filter", "softer"}, {"world_ambient_occlusion", "high"}, {"world_lighting", "realistic"},
+           {"forza_performance_overlay", "graph"}, {"forza_hud_edges", "true"}, {"motion_blur", "false"},
+           {"forza_minimap_camera", "true"}, {"forza_chase_near_fov", "55"}, {"forza_cockpit_fov", "62"}}) {
+    const auto start = ReadStartChoices("{\"version\":1,\"settings\":{\"" + key + "\":\"" + value + "\"}}");
+    Check(start.rows.size() == 1 && start.rows[0].value == value && start.refused.empty(),
+          "every value the Graphics screen offers is taken");
+  }
+  Check(ReadStartChoices("{\"version\":1,\"settings\":{\"vsync\":\"\\u0074rue\"}}").refused ==
+            std::vector<std::string>{"vsync=(not plain text)"},
+        "an escaped value is refused, not passed on");
+  Check(ReadStartChoices("{\"version\":1,\"settings\":{\"frame_rate\":120}}").refused ==
+            std::vector<std::string>{"frame_rate=(not plain text)"},
+        "a number where the game writes text is refused");
+  {
+    const auto twice = ReadStartChoices(
+        "{\"version\":1,\"settings\":{\"frame_rate\":\"60\",\"vsync\":\"false\",\"frame_rate\":\"144\","
+        "\"vsync\":\"no\"}}");
+    Check(twice.rows.size() == 1 && twice.rows[0].key == "frame_rate" && twice.rows[0].value == "144" &&
+              twice.refused == std::vector<std::string>{"vsync=no"},
+          "a repeated row counts with its last value, as the launcher reads it");
+  }
+  for (const std::string& damaged : {std::string(), std::string("{\"version\":1,\"settings\":{\"frame_rate\":\"120\""),
+                                    std::string("{\"version\":2,\"settings\":{\"frame_rate\":\"120\"}}"),
+                                    "{\"version\":1,\"settings\":{\"frame_rate\":\"120\"}}" +
+                                        std::string(kMaxFileBytes, ' ')}) {
+    const auto start = ReadStartChoices(damaged);
+    Check(start.damaged && start.rows.empty(), "a damaged, empty or oversized file gives a start nothing");
+  }
+  Check(SavedChoiceApplies(Origin::kDefault) && SavedChoiceApplies(Origin::kConfig),
+        "a saved choice replaces the default and forza.toml");
+  Check(!SavedChoiceApplies(Origin::kCommandLine) && !SavedChoiceApplies(Origin::kEnvironment) &&
+            !SavedChoiceApplies(Origin::kRuntime),
+        "the command line, a REX_ variable and the start's own values win");
+  // A start whose command line forces 72 fps (VR) shows 72; a Save that changes another row stores
+  // only that row, and the saved 120 comes back at the next start.
+  {
+    const std::string file = "{\"version\":1,\"settings\":{\"frame_rate\":\"120\",\"vsync\":\"false\"}}";
+    const std::vector<Row> shown = {{"frame_rate", "72"}, {"vsync", "false"}, {"world_car_detail", "high"}};
+    const auto saved = MergeSettingsFile(file, ChangedRows(shown, With(shown, "world_car_detail", "ultra")));
+    const auto next = ReadStartChoices(saved);
+    Check(next.rows.size() == 3 && next.rows[0].key == "frame_rate" && next.rows[0].value == "120" &&
+              next.rows[2].value == "ultra",
+          "a value forced for one start is not stored over the saved choice");
+  }
+
   if (failures) return EXIT_FAILURE;
-  std::fputs("graphics menu save: changed rows, merge, damaged files passed\n", stderr);
+  std::fputs("graphics menu save: changed rows, merge, damaged files, start choices passed\n", stderr);
   return EXIT_SUCCESS;
 }

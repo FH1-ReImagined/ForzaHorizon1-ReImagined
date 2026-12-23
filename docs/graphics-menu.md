@@ -90,14 +90,30 @@ changes Output, Upscaling or Anti-aliasing (and leaves MSAA scene resolution at
 the launcher's scale) then stops with "Render scale 4x from the launcher can't
 change live. With Upscaling Off and Anti-aliasing on Game MSAA, set MSAA scene
 resolution to 3x or lower first, or make this change in the launcher." and
-nothing of it is applied; the game never lowers the scale on its own. MSAA
+none of those rows is applied (the edits that need no rebuild are, see below);
+the game never lowers the scale on its own. MSAA
 scene resolution can be changed only with Upscaling Off and Anti-aliasing on
 Game MSAA (it is greyed otherwise), and a Save that sets it to 1x to 3x
 rebuilds as usual. On Linux and Windows it is greyed at Output 1280 x 720 too
 (any output other than 1080p, 1440p or 4K): pick an Output of 1080p or more and
 set MSAA scene resolution to 3x or lower in the same Save, or make the change in
 the launcher; Output 1280 x 720 itself is never a live change there (the Vulkan
-renderer rebuilds only for 1080p, 1440p and 4K), at any Render scale. With native ultrawide these
+renderer rebuilds only for 1080p, 1440p and 4K, the outputs the launcher allows
+FSR Native AA at as well), at any Render scale or anti-aliasing: a Save that
+asks for it stops before the renderer with "Output 1280 x 720 can't change
+live: the renderer rebuilds at 1920 x 1080, 2560 x 1440 and 3840 x 2160 only.
+Choose it in the launcher (Resolution preset)." (#1194; before, the renderer's
+"error: unsupported graphics settings", and a launcher WxH size shown as current
+was rebuilt at 2560 x 1440 without a word). When the Output is the start's own
+and another row needs the rebuild, it says "This change needs a rebuild, and at
+Output 1280 x 720 the renderer can't do one: ..." instead. As on Direct3D 12,
+Output and MSAA scene resolution go back (Upscaling and Anti-aliasing too when
+the mode asked for changes; a kept value moved to Off stays) and the other
+edits of that Save are applied and saved ("Saved the rest. " before the
+reason; when the file can't be written, "Applied, but could not save
+settings." and the reason), unless the Save picked a Quality preset, which
+applies whole or not at all. The Render scale 4x to 8x refusal above keeps the other edits the same way.
+On macOS 1280 x 720 changes live with Game MSAA and no upscaling. With native ultrawide these
 rows are fixed until restart, so the message does not come up there. ReGPU
 limits the scale itself and is not affected.
 
@@ -118,8 +134,9 @@ saved."; both were possible before as well. Code:
 and `tests/title_menu_test.cpp`.
 
 On Direct3D 12, which cannot rebuild for a new Output or MSAA scene resolution
-while running, a Save that changes them by hand puts those rows (with Upscaling
-and Anti-aliasing) back and still applies and saves its other edits, saying
+while running, a Save that changes them by hand puts those rows back (Upscaling
+and Anti-aliasing too when the mode asked for changes; a kept value moved to
+Off stays) and still applies and saves its other edits, saying
 "Saved. Output and MSAA scene resolution need the Vulkan renderer." A Save of
 only those rows is refused as a whole as before ("Live graphics requires the
 updated Vulkan renderer."). So is one whose Quality preset row reads a preset
@@ -163,12 +180,60 @@ DLSS (a GeForce RTX) is known only when NVIDIA's runtime starts it, and the
 renderer reports any failed part of the rebuild the same way, so a failed DLSS
 Save says "NVIDIA DLSS could not start. It needs a GeForce RTX card and a
 current NVIDIA driver; the game log has the reason. The previous settings are
-back." Saved choices are written atomically to
+back." A failed rebuild in any other mode says "The renderer could not start
+these settings; the game log has the reason. The previous settings are back."
+When DLSS or DLAA was set for the start (through the launcher, which names the
+runtime) but does not run, the renderer says so in the status it writes for the
+launcher (`FORZA_DLSS_STATUS_FILE`): "error: NVIDIA DLSS initialization failed;
+continuing with native rendering" (NVIDIA's runtime could not start) or
+"error: NVIDIA DLSS output/scale or render-target path is incompatible;
+continuing with native rendering" (written before the runtime is tried: another
+render-target path, for example `render_target_path_vulkan` in the extra
+arguments, where every live rebuild is refused too, or a hand-made start whose
+render scale didn't fit). The screen reads it when it opens, while the session
+is still on that DLSS or DLAA mode (the renderer uses the same wording for a
+failed live rebuild in any mode but FSR 3, which must not count). After either
+status DLSS is not running in this run: the screen offers no DLSS or DLAA choice
+and shows the value set for the start as "(not running)", exactly as in a start
+without the runtime (#1181). A hand-made start with a scale that didn't fit only
+loses the live switch to DLSS until a restart. DLSS that started and later
+stopped ("reconstruction stopped") still scales the frame up, so it keeps its
+normal row: Upscaling Off then rebuilds. Saved choices are written atomically to
 `graphics-settings.json`; the launcher validates and imports them setting by
 setting at startup, on game exit, before Play, before Prebuild shaders and
 before a change made in the launcher (refreshing the Settings page). Any skipped or unsupported rows and ReGPU FSR
 1 rows remain in `graphics-settings.json` (unknown keys are not kept when the
 file is rewritten), while unrelated configuration and profile data remain.
+
+Every start also reads `graphics-settings.json` itself, before the window opens
+(#1092), so a Save holds when the game starts without the launcher (a shortcut,
+a script, a restart from outside it). Its rows replace the game's defaults and
+`forza.toml`; a value on the command line (the launcher's VR, DLSS, FSR 3 and
+extra arguments) or in a `REX_` variable wins for that start, and a Save then
+stores that row only if you change it, so the saved choice is back at the next
+start. Taken at start: Frame rate limit, Vertical sync, Texture filtering,
+Ultrawide HUD, Performance overlay, Shadow softness, Ambient occlusion, Car
+detail, Lighting, Motion blur, Minimap orientation and the five base FOVs, each
+only with a value the screen offers. Output resolution, Upscaling, MSAA scene
+resolution and Anti-aliasing are not yet: the launcher passes more values with
+them (the DLSS runtime, FSR 3's mode, the output size), so they still come from
+the launcher at Play. ReGPU reads its Output, Upscaling and MSAA scene
+resolution from the same file itself, also without the launcher: the game points
+it there (`FORZA_GRAPHICS_SETTINGS`) when the launcher did not. As for the other
+rows, a value on the command line or in a `REX_` variable (`--resolution`,
+`--fh1_upscaler`, `--resolution_scale`) wins over the saved one. A damaged, empty
+or oversized file is left alone and the start runs on `forza.toml`; the next Save
+replaces it. The game log says what was applied ("Graphics menu: saved choices
+applied at start: ..."), what the command line kept ("not applied, set for this
+start") and what was refused. Rows applied from the file count as the game's own
+values, so they are not in the log's "Settings set on the command line, in
+forza.toml or in REX_ variables" line; the "applied at start" line has them. Not on
+macOS, whose Save also writes `forza.toml`, and not on builds without Title
+Update 4. With the launcher nothing changes: it takes the file in at Play, so
+`forza.toml` already holds the saved choices. Battery saver's values go on the
+command line (#1228), so they win over a saved choice; a launcher without that
+change writes them into `forza.toml`, and they hold there because Play takes the
+file in (and removes it) first.
 
 The native macOS app also updates its external `forza.toml` on Save, since it
 starts without the Python launcher. Mac-only choices include native 720p output

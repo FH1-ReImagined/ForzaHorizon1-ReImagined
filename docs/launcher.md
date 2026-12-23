@@ -897,6 +897,10 @@ modal dialogs, game launch signals and input suspension. Run it on either OS wit
 platform. Release CI also runs `launcher/packaging/gamepad_smoke.py` through each frozen
 launcher to verify its bundled SDL library. These automated virtual-device checks do not
 replace a physical-controller/Steam Deck acceptance check.
+The standalone bundles ship SDL2 itself only (`SDL2.dll`, `libSDL2-2.0.so`; `SDL2_CORE_LIBS` in
+`forza-launcher.spec`), not the wheel's SDL2_image, SDL2_mixer, SDL2_ttf, SDL2_gfx and their codec
+libraries, which the launcher never loads (#354). The smoke script prints the SDL version and the file it
+loaded, and fails when that file is not the bundle's or when the bundle's SDL folder holds anything else.
 
 ## Controller guide
 
@@ -1607,9 +1611,14 @@ stays, and any other rate chosen in the menu replaces it. Tests: `launcher/test_
 (Steam Deck)". When it applies, Play starts the game at 30 fps and render scale 1 with AMD FSR 1 and Scene
 anti-aliasing Off (FSR 3 becomes FSR 1, SMAA and FSR Native AA the game's own anti-aliasing) and passes
 `--gpu_wait_blocking=true` (already the default). A frame rate of 20 or 40 stays: the player chose it for a
-screen 30 does not divide (a Deck at 40 Hz). Only this start's `forza.toml` and command line change: `launcher.json`
-keeps the player's own values, which the next start on mains power uses again, and the player's own extra flags
-still come last. Auto applies on a Steam Deck (as the GPU detection finds it) whose battery runs it: no charger in
+screen 30 does not divide (a Deck at 40 Hz). Its values go on this start's command line (`--frame_rate=30`,
+`--resolution_scale=1`, `--scene_msaa=off`, `--present_effect=fsr`; the anti-aliasing through the usual flags), not into
+`forza.toml`, which keeps the player's own, as `launcher.json` does; the next start on mains power uses them again
+(#1092). On the command line the game takes them as set for this start: a Frame rate saved on its Graphics screen does
+not override them, and a Save there does not store them unless the player changes that row. A flag that VR or the
+player's own extra flags or a `REX_` variable in their extra environment already give is left to them, so those still
+win, as they did over `forza.toml` (a second flag would not do what either asked: the game takes neither value of an
+option such as `frame_rate` given twice, and combines a repeated boolean flag). Auto applies on a Steam Deck (as the GPU detection finds it) whose battery runs it: no charger in
 `/sys/class/power_supply` online (type Mains, USB, ...) and the system battery discharging; a controller's or a
 mouse's battery (scope Device) does not count. The power source is read once, at Play; Auto on another PC shows that
 it never applies there. An in-game Graphics Save stores only the rows the player changed (#1092, see
@@ -1648,6 +1657,10 @@ undo one for a change that does not conflict (AMD FSR 3 or a DLSS mode after a S
 Upscaling and a separate scene Anti-aliasing method apart, and also put Anti-aliasing back to the game's when the
 Graphics API becomes Direct3D 12 or ReGPU or Ultrawide is turned on, since separate scene AA starts only on Vulkan at
 16:9 (Play refuses it otherwise).
+A game started without the launcher reads the file itself (Title Update 4, not macOS): its rows other than Output,
+Upscaling, MSAA scene resolution and Anti-aliasing replace `forza.toml`'s values for that start, and the command line
+still wins ([graphics-menu.md](graphics-menu.md)). With the launcher nothing changes: Play takes the file in first,
+so `forza.toml` already has those values.
 "Play in VR" sets 72 fps and render scale 2 for that start only (no render scale with FSR 3, DLSS or the cockpit's
 Sharp and Sharpest pictures). Like Battery saver's values they are kept in `launcher.json` (under `vr`, `applied`) and
 not taken from an in-game Save as the player's choice. With a separate anti-aliasing method VR still passes render
@@ -1927,8 +1940,9 @@ draws the console's picture. The measurements and the cause of each change are i
 * `release.yml` (PRs to `main`, tags `v*`, manual): `launcher-tests` runs the Python unit
   and offscreen Qt tests on Windows and Linux without waiting for an SDK build; release
   publishing requires both test jobs to pass. `sdk-linux` (`tools/build_rexglue_sdk.sh` +
-  `tools/package_sdk_overlay.sh`, cached on the patches), `sdk-windows` (clang-cl on a Windows
-  runner), then `launcher-linux` (PyInstaller, `launcher/packaging/make_package.py` makes
+  `tools/package_sdk_overlay.sh`), `sdk-windows` (clang-cl on a Windows runner; both keep the overlay in
+  the Actions cache, keyed on the patches and the files they test, except on a release tag `v*`, which
+  builds both fresh, #354), then `launcher-linux` (PyInstaller, `launcher/packaging/make_package.py` makes
   `ForzaHorizon1-ReImagined-linux-x86_64.tar.gz` with `install.sh`, `.desktop`, icon) and
   `launcher-windows` (PyInstaller, Inno Setup `launcher/packaging/installer.iss`: per-user
   install with Start menu and optional desktop shortcut, bundled VC++ 2015-2022 x64
@@ -1994,6 +2008,8 @@ draws the console's picture. The measurements and the cause of each change are i
   back (`test_installer.ps1` reads both programs' resources from the installed files). `installer.iss` sets the installer's own (`VersionInfoVersion` from `/DVersionNumeric`, company,
   product, description, original file name). Linux is untouched: the spec only passes `version=` on
   Windows, and the Linux job and the Flatpak build use the stock PyInstaller wheel or none.
+  Two of the files flagged in the 0.5.0 zip were `SDL2_image.dll` and `SDL2_mixer.dll` from
+  `pysdl2-dll`, which the launcher never used; since #354 the spec keeps only `SDL2.dll` from that wheel.
   Code signing (#354) goes through SignPath Foundation and is off until the repository variable
   `SIGNPATH_ORGANIZATION_ID` and the secret `SIGNPATH_API_TOKEN` exist (`SIGNPATH_PROJECT_SLUG` if the
   SignPath project is not `ForzaHorizon1-ReImagined`); it never runs on pull requests, so until then
