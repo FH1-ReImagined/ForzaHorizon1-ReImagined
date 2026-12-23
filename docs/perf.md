@@ -4979,7 +4979,7 @@ transfer rows were the sun shadow map's target at EDRAM tile 720 (13 tiles pitch
 1x <- 4x (7.3-7.5 ms a frame, 5.5 a frame) and 4x <- 1x (6.2-6.3 ms). They come from the game's
 D3D Clear, which clears the 1x depth buffer through a half-pitch 4x view of the same tiles: the
 render target cache gave the view a 4x render target of its own. ReIGlue 1510
-(`vulkan_clear_view_on_owner`, on) draws the view on the 1x target at twice its coordinates where
+(`vulkan_clear_view_on_owner`, off by default until the Intel UHD run on Windows) draws the view on the 1x target at twice its coordinates where
 that is bit-exact, so both transfers go.
 
 Measured on Linux (RX 9060 XT, RADV), one build with the switch off and on, the benchmark at the

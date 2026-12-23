@@ -1796,7 +1796,7 @@ of a 123-127 ms frame on the Intel UHD (Vulkan, 540p, MSAA off). 1510 draws the 
 target at twice its coordinates where that is bit-exact (a depth-only window-space rectangle list,
 z ALWAYS, stencil off, axis-aligned rectangles on the half grid of the 4x pixels, one depth, the 1x
 target already owning part of the range); everything else is drawn as before. Switch:
-`vulkan_clear_view_on_owner` (on by default, hot reload). The log says once when it starts and
+`vulkan_clear_view_on_owner` (off by default until the Intel UHD run on Windows, hot reload). The log says once when it starts and
 once a minute how many clear views went to their owner. The clear views that write stencil (the
 pre-pass and scene depth) are not taken. Direct3D 12 is unchanged (it has the same transfers).
 Checks and numbers are in the pull request; the game's own measurements in

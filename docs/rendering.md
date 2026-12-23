@@ -1762,6 +1762,6 @@ On Vulkan, ReIGlue 1510 draws that 4x view on the 1x render target at twice its 
 the result is bit for bit the same (depth only, z ALWAYS, stencil off, axis-aligned rectangles on
 the half grid of the 4x pixels, one depth; render scale 1, no VR, no scene/HUD split), so the sun
 shadow map's clears no longer move it between a 4x and a 1x render target. Switch:
-`vulkan_clear_view_on_owner` (on). The SDK's `scripts/check_clear_view_on_owner.py` checks the
+`vulkan_clear_view_on_owner` (off by default until the Intel UHD run on Windows). The SDK's `scripts/check_clear_view_on_owner.py` checks the
 exactness on any Vulkan device; [perf.md](perf.md#clear-views-on-their-1x-owner-1221-2026-12-22)
 has the numbers.
