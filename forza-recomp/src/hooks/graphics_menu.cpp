@@ -896,14 +896,10 @@ void PauseRows(Native &ui, uint8_t *base, bool show) {
     else title_layout_pending = true;
   }
 }
-// Motion blur can't change while the game runs (platform/motion_blur_fix.cpp). The macOS app writes
-// its forza.toml itself; elsewhere the launcher takes the Save in, and a direct start keeps
-// forza.toml's value.
-#ifdef __APPLE__
+// Motion blur can't change while the game runs (platform/motion_blur_fix.cpp). Every start takes the
+// saved choice: the launcher takes the Save in, a direct start reads it (ApplySavedChoices), and the
+// macOS app writes its forza.toml itself.
 constexpr const char *kMotionBlurLater = " Motion blur changes at the next start.";
-#else
-constexpr const char *kMotionBlurLater = " Motion blur changes the next time the game starts from the launcher.";
-#endif
 // Why the renderer would refuse a rebuild at this Output (save::LiveOutputProblem); empty when it can
 // rebuild there. ReGPU answers every request itself.
 std::string LiveOutputProblem() {
@@ -1677,7 +1673,8 @@ void ReadStartFile(const std::filesystem::path &path) {
     REXLOG_WARN("Graphics menu: saved choices not used, not a value the Graphics screen offers: {}",
                 Joined(start_choices->refused));
   if (!start_choices->later.empty())
-    REXLOG_INFO("Graphics menu: saved {} not taken at start yet (the launcher applies them at Play)",
+    REXLOG_INFO("Graphics menu: saved {} not taken at start yet: the launcher applies them at Play, "
+                "and ReGPU reads its Output, Upscaling and MSAA scene resolution itself",
                 Joined(start_choices->later));
 }
 } // namespace
@@ -1688,7 +1685,18 @@ void ApplySavedChoices(const std::filesystem::path &root, bool last) {
   (void)root;
   (void)last;
 #else
-  if (!start_choices) ReadStartFile(SettingsPath(root));
+  if (!start_choices) {
+    const auto path = SettingsPath(root);
+    // ReGPU reads Output, Upscaling and MSAA scene resolution from the same file itself
+    // (SavedGraphicsSettings); without the launcher's variable it would look in user_data_root,
+    // which is empty when the game picked its own folder. (With it, `path` is its value.)
+#ifdef _WIN32
+    _wputenv_s(L"FORZA_GRAPHICS_SETTINGS", path.wstring().c_str());
+#else
+    setenv("FORZA_GRAPHICS_SETTINGS", path.c_str(), 1);
+#endif
+    ReadStartFile(path);
+  }
   std::vector<std::string> applied, kept, refused;
   auto &rows = start_choices->rows;
   for (auto row = rows.begin(); row != rows.end();) {
@@ -1696,9 +1704,8 @@ void ApplySavedChoices(const std::filesystem::path &root, bool last) {
       if (!last) { ++row; continue; }  // a renderer setting: defined once its plugin is loaded
       refused.push_back(row->key + "=" + row->value + " (no such setting in this build)");
     } else if (const auto origin = OriginOf(row->key); !save::SavedChoiceApplies(origin)) {
-      // ReGPU reads some rows from the file itself (MenuRenderSettings): the same value is no news.
-      if (rex::cvar::GetFlagByName(row->key) == row->value) applied.push_back(row->key + "=" + row->value);
-      else kept.push_back(row->key + "=" + rex::cvar::GetFlagByName(row->key) + " from " +
+      // Also when the value is the saved one: this start's comes from there.
+      kept.push_back(row->key + "=" + rex::cvar::GetFlagByName(row->key) + " from " +
                      std::string(OriginName(origin)) + ", saved " + row->value);
     } else if (rex::cvar::SetFlagByName(row->key, row->value)) {
       applied.push_back(row->key + "=" + row->value);

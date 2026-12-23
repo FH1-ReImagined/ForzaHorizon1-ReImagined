@@ -542,10 +542,12 @@ inline StartChoices ReadStartChoices(std::string_view text) {
 // Where a setting's value came from in this start, as the SDK records it (rex::cvar::Source).
 enum class Origin { kDefault, kConfig, kEnvironment, kCommandLine, kRuntime };
 // A saved choice replaces the built-in default and forza.toml (the launcher's settings). A value on
-// the command line (VR's 72 fps, Battery saver's, the extra arguments) or in a REX_ variable is for
-// this start and wins; so does one the game or its renderer already set for this start. Such a
-// value is shown on the screen but a Save stores it only when the player changes that row
-// (ChangedRows), so the saved choice comes back at the next start.
+// the command line (VR's 72 fps, the extra arguments) or in a REX_ variable is for this start and
+// wins; so does one the game already set for this start. Such a value is shown on the screen but a
+// Save stores it only when the player changes that row (ChangedRows), so the saved choice comes
+// back at the next start. Battery saver's values still reach the game through forza.toml, so a
+// saved choice would beat them; the launcher takes the file in (and removes it) before it writes
+// forza.toml, so that happens only when that import fails.
 inline bool SavedChoiceApplies(Origin origin) {
   return origin == Origin::kDefault || origin == Origin::kConfig;
 }

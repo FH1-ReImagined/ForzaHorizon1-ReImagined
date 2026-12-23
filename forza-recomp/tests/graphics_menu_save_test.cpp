@@ -106,7 +106,7 @@ int main() {
   Check(LiveOutputProblem("720p", "1280 x 720", "off", false, false) == kept_720p,
         "the start's 1280 x 720 with another row needing the rebuild says so");
   for (const auto& text : {no_720p, kept_720p, LiveSceneScaleProblem("8")})
-    Check(WithNote("Saved the rest. " + text, " Motion blur changes the next time the game starts from the launcher.",
+    Check(WithNote("Saved the rest. " + text, " Motion blur changes at the next start.",
                    " Motion blur: at the next start.").find("Motion blur") != std::string::npos,
           "the refusal with the saved rest and a Motion blur note fits the screen");
   Check(no_720p.size() <= 240, "the text fits the screen's text limit");

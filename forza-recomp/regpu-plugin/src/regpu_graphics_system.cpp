@@ -153,8 +153,10 @@ std::unordered_map<std::string, std::string> SavedGraphicsSettings()
     return out;
 }
 
-// The saved choices: the menu's flags (so the screen shows them) and ReGPU's render size and
-// upscaler. Output 720p is the launcher's mode, where the screen leaves the other three alone.
+// The saved Output, Upscaling and MSAA scene resolution: the menu's flags (so the screen shows them)
+// and ReGPU's render size and upscaler. Output 720p is the launcher's mode, where the screen leaves
+// the other three alone. The file is the game's: FORZA_GRAPHICS_SETTINGS, which the game sets to its
+// own when the launcher did not (ApplySavedChoices), else user_data_root.
 // The graphics screen's output, MSAA scene scale and upscaler mode as ReGPU's drawing size and upscaler.
 // An output of 1280x720 is the launcher's mode: 720p, no upscaler (the screen greys the other rows).
 void ApplyRenderChoice(regpu::Config& config, uint32_t outW, uint32_t outH, int scale, const std::string& mode)
@@ -204,10 +206,9 @@ void MenuRenderSettings(regpu::Config& config)
     for (const auto& [flag, value] : { std::pair{ "resolution", output == "720p" ? std::string() : output },
                                        std::pair{ "fh1_upscaler", upscaler }, std::pair{ "resolution_scale", scale } })
         rex::cvar::SetFlagByName(flag, value);
-    for (const char* flag : { "vsync", "anisotropic_override", "frame_rate", "world_ambient_occlusion", "world_shadow_filter" })
-        if (StartingFlag(flag).empty())
-            if (const auto it = saved.find(flag); it != saved.end() && !it->second.empty())
-                rex::cvar::SetFlagByName(flag, it->second);
+    // Vertical sync, Texture filtering, Frame rate limit, Ambient occlusion and Shadow softness: the game
+    // applied the saved ones before this plugin was set up, with its value checks and the command line
+    // and REX_ variables winning (forza::graphics_menu::ApplySavedChoices, #1092).
     uint32_t outW = output == "4k" ? 3840 : output == "1440p" ? 2560 : output == "1080p" ? 1920 : 0;
     uint32_t outH = output == "4k" ? 2160 : output == "1440p" ? 1440 : output == "1080p" ? 1080 : 0;
     if (!outW && (std::sscanf(output.c_str(), "%ux%u", &outW, &outH) != 2 || outW < 640 || outH < 360 ||
@@ -711,7 +712,7 @@ X_STATUS ReGpuGraphicsSystem::SetupGuestGpu(rex::runtime::FunctionDispatcher* di
             rex::cvar::SetFlagByName(name, v);
     config.width = 1280;
     config.height = 720;
-    MenuRenderSettings(config); // (also vsync, filtering and frame rate the command line didn't give)
+    MenuRenderSettings(config);
     config.vsync = rex::cvar::GetFlagByName("vsync") == "true";
     if (const char* v = std::getenv("GLUE2GPU_VSYNC"))
         config.vsync = *v == '1';
