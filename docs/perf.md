@@ -4971,3 +4971,25 @@ integrated GPU with the new default is owed.
 combined ROV list is shipped; it holds the Off captures' 1-sample pipelines (666 of its 1234,
 [shader_prebuild.md](shader_prebuild.md#direct3d-12-1074)), so an Intel player on Direct3D 12 gets it with Off as with
 4x. The Vulkan list does not depend on the setting. Tests: `launcher/test_igpu_scene_aa.py`.
+
+## Clear views on their 1x owner (#1221, 2026-12-22)
+
+On an Intel UHD (Windows, Vulkan, 540p, MSAA off, the benchmark) the GPU profile's largest
+transfer rows were the sun shadow map's target at EDRAM tile 720 (13 tiles pitch, D24S8) going
+1x <- 4x (7.3-7.5 ms a frame, 5.5 a frame) and 4x <- 1x (6.2-6.3 ms). They come from the game's
+D3D Clear, which clears the 1x depth buffer through a half-pitch 4x view of the same tiles: the
+render target cache gave the view a 4x render target of its own. ReIGlue 1510
+(`vulkan_clear_view_on_owner`, on) draws the view on the 1x target at twice its coordinates where
+that is bit-exact, so both transfers go.
+
+Measured on Linux (RX 9060 XT, RADV), one build with the switch off and on, the benchmark at the
+540p scene without MSAA, GPU profile windows of the measured minute (3,300 frames each): both rows
+gone (0.089 and 0.088 ms a frame here, 4.0 and 3.7 a frame), all transfers 0.95 -> 0.78 ms, GPU
+busy 4.34 -> 4.17 ms. Six clear views a frame stay stock because they write stencil (the pre-pass
+and scene depth at tiles 0 and 408). Paused photo mode drawn live: the pictures are identical with
+the switch off and on at 540p and at the default 720p 4x, and at 720p the shadow depth resolved
+to the cascade atlas is byte-identical in all four quadrants.
+
+Estimate for the Intel UHD, not yet measured: about 9.5-10 ms a frame (8.1 -> 8.8 fps). A
+deletion test on that laptop bounds the shadow segments' transfers and resolves at 15.5 ms of
+frame time, 0.74 of their profiled 21.0 ms; applied to the two rows' 13.4 ms.

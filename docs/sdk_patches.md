@@ -1782,3 +1782,22 @@ next frame's waits. The game's `tools/test_frame_cost.cpp` passes unchanged.
 Pinned at `426d063`, ReIGlue main at #115's merge commit. Over `1259ae7` it brings 1440 (#113's
 merge `2bd3379`), 1450 (#114's merge `6d2336f`) and 1460 (#115's merge `426d063`). ReIGlue's own
 list now counts 252 commits.
+
+## ReIGlue 1510: Direct3D's clear view drawn on its 1x owner (#1221, not pinned yet)
+
+Refs #1221.
+
+1510 ([ReIGlue #120](https://github.com/FH1-ReImagined/ReIGlue/pull/120)), Vulkan only: the
+console's Direct3D clears a 1x depth buffer with a 1x rectangle list and then a "clear view", a
+rectangle list on a 4x surface of half the pitch at the same EDRAM tiles. The render target cache
+drew that view on a 4x render target of its own, which cost a 4x <- 1x transfer at each clear and a
+1x <- 4x one at the next draw: the sun shadow map's target about 5.4 times a frame, 13.5-13.8 ms
+of a 123-127 ms frame on the Intel UHD (Vulkan, 540p, MSAA off). 1510 draws the view on the 1x
+target at twice its coordinates where that is bit-exact (a depth-only window-space rectangle list,
+z ALWAYS, stencil off, axis-aligned rectangles on the half grid of the 4x pixels, one depth, the 1x
+target already owning part of the range); everything else is drawn as before. Switch:
+`vulkan_clear_view_on_owner` (on by default, hot reload). The log says once when it starts and
+once a minute how many clear views went to their owner. The clear views that write stencil (the
+pre-pass and scene depth) are not taken. Direct3D 12 is unchanged (it has the same transfers).
+Checks and numbers are in the pull request; the game's own measurements in
+[perf.md](perf.md#clear-views-on-their-1x-owner-1221-2026-12-22).
