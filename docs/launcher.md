@@ -1196,6 +1196,32 @@ until it is done (#237). Its progress is four step flags at the end of the profi
 the usual full backup, and changes nothing else. A save without that entry, or one whose
 entry does not parse exactly, shows nothing.
 
+**A save made under another profile (#1049).** The game ties `ForzaProfile` to the XUID it was made
+with and stops itself (exit code 77) right after the title screen when it is started as someone else,
+for example on a Xenia save copied by hand into the launcher's own profile folder. A damaged profile ends the same
+way. Before each start the launcher checks the profile with the XUID this start signs in with (the
+selected profile, `--profile_xuid`, `profile_xuid` in `forza.toml` or `FORZA_XUID`). If it does not match, a
+question comes before the game, with **Cancel** as the default and **Play anyway**. It names the
+profile that made the save when that is the launcher's own, one of the Xenia profiles found in the
+Xenia content folder or a `xenia-<XUID>` copy in the data folder, and says which setting plays it.
+When `FORZA_XUID`, `--profile_xuid`, `REX_PROFILE_XUID` or `profile_xuid` overrides the profile settings, it says first where to remove it.
+In **Continue a Xenia Canary save** it advises `FORZA_XUID` in Environment variables: that beats the launcher's own
+flag and keeps playing the copy, while **My own profile** would play the save in the launcher's own folder.
+Remove that variable again before you choose another profile: it stays for every start, and a new career would be
+made under that ID.
+`profile_xuid` in Other settings needs quotes: as `0xE030000004B490FA` it does not fit in 64 bits, and the game
+would ignore the whole `forza.toml`. Settings refuses such a number, and a start with one saved earlier says so.
+`[profile]` with `xuid` is the same setting; with both, `profile_xuid` counts.
+A profile ID that is not 16 hex digits stops the start with where it is set, or a new career would be made under a
+mistyped ID. So does `--profile_xuid` given twice: the game then takes none of them, and can ignore other flags after
+it too. For a shorter hex number, and when the folder has a save, the message also gives the 16-digit ID to write if
+you already played with it.
+The save editors and the co-op results use the same XUID as the start.
+The XUID cannot be read from the save itself, so for any other it says that the save is another
+profile's or damaged. The save is never changed. **Continue a Xenia Canary save** starts with the
+right XUID by itself, so it does not ask about the profile unless one of those overrides it; a damaged copy
+still gets the question.
+
 Format reference: [Pinyon Shift's FH1 save research](https://arcanite24.github.io/pinyon-shift/game-saves/).
 The editor's profile-table addresses and XUID derivation were checked against the local
 executables and a disposable game-generated profile. A no-edit round trip reproduced the
