@@ -12,6 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from forza_launcher import save_editor as editor, saves
+from forza_launcher.config import Config
 
 
 KEYS = (bytes(range(16)), bytes(range(32)))
@@ -280,8 +281,8 @@ class CircuitStateTests(unittest.TestCase):
         patcher = patch.object(editor, '_keys', return_value=((bytes(16), bytes(32)), KEYS))
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.cfg = SimpleNamespace(profile={'mode': 'own', 'xenia_content': str(root/'no-xenia')},
-                                   advanced={}, data_home=lambda: root)
+        self.cfg = Config(root/'launcher.json', root)
+        self.cfg.profile['xenia_content'] = str(root/'no-xenia')
 
     def trim(self, raw, keep=''):
         self.file.write_bytes(raw)
@@ -399,8 +400,8 @@ class OtherProfileTests(unittest.TestCase):
         (self.root/('xenia-'+self.COPY)).mkdir()
         # the player's online identity: not part of a save
         (self.root/'live_identity.txt').write_bytes(b'xuid=0009000000000001\n')
-        self.cfg = SimpleNamespace(profile={'mode': 'own', 'xenia_content': str(self.root/'xenia')},
-                                   advanced={}, data_home=lambda: self.root)
+        self.cfg = Config(self.root/'launcher.json', self.root)
+        self.cfg.profile['xenia_content'] = str(self.root/'xenia')
         # made-up key tables: the real derivation from an XUID, no game bytes
         patcher = patch.object(editor, '_material', return_value=(bytes(range(96)), bytes(range(96, 192))))
         patcher.start()
@@ -493,15 +494,29 @@ class OtherProfileTests(unittest.TestCase):
                 self.assertNotIn('First remove', note)
                 self.assertNotIn('My own profile', note)
 
+    def test_a_xenia_copy_names_only_what_beats_its_flag(self):
+        self.cfg.profile['mode'] = 'xenia'
+        beaten = ('SDK settings environment', 'SDK environment', 'forza.toml', 'forza.toml table')
+        for xuid, end in ((self.XENIA, f'and pick {self.XENIA}'), ('E0300000CCCCCCCC', 'pick the profile it came from')):
+            raw = self.save_of(xuid)
+            note = self.check(raw, self.STRANGER, ('flag',)+beaten)
+            self.assertIn(end, note)
+            for text in ('REX_PROFILE_XUID', 'Other settings', '--profile_xuid', 'emove first', 'irst remove'):
+                self.assertNotIn(text, note)
+            for source in ('settings environment', 'environment'):
+                note = self.check(raw, self.STRANGER, (source, 'flag')+beaten)
+                self.assertIn('emove '+editor.OVERRIDES[source], note)
+                self.assertNotIn('REX_PROFILE_XUID', note)
+                self.assertNotIn('Other settings', note)
+
     def test_an_unknown_save_in_a_xenia_copy_is_not_told_to_remove_and_set_the_same(self):
         self.cfg.profile['mode'] = 'xenia'
         place = 'FORZA_XUID from Settings > Advanced > Environment variables'
-        for overrides in (('settings environment',), ('settings environment', 'flag')):
-            note = self.check(self.save_of('E0300000CCCCCCCC'), self.STRANGER, overrides)
-            self.assertNotIn('First remove', note)
-            self.assertIn(f'If you copied the save from Xenia, remove {place} and pick the profile', note)
-            self.assertIn('played under another profile elsewhere, set FORZA_XUID to', note)
-            self.assertEqual(note.count('remove '), 1)
+        note = self.check(self.save_of('E0300000CCCCCCCC'), self.STRANGER, ('settings environment', 'flag'))
+        self.assertNotIn('First remove', note)
+        self.assertIn(f'If you copied the save from Xenia, remove {place} and pick the profile', note)
+        self.assertIn('played under another profile elsewhere, set FORZA_XUID to', note)
+        self.assertEqual(note.count('remove '), 1)
 
     def test_the_editors_open_the_save_as_the_start_signs_in(self):
         own, digits = editor.game.LOCAL_PROFILE, '1234567890123456'
@@ -517,17 +532,26 @@ class OtherProfileTests(unittest.TestCase):
             os.environ.pop('REX_PROFILE_XUID', None)
             for mode, advanced, xuid in cases:
                 with self.subTest(mode=mode, advanced=advanced):
-                    self.cfg.profile['mode'], self.cfg.advanced = mode, advanced
+                    self.cfg.profile['mode'], self.cfg.d['advanced'] = mode, advanced
                     self.file.write_bytes(self.save_of(xuid))
                     self.assertEqual(editor.load(self.cfg, self.profile).original, self.file.read_bytes())
             for mode, advanced, says in (('own', {'extra_args': '--profile_xuid=E03'}, 'not a valid profile ID'),
                                          ('own', {'extras_toml': 'a = '}, 'cannot be read'),
+                                         # also in the launcher's part of forza.toml: unreadable for the game
+                                         ('own', {'extras_toml': f'frame_rate = 30\nprofile_xuid = "{digits}"'},
+                                          'cannot be read'),
                                          ('xenia', {'extra_args': '--profile_xuid='+digits}, 'given 2 times')):
-                self.cfg.profile['mode'], self.cfg.advanced = mode, advanced
-                with self.assertRaisesRegex(saves.SaveError, says):
+                self.cfg.profile['mode'], self.cfg.d['advanced'] = mode, advanced
+                with self.assertRaisesRegex(saves.SaveError, says) as refused:
                     editor.load(self.cfg, self.profile)
+                self.assertNotIn('career', str(refused.exception))
+            # a wrong Xenia ID is the choice in Settings > Profile, as at the start: there is no flag to correct
+            self.cfg.profile.update(mode='xenia', xenia_xuid='0'*16)
+            self.cfg.d['advanced'] = {}
+            with self.assertRaisesRegex(saves.SaveError, 'Settings > Profile > Continue a Xenia Canary save'):
+                editor.load(self.cfg, self.profile)
             os.environ['FORZA_XUID'] = digits
-            self.cfg.profile['mode'], self.cfg.advanced = 'own', {}
+            self.cfg.profile['mode'] = 'own'
             self.assertEqual(editor._owner(self.cfg).hex(), digits)
 
     def test_several_overrides_are_named_together(self):
@@ -552,11 +576,6 @@ class OtherProfileTests(unittest.TestCase):
         self.assertEqual(editor.decode(self.profile, after, ((aes, mac),)).body, body(class_state(*FH1_STATE)))
         with self.assertRaises(saves.SaveError):  # still its owner's, not the launcher's own profile's
             editor.decode(self.profile, after, editor._keys(self.cfg, bytes.fromhex(editor.game.LOCAL_PROFILE)))
-
-    def test_the_launchers_own_flag_is_not_an_override(self):
-        note = self.check(self.save_of(editor.game.LOCAL_PROFILE), self.XENIA, ('flag',))
-        self.assertNotIn('First remove', note)
-        self.assertIn('My own profile', note)
 
     def test_an_unknown_profile_and_damage_are_not_guessed(self):
         self.assertEqual(self.check(self.save_of(self.STRANGER)), editor.unknown_owner_text())

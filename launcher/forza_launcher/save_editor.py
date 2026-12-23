@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import uuid
 
 from . import TITLE_ID, game, paths, saves
+from .config import render_toml
 
 MAX_PROFILE = 16 * 1024**2
 TABLE_LEAD = 32  # key table windows (_tables) start this far before each table
@@ -211,11 +212,14 @@ def _owner(cfg):
     """The XUID (8 bytes) a start with these settings signs in with: the editors and the co-op results open the
     save the game plays (#1049)."""
     from . import catalog_import
-    args = [] if cfg.profile['mode'] != 'xenia' else ['--profile_xuid='+saves._xuid(cfg)]
+    args = []
+    if cfg.profile['mode'] == 'xenia':  # as game.build_plan: the folder marks the flag as the launcher's own
+        xuid = saves._xuid(cfg)
+        args = [f'--user_data_root={cfg.data_home()/("xenia-"+xuid)}', '--profile_xuid='+xuid]
     start = SimpleNamespace(argv=args+game.split_args(cfg.advanced.get('extra_args', '')), log_dir=None,
-                            env=game.parse_env(cfg.advanced.get('extra_env', '')),
-                            toml_text=cfg.advanced.get('extras_toml', ''))
+                            env=game.parse_env(cfg.advanced.get('extra_env', '')))
     try:
+        start.toml_text = render_toml(cfg)  # all of forza.toml: a key given twice makes it unreadable
         refusal = catalog_import.identity_refusal(start)
         if not refusal:
             return catalog_import.identity_for_plan(start)[0]
@@ -498,10 +502,10 @@ def _mismatch(cfg, raw, owner, overrides=()):
         _signed(raw)
     except saves.SaveError:
         return DAMAGED  # not whole, whoever made it
-    if '--profile_xuid' not in cfg.advanced.get('extra_args', ''):
-        overrides = tuple(o for o in overrides if o != 'flag')  # the launcher's own, for a Xenia copy
     current = (owner or _owner(cfg)).hex().upper()
     continues_xenia = cfg.profile.get('mode') == 'xenia'
+    if continues_xenia:  # the launcher's own flag, for the copy, beats the rest
+        overrides = tuple(o for o in overrides if o in ('settings environment', 'environment'))
     for xuid, xenia in _known_owners(cfg).items():
         if xuid == current:
             continue

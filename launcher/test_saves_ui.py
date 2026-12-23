@@ -263,13 +263,14 @@ class SaveUITests(unittest.TestCase):
 
     def test_a_short_id_says_what_keeps_its_career(self):
         full = '0000000000000E03'
-        for args, says in (((['--profile_xuid=E03'],), full+'.'), (((), {'FORZA_XUID': '0xe03'}), full+'.'),
-                           (((), {'REX_PROFILE_XUID': 'E03'}), full+'.'),
-                           (((), None, 'profile_xuid = "E03"'), f'"{full}".'),
-                           (((), None, 'profile_xuid = 3587'), '"0000000000003587".'),  # the digits are the text
-                           (((), None, '[profile]\nxuid = "E03"'), f'"{full}".')):
+        for args, says in (((['--profile_xuid=E03'],), full), (((), {'FORZA_XUID': '0xe03'}), full),
+                           (((), {'REX_PROFILE_XUID': 'E03'}), full),
+                           (((), None, 'profile_xuid = "E03"'), f'"{full}"'),
+                           (((), None, 'profile_xuid = 3587'), '"0000000000003587"'),  # the digits are the text
+                           (((), None, '[profile]\nxuid = "E03"'), f'"{full}"')):
             with self.subTest(args=args):
-                self.assertTrue(self.refusal(*args).endswith('To keep a career made under it, write '+says))
+                self.assertTrue(self.refusal(*args).endswith(
+                    f' If you already played with this ID, write {says} to keep that career.'))
         # no save yet: the sentence would send a typo to a career under the wrong ID
         fresh = saves.Profile(self.root, self.root/'fresh', 'local', 'New')
         self.assertNotIn('career', self.refusal(['--profile_xuid=E030000004B490F'], profile=fresh))

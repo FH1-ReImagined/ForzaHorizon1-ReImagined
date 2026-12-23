@@ -1214,8 +1214,8 @@ would ignore the whole `forza.toml`. Settings refuses such a number, and a start
 `[profile]` with `xuid` is the same setting; with both, `profile_xuid` counts.
 A profile ID that is not 16 hex digits stops the start with where it is set, or a new career would be made under a
 mistyped ID. So does `--profile_xuid` given twice: the game then takes none of them, and can ignore other flags after
-it too. For a shorter hex number, and when there is a save, the message also gives the 16-digit ID that keeps a career
-already made under it.
+it too. For a shorter hex number, and when the folder has a save, the message also gives the 16-digit ID to write if
+you already played with it.
 The save editors and the co-op results use the same XUID as the start.
 The XUID cannot be read from the save itself, so for any other it says that the save is another
 profile's or damaged. The save is never changed. **Continue a Xenia Canary save** starts with the
