@@ -3,6 +3,7 @@ forza.toml it generates from it."""
 import copy
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -184,10 +185,22 @@ def _parse(raw):
     if raw is None:
         return None
     try:
-        data = json.loads(raw.decode("utf-8"))
+        data = _scalar_texts(json.loads(raw.decode("utf-8")))
     except (UnicodeDecodeError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _scalar_texts(value):
+    """Parsed launcher.json `value` with every text as scalar_text makes it: JSON can hold a lone surrogate
+    ("\\ud83c" written by hand), which can't go into forza.toml, the environment or the command line (#1248)."""
+    if isinstance(value, str):
+        return scalar_text(value)
+    if isinstance(value, list):
+        return [_scalar_texts(v) for v in value]
+    if isinstance(value, dict):
+        return {scalar_text(k): _scalar_texts(v) for k, v in value.items()}
+    return value
 
 
 def _atomic_write(path: Path, text: str):
@@ -275,7 +288,7 @@ class Config:
         try:
             if self._disk is None:
                 raise OSError("launcher.json is missing or cannot be read")
-            data = json.loads(self._disk.decode("utf-8"))
+            data = _scalar_texts(json.loads(self._disk.decode("utf-8")))
         except (OSError, ValueError):
             # A new launcher.json starts with today's defaults: nothing to migrate later.
             self.d["migrated"].update(discord_application_id=True, gpu_wait_blocking=True,
@@ -357,6 +370,9 @@ class Config:
         online = self.d["online"]
         if online.get("mode") == "custom" and online.get("custom_server", "").strip() in OLD_PUBLIC_SERVERS:
             online["mode"], online["custom_server"] = "public", ""
+        advanced = self.d["advanced"]
+        if isinstance(advanced.get("extras_toml"), str):   # an older launcher's import of an emoji (#1248)
+            advanced["extras_toml"] = old_launcher_toml(advanced["extras_toml"])
         self._base = self._stored()
         self.ingame_import_error = ""
         from . import ingame
@@ -883,6 +899,24 @@ class Config:
 
 # --- forza.toml -----------------------------------------------------------------------
 
+def scalar_text(text: str) -> str:
+    """`text` with each pair of surrogates joined into its character and a lone surrogate replaced by U+FFFD: only
+    a launcher.json edited by hand holds one, and neither UTF-8, TOML nor the game has such a character (#1248)."""
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
+# A TOML basic string escapes the quote, the backslash and the control characters U+0000-U+001F and U+007F; every
+# other character is written as itself (forza.toml is UTF-8). json.dumps wrote an emoji as a surrogate pair
+# ("\ud83c\udfc1"), which TOML forbids: then neither the launcher nor the game could read the file (#1248).
+_TOML_ESCAPED = re.compile('["\\\\\x00-\x1f\x7f]')
+_TOML_SHORT = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\t": "\\t", "\n": "\\n", "\f": "\\f", "\r": "\\r"}
+
+
+def toml_string(text: str) -> str:
+    """`text` as a TOML basic string (lone surrogates as scalar_text makes them)."""
+    return '"' + _TOML_ESCAPED.sub(lambda m: _TOML_SHORT.get(m[0]) or f"\\u{ord(m[0]):04X}", scalar_text(text)) + '"'
+
+
 def toml_value(v):
     if isinstance(v, bool):
         return "true" if v else "false"
@@ -890,7 +924,36 @@ def toml_value(v):
         return str(v)
     if isinstance(v, float):
         return repr(round(v, 6))
-    return json.dumps(str(v))  # a TOML basic string
+    return toml_string(str(v))
+
+
+# What an older launcher wrote for an emoji: a pair of \uXXXX surrogate escapes (an odd number of backslashes before
+# the u), or a lone one for a lone surrogate, which TOML forbids (#1248). old_launcher_toml reads them as the character.
+_OLD_SURROGATE = re.compile(r"(?<!\\)((?:\\\\)*)\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})"
+                            r"|(?<!\\)((?:\\\\)*)\\u(d[89a-f][0-9a-f]{2})", re.IGNORECASE)
+
+
+def _joined(m) -> str:
+    if m[2]:
+        return f"{m[1]}\\U{0x10000 + (int(m[2], 16) - 0xD800) * 0x400 + int(m[3], 16) - 0xDC00:08X}"
+    return f"{m[4]}\\uFFFD"
+
+
+def old_launcher_toml(text: str) -> str:
+    """`text`, or when only an older launcher's surrogate escapes keep it from being read (#1248), `text` with
+    those written as TOML reads them: \\U0001F3C1 for "\\ud83c\\udfc1", \\uFFFD for a lone one."""
+    if not _OLD_SURROGATE.search(text):
+        return text
+    try:
+        parse_toml(text)
+        return text
+    except ValueError:
+        fixed = _OLD_SURROGATE.sub(_joined, text)
+    try:
+        parse_toml(fixed)
+    except ValueError:
+        return text
+    return fixed
 
 
 def parse_toml(text: str) -> dict:
@@ -993,7 +1056,7 @@ def validate_extras(text: str) -> str | None:
 
 def import_toml(cfg: Config, text: str) -> None:
     """Adopt an existing forza.toml. Let first launch handle parse errors before saving over it."""
-    flat = flatten(parse_toml(text))
+    flat = flatten(parse_toml(old_launcher_toml(text)))
     if PENDING_MARK in text.splitlines():
         # written before the welcome's answer (#1122): its Discord value is the launcher's, not the player's
         for key, value in online_features.BEFORE_THE_ANSWER.items():

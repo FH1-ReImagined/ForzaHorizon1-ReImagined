@@ -1501,6 +1501,9 @@ World switches), Profile (own save or a copy of a Xenia Canary save, gamertag, l
 Advanced (log, GPU, game/data folders, extra command-line flags, environment variables,
 a free-form "other settings" box for any further `forza.toml` key, a live preview of the
 generated `forza.toml` and command line). Keys that hold their default are not written.
+Text values, such as Online > **Room**, may hold any letter or emoji: `forza.toml` is UTF-8 (#1248). A file
+an older launcher wrote with an emoji, which neither the launcher nor the game could read, is written again
+when the launcher starts.
 Display > Picture > **Cockpit gauges always lit** (`cockpit_gauges_lit`, off by default, #183)
 keeps the instrument backlight of your own car on by day too; the headlights and other cars
 stay as the game draws them ([how](rendering.md#cockpit-gauges-lit-by-day-183)).
