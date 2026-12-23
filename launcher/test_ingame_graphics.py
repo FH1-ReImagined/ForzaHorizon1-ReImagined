@@ -166,6 +166,7 @@ class InGameGraphicsTests(unittest.TestCase):
 
     @unittest.skipUnless("fh1_upscaler" in schema.BY_KEY, "Windows NVIDIA setting")
     def test_dlss_choice_preserves_native_output_setting(self):
+        self.cfg.gpu["vendor"] = "nvidia"   # a card that runs DLSS: elsewhere the Save's DLSS stays in the file, noted
         self.request(output="1440p", upscaler="quality")
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
         self.assertEqual(self.cfg.settings["fh1_upscaler"], "quality")
@@ -322,6 +323,7 @@ class InGameGraphicsTests(unittest.TestCase):
         assert_file_agrees(self, self.cfg)
 
     def test_a_kept_upscaler_stored_again_imports(self):
+        self.cfg.gpu["vendor"] = "nvidia"   # its DLSS cases need a card that runs DLSS
         # The game's Graphics screen keeps a value it can't run in that start (DLSS without its runtime,
         # FSR 3 on Direct3D 12): Off, Save, back to it, Save stores it with Anti-aliasing "integrated"
         # (tests/title_menu_test.cpp writes the same rows). The launcher takes that pair in; with "game"
@@ -483,6 +485,7 @@ class InGameGraphicsTests(unittest.TestCase):
                                                      "frame_rate": "90"}})
 
     def test_integrated_legacy_modes_match_reload(self):
+        self.cfg.gpu["vendor"] = "nvidia"   # DLAA needs a card that runs it
         modes = ["fsr3_native"]
         if "fh1_upscaler" in schema.BY_KEY:
             modes.append("dlaa")
@@ -917,7 +920,11 @@ class InGameWindowSyncTests(unittest.TestCase):
                 start = dict(present_effect="bilinear", forza_antialiasing="game", frame_rate=60)
                 if "fh1_upscaler" in schema.BY_KEY:
                     start["fh1_upscaler"] = "off"
-                win = self.window(self.record({}, **start))   # a fresh launcher.json, not the last subtest's
+                cfg = self.record({}, **start)   # a fresh launcher.json, not the last subtest's
+                if key == "fh1_upscaler":
+                    cfg.gpu["vendor"] = "nvidia"   # a Save of DLSS from a card that runs it
+                    cfg.save()
+                win = self.window(cfg)
                 self.assertEqual({k: win.cfg.settings[k] for k in start}, start)
                 aa = win.settings.rows["forza_antialiasing"].control
                 self.assertEqual(aa.currentData(), "game")
