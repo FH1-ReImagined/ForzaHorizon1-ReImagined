@@ -1611,9 +1611,13 @@ stays, and any other rate chosen in the menu replaces it. Tests: `launcher/test_
 (Steam Deck)". When it applies, Play starts the game at 30 fps and render scale 1 with AMD FSR 1 and Scene
 anti-aliasing Off (FSR 3 becomes FSR 1, SMAA and FSR Native AA the game's own anti-aliasing) and passes
 `--gpu_wait_blocking=true` (already the default). A frame rate of 20 or 40 stays: the player chose it for a
-screen 30 does not divide (a Deck at 40 Hz). Only this start's `forza.toml` and command line change: `launcher.json`
-keeps the player's own values, which the next start on mains power uses again, and the player's own extra flags
-still come last. Auto applies on a Steam Deck (as the GPU detection finds it) whose battery runs it: no charger in
+screen 30 does not divide (a Deck at 40 Hz). Its values go on this start's command line (`--frame_rate=30`,
+`--resolution_scale=1`, `--scene_msaa=off`, `--present_effect=fsr`; the anti-aliasing through the usual flags), not into
+`forza.toml`, which keeps the player's own, as `launcher.json` does; the next start on mains power uses them again
+(#1092). On the command line the game takes them as set for this start: a Frame rate saved on its Graphics screen does
+not override them, and a Save there does not store them unless the player changes that row. A flag that VR or the
+player's own extra flags already give is left to them (the game takes neither value of a flag given twice), so those
+still win, as they did over `forza.toml`. Auto applies on a Steam Deck (as the GPU detection finds it) whose battery runs it: no charger in
 `/sys/class/power_supply` online (type Mains, USB, ...) and the system battery discharging; a controller's or a
 mouse's battery (scope Device) does not count. The power source is read once, at Play; Auto on another PC shows that
 it never applies there. An in-game Graphics Save stores only the rows the player changed (#1092, see

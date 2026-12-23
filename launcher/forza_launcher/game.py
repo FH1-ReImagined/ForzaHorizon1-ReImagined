@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import PUBLIC_SERVER, TITLE_ID, challenges, cleanenv, gpu, paths, dlss, fsr3, power, tuning_status
+from . import PUBLIC_SERVER, TITLE_ID, challenges, cleanenv, gpu, paths, dlss, fsr3, power, schema, tuning_status
 from .config import Config, flatten, parse_toml, render_toml, write_toml
 
 EXE = "forza.exe" if paths.IS_WINDOWS else "forza"
@@ -441,8 +441,13 @@ def build_plan(cfg: Config, game: GameInstall, write=True, refresh_xenia=False, 
     # This start's settings go in a copy of the config, never into the live one: launcher.json keeps the player's,
     # also when the Settings page saves it while the shader prebuild plans on its worker thread.
     start = cfg.with_settings({**cfg.d["settings"], **forced})
+    # forza.toml keeps the player's values of what Battery saver changes; its values go on the command line
+    # (_build_plan), where the game takes them as set for this start: a Frame rate saved on the in-game Graphics
+    # screen does not override them, and a Save there does not store them (#1092).
+    own = {**cfg.d["settings"], **no_dlss, **native_aa}
+    restore = {k: own.get(k, _UNSET) for k in saver.settings}
     try:
-        plan = _build_plan(start, game, write, refresh_xenia, log, saver, vr)
+        plan = _build_plan(start, game, write, refresh_xenia, log, saver, vr, restore)
         if no_dlss:
             plan.notes.append(dlss.fallback_text(cfg, cfg.settings))
         if native_aa:
@@ -611,7 +616,36 @@ def _portable(cfg) -> bool:
     return bool(fn()) if callable(fn) else False
 
 
-def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver, vr=False) -> LaunchPlan:
+_UNSET = object()
+
+
+def saver_flags(forced_toml: str, own_toml: str, named) -> list:
+    """The command-line flags that make the game run what `forced_toml` (this start's settings, Battery saver's
+    values in) has where forza.toml holds `own_toml` (the player's): --key=value for each key whose value differs,
+    the default for one the forced text leaves out. A key in `named` (VR's, FSR 3's, the extra arguments') is left
+    to that flag: the command line already outranks forza.toml there, and the game takes neither value of a flag
+    given twice."""
+    forced, own = flatten(parse_toml(forced_toml)), flatten(parse_toml(own_toml))
+    out = []
+    for key in [*forced, *(k for k in own if k not in forced)]:
+        if forced.get(key, _UNSET) == own.get(key, _UNSET) or key in named:
+            continue
+        if key in forced:
+            value = forced[key]
+        elif key in schema.BY_KEY:
+            value = schema.BY_KEY[key].default
+        else:
+            continue   # not a setting the launcher writes
+        out.append(f"--{key}={str(value).lower() if isinstance(value, bool) else value}")
+    return out
+
+
+def _named(args) -> set:
+    return {str(a)[2:].split("=", 1)[0] for a in args if str(a).startswith("--")}
+
+
+def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver, vr=False,
+                restore=None) -> LaunchPlan:
     from . import ingame
     if cfg.gamertag_cleaned:
         log("The saved Gamertag %r is not plain ASCII (letters, digits, spaces, at most 15): "
@@ -628,7 +662,16 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
         regpu_note = f"{who} requires Vulkan: switched Graphics API from ReGPU (experimental) to Vulkan for this start."
     else:
         regpu_note = regpu.fall_back(cfg.d["settings"], game.dir)
-    toml_text = write_toml(cfg, toml_path) if write else render_toml(cfg)
+    toml_cfg, forced_toml = cfg, None
+    if restore:
+        own = dict(cfg.d["settings"])
+        for key, value in restore.items():
+            if value is _UNSET:
+                own.pop(key, None)
+            else:
+                own[key] = value
+        forced_toml, toml_cfg = render_toml(cfg), cfg.with_settings(own)
+    toml_text = write_toml(toml_cfg, toml_path) if write else render_toml(toml_cfg)
 
     args = [f"--game_data_root={data}"]
     notes = [regpu_note] if regpu_note else []
@@ -733,7 +776,10 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     if vendor_arg:
         args.append(vendor_arg)
     if saver.active:
-        args += saver.flags
+        named = _named(args) | _named(extra)
+        args += [f for f in saver.flags if f[2:].split("=", 1)[0] not in named]
+        if forced_toml is not None:
+            args += saver_flags(forced_toml, toml_text, named)
         notes.append(saver.note())
     if not any(a == "--log_file" or a.startswith("--log_file=") for a in extra):
         args.append(f"--log_file={log_file}")
