@@ -678,8 +678,11 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
             else:
                 own[key] = value
         forced_toml, toml_cfg = render_toml(cfg), cfg.with_settings(own)
-        parse_settings(cfg, forced_toml)
-    parse_settings(toml_cfg, render_toml(toml_cfg))   # refused before forza.toml is written
+    # Refused here, before the steps below copy a save or a DLC. (forza.toml itself may already have this text:
+    # Settings writes it at every change.)
+    parse_settings(toml_cfg, render_toml(toml_cfg))
+    if forced_toml:
+        parse_settings(cfg, forced_toml, saver=restore)
     toml_text = write_toml(toml_cfg, toml_path) if write else render_toml(toml_cfg)
 
     args = [f"--game_data_root={data}"]

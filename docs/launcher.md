@@ -1217,12 +1217,16 @@ mistyped ID. So does `--profile_xuid` given twice: the game then takes none of t
 it too. For a shorter hex number, and when the folder has a save, the message also gives the 16-digit ID to write if
 you already played with it.
 The save editors and the co-op results use the same XUID as the start.
-A key in Other settings that the launcher writes itself (it writes a setting that is not at its default) makes the
-whole `forza.toml` unreadable. The start and the editors then stop and name that key; **What Play runs** shows it too.
 The XUID cannot be read from the save itself, so for any other it says that the save is another
 profile's or damaged. The save is never changed. **Continue a Xenia Canary save** starts with the
 right XUID by itself, so it does not ask about the profile unless one of those overrides it; a damaged copy
 still gets the question.
+
+**A key that Other settings and the launcher both write.** The game cannot read a `forza.toml` with the same key
+twice, and ignores all of it. The launcher writes each setting that is not at its default, `live_server` with a
+public or custom server, `gpu_backend` and `gpu_plugin` with ReGPU, and for a start on battery what Battery saver
+changes. With such a key in Other settings too, the start and the editors stop and name it, and **What Play runs**
+shows the same message.
 
 Format reference: [Pinyon Shift's FH1 save research](https://arcanite24.github.io/pinyon-shift/game-saves/).
 The editor's profile-table addresses and XUID derivation were checked against the local

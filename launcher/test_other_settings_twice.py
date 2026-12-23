@@ -31,6 +31,11 @@ class Base(unittest.TestCase):
         (self.root / "game" / "update").mkdir(parents=True)
         self.install = game.GameInstall(self.root / "game", self.root / "game" / game.EXE)
 
+        # build_plan(write=True) carries DLC and saves over from this PC's own folder
+        legacy = patch("forza_launcher.datafolder.game_default_data_home", return_value=self.root / "legacy")
+        legacy.start()
+        self.addCleanup(legacy.stop)
+
     def extras(self, text):
         self.cfg.advanced["extras_toml"] = text
 
@@ -65,6 +70,11 @@ class Texts(Base):
         self.assertRegex(self.said(), r"^Settings > Advanced > Other settings cannot be read: .*line 3, .*\. "
                                       r"Correct it there\.$")
 
+    def test_the_launchers_own_unreadable_line_is_a_settings_error_too(self):
+        with patch.object(config, "render_toml", return_value='name = "\\ud83c\\udfc1"\n\n# Other settings\na = 1\n'):
+            self.extras("a = 1")
+            self.assertRegex(self.said(), "^forza.toml cannot be read: ")
+
     def test_what_the_game_can_read_is_taken(self):
         for text in ("", "other = 1", "[frame]\nrate = 30", "[gpu]\nframe_rate = 30"):
             with self.subTest(text=text):
@@ -89,14 +99,25 @@ class Starts(Base):
         game.build_plan(self.cfg, self.install, write=True, battery_saver=False, log=lambda _t: None)
         self.assertIn("frame_rate = 60", toml.read_text(encoding="utf-8"))
 
-    def test_battery_savers_values_are_checked_too(self):
+    def test_battery_savers_value_is_called_that(self):
         # 60 by Battery saver for this start only: the player's own part of forza.toml does not have the key
         self.cfg.settings["frame_rate"] = 30
         self.extras("frame_rate = 45")
-        saver = power.Saver(True, "test", {"frame_rate": 60})
-        with patch.object(game.power, "decide", return_value=saver), self.assertRaises(RuntimeError) as refused:
-            game.build_plan(self.cfg, self.install, write=False, log=lambda _t: None)
-        self.assertEqual(str(refused.exception), ONE)
+        saver = power.Saver(True, "test", {"frame_rate": 60, "vsync": False})
+
+        def said(text):
+            self.extras(text)
+            with patch.object(game.power, "decide", return_value=saver), self.assertRaises(RuntimeError) as refused:
+                game.build_plan(self.cfg, self.install, write=False, log=lambda _t: None)
+            return str(refused.exception)
+        self.assertEqual(said("frame_rate = 45"),
+                         "frame_rate in Settings > Advanced > Other settings is one that Battery saver sets for this "
+                         "start. Remove it there, or turn Battery saver off.")
+        self.assertEqual(said("frame_rate = 45\nvsync = true"),
+                         "frame_rate and vsync in Settings > Advanced > Other settings are ones that Battery saver sets "
+                         "for this start. Remove them there, or turn Battery saver off.")
+        self.cfg.settings["frame_rate"] = 60   # the player's own as well: off, Battery saver would not help
+        self.assertEqual(said("frame_rate = 45"), ONE)
 
     def test_the_editors_say_the_same(self):
         for text in ("frame_rate = 30", "a = "):
@@ -128,7 +149,6 @@ class Window(Base):
         self.cfg.d["check_updates"] = False
         self.extras("frame_rate = 30")
         with patch("forza_launcher.paths.config_dir", return_value=self.root), \
-             patch("forza_launcher.datafolder.game_default_data_home", return_value=self.root / "legacy"), \
              patch.object(game, "find_game", return_value=(self.install, [])), \
              patch("forza_launcher.datafolder.play_blocker", return_value=""), \
              patch("forza_launcher.builder.cpu_blocker", return_value=""), \
