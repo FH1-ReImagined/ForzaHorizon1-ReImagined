@@ -312,7 +312,9 @@ class Flow(unittest.TestCase):
         path = Path(tmp) / "launcher.json"
         if content is not None:
             path.write_text(json.dumps(content))
-        return Config(path)
+        c = Config(path)
+        c.advanced["data_root"] = str(Path(tmp) / "data")   # its saves stay out of the shared data folder (#1092)
+        return c
 
     def test_new_launcher_gets_the_recommended_settings(self):
         with tempfile.TemporaryDirectory() as t:

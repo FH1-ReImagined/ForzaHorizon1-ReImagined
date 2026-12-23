@@ -128,6 +128,8 @@ class MainWindow(QMainWindow):
         # Hardware detection can save launcher.json before _first_run. Keep the import and
         # welcome pending across an interrupted first start, just as --prepare does.
         cfg.mark_new_profile()
+        # a change that could not reach the in-game graphics file is said when it happens, whichever page saved (#1092)
+        cfg.on_graphics_warning = lambda message: self._graphics_warning(message)   # not a bound method: cfg is deep-copied
         online_features.ask_at_first_window(cfg)
         if not cfg.gpu.get("vendor") and not cfg.gpu.get("checked"):
             cfg.detect_gpu()   # once: preselects the GPU's choice in Settings > Graphics (#52)
@@ -518,6 +520,16 @@ class MainWindow(QMainWindow):
     def show_control_settings(self):
         self.settings.show_tab("Controls")
         self.show_page(2)
+
+    def _graphics_warning(self, message):
+        """A launcher change that could not reach the in-game graphics file, said in the status line whichever page
+        saved it; "" once a write went in, which clears the line if it still shows that warning."""
+        if message:
+            self._shown_graphics_warning = message
+            self.status(message, True)
+        elif getattr(self, "_shown_graphics_warning", "") and self.footer.text() == self._shown_graphics_warning:
+            self._shown_graphics_warning = ""
+            self.status("")
 
     def status(self, text, error=False):
         self.footer.setText(text)

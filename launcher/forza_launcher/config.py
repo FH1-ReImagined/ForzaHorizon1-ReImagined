@@ -397,15 +397,29 @@ class Config:
         that newer file, and this launcher takes the rest of it; a file that is missing or not valid is written
         whole, as is the file of a launcher alone. A change of a row the in-game Graphics screen owns goes into its
         file too (ingame.record_changes, #1092), written before launcher.json, so launcher.json saves the record of
-        what the file holds; a change that could not reach the file is in graphics_write_warning (the Settings page
-        shows it in the status line)."""
+        what the file holds; a change that could not reach the file is said through _graphics_warning."""
         from . import ingame
         # The rows changed here go into the in-game file first, so launcher.json saves the record of what it holds.
         try:
-            ingame.record_changes(self, warn=lambda message: setattr(self, "graphics_write_warning", message))
+            self.graphics_write_warning = ""
+            ingame.record_changes(self, warn=self._graphics_warning)
+            if getattr(self, "_graphics_warning_open", False) and getattr(self, "_graphics_write_state", None) is None:
+                self._graphics_warning_open = False   # a write went in since: the warning is over
+                show = getattr(self, "on_graphics_warning", None)
+                if callable(show):
+                    show("")
         except Exception as error:   # never in the way of saving launcher.json
             paths.log_error("record in-game graphics settings", error)
         self._save_launcher_json()
+
+    def _graphics_warning(self, message):
+        """A change that could not reach the in-game graphics file: kept for the caller, and shown at once where a
+        window listens (on_graphics_warning: its status line), whichever page saved."""
+        self.graphics_write_warning = message
+        self._graphics_warning_open = True
+        show = getattr(self, "on_graphics_warning", None)
+        if callable(show):
+            show(message)
 
     def _save_launcher_json(self):
         mine = self._stored()

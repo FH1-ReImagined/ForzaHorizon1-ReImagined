@@ -13,6 +13,14 @@ from forza_launcher import build_env, dlss, game, gpu, ingame, power, schema
 from forza_launcher.config import Config
 
 
+def agreed(cfg):
+    """The launcher's values as last written into the file as it is now (the launcher writes every change)."""
+    state, _rows, stamp, _error = ingame._read_document(cfg.data_home() / ingame.FILENAME)
+    record = ingame._record(cfg)
+    known = {k: v for k, v in record["wanted"].items() if v is not None}
+    cfg.d["graphics_rows"] = {**record, "file": known, "stamp": None if state == "missing" else stamp}
+
+
 def assert_file_agrees(test, cfg, path=None):
     """#1092 step 6: the file stays after an import, and every row it has that the launcher can show holds the
     launcher's value (a row it can't show, rejected or ReGPU's FSR 1, stays as the game wrote it)."""
@@ -20,7 +28,7 @@ def assert_file_agrees(test, cfg, path=None):
     test.assertTrue(path.exists(), "the in-game file is kept")
     rows = json.loads(path.read_text(encoding="utf-8"))["settings"]
     _changes, rejected = ingame.translate_partial({"version": 1, "settings": rows}, cfg.settings)
-    skip = {k for k, _ in rejected}
+    skip = {k for k, _ in rejected} | set((cfg.d.get("graphics_rows") or {}).get("held") or {})
     if skip & set(ingame.PAIR) or ingame._is_regpu_fsr1(rows):
         skip |= set(ingame.PAIR)
     wanted = ingame.rows_of(cfg)
@@ -58,7 +66,7 @@ class InGameGraphicsTests(unittest.TestCase):
     def request(self, **values):
         """A Save on the Graphics screen of these values, after the launcher's own values were last written (the
         launcher saves every change: here its values set in the test count as written, #1092)."""
-        self.cfg.d["graphics_rows"] = ingame._record(self.cfg.settings)
+        agreed(self.cfg)
         self.pending.write_text(json.dumps({"version": 1, "settings": values}))
 
     def test_native_output_and_filtering_are_imported_and_persisted(self):
@@ -490,31 +498,22 @@ class InGameGraphicsTests(unittest.TestCase):
                     if mode == "fsr3_native":
                         self.assertEqual(settings["fsr3_mode"], "quality")
 
-    def test_a_locked_write_back_warns_once_and_is_retried(self):
-        # Match display in the launcher and the Save's 60 fps (the display's): the launcher keeps Match display, so
-        # the file's row goes (#1092). The file is locked for that write: one warning, and the next import tries
-        # again without taking the Save in a second time.
+    def test_a_saves_row_the_launcher_shows_otherwise_stays_in_the_file(self):
+        # Match display in the launcher and the Save's 60 fps (the display's): the launcher keeps Match display, and
+        # the Save's row stays as the game wrote it (a row of a Save is replaced only by a later launcher change of
+        # that row, #1092). Taken in once: the next looks are quiet.
         self.cfg.settings["frame_rate"] = 0
         self.request(frame_rate="60", upscaler="bogus")
         errors = []
-        replace = os.replace
-
-        def locked(src, dst):
-            if Path(dst) == self.pending:
-                raise PermissionError("locked")
-            replace(src, dst)
-
         with patch.object(ingame.display, "effective", return_value={"frame_rate": 60}):
-            with patch("os.replace", side_effect=locked):
-                for _ in range(3):
-                    self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, errors.append))
-            self.assertEqual(sum("locked" in e for e in errors), 1)
+            for _ in range(3):
+                self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, errors.append))
             self.assertEqual(sum("upscaler" in e for e in errors), 1)
-            self.assertEqual(json.loads(self.pending.read_text())["settings"], {"frame_rate": "60", "upscaler": "bogus"})
-            self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, self.fail))
-        self.assertEqual(json.loads(self.pending.read_text())["settings"], {"upscaler": "bogus"})
+        self.assertEqual(json.loads(self.pending.read_text())["settings"], {"frame_rate": "60", "upscaler": "bogus"})
         self.assertEqual(self.cfg.settings["frame_rate"], 0)
-        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, self.fail))   # taken in, quiet
+        self.cfg.settings["frame_rate"] = 90   # a later launcher change of that row replaces it
+        self.cfg.save()
+        self.assertEqual(json.loads(self.pending.read_text())["settings"], {"frame_rate": "90", "upscaler": "bogus"})
 
     def test_the_file_is_never_deleted_and_a_taken_save_does_not_replay(self):
         self.request(frame_rate="120")
@@ -1365,6 +1364,18 @@ class InGameWindowSyncTests(unittest.TestCase):
         win._import_ingame_graphics()
         win.settings.rebuild()
         self.assertTrue(line(win, "present_effect").startswith(ingame.ALSO_IN_GAME + " In game: FSR 1 Quality"))
+
+    def test_the_dlss_rows_say_so_only_where_the_game_offers_dlss(self):
+        # The game's screen offers DLSS on Vulkan with the runtime the launcher sets up (graphics_menu.cpp
+        # DlssOffered); an RTX card alone, or Direct3D 12, does not.
+        from forza_launcher import dlss
+        for backend, ready, said in (("vulkan", True, True), ("d3d12", True, False), ("vulkan", False, False)):
+            with self.subTest(backend=backend, ready=ready):
+                self.cfg.settings["gpu_backend"] = backend
+                with patch.object(dlss.paths, "IS_WINDOWS", True), \
+                        patch.object(dlss, "supported", return_value=True), \
+                        patch.object(dlss, "ready", return_value=ready):
+                    self.assertEqual(dlss.offered_in_game(self.cfg), said)
 
     def test_launcher_edit_after_an_ingame_save_wins_at_play(self):
         # Example 2: an in-game Save the launcher has not taken in yet (a game started without this launcher)

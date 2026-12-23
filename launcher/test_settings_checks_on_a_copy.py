@@ -450,6 +450,8 @@ class ResetBuildsTheSettingsFirst(unittest.TestCase):
                 for part in ("advanced", "profile"):
                     cfg.d[part].pop("data_root", None)
                     reference.d[part].pop("data_root", None)
+                for each in (cfg, reference):   # the in-game graphics record names its data folder (#1092)
+                    each.d.get("graphics_rows", {}).pop("folder", None)
                 self.assertEqual(json.dumps(cfg.d, sort_keys=True), json.dumps(reference.d, sort_keys=True))
                 window.settings.rebuild.assert_called_once_with()
 

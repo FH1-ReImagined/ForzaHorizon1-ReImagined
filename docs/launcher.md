@@ -1696,30 +1696,44 @@ Graphics API becomes Direct3D 12 or ReGPU or Ultrawide is turned on, since separ
 owns (Frame rate, Vertical sync, Anisotropic filtering, Expand HUD to ultrawide edges, Performance overlay, Shadow
 softness, Ambient occlusion, Car detail, Lighting, Motion blur, Camera-facing minimap, the five base FOVs, and the
 output, Render scale, Upscaling and Anti-aliasing). The game's Save writes the rows changed there; the launcher writes
-a row whenever its value of it changes (a Settings row, Reset all settings to defaults, Use the recommended settings
-for this card, a card's preset, the banner's Use recommended: `ingame.record_changes`, from `Config.save`), merged
-row by row. It takes the file in as above but never deletes it; after taking a new Save in it writes back the rows it
-holds differently (a value forced for that start, a Save left out for a newer change here), so launcher.json, the
-file and `forza.toml` agree. No row is locked: on a build with the Graphics screen (Title Update 4) each of these
-rows says "Also on Pause > Graphics in the game." A launcher value the file can't hold removes the row, so
-`forza.toml` and the launcher's flags decide it, as before the first Save: Match display and frame rates outside 20,
-30, 40 and 60-240, a Default or typed Resolution preset (then the output, Upscaling, Anti-aliasing and Render scale rows
-all go, as the game's start takes them together), Render scale 4 to 8. The output row is the output the start
-reconstructs to: FSR 3 output resolution with FSR 3, the DLSS output with DLSS, else Resolution preset. A value in
-the file the launcher can't show (ReGPU's FSR 1, a DLSS mode on a card without RTX, a refused value) stays there and
-its row says "In game: ..."; changing that row here replaces or removes it. A damaged file, or one of another version,
-is neither written nor deleted (the game's next Save replaces a damaged one; the record then holds none of its rows,
-so whatever that Save writes is taken in). A change that can't reach the file now (locked, read-only) is said in the
-status line when it is made and written at the next change or Play. The pair is written when one of its own
-settings changes (Upscaling filter, FSR 3 quality, Anti-aliasing, NVIDIA DLSS) or what Play runs for it does (DLSS on
-a card that runs it comes before FSR 3; SMAA or FSR Native AA that Play drops is left out); an Output or Render scale
-change alone writes those rows, and a pair the launcher can't show stays. The record of what was last written
-(`graphics_rows` in launcher.json) starts from launcher.json's values when it loads, with no write, so an update
-changes nothing until a row changes; a new launcher.json's one-time steps (the card's preset, the recommended
-settings, forza.toml's import) write nothing either, and nothing is written before the welcome's answer (#1122). The
-file belongs to its data folder: when launcher.json is gone, or another data folder holding a Save is chosen, the
-launcher takes that file in (over a new profile's preset too) and the status line says so once. A Save's rows still at the record's value are no news, so a
-launcher change still waiting to be written when a Save lands is not undone by the file's older copy of its row. Battery saver's and VR's values for one start never reach it.
+a row when its value of it changes (a Settings row, Reset all settings to defaults, Use the recommended settings for
+this card, a card's preset, the banner's Use recommended: `ingame.record_changes`, from `Config.save`), merged row by
+row. It never deletes the file. Four rules hold for every write (tests: `launcher/test_ingame_record.py`,
+`InvariantTests`, which walk each of these writers, Play and a data-folder switch included):
+
+1. Nothing is written before the launcher has looked at this data folder's file as it is now. The record
+   (`graphics_rows` in launcher.json) keeps the folder and the file's stamp; a change made while a Save waits, or
+   before a new data folder's file is taken in, is written by the next import, decided against that Save. Play's own
+   save therefore never writes over a Save it has not taken in yet.
+2. A row is written only when its launcher value changed since the record (or its setting changed while the file
+   holds another value there). A damaged or newer file, an update from 0.5.x or a new launcher.json makes no row a
+   change.
+3. A row of a Save is never removed or replaced except by a later launcher change of that row (for the pair, of
+   Upscaling, Anti-aliasing, FSR 3 quality or NVIDIA DLSS). A value the launcher doesn't take in stays in the file and
+   its row says "In game: ...": ReGPU's FSR 1, a DLSS mode or DLAA on a PC that doesn't run them (no RTX card, the
+   runtime, or Vulkan), SMAA, FSR Native AA or DLAA where Play refuses a separate method (Direct3D 12, Ultrawide
+   gameplay), SMAA at a launcher Render scale of 4 to 8 (the Save stores Output with the pair, not Render scale, and Play
+   runs SMAA at 1 to 3 only), a value VR or Battery saver set for that start, a value the launcher can't read.
+4. Nothing is written for a new launcher.json's one-time steps (the card's preset, the recommended settings,
+   forza.toml's import) or before the welcome's answer (#1122).
+
+On a build with the Graphics screen (Title Update 4) each of these rows says "Also on Pause > Graphics in the game."
+A launcher value the file can't hold removes the row, so `forza.toml` and the launcher's flags decide it, as before
+the first Save: Match display and frame rates outside 20, 30, 40 and 60-240, a Default or typed Resolution preset
+(then the output, Upscaling, Anti-aliasing and Render scale rows all go, as the game's start takes them together),
+Render scale 4 to 8. The output row is the output the start reconstructs to: FSR 3 output resolution with FSR 3, the
+DLSS output with DLSS, else Resolution preset. The pair is written as Play runs it: DLSS on a card that runs it comes
+before FSR 3, FSR Native AA at 720p is written as Game MSAA (what Play runs there, `fsr3.native_aa_fallback`), and SMAA
+Play drops (Render scale 4 to 8) leaves the pair out; an Output or Render scale change alone writes those rows. A
+damaged file, or one of another version, is neither written nor deleted (the game's next Save replaces a damaged one;
+the record then holds none of its rows, so whatever that Save writes is taken in). A change that can't reach the file
+now (locked, read-only) is said in the status line by whichever page saved it, and written at the next look at the
+file (the next change, Play, the game's exit); a write that succeeds clears the line's warning. The record starts
+from launcher.json's values when it loads, with no write, so an update changes nothing until a row changes. The file
+belongs to its data folder: when launcher.json is gone, or another data folder is chosen, the launcher takes that
+folder's file in (over a new profile's preset too) before it writes anything there, and the status line says so once;
+a folder without a file gets one only at the first launcher change there. Battery saver's and VR's values for one
+start never reach it.
 A game started without the launcher reads the file itself (Title Update 4, not macOS) over `forza.toml`, and the
 command line still wins ([graphics-menu.md](graphics-menu.md)); with every launcher change in the file, it starts as
 Play would.

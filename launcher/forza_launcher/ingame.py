@@ -173,8 +173,14 @@ def translate(document, current, pc=None):
 # --- One record, two editors (#1092 steps 6-9) ---
 # graphics-settings.json is the one record of the rows the in-game Graphics screen owns. The game's Save writes the
 # rows the player changed there; the launcher writes a row whenever its own value of it changes (record_changes,
-# from Config.save) and, after taking a new Save in, the rows it holds differently (reconcile). It never deletes
-# the file. A launcher value the file can't hold removes the row: forza.toml and the launcher's flags decide it.
+# from Config.save, and import_pending for a change the file missed). It never deletes the file. A launcher value
+# the file can't hold removes the row: forza.toml and the launcher's flags decide it.
+# The invariants (test_ingame_record.InvariantTests walks every writer):
+# 1. Nothing is written before an import has looked at this data folder's file as it is now (folder and stamp).
+# 2. A row is written only when its launcher value changed since the record.
+# 3. A row of a Save is never removed or replaced except by a later launcher change of that row (of the pair's own
+#    settings, for the pair); a row the launcher doesn't take in stays, noted ("In game: ...").
+# 4. Nothing is written for a new profile's one-time steps or before the welcome's answer (#1122).
 ROWS = ("output", "upscaler", "anti_aliasing", "resolution_scale", "frame_rate", "vsync", "anisotropic_override",
         "forza_hud_edges", "forza_performance_overlay", "world_shadow_filter", "world_ambient_occlusion",
         "world_car_detail", "world_lighting", "motion_blur", "forza_minimap_camera", *sorted(schema.CAMERA_FOV_KEYS))
@@ -205,8 +211,9 @@ MODE_LABELS = {"fsr3_quality": "FSR 3 Quality", "fsr3_balanced": "FSR 3 Balanced
 def _pair(settings, dlss_ok=False):
     """The Upscaling and Anti-aliasing rows for what Play runs with launcher `settings`, as the screen would save
     them: DLSS first when the card runs it (dlss.enabled), then FSR 3 (fsr3.enabled), then a separate method only
-    where Play starts it (fsr3.native_aa_fallback, antialiasing.configure_runtime); (None, None) when the pair
-    should be left out (a separate method Play drops, an unknown value: forza.toml decides). `dlss_ok`: the card
+    where Play starts it (antialiasing.configure_runtime; FSR Native AA where fsr3.native_aa_fallback turns it into
+    the game's own: Game MSAA); (None, None) when the pair should be left out (SMAA Play drops, DLAA without DLSS,
+    an unknown value: forza.toml and Play's flags decide). `dlss_ok`: the card
     and the platform run DLSS (dlss.supported)."""
     from . import antialiasing
     nvidia = settings.get("fh1_upscaler", "off") if "fh1_upscaler" in schema.BY_KEY else "off"
@@ -218,8 +225,9 @@ def _pair(settings, dlss_ok=False):
         return ("fsr3_" + mode, "integrated") if mode in ("quality", "balanced", "performance") else (None, None)
     if aa == "game":
         return "off", "game"
-    if aa == "fsr3_native":
-        return "off", aa   # below 1080p the game's start uses its own anti-aliasing, as Play does (#1180)
+    if aa == "fsr3_native":   # at Default, 720p or a typed size Play runs the game's own anti-aliasing instead
+        from . import fsr3
+        return ("off", "game") if fsr3.native_aa_fallback(settings) else ("off", aa)
     if aa == "smaa" and not antialiasing.refusal(settings) and not settings.get("forza_ultrawide") and \
             settings.get("resolution") in OUTPUTS and settings.get("resolution_scale", 1) in (1, 2, 3):
         return "off", aa   # configure_runtime's --fh1_upscaler=smaa
@@ -318,55 +326,58 @@ def _warn_once(cfg, warn, key, message):
         warn(message)
 
 
-def write_rows(cfg, updates: dict, warn=None) -> str:
+UNKNOWN = "unknown"   # the record's stamp before any look at the file
+
+
+def write_rows(cfg, updates: dict, warn=None, expected=UNKNOWN):
     """Merge `updates` (row: value, or None to remove it) into the file, as the game's Save merges: the other rows
-    stay, in their order. "ok" when the file holds them; "refused" for a damaged file or another version's (not
-    written: the game's next Save replaces a damaged one, and the next start runs forza.toml); "failed" when it
-    could not be read or written now, or a Save arrived meanwhile (said in the status line; the next save tries
-    again). The import stamp follows the launcher's own write only when the file had been taken in and the bytes
-    read back are the launcher's: a Save that lands right after the write is still taken in."""
+    stay, in their order. Returns (result, stamp): "ok" when the file holds them (stamp: the file's after the write,
+    or None when what was read back is not the launcher's payload: a Save that landed right after the replace,
+    which the next import takes in); "refused" for a damaged file or another version's (not written: the game's
+    next Save replaces a damaged one, and the next start runs forza.toml); "failed" when it could not be read or
+    written now, or the file is not the version `expected` (the stamp the launcher last looked at: a Save arrived
+    that is not taken in yet, so nothing is written over it; the next import decides). The third value: the rows
+    the launcher wrote."""
     from .config import _atomic_write
     path = cfg.data_home() / FILENAME
     state, rows, stamp, error = _read_document(path)
+    if expected != UNKNOWN and stamp != expected and state != "unreadable":
+        return "failed", stamp, None   # a Save the launcher hasn't looked at: the next import decides
     if state in ("damaged", "newer"):
         _warn_once(cfg, warn, (state, stamp), "The in-game graphics settings file " +
                    ("is from a newer game version" if state == "newer" else "can't be read") +
                    ": launcher changes go into forza.toml only; the game's next Save replaces it.")
-        return "refused"
+        return "refused", stamp, None
     if state == "unreadable":
         _warn_once(cfg, warn, (state, error), f"Could not update the in-game graphics settings ({error}): a start "
-                   "may run their older values until the launcher can write them (it tries again at the next change "
-                   "and at Play).")
-        return "failed"
+                   "without the launcher may run their older values until the launcher can write them (it tries "
+                   "again after the next look at the file, at Play and when the game exits).")
+        return "failed", stamp, None
     merged = dict(rows)
     for key, value in updates.items():
         if value is None:
             merged.pop(key, None)
         else:
             merged[key] = value
-    if merged == rows:
-        return "ok"
-    if not merged and state == "missing":
-        return "ok"
+    if merged == rows or (not merged and state == "missing"):
+        cfg._graphics_write_state = None
+        return "ok", stamp, merged
     payload = json.dumps({"version": 1, "settings": merged}, indent=2, ensure_ascii=False) + "\n"
     payload_bytes = payload.encode("utf-8")
     if len(payload_bytes) > MAX_FILE_BYTES:
-        return "failed"
+        return "failed", stamp, None
     try:
         if _read_document(path)[2] != stamp:
-            return "failed"   # a Save arrived meanwhile: the next import takes it in, the next save writes again
-        in_sync = state == "missing" or cfg.d.get("last_graphics_import", "") == stamp
+            return "failed", stamp, None   # a Save arrived meanwhile: the next import takes it in first
         _atomic_write(path, payload)
         written, new_stamp = _read_pending(path)
-        if in_sync and written == payload_bytes:
-            cfg.d["last_graphics_import"] = new_stamp
     except OSError as error:
         _warn_once(cfg, warn, ("write", stamp, str(error)), f"Could not update the in-game graphics settings "
-                   f"({error}): a start may run their older values until the launcher can write them (it tries "
-                   "again at the next change and at Play).")
-        return "failed"
+                   f"({error}): a start without the launcher may run their older values until the launcher can "
+                   "write them (it tries again after the next look at the file, at Play and when the game exits).")
+        return "failed", stamp, None
     cfg._graphics_write_state = None
-    return "ok"
+    return "ok", new_stamp if written == payload_bytes else None, merged
 
 
 # The launcher settings each file row comes from: a change of one (even to a value the row shows the same, as the
@@ -374,87 +385,114 @@ def write_rows(cfg, updates: dict, warn=None) -> str:
 # a value the launcher couldn't show (ReGPU's FSR 1, a DLSS mode on a card without RTX).
 PAIR_SOURCES = ("present_effect", "fsr3_mode", "forza_antialiasing", "fh1_upscaler")
 RENDER_SOURCES = ("resolution", "fsr3_output_resolution", "fh1_output_resolution", "resolution_scale", *PAIR_SOURCES)
+FORCED = "set for that start only"   # a Save's value the last start set for itself (VR's, Battery saver's)
 
 
-def _record(settings, dlss_ok=False) -> dict:
-    """What the record holds: the file rows for `settings`, and the launcher values they come from."""
-    sources = {k: settings.get(k) for k in (*LAUNCHER_ROWS, *RENDER_SOURCES)}
-    # the pair Play runs, whatever the output (file_rows leaves it out with a Default or typed size)
-    return {"rows": file_rows(settings, dlss_ok), "launcher": sources, "pair": list(_pair(settings, dlss_ok))}
+def _folder(cfg) -> str:
+    return str(cfg.data_home())
+
+
+def _record(cfg, file_rows_=None, stamp=UNKNOWN, held=None) -> dict:
+    """The record: which data folder and which version of the file (stamp) the launcher last looked at, the rows
+    that file holds (`file`, None when not known), the rows the launcher's values give (`wanted`), the launcher
+    values they come from, the pair Play runs, and the rows of the file the launcher did not take in (`held`: row
+    -> reason, shown as "In game: ..." notes)."""
+    dlss_ok = _dlss_ok(cfg)
+    settings = cfg.settings
+    return {"folder": _folder(cfg), "stamp": stamp, "file": file_rows_, "wanted": file_rows(settings, dlss_ok),
+            "launcher": {k: settings.get(k) for k in (*LAUNCHER_ROWS, *RENDER_SOURCES)},
+            "pair": list(_pair(settings, dlss_ok)), "held": dict(held or {})}
 
 
 def first_record(cfg) -> dict:
-    """The record of a launcher.json from before (or a new one): the launcher's values as they are, so nothing
-    is written until a row changes (#1092 step 9)."""
-    return _record(cfg.settings, _dlss_ok(cfg))
+    """The record of a launcher.json from before, a new one, or another data folder: the launcher's values as they
+    are, the file not looked at yet. Nothing is written before an import has looked at the file (#1092 step 9)."""
+    return _record(cfg)
+
+
+def _valid_record(record) -> bool:
+    return isinstance(record, dict) and isinstance(record.get("wanted"), dict) and "stamp" in record
+
+
+def _may_write(cfg) -> bool:
+    """Nothing goes into the file for a new profile's one-time steps or before the welcome's answer (#1122)."""
+    from . import online_features
+    return cfg.d.get("new_profile") is not True and not online_features.welcome_pending(cfg)
+
+
+def _changes(cfg, record, now) -> dict:
+    """The file rows the launcher changed since `record` (row -> value, None to remove it): a row whose launcher
+    value moved, or whose launcher setting moved while the file holds another value there (a value the launcher
+    didn't take in: the launcher's change of that row replaces it); the pair (with Output, as the screen saves it)
+    when what Play runs for it moved, or one of its own settings moved while the file holds another pair; an Output
+    or Render scale change alone writes those rows. Nothing else."""
+    rows, before = now["wanted"], record["wanted"]
+    moved = {k for k, v in now["launcher"].items() if v != record.get("launcher", {}).get(k)}
+    own_pair = bool(moved & set(PAIR_SOURCES))
+    known = record.get("file") or {}
+
+    def other_in_file(key):
+        return key in known and known[key] != rows.get(key)
+
+    changed = {k: rows[k] for k in ROWS if k not in PAIR and (
+        rows.get(k) != before.get(k) or (set(_sources_of(k)) & moved and other_in_file(k)))}
+    pair_moved = now["pair"] != record.get("pair", now["pair"]) or (
+        own_pair and (other_in_file("upscaler") or other_in_file("anti_aliasing")))
+    output_moved = rows["output"] != before.get("output") or bool(
+        moved & {"resolution", "fsr3_output_resolution", "fh1_output_resolution"})
+    if pair_moved:
+        changed.update({k: rows[k] for k in PAIR})
+    elif output_moved:
+        changed["output"] = rows["output"]
+        if rows["output"] is None:   # Default or a typed size: a lone pair would start at 1280 x 720
+            changed.update(upscaler=None, anti_aliasing=None)
+    held = record.get("held") or {}
+    if not own_pair and ("upscaler" in held or "anti_aliasing" in held):
+        for key in ("upscaler", "anti_aliasing"):
+            changed.pop(key, None)   # the Save's pair stays until one of the launcher's pair settings changes
+    return changed
+
+
+def _after_write(cfg, record, now, changed, result, stamp, merged=None):
+    """The record after a write of `changed` (`merged`: the rows the launcher wrote)."""
+    if result == "ok":
+        file_now = {k: v for k, v in (merged or {}).items() if k in ROWS}
+        held = {k: v for k, v in (record.get("held") or {}).items() if k not in changed}
+        cfg.d["graphics_rows"] = {**now, "stamp": stamp if stamp is not None else "written", "file": file_now,
+                                  "held": held}
+    elif result == "refused":
+        # A damaged or newer file holds none of the rows: whatever the game's next Save writes into it is news.
+        cfg.d["graphics_rows"] = {**now, "stamp": record.get("stamp"), "file": {}, "held": {}}
+    # "failed": the record stays, so the change is still a change; the next import decides it against that Save
 
 
 def record_changes(cfg, warn=None):
-    """Config.save: the file rows whose launcher value changed since the last record (the player's change, a
-    button's, a preset's) go into the file. The first record (a launcher.json from before) writes nothing."""
-    from . import online_features
+    """Config.save: the file rows whose launcher value changed since the record (the player's change, a button's, a
+    preset's) go into the file, but only when the launcher has looked at this data folder's file as it is now: a
+    Save that landed since (or another data folder) is taken in first, and the next import decides the change."""
     if getattr(cfg, "settings_view", False):
         return   # a start's settings (Battery saver's, VR's) or a check's: not the player's values
-    now = _record(cfg.settings, _dlss_ok(cfg))
     record = cfg.d.get("graphics_rows")
-    if not isinstance(record, dict) or not isinstance(record.get("rows"), dict):
-        return   # a new launcher.json: the record starts with its first window (or its next load)
-    # A new profile's one-time steps (the card's preset, the recommended settings, forza.toml's import) run
-    # before its first window is done, and nothing is written before the welcome's answer (#1122): they are
-    # where its values start, not changes of the in-game rows.
-    if cfg.d.get("new_profile") is True or online_features.welcome_pending(cfg):
-        cfg.d["graphics_rows"] = now
+    if not _valid_record(record):
         return
-    rows, before = now["rows"], record["rows"]
-    moved = {k for k, v in now["launcher"].items() if v != record.get("launcher", {}).get(k)}
-    changed = {k: rows[k] for k in ROWS if k not in PAIR and (rows.get(k) != before.get(k) or k in moved)}
-    # The pair is written when one of its own sources changed, or what Play runs for it did (DLSS on a new card,
-    # SMAA that a Render scale of 4 to 8 drops); an Output or Render scale change alone writes those rows only.
-    pair_moved = bool(moved & set(PAIR_SOURCES)) or now["pair"] != record.get("pair", now["pair"])
-    output_moved = rows["output"] != before.get("output") or bool(moved & {"resolution", "fsr3_output_resolution",
-                                                                         "fh1_output_resolution"})
-    if pair_moved:
-        changed.update({k: rows[k] for k in PAIR})   # the pair goes with its output, as the screen saves it
-    elif output_moved:
-        changed["output"] = rows["output"]
-        if rows["output"] is None:
-            # Default or a typed size: the launcher's own pair goes too (a start would put a lone pair at
-            # 1280 x 720); a pair it couldn't show (ReGPU's FSR 1) stays as the game wrote it.
-            state, held, _stamp, _error = _read_document(cfg.data_home() / FILENAME)
-            launchers = all(held.get(k) in (None, before.get(k)) for k in ("upscaler", "anti_aliasing"))
-            if state != "ok" or launchers:
-                changed.update(upscaler=None, anti_aliasing=None)
+    now = _record(cfg)
+    if not _may_write(cfg):
+        cfg.d["graphics_rows"] = {**now, "stamp": record.get("stamp"), "file": record.get("file"),
+                                  "held": record.get("held") or {}}
+        return
+    if record.get("folder") != _folder(cfg):
+        return   # another data folder: its file is taken in first (invariant 1)
+    changed = _changes(cfg, record, now)
     if not changed:
-        cfg.d["graphics_rows"] = now
+        cfg.d["graphics_rows"] = {**now, "stamp": record.get("stamp"), "file": record.get("file"),
+                                  "held": record.get("held") or {}}
         return
-    result = write_rows(cfg, changed, warn)
-    if result == "ok":
-        cfg.d["graphics_rows"] = now
-    elif result == "refused":
-        # A damaged or newer file holds none of these rows: any row a later Save writes into it is news.
-        cfg.d["graphics_rows"] = {"rows": {}, "launcher": now["launcher"]}
-    # "failed": the record stays, so the next save writes the change again
-
-
-def reconcile(cfg, rejected=(), warn=None) -> bool:
-    """After a new file was taken in: the file's rows the launcher holds differently (a value forced for that start,
-    a Save left out for a newer launcher change) are written back (or removed when the file can't hold the
-    launcher's value), so launcher.json, the file and forza.toml agree on every
-    row the launcher can show. Rows it couldn't take in (rejected, ReGPU's FSR 1) stay as the game wrote them.
-    False when a write-back is still to do (the file was locked): the import tries again."""
-    path = cfg.data_home() / FILENAME
-    state, rows, _stamp, _error = _read_document(path)
-    dlss_ok = _dlss_ok(cfg)
-    wanted = file_rows(cfg.settings, dlss_ok)
-    cfg.d["graphics_rows"] = _record(cfg.settings, dlss_ok)
-    if state != "ok":
-        return state != "unreadable"
-    keep = set(rejected)
-    if keep & set(PAIR):
-        keep |= set(PAIR)
-    # Only the rows the file has: a row it lacks is forza.toml's already, as the launcher holds it.
-    updates = {k: wanted[k] for k in ROWS if k in rows and k not in keep and rows[k] != wanted[k]}
-    return not updates or write_rows(cfg, updates, warn) == "ok"
+    # Written only into the file as the launcher last looked at it (invariant 1): a Save that landed since is taken
+    # in first, and the next import decides this change against it. A file it can't read now is said at once.
+    result, new_stamp, merged = write_rows(cfg, changed, warn, expected=record.get("stamp"))
+    _after_write(cfg, record, now, changed, result, new_stamp, merged)
+    if result == "ok" and new_stamp is not None:
+        cfg.d["last_graphics_import"] = new_stamp
 
 
 def _value_label(key, value):
@@ -469,47 +507,21 @@ def _value_label(key, value):
 
 
 def in_game_notes(cfg) -> dict:
-    """{launcher row: "In game: ..."} for the file's values the launcher can't show (they stay in the file)."""
+    """{launcher row: "In game: ..."} for the file's values the launcher did not take in (they stay in the file)."""
+    record = cfg.d.get("graphics_rows")
+    held = (record or {}).get("held") or {}
     state, rows, _stamp, _error = _read_document(cfg.data_home() / FILENAME)
     if state != "ok":
         return {}
-    try:
-        _changes, rejected = translate_partial({"version": 1, "settings": rows}, cfg.settings,
-                                               dlss_ok=cfg.gpu_vendor() != gpu.NVIDIA or dlss.supported(cfg))
-    except (ValueError, TypeError, RecursionError):
-        return {}
-    reasons = dict(rejected)
-    if _is_regpu_fsr1(rows):
-        reasons.setdefault("upscaler", "used on ReGPU")
     notes = {}
-    for key, reason in reasons.items():
+    for key, reason in held.items():
         if key not in KEYS or not isinstance(rows.get(key), str):
             continue
         shown = SHOWN_IN.get(key, key)
+        if key == "output" and shown in notes:
+            continue
         notes[shown] = _sanitize_text(f"In game: {_value_label(key, rows[key])} ({reason}).", 160)
     return notes
-
-
-def _forget_rows(cfg):
-    """A damaged file, or another version's, holds none of the rows: whatever the game's next Save writes into it is
-    news (the record would otherwise call a row the same as before old news)."""
-    record = cfg.d.get("graphics_rows")
-    if isinstance(record, dict):
-        record["rows"] = {}
-
-
-def _news(document, record):
-    """The file's rows a Save changed since the launcher last wrote or took the file in: a row still at the record's
-    value is no news, so a launcher change still waiting to be written (a Save landed meanwhile) is not undone by the
-    file's older copy of that row. The render rows go together. The whole file before the first record."""
-    if (not isinstance(document, dict) or not isinstance(document.get("settings"), dict) or
-            not isinstance(record, dict) or not isinstance(record.get("rows"), dict)):
-        return document
-    values, rows = document["settings"], record["rows"]
-    news = {k: v for k, v in values.items() if not (k in ROWS and rows.get(k) == v)}
-    if any(k in RENDER for k in news):
-        news.update({k: values[k] for k in RENDER if k in values})
-    return {**document, "settings": news}
 
 
 def _read_pending(path):
@@ -529,20 +541,30 @@ def _is_regpu_fsr1(values):
     return isinstance(upscaler, str) and upscaler in FSR1 and aa == "integrated"
 
 
-def _save_stamp(cfg, value, warn):
-    previous = cfg.d.get("last_graphics_import", "")
-    cfg.d["last_graphics_import"] = value
-    try:
-        cfg.save()
-    except OSError as error:
-        cfg.d["last_graphics_import"] = previous
-        warn(f"Could not save in-game graphics settings state: {error}")
-        return False
-    return True
+def _pair_reason(settings, dlss_ok, upscaler, aa):
+    """Why the launcher can't take a Save's pair (upscaler, anti-aliasing) into its settings `settings`, or "":
+    DLSS or DLAA on a PC that doesn't run them, a separate method Play would refuse to start with (Direct3D 12,
+    Ultrawide gameplay: antialiasing.refusal), SMAA at a launcher Render scale of 4 to 8 (Play doesn't run it there,
+    and the Save's Output does not change Render scale)."""
+    from . import antialiasing
+    nvidia = upscaler in ("quality", "balanced", "dlss") or "dlaa" in (upscaler, aa)
+    if nvidia and not dlss_ok:
+        return "this PC doesn't run NVIDIA DLSS"
+    if nvidia and settings.get("gpu_backend", "vulkan") != "vulkan":
+        return "NVIDIA DLSS needs Vulkan"
+    if aa in ("smaa", "fsr3_native", "dlaa") and antialiasing.refusal(settings):
+        return "needs Vulkan at 16:9 here"
+    if aa == "smaa" and settings.get("resolution_scale", 1) not in (1, 2, 3):
+        return "Play runs SMAA at Render scale 1 to 3"
+    return ""
 
 
 def import_pending(cfg, log=print, on_error=None):
-    from .config import _atomic_write
+    """Take the file's news in: the rows a Save changed since the launcher last looked at this data folder's file
+    (all of them for another data folder or a launcher that never looked). A row the launcher can't take (refused,
+    a pair Play would not run, a value set for one start) stays in the file as the game wrote it, noted. Then the
+    launcher's own changes the file missed (a write that failed, made while a Save was waiting) go in, unless that
+    Save changed the same row (it is newer). The file is never deleted. True when settings changed."""
 
     def warn(message):
         clean = _sanitize_text(message)
@@ -559,10 +581,17 @@ def import_pending(cfg, log=print, on_error=None):
         except Exception:
             pass
 
+    record = cfg.d.get("graphics_rows")
+    switched = _valid_record(record) and record.get("folder") != _folder(cfg)
+    if not _valid_record(record) or switched:
+        record = first_record(cfg)   # another data folder: its file is what the game runs (the file wins)
+    if switched:
+        cfg.d["last_graphics_import"] = ""   # as the first start: what the other folder's file held says nothing here
     pending = cfg.data_home() / FILENAME
     try:
         raw, stamp = _read_pending(pending)
     except FileNotFoundError:
+        cfg.d["graphics_rows"] = {**record, "stamp": None, "file": {}, "held": {}}
         return False
     except OSError as error:
         # The system could not read it (locked while the game writes it): not marked as seen, so the next import
@@ -581,54 +610,111 @@ def import_pending(cfg, log=print, on_error=None):
         return False
 
     previous_stamp = cfg.d.get("last_graphics_import", "")
-    if stamp == previous_stamp:
+    if stamp == record.get("stamp"):
         return False
-    # Taken in, only its write-back left: this launcher's failed write-back, or an older launcher's clean-up that
-    # failed (it deleted or rewrote the file then): the rows it left out are written back now.
-    retry = previous_stamp in (f"retry:{stamp}", f"cleanup:{stamp}")
-    if len(raw) > MAX_FILE_BYTES:   # damaged: marked as seen, as a file that is not JSON
-        warn("Could not load in-game graphics settings: graphics settings file is too large")
-        _forget_rows(cfg)
-        _save_stamp(cfg, stamp, warn)
+    # An older launcher took this file in (and failed to delete it): what it held then is known, its values stand.
+    older_launcher = record.get("stamp") == UNKNOWN and previous_stamp in (stamp, f"cleanup:{stamp}", f"retry:{stamp}")
+
+    def damaged(message):
+        warn(f"Could not load in-game graphics settings: {message}")
+        cfg.d["graphics_rows"] = {**_record(cfg), "stamp": stamp, "file": {}, "held": {}}
+        cfg.d["last_graphics_import"] = stamp
+        try:
+            cfg.save()
+        except OSError as error:
+            warn(f"Could not save in-game graphics settings state: {error}")
         return False
 
+    if len(raw) > MAX_FILE_BYTES:
+        return damaged("graphics settings file is too large")
     try:
         try:
             document = json.loads(raw.decode("utf-8"))
-            news = _news(document, cfg.d.get("graphics_rows"))
-            changes, rejected = translate_partial(
-                news, cfg.settings,
-                cfg.pc_specs() if cfg.d["specs"].get("values") else None,
-                dlss_ok=cfg.gpu_vendor() != gpu.NVIDIA or dlss.supported(cfg)) if news["settings"] else ({}, [])
-        except (OSError, ValueError, TypeError, RecursionError) as error:
-            warn(f"Could not load in-game graphics settings: {error}")
-            _forget_rows(cfg)
-            _save_stamp(cfg, stamp, warn)
-            return False
-
+            if (not isinstance(document, dict) or type(document.get("version")) is not int or
+                    document.get("version") != 1 or not isinstance(document.get("settings"), dict)):
+                raise ValueError("unsupported graphics settings version")
+        except (ValueError, TypeError, RecursionError) as error:
+            return damaged(str(error))
         values = document["settings"]
-        fsr1_kept = {}
-        if _is_regpu_fsr1(values):
-            fsr1_kept = {k: values[k] for k in ("upscaler", "anti_aliasing") if k in values}
-            rejected = [(k, reason) for k, reason in rejected if k not in fsr1_kept]
-
+        managed = {k: v for k, v in values.items() if k in ROWS}
+        known = record.get("file")
+        if older_launcher:
+            news = {}   # taken in by that launcher already; what differs now is decided below
+        elif isinstance(known, dict):
+            news = {k: v for k, v in managed.items() if known.get(k) != v}
+            if any(k in RENDER for k in news):
+                news.update({k: managed[k] for k in RENDER if k in managed})
+        else:
+            news = dict(managed)
+        # A row the launcher held back before is looked at again (what held it back may be over: a VR start's
+        # record ends with its session); an unknown key is named, never kept in launcher.json.
+        was_held = (record.get("held") or {}) if not older_launcher else {}
+        news.update({k: managed[k] for k in was_held if k in managed})
+        if any(k in RENDER for k in news):
+            news.update({k: managed[k] for k in RENDER if k in managed})
+        news.update({k: v for k, v in values.items() if k not in ROWS})
+        dlss_ok_import = cfg.gpu_vendor() != gpu.NVIDIA or dlss.supported(cfg)
+        try:
+            changes, rejected = translate_partial({"version": 1, "settings": news}, cfg.settings,
+                                                  cfg.pc_specs() if cfg.d["specs"].get("values") else None,
+                                                  dlss_ok=dlss_ok_import) if news else ({}, [])
+        except (ValueError, TypeError, RecursionError) as error:
+            return damaged(str(error))
+        held = dict(rejected)
+        held = {k: v for k, v in held.items() if k in KEYS}
         previous = dict(cfg.settings)
         previous_record = cfg.d.get("graphics_rows")
-        if retry:
-            changes = {}   # taken in already: the launcher's values stand, only the write-back is left
+        # The launcher's own changes the file missed: rows whose launcher value moved since the record, not
+        # changed by this Save (the Save is newer where it changed a row).
+        missed = _changes(cfg, record, _record(cfg)) if isinstance(known, dict) else {}
+        if older_launcher:
+            # What that launcher left out or changed after taking the file in: a row at a value the last start
+            # forced stays (noted), any other row the launcher holds differently is its later change and goes in.
+            wanted = _record(cfg)["wanted"]
+            forced_rows = {**(cfg.d["power"].get("applied") or {}), **(cfg.d["vr"].get("applied") or {})}
+            for row, value in managed.items():
+                if wanted.get(row) == value or row in RENDER:
+                    continue   # the render rows stay as the game wrote them (the pair goes with them)
+                if str(forced_rows.get(row, "")).lower() == str(value).lower():
+                    held[row] = FORCED
+                else:
+                    missed[row] = wanted.get(row)
+        # Values the last start set for itself only (Battery saver's, VR's, and the game's own anti-aliasing for FSR
+        # Native AA at a Resolution preset it cannot run at, #1180) are not the player's choice (#1092), unless
+        # Upscaling and Anti-aliasing changed and need them (#1169): they stay in the file, noted.
+        forced = {**(cfg.d["power"].get("applied") or {}), **(cfg.d["vr"].get("applied") or {})}
+        taken = power.without_forced(changes, forced, cfg.settings)
+        for row in news:
+            if row in KEYS and row not in held and any(k in changes and k not in taken for k in _sources_of(row)):
+                held[row] = FORCED
+        trial = {**cfg.settings, **taken}
+        if ("upscaler" in news or "anti_aliasing" in news) and not ("upscaler" in held or "anti_aliasing" in held):
+            reason = _pair_reason(trial, _dlss_ok(cfg), managed.get("upscaler"), managed.get("anti_aliasing"))
+            if reason:
+                for k in PAIR_SOURCES:
+                    if k in taken:
+                        taken.pop(k)
+                trial = {**cfg.settings, **taken}
+                held.setdefault("upscaler", reason)
+                held.setdefault("anti_aliasing", reason)
+        if _is_regpu_fsr1(values):
+            held["upscaler"] = held["anti_aliasing"] = "used on ReGPU"
+        cfg.settings.update(taken)
         applied = bool(changes)
-        if applied:
-            # Values the last start set for itself only (Battery saver's, VR's, and the game's own anti-aliasing
-            # for FSR Native AA at a Resolution preset it cannot run at, #1180) are not the player's choice
-            # (#1092), unless Upscaling and Anti-aliasing changed and need them (#1169). A file of 0.5.0 and earlier
-            # holds every row; reconcile then writes the player's values back over the forced ones.
-            forced = {**(cfg.d["power"].get("applied") or {}), **(cfg.d["vr"].get("applied") or {})}
-            cfg.settings.update(power.without_forced(changes, forced, cfg.settings))
-        cfg.d["last_graphics_import"] = stamp
-        # The file stays: it is the record of the game's rows (#1092 step 6). The rows the launcher now holds
-        # differently go back into it; the ones it could not take in stay as the game wrote them.
-        if not reconcile(cfg, [k for k, _ in rejected] + list(fsr1_kept), warn):
-            cfg.d["last_graphics_import"] = f"retry:{stamp}"   # taken in; the write-back is tried again
+        for row in news:
+            missed.pop(row, None)
+        file_stamp = stamp
+        if missed and _may_write(cfg):
+            result, new_stamp, _merged = write_rows(cfg, missed, warn, expected=stamp)
+            if result == "ok":
+                file_stamp = new_stamp if new_stamp is not None else "written"
+        state, rows_now, _s, _e = _read_document(pending)
+        file_now = {k: v for k, v in rows_now.items() if k in ROWS} if state == "ok" else {}
+        old_held = (record.get("held") or {}) if older_launcher or isinstance(known, dict) else {}
+        keep_held = {k: v for k, v in old_held.items() if k in file_now and k not in news and k not in missed}
+        cfg.d["graphics_rows"] = {**_record(cfg), "stamp": file_stamp, "file": file_now,
+                                  "held": {**keep_held, **{k: v for k, v in held.items() if k in file_now}}}
+        cfg.d["last_graphics_import"] = file_stamp if file_stamp not in (None, "written") else stamp
         try:
             cfg.save()
         except OSError as error:
@@ -637,20 +723,26 @@ def import_pending(cfg, log=print, on_error=None):
             cfg.d["graphics_rows"] = previous_record
             warn(f"Could not save in-game graphics settings: {error}")
             return False
-        if retry:
-            return False
-        if rejected:
+        fsr1 = _is_regpu_fsr1(values)
+        shown = {k: v for k, v in held.items() if k in news and k not in was_held and v != FORCED and
+                 not (fsr1 and k in ("upscaler", "anti_aliasing"))}
+        unknown = [(k, r) for k, r in rejected if k not in KEYS]
+        if (shown or unknown) and not older_launcher:
             prefix = ("Applied in-game graphics settings, but skipped" if applied
                       else "Some in-game graphics settings were skipped")
-            warn(f"{prefix}: {_format_rejected(rejected)}")
+            warn(f"{prefix}: {_format_rejected(list(shown.items()) + unknown)}")
         else:
-            if fsr1_kept:
+            if fsr1 and "upscaler" in news and "upscaler" not in was_held:
                 safe_log("FSR 1 settings kept for ReGPU.")
             if applied:
                 safe_log("Applied the graphics settings saved in the game's pause menu.")
         return applied
     except Exception as error:
         paths.log_error("import in-game graphics settings", error)
-        warn(f"Could not load in-game graphics settings: {error}")
-        _save_stamp(cfg, stamp, warn)
-        return False
+        return damaged(str(error))   # marked as seen, so it is not tried again at every look
+
+
+def _sources_of(row):
+    """The launcher settings a file row sets (ingame._translate_one)."""
+    return {"output": ("resolution", "fsr3_output_resolution", "fh1_output_resolution"),
+            "upscaler": PAIR_SOURCES, "anti_aliasing": PAIR_SOURCES}.get(row, (row,))

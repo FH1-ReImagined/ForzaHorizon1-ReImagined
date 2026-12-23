@@ -59,7 +59,7 @@ def configure_runtime(cfg, env, args, write=True):
     values = cfg.settings
     aa = values.get("forza_antialiasing", "game")
     scaling = values.get("fh1_upscaler", "off") != "off" or values.get("present_effect") == "fsr3"
-    if scaling or aa != "game":
+    if scaling:
         args.append("--swap_post_effect=none")
     problem = refusal(values)
     if problem:
@@ -68,9 +68,14 @@ def configure_runtime(cfg, env, args, write=True):
         return  # Preserve the existing render path unless separate AA was chosen.
     if aa == "dlaa" and not dlss.enabled(cfg):
         raise RuntimeError("DLAA requires an NVIDIA RTX GPU and its runtime.")
+    # The game's post-process anti-aliasing goes off only where a separate method runs: a method this start drops
+    # (SMAA at a Render scale of 4 to 8 or a typed size) leaves the game's own anti-aliasing, post effect included,
+    # as a start without the launcher has it (#1092).
     if (values.get("gpu_backend", "vulkan") != "vulkan" or
             values.get("forza_ultrawide") or dlss.enabled(cfg) or
             fsr3.enabled(cfg)):
+        if not scaling and (dlss.enabled(cfg) or fsr3.enabled(cfg)):
+            args.append("--swap_post_effect=none")   # DLAA, FSR Native AA
         return
     sizes = {"720p": (1280, 720, 1), "1080p": (1920, 1080, 2),
              "1440p": (2560, 1440, 2), "4k": (3840, 2160, 3)}
@@ -78,6 +83,8 @@ def configure_runtime(cfg, env, args, write=True):
     scene_scale = int(values.get("resolution_scale", 1))
     if size is None or scene_scale not in (1, 2, 3):
         return
+    if not scaling:
+        args.append("--swap_post_effect=none")
     width, height, output_scale = size
     if aa == "smaa":
         args += ["--fh1_upscaler=smaa"]

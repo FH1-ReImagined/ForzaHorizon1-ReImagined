@@ -88,6 +88,18 @@ def supported(cfg) -> bool:
     return cfg.gpu_vendor() == gpu.NVIDIA and not card_cannot_run_dlss(card_name(cfg))
 
 
+def offered_in_game(cfg) -> bool:
+    """Whether the game's Graphics screen offers DLSS's rows at Play: Vulkan with the DLSS runtime the launcher sets
+    up (graphics_menu.cpp, DlssOffered with FORZA_DLSS_RUNTIME; antialiasing.configure_runtime passes it on
+    Windows), on a card that runs it."""
+    if not (paths.IS_WINDOWS and supported(cfg) and cfg.settings.get("gpu_backend", "vulkan") == "vulkan"):
+        return False
+    try:
+        return ready(cfg)
+    except Exception:
+        return False
+
+
 def unsupported_reason(cfg) -> str:
     """The sentence for a card known not to run DLSS ('' when DLSS is offered)."""
     if cfg.gpu_vendor() != gpu.NVIDIA or supported(cfg):

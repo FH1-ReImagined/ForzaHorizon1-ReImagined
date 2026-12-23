@@ -62,8 +62,11 @@ whose value differs from what it showed when the screen opened, or at the
 visit's previous Save. A row changed and changed back is not stored, and the
 Quality preset itself never is (the rows it sets are, when they changed). The
 rows are merged into `graphics-settings.json`: what an earlier Save left there,
-and the rows the launcher kept (ReGPU's FSR 1), stay unless this Save changed
-them. So a value the screen only showed is not stored: a launcher change made
+and the rows the launcher kept (ReGPU's FSR 1, and any value of a Save it does
+not take in: a DLSS mode on a PC without it, SMAA on Direct3D 12 or at a
+launcher Render scale of 4 to 8, a value set for one start; the launcher's row
+then says "In game: ..."), stay unless this Save changed them; the launcher
+replaces such a row only when that row is changed there. So a value the screen only showed is not stored: a launcher change made
 while the game runs, VR's 72 fps and render scale 2, the render scale DLSS,
 FSR 3 or a separate anti-aliasing method pass on the command line, and Battery
 saver's values. The one exception: when Upscaling or Anti-aliasing changed,

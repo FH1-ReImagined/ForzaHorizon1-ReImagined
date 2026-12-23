@@ -16,7 +16,8 @@ from forza_launcher.config import Config, flatten, parse_toml, render_toml
 
 # What a start without the settings set runs (the game's and the renderer's defaults).
 DEFAULT_RUN = {"resolution": "", "resolution_scale": "1", "fh1_upscaler": "off", "present_effect": "bilinear",
-               "fh1_output_width": "2560", "fh1_output_height": "1440", "fh1_native_scene_scale": "1"}
+               "fh1_output_width": "2560", "fh1_output_height": "1440", "fh1_native_scene_scale": "1",
+               "swap_post_effect": "none", "fh1_scene_720p_native_hud": "false"}
 SIZES = {"720p": ("1280", "720", "1"), "1080p": ("1920", "1080", "2"), "1440p": ("2560", "1440", "2"),
          "4k": ("3840", "2160", "3")}
 
@@ -79,7 +80,9 @@ def game_start_render(saved, run, windows=False, dlss_runtime=False):
     return out
 
 
-class RecordTests(unittest.TestCase):
+class RecordBase(unittest.TestCase):
+    """A launcher with a data folder, the game's Save and start (game_start_render), and Play's plan."""
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -107,8 +110,9 @@ class RecordTests(unittest.TestCase):
     def rows(self):
         return json.loads(self.file.read_text(encoding="utf-8"))["settings"] if self.file.exists() else {}
 
-    def take_in(self, cfg=None):
-        return ingame.import_pending(cfg or self.cfg, lambda _: None, self.fail)
+    def take_in(self, cfg=None, quiet=False):
+        """The launcher's look at the file; `quiet`: a Save with rows it doesn't take is expected (they are named)."""
+        return ingame.import_pending(cfg or self.cfg, lambda _: None, (lambda _m: None) if quiet else self.fail)
 
     def start(self, cfg=None):
         """What the next start without the launcher runs: the file's rows the game takes alone over forza.toml
@@ -145,15 +149,23 @@ class RecordTests(unittest.TestCase):
         every other row)."""
         cfg = cfg or self.cfg
         wanted = ingame.rows_of(cfg)
+        held = set((cfg.d.get("graphics_rows") or {}).get("held") or {})   # noted on the page ("In game: ...")
+        if held & {"upscaler", "anti_aliasing"}:
+            held |= set(ingame.RENDER)
         for key, value in self.rows().items():
-            if key in ingame.ROWS:
+            if key in ingame.ROWS and key not in held:
                 self.assertEqual(value, wanted[key], key)
         start, play = self.start(cfg), self.play(cfg)
         for key in ("resolution", "resolution_scale", "fh1_upscaler", "present_effect", "fh1_output_width",
-                    "fh1_output_height", "fh1_native_scene_scale", *[k for k in ingame.ROWS if k not in ingame.RENDER]):
+                    "fh1_output_height", "fh1_native_scene_scale", "swap_post_effect", "fh1_scene_720p_native_hud",
+                    *[k for k in ingame.ROWS if k not in ingame.RENDER]):
+            if key in held or (key not in ingame.ROWS and held & set(ingame.RENDER)):
+                continue
             default = DEFAULT_RUN.get(key, _text(schema.BY_KEY[key].default) if key in schema.BY_KEY else None)
             self.assertEqual(start.get(key, default), play.get(key, default), key)
 
+
+class RecordTests(RecordBase):
     # --- the sequences -------------------------------------------------------------------------------------
     def test_save_in_game_then_change_the_same_row_in_the_launcher(self):
         self.game_save(frame_rate="120")
@@ -287,7 +299,10 @@ class RecordTests(unittest.TestCase):
         self.game_save(frame_rate="72", resolution_scale="2", vsync="false")
         self.assertTrue(self.take_in())
         self.assertEqual((self.cfg.settings["frame_rate"], self.cfg.settings["vsync"]), (120, False))
-        self.assertEqual(self.rows()["frame_rate"], "120")
+        # The Save's 72 fps stay in the file as the game wrote them (only a later launcher change of that row replaces
+        # it), and the Frame rate row says so.
+        self.assertEqual(self.rows()["frame_rate"], "72")
+        self.assertTrue(ingame.in_game_notes(self.cfg)["frame_rate"].startswith("In game: 72"))
         self.assert_agree()
 
     def test_a_build_without_the_screen_that_gets_it_later(self):
@@ -332,7 +347,9 @@ class RecordTests(unittest.TestCase):
         for name, raw in (("damaged", b"{\"version\": 1, \"settings\": {"), ("newer", b"{\"version\": 2, \"settings\": {}}")):
             with self.subTest(name):
                 self.file.write_bytes(raw)
-                warnings = []
+                errors, warnings = [], []
+                self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, errors.append))   # the window looks
+                self.assertEqual(len(errors), 1)
                 self.cfg.settings["frame_rate"] = 90 if self.cfg.settings["frame_rate"] != 90 else 75
                 ingame.record_changes(self.cfg, warnings.append)
                 self.cfg.save()
@@ -412,6 +429,7 @@ class RecordTests(unittest.TestCase):
         # sets 60 and Saves, which replaces the damaged file with that row: it is news, not the record's old value.
         self.file.write_bytes(b"{\"version\": 1, \"settings\": {")
         warnings = []
+        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, lambda _m: None))   # the window looks first
         self.cfg.settings["frame_rate"] = 30
         ingame.record_changes(self.cfg, warnings.append)
         self.cfg.save()
@@ -431,7 +449,7 @@ class RecordTests(unittest.TestCase):
         errors = []
         self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, errors.append))
         self.assertEqual(len(errors), 1)
-        self.assertEqual(self.cfg.d["graphics_rows"]["rows"], {})   # the record holds none of a damaged file's rows
+        self.assertEqual(self.cfg.d["graphics_rows"]["file"], {})   # the record holds none of a damaged file's rows
         self.file.unlink()
         self.game_save(frame_rate="60", vsync="false")   # the game's Save replaces the damaged file with its rows
         self.assertTrue(self.take_in())
@@ -460,18 +478,35 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(self.rows(), {"frame_rate": "90"})
         self.assert_agree()
 
-    def test_the_status_line_says_it_when_the_page_saves(self):
-        page = type("Page", (), {})()
-        from forza_launcher.ui import settings_page
+    def test_a_failed_write_is_said_by_whichever_page_saved_and_cleared_by_a_good_one(self):
+        self.game_save(frame_rate="120")
+        self.take_in()
         shown = []
-        page.cfg = self.cfg
-        page._save_timer = type("T", (), {"stop": lambda self: None})()
-        page.window = type("W", (), {"status": lambda self, t, e: shown.append((t, e)), "write_toml": lambda self: None})()
-        page.changed = type("S", (), {"emit": lambda self: None})()
-        self.cfg.graphics_write_warning = "Could not update the in-game graphics settings (locked)"
-        with patch.object(Config, "save", lambda self: None):
-            settings_page.SettingsPage.flush(page)
-        self.assertEqual(shown, [("Could not update the in-game graphics settings (locked)", True)])
+        self.cfg.on_graphics_warning = shown.append   # the window's status line (ui/window.py)
+        real = ingame._read_pending
+
+        def locked(path):
+            if Path(path) == self.file:
+                raise PermissionError(13, "locked")
+            return real(path)
+
+        self.cfg.d["check_updates"] = False           # the Setup page's own save, say: no row changed, nothing said
+        with patch.object(ingame, "_read_pending", side_effect=locked):
+            self.cfg.save()
+            self.assertEqual(shown, [])
+            self.cfg.settings["frame_rate"] = 90      # a row changed and can't reach the file: said at once
+            self.cfg.save()
+        self.assertEqual(len(shown), 1)
+        self.assertIn("locked", shown[0])
+        self.cfg.save()                                # written now: the warning is gone, the line cleared
+        self.assertEqual(self.cfg.graphics_write_warning, "")
+        self.assertEqual(shown[1:], [""])
+        self.assertEqual(self.rows(), {"frame_rate": "90"})
+        self.cfg.settings["frame_rate"] = 120          # the next failure is said again
+        with patch.object(ingame, "_read_pending", side_effect=locked):
+            self.cfg.save()
+        self.assertEqual(len(shown), 3)
+        self.assertIn("locked", shown[2])
 
     def test_dlss_on_a_card_that_runs_it_is_what_the_file_says(self):
         # Play gives DLSS precedence over a present_effect of FSR 3 left from before (fsr3.enabled is false while
@@ -550,8 +585,9 @@ class RecordTests(unittest.TestCase):
 
     def test_every_render_setting_the_launcher_writes_starts_as_play_runs_it(self):
         # The launcher's settings for each mode at each output: the file it writes, read by the game's start (its
-        # RenderStartFlags), runs what Play runs. A case Play drops (SMAA at Render scale 4 or a typed size, FSR
-        # Native AA at 720p) leaves the pair out, so the start does not run it either.
+        # RenderStartFlags), runs what Play runs. SMAA that Play drops (Render scale 4, a typed size, Default) leaves
+        # the pair out, so the start does not run it either; FSR Native AA at 720p is written as Game MSAA, which
+        # Play runs there instead (fsr3.native_aa_fallback); at Default or a typed size the four render rows go.
         cases = [dict(resolution=o, resolution_scale=s) for o in ("720p", "1080p", "1440p", "4k") for s in (1, 2, 3, 6)]
         cases += [dict(resolution=o, forza_antialiasing=aa, resolution_scale=s) for o in ("", "720p", "1080p", "4k")
                   for aa in ("smaa", "fsr3_native") for s in (1, 2, 4)]
@@ -559,12 +595,346 @@ class RecordTests(unittest.TestCase):
                   for m in ("quality", "balanced", "performance") for o in ("1080p", "1440p", "4k")
                   for r in ("720p", "1440p")]
         cases += [dict(present_effect=e, resolution="1440p", resolution_scale=2) for e in ("bilinear", "cas", "fsr")]
+        # the game's post effect with SMAA that Play runs and that it drops (Render scale 4, a typed size)
+        cases += [dict(resolution=r, forza_antialiasing="smaa", resolution_scale=sc, swap_post_effect="fxaa")
+                  for r in ("1080p", "1600x900") for sc in (1, 4)]
         for case in cases:
             with self.subTest(**case):
                 self.cfg.replace_settings({**schema.defaults(), "frame_rate": 60, **case})
                 self.cfg.save()
                 self.assert_agree()
 
+
+
+class RoundThreeTests(RecordBase):
+    """#1249's second review: a write must never land on a Save the launcher hasn't looked at."""
+
+    def lock(self):
+        real = ingame._read_pending
+
+        def locked(path):
+            if Path(path) == self.file:
+                raise PermissionError(13, "locked")
+            return real(path)
+        return patch.object(ingame, "_read_pending", side_effect=locked)
+
+    def test_a_switch_from_a_damaged_folder_to_one_with_a_save_takes_that_save_in(self):
+        self.file.write_bytes(b"{\"version\": 1, \"settings\": {")   # folder A's file is damaged
+        ingame.import_pending(self.cfg, lambda _: None, lambda _m: None)
+        self.cfg.settings.update(frame_rate=120, world_car_detail="high")
+        self.cfg.save()
+        other = self.root / "B"
+        other.mkdir()
+        saved = json.dumps({"version": 1, "settings": {"frame_rate": "40", "world_car_detail": "ultra"}})
+        (other / ingame.FILENAME).write_text(saved, encoding="utf-8")
+        self.cfg.advanced["data_root"] = str(other)   # Setup's switch: it saves, then looks at the new folder
+        self.cfg.save()
+        self.assertEqual((other / ingame.FILENAME).read_text(encoding="utf-8"), saved)   # nothing written over it
+        notes = []
+        self.assertTrue(ingame.import_pending(self.cfg, notes.append, self.fail))
+        self.assertEqual((self.cfg.settings["frame_rate"], self.cfg.settings["world_car_detail"]), (40, "ultra"))
+        self.assertEqual(notes, ["Applied the graphics settings saved in the game's pause menu."])
+        self.assertEqual((other / ingame.FILENAME).read_text(encoding="utf-8"), saved)
+        self.file = other / ingame.FILENAME
+        self.assert_agree()
+
+    def test_a_switch_to_a_copy_of_this_folders_file_writes_nothing_before_its_import(self):
+        # A change here can't reach the file (locked); the player then switches to a data folder holding a copy of
+        # this file (same bytes and time, so the same stamp): nothing goes into that file before its import, and
+        # its rows are taken in as the game would start with them.
+        import shutil
+        self.game_save(frame_rate="60", world_car_detail="ultra")
+        self.take_in()
+        self.cfg.settings["world_car_detail"] = "low"
+        with self.lock():
+            self.cfg.save()
+        other = self.root / "D"
+        other.mkdir()
+        shutil.copy2(self.file, other / ingame.FILENAME)
+        before = (other / ingame.FILENAME).read_bytes()
+        self.cfg.advanced["data_root"] = str(other)
+        self.cfg.save()
+        self.assertEqual((other / ingame.FILENAME).read_bytes(), before)
+        self.take_in(quiet=True)
+        self.assertEqual((other / ingame.FILENAME).read_bytes(), before)
+        self.assertEqual(self.cfg.settings["world_car_detail"], "ultra")   # this folder's file wins
+        self.file = other / ingame.FILENAME
+        self.assert_agree()
+
+    def test_a_deleted_file_is_written_again_at_the_next_change(self):
+        self.game_save(frame_rate="60")
+        self.take_in()
+        self.file.unlink()
+        self.assertFalse(self.take_in())
+        self.cfg.settings["vsync"] = False
+        self.cfg.save()
+        self.assertEqual(self.rows(), {"vsync": "false"})
+        self.assert_agree()
+
+    def test_a_switch_to_a_folder_without_a_file_creates_none(self):
+        self.file.write_bytes(b"{\"version\": 1, \"settings\": {")
+        ingame.import_pending(self.cfg, lambda _: None, lambda _m: None)
+        other = self.root / "C"
+        other.mkdir()
+        self.cfg.advanced["data_root"] = str(other)
+        self.cfg.save()
+        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None, self.fail))
+        self.cfg.save()
+        self.assertFalse((other / ingame.FILENAME).exists())
+        self.cfg.settings["vsync"] = False          # the first change there writes that row only
+        self.cfg.save()
+        self.assertEqual(json.loads((other / ingame.FILENAME).read_text(encoding="utf-8"))["settings"],
+                         {"vsync": "false"})
+
+    def test_a_save_between_the_games_save_and_the_take_in_writes_nothing(self):
+        self.game_save(frame_rate="120")
+        self.take_in(quiet=True)
+        self.file.write_bytes(b"{\"version\": 1, \"settings\": {")   # damaged, then the game's Save replaces it
+        ingame.import_pending(self.cfg, lambda _: None, lambda _m: None)
+        self.file.unlink()
+        self.game_save(frame_rate="60", world_lighting="realistic")
+        before = self.file.read_bytes()
+        self.cfg.settings["vsync"] = False   # a change here, saved by Play's flush or another page
+        self.cfg.save()
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertTrue(self.take_in(quiet=True))
+        self.assertEqual((self.cfg.settings["frame_rate"], self.cfg.settings["world_lighting"],
+                          self.cfg.settings["vsync"]), (60, "realistic", False))
+        self.assertEqual(self.rows(), {"frame_rate": "60", "world_lighting": "realistic", "vsync": "false"})
+        self.assert_agree()
+
+    def test_a_failed_change_does_not_land_on_a_save_made_since(self):
+        # Frame rate 90 can't reach the file (locked); a game started outside this window then saves 120; Play
+        # saves (its flush) and takes the file in: the Save is newer and wins.
+        self.game_save(frame_rate="60")
+        self.take_in(quiet=True)
+        self.cfg.settings["frame_rate"] = 90
+        with self.lock():
+            self.cfg.save()
+        self.game_save(frame_rate="120")
+        self.cfg.save()                     # Play's flush
+        self.assertEqual(self.rows(), {"frame_rate": "120"})
+        self.assertTrue(self.take_in(quiet=True))     # Play's import
+        self.assertEqual(self.cfg.settings["frame_rate"], 120)
+        self.assert_agree()
+        # A failed change of another row still goes in after that import.
+        self.cfg.settings["vsync"] = False
+        with self.lock():
+            self.cfg.save()
+        self.game_save(world_car_detail="ultra")
+        self.assertTrue(self.take_in(quiet=True))
+        self.assertEqual(self.rows()["vsync"], "false")
+        self.assert_agree()
+
+    def test_fsr_native_aa_at_default_and_back_to_a_preset(self):
+        for first in ("aa", "default"):
+            with self.subTest(first=first):
+                self.cfg.replace_settings({**schema.defaults(), "frame_rate": 60, "resolution": "1440p"})
+                self.cfg.save()
+                steps = ([{"forza_antialiasing": "fsr3_native"}, {"resolution": ""}] if first == "aa" else
+                         [{"resolution": ""}, {"forza_antialiasing": "fsr3_native"}])
+                for step in steps + [{"resolution": "1440p"}]:
+                    self.cfg.settings.update(step)
+                    self.cfg.save()
+                    self.assert_agree()
+                self.assertEqual(self.rows()["anti_aliasing"], "fsr3_native")
+
+    def test_nothing_is_written_before_the_welcome_also_by_an_import(self):
+        self.game_save(frame_rate="60")
+        self.take_in(quiet=True)
+        self.cfg.settings["vsync"] = False
+        with self.lock():
+            self.cfg.save()                  # a change the file missed
+        self.game_save(world_car_detail="ultra")
+        before = self.file.read_bytes()
+        with patch("forza_launcher.online_features.welcome_pending", return_value=True):
+            self.assertTrue(self.take_in(quiet=True))
+        self.assertEqual(self.file.read_bytes(), before)
+
+    def test_smaa_on_direct3d_12_stays_in_the_file_and_play_still_starts(self):
+        # An old Intel driver makes the launcher pick Direct3D 12; a Save of SMAA from a Vulkan start elsewhere.
+        self.cfg.settings["gpu_backend"] = "d3d12"
+        self.cfg.save()
+        self.game_save(output="1080p", upscaler="off", anti_aliasing="smaa")
+        self.take_in(quiet=True)
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
+        self.assertEqual(self.rows()["anti_aliasing"], "smaa")
+        self.assertTrue(ingame.in_game_notes(self.cfg)["forza_antialiasing"].startswith("In game: SMAA 1x"))
+        install = game.GameInstall(self.root / "rt", self.root / "rt" / game.EXE)
+        (self.root / "rt").mkdir(exist_ok=True)
+        with patch.object(game.paths, "IS_WINDOWS", True):
+            game.build_plan(self.cfg, install, write=False, log=lambda _t: None)   # not refused
+
+    def test_a_save_of_smaa_at_a_launcher_render_scale_of_4(self):
+        # The game's Save writes Output with the pair, never Render scale (graphics_menu_save.h WithPairedRows), so
+        # the launcher's Render scale 4 stays and Play doesn't run SMAA there: the Save's pair stays in the file
+        # and the row says so; Play is unchanged.
+        self.cfg.settings.update(resolution="1440p", resolution_scale=4)
+        self.cfg.save()
+        self.game_save(output="1440p", upscaler="off", anti_aliasing="smaa")
+        self.take_in(quiet=True)
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
+        self.assertEqual(self.cfg.settings["resolution_scale"], 4)
+        self.assertEqual((self.rows()["upscaler"], self.rows()["anti_aliasing"]), ("off", "smaa"))
+        self.assertIn("SMAA 1x", ingame.in_game_notes(self.cfg)["forza_antialiasing"])
+        for change in ({"world_car_detail": "ultra"}, {"resolution": "4k"}, {"resolution_scale": 5}):
+            self.cfg.settings.update(change)
+            self.cfg.save()
+            self.assertEqual(self.rows()["anti_aliasing"], "smaa", change)   # only a pair change here replaces it
+        self.cfg.settings.update(resolution_scale=2, forza_antialiasing="fsr3_native")   # a pair change here
+        self.cfg.save()
+        self.assertEqual(self.rows()["anti_aliasing"], "fsr3_native")
+
+    def test_a_pair_the_launcher_cannot_show_stays_when_its_own_smaa_drops(self):
+        # DLSS Quality saved on another PC (refused here: no DLSS on this platform, noted). The launcher's own pair
+        # is SMAA; a Default preset or Render scale 4 changes what Play runs for it, not one of its own settings.
+        self.cfg.settings.update(resolution="1440p", forza_antialiasing="smaa")
+        self.cfg.save()
+        self.game_save(output="1440p", upscaler="quality", anti_aliasing="integrated")
+        self.take_in(quiet=True)
+        for change in ({"resolution_scale": 4}, {"resolution_scale": 1, "resolution": ""}):
+            self.cfg.settings.update(change)
+            self.cfg.save()
+            self.assertEqual((self.rows()["upscaler"], self.rows()["anti_aliasing"]), ("quality", "integrated"))
+
+    def test_dlss_saved_on_another_pc_stays_with_a_note_on_one_without_it(self):
+        with patch.dict(schema.BY_KEY, {"fh1_upscaler": schema.BY_KEY["resolution"]}):
+            self.cfg.gpu["vendor"] = "amd"
+            self.cfg.save()
+            self.game_save(output="1440p", upscaler="quality", anti_aliasing="integrated")
+            self.take_in(quiet=True)
+            self.assertEqual(self.cfg.settings.get("fh1_upscaler", "off"), "off")
+            self.assertEqual(self.rows()["upscaler"], "quality")
+            self.assertIn("DLSS Quality", ingame.in_game_notes(self.cfg)["present_effect"])
+
+    def test_dlss_saved_on_vulkan_stays_with_a_note_on_direct3d_12(self):
+        with patch.dict(schema.BY_KEY, {"fh1_upscaler": schema.BY_KEY["resolution"]}), \
+                patch.object(ingame, "_dlss_ok", return_value=True):
+            self.cfg.settings["gpu_backend"] = "d3d12"
+            self.cfg.save()
+            self.game_save(output="1440p", upscaler="quality", anti_aliasing="integrated")
+            self.take_in(quiet=True)
+            self.assertEqual(self.cfg.settings.get("fh1_upscaler", "off"), "off")
+            self.assertEqual(self.rows()["upscaler"], "quality")
+            self.assertIn("DLSS Quality", ingame.in_game_notes(self.cfg)["present_effect"])
+
+
+class InvariantTests(RecordBase):
+    """The four invariants of the one record (ingame.py), each walked through every writer."""
+
+    def writers(self):
+        def setting(cfg):
+            cfg.settings["world_lighting"] = "realistic" if cfg.settings["world_lighting"] != "realistic" else "console"
+            cfg.save()
+
+        def reset(cfg):
+            cfg.replace_settings({**schema.defaults(), "frame_rate": 30})
+            cfg.save()
+
+        def preset(cfg):
+            cfg.apply_preset("intel")
+            cfg.save()
+
+        def recommended(cfg):   # also the banner's Use recommended
+            with patch.object(Config, "_warnings_due", return_value=True), \
+                    patch.object(Config, "specs_warnings", return_value=[type("W", (), {"fix": {"frame_rate": 40},
+                                                                                      "key": "frame_rate"})()]):
+                cfg.use_recommended()
+            cfg.save()
+
+        def other_page(cfg):
+            cfg.d["check_updates"] = not cfg.d.get("check_updates")
+            cfg.save()
+
+        def play(cfg):
+            install = game.GameInstall(self.root / "rt", self.root / "rt" / game.EXE)
+            (self.root / "rt").mkdir(exist_ok=True)
+            game.build_plan(cfg, install, write=True, log=lambda _t: None, import_graphics=False)
+            cfg.save()   # Play's flush
+
+        def folder_switch_back(cfg):
+            here = cfg.advanced["data_root"]
+            cfg.advanced["data_root"] = str(self.root / "elsewhere")
+            cfg.save()
+            cfg.advanced["data_root"] = here
+            cfg.save()
+
+        return {"a Settings row": setting, "Reset": reset, "a card's preset": preset, "recommended": recommended,
+                "another page": other_page, "Play": play, "a data-folder switch": folder_switch_back}
+
+    def fresh(self):
+        self.file.unlink(missing_ok=True)
+        self.cfg.replace_settings({**schema.defaults(), "frame_rate": 60, "resolution": "1080p"})
+        self.cfg.d["power"]["applied"] = self.cfg.d["vr"]["applied"] = None
+        self.cfg.d["graphics_rows"] = ingame.first_record(self.cfg)
+        self.cfg.d["last_graphics_import"] = ""
+        ingame.import_pending(self.cfg, lambda _: None, lambda _m: None)
+        self.cfg.save()
+
+    def test_1_nothing_is_written_before_an_import_has_looked_at_the_file(self):
+        for name, writer in self.writers().items():
+            with self.subTest(name):
+                self.fresh()
+                self.game_save(frame_rate="144", vsync="false")   # not taken in yet
+                before = self.file.read_bytes()
+                writer(self.cfg)
+                self.assertEqual(self.file.read_bytes(), before)
+
+    def test_2_a_row_is_written_only_when_its_launcher_value_changed(self):
+        for name, writer in self.writers().items():
+            with self.subTest(name):
+                self.fresh()
+                self.game_save(frame_rate="144", world_car_detail="ultra")
+                self.take_in(quiet=True)
+                self.file.write_bytes(b"{\"version\": 1, \"settings\": {")   # damaged: the record holds nothing
+                ingame.import_pending(self.cfg, lambda _: None, lambda _m: None)
+                self.file.unlink()
+                self.game_save(frame_rate="144")
+                self.take_in(quiet=True)
+                wanted, rows = ingame.rows_of(self.cfg), self.rows()
+                writer(self.cfg)
+                after, wanted_after = self.rows(), ingame.rows_of(self.cfg)
+                pair_moved = any(after.get(k) != rows.get(k) for k in ("upscaler", "anti_aliasing"))
+                for key in ingame.ROWS:
+                    if after.get(key) != rows.get(key) and not (key == "output" and pair_moved):
+                        self.assertNotEqual(wanted_after.get(key), wanted.get(key), (name, key))   # Output goes with its pair
+
+    def test_3_a_saves_rows_stay_until_the_launcher_changes_that_row(self):
+        for name, writer in self.writers().items():
+            with self.subTest(name):
+                self.fresh()
+                self.cfg.d["vr"]["applied"] = {"frame_rate": 72}
+                self.game_save(frame_rate="72", upscaler="fsr1_quality", anti_aliasing="integrated",
+                               output="1080p", motion_blur="maybe")
+                self.take_in(quiet=True)
+                self.cfg.d["vr"]["applied"] = None
+                held = {k: self.rows()[k] for k in ("frame_rate", "upscaler", "anti_aliasing", "motion_blur")}
+                before = dict(self.cfg.settings)
+                writer(self.cfg)
+                after = self.rows()
+                moved = {k for k in set(before) | set(self.cfg.settings) if before.get(k) != self.cfg.settings.get(k)}
+                for key, value in held.items():
+                    if not set(ingame._sources_of(key)) & moved:   # the writer did not change that row here
+                        self.assertEqual(after.get(key), value, (name, key))
+
+    def test_4_nothing_is_written_before_the_welcomes_answer(self):
+        writers = dict(self.writers())
+        writers["an import"] = lambda cfg: ingame.import_pending(cfg, lambda _: None, lambda _m: None)
+        for name, writer in writers.items():
+            with self.subTest(name):
+                self.fresh()
+                self.game_save(frame_rate="60")
+                self.take_in(quiet=True)
+                self.cfg.settings["vsync"] = False
+                with patch.object(ingame, "_read_pending", side_effect=PermissionError(13, "locked")):
+                    self.cfg.save()   # a change the file missed, for the import
+                self.game_save(world_car_detail="ultra")
+                before = self.file.read_bytes()
+                with patch("forza_launcher.online_features.welcome_pending", return_value=True):
+                    writer(self.cfg)
+                    if name != "an import":
+                        ingame.import_pending(self.cfg, lambda _: None, lambda _m: None)
+                self.assertEqual(self.file.read_bytes(), before)
 
 
 if __name__ == "__main__":
