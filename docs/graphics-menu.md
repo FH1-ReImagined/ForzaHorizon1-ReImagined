@@ -214,14 +214,34 @@ stores that row only if you change it, so the saved choice is back at the next
 start. Taken at start: Frame rate limit, Vertical sync, Texture filtering,
 Ultrawide HUD, Performance overlay, Shadow softness, Ambient occlusion, Car
 detail, Lighting, Motion blur, Minimap orientation and the five base FOVs, each
-only with a value the screen offers. Output resolution, Upscaling, MSAA scene
-resolution and Anti-aliasing are not yet: the launcher passes more values with
-them (the DLSS runtime, FSR 3's mode, the output size), so they still come from
-the launcher at Play. ReGPU reads its Output, Upscaling and MSAA scene
-resolution from the same file itself, also without the launcher: the game points
-it there (`FORZA_GRAPHICS_SETTINGS`) when the launcher did not. As for the other
-rows, a value on the command line or in a `REX_` variable (`--resolution`,
-`--fh1_upscaler`, `--resolution_scale`) wins over the saved one. A damaged, empty
+only with a value the screen offers.
+
+Output resolution, Upscaling, MSAA scene resolution and Anti-aliasing are taken
+too, together, once the renderer's settings exist (the GPU plugin is loaded,
+still before the window opens). The game sets what the launcher's flags would
+set for the same rows: `resolution` and `resolution_scale` with Upscaling Off and
+Game MSAA; for FSR 3, FSR Native AA, SMAA, DLSS and DLAA the renderer's
+`fh1_upscaler`, `fh1_output_width` / `fh1_output_height`, `swap_post_effect`, and
+for FSR 3 `present_effect = fsr`, for SMAA the native HUD scene at the output's
+scale, as `fsr3.configure`, `dlss.configure` and
+`antialiasing.configure_runtime` do. The four stay as `forza.toml` has them, with
+one line in the log ("saved ... not applied: <why>; this start keeps forza.toml's"),
+when the game can't start them alone: one of those settings came from the
+command line or a `REX_` variable (VR, Battery saver, the launcher's FSR 3, DLSS
+or anti-aliasing flags, extra arguments: the four go together); ReGPU (it reads
+its own Output, Upscaling and MSAA scene resolution from the same file, and the
+game points it there with `FORZA_GRAPHICS_SETTINGS` when the launcher did not);
+VR or Ultrawide gameplay on; FSR 3, FSR Native AA, SMAA, DLSS or DLAA on Direct3D
+12 (they need Vulkan); DLSS or DLAA without NVIDIA's runtime, which only the
+launcher sets up (`FORZA_DLSS_RUNTIME`, Windows); FSR 3 at 1280 x 720; Upscaling
+without its Anti-aliasing row (a hand edit) or a pair the screen never saves.
+FSR Native AA at 1280 x 720 starts with the game's own anti-aliasing, as the
+launcher does (#1180). The shader prebuild is not involved: the launcher compares
+its record with its own plan, so after a start without it the next Play takes
+the Save in and the Setup page offers the prebuild again if the pipelines
+changed, as for any in-game Save.
+
+A damaged, empty
 or oversized file is left alone and the start runs on `forza.toml`; the next Save
 replaces it. The game log says what was applied ("Graphics menu: saved choices
 applied at start: ..."), what the command line kept ("not applied, set for this

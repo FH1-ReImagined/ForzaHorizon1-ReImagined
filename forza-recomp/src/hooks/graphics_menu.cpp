@@ -1677,10 +1677,56 @@ void ReadStartFile(const std::filesystem::path &path) {
   if (!start_choices->refused.empty())
     REXLOG_WARN("Graphics menu: saved choices not used, not a value the Graphics screen offers: {}",
                 Joined(start_choices->refused));
-  if (!start_choices->later.empty())
-    REXLOG_INFO("Graphics menu: saved {} not taken at start yet: the launcher applies them at Play, "
-                "and ReGPU reads its Output, Upscaling and MSAA scene resolution itself",
-                Joined(start_choices->later));
+}
+
+// The saved Output, Upscaling, MSAA scene resolution and Anti-aliasing (save::RenderStartFlags), once the
+// renderer's settings exist. All of them or none: a setting that refuses its value puts the others back.
+void ApplyRenderChoices() {
+  if (start_choices->render.empty()) return;
+  const auto flag = [](std::string_view name) {
+    return rex::cvar::GetFlagInfo(name) ? rex::cvar::GetFlagByName(name) : std::string();
+  };
+  save::RenderStart start;
+  start.backend = flag("gpu_backend");
+  start.regpu = flag("gpu_plugin") == "regpu";
+  start.vr = !flag("vr_mode").empty() && flag("vr_mode") != "off";
+  start.ultrawide = flag("forza_ultrawide") == "true";
+#ifdef _WIN32
+  start.windows = true;
+#endif
+  const char *runtime = std::getenv("FORZA_DLSS_RUNTIME");
+  start.dlss_runtime = runtime && *runtime;
+  start.resolution = flag("resolution");
+  start.resolution_scale = flag("resolution_scale");
+  start.upscaler = flag("fh1_upscaler").empty() ? "off" : flag("fh1_upscaler");
+  start.present_effect = flag("present_effect");
+  for (const auto name : save::kRenderSettings)
+    if (rex::cvar::GetFlagInfo(name) && !save::SavedChoiceApplies(OriginOf(name)))
+      start.set_for_start.emplace_back(name);
+  std::vector<std::string> saved;
+  for (const auto &row : start_choices->render) saved.push_back(row.key + "=" + row.value);
+  const auto flags = save::RenderStartFlags(start_choices->render, start);
+  start_choices->render.clear();
+  if (!flags.reason.empty()) {
+    REXLOG_INFO("Graphics menu: saved {} not applied: {}; this start keeps forza.toml's", Joined(saved),
+                flags.reason);
+    return;
+  }
+  std::vector<std::pair<std::string, std::string>> previous;
+  std::vector<std::string> applied;
+  for (const auto &[name, value] : flags.set) {
+    const auto before = flag(name);
+    if (!rex::cvar::GetFlagInfo(name) || !rex::cvar::SetFlagByName(name, value)) {
+      for (auto it = previous.rbegin(); it != previous.rend(); ++it)
+        rex::cvar::SetFlagByName(it->first, it->second);
+      REXLOG_WARN("Graphics menu: saved {} not applied: {} refused {}; this start keeps forza.toml's",
+                  Joined(saved), name, value);
+      return;
+    }
+    previous.emplace_back(name, before);
+    applied.push_back(name + "=" + value);
+  }
+  REXLOG_INFO("Graphics menu: saved {} applied at start: {}", Joined(saved), Joined(applied));
 }
 } // namespace
 
@@ -1725,6 +1771,7 @@ void ApplySavedChoices(const std::filesystem::path &root, bool last) {
     REXLOG_INFO("Graphics menu: saved choices not applied, set for this start: {}", Joined(kept));
   if (!refused.empty())
     REXLOG_WARN("Graphics menu: saved choices not applied: {}", Joined(refused));
+  if (last) ApplyRenderChoices();
 #endif
 }
 } // namespace forza::graphics_menu

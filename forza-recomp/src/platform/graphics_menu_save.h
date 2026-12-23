@@ -483,15 +483,35 @@ inline bool ValidAtStart(std::string_view key, std::string_view value) {
   return false;
 }
 
+// --- At start: Output resolution, Upscaling, MSAA scene resolution and Anti-aliasing (#1092 step 2b) ---
+// The four rows the launcher turns into several settings (ingame._translate_one, then fsr3.configure,
+// dlss.configure and antialiasing.configure_runtime): a start without it sets the same ones itself.
+inline bool RenderRow(std::string_view key) {
+  return key == "output" || key == "upscaler" || key == "resolution_scale" || key == "anti_aliasing";
+}
+// The values the screen writes for them on Vulkan and Direct3D 12 (not ReGPU's FSR 1 or macOS's MetalFX).
+inline bool ValidRenderValue(std::string_view key, std::string_view value) {
+  const auto among = [&](std::initializer_list<std::string_view> values) {
+    return std::find(values.begin(), values.end(), value) != values.end();
+  };
+  if (key == "output") return among({"720p", "1080p", "1440p", "4k"});
+  if (key == "resolution_scale") return among({"1", "2", "3"});
+  if (key == "upscaler")
+    return among({"off", "quality", "balanced", "dlss", "fsr3_quality", "fsr3_balanced", "fsr3_performance"});
+  if (key == "anti_aliasing") return among({"game", "integrated", "smaa", "dlaa", "fsr3_native"});
+  return false;
+}
+
 // What a start takes from the file's text (ReadSettingsFile), when there is a file.
 // - rows: the rows to apply, in the file's order; a repeated key once, with its last value.
 // - refused: "key=value" of rows taken at start whose value is not one the screen offers, or not a
 //   plain text value.
-// - later: the other rows the screen writes, which a start does not take yet (Output, Upscaling ...).
+// - render: Output, Upscaling, MSAA scene resolution and Anti-aliasing with a value the screen offers
+//   (RenderRow), taken together once the renderer's settings exist (RenderStartFlags).
 // - damaged: the file is damaged, empty or too large; nothing is taken from it (a Save replaces it).
 struct StartChoices {
-  std::vector<Row> rows;
-  std::vector<std::string> refused, later;
+  std::vector<Row> rows, render;
+  std::vector<std::string> refused;
   bool damaged = false;
 };
 inline StartChoices ReadStartChoices(std::string_view text) {
@@ -517,21 +537,16 @@ inline StartChoices ReadStartChoices(std::string_view text) {
   for (const auto& entry : *entries) {
     const auto key = plain(entry.key);
     if (!key) continue;
-    if (!TakenAtStart(*key)) {
-      static constexpr std::string_view kLater[] = {"output", "upscaler", "resolution_scale", "anti_aliasing"};
-      if (std::find(std::begin(kLater), std::end(kLater), *key) != std::end(kLater) &&
-          std::find(out.later.begin(), out.later.end(), *key) == out.later.end())
-        out.later.push_back(*key);
-      continue;
-    }
+    const bool render = RenderRow(*key);
+    if (!render && !TakenAtStart(*key)) continue;
+    auto& rows = render ? out.render : out.rows;
     const auto value = plain(entry.value);
-    if (value && ValidAtStart(*key, *value)) {
-      put(out.rows, *key, *value);
+    if (value && (render ? ValidRenderValue(*key, *value) : ValidAtStart(*key, *value))) {
+      put(rows, *key, *value);
       refused.erase(std::remove_if(refused.begin(), refused.end(), [&](const Row& r) { return r.key == *key; }),
                     refused.end());
     } else {
-      out.rows.erase(std::remove_if(out.rows.begin(), out.rows.end(), [&](const Row& r) { return r.key == *key; }),
-                     out.rows.end());
+      rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const Row& r) { return r.key == *key; }), rows.end());
       put(refused, *key, value ? *value : "(not plain text)");
     }
   }
@@ -550,6 +565,101 @@ enum class Origin { kDefault, kConfig, kEnvironment, kCommandLine, kRuntime };
 // beats them, which happens only when its import of the file (before Play writes forza.toml) fails.
 inline bool SavedChoiceApplies(Origin origin) {
   return origin == Origin::kDefault || origin == Origin::kConfig;
+}
+
+// The settings the four rows set, as the launcher's flags set them. If any of them was set for this start
+// (SavedChoiceApplies is false: VR, Battery saver, the launcher's FSR 3, DLSS or anti-aliasing flags, the
+// extra arguments), the four stay as the start has them: they go together.
+inline constexpr std::string_view kRenderSettings[] = {
+    "resolution", "resolution_scale", "fh1_upscaler", "fh1_output_width", "fh1_output_height", "present_effect",
+    "swap_post_effect", "fh1_scene_720p_native_hud", "fh1_native_scene_scale"};
+
+// The start the four rows are applied to.
+struct RenderStart {
+  std::string backend = "vulkan";   // gpu_backend
+  bool regpu = false;               // gpu_plugin regpu: it reads its own Output, Upscaling and MSAA
+  bool vr = false;                  // vr_mode other than off: VR's own values
+  bool ultrawide = false;           // forza_ultrawide: native ultrawide owns the output
+  bool windows = false;
+  bool dlss_runtime = false;        // FORZA_DLSS_RUNTIME names NVIDIA's runtime (the launcher sets it)
+  std::string resolution, resolution_scale, upscaler = "off", present_effect;   // the start's values
+  std::vector<std::string> set_for_start;   // kRenderSettings set on the command line or in REX_ variables
+};
+// What the four saved rows set at this start: `set` (setting, value) in order, or `reason` (why the start
+// keeps forza.toml's values for all four; empty with nothing to apply when none of the four is saved).
+struct RenderFlags {
+  std::vector<Row> set;
+  std::string reason;
+};
+inline RenderFlags RenderStartFlags(const std::vector<Row>& saved, const RenderStart& start) {
+  RenderFlags out;
+  const auto get = [&](std::string_view key) -> std::optional<std::string> {
+    for (const auto& row : saved)
+      if (row.key == key) return row.value;
+    return std::nullopt;
+  };
+  if (saved.empty()) return out;
+  const auto keep = [&](std::string reason) {
+    out.reason = std::move(reason);
+    return out;
+  };
+  if (start.regpu) return keep("ReGPU reads its Output, Upscaling and MSAA scene resolution itself");
+  if (start.vr) return keep("a VR start sets them itself");
+  if (start.ultrawide) return keep("Ultrawide gameplay sets the output");
+  if (!start.set_for_start.empty()) {
+    std::string names;
+    for (const auto& name : start.set_for_start) names += (names.empty() ? "" : ", ") + name;
+    return keep("set for this start (" + names + ")");
+  }
+  const auto upscaler = get("upscaler"), aa = get("anti_aliasing");
+  if (upscaler.has_value() != aa.has_value())
+    return keep("Upscaling and Anti-aliasing are saved together, and the file has only one of them");
+  std::string mode = "off";
+  if (upscaler) {
+    if ((*upscaler != "off") != (*aa == "integrated"))
+      return keep("Upscaling " + *upscaler + " with Anti-aliasing " + *aa + " is not a pair the screen saves");
+    mode = *upscaler != "off" ? *upscaler : *aa == "game" ? "off" : *aa;
+  } else if (start.upscaler != "off" || start.present_effect == "fsr3") {
+    return keep("this start's upscaling needs the launcher");
+  }
+  const std::string output = get("output").value_or(start.resolution.empty() ? "720p" : start.resolution);
+  const std::string scale = get("resolution_scale").value_or(start.resolution_scale.empty() ? "1" : start.resolution_scale);
+  // The output's size and its integer scale (fsr3.SIZES, dlss.output_settings, antialiasing.configure_runtime).
+  struct Size { std::string_view name, width, height, scale; };
+  static constexpr Size kSizes[] = {{"720p", "1280", "720", "1"}, {"1080p", "1920", "1080", "2"},
+                                    {"1440p", "2560", "1440", "2"}, {"4k", "3840", "2160", "3"}};
+  const Size* size = nullptr;
+  for (const auto& s : kSizes)
+    if (s.name == output) size = &s;
+  if (!size) return keep("Output " + output + " is not one the screen saves");
+  const bool dlss = IsDlssMode(mode);
+  // FSR Native AA reconstructs only at 1080p and up: below, the game's own anti-aliasing (#1180).
+  if (mode == "fsr3_native" && size->name == "720p") mode = "off";
+  if (mode != "off" && start.backend != "vulkan") return keep(ModeLabel(mode) + " needs Vulkan");
+  if (dlss && !(start.windows && start.dlss_runtime))
+    return keep(ModeLabel(mode) + " needs NVIDIA's runtime, which the launcher sets up");
+  if ((dlss || mode.rfind("fsr3_", 0) == 0) && size->name == "720p")
+    return keep(ModeLabel(mode) + " needs an Output of 1920 x 1080 or more");
+  const auto set = [&](std::string_view key, std::string_view value) { out.set.push_back({std::string(key), std::string(value)}); };
+  set("resolution", output);
+  if (mode == "off") {
+    set("resolution_scale", scale);
+    if (start.upscaler != "off") set("fh1_upscaler", "off");
+    if (start.present_effect == "fsr3") set("present_effect", "bilinear");   // as the launcher turns FSR 3 off
+    return out;
+  }
+  // Upscaling and the separate anti-aliasing methods: the split renderer at the output's size.
+  set("resolution_scale", size->scale);
+  set("fh1_output_width", size->width);
+  set("fh1_output_height", size->height);
+  set("fh1_upscaler", mode);
+  set("swap_post_effect", "none");
+  if (mode.rfind("fsr3_", 0) == 0) set("present_effect", "fsr");
+  if (mode == "smaa") {
+    set("fh1_scene_720p_native_hud", "true");
+    set("fh1_native_scene_scale", size->scale);
+  }
+  return out;
 }
 
 }  // namespace forza::graphics_menu::save
