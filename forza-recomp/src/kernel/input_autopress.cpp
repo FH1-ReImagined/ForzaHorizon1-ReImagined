@@ -33,6 +33,7 @@
 #include "input_own_read.h"
 #include "input_stall.h"
 #include "input_wheel_merge.h"
+#include "rumble_trace.h"
 #include "live.h"
 
 #include "../platform/guest_memory.h"
@@ -678,18 +679,66 @@ extern "C" REX_FUNC(__imp__XamInputGetCapabilitiesEx) {
   Capabilities(sdk, ctx, base, forza::input_caps::CapabilitiesExArgs(ctx));
 }
 
+// #997: compare the game's body motor requests across shifts with the raw SDK
+// results. A merged success alone can hide a failed slot or a scripted pad.
+// rumble_trace::Tracker thins the lines out so the trace can stay on for a whole session.
+static void TraceRumble(uint8_t* base, uint16_t left, uint16_t right,
+                        const int64_t (&results)[kSlots], bool per_user) {
+  static std::mutex trace_mutex;
+  static forza::rumble_trace::Tracker tracker;
+  static forza::telemetry::CarRef car;
+  std::lock_guard<std::mutex> lock(trace_mutex);
+  uint8_t gear = 0;
+  float rpm = -1.0f;
+  const bool valid = forza::telemetry::LocalCarGear(base, car, gear, rpm);
+  forza::rumble_trace::Sample sample{
+      valid ? int(gear) : -1, left, right,
+      {results[0], results[1], results[2], results[3]}, per_user};
+  const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now().time_since_epoch())
+                             .count();
+  forza::rumble_trace::Skipped skipped;
+  if (!tracker.Record(sample, now_ms, skipped)) return;
+  if (skipped.changed > 0) {
+    REXLOG_INFO(
+        "FORZA_RUMBLE skipped x{} over {} ms, {} with other motor speeds: highest left={} right={}",
+        skipped.same + skipped.changed, skipped.last_ms - skipped.first_ms, skipped.changed,
+        skipped.max_left, skipped.max_right);
+  } else if (skipped.same > 0) {
+    REXLOG_INFO("FORZA_RUMBLE same as before x{} over {} ms", skipped.same,
+                skipped.last_ms - skipped.first_ms);
+  }
+  REXLOG_INFO("FORZA_RUMBLE mode={} gear={} rpm={:.0f} left={} right={} sdk={},{},{},{}",
+              per_user ? "per_user" : "merged", sample.gear, valid ? rpm : -1.0f, left, right,
+              results[0], results[1], results[2], results[3]);
+}
+
 // DWORD XamInputSetState(DWORD user_index, DWORD unk, X_INPUT_VIBRATION* vibration)
 extern "C" REX_FUNC(__imp__XamInputSetState) {
   static GuestFunc sdk = Sdk("__imp__XamInputSetState");
+  static const bool trace = [] {
+    const char* v = std::getenv("FORZA_RUMBLE_TRACE");
+    return v && std::strcmp(v, "1") == 0;
+  }();
   uint32_t user;
+  const bool routed = RoutedUser(ctx.r3.u32, 0, user);
+  const bool player_one = ctx.r5.u32 && routed && user == 0;
+  uint16_t left = 0, right = 0;
+  int64_t results[kSlots] = {-1, -1, -1, -1};
   // Player one's rumble is how the trigger effects tell driving from a menu (#224).
-  if (ctx.r5.u32 && RoutedUser(ctx.r3.u32, 0, user) && user == 0) {
+  if (player_one) {
     uint16_t motors[2];  // X_INPUT_VIBRATION, big endian: left, right
     std::memcpy(motors, GuestPtr(base, ctx.r5.u32), sizeof(motors));
-    forza::telemetry::Rumble(__builtin_bswap16(motors[0]), __builtin_bswap16(motors[1]));
+    left = __builtin_bswap16(motors[0]);
+    right = __builtin_bswap16(motors[1]);
+    forza::telemetry::Rumble(left, right);
   }
-  if (PadPerUser() || !RoutedUser(ctx.r3.u32, 0, user) || !sdk) {
+  if (PadPerUser() || !routed || !sdk) {
     if (sdk) sdk(ctx, base);
+    if (trace && player_one && sdk) {
+      results[0] = ctx.r3.u32;
+      TraceRumble(base, left, right, results, /*per_user=*/true);
+    }
     return;
   }
   if (user != 0) {
@@ -703,7 +752,9 @@ extern "C" REX_FUNC(__imp__XamInputSetState) {
     ctx.r3.u64 = slot;
     sdk(ctx, base);
     any |= ctx.r3.u32 == kErrorSuccess;
+    if (trace) results[slot] = ctx.r3.u32;
     ctx.r3.u64 = saved;
   }
   ctx.r3.u64 = any || scripted ? kErrorSuccess : kErrorDeviceNotConnected;
+  if (trace && player_one) TraceRumble(base, left, right, results, /*per_user=*/false);
 }

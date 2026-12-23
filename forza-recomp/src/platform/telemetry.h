@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include "car_physics.h"
 
 namespace forza::telemetry {
 // Raw, post-overlay player-one inputs. These are not remapped game actions.
@@ -18,4 +19,8 @@ struct CarPhysicsView {
   uint8_t gear;
 };
 bool LocalCarPhysics(uint8_t* base, CarPhysicsView& out);
+// Only its gear and rpm, cheap enough for every rumble request (#997): each read checks the page's
+// protection, which parses /proc/self/maps on Linux before 6.11. `car` is the caller's: the car
+// found last and when (CarGear in platform/car_physics.h).
+bool LocalCarGear(uint8_t* base, CarRef& car, uint8_t& gear, float& rpm);
 }
