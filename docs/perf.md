@@ -3794,8 +3794,10 @@ build keeps #512's wait):
   then on. Neither is shown safe. It is logged instead: while frames are missing, the stall watchdog polls that wait
   and, the first time in a gap that the render thread has been in it for 1 s or more, logs `FORZA_STALL:   render
   pass waiting N s for the HUD worker (worker parked|busy, queue Q+H)`, with the call chains if this gap has none
-  yet (within the session's 50 dumps); the chain dumps and the "not presenting" line add it too when it is 0.1 s
-  or more. Nothing of this runs while frames come. The chains include the HUD worker's thread (start `826000A0`, loop sub_824A2080).
+  yet (within the session's 50 dumps; such dumps 10 s apart, the first of a session at once; the line then appears
+  once, in the dump), else the line alone (at most 20 a session); the chain dumps and the "not presenting" line add
+  it too when it is 0.1 s or more. A gap whose first look came within 10 s of the last dump gets its chains once
+  the 10 s have passed. Nothing of this runs while frames come. The chains include the HUD worker's thread (start `826000A0`, loop sub_824A2080).
   That thread lives for the whole session, as the stall watchdog requires: the render object that starts it is made
   once, at the main loop thread's start (sub_825CEC88 -> sub_824B3C00 -> sub_8261E320), and its loop's quit flag
   (+0x1A18) is written only there (to 0).
