@@ -1820,8 +1820,8 @@ cleared this way about 5.4 times a frame; on an Intel UHD (Core i5-10300H, Windo
 540p scene without MSAA) the GPU profile puts those two transfers at 7.3-7.5 and 6.2-6.3 ms of a
 123-127 ms frame.
 
-With `vulkan_clear_view_on_owner` on (a GPU/Vulkan setting, off by default, it can be changed while
-the game runs), the view is drawn on the 1x render target at twice its coordinates, so nothing is
+With `vulkan_clear_view_on_owner` on (a GPU/Vulkan setting, off by default at this pin and on since
+1590 (below), it can be changed while the game runs), the view is drawn on the 1x render target at twice its coordinates, so nothing is
 copied. It is taken only where the result is exact, bit for bit: a depth-only window-space
 rectangle list with z ALWAYS, stencil off and solid fill on a D24S8 buffer, whose vertex shader
 passes the fetched position through, with axis-aligned rectangles on the half grid of the 4x
@@ -2007,5 +2007,37 @@ it should. The only dithered draws there were car and scene objects drawn at the
 one of them in a depth and stencil pass with colour writes off. The Direct3D 12 part has only been
 compiled, by the Windows build, and has run on no GPU yet.
 
-Pinned at `4f53094`, ReIGlue main at #126's merge commit. Over `70505a7` it brings 1570 (#126's
-merge `4f53094`). ReIGlue's own list now counts 260 commits.
+First pinned at `4f53094`, ReIGlue main at #126's merge commit. Over `70505a7` it brought 1570
+(#126's merge `4f53094`). ReIGlue's own list then counted 260 commits. The pin then moved to
+`8ee7503` (below).
+
+## ReIGlue 1590: clear views on their 1x owner by default (#1221)
+
+Closes #1221.
+
+1590 ([ReIGlue #127](https://github.com/FH1-ReImagined/ReIGlue/pull/127)): `vulkan_clear_view_on_owner`
+(1510, above) is on by default. Where it applies, the sun shadow map's clears no longer cost a
+4x <- 1x and a 1x <- 4x depth transfer each, and the picture does not change. It applies on Vulkan at
+Render scale 1, without AMD FSR 3, NVIDIA DLSS or a separate anti-aliasing method (which draw the
+scene and HUD apart), and outside VR. At Render scale 2 and above nothing changes, and the log says
+once `Clear views on their 1x owner: not used with draw resolution scale 2`. The minute line
+`Clear views: A of B in the last minute drawn on their 1x owner` is now written only for a minute
+with a view on its owner, or with a stock reason worth seeing. `vulkan_clear_view_on_owner = false`
+in `forza.toml` turns it off.
+
+Measured with the switch off against on:
+
+| GPU | Host depth | Shadow-map transfer rows (ms a frame) | All transfers (ms a frame) | Frame |
+| --- | --- | --- | --- | --- |
+| Intel UHD (Core i5-10300H, Windows 11, driver 31.0.101.2141) | D24_UNORM_S8_UINT | 7.61 -> 0, 6.60 -> 0 | 41.4 -> 26.8 | 8.03 -> 8.88 fps |
+| GeForce GTX 1650 Ti (same PC, driver 32.0.16.1091) | D24_UNORM_S8_UINT | 0.38 -> 0, 0.32 -> 0 | 2.64 -> 2.00 | 47.4 / 47.1 fps (CPU-bound) |
+| Radeon RX 9060 XT (Linux, RADV) | D32_SFLOAT_S8_UINT | 0.089 -> 0, 0.088 -> 0 | 0.95 -> 0.78 | 60 fps cap |
+
+In paused photo mode, with the switch flipped while the game ran, the screenshots and every resolved
+shadow cascade quadrant were byte-identical off and on on all three GPUs. That held at 540p without
+MSAA and at 720p with 4x MSAA (and at night on the GeForce). Not run: an AMD card on Windows. Its
+D32_SFLOAT_S8_UINT path is the one measured on the Radeon under Linux and checked by ReIGlue's
+exactness script.
+
+Pinned at `8ee7503`, ReIGlue main at #127's merge commit. Over `4f53094` it brings 1590 (its two
+commits up to `e8cbd43`). ReIGlue's own list now counts 261 commits.
