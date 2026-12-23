@@ -1527,7 +1527,7 @@ class SettingsPage(QWidget):
     def _extras_changed(self):
         text = self.extras.toPlainText()
         err = validate_extras(text)
-        self.extras_err.setText(("Not valid TOML yet: " + err) if err else "")
+        self.extras_err.setText(err or "")
         if not err:
             self._adv("extras_toml", text)
 

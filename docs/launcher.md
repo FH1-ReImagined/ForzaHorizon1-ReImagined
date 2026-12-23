@@ -1196,6 +1196,32 @@ until it is done (#237). Its progress is four step flags at the end of the profi
 the usual full backup, and changes nothing else. A save without that entry, or one whose
 entry does not parse exactly, shows nothing.
 
+**A save made under another profile (#1049).** The game ties `ForzaProfile` to the XUID it was made
+with and stops itself (exit code 77) right after the title screen when it is started as someone else,
+for example on a Xenia save copied by hand into the launcher's own profile folder. A damaged profile ends the same
+way. Before each start the launcher checks the profile with the XUID this start signs in with (the
+selected profile, `--profile_xuid`, `profile_xuid` in `forza.toml` or `FORZA_XUID`). If it does not match, a
+question comes before the game, with **Cancel** as the default and **Play anyway**. It names the
+profile that made the save when that is the launcher's own, one of the Xenia profiles found in the
+Xenia content folder or a `xenia-<XUID>` copy in the data folder, and says which setting plays it.
+When `FORZA_XUID`, `--profile_xuid`, `REX_PROFILE_XUID` or `profile_xuid` overrides the profile settings, it says first where to remove it.
+In **Continue a Xenia Canary save** it advises `FORZA_XUID` in Environment variables: that beats the launcher's own
+flag and keeps playing the copy, while **My own profile** would play the save in the launcher's own folder.
+Remove that variable again before you choose another profile: it stays for every start, and a new career would be
+made under that ID.
+`profile_xuid` in Other settings needs quotes: as `0xE030000004B490FA` it does not fit in 64 bits, and the game
+would ignore the whole `forza.toml`. Settings refuses such a number, and a start with one saved earlier says so.
+`[profile]` with `xuid` is the same setting; with both, `profile_xuid` counts.
+A profile ID that is not 16 hex digits stops the start with where it is set, or a new career would be made under a
+mistyped ID. So does `--profile_xuid` given twice: the game then takes none of them, and can ignore other flags after
+it too. For a shorter hex number, and when the folder has a save, the message also gives the 16-digit ID to write if
+you already played with it.
+The save editors and the co-op results use the same XUID as the start.
+The XUID cannot be read from the save itself, so for any other it says that the save is another
+profile's or damaged. The save is never changed. **Continue a Xenia Canary save** starts with the
+right XUID by itself, so it does not ask about the profile unless one of those overrides it; a damaged copy
+still gets the question.
+
 Format reference: [Pinyon Shift's FH1 save research](https://arcanite24.github.io/pinyon-shift/game-saves/).
 The editor's profile-table addresses and XUID derivation were checked against the local
 executables and a disposable game-generated profile. A no-edit round trip reproduced the
@@ -1475,6 +1501,17 @@ World switches), Profile (own save or a copy of a Xenia Canary save, gamertag, l
 Advanced (log, GPU, game/data folders, extra command-line flags, environment variables,
 a free-form "other settings" box for any further `forza.toml` key, a live preview of the
 generated `forza.toml` and command line). Keys that hold their default are not written.
+Online > **Room** and the other text values (not the Gamertag, which stays plain ASCII) may hold any letter or
+emoji: `forza.toml` is UTF-8 (#1248). A file an older launcher wrote with an emoji, which neither the launcher nor
+the game could read, is written again when the launcher starts.
+
+**A key that Other settings and the launcher both set.** The game cannot read a `forza.toml` with the same key
+twice, and ignores all of it. The launcher writes each setting that is not at its default, `live_server` with a
+public or custom server, and `gpu_backend` and `gpu_plugin` with ReGPU. With such a key in Other settings too, the
+start and the save editors stop and name it, and **What Play runs** shows the same message. While Battery saver
+applies, the start also refuses a key that it changes: its values go on the command line, not in `forza.toml`, but
+the launcher checks them the same way. The save editors still open then.
+
 Display > Picture > **Cockpit gauges always lit** (`cockpit_gauges_lit`, off by default, #183)
 keeps the instrument backlight of your own car on by day too; the headlights and other cars
 stay as the game draws them ([how](rendering.md#cockpit-gauges-lit-by-day-183)).
@@ -1611,9 +1648,14 @@ stays, and any other rate chosen in the menu replaces it. Tests: `launcher/test_
 (Steam Deck)". When it applies, Play starts the game at 30 fps and render scale 1 with AMD FSR 1 and Scene
 anti-aliasing Off (FSR 3 becomes FSR 1, SMAA and FSR Native AA the game's own anti-aliasing) and passes
 `--gpu_wait_blocking=true` (already the default). A frame rate of 20 or 40 stays: the player chose it for a
-screen 30 does not divide (a Deck at 40 Hz). Only this start's `forza.toml` and command line change: `launcher.json`
-keeps the player's own values, which the next start on mains power uses again, and the player's own extra flags
-still come last. Auto applies on a Steam Deck (as the GPU detection finds it) whose battery runs it: no charger in
+screen 30 does not divide (a Deck at 40 Hz). Its values go on this start's command line (`--frame_rate=30`,
+`--resolution_scale=1`, `--scene_msaa=off`, `--present_effect=fsr`; the anti-aliasing through the usual flags), not into
+`forza.toml`, which keeps the player's own, as `launcher.json` does; the next start on mains power uses them again
+(#1092). On the command line the game takes them as set for this start: a Frame rate saved on its Graphics screen does
+not override them, and a Save there does not store them unless the player changes that row. A flag that VR or the
+player's own extra flags or a `REX_` variable in their extra environment already give is left to them, so those still
+win, as they did over `forza.toml` (a second flag would not do what either asked: the game takes neither value of an
+option such as `frame_rate` given twice, and combines a repeated boolean flag). Auto applies on a Steam Deck (as the GPU detection finds it) whose battery runs it: no charger in
 `/sys/class/power_supply` online (type Mains, USB, ...) and the system battery discharging; a controller's or a
 mouse's battery (scope Device) does not count. The power source is read once, at Play; Auto on another PC shows that
 it never applies there. An in-game Graphics Save stores only the rows the player changed (#1092, see
@@ -1652,6 +1694,10 @@ undo one for a change that does not conflict (AMD FSR 3 or a DLSS mode after a S
 Upscaling and a separate scene Anti-aliasing method apart, and also put Anti-aliasing back to the game's when the
 Graphics API becomes Direct3D 12 or ReGPU or Ultrawide is turned on, since separate scene AA starts only on Vulkan at
 16:9 (Play refuses it otherwise).
+A game started without the launcher reads the file itself (Title Update 4, not macOS): its rows other than Output,
+Upscaling, MSAA scene resolution and Anti-aliasing replace `forza.toml`'s values for that start, and the command line
+still wins ([graphics-menu.md](graphics-menu.md)). With the launcher nothing changes: Play takes the file in first,
+so `forza.toml` already has those values.
 "Play in VR" sets 72 fps and render scale 2 for that start only (no render scale with FSR 3, DLSS or the cockpit's
 Sharp and Sharpest pictures). Like Battery saver's values they are kept in `launcher.json` (under `vr`, `applied`) and
 not taken from an in-game Save as the player's choice. With a separate anti-aliasing method VR still passes render
