@@ -3790,8 +3790,8 @@ build keeps #512's wait):
   reads the ring: the HUD worker parked in its wait for a kick (sub_82419270 from `824A2124` or `824A20C4`, on the
   event `*(FFCB + 0x764)`), its queue empty (render object +0xB20 and +0xB38, as sub_824A4070 tests them) and no
   Begin open (FFCB +0x460). When two reads at least 2 ms apart find that, with no worker wake and no produce in
-  between, nothing that exists can fill the slot: the consume is skipped (no apply, the consume index stays), so the
-  next HUD frame's End fills this slot for the next consume. The worker is not woken while the first read says
+  between, nothing that exists can fill the slot: the consume is skipped (no apply; the index moves on, see the
+  pairing below). The worker is not woken while the first read says
   so. Logged as `FFCB: skipped a HUD command buffer no queued HUD frame could fill (#582, N so far; waited N ms,
   worker parked, queue 0+0, produce P consume C begin open 0)`: the read the decision was made on and the ring.
 - A slot still not ready after 10 s, or 2 s after the first wake sent while the worker was parked when it has been
@@ -3855,52 +3855,75 @@ build keeps #512's wait):
   10 s into free roam, 33 per arm), the replay guard off and on alternated: no crash in either arm (the race did not
   come to a crash here); with the guard on, two replays of a slot the worker was recording were skipped in one run,
   no Begin had to wait, and the HUD was drawn after the forced lap.
-- The resync after a lap. A lapped ring does not come back by itself: in a forced lap here (11 consumes skipped
-  10 s into free roam, 30 fps, 5400 consumes a minute, about 3 a frame) a third of all consumes, 1800 a minute for
-  the rest of the 5 minutes, took their slot's signal at once at lead 0 and replayed the buffer the worker had
-  ended a ring earlier (about 4 frames, 130 ms, old), the slot the worker's Begin takes next; no owned skip or held
-  Begin came of it in that run. Now a consume that takes its slot at lead 0 outside End's tail (marked from End's
-  signal until End returns with produce moved on) is skipped and its signal put back. Every consume of that slot is
-  skipped the same way until the slot's next End; then the lead is 1 and the ring is in step (`... whose signal was
-  a ring old, to bring the ring back in step`; the close line gives the count, the longest run on one slot and how
-  many woke the worker). The worker is woken by #512's rule, not while the ring read says nothing can fill (parked,
-  queue empty, no Begin open): every run of the worker loop (sub_824A2080: a wait on render object +0x1A0C, then
-  sub_824A3558, then the SetEvent wrapper on +0x1A10) sets the event a pass end waits on, an empty run too, so a wake
-  that finds nothing to do would leave a signal over that answers the next pass's wait before its HUD list has run
-  (the one-list-apart slip above). +0x1A10 is an auto-reset event created unsignalled (sub_8261E320, with +0x1A0C
-  and +0x1A14, by sub_82CC0320 as the slot events below); no caller of the reset wrappers (sub_82CC03B0 on an event
-  pointer, sub_82414DB8 on a handle, NtClearEvent) sets up +0x1A10, by reading their r3 set-up (pointers loaded
-  from elsewhere not traced), and by the same reading only sub_826164D0's two waits take its signal. sub_826164D0
-  clears the pending byte +0x1A19 at the start of each pass and waits only when the pass's kick (sub_82D11BA0, once
-  a pass: sets the byte, then +0x1A0C) set it, with no reset before that wait. A wake sent while the worker is busy
-  or has a list can still make one run more than the passes kicked when it does not merge with a kick's own
-  signal; that is #512's wake as it is, and the resync adds no wake that rule would not send. In the forced lap the
-  resync fired once and the HUD was
-  drawn in every screenshot; in a normal 5-minute run it fired 0 times. That count and the HUD are the evidence it
-  works (the trace's "replays of a slot a lap old" counts only lead-0 takes outside End's tail that went ahead,
-  which with the resync on do not happen; lead-0 takes inside End's tail are fresh and counted apart). A ring in
-  step never takes a slot at lead 0 outside End's tail, so the cost there is one load and compare per consume.
-  The 12 slot events start unsignalled (auto-reset events created by sub_82D12C68 for each slot of
-  sub_82D12CB8's ring: sub_82CC0320 -> sub_82B2A928 -> NtCreateEvent with type synchronization and initial state
-  0), and no other caller of the SetEvent wrapper sub_824A0310 in the Title Update 4 code computes a ring slot's
-  event by reading their r3 set-up (the other 31 calls use fixed offsets of their own objects, or a pointer passed
-  in or loaded, such as the worker's event at FFCB +0x764, none from a slot index; the pointers were not traced
-  to their source), so the close line counts any slot signal from elsewhere than End, to be sure.
+- The pairing of consumes and Ends (`src/platform/ffcb_ring.h`, OwnEndCame). The game pairs the n-th consume with
+  the n-th End: End n fills slot (n - 1) mod 12 and signals its auto-reset event, consume n waits for that event,
+  replays the slot and moves the consume index on. A consume the guards skip without moving the index breaks that:
+  after k such skips consume n replays the slot of End n - k. On Windows 11, Core i5-10300H, Intel UHD (driver
+  31.0.101.2141) at about 3 fps, the render thread is a full ring behind at the free-roam entry (the worker 12 Ends
+  ahead: lead 0, every slot signalled), the resync below skipped 3 to 36 consumes there, and in 12 of 12 starts whose
+  skips did not add up to a multiple of 12 the HUD (laps, timer, positions, minimap, speedometer) dropped out for 2
+  to 14 s at a time through the whole race; 5 of 5 starts whose skips did (0 or 12) kept it. In the bad starts the
+  render thread never took a slot at lead 0 again and never waited for the worker; the clean ones took about 100 a
+  10 s window. Here (Linux, 30 fps) the same forced state (10 skipped consumes at the first consume, with
+  `FORZA_TEST_FFCB_PAIRING=0`) shows the ring side of it, every consume at lead 3 or more and none waited, against
+  leads 1, 2 and 3 in turn with a whole lap of 12; the HUD itself stays drawn on this PC.
+  The lead cannot tell a full ring from an empty one, and an event cannot count its signals, so the guards count:
+  each slot's Ends (in the End hook, before End's signal) and its consumes, skipped or not. Every consume moves the
+  index on, a skipped one too (the guards move it themselves), and consume n applies only once its own End has come
+  (the slot's Ends outnumber its earlier consumes). A signal taken before that is left over (an End whose consume
+  was skipped, or two signals merged) and is dropped, and the wait goes on (`FFCB: a HUD command buffer slot's
+  signal came before its own End; dropped, waiting on (#582, ...)`). Invariant: with every consume and End counted
+  from the ring's start, the n-th consume applies the n-th End's buffer, or a newer one when the worker is a ring
+  or more ahead (as the game would; the slot marks keep it from replaying a buffer being recorded). The counts are
+  checked against the game's indices at every End and consume (the trace counts a lead-0 take whose own End came
+  as `lead-0 takes of a full ring`, not as a lap old); if they stop matching (the ring was in use before
+  they began, or a second ring shows up), the pairing goes off for the session with a warning, and the guards work
+  as without it. A full ring at the entry is then applied, not skipped: the lead-0 take that crashed with the replay
+  guard off (read of guest 0x4 at `8249E118`) is covered by the slot marks and the empty-chain skip, as before.
+  Not in a `FORZA_D3D_TRACE` build (its own End hook), and off with the rest of the replay guard
+  (`FORZA_TEST_FFCB_REPLAY_GUARD=0`, so that arm stays the crash's control).
+- Without the pairing (`FORZA_TEST_FFCB_PAIRING=0`, testing): the resync after a lap. A consume that takes its slot
+  at lead 0 outside End's tail (marked from End's signal until End returns with produce moved on) is skipped and its
+  signal put back, every consume of that slot until its next End the same way, and the worker woken by #512's rule
+  (`... whose signal was a ring old, to bring the ring back in step`; the close line gives the count, the longest
+  run on one slot and how many woke the worker). That was the rule of the first two Windows sessions, and the
+  cause of the HUD drop-out above.
+  - The wake rule: not while the ring read says nothing can fill (parked, queue empty, no Begin open). Every run of
+    the worker loop (sub_824A2080: a wait on render object +0x1A0C, then sub_824A3558, then the SetEvent wrapper on
+    +0x1A10) sets the event a pass end waits on, an empty run too, so a wake that finds nothing to do would leave a
+    signal over that answers the next pass's wait before its HUD list has run (the one-list-apart slip above).
+    +0x1A10 is an auto-reset event created unsignalled (sub_8261E320, with +0x1A0C and +0x1A14, by sub_82CC0320 as
+    the slot events below); no caller of the reset wrappers (sub_82CC03B0 on an event pointer, sub_82414DB8 on a
+    handle, NtClearEvent) sets up +0x1A10, by reading their r3 set-up (pointers loaded from elsewhere not traced),
+    and by the same reading only sub_826164D0's two waits take its signal. sub_826164D0 clears the pending byte
+    +0x1A19 at the start of each pass and waits only when the pass's kick (sub_82D11BA0, once a pass: sets the
+    byte, then +0x1A0C) set it, with no reset before that wait.
+- The 12 slot events start unsignalled (auto-reset events created by sub_82D12C68 for each slot of sub_82D12CB8's
+  ring: sub_82CC0320 -> sub_82B2A928 -> NtCreateEvent with type synchronization and initial state 0), and no other
+  caller of the SetEvent wrapper sub_824A0310 in the Title Update 4 code computes a ring slot's event by reading
+  their r3 set-up (the other 31 calls use fixed offsets of their own objects, or a pointer passed in or loaded, such
+  as the worker's event at FFCB +0x764, none from a slot index; the pointers were not traced to their source), so
+  the close line counts any slot signal from elsewhere than End, to be sure.
 - At close: `FFCB guards (#582): N consumes skipped ..., N skipped after 2 or 10 s, N replays of an empty command
   buffer or of a slot being recorded skipped, N Begins held for a replay (longest N ms, N of 100 ms or more, N went
   on after 2 s), N consumes skipped to bring a lapped ring back in step (longest run on one slot N, N woke the
-  worker), N Begins and N Ends on another thread than the HUD worker, N Begins on another object than the ring, N
-  slot signals from elsewhere than End` (the last four: what would show the one-object, one-thread, one-signaller
-  assumptions breaking; 0 in every run here). In a `FORZA_D3D_TRACE` build, whose own hooks of Begin and End leave
-  them uncounted, the holds, the resync and those four say "not counted", as do the trace's lead-0 takes and holds.
+  worker), N slot signals dropped that came before their own End, N skipped consumes moved the index on (pairing
+  on|off|lost, see above|not in this build), N Begins and N Ends on another thread than the HUD worker, N Begins on
+  another object than the ring, N slot signals from elsewhere than End` (the last four: what would show the
+  one-object, one-thread, one-signaller assumptions breaking; 0 in every run here). With the pairing on the resync
+  count is 0. In a `FORZA_D3D_TRACE` build, whose own hooks of Begin and End leave them uncounted, the holds, the
+  resync, the pairing's two and those four say "not counted", as do the trace's lead-0 takes and holds.
 - `FORZA_TEST_FFCB_SKIP=0` (testing): none of the three, #512's behaviour, and the close line counts what they
   would have done. `FORZA_FFCB_WAKE=0` keeps the game's own wait and turns these off too.
 
 **Test switches** (testing only, off by default):
 - `FORZA_TEST_FFCB_FORCE_SKIPS=s:n`: from `s` seconds after the first consume, the next `n` consumes are skipped
-  whatever the ring says, as a burst of the consume guard's skips would; `FORZA_TEST_FFCB_REPLAY_GUARD=0`: the
-  replay guard only counts (with the consume guard on): no skip of a slot being recorded, no hold, no skip of an
-  empty chain and no resync either; the marks are kept, so its close line counts both replay kinds as "would".
+  whatever the ring says, as a burst of the consume guard's skips would (with the pairing they move the index on;
+  without it they keep it, which laps the ring); `FORZA_TEST_FFCB_REPLAY_GUARD=0`: the replay guard only counts
+  (with the consume guard on): no skip of a slot being recorded, no hold, no skip of an empty chain, no pairing and
+  no resync either; the marks are kept, so its close line counts both replay kinds as "would".
+- `FORZA_TEST_FFCB_PAIRING=0`: the rule before the pairing: skips keep the index, and the resync. With
+  `FORZA_TEST_FFCB_FORCE_SKIPS=0:10` it makes the ring state of the Windows starts that lost the HUD.
 - `FORZA_TEST_SWAP_DELAY_MS=ms[:s]` (`src/debug/frame_dump.cpp`): every guest swap is held `ms`, from `s` seconds
   after the first swap on, as integrated graphics with slow frames do.
 - `FORZA_FFCB_TRACE=1` (`src/hooks/ffcb_wake.cpp`): every 10 s, the consumes (ready at once or after a wait, the

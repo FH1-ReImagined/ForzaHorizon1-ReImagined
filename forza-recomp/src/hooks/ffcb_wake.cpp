@@ -326,7 +326,8 @@ struct Trace {
   std::atomic<uint64_t> kicks{0}, kicks_merged{0}, our_wakes{0};
   // The replay guard per window: replays of a slot whose signal is a lap old (lead 0 when the
   // slot was taken), replays of a slot being recorded skipped, Begins held and the longest hold.
-  std::atomic<uint64_t> stale_replays{0}, tail_takes{0}, owned_skips{0}, holds{0}, hold_max_us{0};
+  std::atomic<uint64_t> stale_replays{0}, tail_takes{0}, full_ring_takes{0}, owned_skips{0}, holds{0},
+      hold_max_us{0};
   std::atomic<uint64_t> entries[kKinds][kFates]{};
   std::atomic<uint32_t> recorder[kKinds]{};
   std::atomic<uint32_t> object{0};
@@ -399,8 +400,10 @@ void TraceSummary(uint8_t* base) {
               other_objects.load(std::memory_order_relaxed));
 #endif
   REXLOG_INFO("FFCB trace: replay guard: {} replays of a slot a lap old, {} lead-0 takes in End's tail "
-              "(fresh), {} of a slot being recorded skipped, {} Begins held (longest {} ms)",
+              "(fresh), {} lead-0 takes of a full ring (their own End), {} of a slot being recorded "
+              "skipped, {} Begins held (longest {} ms)",
               Counted(Take(trace.stale_replays)), Counted(Take(trace.tail_takes)),
+              Counted(Take(trace.full_ring_takes)),
               Take(trace.owned_skips), Counted(Take(trace.holds)),
               Counted(Take(trace.hold_max_us) / 1000));
   REXLOG_INFO("FFCB trace: worker runs skip0: list p0 {} p1 {} p2+ {} empty {}; skip1: list p0 {} "
@@ -595,7 +598,9 @@ bool WaitBeforeConsume(PPCContext& ctx, uint8_t* base, ConsumeScope& scope, uint
       }
       if (taken && resync_run_mark == slot_mark) resync_run_mark = 0;  // the run ends
       if (kTrace && lead0)
-        (tail ? trace.tail_takes : trace.stale_replays).fetch_add(1, std::memory_order_relaxed);
+        (tail            ? trace.tail_takes
+         : scope.paired  ? trace.full_ring_takes  // its own End came: the worker a ring ahead
+                         : trace.stale_replays).fetch_add(1, std::memory_order_relaxed);
 #endif
       scope.slot = call.r3.u32 == 0 ? Slot::kTaken : Slot::kFailed;
       if (woke) LogWake(call.r3.u32 == 0 ? Woke::kSlotReady : Woke::kNativeWait, waited);

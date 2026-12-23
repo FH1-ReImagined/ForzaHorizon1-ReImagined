@@ -148,9 +148,10 @@ inline bool CountsInStep(uint64_t total, uint32_t slot) { return total % 12 == s
 // a HUD list the worker takes from its queue, one list per wake. When the worker is parked in
 // its wait for the next kick, its queue holds no list (neither a queued one nor a held one it
 // would replay) and no Begin is open, nothing that exists can fill the slot: only a HUD frame
-// the main loop has not made yet. Waiting for it is the freeze; the consume is skipped instead,
-// without moving the consume index, so the next HUD frame's End fills this same slot for the
-// next consume.
+// the main loop has not made yet. Waiting for it is the freeze; the consume is skipped instead.
+// With the pairing (above) the skip moves the index on, and that slot's End, when it comes, is
+// not taken for a later consume; without it (FORZA_TEST_FFCB_PAIRING=0) the index stays, so the
+// next HUD frame's End fills this same slot for the next consume.
 struct RingState {
   bool worker_parked;     // the worker sits in its wait for a kick, on this ring's event
   uint64_t worker_wakes;  // how often a worker wait has returned so far
