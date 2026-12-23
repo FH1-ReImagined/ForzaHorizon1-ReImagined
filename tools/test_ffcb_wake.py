@@ -373,12 +373,13 @@ int main(int argc,char** argv) {
     CHECK(resyncs==0 && native_consumes==1);
   } else if(!std::strcmp(mode,"resync")) {
     // Taken at lead 0 outside End's tail: a ring old. The consume is skipped with the signal put
-    // back and the index kept; once produce has passed the slot it applies.
-    Store32(object+0x760,0);signaled[0]=true;FfcbConsume(c,memory);
+    // back and the index kept; once produce has passed the slot it applies. The woken worker
+    // does not end the slot here, so produce stays on it for the tail step.
+    worker=false;Store32(object+0x760,0);signaled[0]=true;FfcbConsume(c,memory);
     CHECK(native_consumes==0 && signaled[0] && slot_sets==1 && resyncs==1 && Load32(memory,object+0x75c)==0);
     // In End's tail (signalled, produce not yet moved on): fresh, applied.
     end_signalling.store(forza::ffcb_ring::SlotMark(object,0));
-    c=Context();FfcbConsume(c,memory);
+    c=Context();CHECK(Load32(memory,object+0x760)==0);FfcbConsume(c,memory);
     CHECK(native_consumes==1 && resyncs==1 && Load32(memory,object+0x75c)==1);
     end_signalling.store(0);
     // Produce past the slot: applied, no resync.
@@ -402,6 +403,26 @@ int main(int argc,char** argv) {
     CHECK(native_consumes==1 && resync_run_mark==0);
     Store32(object+0x760,0);Store32(object+0x75c,0);signaled[0]=true;c=Context();FfcbConsume(c,memory);
     CHECK(resyncs==4 && resync_longest_run==3);
+  } else if(!std::strcmp(mode,"resync-wake")) {
+    // The resync wakes the worker by #512's rule: not while the ring read says nothing can fill
+    // (every worker run sets the event a pass end waits on). The skip and the put-back always.
+    Store32(object+0x760,0);worker=false;Park();
+    signaled[0]=true;FfcbConsume(c,memory);
+    CHECK(native_consumes==0 && resyncs==1 && slot_sets==1 && signaled[0] && wake_calls==0 &&
+          resync_wakes==0);
+    // A list queued: woken.
+    Store32(render+0xB20,1);c=Context();FfcbConsume(c,memory);
+    CHECK(native_consumes==0 && resyncs==2 && slot_sets==2 && wake_calls==1 && resync_wakes==1);
+    // A list held, a Begin open, or the worker busy: woken.
+    Store32(render+0xB20,0);Store32(render+0xB38,1);c=Context();FfcbConsume(c,memory);
+    CHECK(resyncs==3 && wake_calls==2);
+    Store32(render+0xB38,0);memory[object+0x460]=1;c=Context();FfcbConsume(c,memory);
+    CHECK(resyncs==4 && wake_calls==3);
+    memory[object+0x460]=0;parked_event.store(0);c=Context();FfcbConsume(c,memory);
+    CHECK(resyncs==5 && wake_calls==4 && resync_wakes==4 && native_consumes==0);
+    // Parked and empty again: not woken.
+    Park();c=Context();FfcbConsume(c,memory);
+    CHECK(resyncs==6 && wake_calls==4 && slot_sets==6);
   } else if(!std::strcmp(mode,"other-signal")) {
     // A slot's event signalled from elsewhere than End is counted.
     ring_object.store(object);
@@ -497,7 +518,7 @@ MODES = ('ready', 'missing', 'set-race', 'error', 'other-status', 'wrap-reuse',
 TU4_MODES = ('guards-off', 'unfillable', 'fillable', 'worker-park', 'replay', 'replay-off',
              'read-ring', 'pass-end', 'trace-cap', 'trace-off', 'replay-owned', 'end-signal',
              'replay-hold', 'hold-limit', 'replay-guard-off', 'forced-skips', 'resync',
-             'waited-tail', 'resync-run', 'other-signal')
+             'waited-tail', 'resync-run', 'resync-wake', 'other-signal')
 OFF = {'guards-off', 'replay-off'}
 
 def fixture(source, ring):

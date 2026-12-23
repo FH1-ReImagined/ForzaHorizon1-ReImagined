@@ -106,9 +106,11 @@ constexpr int64_t kHoldGiveUpUs = 2000000;
 // in a ring in step that happens only in End's tail (End signals, then moves produce on), which
 // the End hook marks. Otherwise the render thread is a full ring behind (after a burst of consume
 // skips, or a render thread held for seconds): the slot holds the buffer the worker ended a ring
-// ago and is the worker's next Begin. The consume is then skipped once more, with the signal put
-// back, so the lead at the next consume of that slot is 1 to 3 again and the ring is back in
-// step. `end_signalling`: End's signal of this slot is in progress (read before `produce`).
+// ago and is the worker's next Begin. The consume is then skipped, with the signal put back, and
+// so is every consume of that slot until that slot's next End; then the lead is 1 and the ring is
+// back in step. `end_signalling`: End's signal of this slot is in progress (read before
+// `produce`). The hook (src/hooks/ffcb_wake.cpp, WaitBeforeConsume) calls this for every slot
+// taken; it wakes the worker as well unless NothingCanFill says the wake would find nothing.
 inline bool LappedTake(uint32_t produce, uint32_t slot, bool end_signalling) {
   return slot < 12 && produce == slot && !end_signalling;
 }

@@ -3860,10 +3860,22 @@ build keeps #512's wait):
   the rest of the 5 minutes, took their slot's signal at once at lead 0 and replayed the buffer the worker had
   ended a ring earlier (about 4 frames, 130 ms, old), the slot the worker's Begin takes next; no owned skip or held
   Begin came of it in that run. Now a consume that takes its slot at lead 0 outside End's tail (marked from End's
-  signal until End returns with produce moved on) is skipped, its signal put back and the worker woken (#512's
-  wake). Every consume of that slot is skipped the same way until the slot's next End; from then on produce has
-  passed it and the ring is in step (`... whose signal was a ring old, to bring the ring back in step`; the close
-  line gives the count and the longest run on one slot). In the same forced lap it fired once and the HUD was
+  signal until End returns with produce moved on) is skipped and its signal put back. Every consume of that slot is
+  skipped the same way until the slot's next End; then the lead is 1 and the ring is in step (`... whose signal was
+  a ring old, to bring the ring back in step`; the close line gives the count, the longest run on one slot and how
+  many woke the worker). The worker is woken by #512's rule, not while the ring read says nothing can fill (parked,
+  queue empty, no Begin open): every run of the worker loop (sub_824A2080: a wait on render object +0x1A0C, then
+  sub_824A3558, then the SetEvent wrapper on +0x1A10) sets the event a pass end waits on, an empty run too, so a wake
+  that finds nothing to do would leave a signal over that answers the next pass's wait before its HUD list has run
+  (the one-list-apart slip above). +0x1A10 is an auto-reset event created unsignalled (sub_8261E320, with +0x1A0C
+  and +0x1A14, by sub_82CC0320 as the slot events below); no caller of the reset wrappers (sub_82CC03B0 on an event
+  pointer, sub_82414DB8 on a handle, NtClearEvent) sets up +0x1A10, by reading their r3 set-up (pointers loaded
+  from elsewhere not traced), and by the same reading only sub_826164D0's two waits take its signal. sub_826164D0
+  clears the pending byte +0x1A19 at the start of each pass and waits only when the pass's kick (sub_82D11BA0, once
+  a pass: sets the byte, then +0x1A0C) set it, with no reset before that wait. A wake sent while the worker is busy
+  or has a list can still make one run more than the passes kicked when it does not merge with a kick's own
+  signal; that is #512's wake as it is, and the resync adds no wake that rule would not send. In the forced lap the
+  resync fired once and the HUD was
   drawn in every screenshot; in a normal 5-minute run it fired 0 times. That count and the HUD are the evidence it
   works (the trace's "replays of a slot a lap old" counts only lead-0 takes outside End's tail that went ahead,
   which with the resync on do not happen; lead-0 takes inside End's tail are fresh and counted apart). A ring in
@@ -3876,10 +3888,11 @@ build keeps #512's wait):
   to their source), so the close line counts any slot signal from elsewhere than End, to be sure.
 - At close: `FFCB guards (#582): N consumes skipped ..., N skipped after 2 or 10 s, N replays of an empty command
   buffer or of a slot being recorded skipped, N Begins held for a replay (longest N ms, N of 100 ms or more, N went
-  on after 2 s), N consumes skipped to bring a lapped ring back in step (longest run on one slot N), N Begins and
-  N Ends on another thread than the HUD worker, N Begins on another object than the ring, N slot signals from
-  elsewhere than End` (the last four: what would show the one-object, one-thread, one-signaller assumptions
-  breaking; 0 in every run here).
+  on after 2 s), N consumes skipped to bring a lapped ring back in step (longest run on one slot N, N woke the
+  worker), N Begins and N Ends on another thread than the HUD worker, N Begins on another object than the ring, N
+  slot signals from elsewhere than End` (the last four: what would show the one-object, one-thread, one-signaller
+  assumptions breaking; 0 in every run here). In a `FORZA_D3D_TRACE` build, whose own hooks of Begin and End leave
+  them uncounted, the holds, the resync and those four say "not counted", as do the trace's lead-0 takes and holds.
 - `FORZA_TEST_FFCB_SKIP=0` (testing): none of the three, #512's behaviour, and the close line counts what they
   would have done. `FORZA_FFCB_WAKE=0` keeps the game's own wait and turns these off too.
 

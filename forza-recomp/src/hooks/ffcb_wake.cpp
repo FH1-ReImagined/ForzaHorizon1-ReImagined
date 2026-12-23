@@ -243,7 +243,9 @@ std::atomic<uint64_t> begins_held{0}, holds_given_up{0}, longest_hold_us{0}, lon
 std::atomic<uint64_t> end_signalling{0};
 std::atomic<uint64_t> resyncs{0};  // consumes skipped to bring a lapped ring back in step
 std::atomic<uint64_t> resync_longest_run{0};  // the most resync skips in a row on one slot
-[[maybe_unused]] uint64_t resync_run_mark = 0, resync_run = 0;  // the current run (render thread only)
+std::atomic<uint64_t> resync_wakes{0};  // of those, the ones that woke the worker
+// The current run: the slot's mark and its length (the render thread's consumes).
+[[maybe_unused]] thread_local uint64_t resync_run_mark = 0, resync_run = 0;
 std::atomic<uint64_t> ends_off_worker{0};     // Ends on another thread than the HUD worker
 std::atomic<uint64_t> other_slot_signals{0};  // a slot's event signalled from elsewhere than End
 // What would show the one-object, one-thread assumption breaking (in the close line).
@@ -338,9 +340,9 @@ void TraceSummary(uint8_t* base) {
 #endif
   REXLOG_INFO("FFCB trace: replay guard: {} replays of a slot a lap old, {} lead-0 takes in End's tail "
               "(fresh), {} of a slot being recorded skipped, {} Begins held (longest {} ms)",
-              Take(trace.stale_replays), Take(trace.tail_takes), Take(trace.owned_skips),
-              Take(trace.holds),
-              Take(trace.hold_max_us) / 1000);
+              Counted(Take(trace.stale_replays)), Counted(Take(trace.tail_takes)),
+              Take(trace.owned_skips), Counted(Take(trace.holds)),
+              Counted(Take(trace.hold_max_us) / 1000));
   REXLOG_INFO("FFCB trace: worker runs skip0: list p0 {} p1 {} p2+ {} empty {}; skip1: list p0 {} "
               "p1 {} p2+ {} empty {} | kicks {} merged {} | our wakes {}",
               Take(trace.runs_produce0[0]), Take(trace.runs_produce1[0]),
@@ -356,6 +358,17 @@ void TraceSummary(uint8_t* base) {
                 "state 3/4), {} dropped (null payload or object) | recorder {:08X}",
                 kNames[k], q, a, s, n, trace.recorder[k].load(std::memory_order_relaxed));
   }
+}
+
+// A count for a log line, or "not counted" in a FORZA_D3D_TRACE build, whose own hooks of Begin
+// and End leave the replay guard's and the resync's counters at 0.
+[[maybe_unused]] std::string Counted(uint64_t n) {
+#if FORZA_D3D_TRACE
+  (void)n;
+  return "not counted";
+#else
+  return std::to_string(n);
+#endif
 }
 
 forza::ffcb_ring::RingState ReadRing(uint8_t* base, uint32_t object, uint32_t wake) {
@@ -478,14 +491,20 @@ bool WaitBeforeConsume(PPCContext& ctx, uint8_t* base, ConsumeScope& scope, uint
       // permits a wake; errors must not be retried.
 #if !FORZA_D3D_TRACE
       // A slot taken at lead 0 outside End's tail is a lap old (the render thread a full ring
-      // behind): skip this consume, put the signal back and wake the worker (#512's wake), so
-      // that slot's next End comes; every consume of the slot until then is skipped the same way,
-      // and from that End on the ring is in step (src/platform/ffcb_ring.h, LappedTake).
+      // behind): skip this consume and put the signal back; every consume of the slot is skipped
+      // the same way until that slot's next End, then the lead is 1 and the ring is in step
+      // (src/platform/ffcb_ring.h, LappedTake). The worker is woken by #512's rule: not while
+      // the ring read says nothing can fill (parked, queue empty, no Begin open), since every
+      // worker run sets the event a pass end waits on (render object +0x1A10), and a run with
+      // nothing to do would leave that signal over for a later pass (docs/perf.md).
+      const bool taken = call.r3.u32 == 0;
       const uint64_t slot_mark = forza::ffcb_ring::SlotMark(scope.object, slot);
-      const bool tail = call.r3.u32 == 0 &&
-                        end_signalling.load(std::memory_order_seq_cst) == slot_mark;
-      const bool lead0 = call.r3.u32 == 0 && Load32(base, scope.object + kProduceIndex) == slot;
-      if (lead0 && !tail && ReplayGuardOn()) {  // FORZA_TEST_FFCB_REPLAY_GUARD=0: off too
+      const bool tail =  // read before produce
+          taken && end_signalling.load(std::memory_order_seq_cst) == slot_mark;
+      const uint32_t produce = Load32(base, scope.object + kProduceIndex);
+      const bool lead0 = taken && produce == slot;
+      if (taken && forza::ffcb_ring::LappedTake(produce, slot, tail) &&
+          ReplayGuardOn()) {  // FORZA_TEST_FFCB_REPLAY_GUARD=0: off too
         static Rate resync_rate;
         resync_run = resync_run_mark == slot_mark ? resync_run + 1 : 1;
         resync_run_mark = slot_mark;
@@ -494,17 +513,20 @@ bool WaitBeforeConsume(PPCContext& ctx, uint8_t* base, ConsumeScope& scope, uint
         set.r1.u64 = ctx.r1.u32 - 0x400;
         set.r3.u64 = handle;
         SetEventHandle(set, base);  // the signal goes back for the next consume of this slot
-        set = ctx;
-        set.r1.u64 = ctx.r1.u32 - 0x400;
-        set.r3.u64 = Load32(base, wake);
-        SetEventHandle(set, base);  // and the worker is woken, as #512 does
-        if (kTrace) trace.our_wakes.fetch_add(1, std::memory_order_relaxed);
+        if (!forza::ffcb_ring::NothingCanFill(ReadRing(base, scope.object, wake))) {
+          set = ctx;
+          set.r1.u64 = ctx.r1.u32 - 0x400;
+          set.r3.u64 = Load32(base, wake);
+          SetEventHandle(set, base);
+          resync_wakes.fetch_add(1, std::memory_order_relaxed);
+          if (kTrace) trace.our_wakes.fetch_add(1, std::memory_order_relaxed);
+        }
         if (woke) LogWake(Woke::kSkipped, waited);
         LogSkip(resync_rate, "whose signal was a ring old, to bring the ring back in step", resyncs,
                 RingText(base, scope.object));
         return true;
       }
-      if (call.r3.u32 == 0 && resync_run_mark == slot_mark) resync_run_mark = 0;  // the run ends
+      if (taken && resync_run_mark == slot_mark) resync_run_mark = 0;  // the run ends
       if (kTrace && lead0)
         (tail ? trace.tail_takes : trace.stale_replays).fetch_add(1, std::memory_order_relaxed);
 #endif
@@ -813,13 +835,15 @@ void LogSummary() {
                 "skipped after 2 or 10 s, {} replays of an empty command buffer or of a slot being "
                 "recorded skipped, {} Begins held for a replay (longest {} ms, {} of 100 ms or more, {} "
                 "went on after 2 s), {} consumes skipped to bring a lapped ring back in step (longest run "
-                "on one slot {}), {} Begins and {} Ends on another thread than the HUD worker, {} Begins "
-                "on another object than the ring, {} slot signals from elsewhere than End{}",
+                "on one slot {}, {} woke the worker), {} Begins and {} Ends on another thread than the "
+                "HUD worker, {} Begins on another object than the ring, {} slot signals from elsewhere "
+                "than End{}",
                 skipped_unfillable.load(), skipped_given_up.load(), skipped_replays.load(),
-                begins_held.load(), longest_hold_us.load() / 1000, long_holds.load(),
-                holds_given_up.load(), resyncs.load(), resync_longest_run.load(),
-                begins_off_worker.load(), ends_off_worker.load(), other_objects.load(),
-                other_slot_signals.load(),
+                Counted(begins_held.load()), Counted(longest_hold_us.load() / 1000),
+                Counted(long_holds.load()), Counted(holds_given_up.load()), Counted(resyncs.load()),
+                Counted(resync_longest_run.load()), Counted(resync_wakes.load()),
+                Counted(begins_off_worker.load()), Counted(ends_off_worker.load()),
+                Counted(other_objects.load()), Counted(other_slot_signals.load()),
                 ReplayGuardOn() ? std::string()
                                 : " (replay guard off: " + std::to_string(would_replays.load()) +
                                       " would have been)");
@@ -830,8 +854,8 @@ void LogSummary() {
                 "than the HUD worker, {} Begins on another object than the ring, {} slot signals from "
                 "elsewhere than End",
                 would_unfillable.load(), would_given_up.load(), would_replays.load(),
-                begins_off_worker.load(), ends_off_worker.load(), other_objects.load(),
-                other_slot_signals.load());
+                Counted(begins_off_worker.load()), Counted(ends_off_worker.load()),
+                Counted(other_objects.load()), Counted(other_slot_signals.load()));
   }
 #endif
 }
