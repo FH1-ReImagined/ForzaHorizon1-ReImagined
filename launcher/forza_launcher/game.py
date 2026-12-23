@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import PUBLIC_SERVER, TITLE_ID, challenges, cleanenv, gpu, paths, dlss, fsr3, power, schema, tuning_status
-from .config import Config, flatten, parse_toml, render_toml, too_big_text, write_toml
+from .config import Config, flatten, parse_settings, parse_toml, render_toml, too_big_text, write_toml
 
 EXE = "forza.exe" if paths.IS_WINDOWS else "forza"
 LOCAL_PROFILE = "B13EBABEBABEBABE"  # the runtime's own profile folder
@@ -483,7 +483,7 @@ def texture_packs_used(cfg: Config) -> bool:
 
 def native_update_requested(cfg: Config, toml_text: str, keys=("forza_car_tuning",)) -> bool:
     """Use the same config/environment/CLI precedence as the runtime flags."""
-    values = parse_toml(toml_text)
+    values = parse_settings(cfg, toml_text)
     environment = {**os.environ, **parse_env(cfg.advanced.get("extra_env", ""))}
     for key in keys:
         name = "REX_" + key.upper()
@@ -589,7 +589,10 @@ def native_tuning_needs_build(cfg: Config, install: GameInstall) -> bool:
     if any(a.startswith("--update_data_root") for a in split_args(cfg.advanced.get("extra_args", ""))):
         return False
     text = render_toml(cfg)
-    if not native_update_requested(cfg, text):
+    try:
+        if not native_update_requested(cfg, text):
+            return False
+    except ValueError:   # Other settings makes forza.toml unreadable: Play says so, the page still opens
         return False
     status = tuning_status.read(install.dir)
     if status and status["code"] == "disc_pressure":
@@ -675,14 +678,13 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
             else:
                 own[key] = value
         forced_toml, toml_cfg = render_toml(cfg), cfg.with_settings(own)
+        parse_settings(cfg, forced_toml)
+    parse_settings(toml_cfg, render_toml(toml_cfg))   # refused before forza.toml is written
     toml_text = write_toml(toml_cfg, toml_path) if write else render_toml(toml_cfg)
 
     args = [f"--game_data_root={data}"]
     notes = [regpu_note] if regpu_note else []
-    try:
-        too_big = too_big_text(toml_text)   # one saved before Settings refused it (#1049)
-    except ValueError:
-        too_big = ""
+    too_big = too_big_text(toml_text)   # one saved before Settings refused it (#1049)
     if too_big:
         notes.append(f"In Settings > Advanced > Other settings, {too_big}")
     env, unset = {}, []

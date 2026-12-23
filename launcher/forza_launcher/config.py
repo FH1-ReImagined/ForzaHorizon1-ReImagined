@@ -946,6 +946,33 @@ def render_toml(cfg: Config) -> str:
     return "\n".join(lines) + "\n"
 
 
+class SettingsError(RuntimeError, ValueError):
+    """A forza.toml the game could not read. Both kinds, for Play (RuntimeError) and what reads a file (ValueError)."""
+
+
+def parse_settings(cfg: Config, text: str) -> dict:
+    """parse_toml of a render_toml(cfg). When Other settings makes it unreadable, the SettingsError says what to
+    change there: tomllib's own message counts the lines of the whole file, and Settings checks that text alone."""
+    try:
+        return parse_toml(text)
+    except ValueError as e:  # tomllib.TOMLDecodeError
+        error = e
+    where = "Settings > Advanced > Other settings"
+    extras = cfg.advanced.get("extras_toml", "")
+    try:
+        own = parse_toml(extras)
+    except ValueError as e:
+        raise SettingsError(f"{where} cannot be read: {e}. Correct it there.") from e
+    ours = parse_toml(text.removesuffix(extras.strip() + "\n"))
+    twice = [key for key in own if key in ours]
+    if not twice:
+        raise SettingsError(f"forza.toml cannot be read: {error}") from error
+    if len(twice) == 1:
+        raise SettingsError(f"{twice[0]} in {where} is one the launcher already sets. Remove it there.") from error
+    raise SettingsError(f"{', '.join(twice[:-1])} and {twice[-1]} in {where} are ones the launcher already sets. "
+                        "Remove them there.") from error
+
+
 def _too_big(value) -> int | None:
     if isinstance(value, dict):
         value = list(value.values())
