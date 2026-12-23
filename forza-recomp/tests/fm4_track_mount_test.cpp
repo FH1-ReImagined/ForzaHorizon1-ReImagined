@@ -48,6 +48,13 @@ static void Put(const fs::path& p, const std::string& text) {
   std::ofstream(p, std::ios::binary) << text;
 }
 
+// The start of an FH1 PVS file (tools/fm4_pvs.py write_fh1) with this file count.
+static std::string PvsHead(uint32_t files) {
+  std::string head("FPVS\0\0\0\x32\0\0\0\1\0\0\0\0\0\0\0\0\0\0\1\0", 24);
+  for (int shift = 24; shift >= 0; shift -= 8) head += char(files >> shift & 0xFF);
+  return head + "the rest";
+}
+
 static std::string Env(const char* name) {
   const char* v = std::getenv(name);
   return v ? v : "(unset)";
@@ -79,6 +86,9 @@ int main() {
   Put(track / "media" / "tracks" / "suzuka" / "bin.zip", "suzuka");
   Put(track / "media" / "tracks" / "suzuka" / "Ribbon_00" / "Suzuka_00.pvs", "pvs");
   Put(track / "media" / "tracks" / "suzuka" / "fm4_stream_blocks.txt", "42783");
+  // a second layout with a real PVS header, and one of FH1's own scenes with its few files
+  Put(track / "media" / "tracks" / "suzuka" / "Ribbon_01" / "Suzuka_01.PVS", PvsHead(9832));
+  Put(game / "media" / "tracks" / "uiautoshow" / "ribbon_00" / "uiautoshow_00.pvs", PvsHead(10));
   Put(track / "media" / "audio" / "tracks" / "Suzuka" / "amb.fev", "su");
   Put(track / "stx" / "suzuka_stx_numbers.bin", "\x01");
   Put(track / "spawn.txt", "605.6,598.6,-134.0,0.612,-0.791\n");
@@ -116,6 +126,7 @@ int main() {
   // nothing set: nothing mounted, nothing changed
   forza::fm4_mount::Install(&vfs);
   CHECK(forza::fm4_mount::TrackPath().empty());
+  CHECK(!forza::fm4_mount::ConvertedCircuitAsksFor(&vfs, 9832) && !forza::fm4_mount::ConvertedCircuitAsksFor(&vfs, 10));
   CHECK(vfs.ResolvePath("game:\\media\\tracks\\suzuka") == nullptr);
   CHECK(Env("FORZA_FM4_COL") == "(unset)");
 
@@ -135,6 +146,12 @@ int main() {
   CHECK(manifest && manifest->size() == 11);  // the track's, not FH1's
   auto* amb = vfs.ResolvePath("game:\\media\\audio\\tracks\\suzuka\\amb.fev");
   CHECK(amb && amb->size() == 2);
+  // the table of streamed files is raised for a count of the circuit's (any layout), exactly, and
+  // never for a scene of FH1's own, which has no fm4_stream_blocks.txt (#1148)
+  CHECK(forza::fm4_mount::ConvertedCircuitAsksFor(&vfs, 9832));
+  CHECK(!forza::fm4_mount::ConvertedCircuitAsksFor(&vfs, 9831) && !forza::fm4_mount::ConvertedCircuitAsksFor(&vfs, 9833));
+  CHECK(!forza::fm4_mount::ConvertedCircuitAsksFor(&vfs, 10));
+  CHECK(!forza::fm4_mount::ConvertedCircuitAsksFor(nullptr, 9832));
   // listed and opened as the game's own files (a file through its folder's entry)
   auto* tracks = vfs.ResolvePath("game:\\media\\tracks");
   CHECK(tracks && tracks->GetChild("suzuka") != nullptr && tracks->GetChild("colorado") != nullptr);
