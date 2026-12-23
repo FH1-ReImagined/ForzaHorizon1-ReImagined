@@ -29,6 +29,7 @@
 #include "../platform/fh1_festival_travel.h"
 #include "../platform/fh1_car_recovery.h"
 #include "../platform/offline_cars.h"
+#include "../kernel/input_own_read.h"
 #include "../kernel/live.h"
 #include "../kernel/native_keyboard.h"
 #include "../kernel/gamertag_text.h"
@@ -53,7 +54,6 @@ extern "C" REX_FUNC(__imp__sub_827DAB28);
 extern "C" REX_FUNC(__imp__sub_827DE0D0);
 extern "C" REX_FUNC(__imp__sub_827618F8);
 extern "C" REX_FUNC(__imp__sub_827540F8);
-extern "C" REX_FUNC(__imp__XamInputGetState);
 extern "C" REX_FUNC(__imp__XamUserGetName);
 extern "C" REX_FUNC(__imp__XamUserGetSigninState);
 
@@ -1833,7 +1833,7 @@ void OpenQuit(Native& ui) {
 }
 std::optional<uint16_t> Pad(Native& ui) {
   ui.ctx.r3.u64 = 0; ui.ctx.r4.u64 = 0; ui.ctx.r5.u64 = ui.scratch;
-  __imp__XamInputGetState(ui.ctx, ui.base);
+  forza::OwnPadRead(ui.ctx, ui.base);
   if (ui.ctx.r3.u32) return std::nullopt;
   auto held = uint16_t(Read(ui.base, ui.scratch + 4) >> 16);
   const auto axes = Read(ui.base, ui.scratch + 8);
