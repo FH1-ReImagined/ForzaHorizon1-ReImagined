@@ -310,6 +310,140 @@ void GiveUps() {
   }
 }
 
+
+// A model of the ring as the game runs it, with the guards' skips as the Windows starts showed
+// them: End n fills slot (n - 1) mod 12 and signals its auto-reset event (two signals merge);
+// consume n waits for the event of slot `consume`, replays the slot and moves the index on. A
+// consume is right when it replays the buffer of End n. `pairing` off is the rule before it:
+// skips keep the index, and a slot taken at lead 0 is resynced (skipped, its signal put back).
+struct RingModel {
+  bool pairing;
+  bool signalled[12]{};
+  uint32_t buffer[12]{}, ends_of[12]{}, consumes_of[12]{};
+  uint32_t produce = 0, consume = 0, ends = 0, consumes = 0;
+  // right: consume n replayed End n's buffer; in_phase: a buffer 12 Ends apart from it (the same
+  // slot a lap early or late, which the Windows starts show is harmless).
+  int right = 0, wrong = 0, in_phase = 0, skipped = 0, dropped = 0;
+
+  void End() {
+    buffer[produce] = ++ends;
+    signalled[produce] = true;
+    ++ends_of[produce];
+    produce = (produce + 1) % 12;
+  }
+  void Skip() {
+    ++consumes;
+    ++skipped;
+    if (pairing) {
+      ++consumes_of[consume];
+      consume = (consume + 1) % 12;
+    }
+  }
+  // The next consume. `nothing_can_fill`: no End is coming for now (the worker parked with
+  // nothing queued: the consume guard skips a slot not signalled). false: it has to wait.
+  bool Consume(bool nothing_can_fill) {
+    const uint32_t s = consume;
+    for (;;) {
+      if (!signalled[s]) {
+        if (!nothing_can_fill) return false;
+        Skip();
+        return true;
+      }
+      signalled[s] = false;  // taken
+      if (pairing) {
+        if (!OwnEndCame(ends_of[s], consumes_of[s])) {
+          ++dropped;
+          continue;
+        }
+      } else if (LappedTake(produce, s, false)) {
+        signalled[s] = true;  // put back
+        Skip();
+        return true;
+      }
+      ++consumes;
+      ++consumes_of[s];
+      (buffer[s] == consumes ? right : wrong)++;
+      if (buffer[s] != consumes && (buffer[s] + 1200 - consumes) % 12 == 0) ++in_phase;
+      consume = (s + 1) % 12;
+      return true;
+    }
+  }
+  // n consumes, each waiting for an End where it must; `keep_ahead`: then one End, so the worker
+  // stays as far ahead as it is.
+  void InStep(int n, bool keep_ahead) {
+    for (int i = 0; i < n; ++i) {
+      while (!Consume(false)) End();
+      if (keep_ahead) End();
+    }
+  }
+};
+
+// The free-roam entry at 3 fps: the worker 12 Ends ahead (a full ring, lead 0), then `run`
+// consumes with the worker parked, then its next End and the race.
+RingModel EntryRun(bool pairing, int run) {
+  RingModel m{pairing};
+  for (int i = 0; i < 12; ++i) m.End();
+  for (int i = 0; i < run; ++i)
+    if (!m.Consume(false)) break;
+  m.End();  // then the worker's next End, and the race
+  m.InStep(300, true);
+  return m;
+}
+
+void Pairing() {
+  // Before the pairing: a resync run at the entry that is not a whole lap (10, 15, 27, as in the
+  // Windows starts that lost the HUD) leaves every later consume replaying the buffer of an End
+  // that is not a lap from its own; 12 or 24 (as in the clean ones), not.
+  for (int run : {10, 15, 27}) {
+    const RingModel m = EntryRun(false, run);
+    CHECK(m.wrong >= 300 && m.in_phase == 0);
+  }
+  for (int run : {12, 24}) {
+    const RingModel m = EntryRun(false, run);
+    CHECK(m.wrong == m.in_phase && m.right + m.wrong >= 300);
+  }
+  // With it: the full ring applies, nothing skipped or dropped, whatever the run would have been.
+  for (int run : {7, 10, 12, 15, 27}) {
+    const RingModel m = EntryRun(true, run);
+    CHECK(m.wrong == 0 && m.skipped == 0 && m.dropped == 0 && m.right >= 300);
+  }
+  // With no consume before the worker's 13th End, the worker is more than a ring ahead: the
+  // newest buffer of each slot, a lap off, as the game does.
+  {
+    const RingModel m = EntryRun(true, 0);
+    CHECK(m.wrong == m.in_phase && m.skipped == 0 && m.dropped == 0);
+  }
+  // The consume guard's skips (nothing could fill: the worker parked, its Ends late), k at once,
+  // with the worker level with the consumes, then ahead or level.
+  for (int k : {1, 5, 11, 12, 13}) {
+    for (bool ahead : {false, true}) {
+      for (bool pairing : {false, true}) {
+        RingModel m{pairing};
+        m.InStep(30, false);
+        for (int i = 0; i < k; ++i) m.Consume(true);
+        m.InStep(300, ahead);
+        CHECK(m.skipped == k);
+        if (pairing) CHECK(m.wrong == 0 && m.right == 330);
+        else if (k % 12 == 0) CHECK(m.wrong == m.in_phase);
+        else CHECK(m.wrong >= 250 && m.in_phase == 0);
+      }
+    }
+  }
+  // A signal with no End (left over) on the next slot, the worker level, then ahead: dropped with
+  // the pairing, and the right buffers follow; before it, the resync skipped the consume, and
+  // every later one replayed the buffer of the End after its own.
+  for (bool pairing : {false, true}) {
+    RingModel m{pairing};
+    m.InStep(30, false);
+    m.signalled[m.consume] = true;
+    m.InStep(300, true);
+    if (pairing) CHECK(m.wrong == 0 && m.dropped == 1 && m.skipped == 0 && m.right == 330);
+    else CHECK(m.skipped == 1 && m.wrong >= 250 && m.in_phase == 0);
+  }
+  // The counts match the game's indices from the start.
+  CHECK(CountsInStep(0, 0) && CountsInStep(25, 1) && !CountsInStep(25, 0));
+}
+
 }  // namespace
 
 int main() {
@@ -321,6 +455,7 @@ int main() {
   Lapped();
   Parked();
   GiveUps();
+  Pairing();
   std::printf("ffcb ring: %s\n", failures ? "FAIL" : "PASS");
   return failures ? 1 : 0;
 }

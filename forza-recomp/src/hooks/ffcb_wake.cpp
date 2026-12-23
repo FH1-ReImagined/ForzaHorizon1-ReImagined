@@ -142,6 +142,12 @@ bool Enabled() {
   static const bool on = !EnvOff("FORZA_TEST_FFCB_REPLAY_GUARD");
   return on;
 }
+// FORZA_TEST_FFCB_PAIRING=0 (testing): the guards' skips keep the consume index and a slot taken
+// at lead 0 outside End's tail is resynced, as before the pairing (src/platform/ffcb_ring.h).
+[[maybe_unused]] bool PairingWanted() {
+  static const bool on = !EnvOff("FORZA_TEST_FFCB_PAIRING");
+  return on;
+}
 // FORZA_TEST_FFCB_FORCE_SKIPS="s:n" (testing): from s seconds after the first consume, skip the
 // next n consumes whatever the ring says (as a burst of the consume guard's skips would), to
 // drive the ring out of step and check the replay guard.
@@ -172,6 +178,7 @@ struct ConsumeScope {
   uint32_t object, event;
   // TU4 with the guards: what the wait before the game's consume found (kWait: none was done).
   Slot slot = Slot::kWait;
+  bool paired = false;  // TU4: the pairing's counts decide which signal is this consume's
   const ConsumeScope* previous = consuming;
   ConsumeScope(uint32_t r, uint32_t e) : object(r), event(e) { consuming = this; }
   ~ConsumeScope() { consuming = previous; }
@@ -244,6 +251,48 @@ std::atomic<uint64_t> end_signalling{0};
 std::atomic<uint64_t> resyncs{0};  // consumes skipped to bring a lapped ring back in step
 std::atomic<uint64_t> resync_longest_run{0};  // the most resync skips in a row on one slot
 std::atomic<uint64_t> resync_wakes{0};  // of those, the ones that woke the worker
+// The pairing of consumes and Ends (src/platform/ffcb_ring.h, OwnEndCame): the ring the counts
+// are of, each slot's Ends (the worker, before End's signal) and consumes (the render thread,
+// skipped ones too), and whether the counts stopped matching the game's indices.
+struct Pairing {
+  std::atomic<uint32_t> object{0};
+  std::atomic<bool> lost{false};
+  std::atomic<uint32_t> ends[12]{};
+  std::atomic<uint64_t> ends_total{0};
+  uint32_t consumes[12]{};
+  uint64_t consumes_total = 0;
+};
+[[maybe_unused]] Pairing pairing;
+std::atomic<uint64_t> stale_signals{0};   // signals taken before the consume's own End: dropped
+std::atomic<uint64_t> skips_moved_on{0};  // skipped consumes whose index the guards moved on
+#if FORZA_D3D_TRACE
+constexpr bool kD3dTraceBuild = true;
+#else
+constexpr bool kD3dTraceBuild = false;
+#endif
+// The pairing needs the End hook (not in a FORZA_D3D_TRACE build) and is part of the replay guard
+// (FORZA_TEST_FFCB_REPLAY_GUARD=0 turns it off with the rest, so that arm stays the crash's control).
+[[maybe_unused]] bool PairingOn() {
+#if FORZA_D3D_TRACE
+  return false;
+#else
+  return GuardsOn() && ReplayGuardOn() && PairingWanted() &&
+         !pairing.lost.load(std::memory_order_relaxed);
+#endif
+}
+// The counts no longer match the game's ring (or another ring showed up): off for the session.
+[[maybe_unused]] void LosePairing(const std::string& why) {
+  if (!pairing.lost.exchange(true))
+    REXLOG_WARN("FFCB: the consume and End counts do not match the ring ({}); the pairing is off "
+                "for this session (#582)", why);
+}
+// The ring the counts are of: the first one seen.
+[[maybe_unused]] bool PairingObject(uint32_t object) {
+  uint32_t expected = 0;
+  if (pairing.object.compare_exchange_strong(expected, object) || expected == object) return true;
+  LosePairing("another FFCB object");
+  return false;
+}
 // The current run: the slot's mark and its length (the render thread's consumes).
 [[maybe_unused]] thread_local uint64_t resync_run_mark = 0, resync_run = 0;
 std::atomic<uint64_t> ends_off_worker{0};     // Ends on another thread than the HUD worker
@@ -498,13 +547,31 @@ bool WaitBeforeConsume(PPCContext& ctx, uint8_t* base, ConsumeScope& scope, uint
       // worker run sets the event a pass end waits on (render object +0x1A10), and a run with
       // nothing to do would leave that signal over for a later pass (docs/perf.md).
       const bool taken = call.r3.u32 == 0;
+      if (taken && scope.paired &&
+          !forza::ffcb_ring::OwnEndCame(pairing.ends[slot].load(std::memory_order_seq_cst),
+                                        pairing.consumes[slot])) {
+        // A signal left over (an End whose consume was skipped, or two signals merged): not this
+        // consume's. Dropped; the wait goes on for this consume's own End.
+        static Rate stale_rate;
+        stale_signals.fetch_add(1, std::memory_order_relaxed);
+        uint64_t more;
+        if (const uint64_t n = stale_rate.Add(more); n && !more)
+          REXLOG_WARN("FFCB: a HUD command buffer slot's signal came before its own End; dropped, "
+                      "waiting on (#582, {} so far; {}, slot {} Ends {} consumes {})",
+                      n, RingText(base, scope.object), slot,
+                      pairing.ends[slot].load(std::memory_order_relaxed), pairing.consumes[slot]);
+        else if (n)
+          REXLOG_WARN("FFCB: {} more HUD command buffer slot signals came before their own End "
+                      "(#582, {} so far)", more, n);
+        continue;
+      }
       const uint64_t slot_mark = forza::ffcb_ring::SlotMark(scope.object, slot);
       const bool tail =  // read before produce
           taken && end_signalling.load(std::memory_order_seq_cst) == slot_mark;
       const uint32_t produce = Load32(base, scope.object + kProduceIndex);
       const bool lead0 = taken && produce == slot;
-      if (taken && forza::ffcb_ring::LappedTake(produce, slot, tail) &&
-          ReplayGuardOn()) {  // FORZA_TEST_FFCB_REPLAY_GUARD=0: off too
+      if (taken && !scope.paired && forza::ffcb_ring::LappedTake(produce, slot, tail) &&
+          ReplayGuardOn()) {  // FORZA_TEST_FFCB_REPLAY_GUARD=0: off too; paired: the counts decide
         static Rate resync_rate;
         resync_run = resync_run_mark == slot_mark ? resync_run + 1 : 1;
         resync_run_mark = slot_mark;
@@ -686,10 +753,25 @@ extern "C" REX_FUNC(FfcbConsume) {
     TraceSummary(base);
   }
   if (GuardsOn()) {
+    if (PairingOn() && PairingObject(r)) {
+      if (forza::ffcb_ring::CountsInStep(pairing.consumes_total, slot)) scope.paired = true;
+      else LosePairing("consume " + std::to_string(pairing.consumes_total + 1) + " of slot " +
+                       std::to_string(slot));
+    }
     forza::render_hold::WorkerWaitBegin();
     const bool skip = WaitBeforeConsume(ctx, base, scope, slot);
     forza::render_hold::WorkerWaitEnd();
-    if (skip) return;  // no apply, and the consume index stays on this slot
+    if (scope.paired) {
+      // Every consume of the slot is counted, a skipped one too, and a skipped one moves the
+      // index on, as the game's consume does after its replay: consume n stays paired with End n.
+      ++pairing.consumes[slot];
+      ++pairing.consumes_total;
+      if (skip) {
+        Store32(base, r + kConsumeIndex, (slot + 1) % 12);
+        skips_moved_on.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
+    if (skip) return;  // no apply (the index stays on this slot unless the pairing moved it)
   }
 #endif
   OriginalFfcbConsume(ctx, base);
@@ -835,13 +917,19 @@ void LogSummary() {
                 "skipped after 2 or 10 s, {} replays of an empty command buffer or of a slot being "
                 "recorded skipped, {} Begins held for a replay (longest {} ms, {} of 100 ms or more, {} "
                 "went on after 2 s), {} consumes skipped to bring a lapped ring back in step (longest run "
-                "on one slot {}, {} woke the worker), {} Begins and {} Ends on another thread than the "
+                "on one slot {}, {} woke the worker), {} slot signals dropped that came before their own "
+                "End, {} skipped consumes moved the index on ({}), {} Begins and {} Ends on another thread than the "
                 "HUD worker, {} Begins on another object than the ring, {} slot signals from elsewhere "
                 "than End{}",
                 skipped_unfillable.load(), skipped_given_up.load(), skipped_replays.load(),
                 Counted(begins_held.load()), Counted(longest_hold_us.load() / 1000),
                 Counted(long_holds.load()), Counted(holds_given_up.load()), Counted(resyncs.load()),
                 Counted(resync_longest_run.load()), Counted(resync_wakes.load()),
+                Counted(stale_signals.load()), Counted(skips_moved_on.load()),
+                !PairingWanted() || !ReplayGuardOn() ? "pairing off"
+                : pairing.lost.load()               ? "pairing lost, see above"
+                : kD3dTraceBuild                    ? "pairing not in this build"
+                                                    : "pairing on",
                 Counted(begins_off_worker.load()), Counted(ends_off_worker.load()),
                 Counted(other_objects.load()), Counted(other_slot_signals.load()),
                 ReplayGuardOn() ? std::string()
@@ -1037,6 +1125,18 @@ extern "C" REX_FUNC(SetSlotEvent) {
       // consume of this slot at lead 0 is fresh.
       marks.EndRecord(mark);
       end_signalling.store(mark, std::memory_order_seq_cst);
+      // The pairing: this End is counted before its signal, so a consume woken by the signal
+      // finds its End counted.
+      const uint32_t slot = offset / 60;
+      if (PairingOn() && PairingObject(object)) {
+        const uint64_t total = pairing.ends_total.load(std::memory_order_relaxed);
+        if (!forza::ffcb_ring::CountsInStep(total, slot)) {
+          LosePairing("End " + std::to_string(total + 1) + " of slot " + std::to_string(slot));
+        } else {
+          pairing.ends[slot].fetch_add(1, std::memory_order_seq_cst);
+          pairing.ends_total.store(total + 1, std::memory_order_relaxed);
+        }
+      }
     }
   }
   OriginalSetSlotEvent(ctx, base);

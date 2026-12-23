@@ -127,6 +127,14 @@ extern "C" REX_FUNC(OriginalFfcbEnd) {
   Store32(ctx.r3.u32+0x760,(produce+1)%12);  // then produce moves on
   ctx.r3.u64=1;
 }
+// The worker's End of slot `produce`: counted and signalled through the wrapper from End's
+// return address, then produce moves on.
+void EndOf(uint32_t o) {
+  const uint32_t s=Load32(memory,o+0x760);
+  PPCContext e;e.r1.u64=0xec00;e.lr=0x82419904;e.r31.u64=o;e.r3.u64=o+0x470+60*s+28;
+  signal_sets_slot=true;SetSlotEvent(e,memory);signal_sets_slot=false;
+  Store32(o+0x760,(s+1)%12);
+}
 // The HUD worker parked in its wait for a kick on this ring's event, its queue empty (#582).
 void Park() { parked_event.store(wakeptr); }
 constexpr uint32_t render=wakeptr-0x1A0C;
@@ -425,6 +433,47 @@ int main(int argc,char** argv) {
     // Parked and empty again: not woken.
     Park();c=Context();FfcbConsume(c,memory);
     CHECK(resyncs==6 && wake_calls==4 && slot_sets==6);
+  } else if(!std::strcmp(mode,"pairing")) {
+    // A full ring (12 Ends before the first consume: lead 0, every slot signalled): consume 1's
+    // own End came, so it applies slot 0; no resync. Consumes 2-12 apply in turn.
+    Store32(object+0x760,0);worker=false;
+    for(int i=0;i<12;++i) EndOf(object);
+    CHECK(Load32(memory,object+0x760)==0 && pairing.ends_total==12);
+    for(int i=0;i<12;++i) { c=Context();FfcbConsume(c,memory); }
+    CHECK(native_consumes==12 && resyncs==0 && stale_signals==0 && Load32(memory,object+0x75c)==0);
+    // A signal on slot 0 with no End for consume 13: dropped; nothing can fill it, so the consume
+    // guard skips it and moves the index on.
+    signaled[0]=true;Park();c=Context();FfcbConsume(c,memory);
+    CHECK(stale_signals==1 && skipped_unfillable==1 && native_consumes==12 && !signaled[0]);
+    CHECK(Load32(memory,object+0x75c)==1 && skips_moved_on==1 && pairing.consumes_total==13);
+    // The skipped consume's End (slot 0) comes late, then End 14 (slot 1): consume 14 applies slot
+    // 1, its own.
+    parked_event.store(0);EndOf(object);EndOf(object);
+    c=Context();FfcbConsume(c,memory);
+    CHECK(native_consumes==13 && Load32(memory,object+0x75c)==2 && signaled[0]);
+    // Ends and consumes 15-24 in step.
+    for(int i=0;i<10;++i) { EndOf(object);c=Context();FfcbConsume(c,memory); }
+    CHECK(native_consumes==23 && Load32(memory,object+0x75c)==0 && stale_signals==1);
+    // Consume 25 (slot 0) finds End 13's signal, not its own: dropped; End 25 then fills it.
+    Park();c=Context();FfcbConsume(c,memory);
+    CHECK(stale_signals==2 && native_consumes==23 && Load32(memory,object+0x75c)==1);
+    CHECK(skips_moved_on==2 && !pairing.lost);
+  } else if(!std::strcmp(mode,"pairing-forced")) {
+    // FORZA_TEST_FFCB_FORCE_SKIPS=0:3 with the pairing: the skipped consumes move the index on,
+    // and consume 4 applies slot 3 once End 4 came (Ends 1-3's signals stay, for consumes 13-15
+    // to drop).
+    Store32(object+0x760,0);worker=false;
+    for(int i=0;i<4;++i) EndOf(object);
+    for(int i=0;i<4;++i) { c=Context();FfcbConsume(c,memory); }
+    CHECK(native_consumes==1 && Load32(memory,object+0x75c)==4 && skips_moved_on==3);
+    CHECK(signaled[0] && signaled[1] && signaled[2] && !signaled[3]);
+  } else if(!std::strcmp(mode,"pairing-lost")) {
+    // The ring was in use before the counts began (consume index 5 at the first consume): the
+    // pairing goes off for the session, and the guards work as without it.
+    Store32(object+0x75c,5);Store32(object+0x760,6);signaled[5]=true;FfcbConsume(c,memory);
+    CHECK(pairing.lost && native_consumes==1 && Load32(memory,object+0x75c)==6);
+    c=Context();Store32(object+0x760,6);signaled[6]=true;FfcbConsume(c,memory);
+    CHECK(resyncs==1 && native_consumes==1);  // lead 0 outside End's tail: the resync, as before
   } else if(!std::strcmp(mode,"other-signal")) {
     // A slot's event signalled from elsewhere than End is counted.
     ring_object.store(object);
@@ -520,7 +569,8 @@ MODES = ('ready', 'missing', 'set-race', 'error', 'other-status', 'wrap-reuse',
 TU4_MODES = ('guards-off', 'unfillable', 'fillable', 'worker-park', 'replay', 'replay-off',
              'read-ring', 'pass-end', 'trace-cap', 'trace-off', 'replay-owned', 'end-signal',
              'replay-hold', 'hold-limit', 'replay-guard-off', 'forced-skips', 'resync',
-             'waited-tail', 'resync-run', 'resync-wake', 'other-signal')
+             'waited-tail', 'resync-run', 'resync-wake', 'other-signal', 'pairing',
+             'pairing-forced', 'pairing-lost')
 OFF = {'guards-off', 'replay-off'}
 
 def fixture(source, ring):
@@ -551,6 +601,11 @@ def main():
             env.pop('FORZA_TEST_FFCB_REPLAY_GUARD',None);env.pop('FORZA_TEST_FFCB_FORCE_SKIPS',None)
             if mode=='replay-guard-off': env['FORZA_TEST_FFCB_REPLAY_GUARD']='0'
             if mode=='forced-skips': env['FORZA_TEST_FFCB_FORCE_SKIPS']='0:3'
+            if mode=='pairing-forced': env['FORZA_TEST_FFCB_FORCE_SKIPS']='0:3'
+            # The pairing counts every End from the ring's start, which the other modes' rings
+            # skip: they check the guards without it (FORZA_TEST_FFCB_PAIRING=0, as before it).
+            env.pop('FORZA_TEST_FFCB_PAIRING',None)
+            if not mode.startswith('pairing'): env['FORZA_TEST_FFCB_PAIRING']='0'
             subprocess.run([str(exe),mode],env=env,check=True,timeout=5)
 
 if __name__=='__main__':

@@ -115,6 +115,34 @@ inline bool LappedTake(uint32_t produce, uint32_t slot, bool end_signalling) {
   return slot < 12 && produce == slot && !end_signalling;
 }
 
+// --- The pairing of consumes and Ends --------------------------------------------------------
+// The game pairs the n-th consume with the n-th End: End n fills slot (n - 1) mod 12 and signals
+// its auto-reset event; consume n waits for that event, replays the slot and moves the consume
+// index on by one. A consume skipped without moving the index (the consume guard's, the
+// resync's, a forced one) breaks that: after k such skips consume n replays the slot of End
+// n - k, so with k not a multiple of 12 every later consume replays another HUD element's or
+// frame's buffer, and the render thread no longer waits for the worker (Windows at 3 fps: 12 of
+// 12 starts whose skips did not add up to a multiple of 12 lost the HUD in the race, 2 to 14 s
+// at a time; 5 of 5 whose skips did, kept it). The lead (produce - consume) cannot tell a full
+// ring from an empty one (12 slots), and an event cannot count its signals.
+//
+// So the guards count instead. The worker's Ends of each slot are counted (before End's signal),
+// and so are the render thread's consumes of each slot, skipped or not. Rules:
+// - every consume moves the index on by one, a skipped one too (the guards move it themselves);
+// - consume n applies only once its own End has come: the slot's Ends outnumber its earlier
+//   consumes (OwnEndCame). A signal taken before that is left over (an End whose consume was
+//   skipped, or two Ends' signals merged): it is dropped and the wait goes on.
+// Invariant: with every consume and End counted from the ring's start, the n-th consume applies
+// the n-th End's buffer, or a newer one when the worker is a ring or more ahead (as the game
+// would; the slot marks keep it from replaying a buffer being recorded), whatever was skipped.
+inline bool OwnEndCame(uint32_t ends_of_slot, uint32_t consumes_of_slot) {
+  return ends_of_slot > consumes_of_slot;
+}
+// The counts still match the game's indices: the slot of the next End (or consume) is the count
+// of all Ends (or consumes) so far, mod 12. Checked at every End and consume; once they do not
+// match (the ring was in use before the counts began), the pairing is off for the session.
+inline bool CountsInStep(uint64_t total, uint32_t slot) { return total % 12 == slot; }
+
 // --- F2: a consume no queued HUD frame can fill ----------------------------------------------
 // The slot the render thread waits for is signalled only by the HUD worker's End, which runs in
 // a HUD list the worker takes from its queue, one list per wake. When the worker is parked in
