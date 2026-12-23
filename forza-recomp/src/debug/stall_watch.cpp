@@ -48,6 +48,7 @@ namespace forza {
 std::string DescribeGuestThread(rex::system::XThread& thread);  // src/debug/fault_guard.cpp
 namespace ffcb {
 std::string PassEndWaitText(int64_t min_ms);  // src/hooks/ffcb_wake.cpp (#582)
+std::string HeldBeginText();  // src/hooks/ffcb_wake.cpp (#582)
 }
 }
 
@@ -127,6 +128,8 @@ void DumpChains(Dumps& d, int64_t now, int64_t last, bool pass_end) {
   LogThread("render", g_render_thread.load());
   LogThread("HUD worker", g_hud_worker.load());
   LogPassEndWait(100);
+  if (const std::string held = forza::ffcb::HeldBeginText(); !held.empty())
+    REXLOG_WARN("FORZA_STALL:   {}", held);
 }
 
 // A gap may get chains: none yet for it, room in the session, and 10 s since the last dump.

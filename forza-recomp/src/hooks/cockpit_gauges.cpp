@@ -205,7 +205,8 @@ extern "C" REX_FUNC(DrawModelNow) {
   // The HUD command buffer ring's apply (sub_8249E0E0): a buffer with no recording, or one the
   // HUD worker is recording, is not replayed (the replay would read guest 0x4; #582,
   // ffcb_wake.cpp). A replay that goes ahead keeps the worker's Begin of that slot waiting until
-  // it returns, on every way out of this function.
+  // it returns, on every way out of this function (covered by reading only: no test builds this
+  // file; tools/test_ffcb_wake.py drives SkipEmptyReplay and EndReplay directly).
   struct RingReplay {
     bool on = false;
     ~RingReplay() {

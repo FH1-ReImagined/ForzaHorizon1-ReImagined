@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 
 namespace forza::ffcb_ring {
@@ -54,6 +55,51 @@ inline bool WorkerMayWriteSlot(uint32_t produce, uint32_t slot) {
   const uint32_t lead = (produce + 12 - slot) % 12;
   return lead == 0 || lead == 11;
 }
+
+// --- The replay guard's marks ---------------------------------------------------------------
+// The render thread marks the slot it is about to replay, then reads the worker's mark; the
+// worker marks the slot it is about to Begin (which resets the buffer) and keeps it until End
+// has finished the buffer, then reads the render thread's. Every store and load is sequentially
+// consistent and comes in that order, so of a replay and a Begin of the same slot at least one
+// sees the other (a Dekker pair): the replay of a slot being recorded is skipped, and a Begin of
+// a slot being replayed waits until that replay is over. A mark is the FFCB object in the high
+// half and the slot in the low one; 0 is none.
+inline uint64_t SlotMark(uint32_t object, uint32_t slot) {
+  return uint64_t(object) << 32 | slot;
+}
+class SlotMarks {
+ public:
+  // Render thread, before a replay: true when the worker is recording that slot (do not replay;
+  // call EndReplay).
+  bool BeginReplay(uint64_t mark) {
+    replaying_.store(mark, std::memory_order_seq_cst);
+    return recording_.load(std::memory_order_seq_cst) == mark;
+  }
+  void EndReplay() { replaying_.store(0, std::memory_order_seq_cst); }
+  // Worker, before Begin: true when the render thread is replaying that slot (wait until
+  // Replaying() is false before letting Begin reset it).
+  bool BeginRecord(uint64_t mark) {
+    recording_.store(mark, std::memory_order_seq_cst);
+    return replaying_.load(std::memory_order_seq_cst) == mark;
+  }
+  bool Replaying(uint64_t mark) const {
+    return replaying_.load(std::memory_order_seq_cst) == mark;
+  }
+  // Worker, once the buffer is finished: clears its mark if it is still `mark`.
+  void EndRecord(uint64_t mark) {
+    uint64_t expected = mark;
+    recording_.compare_exchange_strong(expected, 0, std::memory_order_seq_cst);
+  }
+  uint64_t Recording() const { return recording_.load(std::memory_order_seq_cst); }
+
+ private:
+  std::atomic<uint64_t> replaying_{0}, recording_{0};
+};
+
+// A held Begin gives up after this long and goes on (a frozen game is worse), logging first at
+// kHoldLogUs.
+constexpr int64_t kHoldLogUs = 100000;
+constexpr int64_t kHoldGiveUpUs = 2000000;
 
 // --- F2: a consume no queued HUD frame can fill ----------------------------------------------
 // The slot the render thread waits for is signalled only by the HUD worker's End, which runs in

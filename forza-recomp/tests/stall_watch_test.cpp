@@ -30,6 +30,7 @@ std::string PassEndWaitText(int64_t min_ms) {
   if (min_ms >= 1000) ++pass_end_lines;
   return "render pass waiting for the HUD worker";
 }
+std::string HeldBeginText() { return {}; }
 }  // namespace ffcb
 std::string DescribeGuestThread(rex::system::XThread&) {
   std::unique_lock lock(gate_mutex);

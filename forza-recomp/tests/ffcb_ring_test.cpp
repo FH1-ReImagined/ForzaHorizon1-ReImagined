@@ -1,8 +1,10 @@
 // The HUD command buffer ring guards' decisions (src/platform/ffcb_ring.h, #582):
-//   g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/ffcb_ring_test.cpp
+//   g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/ffcb_ring_test.cpp
 #include "platform/ffcb_ring.h"
 
+#include <atomic>
 #include <cstdio>
+#include <thread>
 
 using namespace forza::ffcb_ring;
 
@@ -137,6 +139,55 @@ void WorkerSlot() {
   CHECK(!WorkerMayWriteSlot(0, 12));
 }
 
+// A replayer and a recorder on the same slot, many times over: never both inside (the replay
+// reading the buffer while Begin resets it). Swapping the store and the load on either side, or
+// a relaxed store, lets both in (checked by hand; see the comment in ffcb_ring.h).
+void MarksExclude() {
+  SlotMarks marks;
+  const uint64_t mark = SlotMark(0x40001000, 4);
+  std::atomic<int> replaying{0}, recording{0}, both{0};
+  std::atomic<long> replays{0}, skips{0}, holds{0};
+  constexpr int kRounds = 300000;
+  std::thread replayer([&] {
+    for (int i = 0; i < kRounds; ++i) {
+      if (marks.BeginReplay(mark)) {
+        ++skips;  // the worker is recording it: not replayed
+      } else {
+        replaying.store(1);
+        if (recording.load()) ++both;
+        ++replays;
+        replaying.store(0);
+      }
+      marks.EndReplay();
+    }
+  });
+  std::thread recorder([&] {
+    for (int i = 0; i < kRounds; ++i) {
+      if (marks.BeginRecord(mark)) {
+        ++holds;
+        while (marks.Replaying(mark)) std::this_thread::yield();
+      }
+      recording.store(1);  // Begin: the buffer is reset and recorded
+      if (replaying.load()) ++both;
+      recording.store(0);
+      marks.EndRecord(mark);
+    }
+  });
+  replayer.join();
+  recorder.join();
+  CHECK(both == 0);
+  CHECK(replays + skips == kRounds);
+  CHECK(marks.Recording() == 0 && !marks.Replaying(mark));
+  // A mark of another object or slot is not this one.
+  CHECK(!marks.BeginRecord(SlotMark(0x40001000, 5)));
+  CHECK(!marks.BeginReplay(SlotMark(0x40002000, 4)));
+  marks.EndRecord(SlotMark(0x40002000, 5));  // not its mark: stays
+  CHECK(marks.Recording() == SlotMark(0x40001000, 5));
+  marks.EndRecord(SlotMark(0x40001000, 5));
+  CHECK(marks.Recording() == 0);
+  std::printf("marks: %ld replays, %ld skips, %ld holds\n", replays.load(), skips.load(), holds.load());
+}
+
 void Parked() {
   CHECK(kTu4ApplyReplayReturn == 0x8249E118);
   // Parked on this ring's event, no worker wait returned during the read.
@@ -254,6 +305,7 @@ int main() {
   NothingCanFillEachCondition();
   TwoReads();
   WorkerSlot();
+  MarksExclude();
   Parked();
   GiveUps();
   std::printf("ffcb ring: %s\n", failures ? "FAIL" : "PASS");
