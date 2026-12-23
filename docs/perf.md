@@ -117,11 +117,39 @@ logs every query with its time (about 200 a second in free roam). A FORZA_STALL 
 
 `--fh1_frame_cost_csv=<file>` (a testing setting, hidden) writes what the command processor did in
 every frame: a header line, then one row per frame. Vulkan and Direct3D 12 write it (Direct3D 12
-since ReIGlue 1430, #1198), with the same header byte for byte and the same 48 columns:
+since ReIGlue 1430, #1198), with the same header byte for byte and the same 53 columns (48 before
+ReIGlue 1460, which added the last five):
 
-`epoch,t,ms,cpu_ms,gpu_wait_ms,guest_wait_ms,draws,textures_created,texture_created_bytes,texture_create_ms,texture_loads,texture_load_bytes,texture_load_ms,textures_evicted,texture_evicted_bytes,upload_bytes,upload_ms,shaders,shader_ms,pipelines,pipeline_ms,render_targets,render_target_bytes,render_target_ms,render_target_trims,texture_total_mb,render_target_total_mb,render_target_count,readbacks,readback_bytes,readback_ms,readback_wait_ms,readbacks_skipped,cpu_per_frame,readbacks_deferred,bg_pipelines,bg_pipeline_ms,bg_pipeline_max_ms,cpu_write_faults,cpu_write_fault_ms,held,skipped_draws,queued_ahead,readback_buffers_created,readback_buffers_freed,readback_free_ms,cpu_invalidations,cpu_invalidation_ms`
+`epoch,t,ms,cpu_ms,gpu_wait_ms,guest_wait_ms,draws,textures_created,texture_created_bytes,texture_create_ms,texture_loads,texture_load_bytes,texture_load_ms,textures_evicted,texture_evicted_bytes,upload_bytes,upload_ms,shaders,shader_ms,pipelines,pipeline_ms,render_targets,render_target_bytes,render_target_ms,render_target_trims,texture_total_mb,render_target_total_mb,render_target_count,readbacks,readback_bytes,readback_ms,readback_wait_ms,readbacks_skipped,cpu_per_frame,readbacks_deferred,bg_pipelines,bg_pipeline_ms,bg_pipeline_max_ms,cpu_write_faults,cpu_write_fault_ms,held,skipped_draws,queued_ahead,readback_buffers_created,readback_buffers_freed,readback_free_ms,cpu_invalidations,cpu_invalidation_ms,decoder_cpu_ms,ring_empty_ms,guest_wait_store_ms,guest_wait_other_ms,present_wait_ms`
 
 Vulkan can add its scene surface's `ss_*` columns after them (test only).
+
+**Which thread a frame waits for (ReIGlue 1460, #607).** The last five columns, timed only while the
+CSV is written (a player without the switch runs none of these clocks):
+
+| Column | What it is | Vulkan | Direct3D 12 |
+| --- | --- | --- | --- |
+| `decoder_cpu_ms` | With the split command processor (`gpu_split_command_processor`), the decoder thread's ("GPU Commands") CPU time between two swaps it decodes, from the same clocks as `cpu_ms`, which is then the recorder's ("GPU Recorder"). 0 without the split: the decode is part of `cpu_ms`. | split only | 0 (no split) |
+| `ring_empty_ms` | Wall-clock time the decoder (the command processor thread without the split) waited with the ring empty, for the game's commands. | yes | yes |
+| `guest_wait_store_ms` | The part of `guest_wait_ms` (game waits, `WAIT_REG_MEM`) spent waiting for a memory word the recorder still had to store (a fence, a scratch write-back). | split only | 0 |
+| `guest_wait_other_ms` | `guest_wait_ms` minus that: the game, the vblank. | yes | = `guest_wait_ms` |
+| `present_wait_ms` | Wall-clock time the swap waited for the previous frame's present step on the submission thread (present on that thread is the default without VR or DLSS). | yes | 0 |
+
+Reading them:
+- `decoder_cpu_ms` is the thread's CPU time, not its decode work: it includes the stall loop's yields
+  and the spin loops inside the waits, time that is also inside `ring_empty_ms` and
+  `guest_wait_store_ms`. So decoder CPU plus game waits plus ring empty counts the spinning twice and
+  can exceed the frame.
+- With the split, `decoder_cpu_ms`, `ring_empty_ms` and the game waits belong to the decoder's frame
+  (from one swap it decodes to the next), `ms` to the recorder's: a row's `ring_empty_ms` can exceed
+  its `ms` when the recorder runs behind. Sum over many rows.
+- On Windows a single row's `decoder_cpu_ms` counts only after the log's `GPU decoder: CPU time from
+  thread cycles is N% of GetThreadTimes'; timed per frame` line (the same check as the recorder's);
+  before it the column holds the coarse clock's 15.6 ms steps, right only summed.
+- The `GPU minute` line adds `waits a frame: ring empty N ms, recorder's stores N ms (in the game
+  waits), present steps N ms` in minutes the timers ran (so with the CSV), followed by `; decoder N ms
+  CPU (N us a draw)` only with the split command processor (only when the decoder's CPU time is above
+  0); otherwise the line reads as before.
 
 - **Direct3D 12 does not measure everything yet.** There these columns are always 0, which means
   "not measured", not "none": `shaders`, `shader_ms`, `pipelines`, `pipeline_ms`, `render_targets`,
@@ -3887,9 +3915,9 @@ change.
 
 ## Where the GPU frame goes on a GTX 1650 Ti, and the stencil of render target transfers (#640, 2026-11-08)
 
-**Tool.** `--fh1_gpu_profile=5` (ReIGlue 0460) logs every 5 s the GPU time of a frame's command
-processor submissions, by kind and by render pass, from Vulkan timestamps written where the kind
-of work changes; `--fh1_gpu_profile_csv=FILE` also appends the reports to a CSV,
+**Tool.** `--fh1_gpu_profile=5` (ReIGlue 0460; on Direct3D 12 too since ReIGlue 1440, #1085, with the
+same log lines and CSV) logs every 5 s the GPU time of a frame's command processor submissions, by
+kind and by render pass, from timestamps written where the kind of work changes; `--fh1_gpu_profile_csv=FILE` also appends the reports to a CSV,
 `--fh1_gpu_profile_shaders=true` splits render passes by pixel shader. The presenter's own work
 (FSR 1 to the window) is outside those submissions. On, it costs the benchmark about 3% (53.2-53.9
 fps against 55.3-55.8 without it).
@@ -4822,6 +4850,11 @@ for the paths players get; the earlier tables stay as the record.
 
 On Direct3D 12 with driver 26.20.100.7985 the graphics device hung in 3 of 8 drives of the picture route, and never in
 the benchmark (issue #1093); the hangs also happened with both options off (1 of 2 drives; 2 of 2 with both on).
+For those device losses, `--d3d12_readback_release=keep` or `late` (ReIGlue 1450, a test switch, a restart setting)
+keeps the readback buffers no longer needed for reuse, or destroys them only `d3d12_readback_release_delay` (600)
+submissions later; `normal`, the default, releases them as before ([sdk_patches.md](sdk_patches.md)).
+The address log at a device loss (the readback buffers near the fault address, made or freed) is a switch of its own,
+`--d3d12_readback_address_log=true` (also a restart setting, off by default): `keep` or `late` alone record no address.
 
 ## The Intel UHD on Intel's legacy driver (#640, #1065, #725, 2026-12-09)
 
