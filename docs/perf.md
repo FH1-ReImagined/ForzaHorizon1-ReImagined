@@ -1267,11 +1267,12 @@ Checked equal: `tools/check_car_view.py` (the game's statement from the update's
 the hook, TU4's gamedb plain, with the 17 database patches of the update and all DLC, and with edge cases: parts
 missing, duplicate level 4 parts, extra drivetrains with and without a level 4 transmission, no drivetrain, cars
 not drivable): columns and rows identical (PASS x3), the cars with several such drivetrains compared with the
-one the rewrite takes. It also replays
+one the rewrite takes. Such a car in the game's own data, outside the edge cases, is a FAIL. It also replays
 the rebuild (the stored view text is the hook's statement; the 4 indexes come back; the rows stay the same). In the game, a
 debug build hashed every value the recordsets read (type, integer, double, text): the 251 rows of the main loop's
 query hash the same with either view, and so does every other statement of the session except reads of
-`sqlite_master` (the schema lists 4 more indexes). The other game queries on the four tables look rows up by `Id`
+`sqlite_master` (the schema lists 4 more indexes). That hash is from 2026-10-23, with the rewrite as it was
+before the one-drivetrain rule above (#924), and so are the times below; neither was taken again since. The other game queries on the four tables look rows up by `Id`
 or by one `Ordinal` / `DrivetrainID` and return at most one row, so the new indexes do not change their order.
 
 **Measured** (TU4, Ryzen 7 7800X3D, RX 9060 XT, Linux, the test save with all 23 DLC packages, 30 fps, no other
