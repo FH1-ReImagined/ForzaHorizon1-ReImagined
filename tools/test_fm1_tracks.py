@@ -193,6 +193,29 @@ class Meshes(unittest.TestCase):
         self.assertAlmostEqual(pos[4][2], 8 * sz - 2 * sz * 20, places=5)      # the crossed copy spans z
         self.assertEqual(tris, card + [i + 4 for i in card])                   # each card once
 
+    def test_older_exporters_tree_has_a_vertex_colour_file_and_its_texture_second(self):
+        # Maple Valley, Rio, most of Tokyo: +40 is no texture (a number of no file, or of another kind of file),
+        # +42 is the texture, and the light is the mesh's vertex colours, 3 bytes for each of its 4 vertices
+        card = [0, 1, 2, 0, 2, 3]
+        buf = b"".join(struct.pack("<3fIhh3f3f", 0, 1.0, 0, 0xFFFFFFFF, 0, 0, 0, 0, 0, 1.0, ox, oy)
+                       for ox, oy in ((-1, -1), (-1, 1), (1, 1), (1, -1))) + struct.pack("<48H", *card * 8)
+        track = ft.Fm1Track.__new__(ft.Fm1Track)
+        track.a = ft.Archive(archive([("vbuff_quickpreview_oak_vb0", buf, b""),
+                                      ("tex_oak", dxt1_block(0xFFFF, 0xFFFF) * 4, nv2a_desc(0x0C, 8, 8)),
+                                      ("oakcolor", bytes([30, 60, 90]) * 4 + b"\xff" * 8, b"")]))
+        track.inst = {"scale": (1.0, 1.0, 1.0), "range": (0.0, 0.0, 0.0), "offset": (0.0, 0.0, 0.0)}
+        track.su = track.sv = 2.0
+        track._cache = {}
+        track.mesh_names = ["oak"]
+        for first in (5000, 9):
+            with self.subTest(first=first):
+                track.records = [struct.pack("<IHHII14H", 1, 0, 0, 48, 4 * 44, 9, 5, 0, 0, 0, 0, 0, 0, 0, 0,
+                                             0xFFFF, 0x3FFF, first, 10)]
+                skipped = ft.Counter()
+                (mesh,) = track.meshes(skipped)
+                self.assertEqual((mesh["base"]["name"], mesh["tree_grey"], mesh["palette"]), ("tex_oak", 60.0, True))
+                self.assertFalse(skipped)
+
     def test_dark_trees_are_lifted_with_the_lightmaps(self):
         def trees(greys):
             return [{"tree_grey": g, "pos": [[0, 0, 0]]} for g in greys]
