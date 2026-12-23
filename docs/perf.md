@@ -3860,16 +3860,26 @@ build keeps #512's wait):
   the rest of the 5 minutes, took their slot's signal at once at lead 0 and replayed the buffer the worker had
   ended a ring earlier (about 4 frames, 130 ms, old), the slot the worker's Begin takes next; no owned skip or held
   Begin came of it in that run. Now a consume that takes its slot at lead 0 outside End's tail (marked from End's
-  signal until End returns with produce moved on) is skipped once more with the signal put back: at the next consume
-  of that slot produce has passed it, and the ring is in step (`... whose signal was a ring old, to bring the ring
-  back in step`). In the same forced lap that fired once, and the ring-old replays went from 1800 a minute to 0-1;
-  in a normal 5-minute run it fired 0 times. A ring in step never takes a slot at lead 0 outside End's tail, so the
-  cost there is one load and compare per consume.
+  signal until End returns with produce moved on) is skipped, its signal put back and the worker woken (#512's
+  wake). Every consume of that slot is skipped the same way until the slot's next End; from then on produce has
+  passed it and the ring is in step (`... whose signal was a ring old, to bring the ring back in step`; the close
+  line gives the count and the longest run on one slot). In the same forced lap it fired once and the HUD was
+  drawn in every screenshot; in a normal 5-minute run it fired 0 times. That count and the HUD are the evidence it
+  works (the trace's "replays of a slot a lap old" counts only lead-0 takes outside End's tail that went ahead,
+  which with the resync on do not happen; lead-0 takes inside End's tail are fresh and counted apart). A ring in
+  step never takes a slot at lead 0 outside End's tail, so the cost there is one load and compare per consume.
+  The 12 slot events start unsignalled (auto-reset events created by sub_82D12C68 for each slot of
+  sub_82D12CB8's ring: sub_82CC0320 -> sub_82B2A928 -> NtCreateEvent with type synchronization and initial state
+  0), and no other caller of the SetEvent wrapper sub_824A0310 in the Title Update 4 code computes a ring slot's
+  event by reading their r3 set-up (the other 31 calls use fixed offsets of their own objects, or a pointer passed
+  in or loaded, such as the worker's event at FFCB +0x764, none from a slot index; the pointers were not traced
+  to their source), so the close line counts any slot signal from elsewhere than End, to be sure.
 - At close: `FFCB guards (#582): N consumes skipped ..., N skipped after 2 or 10 s, N replays of an empty command
   buffer or of a slot being recorded skipped, N Begins held for a replay (longest N ms, N of 100 ms or more, N went
-  on after 2 s), N consumes skipped to bring a lapped ring back in step, N Begins on another thread than the HUD
-  worker, N on another object than the ring` (the last two: what would show the one-object, one-thread
-  assumption breaking; 0 in every run here).
+  on after 2 s), N consumes skipped to bring a lapped ring back in step (longest run on one slot N), N Begins and
+  N Ends on another thread than the HUD worker, N Begins on another object than the ring, N slot signals from
+  elsewhere than End` (the last four: what would show the one-object, one-thread, one-signaller assumptions
+  breaking; 0 in every run here).
 - `FORZA_TEST_FFCB_SKIP=0` (testing): none of the three, #512's behaviour, and the close line counts what they
   would have done. `FORZA_FFCB_WAKE=0` keeps the game's own wait and turns these off too.
 

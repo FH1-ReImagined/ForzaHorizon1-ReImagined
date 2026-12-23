@@ -79,11 +79,22 @@ extern "C" REX_FUNC(OriginalSlotWait) {
   else ctx.r3.u64=0; // Stand-in for an empty native wait; never hang the test.
 }
 int slot_sets=0;
+bool wake_signals_only=false;
+bool signal_sets_slot=false;  // the stand-in signal sets the fake slot event
 extern "C" REX_FUNC(SetEventHandle) {
   CHECK(ctx.r1.u32==0xec00);
   if(ctx.r3.u32>=0x100 && ctx.r3.u32<0x10C) { ++slot_sets;signaled[ctx.r3.u32-0x100]=true;return; }  // a slot's signal put back
   ++wake_calls;CHECK(ctx.r3.u32==wakehandle);
   // The woken worker ends the slot: its signal, then produce one past it.
+#if FORZA_TU4
+  if(worker && wake_signals_only) {
+    // The woken worker's End signals the slot through the wrapper; produce has not moved on yet.
+    const uint32_t o=consuming->object,s=Load32(base,o+0x760);
+    PPCContext e;e.r1.u64=0xec00;e.lr=0x82419904;e.r31.u64=o;e.r3.u64=o+0x470+60*s+28;
+    signal_sets_slot=true;SetSlotEvent(e,base);signal_sets_slot=false;
+    return;
+  }
+#endif
   if(worker) { const uint32_t s=Load32(base,consuming->object+0x75c);signaled[s]=true;Store32(consuming->object+0x760,(s+1)%12); }
 }
 #if FORZA_TU4
@@ -96,7 +107,12 @@ extern "C" REX_FUNC(OriginalFfcbBegin) { ++trace_calls; }
 // wrapper from End's return address, as sub_824198A8 does (sub_8241A4A0, then sub_824A0310).
 bool (*on_slot_signal)() = nullptr;
 bool signal_saw_owned = false;
-extern "C" REX_FUNC(OriginalSetSlotEvent) { if(on_slot_signal) signal_saw_owned = on_slot_signal(); }
+uint64_t tail_at_signal = 0;
+extern "C" REX_FUNC(OriginalSetSlotEvent) {
+  tail_at_signal = end_signalling.load();
+  if(signal_sets_slot) { const uint32_t o=ctx.r3.u32-object-0x470-28; if(o%60==0 && o/60<12) signaled[o/60]=true; }
+  if(on_slot_signal) signal_saw_owned = on_slot_signal();
+}
 bool no_signal_end=false;
 extern "C" REX_FUNC(OriginalFfcbEnd) {
   ++trace_calls;
@@ -104,7 +120,9 @@ extern "C" REX_FUNC(OriginalFfcbEnd) {
   // At the signal r31 is End's object and r3 the event of slot `produce`; then produce moves on
   // and r3 holds the wrapper's result, as in sub_824198A8.
   PPCContext call=ctx;call.lr=0x82419904;call.r31.u64=ctx.r3.u32;
-  call.r3.u64=ctx.r3.u32+0x470+60*Load32(base,ctx.r3.u32+0x760)+28;SetSlotEvent(call,base);
+  const uint32_t produce=Load32(base,ctx.r3.u32+0x760);
+  call.r3.u64=ctx.r3.u32+0x470+60*produce+28;SetSlotEvent(call,base);
+  Store32(ctx.r3.u32+0x760,(produce+1)%12);  // then produce moves on
   ctx.r3.u64=1;
 }
 // The HUD worker parked in its wait for a kick on this ring's event, its queue empty (#582).
@@ -279,6 +297,9 @@ int main(int argc,char** argv) {
     on_slot_signal=[]{ const bool owned=forza::ffcb::SkipEmptyReplay(r,memory);forza::ffcb::EndReplay();return owned; };
     worker=Context();FfcbEnd(worker,memory);
     CHECK(!signal_saw_owned && skipped_replays==0 && marks.Recording()==0);
+    // End's tail: marked at the signal, cleared when End returns.
+    CHECK(tail_at_signal==forza::ffcb_ring::SlotMark(object,4) && end_signalling==0);
+    Store32(object+0x760,4);
     // Another object's End does not clear this one's mark; an End of this object on another
     // thread does (no thread state).
     on_slot_signal=nullptr;
@@ -363,6 +384,30 @@ int main(int argc,char** argv) {
     // Produce past the slot: applied, no resync.
     Store32(object+0x760,3);signaled[1]=true;c=Context();FfcbConsume(c,memory);
     CHECK(native_consumes==2 && resyncs==1);
+  } else if(!std::strcmp(mode,"waited-tail")) {
+    // The consume waits; the woken worker's End signals the slot with produce still on it (End's
+    // tail): the consume applies it, no resync.
+    Store32(object+0x760,0);Park();Store32(render+0xB20,1);wake_signals_only=true;
+    FfcbConsume(c,memory);
+    CHECK(native_consumes==1 && resyncs==0 && wake_calls>=1 && Load32(memory,object+0x75c)==1);
+    wake_signals_only=false;
+  } else if(!std::strcmp(mode,"resync-run")) {
+    // While produce sits on the slot every consume of it is a resync skip; each wakes the worker,
+    // and the run is counted.
+    Store32(object+0x760,0);worker=false;  // the woken worker has not ended the slot yet
+    for(int i=0;i<3;++i) { signaled[0]=true;c=Context();FfcbConsume(c,memory); }
+    CHECK(native_consumes==0 && resyncs==3 && resync_longest_run==3 && wake_calls==3);
+    // The slot's End: produce passes it, the next consume applies and ends the run.
+    Store32(object+0x760,1);c=Context();FfcbConsume(c,memory);
+    CHECK(native_consumes==1 && resync_run_mark==0);
+    Store32(object+0x760,0);Store32(object+0x75c,0);signaled[0]=true;c=Context();FfcbConsume(c,memory);
+    CHECK(resyncs==4 && resync_longest_run==3);
+  } else if(!std::strcmp(mode,"other-signal")) {
+    // A slot's event signalled from elsewhere than End is counted.
+    ring_object.store(object);
+    PPCContext e;e.r1.u64=0xec00;e.lr=0x824A0234;e.r31.u64=0;e.r3.u64=object+0x470+60*5+28;
+    SetSlotEvent(e,memory);CHECK(other_slot_signals==1);
+    e.r3.u64=object+0x470+60*5+24;SetSlotEvent(e,memory);CHECK(other_slot_signals==1);
   } else if(!std::strcmp(mode,"forced-skips")) {
     // FORZA_TEST_FFCB_FORCE_SKIPS=0:3: the first three consumes are skipped whatever the ring says
     // (the slot is ready), the fourth applies.
@@ -451,7 +496,8 @@ MODES = ('ready', 'missing', 'set-race', 'error', 'other-status', 'wrap-reuse',
 # Title Update 4 only (#582).
 TU4_MODES = ('guards-off', 'unfillable', 'fillable', 'worker-park', 'replay', 'replay-off',
              'read-ring', 'pass-end', 'trace-cap', 'trace-off', 'replay-owned', 'end-signal',
-             'replay-hold', 'hold-limit', 'replay-guard-off', 'forced-skips', 'resync')
+             'replay-hold', 'hold-limit', 'replay-guard-off', 'forced-skips', 'resync',
+             'waited-tail', 'resync-run', 'other-signal')
 OFF = {'guards-off', 'replay-off'}
 
 def fixture(source, ring):
