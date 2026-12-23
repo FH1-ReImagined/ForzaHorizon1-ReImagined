@@ -37,6 +37,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 
 #if FORZA_TU4
 #define FfcbConsume sub_824A1E40
@@ -228,6 +229,13 @@ thread_local bool is_worker = false;
 // The render thread in a pass end's wait for the worker, since when (0: not in it), for the
 // stall watchdog (PassEndWaitText).
 std::atomic<int64_t> pass_end_since_us{0};
+// The replay guard's two marks (seq_cst, a Dekker pair): the ring slot the render thread is
+// replaying, and the slot the worker records between its Begin and its End. The render thread
+// marks its slot, then reads the worker's: the same slot, and it skips the replay. The worker
+// marks its slot, then reads the render thread's: the same slot, and its Begin (which resets the
+// buffer) waits until that replay is over. One of the two always sees the other.
+[[maybe_unused]] std::atomic<int32_t> replaying_slot{-1}, recording_slot{-1};
+std::atomic<uint64_t> begins_held{0};
 std::atomic<uint32_t> pass_end_render{0};
 std::atomic<uint8_t*> guest_base{nullptr};
 
@@ -663,12 +671,21 @@ namespace forza::ffcb {
 bool SkipEmptyReplay(PPCContext& ctx, uint8_t* base) {
   static Rate empty_rate, owned_rate;
   if (uint32_t(ctx.lr) != kReplayReturn) return false;
-  // The slot first: one the HUD worker may write during the replay is never read (its Begin
-  // resets the chain the replay walks). The consume index is still the slot being applied.
+  const bool guard = Enabled() && GuardsOn() && ReplayGuardOn();
+  // The slot first: one the HUD worker is recording (Begin resets the chain the replay walks,
+  // then fills it) is never read. The consume index is still the slot being applied.
   const uint32_t object = consuming ? consuming->object : 0;
-  const bool owned = object && forza::ffcb_ring::WorkerMayWriteSlot(
-                                   Load32(base, object + kProduceIndex),
-                                   Load32(base, object + kConsumeIndex));
+  const uint32_t slot = object ? Load32(base, object + kConsumeIndex) : 12;
+  bool owned = false;
+#if FORZA_D3D_TRACE  // Begin and End are the D3D trace's hooks there: the worker cannot be held
+  owned = object &&
+          forza::ffcb_ring::WorkerMayWriteSlot(Load32(base, object + kProduceIndex), slot);
+#else
+  if (slot < 12) {
+    if (guard) replaying_slot.store(int32_t(slot), std::memory_order_seq_cst);
+    owned = recording_slot.load(std::memory_order_seq_cst) == int32_t(slot);
+  }
+#endif
   // Then the buffer the replay will read, as it is now: no chain, no replay.
   forza::ffcb_ring::Replay r{uint32_t(ctx.lr), ctx.r4.u32, 0, 0};
   if (r.buffer) {
@@ -676,19 +693,22 @@ bool SkipEmptyReplay(PPCContext& ctx, uint8_t* base) {
     r.chain = Load32(base, r.buffer + 0x74);
   }
   const bool empty = forza::ffcb_ring::EmptyRingReplay(r, kReplayReturn);
-  if (!owned && !empty) return false;
-  if (!Enabled() || !GuardsOn() || !ReplayGuardOn()) {
+  if (!owned && !empty) return false;  // replayed; EndReplay clears the mark
+  if (!guard) {
     would_replays.fetch_add(1, std::memory_order_relaxed);
     return false;
   }
+  replaying_slot.store(-1, std::memory_order_seq_cst);
   if (owned) {
-    LogSkip(owned_rate, "of a slot the HUD worker may be writing, not replayed", skipped_replays,
+    LogSkip(owned_rate, "of a slot the HUD worker is recording, not replayed", skipped_replays,
             RingText(base, object) + (empty ? ", no recording" : ""));
   } else {
     LogSkip(empty_rate, "with no recording, not replayed", skipped_replays, RingText(base, object));
   }
   return true;
 }
+// After a replay SkipEmptyReplay let through (cockpit_gauges.cpp): the worker may Begin it again.
+void EndReplay() { replaying_slot.store(-1, std::memory_order_seq_cst); }
 #endif
 // For the stall dump (stall_watch.cpp): while the render thread is in a pass end's wait for the
 // HUD worker, "render pass waiting N s for the HUD worker (worker parked|busy, queue Q+H)";
@@ -719,16 +739,17 @@ void LogSummary() {
 #if FORZA_TU4
   if (Enabled() && GuardsOn()) {
     REXLOG_INFO("FFCB guards (#582): {} consumes skipped that no queued HUD frame could fill, {} "
-                "skipped after 2 or 10 s, {} replays of an empty command buffer or of the worker's "
-                "slot skipped{}",
+                "skipped after 2 or 10 s, {} replays of an empty command buffer or of a slot being "
+                "recorded skipped, {} Begins held for a replay{}",
                 skipped_unfillable.load(), skipped_given_up.load(), skipped_replays.load(),
+                begins_held.load(),
                 ReplayGuardOn() ? std::string()
                                 : " (replay guard off: " + std::to_string(would_replays.load()) +
                                       " would have been)");
   } else {
     REXLOG_INFO("FFCB guards (#582) off: would have skipped {} consumes that no queued HUD frame "
                 "could fill, {} waits of 2 s went on without a timeout, {} replays of an empty "
-                "command buffer or of the worker's slot",
+                "command buffer or of a slot being recorded",
                 would_unfillable.load(), would_given_up.load(), would_replays.load());
   }
 #endif
@@ -796,6 +817,19 @@ extern "C" REX_FUNC(FfcbBegin) {
     trace.object.store(ctx.r3.u32, std::memory_order_relaxed);
     (is_worker ? trace.begins_worker : trace.begins_other).fetch_add(1, std::memory_order_relaxed);
   }
+  if (Enabled() && GuardsOn() && ReplayGuardOn()) {
+    // The replay guard (#582): Begin resets the buffer of slot `produce`; never while the render
+    // thread replays that slot (see replaying_slot).
+    const uint32_t slot = Load32(base, ctx.r3.u32 + kProduceIndex);
+    if (slot < 12) {
+      recording_slot.store(int32_t(slot), std::memory_order_seq_cst);
+      if (replaying_slot.load(std::memory_order_seq_cst) == int32_t(slot)) {
+        begins_held.fetch_add(1, std::memory_order_relaxed);
+        while (replaying_slot.load(std::memory_order_seq_cst) == int32_t(slot))
+          std::this_thread::yield();
+      }
+    }
+  }
   OriginalFfcbBegin(ctx, base);
 }
 extern "C" REX_FUNC(FfcbEnd) {
@@ -809,6 +843,7 @@ extern "C" REX_FUNC(FfcbEnd) {
     }
   }
   OriginalFfcbEnd(ctx, base);
+  recording_slot.store(-1, std::memory_order_seq_cst);  // the slot is ended: replays may read it
 }
 #endif  // !FORZA_D3D_TRACE
 #endif  // FORZA_TU4

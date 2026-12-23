@@ -231,30 +231,56 @@ int main(int argc,char** argv) {
     c.lr=0x8249E118;c.r4.u64=cb;Store32(cb,0xB);Store32(cb+0x74,0);
     CHECK(forza::ffcb::SkipEmptyReplay(c,memory) && skipped_replays==3);
   } else if(!std::strcmp(mode,"replay-owned")) {
-    // In the apply (a consume scope): a slot the worker may be writing is never replayed, even
-    // with a chain; a slot in step is.
+    // In the apply (a consume scope): the slot the worker is recording (between its Begin and its
+    // End) is never replayed, even with a chain; any other slot is, and EndReplay clears the mark.
     constexpr uint32_t cb=0x7000;
     Store32(cb,3);Store32(cb+0x74,0x7100);
+    auto worker=Context();Store32(object+0x760,4);FfcbBegin(worker,memory);
+    CHECK(recording_slot==4 && trace_calls==1);
     ConsumeScope scope(object,object+0x470+28);
     c.lr=0x8249E118;c.r4.u64=cb;
-    Store32(object+0x75c,4);
-    Store32(object+0x760,4);CHECK(forza::ffcb::SkipEmptyReplay(c,memory) && skipped_replays==1);
-    Store32(object+0x760,3);CHECK(forza::ffcb::SkipEmptyReplay(c,memory) && skipped_replays==2);
-    for(uint32_t lead=1;lead<=10;++lead) {
-      Store32(object+0x760,(4+lead)%12);CHECK(!forza::ffcb::SkipEmptyReplay(c,memory));
-    }
-    // In step but no chain: still the empty-buffer skip.
-    Store32(object+0x760,6);Store32(cb+0x74,0);CHECK(forza::ffcb::SkipEmptyReplay(c,memory) && skipped_replays==3);
-    // Another caller of RunCommandBuffer: untouched, whatever the ring says.
-    Store32(object+0x760,4);c.lr=0x8249E11C;CHECK(!forza::ffcb::SkipEmptyReplay(c,memory));
-    CHECK(would_replays==0);
-  } else if(!std::strcmp(mode,"replay-guard-off")) {
-    // FORZA_TEST_FFCB_REPLAY_GUARD=0: counted, replayed.
+    Store32(object+0x75c,4);CHECK(forza::ffcb::SkipEmptyReplay(c,memory) && skipped_replays==1);
+    CHECK(replaying_slot==-1);
+    Store32(object+0x75c,5);CHECK(!forza::ffcb::SkipEmptyReplay(c,memory) && replaying_slot==5);
+    forza::ffcb::EndReplay();CHECK(replaying_slot==-1);
+    // The slot ended: replayed.
+    worker=Context();FfcbEnd(worker,memory);CHECK(recording_slot==-1);
+    Store32(object+0x75c,4);CHECK(!forza::ffcb::SkipEmptyReplay(c,memory));forza::ffcb::EndReplay();
+    // Not being recorded but no chain: the empty-buffer skip.
+    Store32(cb+0x74,0);CHECK(forza::ffcb::SkipEmptyReplay(c,memory) && skipped_replays==2);
+    // Another caller of RunCommandBuffer: untouched, and no mark.
+    c.lr=0x8249E11C;CHECK(!forza::ffcb::SkipEmptyReplay(c,memory) && replaying_slot==-1);
+    CHECK(would_replays==0 && begins_held==0);
+  } else if(!std::strcmp(mode,"replay-hold")) {
+    // A Begin of the slot being replayed waits until the replay is over (the other half of the
+    // pair), then runs; a Begin of another slot does not wait.
     constexpr uint32_t cb=0x7000;
     Store32(cb,3);Store32(cb+0x74,0x7100);
     ConsumeScope scope(object,object+0x470+28);
-    c.lr=0x8249E118;c.r4.u64=cb;Store32(object+0x75c,4);Store32(object+0x760,4);
+    c.lr=0x8249E118;c.r4.u64=cb;Store32(object+0x75c,4);
+    CHECK(!forza::ffcb::SkipEmptyReplay(c,memory) && replaying_slot==4);
+    Store32(object+0x760,5);
+    { auto w=Context();FfcbBegin(w,memory); }
+    CHECK(trace_calls==1 && begins_held==0);
+    { auto w=Context();FfcbEnd(w,memory); }
+    Store32(object+0x760,4);
+    std::atomic<bool> began{false};
+    std::thread t([&]{ auto w=Context();FfcbBegin(w,memory);began=true; });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(!began && trace_calls==2 && recording_slot==4);
+    forza::ffcb::EndReplay();
+    t.join();
+    CHECK(began && trace_calls==3 && begins_held==1);
+  } else if(!std::strcmp(mode,"replay-guard-off")) {
+    // FORZA_TEST_FFCB_REPLAY_GUARD=0: no marks, no hold; an empty buffer is counted and replayed.
+    constexpr uint32_t cb=0x7000;
+    Store32(cb,3);Store32(cb+0x74,0);
+    auto worker=Context();Store32(object+0x760,4);FfcbBegin(worker,memory);
+    CHECK(recording_slot==-1);
+    ConsumeScope scope(object,object+0x470+28);
+    c.lr=0x8249E118;c.r4.u64=cb;Store32(object+0x75c,4);
     CHECK(!forza::ffcb::SkipEmptyReplay(c,memory) && would_replays==1 && skipped_replays==0);
+    CHECK(replaying_slot==-1);
   } else if(!std::strcmp(mode,"forced-skips")) {
     // FORZA_TEST_FFCB_FORCE_SKIPS=0:3: the first three consumes are skipped whatever the ring says
     // (the slot is ready), the fourth applies.
@@ -342,8 +368,8 @@ MODES = ('ready', 'missing', 'set-race', 'error', 'other-status', 'wrap-reuse',
          'nested', 'throw', 'unrelated', 'held-pass', 'disabled', 'deadline')
 # Title Update 4 only (#582).
 TU4_MODES = ('guards-off', 'unfillable', 'fillable', 'worker-park', 'replay', 'replay-off',
-             'read-ring', 'pass-end', 'trace-cap', 'trace-off', 'replay-owned', 'replay-guard-off',
-             'forced-skips')
+             'read-ring', 'pass-end', 'trace-cap', 'trace-off', 'replay-owned', 'replay-hold',
+             'replay-guard-off', 'forced-skips')
 OFF = {'guards-off', 'replay-off'}
 
 def fixture(source, ring):

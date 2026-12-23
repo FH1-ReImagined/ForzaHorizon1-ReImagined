@@ -195,16 +195,27 @@ namespace {
 #if FORZA_TU4
 namespace forza::ffcb {  // ffcb_wake.cpp (#582)
 bool SkipEmptyReplay(PPCContext& ctx, uint8_t* base);
+void EndReplay();
 }  // namespace forza::ffcb
 #endif
 
 // r3 = the shader constant shadow the model is drawn with, r4 = the model.
 extern "C" REX_FUNC(DrawModelNow) {
 #if FORZA_TU4
-  // The HUD command buffer ring's apply (sub_8249E0E0) of a buffer with no recording: the replay
-  // would read guest 0x4 (#582, ffcb_wake.cpp).
-  if (ctx.lr == forza::ffcb_ring::kTu4ApplyReplayReturn && forza::ffcb::SkipEmptyReplay(ctx, base))
-      [[unlikely]] return;
+  // The HUD command buffer ring's apply (sub_8249E0E0): a buffer with no recording, or one the
+  // HUD worker is recording, is not replayed (the replay would read guest 0x4; #582,
+  // ffcb_wake.cpp). A replay that goes ahead keeps the worker's Begin of that slot waiting until
+  // it returns, on every way out of this function.
+  struct RingReplay {
+    bool on = false;
+    ~RingReplay() {
+      if (on) forza::ffcb::EndReplay();
+    }
+  } ring_replay;
+  if (ctx.lr == forza::ffcb_ring::kTu4ApplyReplayReturn) [[unlikely]] {
+    if (forza::ffcb::SkipEmptyReplay(ctx, base)) return;
+    ring_replay.on = true;
+  }
 #endif
   FORZA_D3D_TRACE_SCOPE(DrawModelNow);  // RunCommandBuffer in the D3D trace
   FORZA_LIST_TRACE_RUN();               // and in the list trace
