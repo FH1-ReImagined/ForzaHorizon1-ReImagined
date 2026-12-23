@@ -50,14 +50,18 @@ std::filesystem::path pending_path;
 #ifdef __APPLE__
 std::filesystem::path native_config_path;
 #endif
+// The file a Save writes and a start reads: FORZA_GRAPHICS_SETTINGS (the launcher sets it) or
+// graphics-settings.json in the user data folder.
+std::filesystem::path SettingsPath(const std::filesystem::path &root) {
+  const char *path = std::getenv("FORZA_GRAPHICS_SETTINGS");
+  return path && *path ? std::filesystem::path(path) : root / "graphics-settings.json";
+}
 }
 void Initialize(const std::filesystem::path &root) {
 #ifdef __APPLE__
   native_config_path = root / "forza.toml";
 #endif
-  const char *path = std::getenv("FORZA_GRAPHICS_SETTINGS");
-  pending_path = path && *path ? std::filesystem::path(path)
-                               : root / "graphics-settings.json";
+  pending_path = SettingsPath(root);
 }
 } // namespace forza::graphics_menu
 
@@ -1624,9 +1628,98 @@ void Tick(PPCContext& ctx, uint8_t* base) {
   ui.Binding(graphics_screen + 0x17C, message);
   save_message_shown = true;
 }
+
+// The saved choices at start (#1092 step 2, graphics_menu.h).
+namespace {
+// What the first call read; each call removes the rows it dealt with.
+std::optional<save::StartChoices> start_choices;
+std::string Joined(const std::vector<std::string> &items) {
+  std::string out;
+  for (const auto &item : items) out += (out.empty() ? "" : ", ") + item;
+  return out;
+}
+save::Origin OriginOf(std::string_view name) {
+  switch (rex::cvar::GetFlagSource(name)) {
+  case rex::cvar::Source::kConfig: return save::Origin::kConfig;
+  case rex::cvar::Source::kEnvironment: return save::Origin::kEnvironment;
+  case rex::cvar::Source::kCommandLine: return save::Origin::kCommandLine;
+  case rex::cvar::Source::kRuntime: return save::Origin::kRuntime;
+  default: return save::Origin::kDefault;
+  }
+}
+std::string_view OriginName(save::Origin origin) {
+  return origin == save::Origin::kCommandLine   ? "the command line"
+         : origin == save::Origin::kEnvironment ? "a REX_ variable"
+                                                : "this start";
+}
+void ReadStartFile(const std::filesystem::path &path) {
+  start_choices.emplace();
+  std::error_code error;
+  const bool exists = std::filesystem::exists(path, error);
+  if (error)
+    REXLOG_WARN("Graphics menu: the saved Graphics choices could not be looked at ({}); this start uses "
+                "forza.toml and the command line", error.message());
+  if (!exists) return;
+  std::ifstream in(path, std::ios::binary);
+  std::string text(save::kMaxFileBytes + 1, '\0');
+  if (in) in.read(text.data(), std::streamsize(text.size()));
+  if (!in && !in.eof()) {
+    REXLOG_WARN("Graphics menu: graphics-settings.json could not be read; this start uses "
+                "forza.toml and the command line");
+    return;
+  }
+  text.resize(size_t(in.gcount()));
+  *start_choices = save::ReadStartChoices(text);
+  if (start_choices->damaged)
+    REXLOG_WARN("Graphics menu: graphics-settings.json is damaged or larger than {} bytes; this start "
+                "uses forza.toml and the command line, and the next Save replaces the file", save::kMaxFileBytes);
+  if (!start_choices->refused.empty())
+    REXLOG_WARN("Graphics menu: saved choices not used, not a value the Graphics screen offers: {}",
+                Joined(start_choices->refused));
+  if (!start_choices->later.empty())
+    REXLOG_INFO("Graphics menu: saved {} not taken at start yet (the launcher applies them at Play)",
+                Joined(start_choices->later));
+}
+} // namespace
+
+void ApplySavedChoices(const std::filesystem::path &root, bool last) {
+#ifdef __APPLE__
+  // macOS: a Save also writes forza.toml (SaveNativeConfig), which every start reads.
+  (void)root;
+  (void)last;
+#else
+  if (!start_choices) ReadStartFile(SettingsPath(root));
+  std::vector<std::string> applied, kept, refused;
+  auto &rows = start_choices->rows;
+  for (auto row = rows.begin(); row != rows.end();) {
+    if (!rex::cvar::GetFlagInfo(row->key)) {
+      if (!last) { ++row; continue; }  // a renderer setting: defined once its plugin is loaded
+      refused.push_back(row->key + "=" + row->value + " (no such setting in this build)");
+    } else if (const auto origin = OriginOf(row->key); !save::SavedChoiceApplies(origin)) {
+      // ReGPU reads some rows from the file itself (MenuRenderSettings): the same value is no news.
+      if (rex::cvar::GetFlagByName(row->key) == row->value) applied.push_back(row->key + "=" + row->value);
+      else kept.push_back(row->key + "=" + rex::cvar::GetFlagByName(row->key) + " from " +
+                     std::string(OriginName(origin)) + ", saved " + row->value);
+    } else if (rex::cvar::SetFlagByName(row->key, row->value)) {
+      applied.push_back(row->key + "=" + row->value);
+    } else {
+      refused.push_back(row->key + "=" + row->value + " (refused by the setting)");
+    }
+    row = rows.erase(row);
+  }
+  if (!applied.empty())
+    REXLOG_INFO("Graphics menu: saved choices applied at start: {}", Joined(applied));
+  if (!kept.empty())
+    REXLOG_INFO("Graphics menu: saved choices not applied, set for this start: {}", Joined(kept));
+  if (!refused.empty())
+    REXLOG_WARN("Graphics menu: saved choices not applied: {}", Joined(refused));
+#endif
+}
 } // namespace forza::graphics_menu
 #else
 namespace forza::graphics_menu {
 void Tick(PPCContext&, uint8_t*) { UpdatePerformanceOverlay(); }
+// No Graphics screen without Title Update 4: its rows stay launcher settings.
+void ApplySavedChoices(const std::filesystem::path&, bool) {}
 }
 #endif // FORZA_TU4

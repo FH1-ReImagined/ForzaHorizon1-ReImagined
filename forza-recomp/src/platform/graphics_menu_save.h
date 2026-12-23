@@ -6,6 +6,7 @@
 // player changed that row. No game or SDK headers: tests/graphics_menu_save_test.cpp builds it alone.
 #include <algorithm>
 #include <cstddef>
+#include <initializer_list>
 #include <iterator>
 #include <optional>
 #include <set>
@@ -427,6 +428,126 @@ inline std::string LiveSceneScaleProblem(std::string_view scale) {
   return "Render scale " + std::string(scale) + "x from the launcher can't change live. With Upscaling "
          "Off and Anti-aliasing on Game MSAA, set MSAA scene resolution to 3x or lower first, or make "
          "this change in the launcher.";
+}
+
+// --- At start (#1092 step 2) ---
+// Every start reads the file before the window opens, with or without the launcher, and its rows
+// replace the built-in defaults and forza.toml. These rows only: each is one setting of the same
+// name. Output, Upscaling, MSAA scene resolution and Anti-aliasing are not taken at start yet: the
+// launcher passes more values with them (the DLSS runtime, FSR 3's mode, the output size), so they
+// still come from the launcher at Play.
+inline bool TakenAtStart(std::string_view key) {
+  static constexpr std::string_view kKeys[] = {
+      "frame_rate", "vsync", "anisotropic_override", "forza_hud_edges", "forza_performance_overlay",
+      "world_shadow_filter", "world_ambient_occlusion", "world_car_detail", "world_lighting",
+      "motion_blur", "forza_minimap_camera", "forza_cockpit_fov", "forza_chase_near_fov",
+      "forza_chase_far_fov", "forza_hood_fov", "forza_bumper_fov"};
+  return std::find(std::begin(kKeys), std::end(kKeys), key) != std::end(kKeys);
+}
+
+namespace detail {
+// A whole number of at most 4 digits, with a leading "-" when `negative` is allowed.
+inline std::optional<int> SmallNumber(std::string_view text, bool negative = false) {
+  const bool minus = negative && !text.empty() && text.front() == '-';
+  if (minus) text.remove_prefix(1);
+  if (text.empty() || text.size() > 4) return std::nullopt;
+  int out = 0;
+  for (const char c : text) {
+    if (c < '0' || c > '9') return std::nullopt;
+    out = out * 10 + (c - '0');
+  }
+  return minus ? -out : out;
+}
+}  // namespace detail
+
+// Whether `value` is one the Graphics screen offers for `key` (a row TakenAtStart), as the launcher
+// checks it (ingame._translate_one). A value nothing offers (a hand edit, a typo) is not applied.
+inline bool ValidAtStart(std::string_view key, std::string_view value) {
+  const auto among = [&](std::initializer_list<std::string_view> values) {
+    return std::find(values.begin(), values.end(), value) != values.end();
+  };
+  if (key == "vsync" || key == "forza_hud_edges" || key == "motion_blur" || key == "forza_minimap_camera")
+    return among({"true", "false"});
+  if (key == "forza_performance_overlay") return among({"off", "fps", "graph"});
+  if (key == "world_shadow_filter") return among({"console", "soft", "softer"});
+  if (key == "world_ambient_occlusion") return among({"off", "low", "high"});
+  if (key == "world_car_detail") return among({"console", "high", "ultra"});
+  if (key == "world_lighting") return among({"console", "realistic"});
+  const auto number = detail::SmallNumber(value, key == "anisotropic_override");
+  if (!number || (value.size() > 1 && value[value.front() == '-' ? 1 : 0] == '0')) return false;
+  const int n = *number;
+  if (key == "frame_rate") return n == 20 || n == 30 || n == 40 || (n >= 60 && n <= 240);
+  if (key == "anisotropic_override") return n >= -1 && n <= 5;
+  if (TakenAtStart(key) && key.size() > 4 && key.substr(key.size() - 4) == "_fov")
+    return n == 0 || (n >= 40 && n <= 90);
+  return false;
+}
+
+// What a start takes from the file's text (ReadSettingsFile), when there is a file.
+// - rows: the rows to apply, in the file's order; a repeated key once, with its last value.
+// - refused: "key=value" of rows taken at start whose value is not one the screen offers, or not a
+//   plain text value.
+// - later: the other rows the screen writes, which a start does not take yet (Output, Upscaling ...).
+// - damaged: the file is damaged, empty or too large; nothing is taken from it (a Save replaces it).
+struct StartChoices {
+  std::vector<Row> rows;
+  std::vector<std::string> refused, later;
+  bool damaged = false;
+};
+inline StartChoices ReadStartChoices(std::string_view text) {
+  StartChoices out;
+  const auto entries = ReadSettingsFile(text);
+  if (!entries) {
+    out.damaged = true;
+    return out;
+  }
+  // The game writes plain values ("120", "ultra"); anything with an escape or not a string is refused.
+  const auto plain = [](std::string_view raw) -> std::optional<std::string> {
+    if (raw.size() < 2 || raw.front() != '"' || raw.back() != '"') return std::nullopt;
+    raw = raw.substr(1, raw.size() - 2);
+    if (raw.size() > 32 || raw.find('\\') != std::string_view::npos) return std::nullopt;
+    return std::string(raw);
+  };
+  const auto put = [](std::vector<Row>& rows, const std::string& key, const std::string& value) {
+    for (auto& row : rows)
+      if (row.key == key) { row.value = value; return; }
+    rows.push_back({key, value});
+  };
+  std::vector<Row> refused;
+  for (const auto& entry : *entries) {
+    const auto key = plain(entry.key);
+    if (!key) continue;
+    if (!TakenAtStart(*key)) {
+      static constexpr std::string_view kLater[] = {"output", "upscaler", "resolution_scale", "anti_aliasing"};
+      if (std::find(std::begin(kLater), std::end(kLater), *key) != std::end(kLater) &&
+          std::find(out.later.begin(), out.later.end(), *key) == out.later.end())
+        out.later.push_back(*key);
+      continue;
+    }
+    const auto value = plain(entry.value);
+    if (value && ValidAtStart(*key, *value)) {
+      put(out.rows, *key, *value);
+      refused.erase(std::remove_if(refused.begin(), refused.end(), [&](const Row& r) { return r.key == *key; }),
+                    refused.end());
+    } else {
+      out.rows.erase(std::remove_if(out.rows.begin(), out.rows.end(), [&](const Row& r) { return r.key == *key; }),
+                     out.rows.end());
+      put(refused, *key, value ? *value : "(not plain text)");
+    }
+  }
+  for (const auto& row : refused) out.refused.push_back(row.key + "=" + row.value);
+  return out;
+}
+
+// Where a setting's value came from in this start, as the SDK records it (rex::cvar::Source).
+enum class Origin { kDefault, kConfig, kEnvironment, kCommandLine, kRuntime };
+// A saved choice replaces the built-in default and forza.toml (the launcher's settings). A value on
+// the command line (VR's 72 fps, Battery saver's, the extra arguments) or in a REX_ variable is for
+// this start and wins; so does one the game or its renderer already set for this start. Such a
+// value is shown on the screen but a Save stores it only when the player changes that row
+// (ChangedRows), so the saved choice comes back at the next start.
+inline bool SavedChoiceApplies(Origin origin) {
+  return origin == Origin::kDefault || origin == Origin::kConfig;
 }
 
 }  // namespace forza::graphics_menu::save

@@ -952,5 +952,86 @@ int main() {
     fs::remove_all(folder);
     graphics_snapshot = false;
   }
-  std::fputs("title menu: modals, graphics open/failure/hide/back, benchmark, departure and graphics Save passed\n", stderr);
+  // #1092 step 2: every start applies the saved choices over the defaults and forza.toml; the
+  // command line and REX_ variables win. With the SDK's own settings registry and config reader.
+  {
+    namespace fs = std::filesystem;
+    const auto folder = fs::temp_directory_path() /
+        ("title-menu-start-" + std::to_string(std::random_device{}()));
+    fs::create_directories(folder);
+    const char *touched[] = {"frame_rate", "vsync", "world_car_detail", "world_lighting",
+                             "forza_minimap_camera", "motion_blur", "fh1_upscaler", "forza_hood_fov"};
+    auto reset = [&] {
+      for (const char *name : touched) rex::cvar::ResetToDefault(name);
+      start_choices.reset();
+    };
+    auto write = [&](const fs::path &path, const std::string &text) {
+      std::ofstream(path, std::ios::binary) << text;
+    };
+    reset();
+    unsetenv("FORZA_GRAPHICS_SETTINGS");
+    // forza.toml as the launcher writes it, and a command-line value for this start (VR's vsync).
+    write(folder / "forza.toml", "frame_rate = 60\nworld_lighting = \"realistic\"\nforza_hood_fov = 70\n");
+    rex::cvar::LoadConfig(folder / "forza.toml");
+    Check(rex::cvar::SetFlagFromCommandLine("vsync", "true"), "test: command-line vsync");
+    write(folder / "graphics-settings.json",
+          "{\"version\": 1, \"settings\": {\"frame_rate\": \"120\", \"vsync\": \"false\", "
+          "\"world_car_detail\": \"ultra\", \"world_lighting\": \"console\", \"motion_blur\": \"maybe\", "
+          "\"upscaler\": \"quality\"}}");
+    ApplySavedChoices(folder, false);
+    Check(rex::cvar::GetFlagByName("frame_rate") == "120", "a saved Frame rate replaces forza.toml's");
+    Check(rex::cvar::GetFlagByName("world_lighting") == "console",
+          "a saved choice equal to the default still replaces forza.toml's");
+    Check(rex::cvar::GetFlagByName("world_car_detail") == "ultra", "a saved choice replaces the default");
+    Check(rex::cvar::GetFlagByName("vsync") == "true", "the command line wins over the saved choice");
+    Check(rex::cvar::GetFlagByName("forza_hood_fov") == "70", "a row the file does not have keeps forza.toml's");
+    Check(rex::cvar::GetFlagByName("motion_blur") == "true", "a value the screen does not offer is not applied");
+    Check(rex::cvar::GetFlagByName("fh1_upscaler") == "off", "Upscaling is not taken at start yet");
+    // The Graphics screen then shows what the start runs.
+    graphics_snapshot = true;
+    saved_settings.clear();  // a fresh visit
+    Snapshot();
+    Check(settings[3].value == "120" && settings[kCarDetail].value == "ultra" && settings[4].value == "true",
+          "the Graphics screen shows the saved choices and the command line's vsync");
+    graphics_snapshot = false;
+    // The second call (once the GPU plugin is loaded) applies nothing twice.
+    rex::cvar::ResetToDefault("frame_rate");
+    ApplySavedChoices(folder, true);
+    Check(rex::cvar::GetFlagByName("frame_rate").empty(), "the second call does not apply a row again");
+
+    // A REX_ variable wins too; FORZA_GRAPHICS_SETTINGS names the file.
+    reset();
+    write(folder / "other.json", "{\"version\":1,\"settings\":{\"forza_minimap_camera\":\"true\",\"world_car_detail\":\"high\"}}");
+    setenv("FORZA_GRAPHICS_SETTINGS", (folder / "other.json").string().c_str(), 1);
+    setenv("REX_FORZA_MINIMAP_CAMERA", "false", 1);
+    rex::cvar::ApplyEnvironment();
+    ApplySavedChoices(folder / "unused", true);
+    Check(rex::cvar::GetFlagByName("forza_minimap_camera") == "false", "a REX_ variable wins over the saved choice");
+    Check(rex::cvar::GetFlagByName("world_car_detail") == "high", "FORZA_GRAPHICS_SETTINGS names the file");
+    unsetenv("REX_FORZA_MINIMAP_CAMERA");
+    unsetenv("FORZA_GRAPHICS_SETTINGS");
+
+    // A damaged, empty or oversized file: nothing from it, and it is left as it is for the next Save.
+    for (const std::string& damaged : {std::string("{\"version\":1,\"settings\":{\"frame_rate\":\"120\""),
+                                      std::string(),
+                                      "{\"version\":1,\"settings\":{\"frame_rate\":\"120\"}}" +
+                                          std::string(save::kMaxFileBytes, ' ')}) {
+      reset();
+      write(folder / "graphics-settings.json", damaged);
+      ApplySavedChoices(folder, true);
+      Check(rex::cvar::GetFlagByName("frame_rate").empty() && start_choices && start_choices->damaged,
+            "a damaged file applies nothing");
+      Check(fs::file_size(folder / "graphics-settings.json") == damaged.size(), "a damaged file is left alone");
+    }
+    // No file: nothing applied, nothing damaged.
+    reset();
+    fs::remove(folder / "graphics-settings.json");
+    ApplySavedChoices(folder, true);
+    Check(rex::cvar::GetFlagByName("frame_rate").empty() && start_choices && !start_choices->damaged,
+          "no file: the defaults stay");
+    reset();
+    fs::remove_all(folder);
+  }
+  std::fputs("title menu: modals, graphics open/failure/hide/back, benchmark, departure, graphics Save "
+             "and saved choices at start passed\n", stderr);
 }
