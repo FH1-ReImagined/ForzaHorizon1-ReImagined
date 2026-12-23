@@ -103,30 +103,36 @@ class SkipCheck {
 // game waits without a timeout; #512 waited 2 s, then without a timeout): 10 s in any case (a
 // busy worker may be waiting in its Begin for the GPU to finish with the buffer, as on a cold
 // shader cache; the main loop waits for a held render pass at most as long, frame_time.cpp), and
-// 2 s once a wake sent while the worker was parked has left it parked again without the slot
-// filled (it had nothing that fills the slot). A slot filled after such a skip is applied by the
+// 2 s after the first wake sent while the worker was parked, if it has been parked at every read
+// since (it had nothing that fills the slot). A slot filled after such a skip is applied by the
 // next consume, one frame late, from then on.
 constexpr int64_t kGiveUpIdleUs = 2000000;
 constexpr int64_t kGiveUpUs = 10000000;
+enum class GiveUpWhy { kNone, kTimeLimit, kReparked };
+// Times are the consume's wait so far (microseconds).
 class GiveUpCheck {
  public:
-  // After each read of the ring.
+  // After each read of the ring. A read that finds the worker busy forgets the wakes before it.
   void Read(bool worker_parked) {
     if (!worker_parked) woken_since_park_ = false;
     parked_ = worker_parked;
   }
-  // The worker was woken after the last read.
-  void Woke() {
-    if (parked_) woken_since_park_ = true;
+  // The worker was woken after the last read, at `waited_us`.
+  void Woke(int64_t waited_us) {
+    if (!parked_ || woken_since_park_) return;
+    woken_since_park_ = true;
+    first_wake_us_ = waited_us;
   }
-  bool GiveUp(int64_t waited_us) const {
-    // woken_since_park_ holds only while the last read found the worker parked.
-    return waited_us >= kGiveUpUs || (woken_since_park_ && waited_us >= kGiveUpIdleUs);
+  GiveUpWhy Check(int64_t waited_us) const {
+    if (waited_us >= kGiveUpUs) return GiveUpWhy::kTimeLimit;
+    if (woken_since_park_ && waited_us - first_wake_us_ >= kGiveUpIdleUs) return GiveUpWhy::kReparked;
+    return GiveUpWhy::kNone;
   }
 
  private:
   bool parked_ = false;
-  bool woken_since_park_ = false;
+  bool woken_since_park_ = false;  // only while the last read found the worker parked
+  int64_t first_wake_us_ = 0;
 };
 
 }  // namespace forza::ffcb_ring

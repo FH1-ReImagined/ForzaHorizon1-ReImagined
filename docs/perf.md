@@ -3770,10 +3770,13 @@ build keeps #512's wait):
   Begin open (FFCB +0x460). When two reads at least 2 ms apart find that, with no worker wake and no produce in
   between, nothing that exists can fill the slot: the consume is skipped (no apply, the consume index stays), so the
   next HUD frame's End fills this slot for the next consume. The worker is not woken while the first read says
-  so. Logged as `FFCB: skipped a HUD command buffer no queued HUD frame could fill (#582, N so far)`.
-- A slot still not ready after 10 s, or after 2 s once a wake sent while the worker was parked has left it parked
-  again without the slot, is skipped the same way (`... not ready after 10 s` / `... not ready while the worker
-  stayed parked after a wake`, with the ms waited and the ring's produce, consume and Begin-open). The worst case for
+  so. Logged as `FFCB: skipped a HUD command buffer no queued HUD frame could fill (#582, N so far; waited N ms,
+  worker parked, queue 0+0, produce P consume C begin open 0)`: the read the decision was made on and the ring.
+- A slot still not ready after 10 s, or 2 s after the first wake sent while the worker was parked when it has been
+  parked at every read since (a read that finds it busy starts that count again), is skipped the same way:
+  `... not ready after 10 s` or `... not ready 2 s after a wake, the worker parked at every look since`, by the
+  limit that fired, with the same tail. When a wake was sent, #512's line before it says `slot not ready, consume
+  skipped`. The worst case for
   the render thread in one consume is 10 s and one 2 ms slice, except when `*(FFCB + 0x764)` is 0 (no worker event
   to wake or read): then the consume keeps the game's wait, as on main (not seen in any log). A slot filled after
   such a skip is applied by the next consume, one frame late, from then on.
@@ -3785,7 +3788,12 @@ build keeps #512's wait):
   A limit there is not added: returning from it while the worker still runs the frame's HUD list could let the main
   loop reuse that frame's memory under it (the pass releases the queue and records the frame as taken right after),
   and the worker's late signal would then answer the next pass's wait, so the two would stay one list apart from
-  then on. Neither is shown safe.
+  then on. Neither is shown safe. It is logged instead: while the render thread is in that wait, the stall dump
+  (`FORZA_STALL` chains, and the "not presenting" line) adds `render pass waiting N s for the HUD worker (worker
+  parked|busy, queue Q+H)`, and the chains include the HUD worker's thread (start `826000A0`, loop sub_824A2080).
+  That thread lives for the whole session, as the stall watchdog requires: the render object that starts it is made
+  once, at the main loop thread's start (sub_825CEC88 -> sub_824B3C00 -> sub_8261E320), and its loop's quit flag
+  (+0x1A18) is written only there (to 0).
 - RunCommandBuffer (sub_824469B0, the hook in `cockpit_gauges.cpp`) called from the ring's apply (lr `8249E118`)
   with a null buffer, or a buffer whose header type is not 10 and whose segment chain (+0x74) is null, returns
   without replaying it: the game's replay reads the chain's second word before it checks for its end. Logged as
@@ -3803,7 +3811,8 @@ build keeps #512's wait):
   produce-consume lead at each), the Begins and produces by thread, Ends without a Begin (not in a
   `FORZA_D3D_TRACE` build, which wraps Begin and End itself), the worker's runs by skip
   flag and produces, the kicks (and those merged into a pending one), and the FFCB calls the main loop queued, run
-  at once or dropped (sub_82424B80); one line per wait over 20 ms with the ring at its first timed-out slice.
+  at once or dropped (sub_82424B80); one line per wait over 20 ms with the ring at its first timed-out slice, at
+  most 30 per 10 s window (then a count of the rest), so the lines keep coming through a long hang.
 
 ## Descriptor reuse in the command processor (#192, #179, 2026-11-08)
 

@@ -14,8 +14,8 @@
 // The chains are read from the threads' PPCContexts and guest stacks without stopping
 // them, as LogGuestThreads does when the window closes: a running thread's chain can be
 // cut short or a frame behind, but nothing is suspended or signalled, so the watchdog
-// cannot deadlock the game or stop it in a lock. Only these two threads, which live for
-// the whole session: a stack of a thread that exits is released, and reading it could
+// cannot deadlock the game or stop it in a lock. Only these two threads and, in a Title Update 4
+// build, the HUD command buffer worker (#582), which live for the whole session: a stack of a thread that exits is released, and reading it could
 // fault. The app stops and joins the watchdog before terminating the title, and before
 // destroying its runtime. The host side is not sampled: another thread's host stack
 // can only be taken by interrupting it with a signal.
@@ -43,6 +43,9 @@
 
 namespace forza {
 std::string DescribeGuestThread(rex::system::XThread& thread);  // src/debug/fault_guard.cpp
+namespace ffcb {
+std::string PassEndWaitText();  // src/hooks/ffcb_wake.cpp (#582)
+}
 }
 
 namespace forza::stall {
@@ -65,7 +68,7 @@ int64_t Now() {
 
 std::atomic<int64_t> g_first_swap{0}, g_last_swap{0};
 std::atomic<uint64_t> g_main_frames{0}, g_main_frames_at_swap{0};
-std::atomic<uint32_t> g_render_thread{0}, g_main_thread{0};  // guest handles
+std::atomic<uint32_t> g_render_thread{0}, g_main_thread{0}, g_hud_worker{0};  // guest handles
 // The g_last_swap the watchdog dumped the chains for, and the one it logged
 // "not presenting" for: the VdSwap hook that ends that gap says so.
 std::atomic<int64_t> g_dumped_gap{0}, g_absent_gap{0};
@@ -86,6 +89,12 @@ void LogThread(const char* name, uint32_t handle) {
   if (!line.empty()) REXLOG_WARN("FORZA_STALL:   {} {}", name, line);
 }
 
+// #582: the render pass waiting at its end for the HUD worker, how long, and the worker's state.
+void LogPassEndWait() {
+  const std::string line = forza::ffcb::PassEndWaitText();
+  if (!line.empty()) REXLOG_WARN("FORZA_STALL:   {}", line);
+}
+
 void Watch(const std::atomic<bool>& stop) {
   int dumps = 0;
   int64_t last_dump = 0, seen_gap = 0;
@@ -99,6 +108,7 @@ void Watch(const std::atomic<bool>& stop) {
       g_absent_gap = last;
       REXLOG_WARN("FORZA_STALL: no frame for {:.0f} s at t={:.1f}s, not presenting",
                   double(now - last) / 1e9, Seconds(now));
+      LogPassEndWait();
     }
     if (seen_gap == last) continue;  // this gap is handled
     seen_gap = last;
@@ -113,6 +123,8 @@ void Watch(const std::atomic<bool>& stop) {
                 dumps == kMaxDumps ? "; the last call chains this session" : "");
     LogThread("main loop", g_main_thread.load());
     LogThread("render", g_render_thread.load());
+    LogThread("HUD worker", g_hud_worker.load());
+    LogPassEndWait();
   }
 }
 
@@ -155,6 +167,10 @@ void OnGuestSwap() {
   REXLOG_WARN("FORZA_STALL: frame took {} ms from t={:.1f}s (main loop {} frames meanwhile{})",
               (now - prev) / kMs, Seconds(prev), main_frames - main_before,
               g_dumped_gap.load() == prev ? ", chains above" : "");
+}
+
+void OnHudWorker() {
+  if (!g_hud_worker.load(std::memory_order_relaxed)) g_hud_worker = CurrentGuestThread();
 }
 
 void OnMainFrame() {

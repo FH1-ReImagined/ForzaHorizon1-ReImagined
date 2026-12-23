@@ -135,58 +135,97 @@ void GiveUps() {
   CHECK(kSecondLookUs == 2000);
   CHECK(kGiveUpIdleUs == 2000000);
   CHECK(kGiveUpUs == 10000000);
-  // Busy all along: 10 s.
+  constexpr int64_t kSlice = 2000;
+  // Busy all along: 10 s, and the time limit says so.
   {
     GiveUpCheck g;
     g.Read(false);
-    g.Woke();
-    CHECK(!g.GiveUp(kGiveUpIdleUs));
-    CHECK(!g.GiveUp(kGiveUpUs - 1));
-    CHECK(g.GiveUp(kGiveUpUs));
+    g.Woke(kSlice);
+    CHECK(g.Check(kGiveUpIdleUs + kSlice) == GiveUpWhy::kNone);
+    CHECK(g.Check(kGiveUpUs - 1) == GiveUpWhy::kNone);
+    CHECK(g.Check(kGiveUpUs) == GiveUpWhy::kTimeLimit);
+  }
+  // Busy until about 10 s, parks just before the last read (a list queued, woken once):
+  // the 10 s limit fired, not the re-parked rule.
+  {
+    GiveUpCheck g;
+    int64_t t = 0;
+    for (; t < kGiveUpUs - kSlice; t += kSlice) {
+      g.Read(false);
+      g.Woke(t);
+    }
+    g.Read(true);
+    g.Woke(t);
+    t += kSlice;
+    g.Read(true);
+    CHECK(g.Check(t) == GiveUpWhy::kTimeLimit);
+    CHECK(g.Check(t - 1) == GiveUpWhy::kNone);
   }
   // Parked, never woken since (it parked just now, maybe with a list queued): 10 s.
   {
     GiveUpCheck g;
     g.Read(true);
-    CHECK(!g.GiveUp(kGiveUpIdleUs));
-    CHECK(g.GiveUp(kGiveUpUs));
+    CHECK(g.Check(kGiveUpIdleUs) == GiveUpWhy::kNone);
+    CHECK(g.Check(kGiveUpUs) == GiveUpWhy::kTimeLimit);
   }
-  // Parked, woken, parked again without the slot: 2 s.
+  // Parked from the start, woken at once, parked at every read since: 2 s after that wake.
   {
     GiveUpCheck g;
     g.Read(true);
-    g.Woke();
+    g.Woke(kSlice);
     g.Read(true);
-    CHECK(!g.GiveUp(kGiveUpIdleUs - 1));
-    CHECK(g.GiveUp(kGiveUpIdleUs));
+    CHECK(g.Check(kSlice + kGiveUpIdleUs - 1) == GiveUpWhy::kNone);
+    CHECK(g.Check(kSlice + kGiveUpIdleUs) == GiveUpWhy::kReparked);
   }
-  // Woken while parked, then seen busy (it took a list), then parked: the wake does not count.
+  // Busy until about 2 s, then parks with two lists queued; woken, it takes one that does not
+  // End this slot and parks again within one slice: not skipped then (the 2 s count from that
+  // first wake since the park), and later wakes do not move the start.
+  {
+    GiveUpCheck g;
+    int64_t t = 0;
+    for (; t < kGiveUpIdleUs; t += kSlice) {
+      g.Read(false);
+      g.Woke(t);
+    }
+    const int64_t park = t;
+    g.Read(true);
+    g.Woke(park);
+    t += kSlice;
+    g.Read(true);
+    CHECK(g.Check(t) == GiveUpWhy::kNone);
+    g.Woke(t);
+    CHECK(g.Check(park + kGiveUpIdleUs - 1) == GiveUpWhy::kNone);
+    g.Read(true);
+    CHECK(g.Check(park + kGiveUpIdleUs) == GiveUpWhy::kReparked);
+  }
+  // Woken while parked, then seen busy (it took a list), then parked: the count starts again.
   {
     GiveUpCheck g;
     g.Read(true);
-    g.Woke();
+    g.Woke(0);
     g.Read(false);
     g.Read(true);
-    CHECK(!g.GiveUp(kGiveUpIdleUs));
-    g.Woke();
+    CHECK(g.Check(kGiveUpIdleUs) == GiveUpWhy::kNone);
+    g.Woke(kGiveUpIdleUs);
     g.Read(true);
-    CHECK(g.GiveUp(kGiveUpIdleUs));
+    CHECK(g.Check(2 * kGiveUpIdleUs - 1) == GiveUpWhy::kNone);
+    CHECK(g.Check(2 * kGiveUpIdleUs) == GiveUpWhy::kReparked);
   }
   // Woken while busy, then parked: not a wake since the park.
   {
     GiveUpCheck g;
     g.Read(false);
-    g.Woke();
+    g.Woke(0);
     g.Read(true);
-    CHECK(!g.GiveUp(kGiveUpIdleUs));
+    CHECK(g.Check(kGiveUpIdleUs) == GiveUpWhy::kNone);
   }
   // Woken while parked, but busy at the last read: 10 s.
   {
     GiveUpCheck g;
     g.Read(true);
-    g.Woke();
+    g.Woke(0);
     g.Read(false);
-    CHECK(!g.GiveUp(kGiveUpIdleUs));
+    CHECK(g.Check(kGiveUpIdleUs) == GiveUpWhy::kNone);
   }
 }
 

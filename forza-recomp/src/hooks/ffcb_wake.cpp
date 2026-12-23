@@ -17,10 +17,10 @@
 // when the worker is parked in its wait for a kick, its queue holds no list and no Begin is open,
 // on two reads 2 ms apart with no worker wake in between, nothing can fill the slot, and the
 // consume is skipped: no apply and no consume index + 1, so the next HUD frame's End fills this
-// slot for the next consume. A slot still not ready after 10 s, or after 2 s once a wake sent
-// while the worker was parked has left it parked again, is skipped the same way (the game would
-// wait without a timeout). This bounds the consume only: the pass end's wait for the worker
-// (+0x1A10, below) keeps the game's wait (docs/perf.md). The ring's replay of a command buffer with no recording (the
+// slot for the next consume. A slot still not ready after 10 s, or 2 s after the first wake sent
+// while the worker was parked when it has stayed parked since, is skipped the same way (the game
+// would wait without a timeout). This bounds the consume only: the pass end's wait for the worker
+// (+0x1A10, below) keeps the game's wait; it is only timed for the stall dump (docs/perf.md). The ring's replay of a command buffer with no recording (the
 // `read of guest 0x00000004`) is skipped in RunCommandBuffer's hook (cockpit_gauges.cpp). Each
 // skip is logged (the first 10, then a count every 10 s) and the totals at close.
 // FORZA_TEST_FFCB_SKIP=0 (testing): the #512 behaviour, with the totals of what would have fired.
@@ -60,6 +60,9 @@ constexpr uint32_t kReplayReturn = forza::ffcb_ring::kTu4ApplyReplayReturn;  // 
 // The HUD worker's waits for a kick (sub_824A2080): before its loop and in it.
 constexpr uint32_t kWorkerFirstWaitReturn = 0x824A20C4;
 constexpr uint32_t kWorkerWaitReturn = 0x824A2124;
+// The render pass's waits at its end for the worker's +0x1A10 event (sub_826164D0).
+constexpr uint32_t kPassEndWaitNormal = 0x82616B9C, kPassEndWaitCatchUp = 0x82616C28;
+constexpr uint32_t kPassEndEventInRender = 0x1A10;
 // The entries the main loop queues for the FFCB calls (sub_82424B80's r4).
 constexpr uint32_t kEntryBegin = 0x824A21E0, kEntryEnd = 0x82E7E300, kEntryConsume = 0x82E7E310,
                    kEntryKick = 0x824A9B10;
@@ -162,14 +165,18 @@ struct Rate {
     return n;
   }
 };
-void LogWake(bool ready, int64_t us) {
+enum class Woke { kSlotReady, kNativeWait, kSkipped };
+void LogWake(Woke outcome, int64_t us) {
   static Rate rate;
   uint64_t more;
   const uint64_t n = rate.Add(more);
   if (!n) return;
   if (!more) {
     REXLOG_INFO("FFCB: woke the HUD command buffer worker: {}, after {} us (#512, {} so far)",
-                ready ? "slot ready" : "native wait resumed", us, n);
+                outcome == Woke::kSlotReady    ? "slot ready"
+                : outcome == Woke::kNativeWait ? "native wait resumed"
+                                               : "slot not ready, consume skipped",
+                us, n);
   } else {
     REXLOG_INFO("FFCB: woke the HUD command buffer worker {} more times (#512, {} so far)",
                 more, n);
@@ -183,12 +190,20 @@ extern "C" REX_FUNC(RawWait);
 extern "C" REX_FUNC(SetEventHandle);
 
 #if FORZA_TU4
+namespace forza::stall {  // stall_watch.cpp: the HUD worker's thread joins the stall dump
+void OnHudWorker();
+}  // namespace forza::stall
 namespace {
 // --- The HUD worker's wait for a kick -----------------------------------------------------
 // While the worker sits in it, parked_event holds the event it waits on; each return counts.
 std::atomic<uint32_t> parked_event{0};
 std::atomic<uint64_t> worker_wakes{0};
 thread_local bool is_worker = false;
+// The render thread in a pass end's wait for the worker, since when (0: not in it), for the
+// stall watchdog (PassEndWaitText).
+std::atomic<int64_t> pass_end_since_us{0};
+std::atomic<uint32_t> pass_end_render{0};
+std::atomic<uint8_t*> guest_base{nullptr};
 
 // --- Totals of the guards (logged at close) --------------------------------------------------
 std::atomic<uint64_t> skipped_unfillable{0}, skipped_given_up{0}, skipped_replays{0};
@@ -211,8 +226,9 @@ struct Trace {
   std::atomic<uint32_t> recorder[kKinds]{};
   std::atomic<uint32_t> object{0};
   std::atomic<int64_t> next_us{0};
-  std::atomic<uint32_t> lines{0};
+  std::atomic<uint32_t> lines{0};  // wait lines in this 10 s window
 } trace;
+constexpr uint32_t kTraceLinesPerWindow = 30;
 thread_local uint32_t produces_here = 0;
 
 void Max(std::atomic<uint64_t>& m, uint64_t v) {
@@ -239,6 +255,10 @@ void TraceSummary(uint8_t* base) {
       current = Load32(base, wake - kWakeInRender + kHudQueueCurrent);
     }
   }
+  const uint32_t lines = trace.lines.exchange(0, std::memory_order_relaxed);
+  if (lines > kTraceLinesPerWindow)
+    REXLOG_INFO("FFCB trace: {} more waits over 20 ms in the last 10 s not printed",
+                lines - kTraceLinesPerWindow);
   const uint64_t waited = Take(trace.waited);
   const uint64_t wait_us = Take(trace.wait_us);
   REXLOG_INFO("FFCB trace: consumes {} (ready at once {}, waited {} for {} ms, longest {} ms) | "
@@ -303,6 +323,14 @@ std::string RingText(uint8_t* base, uint32_t object) {
          std::to_string(int(Load8(base, object + kBeginOpen)));
 }
 
+// A consume skip's line: how long, and the read the decision was made on.
+std::string SkipText(uint8_t* base, uint32_t object, int64_t waited_us,
+                     const forza::ffcb_ring::RingState& ring) {
+  return "waited " + std::to_string(waited_us / 1000) + " ms, worker " +
+         (ring.worker_parked ? "parked" : "busy") + ", queue " + std::to_string(ring.queued) + "+" +
+         std::to_string(ring.current) + ", " + RingText(base, object);
+}
+
 // `detail`: this skip's numbers, in its own line only (the 10 s counts leave them out).
 void LogSkip(Rate& rate, const char* why, std::atomic<uint64_t>& total, const std::string& detail) {
   total.fetch_add(1, std::memory_order_relaxed);
@@ -323,7 +351,7 @@ void TraceWait(uint8_t* base, uint32_t object, uint32_t wake, uint32_t slot, int
   trace.wait_us.fetch_add(uint64_t(us), std::memory_order_relaxed);
   Max(trace.wait_max_us, uint64_t(us));
   if (us < 20000 && outcome[0] == 'r') return;
-  if (trace.lines.fetch_add(1, std::memory_order_relaxed) >= 300) return;
+  if (trace.lines.fetch_add(1, std::memory_order_relaxed) >= kTraceLinesPerWindow) return;
   const uint32_t pending = Load32(base, object + kWorkerWake + 4);
   REXLOG_INFO("FFCB trace: slot {} {} after {} ms | at first: produce {} worker {} queue {}+{} "
               "begin {} | now: produce {} worker wakes +{} pending {}",
@@ -359,7 +387,7 @@ bool WaitBeforeConsume(PPCContext& ctx, uint8_t* base, ConsumeScope& scope, uint
       // Native boolean wrapper: zero -> true, every other result -> false. Only timeout
       // permits a wake; errors must not be retried.
       scope.slot = call.r3.u32 == 0 ? Slot::kTaken : Slot::kFailed;
-      if (woke) LogWake(call.r3.u32 == 0, waited);
+      if (woke) LogWake(call.r3.u32 == 0 ? Woke::kSlotReady : Woke::kNativeWait, waited);
       if (kTrace) {
         if (first.at_us) TraceWait(base, scope.object, wake, slot, waited, "ready", first);
         else trace.ready_at_once.fetch_add(1, std::memory_order_relaxed);
@@ -369,21 +397,22 @@ bool WaitBeforeConsume(PPCContext& ctx, uint8_t* base, ConsumeScope& scope, uint
     const forza::ffcb_ring::RingState ring = ReadRing(base, scope.object, wake);
     if (!first.at_us) first = ring;
     give_up.Read(ring.worker_parked);
-    if (give_up.GiveUp(waited)) {
-      if (woke) LogWake(false, waited);
+    const forza::ffcb_ring::GiveUpWhy why = give_up.Check(waited);
+    if (why != forza::ffcb_ring::GiveUpWhy::kNone) {
+      if (woke) LogWake(Woke::kSkipped, waited);
       if (kTrace) TraceWait(base, scope.object, wake, slot, waited, "given up", first);
       LogSkip(given_up_rate,
-              ring.worker_parked ? "not ready while the worker stayed parked after a wake"
-                                 : "not ready after 10 s",
-              skipped_given_up,
-              "waited " + std::to_string(waited / 1000) + " ms, " + RingText(base, scope.object));
+              why == forza::ffcb_ring::GiveUpWhy::kTimeLimit
+                  ? "not ready after 10 s"
+                  : "not ready 2 s after a wake, the worker parked at every look since",
+              skipped_given_up, SkipText(base, scope.object, waited, ring));
       return true;
     }
     if (check.Observe(ring)) {
-      if (woke) LogWake(false, waited);
+      if (woke) LogWake(Woke::kSkipped, waited);
       if (kTrace) TraceWait(base, scope.object, wake, slot, waited, "unfillable, skipped", first);
       LogSkip(unfillable_rate, "no queued HUD frame could fill", skipped_unfillable,
-              "waited " + std::to_string(waited / 1000) + " ms, " + RingText(base, scope.object));
+              SkipText(base, scope.object, waited, ring));
       return true;
     }
     // Nothing a wake could run: look again after the next slice.
@@ -394,7 +423,7 @@ bool WaitBeforeConsume(PPCContext& ctx, uint8_t* base, ConsumeScope& scope, uint
     call.r3.u64 = Load32(base, wake);
     SetEventHandle(call, base);
     woke = true;
-    give_up.Woke();
+    give_up.Woke(waited);
     if (kTrace) trace.our_wakes.fetch_add(1, std::memory_order_relaxed);
   }
 }
@@ -447,7 +476,8 @@ void SlotWaitBody(PPCContext& ctx, uint8_t* base) {
       // Native boolean wrapper: zero -> true, every other result -> false.
       // Only timeout permits a wake; errors must not be retried.
       ctx.r3.u64 = call.r3.u32 == 0;
-      if (woke) LogWake(call.r3.u32 == 0, std::chrono::duration_cast<std::chrono::microseconds>(
+      if (woke) LogWake(call.r3.u32 == 0 ? Woke::kSlotReady : Woke::kNativeWait,
+                        std::chrono::duration_cast<std::chrono::microseconds>(
           std::chrono::steady_clock::now() - start).count());
 #if FORZA_TU4
       if (kTrace) {
@@ -479,7 +509,7 @@ void SlotWaitBody(PPCContext& ctx, uint8_t* base) {
     if (kTrace) trace.our_wakes.fetch_add(1, std::memory_order_relaxed);
 #endif
   }
-  if (woke) LogWake(false, std::chrono::duration_cast<std::chrono::microseconds>(
+  if (woke) LogWake(Woke::kNativeWait, std::chrono::duration_cast<std::chrono::microseconds>(
       std::chrono::steady_clock::now() - start).count());
 #if FORZA_TU4
   would_given_up.fetch_add(1, std::memory_order_relaxed);
@@ -529,6 +559,7 @@ extern "C" REX_FUNC(SlotWait) {
   if (lr == kWorkerWaitReturn || lr == kWorkerFirstWaitReturn) {
     // The HUD worker parks here between its lists (#582).
     const uint32_t event = ctx.r3.u32;
+    if (!is_worker) forza::stall::OnHudWorker();
     is_worker = true;
     parked_event.store(event, std::memory_order_release);
     OriginalSlotWait(ctx, base);
@@ -537,11 +568,21 @@ extern "C" REX_FUNC(SlotWait) {
     worker_wakes.fetch_add(1, std::memory_order_acq_rel);
     return;
   }
+  if (lr == kPassEndWaitNormal || lr == kPassEndWaitCatchUp) {
+    // The pass end's wait for the worker (+0x1A10): when, for the stall dump (#582). Log only.
+    guest_base.store(base, std::memory_order_relaxed);
+    pass_end_render.store(ctx.r3.u32 - kPassEndEventInRender, std::memory_order_relaxed);
+    pass_end_since_us.store(NowUs(), std::memory_order_release);
+    forza::render_hold::WorkerWaitBegin();
+    SlotWaitBody(ctx, base);
+    forza::render_hold::WorkerWaitEnd();
+    pass_end_since_us.store(0, std::memory_order_release);
+    return;
+  }
   // A slot already taken before the consume (#582) is not waited for again.
   const bool taken = lr == kSlotWaitReturn && consuming && ctx.r3.u32 == consuming->event &&
                      (consuming->slot == Slot::kTaken || consuming->slot == Slot::kFailed);
-  const bool worker =
-      !taken && (lr == kSlotWaitReturn || lr == 0x82616B9C || lr == 0x82616C28);
+  const bool worker = !taken && lr == kSlotWaitReturn;
 #else
   const bool worker = lr == kSlotWaitReturn || lr == 0x8259FAB4 || lr == 0x8259FB40;
 #endif
@@ -573,6 +614,28 @@ bool SkipEmptyReplay(PPCContext& ctx, uint8_t* base) {
   return true;
 }
 #endif
+// For the stall dump (stall_watch.cpp): while the render thread is in a pass end's wait for the
+// HUD worker, "render pass waiting N s for the HUD worker (worker parked|busy, queue Q+H)";
+// empty otherwise, under 0.1 s, and in the disc build.
+std::string PassEndWaitText() {
+#if FORZA_TU4
+  const int64_t since = pass_end_since_us.load(std::memory_order_acquire);
+  uint8_t* base = guest_base.load(std::memory_order_relaxed);
+  const uint32_t render = pass_end_render.load(std::memory_order_relaxed);
+  if (!since || !base || !render) return {};
+  const int64_t tenths = (NowUs() - since) / 100000;
+  if (tenths < 1) return {};
+  const uint32_t wake = render + kWakeInRender;
+  const bool parked = parked_event.load(std::memory_order_acquire) == wake;
+  return "render pass waiting " + std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) +
+         " s for the HUD worker (worker " + (parked ? "parked" : "busy") + ", queue " +
+         std::to_string(Load32(base, render + kHudQueueSize)) + "+" +
+         std::to_string(Load32(base, render + kHudQueueCurrent)) + ")";
+#else
+  return {};
+#endif
+}
+
 // At close (forza_app.h): the totals of the #582 guards.
 void LogSummary() {
 #if FORZA_TU4
