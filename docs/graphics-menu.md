@@ -63,8 +63,8 @@ visit's previous Save. A row changed and changed back is not stored, and the
 Quality preset itself never is (the rows it sets are, when they changed). The
 rows are merged into `graphics-settings.json`: what an earlier Save left there,
 and the rows the launcher kept (ReGPU's FSR 1, and any value of a Save the
-game's start does not apply on that PC: a DLSS mode without an RTX card and
-NVIDIA's runtime, SMAA on Direct3D 12, a value the game does not offer; the
+game's start does not apply on that PC: a DLSS mode on a PC without an RTX
+card on Windows, SMAA on Direct3D 12, a value the game does not offer; the
 launcher's row then says "In game: ..."), stay unless this Save changed them;
 the launcher replaces such a row only when that row is changed there. A value
 the start does apply is taken into the launcher, which then shows what runs

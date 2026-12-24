@@ -727,8 +727,9 @@ def _render_reason(cfg, rows, trial) -> str:
     backend, _on_regpu = _start_backend(cfg, trial)
     label = (MODE_LABELS.get(rows.get("upscaler")) if rows.get("upscaler") not in (None, "off") else
              MODE_LABELS.get(rows.get("anti_aliasing"), "That anti-aliasing"))
-    if nvidia and not (_dlss_ok(cfg) and dlss_runtime_at_play(cfg)):
-        return "NVIDIA DLSS needs an RTX card and NVIDIA's runtime, which the launcher sets up on Windows"
+    if nvidia and not _dlss_ok(cfg):
+        # (on a card that runs it Play sets NVIDIA's runtime up when it runs DLSS, so a Save of it is what Play runs)
+        return "NVIDIA DLSS needs an RTX card, on Windows"
     if (nvidia or fsr3_up or separate) and backend != "vulkan":
         return f"{label} needs Vulkan"
     if separate and antialiasing.refusal({**trial, "gpu_backend": backend}):

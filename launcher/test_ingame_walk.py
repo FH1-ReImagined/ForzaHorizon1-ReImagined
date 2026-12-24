@@ -37,18 +37,11 @@ from forza_launcher.config import Config, flatten, parse_toml, render_toml
 from test_ingame_record import game_start_render
 
 _real_read = ingame._read_pending
-_cache = {}
 
 
 def _read(path):
-    """The walk's own reads (never a failure it injects), cached while the file stays the same."""
-    st = os.stat(path)
-    key = (str(path), st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
-    if key not in _cache:
-        if len(_cache) > 4096:
-            _cache.clear()
-        _cache[key] = _real_read(Path(path))
-    return _cache[key]
+    """The walk's own reads: never a failure it injects."""
+    return _real_read(Path(path))
 
 
 def read_rows(path):

@@ -1724,8 +1724,8 @@ fixed depth and checks the rules after each step):
    to defaults writes every row: it is the newest change of each.
 3. A Save's value is either what the game's start runs on this PC, and then the launcher takes it in (it is the
    newer change, and what every start runs), or the start does not apply it here, and then it stays in the file and
-   its row says "In game: ..." with the reason: ReGPU's FSR 1, a DLSS mode or DLAA without an RTX card and NVIDIA's
-   runtime (which the launcher sets up on Windows), SMAA, FSR Native AA or DLAA on Direct3D 12 or with Ultrawide
+   its row says "In game: ..." with the reason: ReGPU's FSR 1, a DLSS mode or DLAA on a PC without an RTX card on
+   Windows (on one with it, Play sets NVIDIA's runtime up and runs the Save's DLSS), SMAA, FSR Native AA or DLAA on Direct3D 12 or with Ultrawide
    gameplay, FSR 3 or DLSS at an Output of 1280 x 720, a value the game does not offer. A Save of SMAA while the
    launcher's Render scale is 4 to 8 is taken in with the Render scale SMAA runs at (the output's: the game's start
    runs SMAA there whatever MSAA scene resolution says). A number saved under Match display is taken in as that
