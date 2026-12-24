@@ -755,7 +755,7 @@ class InGameWindowSyncTests(unittest.TestCase):
         session.relaunch.return_value = False
         session.stop_requested = False
         win.session = session
-        win.session_plan = MagicMock(fm4_track="", save_profile=None)
+        win.session_plan = MagicMock(fm4_circuits=(), save_profile=None)
         with patch.object(game, "exit_is_crash", return_value=False):
             win._poll()
         self.app.processEvents()
@@ -832,7 +832,7 @@ class InGameWindowSyncTests(unittest.TestCase):
                 session.poll.return_value = 1 if crash else 0
                 session.stop_requested = stopped
                 win.session = session
-                win.session_plan = MagicMock(fm4_track="", save_profile=None)
+                win.session_plan = MagicMock(fm4_circuits=(), save_profile=None)
                 with patch.object(game, "exit_is_crash", return_value=crash), \
                         patch.object(game, "crash_reason", return_value="The game crashed."), \
                         patch.object(win, "_prepare_crash_report"):
@@ -1211,7 +1211,7 @@ class InGameWindowSyncTests(unittest.TestCase):
         """Play in VR whose plan records 72 fps, and whose game never runs: `fail` is "session" (it cannot be
         started) or "backup" (the save backup before it is cancelled), or None (it runs)."""
         install = game.GameInstall(self.root, self.root / "forza.exe")
-        plan = MagicMock(vr=True, notes=[], fm4_track="", save_profile=None, env={})
+        plan = MagicMock(vr=True, notes=[], fm4_circuits=(), save_profile=None, env={})
 
         def build_plan(cfg, *_a, **_k):
             cfg.d["vr"]["applied"] = {"frame_rate": 72, "resolution_scale": 2}
@@ -1267,7 +1267,7 @@ class InGameWindowSyncTests(unittest.TestCase):
         session.stop_requested = stopped
         session.shader_warmup = None
         win.session = session
-        win.session_plan = MagicMock(fm4_track="", save_profile=None, vr=vr, env={})
+        win.session_plan = MagicMock(fm4_circuits=(), save_profile=None, vr=vr, env={})
         with patch.object(game, "exit_is_crash", return_value=code not in (0, None)), \
                 patch.object(game, "crash_reason", return_value="The game crashed."), \
                 patch.object(win, "_prepare_crash_report"):

@@ -1,12 +1,15 @@
-// src/hooks/fm4_track_mount.cpp (#648) against the SDK's own file system: an imported circuit's
-// folder seen at game:\media\..., the game folder's other files left as they are, and the
-// converted track's switches as defaults that a set variable outranks.
+// src/hooks/fm4_track_mount.cpp (#648, #1127) against the SDK's own file system: imported
+// circuits' folders seen at game:\media\..., the game folder's other files left as they are, the
+// circuit table (circuits.cpp) and, for the old one-circuit start (fm4_track_dir), the converted
+// track's switches as defaults that a set variable outranks.
 // Linux, with the SDK (SDK=<sdk>/linux-amd64):
 //   clang++ -std=gnu++23 -msse4.1 -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -isystem $SDK/include \
 //     forza-recomp/tests/fm4_track_mount_test.cpp forza-recomp/src/hooks/fm4_track_mount.cpp \
-//     -L$SDK/lib -lrexruntime -Wl,-rpath,$SDK/lib -fuse-ld=lld -o fm4-mount-test && ./fm4-mount-test
+//     forza-recomp/src/hooks/circuits.cpp -L$SDK/lib -lrexruntime -Wl,-rpath,$SDK/lib -fuse-ld=lld -o fm4-mount-test && ./fm4-mount-test
 #include "../src/hooks/fm4_file_error.h"
+#include "../src/hooks/fm4_file_table.h"
 #include "../src/hooks/fm4_track_mount.h"
+#include "../src/hooks/circuits.h"
 
 #include <rex/cvar.h>
 #include <rex/filesystem/devices/host_path_device.h>
@@ -31,6 +34,7 @@ void Configure(const std::filesystem::path& lap, const std::filesystem::path& la
   lap_file = lap;
   laps_file = laps;
 }
+void Clear() { lap_file.clear(), laps_file.clear(); }
 }  // namespace forza::fm4_lap
 
 static int failures = 0;
@@ -90,6 +94,20 @@ int main() {
   CHECK(GameFatalFileError(2, 0, 2) && GameFatalFileError(2, 0, 1392) && !GameFatalFileError(2, 1, 2));
   CHECK(!GameFatalFileError(1, 1, 1392) && !GameFatalFileError(3, 0, 2));
 
+  // the file count of a PVS header (tools/fm4_pvs.py write_fh1), which picks the circuits whose
+  // table of streamed files is raised (#1148)
+  {
+    using forza::fm4_track::PvsFileCount;
+    const uint8_t head[forza::fm4_track::kPvsHead] = {
+        'F', 'P', 'V', 'S', 0, 0, 0, 50, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0x26, 0x68};
+    CHECK(PvsFileCount(head, sizeof head) == 9832);  // Autopark's, before the converter's fix
+    CHECK(PvsFileCount(head, sizeof head - 1) == 0);
+    uint8_t other[sizeof head];
+    std::copy(std::begin(head), std::end(head), other);
+    other[7] = 27;  // FM4's version
+    CHECK(PvsFileCount(other, sizeof other) == 0);
+  }
+
   unsetenv("FORZA_TRACK_DIAG");
   rex::filesystem::VirtualFileSystem vfs;
   // as the runtime mounts the game folder (runtime.cpp)
@@ -140,8 +158,67 @@ int main() {
   CHECK(Env("FORZA_TRACK_NO_TRAFFIC") == "(unset)");
   CHECK(Env("FORZA_TRACK_SPAWN") == "1,2,3");
   CHECK(Env("FORZA_TRACK_DIAG") == "(unset)");  // the diagnostics stay off on a circuit (#825)
-  CHECK(lap_file == track / "lap.txt");
-  CHECK(laps_file == tmp / "data" / "fm4-tracks" / "laps" / "suzuka.jsonl");
+  // the old start's circuit is free roam's row 317 (its database changed that row)
+  const auto* legacy = forza::circuits::Find("suzuka");
+  CHECK(legacy && legacy->info.free_row == 317 && legacy->dir == track);
+  CHECK(forza::circuits::Current() == nullptr);  // nothing loaded yet: every circuit switch off
+
+  // #1127: every circuit of fm4_tracks_root beside Colorado, on a fresh file system
+  rex::cvar::SetFlagByName("fm4_track_dir", "");
+  unsetenv("FORZA_INSECURE_FILES");
+  unsetenv("FORZA_FM4_COL");
+  unsetenv("FORZA_FM4_STX");
+  unsetenv("FORZA_TRACK_SPAWN");
+  const fs::path game2 = tmp / "game2", store = tmp / "data2" / "fm4-tracks";
+  const std::string game_manifest = "<ZipFiles>\r\n<Zip name=\"\\tracks\\colorado\\bin.zip\" />\r\n</ZipFiles>\r\n";
+  Put(game2 / "media" / "zipmanifest.xml", game_manifest);
+  Put(game2 / "media" / "tracks" / "colorado" / "bin.zip", "colorado");
+  Put(game2 / "media" / "audio" / "tracks" / "colorado" / "amb.fev", "co");
+  for (const char* name : {"Suzuka", "LeMans"}) {
+    std::string lower = name;
+    for (auto& ch : lower) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+    const fs::path c = store / lower;
+    Put(c / "media" / "zipmanifest.xml", game_manifest.substr(0, game_manifest.size() - 13) +
+        "<Zip name=\"\\tracks\\" + lower + "\\bin.zip\" />\r\n</ZipFiles>\r\n");
+    Put(c / "media" / "tracks" / name / "bin.zip", lower);
+    Put(c / "media" / "audio" / "tracks" / name / "amb.fev", "fev");
+    Put(c / "spawn.txt", "1,2,3,0,1\n");
+    Put(c / "circuit.txt", "key=" + lower + "\nsource=FM4\ntrack=" + name + "\nenvironment=50\nlayout=0\n" +
+        (lower == "suzuka" ? "free_row=20210\nrace_row=20211\nrace_dev=FM4_SUZUKA_FULL\n" : "free_row=20100\nrace_row=0\n") +
+        "name=" + name + "\n");
+  }
+  Put(store / "old" / "media" / "tracks" / "Old" / "bin.zip", "old");  // no circuit.txt: left out
+  Put(store / "laps" / "suzuka.jsonl", "{}\n");
+  rex::filesystem::VirtualFileSystem vfs2;
+  auto device2 = std::make_unique<rex::filesystem::HostPathDevice>("\\Device\\Harddisk0\\Partition1", game2, true);
+  CHECK(device2->Initialize());
+  CHECK(vfs2.RegisterDevice(std::move(device2)));
+  CHECK(vfs2.RegisterSymbolicLink("game:", "\\Device\\Harddisk0\\Partition1"));
+  rex::cvar::SetFlagByName("fm4_tracks_root", store.string());
+  forza::fm4_mount::Install(&vfs2);
+  CHECK(Opens(vfs2, "game:\\media\\tracks\\suzuka\\bin.zip", 6));
+  CHECK(Opens(vfs2, "game:\\media\\tracks\\lemans\\bin.zip", 6));
+  CHECK(Opens(vfs2, "game:\\media\\tracks\\colorado\\bin.zip", 8));
+  CHECK(Opens(vfs2, "game:\\media\\audio\\tracks\\LeMans\\amb.fev", 3));
+  CHECK(vfs2.ResolvePath("game:\\media\\tracks\\old") == nullptr);
+  {  // the game's manifest with one line per circuit; the game folder's file untouched
+    std::ifstream in(store / ".mount" / "zipmanifest.xml", std::ios::binary);
+    const std::string merged((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(merged.find("\\tracks\\colorado\\bin.zip") != std::string::npos);
+    CHECK(merged.find("\\tracks\\suzuka\\bin.zip") != std::string::npos);
+    CHECK(merged.find("\\tracks\\lemans\\bin.zip") != std::string::npos);
+    auto* m = vfs2.ResolvePath("game:\\media\\zipmanifest.xml");
+    CHECK(m && m->size() == merged.size());
+    CHECK(fs::file_size(game2 / "media" / "zipmanifest.xml") == game_manifest.size());
+  }
+  CHECK(Env("FORZA_INSECURE_FILES") == "zipmanifest.xml|\\tracks\\lemans\\|\\tracks\\suzuka\\");
+  CHECK(Env("FORZA_FM4_COL") == "(unset)");  // the switches follow the world loaded (circuits.cpp)
+  CHECK(Env("FORZA_TRACK_SPAWN") == "(unset)");
+  const auto* suzuka = forza::circuits::Find("suzuka");
+  CHECK(suzuka && suzuka->info.free_row == 20210 && suzuka->info.race_row == 20211 && suzuka->dir == store / "suzuka");
+  CHECK(suzuka && suzuka->spawn == "1,2,3,0,1");
+  CHECK(forza::circuits::ByTrack("LEMANS") && forza::circuits::ByTrack("lemans")->info.free_row == 20100);
+  CHECK(forza::circuits::Find("old") == nullptr);
 
   fs::remove_all(tmp);
   if (failures) {

@@ -385,8 +385,10 @@ class SavesPage(QWidget):
         if profile is None:
             launch()
             return
-        # a start on an FM4 circuit (experimental, #648) always backs the save up first
-        automatic = self.cfg.d['save_manager']['automatic'] or bool(getattr(plan, 'fm4_track', ''))
+        # a start with FM4 circuits imported (experimental, #648, #1127) always backs the save up first
+        # and so does one in a Forza Horizon 2 world (#821)
+        world = getattr(plan, 'fm4_track', '') or ''  # the world's folder: its state stays in the save
+        automatic = self.cfg.d['save_manager']['automatic'] or bool(getattr(plan, 'fm4_circuits', ()) or world)
         keep = self.cfg.d['save_manager']['keep_automatic']
         # New profiles need neither a directory scan nor a backup worker.
         if not profile.folder.exists() and not (profile.folder.parent / '.save-manager-restore.json').exists():
@@ -404,7 +406,7 @@ class SavesPage(QWidget):
             # the FM4 circuits' states out of the profile before it overflows (#850)
             try:
                 trim = save_editor.trim_circuit_states(
-                    self.cfg, profile, getattr(plan, 'fm4_track', '') or '', task.cancelled,
+                    self.cfg, profile, world, task.cancelled,
                     self._copy_progress(task), keep_automatic=keep, owner=owner,
                     overrides=overrides)
             except saves.Cancelled:

@@ -147,7 +147,7 @@ class SaveUITests(unittest.TestCase):
         def trim(cfg, profile, keep, cancelled, progress, keep_automatic, owner, overrides):
             calls.append((profile, keep, keep_automatic))
             return result
-        plan = SimpleNamespace(save_profile=self.profile, fm4_track='suzuka')
+        plan = SimpleNamespace(save_profile=self.profile, fm4_circuits=('suzuka',))
         for result in (save_editor.CircuitTrim((), False, None, save_editor.DAMAGED),
                        save_editor.CircuitTrim(('Alps',), True, None)):
             with patch.object(save_editor, 'trim_circuit_states', side_effect=trim), \
@@ -156,7 +156,7 @@ class SaveUITests(unittest.TestCase):
                 self.wait_done()
             self.assertEqual(self.win.play.warn.text(), result.note())
         keep = self.page.cfg.d['save_manager']['keep_automatic']
-        self.assertEqual(calls, [(self.profile, 'suzuka', keep)]*2)
+        self.assertEqual(calls, [(self.profile, '', keep)]*2)  # every circuit's state out (#1127)
         self.assertEqual(launched, [True, True])
         # a failure while checking the profile is logged and does not stop the start
         with patch.object(save_editor, 'trim_circuit_states', side_effect=saves.SaveError('busy')), \

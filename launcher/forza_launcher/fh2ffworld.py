@@ -3,8 +3,8 @@
 Forza Horizon 2 Presents Fast & Furious (Xbox 360) is FH2's southern Europe cut to an area round
 Nice; FH2's own world is the whole of it. tools/fh2ff_world.py makes either a world FH1's free
 roam drives (docs/fh2ff-world.md); this runs it from the launcher and keeps the result where the
-FM4 circuits are (fm4tracks.py), so the Play page's picker offers it and a start in it works as
-one on a circuit:
+FM4 circuits are (fm4tracks.py). The Play page's "Drive in" chooses a world for the next start,
+where it takes free roam's place (the circuits stand beside Colorado and are left out then):
 
   <data>/fm4-tracks/<key>/              the world (key "anthem" F&F's, "fh2" FH2's):
                                         media/tracks/Anthem (its archive, ribbon, collision, road
@@ -13,7 +13,7 @@ one on a circuit:
   <data>/mods/.fm4-track-<key>/         its database (free roam loads the world), game modes,
                                         lighting files and, with FH2's files, the map's art
 
-What a start in it sets differs from a circuit's (fm4tracks.configure): the game's plain-file
+What a start in it sets (configure): the game mounts the one folder (fm4_track_dir), its plain-file
 switch for the world's changed files and the start on its road (FORZA_INSECURE_FILES,
 FORZA_TRACK_SPAWN), and a circuit's collision and no-traffic switches off (FORZA_FM4_COL=0,
 FORZA_TRACK_NO_TRAFFIC=0: the world's fm4_stream_blocks.txt, which sizes the game's streaming
@@ -21,11 +21,13 @@ pool, would turn them on): the world's collision streams as FH1's own does and t
 roads. The game folder is never changed; nothing is downloaded and nothing leaves this PC.
 """
 import json
+import shutil
+import sqlite3
 import tempfile
 import time
 from pathlib import Path
 
-from . import fm4cars, fm4tracks
+from . import fm4cars, fm4tracks, mods
 
 FOLDER = "Anthem"                 # both worlds' folder (FH2's codename); the game's track key "anthem"
 TOOL_KEY = "anthem"               # the tool's output: fm4-tracks/anthem and mods/fh2ff-anthem
@@ -36,7 +38,9 @@ FF_TITLE, FH2_TITLE = 0x4D530AB5, 0x4D530AA4
 
 # key: (track.json kind, name, the game's title id)
 WORLDS = {"anthem": ("fh2ff", "Fast & Furious", FF_TITLE), "fh2": ("fh2", "Forza Horizon 2", FH2_TITLE)}
-KINDS = {kind for kind, _, _ in WORLDS.values()}
+KINDS = {kind for kind, _, _ in WORLDS.values()}   # fm4tracks.WORLD_KINDS
+COLORADO = "FH1's Colorado"
+MERGED_MOD = ".fh2-world-db"       # another mod's database with the world's rows in it
 KEY = "anthem"                    # F&F's (the first import)
 KIND = WORLDS[KEY][0]
 NAME = WORLDS[KEY][1]
@@ -187,9 +191,117 @@ def world_room(room: str, key: str) -> str:
     return kept + ending.decode("utf-8", errors="ignore")
 
 
-def configure(info, env: dict, notes: list, room=""):
-    """A start in a world (fm4tracks.configure calls this for its kinds): its own switches. The
-    server chosen in the Online settings stays: the game's Single Player and its online free
+def worlds(cfg) -> list:
+    return [i for i in fm4tracks.imports(cfg) if fm4tracks.is_world(i)]
+
+
+def selected(cfg) -> str:
+    """The world chosen for Play ("" for Colorado). A choice whose import is gone is Colorado."""
+    s = cfg.d.get("fh2_worlds")
+    key = s.get("selected", "") if isinstance(s, dict) else ""
+    return key if any(i["key"] == key for i in worlds(cfg)) else ""
+
+
+def select(cfg, key: str):
+    if key and not any(i["key"] == key for i in worlds(cfg)):
+        raise Fh2ffError(f"{key} is not imported.")
+    s = cfg.d.get("fh2_worlds")
+    if not isinstance(s, dict):
+        s = cfg.d["fh2_worlds"] = {}
+    s["selected"] = key or ""
+    cfg.save()
+
+
+def choices(cfg) -> list:
+    """[(key, label)] for the picker: Colorado first."""
+    return [("", COLORADO)] + [(i["key"], f"{i['name']} (experimental)") for i in worlds(cfg)]
+
+
+def merge_db(base_db: Path, world_db: Path, out_db: Path):
+    """out_db: base_db (another mod's database) with the world's rows put in: its Environments
+    row, free roam's Tracks row 317 on it, and the Tracks rows of its own environment (its races
+    and arenas, tools/fh2ff_world.py)."""
+    src = sqlite3.connect(f"file:{world_db.as_posix()}?mode=ro", uri=True)
+    try:
+        free = src.execute("SELECT MediaName, EnvironmentId, RibbonIndex FROM Tracks WHERE id=?",
+                           (fm4tracks.FREE_ROAM_TRACK,)).fetchone()
+        if not free:
+            raise Fh2ffError("The world's database has no free roam row: import it again.")
+
+        def rows(table, where, values):
+            cur = src.execute(f"SELECT * FROM {table} WHERE {where}", values)
+            names = [c[0] for c in cur.description]
+            return [dict(zip(names, r)) for r in cur]
+        env = rows("Environments", "Id=?", (free[1],))
+        own = rows("Tracks", "EnvironmentId=? AND MediaName=? AND id<>?", (free[1], free[0], fm4tracks.FREE_ROAM_TRACK))
+    finally:
+        src.close()
+    out_db.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(base_db, out_db)
+    db = sqlite3.connect(out_db)
+    try:
+        for table, key, new in (("Environments", "Id", env), ("Tracks", "id", own)):
+            have = [r[1] for r in db.execute(f"PRAGMA table_info({table})")]
+            for row in new:
+                use = [c for c in have if c in row]
+                db.execute(f"DELETE FROM {table} WHERE {key}=?", (row[key],))
+                db.execute(f"INSERT INTO {table} ({','.join('[' + c + ']' for c in use)}) VALUES "
+                           f"({','.join('?' * len(use))})", [row[c] for c in use])
+        db.execute("UPDATE Tracks SET MediaName=?, EnvironmentId=?, RibbonIndex=? WHERE id=?",
+                   (*free, fm4tracks.FREE_ROAM_TRACK))
+        db.commit()
+    finally:
+        db.close()
+
+
+def mods_for(cfg, key, write=True, leave_out=()) -> list:
+    """The mod folders to add after the player's mods: the world's own, then, when a mod of the
+    player's changes the database too (such as the FM4 cars; never one of `leave_out`, the mods
+    this start leaves out), that database with the world's rows in it."""
+    out = [fm4tracks.mod_folder(key)]
+    root = mods.mods_dir(cfg)
+    world_db, merged = fm4tracks._gamedb_of(root / out[0]), root / MERGED_MOD
+    other = None
+    for m in mods.enabled(cfg):
+        if "db/gamedb.slt" in m.names and m.folder not in leave_out:
+            other = root / m.folder
+    if write:
+        fm4tracks._clear_dir(merged)
+    if other is None or world_db is None:
+        return out
+    if write:
+        merge_db(fm4tracks._gamedb_of(other), world_db, merged / "media" / "db" / "gamedb.slt")
+        (merged / "mod.toml").write_text(f'name = "The world\'s database over {other.name}"\n', encoding="utf-8")
+    return out + [MERGED_MOD]
+
+
+def configure(cfg, env: dict, args: list, notes: list, write=True, leave_out=()) -> str:
+    """A start in the world chosen on the Play page: the game mounts its folder in free roam's
+    place (--fm4_track_dir), its mod loads last and its switches are set. Nothing at all for
+    Colorado. Returns the world's key, "" for Colorado."""
+    key = selected(cfg)
+    if not key:
+        if write:
+            fm4tracks._clear_dir(mods.mods_dir(cfg) / MERGED_MOD)
+        return ""
+    info = fm4tracks.find(cfg, key)
+    extra = mods_for(cfg, key, write, leave_out)
+    for i, a in enumerate(args):
+        if a.startswith("--forza_mods="):
+            have = [] if a == "--forza_mods=" + mods.NONE else a.split("=", 1)[1].split("|")
+            args[i] = "--forza_mods=" + "|".join([m for m in have if m not in extra] + extra)
+    args.append(f"--fm4_track_dir={info['path']}")
+    # no Discord activity: it would name an area of Colorado
+    if not any(a.startswith("--discord_presence") for a in args):
+        args.append("--discord_presence=false")
+    _switches(info, env, notes, room=str(cfg.settings.get("live_room", "") or ""))
+    if fm4tracks.installed(cfg):
+        notes.append("Your imported circuits (CIRCUITS) are left out of a start in this world.")
+    return key
+
+
+def _switches(info, env: dict, notes: list, room=""):
+    """The variables of a start in a world, and its note. The server chosen in the Online settings stays: the game's Single Player and its online free
     roam both start on the world's road (the game's teleport hook places the car, hooks/
     fm4_track.cpp). The world has a room of its own (world_room), also in an offline start: the
     pause menu can join a server from it."""

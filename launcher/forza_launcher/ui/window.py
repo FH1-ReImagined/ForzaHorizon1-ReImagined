@@ -1083,15 +1083,22 @@ class MainWindow(QMainWindow):
         stopped = getattr(self.session, "stop_requested", False) is True
         self.session.cleanup()
         self.session = None
-        # a session on an imported FM4 circuit (#648) sends nothing: its shaders are FM4's
-        fm4_circuit = bool(getattr(self.session_plan, "fm4_track", ""))
+        # a session that drove an imported FM4 circuit (#648, #1127) sends no shader list: its
+        # shaders are FM4's. Co-op results are as in any session
+        # (a Forza Horizon 2 world's are FH2's, and its co-op results count nowhere, #821)
+        world = bool(getattr(self.session_plan, "fh2_world", ""))
+        fm4_circuit = world
+        if getattr(self.session_plan, "fm4_circuits", ()):
+            from .. import fm4tracks
+            fm4_circuit = fm4tracks.drove_circuit(game.log_path_of(self.session_plan),
+                                                  game.session_roll(self.session_plan))
         try:  # shader lists from play (#276): in the background, silent, never holds up Play
             if not fm4_circuit:
                 shader_share.share_in_background(self.cfg, self.session_plan)
         except Exception as e:
             paths.log_error("start the shader list upload", e)
         try:  # co-op campaign results (#309): the player's own festival event results to its save
-            if not fm4_circuit:
+            if not world:
                 profile = getattr(self.session_plan, "save_profile", None)
                 coop_grant.record_session(self.cfg, profile, getattr(self, "_session_started", 0),
                                           time.time())

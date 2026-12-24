@@ -327,12 +327,14 @@ class LaunchPlan:
     save_profile: object = None
     log_before_start: tuple | None = None  # identify a leftover log if this process never writes one
     roll_before_start: tuple | None = None  # the same for its roll (forza.1.log, session_roll)
-    # the track folder of the circuit or world this start drives on (#648), "" for Colorado: the
+    fm4_circuits: tuple = ()  # the imported FM4 circuits this start mounts (#648, #1127)
+    # the track folder of the Forza Horizon 2 world this start drives in (#821), "" for Colorado: the
     # game names its state in the save by it (save_editor.trim_circuit_states). Both FH2 worlds'
-    # is Anthem, whatever their key.
+    # is Anthem, whatever their key (fh2_world).
     fm4_track: str = ""
     log_kept_end: bytes | None = None  # the last bytes of a log that could not be moved aside (session_start)
     vr: bool = False     # "Play in VR" (#1092: the window forgets its record when the game ends)
+    fh2_world: str = ""       # or the Forza Horizon 2 world it starts in (#821, fh2ffworld.py)
 
     def command_line(self) -> str:
         # Display only (the preview and `print-command`): the launcher starts self.argv as a list.
@@ -835,22 +837,24 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
     from . import upload_site  # the photo and movie upload texts name forza.dyotson.dev when Play goes online (#875)
     upload_site.launch_args(cfg, args, write, log)
     args += texture_packs.launch_args(cfg, named)  # the packs turned on, in order (#384)
-    # An imported FM4 circuit chosen on the Play page (#648, experimental): its game folder, mods
-    # and switches, offline. Colorado (the default) changes nothing here.
+    # The imported FM4 circuits (#648, #1127, experimental): mounted beside Colorado, loaded from
+    # the title screen's CIRCUITS. Nothing at all without an import.
     from . import fm4tracks
-    track = fm4tracks.configure(cfg, env, args, unset, notes, write)
-    if track is not None and not env.get("FORZA_SERVER"):
-        server_argv = None     # a circuit is offline; an FH2 world keeps the Online settings' server
+    # One of Forza Horizon 2's worlds (#821, fh2ffworld.py) chosen on the Play page takes free roam's
+    # place for this start instead, without the circuits.
+    from . import fh2ffworld
+    world = fh2ffworld.configure(cfg, env, args, notes, write, leave_out)
+    circuits = () if world else fm4tracks.configure(cfg, env, args, unset, notes, write, log, leave_out,
+                                                    has_update=extra_update or (game.dir / "update").is_dir())
     args += extra
     own_env = parse_env(cfg.advanced.get("extra_env", ""))
     env.update(own_env)
-    if track is not None and track.get("kind") in ("fh2ff", "fh2"):
+    if world:
         # whichever server and room the player set (an empty FORZA_ROOM too), the room keeps the
         # world's ending: the server tells a world by it, and keeps no results from one. Offline
         # too: the pause menu can still join a server from there (FORZA_JOIN_SERVER)
-        from . import fh2ffworld
         room = own_env.get("FORZA_ROOM") or str(cfg.settings.get("live_room", "") or "")
-        env["FORZA_ROOM"] = fh2ffworld.world_room(room, str(track["key"]))
+        env["FORZA_ROOM"] = fh2ffworld.world_room(room, world)
 
     if not paths.IS_WINDOWS:
         # play.sh: LD_LIBRARY_PATH="$SDK/lib:$BUILD" for a source build, "$DIR" for a package.
@@ -869,7 +873,8 @@ def _build_plan(cfg: Config, game: GameInstall, write, refresh_xenia, log, saver
         save_profile = saves.profile_for(cfg, root=root)
     return LaunchPlan(game, game.dir, [str(game.exe)] + args, env, unset, toml_path,
                       toml_text, server_argv, notes, home, dlss_status_file, dict(cfg.d['haptics']),
-                      save_profile=save_profile, fm4_track=str(track.get("folder") or track["key"]).lower() if track else "")
+                      save_profile=save_profile, fm4_circuits=tuple(circuits), fh2_world=world,
+                      fm4_track=fh2ffworld.FOLDER.lower() if world else "")
 
 
 def log_path_of(plan: "LaunchPlan"):

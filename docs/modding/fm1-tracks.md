@@ -16,6 +16,10 @@ This page is for working on the conversion.
 `tools/fm1_tracks.py list FM1_DISC FM4_DISC1` names the circuits both discs have. Both tools
 are plain Python (no numpy or PIL): a circuit takes 15 to 50 seconds to lay out.
 
+The six circuits FM4 has too are staged under a name of their own as well (`staged_name`:
+`FM1Tsukuba`), with their `Environments` id from `SHARED_ENVIRONMENTS` (140-145), so they install
+beside FM4's (#1127).
+
 | Circuit | FM1 folder | Collision shared with FM4 | Visibility reach |
 |---|---|---|---|
 | Tsukuba | `tsukuba` | 88 % of the vertices | 700 m |
@@ -77,7 +81,10 @@ as it loaded; a short view did not help. So:
 - where that is not enough (Tokyo, New York, Rio, Road Atlanta), FM1's lightmaps of 128 or less a side go into
   512 x 512 atlases of one size each, their blocks copied (`fm1_tex.Atlases`; Tokyo's 1,142 into
   21 pages; DXT5 ones as DXT1), and lit meshes are joined like the unlit ones;
-- the stage refuses a circuit still over `MAX_LOAD`. Tokyo now: 3,563 models and 1,397 textures.
+- the stage refuses a circuit still over `MAX_LOAD`. Tokyo now: 3,563 models and 1,397 textures;
+- the launcher converts them with `FM4_PVS_FAR_NEAR=0`: a zone gets its own and its six neighbours'
+  instances, without the next ring's that FM4's circuits have. FM1's meshes are models of their
+  own, so with that ring Tokyo asked for 3,023 models and 1,268 textures at once and faulted.
 
 The nine were driven on the rig (2026-11-17, a build of this branch): Tokyo, New York, Rio,
 Alpine Ring and Blue Mountains timed laps and sectors, Road Atlanta and the Test Track laps;

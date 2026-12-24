@@ -28,7 +28,9 @@
 // 605.6,598.5,-134.1,0.61,-0.79) moves the player car's teleports there (the spawn into free roam, a car
 // reset), facing (fx, 0, fz) when given, and logs every vehicle teleport. Called from the teleport hook in teleport_velocity.cpp.
 
+#include "circuits.h"
 #include "fm4_file_error.h"
+#include "fm4_file_table.h"
 #include "fm4_stream_textures.h"
 #include "../platform/fixed_gpu_heap.h"
 
@@ -45,27 +47,49 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
+#include <string>
 
 namespace forza::fm4_track {
 
+namespace {
+struct Spawn {
+  bool on = false, heading = false;
+  float x = 0, y = 0, z = 0, fx = 0, fz = 0;
+};
+Spawn ParseSpawn(const char* p) {
+  Spawn s;
+  const int n = p ? std::sscanf(p, "%f,%f,%f,%f,%f", &s.x, &s.y, &s.z, &s.fx, &s.fz) : 0;
+  s.on = n >= 3;
+  s.heading = n == 5;
+  if (s.heading) {
+    const float m = std::sqrt(s.fx * s.fx + s.fz * s.fz);
+    s.heading = m > 0;
+    if (s.heading) { s.fx /= m; s.fz /= m; }
+  }
+  return s;
+}
+}  // namespace
+
 void OnTeleport(PPCContext& ctx, uint8_t* base) {
 #if FORZA_TU4
-  static const struct Spawn {
-    bool on = false, heading = false;
-    float x = 0, y = 0, z = 0, fx = 0, fz = 0;
-  } spawn = [] {
-    Spawn s;
-    const char* p = std::getenv("FORZA_TRACK_SPAWN");
-    const int n = p ? std::sscanf(p, "%f,%f,%f,%f,%f", &s.x, &s.y, &s.z, &s.fx, &s.fz) : 0;
-    s.on = n >= 3;
-    s.heading = n == 5;
-    if (s.heading) {
-      const float m = std::sqrt(s.fx * s.fx + s.fz * s.fz);
-      s.heading = m > 0;
-      if (s.heading) { s.fx /= m; s.fz /= m; }
+  // #1127: only in a circuit's free drive (never Colorado, never a race: the game puts the
+  // race cars on its grid), at that circuit's spawn; FORZA_TRACK_SPAWN (a developer's) wins.
+  const auto* circuit = forza::circuits::Current();
+  if (!circuit || forza::circuits::InRace()) return;
+  static const Spawn dev = ParseSpawn(std::getenv("FORZA_TRACK_SPAWN"));
+  static std::mutex spawn_mutex;
+  static std::string spawn_text;
+  static Spawn spawn_of_circuit;
+  Spawn spawn = dev;
+  if (!spawn.on) {
+    std::lock_guard lock(spawn_mutex);
+    if (spawn_text != circuit->spawn) {
+      spawn_text = circuit->spawn;
+      spawn_of_circuit = ParseSpawn(spawn_text.c_str());
     }
-    return s;
-  }();
+    spawn = spawn_of_circuit;
+  }
   if (!spawn.on) return;
   // lvx byte-reverses the vector: x is the top lane (world_challenge.cpp).
   REXLOG_INFO("FM4TRACK: teleport of vehicle {:08X} to {:.1f},{:.1f},{:.1f}", ctx.r3.u32,
@@ -81,13 +105,17 @@ void OnTeleport(PPCContext& ctx, uint8_t* base) {
     }
     REXLOG_INFO("FM4TRACK: teleport orientation at {:08X}:{}", ctx.r4.u32, o);
   }
-  // Only the player's car: the first car teleported (the spawn into free roam) is it. The
-  // free-roam AI drivers are teleported too, to their own places.
+  // Only the player's car: the first car teleported (the spawn into free roam) is it, again
+  // on every world load (#1127: a latch kept from an earlier world took a new world's car for
+  // traffic). The free-roam AI drivers are teleported too, to their own places.
   static std::atomic<uint32_t> player{0};
+  static std::atomic<uint32_t> latch_world{0};
+  const uint32_t world = forza::circuits::WorldLoads();
+  if (latch_world.exchange(world) != world) player.store(0);
   uint32_t expected = 0;
   if (!player.compare_exchange_strong(expected, ctx.r3.u32) && expected != ctx.r3.u32) {
-    // FORZA_TRACK_NO_TRAFFIC=1: the other cars (free roam's traffic and drivers) go far below
-    // the circuit, where nothing holds them.
+    // FORZA_TRACK_NO_TRAFFIC=1 (development; a circuit's free drive is requested without traffic
+    // instead, circuits.cpp): the other cars go far below the circuit, where nothing holds them.
     if (std::getenv("FORZA_TRACK_NO_TRAFFIC")) ctx.v1.f32[2] = -2000.0f;
     return;
   }
@@ -134,6 +162,7 @@ void OnTeleport(PPCContext& ctx, uint8_t* base) {
 #include <cstring>
 #include <chrono>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <set>
@@ -409,7 +438,7 @@ extern "C" REX_FUNC(sub_82CBF3E0) {
   // PENDING), which the game lets pass: tens of thousands a session on a circuit, so only the
   // fatal ones are logged.
   if (forza::fm4_track::GameFatalFileError(ctx.r3.s32, ctx.r4.u32, ctx.r5.u32) &&
-      (std::getenv("FORZA_TRACK_SPAWN") || TrackDiag() || PvsTrace())) {
+      (std::getenv("FORZA_TRACK_SPAWN") || forza::circuits::Any() || TrackDiag() || PvsTrace())) {
     std::string chain;
     uint32_t frame = ctx.r1.u32;
     for (int i = 0; i < 12 && Stack(frame) && GuestReadable(frame); ++i) {
@@ -427,7 +456,7 @@ extern "C" REX_FUNC(sub_82CBF3E0) {
 // The dirty disc message (sub_82CC94E8): who showed it.
 extern "C" REX_FUNC(__imp__sub_82CC94E8);
 extern "C" REX_FUNC(sub_82CC94E8) {
-  if (std::getenv("FORZA_TRACK_SPAWN") || TrackDiag() || PvsTrace()) {
+  if (std::getenv("FORZA_TRACK_SPAWN") || forza::circuits::Any() || TrackDiag() || PvsTrace()) {
     std::string chain;
     uint32_t frame = ctx.r1.u32;
     for (int i = 0; i < 16 && Stack(frame) && GuestReadable(frame); ++i) {
@@ -713,12 +742,9 @@ struct Fm4Stx {
   std::vector<TileModel> tile_models;
   uint32_t tiled_models = 0;
 };
-const Fm4Stx& Fm4StxConfig() {
-  static const Fm4Stx c = [] {
+// The pack's configuration from "<track>|<numbers file>" (FORZA_FM4_STX's form).
+Fm4Stx LoadStx(const std::string& v) {
     Fm4Stx c;
-    const char* p = std::getenv("FORZA_FM4_STX");
-    if (!p) return c;
-    const std::string v = p;
     const auto bar = v.find('|');
     if (bar == std::string::npos) return c;
     for (char ch : v.substr(0, bar)) c.track += char(std::tolower(static_cast<unsigned char>(ch)));
@@ -767,8 +793,38 @@ const Fm4Stx& Fm4StxConfig() {
     REXLOG_INFO("FM4TRACK: {} static texture pack: {} texture numbers, {} records, {} models with atlas tiles",
                 c.track, c.ids.size(), c.atlas_of.size(), c.tiled_models);
     return c;
-  }();
-  return c;
+}
+// #1127: every mounted circuit has its own pack numbers; the one in use is the pack's whose
+// track loaded last (set when the game reads <track>.stx.bin, sub_82E323A0 below), none for
+// Colorado. FORZA_FM4_STX (development) names one more.
+std::mutex stx_mutex;
+std::map<std::string, std::unique_ptr<Fm4Stx>> stx_configs;
+std::atomic<const Fm4Stx*> stx_current{nullptr};
+const Fm4Stx* StxFor(const std::string& track) {
+  std::lock_guard lock(stx_mutex);
+  auto it = stx_configs.find(track);
+  if (it != stx_configs.end()) return it->second.get();
+  std::string spec;
+  if (const char* p = std::getenv("FORZA_FM4_STX")) {
+    const std::string v = p;
+    std::string name;
+    for (char ch : v.substr(0, v.find('|'))) name += char(std::tolower(static_cast<unsigned char>(ch)));
+    if (name == track) spec = v;
+  }
+  if (spec.empty()) {
+    if (const auto* circuit = forza::circuits::ByTrack(track); circuit && !circuit->stx.empty())
+      spec = track + "|" + circuit->stx.string();
+  }
+  std::unique_ptr<Fm4Stx> made;
+  if (!spec.empty()) made = std::make_unique<Fm4Stx>(LoadStx(spec));
+  const Fm4Stx* out = made.get();
+  stx_configs.emplace(track, std::move(made));
+  return out;
+}
+const Fm4Stx& Fm4StxConfig() {
+  static const Fm4Stx none;
+  const Fm4Stx* c = stx_current.load();
+  return c ? *c : none;
 }
 // FM4's atlas tiles (see Fm4Stx::atlas_of): each such record's texture object becomes its
 // atlas's (the pack entry's record's), before the objects' user lists are made (sub_82E24248),
@@ -884,22 +940,23 @@ std::string world_track;
 // The pack's loop (in sub_82E323A0): n = sub_82D095C0, numbers = sub_82D099E0 (the last
 // data symbol), then n - 1 textures one symbol at a time from the end, sub_82D09648.
 extern "C" REX_FUNC(sub_82E323A0) {
-  const Fm4Stx& c = Fm4StxConfig();
   std::string path = CString(base, ctx.r5.u32);
   if (TrackDiag()) {
     REXLOG_INFO("FM4TRACK: texture pack '{}' r7 {:08X} r8 {:08X}", path, ctx.r7.u32, ctx.r8.u32);
   }
   for (auto& ch : path) ch = char(std::tolower(static_cast<unsigned char>(ch)));
   if (const auto stx = path.rfind(".stx.bin"); stx != std::string::npos) {
-    const auto slash = path.find_last_of("\\/", stx);
+    const auto slash = path.find_last_of("\\/:", stx);
     const auto from = slash == std::string::npos ? 0 : slash + 1;
-    const std::string track = path.substr(from, stx - from);
+    const std::string track = path.substr(from, stx - from);  // whose pack this is
+    stx_current = StxFor(track);
     auto* vfs = rex::system::kernel_state()->file_system();
     if (!track.empty() && vfs && vfs->ResolvePath("game:\\media\\tracks\\" + track)) {  // a track's pack
       std::lock_guard<std::mutex> lock(world_track_mu);
       world_track = track;
     }
   }
+  const Fm4Stx& c = Fm4StxConfig();
   fm4_stx_active =
       !c.ids.empty() && path.find("\\" + c.track + ".stx.bin") != std::string::npos;
   fm4_stx_last = fm4_stx_ids = 0;
@@ -1566,13 +1623,70 @@ extern "C" REX_FUNC(sub_82D21528) {
 // come with 1, its cells streamed as .fiz files with the zones). FORZA_FM4_COL=1 passes 0:
 // a converted FM4 track keeps its cells in the .col file (tools/fm4_col.py).
 extern "C" REX_FUNC(__imp__sub_82E0B2A8);
+// #1127: only while a circuit's world loads (circuits::Current(), its free drive and race
+// rows alike): forced on Colorado's index it read past it and crashed (the E2 spike), and a
+// race without it never moved (its cars got no ground, E1). FORZA_FM4_COL=0 turns it off,
+// another value forces it on (development).
 extern "C" REX_FUNC(sub_82E0B2A8) {
-  if (std::getenv("FORZA_FIZ_TRACE") || std::getenv("FORZA_FM4_COL")) {
+  const char* dev = std::getenv("FORZA_FM4_COL");
+  const bool whole = dev ? *dev && *dev != '0' : forza::circuits::Current() != nullptr;
+  if (std::getenv("FORZA_FIZ_TRACE") || whole) {
     REXLOG_INFO("FM4TRACK: collision index: r5 {} r6 {}{}", ctx.r5.u32, ctx.r6.u32,
-                std::getenv("FORZA_FM4_COL") ? ", cells read whole (FORZA_FM4_COL)" : "");
+                whole ? ", cells read whole (circuit)" : "");
   }
-  if (std::getenv("FORZA_FM4_COL")) ctx.r5.u64 = 0;
+  if (whole) ctx.r5.u64 = 0;
   __imp__sub_82E0B2A8(ctx, base);
+}
+#endif
+
+#if FORZA_TU4
+// The table of a track's streamed files (sub_82E22E40, CExtraFileStreamingManager::Initialise:
+// r4 the most changes in one update, r5 the files, from the PVS file's header), one pointer per
+// file number. The game does not check a number against it (sub_82E2D3B8). Circuits imported
+// before the converter counted the zone files of all their layouts have numbers past its end
+// (Top Gear 4531 of 4156, Autopark 13881 of 9832): the memory after it was read as pointers and
+// written, harmless while it was zero, a crash once another circuit had used it. A converted
+// circuit's table gets at least 20000 entries, the game's own default (80 KB; Colorado asks for
+// 50120). FH1's own scenes keep what they ask for, however few (the Autoshow 10, the paint shop
+// 6): the table is raised only for a count that a layout of a converted circuit in the game's
+// folder has in its PVS header. Whether the texture pack that sets world_track loads before
+// this call is not known, so it is not asked.
+namespace {
+using rex::X_STATUS;
+bool ConvertedCircuitAsksFor(uint32_t files) {
+  auto* vfs = rex::system::kernel_state()->file_system();
+  auto* tracks = vfs ? vfs->ResolvePath("game:\\media\\tracks") : nullptr;
+  if (!tracks) return false;
+  for (const auto& track : tracks->children()) {
+    if (!track->GetChild("fm4_stream_blocks.txt")) continue;  // the converter's marker
+    for (const auto& ribbon : track->children()) {
+      for (const auto& entry : ribbon->children()) {
+        std::string name = entry->name();
+        for (auto& ch : name) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+        if (name.size() < 4 || name.compare(name.size() - 4, 4, ".pvs") != 0) continue;
+        rex::filesystem::File* file = nullptr;
+        if (entry->Open(rex::filesystem::FileAccess::kFileReadData, &file) != X_STATUS_SUCCESS || !file)
+          continue;
+        uint8_t head[forza::fm4_track::kPvsHead] = {};
+        size_t read = 0;
+        file->ReadSync(std::span(head), 0, &read);
+        file->Destroy();
+        if (forza::fm4_track::PvsFileCount(head, read) == files) return true;
+      }
+    }
+  }
+  return false;
+}
+}  // namespace
+extern "C" REX_FUNC(__imp__sub_82E22E40);
+extern "C" REX_FUNC(sub_82E22E40) {
+  using forza::fm4_track::kLeastFiles, forza::fm4_track::kMostFileChanges;
+  if (ctx.r5.u32 && ctx.r5.u32 < kLeastFiles && ConvertedCircuitAsksFor(ctx.r5.u32)) {
+    REXLOG_INFO("FM4TRACK: streamed file table {} -> {} entries", ctx.r5.u32, kLeastFiles);
+    ctx.r4.u64 = kMostFileChanges;
+    ctx.r5.u64 = kLeastFiles;
+  }
+  __imp__sub_82E22E40(ctx, base);
 }
 #endif
 
@@ -1797,6 +1911,12 @@ uint32_t WorldStreamBlocks() {
     std::lock_guard<std::mutex> lock(world_track_mu);
     track = world_track;
   }
+  // The circuit of the world CGameManager::LoadTrack last loaded (#1127). Without one, a circuit's
+  // pack is the last world's: this world (Colorado, the Rally Expansion) keeps the game's pool.
+  if (const auto* circuit = forza::circuits::Current())
+    track = forza::circuits::Lower(circuit->info.track);
+  else if (forza::circuits::ByTrack(track))
+    track.clear();
   return track.empty() ? 0 : TrackStreamBlocks(track);
 }
 
@@ -2003,7 +2123,7 @@ bool TexFallbackOn() {
     const char* v = std::getenv("FORZA_FM4_TEX_FALLBACK");
     return !v || std::string_view(v) != "0";
   }();
-  return on && converted_track;
+  return on && converted_track && forza::circuits::Current();  // #1127: Colorado keeps its own
 }
 }  // namespace
 
@@ -2218,7 +2338,7 @@ extern "C" REX_FUNC(sub_82D81300) {
 // (logged once with the element's fields).
 extern "C" REX_FUNC(__imp__sub_82EADA68);
 extern "C" REX_FUNC(sub_82EADA68) {
-  if (converted_track && !Load32(base, ctx.r3.u32 + 16)) {
+  if (converted_track && forza::circuits::Current() && !Load32(base, ctx.r3.u32 + 16)) {
     static std::atomic<int> told{0};
     if (told.fetch_add(1) < 3) {
       std::string s;

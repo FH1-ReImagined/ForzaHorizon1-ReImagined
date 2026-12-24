@@ -108,7 +108,7 @@ class World(WorldBase):
         self.assertTrue((mod / "media" / "db" / "gamedb.slt").is_file())
         self.assertIn("Never share", (mod / "mod.toml").read_text())
         self.assertFalse(list(fm4tracks.store(self.cfg).glob(".work-*")))
-        self.assertIn(("anthem", "Fast & Furious (FH2 world, experimental)"), fm4tracks.choices(self.cfg))
+        self.assertIn(("anthem", "Fast & Furious (experimental)"), fh2ffworld.choices(self.cfg))
         self.assertNotIn("anthem", dict(fm4tracks.lap_circuits(self.cfg)))  # no lap timer there
         # without FH2's files: no --fh2, and the message says what is missing
         msg, calls = self.import_world()
@@ -134,7 +134,7 @@ class World(WorldBase):
 
     def test_a_start_in_the_world(self):
         self.import_world(self.fh2)
-        fm4tracks.select(self.cfg, "anthem")
+        fh2ffworld.select(self.cfg, "anthem")
         folder = fm4tracks.store(self.cfg) / "anthem"
         objs = folder / "media" / "tracks" / "Anthem" / "Ribbon_00" / "GameObjs.xml"
         plan = self.plan(write=True)
@@ -205,7 +205,7 @@ class World(WorldBase):
         self.assertEqual(self.plan().env["FORZA_TRACK_SPAWN"], "1,2,3")
         fm4tracks.remove(self.cfg, "anthem")
         self.assertFalse(folder.exists())
-        self.assertEqual(fm4tracks.selected(Config(self.cfg.path)), "")
+        self.assertEqual(fh2ffworld.selected(Config(self.cfg.path)), "")
 
     def test_the_worlds_races_reach_another_mods_database(self):
         import sqlite3
@@ -213,23 +213,57 @@ class World(WorldBase):
         self.import_world(self.fh2)
         own = mods.mods_dir(self.cfg) / ".fm4-track-anthem" / "media" / "db" / "gamedb.slt"
         con = sqlite3.connect(own)
-        con.executemany("INSERT INTO Tracks VALUES (?, 'Anthem', 70, 0)", [(5000,), (5001,)])
+        con.executemany("INSERT INTO Tracks (id, MediaName, EnvironmentId, RibbonIndex) VALUES (?, 'Anthem', 70, 0)", [(5000,), (5001,)])
         con.commit()
         con.close()
         cars = mods.mods_dir(self.cfg) / "reimagined-fm4-cars" / "media" / "db" / "gamedb.slt"
         gamedb(cars)
         con = sqlite3.connect(cars)
-        con.execute("INSERT INTO Tracks VALUES (5001, 'Old', 9, 9)")   # an earlier copy of one: replaced
-        con.execute("INSERT INTO Tracks VALUES (400, 'Colorado', 1, 3)")
+        con.execute("INSERT INTO Tracks (id, MediaName, EnvironmentId, RibbonIndex) VALUES (5001, 'Old', 9, 9)")   # an earlier copy of one: replaced
+        con.execute("INSERT INTO Tracks (id, MediaName, EnvironmentId, RibbonIndex) VALUES (400, 'Colorado', 1, 3)")
         con.commit()
         con.close()
-        fm4tracks.select(self.cfg, "anthem")
+        fh2ffworld.select(self.cfg, "anthem")
         self.plan(write=True)
-        merged = sqlite3.connect(mods.mods_dir(self.cfg) / ".fm4-track-db" / "media" / "db" / "gamedb.slt")
-        self.assertEqual(merged.execute("SELECT * FROM Tracks ORDER BY id").fetchall(),
+        merged = sqlite3.connect(mods.mods_dir(self.cfg) / fh2ffworld.MERGED_MOD / "media" / "db" / "gamedb.slt")
+        self.assertEqual(merged.execute("SELECT id, MediaName, EnvironmentId, RibbonIndex FROM Tracks WHERE id>=300 ORDER BY id").fetchall(),
                          [(317, "Anthem", 70, 0), (400, "Colorado", 1, 3), (5000, "Anthem", 70, 0),
                           (5001, "Anthem", 70, 0)])
         merged.close()
+
+    def test_the_circuits_leave_a_world_alone(self):
+        """A world shares the circuits' store, but it is none of CIRCUITS' (#1127): bringing old
+        circuits up to date must not put Colorado back in its database."""
+        import sqlite3
+        from forza_launcher import mods
+        self.import_world(self.fh2)
+        own = mods.mods_dir(self.cfg) / ".fm4-track-anthem" / "media" / "db" / "gamedb.slt"
+        before = own.read_bytes()
+        self.assertEqual((fm4tracks.installed(self.cfg), fm4tracks.ready(self.cfg)), ([], []))
+        self.assertEqual(fm4tracks.migrate(self.cfg), [])
+        self.assertEqual(own.read_bytes(), before)
+        # not chosen: Play is Colorado's, with nothing of the world
+        plan = self.plan(write=True)
+        self.assertFalse([a for a in plan.argv if "anthem" in a or a.startswith("--fm4_track")])
+        self.assertEqual((plan.fh2_world, plan.fm4_circuits), ("", ()))
+        self.assertNotIn("FORZA_TRACK_SPAWN", plan.env)
+        # chosen: the world alone, without the circuits' mount
+        fh2ffworld.select(self.cfg, "anthem")
+        plan = self.plan(write=True)
+        self.assertEqual((plan.fh2_world, plan.fm4_circuits), ("anthem", ()))
+        self.assertFalse([a for a in plan.argv if a.startswith("--fm4_tracks_root")])
+        self.assertEqual(own.read_bytes(), before)
+        # a mod this start leaves out is no base for the merged database
+        gamedb(mods.mods_dir(self.cfg) / "reimagined-fm4-cars" / "media" / "db" / "gamedb.slt")
+        self.assertEqual(fh2ffworld.mods_for(self.cfg, "anthem", leave_out=("reimagined-fm4-cars",)),
+                         [".fm4-track-anthem"])
+        self.assertEqual(len(fh2ffworld.mods_for(self.cfg, "anthem")), 2)
+        fh2ffworld.select(self.cfg, "")
+        self.plan(write=True)
+        self.assertFalse((mods.mods_dir(self.cfg) / fh2ffworld.MERGED_MOD).exists())
+        con = sqlite3.connect(own)
+        self.assertEqual(con.execute("SELECT MediaName FROM Tracks WHERE id=317").fetchone(), ("Anthem",))
+        con.close()
 
     def test_fh2s_own_world(self):
         msg, calls = self.import_world(key="fh2", src=self.t / "FH2")
@@ -241,16 +275,18 @@ class World(WorldBase):
         self.assertEqual((info["kind"], info["name"]), ("fh2", "Forza Horizon 2"))
         self.assertTrue((self.cfg.data_home() / "mods" / ".fm4-track-fh2" / "media" / "db" / "gamedb.slt").is_file())
         self.import_world()  # F&F's beside it
-        self.assertEqual({k for k, _ in fm4tracks.choices(self.cfg)}, {"", "anthem", "fh2"})
-        fm4tracks.select(self.cfg, "fh2")
+        self.assertEqual({k for k, _ in fh2ffworld.choices(self.cfg)}, {"", "anthem", "fh2"})
+        fh2ffworld.select(self.cfg, "fh2")
         plan = self.plan(write=True)
         self.assertIn(f"--fm4_track_dir={fm4tracks.store(self.cfg) / 'fh2'}", plan.argv)
         self.assertEqual(plan.env["FORZA_INSECURE_FILES"], "zipmanifest.xml|\\tracks\\anthem\\")
         self.assertTrue(any("Forza Horizon 2" in n for n in plan.notes))
         # the save's trim keeps the state of the world's folder, which is not its key
         self.assertEqual(plan.fm4_track, "anthem")
-        fm4tracks.select(self.cfg, "anthem")
+        fh2ffworld.select(self.cfg, "anthem")
         self.assertEqual(self.plan(write=True).fm4_track, "anthem")
+        fh2ffworld.select(self.cfg, "")
+        self.assertEqual(self.plan(write=True).fm4_track, "")
         with self.assertRaises(fh2ffworld.Fh2ffError):
             self.import_world(key="fh2", src=self.t / "FF")  # F&F's files given as FH2's
 
@@ -297,13 +333,13 @@ class Ui(WorldBase):
 
     def test_worlds_have_a_card_of_their_own(self):
         import shiboken6
-        from forza_launcher.ui.fm4_tracks import Fh2WorldsCard, Fm4TracksCard, TrackPicker
+        from forza_launcher.ui.fm4_tracks import Fh2WorldsCard, Fm4TracksCard, WorldPicker
         self.import_world()
         page = mock.Mock()
         page._game_running.return_value = False
         page._confirm.return_value = True
         worlds, circuits = Fh2WorldsCard(self.cfg, page), Fm4TracksCard(self.cfg, page)
-        picker = TrackPicker(self.cfg)
+        picker = WorldPicker(self.cfg)
         for w in (worlds, circuits, picker):
             self.addCleanup(lambda w=w: shiboken6.isValid(w) and shiboken6.delete(w))
         self.assertEqual([worlds.table.item(r, 0).text() for r in range(worlds.table.rowCount())], ["Fast & Furious"])
@@ -314,10 +350,11 @@ class Ui(WorldBase):
         self.assertEqual(circuits.message.text(), "")
         self.assertFalse(hasattr(circuits, "ff_button"))
         # the Play page's note is the world's when a world is chosen
-        fm4tracks.select(self.cfg, "anthem")
+        fh2ffworld.select(self.cfg, "anthem")
         picker.refresh()
+        self.assertFalse(picker.note.isHidden())
         self.assertEqual(picker.note.text(), fh2ffworld.EXPERIMENTAL_SHORT)
-        fm4tracks.select(self.cfg, "")
+        fh2ffworld.select(self.cfg, "")
         picker.refresh()
         self.assertTrue(picker.note.isHidden())
         # removing it from its card

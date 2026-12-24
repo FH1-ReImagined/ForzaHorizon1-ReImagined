@@ -10,7 +10,7 @@
 #include "../platform/telemetry.h"
 #include "../kernel/live.h"
 #include "fh1_game_database.h"
-#include "fm4_track_mount.h"
+#include "circuits.h"
 #include <rex/filesystem.h>
 #include <rex/filesystem/entry.h>
 #include <rex/filesystem/file.h>
@@ -871,7 +871,7 @@ std::vector<fh1_map_regions::Region> LoadRegions() {
 std::string CurrentRegion(const PPCContext& ctx, uint8_t* base) {
   uint32_t presence = 0, activity_region = 0;
   float x, z;
-  if (!fm4_mount::TrackPath().empty() ||
+  if (forza::circuits::Current() ||
       (LiveLocalActivity(presence, activity_region) && activity_region != 0) ||
       !telemetry::LocalCarPosition(base, x, z)) return {};
   // A loaded car and an enabled World Map imply a mounted game volume. Read

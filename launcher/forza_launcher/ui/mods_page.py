@@ -400,7 +400,7 @@ class ModsPage(FolderListPage):
         lay.addWidget(c)
 
         lay.addWidget(self._fm4_card())
-        # FM4's circuits (#648, experimental): next to the cars, chosen on the Play page
+        # FM4's circuits (#648, experimental): next to the cars, driven from the title screen's CIRCUITS
         from .fm4_tracks import Fh2WorldsCard, Fm4TracksCard
         self.fm4_tracks = Fm4TracksCard(cfg, self)
         self.fm4_tracks.changed.connect(self._tracks_changed)
@@ -476,9 +476,10 @@ class ModsPage(FolderListPage):
         return c
 
     def _tracks_changed(self):
+        """The Play page offers the imported worlds (the circuits are chosen in the game, #1127)."""
         play = getattr(self.window, "play", None)
-        if play is not None and hasattr(play, "track_picker"):
-            play.track_picker.refresh()
+        if play is not None and hasattr(play, "world_picker"):
+            play.world_picker.refresh()
 
     def _fm4_unicorns_toggled(self, on):
         fm4cars.set_buy_unicorns(self.cfg, on)

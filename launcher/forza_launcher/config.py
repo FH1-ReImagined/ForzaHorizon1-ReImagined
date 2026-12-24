@@ -40,8 +40,11 @@ def _default():
         "mods": {"order": [], "disabled": []},
         # Texture packs (#384, texture_packs.py): the same for the folders in <data>/textures.
         "texture_packs": {"order": [], "disabled": []},
-        # FM4 circuits (#648, fm4tracks.py, experimental): the one Play starts on ("": FH1's Colorado).
+        # FM4 circuits (#648, fm4tracks.py, experimental): "selected" is no longer used (#1127: the
+        # title screen's CIRCUITS loads a circuit); fm4tracks.migrate clears it.
         "fm4_tracks": {"selected": ""},
+        # The Forza Horizon 2 world free roam starts in (#821, fh2ffworld.py): "" is FH1's Colorado.
+        "fh2_worlds": {"selected": ""},
         "custom_radio": {"version": 1, "ffmpeg": "", "level": True, "stations": {}},
         # The FM4 cars import (Mods page): its unicorn cars on sale at the next import (#868).
         "fm4_cars": {"buy_unicorns": False},

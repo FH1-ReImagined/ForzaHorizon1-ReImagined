@@ -15,10 +15,10 @@ folder of F&F's files and, optionally, FH2's (for its map art and road types), a
 its world. Each game's `default.xex` (title 4D530AB5 F&F, 4D530AA4 FH2) tells them apart. A world
 is kept where the imported FM4 circuits are, `<data>/fm4-tracks/anthem` or `.../fh2` (its
 `track.json` of kind `fh2ff` or `fh2`), with its mod as `<data>/mods/.fm4-track-<key>`, so the
-Play page's picker offers "Fast & Furious (FH2 world)" and "Forza Horizon 2 (FH2 world)" and
-Remove takes one out. A start in one mounts the folder as a circuit's (`--fm4_track_dir`), loads
+Play page's "Drive in" offers "Fast & Furious" and "Forza Horizon 2" (the circuits are in the game's CIRCUITS, not here) and
+Remove takes one out. A start in one mounts the folder in free roam's place (`--fm4_track_dir`), without the circuits, loads
 the mod last, with the world's own switches, set by the launcher (the server of the Online
-settings stays, see "Online free roam" below; a circuit's start is offline):
+settings stays, see "Online free roam" below):
 `FORZA_INSECURE_FILES` and `FORZA_TRACK_SPAWN`, and `FORZA_FM4_COL=0` and
 `FORZA_TRACK_NO_TRAFFIC=0`: the world's `fm4_stream_blocks.txt` (below) is the converter's marker
 the game gives a circuit's switches by, and a 0 turns one off. So the world's collision streams

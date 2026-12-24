@@ -21,7 +21,8 @@ Usage:
              (CIRCUITS), or an FM1-only circuit's own name: FM1Fujimi, FM1Tokyo, FM1NewYork,
              FM1PacificShipyards, FM1Rio, FM1AlpineRing, FM1BlueMountains, FM1RoadAtlanta, FM1TestTrack
              (OWN_CIRCUITS)
-  OUT_DIR    the FM4-disc-shaped folder to write (its Media/tracks/<CIRCUIT> is replaced)
+  OUT_DIR    the FM4-disc-shaped folder to write (its Media/tracks/<name> is replaced; <name> is CIRCUIT for an
+             FM1-only circuit and FM1<CIRCUIT> for one FM4 has too, e.g. FM1Tsukuba: staged_name)
 
 FM1 track = media/Tracks/<track>/QuickPreview1.xb2, an FM1 resource archive (Archive): mesh records
 (model_quickpreview), one vertex buffer each (vertices, then u16 triangle-strip indices) and NV2A DXT textures.
@@ -78,6 +79,11 @@ import fm1_tex as tex  # noqa: E402
 CIRCUITS = {"Tsukuba": ("tsukuba", 700.0), "RoadAmerica": ("RoadAmerica", 500.0),
             "Silverstone": ("Silverstone", 700.0), "MapleValley": ("FarmersLip", 700.0),
             "LagunaSeca": ("Lagunaseca", 700.0), "SunsetInfield": ("SunsetSpeedway", 700.0)}
+
+# The six are staged under names of their own, "FM1" + FM4's folder, with an Environments row of their own (ids unused
+# by FH1's and FM4's Environments): FM1's version and FM4's are two circuits in the game (#1127)
+SHARED_ENVIRONMENTS = {"Tsukuba": 140, "RoadAmerica": 141, "Silverstone": 142, "MapleValley": 143, "LagunaSeca": 144,
+                       "SunsetInfield": 145}
 
 TEX_BASE = 0x00200000          # file ids of FM1's textures
 WHITE_LM = 0x00001000          # flat lightmap of meshes without one
@@ -1326,6 +1332,37 @@ def collision_bounds_of(*datas):
 
 # ---- staging
 
+def staged_name(circuit):
+    """the folder name a circuit is staged under: its own for an FM1-only circuit (OWN_CIRCUITS), "FM1" + FM4's
+    folder for one FM4 also has (CIRCUITS), so it never takes the place of FM4's version"""
+    return "FM1" + circuit if circuit in CIRCUITS else circuit
+
+
+def renamed(name, circuit, new):
+    """`name` (a file of `circuit`: <circuit>_00.pvs, tsukuba_track_00.col) for the circuit's new name"""
+    low = circuit.lower()
+    return new.lower() + name[len(low):] if name.lower().startswith(low + "_") else name
+
+
+def rename_rows(db_path, circuit, new, env_id):
+    """the staged database's rows of `circuit` (its layouts in Tracks, its Environments row) under `new` and an
+    environment id of its own: FM4's version keeps its id"""
+    import sqlite3
+    db = sqlite3.connect(db_path)
+    try:
+        row = db.execute("SELECT Id FROM Environments WHERE MediaName LIKE ? ORDER BY Id LIMIT 1", (circuit,)).fetchone()
+        if row is None:
+            raise Fm1TrackError(f"FM4's database has no Environments row for {circuit}")
+        taken = db.execute("SELECT MediaName FROM Environments WHERE Id=?", (env_id,)).fetchone()
+        if taken:
+            raise Fm1TrackError(f"FM4's environment {env_id} is {taken[0]}: {new} cannot use it")
+        db.execute("UPDATE Environments SET Id=?, MediaName=? WHERE Id=?", (env_id, new, row[0]))
+        db.execute("UPDATE Tracks SET MediaName=?, EnvironmentId=? WHERE MediaName LIKE ?", (new, env_id, circuit))
+        db.commit()
+    finally:
+        db.close()
+
+
 def stage(fm1_disc, fm4_disc, circuit, out, view=None, clip=CLIP, log=print):
     own = OWN_CIRCUITS.get(circuit)
     if circuit not in CIRCUITS and not own:
@@ -1350,11 +1387,11 @@ def stage(fm1_disc, fm4_disc, circuit, out, view=None, clip=CLIP, log=print):
         with open(colp, "rb") as fh:
             own_col = fm1_collision(fh.read())
     media = os.path.join(out, "Media")
-    tdir = os.path.join(media, "tracks", circuit)
+    name = staged_name(circuit)
+    tdir = os.path.join(media, "tracks", name)
     if os.path.isdir(tdir):
         shutil.rmtree(tdir)
     os.makedirs(tdir)
-    lower = circuit.lower()
     import fm4_pvs
     ribbons = {}
     for d in os.listdir(fm4src):
@@ -1373,13 +1410,15 @@ def stage(fm1_disc, fm4_disc, circuit, out, view=None, clip=CLIP, log=print):
     tmp = tempfile.mkdtemp(prefix="fm1-")
     try:
         _stage(xb2, fm4m, fm4src, circuit, ribbons, first, p0, split, tdir, media, view, clip, tmp, log, own_col)
+        if not own:
+            rename_rows(os.path.join(media, "db", "gamedb.slt"), circuit, name, SHARED_ENVIRONMENTS[circuit])
         if own:
             with open(xb2, "rb") as fh:
                 archive = Archive(fh.read())
             stage_own_data(circuit, own, mega, own_col, media, tmp, log, archive)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    log(f"staged FM1 {f1} as {circuit} -> {media}")
+    log(f"staged FM1 {f1} as {name} -> {media}")
 
 
 # FM1 circuits FM4 has no collision of (#930): the FM4 folder name they are staged under (their key in the launcher,
@@ -1449,7 +1488,7 @@ def stage_own_data(circuit, own, mega, own_col, media, tmp, log=print, archive=N
 
 
 def _stage(xb2, fm4m, fm4src, circuit, ribbons, first, p0, split, tdir, media, view, clip, tmp, log, own_col=None):
-    lower = circuit.lower()
+    lower, new = circuit.lower(), staged_name(circuit)
     fm4z = Fm4Zip(find_ci(fm4src, "bin.zip"), tmp)
     log(f"reading FM1's {os.path.basename(os.path.dirname(xb2))}")
     src = Fm1Track(xb2)
@@ -1662,9 +1701,7 @@ def _stage(xb2, fm4m, fm4src, circuit, ribbons, first, p0, split, tdir, media, v
     stx = next((n for n in fm4z.by if n.endswith(".stx.bin")), None)
     if stx:
         n, b = fm4z.read(stx)
-        if own_col:     # an FM1-only circuit on its host's pack: the game looks for <track>.stx.bin
-            n = f"{circuit}.stx.bin"
-        files[n] = b
+        files[f"{new}.stx.bin"] = b     # FM4's pack under the circuit's own name: the game looks for <track>.stx.bin
     for i in range(len(atlases.pages)):
         tid = ATLAS_BASE + i
         files[f"_0x{tid:08X}.bix"], files[f"_0x{tid:08X}_B.bix"] = tex.to_bix(
@@ -1720,7 +1757,7 @@ def _stage(xb2, fm4m, fm4src, circuit, ribbons, first, p0, split, tdir, media, v
         assert len(back["instances"]) == len(models)
         rd = os.path.join(tdir, f"Ribbon_{r:02d}")
         os.makedirs(rd, exist_ok=True)
-        with open(os.path.join(rd, f"{lower}_{r:02d}.pvs"), "wb") as fh:
+        with open(os.path.join(rd, f"{new.lower()}_{r:02d}.pvs"), "wb") as fh:
             fh.write(data)
         if own_col:     # FM1's own collision; the host's cameras and CollObjs are for another place
             with open(os.path.join(rd, f"{lower}_track_{r:02d}.col"), "wb") as fh:
@@ -1728,7 +1765,7 @@ def _stage(xb2, fm4m, fm4src, circuit, ribbons, first, p0, split, tdir, media, v
             continue
         for f in os.listdir(rdir):
             if f.lower().endswith((".col", ".xml")):    # collision, cameras, CollObjs (not FM4's .crowd)
-                shutil.copyfile(os.path.join(rdir, f), os.path.join(rd, f))
+                shutil.copyfile(os.path.join(rdir, f), os.path.join(rd, renamed(f, circuit, new)))
     # TrackSettings.xml only: FM4's <Track>_ribbonNN.sh / .crowd describe FM4's own models
     ts = find_ci(fm4src, "TrackSettings.xml")
     if ts:
@@ -1739,7 +1776,7 @@ def _stage(xb2, fm4m, fm4src, circuit, ribbons, first, p0, split, tdir, media, v
     ai = find_ci(fm4m, "AI", "Tracks")
     for f in os.listdir(ai) if ai else ():
         if f.lower().startswith(lower + "_"):
-            shutil.copyfile(os.path.join(ai, f), os.path.join(ai_out, f))
+            shutil.copyfile(os.path.join(ai, f), os.path.join(ai_out, renamed(f, circuit, new)))
     for parts in (("physics", "surfaceTypes.xml"), ("db", "gamedb.slt")):
         s = find_ci(fm4m, *parts)
         if s:
