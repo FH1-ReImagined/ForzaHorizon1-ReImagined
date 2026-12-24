@@ -1308,8 +1308,7 @@ our side waits or reads files.
 **The fix** (`src/hooks/database_query.cpp`). When the game creates the view (the statement is recognized by its
 text's length and hash), the query method gets a rewrite instead: the same columns (names, order, declared types)
 and rows, from joins on the tables themselves (the springs and tyres with their level in the ON clause; the
-transmissions through the car's drivetrains that have a level 4 transmission, `EXISTS`, then those
-transmissions), followed by indexes on the four joined columns (the game itself indexes the springs' `Ordinal`
+transmissions through the car's drivetrain that has a level 4 transmission, then those transmissions), followed by indexes on the four joined columns (the game itself indexes the springs' `Ordinal`
 later, `i_5`). Each join becomes an index lookup. When the game rebuilds its database (its vtable+88, TU4
 `sub_82CD4C50`), it copies the tables without their indexes and runs each view's SQL from `sqlite_master` again
 through the query method; the hook knows its own view's stored text too and gives the indexes again (without
@@ -1317,14 +1316,21 @@ them each join of the rewrite scans its whole table, slower than the game's view
 view. The statements and their recognition are in `src/platform/car_view.h` (unit test
 `forza-recomp/tests/car_view_test.cpp`).
 
+One difference is meant (#924): the game's view gives a car a row for each of its drivetrains that has a level 4
+transmission. FH1's cars have one drivetrain each; an imported car with a drivetrain swap has two, and the car
+select of a rally listed it twice. The rewrite takes one: the stock drivetrain if it has such a transmission, else the first
+(`ORDER BY d.IsStock DESC, d.Id LIMIT 1`).
+
 Checked equal: `tools/check_car_view.py` (the game's statement from the update's default.xex, the rewrite from
 the hook, TU4's gamedb plain, with the 17 database patches of the update and all DLC, and with edge cases: parts
 missing, duplicate level 4 parts, extra drivetrains with and without a level 4 transmission, no drivetrain, cars
-not drivable): columns and rows identical (PASS x3); it fails on a variant without the `EXISTS`. It also replays
+not drivable): columns and rows identical (PASS x3), the cars with several such drivetrains compared with the
+one the rewrite takes. Such a car in the game's own data, outside the edge cases, is a FAIL. It also replays
 the rebuild (the stored view text is the hook's statement; the 4 indexes come back; the rows stay the same). In the game, a
 debug build hashed every value the recordsets read (type, integer, double, text): the 251 rows of the main loop's
 query hash the same with either view, and so does every other statement of the session except reads of
-`sqlite_master` (the schema lists 4 more indexes). The other game queries on the four tables look rows up by `Id`
+`sqlite_master` (the schema lists 4 more indexes). That hash is from 2026-10-23, with the rewrite as it was
+before the one-drivetrain rule above (#924), and so are the times below; neither was taken again since. The other game queries on the four tables look rows up by `Id`
 or by one `Ordinal` / `DrivetrainID` and return at most one row, so the new indexes do not change their order.
 
 **Measured** (TU4, Ryzen 7 7800X3D, RX 9060 XT, Linux, the test save with all 23 DLC packages, 30 fps, no other
