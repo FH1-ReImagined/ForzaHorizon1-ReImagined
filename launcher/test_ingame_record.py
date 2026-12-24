@@ -1425,5 +1425,82 @@ class RoundFourTests(RecordBase):
         self.assertEqual((self.cfg.settings["frame_rate"], self.cfg.settings["world_car_detail"]), (120, "ultra"))
 
 
+class RoundFiveTests(RecordBase):
+    """#1249's fourth round: sequences the walk found at depth 4 once a save looks at a Save it finds at once."""
+
+    def failed_look(self):
+        """A look that can't read the file (locked while the game writes it): the next change is newer than it."""
+        with patch.object(ingame, "_read_pending", side_effect=PermissionError(13, "in use")):
+            ingame.import_pending(self.cfg, lambda _: None, lambda _m: None)
+
+    def write_file(self, rows):
+        self.file.write_text(json.dumps({"version": 1, "settings": rows}), encoding="utf-8")
+        self.tick += 1
+        stamp = 1_800_000_000_000_000_000 + self.tick * 1_000_000_000
+        os.utime(self.file, ns=(stamp, stamp))
+
+    def test_a_change_after_a_failed_look_beats_a_file_replaced_before_it(self):
+        # The file damaged, then replaced by a Save of 120 fps; a look that can't read it; Frame rate 90 set after
+        # that look: 90 is the newer change, although every row of a replaced file is otherwise that Save's.
+        self.game_save(frame_rate="60", world_car_detail="ultra")
+        self.take_in()
+        self.file.write_bytes(b"{\"version\": 1, \"settings\": {")
+        self.write_file({"frame_rate": "120"})
+        self.failed_look()
+        self.cfg.settings["frame_rate"] = 90
+        self.cfg.save()
+        self.assertEqual((self.cfg.settings["frame_rate"], self.rows()["frame_rate"]), (90, "90"))
+        self.assert_agree()
+
+    def test_a_save_during_a_writes_replace_stays_newer_after_a_failed_look(self):
+        # Reset's write is refused while the game Saves Car detail Ultra (it counts as newer than Reset); a look
+        # then can't read the file; Frame rate 90 set after it is newer, but Reset's Car detail is not: the Save's
+        # Ultra stays.
+        self.cfg.settings["world_car_detail"] = "console"
+        self.cfg.save()
+        self.take_in()
+        real = config_mod.os.replace
+
+        def refused(src, dst):
+            if Path(dst).name == ingame.FILENAME:
+                self.game_save(world_car_detail="ultra")
+                raise PermissionError(13, "in use by the game")
+            return real(src, dst)
+
+        self.cfg.replace_settings({**schema.defaults(), "frame_rate": 60, "world_car_detail": "console"})
+        self.cfg.graphics_reset = True
+        with patch.object(config_mod.os, "replace", side_effect=refused):
+            self.cfg.save()
+        self.failed_look()
+        self.cfg.settings["frame_rate"] = 90
+        self.cfg.save()
+        self.assertEqual((self.cfg.settings["world_car_detail"], self.rows()["world_car_detail"]), ("ultra", "ultra"))
+        self.assertEqual(self.rows()["frame_rate"], "90")
+        self.assert_agree()
+
+    def test_a_render_change_after_a_failed_look_is_newer_as_a_group(self):
+        # SMAA waits for a locked file; the game Saves Game MSAA (newer than that change); a look can't read the file;
+        # Render scale 4 set after it, on a page that still showed SMAA: the launcher's render group is the newest.
+        self.assertEqual((self.cfg.settings["resolution"], self.cfg.settings["resolution_scale"]), ("1080p", 1))
+        self.game_save(frame_rate="60")   # a file without the render rows
+        self.take_in()
+        real = config_mod.os.replace
+
+        def locked(src, dst):
+            if Path(dst).name == ingame.FILENAME:
+                raise PermissionError(13, "locked")
+            return real(src, dst)
+
+        self.cfg.settings["forza_antialiasing"] = "smaa"
+        with patch.object(config_mod.os, "replace", side_effect=locked):
+            self.cfg.save()
+            self.game_save(output="1080p", upscaler="off", anti_aliasing="game")
+            self.failed_look()
+        self.cfg.settings["resolution_scale"] = 4
+        self.cfg.save()
+        self.assertEqual((self.cfg.settings["forza_antialiasing"], self.cfg.settings["resolution_scale"]), ("smaa", 4))
+        self.assertNotIn("anti_aliasing", self.rows())   # SMAA Play drops at Render scale 4: the pair goes
+        self.assert_agree()
+
 if __name__ == "__main__":
     unittest.main()

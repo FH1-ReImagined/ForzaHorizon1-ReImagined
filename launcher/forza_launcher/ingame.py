@@ -435,6 +435,21 @@ def _folder(cfg) -> str:
     return str(cfg.data_home())
 
 
+def _launcher_values(cfg) -> dict:
+    """The launcher settings the file rows come from, as they are now."""
+    return {k: cfg.settings.get(k) for k in (*LAUNCHER_ROWS, *RENDER_SOURCES)}
+
+
+def _since_failed_look(record, now) -> set:
+    """The file rows the launcher changed after the last look that could not read the file (`look_failed`: the
+    launcher's values then; a record from before keeps True, and then the record's own values count), the render
+    rows as one group: newer than whatever the file holds there."""
+    failed = record.get("look_failed")
+    base = failed if isinstance(failed, dict) else (record.get("launcher") or {})
+    rows = {row for row in ROWS if any(base.get(k) != now["launcher"].get(k) for k in _sources_of(row))}
+    return rows | set(RENDER) if rows & set(RENDER) else rows
+
+
 def _record(cfg, file_rows_=None, stamp=UNKNOWN, held=None) -> dict:
     """The record: which data folder and which version of the file (stamp) the launcher last looked at, the rows
     that file holds (`file`, None when not known), the rows the launcher's values give (`wanted`), the launcher
@@ -559,6 +574,7 @@ def _after_write(cfg, record, now, changed, result, stamp, merged=None, reset=Fa
         cfg.d["graphics_rows"] = {**now, "stamp": record.get("stamp"), "file": {}, "held": {}}
     elif result in ("failed", "behind"):
         seen = merged if isinstance(merged, dict) else (record.get("file") or {})   # the file as this write found it
+        since = _since_failed_look(record, now)   # the rows the launcher changed after a look that failed
         cfg.d["graphics_rows"] = record = {**_keep_pending(now, set(changed), seen),
                                            **{k: record[k] for k in ("stamp", "file", "held", "unseen",
                                                                      "look_failed", "observed") if k in record}}
@@ -576,7 +592,10 @@ def _after_write(cfg, record, now, changed, result, stamp, merged=None, reset=Fa
         if rows is not None:
             unseen = dict(record.get("unseen") or {})
             for row in (set(changed) | set(RENDER)) if set(changed) & set(RENDER) else changed:   # a group as one
-                if row not in unseen or unseen[row][1] != now["wanted"].get(row) or reset:   # a new change
+                if rows is merged and row not in since and not reset:
+                    continue   # a change from before the look that could not read the file: decided as before
+                # a new change, or one made after a look that could not read the file (newer than the file as it is)
+                if row not in unseen or unseen[row][1] != now["wanted"].get(row) or reset or rows is merged:
                     unseen[row] = [rows.get(row), now["wanted"].get(row)]
             record["unseen"] = unseen
     # "failed": the record stays, so the change is still a change; the next look decides it against that file
@@ -638,9 +657,8 @@ def record_changes(cfg, warn=None) -> set:
     if record.get("look_failed"):
         # The last look could not see the file as it is: a row the launcher changed since is newer than whatever the
         # file holds there, even when it is back at the value the record knew.
-        for row in ROWS:
-            if any(record.get("launcher", {}).get(k) != now["launcher"].get(k) for k in _sources_of(row)):
-                changed.update({k: now["wanted"].get(k) for k in (RENDER if row in RENDER else (row,))})
+        for row in _since_failed_look(record, now):
+            changed[row] = now["wanted"].get(row)
     reset = getattr(cfg, "graphics_reset", False)
     if reset:
         cfg.graphics_reset = False   # Reset all settings to defaults sets every row: the newest change of each
@@ -854,7 +872,8 @@ def import_pending(cfg, log=print, on_error=None):
             cfg._unreadable_graphics = state
             warn(f"Could not load in-game graphics settings: {error}")
         if _valid_record(cfg.d.get("graphics_rows")):
-            cfg.d["graphics_rows"]["look_failed"] = True   # what the file holds now is older than a change made next
+            # what the file holds now is older than a change made next: the launcher's values at this look
+            cfg.d["graphics_rows"]["look_failed"] = _launcher_values(cfg)
         return False
     except Exception as error:
         warn(f"Could not load in-game graphics settings: {error}")
@@ -940,8 +959,11 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
             news[row] = managed[row]   # changed since the launcher last saw the file (a write found it so)
     if raw is not None and isinstance(known, dict) and any(k not in managed for k in known):
         # Rows the file held are gone: it was replaced (deleted or damaged, then a Save wrote it anew), so every row
-        # in it is that Save's, newer than a change still waiting.
-        news, unseen = dict(managed), {}
+        # in it is that Save's, newer than a change still waiting; but not newer than one made after a look that
+        # could not read it (that Save was there already: the marks of that change stay).
+        news = dict(managed)
+        if not record.get("look_failed"):
+            unseen = {}
     for row, value in unseen.items():
         if row in managed and managed[row] != value:
             news[row] = managed[row]   # a Save made after the change, even with the value the record knew
@@ -1051,7 +1073,7 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
         rows = (set(writes) | set(RENDER)) if set(writes) & set(RENDER) else set(writes)
         record_now["unseen"] = {k: [file_rows_now.get(k), now["wanted"].get(k)] for k in rows}
     if behind:
-        record_now["look_failed"] = True   # a change made next is newer than that Save
+        record_now["look_failed"] = _launcher_values(cfg)   # a change made next is newer than that Save
     held_now = {k: v for k, v in held_now.items() if k in file_rows_now}
     if not new_file and not tried and not taken:
         return False   # the file as last looked at, nothing waiting: the record stays as it is

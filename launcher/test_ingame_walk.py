@@ -695,8 +695,9 @@ class Walk:
         for key, (kind, value, _row) in w.ledger.items():
             if kind != "L" or key not in ("world_car_detail", "frame_rate", "world_shadow_filter"):
                 continue
-            # (a row the file lacks runs forza.toml's, the launcher's value)
-            if w.cfg.settings.get(key) == value and key in rows and rows[key] != wanted.get(key) and not warning:
+            # (a row the file lacks, or holds a value the start refuses, runs forza.toml's: the launcher's value)
+            if w.cfg.settings.get(key) == value and key in rows and rows[key] != wanted.get(key) and not warning \
+                    and isinstance(rows[key], str) and valid_at_start(key, rows[key]):
                 self.problem(f"6: the launcher's {key}={value!r} is neither in the file nor said")
 
 
