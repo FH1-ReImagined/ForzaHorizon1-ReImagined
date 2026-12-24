@@ -8,6 +8,7 @@
 // Every wait of the render thread for the worker also pauses frame_time.cpp's held-pass clock (#725).
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
+#include "../platform/hud_overlay.h"
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
@@ -84,10 +85,25 @@ void LogWake(bool ready, int64_t us) {
                 n - before, n);
   }
 }
+
+thread_local bool applying_hud_command_buffer = false;
+
+struct HudCommandBufferScope {
+  bool previous = applying_hud_command_buffer;
+  HudCommandBufferScope() { applying_hud_command_buffer = true; }
+  ~HudCommandBufferScope() { applying_hud_command_buffer = previous; }
+};
 }  // namespace
+
+namespace forza {
+bool ShouldHideDrivingHudCommandBuffer() {
+  return applying_hud_command_buffer && DrivingHudHidden();
+}
+}
 
 extern "C" REX_FUNC(OriginalFfcbConsume);
 extern "C" REX_FUNC(FfcbConsume) {
+	HudCommandBufferScope hud_buffer_scope;
   if (!Enabled()) { OriginalFfcbConsume(ctx, base); return; }
   const uint32_t r = ctx.r3.u32;
   const uint32_t slot = Load32(base, r + 0x75C);

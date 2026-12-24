@@ -65,6 +65,10 @@ extern "C" REX_FUNC(OriginalDrawCarModel);
 extern "C" REX_FUNC(OriginalDrawModelNow);
 extern "C" REX_FUNC(OriginalSetHeadLightAmount);
 
+namespace forza {
+bool ShouldHideDrivingHudCommandBuffer();
+}
+
 namespace {
 namespace gauges = forza::cockpit_gauges;
 
@@ -193,6 +197,8 @@ namespace {
 
 // r3 = the shader constant shadow the model is drawn with, r4 = the model.
 extern "C" REX_FUNC(DrawModelNow) {
+	if (forza::ShouldHideDrivingHudCommandBuffer()) return;
+	
   FORZA_D3D_TRACE_SCOPE(DrawModelNow);  // RunCommandBuffer in the D3D trace
   FORZA_LIST_TRACE_RUN();               // and in the list trace
 #if FORZA_TU4
