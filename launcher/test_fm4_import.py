@@ -686,6 +686,7 @@ class Fm4ImportTests(_Setup, unittest.TestCase):
         import json
         self.build()
         self.assertEqual(fm4cars.status(self.cfg)["hull"], 2)  # a new import's hulls face forward
+        self.assertEqual(fm4cars.status(self.cfg)["ids"], 1)  # made with the id table (#925)
         self.assertFalse(fm4cars.mirrored_hull(self.cfg))
         self.assertIsNone(fm4cars.hull_notice(self.cfg, log=lambda m: None))
         marker = mods.mods_dir(self.cfg) / fm4cars.MOD / fm4cars.MARKER
