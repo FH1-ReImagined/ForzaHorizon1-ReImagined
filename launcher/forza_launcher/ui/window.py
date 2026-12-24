@@ -275,6 +275,7 @@ class MainWindow(QMainWindow):
         h.addWidget(body, 1)
 
         self.play.goto_setup.connect(lambda: self.show_page(1))
+        self.play.prebuild.prebuild.connect(self._prebuild_from_play)
         self.play.play_requested.connect(lambda: self.start_game(False))
         self.play.play_vr_requested.connect(self.play_in_vr)
         self.setup.changed.connect(self.refresh_all)
@@ -495,6 +496,13 @@ class MainWindow(QMainWindow):
         self._server_chosen()
         self.play.show_message("Online features are on again: Play now uses the Public server.")
 
+    def _prebuild_from_play(self):
+        """Play's "Prebuild shaders" note: Setup shows the step and its progress."""
+        if self.start_blocked():   # began since the note was shown
+            return self.play.refresh()
+        self.show_page(1)
+        self.setup.start_prebuild()
+
     def _vulkan_result(self, devices):
         if devices and self.cfg.detect_vulkan(devices):
             try:
@@ -508,6 +516,8 @@ class MainWindow(QMainWindow):
         Intel preset's texts on Settings (#1065)."""
         self.play.intel_driver.refresh()
         self.setup.intel_driver.refresh()
+        self.play.prebuild.refresh(self.play.prebuild.install)   # not on a driver the notice warns about
+        self.setup._refresh_prebuild(self.setup.busy())
         self.settings.refresh_intel_vulkan_texts()
 
     def refresh_all(self):
@@ -809,6 +819,15 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self.close)
         return False
 
+    def _start_running(self) -> bool:
+        """The game, its preparation (DLSS, saves), the last crash report or a Setup task runs: no second start."""
+        return bool(self.running() or self._dlss_task is not None or self._crash_probe is not None
+                    or self.saves.busy() or self._busy)
+
+    def start_blocked(self) -> bool:
+        """start_game would refuse for now, and so must Play's Prebuild shaders note: it starts the game too."""
+        return self._start_running() or self.radio.busy() or self.catalogs.busy()
+
     def start_game(self, vr=None, stale_ok=False):
         unreadable = datafolder.folder_blocker(self.cfg)  # Windows (#1040): the game would stop at once; before
         if unreadable:                                    # any question (a new career is final for that folder)
@@ -824,8 +843,7 @@ class MainWindow(QMainWindow):
         if self.catalogs.busy():
             self.play.show_message('Wait for the catalog operation to finish before starting the game.', True)
             return
-        if (self.running() or self._dlss_task is not None or self._crash_probe is not None
-                or self.saves.busy() or self._busy):
+        if self._start_running():
             return
         install, looked = game.find_game(self.cfg)
         if install is None:

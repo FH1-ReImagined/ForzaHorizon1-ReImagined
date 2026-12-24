@@ -86,6 +86,8 @@ def _default():
         # Play in VR (vr.py): the first-time checklist was answered with "Don't show again"; applied: the
         # in-game Graphics rows the last start set for VR only (vr.forced_rows), None: a flat start.
         "vr": {"checklist_hidden": False, "applied": None},
+        # "Not now" on Play's Prebuild shaders note (ui/prebuild_notice.py, #1258).
+        "prebuild_notice": {"hidden": False},
         # The "Online features" choice (online_features.py, PRIVACY.md): on (None until made), the
         # welcome still to finish, and the installer run whose choice was applied.
         "online_features": {"on": None, "ask": False, "installer": ""},
