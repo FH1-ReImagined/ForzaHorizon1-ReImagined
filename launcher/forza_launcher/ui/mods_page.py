@@ -435,6 +435,8 @@ class ModsPage(FolderListPage):
             self._fm4_state()
         if problem:
             self.fm4_message.setText(problem)
+        if hasattr(self, "drag_message"):  # (the list's first refresh comes before the card)
+            self._drag_state()
 
     # ---- Forza Motorsport 4 cars (#648) ---------------------------------------------------------
     def _fm4_card(self):
@@ -506,11 +508,6 @@ class ModsPage(FolderListPage):
             return
         drag_tires.set_enabled(self.cfg, on)
         self._drag_state()
-
-    def refresh(self):
-        super().refresh()
-        if hasattr(self, "drag_message"):  # (the list's first refresh comes before the card)
-            self._drag_state()
 
     def _drag_state(self):
         info = drag_tires.status(self.cfg) if drag_tires.enabled(self.cfg) else None
