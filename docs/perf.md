@@ -3864,9 +3864,13 @@ build keeps #512's wait):
   skips did not add up to a multiple of 12 the HUD (laps, timer, positions, minimap, speedometer) dropped out for 2
   to 14 s at a time through the whole race; 5 of 5 starts whose skips did (0 or 12) kept it. In the bad starts the
   render thread never took a slot at lead 0 again and never waited for the worker; the clean ones took about 100 a
-  10 s window. Here (Linux, 30 fps) the same forced state (10 skipped consumes at the first consume, with
-  `FORZA_TEST_FFCB_PAIRING=0`) shows the ring side of it, every consume at lead 3 or more and none waited, against
-  leads 1, 2 and 3 in turn with a whole lap of 12; the HUD itself stays drawn on this PC.
+  10 s window. Here (Linux, Ryzen 7 7800X3D, RX 9060 XT; the benchmark with a shot every 2 s and the Windows
+  sessions' HUD rule) it reproduces with every guest swap held 300 ms (about 3 fps) and 10 consumes skipped at the
+  first consume: with `FORZA_TEST_FFCB_PAIRING=0` the resync added 17 skips (27 in all) and the HUD was missing in
+  31 of 31 race shots, the name tags drawn, as on Windows; with the pairing, 1 of 32 (a single shot, as runs with no
+  skip at all show under either rule: 1 of 30). At 30 fps the HUD stays drawn either way, but the ring shows it:
+  with 10 skips under the old rule (15 with the resync) every consume ran at lead 3 or more and none waited,
+  against leads 1, 2 and 3 in turn with a whole lap of 12 or with the pairing.
   The lead cannot tell a full ring from an empty one, and an event cannot count its signals, so the guards count:
   each slot's Ends (in the End hook, before End's signal) and its consumes, skipped or not. Every consume moves the
   index on, a skipped one too (the guards move it themselves), and consume n applies only once its own End has come
@@ -3877,9 +3881,12 @@ build keeps #512's wait):
   or more ahead (as the game would; the slot marks keep it from replaying a buffer being recorded). The counts are
   checked against the game's indices at every End and consume (the trace counts a lead-0 take whose own End came
   as `lead-0 takes of a full ring`, not as a lap old); if they stop matching (the ring was in use before
-  they began, or a second ring shows up), the pairing goes off for the session with a warning, and the guards work
-  as without it. A full ring at the entry is then applied, not skipped: the lead-0 take that crashed with the replay
-  guard off (read of guest 0x4 at `8249E118`) is covered by the slot marks and the empty-chain skip, as before.
+  they began, or a second ring shows up), the pairing goes off for the session with a warning: skips still move
+  the index on and there is no resync (only the dropping needs the counts), so a late End's signal is applied by
+  the consume a lap later, the same slot a lap old, which the Windows starts whose skips made whole laps show to be
+  harmless; a consume already waiting when it goes off takes the next signal. With the pairing on, a full ring at the entry is applied, not skipped as the resync did: the lead-0 take
+  that crashed with the replay guard off (read of guest 0x4 at `8249E118`) is then covered only by the slot marks
+  and the empty-chain skip.
   Not in a `FORZA_D3D_TRACE` build (its own End hook), and off with the rest of the replay guard
   (`FORZA_TEST_FFCB_REPLAY_GUARD=0`, so that arm stays the crash's control).
 - Without the pairing (`FORZA_TEST_FFCB_PAIRING=0`, testing): the resync after a lap. A consume that takes its slot
@@ -3922,7 +3929,8 @@ build keeps #512's wait):
   without it they keep it, which laps the ring); `FORZA_TEST_FFCB_REPLAY_GUARD=0`: the replay guard only counts
   (with the consume guard on): no skip of a slot being recorded, no hold, no skip of an empty chain, no pairing and
   no resync either; the marks are kept, so its close line counts both replay kinds as "would".
-- `FORZA_TEST_FFCB_PAIRING=0`: the rule before the pairing: skips keep the index, and the resync. With
+- `FORZA_TEST_FFCB_PAIRING=0`: the rule before the pairing: skips keep the index, and the resync.
+  `FORZA_TEST_FFCB_LOSE_PAIRING=n`: the pairing is lost at consume n + 1, to run its fallback. With
   `FORZA_TEST_FFCB_FORCE_SKIPS=0:10` it makes the ring state of the Windows starts that lost the HUD.
 - `FORZA_TEST_SWAP_DELAY_MS=ms[:s]` (`src/debug/frame_dump.cpp`): every guest swap is held `ms`, from `s` seconds
   after the first swap on, as integrated graphics with slow frames do.

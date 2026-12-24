@@ -318,6 +318,7 @@ void GiveUps() {
 // skips keep the index, and a slot taken at lead 0 is resynced (skipped, its signal put back).
 struct RingModel {
   bool pairing;
+  bool lost = false;  // the pairing lost: skips still move the index on, nothing is dropped
   bool signalled[12]{};
   uint32_t buffer[12]{}, ends_of[12]{}, consumes_of[12]{};
   uint32_t produce = 0, consume = 0, ends = 0, consumes = 0;
@@ -350,12 +351,12 @@ struct RingModel {
         return true;
       }
       signalled[s] = false;  // taken
-      if (pairing) {
+      if (pairing && !lost) {
         if (!OwnEndCame(ends_of[s], consumes_of[s])) {
           ++dropped;
           continue;
         }
-      } else if (LappedTake(produce, s, false)) {
+      } else if (!pairing && LappedTake(produce, s, false)) {
         signalled[s] = true;  // put back
         Skip();
         return true;
@@ -439,6 +440,26 @@ void Pairing() {
     m.InStep(300, true);
     if (pairing) CHECK(m.wrong == 0 && m.dropped == 1 && m.skipped == 0 && m.right == 330);
     else CHECK(m.skipped == 1 && m.wrong >= 250 && m.in_phase == 0);
+  }
+  // The pairing lost (the fallback): skips still move the index on, no resync, nothing dropped.
+  // A full ring applies; the consume guard's skips leave their late Ends to be applied a lap late,
+  // in phase (the same slot), never another slot's buffer.
+  for (int run : {7, 10, 15}) {
+    RingModel m{true, true};
+    for (int i = 0; i < 12; ++i) m.End();
+    for (int i = 0; i < run; ++i) m.Consume(false);
+    m.End();
+    m.InStep(300, true);
+    CHECK(m.wrong == m.in_phase && m.skipped == 0);
+  }
+  for (int k : {1, 5, 11, 13}) {
+    for (bool ahead : {false, true}) {
+      RingModel m{true, true};
+      m.InStep(30, false);
+      for (int i = 0; i < k; ++i) m.Consume(true);
+      m.InStep(300, ahead);
+      CHECK(m.skipped == k && m.wrong == m.in_phase && m.right + m.wrong == 330);
+    }
   }
   // The counts match the game's indices from the start.
   CHECK(CountsInStep(0, 0) && CountsInStep(25, 1) && !CountsInStep(25, 0));

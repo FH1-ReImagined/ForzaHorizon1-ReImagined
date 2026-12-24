@@ -101,7 +101,7 @@ class SlotMarks {
 constexpr int64_t kHoldLogUs = 100000;
 constexpr int64_t kHoldGiveUpUs = 2000000;
 
-// --- The resync after a lap ---------------------------------------------------------------
+// --- The resync after a lap (only without the pairing below) --------------------------
 // A consume took its slot's signal at once although produce has not passed the slot (lead 0):
 // in a ring in step that happens only in End's tail (End signals, then moves produce on), which
 // the End hook marks. Otherwise the render thread is a full ring behind (after a burst of consume
@@ -110,7 +110,9 @@ constexpr int64_t kHoldGiveUpUs = 2000000;
 // so is every consume of that slot until that slot's next End; then the lead is 1 and the ring is
 // back in step. `end_signalling`: End's signal of this slot is in progress (read before
 // `produce`). The hook (src/hooks/ffcb_wake.cpp, WaitBeforeConsume) calls this for every slot
-// taken; it wakes the worker as well unless NothingCanFill says the wake would find nothing.
+// taken while the pairing is off (FORZA_TEST_FFCB_PAIRING=0); it wakes the worker as well
+// unless NothingCanFill says the wake would find nothing. With the pairing on, a lead-0 take
+// whose own End came is a full ring and applies, and the counts drop any other.
 inline bool LappedTake(uint32_t produce, uint32_t slot, bool end_signalling) {
   return slot < 12 && produce == slot && !end_signalling;
 }
@@ -140,7 +142,10 @@ inline bool OwnEndCame(uint32_t ends_of_slot, uint32_t consumes_of_slot) {
 }
 // The counts still match the game's indices: the slot of the next End (or consume) is the count
 // of all Ends (or consumes) so far, mod 12. Checked at every End and consume; once they do not
-// match (the ring was in use before the counts began), the pairing is off for the session.
+// match (the ring was in use before the counts began), the pairing is off for the session:
+// skips still move the index on (no resync), only left-over signals are no longer dropped, so a
+// late End's buffer is applied a lap late, in phase (the same slot; harmless, as the Windows starts
+// whose skips made whole laps show).
 inline bool CountsInStep(uint64_t total, uint32_t slot) { return total % 12 == slot; }
 
 // --- F2: a consume no queued HUD frame can fill ----------------------------------------------
@@ -208,8 +213,9 @@ class SkipCheck {
 // busy worker may be waiting in its Begin for the GPU to finish with the buffer, as on a cold
 // shader cache; the main loop waits for a held render pass at most as long, frame_time.cpp), and
 // 2 s after the first wake sent while the worker was parked, if it has been parked at every read
-// since (it had nothing that fills the slot). A slot filled after such a skip is applied by the
-// next consume, one frame late, from then on.
+// since (it had nothing that fills the slot). With the pairing such a skip moves the index on and
+// the slot's late End is dropped by the consume a lap later; without it (FORZA_TEST_FFCB_PAIRING=0)
+// a slot filled after the skip is applied by the next consume, one frame late, from then on.
 constexpr int64_t kGiveUpIdleUs = 2000000;
 constexpr int64_t kGiveUpUs = 10000000;
 enum class GiveUpWhy { kNone, kTimeLimit, kReparked };

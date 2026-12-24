@@ -82,6 +82,7 @@ extern "C" REX_FUNC(OriginalSlotWait) {
 }
 int slot_sets=0;
 bool wake_signals_only=false;
+bool lose_on_wake=false;  // the woken worker's End finds the counts out of step (the pairing lost)
 bool signal_sets_slot=false;  // the stand-in signal sets the fake slot event
 extern "C" REX_FUNC(SetEventHandle) {
   CHECK(ctx.r1.u32==0xec00);
@@ -90,6 +91,7 @@ extern "C" REX_FUNC(SetEventHandle) {
   // The woken worker ends the slot: its signal, then produce one past it.
 #if FORZA_TU4
   if(worker && wake_signals_only) {
+    if(lose_on_wake) LosePairing("test: an End out of step");
     // The woken worker's End signals the slot through the wrapper; produce has not moved on yet.
     const uint32_t o=consuming->object,s=Load32(base,o+0x760);
     PPCContext e;e.r1.u64=0xec00;e.lr=0x82419904;e.r31.u64=o;e.r3.u64=o+0x470+60*s+28;
@@ -458,6 +460,34 @@ int main(int argc,char** argv) {
     Park();c=Context();FfcbConsume(c,memory);
     CHECK(stale_signals==2 && native_consumes==23 && Load32(memory,object+0x75c)==1);
     CHECK(skips_moved_on==2 && !pairing.lost);
+  } else if(!std::strcmp(mode,"pairing-drop-own")) {
+    // A left-over signal on slot 0 (no End counted): dropped; the consume waits on, wakes the
+    // busy worker, whose End (counted, then signalled) is its own: applied.
+    Store32(object+0x760,0);signaled[0]=true;wake_signals_only=true;FfcbConsume(c,memory);
+    CHECK(stale_signals==1 && wake_calls>=1 && native_consumes==1 && pairing.ends[0]==1);
+    CHECK(Load32(memory,object+0x75c)==1 && !pairing.lost && skips_moved_on==0);
+    wake_signals_only=false;
+  } else if(!std::strcmp(mode,"pairing-lost-waiting")) {
+    // A paired consume waits; the End that comes loses the pairing (not counted): the consume
+    // takes its signal as before the pairing, at once, not after a skip.
+    Store32(object+0x760,0);wake_signals_only=true;lose_on_wake=true;
+    auto start=std::chrono::steady_clock::now();FfcbConsume(c,memory);
+    auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count();
+    CHECK(pairing.lost && native_consumes==1 && stale_signals==0 && ms<1000);
+    CHECK(skipped_given_up==0 && skipped_unfillable==0 && Load32(memory,object+0x75c)==1);
+    wake_signals_only=false;lose_on_wake=false;
+  } else if(!std::strcmp(mode,"pairing-giveup")) {
+    // The 2 s rule with the pairing: the consume is skipped and the index moves on; the late End
+    // of slot 0, then End 2 (slot 1): consume 2 applies slot 1, and slot 0's signal is left for the
+    // consume a lap later to drop.
+    Store32(object+0x760,0);worker=false;Park();Store32(render+0xB20,1);
+    auto start=std::chrono::steady_clock::now();FfcbConsume(c,memory);
+    auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count();
+    CHECK(ms>=2000 && ms<3000 && skipped_given_up==1 && native_consumes==0);
+    CHECK(Load32(memory,object+0x75c)==1 && skips_moved_on==1 && pairing.consumes_total==1);
+    parked_event.store(0);EndOf(object);EndOf(object);
+    c=Context();FfcbConsume(c,memory);
+    CHECK(native_consumes==1 && Load32(memory,object+0x75c)==2 && signaled[0] && !pairing.lost);
   } else if(!std::strcmp(mode,"pairing-forced")) {
     // FORZA_TEST_FFCB_FORCE_SKIPS=0:3 with the pairing: the skipped consumes move the index on,
     // and consume 4 applies slot 3 once End 4 came (Ends 1-3's signals stay, for consumes 13-15
@@ -469,11 +499,14 @@ int main(int argc,char** argv) {
     CHECK(signaled[0] && signaled[1] && signaled[2] && !signaled[3]);
   } else if(!std::strcmp(mode,"pairing-lost")) {
     // The ring was in use before the counts began (consume index 5 at the first consume): the
-    // pairing goes off for the session, and the guards work as without it.
+    // pairing goes off for the session. Skips still move the index on and there is no resync;
+    // only left-over signals are no longer dropped.
     Store32(object+0x75c,5);Store32(object+0x760,6);signaled[5]=true;FfcbConsume(c,memory);
     CHECK(pairing.lost && native_consumes==1 && Load32(memory,object+0x75c)==6);
     c=Context();Store32(object+0x760,6);signaled[6]=true;FfcbConsume(c,memory);
-    CHECK(resyncs==1 && native_consumes==1);  // lead 0 outside End's tail: the resync, as before
+    CHECK(resyncs==0 && native_consumes==2 && Load32(memory,object+0x75c)==7);
+    worker=false;Park();c=Context();FfcbConsume(c,memory);
+    CHECK(skipped_unfillable==1 && Load32(memory,object+0x75c)==8 && skips_moved_on==1);
   } else if(!std::strcmp(mode,"other-signal")) {
     // A slot's event signalled from elsewhere than End is counted.
     ring_object.store(object);
@@ -570,7 +603,8 @@ TU4_MODES = ('guards-off', 'unfillable', 'fillable', 'worker-park', 'replay', 'r
              'read-ring', 'pass-end', 'trace-cap', 'trace-off', 'replay-owned', 'end-signal',
              'replay-hold', 'hold-limit', 'replay-guard-off', 'forced-skips', 'resync',
              'waited-tail', 'resync-run', 'resync-wake', 'other-signal', 'pairing',
-             'pairing-forced', 'pairing-lost')
+             'pairing-forced', 'pairing-lost', 'pairing-drop-own', 'pairing-lost-waiting',
+             'pairing-giveup', 'replay-owned+pairing', 'replay-hold+pairing', 'hold-limit+pairing')
 OFF = {'guards-off', 'replay-off'}
 
 def fixture(source, ring):
@@ -605,8 +639,10 @@ def main():
             # The pairing counts every End from the ring's start, which the other modes' rings
             # skip: they check the guards without it (FORZA_TEST_FFCB_PAIRING=0, as before it).
             env.pop('FORZA_TEST_FFCB_PAIRING',None)
-            if not mode.startswith('pairing'): env['FORZA_TEST_FFCB_PAIRING']='0'
-            subprocess.run([str(exe),mode],env=env,check=True,timeout=5)
+            # A "+pairing" mode: the same checks with the pairing on (the default setup).
+            if not mode.startswith('pairing') and not mode.endswith('+pairing'):
+                env['FORZA_TEST_FFCB_PAIRING']='0'
+            subprocess.run([str(exe),mode.removesuffix('+pairing')],env=env,check=True,timeout=5)
 
 if __name__=='__main__':
     main()
