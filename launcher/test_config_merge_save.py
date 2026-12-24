@@ -98,15 +98,17 @@ class TwoLaunchers(unittest.TestCase):
         self.assertEqual(on_disk["online"]["mode"], "offline")
 
     def test_same_key_the_last_save_wins(self):
+        # (A row the in-game Graphics screen also has, as Frame rate, goes by its file's order of changes, #1092:
+        # test_ingame_record's two-window tests.)
         a, b = self.open(), self.open()
-        a.settings["frame_rate"] = 30
-        b.settings["frame_rate"] = 120
+        a.settings["window_width"] = 1280
+        b.settings["window_width"] = 1920
         b.save()
         a.save()
-        self.assertEqual(self.disk()["settings"]["frame_rate"], 30)
-        b.settings["frame_rate"] = 144
+        self.assertEqual(self.disk()["settings"]["window_width"], 1280)
+        b.settings["window_width"] = 2560
         b.save()
-        self.assertEqual(self.disk()["settings"]["frame_rate"], 144)
+        self.assertEqual(self.disk()["settings"]["window_width"], 2560)
 
     def test_what_the_window_saved_alone_is_no_longer_its_change(self):
         """The window saves at every change, so its saved values are the file's: another launcher that changes one

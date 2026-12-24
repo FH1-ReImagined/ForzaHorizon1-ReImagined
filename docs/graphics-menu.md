@@ -297,7 +297,8 @@ game's anti-aliasing), only if Play accepts the result, else the whole Save is
 left out; the status line names what was left out. The 72 fps and render scale 2 of a
 "Play in VR" start are not taken from a Save as the player's choice, as with
 Battery saver's values, until that start's game has ended and its Save has
-been taken in. See [launcher.md](launcher.md) (#1092).
+been taken in, or until the next launcher start; a Save made after that is the
+player's choice, also of 30 fps or 72 fps. See [launcher.md](launcher.md) (#1092).
 
 Validation: the combined Windows TU4 build was tested on an RTX 5060 Ti using
 disposable copied saves at 2560x1440 with a 120 FPS cap. MSAA 720p scene/native

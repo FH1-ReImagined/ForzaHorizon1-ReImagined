@@ -445,6 +445,9 @@ class LaunchPlan(unittest.TestCase):
                 if "frame_rate" in forced and rows.get("frame_rate") == screen["frame_rate"] and \
                         after["frame_rate"] != 60:
                     failures.append(f"{what}: the last start's {screen['frame_rate']} fps taken")
+                if rows.get("frame_rate") == "120" and after["frame_rate"] != 120:
+                    # another value than the forced one is the player's choice, also in that session
+                    failures.append(f"{what}: the Save's 120 fps not taken in: {after['frame_rate']}")
         self.assertGreater(checked, 900)
         self.assertEqual(failures, [], "\n".join(failures[:40]))
 

@@ -56,8 +56,10 @@ def read_rows(path):
     except (OSError, ValueError, AttributeError, KeyError, TypeError):
         return {}
 
-# The settings a start runs that the rows decide (the start model's keys).
-RUN_KEYS = ("world_car_detail", "frame_rate", "world_shadow_filter", "vsync", "resolution", "resolution_scale",
+# The settings a start runs that the rows decide (the start model's keys): the rows the walk's events change, and
+# those the preset and Reset change too (ambient occlusion, lighting, the base FOVs).
+RUN_KEYS = ("world_car_detail", "frame_rate", "world_shadow_filter", "vsync", "world_ambient_occlusion",
+            "world_lighting", *sorted(schema.CAMERA_FOV_KEYS), "resolution", "resolution_scale",
             "fh1_upscaler", "present_effect", "fh1_output_width", "fh1_output_height", "fh1_native_scene_scale",
             "swap_post_effect", "fh1_scene_720p_native_hud")
 RENDER_RUN = ("resolution", "resolution_scale", "fh1_upscaler", "present_effect", "fh1_output_width",
@@ -70,7 +72,11 @@ RENDER_KEYS = ("resolution", "resolution_scale", "forza_antialiasing")
 TRACKED = ("world_car_detail", "frame_rate", "world_shadow_filter", "resolution", "resolution_scale",
            "forza_antialiasing", *(("gpu_backend",) if "gpu_backend" in schema.BY_KEY else ()))
 VALID_AT_START = {"world_car_detail": ("console", "high", "ultra"), "world_shadow_filter": ("console", "soft", "softer"),
-                  "vsync": ("true", "false")}
+                  "vsync": ("true", "false"), "world_ambient_occlusion": ("off", "low", "high"),
+                  "world_lighting": ("console", "realistic"),
+                  **{k: ("0", *map(str, range(40, 91))) for k in schema.CAMERA_FOV_KEYS}}
+# The file row each followed launcher setting is in (the render rows go as one).
+ROW_OF = {"resolution": "output", "resolution_scale": "resolution_scale", "forza_antialiasing": "anti_aliasing"}
 RENDER_VALUES = {"output": ("720p", "1080p", "1440p", "4k"), "resolution_scale": ("1", "2", "3"),
                  "upscaler": ("off", "quality", "balanced", "dlss", "fsr3_quality", "fsr3_balanced",
                               "fsr3_performance", "fsr1_quality", "fsr1_balanced", "fsr1_performance"),
@@ -150,6 +156,8 @@ class World:
         self.cfg = None
         self.writing = None
         self.looking = False
+        self.injected = False     # a failure was injected in this step
+        self.free_look = False    # this step's last look found the file free, and nothing failed after it
 
     # --- the file -------------------------------------------------------------------------------------------
     def file(self, folder=None):
@@ -195,8 +203,17 @@ class World:
             moved = sorted(set(moved) | set(RENDER_KEYS))
         for key in moved:
             self.ledger[key] = ("L", after[key], None)
+        if self.armed == "between":
+            # a Save between the page's look and its save (within the page's save delay)
+            self.armed = ""
+            self.injected = True
+            self.save_car()
         self.cfg.save()
         self.note_file_values()
+
+    def save_car(self):
+        value = "high" if self.rows().get("world_car_detail") == "ultra" else "ultra"
+        self.game_save({"world_car_detail": value})
 
     def note_file_values(self):
         """For each launcher change still waiting, the file's value it has to replace (the known window: two Saves
@@ -478,6 +495,13 @@ class Walk:
             w.write_file(b"{\"version\": 1, \"settings\": {")
             w.ledger = {k: v for k, v in w.ledger.items() if v[0] != "G" or w.cfg.settings.get(k) == v[1]}
 
+        def delete():
+            # the file deleted by hand in the current data folder: the Saves it held go with it
+            if w.file().exists():
+                w.file().unlink()
+                w.tick += 1
+            w.ledger = {k: v for k, v in w.ledger.items() if v[0] != "G" or w.cfg.settings.get(k) == v[1]}
+
         return {
             "car": toggle("world_car_detail", "console", "ultra"), "fr90": toggle("frame_rate", 60, 90),
             "match": toggle("frame_rate", 60, 0), "scale": toggle("resolution_scale", 1, 4),
@@ -491,7 +515,7 @@ class Walk:
             "g-scale": save({"resolution_scale": "2"}), "g-output": save({"output": "1080p"}),
             "g-smaa": save_pair("smaa"), "g-game": save_pair("game"),
             "lock": lock, "i-write": arm("write"), "i-replace": arm("replace"), "i-read": arm("read"),
-            "damage": damage,
+            "i-between": arm("between"), "damage": damage, "delete": delete,
         }
 
     # --- the hooks: failures injected, invariants 1 and 2 at every write --------------------------------------
@@ -505,9 +529,12 @@ class Walk:
             if Path(dst).name == ingame.FILENAME:
                 if world.armed == "replace":
                     world.armed = ""
+                    world.injected = True
+                    world.free_look = False
                     save_car_now()   # the game holds the file open while it Saves, then renames its Save in
                     raise PermissionError(13, "in use by the game")
                 if world.locked:
+                    world.free_look = False
                     raise PermissionError(13, "locked")
                 w.check_write(Path(dst), Path(src))
                 real_replace(src, dst)
@@ -518,8 +545,16 @@ class Walk:
         def read(path):
             if Path(path).name == ingame.FILENAME and world.armed == "read":
                 world.armed = ""
+                world.injected = True
+                world.free_look = False
                 raise PermissionError(13, "read lock")
-            out = real_read(path)
+            try:
+                out = real_read(path)
+            except FileNotFoundError:
+                if world.looking and Path(path).name == ingame.FILENAME:
+                    world.looking = False
+                    world.seen[str(Path(path).parent)] = None   # the look found no file
+                raise
             if world.looking and Path(path).name == ingame.FILENAME:
                 world.looking = False
                 world.seen[str(Path(path).parent)] = out[1]   # the import's look at the file
@@ -528,6 +563,8 @@ class Walk:
         def write_rows(cfg, updates, warn=None, expected=ingame.UNKNOWN):
             if world.armed == "write":
                 world.armed = ""
+                world.injected = True
+                world.free_look = False
                 save_car_now()   # a Save lands between the launcher's look and its write
             world.writing = cfg
             try:
@@ -541,10 +578,10 @@ class Walk:
                 return real_import(cfg, *args, **kwargs)
             finally:
                 world.looking = False
+                world.free_look = not world.locked and not world.injected
 
         def save_car_now():
-            value = "high" if world.rows().get("world_car_detail") == "ultra" else "ultra"
-            world.game_save({"world_car_detail": value})
+            world.save_car()
 
         # plain functions, not mocks: a mock keeps every call, and the walk makes millions
         return [patch("os.replace", new=replace), patch.object(ingame, "_read_pending", new=read),
@@ -586,6 +623,7 @@ class Walk:
     def _check(self):
         w = self.w
         if not self.settled():
+            self._check_unsettled()
             return
         record = w.cfg.d["graphics_rows"]
         held = record.get("held") or {}
@@ -634,17 +672,40 @@ class Walk:
                 continue
             if kind == "G~" and shown == row[1]:
                 continue   # the known window: a waiting change, then Saves away and back to the file's value
-            if kind == "L" and waits:
-                continue
+            if kind == "L" and waits and (ROW_OF.get(key, key) in pending or
+                                          (key in RENDER_KEYS and pending & set(ingame.RENDER))):
+                continue   # that row's change waits for the file, and the status line says so
             self.problem(f"6: the latest change {key}={value!r} ({'Save' if kind == 'G' else 'launcher'}) "
                          f"is lost: the launcher shows {shown!r}")
+
+        if w.free_look and not broken and pending - set(held):
+            self.problem(f"6: a change still waits after a look at a free file: {sorted(pending)}")
+
+    def _check_unsettled(self):
+        """The launcher has not looked at the file as it is now (a Save landed since): a launcher change that is the
+        latest of its row is in the file, or it waits with the status line saying so (invariant 6)."""
+        w = self.w
+        record = w.cfg.d.get("graphics_rows") or {}
+        if record.get("folder") != str(w.cfg.data_home()) or record.get("stamp") in (ingame.UNKNOWN, None):
+            return   # not looked at yet: the next look decides (invariant 1)
+        if not w.file().exists() or not read_rows(w.file()):
+            return   # deleted or damaged since: a change of the file by hand, or a Save cut short
+        warning = getattr(w.cfg, "_graphics_write_state", None) is not None
+        rows, wanted = w.rows(), ingame.rows_of(w.cfg)
+        for key, (kind, value, _row) in w.ledger.items():
+            if kind != "L" or key not in ("world_car_detail", "frame_rate", "world_shadow_filter"):
+                continue
+            # (a row the file lacks runs forza.toml's, the launcher's value)
+            if w.cfg.settings.get(key) == value and key in rows and rows[key] != wanted.get(key) and not warning:
+                self.problem(f"6: the launcher's {key}={value!r} is neither in the file nor said")
 
 
 class WalkTests(unittest.TestCase):
     CI_DEPTH = 3
     # The events walked in CI at CI_DEPTH (every event at depth 2); FORZA_WALK_EVENTS=all walks every event deeper.
     CI_EVENTS = ("car", "fr90", "scale", "default", "smaa", "backend", "play", "exit", "switch-copy", "restart",
-                 "update", "g-car", "g-fr60", "g-smaa", "lock", "i-write", "i-replace", "i-read", "damage")
+                 "update", "g-car", "g-fr60", "g-smaa", "lock", "i-write", "i-replace", "i-read", "i-between",
+                 "damage", "delete")
     CI_STARTS = ("fresh", "taken in", "waiting, locked", "fresh, waiting")
 
     def world(self):
@@ -703,6 +764,7 @@ class WalkTests(unittest.TestCase):
                 for name in names:
                     w.restore(snap)
                     w.problems = []
+                    w.injected = w.free_look = False
                     try:
                         events[name]()
                     except Exception as error:   # an event that raises is a finding too

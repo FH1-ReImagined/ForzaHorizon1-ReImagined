@@ -152,6 +152,36 @@ def _merge3(base, mine, theirs):
     return mine
 
 
+def _stamp_time(record) -> int:
+    """The write time in an in-game file record's stamp ("mtime_ns:hash"), -1 when it holds none."""
+    stamp = record.get("stamp") if isinstance(record, dict) else None
+    head = stamp.split(":", 1)[0] if isinstance(stamp, str) else ""
+    return int(head) if head.isdigit() else -1
+
+
+def _merge_graphics_record(base, mine, theirs, merged):
+    """The in-game file record (graphics_rows, #1092) is one value in the merge of two launchers' launcher.json: a
+    record whose stamp is one window's and whose rows are the other's would say "unchanged" about a file that is not.
+    When both changed it, the one that looked at the file last (the newer stamp; a tie: this save's) wins whole, and
+    so do its values of the settings the in-game rows come from: the other window's take-in of an older Save, or its
+    change written before that look, is what that look already saw. A change still waiting in either window (not in
+    the file yet) keeps its value, so it goes in at the next save. `merged` is changed in place."""
+    from . import ingame
+    b, m, t = (x.get("graphics_rows", _MISSING) if isinstance(x, dict) else _MISSING for x in (base, mine, theirs))
+    if _same(m, b) or _same(t, b) or _same(t, m) or not isinstance(m, dict) or not isinstance(t, dict):
+        return   # one side changed it (or both the same way): _merge3 took that one whole
+    win, lose = (mine, theirs) if _stamp_time(m) >= _stamp_time(t) else (theirs, mine)
+    merged["graphics_rows"] = json.loads(json.dumps(win["graphics_rows"]))
+    settings, own, other = merged.get("settings"), win.get("settings"), lose.get("settings")
+    if not all(isinstance(x, dict) for x in (settings, own, other)):
+        return
+    waiting = {k for k, v in (lose["graphics_rows"].get("launcher") or {}).items() if v == ingame.PENDING}
+    for key in {*ingame.LAUNCHER_ROWS, *ingame.RENDER_SOURCES}:
+        side = other if key in waiting else own
+        if key in side:
+            settings[key] = json.loads(json.dumps(side[key]))
+
+
 def _update_in_place(d: dict, new: dict, skeleton):
     """`d` made equal to `new`, keeping its dicts (pages hold references to cfg.settings and the like). A key of
     the defaults (`skeleton`) that `new` lacks stays: the launcher reads it everywhere, as does a section of the
@@ -201,14 +231,18 @@ def _parse(raw):
     return data if isinstance(data, dict) else None
 
 
-def _atomic_write(path: Path, text: str, retries=None):
-    """`retries`: how often a refused replace is tried again (Windows); None: _RETRIES."""
+def _atomic_write(path: Path, text: str, retries=None, before_replace=None):
+    """`retries`: how often a refused replace is tried again (Windows); None: _RETRIES. `before_replace`: called
+    once the temporary file is written and closed, right before the replace; what it raises stops the write (the
+    temporary file is removed)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
     retries = _RETRIES if retries is None else retries
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
+        if before_replace is not None:
+            before_replace()
         for attempt in range(retries + 1):
             try:
                 os.replace(tmp, path)
@@ -406,12 +440,18 @@ class Config:
         that newer file, and this launcher takes the rest of it; a file that is missing or not valid is written
         whole, as is the file of a launcher alone. A change of a row the in-game Graphics screen owns goes into its
         file too (ingame.record_changes, #1092), written before launcher.json, so launcher.json saves the record of
-        what the file holds; a change that could not reach the file is said through _graphics_warning."""
+        what the file holds; a change that could not reach the file is said through _graphics_warning, and settings
+        that save took in from the file (a held pair the start runs now, a Save it found) through
+        on_graphics_taken_in, where a window listens."""
         from . import ingame
         # The rows changed here go into the in-game file first, so launcher.json saves the record of what it holds.
         try:
             self.graphics_write_warning = ""
-            ingame.record_changes(self, warn=self._graphics_warning)
+            taken = ingame.record_changes(self, warn=self._graphics_warning)
+            if taken:   # a held group the start runs now went into the settings: the window shows it
+                show_taken = getattr(self, "on_graphics_taken_in", None)
+                if callable(show_taken):
+                    show_taken(sorted(taken))
             if getattr(self, "_graphics_warning_open", False) and getattr(self, "_graphics_write_state", None) is None:
                 self._graphics_warning_open = False   # a write went in since: the warning is over
                 show = getattr(self, "on_graphics_warning", None)
@@ -440,6 +480,7 @@ class Config:
             self._disk, self._base = text.encode("utf-8"), mine
             return
         merged = _merge3(self._base, mine, theirs)
+        _merge_graphics_record(self._base, mine, theirs, merged)
         if _same(merged, theirs):
             self._disk = now                      # nothing of this launcher's to add: the file stays as it is
         else:

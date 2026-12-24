@@ -307,6 +307,92 @@ class RecordTests(RecordBase):
         self.cfg.d["vr"]["applied"] = None
         self.assert_agree()
 
+    def battery_start(self):
+        """Play on battery: Battery saver's 30 fps and render scale 1 on the command line, recorded (#1228)."""
+        install = game.GameInstall(self.root / "rt", self.root / "rt" / game.EXE)
+        (self.root / "rt").mkdir(exist_ok=True)
+        self.cfg.settings["battery_saver"] = "on"
+        with patch.object(power, "IS_WINDOWS", False):
+            game.build_plan(self.cfg, install, write=True, log=lambda _t: None)
+        self.assertEqual(self.cfg.d["power"]["applied"]["frame_rate"], 30)
+        self.cfg.settings["battery_saver"] = "off"   # back on mains (the saver applies per start)
+
+    def test_a_save_of_the_forced_value_after_its_session_is_the_players(self):
+        # The fourth review: Play on battery, quit; on mains the game started alone saves Frame rate 30 (the current
+        # game stores only that row, because the player changed it). The session's record ended at its exit, so the
+        # Save is taken in, and nothing writes 60 over it.
+        self.cfg.settings.update(frame_rate=60, resolution_scale=2)
+        self.cfg.save()
+        self.take_in()
+        self.battery_start()
+        self.take_in()                                   # the game's exit: no Save in that session
+        self.assertTrue(ingame.forget_start_values(self.cfg))
+        self.assertIsNone(Config(self.cfg.path).d["power"]["applied"])
+        self.game_save(frame_rate="30", resolution_scale="1")
+        self.assertTrue(self.take_in())
+        self.assertEqual((self.cfg.settings["frame_rate"], self.cfg.settings["resolution_scale"]), (30, 1))
+        self.assertEqual(self.rows(), {"frame_rate": "30", "resolution_scale": "1"})
+        self.assert_agree()
+
+    def test_a_start_record_waits_for_its_save(self):
+        # The session's Save not taken in yet (the look failed, or the game still writes it): the record stays for
+        # the look that takes it in, and that look leaves the forced value out.
+        self.cfg.settings.update(frame_rate=60, resolution_scale=2)
+        self.cfg.save()
+        self.take_in()
+        self.battery_start()
+        self.game_save(frame_rate="30", vsync="false")   # an older game's Save of that session: every row it showed
+        self.assertFalse(ingame.forget_start_values(self.cfg))
+        self.assertTrue(self.take_in())
+        self.assertEqual((self.cfg.settings["frame_rate"], self.cfg.settings["vsync"]), (60, False))
+        self.assertEqual(self.rows()["frame_rate"], "60")
+        self.assertTrue(ingame.forget_start_values(self.cfg))
+
+    def test_another_value_of_a_forced_row_is_taken_in(self):
+        # In the session too: a value the start did not set is the player's (90 saved while VR set 72, 120 while
+        # Battery saver set 30).
+        self.cfg.d["vr"]["applied"] = {"frame_rate": 72, "resolution_scale": 2}
+        self.game_save(frame_rate="90", resolution_scale="2")
+        self.assertTrue(self.take_in())
+        self.assertEqual((self.cfg.settings["frame_rate"], self.cfg.settings["resolution_scale"]), (90, 1))
+        self.assertEqual(self.rows(), {"frame_rate": "90", "resolution_scale": "1"})
+        self.cfg.d["vr"]["applied"] = None
+        self.cfg.d["power"]["applied"] = {"frame_rate": 30, "resolution_scale": 1}
+        self.game_save(frame_rate="120")
+        self.assertTrue(self.take_in())
+        self.assertEqual(self.cfg.settings["frame_rate"], 120)
+        self.cfg.d["power"]["applied"] = None
+        self.assert_agree()
+
+    def test_a_save_of_only_forced_values_applies_nothing_and_says_nothing(self):
+        self.cfg.settings["frame_rate"] = 60
+        self.cfg.save()
+        self.take_in()
+        self.cfg.d["vr"]["applied"] = {"frame_rate": 72}
+        self.game_save(frame_rate="72")
+        said = []
+        self.assertFalse(ingame.import_pending(self.cfg, said.append, self.fail))
+        self.assertEqual(self.cfg.settings["frame_rate"], 60)
+        self.assertEqual(self.rows()["frame_rate"], "60")
+        self.assertFalse(any("Applied" in line for line in said), said)
+
+    def test_a_full_row_save_with_a_forced_pair(self):
+        # The launcher has SMAA; Battery saver started the game with its own anti-aliasing (Game MSAA), and an older
+        # game's Save stored every row it showed, that pair too. The pair is the start's, not the player's: the
+        # launcher's own pair replaces it in the file (rule 3), so the exe alone runs SMAA as Play does.
+        self.cfg.settings.update(resolution="1080p", resolution_scale=1, forza_antialiasing="smaa", frame_rate=60)
+        self.cfg.save()
+        self.take_in()
+        self.cfg.d["power"]["applied"] = {"frame_rate": 30, "forza_antialiasing": "game", "scene_msaa": "off"}
+        self.game_save(output="1080p", upscaler="off", anti_aliasing="game", resolution_scale="1", frame_rate="30",
+                       vsync="false")
+        self.assertTrue(self.take_in())
+        self.assertEqual((self.cfg.settings["forza_antialiasing"], self.cfg.settings["vsync"]), ("smaa", False))
+        self.assertEqual((self.rows()["upscaler"], self.rows()["anti_aliasing"]), ("off", "smaa"))
+        self.assertEqual(self.rows()["frame_rate"], "60")
+        self.cfg.d["power"]["applied"] = None
+        self.assert_agree()
+
     def test_a_build_without_the_screen_that_gets_it_later(self):
         self.assertFalse(ingame.has_graphics_screen(self.cfg))
         self.cfg.settings["world_car_detail"] = "ultra"   # changed with no Graphics screen: the file follows
@@ -338,11 +424,69 @@ class RecordTests(RecordBase):
         self.cfg.settings["frame_rate"] = 90
         with patch.object(ingame, "_read_document", side_effect=game_saves_meanwhile):
             ingame.record_changes(self.cfg)
-        self.assertEqual(self.rows(), {"frame_rate": "120", "world_lighting": "realistic"})   # the Save is intact
-        self.assertTrue(self.take_in())   # the next import takes the Save in; the launcher's 90 stays on top
+        # The last check right before the replace found the Save: not written over. The launcher looked at it at
+        # once (the fourth review), took it in and wrote its 90 on top, once.
+        self.assertEqual(self.rows(), {"frame_rate": "90", "world_lighting": "realistic"})
         self.assertEqual(self.cfg.settings["world_lighting"], "realistic")
         self.assertEqual(self.cfg.settings["frame_rate"], 90)
+        self.assertFalse(self.take_in())
+        self.assert_agree()
+
+    def test_a_save_between_the_pages_look_and_its_save(self):
+        # The fourth review: the game runs; Frame rate 90 on the Settings page (it looks at the file first), and
+        # within the page's save delay a Save of Car detail in the game. The save finds that Save: it looks at the
+        # file at once, takes the Save in and writes 90 once, with no warning; the page shows what it took in.
+        self.game_save(frame_rate="60")
+        self.take_in()
+        self.take_in()                                   # the page's look
+        self.cfg.settings["frame_rate"] = 90
+        self.game_save(world_car_detail="ultra")
+        said = []
+        self.assertEqual(ingame.record_changes(self.cfg, warn=said.append), {"world_car_detail"})
+        self.assertEqual(self.rows(), {"frame_rate": "90", "world_car_detail": "ultra"})
+        self.assertEqual(self.cfg.settings["world_car_detail"], "ultra")
+        self.assertEqual(said, [])
+        self.assert_agree()
+        # Another Save at that look's write too: the change waits, and the status line says so as for a locked file.
+        self.cfg.settings["frame_rate"] = 120
+        real = ingame.write_rows
+
+        def and_a_save(cfg, updates, warn=None, expected=ingame.UNKNOWN):
+            self.game_save(vsync="false")
+            return real(cfg, updates, warn, expected)
+
+        with patch.object(ingame, "write_rows", side_effect=and_a_save):
+            ingame.record_changes(self.cfg, warn=said.append)
+        self.assertEqual(len(said), 1)
+        self.assertIn("Could not update the in-game graphics settings", said[0])
+        self.assertIn("frame_rate", ingame.waiting(self.cfg))
         self.assertEqual(self.rows()["frame_rate"], "90")
+        self.take_in()                                   # the next look, the file free: written then
+        self.assertEqual((self.rows()["frame_rate"], self.cfg.settings["vsync"]), ("120", False))
+        self.assertEqual(ingame.waiting(self.cfg), set())
+        self.assert_agree()
+
+    def test_a_save_renamed_in_while_the_launcher_writes_its_temporary_file_is_not_overwritten(self):
+        # The fourth review: the last stamp check ran before the temporary file was made, written and closed, so a
+        # Save renamed in meanwhile was written over and never taken in. The check now runs right before the replace.
+        self.game_save(frame_rate="120")
+        self.take_in()
+        real = config_mod.tempfile.mkstemp
+        calls = []
+
+        def mkstemp(*args, **kwargs):
+            out = real(*args, **kwargs)
+            if kwargs.get("prefix", "").startswith(ingame.FILENAME) and not calls:
+                calls.append(1)
+                self.game_save(world_lighting="realistic")   # renamed in while the launcher writes its own
+            return out
+
+        self.cfg.settings["frame_rate"] = 90
+        with patch.object(config_mod.tempfile, "mkstemp", side_effect=mkstemp):
+            ingame.record_changes(self.cfg)
+        self.assertEqual(self.rows(), {"frame_rate": "90", "world_lighting": "realistic"})
+        self.assertEqual(self.cfg.settings["world_lighting"], "realistic")
+        self.assertEqual([p.name for p in self.root.iterdir() if p.name.startswith(ingame.FILENAME + ".")], [])
         self.assert_agree()
 
     def test_a_damaged_or_newer_file_is_left_alone(self):
@@ -695,11 +839,9 @@ class RoundThreeTests(RecordBase):
         ingame.import_pending(self.cfg, lambda _: None, lambda _m: None)
         self.file.unlink()
         self.game_save(frame_rate="60", world_lighting="realistic")
-        before = self.file.read_bytes()
         self.cfg.settings["vsync"] = False   # a change here, saved by Play's flush or another page
-        self.cfg.save()
-        self.assertEqual(self.file.read_bytes(), before)
-        self.assertTrue(self.take_in(quiet=True))
+        self.cfg.save()                      # it finds the new file: looked at (taken in) first, then written
+        self.take_in(quiet=True)
         self.assertEqual((self.cfg.settings["frame_rate"], self.cfg.settings["world_lighting"],
                           self.cfg.settings["vsync"]), (60, "realistic", False))
         self.assertEqual(self.rows(), {"frame_rate": "60", "world_lighting": "realistic", "vsync": "false"})
@@ -714,9 +856,10 @@ class RoundThreeTests(RecordBase):
         with self.lock():
             self.cfg.save()
         self.game_save(frame_rate="120")
-        self.cfg.save()                     # Play's flush
+        self.cfg.save()                     # Play's flush: it finds that Save, and looks at it at once
         self.assertEqual(self.rows(), {"frame_rate": "120"})
-        self.assertTrue(self.take_in(quiet=True))     # Play's import
+        self.assertEqual(self.cfg.settings["frame_rate"], 120)
+        self.take_in(quiet=True)            # Play's import
         self.assertEqual(self.cfg.settings["frame_rate"], 120)
         self.assert_agree()
         # A failed change of another row still goes in after that import.
@@ -899,12 +1042,13 @@ class InvariantTests(RecordBase):
                 self.game_save(frame_rate="144", vsync="false")   # not taken in yet
                 before = self.file.read_bytes()
                 writer(self.cfg)
-                if name in ("Play with a change", "the import's write"):   # they look first, then write
-                    self.assertEqual({k: self.rows().get(k) for k in ("frame_rate", "vsync")},
-                                     {"frame_rate": "144", "vsync": "false"})   # the Save is taken in, not undone
+                # A writer that finds the Save looks at it first (a change's save does so at once): the Save is
+                # taken in, never undone; one that writes nothing leaves the file as it is.
+                self.assertEqual({k: self.rows().get(k) for k in ("frame_rate", "vsync")},
+                                 {"frame_rate": "144", "vsync": "false"})
+                if self.file.read_bytes() != before:
                     self.assertEqual(self.cfg.settings["frame_rate"], 144)
-                else:
-                    self.assertEqual(self.file.read_bytes(), before)
+                    self.assertEqual(self.cfg.d["graphics_rows"]["stamp"], ingame._read_pending(self.file)[1])
 
     def test_2_a_row_is_written_only_when_its_launcher_value_changed(self):
         for name, writer in self.writers().items():
@@ -996,6 +1140,90 @@ class RoundFourTests(RecordBase):
         self.assertEqual(self.rows(), {"frame_rate": "90", "world_car_detail": "ultra"})
         self.assertEqual(ingame.waiting(self.cfg), set())
         self.assert_agree()
+
+    def test_two_windows_merge_the_record_as_one(self):
+        # The fourth review's question: launcher.json's merge took graphics_rows field by field. Window A takes a Save
+        # of Car detail Ultra in; the game then Saves Console again, and window B (which last saw Console) looks: no
+        # news for it, but its new stamp merged with A's rows made a record that said the file held Ultra, and B
+        # showed Ultra while every start ran the player's last Save, Console.
+        self.game_save(world_car_detail="console")
+        self.take_in()
+        a, b = self.cfg, Config(self.cfg.path)
+        self.game_save(world_car_detail="ultra")
+        self.take_in(a)
+        self.assertEqual(a.settings["world_car_detail"], "ultra")
+        self.game_save(world_car_detail="console")
+        self.take_in(b)
+        for cfg in (b, a):
+            cfg.save()
+            self.assertEqual(cfg.settings["world_car_detail"], "console")
+            self.assertEqual(cfg.d["graphics_rows"]["stamp"], ingame._read_pending(self.file)[1])
+            self.assertEqual(cfg.d["graphics_rows"]["file"], {"world_car_detail": "console"})
+            self.assert_agree(cfg)
+        self.assertEqual(self.rows(), {"world_car_detail": "console"})
+
+    def test_two_windows_keep_a_waiting_change(self):
+        # Window A's change waits for a locked file; window B looks at a newer Save. B's record wins the merge, and
+        # A's waiting change keeps its value: it goes in at A's next save.
+        self.game_save(frame_rate="60")
+        self.take_in()
+        a, b = self.cfg, Config(self.cfg.path)
+        a.settings["frame_rate"] = 90
+        with self.lock():
+            a.save()
+        self.game_save(world_car_detail="ultra")
+        self.take_in(b)
+        b.save()
+        a.save()                                          # merges B's record: A's 90 still waits, and goes in now
+        self.assertEqual(a.settings["frame_rate"], 90)
+        self.take_in(a)
+        self.assertEqual(self.rows(), {"frame_rate": "90", "world_car_detail": "ultra"})
+        self.assertEqual(a.settings["world_car_detail"], "ultra")
+        b.save()
+        self.assertEqual((b.settings["frame_rate"], b.settings["world_car_detail"]), (90, "ultra"))
+        self.assert_agree(a)
+        self.assert_agree(b)
+
+    def test_a_write_that_would_be_too_large_is_said(self):
+        # Only a file edited by hand comes near 16 KB: a launcher change that would make it larger is not written,
+        # and the status line says so (the fourth review).
+        self.file.write_text(json.dumps({"version": 1, "settings": {"note": "x" * (ingame.MAX_FILE_BYTES - 80)}}))
+        self.take_in(quiet=True)
+        said = []
+        self.cfg.settings.update(frame_rate=90, vsync=False, world_car_detail="ultra", world_lighting="realistic")
+        ingame.record_changes(self.cfg, warn=said.append)
+        self.assertNotIn("frame_rate", self.rows())
+        self.assertEqual(len(said), 1)
+        self.assertIn("larger than 16 KB", said[0])
+
+    def test_a_waiting_change_written_after_saves_is_said(self):
+        # The second known window: 90 waits for a locked file; the game then Saves 120 and 60 (away and back). The
+        # file looks untouched there, so the look writes 90, the player's last in-game choice (60) is replaced, and
+        # the status line says so: the window is not silent.
+        self.game_save(frame_rate="60")
+        self.take_in()
+        self.cfg.settings["frame_rate"] = 90
+        with self.lock():
+            self.cfg.save()
+        self.game_save(frame_rate="120")
+        self.game_save(frame_rate="60", vsync="false")
+        said = []
+        ingame.import_pending(self.cfg, said.append, self.fail)
+        self.assertEqual((self.rows()["frame_rate"], self.cfg.settings["vsync"]), ("90", False))
+        self.assertTrue(any("Your launcher change of Frame rate waited" in line and "set it again" in line
+                            for line in said), said)
+        # A look with nothing waiting, or a Save of that row that the look takes in, says nothing of it.
+        self.game_save(frame_rate="120")
+        said.clear()
+        ingame.import_pending(self.cfg, said.append, self.fail)
+        self.assertFalse(any("waited" in line for line in said), said)
+        self.cfg.settings["frame_rate"] = 90
+        with self.lock():
+            self.cfg.save()
+        self.game_save(frame_rate="144")
+        ingame.import_pending(self.cfg, said.append, self.fail)
+        self.assertEqual(self.cfg.settings["frame_rate"], 144)
+        self.assertFalse(any("waited" in line for line in said), said)
 
     def test_a_replace_the_game_holds_up_is_not_retried_over_its_save(self):
         # The game reads the file to merge its Save (open without delete sharing): the launcher's replace is refused.

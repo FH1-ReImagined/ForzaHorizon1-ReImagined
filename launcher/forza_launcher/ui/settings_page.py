@@ -656,6 +656,15 @@ class SettingsPage(QWidget):
         self._apply_dependencies()
         self.touched()
 
+    def show_taken_in(self, keys):
+        """Settings a save took in from the in-game file (a held Upscaling and Anti-aliasing pair the start runs
+        again, #1092) show in their rows, with the rows they turn on or off and the rows' in-game lines."""
+        for key in keys:
+            self._show(key)
+        self._apply_dependencies()
+        self.refresh_in_game_lines()
+        self.refresh_preview()
+
     def apply_external(self, changes):
         """Values set elsewhere (the Controls page's bindings): store them, show them in their
         controls and save."""
@@ -824,9 +833,9 @@ class SettingsPage(QWidget):
                     style.polish(widget)
                     widget.update()
         self._refresh_gpu_warnings()
-        self._refresh_in_game_lines()
+        self.refresh_in_game_lines()
 
-    def _refresh_in_game_lines(self):
+    def refresh_in_game_lines(self):
         """The rows the in-game Graphics screen also has (#1092): one quiet line on a build with the screen, and the
         file's values this launcher can't show ("In game: ..."), which stay in the file. No row is locked: a change
         here goes into the file too, and the newer change wins."""

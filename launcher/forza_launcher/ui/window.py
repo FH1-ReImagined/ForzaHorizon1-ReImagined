@@ -6,13 +6,13 @@ import sys
 import threading
 import time
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QMainWindow,
                                QMessageBox, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import (APP_NAME, __version__, browser, builder, cleanenv, coop_grant, crash_report, datafolder, errors, game,
-               paths, dlss, online_features, shader_share, vcruntime)
+               ingame, paths, dlss, online_features, shader_share, vcruntime)
 from ..config import Config, import_toml, render_toml
 from . import file_dialogs, theme
 from .pages import AboutPage, PlayPage, SetupPage
@@ -122,6 +122,9 @@ def _import_game_settings(cfg):
 
 
 class MainWindow(QMainWindow):
+    # settings a save took in from the in-game graphics file (#1092): shown once that save is over, on this thread
+    _graphics_taken_in = Signal(list)
+
     def __init__(self, cfg: Config):
         super().__init__()
         self.cfg = cfg
@@ -130,6 +133,8 @@ class MainWindow(QMainWindow):
         cfg.mark_new_profile()
         # a change that could not reach the in-game graphics file is said when it happens, whichever page saved (#1092)
         cfg.on_graphics_warning = lambda message: self._graphics_warning(message)   # not a bound method: cfg is deep-copied
+        self._graphics_taken_in.connect(self._show_taken_in, Qt.QueuedConnection)
+        cfg.on_graphics_taken_in = lambda keys: self._graphics_taken_in.emit(list(keys))
         online_features.ask_at_first_window(cfg)
         if not cfg.gpu.get("vendor") and not cfg.gpu.get("checked"):
             cfg.detect_gpu()   # once: preselects the GPU's choice in Settings > Graphics (#52)
@@ -289,6 +294,10 @@ class MainWindow(QMainWindow):
         self._coop_timer.setInterval(500)
         self._coop_timer.timeout.connect(self._show_coop_notes)
         ask_online = self._first_run()
+        try:   # no game of this launcher runs yet: a record of an earlier start's own values is over (#1092)
+            ingame.forget_start_values(cfg, log=lambda t: self.status(t))
+        except Exception as e:
+            paths.log_error("forget the start's own values", e)
         self.show_page(0)
         self.refresh_all()
         if cfg.notices:   # one-time changes to the saved settings, e.g. the 540p scene on an entry card (#640)
@@ -540,6 +549,14 @@ class MainWindow(QMainWindow):
         elif getattr(self, "_shown_graphics_warning", "") and self.footer.text() == self._shown_graphics_warning:
             self._shown_graphics_warning = ""
             self.status("")
+
+    def _show_taken_in(self, keys):
+        """A save took a Save of the in-game Graphics screen in (a held pair the start runs again: the Graphics API
+        back to Vulkan): its rows show it, forza.toml and Play follow, and the status line says so, as the look does."""
+        self.settings.show_taken_in(keys)
+        self.write_toml()
+        self.play.refresh()
+        self.status("Applied the graphics settings saved in the game's pause menu.")
 
     def status(self, text, error=False):
         self.footer.setText(text)
@@ -1096,6 +1113,8 @@ class MainWindow(QMainWindow):
             if refresh:
                 self.settings.rebuild()
             self.write_toml()
+        elif refresh:
+            self.settings.refresh_in_game_lines()   # a Save held in the file: its rows' "In game:" notes
         error = problems[-1] if problems else ""
         if error:
             self.status(error, True)
@@ -1157,12 +1176,10 @@ class MainWindow(QMainWindow):
             _, import_error = self._import_ingame_graphics()
         except Exception as e:
             paths.log_error("import in-game graphics settings", e)
-        if getattr(plan, "vr", False) is True:   # its Save is taken in: forget what the VR start set (#1092)
-            try:
-                from .. import vr as vr_start
-                vr_start.forget_applied(self.cfg, log=lambda t: self.status(t))
-            except Exception as e:
-                paths.log_error("forget the VR start's values", e)
+        try:   # its Save is taken in: forget what the start set for itself, Battery saver's and VR's (#1092)
+            ingame.forget_start_values(self.cfg, log=lambda t: self.status(t))
+        except Exception as e:
+            paths.log_error("forget the start's own values", e)
         if not game.exit_is_crash(plan, code, stopped):
             if import_error:
                 self.play.show_message(import_error, True, keep=True)

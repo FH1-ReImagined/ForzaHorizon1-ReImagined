@@ -182,13 +182,14 @@ def translate(document, current, pc=None):
 #    Direct3D 12, ReGPU's FSR 1, a value the game refuses), and then it stays in the file, noted ("In game: ...").
 #    The launcher replaces a row of a Save only by a later change of its own that moves what that row holds (for
 #    the render rows also a change of what Play runs for them: Render scale 4 to 8, a Default or typed Resolution
-#    preset, the Graphics API) or, for a value the last start set for itself only (VR's, Battery saver's, which only
-#    an older game's Save stores), by its own value.
+#    preset, the Graphics API) or, for a value the start of the session on record set for itself only (VR's,
+#    Battery saver's: the record ends with that session, forget_start_values), by its own value.
 # 4. Nothing is written for a new profile's one-time steps or before the welcome's answer (#1122).
 # 5. What the launcher shows is what a start runs, with Play and without the launcher, for every row; or the row's
 #    note says what runs; or a change is still waiting to reach the file and the status line says so.
 # 6. No change is dropped without a word: a launcher change or a Save stays shown until a newer change of that row,
-#    or it waits for the file with the status line saying so.
+#    or it waits for the file with the status line saying so. A save that finds a Save not looked at yet looks at
+#    once (record_changes); what a save takes in, the Settings page shows (Config.save's on_graphics_taken_in).
 ROWS = ("output", "upscaler", "anti_aliasing", "resolution_scale", "frame_rate", "vsync", "anisotropic_override",
         "forza_hud_edges", "forza_performance_overlay", "world_shadow_filter", "world_ambient_occlusion",
         "world_car_detail", "world_lighting", "motion_blur", "forza_minimap_camera", *sorted(schema.CAMERA_FOV_KEYS))
@@ -342,15 +343,19 @@ def write_rows(cfg, updates: dict, warn=None, expected=UNKNOWN):
     stay, in their order. Returns (result, stamp): "ok" when the file holds them (stamp: the file's after the write,
     or None when what was read back is not the launcher's payload: a Save that landed right after the replace,
     which the next import takes in); "refused" for a damaged file or another version's (not written: the game's
-    next Save replaces a damaged one, and the next start runs forza.toml); "failed" when it could not be read or
-    written now, or the file is not the version `expected` (the stamp the launcher last looked at: a Save arrived
-    that is not taken in yet, so nothing is written over it; the next import decides). The third value: the rows
-    the launcher wrote."""
+    next Save replaces a damaged one, and the next start runs forza.toml); "behind" when the file is not the version
+    `expected` (the stamp the launcher last looked at), also when that changes while the launcher writes, up to the
+    instant before its replace: a Save arrived that is not taken in yet, so nothing is written over it (the third
+    value: the rows the file holds); "failed" when it could not be read or written now, or the launcher has not
+    looked at the file yet (`expected` UNKNOWN: the next look decides). Else the third value: the rows the launcher
+    wrote."""
     from .config import _atomic_write
     path = cfg.data_home() / FILENAME
     state, rows, stamp, error = _read_document(path)
-    if expected == UNKNOWN or (stamp != expected and state != "unreadable"):
-        return "failed", stamp, rows   # a file (or a Save) the launcher hasn't looked at: the next import decides
+    if expected == UNKNOWN:
+        return "failed", stamp, rows   # a file the launcher hasn't looked at: the next import decides
+    if stamp != expected and state != "unreadable":
+        return "behind", stamp, rows   # a Save the launcher hasn't looked at: taken in first
     if state in ("damaged", "newer"):
         if getattr(cfg, "_graphics_write_state", None) == ("damaged", stamp):
             return "refused", stamp, None   # the look at it said so already
@@ -379,15 +384,26 @@ def write_rows(cfg, updates: dict, warn=None, expected=UNKNOWN):
         payload = json.dumps({"version": 1, "settings": merged}, indent=2) + "\n"
         payload_bytes = payload.encode("utf-8")
     if len(payload_bytes) > MAX_FILE_BYTES:
+        # only a file edited by hand holds that much: the launcher won't make it larger than the game reads
+        _warn_once(cfg, warn, ("too large", stamp), "Could not update the in-game graphics settings: the file would "
+                   f"be larger than {MAX_FILE_BYTES // 1024} KB (edited by hand?). A start without the launcher may run "
+                   "their older values; the game's next Save there replaces the file.")
         return "failed", stamp, None
-    try:
-        now_state, now_rows, now_stamp, _e = _read_document(path)
+
+    def unchanged():
+        # The last look, right before the replace (as the game checks just before its rename): a Save renamed in
+        # while the temporary file was made and written is not written over.
+        _now_state, now_rows, now_stamp, _e = _read_document(path)
         if now_stamp != stamp:
-            return "failed", now_stamp, now_rows   # a Save arrived meanwhile: the next import takes it in first
+            raise _SaveLanded(now_stamp, now_rows)
+
+    try:
         # One attempt: a replace refused now means another program has the file open, the game while it Saves
         # (it reads the file to merge its rows); a retry would land on that Save with rows from before it.
-        _atomic_write(path, payload, retries=0)
+        _atomic_write(path, payload, retries=0, before_replace=unchanged)
         written, new_stamp = _read_pending(path)
+    except _SaveLanded as landed:
+        return "behind", landed.stamp, landed.rows   # a Save arrived meanwhile: taken in first
     except OSError as error:
         _warn_once(cfg, warn, ("write", stamp, str(error)), f"Could not update the in-game graphics settings "
                    f"({error}): a start without the launcher may run their older values until the launcher can "
@@ -397,6 +413,14 @@ def write_rows(cfg, updates: dict, warn=None, expected=UNKNOWN):
         return "failed", after[2], (after[1] if after[2] != stamp else None)
     cfg._graphics_write_state = None
     return "ok", new_stamp if written == payload_bytes else None, merged
+
+
+class _SaveLanded(Exception):
+    """A Save renamed into the file while the launcher wrote its own (write_rows): its stamp and rows."""
+
+    def __init__(self, stamp, rows):
+        super().__init__("a Save landed")
+        self.stamp, self.rows = stamp, rows
 
 
 # The launcher settings each file row comes from: a change of one (even to a value the row shows the same, as the
@@ -533,7 +557,7 @@ def _after_write(cfg, record, now, changed, result, stamp, merged=None, reset=Fa
         # A damaged or newer file holds none of the rows: whatever the game's next Save writes into it is news. The
         # change runs anyway: the start ignores such a file and runs forza.toml.
         cfg.d["graphics_rows"] = {**now, "stamp": record.get("stamp"), "file": {}, "held": {}}
-    elif result == "failed":
+    elif result in ("failed", "behind"):
         seen = merged if isinstance(merged, dict) else (record.get("file") or {})   # the file as this write found it
         cfg.d["graphics_rows"] = record = {**_keep_pending(now, set(changed), seen),
                                            **{k: record[k] for k in ("stamp", "file", "held", "unseen",
@@ -558,55 +582,57 @@ def _after_write(cfg, record, now, changed, result, stamp, merged=None, reset=Fa
     # "failed": the record stays, so the change is still a change; the next look decides it against that file
 
 
-def _settle_held(cfg, record, replace=False) -> bool:
+def _settle_held(cfg, record, replace=False) -> set:
     """A held render group the start applies now (the Graphics API went back to Vulkan, ...) can't stay held: when
     the launcher changed none of those rows' own settings since, it is what runs and the launcher takes it in; when
-    it did (Reset, a new Resolution preset), that change is newer and its rows replace the group. True when
-    settings changed."""
+    it did (Reset, a new Resolution preset), that change is newer and its rows replace the group. Returns the
+    settings it changed (the Settings page shows them: Config.save's on_graphics_taken_in)."""
     held = record.get("held") or {}
     rows = record.get("file") or {}
     if not set(held) & set(RENDER) or not isinstance(rows, dict):
-        return False
+        return set()
     group = {k: rows[k] for k in RENDER if k in rows}
     taken, still = _take_render(cfg, group)
     if still.keys() & {"upscaler", "anti_aliasing"}:
-        return False   # still not what a start runs here
+        return set()   # still not what a start runs here
     since = record.get("held_launcher") or record.get("launcher", {})
     moved = {k for k in RENDER_SOURCES if cfg.settings.get(k) != since.get(k)} or since.get("superseded")
     record["held"] = {k: v for k, v in held.items() if k not in RENDER or k in still}
     if moved or replace:   # (Reset is a change of every row)
         record["pair"] = [None, "replaced"]   # the launcher's pair goes in over the Save's (_changes)
-        return False
-    before = dict(cfg.settings)
+        return set()
+    changed = {k for k, v in taken.items() if cfg.settings.get(k, _NOTHING) != v}
     cfg.settings.update(taken)
-    cfg.graphics_taken_in = cfg.settings != before or getattr(cfg, "graphics_taken_in", False)
-    return cfg.settings != before
+    return changed
 
 
-def record_changes(cfg, warn=None):
+_NOTHING = object()
+
+
+def record_changes(cfg, warn=None) -> set:
     """Config.save: the file rows whose launcher value changed since the record (the player's change, a button's, a
     preset's) go into the file, but only when the launcher has looked at this data folder's file as it is now: a
     file not looked at yet, a Save that landed since, or another data folder is taken in first, and the next look
-    decides the change."""
+    decides the change. Returns the settings it took in (a held group the start runs now)."""
     if getattr(cfg, "settings_view", False) or getattr(cfg, "_graphics_looking", False):
-        return   # a start's settings (Battery saver's, VR's) or a check's, or the look's own save
+        return set()   # a start's settings (Battery saver's, VR's) or a check's, or the look's own save
     record = cfg.d.get("graphics_rows")
     if not _valid_record(record):
-        return
+        return set()
     if not _may_write(cfg):
         now = _record(cfg)
         cfg.d["graphics_rows"] = {**now, "stamp": record.get("stamp"), "file": record.get("file"),
                                   "held": record.get("held") or {}, **_carried(record)}
-        return
+        return set()
     if record.get("folder") != _folder(cfg):
-        return   # another data folder: its file is taken in first (invariant 1); a file not looked at yet
-                 # (UNKNOWN) is refused by write_rows, and the change waits for the look
+        return set()   # another data folder: its file is taken in first (invariant 1); a file not looked at yet
+                       # (UNKNOWN) is refused by write_rows, and the change waits for the look
     held = record.get("held") or {}
     if set(held) & set(RENDER) and any(cfg.settings.get(k) != record.get("launcher", {}).get(k)
                                        for k in RENDER_SOURCES):
         # a launcher change of the render rows while a group is held: newer than that Save, also if undone later
         record["held_launcher"] = {**(record.get("held_launcher") or {}), "superseded": True}
-    _settle_held(cfg, record, replace=getattr(cfg, "graphics_reset", False))
+    taken_in = _settle_held(cfg, record, replace=getattr(cfg, "graphics_reset", False))
     now = _record(cfg)
     changed = _changes(cfg, record, now)
     if record.get("look_failed"):
@@ -622,13 +648,28 @@ def record_changes(cfg, warn=None):
     if not changed:
         cfg.d["graphics_rows"] = {**now, "stamp": record.get("stamp"), "file": record.get("file"),
                                   "held": record.get("held") or {}, **_carried(record)}
-        return
+        return taken_in
     # Written only into the file as the launcher last looked at it (invariant 1): a Save that landed since is taken
     # in first, and the next import decides this change against it. A file it can't read now is said at once.
     result, new_stamp, merged = write_rows(cfg, changed, warn, expected=record.get("stamp"))
     _after_write(cfg, record, now, changed, result, new_stamp, merged, reset)
     if result == "ok" and new_stamp is not None:
         cfg.d["last_graphics_import"] = new_stamp
+    if result == "behind":
+        # A Save landed since the last look (the game saved while this change was made): looked at now, as the next
+        # look would. It takes that Save in (a Save of the same row made while the change was made is newer) and
+        # writes this change once; if it still can't (another Save at that moment), the change waits, said as for a
+        # locked file.
+        before = dict(cfg.settings)
+        import_pending(cfg, log=lambda _t: None, on_error=warn)
+        taken_in |= {k for k in set(cfg.settings) | set(before)
+                     if cfg.settings.get(k, _NOTHING) != before.get(k, _NOTHING)}
+        if waiting(cfg) & set(changed) and getattr(cfg, "_graphics_write_state", None) is None:
+            _warn_once(cfg, warn, ("behind", str(cfg.d["graphics_rows"].get("stamp"))),
+                       "Could not update the in-game graphics settings (the game saved them at that moment): a start "
+                       "without the launcher may run their older values until the launcher can write them (it tries "
+                       "again after the next look at the file, at Play and when the game exits).")
+    return taken_in
 
 
 def _value_label(key, value):
@@ -701,15 +742,6 @@ def _start_backend(cfg, settings):
     except Exception:
         available = False
     return ("d3d12", True) if available else ("vulkan", False)
-
-
-def dlss_runtime_at_play(cfg) -> bool:
-    """Play names NVIDIA's DLSS runtime for the game (antialiasing.configure_runtime: Windows, a card that runs it,
-    the runtime downloaded), so the game's start and its screen can run DLSS."""
-    try:
-        return paths.IS_WINDOWS and "fh1_upscaler" in schema.BY_KEY and dlss.supported(cfg) and dlss.ready(cfg)
-    except Exception:
-        return False
 
 
 def _render_reason(cfg, rows, trial) -> str:
@@ -835,7 +867,6 @@ def import_pending(cfg, log=print, on_error=None):
                       previous_stamp in (stamp, f"cleanup:{stamp}", f"retry:{stamp}"))
     previous = dict(cfg.settings)
     previous_record = cfg.d.get("graphics_rows")
-    previous_taken = getattr(cfg, "graphics_taken_in", False)
 
     def store(new_record, last=None):
         cfg.d["graphics_rows"] = new_record
@@ -848,7 +879,6 @@ def import_pending(cfg, log=print, on_error=None):
             cfg.replace_settings(previous)
             cfg.d["last_graphics_import"] = previous_stamp
             cfg.d["graphics_rows"] = previous_record
-            cfg.graphics_taken_in = previous_taken
             warn(f"Could not save in-game graphics settings: {error}")
             return False
         finally:
@@ -903,6 +933,7 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
     # The launcher's own changes the file missed: rows whose launcher value moved since the record. A Save of the same
     # row made since is newer and wins; one the change was made after (the file then held that value) does not.
     missed = _changes(cfg, record, before_take)
+    waited = set(missed)   # the launcher's changes waiting for the file when this look began
     unseen = {k: v[0] for k, v in (record.get("unseen") or {}).items() if isinstance(v, list)}
     for row, value in (record.get("observed") or {}).items():
         if row in managed and managed[row] != value and new_file:
@@ -961,18 +992,20 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
         else:
             held[key] = "the game does not offer that value"
             news[key] = value
-    # Values the last start set for itself only (Battery saver's, VR's), which only an older game's Save stores, are
-    # not the player's choice: the launcher's own value replaces them in the file (#1092, #1169).
+    # Values the start of the session still on record set for itself only (Battery saver's, VR's: a record lasts
+    # until that session's game ended and its Save was taken in, forget_start_values) are not the player's choice:
+    # only a Save of that session holds them, and only an older game's Save (it stored every row) stores a value it
+    # did not change. The launcher's own value replaces them in the file (#1092, #1169), the pair as one.
     forced = {**(cfg.d["power"].get("applied") or {}), **(cfg.d["vr"].get("applied") or {})}
-    applied = bool(taken)
     if forced and taken:
-        kept = power.without_forced(taken, forced, cfg.settings)
+        kept = power.without_forced(taken, forced, cfg.settings)   # (the pair as one: without_forced)
         for key in set(taken) - set(kept):
             for row in ROWS:
-                if key in _sources_of(row) and row in managed and row not in PAIR:
+                if key in _sources_of(row) and row in managed:
                     missed[row] = before_take["wanted"].get(row)
                     news.pop(row, None)
         taken = kept
+    applied = bool(taken)   # after the filter: nothing applied, nothing said
     cfg.settings.update(taken)
     for row in news:
         missed.pop(row, None)   # the Save is newer
@@ -995,15 +1028,21 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
                                                                if k not in missed}}
     tried = bool(writes and _may_write(cfg))
     behind = False
+    over = []
     base = file_rows_now   # what a waiting change has to replace
     if tried:
         result, new_stamp, merged = write_rows(cfg, {k: v for k, (v, _r) in writes.items()}, warn, expected=stamp)
-        behind = result == "failed" and new_stamp != stamp   # a Save landed during this look: it is older than
+        behind = result in ("failed", "behind") and new_stamp != stamp   # a Save landed during this look: older than
         if behind and isinstance(merged, dict):
             base = {k: v for k, v in merged.items() if k in ROWS}   # the file as that write found it
         if result == "ok":
             file_stamp = new_stamp if new_stamp is not None else "written"
             file_rows_now = {k: v for k, v in (merged or {}).items() if k in ROWS}
+            if new_file and raw is not None and record.get("stamp") != UNKNOWN and not older_launcher:
+                # The file moved while these changes waited, and the Save left their rows as the change found them:
+                # written now. The launcher can't tell that Saves changed such a row away and back (a known
+                # window): said, so the player can set it again.
+                over = sorted(set(missed) & waited, key=ROWS.index)
             writes = {}
     else:
         writes = {}   # before the welcome's answer the launcher's values are not changes of the rows (#1122)
@@ -1043,7 +1082,46 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
             safe_log("FSR 1 settings kept for ReGPU.")
         if applied:
             safe_log("Applied the graphics settings saved in the game's pause menu.")
+    if over:
+        names = ", ".join(dict.fromkeys(_row_label(row) for row in over))
+        safe_log(f"Your launcher change of {names} waited for the in-game graphics settings while the game saved them; "
+                 f"it is written now. If you changed {names} in the game after that change, set it again there.")
     return applied
+
+
+def _row_label(row) -> str:
+    """The launcher row a file row shows in, by its label (Output: Resolution preset)."""
+    setting = schema.BY_KEY.get(SHOWN_IN.get(row, row))
+    return setting.label if setting else row
+
+
+START_RECORDS = ("power", "vr")   # launcher.json's records of a start's own values (Battery saver's, VR's)
+
+
+def forget_start_values(cfg, kinds=START_RECORDS, log=print) -> bool:
+    """The game of the start on record ended, or a launcher starts with no game of its own running: once the file
+    as it is now has been taken in (its stamp is the last import's, or there is no file), the records of the values
+    that start set for itself (`applied` under each of `kinds`) are not needed any more, so a later Save of 30 fps or
+    72 fps is the player's choice. Kept while that Save still waits (its import failed, the file could not be read),
+    for the look that takes it in. True when one was cleared."""
+    if not any((cfg.d.get(kind) or {}).get("applied") for kind in kinds):
+        return False
+    try:
+        _raw, stamp = _read_pending(cfg.data_home() / FILENAME)
+    except FileNotFoundError:
+        stamp = None
+    except (OSError, ValueError):
+        return False
+    # The Save's stamp: taken in (or written by the launcher, or marked as seen when it was not valid)
+    if stamp is not None and cfg.d.get("last_graphics_import", "") not in (stamp, f"cleanup:{stamp}"):
+        return False
+    for kind in kinds:
+        cfg.d[kind]["applied"] = None
+    try:
+        cfg.save()
+    except OSError as e:
+        log(f"could not save launcher.json: {e}")
+    return True
 
 
 def _sources_of(row):

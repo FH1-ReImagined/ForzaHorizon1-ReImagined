@@ -1075,11 +1075,14 @@ class SetupPage(QWidget):
             cfg.advanced["blocked_root"] = ""
             cfg.advanced["data_root_asked"] = True
             cfg.save()   # writes nothing into either folder's in-game graphics file (the record is the old folder's)
-            # The new folder's file is what the game runs there: taken in (the file wins), said once (#1092).
-            from .. import ingame
-            status = getattr(self.window, "status", None)
-            ingame.import_pending(cfg, log=(lambda t: status(t, False)) if callable(status) else print,
-                                  on_error=(lambda t: status(t, True)) if callable(status) else None)
+            # The new folder's file is what the game runs there: taken in (the file wins), said once, and the
+            # Settings page shows it (#1092).
+            take = getattr(self.window, "_import_ingame_graphics", None)
+            if callable(take):
+                take()
+            else:
+                from .. import ingame
+                ingame.import_pending(cfg)
 
         if copy_user or copy_game:
             t = workers.move_task(cur, new, copy_user, copy_game)
