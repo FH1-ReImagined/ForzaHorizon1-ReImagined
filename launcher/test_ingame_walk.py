@@ -728,6 +728,7 @@ class WalkTests(unittest.TestCase):
                  "update", "g-car", "g-fr60", "g-smaa", "lock", "i-write", "i-replace", "i-read", "i-between",
                  "damage", "delete")
     CI_STARTS = ("fresh", "taken in", "waiting, locked", "fresh, waiting", "waiting, Saved away")
+    CI_START_DEPTH = {"waiting, Saved away": 2}   # (the Save back, then a writer: enough for that known window)
 
     def world(self):
         temp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
@@ -775,8 +776,10 @@ class WalkTests(unittest.TestCase):
         self.addCleanup(lambda: [hook.stop() for hook in hooks])
         events = walk.events()
         starts = self.starts(w, events)
+        shallow = {}
         if os.environ.get("FORZA_WALK_EVENTS") != "all":
             starts = [(name, snap) for name, snap in starts if name in self.CI_STARTS]
+            shallow = self.CI_START_DEPTH
         names = [n for n in names if n in events]
         found, seen, steps = {}, set(), 0
         frontier = [(name, (), snap) for name, snap in starts]
@@ -803,7 +806,7 @@ class WalkTests(unittest.TestCase):
                     if w.problems:
                         continue   # its later steps would repeat the finding
                     seen.add(key)
-                    if level + 1 < depth:   # the last level is not walked on: no snapshot to keep
+                    if level + 1 < min(depth, shallow.get(start, depth)):   # the last level: no snapshot to keep
                         nxt.append((start, (*path, name), w.snapshot()))
             frontier = nxt
         self.stats = (depth, len(names), steps, len(seen), time.monotonic() - began)
