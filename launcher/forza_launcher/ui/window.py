@@ -122,8 +122,11 @@ def _import_game_settings(cfg):
 
 
 class MainWindow(QMainWindow):
-    # settings a save took in from the in-game graphics file (#1092): shown once that save is over, on this thread
-    _graphics_taken_in = Signal(list)
+    # settings a save took in from the in-game graphics file (#1092), and what its look said: shown once that save is
+    # over, on this thread (a worker's save too: the custom radio build)
+    _graphics_taken_in = Signal(list, list)
+    # a change that could not reach that file: said at once on this thread, queued from a worker's
+    _graphics_warning_said = Signal(str)
 
     def __init__(self, cfg: Config):
         super().__init__()
@@ -132,9 +135,11 @@ class MainWindow(QMainWindow):
         # welcome pending across an interrupted first start, just as --prepare does.
         cfg.mark_new_profile()
         # a change that could not reach the in-game graphics file is said when it happens, whichever page saved (#1092)
-        cfg.on_graphics_warning = lambda message: self._graphics_warning(message)   # not a bound method: cfg is deep-copied
+        self._graphics_warning_said.connect(self._graphics_warning)   # (an automatic connection: queued off this thread)
+        cfg.on_graphics_warning = lambda message: self._graphics_warning_said.emit(message)   # not a bound method: cfg is deep-copied
         self._graphics_taken_in.connect(self._show_taken_in, Qt.QueuedConnection)
-        cfg.on_graphics_taken_in = lambda keys: self._graphics_taken_in.emit(list(keys))
+        cfg.on_graphics_taken_in = lambda keys, notes=(): self._graphics_taken_in.emit(
+            list(keys), [[str(text), bool(error)] for text, error in notes])
         online_features.ask_at_first_window(cfg)
         if not cfg.gpu.get("vendor") and not cfg.gpu.get("checked"):
             cfg.detect_gpu()   # once: preselects the GPU's choice in Settings > Graphics (#52)
@@ -303,7 +308,8 @@ class MainWindow(QMainWindow):
         if cfg.notices:   # one-time changes to the saved settings, e.g. the 540p scene on an entry card (#640)
             self.play.show_message(" ".join(cfg.notices))
         if getattr(cfg, "ingame_import_error", ""):
-            self.status(cfg.ingame_import_error, True)
+            # (the notice has every line of that look, the error's too)
+            self.status(getattr(cfg, "ingame_import_notice", "") or cfg.ingame_import_error, True)
             self.play.show_message(cfg.ingame_import_error, True, keep=True)
         elif getattr(cfg, "ingame_import_notice", ""):
             # the in-game graphics settings of this data folder were taken in when the launcher started (#1092)
@@ -550,19 +556,30 @@ class MainWindow(QMainWindow):
             self._shown_graphics_warning = ""
             self.status("")
 
-    def _show_taken_in(self, keys):
+    def _show_taken_in(self, keys, notes=()):
         """A save took a Save of the in-game Graphics screen in (a held pair the start runs again: the Graphics API
-        back to Vulkan): its rows show it, forza.toml and Play follow, and the status line says so, as the look does."""
-        self.settings.show_taken_in(keys)
-        self.write_toml()
-        self.play.refresh()
-        text = "Applied the graphics settings saved in the game's pause menu."
+        back to Vulkan), or looked at the file at once (a Save it found): the rows it took in show it, forza.toml and
+        Play follow; a Save it only held gets its rows' "In game:" lines; and the status line says what that look
+        said (`notes`: [text, error]), as the window's own look does."""
+        if keys:
+            self.settings.show_taken_in(keys)
+            self.write_toml()
+            self.play.refresh()
+        else:
+            self.settings.refresh_in_game_lines()   # a Save held in the file: its rows' "In game:" notes
+        lines = [text for text, _error in notes if text]
+        error = any(error for _text, error in notes)
+        if keys and not any(text.startswith("Applied") for text in lines):
+            lines.insert(0, "Applied the graphics settings saved in the game's pause menu.")
+        text = " ".join(dict.fromkeys(lines))
+        if not text:
+            return
         warning = getattr(self, "_shown_graphics_warning", "")
         if warning and self.footer.text() == warning:   # a change of that save still waits: the line keeps saying so
             self._shown_graphics_warning = f"{text} {warning}"
             self.status(self._shown_graphics_warning, True)
         else:
-            self.status(text)
+            self.status(text, error)
 
     def status(self, text, error=False):
         self.footer.setText(text)
@@ -686,7 +703,7 @@ class MainWindow(QMainWindow):
             self.cfg.d["last_graphics_import"] = ""
             self.cfg.ingame_import_notice = ""
             # also without a file: the look records that there is none, so the first change may create it
-            ingame.import_pending(self.cfg, log=lambda t: setattr(self.cfg, "ingame_import_notice", t),
+            ingame.import_pending(self.cfg, log=lambda t: self.cfg.add_import_notice(t),
                                   on_error=lambda m: setattr(self.cfg, "ingame_import_error", m))
         if new or applied:
             # These pages were created before the installer choice was applied.
@@ -913,6 +930,7 @@ class MainWindow(QMainWindow):
             return
         self._dlss_prepared = None
         vr_record = copy.deepcopy(self.cfg.d["vr"].get("applied"))
+        power_record = copy.deepcopy(self.cfg.d["power"].get("applied"))
         try:
             plan = game.build_plan(self.cfg, install, write=True, import_graphics=False,
                                    log=lambda t: self.status(t),
@@ -920,18 +938,23 @@ class MainWindow(QMainWindow):
         except (RuntimeError, OSError) as e:
             self._start_failed(e)
             return
-        self._vr_record_before = (plan, vr_record)
-        self.saves.before_launch(plan, lambda: self._start_plan(plan), failed=lambda _m: self._vr_not_run(plan))
+        self._start_records_before = (plan, vr_record, power_record)
+        self.saves.before_launch(plan, lambda: self._start_plan(plan), failed=lambda _m: self._start_not_run(plan))
 
-    def _vr_not_run(self, plan):
-        """A VR start whose game never ran (#1092): the record build_plan saved for it goes back to what it was, so
-        a later Save from a game started without the launcher keeps 72 fps or render scale 2. Not forget_applied:
-        an older record still waiting for its Save stays as it was."""
-        before, self._vr_record_before = getattr(self, "_vr_record_before", None), None
-        if before is None or before[0] is not plan or getattr(plan, "vr", False) is not True:
+    def _start_not_run(self, plan):
+        """A start whose game never ran (the save backup cancelled or failed, the game not starting, #1092): the
+        records build_plan saved for it (VR's, Battery saver's and Play's fallbacks) go back to what they were, so a
+        later Save from a game started without the launcher keeps 72 fps or 30 fps, the player's choice. Not
+        forget_start_values: an older record still waiting for its Save stays as it was."""
+        before, self._start_records_before = getattr(self, "_start_records_before", None), None
+        if before is None or before[0] is not plan:
             return
-        if self.cfg.d["vr"].get("applied") != before[1]:
-            self.cfg.d["vr"]["applied"] = before[1]
+        changed = False
+        for kind, record in (("vr", before[1]), ("power", before[2])):
+            if self.cfg.d[kind].get("applied") != record:
+                self.cfg.d[kind]["applied"] = record
+                changed = True
+        if changed:
             try:
                 self.cfg.save()
             except OSError as e:
@@ -981,10 +1004,10 @@ class MainWindow(QMainWindow):
             session = game.Session(plan)
             session.start()
         except (RuntimeError, OSError, ValueError) as e:
-            self._vr_not_run(plan)
+            self._start_not_run(plan)
             self._start_failed(e)
             return
-        self._vr_record_before = None
+        self._start_records_before = None
         self._last_start_error = None
         self.session = session
         self.session_plan = plan
@@ -1113,8 +1136,8 @@ class MainWindow(QMainWindow):
         """Read pending in-game Graphics changes, refresh the Settings page, and surface any error (#1092).
         refresh=False: the caller changes settings next and refreshes the page itself."""
         from .. import ingame
-        problems = []
-        applied = ingame.import_pending(self.cfg, log=lambda t: self.status(t), on_error=problems.append)
+        problems, lines = [], []
+        applied = ingame.import_pending(self.cfg, log=lines.append, on_error=problems.append)
         if applied:
             if refresh:
                 self.settings.rebuild()
@@ -1122,8 +1145,9 @@ class MainWindow(QMainWindow):
         elif refresh:
             self.settings.refresh_in_game_lines()   # a Save held in the file: its rows' "In game:" notes
         error = problems[-1] if problems else ""
-        if error:
-            self.status(error, True)
+        text = " ".join(dict.fromkeys(line for line in lines if line))   # every line of that look, in order
+        if text or error:
+            self.status(text or error, bool(error))
         return applied, error
 
     def _poll(self):

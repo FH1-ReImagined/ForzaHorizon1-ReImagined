@@ -1,6 +1,7 @@
 """Import graphics choices saved by the game's native pause menu."""
 import hashlib
 import json
+import threading
 
 from . import display, dlss, gpu, paths, power, schema
 
@@ -183,13 +184,15 @@ def translate(document, current, pc=None):
 #    The launcher replaces a row of a Save only by a later change of its own that moves what that row holds (for
 #    the render rows also a change of what Play runs for them: Render scale 4 to 8, a Default or typed Resolution
 #    preset, the Graphics API) or, for a value the start of the session on record set for itself only (VR's,
-#    Battery saver's: the record ends with that session, forget_start_values), by its own value.
+#    Battery saver's: the record ends with that session, forget_start_values), by its own value; a record that
+#    outlived its session (the launcher ended while that game ran) says so in the status line when it does.
 # 4. Nothing is written for a new profile's one-time steps or before the welcome's answer (#1122).
 # 5. What the launcher shows is what a start runs, with Play and without the launcher, for every row; or the row's
 #    note says what runs; or a change is still waiting to reach the file and the status line says so.
 # 6. No change is dropped without a word: a launcher change or a Save stays shown until a newer change of that row,
 #    or it waits for the file with the status line saying so. A save that finds a Save not looked at yet looks at
-#    once (record_changes); what a save takes in, the Settings page shows (Config.save's on_graphics_taken_in).
+#    once (record_changes, on the window's thread only); what that look takes in, holds or says, the Settings page
+#    and the status line show (Config.save's on_graphics_taken_in).
 ROWS = ("output", "upscaler", "anti_aliasing", "resolution_scale", "frame_rate", "vsync", "anisotropic_override",
         "forza_hud_edges", "forza_performance_overlay", "world_shadow_filter", "world_ambient_occlusion",
         "world_car_detail", "world_lighting", "motion_blur", "forza_minimap_camera", *sorted(schema.CAMERA_FOV_KEYS))
@@ -633,11 +636,13 @@ def _settle_held(cfg, record, replace=False) -> set:
 _NOTHING = object()
 
 
-def record_changes(cfg, warn=None) -> set:
+def record_changes(cfg, warn=None, report=None) -> set:
     """Config.save: the file rows whose launcher value changed since the record (the player's change, a button's, a
     preset's) go into the file, but only when the launcher has looked at this data folder's file as it is now: a
     file not looked at yet, a Save that landed since, or another data folder is taken in first, and the next look
-    decides the change. Returns the settings it took in (a held group the start runs now)."""
+    decides the change. Returns the settings it took in (a held group the start runs now). `report` (a dict): set
+    to {"looked": True, "notes": [[text, error], ...]} when this save looked at the file at once, with what that
+    look says for the status line (the caller shows it; on the window's thread only)."""
     if getattr(cfg, "settings_view", False) or getattr(cfg, "_graphics_looking", False):
         return set()   # a start's settings (Battery saver's, VR's) or a check's, or the look's own save
     record = cfg.d.get("graphics_rows")
@@ -682,14 +687,34 @@ def record_changes(cfg, warn=None) -> set:
         # A Save landed since the last look (the game saved while this change was made): looked at now, as the next
         # look would. It takes that Save in (a Save of the same row made while the change was made is newer) and
         # writes this change once; if it still can't (another Save at that moment), the change waits, said as for a
-        # locked file.
-        before = dict(cfg.settings)
-        import_pending(cfg, log=lambda _t: None, on_error=warn)
-        taken_in |= {k for k in set(cfg.settings) | set(before)
-                     if cfg.settings.get(k, _NOTHING) != before.get(k, _NOTHING)}
+        # locked file. Off the window's thread (a worker's save: the custom radio build) the look waits for the
+        # window's next one: it changes the settings the window shows.
+        if threading.current_thread() is threading.main_thread():
+            before = dict(cfg.settings)
+            notes = []
+
+            def note(text):
+                notes.append([text, False])
+
+            def error(text):
+                if notes and notes[-1][0] == text:
+                    notes.pop()   # the look's warn() logs a warning before it hands it on
+                if getattr(cfg, "_graphics_write_state", None) is not None and warn:
+                    warn(text)    # a change that can't reach the file: the waiting warning, cleared by a write
+                else:
+                    notes.append([text, True])   # what the look says of the Save: not cleared by this save's write
+
+            import_pending(cfg, log=note, on_error=error)
+            if report is not None:
+                report.update(looked=True, notes=notes)
+            taken_in |= {k for k in set(cfg.settings) | set(before)
+                         if cfg.settings.get(k, _NOTHING) != before.get(k, _NOTHING)}
+            when = "at that moment"
+        else:
+            when = "since the launcher last looked at them"
         if waiting(cfg) & set(changed) and getattr(cfg, "_graphics_write_state", None) is None:
             _warn_once(cfg, warn, ("behind", str(cfg.d["graphics_rows"].get("stamp"))),
-                       "Could not update the in-game graphics settings (the game saved them at that moment): a start "
+                       f"Could not update the in-game graphics settings (the game saved them {when}): a start "
                        "without the launcher may run their older values until the launcher can write them (it tries "
                        "again after the next look at the file, at Play and when the game exits).")
     return taken_in
@@ -941,6 +966,7 @@ def import_pending(cfg, log=print, on_error=None):
 
 def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, store):
     managed = {k: v for k, v in values.items() if k in ROWS}
+    file_before = dict(managed)   # the file's rows as this look found them (what a write of it replaces)
     new_file = stamp != record.get("stamp")
     known = record.get("file")
     was_held = dict(record.get("held") or {}) if not older_launcher else {}
@@ -1023,7 +1049,9 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
     # until that session's game ended and its Save was taken in, forget_start_values) are not the player's choice:
     # only a Save of that session holds them, and only an older game's Save (it stored every row) stores a value it
     # did not change. The launcher's own value replaces them in the file (#1092, #1169), the pair as one.
-    forced = {**(cfg.d["power"].get("applied") or {}), **(cfg.d["vr"].get("applied") or {})}
+    vr_forced = cfg.d["vr"].get("applied") or {}
+    forced = {**(cfg.d["power"].get("applied") or {}), **vr_forced}
+    replaced = {}   # row -> the starts whose own value the Save's row matched (said in the status line)
     if forced and taken:
         kept = power.without_forced(taken, forced, cfg.settings)   # (the pair as one: without_forced)
         for key in set(taken) - set(kept):
@@ -1031,6 +1059,7 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
                 if key in _sources_of(row) and row in managed:
                     missed[row] = before_take["wanted"].get(row)
                     news.pop(row, None)
+                    replaced.setdefault(row, set()).add("vr" if key in vr_forced else "power")
         taken = kept
     applied = bool(taken)   # after the filter: nothing applied, nothing said
     cfg.settings.update(taken)
@@ -1114,8 +1143,30 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
     if over:
         names = ", ".join(dict.fromkeys(_row_label(row) for row in over))
         safe_log(f"Your launcher change of {names} waited for the in-game graphics settings while the game saved them; "
-                 f"it is written now. If you changed {names} in the game after that change, set it again there.")
+                 f"it is written now ({_over_list(over, missed, file_before)}). If you changed {names} in the game "
+                 "after that change, set it again there.")
+    replaced = {row: who for row, who in replaced.items() if row in missed and missed[row] != file_before.get(row)}
+    if replaced:
+        # The record of the start's own values outlived its session (the launcher ended while that game ran): the
+        # Save's row may be the player's own choice, so the launcher says what it put over it, and why.
+        who = set().union(*replaced.values())
+        starts = ("the last VR start" if who == {"vr"} else "the last start (Battery saver, or Play's fallback for "
+                  "a mode this PC can't run)" if who == {"power"} else "the last starts (Battery saver, VR)")
+        rows_ = sorted(replaced, key=ROWS.index)
+        names = ", ".join(dict.fromkeys(_row_label(row) for row in rows_))
+        kept_text = _over_list(rows_, missed, file_before, "over the Save's")
+        safe_log(f"Kept the launcher's {kept_text} in the in-game "
+                 f"graphics settings: the Save's value matches what {starts} set for itself only. If you picked it "
+                 f"in the game, set {names} again there.")
     return applied
+
+
+def _over_list(rows, written, before, word="over") -> str:
+    """"Frame rate 90 over 60, ...": what the launcher wrote into rows of the file, and what they held."""
+    def shown(row, value):
+        return "not set" if value is None else _value_label(row, value)
+    return ", ".join(f"{_row_label(row)} {shown(row, written.get(row))} {word} {shown(row, before.get(row))}"
+                     for row in rows)
 
 
 def _row_label(row) -> str:

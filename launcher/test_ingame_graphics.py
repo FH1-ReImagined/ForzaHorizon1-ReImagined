@@ -1291,14 +1291,18 @@ class InGameWindowSyncTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertEqual(win.cfg.settings["window_width"], 1920)
 
-    def start_vr(self, win, fail):
-        """Play in VR whose plan records 72 fps, and whose game never runs: `fail` is "session" (it cannot be
-        started) or "backup" (the save backup before it is cancelled), or None (it runs)."""
+    def start_vr(self, win, fail, vr=True):
+        """Play in VR whose plan records 72 fps (vr=False: Play on battery, whose plan records Battery saver's 30
+        fps), and whose game never runs: `fail` is "session" (it cannot be started) or "backup" (the save backup
+        before it is cancelled), or None (it runs)."""
         install = game.GameInstall(self.root, self.root / "forza.exe")
-        plan = MagicMock(vr=True, notes=[], fm4_track="", save_profile=None, env={})
+        plan = MagicMock(vr=vr, notes=[], fm4_track="", save_profile=None, env={})
 
         def build_plan(cfg, *_a, **_k):
-            cfg.d["vr"]["applied"] = {"frame_rate": 72, "resolution_scale": 2}
+            if vr:
+                cfg.d["vr"]["applied"] = {"frame_rate": 72, "resolution_scale": 2}
+            else:
+                cfg.d["power"]["applied"] = {"frame_rate": 30, "resolution_scale": 1}
             cfg.save()
             return plan
 
@@ -1326,7 +1330,7 @@ class InGameWindowSyncTests(unittest.TestCase):
                 patch.object(game, "build_plan", side_effect=build_plan), \
                 patch.object(game, "Session", return_value=session), \
                 patch.object(win.saves, "before_launch", side_effect=before_launch):
-            win.start_game(vr=True)
+            win.start_game(vr=vr)
         win.poll.stop()
         win.session = None
         return session
@@ -1625,6 +1629,148 @@ class InGameWindowSyncTests(unittest.TestCase):
         win = self.window(loaded)
         self.assertIn("Could not load in-game graphics settings", win.footer.text())
         self.assertIn("Could not load in-game graphics settings", win.play.warn.text())
+
+    # --- #1249's fifth review ------------------------------------------------------------------------------------
+    def locked(self):
+        """The in-game file can't be replaced (the game holds it open), launcher.json can."""
+        from forza_launcher import config as config_mod
+        real = config_mod._atomic_write
+
+        def locked(path, text, **kwargs):
+            if Path(path).name == ingame.FILENAME:
+                raise PermissionError(13, "locked")
+            return real(path, text, **kwargs)
+        return patch.object(config_mod, "_atomic_write", side_effect=locked)
+
+    def ingame_change(self, **values):
+        """A Save from the exe alone: its rows merged into the file."""
+        path = self.root / ingame.FILENAME
+        rows = json.loads(path.read_text())["settings"] if path.exists() else {}
+        self.ingame_save(**{**rows, **values})
+
+    def test_play_after_saves_away_and_back_says_what_its_flush_wrote(self):
+        # The fifth review's first must-fix: Frame rate 90 waits for a locked file; the exe alone Saves 120, then
+        # 60; Play's flush writes 90 over that last in-game choice. The window's own look then finds a file it knows,
+        # so only the flush's look can say so: its notes reach the status line, and the same save does not clear them.
+        self.ingame_save(frame_rate="60")
+        win = self.window(Config(self.cfg.path))
+        win.cfg.settings["frame_rate"] = 90
+        with self.locked():
+            win.settings.flush()
+        self.app.processEvents()
+        self.assertIn("Could not update the in-game graphics settings", win.footer.text())
+        self.ingame_change(frame_rate="120")
+        self.ingame_change(frame_rate="60", vsync="false")
+        self.play(win)
+        self.app.processEvents()
+        self.assertEqual(json.loads((self.root / ingame.FILENAME).read_text())["settings"]["frame_rate"], "90")
+        text = win.footer.text()
+        self.assertIn("Your launcher change of Frame rate waited", text)
+        self.assertIn("Frame rate 90 over 60", text)
+        self.assertNotIn("Could not update", text)
+        win.close()
+
+    def test_a_look_at_once_that_only_holds_a_save_shows_its_note(self):
+        # The fifth review's follow-up: a change waits; the exe alone Saves SMAA, which the start can't run with
+        # Ultrawide gameplay; the next save looks at once and only holds it. The Anti-aliasing row gets its
+        # "In game:" line at once, and the status line keeps that look's "skipped" line.
+        cfg = Config(self.cfg.path)
+        cfg.settings.update(resolution="1440p", resolution_scale=1, forza_antialiasing="game",
+                            present_effect="bilinear", forza_ultrawide=True)
+        cfg.save()
+        self.ingame_save(frame_rate="60")
+        win = self.window(Config(self.cfg.path))
+        win.cfg.settings["frame_rate"] = 90
+        with self.locked():
+            win.settings.flush()
+        self.ingame_change(output="1440p", upscaler="off", anti_aliasing="smaa")
+        aa = win.settings.rows["forza_antialiasing"]
+        self.assertNotIn("In game:", self.note(aa))
+        win.settings.flush()
+        self.app.processEvents()
+        self.assertEqual(json.loads((self.root / ingame.FILENAME).read_text())["settings"]["frame_rate"], "90")
+        self.assertIn("In game: SMAA 1x", self.note(aa))
+        self.assertIn("skipped", win.footer.text())
+        win.close()
+
+    def test_a_save_on_a_workers_thread_says_its_warning_on_the_windows_thread(self):
+        # The custom radio build saves launcher.json on a worker's thread: a graphics warning of that save reaches
+        # the status line through a queued signal, and that save makes no look at once.
+        import threading
+        self.ingame_save(frame_rate="60")
+        win = self.window(Config(self.cfg.path))
+        threads = []
+        real = win.status
+        with patch.object(win, "status", side_effect=lambda *a, **k: (threads.append(threading.current_thread()),
+                                                                      real(*a, **k))):
+            win.cfg.settings["frame_rate"] = 90        # on the page, inside its save delay
+            self.ingame_change(frame_rate="120")
+            worker = threading.Thread(target=win.cfg.save)
+            worker.start()
+            worker.join()
+            self.assertEqual(win.cfg.settings["frame_rate"], 90)   # no look there
+            self.app.processEvents()
+        self.assertTrue(threads)
+        self.assertTrue(all(t is threading.main_thread() for t in threads), threads)
+        self.assertIn("Could not update the in-game graphics settings", win.footer.text())
+        win.close()
+
+    def test_a_launcher_start_says_what_an_outlived_start_record_keeps(self):
+        # The fifth review's second must-fix, its four steps: Play on battery (30 fps); the launcher is ended while
+        # the game runs; on mains the exe alone Saves 30, the player's choice; the launcher starts. Its look keeps the
+        # launcher's 60 over that Save (the record outlived its session) and says so. VR's 72 goes the same way.
+        for kind, forced, who in (("power", 30, "Battery saver"), ("vr", 72, "VR")):
+            with self.subTest(kind=kind):
+                (self.root / ingame.FILENAME).unlink(missing_ok=True)
+                cfg = Config(self.cfg.path)
+                cfg.settings["frame_rate"] = 60
+                cfg.d["power"]["applied"] = cfg.d["vr"]["applied"] = None
+                cfg.d[kind]["applied"] = {"frame_rate": forced}   # 1. build_plan's record at Play
+                cfg.save()                                        # 2. the launcher ended: no exit look
+                self.ingame_save(frame_rate=str(forced))          # 3. the exe alone, the player's own Save
+                win = self.window(Config(self.cfg.path))          # 4. the launcher starts
+                text = win.footer.text()
+                self.assertIn(f"Kept the launcher's Frame rate 60 over the Save's {forced}", text)
+                self.assertIn(who, text)
+                self.assertIsNone(win.cfg.d[kind]["applied"])     # over now: the next Save of it is the player's
+                self.ingame_save(frame_rate=str(forced))
+                win._import_ingame_graphics()
+                self.assertEqual(win.cfg.settings["frame_rate"], forced)
+                win.close()
+
+    def test_the_games_exit_says_what_an_outlived_start_record_keeps(self):
+        # The same at the game's exit: the launcher start could not read the file, so the record stayed; the next
+        # look (here the exit of a game started later) keeps the launcher's value over the Save and says so.
+        cfg = Config(self.cfg.path)
+        cfg.settings["frame_rate"] = 60
+        cfg.d["vr"]["applied"] = {"frame_rate": 72}
+        cfg.save()
+        self.ingame_save(frame_rate="72")
+        with patch.object(ingame, "_read_pending", side_effect=PermissionError(13, "in use")):
+            win = self.window(Config(self.cfg.path))
+        self.vr_session_ends(win, vr=False)
+        self.assertEqual(win.cfg.settings["frame_rate"], 60)
+        self.assertIn("Kept the launcher's Frame rate 60 over the Save's 72", win.footer.text())
+        self.assertIn("the last VR start", win.footer.text())
+        win.close()
+
+    def test_a_battery_saver_start_that_never_runs_keeps_the_old_record(self):
+        # The fifth review: build_plan records Battery saver's values before the save backup; a start whose game
+        # never runs (the backup cancelled or failed, the game not starting) puts the record back, as VR's.
+        for fail, previous in (("session", None), ("backup", None), ("backup", {"frame_rate": 40})):
+            with self.subTest(fail=fail, previous=previous):
+                win = self.window_with(self.record({}))
+                win.cfg.d["power"]["applied"] = previous
+                win.cfg.save()
+                self.start_vr(win, fail, vr=False)
+                self.assertEqual(win.cfg.d["power"]["applied"], previous)
+                self.assertEqual(json.loads(self.cfg.path.read_text())["power"]["applied"], previous)
+                win.close()
+        win = self.window_with(self.record({}))
+        self.start_vr(win, None, vr=False)
+        self.assertEqual(json.loads(self.cfg.path.read_text())["power"]["applied"],
+                         {"frame_rate": 30, "resolution_scale": 1})   # it runs: the record stays
+        win.close()
 
 
 if __name__ == "__main__":

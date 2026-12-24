@@ -1173,6 +1173,8 @@ class RoundFourTests(RecordBase):
             a.save()
         self.game_save(world_car_detail="ultra")
         self.take_in(b)
+        self.assertEqual(b.settings["frame_rate"], 90)    # B's file still holds A's 60 there: A's change stands
+        self.assertEqual(b.d["graphics_rows"]["unseen"]["frame_rate"][:2], ["60", "90"])   # with its mark
         b.save()
         a.save()                                          # merges B's record: A's 90 still waits, and goes in now
         self.assertEqual(a.settings["frame_rate"], 90)
@@ -1546,6 +1548,179 @@ class RoundFiveTests(RecordBase):
             self.cfg.save()
         self.assertEqual((self.cfg.settings["world_car_detail"], self.rows()["world_car_detail"]), ("high", "high"))
         self.assert_agree()
+
+class RoundSixTests(RecordBase):
+    """#1249's fifth review: what a save's look at once says, the start records that outlive their session, the
+    merge of two windows' records, and saves from a worker's thread."""
+
+    def lock(self):
+        real = config_mod._atomic_write
+
+        def locked(path, text, **kwargs):
+            if Path(path).name == ingame.FILENAME:
+                raise PermissionError(13, "locked")
+            return real(path, text, **kwargs)
+        return patch.object(config_mod, "_atomic_write", side_effect=locked)
+
+    def status_line(self, cfg=None):
+        """The window's status line as Config.save's two hooks reach it: [(text, error)], in order."""
+        cfg = cfg or self.cfg
+        line = []
+        cfg.on_graphics_warning = lambda message: line.append((message, bool(message)))
+        cfg.on_graphics_taken_in = lambda _keys, notes=(): line.extend((text, error) for text, error in notes)
+        return line
+
+    def test_a_save_that_writes_a_waiting_change_over_saves_away_and_back_says_so(self):
+        # The fifth review's first must-fix: 90 waits for a locked file; the exe alone Saves 120, then 60 (away and
+        # back); Play's flush (Config.save) finds the file moved, looks at once and writes 90 over the player's last
+        # in-game choice. That look's notes reach the status line, after the waiting warning ends, not swallowed.
+        self.game_save(frame_rate="60")
+        self.take_in()
+        line = self.status_line()
+        self.cfg.settings["frame_rate"] = 90
+        with self.lock():
+            self.cfg.save()
+        self.assertIn("Could not update the in-game graphics settings", line[-1][0])
+        self.game_save(frame_rate="120")
+        self.game_save(frame_rate="60", vsync="false")
+        self.cfg.save()   # the page's flush at Play
+        self.assertEqual(self.rows()["frame_rate"], "90")
+        self.assertFalse(self.cfg.settings["vsync"])   # that look took the Save's other row in
+        text, error = line[-1]
+        self.assertIn("Your launcher change of Frame rate waited", text)
+        self.assertIn("Frame rate 90 over 60", text)   # what was written over what
+        self.assertIn("set it again there", text)
+        self.assertFalse(error)
+        self.assertIn(("", False), line)               # the warning ended before the note, so it stays
+        self.assert_agree()
+
+    def test_a_look_at_once_that_only_holds_a_save_keeps_its_skipped_line(self):
+        # The fifth review's follow-up: a look at once that only holds a Save, and writes the waiting change: the
+        # check after record_changes must not clear that look's own "skipped" line.
+        self.game_save(frame_rate="60")
+        self.take_in()
+        line = self.status_line()
+        self.cfg.settings["frame_rate"] = 90
+        with self.lock():
+            self.cfg.save()
+        self.game_save(frame_rate="60", vsync="bogus")   # a value the game does not offer: held, named
+        looks = []
+        self.cfg.on_graphics_taken_in = lambda keys, notes=(): (looks.append(keys),
+                                                                 line.extend((t, e) for t, e in notes))
+        del line[:]
+        self.cfg.save()
+        self.assertEqual(self.rows()["frame_rate"], "90")
+        self.assertEqual(looks, [[]])   # nothing taken in: the window still refreshes the rows' "In game:" lines
+        skipped = [i for i, (text, error) in enumerate(line) if "skipped" in text and "vsync" in text]
+        self.assertEqual(len(skipped), 1, line)
+        self.assertTrue(line[skipped[0]][1])                                  # said as an error
+        self.assertNotIn(("", False), line[skipped[0]:])                       # and not cleared by that save
+
+    def test_a_save_on_a_workers_thread_makes_no_look_at_once(self):
+        # The custom radio build saves launcher.json on a worker's thread: a look there would change the settings the
+        # window shows. The change waits for the window's next look, and the warning says so.
+        import threading
+        self.game_save(frame_rate="60")
+        self.take_in()
+        line = self.status_line()
+        looks = []
+        self.cfg.on_graphics_taken_in = lambda keys, notes=(): looks.append(keys)
+        self.cfg.settings["frame_rate"] = 90   # on the Settings page, not saved yet (its save delay)
+        self.game_save(frame_rate="120")
+        worker = threading.Thread(target=self.cfg.save)
+        worker.start()
+        worker.join()
+        self.assertEqual(self.cfg.settings["frame_rate"], 90)   # not looked at there
+        self.assertEqual(self.rows()["frame_rate"], "120")
+        self.assertEqual(looks, [])
+        self.assertIn("since the launcher last looked at them", line[-1][0])
+        self.assertEqual(ingame.waiting(self.cfg), {"frame_rate"})
+        self.cfg.save()   # on the window's thread: the look at once takes the newer Save in
+        self.assertEqual(self.cfg.settings["frame_rate"], 120)
+        self.assertEqual(looks, [["frame_rate"]])
+        self.assert_agree()
+
+    def test_a_start_record_that_outlived_its_session_says_what_it_writes(self):
+        # The fifth review's second must-fix: Play on battery (30 fps); the launcher ended while the game ran; on
+        # mains the exe alone Saves 30, the player's own choice; the launcher starts. Its look still has the old
+        # record, so it keeps its 60 over that Save, and now says so (which row, the two values, and why).
+        for kind, forced, who in (("power", 30, "Battery saver"), ("vr", 72, "VR")):
+            with self.subTest(kind=kind):
+                self.file.unlink(missing_ok=True)
+                cfg = Config(self.cfg.path)
+                cfg.settings["frame_rate"] = 60
+                cfg.d["power"]["applied"] = cfg.d["vr"]["applied"] = None
+                cfg.d[kind]["applied"] = {"frame_rate": forced}   # build_plan's record at Play
+                cfg.save()
+                self.game_save(frame_rate=str(forced))           # the exe alone, after the launcher ended
+                cfg = Config(self.cfg.path)                       # the launcher starts
+                self.assertEqual(cfg.settings["frame_rate"], 60)
+                self.assertEqual(self.rows()["frame_rate"], "60")
+                notice = cfg.ingame_import_notice
+                self.assertIn(f"Kept the launcher's Frame rate 60 over the Save's {forced}", notice)
+                self.assertIn(who, notice)
+                self.assertIn("set Frame rate again there", notice)
+                ingame.forget_start_values(cfg, log=self.fail)    # the window's start ends the record
+                self.game_save(frame_rate=str(forced))
+                said = []
+                ingame.import_pending(cfg, said.append, self.fail)
+                self.assertEqual(cfg.settings["frame_rate"], forced)   # the player's now
+                self.assertFalse(any("Kept the launcher's" in line for line in said), said)
+
+    def test_two_windows_waiting_on_the_same_row(self):
+        # The fifth review: both windows wait on Frame rate while the file is locked, A with 90, then B with 120.
+        # The stamps tie and B's record wins; B's own later change stands, not A's 90.
+        self.game_save(frame_rate="60")
+        self.take_in()
+        a, b = self.cfg, Config(self.cfg.path)
+        a.settings["frame_rate"] = 90
+        with self.lock():
+            a.save()
+            b.settings["frame_rate"] = 120
+            b.save()
+        self.assertEqual(b.settings["frame_rate"], 120)
+        self.assertEqual(ingame.waiting(b), {"frame_rate"})
+        b.save()   # free again: B's next write is its own value
+        self.assertEqual(self.rows()["frame_rate"], "120")
+        self.assertEqual(b.settings["frame_rate"], 120)
+        self.assert_agree(b)
+
+    def test_two_windows_a_save_after_the_waiting_change_wins(self):
+        # The fifth review: A waits on 90; the game then Saves 120; B looks and takes the 120 in. The merge in that
+        # look's save keeps B's 120 (the file moved on from what A's change had to replace), and B writes no 90.
+        self.game_save(frame_rate="60")
+        self.take_in()
+        a, b = self.cfg, Config(self.cfg.path)
+        a.settings["frame_rate"] = 90
+        with self.lock():
+            a.save()
+        self.game_save(frame_rate="120")
+        self.take_in(b)
+        self.assertEqual(b.settings["frame_rate"], 120)
+        b.save()
+        self.assertEqual((b.settings["frame_rate"], self.rows()["frame_rate"]), (120, "120"))
+        self.assertEqual(ingame.waiting(b), set())
+        self.assert_agree(b)
+
+    def test_the_merge_takes_the_record_of_the_data_folder(self):
+        # The fifth review: one window switched the data folder. The record of the other folder never wins the
+        # merge, whatever its stamp: its values are of another file.
+        self.game_save(frame_rate="60")
+        self.take_in()
+        a, b = self.cfg, Config(self.cfg.path)
+        other = self.root / "other"
+        other.mkdir()
+        (other / ingame.FILENAME).write_text(json.dumps({"version": 1, "settings": {"frame_rate": "120"}}))
+        os.utime(other / ingame.FILENAME, ns=(1_700_000_000_000_000_000,) * 2)   # older than A's
+        b.advanced["data_root"] = str(other)
+        b.save()                                           # B's folder switch (Setup)
+        self.game_save(frame_rate="90")
+        self.take_in(a)                                    # A's newer look at its folder
+        ingame.import_pending(b, lambda _t: None, self.fail)   # B takes its new folder's file in
+        self.assertEqual(b.settings["frame_rate"], 120)
+        self.assertEqual(b.d["graphics_rows"]["folder"], str(other))
+        self.assertEqual(b.d["graphics_rows"]["stamp"], ingame._read_pending(other / ingame.FILENAME)[1])
+
 
 if __name__ == "__main__":
     unittest.main()

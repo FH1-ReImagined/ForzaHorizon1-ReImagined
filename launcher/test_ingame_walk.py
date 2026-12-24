@@ -183,11 +183,21 @@ class World:
     def load(self):
         self.cfg = Config(self.path)
         self.cfg.on_graphics_warning = lambda message: None
+        self.cfg.on_graphics_taken_in = lambda _keys, notes=(): [self.said(text) for text, _error in notes]
+        self.said(self.cfg.ingame_import_notice)   # the window shows the start's look in its status line
         return self.cfg
 
     def look(self):
-        """The window's look at the file (game exit, before a change on the page, Play)."""
-        ingame.import_pending(self.cfg, lambda _t: None, lambda _m: None)
+        """The window's look at the file (game exit, before a change on the page, Play): its lines go to the
+        status line."""
+        ingame.import_pending(self.cfg, self.said, lambda _m: None)
+
+    def said(self, text):
+        """A line of the status line: a waiting change written over Saves away and back (the known window) is said
+        when it names that row."""
+        for key, (kind, value, row) in list(self.ledger.items()):
+            if kind == "G~" and "it is written now" in text and ingame._row_label(row[0]) in text:
+                self.ledger[key] = ("G~!", value, row)
 
     def tracked(self):
         return {k: self.cfg.settings.get(k) for k in TRACKED}
@@ -420,7 +430,8 @@ class Walk:
 
         def play():
             w.cfg.save()   # the page's flush
-            game.build_plan(w.cfg, w.install, write=True, log=lambda _t: None)
+            w.look()       # the window's own look (MainWindow._import_ingame_graphics), then the plan
+            game.build_plan(w.cfg, w.install, write=True, log=lambda _t: None, import_graphics=False)
             w.session = "play"
 
         def exe():
@@ -466,7 +477,8 @@ class Walk:
             data.pop("graphics_rows", None)
             data["last_graphics_import"] = w.stamp()
             w.path.write_text(json.dumps(data))
-            w.ledger = {k: v for k, v in w.ledger.items() if v[0] != "G" or w.cfg.settings.get(k) == v[1]}
+            w.ledger = {k: v for k, v in w.ledger.items()
+                        if not v[0].startswith("G") or w.cfg.settings.get(k) == v[1]}
             w.ledger["world_shadow_filter"] = ("G", "ultra", "world_shadow_filter")
             w.load()
 
@@ -493,14 +505,16 @@ class Walk:
 
         def damage():
             w.write_file(b"{\"version\": 1, \"settings\": {")
-            w.ledger = {k: v for k, v in w.ledger.items() if v[0] != "G" or w.cfg.settings.get(k) == v[1]}
+            w.ledger = {k: v for k, v in w.ledger.items()
+                        if not v[0].startswith("G") or w.cfg.settings.get(k) == v[1]}
 
         def delete():
             # the file deleted by hand in the current data folder: the Saves it held go with it
             if w.file().exists():
                 w.file().unlink()
                 w.tick += 1
-            w.ledger = {k: v for k, v in w.ledger.items() if v[0] != "G" or w.cfg.settings.get(k) == v[1]}
+            w.ledger = {k: v for k, v in w.ledger.items()
+                        if not v[0].startswith("G") or w.cfg.settings.get(k) == v[1]}
 
         return {
             "car": toggle("world_car_detail", "console", "ultra"), "fr90": toggle("frame_rate", 60, 90),
@@ -670,8 +684,14 @@ class Walk:
                 continue
             if kind == "G" and row in held:
                 continue
-            if kind == "G~" and shown == row[1]:
-                continue   # the known window: a waiting change, then Saves away and back to the file's value
+            if kind in ("G~", "G~!") and shown == row[1]:
+                # the known window: a waiting change, then Saves away and back to the file's value; the status line
+                # names the row when the change is written over that Save (or it still waits, with the warning)
+                if kind == "G~!" or (waits and (ROW_OF.get(key, key) in pending or
+                                                (key in RENDER_KEYS and pending & set(ingame.RENDER)))):
+                    continue
+                self.problem(f"6: the waiting {key}={shown!r} went over the last Save of it without a word")
+                continue
             if kind == "L" and waits and (ROW_OF.get(key, key) in pending or
                                           (key in RENDER_KEYS and pending & set(ingame.RENDER))):
                 continue   # that row's change waits for the file, and the status line says so
@@ -707,7 +727,7 @@ class WalkTests(unittest.TestCase):
     CI_EVENTS = ("car", "fr90", "scale", "default", "smaa", "backend", "play", "exit", "switch-copy", "restart",
                  "update", "g-car", "g-fr60", "g-smaa", "lock", "i-write", "i-replace", "i-read", "i-between",
                  "damage", "delete")
-    CI_STARTS = ("fresh", "taken in", "waiting, locked", "fresh, waiting")
+    CI_STARTS = ("fresh", "taken in", "waiting, locked", "fresh, waiting", "waiting, Saved away")
 
     def world(self):
         temp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
@@ -742,6 +762,8 @@ class WalkTests(unittest.TestCase):
         out.append(("waiting, locked", w.snapshot()))
         events["lock"]()
         out.append(("waiting", w.snapshot()))
+        w.game_save({"frame_rate": "120"})   # a Save away from the value the waiting change has to replace
+        out.append(("waiting, Saved away", w.snapshot()))
         return out
 
     def walk(self, depth, names):
