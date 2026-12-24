@@ -714,12 +714,7 @@ def _build_one(cfg, disc_root: Path, folder, game: Path, update: Path, work: Pat
                         *(("--fm4-ai", ai) if ai else ())),
            env, say, cancelled)
     step(1, "converting the layout, zones and collision")
-    # FM1's circuits: zones of their own and their six neighbours' instances, without the next ring's
-    # (#940's FM4_PVS_FAR_NEAR). FM1's meshes are models of their own, so a zone and its six then
-    # ask for more models and textures than UpdatePVS's load list of 6,144 holds: Tokyo's 3,023 and
-    # 1,268 faulted in CachedLoadBatcher::AddRequest as it loaded; its 2,594 and 1,100 drive (#933).
-    pvs_env = dict(env, FM4_PVS_FAR_NEAR="0") if source == "FM1" else env
-    runner(tool_command("fm4_pvs.py", "convert", mod, game, out), pvs_env, say, cancelled)
+    runner(tool_command("fm4_pvs.py", "convert", mod, game, out), env, say, cancelled)
     step(1, "installing")
     staged = work / "staged"
     # the track: the converted loose files, then the mod's own track folder over them

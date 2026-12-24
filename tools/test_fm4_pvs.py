@@ -250,6 +250,45 @@ class StreamPool(unittest.TestCase):
             self.assertEqual(int(m.group(1)), fm4_pvs.MAX_STREAM_BLOCKS)
 
 
+class LoadList(unittest.TestCase):
+    """The requests a window of zones makes of the game's load list (MAX_LOAD_REQUESTS)."""
+
+    def test_requests_of_a_zone_and_its_neighbours(self):
+        grid = HexGrid([(0, 0), (500, 400)], 100)
+        n = len(grid.cells)
+        # each zone: a model of its own and one they all share; texture k of its own, 0 to n - 1,
+        # and the shared n (from the static pack), n + 1 (no file) and n + 2 (streamed)
+        zones = [{"models": [k, n], "textures": [k, n, n + 1, n + 2]} for k in range(n)]
+        F = {"textures": [(t, t, 0.0, 0.0, 1.0, 1.0, 0x105 if t == n else 0x104) for t in range(n + 3)]}
+        files = [f"_0x{t:08X}.bix" for t in range(n + 3) if t != n + 1] + ["_0x00000001_B.bix"]
+        most = max(1 + len(grid.neighbours(*c)) for c in grid.cells)
+        self.assertEqual(most, 7)
+        # 7 zone files, 8 models twice, 7 + 1 textures
+        self.assertEqual(fm4_pvs.load_requests(F, zones, grid, files), 7 + 2 * 8 + 8)
+
+    def test_the_shorter_reach_holds_fewer(self):
+        # pieces on a lattice: the first of the reaches tried that fits is the one kept
+        points = [(x * 25.0, z * 25.0) for x in range(40) for z in range(30)]
+        F = synthetic_ribbon(points)
+        asked = []
+
+        def fits(zones, grid):
+            asked.append(fm4_pvs.load_requests(F, zones, grid, []))
+            return asked[-1] <= limit
+        with mock.patch.multiple(fm4_pvs, VISIBLE=False, SKY=False, GROUND=False, FAR_NEAR=400.0,
+                                 ZONE_REACH="neighbours"):
+            limit = -1
+            fm4_pvs.convert(F, [], fits)
+            every, asked[:] = list(asked), []
+            self.assertEqual(every, sorted(every, reverse=True))
+            limit = every[2]
+            self.assertGreater(every[1], limit)
+            P, _, _ = fm4_pvs.convert(F, [], fits)
+        self.assertEqual(asked, every[:3])
+        self.assertTrue(P["zone_reach"].startswith("their own and their neighbours' instances within 200 m"))
+        self.assertIn("6144 load requests", P["zone_reach"])
+
+
 class GroundCopyInTheReach(unittest.TestCase):
     """The ground's model copy (FM4_PVS_GROUND_LAYER=A, B or copy) is in every zone before its
     file is written: the reach's fit check counts the size of the file it copies (#831)."""
