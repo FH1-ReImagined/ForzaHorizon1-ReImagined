@@ -1502,5 +1502,50 @@ class RoundFiveTests(RecordBase):
         self.assertNotIn("anti_aliasing", self.rows())   # SMAA Play drops at Render scale 4: the pair goes
         self.assert_agree()
 
+    def test_a_save_after_a_waiting_change_stays_newer_after_a_failed_look(self):
+        # A look can't read the file; Frame rate 90 set next waits for a locked file; the game then Saves 120; another
+        # page saves: the Save is newer than 90, which was made before it.
+        self.game_save(frame_rate="60")
+        self.take_in()
+        self.failed_look()
+        real = config_mod.os.replace
+
+        def locked(src, dst):
+            if Path(dst).name == ingame.FILENAME:
+                raise PermissionError(13, "locked")
+            return real(src, dst)
+
+        self.cfg.settings["frame_rate"] = 90
+        with patch.object(config_mod.os, "replace", side_effect=locked):
+            self.cfg.save()
+        self.game_save(frame_rate="120")
+        self.cfg.d["check_updates"] = not self.cfg.d.get("check_updates")   # another page's save
+        self.cfg.save()
+        self.take_in()
+        self.assertEqual((self.cfg.settings["frame_rate"], self.rows()["frame_rate"]), (120, "120"))
+        self.assert_agree()
+
+    def test_a_look_that_reads_the_file_ends_a_failed_ones_rule(self):
+        # A look can't read the file; the next one can (nothing new there); Car detail set next, and the game Saves
+        # Car detail High while that change is made: that Save is newer, as after any look that read the file.
+        self.game_save(frame_rate="60", world_car_detail="ultra")
+        self.take_in()
+        self.failed_look()
+        self.take_in()
+        real = ingame.write_rows
+        calls = []
+
+        def and_a_save(cfg, updates, warn=None, expected=ingame.UNKNOWN):
+            if not calls:
+                calls.append(1)
+                self.game_save(world_car_detail="high")
+            return real(cfg, updates, warn, expected)
+
+        self.cfg.settings["world_car_detail"] = "console"
+        with patch.object(ingame, "write_rows", side_effect=and_a_save):
+            self.cfg.save()
+        self.assertEqual((self.cfg.settings["world_car_detail"], self.rows()["world_car_detail"]), ("high", "high"))
+        self.assert_agree()
+
 if __name__ == "__main__":
     unittest.main()

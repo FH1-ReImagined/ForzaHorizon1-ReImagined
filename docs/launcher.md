@@ -1757,7 +1757,8 @@ fixed depth and checks the rules after each step):
    was made; a Save made after it is newer. A Save that lands while the launcher writes counts as newer, unless the
    look before the change already found it there. A change made after a look that could not read the file is newer
    than whatever the file held then, the render rows as one group (the launcher keeps its values at that look to
-   tell); a change that already waited before that look is decided as before it.
+   tell); a change that already waited before that look is decided as before it, and once the launcher reads the file
+   again (a look, or a write that finds it), a Save made after that is newer again.
 
 On a build with the Graphics screen (Title Update 4) each of these rows says "Also on Pause > Graphics in the game."
 (the DLSS rows where the game's screen offers DLSS: Windows, an RTX card, NVIDIA's runtime, and Vulkan as the start

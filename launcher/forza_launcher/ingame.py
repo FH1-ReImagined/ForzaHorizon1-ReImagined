@@ -591,13 +591,18 @@ def _after_write(cfg, record, now, changed, result, stamp, merged=None, reset=Fa
             rows = record.get("file") or {}
         if rows is not None:
             unseen = dict(record.get("unseen") or {})
+            against = stamp if rows is merged else record.get("stamp")   # the version of the file the marks are of
             for row in (set(changed) | set(RENDER)) if set(changed) & set(RENDER) else changed:   # a group as one
                 if rows is merged and row not in since and not reset:
                     continue   # a change from before the look that could not read the file: decided as before
                 # a new change, or one made after a look that could not read the file (newer than the file as it is)
                 if row not in unseen or unseen[row][1] != now["wanted"].get(row) or reset or rows is merged:
-                    unseen[row] = [rows.get(row), now["wanted"].get(row)]
+                    unseen[row] = [rows.get(row), now["wanted"].get(row), against]
             record["unseen"] = unseen
+        if isinstance(merged, dict) or stamp is not None:
+            # This write read the file: the changes made after the failed look are marked against it, and a Save
+            # from now on is newer than them (the rules of a look that could read the file apply again).
+            record.pop("look_failed", None)
     # "failed": the record stays, so the change is still a change; the next look decides it against that file
 
 
@@ -959,11 +964,11 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
             news[row] = managed[row]   # changed since the launcher last saw the file (a write found it so)
     if raw is not None and isinstance(known, dict) and any(k not in managed for k in known):
         # Rows the file held are gone: it was replaced (deleted or damaged, then a Save wrote it anew), so every row
-        # in it is that Save's, newer than a change still waiting; but not newer than one made after a look that
-        # could not read it (that Save was there already: the marks of that change stay).
+        # in it is that Save's, newer than a change still waiting; but not newer than a change marked against this
+        # very file (made after a look that could not read it: that Save was there already).
         news = dict(managed)
-        if not record.get("look_failed"):
-            unseen = {}
+        unseen = {k: v[0] for k, v in (record.get("unseen") or {}).items()
+                  if isinstance(v, list) and len(v) > 2 and v[2] == stamp}   # marks made against this very file
     for row, value in unseen.items():
         if row in managed and managed[row] != value:
             news[row] = managed[row]   # a Save made after the change, even with the value the record knew
@@ -1071,11 +1076,13 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
     record_now = _keep_pending(now, set(writes), base)
     if writes:   # newer than the file as it is now (the render rows as one group)
         rows = (set(writes) | set(RENDER)) if set(writes) & set(RENDER) else set(writes)
-        record_now["unseen"] = {k: [file_rows_now.get(k), now["wanted"].get(k)] for k in rows}
+        record_now["unseen"] = {k: [file_rows_now.get(k), now["wanted"].get(k), stamp] for k in rows}
     if behind:
         record_now["look_failed"] = _launcher_values(cfg)   # a change made next is newer than that Save
     held_now = {k: v for k, v in held_now.items() if k in file_rows_now}
     if not new_file and not tried and not taken:
+        if _valid_record(cfg.d.get("graphics_rows")):
+            cfg.d["graphics_rows"].pop("look_failed", None)   # this look could read it: a change made next is not newer
         return False   # the file as last looked at, nothing waiting: the record stays as it is
     if raw is None and not tried and not taken:
         # no file, nothing written: the record notes it (a new file is then the launcher's or a Save, both news)
