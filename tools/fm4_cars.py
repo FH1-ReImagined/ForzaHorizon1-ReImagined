@@ -49,9 +49,11 @@ import zipfile
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import car_ids  # noqa: E402 (the one id table for every imported car, #924)
 import fm4_carbin  # noqa: E402
 import fm4_gauges  # noqa: E402
 import fm4_physdef  # noqa: E402
+from car_ids import twin_name  # noqa: E402,F401
 from fxobj_shaders import read_zip_member  # noqa: E402
 
 MOD_NAME = "FM4 cars"
@@ -674,15 +676,22 @@ class FH1:
             raise ConvertError("no media folder in %s" % game)
         self.update = os.path.join(update, "media.zip") if update and os.path.isfile(os.path.join(update, "media.zip")) else None
         self.dlc_zips = []  # (priority, path)
+        # database patches kept next to a pack's zip, not in it (UDLC's
+        # Media/DLCZips/729_pri_99/Media/db/patch/72900_merge.slt): the game reads those too (#924)
+        self.dlc_loose_patches = []
         if dlc and os.path.isdir(dlc):
             for root, _, files in os.walk(dlc):
                 if PACK_NAME.lower() in root.lower():
                     continue  # this tool's own package (an earlier import)
+                low = root.replace("\\", "/").lower()
                 for f in files:
                     m = re.match(r"(?i).+_pri_(\d+)\.zip$", f)
-                    if m and "dlczips" in root.lower():
+                    if m and "dlczips" in low:
                         self.dlc_zips.append((int(m.group(1)), os.path.join(root, f)))
+                    elif f.lower().endswith(".slt") and "/dlczips/" in low and low.endswith("/db/patch"):
+                        self.dlc_loose_patches.append(os.path.join(root, f))
         self.dlc_zips.sort()
+        self.dlc_loose_patches.sort()
         self._tmp = []
         self._roots = (game, update, dlc)
 
@@ -707,35 +716,74 @@ class FH1:
         self.db_file = path
         return sqlite3.connect("file:%s?mode=ro" % path, uri=True)
 
-    def dlc_keys(self):
-        """{table: {column: set of values}} of the installed DLC packs' DB patches, read once, the
-        table and column names in lower case (SQL ignores their case: a pack may spell Data_Car's
-        id ID; dlc_values looks them up). The game merges the patches over its database, so an id
-        or name an import gives a row must not be one of theirs either (#841: the twins' car,
-        wheel and part ids and names)."""
-        if getattr(self, "_dlc_keys", None) is None:
-            keys = {}
+    def dlc_patches(self):
+        """Paths of the installed DLC packs' database patches: those in their zips (FH1's own DLC) and
+        those next to them (fan packs such as UDLC)."""
+        if not hasattr(self, "_patches"):
+            self._patches = []
             for _, path in self.dlc_zips:
                 z = ZIPS.get(path)
                 for i in z.infolist():
-                    if not re.search(r"(?i)/db/patch/[^/]+\.slt$", i.filename):
-                        continue
-                    p = self._temp(Member(z, path, i).read())
+                    if re.search(r"(?i)/db/patch/[^/]+\.slt$", i.filename):
+                        self._patches.append(self._temp(Member(z, path, i).read()))
+            self._patches += self.dlc_loose_patches
+        return self._patches
+
+    def dlc_keys(self):
+        """{table: {column: set of values}} of the installed DLC packs' DB patches (dlc_patches),
+        read once, the table and column names in lower case (SQL ignores their case: a pack may
+        spell Data_Car's id ID; dlc_values looks them up). The game merges the patches over its
+        database, so an id or name an import gives a row must not be one of theirs either (#841,
+        #918 review)."""
+        if getattr(self, "_dlc_keys", None) is None:
+            keys = {}
+            for p in self.dlc_patches():
+                try:
+                    c = sqlite3.connect("file:%s?mode=ro" % p, uri=True)
                     try:
-                        c = sqlite3.connect("file:%s?mode=ro" % p, uri=True)
-                        try:
-                            for (table,) in c.execute("select name from sqlite_master where type='table'"):
-                                cols = [r[1] for r in c.execute("pragma table_info([%s])" % table)]
-                                have = keys.setdefault(table.lower(), {})
-                                for row in c.execute("select * from [%s]" % table):
-                                    for col, v in zip(cols, row):
-                                        have.setdefault(col.lower(), set()).add(v)
-                        finally:
-                            c.close()
-                    except sqlite3.Error:
-                        pass
+                        for (table,) in c.execute("select name from sqlite_master where type='table'"):
+                            cols = [r[1] for r in c.execute("pragma table_info([%s])" % table)]
+                            have = keys.setdefault(table.lower(), {})
+                            for row in c.execute("select * from [%s]" % table):
+                                for col, v in zip(cols, row):
+                                    have.setdefault(col.lower(), set()).add(v)
+                    finally:
+                        c.close()
+                except sqlite3.Error:
+                    pass
             self._dlc_keys = keys
         return self._dlc_keys
+
+    def dlc_pairs(self, table, col):
+        """{(col's value, lowercase MediaName or None)} of every row of table in the installed DLC
+        packs' DB patches (dlc_patches), the names matched without regard to case: what
+        part_clashes compares a part's new id and name with."""
+        cache = self.__dict__.setdefault("_dlc_pairs", {})
+        key = (table.lower(), col.lower())
+        if key not in cache:
+            out = set()
+            for p in self.dlc_patches():
+                try:
+                    c = sqlite3.connect("file:%s?mode=ro" % p, uri=True)
+                except sqlite3.Error:
+                    continue
+                try:
+                    tabs = {t.lower(): t for (t,) in c.execute("select name from sqlite_master where type='table'")}
+                    t = tabs.get(key[0])
+                    if t is None:
+                        continue
+                    cols = {x[1].lower(): x[1] for x in c.execute("pragma table_info([%s])" % t)}
+                    if key[1] not in cols:
+                        continue
+                    name = "[%s]" % cols["medianame"] if "medianame" in cols else "null"
+                    for v, n in c.execute("select [%s], %s from [%s]" % (cols[key[1]], name, t)):
+                        out.add((v, str(n).lower() if n is not None else None))
+                except sqlite3.Error:
+                    pass
+                finally:
+                    c.close()
+            cache[key] = out
+        return cache[key]
 
     def dlc_car_names(self):
         """MediaNames and ids of the installed DLC packs' cars (their DB patches)."""
@@ -1136,6 +1184,22 @@ RETUNED = ["PerformanceIndex", "BodyAeroForwardDownforceFront", "BodyAeroForward
            "SimBrakeDistance60MPH", "SimBrakeDistance100MPH", "SimLatGees60MPH",
            "SimLatGees120MPH", "SimSpeedQuarterMile"]
 
+# Rally parts (#924), as FH1's own cars have them (190 rows of each in the title update's database)
+# and as Forza Imported DLC Maker gives FM4 cars: measured there on the Rally Expansion's 16 cars
+# (its DLC offer 1600), matching UDLC's. Added with or without the Rally Expansion: a car's rows
+# must not go when an import is made again without it (a part fitted in a save whose row is missing
+# stops the car from loading), and FH1's own cars have them in the title update's database.
+RALLY_TIRE = {"Level": 5, "TireCompoundID": 9, "Price": 10000}
+RALLY_GEARBOX = {"FinalDriveRatio": 4.4, "NumGears": 7, "GearRatio1": 3.3, "GearRatio2": 2.05, "GearRatio3": 1.5,
+                 "GearRatio4": 1.17, "GearRatio5": 0.97, "GearRatio6": 0.825, "GearRatio7": -1.0, "GearRatio8": -1.0}
+RALLY_SPRING_PER_L1 = 0.649             # rally spring rate / the car's level-1 spring's (median, front and rear)
+RALLY_SPRING_PER_L3 = (0.2914, 0.2354)  # front, rear: / the level-3 spring's, for a car with no level-1 row
+RALLY_BUMP = 0.1489                     # damper bump rate / spring rate
+RALLY_REBOUND = 0.0851                  # damper rebound rate / spring rate
+RALLY_BUMPSTOP = 80.0
+RALLY_RIDE = 1.166                      # rally ride height / the stock body's ride height (median)
+RALLY_MASS = 0.3                        # the rally suspension's MassDiff / level 3's
+
 
 def columns(db, table):
     return [r[1] for r in db.execute("pragma table_info([%s])" % table)]
@@ -1275,42 +1339,6 @@ def make_moves(fm4db, fh1db, fm4_names, fh1_names, merges):
     return out
 
 
-TWIN_BASE = 55000
-# FH1's car ids stay under 65536: with two cars of 551241 and 551340 in the database, no imported
-# car loaded (the game spawned its default car), while 55282 and 55414 did (#841).
-CAR_ID_LIMIT = 65536
-
-
-def twin_id(n, taken=(), limit=None):
-    """A new id for what an FM4 car FH1 has as a traffic car brings as its own (#841): the car
-    (and so its rows), its wheel, its engine or drivetrain. It is 55000 + the id, a 55 in front
-    of a three-digit one: 935 -> 55935, 282 -> 55282, 1241 -> 56241, engine 800 -> 55800. That
-    stays clear of the ids FH2 gave the FM4 cars it shares (a 5 in front: the SLK55 AMG's 51525),
-    which UDLC carries into FH1. None when that id is taken or not under limit."""
-    new = TWIN_BASE + n
-    if new in taken or (limit is not None and new >= limit):
-        return None
-    return new
-
-
-def twin_wheel_id(wid, taken=()):
-    """The id of a twin's own copy of its stock wheel (#841), under 65536 like a car's: 55000 +
-    the id when that fits and is free (30 -> 55030), else 55000 + its last four digits when no
-    wheel has that one and it is no other wheel's 55000 + id (10895 -> 55895), else the highest
-    free id from 65535 down to 55000. taken: every wheel id of FH1, its DLC and FM4, and those
-    already given out. None when nothing is free."""
-    taken = set(taken)
-    first = twin_id(wid, taken, CAR_ID_LIMIT)
-    if first is not None:
-        return first
-    reserved = {TWIN_BASE + w for w in taken if isinstance(w, int) and TWIN_BASE + w < CAR_ID_LIMIT}
-    short = TWIN_BASE + wid % 10000
-    if short not in taken and short not in reserved:
-        return short
-    return next((n for n in range(CAR_ID_LIMIT - 1, TWIN_BASE - 1, -1)
-                 if n not in taken and n not in reserved), None)
-
-
 def dlc_values(dlc, table, col):
     """The values of col in table of FH1.dlc_keys (or a dict like it), the names matched without
     regard to case, as SQL matches them."""
@@ -1321,6 +1349,21 @@ def dlc_values(dlc, table, col):
                 if c.lower() == col.lower():
                     out |= set(vals)
     return out
+
+
+def part_clashes(new, pairs):
+    """True when (new id, new MediaName or None), a part's in the id table, clashes with a DLC
+    pack's rows of its table: pairs, {(id, lowercase MediaName or None)} (FH1.dlc_pairs). A row with
+    the part's id and another name, or with its name and another id, is a clash; the pack's own row
+    of the same part (the same id and name) is not. A part without a name (a drivetrain) clashes on
+    its id alone."""
+    new_id, new_name = new[0], (new[1] or "").lower() or None
+    for rid, rname in pairs:
+        if rid == new_id and not (new_name and rname == new_name):
+            return True
+        if new_name and rname == new_name and rid != new_id:
+            return True
+    return False
 
 
 def made_from(v, key):
@@ -1336,13 +1379,6 @@ def electric_only(db, cid):
     except sqlite3.Error:  # a database without the motor tables
         return False
     return bool(motor) and not engine
-
-
-def twin_name(name):
-    """The MediaName of that copy: a 5 after the make's part, VW_Beetle_04 -> VW_5_Beetle_04
-    (#841). Make and year stay where they are."""
-    make, sep, rest = str(name).partition("_")
-    return "%s_5_%s" % (make, rest) if sep else "%s_5" % name
 
 
 def twin_file(rel, name, out):
@@ -1362,52 +1398,30 @@ def twin_file(rel, name, out):
     return folder + sep + base
 
 
-def traffic_twins(fm4db, fh1db, skip=(), taken=(), dlc=None):
-    """{FM4 car id: (new id, new MediaName, (new wheel id, new wheel MediaName) or None)} for the
-    FM4 cars FH1 has only as a traffic car: the same id and MediaName, not selectable
-    (IsSelectable 0), its model cut down (#841: the 2004 Beetle and PT Cruiser, the 2010 Taurus
-    SHO, the 2011 Prius and Leaf). FH1's traffic car stays as it is, so traffic loads nothing
-    bigger; FM4's comes in beside it as a car of its own (twin_id, twin_name) with its own copy
-    of its stock wheel (FH1's is the traffic car's, cut down too). skip: lowercase MediaNames
-    left out (FH1's DLC cars); taken: car ids the installed DLC uses; dlc: FH1.dlc_keys, whose
-    car and wheel ids and names a twin must not take either. NUL_Car_00, a placeholder in both
-    games, is not one."""
-    if "IsSelectable" not in columns(fh1db, "Data_Car"):
-        return {}
-    fh = {cid: (str(name).lower(), sel) for cid, name, sel in fh1db.execute(
-        "select Id, MediaName, IsSelectable from Data_Car")}
-    ids = set(fh) | {r[0] for r in fm4db.execute("select Id from Data_Car")} | set(taken)
-    names = {n for n, _ in fh.values()} | {str(r[0]).lower() for r in fm4db.execute("select MediaName from Data_Car")}
-    ids |= dlc_values(dlc, "Data_Car", "Id")
-    names |= {str(n).lower() for n in dlc_values(dlc, "Data_Car", "MediaName")}
-    wheels = {}
-    for db in (fm4db, fh1db):
-        for wid, wname in db.execute("select ID, MediaName from List_Wheels"):
-            wheels[wid] = str(wname)
-    wheel_ids = set(wheels) | dlc_values(dlc, "List_Wheels", "ID")
-    wheel_names = {n.lower() for n in wheels.values()} | {
-        str(n).lower() for n in dlc_values(dlc, "List_Wheels", "MediaName")}
+def table_cars(table, fm4db):
+    """{FM4 car id: (its id in the id table, its MediaName there)} for the FM4 cars the table
+    (car_ids.json, #924) numbers or names otherwise than FM4 does: the copies of FH1's traffic cars
+    (#841: 55000 + id, VW_5_Beetle_04), the cars whose FM4 id FH1 or its DLC gives another car
+    (55000 + id) and those FH2 has under another id (the SLK55 AMG is FH2's 51525)."""
     out = {}
-    for cid, name, wid in fm4db.execute("select Id, MediaName, StockWheelID from Data_Car order by Id"):
-        low = str(name).lower()
-        hit = fh.get(cid)
-        if not hit or hit[0] != low or hit[1] or low in skip or low.startswith("nul_"):
-            continue
-        new_id, new_name = twin_id(cid, ids, CAR_ID_LIMIT), twin_name(name)
-        if new_id is None or new_name.lower() in names:
-            continue
-        ids.add(new_id)
-        wheel = None
-        wname = fm4db.execute("select MediaName from List_Wheels where ID=?", (wid,)).fetchone() \
-            if wid is not None else None
-        if wname:
-            new_wid = twin_wheel_id(wid, wheel_ids)
-            if new_wid is not None and twin_name(wname[0]).lower() not in wheel_names:
-                wheel = (new_wid, twin_name(wname[0]))
-                wheel_ids.add(new_wid)
-                wheel_names.add(wheel[1].lower())
-        out[cid] = (new_id, new_name, wheel)
+    for sid, c in table.source_cars("FM4").items():
+        row = fm4db.execute("select MediaName from Data_Car where Id=?", (sid,)).fetchone()
+        if row and (c["id"] != sid or c["name"].lower() != str(row[0]).lower()):
+            out[sid] = (c["id"], c["name"])
     return out
+
+
+def table_parts(table):
+    """{"engine" | "drivetrain" | "wheel": {FM4 id: (new id, new MediaName or None)}}: the FM4
+    parts the id table gives ids of their own (#924; car_ids.py says which and why)."""
+    return {kind: dict(table.parts.get(("FM4", kind), {})) for kind in car_ids.PART_KINDS}
+
+
+def table_keep(table):
+    """{"engine" | ...: {FM4 part id: {car ids}}}: the cars that keep a moved part under its own id
+    ("keep" in the id table, #925 review: FM4's engine 36 is FH1's, and the Fox, Scirocco S and GTI
+    VR6 keep it; only the traffic Beetle's copy takes 55036)."""
+    return {kind: dict(table.keep.get(("FM4", kind), {})) for kind in car_ids.PART_KINDS}
 
 
 def engine_clash(fm4db, fh1db, engine_id):
@@ -1425,17 +1439,23 @@ class Database:
     merges: {FM4 make id: FH1 make id} (make_merges), the cars of those makes join FH1's;
     moves: {FM4 make id: new id} (make_moves), those makes and their cars take the new id."""
 
-    def __init__(self, fm4db, fh1db, merges=None, moves=None, twins=None, dlc=None):
+    def __init__(self, fm4db, fh1db, merges=None, moves=None, renumber=None, parts=None, released=None,
+                 keep=None):
         self.fm4, self.fh1 = fm4db, fh1db
-        self.dlc = dlc or {}  # FH1.dlc_keys: ids and names the installed DLC's patches use
-        # (twin id, family, part id, why): parts FH1 has only on traffic cars that a twin keeps
-        # sharing because its own copy could not be made (_own_part); finish() reports them
-        self.kept_traffic_parts = []
+        # the cars (their ids in the import) the released import had: they keep FM4's level-4
+        # tire (_drop_drag_tires)
+        self.released = set(released or ())
         self.merges = dict(merges or {})
         self.moves = dict(moves or {})
-        self.twins = dict(twins or {})  # traffic_twins: {FM4 car id: (new id, new name, wheel)}
-        # {(a twin's id, FM4's engine MediaName): the MediaName of its own copy} (_own_parts)
+        # the id table's (#924): {FM4 car id: (its id, its MediaName)} (table_cars) and
+        # {kind: {FM4 part id: (new id, new MediaName or None)}} (table_parts)
+        self.renumber = dict(renumber or {})
+        self.parts = {kind: dict(v) for kind, v in (parts or {}).items()}
+        # {kind: {FM4 part id: {car ids}}} (table_keep): those cars' rows go on naming the part
+        self.keep = {kind: dict(v) for kind, v in (keep or {}).items()}
+        # {FM4 engine MediaName: its MediaName in the import} for the engines the table renames
         self.part_names = {}
+        self._copied = []  # (table, key) of the torque curve and aero rows copied under a new id
         self._next_key = {}  # table -> the next key after the highest either game uses (_fresh_key)
         # "_&N" references the rows take from FH1's own tables, not FM4's (strings() skips them)
         self.fh1_refs = set()
@@ -1485,9 +1505,12 @@ class Database:
             rows = self._select(table, col, car_ids)
             if table == "List_UpgradeEngine":
                 # an engine swap whose engine id FH1 gives another engine (the DLC's Porsche GT2 RS
-                # engine is FH1's Camry's): left out, the car would get FH1's engine instead.
-                # A car whose stock engine clashes is not converted at all (Converter.needs).
-                rows = [r for r in rows if r.get("IsStock") or not engine_clash(self.fm4, self.fh1, r.get("EngineID"))]
+                # engine is FH1's Camry's) and that the id table gives no id of its own: left out,
+                # the car would get FH1's engine instead. A car whose stock engine is such an
+                # engine is not converted at all (Converter.needs).
+                moved = self.parts.get("engine", {})
+                rows = [r for r in rows if r.get("IsStock") or r.get("EngineID") in moved
+                        or not engine_clash(self.fm4, self.fh1, r.get("EngineID"))]
             first[table] = rows
             self._add(table, rows)
         level2 = []
@@ -1535,13 +1558,156 @@ class Database:
         for pat, table, col in REFS:
             keys = {v for r in all_rows for c, v in r.items() if pat.match(c) and v is not None}
             self._add(table, self._select(table, col, keys))
-        self._separate_twins()
+        self._renumber_cars()
+        self._move_parts()
+        self._drop_unnamed()
+        self._drop_drag_tires()
+
+    def _drop_drag_tires(self):
+        """FM4's level-4 tire is its drag tire (compound 9). FH1's own cars have none: their tires
+        stop at level 3 but for the rally tire (level 5, compound 9; rally_parts), and Forza Imported
+        DLC Maker leaves it out of every car too. It is left out only of the cars the released
+        import never had: a car it had (self.released) keeps it, since a save can have it fitted,
+        and a car whose fitted part's row is missing does not load (#924). A stock tire is kept (no
+        FM4 car has one at level 4)."""
+        tires = self.rows.get("List_UpgradeTireCompound", {})
+        for key in [k for k, r in tires.items() if (r.get("Level") or 0) >= 4 and not r.get("IsStock")
+                    and r.get("Ordinal") not in self.released]:
+            del tires[key]
+
+    def _drop_unnamed(self):
+        """A torque curve or aero row copied under a new id (_renumber_cars, _move_part) goes from
+        its old id when no row names it there any more: it would stay in the FM4 car's or part's
+        range, where FH1 or its DLC keeps its own (the Cayman R's aero rows at 1541900, FH1's DLC
+        car 1541's range)."""
+        named = set()
+        for t, rows in self.rows.items():
+            for row in rows.values():
+                for col, v in row.items():
+                    for pat, rt, rc in REFS:
+                        if pat.match(col) and not (t == rt and col == rc):
+                            named.add((rt, v))
+        for rt, old in self._copied:
+            if (rt, old) not in named:
+                self.rows.get(rt, {}).pop(old, None)
+
+    def _fh1_keys(self, table):
+        """FH1's keys (first column) of a table, read once."""
+        cache = self.__dict__.setdefault("_fh1_key_cache", {})
+        if table not in cache:
+            cache[table] = set()
+            if table in self.fh1_tables:
+                pk = columns(self.fh1, table)[0]
+                cache[table] = {v for (v,) in self.fh1.execute("select [%s] from [%s]" % (pk, table))}
+        return cache[table]
+
+    def rally_parts(self, cars):
+        """Rally parts for the import's cars (their ids in the import, after collect; #924), as FH1's
+        own cars and the Rally Expansion's have them, and as Forza Imported DLC Maker gives FM4 cars:
+        - rally tires, level 5 and compound 9 (RALLY_TIRE, from the car's highest tire below
+          level 4: a car the released import had keeps FM4's level-4 drag tire, _drop_drag_tires);
+        - a level-4 rally suspension: the level-3 one with RALLY_MASS of its mass, its springs,
+          dampers and ride height scaled from the car's own (the level-1 springs, the stock body's
+          ride height) the way the Rally Expansion's are;
+        - a level-4 rally gearbox (RALLY_GEARBOX) for each of their drivetrains that FH1 lacks (one
+          FH1 has keeps FH1's rows, which have theirs).
+        An electric car or a hybrid (a motor row) gets none, nor a part a car has at that level
+        already; a part whose key FH1 or the import already uses is not added. Returns the counts
+        ("cars": the cars that got tires or a suspension)."""
+        rows = self.rows
+        done = {"tires": 0, "suspension": 0, "gearbox": 0}
+        got = set()
+
+        def free(table, key):
+            return key not in rows.get(table, {}) and key not in self._fh1_keys(table)
+
+        def of(table, col, value):
+            return [r for r in rows.get(table, {}).values() if r.get(col) == value]
+
+        def level(r):
+            return r.get("Level") or 0
+
+        motor = {r.get("Ordinal") for r in rows.get("List_UpgradeMotor", {}).values()}
+        mine = [c for c in cars if c not in motor]
+        tires = rows.setdefault("List_UpgradeTireCompound", {})
+        for car in mine:
+            own = sorted(of("List_UpgradeTireCompound", "Ordinal", car), key=level)
+            rest = [r for r in own if level(r) < 4]
+            key = car * 1000 + RALLY_TIRE["Level"]
+            if rest and level(own[-1]) <= 4 and not any(r.get("IsStock") for r in own if level(r) >= 4) \
+                    and free("List_UpgradeTireCompound", key):
+                tires[key] = dict(rest[-1], Id=key, IsStock=0, **RALLY_TIRE)
+                done["tires"] += 1
+                got.add(car)
+        springs = rows.setdefault("List_UpgradeSpringDamper", {})
+        physics = rows.setdefault("List_SpringDamperPhysics", {})
+        for car in mine:
+            own = of("List_UpgradeSpringDamper", "Ordinal", car)
+            u3 = next((r for r in own if level(r) == 3), None)
+            u1 = next((r for r in own if level(r) == 1), None)
+            stock_body = next((r for r in of("List_UpgradeCarBody", "Ordinal", car) if r.get("IsStock")), None)
+            body = rows.get("Data_CarBody", {}).get(stock_body.get("CarBodyID")) if stock_body else None
+            ids = (car * 1000 + 4, car * 1000 + 104)
+            if any(level(r) >= 4 for r in own) or not u3 or not body or not free("List_UpgradeSpringDamper", ids[0]) \
+                    or not all(free("List_SpringDamperPhysics", i) for i in ids):
+                continue
+            stock_springs = next((r for r in own if r.get("IsStock")), None)
+            new = []
+            for side, (pid, col) in enumerate(zip(ids, ("FrontSpringDamperPhysicsID", "RearSpringDamperPhysicsID"))):
+                p3 = physics.get(u3.get(col))
+                p1 = physics.get(u1.get(col)) if u1 else None
+                ride = body.get(("ModelFrontStockRideHeight", "ModelRearStockRideHeight")[side])
+                if p3 is None or ride is None:
+                    break
+                spring = (p1["DefSpringRate"] * RALLY_SPRING_PER_L1 if p1 and p1.get("DefSpringRate")
+                          else p3["DefSpringRate"] * RALLY_SPRING_PER_L3[side])
+                lowest = p3.get("MinRideHeight") or 0
+                ride = round(ride * RALLY_RIDE, 4)
+                if ride < lowest:
+                    # the body's ride height is out of line with the car's own suspension (the
+                    # Cayman R's body says 0.06 m, its springs 0.15 m; 26 of FM4's cars, race cars
+                    # such as the R8 LMS): from the stock suspension's instead. On FH1's own cars
+                    # the rally ride height is 1.2 times either (the medians).
+                    stock_ride = physics.get(stock_springs.get(col)) if stock_springs else None
+                    if stock_ride and stock_ride.get("DefRideHeight"):
+                        ride = round(stock_ride["DefRideHeight"] * RALLY_RIDE, 4)
+                # never below the suspension's lowest, as in all of FH1's own rally rows
+                ride = max(ride, lowest)
+                new.append(dict(p3, SpringDamperPhysicsID=pid, DefRideHeight=ride,
+                                MaxRideHeight=max(ride, p3.get("MinRideHeight") or 0), DefSpringRate=round(spring, 3),
+                                DefDampenBumpRate=round(spring * RALLY_BUMP, 4),
+                                DefDampenReboundRate=round(spring * RALLY_REBOUND, 4), BumpstopStiffness=RALLY_BUMPSTOP))
+            else:
+                for p in new:
+                    physics[p["SpringDamperPhysicsID"]] = p
+                springs[ids[0]] = dict(u3, Id=ids[0], Level=4, IsStock=0, MassDiff=(u3.get("MassDiff") or 0) * RALLY_MASS,
+                                       FrontSpringDamperPhysicsID=ids[0], RearSpringDamperPhysicsID=ids[1])
+                done["suspension"] += 1
+                got.add(car)
+        # the gearboxes: each drivetrain of those cars that FH1 lacks, but one a motor car uses
+        uses = {}
+        for r in rows.get("List_UpgradeDrivetrain", {}).values():
+            uses.setdefault(r.get("DrivetrainID"), set()).add(r.get("Ordinal"))
+        box = rows.get("List_UpgradeDrivetrainTransmission", {})
+
+        def drivetrain(r):  # the column naming the drivetrain, however the table spells it
+            return next((v for c, v in r.items() if c.lower() == "drivetrainid"), None)
+
+        for d in sorted(d for d, users in uses.items() if d is not None and users & set(mine) and not users & motor):
+            if d in self._fh1_keys("Data_Drivetrain"):
+                continue
+            own = [r for r in box.values() if drivetrain(r) == d]
+            key = d * 1000 + 4
+            if not own or any(level(r) >= 4 for r in own) or not free("List_UpgradeDrivetrainTransmission", key):
+                continue
+            box[key] = dict(max(own, key=level), Id=key, Level=4, IsStock=0, **RALLY_GEARBOX)
+            done["gearbox"] += 1
+        done["cars"] = len(got)
+        return done
 
     def _keys(self, table, col):
-        """Every value of col in table, in either game's database, the installed DLC's patches
-        and the rows collected."""
+        """Every value of col in table, in either game's database and in the rows collected."""
         out = {r.get(col) for r in self.rows.get(table, {}).values()}
-        out |= dlc_values(self.dlc, table, col)
         for db, have in ((self.fm4, self.fm4_tables), (self.fh1, self.fh1_tables)):
             if table in have and col in columns(db, table):
                 out |= {v for (v,) in db.execute("select [%s] from [%s]" % (col, table))}
@@ -1556,7 +1722,27 @@ class Database:
         self._next_key[table] += 1
         return self._next_key[table] - 1
 
-    def _part_tables(self, fam):
+    def _renumbered_rows(self):
+        """{(table, key): FM4 car id} of the rows a renumbered car owns: its rows in the car tables
+        (by their car column only), then the body its rows name when the body's id is made from the
+        car id (CarBodyID = id x 1000) with that body's rows. Another car's row whose id only falls
+        in the range keeps its key: car 100's colour row 1530610 is car 100's, whether or not 1530
+        is imported beside it (#925 review), and FM4's Clio 197 has engine 414, the PT Cruiser's car
+        id (#918 review; the engine tables are left alone anyway)."""
+        owner = {}
+        for c in self.renumber:
+            own = set()
+            for t, col in CAR_TABLES:
+                own |= {(t, k) for k, r in self.rows.get(t, {}).items() if r.get(col) == c}
+            bodies = {self.rows[t][k].get(sc) for t, sc in FAMILIES["body"] for (tt, k) in list(own) if tt == t}
+            bodies = {v for v in bodies if made_from(v, c)}
+            for t, pc in self._part_columns("body"):
+                own |= {(t, k) for k, r in self.rows.get(t, {}).items() if r.get(pc) in bodies}
+            for x in own:
+                owner.setdefault(x, c)
+        return owner
+
+    def _part_columns(self, fam):
         """(table, column) of family fam's own rows (FAMILY_TABLES, then the FAMILY_PREFIX tables
         collected), the column matched without regard to case (List_UpgradeCarBodyChassisStiffness
         has CarbodyId)."""
@@ -1566,45 +1752,24 @@ class Database:
                  for c in columns(self.fh1, t) if c.lower() == part.lower()]
         return tabs
 
-    def _twin_rows(self):
-        """{(table, key): twin car id}: the rows a twin owns, found from its own car rows (the car
-        tables by their car column), then the parts those rows name whose id is made from the car
-        id (its body, CarBodyID = id x 1000) with their rows, then the references those rows name
-        that are made from it. A part another car's rows name keeps its rows: FM4's Clio 197 has
-        engine 414, the PT Cruiser's car id, and those rows are the Clio's (#918 review)."""
-        owner = {}
-        for c in self.twins:
-            own = set()
-            for t, col in CAR_TABLES:
-                own |= {(t, k) for k, r in self.rows.get(t, {}).items() if r.get(col) == c}
-            for fam, srcs in FAMILIES.items():
-                parts = {self.rows[t][k].get(sc) for t, sc in srcs for (tt, k) in list(own) if tt == t}
-                parts = {v for v in parts if made_from(v, c)}
-                for t, pc in self._part_tables(fam):
-                    own |= {(t, k) for k, r in self.rows.get(t, {}).items() if r.get(pc) in parts}
-            for t, k in list(own):
-                for pat, rt, rc in REFS:
-                    for x, v in self.rows[t][k].items():
-                        if pat.match(x) and made_from(v, c) and v in self.rows.get(rt, {}):
-                            own.add((rt, v))
-            for x in own:
-                owner.setdefault(x, c)
-        return owner
-
-    def _separate_twins(self):
-        """The traffic twins' rows (traffic_twins) as cars of their own beside FH1's traffic
-        cars, whose rows have the same keys: the rows reached from the twin's car rows
-        (_twin_rows), and in them the car id and every id made from it (car id x 1000 + n: its
-        upgrade, physics, part, colour and body rows, and the references between them), its
-        MediaName, thumbnail and stock wheel. A row of its own whose key is neither (its engine
-        combos) takes a key after the highest either game uses. Then the parts FH1 has only on
-        traffic cars become the twin's own (_own_parts)."""
-        if not self.twins:
+    def _renumber_cars(self):
+        """The cars the id table renumbers (table_cars): the car id and every id made from it (car
+        id x 1000 + n: its upgrade, physics, part, colour and body rows, and the references between
+        them), its MediaName and thumbnail. A row of its own whose key is neither (its engine
+        combos) takes a key after the highest either game uses. The engine, drivetrain and motor
+        tables are left alone (an engine's rows can have the ids of a car's: engine 282's are
+        282000 + n), and so are the torque curves and aero rows: a car's references to one in its
+        range get a copy of it under the new id, the row staying for the cars sharing it."""
+        if not self.renumber:
             return
         car_col = dict(CAR_TABLES)
-        owner = self._twin_rows()
-
+        owner = self._renumbered_rows()
+        parts = {t for fam in ("engine", "drivetrain", "motor") for t in self._part_tables(fam)}
+        refs = {rt for _, rt, _ in REFS}
+        copies = []
         for table, rows in list(self.rows.items()):
+            if table in parts or table in refs:
+                continue
             pk = columns(self.fh1, table)[0]
             rekeyed = {}
             for key, row in rows.items():
@@ -1612,142 +1777,111 @@ class Database:
                 if c is None:
                     rekeyed[key] = row
                     continue
-                n, name, wheel = self.twins[c]
+                n, name = self.renumber[c]
                 for col, v in list(row.items()):
                     if table in car_col and col == car_col[table] and v == c:
                         row[col] = n
                     elif col.lower().endswith("id") and made_from(v, c):
                         row[col] = n * 1000 + (v - c * 1000)
+                        copies += [(rt, rc, v, row[col]) for pat, rt, rc in REFS if pat.match(col)]
                 if table == "Data_Car":
                     row["MediaName"] = name
                     if isinstance(row.get("Thumbnail"), str):
                         row["Thumbnail"] = re.sub(r"(?i)(thumbnail_)%d(\.xds)$" % c, r"\g<1>%d\2" % n, row["Thumbnail"])
-                    if wheel:
-                        row["StockWheelID"] = wheel[0]
                     # every car's ModelId is its id; the game's car view (Restrictions_Data_Car) finds
-                    # a car's parts and whether it is installed by it, and 282 is the traffic car's
+                    # a car's parts and whether it is installed by it: FM4's 1541 is FH1's Explorer
                     if "ModelId" in row:
                         row["ModelId"] = n
+                    # FM4's names, although FH1 has its other car's under the same IDS_ name (1606's is
+                    # its Shelby GT500, 1535's its BMW Z4): strings() adds them under their own
+                    self.own_refs.update(row.get(c) for c in ("DisplayName", "ModelShort"))
                 if table in car_col and row.get(pk) == key and pk != car_col[table]:
                     row[pk] = self._fresh_key(table)  # a key not made from the car id: a new one
                 rekeyed[row.get(pk)] = row
             self.rows[table] = rekeyed
+        for rt, rc, old, new in copies:
+            src = self.rows.get(rt, {}).get(old)
+            if src is not None:
+                self.rows[rt][new] = dict(src, **{rc: new})
+                self._copied.append((rt, old))
+
+    def _part_tables(self, fam):
+        """The tables of a family's parts the import collected: Data_Engine and the
+        List_UpgradeEngine<Part> tables, and so on."""
+        prefix = FAMILY_PREFIX.get(fam)
+        return [t for t, _ in FAMILY_TABLES.get(fam, [])] + \
+            [t for t in self.rows if prefix and t.startswith(prefix) and t != prefix]
+
+    def _move_parts(self):
+        """The engines, drivetrains and stock wheels the id table gives ids of their own
+        (table_parts, #924), for every car of the import that uses them: FM4's rows of the part
+        under the new id (rows keyed id x 1000 + n too, and the torque curves in that range), the
+        references to it, an engine's or wheel's MediaName as the table gives it (an engine whose
+        name FH1 has gets "_FM4": the game finds its EngineTuning by that name). A car the table
+        keeps the part for ("keep") goes on naming the old id; the part is then copied, not moved."""
+        for fam in ("engine", "drivetrain"):
+            for key, (new, name) in sorted(self.parts.get(fam, {}).items()):
+                self._move_part(fam, key, new, name, self.keep.get(fam, {}).get(key, ()))
         wheels = self.rows.get("List_Wheels", {})
-        for c, (n, name, wheel) in self.twins.items():
-            old = self.fm4.execute("select StockWheelID from Data_Car where Id=?", (c,)).fetchone()
-            if wheel and old and old[0] in wheels:
-                row = dict(wheels[old[0]])  # FH1's traffic car keeps the original row
-                row["ID"], row["MediaName"] = wheel
-                wheels[wheel[0]] = row
-        self._own_parts()
+        for key, (new, name) in sorted(self.parts.get("wheel", {}).items()):
+            row = wheels.pop(key, None)
+            if row is None:
+                continue
+            wheels[new] = dict(row, ID=new, **({"MediaName": name} if name else {}))
+            for car in self.rows.get("Data_Car", {}).values():
+                if car.get("StockWheelID") == key:
+                    car["StockWheelID"] = new
 
-    def _own_parts(self):
-        """Each engine, drivetrain, body and motor a twin's rows name that FH1 has only on
-        traffic cars (every FH1 car naming it has IsSelectable 0) becomes the twin's own (#841):
-        FH1 cut those down for traffic (the Leaf's single gear became six, the Prius' CVT none,
-        and the engines' EngineTuning is a traffic one, #840), and its traffic cars keep them.
-        FM4's rows of the part are copied under 55000 + its id (twin_id: engine 800 -> 55800,
-        its rows 800000 + n -> 55800000 + n and so the torque curves in that range), an
-        engine's or motor's MediaName with "_FM4" after it: the game finds the EngineTuning by
-        that name, and FH1's own file of the old name, the traffic one, wins over an import's (as
-        in Forza Imported DLC Maker, which names such an engine the same way). A part an FH1 car
-        you can drive has stays shared, as it does for any imported car."""
-        if "IsSelectable" not in columns(self.fh1, "Data_Car"):
-            return
-        selectable = dict(self.fh1.execute("select Id, IsSelectable from Data_Car"))
-        car_col = dict(CAR_TABLES)
-        mine = {n for n, _, _ in self.twins.values()}
-        for fam, srcs in FAMILIES.items():
-            tabs = self._part_tables(fam)
-            owners = {}  # the part's id -> the twins naming it
-            for t, c in srcs:
-                for row in self.rows.get(t, {}).values():
-                    if row.get(car_col[t]) in mine and row.get(c) is not None:
-                        owners.setdefault(row[c], set()).add(row[car_col[t]])
-            for key in sorted(owners):
-                users = set()
-                for t, c in srcs:
-                    if t in self.fh1_tables and c in columns(self.fh1, t):
-                        users |= {u for (u,) in self.fh1.execute("select distinct [%s] from [%s] where [%s]=?"
-                                                                  % (car_col[t], t, c), (key,))}
-                users &= set(selectable)
-                if users and not any(selectable[u] for u in users):
-                    self._own_part(fam, key, owners[key], srcs, tabs)
-
-    def _kept(self, owners, fam, key, why):
-        """A twin keeps FH1's traffic part (_own_part could not copy it): said in the report."""
-        for o in sorted(owners):
-            self.kept_traffic_parts.append((o, fam, key, why))
-
-    def _own_part(self, fam, key, owners, srcs, tabs):
-        """The part key of family fam as the owners' (twins') own (_own_parts). Nothing changes
-        when no new id is free or a key it needs is taken."""
-        taken = set()
-        for t, c in tabs:
-            pk = columns(self.fh1, t)[0]
-            taken |= self._keys(t, c)
-            if pk != c:  # a part's rows are keyed by its id x 1000 + n
-                taken |= {v // 1000 for v in self._keys(t, pk) if isinstance(v, int)}
-        new = twin_id(key, taken, CAR_ID_LIMIT)
-        if new is None:
-            self._kept(owners, fam, key, "no free id")
-            return
-
+    def _move_part(self, fam, key, new, name, keep=()):
         def move(v):
             return new * 1000 + (v - key * 1000)
 
-        copies, refs, names = [], {}, {}
-        for t, c in tabs:
-            pk = columns(self.fh1, t)[0]
-            for row in self.rows.get(t, {}).values():
-                if row.get(c) != key:
-                    continue
-                r = dict(row)
-                r[c] = new
-                if pk != c:
-                    r[pk] = move(row[pk]) if made_from(row.get(pk), key) else self._fresh_key(t)
-                if fam in ("engine", "motor") and row.get("MediaName"):
-                    r["MediaName"] = "%s_FM4" % row["MediaName"]
-                    names[row["MediaName"]] = r["MediaName"]
-                for pat, rt, rc in REFS:
-                    for x, v in row.items():
-                        if pat.match(x) and made_from(v, key) and v in self.rows.get(rt, {}):
-                            r[x] = move(v)
-                            refs[(rt, rc, move(v))] = dict(self.rows[rt][v], **{rc: move(v)})
-                copies.append((t, pk, r))
-        if any(r[pk] in self._keys(t, pk) for t, pk, r in copies) or \
-                any(v in self._keys(rt, rc) for rt, rc, v in refs) or \
-                any(n in self._keys(t, "MediaName") for n in names.values() for t, _ in FAMILY_TABLES.get(fam, [])):
-            self._kept(owners, fam, key, "%d's id or name is taken (an installed DLC pack, for one)" % new)
-            return
-        for t, pk, r in copies:
-            self.rows[t][r[pk]] = r
-        for (rt, rc, v), r in refs.items():
-            self.rows[rt][v] = r
-        for t, c in srcs:
-            for row in self.rows.get(t, {}).values():
-                if row.get(dict(CAR_TABLES)[t]) in owners and row.get(c) == key:
-                    row[c] = new
-        if not any(row.get(c) == key for t, c in srcs for row in self.rows.get(t, {}).values()):
-            # no other car of the import names FM4's rows of the part (FH1 has its own)
-            for t, c in tabs:
-                if t in self.rows:
-                    self.rows[t] = {k: row for k, row in self.rows[t].items() if row.get(c) != key}
-            named = {v for rows in self.rows.values() for row in rows.values()
-                     for x, v in row.items() if any(p.match(x) for p, _, _ in REFS)}
-            for rt, rc, v in refs:
-                old = v - (new - key) * 1000
-                if old not in named:
-                    self.rows[rt].pop(old, None)
-        for o in owners:
-            for old, name in names.items():
-                self.part_names[(o, old)] = name
+        keep = set(keep or ())
+        naming = [(row, c) for t, c in FAMILIES[fam] for row in self.rows.get(t, {}).values() if row.get(c) == key]
+        if naming and all(row.get("Ordinal") in keep for row, _ in naming):
+            return  # only cars that keep it: FH1's rows of it stay theirs
+        # a kept car's rows go on naming it: a copy under the new id, the old rows stay
+        copy = any(row.get("Ordinal") in keep for row, _ in naming)
+        for t in self._part_tables(fam):
+            rows = self.rows.get(t)
+            if not rows:
+                continue
+            cols = columns(self.fh1, t)
+            pk = cols[0]
+            # the column naming the part, as this table spells it (List_UpgradeDrivetrainDriveline
+            # has DrivetrainId; its rows stayed behind and the moved drivetrain had none)
+            col = next((c for c in cols if c.lower() == PART_COLUMN[fam].lower()), PART_COLUMN[fam])
+            out = {}
+            for k, row in rows.items():
+                if row.get(col) == key:
+                    if copy:
+                        out[k] = row
+                        row = dict(row)
+                    row[col] = new
+                    if pk != col and made_from(row.get(pk), key):
+                        row[pk] = move(row[pk])
+                    elif copy and pk != col:
+                        row[pk] = self._fresh_key(t)
+                    if name and row.get("MediaName"):
+                        self.part_names[row["MediaName"]] = name
+                        row["MediaName"] = name
+                    for pat, rt, rc in REFS:
+                        for x, v in list(row.items()):
+                            if pat.match(x) and made_from(v, key):
+                                row[x] = move(v)
+                                src = self.rows.get(rt, {}).get(v)
+                                if src is not None:
+                                    self.rows[rt][move(v)] = dict(src, **{rc: move(v)})
+                                    self._copied.append((rt, v))
+                out[row.get(pk)] = row
+            self.rows[t] = out
+        for row, c in naming:  # the cars' rows naming the part, but those of the cars keeping it
+            if row.get("Ordinal") not in keep:
+                row[c] = new
 
     def finish(self, report):
         """Drop rows FH1 already has (same key); refuse rows whose key FH1 uses for something
         else. Returns {table: [rows]} in FH1's columns, with the retune applied to Data_Car."""
-        if self.kept_traffic_parts:
-            report.setdefault("kept_traffic_parts", []).extend(self.kept_traffic_parts)
         out = {}
         for table, rows in self.rows.items():
             fcols = columns(self.fh1, table)
@@ -2126,35 +2260,48 @@ class Converter:
         if not self.donors:
             raise ConvertError("no physicsdefinition.bin in the FH1 car archives")
 
+    def table(self):
+        """The one id table for every imported car (car_ids.json, #924)."""
+        if getattr(self, "_table", None) is None:
+            self._table = car_ids.load()
+        return self._table
+
+    def renumbered(self):
+        """table_cars for these files: {FM4 car id: (its id, its MediaName)} where the id table
+        numbers or names a car otherwise than FM4."""
+        if getattr(self, "_renumbered", None) is None:
+            self._renumbered = table_cars(self.table(), self.fm4db)
+        return self._renumbered
+
     def twins(self):
-        """traffic_twins for these files: the FM4 cars FH1 has only as traffic cars, imported as
-        cars of their own beside them (#841). FH1's DLC cars are not among them."""
-        if getattr(self, "_twins", None) is None:
-            dlc_names, dlc_ids = self.fh1.dlc_car_names()
-            skip = {n.lower() for n in FH1_DLC_CARS} | set(dlc_names)
-            self._twins = traffic_twins(self.fm4db, self.fh1db, skip, dlc_ids, self.fh1.dlc_keys())
-        return self._twins
+        """The FM4 copies of FH1's traffic cars (#841): {FM4 car id: (its id, its MediaName)}."""
+        return {c: t for c, t in self.renumbered().items()
+                if self.table().car(t[1]) and self.table().car(t[1]).get("twin_of")}
 
     def candidates(self):
-        """[(id, MediaName, reason)] for every FM4 car FH1 lacks, and those FH1 has only as a
-        traffic car (twins: their FM4 id and name here, converted under twin_id and twin_name);
-        reason (None for a car that can be converted) says why one is left out."""
-        fh_ids = {r[0] for r in self.fh1db.execute("select Id from Data_Car")}
-        fh_names = {str(r[0]).lower() for r in self.fh1db.execute("select MediaName from Data_Car")}
+        """[(id, MediaName, reason)] for every FM4 car the id table lists (#924: every FM4 car FH1
+        and its official DLC lack, and copies of FH1's traffic cars), under FM4's id and name;
+        reason (None for a car that can be converted) says why one is left out. FM4's versions of
+        FH1's and its DLC's other cars are never imported."""
         dlc_names, dlc_ids = self.fh1.dlc_car_names()
         files = self.fm4.car_files()
-        twins = self.twins()
+        listed = self.table().source_cars("FM4")
         out = []
         for cid, name, make in self.fm4db.execute("select Id, MediaName, MakeID from Data_Car order by Id").fetchall():
             low = str(name).lower()
-            if cid not in twins and (cid in fh_ids or low in fh_names or cid in dlc_ids or low in dlc_names):
-                continue
+            entry = listed.get(cid)
+            if entry is None:
+                continue  # FH1's or its DLC's own car
             reason = None
-            if name in FH1_DLC_CARS or low in {n.lower() for n in FH1_DLC_CARS}:
+            if entry["name"].lower() in dlc_names or entry["id"] in dlc_ids:
+                reason = "an installed DLC pack has it"  # UDLC's FH2 cars, for one
+            elif (clash := self.dlc_part_clash(cid)):
+                reason = "an installed DLC pack uses the id or name its %s takes" % clash
+            elif name in FH1_DLC_CARS or low in {n.lower() for n in FH1_DLC_CARS}:
                 reason = "an FH1 DLC car"
             elif low not in files:
                 reason = "no model in the FM4 files given"
-            elif cid in twins and electric_only(self.fm4db, cid):
+            elif entry.get("twin_of") and electric_only(self.fm4db, cid):
                 # FH1 finds a car's engine sound by its stock engine, and a car without one
                 # loaded to a grey world in Forza Imported DLC Maker; FH1's own Leaf (the traffic
                 # car) is dressed as a petrol car for that
@@ -2163,6 +2310,37 @@ class Converter:
                 reason = self.needs(cid)
             out.append((cid, name, reason))
         return out
+
+    def dlc_part_clash(self, cid):
+        """The kind of the car's part ("engine", "drivetrain", "wheel") whose new id or name in the
+        id table an installed DLC pack's DB patch uses for something else, or None (#918 review).
+        The game merges the patches over its database, so the pack's row would replace the part's.
+        Its own row of the same part (the same id and name) is no clash."""
+        if getattr(self, "_table_parts", None) is None:
+            self._table_parts = table_parts(self.table())
+        parts = self._table_parts
+        uses = {
+            "engine": ["select EngineID from List_UpgradeEngine where Ordinal=?",
+                       "select EngineID from Combo_Engines where Ordinal=?"],
+            "drivetrain": ["select DrivetrainID from List_UpgradeDrivetrain where Ordinal=?"],
+            "wheel": ["select StockWheelID from Data_Car where Id=?"],
+        }
+        where = {"engine": ("Data_Engine", "EngineID"), "drivetrain": ("Data_Drivetrain", "DrivetrainID"),
+                 "wheel": ("List_Wheels", "ID")}
+        for kind, queries in uses.items():
+            ids = set()
+            for q in queries:
+                try:
+                    ids |= {r[0] for r in self.fm4db.execute(q, (cid,))}
+                except sqlite3.Error:
+                    pass
+            table, col = where[kind]
+            pairs = self.fh1.dlc_pairs(table, col)
+            for sid in ids:
+                new = parts.get(kind, {}).get(sid)
+                if new is not None and part_clashes(new, pairs):
+                    return kind
+        return None
 
     def _have(self, table, col, value):
         """True when FM4's database (with the DLC patches) or FH1's has a row of table with col = value."""
@@ -2173,6 +2351,28 @@ class Converter:
             except sqlite3.Error:  # a table or column that database lacks
                 pass
         return False
+
+    def released(self, cid):
+        """True when ReImagined's released FM4 import (before the id table, #924) could have had
+        this car: it took every FM4 car under FM4's id whose id and MediaName FH1's database lacks
+        (so no copy of a traffic car, #841) and whose stock engine's id is not another engine's in
+        FH1 (the id table moves some of those engines now). Such a car keeps FM4's level-4 tire
+        (Database._drop_drag_tires): a save can have it fitted. The installed FH1 DLC is not
+        checked, so the set does not depend on it: the 2013 Viper pack's two cars (1606, 1637)
+        keep the tire with or without that pack (a row no save uses does no harm, a missing one
+        stops a fitted car loading)."""
+        if cid in self.twins():
+            return False
+        name = self.fm4db.execute("select MediaName from Data_Car where Id=?", (cid,)).fetchone()
+        low = str(name[0] if name else "").lower()
+        if self.fh1db.execute("select 1 from Data_Car where Id=? or lower(MediaName)=?", (cid, low)).fetchone():
+            return False
+        try:
+            stock = self.fm4db.execute("select EngineID from List_UpgradeEngine where Ordinal=? and IsStock",
+                                       (cid,)).fetchall()
+        except sqlite3.Error:
+            stock = []
+        return not any(engine_clash(self.fm4db, self.fh1db, v) for (v,) in stock)
 
     def needs(self, cid):
         """Why a car can't be converted whole, in words, or None: its rows name something neither
@@ -2194,9 +2394,10 @@ class Converter:
                 if v is not None and not self._have(table, key, v):
                     return miss % ("%s (%s %s)" % (what, key, v))
         if "List_UpgradeEngine" in self._fm4_tables and "IsStock" in columns(db, "List_UpgradeEngine"):
+            moved = self.table().parts.get(("FM4", "engine"), {})
             for (v,) in db.execute("select EngineID from List_UpgradeEngine where Ordinal=? and IsStock",
                                    (cid,)).fetchall():
-                if engine_clash(db, self.fh1db, v):
+                if v not in moved and engine_clash(db, self.fh1db, v):
                     return "its engine's id (EngineID %s) is another engine's in FH1" % v
         cols = columns(db, "Data_Car")
         row = dict(zip(cols, db.execute("select * from Data_Car where Id=?", (cid,)).fetchone()))
@@ -2366,8 +2567,8 @@ class Converter:
         self.audio_apply(car_name, self.audio_plan(car_name, engine_names), report)
 
     def convert_car(self, cid, name, out_id=None, out_name=None):
-        """FM4's car cid (its files under name) as FH1's, written as out_id and out_name (a traffic
-        twin's: traffic_twins, twin_file), else under its own."""
+        """FM4's car cid (its files under name) as FH1's, written as out_id and out_name (the id
+        table's when it renumbers or renames the car: table_cars, twin_file), else under its own."""
         out_id = cid if out_id is None else out_id
         out_name = out_name or name
         self.load_donors()
@@ -2533,36 +2734,39 @@ class Converter:
         fm4_names = self.fm4.strings("List_CarMake", "en")
         fh1_names = self.fh1.strings_raw("List_CarMake", "en")[1]
         merges = make_merges(self.fm4db, self.fh1db, fm4_names, fh1_names)
-        twins = {c: t for c, t in self.twins().items() if c in {cid for cid, _ in chosen}}
+        ids = {cid for cid, _ in chosen}
+        renumber = {c: t for c, t in self.renumbered().items() if c in ids}
+        twins = {c for c in self.twins() if c in ids}
+        parts = table_parts(self.table())
+        released = {renumber.get(c, (c, n))[0] for c, n in chosen if self.released(c)}
         db = Database(self.fm4db, self.fh1db, merges,
-                      make_moves(self.fm4db, self.fh1db, fm4_names, fh1_names, merges), twins,
-                      self.fh1.dlc_keys())
+                      make_moves(self.fm4db, self.fh1db, fm4_names, fh1_names, merges), renumber, parts,
+                      released=released, keep=table_keep(self.table()))
         db.collect([c for c, _ in chosen])
+        # rally parts, as Forza Imported DLC Maker adds them (#924), with or without FH1's Rally
+        # Expansion: a part fitted in a save must not lose its row on a later import without it
+        report["rally"] = db.rally_parts([renumber.get(c, (c, n))[0] for c, n in chosen])
         rows = db.finish(report)
-        wheels = {r["StockWheelID"] for r in rows.get("Data_Car", [])}
         wheel_names = {}  # wheel id in the rows -> (FM4's wheel name, its name in the import)
-        for wid in wheels:
-            r = self.fm4db.execute("select MediaName from List_Wheels where ID=?", (wid,)).fetchone()
+        for cid, _ in chosen:
+            r = self.fm4db.execute("select w.ID, w.MediaName from Data_Car c join List_Wheels w on "
+                                   "w.ID=c.StockWheelID where c.Id=?", (cid,)).fetchone()
             if r:
-                wheel_names[wid] = (r[0], r[0])
-        for c, (_, _, wheel) in twins.items():
-            old = self.fm4db.execute("select w.MediaName from Data_Car c join List_Wheels w on "
-                                     "w.ID=c.StockWheelID where c.Id=?", (c,)).fetchone()
-            if wheel and old:
-                wheel_names[wheel[0]] = (old[0], wheel[1])
+                new = parts["wheel"].get(r[0])
+                wheel_names[new[0] if new else r[0]] = (r[1], new[1] if new and new[1] else r[1])
         done = []
         dlc = getattr(self.fm4, "dlc_car_ids", set())
         report["dlc_cars"] = []
         for k, (cid, name) in enumerate(chosen):
             if cancelled():
                 raise Cancelled()
-            out_id, out_name = twins[cid][:2] if cid in twins else (cid, name)
+            out_id, out_name = renumber.get(cid, (cid, name))
             if progress:
                 progress(k, len(chosen), out_name)
             else:
                 log("converting %s (%d)" % (out_name, out_id))
             try:
-                engines = [(db.part_names.get((out_id, r[0]), r[0]), r[0]) for r in self.fm4db.execute(
+                engines = [(db.part_names.get(r[0], r[0]), r[0]) for r in self.fm4db.execute(
                     "select e.MediaName from List_UpgradeEngine u join Data_Engine e on "
                     "e.EngineID=u.EngineID where u.Ordinal=?", (cid,))]
                 # a car missing a sound file is left out first
@@ -2655,8 +2859,9 @@ def main(argv=None):
         fh1 = FH1(a.fh1, a.update, a.dlc)
         if a.cmd == "list":
             c = Converter(fm4, fh1, None)
+            moved = c.renumbered()  # the id table's id and name where they are not FM4's (#924)
             for cid, name, reason in c.candidates():
-                print("%5d %-32s %s" % (cid, name, reason or "ok"))
+                print("%5d %-32s %s%s" % (cid, name, reason or "ok", " (as %d %s)" % moved[cid] if cid in moved else ""))
             return 0
         if not a.out:
             ap.error("--out is required")
@@ -2683,6 +2888,9 @@ def main(argv=None):
             print("skipped %5d %s" % (cid, why))
         if rep.get("dlc_cars"):
             print("from the FM4 DLC: %d" % len(rep["dlc_cars"]))
+        if rep.get("rally"):
+            print("rally parts for %(cars)d cars: tires for %(tires)d, suspension for %(suspension)d, gearboxes for "
+                  "%(gearbox)d drivetrains" % rep["rally"])
         if rep.get("louder"):
             print("engine tunings at FH1's level: %d" % rep["louder"])
         for car, files in rep.get("audio", []):
@@ -2691,8 +2899,6 @@ def main(argv=None):
             print("engine sound banks from FM4: %d" % rep["banks"])
         if rep.get("conflicts"):
             print("rows whose key FH1 uses differently (left out):", rep["conflicts"][:20])
-        for car, fam, part, why in rep.get("kept_traffic_parts", []):
-            print("car %d keeps FH1's traffic %s %d: %s" % (car, fam, part, why))
         c.close()
         fh1.close()
         fm4.close()
