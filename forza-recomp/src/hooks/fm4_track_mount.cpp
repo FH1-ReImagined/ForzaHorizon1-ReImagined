@@ -274,8 +274,9 @@ void InstallRoot(rex::filesystem::VirtualFileSystem* vfs, const fs::path& root) 
     c.spawn = FirstLine(dir / "spawn.txt");
     const fs::path stx = dir / "stx" / (Lower(track) + "_stx_numbers.bin");
     if (fs::is_regular_file(stx, ec)) c.stx = stx;
-    REXLOG_INFO("FM4 track: circuit {} ({}) mounted at game:\\media\\tracks\\{}: free drive row {}, race row {}",
-                info.key, info.name, Lower(track), info.free_row, info.race_row);
+    REXLOG_INFO("FM4 track: circuit {} ({}) mounted at game:\\media\\tracks\\{}: free drive row {}, race row {}, "
+                "{} layout(s) to race", info.key, info.name, Lower(track), info.free_row, info.race_row,
+                info.layouts.size());
     found.push_back(std::move(c));
   }
   if (found.empty()) return;

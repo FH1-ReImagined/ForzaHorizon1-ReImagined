@@ -31,7 +31,9 @@ circuit: with nothing imported, the launcher and the game behave exactly as befo
 1. **Mods → Mods → Forza Motorsport 4 tracks → Import FM4 tracks…**
 2. Choose your FM4 Disc 1.
 3. The launcher lists the disc's circuits (24 on Disc 1), each with its size once imported.
-   Tick the ones you want, or **All**.
+   Tick the ones you want, or **All**. **All layouts** (off by default) lets you race every
+   lap layout of a circuit (CIRCUITS > LAYOUT), not only its main one; it adds a few hundred KB
+   a layout. The launcher remembers the choice.
 4. **Import**. Each circuit is converted on your PC (Suzuka takes about 40 seconds from a disc
    image). The progress
    bar shows which one, and **Cancel** stops the import: circuits finished before stay, and a

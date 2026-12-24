@@ -10,6 +10,7 @@ Title Update 4: without it the launcher leaves the circuits out of the start and
 | Row | Choices |
 |---|---|
 | CIRCUIT | every imported circuit (an FM1 version of a circuit is listed on its own, marked " (FM1)") |
+| LAYOUT | the layout to race: "LAYOUT n - x.x KM" (" - REVERSE" for a reverse layout). Race only; dimmed when the circuit was imported with its main layout only (see below) |
 | MODE | FREE DRIVE, or RACE when the circuit has a race route (imports from this launcher have one) |
 | OPPONENTS | 1 to 7 CPU drivers (race only) |
 | LAPS | 1 to 10 (race only) |
@@ -72,6 +73,20 @@ the server. A profile that has not won FR02 still has not won it afterwards. Aft
 are back in the circuit's free drive. **Pause > Quit** takes you to
 the title screen.
 
+### Layouts
+
+Most FM4 circuits have several lap layouts (Suzuka: the full circuit, East and West; Top Gear
+7, Benchmark 19). The import page's **All layouts** choice (off by default, kept in the
+launcher's config) gives each lap layout its own race: the LAYOUT row then lists them, the main
+layout first, numbered in that order, with its lap length. Without it, LAYOUT is dimmed and the
+race is the main layout. Free Drive is always the main layout. The page remembers the layout
+(its FM4 ribbon) in `circuit-race.json` (`"layout"`); another circuit starts on its main layout
+unless it has that ribbon too.
+
+The import converts every layout's track files either way (FM4's `Ribbon_NN` folders), so
+**All layouts** adds only each layout's race route, database row and countdown: a few hundred KB
+per layout. FM4's drag strips and rolling-start ovals are not lap layouts and get no race.
+
 ## Online, Discord, co-op
 
 Circuits change none of them: Colorado's online play and the launcher's co-op work as before.
@@ -98,10 +113,26 @@ with them.
   0: their main layout races on the first + 2, + 2 and + 6. Ribbons 9 and up (Benchmark 9-18,
   Top Gear 10, Fujimi 10-13) do not fit a block: they take an overflow key appended to
   `circuit_ids.json`, `"<key>~2"` for ribbons 9..18 (its first + ribbon - 9), `"<key>~3"` for
-  19..28. An overflow key has no free-drive row. Add one only when such a ribbon is imported;
-  today only each circuit's main layout gets a race row. `circuit.txt` keeps the FM4 ribbon
-  (`ribbon=`), and the launcher moves a race row written before this rule to its ribbon's id
-  at the next start.
+  19..28. An overflow key has no free-drive row. `crownjewel~2` and `topgear~2` are there for
+  **All layouts**. `circuit.txt` keeps the FM4 ribbon (`ribbon=`), and the launcher moves a
+  race row written before this rule to its ribbon's id at the next start.
+- Layouts (phase 4c): each other lap layout's race row has `RibbonIndex` = its FM4 ribbon and
+  route 101, so the game reads that layout's route from its own ribbon folders
+  (`media/tracks/<key>/Ribbon_NN/trackroute101.xml`, `aiopenworld/<key>/ribbon_NN/route_101.owt`,
+  written by `tools/fm4_routes.py`; its AI line joins the circuit's road network). `circuit.txt`
+  lists every race as `race.NN=row,length,reverse,cfg,name` (NN = FM4 ribbon, the main one
+  first); `platform/circuits.h` `ParseInfo` reads them, and the page's LAYOUT row lists those
+  whose rows are in the database. Its `ReverseIndex` is the ribbon whose world it races on (the
+  layout's own, a reverse layout's forward one, as in FM4's rows): the game reads the collision
+  and scenery (`Ribbon_NN/<track>_track_NN.col`, `<track>_NN.hex`) from it. The race starts
+  from the circuit's free drive (the main layout's world); the game keeps a loaded world for a
+  row of the same track, so `src/hooks/circuits.cpp` (`CLoadingManager::LoadingGame_Enter`)
+  unloads it when the row is on another ribbon: the race loads its layout's world (its own
+  barriers: Suzuka East's chord is walled off in the full circuit's collision), and the free
+  drive after it loads the main layout's again. A main-layout race keeps the free drive's world.
+- The race request waits until the free drive's loading screen is gone
+  (`ForzaUI::CDynamicTipLoadingScreen` OnInitialize/OnUninitialize, TU4 82769758/8274A798): a
+  request under it left the game on "PLEASE WAIT".
 - Each start also repairs what it can: a circuit whose database cannot be read is left out
   (the others load), and anything else that fails there starts the game as without circuits.
 - Every start passes `--fm4_tracks_root=<data>/fm4-tracks`, and the circuits' mods plus
@@ -143,9 +174,13 @@ with them.
 - YOUR GARAGE races the garage cars' models only: stock paint, upgrades and livery (the CPU
   driver has no garage reference). With YOUR CAR'S CLASS, a garage car above your class is
   not brought down to it.
-- Choosing an opponent in the game's own car picker (photos, stats; phase 4b), a LAYOUT row
-  for circuits with more than one layout (phase 4c), garage cars with their paint and upgrades
-  (4d) and more than 7 opponents are not done yet.
+- Choosing an opponent in the game's own car picker (photos, stats; phase 4b), garage cars
+  with their paint and upgrades (4d) and more than 7 opponents are not done yet.
+- A layout race loads the world again (a few seconds more on the loading screen), and so does
+  the free drive after it. Free Drive on another layout (its own spawn, lap timer and
+  collision) is not done.
+- Circuits imported with All layouts before the layout's world fix have `ReverseIndex` 0 in
+  their layout rows (the main layout's collision): import them again.
 
 ## FM1 circuits
 

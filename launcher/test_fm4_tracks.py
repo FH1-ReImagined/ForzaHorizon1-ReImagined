@@ -83,15 +83,20 @@ def fake_converter(calls):
                                     "fm1tokyo": (20310, 0, 131)}.get(t, (20100, 1, 51))
             source, short = ("FM1", t[3:]) if t.startswith("fm1") else ("FM4", t)
             race_row = free + 1 + ribbon
+            # --all-layouts: Suzuka's East (ribbon 1) and West (2) too, each its own race row
+            extra = [1, 2] if race and t == "suzuka" and "--all-layouts" in args else []
             dev = f"{source}_{short.upper()}_{'FULL' if ribbon == 0 else f'LAYOUT{ribbon}'}"
             gamedb(mod / "media" / "db" / "gamedb.slt", env=(env_id, track_dir.name),
                    rows=[(free, track_dir.name, env_id, 0, 0, "ColoradoFreeRoam")] +
-                        ([(race_row, track_dir.name, env_id, 0, 101, dev)] if race else []))
+                        ([(race_row, track_dir.name, env_id, 0, 101, dev)] if race else []) +
+                        [(free + 1 + n, track_dir.name, env_id, n, 101, f"FM4_SUZUKA_LAYOUT{n}") for n in extra])
             if "--circuit" in args:
                 (mod / "circuit.txt").write_text(
                     f"key={t}\nsource={source}\ntrack={track_dir.name}\nenvironment={env_id}\nlayout=0\nribbon={ribbon}\n"
                     f"free_row={free}\nrace_row={race_row if race else 0}\n"
-                    f"race_dev={dev if race else ''}\n")
+                    f"race_dev={dev if race else ''}\n" +
+                    (f"race.{ribbon:02d}={race_row},5809,0,0,\n" if extra else "") +
+                    "".join(f"race.{n:02d}={free + 1 + n},{2000 + n},0,0,\n" for n in extra))
             (mod / "media" / "gamemodes" / t).mkdir(parents=True)
             (mod / "media" / "gamemodes" / t / "activities.xml").write_text("<a/>")
             (loose / "media" / "audio" / "tracks" / track_dir.name).mkdir(parents=True)
@@ -607,6 +612,29 @@ class Start(Base):
         self.assertEqual(merged.execute("SELECT Id FROM Cars").fetchall(), [(9001,)])  # the cars kept
         merged.close()
 
+    def test_all_layouts_merges_every_layouts_race_row(self):
+        fm4tracks.set_all_layouts(self.cfg, True)
+        _, calls = self.build()
+        self.assertIn("--all-layouts", calls[0][0])
+        self.assertTrue(self.cfg.d["fm4_tracks"]["all_layouts"])
+        root = Path(fm4tracks.find(self.cfg, "suzuka")["path"])
+        self.assertEqual(fm4tracks.layouts_of(root), 3)
+        self.assertEqual(fm4tracks.circuit_info(root)["race.01"], "20212,2001,0,0,")
+        self.plan(write=True)
+        merged = sqlite3.connect(mods.mods_dir(self.cfg) / ".fm4-circuits-db" / "media" / "db" / "gamedb.slt")
+        self.assertEqual(merged.execute("SELECT id, RibbonIndex, RouteId FROM Tracks WHERE id>20210 ORDER BY id")
+                         .fetchall(), [(20211, 0, 101), (20212, 1, 101), (20213, 2, 101)])
+        merged.close()
+
+    def test_main_layout_only_by_default(self):
+        self.assertFalse(fm4tracks.all_layouts(self.cfg))
+        _, calls = self.build()
+        self.assertNotIn("--all-layouts", calls[0][0])
+        root = Path(fm4tracks.find(self.cfg, "suzuka")["path"])
+        self.assertEqual(fm4tracks.layouts_of(root), 1)
+        self.assertEqual(fm4tracks.layout_row("20212,2001,0,0,"), 20212)
+        self.assertEqual(fm4tracks.layout_row("x"), 0)
+
     def test_an_import_from_before_1127_is_brought_up_to_date(self):
         self.build()
         self.cfg.d["fm4_tracks"] = {"selected": "suzuka"}
@@ -839,6 +867,9 @@ class Ui(Base):
         self.assertTrue(dialog.go.isEnabled())
         small = self.own(ChooseCircuits(None, disc, set(), 1000))
         self.assertFalse(small.go.isEnabled())  # not enough room
+        # main layout only unless chosen (the config's choice is the dialog's start)
+        self.assertFalse(dialog.layouts.isChecked())
+        self.assertTrue(self.own(ChooseCircuits(None, disc, set(), 10 << 30, all_layouts=True)).layouts.isChecked())
 
     def test_fm1_only_circuits_reach_the_choice(self):
         """FM1-only circuits (fm1_tracks.OWN_CIRCUITS) are not on FM4's Disc 1: they are offered once
@@ -853,7 +884,7 @@ class Ui(Base):
         seen = []
 
         class Choice:
-            def __init__(self, parent, disc, have, free, fm1=None):
+            def __init__(self, parent, disc, have, free, fm1=None, all_layouts=False):
                 seen.append(fm1)
 
             def exec(self):
