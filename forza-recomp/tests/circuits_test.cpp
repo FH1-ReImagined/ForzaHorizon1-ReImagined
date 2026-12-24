@@ -3,6 +3,7 @@
 //   g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/circuits_test.cpp
 #include "platform/circuits.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <string>
@@ -219,6 +220,31 @@ int main() {
   CHECK(!Has(c::RaceStatements(s, 26, 20211, cars, 3, 3, true), "AISkill"));
   const auto off = c::DisarmStatements();
   CHECK(Has(off, "DROP TABLE IF EXISTS temp.Events") && Has(off, "DROP TABLE IF EXISTS temp.Races"));
+
+  // the game's car picker for one opponent (phase 4b): event 26 lists the pool
+  CHECK(c::PickerClass(c::Field::kClass, 3) == 3);
+  CHECK(c::PickerClass(c::Field::kAny, 3) == 9 && c::PickerClass(c::Field::kGarage, 3) == 9);
+  CHECK(c::PickerClass(c::Field::kClass, 0) == 9 && c::PickerClass(c::Field::kClass, 12) == 9);
+  const auto pick = c::PickerStatements(26, {249, 0, 1201, 70000}, 3);
+  CHECK(pick.front() == "DROP TABLE IF EXISTS temp.Events");  // a stale shadow goes first
+  CHECK(Has(pick, "UPDATE temp.Events SET TargetClass=3, PlayerCarId=0 WHERE Id=26"));
+  CHECK(Has(pick, "SET Value='00000000'||substr(Value,9,2) WHERE EventID=26"));
+  CHECK(Has(pick, "CREATE TEMP TABLE EventRecommendedCars AS SELECT * FROM EventRecommendedCars WHERE EventID<>26"));
+  CHECK(Has(pick, "SELECT 26,Id,0 FROM Data_Car WHERE Id IN (249,1201) AND IsCarInstalled(Id)"));  // no 0, no id >= 65536
+  CHECK(!Has(pick, "EventParticipants (") && !Has(pick, "TABLE Races") && !Has(pick, "UPDATE temp.Races"));  // no race here
+  CHECK(!Has(pick, "UPDATE Events") && !Has(pick, "UPDATE EventRecommendedCars"));  // only the shadows
+  std::vector<uint32_t> many;
+  for (uint32_t id = 1; id <= 320; ++id) many.push_back(id);
+  int chunks = 0;
+  size_t longest = 0;
+  for (const auto& q : c::PickerStatements(26, many, 9))
+    if (q.find("INSERT INTO temp.EventRecommendedCars") != std::string::npos) {
+      ++chunks;
+      longest = std::max(longest, q.size());
+    }
+  CHECK(chunks == 3 && longest < 2000);  // 150 + 150 + 20, each well inside the 6 KB statement buffer
+  CHECK(Has(c::PickerStatements(26, many, 9), "IN (301,302,") && Has(c::PickerStatements(26, many, 9), ",320) AND"));
+  CHECK(c::PickerStatements(26, {}, 3).size() == c::DisarmStatements().size() + 5);  // no cars: no INSERT
 
   if (failures) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);
