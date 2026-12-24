@@ -1739,10 +1739,18 @@ fixed depth and checks the rules after each step):
    saver's, VR's) is not the player's: the launcher's own value replaces it, the Upscaling and Anti-aliasing pair as
    one. The record of those values lasts until that session's game has ended and the file as it is then has been
    taken in, or until the next launcher start (which runs no game yet) has taken the file in; a Save made after
-   that is the player's, also one of 30 fps or 72 fps. The rule goes by the session because the file can't tell an
-   older game's Save, which stored every row it showed (the forced values too), from the current game's, which
-   stores only the rows changed there: both are version 1, and a file the launcher keeps holds most rows anyway. A
-   value other than the forced one is the player's in that session too (90 saved while VR set 72).
+   that is the player's, also one of 30 fps or 72 fps. A start whose game never runs (the save backup cancelled or
+   failed, the game not starting) puts back the records it found. A record outlives its session only when the
+   launcher was ended (End task, a crash, the PC shutting down) while that game ran, since a normal close stops the
+   game first: then the look that ends the record (at the next launcher start, or a later one if that could not read
+   the file) still keeps the launcher's value over a Save of the forced value, also the player's own Save from the
+   exe alone, and says so in the status line ("Kept the launcher's Frame rate 60 over the Save's 30 in the in-game
+   graphics settings: the Save's value matches what the last start (Battery saver, or Play's fallback for a mode
+   this PC can't run) set for itself only. If you picked it in the game, set Frame rate again there."; "the last VR
+   start" for VR's). The rule goes by the session because the file can't tell an older game's Save, which stored
+   every row it showed (the forced values too), from the current game's, which stores only the rows changed there:
+   both are version 1, and a file the launcher keeps holds most rows anyway. A value other than the forced one is
+   the player's in that session too (90 saved while VR set 72).
 4. Nothing is written for a new launcher.json's one-time steps (the card's preset, the recommended settings,
    forza.toml's import) or before the welcome's answer (#1122).
 5. What the launcher shows is what a start runs, with Play and with the game's exe started alone, for every row; or
@@ -1758,7 +1766,11 @@ fixed depth and checks the rules after each step):
    look before the change already found it there. A change made after a look that could not read the file is newer
    than whatever the file held then, the render rows as one group (the launcher keeps its values at that look to
    tell); a change that already waited before that look is decided as before it, and once the launcher reads the file
-   again (a look, or a write that finds it), a Save made after that is newer again.
+   again (a look, or a write that finds it), a Save made after that is newer again. What the look at once says (the
+   rows it took in or held, a waiting change written over Saves) goes to the status line after that save, with the
+   rows' "In game:" lines, as the window's own look says it. A save on a worker's thread (the custom radio build)
+   makes no look at once: its change waits for the window's next look, and its warning reaches the status line on
+   the window's thread.
 
 On a build with the Graphics screen (Title Update 4) each of these rows says "Also on Pause > Graphics in the game."
 (the DLSS rows where the game's screen offers DLSS: Windows, an RTX card, NVIDIA's runtime, and Vulkan as the start
@@ -1789,13 +1801,23 @@ Known windows, which the rules can't close without a lock both programs take:
   file had when the change was made: the file looks untouched there, so the launcher writes its waiting change and
   shows it. What is lost is the player's last in-game choice of that row (the Save back to the old value). The look
   can tell that the file moved while the change waited, so it says so in the status line ("Your launcher change of
-  ... waited ... while the game saved them; it is written now. If you changed ... in the game after that change,
-  set it again there.").
+  Frame rate waited ... while the game saved them; it is written now (Frame rate 90 over 60). If you changed Frame
+  rate in the game after that change, set it again there."), also when the save at Play writes it.
 - Two launcher windows on one data folder: launcher.json's merge takes the in-game record whole from the window that
-  looked at the file last (the newer stamp), with its values of the rows the file holds; a change still waiting in
-  the other window keeps its value and goes in at its next save. A row both windows changed goes by the file's
-  order: the window whose save finds the other's write takes it in as a Save. A window shows the other's values
-  when it next saves or looks.
+  looked at the file last (the newer stamp), with its values of the rows the file holds; only a record of the data
+  folder the merged launcher.json names can win. A change still waiting in the other window keeps its value, with
+  its marks, and goes in at the next save, while the winning record still holds that row as the change found it
+  and does not wait on that row itself; otherwise the winner's value stands (a Save of that row it took in since,
+  or its own later change). A row both windows changed goes by the file's order: the window whose save finds the
+  other's write takes it in as a Save. A window shows the other's values when it next saves or looks.
+- Reset all settings to defaults while a Save the launcher has not looked at yet holds a value the game does not
+  offer: the save's look at once holds that row, so Reset does not write it, and it stays in the file with its "In
+  game:" note. The game's start ignores such a value and runs the launcher's.
+- The launcher ended (End task, a crash, the PC shutting down) while a game it started runs: the record of that
+  start's own values (Battery saver's, VR's) is kept until the next game exit or launcher start that takes the file
+  in, and that look keeps the launcher's value over a Save of the forced value, saying so in the status line (rule
+  3). The player's own Save of that value from the exe alone in between is replaced; setting it again in the game
+  keeps it.
 A game started without the launcher reads the file itself (Title Update 4, not macOS) over `forza.toml`, and the
 command line still wins ([graphics-menu.md](graphics-menu.md)); with every launcher change in the file, it starts as
 Play would.
@@ -1805,10 +1827,11 @@ not taken from an in-game Save as the player's choice. With a separate anti-alia
 scale 2, but the in-game row shows the scene scale then, so render scale is not counted. The record lasts until the
 VR start's game has ended (quit, crash or Stop) and its Save, if any, has been taken in (a damaged file, too large or
 not valid, counts as taken in); it stays while the game restarts itself and while that Save could not be imported yet.
-A VR start whose game never runs (the save backup cancelled or failed, also by closing the launcher, or the game not
-starting) puts back the record it found. A flat start also forgets it; Prebuild shaders leaves it alone. Battery
-saver's record (`power`, `applied`) ends the same way at the end of its session, and both end at the next launcher
-start once its look has taken the file in (the launcher closed or ended before that game exited). Since every change on the Settings page
+A start whose game never runs (the save backup cancelled or failed, also by closing the launcher, or the game not
+starting) puts back the records it found, VR's and Battery saver's. A flat start also forgets it; Prebuild shaders
+leaves it alone. Battery saver's record (`power`, `applied`) ends the same way at the end of its session, and both
+end at the next launcher start once its look has taken the file in (the launcher ended before that game exited: a
+normal close stops the game first). Since every change on the Settings page
 takes a waiting Save in, a damaged one is warned about once and then marked as seen, and one the system cannot read
 (locked while the game writes it) is tried again at each import but warned about once while the file stays as it is. A second launcher window learns either record only when it next saves (#1062). Tests:
 `launcher/test_ingame_graphics.py` (`InGameWindowSyncTests`) and `launcher/test_vr.py`.
