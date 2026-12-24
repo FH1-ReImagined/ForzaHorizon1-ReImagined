@@ -1176,6 +1176,26 @@ class RoundFourTests(RecordBase):
         self.assertEqual(rows["world_car_detail"], "console")
         self.assertIn("world_lighting", rows)
 
+    def test_the_prebuild_status_plan_and_not_now_leave_the_record_alone(self):
+        # The Play page's note (#1259) plans at every refresh on a view and saves at "Not now": the plan takes
+        # nothing in and writes nothing; "Not now" writes only a launcher change still waiting, as any save does.
+        from forza_launcher import shader_prebuild
+        self.game_save(frame_rate="60")
+        self.take_in()
+        self.game_save(frame_rate="120", world_car_detail="ultra")   # a Save not looked at yet
+        before, record = self.file.read_bytes(), json.dumps(self.cfg.d["graphics_rows"], sort_keys=True)
+        install = game.GameInstall(self.root / "rt", self.root / "rt" / game.EXE)
+        (self.root / "rt").mkdir(exist_ok=True)
+        shader_prebuild.status_plan(self.cfg, install)
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertEqual(json.dumps(self.cfg.d["graphics_rows"], sort_keys=True), record)
+        self.assertEqual(self.cfg.settings["frame_rate"], 60)
+        self.cfg.d["prebuild_notice"]["hidden"] = True   # "Not now"
+        self.cfg.save()
+        self.assertEqual(self.file.read_bytes(), before)   # no row changed: nothing written over the Save
+        self.take_in()
+        self.assertEqual((self.cfg.settings["frame_rate"], self.cfg.settings["world_car_detail"]), (120, "ultra"))
+
 
 if __name__ == "__main__":
     unittest.main()
