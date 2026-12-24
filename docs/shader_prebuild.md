@@ -701,7 +701,7 @@ run (menus, free roam, full throttle), a copy of the same save, an empty cache r
 What the 112 others are was not looked at.
 
 A player who has driven for hours gains less, because every start builds the stored pipelines first. So the card says
-Optional and Play shows no note once the game's own store holds 1,000 (`shader_prebuild.played`, from the file's size).
+Optional and Play shows no note once the game's own store holds 1,000 (`shader_prebuild.played`, from the size of the file of the render target path in use).
 The limit is a choice, not a measurement: the run above stored 339, and an install with 437 still built 238 more in 21
 minutes of play.
 

@@ -515,22 +515,23 @@ VULKAN_FIRST = "Without it, the game builds its pipelines while you play, and ne
 VULKAN_PLAYED = ("Your game already stored the pipelines of the places and cars you have seen. This adds the others, "
                  "so it helps mostly with new ones.")
 PLAYED_PIPELINES = 1000
-XPSO_RECORD = 68   # bytes of one stored pipeline on Windows (66 elsewhere: close enough for played())
+XPSO_RECORD = 68 if paths.IS_WINDOWS else 66   # bytes of one stored pipeline (docs/shader_prebuild.md)
 
 
 def played(plan) -> bool:
-    """The game has stored most of the pipelines a player meets (Vulkan). From the size of its stores: one for each
-    output size and render scale with split scene/HUD rendering (scene and ui), of which the fullest counts."""
+    """The game has stored most of the pipelines a player meets (Vulkan). From the size of its stores for the render
+    target path it takes (fbo, unless the setting is fsi: each has its own): one for each output size and render scale
+    with split scene/HUD rendering (scene and ui), of which the fullest counts."""
     root = cache_root(plan)
+    path = "fsi" if _setting(plan, "render_target_path_vulkan") == "fsi" else "fbo"
 
     def stored(folders):
         size = 0
         for d in folders:
-            for f in d.glob(f"shaders/shareable/{TITLE_ID}.*.vk.xpso"):
-                try:
-                    size += f.stat().st_size
-                except OSError:
-                    pass
+            try:
+                size += (d / "shaders" / "shareable" / f"{TITLE_ID}.{path}.vk.xpso").stat().st_size
+            except OSError:
+                pass   # none yet
         return size // XPSO_RECORD
     return max(stored(g) for g in [[root], *([d / "scene", d / "ui"] for d in root.glob("fh1-live-*"))]) \
         >= PLAYED_PIPELINES

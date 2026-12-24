@@ -264,7 +264,7 @@ class OfferAgainTests(unittest.TestCase):
     def store(self, name, pipelines):
         f = shader_prebuild.cache_root(plan_in(self.tmp)) / name
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_bytes(b"\0" * (20 + 68 * pipelines))
+        f.write_bytes(b"\0" * (20 + shader_prebuild.XPSO_RECORD * pipelines))
 
     def test_played(self):
         plan = plan_in(self.tmp)
@@ -275,6 +275,27 @@ class OfferAgainTests(unittest.TestCase):
         self.assertFalse(shader_prebuild.played(plan))
         self.store("fh1-live-v1-1920x1080-1x1/ui/shaders/shareable/4D5309C9.fbo.vk.xpso", 450)
         self.assertTrue(shader_prebuild.played(plan))
+
+    def test_played_at_exactly_the_limit_on_each_system(self):
+        self.assertEqual(shader_prebuild.XPSO_RECORD, 68 if sys.platform == "win32" else 66)
+        plan = plan_in(self.tmp)
+        for record in (68, 66):      # Windows, and Linux and macOS
+            with mock.patch.object(shader_prebuild, "XPSO_RECORD", record):
+                self.store("shaders/shareable/4D5309C9.fbo.vk.xpso", 999)
+                self.assertFalse(shader_prebuild.played(plan), record)
+                self.store("shaders/shareable/4D5309C9.fbo.vk.xpso", 1000)
+                self.assertTrue(shader_prebuild.played(plan), record)
+
+    def test_played_counts_the_render_path_in_use(self):
+        fbo, fsi = plan_in(self.tmp), plan_in(self.tmp, "--render_target_path_vulkan=fsi")
+        self.store("shaders/shareable/4D5309C9.fbo.vk.xpso", 510)
+        self.store("shaders/shareable/4D5309C9.fsi.vk.xpso", 510)
+        self.assertFalse(shader_prebuild.played(fbo))
+        self.assertFalse(shader_prebuild.played(fsi))
+        self.store("shaders/shareable/4D5309C9.fbo.vk.xpso", 1100)
+        self.assertTrue(shader_prebuild.played(fbo))
+        self.assertTrue(shader_prebuild.played(plan_in(self.tmp, "--render_target_path_vulkan=any")))
+        self.assertFalse(shader_prebuild.played(fsi))     # after a switch the game starts with the other store
 
     def test_played_counts_vulkan_only(self):
         self.store("shaders/shareable/4D5309C9.rov.d3d12.xpso", 2000)
