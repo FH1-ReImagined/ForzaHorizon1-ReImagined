@@ -914,12 +914,12 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
         if row in managed and managed[row] != value:
             news[row] = managed[row]   # a Save made after the change, even with the value the record knew
     newer = {row for row in missed if row in unseen and managed.get(row) == unseen[row]}
-    if any(row in unseen and managed.get(row) != unseen[row] for row in RENDER):
-        newer -= set(RENDER)   # a Save changed the render group since: the group is the Save's (it goes as one)
-    elif newer & set(RENDER) or any(row in unseen for row in RENDER):
-        # the launcher's newer change of a render row: its render rows go in as one, over the Save's
+    touched = any(row in unseen and managed.get(row) != unseen[row] for row in RENDER)
+    if not touched and (newer & set(RENDER) or any(row in unseen for row in RENDER)):
+        # the launcher's newer change of a render row, and no Save of them since: its render rows go in as one
         newer |= set(RENDER)
         missed.update({k: before_take["wanted"].get(k) for k in RENDER})
+    # (a Save that changed some of them since: the group is taken as the file holds it, below, as one)
     for row in newer:
         news.pop(row, None)
     taken, held = {}, {}
