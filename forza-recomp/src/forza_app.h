@@ -53,6 +53,7 @@ void LogDlcPackages(const std::filesystem::path& user_data_root);  // src/debug/
 void InstallMods(rex::filesystem::VirtualFileSystem* vfs,
                  const std::filesystem::path& user_data_root,
                  const std::filesystem::path& cache_root);
+namespace ffcb { void LogSummary(); }  // src/hooks/ffcb_wake.cpp (#582)
 }  // namespace forza
 
 // SDK settings with this game's defaults (src/main.cpp); the GPU plugin's own settings exist
@@ -179,6 +180,7 @@ class ForzaApp : public rex::ReXApp {
     forza::xr::Shutdown();  // ends the headset session before the SDK exits
     forza::discord::Shutdown();
     forza::perf::Shutdown();
+    forza::ffcb::LogSummary();  // the HUD command buffer ring's guards (#582)
     forza::LogGuestThreads("at close");
     return true;
   }
