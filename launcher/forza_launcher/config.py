@@ -80,6 +80,9 @@ def _default():
         "power": {"applied": None},
         # Saved with the imported settings so a locked file cannot replay them on restart.
         "last_graphics_import": "",
+        # The in-game graphics file's rows as the launcher last wrote or took them in (ingame.file_rows; None until
+        # the first save): a launcher change of one goes into the file (ingame.record_changes, #1092).
+        "graphics_rows": None,
         # Play in VR (vr.py): the first-time checklist was answered with "Don't show again"; applied: the
         # in-game Graphics rows the last start set for VR only (vr.forced_rows), None: a flat start.
         "vr": {"checklist_hidden": False, "applied": None},
@@ -149,6 +152,75 @@ def _merge3(base, mine, theirs):
     return mine
 
 
+def _stamp_time(record) -> int:
+    """The write time in an in-game file record's stamp ("mtime_ns:hash"), -1 when it holds none."""
+    stamp = record.get("stamp") if isinstance(record, dict) else None
+    head = stamp.split(":", 1)[0] if isinstance(stamp, str) else ""
+    return int(head) if head.isdigit() else -1
+
+
+def _merge_graphics_record(base, mine, theirs, merged, folder=None):
+    """The in-game file record (graphics_rows, #1092) is one value in the merge of two launchers' launcher.json: a
+    record whose stamp is one window's and whose rows are the other's would say "unchanged" about a file that is not.
+    When both changed it, the one that looked at the file last (the newer stamp; a tie: this save's) wins whole, and
+    so do its values of the settings the in-game rows come from: the other window's take-in of an older Save, or its
+    change written before that look, is what that look already saw. Only a record of the merged launcher.json's data
+    folder (`folder`) can win: one of another folder says nothing of this folder's file. A change still waiting in
+    the other window (not in the file yet) keeps its value, its marks and its `unseen` mark, so it goes in at the
+    next save, only while the winning record is still at the version of that row the change was made against (it
+    holds there what the change has to replace) and does not wait on that row itself; otherwise the winner's value
+    stands (a Save of that row it took in since, or its own later change). `merged` is changed in place."""
+    from . import ingame
+    b, m, t = (x.get("graphics_rows", _MISSING) if isinstance(x, dict) else _MISSING for x in (base, mine, theirs))
+    if _same(m, b) or _same(t, b) or _same(t, m) or not isinstance(m, dict) or not isinstance(t, dict):
+        return   # one side changed it (or both the same way): _merge3 took that one whole
+    if folder is not None and (m.get("folder") == folder) != (t.get("folder") == folder):
+        win, lose = (mine, theirs) if m.get("folder") == folder else (theirs, mine)
+    else:
+        win, lose = (mine, theirs) if _stamp_time(m) >= _stamp_time(t) else (theirs, mine)
+    merged["graphics_rows"] = record = json.loads(json.dumps(win["graphics_rows"]))
+    settings, own, other = merged.get("settings"), win.get("settings"), lose.get("settings")
+    if not all(isinstance(x, dict) for x in (settings, own, other)):
+        return
+    won, lost = win["graphics_rows"], lose["graphics_rows"]
+    waiting = {k for k, v in (lost.get("launcher") or {}).items() if v == ingame.PENDING}
+    keep = set()
+    if waiting and lost.get("folder") == won.get("folder"):
+        rows = {row for row in ingame.ROWS if set(ingame._sources_of(row)) & waiting}
+        won_file = won.get("file") if isinstance(won.get("file"), dict) else {}
+        lost_file = lost.get("file") if isinstance(lost.get("file"), dict) else {}
+        unseen = lost.get("unseen") if isinstance(lost.get("unseen"), dict) else {}
+        won_launcher = won.get("launcher") or {}
+
+        def made_against(row):
+            mark = unseen.get(row)
+            return mark[0] if isinstance(mark, list) and mark else lost_file.get(row)
+
+        keep = {row for row in rows if won_file.get(row) == made_against(row) and
+                not any(won_launcher.get(k) == ingame.PENDING for k in ingame._sources_of(row))}
+        if rows & set(ingame.RENDER) and not rows & set(ingame.RENDER) <= keep:
+            keep -= set(ingame.RENDER)   # the render rows as one group
+    keys = {k for row in keep for k in ingame._sources_of(row)} & waiting
+    for key in {*ingame.LAUNCHER_ROWS, *ingame.RENDER_SOURCES}:
+        side = other if key in keys else own
+        if key in side:
+            settings[key] = json.loads(json.dumps(side[key]))
+    if keep:   # the waiting change's marks go with its value: the next look decides it as the other window would
+        launcher, wanted = record.setdefault("launcher", {}), record.setdefault("wanted", {})
+        for key in keys:
+            launcher[key] = ingame.PENDING
+        unseen_now = dict(record.get("unseen") or {})
+        for row in keep:
+            if row in (lost.get("wanted") or {}):
+                wanted[row] = lost["wanted"][row]
+            if row in unseen:
+                unseen_now[row] = json.loads(json.dumps(unseen[row]))
+        if unseen_now:
+            record["unseen"] = unseen_now
+        if keep & set(ingame.PAIR) and "pair" in lost:
+            record["pair"] = json.loads(json.dumps(lost["pair"]))
+
+
 def _update_in_place(d: dict, new: dict, skeleton):
     """`d` made equal to `new`, keeping its dicts (pages hold references to cfg.settings and the like). A key of
     the defaults (`skeleton`) that `new` lacks stays: the launcher reads it everywhere, as does a section of the
@@ -198,18 +270,24 @@ def _parse(raw):
     return data if isinstance(data, dict) else None
 
 
-def _atomic_write(path: Path, text: str):
+def _atomic_write(path: Path, text: str, retries=None, before_replace=None):
+    """`retries`: how often a refused replace is tried again (Windows); None: _RETRIES. `before_replace`: called
+    once the temporary file is written and closed, right before the replace; what it raises stops the write (the
+    temporary file is removed)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+    retries = _RETRIES if retries is None else retries
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
-        for attempt in range(_RETRIES + 1):
+        if before_replace is not None:
+            before_replace()
+        for attempt in range(retries + 1):
             try:
                 os.replace(tmp, path)
                 break
             except PermissionError:   # Windows: another launcher reads or replaces `path` at this instant
-                if attempt == _RETRIES:
+                if attempt == retries:
                     raise
                 time.sleep(_RETRY_DELAY)
     except BaseException:
@@ -371,10 +449,21 @@ class Config:
         advanced = self.d["advanced"]
         if isinstance(advanced.get("extras_toml"), str):
             advanced["extras_toml"] = old_launcher_toml(scalar_text(advanced["extras_toml"]))
-        self._base = self._stored()
-        self.ingame_import_error = ""
         from . import ingame
-        ingame.import_pending(self, on_error=lambda msg: setattr(self, "ingame_import_error", msg))
+        if not isinstance(self.d.get("graphics_rows"), dict):
+            # a launcher.json from before (or a new one): the record starts from its values, nothing is written
+            self.d["graphics_rows"] = ingame.first_record(self)
+        self._base = self._stored()
+        self.ingame_import_error = self.ingame_import_notice = ""
+        from . import ingame
+        ingame.import_pending(self, log=self.add_import_notice,
+                              on_error=lambda msg: setattr(self, "ingame_import_error", msg))
+
+    def add_import_notice(self, message):
+        """A line of the look at the in-game graphics file when the launcher starts (#1092): the window shows them
+        all in its status line, in order (a Save's row the launcher kept its own value over, after "Applied ...")."""
+        lines = [self.ingame_import_notice] if getattr(self, "ingame_import_notice", "") else []
+        self.ingame_import_notice = " ".join(dict.fromkeys([*lines, message]))
 
     def mark_new_profile(self):
         """--prepare is about to create this launcher.json with the defaults (no usable file in the data folder,
@@ -394,7 +483,54 @@ class Config:
         """Write launcher.json. When another launcher wrote it since this one read or wrote it (a window left open
         while --prepare or a second window saved, #1062), only what this launcher changed since is written over
         that newer file, and this launcher takes the rest of it; a file that is missing or not valid is written
-        whole, as is the file of a launcher alone."""
+        whole, as is the file of a launcher alone. A change of a row the in-game Graphics screen owns goes into its
+        file too (ingame.record_changes, #1092), written before launcher.json, so launcher.json saves the record of
+        what the file holds; a change that could not reach the file is said through _graphics_warning, and settings
+        that save took in from the file (a held pair the start runs now, a Save it found) through
+        on_graphics_taken_in(keys, notes), where a window listens, with what the look at once said (notes: [text,
+        error] for the status line). Both may be called from a worker's thread (the custom radio build saves there):
+        a window delivers them on its own thread. Off the window's thread a save makes no look at once."""
+        from . import ingame
+        # The rows changed here go into the in-game file first, so launcher.json saves the record of what it holds.
+        try:
+            self.graphics_write_warning = ""
+            report = {}
+            taken = ingame.record_changes(self, warn=self._graphics_warning, report=report)
+            if getattr(self, "_graphics_warning_open", False) and getattr(self, "_graphics_write_state", None) is None:
+                self._graphics_warning_open = False   # a write went in since: the warning is over
+                show = getattr(self, "on_graphics_warning", None)
+                if callable(show):
+                    show("")
+            if taken or report.get("looked"):
+                # a held group the start runs now, or the look this save made at once: the window shows what went
+                # into the settings, the rows' "In game:" lines, and what that look said (the status line; after
+                # the warning that ends here, so this save does not clear it)
+                show_taken = getattr(self, "on_graphics_taken_in", None)
+                if callable(show_taken):
+                    show_taken(sorted(taken), report.get("notes") or [])
+        except Exception as error:   # never in the way of saving launcher.json
+            paths.log_error("record in-game graphics settings", error)
+        self._save_launcher_json()
+
+    def _folder_of(self, data) -> str:
+        """The data folder (data_home) launcher.json's dict `data` stands for, as the in-game record names it."""
+        if self.root is not None:
+            return str(self.root)
+        advanced = data.get("advanced") if isinstance(data, dict) else None
+        override = advanced.get("data_root") if isinstance(advanced, dict) else None
+        override = override.strip() if isinstance(override, str) else ""
+        return str(Path(override) if override else paths.standard_data_home())
+
+    def _graphics_warning(self, message):
+        """A change that could not reach the in-game graphics file: kept for the caller, and shown at once where a
+        window listens (on_graphics_warning: its status line), whichever page saved."""
+        self.graphics_write_warning = message
+        self._graphics_warning_open = True
+        show = getattr(self, "on_graphics_warning", None)
+        if callable(show):
+            show(message)
+
+    def _save_launcher_json(self):
         mine = self._stored()
         now = _read_bytes(self.path)
         theirs = _parse(now) if now != self._disk else None
@@ -404,6 +540,7 @@ class Config:
             self._disk, self._base = text.encode("utf-8"), mine
             return
         merged = _merge3(self._base, mine, theirs)
+        _merge_graphics_record(self._base, mine, theirs, merged, self._folder_of(merged))
         if _same(merged, theirs):
             self._disk = now                      # nothing of this launcher's to add: the file stays as it is
         else:
@@ -839,6 +976,7 @@ class Config:
         (the shader prebuild planning its start) sees the player's. The other parts are shared: only read them."""
         view = copy.copy(self)
         view.d = {**self.d, "settings": settings}
+        view.settings_view = True   # a start's or a check's settings: never the player's record (ingame.py)
         return view
 
     def replace_settings(self, values: dict):

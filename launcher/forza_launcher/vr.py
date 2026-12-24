@@ -202,22 +202,7 @@ def forget_applied(cfg, log=print) -> bool:
     """The game of a VR start ended and the window took its in-game Save in (#1092): the record of the values the
     start set (forced_rows) is not needed any more, so a later Save of 72 fps or render scale 2 made in a game
     started without the launcher is the player's choice. Kept while that Save still waits (its import failed, or
-    the file could not be read), for the import that takes it in later. True when it was cleared."""
-    if not cfg.d["vr"].get("applied"):
-        return False
+    the file could not be read), for the import that takes it in later. True when it was cleared. The window ends
+    Battery saver's record the same way (ingame.forget_start_values)."""
     from . import ingame
-    try:
-        _raw, stamp = ingame._read_pending(cfg.data_home() / ingame.FILENAME)
-    except FileNotFoundError:
-        stamp = None
-    except (OSError, ValueError):
-        return False
-    # The Save's stamp: taken in, its settings applied and only the file's cleanup left, or not valid at all.
-    if stamp is not None and cfg.d.get("last_graphics_import", "") not in (stamp, f"cleanup:{stamp}"):
-        return False
-    cfg.d["vr"]["applied"] = None
-    try:
-        cfg.save()
-    except OSError as e:
-        log(f"could not save launcher.json: {e}")
-    return True
+    return ingame.forget_start_values(cfg, ("vr",), log)

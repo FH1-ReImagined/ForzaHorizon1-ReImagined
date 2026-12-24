@@ -656,6 +656,15 @@ class SettingsPage(QWidget):
         self._apply_dependencies()
         self.touched()
 
+    def show_taken_in(self, keys):
+        """Settings a save took in from the in-game file (a held Upscaling and Anti-aliasing pair the start runs
+        again, #1092) show in their rows, with the rows they turn on or off and the rows' in-game lines."""
+        for key in keys:
+            self._show(key)
+        self._apply_dependencies()
+        self.refresh_in_game_lines()
+        self.refresh_preview()
+
     def apply_external(self, changes):
         """Values set elsewhere (the Controls page's bindings): store them, show them in their
         controls and save."""
@@ -824,6 +833,29 @@ class SettingsPage(QWidget):
                     style.polish(widget)
                     widget.update()
         self._refresh_gpu_warnings()
+        self.refresh_in_game_lines()
+
+    def refresh_in_game_lines(self):
+        """The rows the in-game Graphics screen also has (#1092): one quiet line on a build with the screen, and the
+        file's values this launcher can't show ("In game: ..."), which stay in the file. No row is locked: a change
+        here goes into the file too, and the newer change wins."""
+        from .. import ingame
+        if not hasattr(self, "_graphics_screen"):
+            self._graphics_screen = ingame.has_graphics_screen(self.cfg)
+        try:
+            notes = ingame.in_game_notes(self.cfg)
+        except Exception:
+            notes = {}
+        # DLSS's rows where the game's screen offers DLSS: Vulkan on Windows with an RTX card (graphics_menu.cpp
+        # DlssOffered, with the runtime the launcher sets up)
+        offered = dlss.offered_in_game(self.cfg)
+        for key in (*ingame.LAUNCHER_ROWS, "fh1_upscaler", "fh1_output_resolution"):
+            row = self.rows.get(key)
+            if row is None:
+                continue
+            also = self._graphics_screen and (offered or key not in ("fh1_upscaler", "fh1_output_resolution"))
+            lines = ([ingame.ALSO_IN_GAME] if also else []) + ([notes[key]] if key in notes else [])
+            row.set_note(" ".join(lines))   # also clears a line that no longer applies (the Graphics API changed)
 
     def _rows(self, lay, tab, skip=()):
         for section, settings in tab_settings(tab):
@@ -1539,6 +1571,7 @@ class SettingsPage(QWidget):
     def rebuild(self):
         """After a reset: recreate the pages from the config."""
         self.rows.clear()
+        self.__dict__.pop("_graphics_screen", None)   # the build may have changed (Setup's Build)
         self.search.clear_targets()
         cur = self.tabs.currentIndex()
         while self.stack.count():

@@ -62,8 +62,14 @@ whose value differs from what it showed when the screen opened, or at the
 visit's previous Save. A row changed and changed back is not stored, and the
 Quality preset itself never is (the rows it sets are, when they changed). The
 rows are merged into `graphics-settings.json`: what an earlier Save left there,
-and the rows the launcher kept (ReGPU's FSR 1), stay unless this Save changed
-them. So a value the screen only showed is not stored: a launcher change made
+and the rows the launcher kept (ReGPU's FSR 1, and any value of a Save the
+game's start does not apply on that PC: a DLSS mode on a PC without an RTX
+card on Windows, SMAA on Direct3D 12, a value the game does not offer; the
+launcher's row then says "In game: ..."), stay unless this Save changed them;
+the launcher replaces such a row only when that row is changed there. A value
+the start does apply is taken into the launcher, which then shows what runs
+(a Save of SMAA while the launcher's Render scale is 4 to 8 with the scale SMAA
+runs at). So a value the screen only showed is not stored: a launcher change made
 while the game runs, VR's 72 fps and render scale 2, the render scale DLSS,
 FSR 3 or a separate anti-aliasing method pass on the command line, and Battery
 saver's values. The one exception: when Upscaling or Anti-aliasing changed,
@@ -128,8 +134,8 @@ game writes it: the file is checked again right before it is replaced, and a
 Save merges again with what is there if it changed since it was read. No lock
 is shared with the launcher, so in rare timing a Save that lands just while the
 launcher takes the file in can be taken in twice, or (if it lands between the
-launcher's check and its clean-up) be lost although the screen said "Settings
-saved."; both were possible before as well. Code:
+launcher's check and its own write of a row changed there) be written over
+although the screen said "Settings saved."; both were possible before as well. Code:
 `src/platform/graphics_menu_save.h`; tests: `tests/graphics_menu_save_test.cpp`
 and `tests/title_menu_test.cpp`.
 
@@ -201,9 +207,11 @@ stopped ("reconstruction stopped") still scales the frame up, so it keeps its
 normal row: Upscaling Off then rebuilds. Saved choices are written atomically to
 `graphics-settings.json`; the launcher validates and imports them setting by
 setting at startup, on game exit, before Play, before Prebuild shaders and
-before a change made in the launcher (refreshing the Settings page). Any skipped or unsupported rows and ReGPU FSR
-1 rows remain in `graphics-settings.json` (unknown keys are not kept when the
-file is rewritten), while unrelated configuration and profile data remain.
+before a change made in the launcher (refreshing the Settings page). The file
+stays: it is the one record of these rows, which the launcher also writes when
+one of them changes there (see [launcher.md](launcher.md), "One record, two
+editors"). Skipped or unsupported rows and ReGPU FSR 1 rows stay as the game
+wrote them, while unrelated configuration and profile data remain.
 
 Every start also reads `graphics-settings.json` itself, before the window opens
 (#1092), so a Save holds when the game starts without the launcher (a shortcut,
@@ -267,11 +275,10 @@ start") and what was refused. Rows applied from the file count as the game's own
 values, so they are not in the log's "Settings set on the command line, in
 forza.toml or in REX_ variables" line; the "applied at start" line has them. Not on
 macOS, whose Save also writes `forza.toml`, and not on builds without Title
-Update 4. With the launcher nothing changes: it takes the file in at Play, so
-`forza.toml` already holds the saved choices. Battery saver's values go on the
-command line (#1228), so they win over a saved choice; a launcher without that
-change writes them into `forza.toml`, and they hold there because Play takes the
-file in (and removes it) first.
+Update 4. With the launcher nothing changes: it takes the file in at Play and
+writes every change of its own into it, so the file and `forza.toml` agree.
+Battery saver's values go on the command line (#1228), so they win over a saved
+choice.
 
 The native macOS app also updates its external `forza.toml` on Save, since it
 starts without the Python launcher. Mac-only choices include native 720p output
@@ -290,7 +297,8 @@ game's anti-aliasing), only if Play accepts the result, else the whole Save is
 left out; the status line names what was left out. The 72 fps and render scale 2 of a
 "Play in VR" start are not taken from a Save as the player's choice, as with
 Battery saver's values, until that start's game has ended and its Save has
-been taken in. See [launcher.md](launcher.md) (#1092).
+been taken in, or until the next launcher start; a Save made after that is the
+player's choice, also of 30 fps or 72 fps. See [launcher.md](launcher.md) (#1092).
 
 Validation: the combined Windows TU4 build was tested on an RTX 5060 Ti using
 disposable copied saves at 2560x1440 with a 120 FPS cap. MSAA 720p scene/native
