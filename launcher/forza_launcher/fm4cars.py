@@ -1459,13 +1459,11 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
     # banks: made with the engine sound banks FH1 lacks (#776), nothing for repair_sound to do
     # engine_tuning 2: FM4's own engine tuning where FH1's is a cut traffic car's (#840)
     # hull 2: the collision hulls face forward, from vertex positions read as stored (#931)
-    info = {"format": 1, "banks": True, "engine_tuning": 2, "hull": 2, "cars": [c[1] for c in report["cars"]],
+    # ids 1: the cars and parts have the ids of the id table, so fm4_ids may move a save's cars (#925)
+    info = {"format": 1, "banks": True, "engine_tuning": 2, "hull": 2, "ids": 1,
+            "cars": [c[1] for c in report["cars"]],
             "skipped": [s[1] for s in report["skipped"]],
             "dlc": _dlc(cfg), "launcher": version}
-    if report.get("kept_traffic_parts"):
-        # a twin that shares FH1's cut-down traffic part (#841): its own copy could not be made
-        info["kept_traffic_parts"] = [f"car {car} keeps FH1's traffic {fam} {part}: {why}"
-                                      for car, fam, part, why in report["kept_traffic_parts"]]
     if dlc_packs or dlc:
         info["fm4_dlc"] = {"packs": [name for _, name in dlc_packs],
                            "cars": [c[1] for c in report.get("dlc_cars", [])], "notes": notes}
