@@ -799,6 +799,28 @@ class InGameWindowSyncTests(unittest.TestCase):
         self.assertEqual(win.settings.rows["frame_rate"].control.currentText(), "120 fps")
         start_task.assert_called_once()
 
+    def test_a_save_that_takes_a_save_in_keeps_its_warning(self):
+        # A save finds a Save not looked at yet, looks at once and takes it in, but the change still can't reach the
+        # file (another Save at that moment): the status line says both, the warning is not covered by "Applied".
+        win = self.window()
+        self.ingame_save(frame_rate="60")
+        win._import_ingame_graphics()
+        real = ingame.write_rows
+        saves = iter(("ultra", "high", "console"))
+
+        def and_a_save(cfg, updates, warn=None, expected=ingame.UNKNOWN):
+            rows = json.loads((self.root / ingame.FILENAME).read_text())["settings"]
+            self.ingame_save(**{**rows, "world_car_detail": next(saves, "ultra")})
+            return real(cfg, updates, warn, expected)
+
+        win.cfg.settings["frame_rate"] = 90
+        with patch.object(ingame, "write_rows", side_effect=and_a_save):
+            win.cfg.save()
+        self.app.processEvents()
+        self.assertEqual(win.settings.rows["world_car_detail"].control.currentData(), win.cfg.settings["world_car_detail"])
+        self.assertIn("Applied the graphics settings", win.footer.text())
+        self.assertIn("Could not update the in-game graphics settings", win.footer.text())
+
     def test_a_data_folder_switch_shows_that_folders_settings(self):
         # Setup's data-folder switch takes the new folder's file in (it is what the game runs there): the Settings
         # page shows its values at once.

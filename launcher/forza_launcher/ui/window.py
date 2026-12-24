@@ -556,7 +556,13 @@ class MainWindow(QMainWindow):
         self.settings.show_taken_in(keys)
         self.write_toml()
         self.play.refresh()
-        self.status("Applied the graphics settings saved in the game's pause menu.")
+        text = "Applied the graphics settings saved in the game's pause menu."
+        warning = getattr(self, "_shown_graphics_warning", "")
+        if warning and self.footer.text() == warning:   # a change of that save still waits: the line keeps saying so
+            self._shown_graphics_warning = f"{text} {warning}"
+            self.status(self._shown_graphics_warning, True)
+        else:
+            self.status(text)
 
     def status(self, text, error=False):
         self.footer.setText(text)
