@@ -13,12 +13,43 @@ Title Update 4: without it the launcher leaves the circuits out of the start and
 | MODE | FREE DRIVE, or RACE when the circuit has a race route (imports from this launcher have one) |
 | OPPONENTS | 1 to 7 CPU drivers (race only) |
 | LAPS | 1 to 10 (race only) |
-| CAR CLASS | the class of the opponents' cars (race only) |
+| CAR CLASS | YOUR CAR'S CLASS (the default), or E to R1 for the opponents only (race only, see below) |
+| OPPONENT CARS | SAME CLASS (cars of the car class), ANY CLASS (every car) or YOUR GARAGE (your garage's cars first, then the class's) (race only) |
 | AI DIFFICULTY | PROFILE SETTING (your own difficulty settings), EASY, MEDIUM, HARD or PRO (race only) |
 | TIME OF DAY | festival default or a set time (race only) |
+| OPPONENT 1 ... 7 | each opponent's car, by name (race only; rows past OPPONENTS are dimmed) |
 
-**A** (START) starts Single Player on the circuit; **B** goes back. The page remembers your
-choices in `circuit-race.json` in the game's data folder.
+**A** (START) starts Single Player on the circuit; **B** goes back; **X** (NEW OPPONENTS) draws
+new cars for the opponents the game chose (yours stay); **X** twice within 2 seconds draws all
+of them again. The page remembers your choices in `circuit-race.json` in the game's data folder.
+
+### Opponents
+
+Each OPPONENT row shows the car that opponent drives. The game chooses them from the pool
+(OPPONENT CARS), every car once before any repeats; **Left/Right** on a row chooses another car
+of the pool for that opponent, and that choice is kept (also in `circuit-race.json`) until you
+change it or press X twice. A car you chose that is not in the current pool (another class, a
+car no longer installed) shows the game's choice instead and comes back when the pool has it
+again. Only installed, selectable cars are offered (imported and DLC cars included when they
+are installed); ANY CLASS leaves out the unicorn cars. Long names are shortened (without the
+year, then cut) to fit the row.
+
+The race places exactly the cars on the rows: one CPU driver per car, with a colour of that
+car. Before the race starts the game's CPU field is counted: a car that is no longer
+installed is replaced by a car of the class, and the race is not started (and the log says so)
+when the field would have fewer cars than OPPONENTS.
+
+### Car class
+
+- **YOUR CAR'S CLASS** (the default; the page shows it, for example "YOUR CAR'S CLASS (C)"):
+  the opponents' cars are of your current car's class, and the game upgrades them towards your
+  car (the event's AI upgrades), so the field is close to you.
+- **E ... R1**: the opponents drive stock cars of that class (no AI upgrades). You still race in
+  your current car: the event's class is the higher of the chosen class and your car's, so
+  your car is always allowed and the game never asks you to change it.
+
+A `circuit-race.json` of version 1 (before the opponent rows) still loads; its class starts
+as YOUR CAR'S CLASS.
 
 A profile that has not finished the festival's opening drive is asked to do that first (in
 Single Player): the opening would otherwise start on the circuit.
@@ -33,11 +64,12 @@ screen, and **SINGLE PLAYER** there is Colorado.
 
 The game first loads the circuit's free drive, then, a few seconds later, the race: the game's
 own pre-race screen, countdown, race and results, with your current car and the CPU opponents
-in cars of the class you chose, you at the back of the grid. The race is the festival race
+in the cars on the page's OPPONENT rows, you at the back of the grid. The race is the festival race
 FR02 (Recaro Rush) set up for the circuit. It pays credits as a Custom Race does, and counts in
 your profile's races and wins, but it is not a result of FR02: no place, best time, festival
 points, unlock or 1000 Club challenge is stored for it, and no lap, race time or race stats go to
-the server. A profile that has not won FR02 still has not won it afterwards. After the results you are back in the circuit's free drive. **Pause > Quit** takes you to
+the server. A profile that has not won FR02 still has not won it afterwards. After the results you
+are back in the circuit's free drive. **Pause > Quit** takes you to
 the title screen.
 
 ## Online, Discord, co-op
@@ -87,12 +119,33 @@ with them.
   the circuit's race row, laps, opponents, class, skill, time of day) and starts it from the
   circuit's free drive as the benchmark starts FR02; the shadow tables are dropped when the
   free drive is back.
+- The opponents: the game's CPU field is one `EventParticipants` row per driver
+  (`CGameSetterUpper::GetCareerAIField`, its `Ordinal` is the car), so the race writes one TEMP
+  row per OPPONENT row with that car (`platform/circuits.h` `RaceStatements`; Custom Race's own
+  statements are unchanged: `custom_race::ArmEventStatements` + `PoolParticipantStatements`).
+  Your car's class is read as `discord_details.cpp` reads it (the local player's
+  `CPlayerChoices`), at the title through the garage's current car when needed; the event's
+  `TargetClass` and `UpgradeAI` follow the rules above. The garage's cars come from the
+  garage's SQL view (`CGarage::GetViewName`).
+- Each OPPONENT row has its own list of the pool's cars (`CDynamicListDataSource`): the list
+  keeps the spinner's position, so rows sharing one list moved together.
+- `FORZA_CIRCUITS_TRACE=1` logs every SQL statement of the page and each car you choose. The
+  log always lists the race's field (`CIRCUITS: opponent n: car ...`).
 - `src/hooks/circuit_results.cpp` keeps a circuit race from being stored or sent as a result of the
   event it runs as, the speed traps and zones off on a circuit, and the circuits' free-roam
   progress (8 KB each, which overflowed ForzaProfile at the fourth) out of what the game saves.
 - A circuit whose environment id another circuit (or the base database) already has for another
   world is left out of the merged database, with a line in the log.
-- `FORZA_CIRCUITS_TRACE=1` logs every SQL statement of the page.
+
+## Limits and later work
+
+- 7 opponents at most (the race route's grid has 8 places).
+- YOUR GARAGE races the garage cars' models only: stock paint, upgrades and livery (the CPU
+  driver has no garage reference). With YOUR CAR'S CLASS, a garage car above your class is
+  not brought down to it.
+- Choosing an opponent in the game's own car picker (photos, stats; phase 4b), a LAYOUT row
+  for circuits with more than one layout (phase 4c), garage cars with their paint and upgrades
+  (4d) and more than 7 opponents are not done yet.
 
 ## FM1 circuits
 

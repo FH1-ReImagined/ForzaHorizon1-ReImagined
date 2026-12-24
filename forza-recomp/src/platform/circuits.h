@@ -12,9 +12,12 @@
 
 #include "custom_race.h"
 
+#include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
+#include <initializer_list>
 #include <map>
 #include <sstream>
 #include <string>
@@ -126,14 +129,26 @@ inline constexpr Difficulty kDifficulties[] = {
     {"PROFILE SETTING", -1, -1}, {"EASY", 79, 8}, {"MEDIUM", 71, 6}, {"HARD", 44, 4}, {"PRO", 36, 2}};
 inline constexpr uint32_t kDifficultyCount = sizeof(kDifficulties) / sizeof(kDifficulties[0]);
 
+// What the opponents' cars are drawn from (FM X64's Similar / Random / Garage Cars).
+enum class Field : uint32_t { kClass = 0, kAny = 1, kGarage = 2 };
+inline constexpr uint32_t kFieldCount = 3;
+inline const char* FieldName(Field f) {
+  return f == Field::kAny ? "any" : f == Field::kGarage ? "garage" : "class";
+}
+
+inline constexpr uint32_t kYourCarsClass = 0;  // CAR CLASS: the player's current car's class
+inline constexpr size_t kMaxCars = forza::custom_race::kMaxOpponents;
+
 struct Settings {
   std::string circuit;      // key
   Mode mode = Mode::kFreeDrive;
   uint32_t opponents = 7;
   uint32_t laps = 3;
-  uint32_t class_id = 4;    // B
+  uint32_t class_id = kYourCarsClass;  // 0: your car's class; 1..9 (E..R1): the opponents' class
   uint32_t difficulty = 0;  // index into kDifficulties
   uint32_t time_of_day = 0; // seconds, 0 = the event's
+  Field field = Field::kClass;
+  std::array<uint32_t, kMaxCars> picks{};  // the car (Data_Car.Id) you chose per opponent, 0: the game's
 };
 
 inline Settings Sanitize(Settings s) {
@@ -141,27 +156,34 @@ inline Settings Sanitize(Settings s) {
   namespace cr = forza::custom_race;
   s.opponents = Clamp(s.opponents, cr::kMinOpponents, cr::kMaxOpponents);
   s.laps = Clamp(s.laps, cr::kMinLaps, cr::kMaxLaps);
-  s.class_id = Clamp(s.class_id, cr::kClasses.front().id, cr::kClasses.back().id);
+  if (s.class_id != kYourCarsClass)
+    s.class_id = Clamp(s.class_id, cr::kClasses.front().id, cr::kClasses.back().id);
   if (s.difficulty >= kDifficultyCount) s.difficulty = 0;
   bool listed = false;
   for (const auto& t : cr::kTimes) listed = listed || t.seconds == s.time_of_day;
   if (!listed) s.time_of_day = 0;
   if (s.mode != Mode::kRace) s.mode = Mode::kFreeDrive;
+  if (uint32_t(s.field) >= kFieldCount) s.field = Field::kClass;
+  // picks past the opponent count are kept (the list survives changing the count)
+  for (auto& p : s.picks)
+    if (p > 0xFFFF) p = 0;  // car ids are < 65536
   return s;
 }
 
 // circuit-race.json: one flat object (its own file: the launcher's ingame.py rejects keys it
-// does not know).
+// does not know). Version 2 adds the opponents' field and cars; class 0 is your car's class.
 inline std::string ToJson(const Settings& s) {
   std::string key;
   for (char c : s.circuit)
     if (std::isalnum(static_cast<unsigned char>(c)) || c == '_') key += c;
-  return "{\n  \"version\": 1,\n  \"circuit\": \"" + key + "\",\n  \"mode\": \"" +
+  std::string cars;
+  for (size_t i = 0; i < s.picks.size(); ++i) cars += (i ? ", " : "") + std::to_string(s.picks[i]);
+  return "{\n  \"version\": 2,\n  \"circuit\": \"" + key + "\",\n  \"mode\": \"" +
          (s.mode == Mode::kRace ? "race" : "free_drive") + "\",\n  \"opponents\": " +
          std::to_string(s.opponents) + ",\n  \"laps\": " + std::to_string(s.laps) +
          ",\n  \"class\": " + std::to_string(s.class_id) + ",\n  \"difficulty\": " +
          std::to_string(s.difficulty) + ",\n  \"time_of_day\": " + std::to_string(s.time_of_day) +
-         "\n}\n";
+         ",\n  \"field\": \"" + FieldName(s.field) + "\",\n  \"opponent_cars\": [" + cars + "]\n}\n";
 }
 
 // The value of "name": in a flat JSON object ("" when absent): a string's text or a number.
@@ -176,6 +198,10 @@ inline std::string JsonValue(const std::string& json, const std::string& name) {
     const auto end = json.find('"', p + 1);
     return end == std::string::npos ? "" : json.substr(p + 1, end - p - 1);
   }
+  if (p < json.size() && json[p] == '[') {
+    const auto end = json.find(']', p);
+    return end == std::string::npos ? "" : json.substr(p, end - p + 1);
+  }
   auto end = p;
   while (end < json.size() && (std::isdigit(static_cast<unsigned char>(json[end])) || json[end] == '-')) ++end;
   return json.substr(p, end - p);
@@ -189,32 +215,249 @@ inline Settings FromJson(const std::string& json) {
     const std::string v = JsonValue(json, name);
     return v.empty() || v[0] == '-' ? fallback : uint32_t(std::strtoul(v.c_str(), nullptr, 10));
   };
+  const uint32_t version = num("version", 1);
   s.opponents = num("opponents", s.opponents);
   s.laps = num("laps", s.laps);
-  s.class_id = num("class", s.class_id);
+  // version 1's class was the opponents' class with your car in any class; version 2 starts
+  // from your car's class (an explicit class is the opponents' only)
+  if (version >= 2) s.class_id = num("class", s.class_id);
   s.difficulty = num("difficulty", s.difficulty);
   s.time_of_day = num("time_of_day", s.time_of_day);
+  const std::string field = JsonValue(json, "field");
+  s.field = field == "any" ? Field::kAny : field == "garage" ? Field::kGarage : Field::kClass;
+  const std::string cars = JsonValue(json, "opponent_cars");
+  size_t n = 0;
+  for (size_t p = 0; p < cars.size() && n < s.picks.size();) {
+    if (!std::isdigit(static_cast<unsigned char>(cars[p]))) {
+      if (cars[p] == '-') return Sanitize(s);  // not a car list of ours: no picks past here
+      ++p;
+      continue;
+    }
+    size_t end = p;
+    while (end < cars.size() && std::isdigit(static_cast<unsigned char>(cars[end]))) ++end;
+    s.picks[n++] = uint32_t(std::strtoul(cars.substr(p, end - p).c_str(), nullptr, 10));
+    p = end;
+  }
   return Sanitize(s);
+}
+
+// ---- The class rules (#1127 phase 4a) ------------------------------------------------------
+// Your car's class (default): the opponents are of your car's class and the game upgrades
+// them towards your car (Events.UpgradeAI). An explicit class is the opponents' only: they
+// drive stock cars of that class and the event's class is the higher of it and yours, so your
+// car is always allowed in (no car change).
+// `player` is your car's class (1..9), 0 when it could not be read.
+
+inline uint32_t PoolClass(uint32_t chosen, uint32_t player) {
+  if (chosen != kYourCarsClass) return chosen;
+  return player >= 1 && player <= 9 ? player : 4;  // B when unknown
+}
+inline uint32_t TargetClass(uint32_t chosen, uint32_t player) {
+  const uint32_t pool = PoolClass(chosen, player);
+  return player >= 1 && player <= 9 ? std::max(pool, player) : pool;
+}
+inline bool UpgradeAi(uint32_t chosen) { return chosen == kYourCarsClass; }
+
+// ---- The field -----------------------------------------------------------------------------
+
+inline bool InPool(const std::vector<uint32_t>& pool, uint32_t car) {
+  return car && std::find(pool.begin(), pool.end(), car) != pool.end();
+}
+
+// The pool's cars in a shuffled order (`seed`: a random number the caller draws), `first`
+// (garage cars) before the rest.
+inline std::vector<uint32_t> Shuffled(const std::vector<uint32_t>& pool, const std::vector<uint32_t>& first,
+                                      uint32_t seed) {
+  uint64_t state = seed * 6364136223846793005ull + 1442695040888963407ull;
+  auto next = [&state](size_t n) {
+    state = state * 6364136223846793005ull + 1442695040888963407ull;
+    return size_t((state >> 33) % n);
+  };
+  auto shuffle = [&](std::vector<uint32_t>& v) {
+    for (size_t i = v.size(); i > 1; --i) std::swap(v[i - 1], v[next(i)]);
+  };
+  std::vector<uint32_t> head, tail;
+  for (uint32_t car : first)
+    if (InPool(pool, car) && !InPool(head, car)) head.push_back(car);
+  for (uint32_t car : pool)
+    if (!InPool(head, car) && !InPool(tail, car)) tail.push_back(car);
+  shuffle(head);
+  shuffle(tail);
+  head.insert(head.end(), tail.begin(), tail.end());
+  return head;
+}
+
+// The game's picks: one car of the pool per opponent whose own pick is not in the pool, in
+// Shuffled order, each car once while the pool has cars nobody has (a pool smaller than the
+// field repeats cars). 0 where your pick stands.
+inline std::array<uint32_t, kMaxCars> Draw(const std::vector<uint32_t>& pool, const std::vector<uint32_t>& first,
+                                           const std::array<uint32_t, kMaxCars>& picks, uint32_t seed) {
+  std::array<uint32_t, kMaxCars> out{};
+  if (pool.empty()) return out;
+  const std::vector<uint32_t> order = Shuffled(pool, first, seed);
+  std::vector<uint32_t> taken;
+  for (uint32_t p : picks)
+    if (InPool(pool, p)) taken.push_back(p);
+  size_t next = 0;
+  for (size_t n = 0; n < out.size(); ++n) {
+    if (InPool(pool, picks[n])) continue;  // the player's own pick shows instead
+    for (size_t tries = 0; tries < order.size(); ++tries) {
+      const uint32_t car = order[(next + tries) % order.size()];
+      if (!InPool(taken, car)) {
+        out[n] = car;
+        next = (next + tries + 1) % order.size();
+        break;
+      }
+    }
+    if (!out[n]) out[n] = order[next++ % order.size()];
+    taken.push_back(out[n]);
+  }
+  return out;
+}
+
+// The car per opponent: yours where it is in the pool, else the game's draw.
+inline std::array<uint32_t, kMaxCars> FieldCars(const std::vector<uint32_t>& pool,
+                                                const std::array<uint32_t, kMaxCars>& picks,
+                                                const std::array<uint32_t, kMaxCars>& drawn) {
+  std::array<uint32_t, kMaxCars> out{};
+  for (size_t n = 0; n < out.size(); ++n) out[n] = InPool(pool, picks[n]) ? picks[n] : drawn[n];
+  return out;
+}
+
+// ---- Names (UTF-8: the game's localized names, e.g. CITROËN) ------------------------------
+
+// The UTF-8 text as code points (a broken sequence: '?').
+inline std::vector<uint32_t> CodePoints(const std::string& text) {
+  std::vector<uint32_t> out;
+  for (size_t i = 0; i < text.size();) {
+    const auto b = static_cast<unsigned char>(text[i]);
+    const size_t n = b < 0x80 ? 1 : (b >> 5) == 6 ? 2 : (b >> 4) == 14 ? 3 : (b >> 3) == 30 ? 4 : 0;
+    uint32_t c = n == 1 ? b : n == 2 ? b & 0x1F : n == 3 ? b & 0x0F : b & 0x07;
+    bool ok = n && i + n <= text.size();
+    for (size_t k = 1; ok && k < n; ++k) {
+      const auto t = static_cast<unsigned char>(text[i + k]);
+      ok = (t >> 6) == 2;
+      c = c << 6 | (t & 0x3F);
+    }
+    out.push_back(ok ? c : '?');
+    i += ok ? n : 1;
+  }
+  return out;
+}
+
+inline std::string Utf8(const std::vector<uint32_t>& points) {
+  std::string out;
+  for (uint32_t c : points) {
+    if (c < 0x80) {
+      out += char(c);
+    } else if (c < 0x800) {
+      out += char(0xC0 | c >> 6); out += char(0x80 | (c & 63));
+    } else if (c < 0x10000) {
+      out += char(0xE0 | c >> 12); out += char(0x80 | (c >> 6 & 63)); out += char(0x80 | (c & 63));
+    } else {
+      out += char(0xF0 | c >> 18); out += char(0x80 | (c >> 12 & 63));
+      out += char(0x80 | (c >> 6 & 63)); out += char(0x80 | (c & 63));
+    }
+  }
+  return out;
+}
+
+// Upper case as the page shows names: ASCII and the Latin-1 letters (é -> É).
+inline std::string Upper(const std::string& text) {
+  auto points = CodePoints(text);
+  for (auto& c : points) {
+    if (c >= 'a' && c <= 'z') c -= 0x20;
+    else if (c >= 0xE0 && c <= 0xFE && c != 0xF7) c -= 0x20;
+  }
+  return Utf8(points);
+}
+
+// A car's name for the page's value column (about 22 characters fit between its arrows):
+// "YEAR MAKE MODEL", else without the year, else cut with a full stop.
+inline constexpr size_t kNameWidth = 22;
+inline std::string ShortName(const std::string& year, const std::string& make, const std::string& model) {
+  auto join = [](std::initializer_list<const std::string*> parts) {
+    std::string out;
+    for (const auto* p : parts)
+      if (!p->empty()) out += (out.empty() ? "" : " ") + *p;
+    return out;
+  };
+  auto width = [](const std::string& t) { return CodePoints(t).size(); };
+  std::string name = join({&year, &make, &model});
+  if (width(name) <= kNameWidth) return name;
+  name = join({&make, &model});
+  if (width(name) <= kNameWidth) return name;
+  auto points = CodePoints(name);
+  points.resize(kNameWidth - 1);
+  while (!points.empty() && (points.back() == ' ' || points.back() == '-')) points.pop_back();
+  return Utf8(points) + ".";
+}
+
+// SQL for a list of cars with their names, `where` on Data_Car c: carId and carYear as text,
+// makeName and carName (string ids the game localizes), in class and PI order.
+inline std::string CarListSql(const std::string& where) {
+  return "SELECT CAST(c.Id AS TEXT) AS carId, CAST(c.Year AS TEXT) AS carYear, m.DisplayName AS makeName, "
+         "c.DisplayName AS carName FROM Data_Car c INNER JOIN List_CarMake m ON c.MakeId=m.ID WHERE "
+         "IsCarInstalled(c.Id) AND " + where + " ORDER BY c.ClassID, c.PerformanceIndex, c.Id";
+}
+
+// The pool: installed, selectable cars of the class; ANY CLASS: of every class, no unicorns.
+// (YOUR GARAGE: the class's pool, with the garage's cars drawn first.)
+inline std::string PoolSql(Field field, uint32_t pool_class) {
+  return CarListSql(field == Field::kAny ? std::string("c.IsSelectable=1 AND c.IsUnicorn=0")
+                                         : "c.IsSelectable=1 AND c.ClassID=" + std::to_string(pool_class));
+}
+
+// The garage's cars (`view`: CGarage::GetViewName, its Id the garage id, CarId the model)
+// except the one you drive (`current`, a garage id).
+inline std::string GarageSql(const std::string& view, uint32_t current) {
+  for (char ch : view)
+    if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_' && ch != '.') return {};
+  if (view.empty()) return {};
+  return CarListSql("c.Id IN (SELECT CarId FROM " + view + " WHERE Id<>" + std::to_string(current) + ")");
 }
 
 // The SQL that turns career event `event` (a festival race whose activation the circuit's
 // free drive has: the copy of Colorado's game modes) into the circuit's race: Custom Race's
-// TEMP shadows (opponents of the class, no restrictions, time of day) and its race on the
+// TEMP shadows (no restrictions, time of day; its pool is of `pool_class`) and its race on the
 // circuit's race row with the laps and the opponents' skill. The player starts at the back.
-inline std::vector<std::string> RaceStatements(const Settings& in, uint32_t event, int race_row) {
+// Opponent n drives cars[n] (Data_Car.Id), a random colour of that car; a car that is not
+// installed is replaced by the pool's car n (and the row is left out when the pool is empty:
+// the caller counts the rows before it starts the race).
+inline std::vector<std::string> RaceStatements(const Settings& in, uint32_t event, int race_row,
+                                               const std::vector<uint32_t>& cars, uint32_t pool_class,
+                                               uint32_t target_class, bool upgrade_ai) {
   const Settings s = Sanitize(in);
   forza::custom_race::Settings c;
   c.event = event;
-  c.class_id = s.class_id;
+  c.class_id = pool_class;
   c.laps = s.laps;
   c.opponents = s.opponents;
   c.time_of_day = s.time_of_day;
-  auto sql = forza::custom_race::ArmStatements(c, true);
+  auto sql = forza::custom_race::ArmEventStatements(c, true);
   const std::string e = std::to_string(event);
+  for (uint32_t n = 0; n < s.opponents; ++n) {
+    const std::string k = std::to_string(n);
+    const std::string car = std::to_string(n < cars.size() ? cars[n] : 0);
+    const std::string ordinal =
+        "COALESCE((SELECT Id FROM Data_Car WHERE Id=" + car + " AND IsCarInstalled(Id)),"
+        "(SELECT Id FROM temp.CustomRacePool WHERE rowid=" + k +
+        "%(SELECT COUNT(*) FROM temp.CustomRacePool)+1))";
+    sql.push_back(
+        "INSERT INTO temp.EventParticipants (ID,EventID,Priority,Ordinal,ColorSequence,BucketId,"
+        "HorizonEventID,AIPlayerID,LiveryLevel,TuningLevel) SELECT " +
+        std::to_string(900000 + n) + "," + e + "," + k + ",o.Id,COALESCE((SELECT Sequence FROM "
+        "Combo_Colors WHERE Ordinal=o.Id ORDER BY RANDOM() LIMIT 1)," + std::to_string(n + 1) +
+        "),0,COALESCE((SELECT HorizonEventID FROM temp.CustomRaceDrivers LIMIT 1),''),"
+        "COALESCE((SELECT AIPlayerID FROM temp.CustomRaceDrivers WHERE rowid=" + k +
+        "%(SELECT COUNT(*) FROM temp.CustomRaceDrivers)+1)," + std::to_string(n + 1) +
+        "),0,0 FROM (SELECT " + ordinal + " AS Id) o WHERE o.Id IS NOT NULL");
+  }
   sql.push_back("UPDATE temp.Races SET TrackId=" + std::to_string(race_row) + ", NumLaps=" +
                 std::to_string(s.laps) + " WHERE EventId=" + e);
   sql.push_back("UPDATE temp.Events SET PlayerGridPosition=" + std::to_string(s.opponents + 1) +
-                " WHERE Id=" + e);
+                ", TargetClass=" + std::to_string(target_class) + ", UpgradeAI=" +
+                (upgrade_ai ? "1" : "0") + " WHERE Id=" + e);
   const auto& d = kDifficulties[s.difficulty];
   if (d.skill >= 0) {
     std::string u = "UPDATE temp.Events SET ";
@@ -225,6 +468,13 @@ inline std::vector<std::string> RaceStatements(const Settings& in, uint32_t even
     sql.push_back(u.substr(0, u.size() - 2) + " WHERE Id=" + e);
   }
   return sql;
+}
+
+// The rows the race will have: opponents of `event` whose car is installed (the game's CPU
+// field query joins the same way). Must equal the opponent count before the race starts.
+inline std::string CountSql(uint32_t event) {
+  return "SELECT COUNT(*) FROM temp.EventParticipants p INNER JOIN Data_Car c ON p.Ordinal=c.Id WHERE "
+         "p.EventID=" + std::to_string(event) + " AND IsCarInstalled(c.Id)";
 }
 
 inline std::vector<std::string> DisarmStatements() { return forza::custom_race::DisarmStatements(); }

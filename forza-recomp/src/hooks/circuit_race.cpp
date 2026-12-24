@@ -6,8 +6,11 @@
 //    CIRCUITS (id 0x7002) above GRAPHICS when a circuit is mounted (fm4_track_mount.cpp).
 // 2. Choosing it opens the game's difficulty-style options page (popup 5, as GRAPHICS and
 //    Custom Race do; graphics_menu.cpp hands its four hooks here first): CIRCUIT, MODE (Free
-//    Drive / Race), OPPONENTS (1-7: TrackRoute101's grid has 8 places), LAPS, CAR CLASS (of the
-//    opponents' cars), AI DIFFICULTY and TIME OF DAY; the race rows are disabled in Free Drive.
+//    Drive / Race), OPPONENTS (1-7: TrackRoute101's grid has 8 places), LAPS, CAR CLASS (your
+//    car's class, or one for the opponents only), OPPONENT CARS (same class / any class / your
+//    garage), AI DIFFICULTY, TIME OF DAY and OPPONENT 1..7 (each opponent's car by name: Left/
+//    Right chooses, X draws new ones for the game's choices); the race rows are disabled in Free
+//    Drive.
 //    A circuit is listed only when its Tracks rows are in the game's database (the launcher
 //    loads them as a mod). The choices are kept in <data>/circuit-race.json.
 // 3. A (START) arms the session (circuits.cpp: free roam's row 317 becomes the circuit's free
@@ -21,7 +24,8 @@
 //    Colorado's), the event FR02 (Recaro Rush, a festival circuit race; any other festival
 //    activation of the save when FR02 is not there) is shadowed for the race with Custom
 //    Race's TEMP tables (platform/circuits.h RaceStatements: the race on the circuit's race
-//    row, laps, opponents of the class, AI skill, time of day) and started as the benchmark
+//    row, laps, one CPU driver per OPPONENT row's car, the class rules, AI skill, time of day;
+//    the field is counted before the race starts) and started as the benchmark
 //    starts FR02: CActivityCareerEventActivation::Activate (8296B130), then
 //    StartFlow("load_into_event", "enter") (82997058). The pre-race menu, countdown, race and
 //    results are the game's; the event pays as a Custom Race does, and nothing is stored or
@@ -33,6 +37,7 @@
 
 #include "circuit_race.h"
 #include "circuits.h"
+#include "fh1_game_database.h"
 #include "fm4_lap_timer.h"
 
 #include "../platform/guest_memory.h"
@@ -54,7 +59,10 @@
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <map>
+#include <random>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #if defined(FORZA_TITLE_UPDATE) && FORZA_TITLE_UPDATE == 4
@@ -65,7 +73,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 namespace fs = std::filesystem;
 
-constexpr uint32_t kEventAccept = 0x5D, kEventBack = 0x60;
+constexpr uint32_t kEventAccept = 0x5D, kEventBack = 0x60, kEventX = 0x99;
 constexpr uint32_t kSinglePlayer = 10;          // the title list's Single Player id
 constexpr uint32_t kActivationVtable = 0x8200C104;  // GameModes::CActivityCareerEventActivation
 constexpr uint32_t kActivationEvent = 404;      // its event id
@@ -134,11 +142,21 @@ class Ui {
   void Destroy(uint32_t object) {
     if (object) Virtual(object, 0, {object, 1});
   }
-  uint32_t Text(const std::string& text) {
+  // UTF-8 text (car names are localized) as the game's UTF-16 text object.
+  uint32_t Text(const std::string& utf8) {
+    std::vector<uint16_t> text;
+    for (uint32_t c : circuits::CodePoints(utf8)) {
+      if (c >= 0x10000) {
+        text.push_back(uint16_t(0xD800 + ((c - 0x10000) >> 10)));
+        text.push_back(uint16_t(0xDC00 + ((c - 0x10000) & 0x3FF)));
+      } else {
+        text.push_back(uint16_t(c));
+      }
+    }
     if (!scratch_ || text.size() > 240) return 0;
     auto* out = GuestPtr(base_, scratch_ + 32);
     for (size_t i = 0; i < text.size(); ++i) {
-      out[i * 2] = 0;
+      out[i * 2] = uint8_t(text[i] >> 8);
       out[i * 2 + 1] = uint8_t(text[i]);
     }
     out[text.size() * 2] = out[text.size() * 2 + 1] = 0;
@@ -254,19 +272,120 @@ void SaveSettings() {
   }
 }
 
+// ---- Cars --------------------------------------------------------------------------------
+
+bool Plausible(uint32_t p) { return p >= 0x10000 && p < 0xF0000000; }
+
+// The car you drive: its model and class. In the world through the player's choices (as
+// discord_details.cpp reads it); at the title, where they may hold no car yet, through the
+// garage's current car (CGarage::GetCurCarId / GetViewName, the garage's SQL view).
+struct PlayerCar {
+  uint32_t model = 0, car_class = 0;
+  uint32_t garage = 0, current = 0;  // the garage and its current car (garage id), 0: unknown
+  std::string view;                  // the garage's view name
+  const char* how = "unknown";
+};
+
+PlayerCar ReadPlayerCar(Ui& ui) {
+  PlayerCar p;
+  uint8_t* base = ui.base();
+  const uint32_t player = ui.Call(0x82915BE0);  // CLobby::GetLocalPlayer
+  if (!Plausible(player) || !Plausible(Read(base, player))) return p;
+  const uint32_t choices = ui.Virtual(player, 0x78, {player});  // CPlayerChoices
+  if (Plausible(choices)) {
+    const uint32_t slot = ui.Call(0x826BDCB0, {choices});
+    const uint32_t model = Plausible(slot) ? Read(base, slot) : 0;
+    const uint32_t cls = ui.Call(0x825E6518, {choices});
+    if (model && model < 0x10000 && cls >= 1 && cls <= 9) {
+      p.model = model;
+      p.car_class = cls;
+      p.how = "player";
+    }
+  }
+  const uint32_t garage = ui.Virtual(player, 0x64, {player});
+  if (Plausible(garage)) {
+    p.garage = garage;
+    p.current = ui.Call(0x825979B8, {garage});  // CGarage::GetCurCarId
+    const uint32_t name = ui.Call(0x8259DB40, {garage});  // CGarage::GetViewName
+    if (Plausible(name))
+      for (uint32_t i = 0; i < 64; ++i) {
+        const char c = char(*GuestPtr(base, name + i));
+        if (!c) break;
+        p.view += c;
+      }
+    if (!p.car_class && !p.view.empty() && p.view.find_first_not_of(
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.") == std::string::npos) {
+      int32_t cls = 0, model = 0;
+      const std::string where = " FROM " + p.view + " WHERE Id=" + std::to_string(p.current);
+      if (ui.Sql("SELECT ClassID" + where, &cls) && cls >= 1 && cls <= 9 && ui.Sql("SELECT CarId" + where, &model)) {
+        p.car_class = uint32_t(cls);
+        p.model = uint32_t(model);
+        p.how = "garage";
+      }
+    }
+  }
+  return p;
+}
+
+struct Car {
+  uint32_t id = 0;
+  std::string name;
+};
+
+// Cars with their localized names (circuits::CarListSql's columns).
+std::vector<Car> ReadCars(Ui& ui, const std::string& sql, uint32_t limit = 800) {
+  std::vector<Car> out;
+  if (sql.empty()) return out;
+  namespace db = forza::fh1_game_database;
+  const uint32_t scratch = REX_KERNEL_MEMORY()->SystemHeapAlloc(db::kScratchSize);
+  if (!scratch) return out;
+  {
+    db::Guest g(ui.context(), ui.base(), scratch);
+    const auto rows = db::QueryRows(g, sql,
+        {{"carId", db::Kind::kRaw}, {"carYear", db::Kind::kRaw}, {"makeName", db::Kind::kText},
+         {"carName", db::Kind::kText}}, limit);
+    for (const auto& r : rows) {
+      Car c;
+      c.id = uint32_t(std::strtoul(r[0].c_str(), nullptr, 10));
+      if (!c.id) continue;
+      const int year = std::atoi(r[1].c_str());
+      c.name = circuits::ShortName(year >= 1886 && year <= 2100 ? r[1] : std::string(), circuits::Upper(r[2]),
+                                   circuits::Upper(r[3]));
+      if (c.name.empty()) c.name = "CAR " + r[0];
+      out.push_back(std::move(c));
+    }
+  }
+  REX_KERNEL_MEMORY()->SystemHeapFree(scratch);
+  return out;
+}
+
 // ---- The page ----------------------------------------------------------------------------
 
-enum Kind { kCircuit, kMode, kOpponents, kLaps, kClass, kDifficulty, kTime };
+enum Kind { kCircuit, kMode, kOpponents, kLaps, kClass, kField, kDifficulty, kTime, kOpponent };
 struct Row {
   uint32_t object = 0;
   Kind kind = kCircuit;
   std::vector<uint32_t> values;
+  uint32_t index = 0;  // kOpponent: which opponent
 };
 std::vector<Row> rows;
 size_t selected_row = 0;
 std::vector<const circuits::Circuit*> listed;  // circuits whose rows are in the database
 std::vector<bool> listed_race;                 // ... with a race row there too
 bool intro_done = true;
+
+// The opponents: the pool the OPPONENT rows offer, the game's draw and what each row shows.
+PlayerCar player_car;                          // read when the page opens
+std::vector<Car> pool;                         // in the spinner's order
+std::vector<uint32_t> pool_ids, garage_ids;
+std::array<uint32_t, circuits::kMaxCars> drawn{}, shown{};
+uint32_t pool_class_built = ~0u;
+circuits::Field pool_field_built = circuits::Field::kClass;
+// The OPPONENT rows' choices by pool (class, field) and row, destroyed with the page: a pool you come
+// back to shows its lists again (up to 800 names in each of the seven).
+std::map<std::tuple<uint32_t, uint32_t, uint32_t>, uint32_t> opponent_choices;
+Clock::time_point last_new_opponents{};
+std::array<uint32_t, circuits::kMaxCars> race_cars{};  // what START raced with
 
 uint32_t title_menu = 0;
 bool opening = false;
@@ -283,6 +402,18 @@ std::atomic<bool> race_armed{false};           // the TEMP shadows are in place
 bool race_seen = false;                        // its race world loaded since
 Clock::time_point race_requested{};
 
+const char* ClassLabel(uint32_t id) {
+  for (const auto& c : forza::custom_race::kClasses)
+    if (c.id == id) return c.label;
+  return "";
+}
+
+std::string CarLabel(uint32_t id) {
+  for (const auto& c : pool)
+    if (c.id == id) return c.name;
+  return id ? "CAR " + std::to_string(id) : "NO CARS";
+}
+
 std::string Label(Kind kind, uint32_t value) {
   namespace cr = forza::custom_race;
   switch (kind) {
@@ -292,57 +423,85 @@ std::string Label(Kind kind, uint32_t value) {
     case kOpponents: return std::to_string(value);
     case kLaps: return std::to_string(value) + (value == 1 ? " LAP" : " LAPS");
     case kClass:
-      for (const auto& c : cr::kClasses)
-        if (c.id == value) return c.label;
-      return std::to_string(value);
+      if (value == circuits::kYourCarsClass)
+        return player_car.car_class ? std::string("YOUR CAR'S CLASS (") + ClassLabel(player_car.car_class) + ")"
+                                    : "YOUR CAR'S CLASS";
+      return ClassLabel(value);
+    case kField:
+      return value == uint32_t(circuits::Field::kAny)      ? "ANY CLASS"
+             : value == uint32_t(circuits::Field::kGarage) ? "YOUR GARAGE"
+                                                            : "SAME CLASS";
     case kDifficulty: return value < circuits::kDifficultyCount ? circuits::kDifficulties[value].label : "";
     case kTime:
       for (const auto& t : cr::kTimes)
         if (t.seconds == value) return t.seconds ? t.label : "FESTIVAL DEFAULT";
       return std::to_string(value);
+    case kOpponent: return CarLabel(value);
   }
   return {};
 }
 
-const char* RowName(Kind kind) {
-  switch (kind) {
+std::string RowName(const Row& row) {
+  switch (row.kind) {
     case kCircuit: return "CIRCUIT";
     case kMode: return "MODE";
     case kOpponents: return "OPPONENTS";
     case kLaps: return "LAPS";
     case kClass: return "CAR CLASS";
+    case kField: return "OPPONENT CARS";
     case kDifficulty: return "AI DIFFICULTY";
     case kTime: return "TIME OF DAY";
+    case kOpponent: return "OPPONENT " + std::to_string(row.index + 1);
   }
   return "";
 }
 
-std::string Help(Kind kind) {
+uint32_t& Value(Kind kind);
+
+std::string Help(const Row* row) {
   if (!intro_done) return "Finish the festival's opening drive in Single Player first, then come back here.";
   if (listed.empty())
     return "No imported circuit is loaded: start the game from the launcher (Mods > Forza Motorsport 4 tracks).";
-  switch (kind) {
+  switch (row ? row->kind : kCircuit) {
     case kCircuit: return "An imported circuit. Colorado stays as it is: Pause > Quit takes you back to the title.";
     case kMode: return "Free Drive: drive the circuit, with timed laps. Race: CPU opponents on the circuit, in your current car.";
     case kOpponents: return "Race only. Number of CPU drivers on the grid, from 1 to 7. You start at the back.";
     case kLaps: return "Race only. Number of laps.";
-    case kClass: return "Race only. Your opponents drive cars of this class. You race in your current car.";
+    case kClass: {
+      std::string mine = player_car.car_class ? std::string(" (class ") + ClassLabel(player_car.car_class) + ")" : "";
+      if (Value(kClass) == circuits::kYourCarsClass)
+        return "Race only. Your opponents drive cars of your car's class" + mine +
+               ", upgraded to match your car. You race in your current car.";
+      return std::string("Race only. Your opponents drive stock class ") + ClassLabel(Value(kClass)) +
+             " cars. You race in your current car" + mine + ".";
+    }
+    case kField:
+      return "Race only. Same class: cars of the car class. Any class: every car. Your garage: your garage's "
+             "cars first. X: new opponents.";
     case kDifficulty: return "Race only. How fast the CPU drivers are. Profile setting keeps your difficulty settings.";
     case kTime: return "Race only. Time of day at the start.";
+    case kOpponent: {
+      std::string text = "Race only. Left/Right: this opponent's car. X: new opponents (your choices stay; "
+                         "X twice: all new).";
+      const bool mine = row && circuits::InPool(pool_ids, settings.picks[row->index]);
+      return text + (mine ? " Your choice." : " The game's choice.");
+    }
   }
   return "";
 }
 
 uint32_t& Value(Kind kind) {
-  static uint32_t circuit_index = 0, mode = 0;
+  static uint32_t circuit_index = 0, mode = 0, field = 0, none = 0;
   switch (kind) {
     case kCircuit: return circuit_index;
     case kMode: return mode;
     case kOpponents: return settings.opponents;
     case kLaps: return settings.laps;
     case kClass: return settings.class_id;
+    case kField: return field;
     case kDifficulty: return settings.difficulty;
     case kTime: return settings.time_of_day;
+    case kOpponent: return none;
   }
   return mode;
 }
@@ -351,6 +510,43 @@ size_t CircuitIndex() { return Value(kCircuit) < listed.size() ? Value(kCircuit)
 bool RaceOffered() {
   const size_t i = CircuitIndex();
   return i < listed_race.size() && listed_race[i];
+}
+
+uint32_t Seed() {
+  static std::mt19937 random{std::random_device{}()};
+  return uint32_t(random());
+}
+
+// The pool for the current CAR CLASS and OPPONENT CARS, and the game's draw from it.
+void BuildPool(Ui& ui) {
+  const auto t0 = Clock::now();
+  const auto field = circuits::Field(Value(kField));
+  const uint32_t cls = circuits::PoolClass(settings.class_id, player_car.car_class);
+  pool = ReadCars(ui, circuits::PoolSql(field, cls));
+  garage_ids.clear();
+  if (field == circuits::Field::kGarage) {
+    // the garage's cars of any class come first in the list, then the class's
+    auto garage = ReadCars(ui, circuits::GarageSql(player_car.view, player_car.current), 400);
+    for (const auto& c : garage) garage_ids.push_back(c.id);
+    for (auto& c : pool)
+      if (std::find(garage_ids.begin(), garage_ids.end(), c.id) == garage_ids.end()) garage.push_back(std::move(c));
+    pool = std::move(garage);
+  }
+  pool_ids.clear();
+  for (const auto& c : pool) pool_ids.push_back(c.id);
+  pool_class_built = settings.class_id;
+  pool_field_built = field;
+  drawn = circuits::Draw(pool_ids, garage_ids, settings.picks, Seed());
+  shown = circuits::FieldCars(pool_ids, settings.picks, drawn);
+  REXLOG_INFO("CIRCUITS: opponents' pool: {} car(s), field {}, class {} ({} garage car(s)), {} ms", pool.size(),
+              circuits::FieldName(field), cls, garage_ids.size(),
+              std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count());
+}
+
+void Redraw(bool all) {
+  if (all) settings.picks = {};
+  drawn = circuits::Draw(pool_ids, garage_ids, settings.picks, Seed());
+  shown = circuits::FieldCars(pool_ids, settings.picks, drawn);
 }
 
 void BuildRows() {
@@ -366,15 +562,19 @@ void BuildRows() {
   Row laps{0, kLaps, {}};
   for (uint32_t n = cr::kMinLaps; n <= cr::kMaxLaps; ++n) laps.values.push_back(n);
   rows.push_back(laps);
-  Row cls{0, kClass, {}};
+  Row cls{0, kClass, {circuits::kYourCarsClass}};
   for (const auto& k : cr::kClasses) cls.values.push_back(k.id);
   rows.push_back(cls);
+  rows.push_back({0, kField, {0, 1, 2}});
   Row diff{0, kDifficulty, {}};
   for (uint32_t n = 0; n < circuits::kDifficultyCount; ++n) diff.values.push_back(n);
   rows.push_back(diff);
   Row tod{0, kTime, {}};
   for (const auto& t : cr::kTimes) tod.values.push_back(t.seconds);
   rows.push_back(tod);
+  std::vector<uint32_t> cars = pool_ids;
+  if (cars.empty()) cars.push_back(0);
+  for (uint32_t n = 0; n < circuits::kMaxCars; ++n) rows.push_back({0, kOpponent, cars, n});
 }
 
 uint32_t MakeChoices(Ui& ui, const Row& row) {
@@ -390,20 +590,86 @@ uint32_t MakeChoices(Ui& ui, const Row& row) {
   return choices;
 }
 
-void SyncRows(uint8_t* base) {
+uint32_t OpponentChoices(Ui& ui, const Row& row) {
+  uint32_t& choices = opponent_choices[{pool_class_built, uint32_t(pool_field_built), row.index}];
+  if (!choices) choices = MakeChoices(ui, row);
+  return choices;
+}
+
+// Each OPPONENT row's spinner on the car it shows.
+void PlaceOpponents(uint8_t* base) {
+  for (const auto& row : rows) {
+    if (!row.object || row.kind != kOpponent) continue;
+    const auto at = std::find(row.values.begin(), row.values.end(), shown[row.index]);
+    Write(base, row.object + 8, at == row.values.end() ? 0 : uint32_t(at - row.values.begin()));
+  }
+}
+
+// The spinners redraw what changed (graphics_menu.cpp's refresh: the component's list +0x6C).
+void RefreshPage(Ui& ui) {
+  const uint32_t component = Read(ui.base(), page + 0x16C);
+  if (component) ui.Virtual(component + 0x6C, 0x28, {component + 0x6C});
+}
+
+// A new pool (CAR CLASS or OPPONENT CARS changed): new choices for every OPPONENT row. Each row
+// has its own list: the list (CDynamicListDataSource) keeps the spinner's position, so rows
+// sharing one moved together.
+void RebuildOpponents(Ui& ui) {
+  BuildPool(ui);
+  std::vector<uint32_t> cars = pool_ids;
+  if (cars.empty()) cars.push_back(0);
+  for (auto& row : rows) {
+    if (row.kind != kOpponent) continue;
+    row.values = cars;
+    if (!row.object) continue;
+    if (const uint32_t choices = OpponentChoices(ui, row)) Write(ui.base(), row.object + 4, choices);
+  }
+  PlaceOpponents(ui.base());
+  RefreshPage(ui);
+}
+
+void SyncRows(Ui& ui) {
+  uint8_t* base = ui.base();
   for (const auto& row : rows) {
     if (!row.object) continue;
     const uint32_t choice = Read(base, row.object + 8);
-    if (choice < row.values.size()) Value(row.kind) = row.values[choice];
+    if (choice >= row.values.size()) continue;
+    if (row.kind == kOpponent) {
+      // a car you chose on this row (the row shows another than it did)
+      const uint32_t car = row.values[choice];
+      if (car && car != shown[row.index]) {
+        settings.picks[row.index] = car;
+        shown[row.index] = car;
+        if (Trace()) REXLOG_INFO("CIRCUITS: opponent {} is your choice: car {} ({})", row.index + 1, car, CarLabel(car));
+      }
+      continue;
+    }
+    Value(row.kind) = row.values[choice];
   }
   if (!RaceOffered()) Value(kMode) = 0;
-  // the race rows are the game's disabled rows in Free Drive (spinner item +0x18, its IsEnabled)
+  if (page && (settings.class_id != pool_class_built || circuits::Field(Value(kField)) != pool_field_built))
+    RebuildOpponents(ui);
+  // the race rows are the game's disabled rows in Free Drive (spinner item +0x18, its IsEnabled),
+  // and the OPPONENT rows past the opponent count
   const bool race = Value(kMode) == 1;
   for (const auto& row : rows) {
     if (!row.object) continue;
-    const bool on = row.kind == kCircuit || (row.kind == kMode ? RaceOffered() : race);
+    bool on = row.kind == kCircuit || (row.kind == kMode ? RaceOffered() : race);
+    if (row.kind == kOpponent) on = on && row.index < settings.opponents && !pool_ids.empty();
     *GuestPtr(base, row.object + 0x18) = on ? 0 : 1;
   }
+}
+
+void NewOpponents(Ui& ui) {
+  const auto now = Clock::now();
+  const bool all = now - last_new_opponents < std::chrono::seconds(2);
+  last_new_opponents = all ? Clock::time_point{} : now;
+  Redraw(all);
+  PlaceOpponents(ui.base());
+  RefreshPage(ui);
+  std::string list;
+  for (uint32_t n = 0; n < settings.opponents; ++n) list += " " + std::to_string(shown[n]);
+  REXLOG_INFO("CIRCUITS: new opponents{}:{}", all ? " (your choices cleared)" : "", list);
 }
 
 void ShiftOut(uint8_t* base, uint32_t node, float dy) {
@@ -431,7 +697,8 @@ void PageFooter(Ui& ui) {
   const uint32_t footer = ui.Call(0x82746638, {page});
   if (!footer) return;
   ui.Call(0x8289A908, {footer});
-  for (auto [index, label] : {std::pair{0u, "START"}, std::pair{1u, "BACK"}}) {
+  // X (footer slot 2): NEW OPPONENTS
+  for (auto [index, label] : {std::pair{0u, "START"}, std::pair{1u, "BACK"}, std::pair{2u, "NEW OPPONENTS"}}) {
     const uint32_t text = ui.Text(label);
     ui.Call(0x8289E2B0, {footer, index, text});
     ui.Release(text);
@@ -548,19 +815,39 @@ void StartRace(Ui& ui) {
   if (world_ready == Clock::time_point{}) world_ready = Clock::now();
   if (Clock::now() - world_ready < std::chrono::seconds(6)) return;
   race_pending = false;
+  // the class: your car's (read in the world now), or the chosen one for the opponents only
+  const PlayerCar mine = ReadPlayerCar(ui);
+  const uint32_t chosen = race_settings.class_id;
+  const uint32_t pool_class = circuits::PoolClass(chosen, mine.car_class);
+  const uint32_t target = circuits::TargetClass(chosen, mine.car_class);
+  const bool upgrade = circuits::UpgradeAi(chosen);
+  const std::vector<uint32_t> cars(race_cars.begin(), race_cars.begin() + race_settings.opponents);
   bool ok = true;
-  for (const auto& sql : circuits::RaceStatements(race_settings, event, circuit->info.race_row))
+  for (const auto& sql : circuits::RaceStatements(race_settings, event, circuit->info.race_row, cars, pool_class,
+                                                  target, upgrade))
     ok = ui.Sql(sql) && ok;
   race_armed = true;
   race_seen = false;
-  int32_t drivers = 0, track = 0;
+  int32_t drivers = 0, installed = 0, track = 0;
   ui.Sql("SELECT COUNT(*) FROM EventParticipants WHERE EventID=" + std::to_string(event), &drivers);
+  ui.Sql(circuits::CountSql(event), &installed);
   ui.Sql("SELECT TrackId FROM Races WHERE EventId=" + std::to_string(event), &track);
-  REXLOG_INFO("CIRCUITS: race on {} armed as event {}: row {}, {} laps, {} opponents ({} placed), class {}, "
+  REXLOG_INFO("CIRCUITS: race on {} armed as event {}: row {}, {} laps, {} opponents ({} placed, {} installed), "
+              "your car {} class {} ({}), class {} -> opponents' pool class {}, event class {}, AI upgrades {}, "
               "difficulty {}, time {}{}", circuit->info.key, event, track, race_settings.laps,
-              race_settings.opponents, drivers, race_settings.class_id, race_settings.difficulty,
-              race_settings.time_of_day, ok ? "" : " (some statements failed)");
-  if (!ok || drivers <= 0 || track != circuit->info.race_row) {
+              race_settings.opponents, drivers, installed, mine.model, mine.car_class, mine.how, chosen,
+              pool_class, target, upgrade ? "on" : "off", race_settings.difficulty, race_settings.time_of_day,
+              ok ? "" : " (some statements failed)");
+  for (uint32_t n = 0; n < race_settings.opponents; ++n) {
+    int32_t placed = 0;
+    ui.Sql("SELECT Ordinal FROM EventParticipants WHERE EventID=" + std::to_string(event) + " AND Priority=" +
+               std::to_string(n), &placed);
+    REXLOG_INFO("CIRCUITS: opponent {}: car {} ({}){}", n + 1, placed, CarLabel(uint32_t(placed)),
+                uint32_t(placed) == cars[n] ? (race_settings.picks[n] == cars[n] ? ", your choice" : ", the game's choice")
+                                            : ", replaced: the chosen car is not installed");
+  }
+  // the game's CPU field takes one row per driver: never start with fewer rows than drivers
+  if (!ok || drivers <= 0 || installed != int32_t(race_settings.opponents) || track != circuit->info.race_row) {
     Disarm(ui, "the race could not be set up");
     return;
   }
@@ -592,6 +879,11 @@ void Open(PPCContext& ctx, uint8_t* base, uint32_t menu) {
   for (size_t i = 0; i < listed.size(); ++i)
     if (listed[i]->info.key == settings.circuit) Value(kCircuit) = uint32_t(i);
   Value(kMode) = settings.mode == circuits::Mode::kRace && RaceOffered() ? 1 : 0;
+  Value(kField) = uint32_t(settings.field);
+  player_car = ReadPlayerCar(ui);
+  REXLOG_INFO("CIRCUITS: your car {} class {} (read from the {}; garage view '{}', current {})", player_car.model,
+              player_car.car_class, player_car.how, player_car.view, player_car.current);
+  BuildPool(ui);
   OpenPage(ui);
 }
 
@@ -612,30 +904,31 @@ bool TryBind(PPCContext& ctx, uint8_t* base) {
     if (!row.object) continue;
     for (uint32_t offset = 0; offset < 0x1C; offset += 4) Write(base, row.object + offset, 0);
     Write(base, row.object, 0x82049434);  // spinner item
-    const uint32_t label = ui.Text(RowName(row.kind));
+    const uint32_t label = ui.Text(RowName(row));
     ui.Call(0x82471820, {row.object + 0x10, label});
     ui.Release(label);
     Write(base, row.object + 0xC, uint32_t(i));
-    Write(base, row.object + 4, MakeChoices(ui, row));
-    const auto at = std::find(row.values.begin(), row.values.end(), Value(row.kind));
+    Write(base, row.object + 4, row.kind == kOpponent ? OpponentChoices(ui, row) : MakeChoices(ui, row));
+    const uint32_t value = row.kind == kOpponent ? shown[row.index] : Value(row.kind);
+    const auto at = std::find(row.values.begin(), row.values.end(), value);
     Write(base, row.object + 8, at == row.values.end() ? 0 : uint32_t(at - row.values.begin()));
     Write(base, ui.scratch(), row.object);
     ui.Call(0x826D9C80, {source + 0x18, ui.scratch()});
   }
-  SyncRows(base);
+  SyncRows(ui);
   selected_row = 0;
   ui.Call(0x827FBDD0, {page});
   ui.Call(0x82F1EC20, {page, ui.Hash("DIFFICULTY")});
   ui.Field(page, "TEXT_SCREEN_NAME", page + 0x1F4, "CIRCUITS");
   ui.Field(page, "TEXT_EARNINGS", page + 0x1E8, "");
   ui.Field(page, "TEXT_TITLE", page + 0x170, "CIRCUITS");
-  ui.Field(page, "TEXT_DESCRIPTION", page + 0x17C, Help(kCircuit));
+  ui.Field(page, "TEXT_DESCRIPTION", page + 0x17C, Help(nullptr));
   for (const char* path : {"parent.Layer.Group_BLADE.Group_EARNINGS",
                            "parent.Layer.Group_BLADE.Group_MENU.BONUS_BAR"}) {
     if (const uint32_t node = ui.Node(page, path)) ShiftOut(base, node, 10000.0f);
   }
   PageFooter(ui);
-  REXLOG_INFO("CIRCUITS: page built ({} rows)", rows.size());
+  REXLOG_INFO("CIRCUITS: page built ({} rows, {} opponents' cars)", rows.size(), pool.size());
   return true;
 }
 
@@ -646,8 +939,8 @@ bool TryNotify(PPCContext& ctx, uint8_t* base) {
   if (!ui) return true;
   const uint32_t component = Read(base, page + 0x16C);
   if (ctx.r5.u32 == component + 8) selected_row = ctx.r6.u32 < rows.size() ? ctx.r6.u32 : 0;
-  SyncRows(base);
-  if (!rows.empty()) ui.Binding(page + 0x17C, Help(rows[selected_row].kind));
+  SyncRows(ui);
+  if (!rows.empty()) ui.Binding(page + 0x17C, Help(&rows[selected_row]));
   return true;
 }
 
@@ -655,21 +948,29 @@ bool TryInput(PPCContext& ctx, uint8_t* base) {
   if (!page || ctx.r3.u32 != page) return false;
   Ui ui(ctx, base);
   if (!ui) return true;
-  const uint32_t event = ui.Event(page, ctx.r4.u32, {kEventAccept, kEventBack});
+  const uint32_t event = ui.Event(page, ctx.r4.u32, {kEventAccept, kEventBack, kEventX});
   if (event == kEventBack) {
     ui.Call(0x827F20F0, {page});
     return true;
   }
+  if (event == kEventX) {
+    SyncRows(ui);
+    NewOpponents(ui);
+    if (!rows.empty()) ui.Binding(page + 0x17C, Help(&rows[selected_row]));
+    return true;
+  }
   if (event == kEventAccept) {
-    SyncRows(base);
+    SyncRows(ui);
     if (!intro_done || listed.empty()) {
-      ui.Binding(page + 0x17C, Help(kCircuit));
+      ui.Binding(page + 0x17C, Help(nullptr));
       return true;
     }
     const auto* circuit = listed[CircuitIndex()];
     settings.circuit = circuit->info.key;
     settings.mode = Value(kMode) == 1 ? circuits::Mode::kRace : circuits::Mode::kFreeDrive;
+    settings.field = circuits::Field(Value(kField));
     settings = circuits::Sanitize(settings);
+    race_cars = shown;
     SaveSettings();
     circuits::ArmSession(circuit->info.key);
     race_pending = settings.mode == circuits::Mode::kRace;
@@ -683,8 +984,8 @@ bool TryInput(PPCContext& ctx, uint8_t* base) {
   }
   const uint32_t component = Read(base, page + 0x16C);
   if (component) ui.Virtual(component, 0x34, {component, ctx.r4.u32});
-  SyncRows(base);
-  if (!rows.empty()) ui.Binding(page + 0x17C, Help(rows[selected_row].kind));
+  SyncRows(ui);
+  if (!rows.empty()) ui.Binding(page + 0x17C, Help(&rows[selected_row]));
   return true;
 }
 
@@ -694,13 +995,15 @@ bool TryDestroy(PPCContext& ctx, uint8_t* base) {
   if (ui) {
     for (const auto& row : rows) {
       if (!row.object) continue;
-      ui.Destroy(Read(base, row.object + 4));
+      if (row.kind != kOpponent) ui.Destroy(Read(base, row.object + 4));
       ui.Destroy(row.object);
     }
+    for (const auto& [key, choices] : opponent_choices) ui.Destroy(choices);
     if (const uint32_t s = Read(base, page + 0x1A0)) ui.Destroy(s);
     Write(base, page + 0x1A0, 0);
   }
   rows.clear();
+  opponent_choices.clear();
   page = 0;
   return true;
 }

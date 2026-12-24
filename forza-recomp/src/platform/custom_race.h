@@ -119,7 +119,11 @@ inline std::vector<std::string> DisarmStatements() {
 // event (title card, car registration's class filter, the dealer, the race setup, the CPU
 // grid) sees the custom values; other events are copied unchanged. Written for the game's
 // SQLite 3.6.19 (no CTEs). The laps change only for a circuit.
-inline std::vector<std::string> ArmStatements(Settings s, bool circuit) {
+//
+// In two parts: the event's shadows (with the car pool, CustomRacePool) and one
+// EventParticipants row per opponent with a car of the pool. CIRCUITS (platform/circuits.h)
+// uses the first part and places the cars its page chose.
+inline std::vector<std::string> ArmEventStatements(Settings s, bool circuit) {
   s = Sanitize(s);
   const std::string e = std::to_string(s.event), c = std::to_string(s.class_id);
   const uint32_t d = s.opponents;
@@ -162,6 +166,16 @@ inline std::vector<std::string> ArmStatements(Settings s, bool circuit) {
                 ",Id,0 FROM Data_Car WHERE ClassID=" + c +
                 " AND IsSelectable=1 AND IsUnicorn=0 AND IsCarInstalled(Id) ORDER BY "
                 "PerformanceIndex DESC");
+  return sql;
+}
+
+// One CPU driver per opponent: the pool's car n (the pool is shuffled), the event's named
+// driver n.
+inline std::vector<std::string> PoolParticipantStatements(Settings s) {
+  s = Sanitize(s);
+  const std::string e = std::to_string(s.event);
+  const uint32_t d = s.opponents;
+  std::vector<std::string> sql;
   for (uint32_t n = 0; n < d; ++n) {
     const std::string k = std::to_string(n);
     sql.push_back(
@@ -174,6 +188,12 @@ inline std::vector<std::string> ArmStatements(Settings s, bool circuit) {
         "),0,0 FROM temp.CustomRacePool p WHERE p.rowid=" + k +
         "%(SELECT COUNT(*) FROM temp.CustomRacePool)+1");
   }
+  return sql;
+}
+
+inline std::vector<std::string> ArmStatements(Settings s, bool circuit) {
+  auto sql = ArmEventStatements(s, circuit);
+  for (auto& p : PoolParticipantStatements(s)) sql.push_back(std::move(p));
   return sql;
 }
 
