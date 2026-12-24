@@ -28,6 +28,7 @@ change of render target path, graphics adapter or its driver, game build or list
 cleared the driver's shader cache folder the run wrote to."""
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -506,13 +507,76 @@ def status_plan(cfg, game):
     (battery_saver=False below). Battery saver's --resolution_scale=1 (#1092) would otherwise look like a change of
     settings since the last prebuild on every start on battery."""
     from . import game as game_mod
-    return game_mod.build_plan(cfg, game, write=False, battery_saver=False)
+    # Play and Setup ask at each refresh, on the UI thread: planned offline, as looking for the server on this PC waits
+    # half a second when none runs. On a copy, so the note about a cleaned Gamertag is kept for the real start.
+    view = cfg.with_settings(cfg.settings)
+    view.d["online"] = {**cfg.online, "mode": "offline"}
+    return game_mod.build_plan(view, game, write=False, battery_saver=False, log=lambda _text: None)
+
+
+# Vulkan, before the first prebuild (#1258): measured with an empty cache in docs/shader_prebuild.md.
+VULKAN_FIRST = "Without it, the game builds its pipelines while you play, and new places and cars can stutter."
+# The same for a player whose game has stored PLAYED_PIPELINES or more: every start builds those already.
+VULKAN_PLAYED = ("Your game already stored the pipelines of the places and cars you have seen. This adds the others, "
+                 "so it helps mostly with new ones.")
+PLAYED_PIPELINES = 1000
+XPSO_RECORD = 68 if paths.IS_WINDOWS else 66   # bytes of one stored pipeline (docs/shader_prebuild.md)
+
+
+# How much smaller than the output each upscaling mode draws the scene. DLSS: NVIDIA's documented ratios.
+SCENE_RATIOS = {"smaa": 1.0, "dlaa": 1.0, "quality": 1.5, "balanced": 1.7, "dlss": 2.0, "performance": 2.0,
+                "fsr3_native": 1.0, "fsr3_quality": 1.5, "fsr3_balanced": 1.7, "fsr3_performance": 2.0}
+
+
+def vulkan_stores(plan) -> list:
+    """The files where the game stores its Vulkan pipelines with these settings (the SDK's InitializeShaderStorage):
+    one for each render target path; with split scene/HUD rendering (fbo only) two for each output size and scene
+    scale. Empty when the scene scale of the upscaling mode is not known."""
+    root = cache_root(plan)
+    fsi = _setting(plan, "render_target_path_vulkan") == "fsi"
+    folders, mode = [root], _setting(plan, "fh1_upscaler") or "off"
+    if not fsi and (mode != "off" or (_setting(plan, "fh1_scene_720p_native_hud") or "").lower() == "true"):
+        try:
+            width = int(_setting(plan, "fh1_output_width") or 2560)
+            height = int(_setting(plan, "fh1_output_height") or 1440)
+            scale = (int(_setting(plan, "fh1_native_scene_scale") or 1) if mode == "off"
+                     else math.ceil(height / SCENE_RATIOS[mode] / 720))
+        except (KeyError, ValueError):
+            return []
+        split = root / f"fh1-live-v1-{width}x{height}-{scale}x{scale}"
+        folders = [split / "ui", split / "scene"]
+    return [d / "shaders" / "shareable" / f"{TITLE_ID}.{'fsi' if fsi else 'fbo'}.vk.xpso" for d in folders]
+
+
+def played(plan) -> bool:
+    """The game has stored most of the pipelines a player meets with these settings (Vulkan), from the files' size."""
+    size = 0
+    for f in vulkan_stores(plan):
+        try:
+            size += f.stat().st_size
+        except OSError:
+            pass   # none yet
+    return size // XPSO_RECORD >= PLAYED_PIPELINES
+
+
+def card_state(cfg, game) -> tuple:
+    """status() for these settings and the game Play starts (None: not built yet): what Setup's Prebuild shaders card
+    and Play's note show."""
+    if game is None:
+        return "unavailable", "Build the game first."
+    try:
+        state = status(status_plan(cfg, game), build_problem(cfg), vendor=cfg.gpu_vendor(),
+                       recommend_first=cfg.d3d12_for_intel_driver())
+        # An Intel Vulkan driver the launcher warns about: the step would start the game on it, and it can crash there.
+        return ("none", "") if state[0] == "recommended" and cfg.intel_vulkan_warning() else state
+    except Exception as e:  # a settings combination the plan refuses: say so, do not break the page
+        return "unavailable", str(e)
 
 
 def status(plan, build_problem_text="", vendor="", recommend_first=False) -> tuple:
-    """(state, text): 'unavailable', 'none' (never prebuilt here), 'recommended' (never prebuilt, on Direct3D 12
-    with recommend_first: see d3d12_status), 'stale' (offer it again: the text says why) or 'done'. 'rebuild' when
-    the game's build is missing or out of date (build_problem).
+    """(state, text): 'unavailable', 'none' (never prebuilt here), 'recommended' (the same on Vulkan (#1258) unless
+    played(), and on Direct3D 12 with recommend_first: see d3d12_status), 'stale' (offer it again: the text says
+    why) or 'done'. 'rebuild' when the game's build is missing or out of date (build_problem).
     vendor: the graphics card chosen in Settings (Direct3D 12's render target path depends on it)."""
     if build_problem_text:
         return "rebuild", build_problem_text
@@ -529,7 +593,7 @@ def status(plan, build_problem_text="", vendor="", recommend_first=False) -> tup
                                "would not use either.")
     stamp = read_stamp(plan)
     if not stamp:
-        return "none", ""
+        return ("none", VULKAN_PLAYED) if played(plan) else ("recommended", VULKAN_FIRST)
     now = identity(plan, lst)
     if stamp.get("stores") != now["stores"]:
         return "stale", "Your graphics settings changed since the last prebuild."
