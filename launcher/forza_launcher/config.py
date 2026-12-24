@@ -42,6 +42,8 @@ def _default():
         "texture_packs": {"order": [], "disabled": []},
         # FM4 circuits (#648, fm4tracks.py, experimental): the one Play starts on ("": FH1's Colorado).
         "fm4_tracks": {"selected": ""},
+        # Drag tires for every car (#924, drag_tires.py, Mods page): off by default.
+        "drag_tires": {"enabled": False},
         "custom_radio": {"version": 1, "ffmpeg": "", "level": True, "stations": {}},
         # The FM4 cars import (Mods page): its unicorn cars on sale at the next import (#868).
         "fm4_cars": {"buy_unicorns": False},

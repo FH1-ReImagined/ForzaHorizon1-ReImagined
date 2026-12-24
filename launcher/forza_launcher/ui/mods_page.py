@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFileDialog, QHBoxL
                                QMessageBox, QProgressBar, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
-from .. import GITHUB_URL, builder, fm4cars, mods
+from .. import GITHUB_URL, builder, drag_tires, fm4cars, mods
 from .pages import open_folder, scroll_page
 from .widgets import card, label, literal
 from . import theme
@@ -400,6 +400,7 @@ class ModsPage(FolderListPage):
         lay.addWidget(c)
 
         lay.addWidget(self._fm4_card())
+        lay.addWidget(self._drag_card())
         # FM4's circuits (#648, experimental): next to the cars, chosen on the Play page
         from .fm4_tracks import Fh2WorldsCard, Fm4TracksCard
         self.fm4_tracks = Fm4TracksCard(cfg, self)
@@ -434,6 +435,8 @@ class ModsPage(FolderListPage):
             self._fm4_state()
         if problem:
             self.fm4_message.setText(problem)
+        if hasattr(self, "drag_message"):  # (the list's first refresh comes before the card)
+            self._drag_state()
 
     # ---- Forza Motorsport 4 cars (#648) ---------------------------------------------------------
     def _fm4_card(self):
@@ -474,6 +477,47 @@ class ModsPage(FolderListPage):
         self.fm4_task = None
         self._fm4_state()
         return c
+
+    # ---- Drag tires (#924) ---------------------------------------------------------------------
+    def _drag_card(self):
+        c, cl = card(spacing=10)
+        cl.addWidget(label("Drag tires", "cardTitle"))
+        cl.addWidget(label("Give every car a drag tire: a sixth tire compound in Custom Upgrade. Against Race "
+                           "tires it has far more grip under acceleration, less under braking, and about 6% less "
+                           "peak grip in corners, reached at a larger slip angle. Every car means FH1's own, "
+                           "your DLC's and your imported FM4 cars. The tire is made from your game's files when "
+                           "you press Play, and again when your DLC or FM4 cars change. While it is off, a car "
+                           "with the drag tire fitted can't be driven, but it stays in your garage and is back "
+                           "with its tire when you turn it on again. Results set with it are kept off the ranked "
+                           "boards of servers that support it (Forza Live, once updated).", "muted"))
+        self.drag_box = QCheckBox("Drag tires for every car")
+        self.drag_box.setChecked(drag_tires.enabled(self.cfg))
+        self.drag_box.toggled.connect(self._drag_toggled)
+        cl.addWidget(self.drag_box)
+        self.drag_message = label("", "muted")
+        cl.addWidget(self.drag_message)
+        self._drag_state()
+        return c
+
+    def _drag_toggled(self, on):
+        # a car with the drag tire fitted does not load without the mod; it stays in the garage
+        if not on and not self._confirm("Turn off drag tires", drag_tires.OFF_WARNING):
+            self.drag_box.blockSignals(True)
+            self.drag_box.setChecked(True)
+            self.drag_box.blockSignals(False)
+            return
+        drag_tires.set_enabled(self.cfg, on)
+        self._drag_state()
+
+    def _drag_state(self):
+        info = drag_tires.status(self.cfg) if drag_tires.enabled(self.cfg) else None
+        if not drag_tires.enabled(self.cfg):
+            text = ""
+        elif info:
+            text = f"{info.get('cars', 0)} cars have the drag tire."
+        else:
+            text = "The drag tire is made the next time you press Play."
+        self.drag_message.setText(text)
 
     def _tracks_changed(self):
         play = getattr(self.window, "play", None)

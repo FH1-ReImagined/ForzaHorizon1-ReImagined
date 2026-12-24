@@ -21,6 +21,7 @@ original back.
   FM1's Road Atlanta and Test Track; experimental): **Import FM1
   tracks…** on the Mods page ([fm4-tracks.md](fm4-tracks.md#forza-motorsport-2005-circuits),
   [modding/fm1-tracks.md](modding/fm1-tracks.md)).
+- A drag tire for every car: **Drag tires** on the Mods page ([modding/drag-tires.md](modding/drag-tires.md)).
 
 ## For players
 

@@ -11,6 +11,10 @@
 // - Canonical string: "FORZA-ED25519-V1", method, target, server name, XUID (16 upper hex), unix
 //   time, nonce (32 lower hex), X-ClassName, X-Method, SHA-256 of the body (lower hex), joined
 //   by "\n".
+// - With gameplay mods on (live_mods, #924), and only to a server whose WELCOME has kMods: the
+//   tag is "FORZA-ED25519-V2" and the mods value (ModsValue) is one more line at the end. It
+//   goes in X-Forza-Mods too, so the server can build the same string. Without mods, or to any
+//   other server, the string and the header are V1, byte for byte.
 // - A server bound to our raw friends key moves to the public key with one upgrade (the raw key
 //   in a signed HELLO), sent only to the main server's names (kMainNames).
 // - A server that does not know signed requests gets, in place of the friends key,
@@ -172,6 +176,49 @@ inline constexpr size_t kMaxName = 128;   // a HELLO's auth block fits its u8 le
 inline constexpr uint8_t kBlock = 0xA2;   // HELLO auth block, WELCOME auth part
 inline constexpr uint8_t kUpgrade = 0x02;  // HELLO block flag: the raw friends key follows
 inline constexpr uint8_t kBound = 0x01, kProven = 0x02, kChecked = 0x04, kLegacy = 0x08;  // WELCOME
+// WELCOME: the server takes V2, the signed mods line (#924). Other servers get V1.
+inline constexpr uint8_t kMods = 0x10;
+inline constexpr const char* kTagV2 = "FORZA-ED25519-V2";
+inline constexpr size_t kMaxMods = 128;  // the longest mods value sent
+
+// The mods value as signed and sent: the names of `raw` (split at ',', '|' or spaces),
+// lowercased, only [a-z0-9._-], sorted, each once, joined by ','. "" for none, or for a list
+// longer than kMaxMods or 32 names (it is the player's word: no list is better than a cut one).
+inline std::string ModsValue(const std::string& raw) {
+  std::string names[32];
+  size_t count = 0;
+  std::string name;
+  bool over = false;
+  auto add = [&] {
+    if (!name.empty() && std::find(names, names + count, name) == names + count) {
+      if (count < 32) {
+        names[count++] = name;
+      } else {
+        over = true;
+      }
+    }
+    name.clear();
+  };
+  for (char c : raw) {
+    const char l = char(std::tolower(static_cast<unsigned char>(c)));
+    if (l == ',' || l == '|' || std::isspace(static_cast<unsigned char>(l))) {
+      add();
+    } else if ((l >= 'a' && l <= 'z') || (l >= '0' && l <= '9') || l == '.' || l == '_' || l == '-') {
+      name += l;
+    }
+  }
+  add();
+  std::sort(names, names + count);
+  std::string out;
+  for (size_t i = 0; i < count; ++i) out += (i ? "," : "") + names[i];
+  return over || out.size() > kMaxMods ? std::string() : out;
+}
+
+// The mods a call to this server signs: ours only when its WELCOME had the auth part and kMods,
+// else "" (V1, as before).
+inline std::string ModsFor(bool signed_server, uint8_t welcome_flags, const std::string& mods) {
+  return signed_server && (welcome_flags & kMods) ? mods : std::string();
+}
 
 // The host of "host[:port]" as signatures name it: lowercased, without port, brackets or a
 // trailing dot.
@@ -204,12 +251,16 @@ inline std::string OldServerKey(const std::string& friends_key, const std::strin
 inline std::string Canonical(const std::string& method, const std::string& target,
                              const std::string& name, uint64_t xuid, int64_t when,
                              const std::string& nonce_hex, const std::string& classname,
-                             const std::string& xmethod, const std::string& body_hash_hex) {
+                             const std::string& xmethod, const std::string& body_hash_hex,
+                             const std::string& mods = {}) {
   char x[17];
   std::snprintf(x, sizeof(x), "%016llX", static_cast<unsigned long long>(xuid));
-  return std::string(kTag) + "\n" + method + "\n" + target + "\n" + name + "\n" + x + "\n" +
-         std::to_string(when) + "\n" + nonce_hex + "\n" + classname + "\n" + xmethod + "\n" +
-         body_hash_hex;
+  // V1 without mods; V2 with them, the mods value one more line (#924)
+  std::string text = std::string(mods.empty() ? kTag : kTagV2) + "\n" + method + "\n" + target +
+                     "\n" + name + "\n" + x + "\n" + std::to_string(when) + "\n" + nonce_hex +
+                     "\n" + classname + "\n" + xmethod + "\n" + body_hash_hex;
+  if (!mods.empty()) text += "\n" + mods;
+  return text;
 }
 
 // Our Ed25519 key: the seed and its public key.
@@ -258,10 +309,12 @@ inline std::string HeaderValue(const std::string& head, const std::string& lower
 }
 
 // The X-Forza-Auth line ("...\r\n") for a complete request (its head and body), or "" when the
-// head has no request line.
+// head has no request line. `mods` (a ModsValue, only for a server with kMods): signed under V2,
+// and an X-Forza-Mods line goes first. Empty: V1, as before (#924).
 inline std::string AuthHeaderLine(const SigningKey& key, const std::string& name, uint64_t xuid,
                                   int64_t when, const std::string& nonce_hex,
-                                  const std::string& head, const std::string& body) {
+                                  const std::string& head, const std::string& body,
+                                  const std::string& mods = {}) {
   const size_t eol = head.find("\r\n");
   const std::string request = head.substr(0, eol);
   const size_t sp1 = request.find(' ');
@@ -272,10 +325,11 @@ inline std::string AuthHeaderLine(const SigningKey& key, const std::string& name
       request.substr(sp1 + 1, sp2 == std::string::npos ? std::string::npos : sp2 - sp1 - 1);
   const std::string text =
       Canonical(method, target, name, xuid, when, nonce_hex, HeaderValue(head, "x-classname"),
-                HeaderValue(head, "x-method"), Hex(Sha256Of(body)));
+                HeaderValue(head, "x-method"), Hex(Sha256Of(body)), mods);
   char x[17];
   std::snprintf(x, sizeof(x), "%016llX", static_cast<unsigned long long>(xuid));
-  return std::string("X-Forza-Auth: ") + kTag + " Server=" + name + ", Xuid=" + x +
+  return (mods.empty() ? std::string() : "X-Forza-Mods: " + mods + "\r\n") + "X-Forza-Auth: " +
+         (mods.empty() ? kTag : kTagV2) + " Server=" + name + ", Xuid=" + x +
          ", Time=" + std::to_string(when) + ", Nonce=" + nonce_hex +
          ", Signature=" + Hex(key.Sign(text)) + "\r\n";
 }
