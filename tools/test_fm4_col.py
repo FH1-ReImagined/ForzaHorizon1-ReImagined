@@ -59,6 +59,15 @@ def read_cell(cell):
     return verts, tris
 
 
+def bridge(top, depth=10.0, deck=30.0, length=20.0):
+    """a cell: a road from x 20 to 20 + deck at height 0 and, across it at x 35, a wall from top down by depth"""
+    z0, z1 = 40.0, 40.0 + length
+    points = [(20.0, 0.0, 30.0), (20.0, 0.0, 70.0), (20.0 + deck, 0.0, 70.0), (20.0 + deck, 0.0, 30.0),
+              (35.0, top, z0), (35.0, top, z1), (35.0, top - depth, z1), (35.0, top - depth, z0)]
+    return fm4_cell(points, [(0.0, 1.0, 0.0)] * 4 + [(1.0, 0.0, 0.0)] * 4,
+                    [(0, (0, 1, 2)), (0, (0, 2, 3)), (9, (4, 5, 6)), (9, (4, 6, 7))])
+
+
 FM4_SURFACES = """<Root>
 \t<SurfaceCategories>
 \t\t<Car />
@@ -248,6 +257,33 @@ class Cell(unittest.TestCase):
         self.assertEqual((off, end), (0x1000, len(out)))
         self.assertEqual(struct.unpack_from(">I", out, 0x28)[0], len(out))
         self.assertEqual(len(read_cell(out[off:off + size])[1]), 4)
+
+
+class SunkWalls(unittest.TestCase):
+    """walls under a bridge, which FH1's cars would hit from the road above (fm4_col.SINK)"""
+
+    def tops(self, cell):
+        sunk = fm4_col.sunk_walls([cell])
+        got = fm4_col.convert_cell(cell, None, {t: ys for (_, t), ys in sunk.items()})
+        verts, tris = read_cell(got)
+        return [max(verts[v][1] for v in t[1]) for t in tris]
+
+    def test_wall_under_the_road_is_lowered(self):
+        road, road2, wall, wall2 = self.tops(bridge(-0.64))
+        self.assertEqual((road, road2), (0.0, 0.0))
+        self.assertAlmostEqual(wall, -fm4_col.SINK, places=4)
+        self.assertAlmostEqual(wall2, -fm4_col.SINK, places=4)
+
+    def test_other_walls_stay(self):
+        self.assertEqual(fm4_col.sunk_walls([bridge(-3.0)]), {})                # far under the road
+        self.assertEqual(fm4_col.sunk_walls([bridge(1.0)]), {})                 # a barrier on the road
+        self.assertEqual(fm4_col.sunk_walls([bridge(-0.01, deck=15.5)]), {})    # at the road's edge
+        self.assertEqual(fm4_col.sunk_walls([bridge(0.0, depth=0.05)]), {})     # a rumble strip's rib
+
+    def test_wall_beside_the_bridge_keeps_its_height(self):
+        # 50 m long, so most of it stands free: lowered with 2 m left, else not
+        self.assertEqual(len(fm4_col.sunk_walls([bridge(-0.64, length=50.0)])), 2)
+        self.assertEqual(fm4_col.sunk_walls([bridge(-0.64, depth=2.0, length=50.0)]), {})
 
 
 if __name__ == "__main__":
