@@ -4,7 +4,7 @@ the note for good (launcher.json, prebuild_notice.hidden), and the card in Setup
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton
 
-from .. import shader_prebuild
+from .. import builder, datafolder, shader_prebuild
 from . import theme
 from .widgets import label
 
@@ -17,7 +17,7 @@ class PrebuildNotice(QFrame):
 
     def __init__(self, cfg, window):
         super().__init__()
-        self.cfg, self.window = cfg, window
+        self.cfg, self.window, self.install = cfg, window, None
         self.setObjectName("prebuildNotice")
         self.setStyleSheet(f"#prebuildNotice {{ border: 1px solid {theme.LINE}; border-radius: 8px; }}")
         row = QHBoxLayout(self)
@@ -36,14 +36,16 @@ class PrebuildNotice(QFrame):
         self.hide()   # refresh() shows it, once it is in a page
 
     def refresh(self, install):
-        """install: the game Play starts (None: not built yet). Hidden during a game or a task in Setup."""
-        if install is None or self.cfg.d["prebuild_notice"].get("hidden") or self._busy():
-            return self.hide()
-        self.setVisible(shader_prebuild.card_state(self.cfg, install)[0] == "recommended")
+        """install: the game Play starts (None: not set up yet). Hidden while Play could not start it either."""
+        self.install = install
+        self.setVisible(install is not None and not self.cfg.d["prebuild_notice"].get("hidden")
+                        and not self.window.start_blocked() and not self._cannot_run(install)
+                        and shader_prebuild.card_state(self.cfg, install)[0] == "recommended")
 
-    def _busy(self) -> bool:
-        setup = getattr(self.window, "setup", None)
-        return bool(self.window.running() or (setup is not None and setup.busy()))
+    def _cannot_run(self, install) -> str:
+        """Why start_game would refuse this folder, build or processor ('' when it would not)."""
+        return (datafolder.folder_blocker(self.cfg) or datafolder.play_blocker(self.cfg, install)
+                or builder.cpu_blocker(self.cfg.data_home(), install.dir))
 
     def dismiss(self):
         self.cfg.d["prebuild_notice"]["hidden"] = True

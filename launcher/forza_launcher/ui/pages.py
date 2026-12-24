@@ -55,8 +55,8 @@ def human_time(seconds):
     return f"{m // 60} h {m % 60} min" if m >= 60 else f"{m} min"
 
 
-# Setup > Build > Prebuild shaders, after "Optional." or, before the first run on Vulkan and on the Direct3D 12 the
-# launcher chose for the Intel Vulkan driver, "Recommended on this PC." (shader_prebuild's "recommended" state).
+# Setup > Build > Prebuild shaders, after "Optional." or, before the first run, "Recommended." (Vulkan) or "Recommended
+# on this PC." (the Direct3D 12 the launcher chose for the Intel Vulkan driver): shader_prebuild's "recommended" state.
 PREBUILD_LEAD = ("Builds the graphics pipelines the game uses before you play, so that new "
                  "places, cars and cameras do not stutter the first time you see them. The shaders "
                  "come from your own game files. Takes from seconds to a few minutes, depending on the "
@@ -130,9 +130,6 @@ class IntelDriverNotice(QFrame):
             except OSError as e:
                 self.window.status(f"Could not save launcher settings: {e}", True)
         self.window.refresh_intel_driver_notices()
-        setup = getattr(self.window, "setup", None)
-        if setup is not None and hasattr(setup, "_refresh_prebuild"):
-            setup._refresh_prebuild(setup.busy())
 
 
 # ================================================================== Play ==================
@@ -901,7 +898,8 @@ class SetupPage(QWidget):
                  "done": ("Done", True), "unavailable": ("Unavailable", None),
                  "rebuild": ("Rebuild first", None)}[state]
         self.c4.set_badge(*badge)
-        self.c4.lead.setText(("Recommended on this PC. " if state == "recommended" else "Optional. ") + PREBUILD_LEAD)
+        self.c4.lead.setText(("Optional. " if state != "recommended" else "Recommended on this PC. "
+                              if self.cfg.d3d12_for_intel_driver() else "Recommended. ") + PREBUILD_LEAD)
         self.go4.setText("Prebuild again" if state in ("done", "stale") else "Prebuild shaders")
         self.go4.setEnabled(not busy and state not in ("unavailable", "rebuild"))
         if not self.fail.get("msg4") and not (busy and getattr(self, "_msg", None) is self.msg4):
@@ -1280,7 +1278,8 @@ class SetupPage(QWidget):
         self._start(t, self.bar3, self.cancel3, self.status3, status_to=self.status3)
 
     def start_prebuild(self):
-        """Play's note: the step as its button here starts it (not while that button is off)."""
+        """Play's note: the step as its button here starts it (not while that button is off: the card says why)."""
+        self.tabs.setCurrentIndex(2)
         if self.go4.isEnabled():
             self._prebuild()
         QTimer.singleShot(0, self._show_prebuild)   # once the tab and the progress bar have their place

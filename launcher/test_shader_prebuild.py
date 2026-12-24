@@ -269,12 +269,38 @@ class OfferAgainTests(unittest.TestCase):
     def test_played(self):
         plan = plan_in(self.tmp)
         self.assertFalse(shader_prebuild.played(plan))
-        # Split scene/HUD rendering: scene and ui of one output size count together, two sizes do not.
-        self.store("fh1-live-v1-1920x1080-1x1/scene/shaders/shareable/4D5309C9.fbo.vk.xpso", 600)
-        self.store("fh1-live-v1-1280x720-1x1/scene/shaders/shareable/4D5309C9.fbo.vk.xpso", 600)
-        self.assertFalse(shader_prebuild.played(plan))
-        self.store("fh1-live-v1-1920x1080-1x1/ui/shaders/shareable/4D5309C9.fbo.vk.xpso", 450)
+        self.store("shaders/shareable/4D5309C9.fbo.vk.xpso", 1100)
         self.assertTrue(shader_prebuild.played(plan))
+
+    def test_played_counts_the_store_of_the_current_settings(self):
+        self.store("shaders/shareable/4D5309C9.fbo.vk.xpso", 1100)
+        self.store("fh1-live-v1-1920x1080-2x2/scene/shaders/shareable/4D5309C9.fbo.vk.xpso", 600)
+        self.store("fh1-live-v1-1920x1080-2x2/ui/shaders/shareable/4D5309C9.fbo.vk.xpso", 450)
+
+        def played(*args):
+            return shader_prebuild.played(plan_in(self.tmp, *args))
+        split = "--fh1_scene_720p_native_hud=true"
+        hd = ("--fh1_output_width=1920", "--fh1_output_height=1080")
+        self.assertTrue(played(split, "--fh1_native_scene_scale=2", *hd))          # its scene and ui together
+        self.assertFalse(played(split, "--fh1_native_scene_scale=1", *hd))         # another scene scale
+        self.assertFalse(played(split, "--fh1_native_scene_scale=2"))              # another output size
+        self.assertTrue(played("--fh1_upscaler=dlaa", *hd))                        # the same folder
+        self.assertFalse(played("--fh1_upscaler=quality", *hd))
+        self.assertFalse(played("--fh1_upscaler=new_mode", *hd))                   # not known: recommend it
+        self.assertTrue(played("--fh1_upscaler=off", *hd))                         # not split: the main store
+
+    def test_the_split_store_names(self):
+        for mode, height, scale in (("quality", 1080, 1), ("balanced", 1080, 1), ("dlss", 1080, 1), ("smaa", 1080, 2),
+                                    ("quality", 1440, 2), ("dlss", 1440, 1), ("fsr3_native", 1440, 2),
+                                    ("fsr3_balanced", 2160, 2), ("fsr3_performance", 2160, 2), ("dlaa", 2160, 3)):
+            width = height * 16 // 9
+            stores = shader_prebuild.vulkan_stores(plan_in(
+                self.tmp, f"--fh1_upscaler={mode}", f"--fh1_output_width={width}", f"--fh1_output_height={height}"))
+            self.assertEqual({f.parents[3].name for f in stores}, {f"fh1-live-v1-{width}x{height}-{scale}x{scale}"})
+            self.assertEqual({f.parents[2].name for f in stores}, {"ui", "scene"})
+        # The split needs the fbo path: with fsi the game keeps to the main store.
+        self.assertEqual([f.name for f in shader_prebuild.vulkan_stores(plan_in(
+            self.tmp, "--fh1_upscaler=dlaa", "--render_target_path_vulkan=fsi"))], ["4D5309C9.fsi.vk.xpso"])
 
     def test_played_at_exactly_the_limit_on_each_system(self):
         self.assertEqual(shader_prebuild.XPSO_RECORD, 68 if sys.platform == "win32" else 66)

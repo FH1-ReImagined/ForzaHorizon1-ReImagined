@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -11,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from forza_launcher import build_env, game, shader_prebuild  # noqa: E402
+from forza_launcher import build_env, game, gpu, shader_prebuild  # noqa: E402
 from forza_launcher.config import Config  # noqa: E402
 
 CARD = "forza_launcher.shader_prebuild.card_state"
@@ -19,8 +20,42 @@ RECOMMENDED = ("recommended", shader_prebuild.VULKAN_FIRST)
 
 
 class CardStateTests(unittest.TestCase):
-    def cfg(self, intel_d3d12=False):
-        return mock.Mock(**{"gpu_vendor.return_value": "nvidia", "d3d12_for_intel_driver.return_value": intel_d3d12})
+    def cfg(self, intel_d3d12=False, warning=""):
+        return mock.Mock(**{"gpu_vendor.return_value": "nvidia", "d3d12_for_intel_driver.return_value": intel_d3d12,
+                            "intel_vulkan_warning.return_value": warning})
+
+    def test_not_recommended_on_an_intel_driver_the_launcher_warns_about(self):
+        for state, warning, want in ((RECOMMENDED, "crashes when the game starts", ("none", "")),
+                                     (RECOMMENDED, "", RECOMMENDED), (("done", "x"), "crashes", ("done", "x"))):
+            with mock.patch("forza_launcher.shader_prebuild.status_plan"), \
+                    mock.patch("forza_launcher.shader_prebuild.build_problem", return_value=""), \
+                    mock.patch("forza_launcher.shader_prebuild.status", return_value=state):
+                self.assertEqual(shader_prebuild.card_state(self.cfg(warning=warning), "game"), want)
+
+    def test_the_check_neither_looks_for_the_local_server_nor_uses_up_the_gamertag_note(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "launcher.json").write_text("{}")
+            cfg = Config(root / "launcher.json")
+            cfg.advanced["data_root"] = str(root / "data")
+            cfg.online["mode"] = "local"
+            cfg.gamertag_cleaned = ("Zoé", "Zo")
+            install = game.GameInstall(root, root / game.EXE)
+            with mock.patch.object(Config, "game_files", return_value=root), \
+                    mock.patch.object(Config, "play_mode", lambda self: self.online["mode"]), \
+                    mock.patch.object(game, "server_script", return_value=root / "server.py"), \
+                    mock.patch.object(game, "server_listening", return_value=False) as listening, \
+                    mock.patch("builtins.print") as printed:
+                shader_prebuild.status_plan(cfg, install)
+                listening.assert_not_called()
+                printed.assert_not_called()
+                game.build_plan(cfg, install, write=False, log=lambda text: None)
+                listening.assert_called_once_with()          # a real start still looks
+            self.assertEqual(cfg.online["mode"], "local")
+            cfg.gamertag_cleaned = ("Zoé", "Zo")
+            with mock.patch.object(Config, "game_files", return_value=root):
+                shader_prebuild.status_plan(cfg, install)
+            self.assertEqual(cfg.gamertag_cleaned, ("Zoé", "Zo"))
 
     def test_no_game_yet(self):
         self.assertEqual(shader_prebuild.card_state(self.cfg(), None), ("unavailable", "Build the game first."))
@@ -59,6 +94,7 @@ class NoticeTests(unittest.TestCase):
         for p in (mock.patch("forza_launcher.paths.config_dir", return_value=root),
                   mock.patch("forza_launcher.datafolder.game_default_data_home", return_value=root / "legacy"),
                   mock.patch.object(build_env, "_detect_tools", return_value=build_env.Tools()),
+                  mock.patch.object(gpu, "vulkan_devices", return_value=[]),
                   mock.patch("forza_launcher.installer.check_game_folder", return_value=(True, "Ready")),
                   mock.patch.object(Config, "game_files", return_value=root / "game"),
                   mock.patch.object(game, "find_game",
@@ -71,8 +107,14 @@ class NoticeTests(unittest.TestCase):
         cfg.gpu["checked"] = True
         cfg.d["check_updates"] = False
         cfg.advanced["data_root"] = str(root / "data")
-        win = MainWindow(cfg)
+        probed, result = [], MainWindow._vulkan_result
+        with mock.patch.object(MainWindow, "_vulkan_result", lambda win, found: (result(win, found), probed.append(1))):
+            win = MainWindow(cfg)
         self.addCleanup(win.close)
+        deadline = time.monotonic() + 10
+        while win._vulkan_probe is not None and not probed and time.monotonic() < deadline:   # not mid-test
+            self.app.processEvents()
+            time.sleep(0.005)
         self.app.processEvents()
         win.play.refresh()
         return win, cfg
@@ -97,13 +139,42 @@ class NoticeTests(unittest.TestCase):
         with mock.patch("forza_launcher.installer.check_game_folder", return_value=(False, "Damaged")):
             self.assertFalse(self.shown(win))
 
-    def test_not_during_a_game_or_a_task_in_setup(self):
+    def test_not_while_play_could_not_start_the_game(self):
         win, _cfg = self.window()
-        with mock.patch.object(win, "running", return_value=True):
-            self.assertFalse(self.shown(win))
-        with mock.patch.object(win.setup, "busy", return_value=True):
-            self.assertFalse(self.shown(win))
+        for owner, name in ((win, "running"), (win.saves, "busy"), (win.radio, "busy"), (win.catalogs, "busy")):
+            with mock.patch.object(owner, name, return_value=True):
+                self.assertFalse(self.shown(win), f"{owner} {name}")
+        for name in ("_dlss_task", "_crash_probe", "_busy"):       # Preparing DLSS, Reading crash report, Setup
+            with mock.patch.object(win, name, mock.Mock()):
+                self.assertFalse(self.shown(win), name)
+        for name in ("datafolder.folder_blocker", "datafolder.play_blocker", "builder.cpu_blocker"):
+            with mock.patch(f"forza_launcher.{name}", return_value="refused"):
+                self.assertFalse(self.shown(win), name)
         self.assertTrue(self.shown(win))
+
+    def test_a_click_after_play_was_pressed_does_not_start_the_step(self):
+        win, _cfg = self.window()
+        with mock.patch.object(win, "_dlss_task", mock.Mock()), mock.patch.object(win.setup, "_prebuild") as prebuild:
+            win.play.prebuild.go.click()
+        prebuild.assert_not_called()
+        self.assertIs(win.stack.currentWidget(), win.play)
+        self.assertTrue(win.play.prebuild.isHidden())
+
+    def test_the_driver_check_that_ends_later_updates_the_note(self):
+        win, _cfg = self.window()
+        self.assertTrue(self.shown(win))
+        self.state = ("none", "")
+        win._vulkan_result([])
+        self.assertTrue(win.play.prebuild.isHidden())
+        self.assertEqual(win.setup.c4.badge.text(), "Optional")
+
+    def test_the_cards_first_words(self):
+        win, cfg = self.window()
+        win.setup.refresh()
+        self.assertTrue(win.setup.c4.lead.text().startswith("Recommended. Builds"))
+        with mock.patch.object(cfg, "d3d12_for_intel_driver", return_value=True):
+            win.setup.refresh()
+        self.assertTrue(win.setup.c4.lead.text().startswith("Recommended on this PC. Builds"))
 
     def test_not_now_is_kept(self):
         win, cfg = self.window()
@@ -149,6 +220,7 @@ class NoticeTests(unittest.TestCase):
             win.play.prebuild.go.click()
         prebuild.assert_not_called()
         self.assertEqual(win.setup.msg4.text(), "Rebuild the game first")
+        self.assertEqual(win.setup.tabs.currentIndex(), 2)   # Build: where the card says why
 
 
 if __name__ == "__main__":

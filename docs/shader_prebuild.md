@@ -608,7 +608,8 @@ game must be built. This is the Vulkan step; Direct3D 12 has its own ([below](#d
    driver cache files (`shaders/local/*.vkpc`, named after the GPU and driver), whether the
    pack was on and the packs this run wrote.
 
-The card shows Done (pipelines, "their shaders translated" when the pack is there, and time), or
+The card shows Optional (never run, on Direct3D 12 outside the Intel case below, on an Intel Vulkan driver the launcher
+warns about, or when the game has stored 1,000 pipelines or more already), Done (pipelines, "their shaders translated" when the pack is there, and time), or
 Recommended with the reason: it has never run (#1258, [measured below](#the-first-drive-with-and-without-it-1258);
 Play shows a note then too), the graphics settings changed, the launcher or the
 game (plugin) was updated, the driver changed (the SDK deletes the driver cache file of an
@@ -684,8 +685,9 @@ took 7.2 s for 867 pipelines: that is where Windows and NVIDIA measurements are 
 
 ### The first drive, with and without it (#1258)
 
-Windows 11, Core i5-12500H, GeForce RTX 4050 Laptop (driver 621.47), 16 GB RAM. The base game built by the launcher of
-#1142's CI (`36f35a6`), Vulkan with the NVIDIA preset, 60 fps cap, 1280x720 scene, windowed. The same timed input each
+Windows 11, Core i5-12500H, GeForce RTX 4050 Laptop (driver 621.47), 16 GB RAM. The base game built by
+the launcher of #1142's CI (`36f35a6`: the test merge of that pull request onto main `b46fa97`, not a build of main),
+Vulkan with the NVIDIA preset, 60 fps cap, 1280x720 scene, windowed. The same timed input each
 run (menus, free roam, full throttle), a copy of the same save, an empty cache root and an empty
 `__GL_SHADER_DISK_CACHE_PATH`. One run each; the 60 s from the load into free roam (65 to 125 s of
 `RECOMP_PERF_CSV`, `present`):
@@ -701,7 +703,8 @@ run (menus, free roam, full throttle), a copy of the same save, an empty cache r
 What the 112 others are was not looked at.
 
 A player who has driven for hours gains less, because every start builds the stored pipelines first. So the card says
-Optional and Play shows no note once the game's own store holds 1,000 (`shader_prebuild.played`, from the size of the file of the render target path in use).
+Optional and Play shows no note once the game's own store holds 1,000 (`shader_prebuild.played`, from the size of the files the current settings select: render target path, and with
+split scene/HUD rendering the output size and scene scale).
 The limit is a choice, not a measurement: the run above stored 339, and an install with 437 still built 238 more in 21
 minutes of play.
 
