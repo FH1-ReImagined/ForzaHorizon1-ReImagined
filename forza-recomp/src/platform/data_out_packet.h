@@ -9,7 +9,7 @@ namespace forza::data_out {
 struct Sample {
   bool driving = false;
   telemetry::CarPhysics car;
-  std::array<float, 3> position{}, velocity{}, angular_velocity{}, angles{};
+  std::array<float, 3> position{}, angular_velocity{}, angles{};
   std::array<float, 4> normalized_suspension{}, surface_rumble{};
   std::optional<std::array<float, 4>> temperature;  // Fahrenheit; absent means unavailable.
   std::array<uint32_t, 4> rumble_strip{}, puddle{};
@@ -39,8 +39,8 @@ inline std::array<uint8_t, 324> Encode(const Sample& s, uint32_t timestamp, bool
   word(4, timestamp);
   if (!s.driving || !s.car.valid) return p;
   word(0, 1); number(8, s.car.max_rpm); number(12, s.car.idle); number(16, s.car.rpm);
-  // Bytes 20–31 stay zero until Data Out has a reliable acceleration source.
-  vector(32, s.velocity);
+  // Bytes 20–43 stay zero. Host-timed position differences are too noisy
+  // for acceleration and linear velocity. Dash speed comes from the car.
   vector(44, s.angular_velocity); vector(56, s.angles);
   vector(68, s.normalized_suspension);
   const float direction = s.car.gear == 0 ? -1.0f : 1.0f;

@@ -1,6 +1,7 @@
 // Native producer probe using sparse synthetic guest memory. Link with
 // platform/telemetry.cpp, platform/data_out.cpp, rexruntime and (on Windows) ws2_32, then receive FH1T UDP.
 #include "../src/platform/telemetry.h"
+#include "../src/platform/data_out.h"
 #include "../src/platform/guest_addr.h"
 #include "../src/platform/driving_gate.h"
 #include <rex/memory/utils.h>
@@ -53,6 +54,21 @@ int main(int argc, char** argv) {
       word(car-0xA40+i*4, std::bit_cast<uint32_t>(i == 2 ? 1.f : 0.f));
     }
   };
+  if (argc > 1 && std::strcmp(argv[1], "--data-out-gate") == 0) {
+    using namespace forza::telemetry;
+    // A wheel never rumbles. Then a pad starts rumbling, pauses online while
+    // physics keeps stepping, and resumes. Position identifies each phase.
+    for (int step = 0; step < 24; ++step) {
+      position(float(step));
+      if (step == 6 || step == 18) Rumble(0, 1000);
+      if (step == 12) Gate().Rumble(0, 1000, DrivingNowMs() - kDrivingHoldMs - 1);
+      Physics(base);
+      std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    forza::data_out::Stop();
+    DeallocFixed(base, guest_size, DeallocationType::kRelease);
+    return 0;
+  }
   for (int step = 0; step < 6; ++step) {
     std::this_thread::sleep_for(std::chrono::milliseconds(25));
     position(step < 3 ? step*.1f : 10000.f); // Teleport resets derivatives.

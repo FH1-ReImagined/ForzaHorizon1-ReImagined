@@ -267,7 +267,7 @@ void Physics(uint8_t* base) {
   if (valid) flags |= 1;
   if (s.input_time && now - s.input_time < 250) flags |= 2;
   const float dt = float(now - s.last_time) / 1000;
-  if (valid && car == s.car && dt > 0 && dt <= .25f) {
+  if (s.enabled && valid && car == s.car && dt > 0 && dt <= .25f) {
     float speed2 = 0;
     for (int i = 0; i < 3; ++i) { velocity[i] = (position[i]-s.position[i])/dt; speed2 += velocity[i]*velocity[i]; }
     if (speed2 < 200*200) {
@@ -287,9 +287,13 @@ void Physics(uint8_t* base) {
   }
   s.car = car; s.position = position; s.velocity = velocity;
   s.have_velocity = (flags & 4) != 0; s.last_time = now;
+  const Drive drive = Player().State();
+  // Online menus keep physics running. Share the trigger gate even
+  // without a launcher bridge. Wheels that never rumble use world state.
+  const Triggers physics_gate = TriggerGate(drive, Gate(), now);
   if (exporting) {
     data_out::Sample sample;
-    sample.driving = physics.valid && Player().State() == Drive::kDriving;
+    sample.driving = physics.valid && physics_gate == Triggers::kOn;
     sample.car = physics;
     if (physics.valid) {
       sample.temperature = data_out::ReadTireTemperatures(car, FORZA_TU4 != 0,
@@ -297,11 +301,6 @@ void Physics(uint8_t* base) {
     }
     sample.position = position;
     const float horizontal = std::hypot(forward[0], forward[2]);
-    if ((flags & 4) && horizontal > .1f) {
-      sample.velocity = {(velocity[0] * forward[2] - velocity[2] * forward[0]) / horizontal,
-                         velocity[1],
-                         (velocity[0] * forward[0] + velocity[2] * forward[2]) / horizontal};
-    }
     sample.angles = {std::atan2(forward[0], forward[2]), -std::atan2(forward[1], horizontal), 0};
     data_out::Publish(sample);
   }
@@ -313,7 +312,6 @@ void Physics(uint8_t* base) {
   Put(packet, offset, s.version); Put(packet, offset, packet_size);
   const uint32_t sequence = s.sequence++;
   s.sent[sequence % s.sent.size()] = {sequence, now};
-  const Drive drive = Player().State();
   if (s.version >= 2 && physics.valid) flags |= 16;
   // A diagnostic can follow quiet driving after the haptics rumble hold expires.
   if (s.version == 4 && valid && physics.valid && (flags & 2) && drive == Drive::kDriving) flags |= 32;
@@ -321,8 +319,8 @@ void Physics(uint8_t* base) {
   Put(packet, offset, now); Put(packet, offset, car);
   // Driving: a local car, fresh input, the game's simulation running and its rumble too; not in
   // menus, also not in the online pause menu, where the world keeps running (#692).
-  const Triggers gate = s.version >= 2 ? TriggerGate(drive, Gate(), now)
-                                  : (Gate().Driving(now) ? Triggers::kOn : Triggers::kNoRumble);
+  const Triggers gate = s.version >= 2 ? physics_gate
+                                       : (Gate().Driving(now) ? Triggers::kOn : Triggers::kNoRumble);
   const bool driving = valid && (flags & 2) && gate == Triggers::kOn;
   if (int(driving) != s.logged_active) {
     s.logged_active = int(driving);

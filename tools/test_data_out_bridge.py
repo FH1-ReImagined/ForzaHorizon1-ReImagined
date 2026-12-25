@@ -19,7 +19,7 @@ def main():
                        FORZA_DATA_OUT_FORMAT=form)
             for key in ('FORZA_TELEMETRY_PORT', 'FORZA_TELEMETRY_TOKEN', 'FORZA_TELEMETRY_PHYSICS'):
                 env.pop(key, None)  # Export must work with the haptics bridge disabled.
-            proc = subprocess.Popen([sys.argv[1], '--bad-temperature' if bad_temperature else '--xbox'], env=env)
+            proc = subprocess.Popen([sys.argv[1], '--bad-temperature' if bad_temperature else '--data-out-gate'], env=env)
             frames = []
             try:
                 deadline = time.monotonic() + 4
@@ -35,9 +35,19 @@ def main():
             active = [p for p in frames if struct.unpack_from('<i', p)[0] == 1]
             assert active
             assert any(struct.unpack_from('<i', p)[0] == 0 for p in frames)
+            if not bad_temperature:
+                positions = [struct.unpack_from('<f', p, offset)[0] for p in active]
+                assert any(x < 6 for x in positions), 'wheel without rumble'
+                assert any(6 <= x < 12 for x in positions), 'driving with rumble'
+                assert not any(12 <= x < 18 for x in positions), 'online pause still active'
+                assert any(x >= 18 for x in positions), 'driving after resume'
+                between = frames[frames.index(active[0]):frames.index(active[-1])]
+                assert any(p[:4] == bytes(4) and not any(p[8:]) for p in between), 'missing pause release'
+                assert frames[-1][:4] == bytes(4) and not any(frames[-1][8:]), 'missing final release'
             for p in active:
                 assert abs(struct.unpack_from('<f', p, 16)[0] - 4774.648) < .1
-                assert p[20:32] == bytes(12)  # Acceleration is unavailable in both formats.
+                assert p[20:44] == bytes(24)  # Acceleration and linear velocity are unavailable.
+                assert struct.unpack_from('<f', p, offset + 12)[0] == 20.0  # Measured scalar speed.
                 assert struct.unpack_from('<4f', p, 84) == (.25, 1.25, 2.25, 3.25)
                 assert p[offset + 71:offset + 73] == bytes([128, 128])
                 assert p[offset + 75] == 3

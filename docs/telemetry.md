@@ -18,9 +18,13 @@ bytes, and neutral is 11/reverse 0. No game assets are transmitted.
 Native sampling publishes one bounded latest sample with try-lock, while a
 separate worker owns socket setup and nonblocking UDP sends. There is no DNS,
 network I/O, unbounded queue or receiver acknowledgement on a guest thread.
-After 150 ms without a sample, the worker sends race-off/zero packets; closing
-the game stops the worker and sends a final release. Pause/rewind/menu state
-comes from the existing world-state gate, independently of controller rumble.
+After 150 ms without a sample, the worker sends race-off packets. Closing
+the game stops the worker and sends a final release. `IsRaceOn` requires valid
+physics and the same world and rumble checks as the trigger effects. An online pause menu
+can leave physics running. Once the game has requested rumble, three seconds
+without it also turns the race off until rumble resumes. Quiet driving can
+trigger this timeout. A wheel or game that never rumbles uses world state alone
+and cannot detect an online menu that keeps the world running.
 Output is off by default and scoped to this process. Advanced direct launches
 can set FORZA_DATA_OUT_ENABLE=1, FORZA_DATA_OUT_IP, FORZA_DATA_OUT_PORT,
 FORZA_DATA_OUT_RATE and FORZA_DATA_OUT_FORMAT (horizon or fm7).
@@ -33,13 +37,15 @@ FORZA_DATA_OUT_RATE and FORZA_DATA_OUT_FORMAT (horizon or fm7).
   angles, wheel rotation speeds, and suspension displacement from spring rest.
 - Tire temperature in Fahrenheit, averaged over the same three zones per tire
   that the disc and TU4 HUDs read.
-- Position and heading, and velocity derived from position and monotonic time
-  using the horizontal heading, with reset on car changes,
-  teleports and gaps. Pitch is from the forward vector; roll is not traced.
+- Position, heading and pitch.
 
-The encoder supports every standard field, but fields without a qualified FH1
-source remain zero: acceleration on all three axes, angular velocity, roll,
-normalized suspension limits,
+Both layouts leave bytes 20–43 (acceleration and linear velocity on all three
+axes) zero. Timing position changes with the host clock can produce spikes
+when simulation steps and samples do not line up. The car still supplies
+scalar speed directly. The separate FH1T bridge keeps its derived fields.
+
+Other fields without a qualified FH1 source also stay zero. These include
+angular velocity, roll, normalized suspension limits,
 per-tire rumble-strip/puddle flags and per-tire surface rumble,
 car ordinal/class/PI/drivetrain/cylinders/group, smashable details, power/torque/
 boost/fuel/distance, lap/race statistics and driving-line/AI-braking indicators.
