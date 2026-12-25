@@ -362,6 +362,50 @@ class TwoLaunchers(unittest.TestCase):
         self.assertEqual(on_disk["settings"]["frame_rate"], 30)
 
 
+class OtherSettings(unittest.TestCase):
+    def test_a_number_the_game_cannot_read_is_refused(self):
+        # one integer over 64 bits and the game starts without any setting of forza.toml (#1049)
+        for text in ('profile_xuid = 0xE030000004B490FA', 'a = 9223372036854775808', 'a = -9223372036854775809',
+                     'a = [1, {b = 0xFFFFFFFFFFFFFFFF}]', '[t]\nb = 0xFFFFFFFFFFFFFFFF'):
+            with self.subTest(text):
+                self.assertIn('too big', config_mod.validate_extras(text))
+                self.assertNotIn('Not valid TOML', config_mod.validate_extras(text))
+        # named as the player wrote it: a profile_xuid line under [profile] would be another setting
+        for text, name in (('profile_xuid = 0xE030000004B490FA', 'profile_xuid'),
+                           ('[profile]\nxuid = 0xE030000004B490FA', '[profile] xuid'),
+                           ('profile_xuid = "1"\n[profile]\nxuid = 0xE030000004B490FA', '[profile] xuid')):
+            says = config_mod.validate_extras(text)
+            self.assertTrue(says.startswith(name+' = 0xE030000004B490FA is a number too big'), says)
+            self.assertTrue(says.endswith('in quotes there: "E030000004B490FA"'), says)
+        self.assertTrue(config_mod.validate_extras('[a.b]\nc = 0xFFFFFFFFFFFFFFFF').startswith('[a.b] c has'))
+        for text in ('a = 0xE030000004B490FA', 'profile_xuid = -9223372036854775809', 'profile_xuid = 0x1E030000004B490FA'):
+            self.assertNotIn('quotes', config_mod.validate_extras(text))
+        self.assertIn('Not valid TOML yet', config_mod.validate_extras('a = '))
+        for text in ('', 'profile_xuid = "E030000004B490FA"', 'a = 9223372036854775807\nb = -9223372036854775808',
+                     'a = 1e300\nb = true\nc = [0x7FFFFFFFFFFFFFFF]'):
+            with self.subTest(text):
+                self.assertIsNone(config_mod.validate_extras(text))
+
+
+    def test_a_name_given_both_ways_counts_as_in_the_sdk(self):
+        # it applies the tables in the order of their names, so profile_xuid comes after [profile]
+        for text in ('profile_xuid = "A"\n[profile]\nxuid = "B"', 'profile.xuid = "B"\nprofile_xuid = "A"'):
+            self.assertEqual(config_mod.flatten(config_mod.parse_toml(text)), {'profile_xuid': 'A'})
+
+    def test_a_start_with_one_saved_earlier_says_so(self):
+        from forza_launcher import game
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = Config(root / "launcher.json")
+            cfg.advanced["data_root"] = str(root / "home")
+            cfg.online["mode"] = "offline"
+            install = game.GameInstall(root / "rt", root / "rt" / game.EXE)
+            for text, says in (("profile_xuid = 0xE030000004B490FA", True), ('profile_xuid = "E030000004B490FA"', False)):
+                cfg.advanced["extras_toml"] = text
+                notes = game.build_plan(cfg, install, write=False, log=lambda _t: None).notes
+                self.assertEqual(any("ignores every setting of forza.toml" in n for n in notes), says, notes)
+
+
 class Merge3(unittest.TestCase):
     def test_rules(self):
         m = config_mod._merge3
