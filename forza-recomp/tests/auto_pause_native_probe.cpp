@@ -14,6 +14,11 @@ uint32_t sequence = 0;
 bool xr_running = false;
 uint32_t Sequence(uint32_t) { return sequence; }
 unsigned world_calls = 0, substep_calls = 0, physics_calls = 0;
+struct {
+  unsigned calls;
+  uint8_t* base;
+  bool active, stepped, paused;
+} drivatar_frame{};
 }
 namespace forza::xr {
 bool SessionRunning() { return xr_running; }
@@ -23,6 +28,10 @@ void WorldFrame(const PPCContext&, uint8_t*) {}
 }
 namespace forza::fm4_lap {
 void WorldFrame(PPCContext&, uint8_t*, bool, bool) {}  // an FM4 circuit's lap timer and guide (fm4_lap_timer.cpp)
+}
+// The probe includes the world hook on both titles, without the AI hooks or profile storage.
+void forza::drivatar::WorldFrame(uint8_t* base, uint64_t, bool active, bool stepped, bool paused) {
+  drivatar_frame = {drivatar_frame.calls + 1, base, active, stepped, paused};
 }
 namespace forza::telemetry {
 void Physics(uint8_t*) { ++physics_calls; }
@@ -62,8 +71,15 @@ int main() {
     sub_823E40D8(ctx, base);
     assert(auto_pause::world.load() == address);
     assert(camera::camera_world.load() == address);
+    assert(drivatar_frame.calls == world_calls && drivatar_frame.base == base);
+    assert(drivatar_frame.active == (base + address == world));
+    assert(drivatar_frame.stepped && !drivatar_frame.paused);
   }
   assert(world_calls == 2 && substep_calls == 2 && physics_calls == 2);
+  world[0x0c] = 1;
+  sub_823E40D8(ctx, base);
+  assert(drivatar_frame.calls == 3 && !drivatar_frame.active && drivatar_frame.paused);
+  world[0x0c] = 0;
   telemetry::WorldFrame frame; frame.stepped = true;
   for (uint64_t ms : {1u, 300u, 600u}) telemetry::Player().Frame(ms, frame);
   assert(telemetry::Player().State() == telemetry::Drive::kDriving);
