@@ -41,8 +41,16 @@ lap.
 
 **Re-importing a circuit.** The launcher keeps the old circuit and its database mod until both
 replacements are in place. If replacement fails, it tries to put back any folders it moved.
-If that also fails, close the game, keep any hidden backup folders with `.previous-` in their
-names under `fm4-tracks/` and `mods/`, and retry the import before driving that circuit.
+If it cannot put them back, close the game and launcher. To restore the old circuit by hand,
+rename the backups for the missing folders in your [data folder](#removing-circuits).
+
+- In `fm4-tracks/`, rename `.<circuit>.previous-…` to `<circuit>`.
+- In `mods/`, rename `.fm4-track-<circuit>.previous-…` to `.fm4-track-<circuit>`.
+
+If both folders are missing, choose backups with matching suffixes. Older backups end in `.previous`.
+Keep any folders already in place. Retrying the import converts the circuit from disc again.
+After a successful import or removal, the launcher tries to delete that circuit's backups.
+You can then delete any it could not remove.
 
 ### Forza Motorsport (2005) circuits
 
