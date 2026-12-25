@@ -4,6 +4,8 @@ import os
 import sys
 from dataclasses import dataclass
 
+from . import sdl3
+
 
 @dataclass(frozen=True)
 class State:
@@ -66,55 +68,47 @@ class SDLController:
     Background events are needed because the window belongs to Qt; the UI gates input.
     """
     def __init__(self):
-        import sdl2
-        self.sdl = sdl2
+        self.sdl = sdl3.init_gamepad()
         self.controller = None
-        # Qt owns the event loop. SDL turns SIGTERM into an SDL_QUIT event that
-        # this controller-only backend discards, preventing normal termination.
-        sdl2.SDL_SetHint(sdl2.SDL_HINT_NO_SIGNAL_HANDLERS, b"1")
-        sdl2.SDL_SetHint(sdl2.SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, b"1")
-        if sdl2.SDL_InitSubSystem(sdl2.SDL_INIT_GAMECONTROLLER) != 0:
-            raise RuntimeError(sdl2.SDL_GetError().decode("utf-8", "replace"))
         self.initialized = True
 
     def read(self):
         s = self.sdl
         s.SDL_PumpEvents()
-        s.SDL_GameControllerUpdate()
+        s.SDL_UpdateGamepads()
         # We own SDL in this process; discard events after reading the current state.
-        s.SDL_FlushEvents(s.SDL_FIRSTEVENT, s.SDL_LASTEVENT)
-        if self.controller and not s.SDL_GameControllerGetAttached(self.controller):
-            s.SDL_GameControllerClose(self.controller)
+        s.SDL_FlushEvents(0, 0xFFFF)
+        if self.controller and not s.SDL_GamepadConnected(self.controller):
+            s.SDL_CloseGamepad(self.controller)
             self.controller = None
         if not self.controller:
-            for i in range(s.SDL_NumJoysticks()):
-                if s.SDL_IsGameController(i):
-                    self.controller = s.SDL_GameControllerOpen(i)
-                    if self.controller:
-                        break
+            for instance in sdl3.device_ids(s, s.SDL_GetGamepads):
+                self.controller = s.SDL_OpenGamepad(instance)
+                if self.controller:
+                    break
         if not self.controller:
             return None
         buttons = {
-            "accept": s.SDL_CONTROLLER_BUTTON_A, "back": s.SDL_CONTROLLER_BUTTON_B,
-            "previous": s.SDL_CONTROLLER_BUTTON_LEFTSHOULDER,
-            "next": s.SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,
-            "up": s.SDL_CONTROLLER_BUTTON_DPAD_UP, "down": s.SDL_CONTROLLER_BUTTON_DPAD_DOWN,
-            "left": s.SDL_CONTROLLER_BUTTON_DPAD_LEFT, "right": s.SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
+            "accept": sdl3.Button.SOUTH, "back": sdl3.Button.EAST,
+            "previous": sdl3.Button.LEFT_SHOULDER,
+            "next": sdl3.Button.RIGHT_SHOULDER,
+            "up": sdl3.Button.DPAD_UP, "down": sdl3.Button.DPAD_DOWN,
+            "left": sdl3.Button.DPAD_LEFT, "right": sdl3.Button.DPAD_RIGHT,
         }
         return State(
-            s.SDL_JoystickInstanceID(s.SDL_GameControllerGetJoystick(self.controller)),
+            s.SDL_GetGamepadID(self.controller),
             frozenset(name for name, button in buttons.items()
-                      if s.SDL_GameControllerGetButton(self.controller, button)),
-            s.SDL_GameControllerGetAxis(self.controller, s.SDL_CONTROLLER_AXIS_LEFTX),
-            s.SDL_GameControllerGetAxis(self.controller, s.SDL_CONTROLLER_AXIS_LEFTY),
+                      if s.SDL_GetGamepadButton(self.controller, button)),
+            s.SDL_GetGamepadAxis(self.controller, sdl3.Axis.LEFTX),
+            s.SDL_GetGamepadAxis(self.controller, sdl3.Axis.LEFTY),
         )
 
     def close(self):
         if self.controller:
-            self.sdl.SDL_GameControllerClose(self.controller)
+            self.sdl.SDL_CloseGamepad(self.controller)
             self.controller = None
         if self.initialized:
-            self.sdl.SDL_QuitSubSystem(self.sdl.SDL_INIT_GAMECONTROLLER)
+            self.sdl.SDL_QuitSubSystem(sdl3.INIT_GAMEPAD)
             self.initialized = False
 
 
@@ -135,49 +129,50 @@ class Joysticks:
     Shares the process's SDL with SDLController (each holds its own reference to the joystick
     subsystem). The raw axis and button numbers are the ones the game's wheel driver reads.
     """
-    PAD_BUTTONS = ("a", "b", "x", "y", "back", "guide", "start", "ls", "rs", "lb", "rb", "up",
-                   "down", "left", "right", "misc1", "paddle1", "paddle2", "paddle3", "paddle4",
-                   "touchpad")
-
     def __init__(self):
-        import sdl2
-        self.sdl = sdl2
-        sdl2.SDL_SetHint(sdl2.SDL_HINT_NO_SIGNAL_HANDLERS, b"1")
-        sdl2.SDL_SetHint(sdl2.SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, b"1")
-        if sdl2.SDL_InitSubSystem(sdl2.SDL_INIT_GAMECONTROLLER) != 0:
-            raise RuntimeError(sdl2.SDL_GetError().decode("utf-8", "replace"))
+        self.sdl = sdl3.init_gamepad()
         self.initialized = True
         self.joystick = None
         self.pad = None
         self.instance = None
         self.counts = (0, 0, 0)
         self.extra = {}  # instance -> (joystick, counts): pedal and shifter devices (#272)
-        # Linux devices SDL2 leaves out (pedals, shifters), read from evdev (evdev_joysticks.py):
-        # instance -> EvdevJoystick, and the event nodes they were found among.
+        # Linux fallback when SDL cannot see an auxiliary device (for example without udev).
         self.evdev = {}
-        self.evdev_nodes = None
+        self.evdev_inventory = None
         self.evdev_main = None
 
-    def scan_evdev(self, listed):
+    def scan_evdev(self, paths, listed):
         if not sys.platform.startswith("linux"):
             return []
         from . import evdev_joysticks
         try:
-            nodes = sorted(n for n in os.listdir("/dev/input") if n.startswith("event"))
+            nodes = tuple(sorted(n for n in os.listdir("/dev/input") if n.startswith("event")))
         except OSError:
-            return []
-        if nodes != self.evdev_nodes:  # plugged in or out: look again
-            self.evdev_nodes = nodes
-            keep = {i for i in (self.instance, *self.extra) if i is not None and i < 0}
-            for instance in [i for i in self.evdev if i not in keep]:
-                self.evdev.pop(instance).close()
-            found = evdev_joysticks.scan(listed)
-            for number, joy in found.items():
-                instance = evdev_joysticks.INSTANCE_BASE - number
-                if instance in self.evdev:
-                    joy.close()
-                else:
-                    self.evdev[instance] = joy
+            nodes = ()
+        # SDL can announce a device after the event node appears. Reconcile when either
+        # inventory changes so the same pedals never remain listed under two IDs.
+        inventory = nodes, tuple(paths), tuple(listed)
+        if inventory != self.evdev_inventory:
+            self.evdev_inventory = inventory
+            found = {evdev_joysticks.INSTANCE_BASE - n: joy
+                     for n, joy in evdev_joysticks.scan(listed, paths).items()} if nodes else {}
+            for instance in self.evdev.keys() - found.keys():
+                self.drop_evdev(instance)
+                if instance == self.instance:
+                    self.release()
+                self.extra.pop(instance, None)
+            for instance, joy in found.items():
+                old = self.evdev.get(instance)
+                if old is not None:
+                    # A node number may be reused after unplug. Reopen on inventory change.
+                    old.close()
+                    if self.instance == instance:
+                        self.evdev_main = joy
+                        self.counts = joy.counts
+                    if instance in self.extra:
+                        self.extra[instance] = (joy, joy.counts)
+                self.evdev[instance] = joy
         return [DeviceInfo(i, j.name, "", j.vid, j.pid, False, False)
                 for i, j in sorted(self.evdev.items(), reverse=True) if j.fd is not None]
 
@@ -189,24 +184,28 @@ class Joysticks:
     def devices(self):
         s = self.sdl
         s.SDL_PumpEvents()
-        out = []
-        for i in range(s.SDL_NumJoysticks()):
+        raw_devices, paths, without_path = [], [], []
+        for instance in sdl3.device_ids(s, s.SDL_GetJoysticks):
             buf = ctypes.create_string_buffer(33)
-            s.SDL_JoystickGetGUIDString(s.SDL_JoystickGetDeviceGUID(i), buf, 33)
-            name = s.SDL_JoystickNameForIndex(i)
-            out.append(DeviceInfo(
-                s.SDL_JoystickGetDeviceInstanceID(i),
-                name.decode("utf-8", "replace") if name else f"Joystick {i}",
-                buf.value.decode("ascii", "replace"),
-                s.SDL_JoystickGetDeviceVendor(i), s.SDL_JoystickGetDeviceProduct(i),
-                bool(s.SDL_IsGameController(i)),
-                s.SDL_JoystickGetDeviceType(i) == s.SDL_JOYSTICK_TYPE_WHEEL))
-        return out + self.scan_evdev([(d.name, d.vid, d.pid) for d in out])
+            s.SDL_GUIDToString(s.SDL_GetJoystickGUIDForID(instance), buf, len(buf))
+            name = s.SDL_GetJoystickNameForID(instance)
+            device = DeviceInfo(
+                instance, name.decode("utf-8", "replace") if name else f"Joystick {instance}",
+                buf.value.decode("ascii"), s.SDL_GetJoystickVendorForID(instance),
+                s.SDL_GetJoystickProductForID(instance), s.SDL_IsGamepad(instance),
+                s.SDL_GetJoystickTypeForID(instance) == sdl3.JoystickType.WHEEL)
+            raw_devices.append(device)
+            path = s.SDL_GetJoystickPathForID(instance)
+            if path and path.startswith(b"/dev/input/"):
+                paths.append(os.fsdecode(path))
+            else:
+                without_path.append((device.name, device.vid, device.pid))
+        return raw_devices + self.scan_evdev(paths, without_path)
 
     def open(self, instance):
         """Open the joystick with this instance id (closing the previous one)."""
         s = self.sdl
-        if instance == self.instance and self.joystick and s.SDL_JoystickGetAttached(self.joystick):
+        if instance == self.instance and self.joystick and s.SDL_JoystickConnected(self.joystick):
             return True
         if instance == self.instance and self.evdev_main is not None:
             return True
@@ -216,21 +215,24 @@ class Joysticks:
             self.instance = instance
             self.counts = self.evdev_main.counts
             return True
-        for i in range(s.SDL_NumJoysticks()):
-            if s.SDL_JoystickGetDeviceInstanceID(i) != instance:
-                continue
-            if s.SDL_IsGameController(i):
-                self.pad = s.SDL_GameControllerOpen(i)
-                self.joystick = s.SDL_GameControllerGetJoystick(self.pad) if self.pad else None
-            if not self.joystick:
-                self.joystick = s.SDL_JoystickOpen(i)
-            if self.joystick:
-                self.instance = instance
-                j = self.joystick
-                self.counts = (s.SDL_JoystickNumAxes(j), s.SDL_JoystickNumButtons(j),
-                               s.SDL_JoystickNumHats(j))
-                return True
-        return False
+        if instance is None or instance <= 0:
+            return False
+        if s.SDL_IsGamepad(instance):
+            self.pad = s.SDL_OpenGamepad(instance)
+            if self.pad:
+                self.joystick = s.SDL_GetGamepadJoystick(self.pad)
+                if not self.joystick:
+                    s.SDL_CloseGamepad(self.pad)
+                    self.pad = None
+        if not self.joystick:
+            self.joystick = s.SDL_OpenJoystick(instance)
+        if not self.joystick:
+            return False
+        self.instance = instance
+        j = self.joystick
+        self.counts = (s.SDL_GetNumJoystickAxes(j), s.SDL_GetNumJoystickButtons(j),
+                       s.SDL_GetNumJoystickHats(j))
+        return True
 
     def read(self):
         """The open joystick's state (bindings.Snapshot), or None when it is gone."""
@@ -246,42 +248,43 @@ class Joysticks:
         if not self.joystick:
             return None
         s.SDL_PumpEvents()
-        s.SDL_JoystickUpdate()
-        if not s.SDL_JoystickGetAttached(self.joystick):
+        s.SDL_UpdateJoysticks()
+        if not s.SDL_JoystickConnected(self.joystick):
             self.release()
             return None
         j = self.joystick
         axes, buttons, hats = self.counts
         pad_buttons, pad_axes = frozenset(), ()
         if self.pad:
-            b = {"a": s.SDL_CONTROLLER_BUTTON_A, "b": s.SDL_CONTROLLER_BUTTON_B,
-                 "x": s.SDL_CONTROLLER_BUTTON_X, "y": s.SDL_CONTROLLER_BUTTON_Y,
-                 "back": s.SDL_CONTROLLER_BUTTON_BACK, "guide": s.SDL_CONTROLLER_BUTTON_GUIDE,
-                 "start": s.SDL_CONTROLLER_BUTTON_START, "ls": s.SDL_CONTROLLER_BUTTON_LEFTSTICK,
-                 "rs": s.SDL_CONTROLLER_BUTTON_RIGHTSTICK,
-                 "lb": s.SDL_CONTROLLER_BUTTON_LEFTSHOULDER,
-                 "rb": s.SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,
-                 "up": s.SDL_CONTROLLER_BUTTON_DPAD_UP, "down": s.SDL_CONTROLLER_BUTTON_DPAD_DOWN,
-                 "left": s.SDL_CONTROLLER_BUTTON_DPAD_LEFT,
-                 "right": s.SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
-                 "misc1": s.SDL_CONTROLLER_BUTTON_MISC1,
-                 "paddle1": s.SDL_CONTROLLER_BUTTON_PADDLE1,
-                 "paddle2": s.SDL_CONTROLLER_BUTTON_PADDLE2,
-                 "paddle3": s.SDL_CONTROLLER_BUTTON_PADDLE3,
-                 "paddle4": s.SDL_CONTROLLER_BUTTON_PADDLE4,
-                 "touchpad": s.SDL_CONTROLLER_BUTTON_TOUCHPAD}
-            pad_buttons = frozenset(n for n, v in b.items() if s.SDL_GameControllerGetButton(self.pad, v))
+            b = {"a": sdl3.Button.SOUTH, "b": sdl3.Button.EAST,
+                 "x": sdl3.Button.WEST, "y": sdl3.Button.NORTH,
+                 "back": sdl3.Button.BACK, "guide": sdl3.Button.GUIDE,
+                 "start": sdl3.Button.START, "ls": sdl3.Button.LEFT_STICK,
+                 "rs": sdl3.Button.RIGHT_STICK,
+                 "lb": sdl3.Button.LEFT_SHOULDER,
+                 "rb": sdl3.Button.RIGHT_SHOULDER,
+                 "up": sdl3.Button.DPAD_UP, "down": sdl3.Button.DPAD_DOWN,
+                 "left": sdl3.Button.DPAD_LEFT,
+                 "right": sdl3.Button.DPAD_RIGHT,
+                 "misc1": sdl3.Button.MISC1,
+                 # Preserve existing names in saved profiles and ReIGlue.
+                 "paddle1": sdl3.Button.RIGHT_PADDLE1,
+                 "paddle2": sdl3.Button.LEFT_PADDLE1,
+                 "paddle3": sdl3.Button.RIGHT_PADDLE2,
+                 "paddle4": sdl3.Button.LEFT_PADDLE2,
+                 "touchpad": sdl3.Button.TOUCHPAD}
+            pad_buttons = frozenset(n for n, v in b.items() if s.SDL_GetGamepadButton(self.pad, v))
 
             def axis(a, sign=1):
-                v = s.SDL_GameControllerGetAxis(self.pad, a) * sign
+                v = s.SDL_GetGamepadAxis(self.pad, a) * sign
                 return max(-1.0, min(1.0, v / 32767.0))
-            pad_axes = (axis(s.SDL_CONTROLLER_AXIS_LEFTX), axis(s.SDL_CONTROLLER_AXIS_LEFTY, -1),
-                        axis(s.SDL_CONTROLLER_AXIS_RIGHTX), axis(s.SDL_CONTROLLER_AXIS_RIGHTY, -1),
-                        max(0.0, axis(s.SDL_CONTROLLER_AXIS_TRIGGERLEFT)),
-                        max(0.0, axis(s.SDL_CONTROLLER_AXIS_TRIGGERRIGHT)))
-        return Snapshot(tuple(s.SDL_JoystickGetAxis(j, n) for n in range(axes)),
-                        tuple(bool(s.SDL_JoystickGetButton(j, n)) for n in range(buttons)),
-                        tuple(s.SDL_JoystickGetHat(j, n) for n in range(hats)),
+            pad_axes = (axis(sdl3.Axis.LEFTX), axis(sdl3.Axis.LEFTY, -1),
+                        axis(sdl3.Axis.RIGHTX), axis(sdl3.Axis.RIGHTY, -1),
+                        max(0.0, axis(sdl3.Axis.LEFT_TRIGGER)),
+                        max(0.0, axis(sdl3.Axis.RIGHT_TRIGGER)))
+        return Snapshot(tuple(s.SDL_GetJoystickAxis(j, n) for n in range(axes)),
+                        tuple(bool(s.SDL_GetJoystickButton(j, n)) for n in range(buttons)),
+                        tuple(s.SDL_GetJoystickHat(j, n) for n in range(hats)),
                         pad_buttons, pad_axes)
 
     def watch(self, instances):
@@ -294,8 +297,8 @@ class Joysticks:
                 if instance not in instances:
                     del self.extra[instance]
                 continue
-            if instance not in instances or not s.SDL_JoystickGetAttached(joystick):
-                s.SDL_JoystickClose(joystick)
+            if instance not in instances or not s.SDL_JoystickConnected(joystick):
+                s.SDL_CloseJoystick(joystick)
                 del self.extra[instance]
         for instance in instances:
             if instance == self.instance or instance in self.extra:
@@ -304,14 +307,11 @@ class Joysticks:
                 if instance in self.evdev:
                     self.extra[instance] = (self.evdev[instance], self.evdev[instance].counts)
                 continue
-            for i in range(s.SDL_NumJoysticks()):
-                if s.SDL_JoystickGetDeviceInstanceID(i) != instance:
-                    continue
-                j = s.SDL_JoystickOpen(i)
-                if j:
-                    self.extra[instance] = (j, (s.SDL_JoystickNumAxes(j), s.SDL_JoystickNumButtons(j),
-                                                s.SDL_JoystickNumHats(j)))
-                break
+            j = s.SDL_OpenJoystick(instance)
+            if j:
+                self.extra[instance] = (j, (s.SDL_GetNumJoystickAxes(j),
+                                            s.SDL_GetNumJoystickButtons(j),
+                                            s.SDL_GetNumJoystickHats(j)))
 
     def extra_counts(self, instance):
         return self.extra[instance][1] if instance in self.extra else (0, 0, 0)
@@ -330,23 +330,23 @@ class Joysticks:
                 return None
             return Snapshot(*got)
         s.SDL_PumpEvents()
-        s.SDL_JoystickUpdate()
+        s.SDL_UpdateJoysticks()
         j, (axes, buttons, hats) = self.extra[instance]
-        if not s.SDL_JoystickGetAttached(j):
-            s.SDL_JoystickClose(j)
+        if not s.SDL_JoystickConnected(j):
+            s.SDL_CloseJoystick(j)
             del self.extra[instance]
             return None
-        return Snapshot(tuple(s.SDL_JoystickGetAxis(j, n) for n in range(axes)),
-                        tuple(bool(s.SDL_JoystickGetButton(j, n)) for n in range(buttons)),
-                        tuple(s.SDL_JoystickGetHat(j, n) for n in range(hats)))
+        return Snapshot(tuple(s.SDL_GetJoystickAxis(j, n) for n in range(axes)),
+                        tuple(bool(s.SDL_GetJoystickButton(j, n)) for n in range(buttons)),
+                        tuple(s.SDL_GetJoystickHat(j, n) for n in range(hats)))
 
     def release(self):
         s = self.sdl
         self.evdev_main = None
         if self.pad:
-            s.SDL_GameControllerClose(self.pad)
+            s.SDL_CloseGamepad(self.pad)
         elif self.joystick:
-            s.SDL_JoystickClose(self.joystick)
+            s.SDL_CloseJoystick(self.joystick)
         self.pad = self.joystick = self.instance = None
         self.counts = (0, 0, 0)
 
@@ -355,7 +355,7 @@ class Joysticks:
         self.release()
         for joy in self.evdev.values():
             joy.close()
-        self.evdev, self.evdev_nodes = {}, None
+        self.evdev, self.evdev_inventory = {}, None
         if self.initialized:
-            self.sdl.SDL_QuitSubSystem(self.sdl.SDL_INIT_GAMECONTROLLER)
+            self.sdl.SDL_QuitSubSystem(sdl3.INIT_GAMEPAD)
             self.initialized = False

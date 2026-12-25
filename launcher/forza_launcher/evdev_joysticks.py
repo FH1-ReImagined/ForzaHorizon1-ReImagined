@@ -1,12 +1,7 @@
-"""Linux joysticks SDL2 leaves out, read straight from evdev for the Bindings editor (#272).
+"""Fallback for Linux devices missing from SDL's joystick list (#272).
 
-The launcher reads controllers through SDL2, which on Linux takes an input device for a joystick
-only when it has an X and a Y axis. Pedal sets (Simagic, Heusinkveld and Moza pedals report Rx, Ry
-and Rz; some only X, Y, Z without buttons) and shifters (buttons only) are then missing, although
-udev marks them as joysticks and the game's SDL3 reads them. This lists those devices and reads
-their state with the numbers SDL3 gives them: axes in event code order without the hats, scaled
-from their range to -32768..32767 (SDL's AxisCorrect without dead zones), and buttons from
-BTN_JOYSTICK upwards first, then the codes below it (SDL's ConfigJoystick).
+Read pedals and shifters with the same raw axis and button ordering as SDL3.
+This also works in environments where SDL has no udev device information.
 """
 import math
 import os
@@ -116,15 +111,20 @@ class EvdevJoystick:
             self.fd = None
 
 
-def scan(listed=()):
-    """{event number: EvdevJoystick} of the joysticks SDL2 leaves out: udev joysticks (or, without
-    udev, devices with joystick axes or buttons) whose (name, vid, pid) is not in `listed`, which
-    holds those SDL2 has. The caller closes them."""
+def scan(listed=(), paths=()):
+    """Open event nodes missing from the SDL inventory. The caller closes them.
+
+    Prefer the exact event node. Some SDL backends have no event path, so
+    use one name and USB-ID match per device in that case.
+    """
     taken = list(listed)
+    paths = set(paths)
     out = {}
     nodes = sorted(Path("/dev/input").glob("event*"),
                    key=lambda p: int(re.sub(r"\D", "", p.name) or 0))
     for node in nodes:
+        if str(node) in paths:
+            continue
         udev = _udev_joystick(node)
         if udev is False:
             continue
@@ -137,7 +137,7 @@ def scan(listed=()):
             continue
         key = (joy.name, joy.vid, joy.pid)
         if key in taken:
-            taken.remove(key)  # one SDL2 device each
+            taken.remove(key)
             joy.close()
             continue
         out[int(re.sub(r"\D", "", node.name))] = joy

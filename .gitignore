@@ -39,3 +39,6 @@ HorizonISO/
 # A source checkout started in portable mode keeps its data here (game files, saves: never committed)
 launcher/recompdata/
 launcher/portable.txt
+
+# Staged SDL3 runtime for launcher development and freezing.
+/launcher/forza_launcher/_sdl3/
