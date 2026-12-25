@@ -34,4 +34,8 @@ fi
 trap - EXIT HUP INT TERM
 rm -rf -- "$work" || die "Launcher removed from $dest. Could not finish cleaning up $work."
 echo "Launcher removed from $dest. Game data is kept."
+# These siblings may belong to another installation in the same parent directory.
+for leftover in "$PWD"/.forza-update-*/previous "$PWD/.forza-updater.lock"; do
+    if [ -e "$leftover" ] || [ -L "$leftover" ]; then printf 'Left in place: %s\n' "$leftover"; fi
+done
 REMOVE

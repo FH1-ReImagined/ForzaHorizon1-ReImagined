@@ -31,6 +31,8 @@ case "$dest/" in "$here/"*) die "Choose a folder outside the extracted package."
 parent=$(dirname -- "$dest")
 mkdir -p -- "$parent"
 work=$(mktemp -d "$parent/.forza-install-XXXXXXXX")
+old="$work/old"
+backup=
 entry=
 switching=false
 cleanup() {
@@ -38,10 +40,11 @@ cleanup() {
     # when restoration itself fails.
     if "$switching"; then
         if [ ! -d "$work/new" ]; then mv -T -- "$dest" "$work/new" || return 1; fi
-        if [ -e "$work/old" ] || [ -L "$work/old" ]; then
-            mv -T -- "$work/old" "$dest" || return 1
+        if [ -e "$old" ] || [ -L "$old" ]; then
+            mv -T -- "$old" "$dest" || return 1
         fi
     fi
+    if [ -n "$backup" ] && [ ! -e "$old" ]; then rmdir -- "$backup"; fi
     if [ -n "$entry" ]; then rm -f -- "$entry"; fi
     rm -rf -- "$work"
 }
@@ -53,27 +56,40 @@ check_folder() {
     occupied=$(find "$1" -mindepth 1 -printf x -quit)
     if [ -n "$occupied" ]; then verify_app "$1"; fi
 }
-if [ -e "$dest" ]; then check_folder "$dest"; fi
+legacy_app() {
+    [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/forza-launcher" ] && [ ! -L "$1/forza-launcher" ] || return 1
+    for marker in "$receipt" portable.txt recompdata; do
+        [ ! -e "$1/$marker" ] && [ ! -L "$1/$marker" ] || return 1
+    done
+}
+if [ "$#" -eq 0 ] && legacy_app "$dest"; then
+    # Without a receipt, never put the old tree inside the disposable staging area.
+    backup=$(mktemp -d "$parent/forza-backup-XXXXXXXX")
+    old="$backup/app"
+elif [ -e "$dest" ]; then
+    check_folder "$dest"
+fi
 
 cp -a -- "$here" "$work/new"
 # A read-only package can be copied, but we must be able to clean up our copy.
 find "$work/new" -type d ! -writable -exec chmod u+w -- {} +
 check_removable "$work/new"
 [ -f "$work/new/forza-launcher" ] && [ -x "$work/new/forza-launcher" ] || die "Missing launcher executable."
-rm -f -- "$work/new/install.sh" "$work/new/forza-reimagined.desktop" "$work/new/$receipt" "$work/new/$menu_copy"
 mkdir -p -- "$apps"
 entry=$(mktemp "$apps/.forza-desktop-XXXXXXXX")
 escaped=$(printf '%s' "$dest" | sed 's/[\\&|]/\\&/g')
 sed -e "/^Exec=/s|@EXEC@|\"$escaped/forza-launcher\"|" -e "/^Icon=/s|@ICON@|$escaped/forza-reimagined.png|" \
     "$here/forza-reimagined.desktop" > "$entry"
 chmod 644 "$entry"
-cp -- "$entry" "$work/new/$menu_copy"
-write_receipt "$work/new" > "$work/new/$receipt"
+finish_install "$work/new" "$entry"
 
 switching=true
-if [ -d "$dest" ]; then
-    mv -T -- "$dest" "$work/old"
-    check_folder "$work/old"   # a file may have arrived during the copy
+if [ -n "$backup" ]; then
+    mv -T -- "$dest" "$old"
+    legacy_app "$old" || die "The installation changed. Leaving $dest in place."
+elif [ -d "$dest" ]; then
+    mv -T -- "$dest" "$old"
+    check_folder "$old"   # a file may have arrived during the copy
 fi
 mv -T -- "$work/new" "$dest"
 # Commit the desktop entry and launcher together. A signal between the rename
@@ -84,5 +100,6 @@ switching=false
 trap 'exit 1' HUP INT TERM
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$apps" >/dev/null 2>&1 || true
 echo "Installed to $dest"
+if [ -n "$backup" ]; then echo "Previous launcher kept at $old"; fi
 echo "Start it from your application menu (Forza Horizon 1: ReImagined) or run $dest/forza-launcher"
 echo "If the window does not open on X11, install your distribution's libxcb-cursor package."

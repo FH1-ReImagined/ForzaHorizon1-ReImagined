@@ -1,11 +1,17 @@
 """Exercise the Linux tarball installer with a fake package and private desktop folders."""
+import hashlib
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from forza_launcher import linux_update, update_helper, updater
 
 
 PACKAGING = Path(__file__).resolve().parent / "packaging"
@@ -81,13 +87,88 @@ class LinuxInstallTests(unittest.TestCase):
         self.assertEqual((dest / "forza-launcher").read_text(), "new")
         self.assertFalse(self.dest.exists())
 
-    def test_refuses_unowned_folder_even_with_launcher(self):
+    def prepare_update(self):
+        self.launcher.write_text("#!/bin/sh\necho 1.2.3\n")
+        archive = self.root / "update.tar.gz"
+        with tarfile.open(archive, "w:gz") as bundle:
+            bundle.add(self.package, arcname="ForzaHorizon1-ReImagined")
+        asset = updater.Asset(archive.name, "", hashlib.sha256(archive.read_bytes()).hexdigest(), archive.stat().st_size)
+        _, _, job = linux_update.prepare_archive(archive, asset, "1.2.3", self.dest, self.root / "config")
+        return job
+
+    def test_update_swap_uninstall_and_reinstall(self):
+        self.install()
+        menu = self.desktop.read_bytes()
+        template = self.package / DESKTOP
+        template.write_text(template.read_text() + "X-Release=new\n")
+        job = self.prepare_update()
+        staged = Path(job["staged"])
+        self.assertTrue((staged / ".forza-reimagined-install").is_file())
+        self.assertEqual((staged / ("." + DESKTOP)).read_bytes(), menu)
+        self.assertFalse((staged / "install.sh").exists())
+        self.assertFalse((staged / DESKTOP).exists())
+        with patch.object(update_helper.os, "kill", side_effect=ProcessLookupError), \
+                patch.object(update_helper, "restart"):
+            update_helper.apply_archive(job)
+        self.assertEqual((self.dest / "forza-launcher").read_bytes(), self.launcher.read_bytes())
+        result = self.run_script(self.dest / "uninstall.sh", success=True)
+        self.assertFalse(self.dest.exists())
+        self.assertFalse(self.desktop.exists())
+        for path in (Path(job["backup"]), self.dest.parent / ".forza-updater.lock"):
+            self.assertTrue(path.exists())
+            self.assertIn(str(path), result.stdout)
+        self.install()
+        self.assertTrue((self.dest / "forza-launcher").is_file())
+        self.assertIn("X-Release=new", self.desktop.read_text())
+
+    def test_update_rejects_changed_installation_before_swap(self):
+        self.install()
+        (self.dest / ".forza-reimagined.desktop").write_text("modified")
+        with self.assertRaises(updater.UpdateError):
+            self.prepare_update()
+        self.assertFalse(list(self.dest.parent.glob(".forza-update-*")))
+        self.assertEqual((self.dest / "forza-launcher").read_text(), "old")
+
+    def test_default_legacy_install_is_backed_up_and_reported(self):
+        self.dest.mkdir(parents=True)
+        shutil.copy2(self.launcher, self.dest)
+        (self.dest / ".keep").write_text("mine")
+        self.launcher.write_text("new")
+        result = self.run_script(self.package / "install.sh", success=True)
+        backup, = self.dest.parent.glob("forza-backup-*/app")
+        self.assertIn(str(backup), result.stdout)
+        self.assertEqual((backup / "forza-launcher").read_text(), "old")
+        self.assertEqual((self.dest / "forza-launcher").read_text(), "new")
+        self.uninstall(self.dest)
+        self.assertEqual((backup / ".keep").read_text(), "mine")
+
+    def test_failed_legacy_install_restores_previous_folder(self):
+        self.dest.mkdir(parents=True)
+        shutil.copy2(self.launcher, self.dest)
+        self.launcher.write_text("new")
+        self.stub("mv", 'case "$4" in */applications/forza-reimagined.desktop) exit 19 ;; esac\n'
+                        'exec /usr/bin/mv "$@"')
+        result = self.run_script(self.package / "install.sh", success=False)
+        self.assertEqual(result.returncode, 19)
+        self.assertEqual((self.dest / "forza-launcher").read_text(), "old")
+        self.assertFalse(list(self.dest.parent.glob("forza-backup-*")))
+
+    def test_refuses_unowned_prefix_and_ambiguous_legacy_folders(self):
         self.dest.mkdir(parents=True)
         sentinel = self.dest / ".keep"
         sentinel.write_text("mine")
-        self.install("--prefix", self.dest, success=False)
-        shutil.copy2(self.launcher, self.dest)
         self.install(success=False)
+        shutil.copy2(self.launcher, self.dest)
+        self.install("--prefix", self.dest, success=False)
+        for name in ("portable.txt", "recompdata", ".forza-reimagined-install"):
+            with self.subTest(name=name):
+                marker = self.dest / name
+                marker.touch()
+                self.install(success=False)
+                marker.unlink()
+                marker.symlink_to("missing")
+                self.install(success=False)
+                marker.unlink()
         self.assertEqual(sentinel.read_text(), "mine")
         self.assertFalse(self.desktop.exists())
 

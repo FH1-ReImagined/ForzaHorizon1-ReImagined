@@ -1,5 +1,5 @@
-# Sourced by install.sh and uninstall.sh. Bind the receipt to this location, the
-# exact file set (including hidden files) and file contents. Never follow symlinks.
+# Shared by install.sh, uninstall.sh and the archive updater. Bind the receipt to the
+# location, exact file set (including hidden files) and contents. Never follow symlinks.
 receipt=.forza-reimagined-install
 menu_copy=.forza-reimagined.desktop
 write_receipt() (
@@ -28,4 +28,20 @@ verify_app() {
     check_removable "$1"
     write_receipt "$1" > "$work/check"
     cmp -s "$work/check" "$1/$receipt" || die "The installation changed. Leaving $dest in place."
+}
+
+finish_install() {
+    rm -f -- "$1/install.sh" "$1/forza-reimagined.desktop" "$1/$receipt" "$1/$menu_copy"
+    cp -- "$2" "$1/$menu_copy"
+    write_receipt "$1" > "$1/$receipt"
+}
+
+# linux_update.py runs this inside the staged copy. Keep the original menu
+# entry for later comparison, even if the user has edited their desktop file.
+stage_update() {
+    die() { printf '%s\n' "$*" >&2; exit 1; }
+    dest=$1
+    work=$2
+    verify_app "$dest"
+    finish_install . "$dest/$menu_copy"
 }
