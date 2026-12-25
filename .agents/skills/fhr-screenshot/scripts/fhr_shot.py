@@ -273,7 +273,7 @@ def window(out: Path, match: str) -> Path:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Screenshot Forza Horizon 1: ReImagined.")
     parser.add_argument("--name", default="shot", help="file name after the date (default: shot)")
-    parser.add_argument("--out-dir", help="where to save (default: repo/screenshots)")
+    parser.add_argument("--out-dir", help="where to save (default: screenshots/ in the game repository)")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--run-dir", help="a run started with FORZA_SCREENSHOT_TRIGGER: exact guest output")
     modes.add_argument("--screen", action="store_true", help="capture the entire desktop instead of the game")
