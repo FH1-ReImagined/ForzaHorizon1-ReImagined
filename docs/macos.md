@@ -229,6 +229,9 @@ materials can still add pipelines. The **Performance overlay** shows frame pacin
 `FORZA_STALL` and `Pipelines:` in `forza.log` record long frames and presentations withheld
 during compilation.
 
+The Mac launcher combines the shared list with `pipelines-4D5309C9.macos.json` for shader
+prebuild and records both files in the prebuild stamp. The supplement keeps the Mac capture's
+extra scene and UI variants separate from the lists shipped to Windows and Linux players.
 The shared pipeline list can come from a GPU that compiles pixel shaders with different
 floating-point settings. At startup, the Mac runtime applies the active device's shader
 contraction setting to the list so it warms the pipeline the game will actually request.

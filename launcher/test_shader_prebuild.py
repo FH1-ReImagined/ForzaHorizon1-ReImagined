@@ -71,6 +71,27 @@ class ListTests(unittest.TestCase):
         # Only short hex hashes and small integers: no blob could hide in it.
         self.assertNotRegex(text, r"[0-9A-Fa-f]{17,}")
 
+    def test_only_mac_uses_the_extra_pipelines_and_stamps_them(self):
+        from forza_launcher import shader_share
+        shared = shader_prebuild.list_path()
+        extra = shared.with_name(shader_prebuild.MACOS_LIST_NAME)
+        base = pipeline_list.load_list(shared)
+        additions = pipeline_list.load_list(extra)
+        self.assertEqual(pipeline_list.check_list(additions), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = plan_in(tmp)
+            with mock.patch.object(paths, "IS_MACOS", False):
+                self.assertEqual(shader_share.shipped_list(), base)
+                self.assertEqual(shader_prebuild.identity(plan)["list"], shader_prebuild._sha1(shared))
+            with mock.patch.object(paths, "IS_MACOS", True):
+                combined = shader_share.shipped_list()
+                self.assertEqual(combined, pipeline_list.merge_lists([base, additions]))
+                self.assertGreater(len(combined["pipelines"]), len(base["pipelines"]))
+                stamp = shader_prebuild.identity(plan)["list"]
+                with mock.patch.object(shader_prebuild, "MACOS_LIST_NAME", "missing.json"):
+                    self.assertEqual(shader_share.shipped_list(), base)
+                    self.assertNotEqual(shader_prebuild.identity(plan)["list"], stamp)
+
     def test_encoder_matches_the_sdk_test(self):
         self.assertEqual(pipeline_list.encode_xpl([SAMPLE], "fbo", 0x20260228, 0x20261018), SAMPLE_XPL)
 

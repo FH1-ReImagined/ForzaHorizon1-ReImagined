@@ -38,6 +38,7 @@ from pathlib import Path
 from . import TITLE_ID, __version__, cleanenv, paths
 
 LIST_NAME = f"pipelines-{TITLE_ID}.json"
+MACOS_LIST_NAME = f"pipelines-{TITLE_ID}.macos.json"
 STAMP_NAME = "launcher.json"
 # One stamp per backend: a Vulkan prebuild says nothing about Direct3D 12's pipelines, and back.
 STAMP_NAMES = {"vulkan": STAMP_NAME, "d3d12": "launcher.d3d12.json"}
@@ -461,6 +462,8 @@ def identity(plan, list_file=None) -> dict:
     result = {"launcher": __version__, "list": _sha1(list_file) if list_file else "",
             "plugin": _file_id(plugin_file(plan)), "stores": store_key(plan)}
     if paths.IS_MACOS:
+        if list_file and (extra := list_file.with_name(MACOS_LIST_NAME)).is_file():
+            result["list"] += ":" + _sha1(extra)
         # The launcher stages MoltenVK alongside the game. Its old .vkpc can still be on
         # disk when Setup checks, before the updated driver has run for the first time.
         result["moltenvk"] = _file_id(plan.cwd / "vulkan" / "lib" / "libMoltenVK.dylib")
@@ -610,14 +613,13 @@ def write_files(cfg, game, plan, status_cb=None, cancelled=None, log=print) -> d
     """Rebuild the listed shaders from the player's files and write the SDK's prebuild files."""
     paths.ensure_tools_importable()
     import pipeline_list
-    lst_file = list_path()
-    if lst_file is None:
+    from . import shader_share
+    lst = shader_share.shipped_list()
+    if lst is None:
         raise PrebuildError("This launcher has no pipeline list: reinstall it.")
-    lst = pipeline_list.load_list(str(lst_file))
     problems = pipeline_list.check_list(lst)
     if problems:
         raise PrebuildError(f"The pipeline list is damaged ({problems[0]}): reinstall the launcher.")
-    from . import shader_share
     lst = shader_share.community_list(cfg, lst, log)  # the server's list too (#276), else the shipped one
     srcs = game_sources(cfg, game, plan)
     try:
