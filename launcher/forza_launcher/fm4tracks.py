@@ -225,7 +225,13 @@ def _discard_backups(dest: Path):
 @contextmanager
 def _change_circuit(cfg, key):
     # Another launcher must not sweep backups while a swap might still need them.
-    with fm4cars._import_lock(cfg) as mine:
+    with ExitStack() as stack:
+        try:
+            # need=False reports unavailable locks instead of proceeding without one.
+            mine = stack.enter_context(fm4cars._import_lock(cfg, need=False))
+        except fm4cars._LockUnknown as e:
+            raise Fm4TrackError("Could not lock the mods folder. The circuit and its backups were left alone. "
+                                "Check that the drive supports file locking.") from e
         if not mine:
             raise Fm4TrackError("Another launcher is importing or removing content. Try again when it finishes.")
         track = store(cfg) / key

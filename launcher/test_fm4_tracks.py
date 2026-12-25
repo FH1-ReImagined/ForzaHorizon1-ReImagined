@@ -593,6 +593,37 @@ class Publish(unittest.TestCase):
         for folder in (self.track, self.mod):
             self.assertFalse(any(p.is_dir() for p in folder.parent.iterdir()))
 
+    def test_without_locks_neither_publish_nor_remove_touches_the_install_or_backups(self):
+        previous = self.earlier_backups()
+        with mock.patch("msvcrt.locking" if os.name == "nt" else "fcntl.flock",
+                        side_effect=OSError(errno.ENOLCK, "no locks")):
+            with self.assertRaisesRegex(fm4tracks.Fm4TrackError, "lock the mods folder"):
+                self.publish()
+            with self.assertRaisesRegex(fm4tracks.Fm4TrackError, "lock the mods folder"):
+                fm4tracks.remove(self.cfg, "suzuka")
+        for folder in (self.track, self.mod, self.staged, self.db):
+            self.assertEqual((folder / "sentinel").read_text(), folder.name)
+        for folder in previous:
+            self.assertEqual((folder / "sentinel").read_text(), "older")
+
+    def test_cleanup_leaves_directory_links_with_backup_names_alone(self):
+        other = self.staged.parent / "other"
+        other.mkdir()
+        (other / "sentinel").write_text("keep")
+        links = (self.track.with_name(".suzuka.previous"),
+                 self.mod.with_name(self.mod.name + ".previous-" + "a" * 32))
+        for link in links:
+            if os.name == "nt":
+                import _winapi
+                _winapi.CreateJunction(str(other), str(link))
+            else:
+                link.symlink_to(other, target_is_directory=True)
+        self.publish()
+        fm4tracks.remove(self.cfg, "suzuka")
+        for link in links:
+            self.assertTrue(link.samefile(other))
+        self.assertEqual((other / "sentinel").read_text(), "keep")
+
     def test_another_launcher_cannot_replace_or_remove_during_the_swap(self):
         def overlap(src, dst):
             with self.assertRaises(fm4tracks.Fm4TrackError):

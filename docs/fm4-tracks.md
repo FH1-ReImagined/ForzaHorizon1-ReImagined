@@ -52,6 +52,9 @@ Keep any folders already in place. Retrying the import converts the circuit from
 After a successful import or removal, the launcher tries to delete that circuit's backups.
 You can then delete any it could not remove.
 
+If the launcher cannot lock the mods folder, it stops before replacing or removing the circuit.
+The drive that holds the mods folder must support file locking.
+
 ### Forza Motorsport (2005) circuits
 
 **Import FM1 tracks…**, next to **Import FM4 tracks…**, draws fifteen circuits of the original Xbox
