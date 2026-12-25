@@ -67,6 +67,16 @@ def prepare_archive(archive, asset, version, destination, config_dir, protected=
                 bundle.extract(member, work, filter="data")
         staged = work / root
         update_helper.check_executable(staged, version)
+        if os.path.lexists(destination / ".forza-reimagined-install"):
+            # Only install.sh copies have a receipt. Bind the new one to the final path before the swap.
+            with tempfile.TemporaryDirectory(dir=work) as scratch:
+                result = subprocess.run(
+                    ["/bin/sh", "-eu", "-c", '. ./install_files.sh && stage_update "$1" "$2"',
+                     "update", destination, scratch],
+                    cwd=staged, env=cleanenv.clean_environment(), capture_output=True, text=True)
+            if result.returncode:
+                raise updater.UpdateError("Cannot prepare the installed launcher update: " +
+                                          result.stderr.strip()[:1000])
         # Plain Python helpers must also work after the bundle directory has moved.
         helper = work / "update_helper.py"
         shutil.copy2(Path(update_helper.__file__), helper)

@@ -1085,6 +1085,16 @@ Installation behavior:
   a recovery backup; old backups may be removed once the new launcher works. The directory
   containing the launcher must be writable by the player. If the configured game, data or
   configuration folder is inside the launcher folder, move it using Setup before updating.
+  For a manual install, run `./install.sh` from the extracted package. Use `--prefix DIR` for a
+  dedicated launcher folder. To remove that copy, run the **installed** `uninstall.sh`.
+  **Update and restart** checks the installation receipt and writes a new one for the updated
+  copy. Both scripts leave modified installations alone. The uninstaller lists any updater
+  backups and lock file it leaves in the parent folder.
+  For older releases without a receipt, run `./install.sh` without arguments. At the default
+  location it moves the old launcher folder to a backup and prints its path, provided it finds
+  `forza-launcher` and neither `portable.txt` nor `recompdata`. For a custom or portable copy,
+  install into a new empty folder. Check your saves and settings before removing any old files.
+  Never run a legacy uninstaller to migrate.
 * **Flatpak:** **Download update** saves a size- and SHA-256-verified bundle under the system's
   Downloads folder, in `ForzaHorizon1-ReImagined/<tag>/`. The card shows the exact quoted
   command to install it for the current user: `flatpak install --user <bundle>`. Close the
