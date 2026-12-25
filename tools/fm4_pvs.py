@@ -70,6 +70,9 @@ import fm4_col  # noqa: E402
 import fm4_shaders  # noqa: E402
 
 FH1_VERSION = 50
+# Forza Horizon 2's version (its Fast & Furious standalone, tools/fh2ff_world.py): the same
+# layout, but a placement's route numbers are u16 (FH1's are u8). Read, never written.
+FH2_VERSION = 51
 
 
 class Reader:
@@ -153,13 +156,16 @@ def read_fm4(data):
 
 # ---- FH1, version 50 (sub_82CF2968) ----
 
-def read_placement(r):  # sub_82CEDD48
+def read_placement(r, ver=FH1_VERSION):  # sub_82CEDD48
     e = {"lod": (r.u16(), r.u16(), r.u16()), "pos": r.floats(3),
          "rot": [r.u16() for _ in range(9)], "v": r.floats(4), "extra": None}
     if r.u8():
         x = r.u32()
         n = r.u8()
-        e["extra"] = (x, r.take(n), r.take(32))  # sub_82CECFC0
+        # FH1: the route numbers as bytes; version 51: a tuple of u16 (map them to bytes before
+        # writing, write_placement refuses them)
+        routes = r.take(n) if ver < FH2_VERSION else tuple(r.u16() for _ in range(n))
+        e["extra"] = (x, routes, r.take(32))  # sub_82CECFC0
     return e
 
 
@@ -174,6 +180,8 @@ def write_placement(w, e):
         w.u8(0)
     else:
         x, lst, tail = e["extra"]
+        if not isinstance(lst, (bytes, bytearray)):
+            raise ValueError("a placement with 16-bit route numbers (version 51): map them to bytes first")
         w.u8(1)
         w.u32(x)
         w.u8(len(lst))
@@ -185,7 +193,7 @@ def read_rec16(r):  # sub_82CF0F48 with g1: stored as +12, +0, +4, +8
     return r.u32(), r.u32(), r.u32(), r.u32()
 
 
-def read_cell(r, g2):  # sub_82CF2168: a zone (.pvsz) or a cell of the PVS
+def read_cell(r, g2, ver=FH1_VERSION):  # sub_82CF2168: a zone (.pvsz) or a cell of the PVS
     c = {"instances": r.vec(r.u32)}
     if g2:
         c["models2"] = r.vec(r.u16)
@@ -197,7 +205,7 @@ def read_cell(r, g2):  # sub_82CF2168: a zone (.pvsz) or a cell of the PVS
     c["texture_flags"] = r.vec(r.u8)
     c["files"] = r.vec(lambda: read_rec16(r))
     c["drawn"] = r.vec(r.u8)
-    c["placements"] = [read_placement(r) for _ in range(r.u32())]
+    c["placements"] = [read_placement(r, ver) for _ in range(r.u32())]
     return c
 
 
@@ -233,14 +241,14 @@ def read_fh1(data):
     if r.take(4) != b"FPVS":
         raise ValueError("not a PVS file")
     ver = r.u32()
-    if ver != FH1_VERSION:
-        raise ValueError(f"FH1 PVS version {ver}: only 50 is read")
-    P = {"hdr": (r.u32(), r.u32()), "ribbon": r.u16(), "pgeo": r.u32(), "g1": r.u8(),
+    if ver not in (FH1_VERSION, FH2_VERSION):
+        raise ValueError(f"FH1 PVS version {ver}: only 50 (and FH2's 51) are read")
+    P = {"version": ver, "hdr": (r.u32(), r.u32()), "ribbon": r.u16(), "pgeo": r.u32(), "g1": r.u8(),
          "g2": r.u8(), "resources": r.u32(), "rmodels": r.u32(), "list48": r.vec(r.u32),
          "g3": r.u8(), "a2": r.u16()}
     if not P["g1"]:
         raise ValueError("g1 = 0 (the other 16-byte record layout) is not read")
-    P["cells"] = [read_cell(r, P["g2"]) for _ in range(r.u32())]
+    P["cells"] = [read_cell(r, P["g2"], ver) for _ in range(r.u32())]
     P["textures"] = r.vec(lambda: (r.u32(), r.u32(), r.f32(), r.f32(), r.f32(), r.f32(), r.u32()))
     P["shaders"] = r.vec(r.string)
     P["instances"] = r.vec(lambda: read_fh1_instance(r))
@@ -249,9 +257,9 @@ def read_fh1(data):
     P["always"] = r.vec(r.u32)
     P["models_a"] = r.vec(r.u16)
     P["models_b"] = r.vec(r.u16)
-    P["always_placements"] = [read_placement(r) for i in P["always"] if i != 0xFFFFFFFF]
+    P["always_placements"] = [read_placement(r, ver) for i in P["always"] if i != 0xFFFFFFFF]
     P["dynamic"] = r.vec(lambda: read_fh1_instance(r))
-    P["dynamic_placements"] = [read_placement(r) for _ in P["dynamic"]]
+    P["dynamic_placements"] = [read_placement(r, ver) for _ in P["dynamic"]]
     P["prefix"] = r.string()
     P["b184"], P["b216"] = r.u8(), r.u8()
     P["names"] = r.vec(r.string)
@@ -347,8 +355,13 @@ def shader_of(name):
     return name
 
 
-# FM4_PVS_PROJLM=1 keeps FM4's flag 0x10 (a test): see fh1_texture_of.
-PROJECTED_LIGHTMAP = os.environ.get("FM4_PVS_PROJLM", "0") == "1"
+# FM4_PVS_ROAD_DETAIL=1 keeps FM4's road-detail flag (0x10) on its texture records, so FH1
+# may swap the road's grain for its speed-blurred copy (a test, see fh1_texture_of; it drew
+# the road flat dark grey when tried as FM4_PVS_PROJLM=1, the switch's old name, still read
+# when FM4_PVS_ROAD_DETAIL is unset; set to anything but 1, even empty, the new name wins).
+ROAD_DETAIL_MASK = 0xF0
+KEEP_ROAD_DETAIL = (os.environ.get("FM4_PVS_ROAD_DETAIL", os.environ.get("FM4_PVS_PROJLM", "0"))
+                    == "1")
 
 
 # FM4_PVS_EXTENT=n: every model's extent n m in each axis (a culling test).
@@ -359,13 +372,33 @@ def extent_of(m):
     return [float(EXTENT)] * 3 if EXTENT else m["extent"][:3]
 
 
+def road_detail_records(textures):
+    """The texture records with a road-detail type (flags & 0xF0): every FM4 circuit ribbon
+    read (version 27; Alps' version-26 ribbons and the UI tracks were not) has exactly one
+    (flags 0x14, the whole file, UV 1,1,0,0), the road's fine asphalt grain, a
+    tiling 512 x 512 DXT5 picture that the road, road-edge and shoulder models list (most
+    as their first texture). FH1's own Colorado has none."""
+    return [i for i, t in enumerate(textures) if t[6] & ROAD_DETAIL_MASK]
+
+
 def fh1_texture_of(t):
     """FM4 packs many textures into one file (an atlas: the record's file index and UV
-    rectangle); FH1's records have flag 0x100 and never FM4's 0x8. FH1 takes the first
-    record with a flag in 0xF0 as the track's projected lightmap (sub_82E23130 loads it at
-    once into its own slot). FM4 sets 0x10 on one texture, shared by every road piece; kept,
-    the road draws flat dark grey, so the flag is dropped."""
-    drop = 0x8 if PROJECTED_LIGHTMAP else 0xF8
+    rectangle); FH1's records have flag 0x100 and never FM4's 0x8.
+
+    0xF0 is the road-detail type (Forza-X360-IO's pvs.bt names it Flag_RoadDetailMask; FH1
+    and FM4 share the code). FH1's InitializeTextureList (0x82E23130) loads the first such
+    record at once into the road-detail slot; with type 0x10 the Unified renderer then makes
+    a speed-blurred copy of it (CreateRoadDetailTexture 0x82EADB18, CRoadDetailTextureArray).
+    UpdateInstanceTextures (0x82EAEC00) takes the road-detail path for a slot only when the
+    record has a 0xF0 type and the presentation's road-detail byte (+0x563) is set; there it
+    binds the blurred copy, not the record's own texture, when the type is 0x10 and the copy
+    exists, and otherwise leaves the slot with no texture (state 0x40). With the bits cleared
+    the normal path binds the record's own texture. Dropped (the default), the grain draws
+    as the model's own texture, which is expected (not checked against FM4) to look like
+    FM4's road at a standstill, with only the speed blur lost. Kept (KEEP_ROAD_DETAIL), the
+    road drew flat dark grey, close to the grain's average colour: either the blurred copy
+    or the no-texture fallback; which one is not known without a game run."""
+    drop = 0x8 if KEEP_ROAD_DETAIL else 0x8 | ROAD_DETAIL_MASK
     return t[:6] + ((t[6] & ~drop) | 0x100,)
 
 
@@ -593,8 +626,8 @@ GROUND_COPIES = {}  # new file in the track's bin folder: (the file it is a copy
 # blocks in use measured on a lap (24454 for 24037 at the 120 m visible set, 34225 for 34518
 # at 25 m).
 STREAM_MARGIN = float(os.environ.get("FM4_PVS_STREAM_MARGIN", "1.25"))
-# The most blocks the game links in (kMaxBlocks in fm4_track.cpp: 64 MB in all).
-MAX_STREAM_BLOCKS = 65536
+# The most blocks the game links in (kMaxBlocks in fm4_track.cpp: 96 MB in all).
+MAX_STREAM_BLOCKS = 98304
 # A test (FM4_PVS_ZONE_TEXTURES=1): a zone's file list holds its textures' own files too, as
 # Colorado's do (a streamed record's object holds the archive index of its _0x<id>.bix as its
 # resource id). It changed nothing at Sunset Infield (FH1 requests a streamed texture itself):

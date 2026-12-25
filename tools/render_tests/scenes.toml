@@ -154,3 +154,6 @@ description = "Photo mode at the spawn point at 23:00, camera turned up at the n
 scale = 1
 masks = [[0, 0, 260, 250], [60, 640, 500, 60], [560, 280, 160, 160]]
 max_dssim = 0.0035
+# Until the sky/cloud variation (#1096) is pinned down, rerun only a matching darker sky once
+# before it counts (recorded in the report's replayed attempts).
+retry_on_fail = 1

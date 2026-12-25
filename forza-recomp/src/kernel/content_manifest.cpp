@@ -24,6 +24,11 @@ void SetInstalledDlcOffers(const std::set<uint32_t>& offers) {
   dlc_offers = offers;
 }
 
+std::set<uint32_t> InstalledDlcOffers() {
+  std::lock_guard<std::mutex> lock(mutex);
+  return dlc_offers;
+}
+
 void NoteLoadedMod(const std::string& name, bool changes_cars) {
   if (!changes_cars) return;
   const std::string clean = CleanModName(name);

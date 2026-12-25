@@ -5,6 +5,8 @@ MIN_SYSTEM_CLANG = 21   # the project is tested with 23; older than 21 lacks C++
 CMAKE_VERSION = "4.4.4"
 NINJA_VERSION = "1.13.2"
 XWIN_VERSION = "0.10.0"
+# Oldest VC++ runtime the game runs on: it is built with MSVC's STL 14.40+, whose constexpr std::mutex crashes on older.
+VC_RUNTIME_FLOOR = (14, 40)
 SDK_TAG = "nightly-20261002-bd833a2a"
 SDK_VERSION = "0.10.0.24"
 _GH = "https://github.com"
@@ -68,11 +70,13 @@ DOWNLOADS = {
     # The Microsoft Visual C++ 2015-2022 x64 redistributable 14.44.35211.0 that the Windows installer
     # bundles (installer.iss). CI only (release.yml, through ci_fetch.py), which also checks Microsoft's
     # Authenticode signature. The versioned download is where https://aka.ms/vs/17/release/vc_redist.x64.exe
-    # led on 2026-10-28; Microsoft's path names the file's SHA-256. To update: follow that aka.ms link,
+    # led on 2026-12-22; Microsoft's path names the file's SHA-256. Microsoft moved the same file (same
+    # SHA-256) to this path in December 2026, and the path of 2026-10-28 (.../pr/990c720a-...) then
+    # gave CI another file, which the checksum refused. To update: follow that aka.ms link,
     # take the URL it redirects to, and the SHA-256 of the file (the path's hash, checked by
-    # test_vc_redist_pin.py).
+    # test_vc_redist_pin.py); and its file version in VC_REDIST_VERSION below.
     "vc-redist-x64": (
-        "https://download.visualstudio.microsoft.com/download/pr/990c720a-46ce-4dc7-87b9-c2eb615d34b9/"
+        "https://download.visualstudio.microsoft.com/download/pr/ced55bd0-7b56-4221-832d-ba87f2f40e8c/"
         "CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B/VC_redist.x64.exe",
         "cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b", "file"),
     # Make HD pack's upscaler (#384, hd_pack.py): Real-ESRGAN's ncnn-Vulkan build with its models,
@@ -89,6 +93,10 @@ DOWNLOADS = {
         f"{_GH}/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-macos.zip",
         "e0ad05580abfeb25f8d8fb55aaf7bedf552c375b5b4d9bd3c8d59764d2cc333a", "zip"),
 }
+
+# The version of the "vc-redist-x64" file above; build_installer.ps1 checks it against the file's own version and
+# that it is not below VC_RUNTIME_FLOOR, the version Setup updates an older installed runtime to reach (#1028).
+VC_REDIST_VERSION = "14.44.35211.0"
 
 # Rough download sizes in MB, for the confirmation text.
 SIZES_MB = {"llvm-linux": 2016, "llvm-windows": 901, "cmake-linux": 65, "cmake-windows": 54,

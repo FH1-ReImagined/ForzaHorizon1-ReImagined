@@ -231,14 +231,15 @@ def enabled(cfg) -> list:
     return [m for m in ordered(cfg, scan(mods_dir(cfg), game_media(cfg))) if m.enabled and not m.problem]
 
 
-def launch_args(cfg, named=()) -> list:
+def launch_args(cfg, named=(), leave_out=()) -> list:
     """The game's mod options, leaving out those the player names in the extra flags
-    (`named`: option names without dashes)."""
+    (`named`: option names without dashes) and the mod folders in `leave_out`."""
     args = []
     if "forza_mods_dir" not in named:
         args.append(f"--forza_mods_dir={mods_dir(cfg)}")
     if "forza_mods" not in named:
-        args.append("--forza_mods=" + ("|".join(m.folder for m in enabled(cfg)) or NONE))
+        args.append("--forza_mods=" + ("|".join(m.folder for m in enabled(cfg) if m.folder not in leave_out)
+                                       or NONE))
     return args
 
 

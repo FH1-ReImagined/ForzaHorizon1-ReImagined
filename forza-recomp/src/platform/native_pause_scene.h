@@ -13,4 +13,7 @@ void AfterBind(PPCContext&, uint8_t* base, uint32_t screen);
 void Tick(PPCContext&, uint8_t* base, uint32_t screen);
 void PartyTick(PPCContext&, uint8_t* base, uint32_t screen);
 void PartyInput(PPCContext&, uint8_t* base, uint32_t screen, uint32_t event);
+void PartyDialogResult(uint8_t* base,uint32_t screen,uint32_t dialog,uint32_t result);
+bool SelectWorldPlaylist(PPCContext&,uint8_t* base,uint32_t screen);
+void GameLobbyTick(PPCContext&,uint8_t* base,uint32_t screen);
 }

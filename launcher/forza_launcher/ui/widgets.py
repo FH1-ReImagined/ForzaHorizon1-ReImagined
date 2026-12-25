@@ -1,11 +1,25 @@
 """Small reusable widgets."""
+import html
+
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6 import QtGui
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap, QPen
-from PySide6.QtWidgets import (QAbstractButton, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QSizePolicy, QSpinBox, QToolButton,
+from PySide6.QtWidgets import (QAbstractButton, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QSizePolicy, QSpinBox, QTabBar, QToolButton,
                                QVBoxLayout, QWidget)
 
 from .. import paths
 from . import theme
+
+
+def page_tabs(accessible_name):
+    """Use full-width labels and let Qt scroll the tab row when space runs out."""
+    tabs = QTabBar()
+    tabs.setExpanding(False)
+    tabs.setDrawBase(False)
+    tabs.setElideMode(Qt.ElideNone)
+    tabs.setUsesScrollButtons(True)
+    tabs.setAccessibleName(accessible_name)
+    return tabs
 
 
 class SpinBox(QSpinBox):
@@ -101,11 +115,23 @@ def card(layout_cls=QVBoxLayout, margins=(20, 18, 20, 18), spacing=10):
 
 def label(text, name="", wrap=True, parent=None):
     lb = QLabel(text, parent)
+    lb.setTextFormat(Qt.PlainText)   # shown as written: names and messages come from mods, packs, saves
     if name:
         lb.setObjectName(name)
     lb.setWordWrap(wrap)
     lb.setTextInteractionFlags(Qt.TextSelectableByMouse)
     return lb
+
+
+def literal(text) -> str:
+    """`text` for a tooltip, a QMessageBox or a QLabel left to AutoText, which take text that looks
+    like HTML as rich text: unchanged when Qt reads it as plain text, else escaped, so that it shows
+    as written (line breaks and spaces too) and never as formatting, images or links."""
+    text = str(text)
+    if not QtGui.Qt.mightBeRichText(text):
+        return text
+    text = text.replace("\r\n", "\n").replace("\r", "\n")   # one line break each, as in plain text
+    return f'<span style="white-space:pre-wrap">{html.escape(text, quote=False)}</span>'
 
 
 class Hero(QWidget):

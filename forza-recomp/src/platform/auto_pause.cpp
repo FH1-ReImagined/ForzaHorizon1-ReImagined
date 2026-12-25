@@ -26,6 +26,7 @@ std::atomic<uint32_t> focus_losses{0}, world{0};
 std::mutex mutex;
 Policy policy;
 bool was_requesting = false;
+}
 
 bool CanPause(uint8_t* base) {
   if (telemetry::Player().State() != telemetry::Drive::kDriving) return false;
@@ -47,7 +48,6 @@ bool CanPause(uint8_t* base) {
                          uint32_t(p[0x2a]) << 8 | p[0x2b];
   const float speed = std::bit_cast<float>(scale);
   return !p[0x0c] && p[0x0d] && std::isfinite(speed) && speed > 0;
-}
 }
 
 struct WindowObserver::Impl final : rex::ui::WindowListener {

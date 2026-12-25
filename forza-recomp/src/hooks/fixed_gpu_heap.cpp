@@ -19,7 +19,8 @@
 // an arena of 8 MB chunks of the guest's 4 KB-page physical memory, taken as they are needed
 // and kept for the session (64 MB at most), as for a converted FM4 circuit's streamed textures
 // (fm4_stream_textures.h has why the memory is kept and why a block given back is not handed
-// out again for two seconds). A block over 8 MB (with the pages its alignment may skip) gets a
+// out again for two seconds; fixed_gpu_heap.h Overflow has the one exception, at the cap,
+// #1098). A block over 8 MB (with the pages its alignment may skip) gets a
 // chunk of its own size (rounded up to whole 8 MB), kept apart from the 8 MB ones, in the same 64 MB, and handed out again as soon
 // as it comes back (fixed_gpu_heap.h Overflow has why): with Paint job detail 2x a paint job's
 // buffers are 16 and 22 MB, and when the Race Central cutscene (the Green Wristband) ends, the
@@ -33,7 +34,9 @@
 // the heap classes' allocations calls the allocation loop again (a same-thread call would be
 // passed straight to the game's own, see Allocate).
 // FORZA_FIXED_GPU_OVERFLOW=0 turns this off; =always takes every block it can serve from the
-// arena first, the game's heap only once the arena is full (a test of this path).
+// arena first, the game's heap only once the arena is full (a test of this path). Only in the
+// default mode, after the game's heap has failed, does the arena at its cap hand out a block
+// still in its reuse delay (#1098, fixed_gpu_heap.h Overflow); =always goes to the heap instead.
 // tu_address_map: TU4 addresses
 #include "../platform/fixed_gpu_heap.h"
 #include "../platform/guest_addr.h"
@@ -157,18 +160,31 @@ bool Allocate(PPCContext& ctx, uint8_t* base, Original original) {
     if (ctx.r3.u32 || !eligible) return true;
   }
   const uint64_t now = NowMs();
-  uint32_t block = arena.Take(size, alignment, now);
+  const uint64_t early_was = arena.early();
+  // A block still in its reuse delay only once the game's heap has failed (not with =always).
+  const bool waiting = mode != Mode::kAlways;
+  uint32_t block = arena.Take(size, alignment, now, waiting);
   bool added = false;
   if (!block) {
     if (const uint32_t bytes = arena.Grow(size, alignment, now)) {
       added = AddChunk(bytes);
-      if (added) block = arena.Take(size, alignment, now);
-      else if (arena.Refused(size, alignment, now))
-        REXLOG_WARN("FORZA: no {} MB left in one piece in the guest's memory for the fixedGPU heap's "
-                    "overflow ({} MB taken, {} MB in use) (#857)",
-                    bytes >> 20, arena.capacity() >> 20, arena.held() >> 20);
+      if (added) {
+        block = arena.Take(size, alignment, now, waiting);
+      } else {
+        if (arena.Refused(size, alignment, now))
+          REXLOG_WARN("FORZA: no {} MB left in one piece in the guest's memory for the fixedGPU heap's "
+                      "overflow ({} MB taken, {} MB in use) (#857)",
+                      bytes >> 20, arena.capacity() >> 20, arena.held() >> 20);
+        // No chunk for a while now: a block still waiting out its reuse delay, if one holds it.
+        block = arena.Take(size, alignment, now, waiting);
+      }
     }
   }
+  if (const uint64_t early = arena.early(); early != early_was && (early & (early - 1)) == 0)
+    REXLOG_WARN("FORZA: the fixedGPU heap's overflow has no free room for {} bytes ({} of {} MB taken, {} KB in "
+                "use): a block given back less than {} ms ago is used again, {} times so far (#1098)",
+                size, arena.capacity() >> 20, kMaxBytes >> 20, arena.held() / 1024,
+                fm4_stream_textures::kReuseDelayMs, early);
   if (!block) {
     // No room here either: the game's own allocation again, which stops the game as before
     // (with =always, the heap may still have room). Logged once until a chunk is added.
