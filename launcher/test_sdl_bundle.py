@@ -1,13 +1,15 @@
 """Keep the launcher's frozen SDL runtime limited to the native library and license."""
 import importlib.util
 import pathlib
+import sys
 import tempfile
 import unittest
 
-from forza_launcher import sdl3
-
-
 ROOT = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+from forza_launcher import sdl3  # noqa: E402
+
+
 spec = importlib.util.spec_from_file_location("gamepad_smoke", ROOT / "packaging" / "gamepad_smoke.py")
 smoke = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(smoke)

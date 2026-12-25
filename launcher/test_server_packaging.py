@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parent.parent
 SERVER = REPO / "server"
+FLATPAK_HELPERS = ("prepare_sdl3.py", "gamepad_smoke.py")
 
 
 def server_payload():
@@ -44,6 +45,8 @@ class ServerPackaging(unittest.TestCase):
         for name in ("launcher/forza_launcher/__init__.py", "launcher/main.py", "LICENSE", "NOTICE.md", "PRIVACY.md",
                      "forza-recomp/src/fixture.cpp", "tools/cmake/fixture.cmake"):
             self.write(name)
+        for helper in FLATPAK_HELPERS:
+            self.write("launcher/packaging/" + helper, helper.encode())
         for name in flatpak.ASSETS:
             self.write("docs/images/" + name)
         for name in set(flatpak.TOOLS) | set(package.builder.NATIVE_TUNING_FILES) | set(package.builder.NATIVE_MENU_FILES):
@@ -54,10 +57,10 @@ class ServerPackaging(unittest.TestCase):
         self.overlay = self.base / "overlay.tar.gz"
         self.overlay.write_bytes(b"fixture")
 
-    def write(self, name):
+    def write(self, name, data=b"fixture"):
         path = self.repo / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"fixture")
+        path.write_bytes(data)
 
     def server(self, state):
         if state == "empty":
@@ -102,7 +105,12 @@ class ServerPackaging(unittest.TestCase):
 
     def test_flatpak_initialized(self):
         self.server("initialized")
-        self.check_payload(self.assemble(flatpak))
+        self.write("launcher/forza_launcher/_sdl3/SDL3.dll")
+        stage = self.assemble(flatpak)
+        self.check_payload(stage)
+        for helper in FLATPAK_HELPERS:
+            self.assertEqual((stage / helper).read_bytes(), helper.encode())
+        self.assertFalse((stage / "forza_launcher" / "_sdl3").exists())
 
     def check_missing(self, module, state):
         self.server(state)
