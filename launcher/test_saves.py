@@ -4,8 +4,10 @@ import json
 from pathlib import Path
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -267,6 +269,87 @@ class XeniaImportTests(unittest.TestCase):
         self.assertEqual((self.dest/self.career).read_bytes(), self.original)
         self.assertEqual((self.dest/self.garage).read_bytes(), (self.source/self.garage).read_bytes())
         self.assertEqual(list(self.dest.parent.iterdir()), [self.dest])
+
+    def test_next_start_removes_only_our_interrupted_import_under_lock(self):
+        self.prepare()
+        (self.dest/self.career).write_bytes(self.progress)
+        self.cfg.save()
+        child = """
+import os, shutil, sys
+from pathlib import Path
+from forza_launcher import game
+from forza_launcher.config import Config
+def interrupted(src, dst):
+    dst.mkdir()
+    shutil.copy2(src/'header', dst/'header')
+    os._exit(77)
+shutil.copytree = interrupted
+game.prepare_xenia(Config(Path(sys.argv[1])), refresh=True)
+"""
+        result = subprocess.run([sys.executable, '-B', '-c', child, str(self.cfg.path)],
+                                cwd=Path(__file__).parent, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 77, result.stderr)
+        parent = self.dest.parent
+        orphan, = parent.glob('.xenia-*')
+        self.assertTrue((orphan/'new/header').is_file())
+        for name in ('.xenia-previous', '.xenia-import-mybackup', '.xenia-abcdefgh'):
+            (parent/name).mkdir()
+            (parent/name/'keep').write_bytes(b'keep')
+        with saves.locked(self.profile), self.assertRaises(saves.SaveError):
+            self.prepare()
+        self.assertTrue(orphan.exists())
+        with patch.object(saves, '_remove', side_effect=PermissionError('busy')):
+            self.prepare()
+        self.assertTrue((orphan/'new/header').is_file())
+        self.prepare()
+        self.assertFalse(orphan.exists())
+        self.assertEqual((self.dest/self.career).read_bytes(), self.progress)
+        self.assertEqual(len(list(parent.glob('.xenia-*/keep'))), 3)
+
+    def reparse(self, match, tag):
+        # Model Windows lstat metadata over ordinary temporary files on every test OS.
+        lstat = Path.lstat
+
+        def marked(path):
+            info = lstat(path)
+            if match(path):
+                return SimpleNamespace(st_mode=info.st_mode, st_size=info.st_size,
+                                       st_file_attributes=0x400, st_reparse_tag=tag)
+            return info
+        return patch.object(Path, 'lstat', marked)
+
+    def test_sync_placeholders_allowed_only_on_the_read_only_source(self):
+        cloud = 0x9000001A  # IO_REPARSE_TAG_CLOUD
+        with self.reparse(lambda p: p.is_relative_to(self.source), cloud):
+            self.prepare()
+        self.assertEqual((self.dest/self.career).read_bytes(), self.original)
+        (self.dest/self.career).write_bytes(self.progress)
+        with self.reparse(lambda p: p.name == 'PlayerDatabase' and p.is_relative_to(self.dest.parent), cloud):
+            with self.assertRaises(saves.SaveError):
+                self.prepare(refresh=True)
+            with self.assertRaises(saves.SaveError):
+                saves.create(self.profile)
+        self.assertEqual((self.dest/self.career).read_bytes(), self.progress)
+
+    def test_source_junctions_and_symlinks_are_rejected_before_copying(self):
+        for tag, path in ((0xA0000003, '00000001/ForzaProfile'), (0xA000000C, self.career),
+                          (0xA000000C, 'header')):
+            with self.subTest(path=path), self.reparse(lambda p: p == self.source/path, tag):
+                with patch.object(shutil, 'copytree') as copy, self.assertRaises(saves.SaveError):
+                    self.prepare()
+                copy.assert_not_called()
+                self.assertFalse(self.dest.exists())
+
+    def test_directory_link_in_source_cannot_replace_progress(self):
+        self.prepare()
+        (self.dest/self.career).write_bytes(self.progress)
+        link = self.source/'photos'
+        game._link_dir(link, self.dest)
+        if not game._is_link(link):
+            self.skipTest('Creating directory links is not permitted')
+        with self.assertRaises(saves.SaveError):
+            self.prepare(refresh=True)
+        self.assertEqual((self.dest/self.career).read_bytes(), self.progress)
 
     def test_refresh_keeps_progress_until_the_whole_copy_is_ready(self):
         self.prepare()

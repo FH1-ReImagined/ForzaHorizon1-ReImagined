@@ -204,16 +204,35 @@ def _link_dir(link: Path, target: Path):
             pass
 
 
-def _xenia_save_state(title: Path):
+_XENIA_IMPORT_PREFIX = ".xenia-import-"
+
+
+def _clean_xenia_imports(parent: Path, log):
+    """Reclaim interrupted staging under the save lock. A matching name alone is insufficient."""
+    from . import saves
+    for work in parent.glob(_XENIA_IMPORT_PREFIX + "*"):
+        try:
+            marker = saves._inside(work / ".importing", parent)
+            if marker.is_file():
+                # Leave the marker for another attempt if a staged file is still open.
+                saves._remove(work / "new", parent)
+                marker.unlink()
+                work.rmdir()
+        except (OSError, saves.SaveError) as exc:
+            log(f"Could not remove interrupted Xenia import at {work}: {exc}")
+
+
+def _xenia_save_state(title: Path, *, source=False):
     """Check both career containers without needing game keys. Include companion file sizes."""
     from . import saves
     folder = title / "00000001"
     if not folder.is_dir():
         raise saves.SaveError(f"No Forza Horizon save folder at {folder}.")
-    files = dict(saves._files(folder, lambda: False))
+    # copytree copies the entire title, including files outside the career folder.
+    files = dict(saves._files(title, lambda: False, xenia_source=source))
     digests = []
     for name in ("ForzaProfile/ForzaProfile", "ForzaProfile/PlayerDatabase"):
-        size = files.get(name, 0)
+        size = files.get("00000001/" + name, 0)
         if size < 76:
             raise saves.SaveError(f"Missing or incomplete Xenia save file: {folder / name}")
         with (folder / name).open("rb") as stream:
@@ -230,12 +249,13 @@ def _xenia_save_state(title: Path):
 def _copy_xenia(src: Path, dest: Path, previous: Path):
     """Publish a complete title folder on the same volume. Caller holds the save lock."""
     from . import saves
-    expected = _xenia_save_state(src)
+    expected = _xenia_save_state(src, source=True)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".xenia-", ignore_cleanup_errors=True) as tmp:
+    with tempfile.TemporaryDirectory(dir=dest.parent, prefix=_XENIA_IMPORT_PREFIX, ignore_cleanup_errors=True) as tmp:
+        (Path(tmp) / ".importing").touch()
         staged = Path(tmp) / "new"
         shutil.copytree(src, staged)
-        if _xenia_save_state(staged) != expected or _xenia_save_state(src) != expected:
+        if _xenia_save_state(staged) != expected or _xenia_save_state(src, source=True) != expected:
             raise saves.SaveError("The Xenia save changed during import. Close Xenia and try again.")
         # Keep the player's progress outside the temporary folder even if rollback fails.
         replacing = dest.is_dir()
@@ -274,6 +294,7 @@ def prepare_xenia(cfg: Config, refresh=False, log=print):
         # A refresh interrupted between the two renames must resume the working copy.
         if previous.is_dir() and not dest.exists():
             os.replace(previous, dest)
+        _clean_xenia_imports(dest.parent, log)
         if refresh or not dest.is_dir():
             if previous.exists():
                 raise saves.SaveError(f"Check the previous Xenia save at {previous} before replacing it.")

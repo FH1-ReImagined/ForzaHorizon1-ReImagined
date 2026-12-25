@@ -1109,14 +1109,19 @@ including photos stored there; DLC, caches and game files are excluded.
 `xenia-<XUID>/B13EBABEBABEBABE` folder. Close Xenia before importing. The launcher
 expects both `ForzaProfile` and `PlayerDatabase` under `00000001/ForzaProfile/`.
 It checks their `cmss` headers and declared lengths, then compares both files' SHA-256
-hashes and the save folder's file names and sizes with the staged copy and the source
-again. These checks detect incomplete copies without decrypting the career.
+hashes and the title folder's file names and sizes with the staged copy and the source
+again. These checks detect incomplete copies without decrypting the career. The source
+can contain readable OneDrive placeholders. Symlinks and junctions are refused, and
+the staged copy and managed saves still reject all Windows reparse points.
 
 The launcher holds the save lock and publishes the staged title folder only after those
 checks pass. A failed first import can be retried. A failed refresh keeps the working
 copy or restores it on the next start if rollback was interrupted. With a selected XUID,
 ordinary Play reuses that copy even if the Xenia drive is disconnected. Automatic
 profile discovery still needs the Xenia content folder. DLC is shared separately.
+On the next start for this profile, the launcher removes abandoned `.xenia-import-*`
+folders with its staging marker under the save lock. The recovery folder
+`.xenia-previous` and unmarked folders are excluded from cleanup.
 
 * **Create backup** accepts an optional name. Backups live under
   `<launcher data folder>/save-backups/<profile>/`, with a file list and SHA-256 hashes.
