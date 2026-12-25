@@ -104,13 +104,20 @@ struct Sender {
       if (socket != bad) sendto(socket, reinterpret_cast<const char*>(packet.data()), horizon ? 324 : 311,
                                0, reinterpret_cast<const sockaddr*>(&target), sizeof(target));
     };
+    const auto period = std::chrono::microseconds(1000000 / rate);
+    auto deadline = started + period;
     while (!stop) {
-      wake.wait_for(lock, std::chrono::microseconds(1000000 / rate), [this] { return stop; });
+      wake.wait_until(lock, deadline, [this] { return stop; });
       if (stop) break;
       auto sample = latest;
       if (sampled == Clock::time_point{} || Clock::now() - sampled > std::chrono::milliseconds(150))
         sample.driving = false;
       lock.unlock(); send(sample); lock.lock();
+      // Keep timer rounding and send time from accumulating. Skip missed
+      // periods after a stall so the receiver never gets a catch-up burst.
+      deadline += period;
+      const auto now = Clock::now();
+      if (deadline <= now) deadline = now + period;
     }
     lock.unlock(); send({});
     if (socket != bad) {
