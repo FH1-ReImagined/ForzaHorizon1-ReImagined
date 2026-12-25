@@ -78,8 +78,7 @@ class ReplayPad {
     const bool suspended = world_paused_ || pause_menu_.load() != 0;
     const bool active = capture_.load() && !suspended;
     suspended_ = suspended;
-    // Pause needs the full pad, even when a replay command was held at bind.
-    if (suspended) held_ = 0;
+    // Route passes new menu input through, but masks held replay buttons until release.
     if (active == active_.load()) return;
     first_ = true;
     current_ = {};

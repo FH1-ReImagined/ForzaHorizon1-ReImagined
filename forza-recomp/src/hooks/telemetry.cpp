@@ -19,8 +19,10 @@
 #include "../platform/pause_car_access.h"
 #include "../kernel/live.h"
 #include "../platform/xr.h"
+#include <rex/cvar.h>
 #include <rex/logging.h>
 #include <cstdlib>
+REXCVAR_DECLARE(bool, vr_head_pose_test);
 #endif
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
@@ -52,7 +54,9 @@ extern "C" REX_FUNC(sub_823E40D8) {
     uint32_t scale_bits;
     std::memcpy(&scale_bits, state + 0x28, sizeof(scale_bits));
     const bool forward_time = std::bit_cast<float>(std::byteswap(scale_bits)) > 0;
+    // PromoView cannot drive or dismiss a clip while another input or pose mode owns the view.
     const bool eligible = creator_enabled && state[0x0D] && !forza::xr::CockpitActive() &&
+        !REXCVAR_GET(vr_head_pose_test) && !REXCVAR_QUERY(bool, mnk_mode) &&
         forza::pause_car_access::Allowed(known, presence, region, forza::NetworkOn(),
                                         forza::LiveCurrentSession().has_value());
     const bool roaming = eligible && !state[0x0C] && forward_time;

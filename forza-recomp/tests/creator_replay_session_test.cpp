@@ -107,17 +107,20 @@ int main() {
 
   pad.Capture(true);
   b = 0; pad.Route(b, sticks);
-  b = 0x2010; pad.Route(b, sticks);
-  assert(b == 0x10);  // Start opens the menu while B is still held.
+  b = 0x2210; pad.Route(b, sticks);
+  assert(b == 0x10);  // Start opens the menu while B and RB are still held.
   pad.BindPauseMenu(10);
-  b = 0x3000; sticks[0] = 25000; pad.Route(b, sticks);
-  assert(pad.Suspended() && b == 0x3000 && sticks[0] == 25000);
+  b = 0x3200; sticks[0] = 25000; pad.Route(b, sticks);
+  assert(pad.Suspended() && b == 0x1000 && sticks[0] == 25000);  // Fresh A only.
   assert(!pad.Poll().pressed && !pad.Poll().sticks[0]);
 
   pad.SetWorldPaused(true);
   pad.UnbindPauseMenu(10);
-  b = 0x1000; pad.Route(b, sticks);
-  assert(pad.Suspended() && b == 0x1000);
+  b = 0x0200; pad.Route(b, sticks);
+  assert(pad.Suspended() && b == 0);  // Releasing B doesn't release RB.
+  b = 0; pad.Route(b, sticks);
+  b = 0x2200; pad.Route(b, sticks);
+  assert(b == 0x2200);  // Both work in pause once released and pressed again.
   pad.BindPauseMenu(20);
   pad.SetWorldPaused(false);
   pad.UnbindPauseMenu(10);  // Teardown of an older screen must leave the bound screen alone.

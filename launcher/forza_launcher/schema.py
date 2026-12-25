@@ -68,7 +68,7 @@ CAMERA_FOVS = (
 )
 CAMERA_FOV_KEYS = {key for key, _, _ in CAMERA_FOVS}
 add("creator_camera", "Creator Camera", "Display", "bool", False,
-    "Off by default on Windows. Go to Online > Servers, select Offline and click Use this server. "
+    "Off by default. Windows only. Go to Online > Servers, select Offline and click Use this server. "
     "Turning off Sign in to Xbox LIVE is not enough. Turn off Settings > Controls > Keyboard and mouse. In Colorado free roam, "
     "numpad divide detaches the camera or resumes following the car. Move with I/K, J/L and O/U, look with the arrow keys, "
     "and hold Shift to fly faster. On TU4, F6 or Instant Replay in the pause menu opens up to 30 seconds of player-car replay. "
