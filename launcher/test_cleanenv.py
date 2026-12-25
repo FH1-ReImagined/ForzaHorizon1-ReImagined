@@ -166,6 +166,26 @@ class EveryLaunchPath(unittest.TestCase):
             self.assertEqual(rec.read_text().strip(), "/game/lib:" + USER_LIBS)
             self.assertEqual((Path(d) / "srv" / "rec.txt").read_text().strip(), USER_LIBS)
 
+    def test_the_local_server_writes_utf8(self):
+        """#1040: a server run as a plain Python (a launcher from source) writes server.log in UTF-8, so a data
+        folder with letters outside the PC's code page cannot stop it."""
+        with tempfile.TemporaryDirectory() as d:
+            fake = Path(d) / "fake.py"
+            fake.write_text("import sys\nprint(sys.stdout.encoding, 'Привет ñandú')\n", encoding="utf-8")
+            srv = Path(d) / "srv"
+            srv.mkdir()
+            plan = game.LaunchPlan(game=None, cwd=Path(d), argv=[sys.executable, "-c", "pass"], env={}, unset=[],
+                                   toml_path=Path(d) / "t.toml", toml_text="",
+                                   server_argv=[sys.executable, str(fake), "--data-dir", str(srv)])
+            with mock.patch.dict(os.environ, {"PYTHONIOENCODING": "ascii"}):
+                s = game.Session(plan, log=lambda _t: None)
+                self.addCleanup(s.cleanup)
+                s.start()
+                s.proc.wait(timeout=30)
+                s.server.wait(timeout=30)
+            self.assertEqual((srv / "server.log").read_bytes().decode("utf-8").split(),
+                             ["utf-8", "Привет", "ñandú"])
+
     @mock.patch.object(game.paths, "IS_WINDOWS", False)
     def test_the_game_without_a_saved_library_path(self):
         with frozen(frozen_env(original=None, LD_LIBRARY_PATH=INTERNAL)), tempfile.TemporaryDirectory() as d:

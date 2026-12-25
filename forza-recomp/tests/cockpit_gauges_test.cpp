@@ -24,6 +24,24 @@ int main() {
   assert(g::PixelConstantDirtyBit(109) == g::PixelConstantDirtyBit(108));
   assert(g::PixelConstantDirtyBit(112) == uint64_t(1) << 35);
 
+  // The car lights gate (#1046): off at the start, on at the first lit car, kept on through a car
+  // that reports 0 among lit ones (night: a car that has just appeared), off only after
+  // kDarkCalls dark calls in a row.
+  {
+    g::CarLightsGate gate;
+    assert(!gate.on);
+    for (int i = 0; i < 1000; ++i) assert(!gate.Call(0.0f));
+    assert(gate.Call(1.0f));
+    for (int frame = 0; frame < 100; ++frame) {  // 24 cars a frame, a few of them dark
+      for (int car = 0; car < 24; ++car) assert(gate.Call(car % 7 == 3 ? 0.0f : 1.0f));
+    }
+    for (uint32_t i = 1; i < g::CarLightsGate::kDarkCalls; ++i) assert(gate.Call(0.0f));
+    assert(!gate.Call(0.0f));  // dawn: no car lit for kDarkCalls calls
+    assert(!gate.Call(0.0f));
+    assert(gate.Call(0.5f));   // dusk: the first lit car
+    assert(!g::CarLightsGate{}.Call(std::numeric_limits<float>::quiet_NaN()));
+  }
+
   // Lit by day, the game's own amount at night, never the garbage of a broken value.
   assert(g::LitHeadlightAmount(0.0f) == 1.0f);
   assert(g::LitHeadlightAmount(0.4f) == 1.0f);

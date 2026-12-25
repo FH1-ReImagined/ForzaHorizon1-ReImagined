@@ -27,7 +27,7 @@ class NativePauseConfiguration(unittest.TestCase):
             "forza_validate_native_pause()\n"
             "add_executable(dummy dummy.cpp)\n"
             "forza_apply_native_pause(dummy)\n"
-            'foreach(property COMPILE_DEFINITIONS INCLUDE_DIRECTORIES)\n'
+            'foreach(property COMPILE_DEFINITIONS INCLUDE_DIRECTORIES SOURCES)\n'
             '  get_target_property(value dummy ${property})\n'
             '  if(NOT value)\n'
             '    set(value "")\n'
@@ -49,8 +49,11 @@ class NativePauseConfiguration(unittest.TestCase):
     def test_tu4_default_has_original_menu_without_private_includes(self):
         self.assert_configuration(self.configure(), "FORZA_NATIVE_PAUSE=1")
 
-    def test_disc_default_keeps_stock_pause(self):
+    def test_disc_build_uses_its_own_pause_implementation(self):
         self.assert_configuration(self.configure(0))
+        self.assertIn("src/disc/pause_home.cpp", (self.build / "SOURCES.txt").read_text())
+        self.assert_configuration(self.configure(0, "-DFORZA_NATIVE_PAUSE=OFF"))
+        self.assertNotIn("src/disc/pause_home.cpp", (self.build / "SOURCES.txt").read_text())
 
     def test_explicit_disable_has_no_menu_definition(self):
         self.assert_configuration(self.configure(4, "-DFORZA_NATIVE_PAUSE=OFF"))

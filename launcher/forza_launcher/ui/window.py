@@ -1,5 +1,7 @@
 """The main window: a sidebar of sections (Play, Library, Mods, Online, Controls, Settings, Setup, About),
 each section's title and page tabs, and starting the game."""
+import copy
+import os
 import sys
 import threading
 import time
@@ -9,8 +11,8 @@ from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QMainWindow,
                                QMessageBox, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import (APP_NAME, __version__, browser, builder, cleanenv, coop_grant, crash_report, errors, game, paths, dlss,
-               online_features, shader_share, vcruntime)
+from .. import (APP_NAME, __version__, browser, builder, cleanenv, coop_grant, crash_report, datafolder, errors, game,
+               paths, dlss, online_features, shader_share, vcruntime)
 from ..config import Config, import_toml, render_toml
 from . import file_dialogs, theme
 from .pages import AboutPage, PlayPage, SetupPage
@@ -23,7 +25,7 @@ from .mods_page import ModsPage
 from .texture_packs_page import TexturePacksPage
 from .radio_page import RadioPage
 from .servers_page import ServersPage
-from .widgets import label, page_tabs
+from .widgets import label, literal, page_tabs
 
 MODS_PAGE_ID = 8
 TEXTURE_PACKS_PAGE_ID = 9
@@ -93,19 +95,49 @@ class VrChecklist(QDialog):
         lay.addWidget(buttons)
 
 
+class FirstRunImportError(RuntimeError):
+    """An existing game configuration could not be imported safely."""
+
+
+def _import_game_settings(cfg):
+    install, _ = game.find_game(cfg)
+    if not install:
+        return
+    toml = install.dir / "forza.toml"
+    try:
+        # Only a missing file is a fresh setup. A broken link or a read failure
+        # must not let the first settings flush replace the existing file.
+        try:
+            toml.lstat()
+        except FileNotFoundError:
+            return
+        if not toml.is_file():
+            raise OSError("Expected a readable file.")
+        import_toml(cfg, toml.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise FirstRunImportError(
+            f"Could not import game settings from {toml}.\n\n{exc}\n\n"
+            "Your file is unchanged. Check that it is readable and contains valid TOML, "
+            "or move it to a backup folder to start with defaults. Then restart the launcher.") from exc
+
+
 class MainWindow(QMainWindow):
     def __init__(self, cfg: Config):
         super().__init__()
         self.cfg = cfg
+        # Hardware detection can save launcher.json before _first_run. Keep the import and
+        # welcome pending across an interrupted first start, just as --prepare does.
+        cfg.mark_new_profile()
+        online_features.ask_at_first_window(cfg)
         if not cfg.gpu.get("vendor") and not cfg.gpu.get("checked"):
             cfg.detect_gpu()   # once: preselects the GPU's choice in Settings > Graphics (#52)
             try:
                 cfg.save()
             except OSError:
                 pass
-        if cfg.detect_specs() or cfg.notices:   # once, and again when the graphics card changed (#206)
+        if cfg.detect_specs_at_start():   # once, and again when the graphics card changed (#206)
             try:
-                cfg.save()   # a one-time change (cfg.notices) is saved at once, so it is never made again
+                cfg.save()   # a one-time change (cfg.notices, a failed try of specs.tries) is saved at once
             except OSError:
                 pass
         # The Vulkan driver's API version (#672): before the first settings are written on a new
@@ -116,6 +148,8 @@ class MainWindow(QMainWindow):
                 cfg.save()
             except OSError:
                 pass
+        if not cfg.loaded:
+            _import_game_settings(cfg)  # before creating pages that can write forza.toml
         self.session = None
         self.session_plan = None
         self._last_start_error = None
@@ -231,6 +265,7 @@ class MainWindow(QMainWindow):
         bl.addWidget(self._section_header())
         bl.addWidget(self.stack, 1)
         self.footer = QLabel("")
+        self.footer.setTextFormat(Qt.PlainText)   # task messages: file names, server words
         self.footer.setObjectName("muted")
         self.footer.setWordWrap(True)
         self.footer.hide()
@@ -238,6 +273,7 @@ class MainWindow(QMainWindow):
         h.addWidget(body, 1)
 
         self.play.goto_setup.connect(lambda: self.show_page(1))
+        self.play.prebuild.prebuild.connect(self._prebuild_from_play)
         self.play.play_requested.connect(lambda: self.start_game(False))
         self.play.play_vr_requested.connect(self.play_in_vr)
         self.setup.changed.connect(self.refresh_all)
@@ -255,6 +291,9 @@ class MainWindow(QMainWindow):
         self.refresh_all()
         if cfg.notices:   # one-time changes to the saved settings, e.g. the 540p scene on an entry card (#640)
             self.play.show_message(" ".join(cfg.notices))
+        if getattr(cfg, "ingame_import_error", ""):
+            self.status(cfg.ingame_import_error, True)
+            self.play.show_message(cfg.ingame_import_error, True, keep=True)
         if cfg.loaded:
             from .. import gpu
             from .workers import Probe
@@ -272,7 +311,8 @@ class MainWindow(QMainWindow):
     def _finish_startup(self):
         if sys.platform == "win32":
             QTimer.singleShot(600, self.setup.offer_move)
-        if self._update_check_due and self.cfg.d["check_updates"]:
+        # (no update check for a copy RecompLauncher manages: updates come from there, updater.managed)
+        if self._update_check_due and self.cfg.d["check_updates"] and not self.about.updates.managed:
             QTimer.singleShot(1500, self.about.updates.check)
         self._update_check_due = False
 
@@ -451,6 +491,13 @@ class MainWindow(QMainWindow):
         self._server_chosen()
         self.play.show_message("Online features are on again: Play now uses the Public server.")
 
+    def _prebuild_from_play(self):
+        """Play's "Prebuild shaders" note: Setup shows the step and its progress."""
+        if self.start_blocked():   # began since the note was shown
+            return self.play.refresh()
+        self.show_page(1)
+        self.setup.start_prebuild()
+
     def _vulkan_result(self, devices):
         if devices and self.cfg.detect_vulkan(devices):
             try:
@@ -460,10 +507,13 @@ class MainWindow(QMainWindow):
         self.refresh_intel_driver_notices()
 
     def refresh_intel_driver_notices(self):
-        """The old Intel Vulkan driver's notice on Play and Setup and next to Graphics API (#672)."""
+        """The old Intel Vulkan driver's notice on Play and Setup and next to Graphics API (#672), and the
+        Intel preset's texts on Settings (#1065)."""
         self.play.intel_driver.refresh()
         self.setup.intel_driver.refresh()
-        self.settings._refresh_gpu_warnings()
+        self.play.prebuild.refresh(self.play.prebuild.install)   # not on a driver the notice warns about
+        self.setup._refresh_prebuild(self.setup.busy())
+        self.settings.refresh_intel_vulkan_texts()
 
     def refresh_all(self):
         self.play.refresh()
@@ -500,6 +550,14 @@ class MainWindow(QMainWindow):
             self.subnav.setTabEnabled(i, not locked or self.subnav.tabData(i) == RADIO_PAGE_ID)
 
     def closeEvent(self, e):
+        # Cancel before another task can defer closing. The thread may already have
+        # stopped with its finished signal still waiting to resume Play.
+        if getattr(self, "_dlss_task", None) is not None:
+            self._close_after_dlss = True
+            self._dlss_task.cancel()
+            self.status("Cancelling the DLSS download…")
+            e.ignore()
+            return
         if self.about.steam is not None and self.about.steam.busy():
             self.status("Finishing the Steam shortcut before closing. Keep Steam closed…")
             QTimer.singleShot(100, self.close)
@@ -528,12 +586,6 @@ class MainWindow(QMainWindow):
             self.about.updates.closing = True
             self.about.updates.cancel_task()
             self.status("Stopping the update request before closing…")
-            e.ignore()
-            return
-        if self._dlss_task is not None and self._dlss_task.isRunning():
-            self._close_after_dlss = True
-            self._dlss_task.cancel()
-            self.status("Cancelling the DLSS download…")
             e.ignore()
             return
         if self.setup.busy():
@@ -582,21 +634,13 @@ class MainWindow(QMainWindow):
 
     # ---- first run ---------------------------------------------------------------------
     def _first_run(self):
-        """Import existing game settings, apply installer privacy choices, then offer presets on first launch."""
+        """Apply installer privacy choices after import, then offer presets on first launch."""
         new = not self.cfg.loaded
-        if new:
-            install, _ = game.find_game(self.cfg)
-            toml = install.dir / "forza.toml" if install else None
-            if toml and toml.is_file():
-                try:
-                    import_toml(self.cfg, toml.read_text(encoding="utf-8"))
-                except OSError:
-                    pass
         applied = online_features.take_installer_choice(self.cfg, new)
         if new:
-            online_features.state(self.cfg)["ask"] = True
+            self.cfg.d["new_profile"] = False     # only the welcome is still pending
         if new or applied:
-            # These pages were created before the import and installer choice were applied.
+            # These pages were created before the installer choice was applied.
             self.settings.rebuild()
             self.about.updates.automatic.setChecked(bool(self.cfg.d["check_updates"]))
             try:
@@ -636,15 +680,25 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self, "Reset settings", "Reset every setting on the Settings page to its default?") \
                 != QMessageBox.Yes:
             return
-        from .. import config, gpu, schema, specs
-        self.cfg.d["settings"] = {**schema.defaults(), **config.FIRST_RUN}
-        gpu.apply_preset(self.cfg.settings, self.cfg.gpu_vendor())
-        self.cfg.settings.update(specs.recommended(self.cfg.pc_specs(), self.cfg.settings, self.cfg.gpu_vendor()))
-        self.cfg.d["online"] = {"mode": "public", "custom_server": ""}
+        # An in-game Save not taken in yet is older than this reset: take it in first, so it cannot bring its
+        # values back at the next Play (#1092).
+        self.settings._take_ingame_graphics()
+        from .. import config, schema, specs
+        # The new settings are made on a dict of their own and go in at the end in one step: the shader prebuild
+        # can plan from the live settings on its worker thread meanwhile, and must never see bare defaults (#1187).
+        # The view shares the rest of the config: the steps' changes to gpu, online and advanced are the live ones.
+        settings = {**schema.defaults(), **config.FIRST_RUN}
+        new = self.cfg.with_settings(settings)
+        new.apply_preset(new.gpu_vendor())
+        new.apply_intel_vulkan_default()   # Direct3D 12 where a new launcher.json gets it (#1065)
+        settings.update(specs.recommended(new.pc_specs(), settings, new.gpu_vendor()))
+        # Leave cfg.online (the Servers page's choice: Offline, Local, Custom, Public) alone (#1091).
         self.cfg.d["profile"] = {"mode": "own", "xenia_content": "", "xenia_xuid": ""}
         for k in ("extra_args", "extra_env", "extras_toml"):
             self.cfg.advanced[k] = ""
-        online_features.keep_off_after_reset(self.cfg)
+        new.apply_integrated_default()   # Scene anti-aliasing Off as the card's button sets it (#640)
+        online_features.keep_off_after_reset(new)
+        self.cfg.d["settings"] = settings   # a new dict, as before: the page is rebuilt from it
         self.settings.rebuild()
         self.settings.flush()
 
@@ -671,14 +725,40 @@ class MainWindow(QMainWindow):
         'new' (start a new career there) or 'quit'."""
         box = QMessageBox(self)
         box.setWindowTitle("Your saves were not copied")
-        box.setText(f"Your saves were not copied into this copy's data folder {root}: {reason}.")
+        box.setText(literal(f"Your saves were not copied into this copy's data folder {root}: {reason}."))
+        from .. import datafolder
         box.setInformativeText("If the game starts now, it starts a new career in that folder. Your saves are "
-                               "still in their old folder, unchanged.")
+                               "still in their old folder, unchanged. " + datafolder.new_career_means(root))
         retry = box.addButton("Retry the copy", QMessageBox.AcceptRole)
         new = box.addButton("Start a new career here", QMessageBox.DestructiveRole)
         box.addButton("Quit", QMessageBox.RejectRole)
         box.exec()
         return "retry" if box.clickedButton() is retry else "new" if box.clickedButton() is new else "quit"
+
+    def take_kept_title_update(self, named: str):
+        """After a carry-over ran in this open window (Retry): its settings were loaded before, so the Title Update 4
+        that carry-over named in P's launcher.json (`named`, from the copy itself: never read back from the file,
+        which a save of this window during the copy may have written over) is taken when they name none, saved
+        (which also puts it back in the file) and shown in Setup and Play. Nothing else is taken. A save of this
+        window during the copy may have taken it already (Config.save keeps what another launcher wrote, #1062):
+        then it is only shown."""
+        current = str(self.cfg["tu_package"] or "").strip()
+        if not named or (current and os.path.normcase(os.path.abspath(current))
+                         != os.path.normcase(os.path.abspath(named))):
+            return
+        if not current:
+            self.cfg["tu_package"] = named
+            try:
+                self.cfg.save()
+            except OSError:
+                pass
+        setup = getattr(self, "setup", None)
+        if setup is not None and hasattr(setup, "tu"):
+            setup.tu.setText(self.cfg["tu_package"])
+            setup.refresh()
+        play = getattr(self, "play", None)
+        if play is not None:
+            play.refresh()
 
     def carry_failure_cleared(self) -> bool:
         """True when Play may start: no copy of the saves failed into the data folder of its own, or the
@@ -696,10 +776,11 @@ class MainWindow(QMainWindow):
             return True
         if choice == "retry":
             try:
-                text = carry_over(QApplication.instance())
+                text, named = carry_over(QApplication.instance(), parent=self)
             except datafolder.CarryBusy as busy:
                 self.play.show_message(str(busy), True)
                 return False
+            self.take_kept_title_update(named)     # also when the saves still failed or the copy raised later
             reason = datafolder.carry_failure(root)
             if reason:
                 self.play.show_message(f"Your saves were still not copied: {reason}. Details: {paths.launcher_log()}",
@@ -711,7 +792,20 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self.close)
         return False
 
+    def _start_running(self) -> bool:
+        """The game, its preparation (DLSS, saves), the last crash report or a Setup task runs: no second start."""
+        return bool(self.running() or self._dlss_task is not None or self._crash_probe is not None
+                    or self.saves.busy() or self._busy)
+
+    def start_blocked(self) -> bool:
+        """start_game would refuse for now, and so must Play's Prebuild shaders note: it starts the game too."""
+        return self._start_running() or self.radio.busy() or self.catalogs.busy()
+
     def start_game(self, vr=None, stale_ok=False):
+        unreadable = datafolder.folder_blocker(self.cfg)  # Windows (#1040): the game would stop at once; before
+        if unreadable:                                    # any question (a new career is final for that folder)
+            self.play.show_message(unreadable, True)
+            return
         if not self.carry_failure_cleared():
             return
         if self.radio.busy():
@@ -722,12 +816,15 @@ class MainWindow(QMainWindow):
         if self.catalogs.busy():
             self.play.show_message('Wait for the catalog operation to finish before starting the game.', True)
             return
-        if (self.running() or self._dlss_task is not None or self._crash_probe is not None
-                or self.saves.busy() or self._busy):
+        if self._start_running():
             return
         install, looked = game.find_game(self.cfg)
         if install is None:
             self.play.show_message(game.missing_message(looked), True)
+            return
+        old_game = datafolder.play_blocker(self.cfg, install)   # Windows (#1040): a game built before it asked for
+        if old_game:                                            # the UTF-8 code page, in a folder that needs it
+            self.play.show_message(old_game, True)
             return
         too_old = builder.cpu_blocker(self.cfg.data_home(), install.dir)
         if too_old:
@@ -759,18 +856,36 @@ class MainWindow(QMainWindow):
                 if choice != "play":
                     return
         self.settings.flush()
+        self._import_ingame_graphics()
         preparation = (self.cfg.data_home(), install.dir, self.cfg.settings.get("fh1_upscaler"))
         if (dlss.enabled(self.cfg) or dlss.menu_runtime_enabled(self.cfg)) and self._dlss_prepared != preparation:
             self._prepare_dlss(install.dir)
             return
         self._dlss_prepared = None
+        vr_record = copy.deepcopy(self.cfg.d["vr"].get("applied"))
         try:
-            plan = game.build_plan(self.cfg, install, write=True, log=lambda t: self.status(t),
+            plan = game.build_plan(self.cfg, install, write=True, import_graphics=False,
+                                   log=lambda t: self.status(t),
                                    vr=getattr(self, "_vr_start", False))
         except (RuntimeError, OSError) as e:
             self._start_failed(e)
             return
-        self.saves.before_launch(plan, lambda: self._start_plan(plan))
+        self._vr_record_before = (plan, vr_record)
+        self.saves.before_launch(plan, lambda: self._start_plan(plan), failed=lambda _m: self._vr_not_run(plan))
+
+    def _vr_not_run(self, plan):
+        """A VR start whose game never ran (#1092): the record build_plan saved for it goes back to what it was, so
+        a later Save from a game started without the launcher keeps 72 fps or render scale 2. Not forget_applied:
+        an older record still waiting for its Save stays as it was."""
+        before, self._vr_record_before = getattr(self, "_vr_record_before", None), None
+        if before is None or before[0] is not plan or getattr(plan, "vr", False) is not True:
+            return
+        if self.cfg.d["vr"].get("applied") != before[1]:
+            self.cfg.d["vr"]["applied"] = before[1]
+            try:
+                self.cfg.save()
+            except OSError as e:
+                self.status(f"Could not save launcher settings: {e}", True)
 
     _runtime_play_anyway = False    # "Play anyway" to the runtime question, for this launcher run
 
@@ -816,8 +931,10 @@ class MainWindow(QMainWindow):
             session = game.Session(plan)
             session.start()
         except (RuntimeError, OSError, ValueError) as e:
+            self._vr_not_run(plan)
             self._start_failed(e)
             return
+        self._vr_record_before = None
         self._last_start_error = None
         self.session = session
         self.session_plan = plan
@@ -883,11 +1000,20 @@ class MainWindow(QMainWindow):
 
     def _dlss_download_finished(self):
         task, self._dlss_task = self._dlss_task, None
+        # Cancel can arrive after the worker reported success or an ordinary failure.
+        cancelled = task.cancelled()
         task.deleteLater()
         self.play.play.setEnabled(True)
         self.play.refresh()
         if self._close_after_dlss:
+            self._close_after_dlss = False
+            self._dlss_prepared = None
             self.close()
+            return
+        if cancelled:
+            self._dlss_prepared = None
+            self.status("Launch cancelled.")
+            self.play.show_message("Launch cancelled.")
             return
         ok, message = self._dlss_result
         self.status(message, not ok)
@@ -932,6 +1058,21 @@ class MainWindow(QMainWindow):
     def update_haptics(self, settings):
         if self.session:
             self.session.update_haptics(settings)
+
+    def _import_ingame_graphics(self, refresh=True):
+        """Read pending in-game Graphics changes, refresh the Settings page, and surface any error (#1092).
+        refresh=False: the caller changes settings next and refreshes the page itself."""
+        from .. import ingame
+        problems = []
+        applied = ingame.import_pending(self.cfg, log=lambda t: self.status(t), on_error=problems.append)
+        if applied:
+            if refresh:
+                self.settings.rebuild()
+            self.write_toml()
+        error = problems[-1] if problems else ""
+        if error:
+            self.status(error, True)
+        return applied, error
 
     def _poll(self):
         if self.session is None:
@@ -984,8 +1125,22 @@ class MainWindow(QMainWindow):
         self.play.set_shader_warmup(None)
         plan = self.session_plan
         self.play.clear_message()
+        import_error = ""
+        try:
+            _, import_error = self._import_ingame_graphics()
+        except Exception as e:
+            paths.log_error("import in-game graphics settings", e)
+        if getattr(plan, "vr", False) is True:   # its Save is taken in: forget what the VR start set (#1092)
+            try:
+                from .. import vr as vr_start
+                vr_start.forget_applied(self.cfg, log=lambda t: self.status(t))
+            except Exception as e:
+                paths.log_error("forget the VR start's values", e)
         if not game.exit_is_crash(plan, code, stopped):
-            self.play.show_message("The game closed.")
+            if import_error:
+                self.play.show_message(import_error, True, keep=True)
+            else:
+                self.play.show_message("The game closed.")
         else:
             self.play.show_message(game.crash_reason(plan, code), True, keep=True)
             if code != game.CPU_EXIT_CODE:
@@ -1034,19 +1189,21 @@ class MainWindow(QMainWindow):
             dialog.deleteLater()
 
 
-def carry_over(app) -> str:
+def carry_over(app, parent=None) -> tuple:
     """With a data folder of its own (paths.portable_root) that has not had it yet: the one-time copy of the
     saves, settings, Title Update 4, DLC and extracted game from the usual folders
-    (datafolder.carry_to_portable), with a small window while it runs. Returns the line for the Play page
-    ('' when nothing was copied). Raises datafolder.CarryBusy when another launcher is copying into the same
-    folder; anything else that fails is logged, and a copy of the saves that failed is kept in the state
-    (datafolder.carry_failure: Play asks first) and tried again at the next start."""
+    (datafolder.carry_to_portable), with a small window while it runs (modal for `parent`, the open window on
+    Retry). Returns (the line for the Play page, '' when nothing was copied; the Title Update 4 the copy named
+    in P's launcher.json, or '', also when a later step of the copy raised). Raises datafolder.CarryBusy when
+    another launcher is copying into the same folder; anything else that fails is logged, and a copy of the
+    saves that failed is kept in the state (datafolder.carry_failure: Play asks first) and tried again at the
+    next start."""
     from .. import datafolder
     root = paths.portable_root()
     if root is None or not datafolder.carry_due(root):
-        return ""
+        return "", ""
     from PySide6.QtWidgets import QProgressDialog
-    state = {"text": "", "result": None, "busy": None}
+    state = {"text": "", "result": None, "busy": None, "named": ""}
 
     def work():
         try:
@@ -1058,13 +1215,16 @@ def carry_over(app) -> str:
         try:
             state["result"] = datafolder.carry_to_portable(
                 root, log=lambda text: paths.log_error("data folder: " + text),
-                progress=lambda text: state.__setitem__("text", text), check_game=check)
+                progress=lambda text: state.__setitem__("text", text), check_game=check,
+                on_named=lambda named: state.__setitem__("named", named))
         except datafolder.CarryBusy as exc:
             state["busy"] = exc
         except Exception as exc:
             paths.log_error("data folder: the carry-over stopped", exc)
 
-    box = QProgressDialog(f"Bringing your saves and settings into {root}…", "", 0, 0)
+    box = QProgressDialog(f"Bringing your saves and settings into {root}…", "", 0, 0, parent)
+    if parent is not None:             # the open window takes no input while the copy runs
+        box.setWindowModality(Qt.WindowModal)
     box.setWindowTitle(APP_NAME)
     box.setCancelButton(None)
     box.setMinimumDuration(0)
@@ -1083,20 +1243,28 @@ def carry_over(app) -> str:
     if state["busy"] is not None:
         raise state["busy"]
     result = state["result"]
-    if result is None:
-        return ""
+    if result is None:                 # also when it raised after naming the Title Update 4: still handed back
+        return "", state["named"]
     text = result.message(root)
     if result.problems:
         text = f"{text} Not copied: {'; '.join(result.problems)}. Details: {paths.launcher_log()}".strip()
     if result.failed:
         text += " Play asks what to do before the game starts a new career in this folder."
-    return text
+    return text, state["named"]
 
 
 def data_folder_unusable(root) -> str:
     """'' when the data folder of its own `root` can be used; else the message that names it and what chose
     it (the launcher then closes instead of starting as a new copy with default settings)."""
     from .. import datafolder
+    chars = datafolder.unbuildable_chars(root)     # Windows (#1040): as --prepare's exit 5, before anything is
+    if chars:                                      # copied into it or written there (the probe writes)
+        return (f"This copy of the launcher keeps its settings and saves in {datafolder.shown_path(root)} "
+                f"({datafolder.portable_reason()}), "
+                f"but its path has characters that the build tools and the game cannot read on this PC: {chars}. "
+                f"{datafolder.reason_words(chars)}"
+                f"To use another folder, {datafolder.own_folder_fix(plain=True)}, then start the launcher again. "
+                "The launcher closes now, so that nothing is copied or written there.")
     why = datafolder.portable_problem(root)
     if not why:
         return ""
@@ -1127,7 +1295,7 @@ def run(argv):
         if threading.current_thread() is not threading.main_thread():
             return   # a dialog must come from the GUI thread; the task wrappers report their own failures
         try:
-            QMessageBox.critical(None, "Unexpected error", f"{exc_type.__name__}: {exc}\n\nDetails: {log}")
+            QMessageBox.critical(None, "Unexpected error", literal(f"{exc_type.__name__}: {exc}\n\nDetails: {log}"))
         except Exception:
             pass
     sys.excepthook = report
@@ -1142,7 +1310,7 @@ def run(argv):
             return 1
     from .. import datafolder
     try:
-        carried = carry_over(app)
+        carried, _named = carry_over(app)    # (the settings are loaded below, after the copy)
     except datafolder.CarryBusy as busy:
         QMessageBox.information(None, APP_NAME, str(busy))
         return 1
@@ -1153,7 +1321,11 @@ def run(argv):
     # the real paths needed for a Games on Demand package and its adjacent .data folder.
     # The system's open only where the player asked for them (Settings > Advanced, #884).
     file_dialogs.apply(cfg)
-    win = MainWindow(cfg)
+    try:
+        win = MainWindow(cfg)
+    except FirstRunImportError as exc:
+        QMessageBox.critical(None, APP_NAME, literal(str(exc)))
+        return 1
     from .gamepad import Navigation
     navigation = Navigation(win)
     app.aboutToQuit.connect(navigation.close)

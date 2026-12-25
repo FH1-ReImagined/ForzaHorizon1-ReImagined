@@ -73,6 +73,26 @@ def welcome_pending(cfg) -> bool:
     return state(cfg).get("ask") is True
 
 
+# What a forza.toml the window writes while the welcome waits gets (#1122), besides no server (Config.play_mode):
+# the game's own data-sending feature off, as "Online features" off would. A game started by hand meanwhile reads
+# that file. Not covered: after --prepare and before the first window there is no forza.toml yet (--prepare writes
+# none) and the game's own default is Discord activity on; and a forza.toml that was there before (the player's
+# own) is kept as it is until the answer (config.write_toml). The launcher's settings stay as they are; the
+# forza.toml written after the answer follows them.
+BEFORE_THE_ANSWER = {"discord_presence": False}
+
+
+def ask_at_first_window(cfg):
+    """A launcher.json that a mode without the window (--prepare) is about to create: the window's first start
+    asks the question as on a new profile, with nothing online before the answer (#1058). Only a new file: a
+    player's existing settings (also those the carry-over brought) are never marked, so they are not asked."""
+    if not cfg.loaded:
+        state(cfg)["ask"] = True
+        # part of the new file's defaults, not a change of this run: when a window made launcher.json meanwhile
+        # and got its answer, Config.save's merge (#1062) keeps that answer
+        cfg._base["online_features"]["ask"] = True
+
+
 def offline_by_choice(cfg) -> bool:
     """Whether Play is Offline because "Online features" was turned off (the installer's option or
     the preset editor): the game then never signs in, often without the player knowing. The

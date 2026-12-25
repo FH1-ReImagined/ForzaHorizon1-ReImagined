@@ -93,6 +93,16 @@ wait for a GPU fence (`src/hooks/gpu_wait.cpp`): the emulated GPU was behind, an
 `GPU slow frames` line of the same seconds says what the command processor did (#167: it waited
 for new pipelines at the frame end, which it counted as idle, "the game").
 
+## Slow controller polls (FORZA_INPUT)
+
+When `XamInputGetState` returns after at least 200 ms, `forza.log` records its elapsed
+time in microseconds, up to 100 lines per run (#187). `SDK` sums the calls to the original
+input function. The four slots are in order from 0 to 3. `direct` is a request forwarded
+unchanged, and `-1` means no call. `host` covers the rest, including wheel handling,
+scripted input and menu hooks. No controller identifiers or button values are recorded.
+Compare these lines with nearby `FORZA_STALL` samples. Wall time includes scheduling
+delays, and a call that never returns cannot emit this line.
+
 ## Slow database queries (FORZA_SQL)
 
 Always on (`src/hooks/database_query.cpp`, #167): the game runs its SQLite queries on the
@@ -102,6 +112,64 @@ session); `lock` is the time outside the statements, mostly waiting for another 
 (the game's cached copy calls the plain one on a miss; only the outer one is timed). `FORZA_SQL_LOG=1`
 logs every query with its time (about 200 a second in free roam). A FORZA_STALL chain in
 `sub_83146F20` / `sub_83146E30` (TU4 `sqlite3_step`) is a query; the FORZA_SQL line says which.
+
+## Frame cost CSV (`fh1_frame_cost_csv`)
+
+`--fh1_frame_cost_csv=<file>` (a testing setting, hidden) writes what the command processor did in
+every frame: a header line, then one row per frame. Vulkan and Direct3D 12 write it (Direct3D 12
+since ReIGlue 1430, #1198), with the same header byte for byte and the same 53 columns (48 before
+ReIGlue 1460, which added the last five):
+
+`epoch,t,ms,cpu_ms,gpu_wait_ms,guest_wait_ms,draws,textures_created,texture_created_bytes,texture_create_ms,texture_loads,texture_load_bytes,texture_load_ms,textures_evicted,texture_evicted_bytes,upload_bytes,upload_ms,shaders,shader_ms,pipelines,pipeline_ms,render_targets,render_target_bytes,render_target_ms,render_target_trims,texture_total_mb,render_target_total_mb,render_target_count,readbacks,readback_bytes,readback_ms,readback_wait_ms,readbacks_skipped,cpu_per_frame,readbacks_deferred,bg_pipelines,bg_pipeline_ms,bg_pipeline_max_ms,cpu_write_faults,cpu_write_fault_ms,held,skipped_draws,queued_ahead,readback_buffers_created,readback_buffers_freed,readback_free_ms,cpu_invalidations,cpu_invalidation_ms,decoder_cpu_ms,ring_empty_ms,guest_wait_store_ms,guest_wait_other_ms,present_wait_ms`
+
+Vulkan can add its scene surface's `ss_*` columns after them (test only).
+
+**Which thread a frame waits for (ReIGlue 1460, #607).** The last five columns, timed only while the
+CSV is written (a player without the switch runs none of these clocks):
+
+| Column | What it is | Vulkan | Direct3D 12 |
+| --- | --- | --- | --- |
+| `decoder_cpu_ms` | With the split command processor (`gpu_split_command_processor`), the decoder thread's ("GPU Commands") CPU time between two swaps it decodes, from the same clocks as `cpu_ms`, which is then the recorder's ("GPU Recorder"). 0 without the split: the decode is part of `cpu_ms`. | split only | 0 (no split) |
+| `ring_empty_ms` | Wall-clock time the decoder (the command processor thread without the split) waited with the ring empty, for the game's commands. | yes | yes |
+| `guest_wait_store_ms` | The part of `guest_wait_ms` (game waits, `WAIT_REG_MEM`) spent waiting for a memory word the recorder still had to store (a fence, a scratch write-back). | split only | 0 |
+| `guest_wait_other_ms` | `guest_wait_ms` minus that: the game, the vblank. | yes | = `guest_wait_ms` |
+| `present_wait_ms` | Wall-clock time the swap waited for the previous frame's present step on the submission thread (present on that thread is the default without VR or DLSS). | yes | 0 |
+
+Reading them:
+- `decoder_cpu_ms` is the thread's CPU time, not its decode work: it includes the stall loop's yields
+  and the spin loops inside the waits, time that is also inside `ring_empty_ms` and
+  `guest_wait_store_ms`. So decoder CPU plus game waits plus ring empty counts the spinning twice and
+  can exceed the frame.
+- With the split, `decoder_cpu_ms`, `ring_empty_ms` and the game waits belong to the decoder's frame
+  (from one swap it decodes to the next), `ms` to the recorder's: a row's `ring_empty_ms` can exceed
+  its `ms` when the recorder runs behind. Sum over many rows.
+- On Windows a single row's `decoder_cpu_ms` counts only after the log's `GPU decoder: CPU time from
+  thread cycles is N% of GetThreadTimes'; timed per frame` line (the same check as the recorder's);
+  before it the column holds the coarse clock's 15.6 ms steps, right only summed.
+- The `GPU minute` line adds `waits a frame: ring empty N ms, recorder's stores N ms (in the game
+  waits), present steps N ms` in minutes the timers ran (so with the CSV), followed by `; decoder N ms
+  CPU (N us a draw)` only with the split command processor (only when the decoder's CPU time is above
+  0); otherwise the line reads as before.
+
+- **Direct3D 12 does not measure everything yet.** There these columns are always 0, which means
+  "not measured", not "none": `shaders`, `shader_ms`, `pipelines`, `pipeline_ms`, `render_targets`,
+  `render_target_bytes`, `render_target_ms`, `render_target_trims`, `render_target_total_mb`,
+  `render_target_count`, `readbacks`, `readback_bytes`, `readback_ms`, `readback_wait_ms`,
+  `readbacks_skipped`, `readbacks_deferred`, `bg_pipelines`, `bg_pipeline_ms`, `bg_pipeline_max_ms`,
+  `held`, `skipped_draws`, `queued_ahead`, `readback_buffers_created`, `readback_buffers_freed` and
+  `readback_free_ms`. The others (frame time, `cpu_ms`, the GPU and game waits, draws, the texture
+  cache's columns, uploads, write faults and invalidations) are measured as on Vulkan. A pipeline
+  that Direct3D 12 creates on the command processor thread is inside that frame's `cpu_ms`.
+- **The file does not say which renderer wrote it.** The log does, once, when the file opens at the
+  first frame's end: `Frame cost CSV: the Direct3D 12 command processor writes every frame to <file>`
+  (or `Vulkan`). Keep the log with the CSV.
+- **Rows are flushed once a second.** The file is never closed (every way the game ends skips the C
+  runtime's buffers), so a forced end (a window close, the close watchdog, a device loss) loses at
+  most about a second of rows. Before ReIGlue 1430 the last 4 KB, about 20 rows, were always lost.
+- **The first row** has only that frame's counters, not the other threads' since the start.
+- **When the file cannot be written**, one warning line says so (`Frame cost CSV (<renderer>):
+  cannot open <file> for writing`), no file is written and the game plays on. A run that never ends
+  a frame writes no file and no line.
 
 ## Scenarios
 
@@ -1240,8 +1308,7 @@ our side waits or reads files.
 **The fix** (`src/hooks/database_query.cpp`). When the game creates the view (the statement is recognized by its
 text's length and hash), the query method gets a rewrite instead: the same columns (names, order, declared types)
 and rows, from joins on the tables themselves (the springs and tyres with their level in the ON clause; the
-transmissions through the car's drivetrains that have a level 4 transmission, `EXISTS`, then those
-transmissions), followed by indexes on the four joined columns (the game itself indexes the springs' `Ordinal`
+transmissions through the car's drivetrain that has a level 4 transmission, then those transmissions), followed by indexes on the four joined columns (the game itself indexes the springs' `Ordinal`
 later, `i_5`). Each join becomes an index lookup. When the game rebuilds its database (its vtable+88, TU4
 `sub_82CD4C50`), it copies the tables without their indexes and runs each view's SQL from `sqlite_master` again
 through the query method; the hook knows its own view's stored text too and gives the indexes again (without
@@ -1249,14 +1316,21 @@ them each join of the rewrite scans its whole table, slower than the game's view
 view. The statements and their recognition are in `src/platform/car_view.h` (unit test
 `forza-recomp/tests/car_view_test.cpp`).
 
+One difference is meant (#924): the game's view gives a car a row for each of its drivetrains that has a level 4
+transmission. FH1's cars have one drivetrain each; an imported car with a drivetrain swap has two, and the car
+select of a rally listed it twice. The rewrite takes one: the stock drivetrain if it has such a transmission, else the first
+(`ORDER BY d.IsStock DESC, d.Id LIMIT 1`).
+
 Checked equal: `tools/check_car_view.py` (the game's statement from the update's default.xex, the rewrite from
 the hook, TU4's gamedb plain, with the 17 database patches of the update and all DLC, and with edge cases: parts
 missing, duplicate level 4 parts, extra drivetrains with and without a level 4 transmission, no drivetrain, cars
-not drivable): columns and rows identical (PASS x3); it fails on a variant without the `EXISTS`. It also replays
+not drivable): columns and rows identical (PASS x3), the cars with several such drivetrains compared with the
+one the rewrite takes. Such a car in the game's own data, outside the edge cases, is a FAIL. It also replays
 the rebuild (the stored view text is the hook's statement; the 4 indexes come back; the rows stay the same). In the game, a
 debug build hashed every value the recordsets read (type, integer, double, text): the 251 rows of the main loop's
 query hash the same with either view, and so does every other statement of the session except reads of
-`sqlite_master` (the schema lists 4 more indexes). The other game queries on the four tables look rows up by `Id`
+`sqlite_master` (the schema lists 4 more indexes). That hash is from 2026-10-23, with the rewrite as it was
+before the one-drivetrain rule above (#924), and so are the times below; neither was taken again since. The other game queries on the four tables look rows up by `Id`
 or by one `Ordinal` / `DrivetrainID` and return at most one row, so the new indexes do not change their order.
 
 **Measured** (TU4, Ryzen 7 7800X3D, RX 9060 XT, Linux, the test save with all 23 DLC packages, 30 fps, no other
@@ -1757,8 +1831,8 @@ counts with gdb:
   before it runs one (`sub_824469B0`), so the scene's own window and render target are already set
   when a list starts.
 
-**Change** (`src/hooks/scene_tiling.cpp`, `src/platform/scene_tiling.h`, launcher Display >
-Picture > "Scene anti-aliasing (MSAA)"): `scene_msaa = game` (default) keeps the game's 4x MSAA in
+**Change** (`src/hooks/scene_tiling.cpp`, `src/platform/scene_tiling.h`, launcher Settings >
+Graphics > Picture > "Scene anti-aliasing (MSAA)"): `scene_msaa = game` (default) keeps the game's 4x MSAA in
 three tiles; `2x` lowers the 4x scenario to the game's two-tile 2x MSAA one; `off` lowers 4x and 2x
 to its one-pass scenario without MSAA. The scenario is lowered right after the game reads it from
 the XML (`sub_82E40028`, for the setting whose name function is `sub_82E42F98`). Passes 3 and 5
@@ -1835,7 +1909,7 @@ was dropped when other games started):
 
 ## Scene resolution below 720p: `scene_resolution` (#347, 2026-10-24)
 
-**Status: experimental** (launcher Display > Picture, "3D scene resolution").
+**Status: experimental** (launcher Settings > Graphics > Picture, "3D scene resolution").
 `scene_resolution = "540"` draws the 3D scene and
 its effects at 960x540 under the 720p HUD. Free roam, the pause menu, the map, photo mode, car
 select, the event screens and races (loads, restarts, a full race, rewind, photo mode, the
@@ -1976,7 +2050,8 @@ the per-draw work does not. Two runs each at scale 3, alternating; mean of stand
 - At render scale 1 uncapped the frame rate rises 33-40% (145-158 to 203-210 fps).
 - At 30 fps the GPU clocks down with the load, so its time a frame says nothing here (an integrated
   GPU that cannot hold 30 is the case above).
-- Not measured on a real integrated GPU (none here; this PC's CPU graphics are off) or a Steam Deck,
+- Not measured on a real integrated GPU (none here; this PC's CPU graphics are off; measured later on an Intel UHD
+  laptop, [below](#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09), #640) or a Steam Deck,
   which is limited by the command processor's per-draw work (#45): one pass instead of three tiles
   also takes most of the tiles' CPU work away (as `scene_msaa = off` does), which may help it more
   than the pixels.
@@ -2627,6 +2702,8 @@ mixer around the four cores of a Deck and let any thread run on the command proc
   measured on a Deck here.
 - A placement thread applies the rules every 0.5 s for the first 20 s (threads inherit the mask of the thread that starts
   them) and every 5 s after; setting the value to `off` puts every pinned thread back on the process's original mask.
+- When the game starts itself again (the built-in benchmark, an invite accepted in free roam), the restart gets the CPUs
+  the process started with, not the one CPU the thread that asked for it was pinned to (#475).
 - `REX_THREAD_CORES_FILE=path` (environment): the first line of the file, while it exists, replaces the cvar's value and
   is read every 250 ms. It is how the in-run comparisons below switch a layout on and off.
 
@@ -3359,8 +3436,9 @@ benchmark at 1.4 fps: 3,500 `Failed to submit Vulkan sparse binds`, then upload 
 private bytes up to 6.1 GB, the system commit at its limit (Windows grew the page file from 10.3 to 13.4 GB) and
 314 MB of RAM free. Two more starts never showed a frame (`FORZA_STALL: no frame for 59 s`). With
 `--vulkan_sparse_shared_memory=false` the device was lost after 20 s. The driver is from 2020 (Vulkan
-1.2.131); the game needs a current Intel driver there, and the launcher already
-sends this laptop to the GeForce (#89). Not measured: a current Intel driver.
+1.2.131), and the launcher already sends this laptop to the GeForce (#89). The current driver for this 10th-generation
+chip is Intel's legacy branch; its driver 31.0.101.2115 crashes on Vulkan about 2 s after the game starts (#1065), so the
+launcher uses Direct3D 12 on the legacy builds up to 31.0.101.2140, while 31.0.101.2141 runs Vulkan: [The Intel UHD on Intel's legacy driver](#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09) below.
 
 **For #607.** On this CPU the command processor costs 3.7-4.6 us a draw (12-18 ms a frame at 3,000-4,400 draws)
 and is 65-77% busy; with the GPU relieved it is the next limit at 54-55 fps in the benchmark.
@@ -3452,7 +3530,9 @@ without running out of memory.
   not happen.
 - **Device lost on Direct3D 12 (#725).** Vulkan ends a submission after 1000 draws on integrated GPUs
   (`vulkan_submission_draw_limit`, #268) so that none runs past Windows' 2 s GPU timeout; the Direct3D 12 path had
-  no such limit. ReIGlue 0441 (its own PR; not yet in the pinned SDK) adds `d3d12_submission_draw_limit` (-1 = 1000 on UMA GPUs).
+  no such limit. ReIGlue 0441 (now in the pinned SDK) adds `d3d12_submission_draw_limit` (-1 = 1000 on UMA GPUs).
+  Since ReIGlue 1560 (#1131) the automatic value on Windows is 100 on every integrated GPU, on both renderers
+  (docs/sdk_patches.md); Linux and Wine keep 1000 on integrated GPUs with a small carve-out (UMA on Direct3D 12).
   Benchmark race starts on the Intel UHD, warm caches, the SDK DLLs of one toolchain with and without it,
   alternated: without the limit 1 of 10 lost the device, with it 0 of 10 (4.8-5.1 fps either way). With the earlier
   runs without it (5 of 36) that is 6 of 46 without and 0 of 10 with: a hint, not proof. On the GeForce (not UMA, so
@@ -3506,6 +3586,62 @@ the script waits for is the next step.
 gives up, the log lists every guest thread's call chain:
 `BENCHMARK: the race has not started N s after the event's request (...); guest threads below (#725)`. Players' logs
 then show where it waits. Laptop runs ended with `terminate()` never reached the dump at window close.
+
+**Cold starts without the prebuild (2026-12-22).** A laptop with a 10th-generation Intel UHD, driver 31.0.101.2141,
+Direct3D 12 (ROV), 540p, 30 fps, each run from an empty shader cache (the game's and the driver's), no Prebuild
+shaders: the race did not start in 4 of 4 runs (one left for the full 30 minutes, then `benchmark_start_timeout`;
+one with `FORZA_MAIN_WAITS_RENDER=0`). In all four the 8 s after the event appeared ran out inside a hold of
+3.7-4.3 s, the request went out on the first tick after it, and the next frame was held 6-11 s; the compiles ended
+about 17 s after the request. The pause line came 0.1 s after the request, `menu or loading` never came, and the
+game then drew a steady 12 fps with every guest thread in its normal wait. In the runs that raced in December,
+frames kept coming in that window and `menu or loading` came 4-5 s after the request.
+
+**The state machine, read again.** The object at state machine + 0x2C is not one object per state: it is the
+script coroutine that runs the machine, the same for the event's whole life, so it staying the same says nothing by
+itself. Its status (+0x1C) is 0 while idle; a request (sub_82997058 -> sub_82F10990) is taken only then: it pushes
+the state's handler as a frame (sub_82F108A8: +0x8 first frame, +0xC last, +0x10-0x18 its stack) and sets the
+status to 1. The VM step (sub_82F111F0, through 829BB2A0) moves the status through 1-9; some of its steps poll a
+condition and return until it holds, and 10 or 11 end it (11 also after 16384 steps in one call). When the last
+frame's handler ends, sub_82F11078 pops it and sets the status back to 0, so the script is idle again; a request
+then takes the same path as the first. Before sub_82F10990 refuses a request, sub_8296B130 (the activity marked
+chosen, the route cleared, the name passed on) and sub_82997058's three script variables have already run, so asking
+again reads the status first and makes no call unless it is 0. What the stuck script waits for is in the event's
+script data; the benchmark now logs the coroutine's status, frames and top handler with each request and with the
+thread dumps (`BENCHMARK: event script ...`), which the next stuck run will show.
+
+**Linux runs (2026-12-22).** A desktop Radeon RX 9060 XT (RADV), Vulkan, the benchmark at its default 30 fps cap,
+from the golden save:
+- the default request 4 times (warm caches): the same flow as a benchmark log of main from 2026-12-14, to within
+  0.3 s: the request, the pause 0.13 s later, the event no longer listed 3.2-3.3 s after it, the race at 4.7 s;
+- `both` from an empty game cache and Mesa shader cache, and `both`, `gate` and `retry` warm: no hold (no gap over
+  1 s on this GPU, even cold), loading 3.2-3.3 s after the request, nothing asked again;
+- the render thread held with `FORZA_TEST_SWAP_STALLS` (4 s, 4 s, 6 s, around the event's appearance): `gate` held
+  22 s and asked 10 s after the last hold; with `fixed` and the stuck runs' timing (the request right after a 4 s
+  hold, then a 10 s hold 1 s after it) the race still loaded, 11 s after the request, at the end of the hold. Holds
+  alone do not make the event stick here.
+- the event's script in a healthy run (a temporary trace, every tick): status 1 when the request is taken, 2 from the
+  next tick with one frame (the same handler), and still 2 when the activity leaves the list 3.2 s later (11 s with
+  the 10 s hold). It never went back to 0 while listed: the script waits at status 2 until the game removes the
+  activity for the load. The stuck laptop runs sat at status 5 instead (below).
+
+**The laptop comparison (2026-12-22).** The same laptop, driver 31.0.101.2141, Direct3D 12 (ROV), 540p, Scene
+anti-aliasing Off, 30 fps; each cold run with a new game folder, a fresh game cache and the driver's shader cache
+cleared, no prebuild (`FORZA_BENCHMARK_REQUEST`, `benchmark_start.h`):
+
+| Value | Cache | Race | Notes |
+| --- | --- | --- | --- |
+| `fixed` | cold | 0 of 3 | script at status 1 at the request, 5 at 2, 10 and 29 minutes; one run left to `benchmark_start_timeout` |
+| `gate` | cold | 2 of 2 | held 79 s and 75 s (gaps up to 18.5 s); load 3.6-4.2 s after the request; 5.1-5.3 fps |
+| `both` | cold | 1 of 1 | held 66 s; load 3.9 s after the request |
+| `retry` | cold | 0 of 1 | not asked again at 60 s and 120 s: the script at status 5 |
+| `fixed` | warm | 1 of 1 | load 3.7 s after the request |
+
+So the request has to wait for the burst of shader builds to end, and the gate does that: it is now the default.
+`retry` cannot help there: the stuck script is at status 5, inside the state's handler (sub_82F106A8 runs it until it
+yields), and takes no request. The healthy runs on Linux wait at status 2 instead, until the game removes the activity
+for the load. On a PC that already draws smoothly the gate asks at 8 s as before (held 0 s in every unforced Linux run).
+A run that still does not start (`benchmark_start_timeout`) on Direct3D 12 (not ReGPU) without the launcher's
+prebuild stamp points to Setup > Build > Prebuild shaders.
 ## The render thread held for seconds breaks the HUD command buffers (#725, #582, 2026-11-07)
 
 **The repro.** `FORZA_TEST_SWAP_STALLS="s:ms,..."` (testing only, `src/debug/frame_dump.cpp`) holds the render
@@ -3587,6 +3723,231 @@ with `FORZA_MAIN_WAITS_RENDER=0`; no crash, no device lost. That stall is not th
 pass is held and nothing spins (the busiest guest thread, F80012FC, at 15% of a core); it stays open in #725. On
 Vulkan its old driver (1.2.131) shows no frame at all, 4 of 4 in both arms (#672). The GeForce, warm caches, the
 benchmark with the fix: 52.7 and 54.8 fps (52.8-56.0 before), the main loop waiting 0 times.
+
+## The HUD command buffer ring on slow graphics: the consume's wait and the guest 0x4 read (#582, 2026-12-22)
+
+Seen on the Intel UHD (Direct3D 12, frames of 150-440 ms): free roam froze with the render thread in the HUD
+command buffer slot wait (`FORZA_STALL` lr `8249E108`, chain `824A1E6C 8247F9E4 82616BFC`), or the render thread read
+guest `0x00000004` at `8249E118` in the same chain. `82616BFC` is the render thread's catch-up pass (2 or more main
+frames behind; it runs the must-run entries of a frame's list and does not present). The ring and #512's wake are
+described above (#725 section) and in `src/hooks/ffcb_wake.cpp`.
+
+**On Linux (Vulkan, RX 9060 XT) neither reproduces with the new test switches**, 2026-12-22, golden save, 30 fps
+(the benchmark route at 60): every swap held 150, 300, 600 or 1000 ms (`FORZA_TEST_SWAP_DELAY_MS`; 4.8, 2.7, 1.5 and
+0.9 fps), 300 ms with holds of 1-3 s at free-roam entry, the benchmark route at 60 and 120 ms (12.7 and 5.6 fps), and
+the crash arm of the #725 section (`FORZA_TEST_SWAP_STALLS`, holds of 6-8 s a few seconds into free roam,
+`FORZA_MAIN_WAITS_RENDER=0`): 0 of 9 froze (each paused 30 s while behind), 0 of 2 crash arms crashed (1 more was cut
+short by the test script). What `FORZA_FFCB_TRACE` showed in all of them:
+- produces equal consumes in every window; no End without a Begin; no FFCB entry dropped or run at once by the
+  recorder (sub_82424B80);
+- the HUD worker is behind, not ahead: at each 10 s line 2-8 HUD lists wait in its queue while it is parked (it runs
+  one list per kick, and half the kicks merge into a pending one). A consume that finds its slot not ready (a lead
+  of 0) wakes it through #512 and gets the slot within 2-13 ms; about 20-30 such waits per 10 s, never one over 20 ms;
+- the main loop does not run ahead during holds of 6-8 s here (360-420 consumes per 10 s, a lead of at most 3: three
+  HUD layers a frame), so the ring never laps;
+- the main loop queues a few more consume entries than Begin and End entries: 1 when free roam's HUD turns on, 5 when
+  the benchmark's event loads, about 1 a minute in steady play (24 in a 5-minute healthy run), with no wait and no
+  deficit following them here. Which caller queues them is not traced.
+
+So on this PC the worker always has a queued list when a consume waits, and the guard's skip condition (worker
+parked, queue empty) never held: 0 skips in every run with the guards on, and 0 "would have skipped" in every run
+with them off. The Intel UHD runs (Direct3D 12 ROV, 720p, 4x MSAA, the benchmark route, run with
+`FORZA_TEST_SKIP_PASS` on, so not stock runs) differ: the consumes kept waiting, 77-160 ms at a steady 120 wakes per
+10 s in one, 11-55 ms at 450 per 10 s in another, and no frame came. Whether the worker was parked with an empty queue
+there (the guard fires) or busy (for example in Begin's wait for the GPU's fence, sub_824192A0; then only the 10 s
+limit applies, and only to a single wait) is what a run there with `FORZA_FFCB_TRACE=1` shows: the reports' start
+without `FORZA_TEST_SKIP_PASS`, 3 starts with the guards on and 3 with `FORZA_TEST_FFCB_SKIP=0`, alternated (the
+guards-off arm has to freeze at least once, or pairs are added until it does), one normal start at those settings
+(a count above zero there is the guard working) and one at settings that do not freeze (counters all zero).
+
+**On Windows 11 (Core i5-10300H, Intel UHD, driver 31.0.101.2141)**, 2026-12-23, Direct3D 12 ROV, scene 720, MSAA
+game, 60 fps, the benchmark route, `FORZA_TEST_SKIP_PASS` off, 6 starts with the guards on and 6 with
+`FORZA_TEST_FFCB_SKIP=0`, alternated (the consume and empty-buffer guards only, before the worker-slot rule):
+- guards off: 3 of 6 froze, each the parked-and-empty case (render thread at `8249E108`, the worker parked at
+  `824A2124`, waits of about 80 or 16 ms paced by the worker's wakes; "would have skipped" 3616, 6346, 6364);
+- guards on: 0 of 6 froze; the consume skip fired in 5 of 6, in bursts of 12 or 24 within about a second at
+  free-roam entry; but one start crashed on the replay's read of guest 0x4 (`8249E118 824A1E6C 8247F9E4 82616BFC`)
+  1 s after the empty-buffer guard had caught a first buffer, and two others logged 5 empty replays each.
+The bursts are the likely cause there: each skip spends a render list's consume without taking a slot, while the
+worker keeps producing, so 12 or more of them let the worker run a full ring ahead. The render thread then applies
+slots the worker is beginning again: one caught replay logged `produce 5 consume 5 begin open 1`, Begin open on the
+slot being replayed. A slot Begin resets during the replay passes a check made before it, which is the crash. Laps
+also come without any skip: the main build without these guards crashed the same way on that machine, and the #725
+section has the same chain from a render thread held for seconds. The marks below cover any lap, as long as the
+worker is between its Begin and End's signal when the replay starts; a Begin that comes during a replay is held
+until the replay is over.
+
+**No change in a healthy run** (the guards on): 5 minutes of free roam with driving, two pauses and the map, 30.0 fps,
+22,440 consumes, every slot ready at once, no #512 wake, the close line `0 consumes skipped ..., 0 skipped after 2 or
+10 s, 0 replays ... skipped`, the HUD (minimap, speedometer, map) drawn. The benchmark at 120 fps, alternated:
+
+| Run | Guards on: fps, 1% low, p99 | Off (`FORZA_TEST_FFCB_SKIP=0`): fps, 1% low, p99 |
+| --- | --- | --- |
+| 1 | 119.75, 86.4, 9.73 ms | 119.72, 84.9, 9.75 ms |
+| 2 | 119.72, 84.3, 9.89 ms | 119.72, 85.5, 9.65 ms |
+| 3 | 119.61, 80.6, 9.75 ms | 119.74, 85.1, 9.68 ms |
+
+The same within the runs' spread (the 120 fps cap holds the average; 3 to 4 #512 wakes per run in both arms, no skip).
+Not run: Windows, Direct3D 12, the Intel UHD, the disc build (it builds; its behaviour is unchanged).
+
+**The guards** (`src/hooks/ffcb_wake.cpp`, decisions in `src/platform/ffcb_ring.h`; Title Update 4 only, the disc
+build keeps #512's wait):
+- The slot wait runs before the game's consume (sub_824A1E40), in #512's 2 ms slices. After each timed-out slice it
+  reads the ring: the HUD worker parked in its wait for a kick (sub_82419270 from `824A2124` or `824A20C4`, on the
+  event `*(FFCB + 0x764)`), its queue empty (render object +0xB20 and +0xB38, as sub_824A4070 tests them) and no
+  Begin open (FFCB +0x460). When two reads at least 2 ms apart find that, with no worker wake and no produce in
+  between, nothing that exists can fill the slot: the consume is skipped (no apply; the index moves on, see the
+  pairing below). The worker is not woken while the first read says
+  so. Logged as `FFCB: skipped a HUD command buffer no queued HUD frame could fill (#582, N so far; waited N ms,
+  worker parked, queue 0+0, produce P consume C begin open 0)`: the read the decision was made on and the ring.
+- A slot still not ready after 10 s, or 2 s after the first wake sent while the worker was parked when it has been
+  parked at every read since (a read that finds it busy starts that count again), is skipped the same way:
+  `... not ready after 10 s` or `... not ready 2 s after a wake, the worker parked at every look since`, by the
+  limit that fired, with the same tail. When a wake was sent, #512's line before it says `slot not ready, consume
+  skipped`. The worst case for
+  the render thread in one consume is 10 s and one 2 ms slice, except when `*(FFCB + 0x764)` is 0 (no worker event
+  to wake or read): then the consume keeps the game's wait, as on main (not seen in any log). A slot filled after
+  such a skip is applied by the next consume, one frame late, from then on.
+- **Not covered: the pass end's wait for the worker.** A pass whose list kicked the worker (pending flag, render
+  object +0x1A19) waits at its end, without a timeout, for the event the worker sets after each list (+0x1A10;
+  sub_826164D0 from `82616C28` in the catch-up pass, `82616B9C` in a normal one), inside the render queue's critical
+  section (+0x9B8), before it records the frame it took (+0x94C) and counts the pass. If the worker is stuck in one
+  list (busy), a consume given up after 10 s moves the render thread to that wait, which keeps the game's behaviour.
+  A limit there is not added: returning from it while the worker still runs the frame's HUD list could let the main
+  loop reuse that frame's memory under it (the pass releases the queue and records the frame as taken right after),
+  and the worker's late signal would then answer the next pass's wait, so the two would stay one list apart from
+  then on. Neither is shown safe. It is logged instead: while frames are missing, the stall watchdog polls that wait
+  and, the first time in a gap that the render thread has been in it for 1 s or more, logs `FORZA_STALL:   render
+  pass waiting N s for the HUD worker (worker parked|busy, queue Q+H)`, with the call chains if this gap has none
+  yet (within the session's 50 dumps; such dumps 10 s apart, the first of a session at once; the line then appears
+  once, in the dump), else the line alone (at most 20 a session); the chain dumps and the "not presenting" line add
+  it too when it is 0.1 s or more. A gap whose first look came within 10 s of the last dump gets its chains once
+  the 10 s have passed. Nothing of this runs while frames come. The chains include the HUD worker's thread (start `826000A0`, loop sub_824A2080).
+  That thread lives for the whole session, as the stall watchdog requires: the render object that starts it is made
+  once, at the main loop thread's start (sub_825CEC88 -> sub_824B3C00 -> sub_8261E320), and its loop's quit flag
+  (+0x1A18) is written only there (to 0).
+- RunCommandBuffer (sub_824469B0, the hook in `cockpit_gauges.cpp`) called from the ring's apply (lr `8249E118`)
+  does not replay:
+  - the slot the HUD worker is recording: the worker writes only one slot at a time, from its Begin (which resets
+    the buffer's segment chain to null) to its End. The render thread marks the slot it is about to replay, then
+    reads the worker's mark; the worker (the Begin hook) marks the slot it is about to begin, then reads the
+    render thread's. Both marks are sequentially consistent, so at least one side sees the other: the replay of a
+    slot being recorded is skipped, and a Begin of a slot being replayed waits until that replay has returned
+    (`src/platform/ffcb_ring.h` SlotMarks; a two-thread race test, a replayer and a recorder on one slot for
+    300,000 rounds, caught either side's store and load swapped and a relaxed store on either side in 3 of 3
+    runs here; it is a race test, not one that fails by construction, and a relaxed load is not caught on
+    x86). A mark holds the FFCB object and the slot. It is cleared just before End signals the slot (the SetEvent
+    wrapper sub_824A0310 called from `82419904`, after sub_8241A4A0 has finished the buffer), as the mark of
+    End's object (r31 there) and of the slot whose event r3 is, whichever thread set it; an End that does not
+    signal (no Begin open) clears the mark of its object and produce index read before it. A render thread that
+    the signal wakes replays its complete slot. A held Begin logs after 100 ms (`FFCB: a HUD worker Begin waits for the replay of
+    its slot`), shows in the stall dump (`HUD worker Begin held N ms for the replay of slot S`), and goes on after
+    2 s with a warning (as without the guard). By reading, the hold cannot close a cycle: the worker holds no lock
+    of its queue at a Begin (sub_824A4070 releases it before the list runs; sub_8247F818 takes none), the render
+    pass's lock (+0x9B8) is not one the worker takes, the replay does not wait for the worker, and the native
+    renderer's flush point around the replay (`native_device.cpp` FlushScope) only marks passes and writes host
+    packets on the render thread (making room in the device ring waits for the GPU, never for the worker).
+    A ring that has lapped then replays complete, older buffers (until the resync below). Checked first. `FFCB: skipped a HUD command
+    buffer of a slot the HUD worker is recording, not replayed (#582, N so far; produce P consume C begin open
+    B)`. A `FORZA_D3D_TRACE` build, whose Begin and End hooks are that trace's, skips the replay instead when
+    produce - consume (mod 12) is 0 or 11 (the worker's next slot, or one End away from it);
+  - a null buffer, or a buffer whose header type is not 10 and whose segment chain (+0x74) is null: the game's
+    replay reads the chain's second word before it checks for its end. `... with no recording, not replayed`.
+  The two checks are the last thing before the call. Before the first, a Windows run (below) crashed on the read
+  of guest 0x4 one second after the empty-chain check had caught a first buffer: a slot reset by Begin while it
+  was being replayed passes a check made before the replay. A first version skipped every replay at a lead of 0
+  or 11; once the ring had lapped that was every replay (1463 in one forced run), and the HUD's command-buffer
+  part stayed undrawn. On Linux (RX 9060 XT) with `FORZA_TEST_FFCB_FORCE_SKIPS` (10, 11 and 12 consumes skipped
+  10 s into free roam, 33 per arm), the replay guard off and on alternated: no crash in either arm (the race did not
+  come to a crash here); with the guard on, two replays of a slot the worker was recording were skipped in one run,
+  no Begin had to wait, and the HUD was drawn after the forced lap.
+- The pairing of consumes and Ends (`src/platform/ffcb_ring.h`, OwnEndCame). The game pairs the n-th consume with
+  the n-th End: End n fills slot (n - 1) mod 12 and signals its auto-reset event, consume n waits for that event,
+  replays the slot and moves the consume index on. A consume the guards skip without moving the index breaks that:
+  after k such skips consume n replays the slot of End n - k. On Windows 11, Core i5-10300H, Intel UHD (driver
+  31.0.101.2141) at about 3 fps, the render thread is a full ring behind at the free-roam entry (the worker 12 Ends
+  ahead: lead 0, every slot signalled), the resync below skipped 3 to 36 consumes there, and in 12 of 12 starts whose
+  skips did not add up to a multiple of 12 the HUD (laps, timer, positions, minimap, speedometer) dropped out for 2
+  to 14 s at a time through the whole race; 5 of 5 starts whose skips did (0 or 12) kept it. In the bad starts the
+  render thread never took a slot at lead 0 again and never waited for the worker; the clean ones took about 100 a
+  10 s window. Here (Linux, Ryzen 7 7800X3D, RX 9060 XT; the benchmark with a shot every 2 s and the Windows
+  sessions' HUD rule) it reproduces with every guest swap held 300 ms (about 3 fps) and 10 consumes skipped at the
+  first consume: with `FORZA_TEST_FFCB_PAIRING=0` the resync added 17 skips (27 in all) and the HUD was missing in
+  31 of 31 race shots, the name tags drawn, as on Windows; with the pairing, 1 of 32 (a single shot, as runs with no
+  skip at all show under either rule: 1 of 30). At 30 fps the HUD stays drawn either way, but the ring shows it:
+  with 10 skips under the old rule (15 with the resync) every consume ran at lead 3 or more and none waited,
+  against leads 1, 2 and 3 in turn with a whole lap of 12 or with the pairing.
+  The lead cannot tell a full ring from an empty one, and an event cannot count its signals, so the guards count:
+  each slot's Ends (in the End hook, before End's signal) and its consumes, skipped or not. Every consume moves the
+  index on, a skipped one too (the guards move it themselves), and consume n applies only once its own End has come
+  (the slot's Ends outnumber its earlier consumes). A signal taken before that is left over (an End whose consume
+  was skipped, or two signals merged) and is dropped, and the wait goes on (`FFCB: a HUD command buffer slot's
+  signal came before its own End; dropped, waiting on (#582, ...)`). Invariant: with every consume and End counted
+  from the ring's start, the n-th consume applies the n-th End's buffer, or a newer one when the worker is a ring
+  or more ahead (as the game would; the slot marks keep it from replaying a buffer being recorded). The counts are
+  checked against the game's indices at every End and consume (the trace counts a lead-0 take whose own End came
+  as `lead-0 takes of a full ring`, not as a lap old); if they stop matching (the ring was in use before
+  they began, or a second ring shows up), the pairing goes off for the session with a warning: skips still move
+  the index on and there is no resync (only the dropping needs the counts), so a late End's signal is applied by
+  the consume a lap later, the same slot a lap old, which the Windows starts whose skips made whole laps show to be
+  harmless; a consume already waiting when it goes off takes the next signal. With the pairing on, a full ring at the entry is applied, not skipped as the resync did: the lead-0 take
+  that crashed with the replay guard off (read of guest 0x4 at `8249E118`) is then covered only by the slot marks
+  and the empty-chain skip.
+  Not in a `FORZA_D3D_TRACE` build (its own End hook), and off with the rest of the replay guard
+  (`FORZA_TEST_FFCB_REPLAY_GUARD=0`, so that arm stays the crash's control).
+- Without the pairing (`FORZA_TEST_FFCB_PAIRING=0`, testing): the resync after a lap. A consume that takes its slot
+  at lead 0 outside End's tail (marked from End's signal until End returns with produce moved on) is skipped and its
+  signal put back, every consume of that slot until its next End the same way, and the worker woken by #512's rule
+  (`... whose signal was a ring old, to bring the ring back in step`; the close line gives the count, the longest
+  run on one slot and how many woke the worker). That was the rule of the first two Windows sessions, and the
+  cause of the HUD drop-out above.
+  - The wake rule: not while the ring read says nothing can fill (parked, queue empty, no Begin open). Every run of
+    the worker loop (sub_824A2080: a wait on render object +0x1A0C, then sub_824A3558, then the SetEvent wrapper on
+    +0x1A10) sets the event a pass end waits on, an empty run too, so a wake that finds nothing to do would leave a
+    signal over that answers the next pass's wait before its HUD list has run (the one-list-apart slip above).
+    +0x1A10 is an auto-reset event created unsignalled (sub_8261E320, with +0x1A0C and +0x1A14, by sub_82CC0320 as
+    the slot events below); no caller of the reset wrappers (sub_82CC03B0 on an event pointer, sub_82414DB8 on a
+    handle, NtClearEvent) sets up +0x1A10, by reading their r3 set-up (pointers loaded from elsewhere not traced),
+    and by the same reading only sub_826164D0's two waits take its signal. sub_826164D0 clears the pending byte
+    +0x1A19 at the start of each pass and waits only when the pass's kick (sub_82D11BA0, once a pass: sets the
+    byte, then +0x1A0C) set it, with no reset before that wait.
+- The 12 slot events start unsignalled (auto-reset events created by sub_82D12C68 for each slot of sub_82D12CB8's
+  ring: sub_82CC0320 -> sub_82B2A928 -> NtCreateEvent with type synchronization and initial state 0), and no other
+  caller of the SetEvent wrapper sub_824A0310 in the Title Update 4 code computes a ring slot's event by reading
+  their r3 set-up (the other 31 calls use fixed offsets of their own objects, or a pointer passed in or loaded, such
+  as the worker's event at FFCB +0x764, none from a slot index; the pointers were not traced to their source), so
+  the close line counts any slot signal from elsewhere than End, to be sure.
+- At close: `FFCB guards (#582): N consumes skipped ..., N skipped after 2 or 10 s, N replays of an empty command
+  buffer or of a slot being recorded skipped, N Begins held for a replay (longest N ms, N of 100 ms or more, N went
+  on after 2 s), N consumes skipped to bring a lapped ring back in step (longest run on one slot N, N woke the
+  worker), N slot signals dropped that came before their own End, N skipped consumes moved the index on (pairing
+  on|off|lost, see above|not in this build), N Begins and N Ends on another thread than the HUD worker, N Begins on
+  another object than the ring, N slot signals from elsewhere than End` (the last four: what would show the
+  one-object, one-thread, one-signaller assumptions breaking; 0 in every run here). With the pairing on the resync
+  count is 0. In a `FORZA_D3D_TRACE` build, whose own hooks of Begin and End leave them uncounted, the holds, the
+  resync, the pairing's two and those four say "not counted", as do the trace's lead-0 takes and holds.
+- `FORZA_TEST_FFCB_SKIP=0` (testing): none of the three, #512's behaviour, and the close line counts what they
+  would have done. `FORZA_FFCB_WAKE=0` keeps the game's own wait and turns these off too.
+
+**Test switches** (testing only, off by default):
+- `FORZA_TEST_FFCB_FORCE_SKIPS=s:n`: from `s` seconds after the first consume, the next `n` consumes are skipped
+  whatever the ring says, as a burst of the consume guard's skips would (with the pairing they move the index on;
+  without it they keep it, which laps the ring); `FORZA_TEST_FFCB_REPLAY_GUARD=0`: the replay guard only counts
+  (with the consume guard on): no skip of a slot being recorded, no hold, no skip of an empty chain, no pairing and
+  no resync either; the marks are kept, so its close line counts both replay kinds as "would".
+- `FORZA_TEST_FFCB_PAIRING=0`: the rule before the pairing: skips keep the index, and the resync.
+  `FORZA_TEST_FFCB_LOSE_PAIRING=n`: the pairing is lost at consume n + 1, to run its fallback. With
+  `FORZA_TEST_FFCB_FORCE_SKIPS=0:10` it makes the ring state of the Windows starts that lost the HUD.
+- `FORZA_TEST_SWAP_DELAY_MS=ms[:s]` (`src/debug/frame_dump.cpp`): every guest swap is held `ms`, from `s` seconds
+  after the first swap on, as integrated graphics with slow frames do.
+- `FORZA_FFCB_TRACE=1` (`src/hooks/ffcb_wake.cpp`): every 10 s, the consumes (ready at once or after a wait, the
+  produce-consume lead at each), the Begins and produces by thread, Ends without a Begin (not in a
+  `FORZA_D3D_TRACE` build, which wraps Begin and End itself), the worker's runs by skip
+  flag and produces, the kicks (and those merged into a pending one), and the FFCB calls the main loop queued, run
+  at once or dropped (sub_82424B80); one line per wait over 20 ms with the ring at its first timed-out slice, at
+  most 30 per 10 s window (then a count of the rest), the window ending at the next traced call after 10 s (the
+  main loop's queue appends keep that going in a hang). `given up` and `native wait (no timeout)` lines (at most
+  one per 10 s or 2 s) are always printed.
 
 ## Descriptor reuse in the command processor (#192, #179, 2026-11-08)
 
@@ -3698,9 +4059,9 @@ change.
 
 ## Where the GPU frame goes on a GTX 1650 Ti, and the stencil of render target transfers (#640, 2026-11-08)
 
-**Tool.** `--fh1_gpu_profile=5` (ReIGlue 0460) logs every 5 s the GPU time of a frame's command
-processor submissions, by kind and by render pass, from Vulkan timestamps written where the kind
-of work changes; `--fh1_gpu_profile_csv=FILE` also appends the reports to a CSV,
+**Tool.** `--fh1_gpu_profile=5` (ReIGlue 0460; on Direct3D 12 too since ReIGlue 1440, #1085, with the
+same log lines and CSV) logs every 5 s the GPU time of a frame's command processor submissions, by
+kind and by render pass, from timestamps written where the kind of work changes; `--fh1_gpu_profile_csv=FILE` also appends the reports to a CSV,
 `--fh1_gpu_profile_shaders=true` splits render passes by pixel shader. The presenter's own work
 (FSR 1 to the window) is outside those submissions. On, it costs the benchmark about 3% (53.2-53.9
 fps against 55.3-55.8 without it).
@@ -4379,3 +4740,467 @@ conditional bit draws), and none of the 7 runs faulted.
 **A device loss at render scale 2.** In 2 of the 24 render scale 2 runs the driver lost the device mid-benchmark,
 one with the switch on and one with it off, both at a draw with the vertex shader `0CBC533419F61E0D` (the GPU
 breadcrumbs, 0438). It comes from neither path. None of the 540p runs lost the device.
+
+## Very low shadow and reflection detail for weak integrated graphics (#1046, 2026-12-08)
+
+Two of the game's own render settings are what the split-screen render scenario lowers and every other scenario
+leaves at the default (`media/renderscenarios.zip`, `Splitscreen_Race.xml` against `Horizon_Race.xml` and the race
+scenarios; Forza Horizon has no split-screen mode, the scenario file is carried over from the engine). `src/hooks/very_low_detail.cpp` forces them for players who choose **Very low (below console)** in
+Settings > Graphics > World detail: an opt-in for PCs with weak integrated graphics that cannot hold 30 fps at
+Console. Off by default, and no preset, recommendation or Reset sets them (launcher.md, "Very low shadow and
+reflection detail").
+
+| Launcher | cvar | The game's setting | Very low |
+| --- | --- | --- | --- |
+| Shadow detail: Very low | `world_shadow_detail = "very_low"` | `SkipShadowMapUnlessCockpit` (setting 35, bool, default 0) | on, with the shadow mask kept lit and the car lights gate (below) |
+| Reflection detail: Very low | `world_reflection_detail = "very_low"` | `EnvMapFrequencyScale` (setting 30, float, default 1.0; the game's debug range 0-3) | at most 0.25: one cube face a frame (a scenario's lower value is kept) |
+
+Any other value leaves the game's settings alone; `world_shadow_detail` Very low keeps the console's shadow caster
+distance (`world_detail.h`), which the cockpit view and the night path still use. Both are read once at start. Each
+logs one line, at info level, the first time it takes effect:
+`world_shadow_detail very_low (below the console's picture): no sun shadows outside the cockpit view; car lights off:
+no shadow maps, the shadow mask bound lit; car lights on: the shadow pass without the sun's shadow casters` and
+`world_reflection_detail very_low (below the console's picture): EnvMapFrequencyScale 0.25 (the game's 1), the car
+reflection cube updates 1 of its 6 faces a frame`. The start's `Performance settings at guest launch` line names both
+values. An older game build reads `world_shadow_detail = "very_low"` as Console and ignores the unknown
+`world_reflection_detail` (the SDK logs `Config: unknown cvar`).
+
+**Where the game reads them.** Each render setting has one getter, which returns the override set's value, the
+scenario's, or the executable's default (the same pattern as the car LOD getters, "Car detail" in
+docs/graphics-detail.md). Title Update 4 / disc:
+
+- `SkipShadowMapUnlessCockpit`: getter `sub_824379B8` / `sub_82407A08`. The scene's shadow update (`sub_8241D070` /
+  `sub_823ECFB0`, its read at `sub_8241D13C` / `sub_823ED07C`) skips the whole shadow pass (`sub_8242A160` /
+  `sub_823FA1C8`: the sun's shadow maps, the depth pre-pass and the screen-space shadow mask) when it is set and the
+  camera is not the cockpit one (the camera's virtual at +116); the scene setup's read (`sub_8246A4A4` /
+  `sub_8243A4FC`) then binds a white texture to fetch constant 11.
+- `EnvMapFrequencyScale`: getter `sub_82424060` / `sub_823F4010`. The car reflection cube updates
+  clamp(int(scale x 6), 1, 6) of its six faces a frame (`sub_82429CC4` / `sub_823F9D2C`; 1.0: all six, 0.5: three,
+  0.25: one), none while it is 0 (`sub_82424168` / `sub_823F4118`), and a third caller (`sub_8241A458` / `sub_823EA398`)
+  treats 0 as no dynamic reflection unless another flag asks for one.
+
+A data-side change (a mod's copy of the scenario files) would need every scenario file the game loads, and
+`Horizon_Race.xml` and the race files set `EnvMapFrequencyScale` 1.0 themselves; the getters cover all scenarios with
+one hook each.
+
+### The game's shadow setting alone: an unlit world (fixed)
+
+Forced on its own (the first version of the test switch this option grew from), `SkipShadowMapUnlessCockpit` left
+free roam without sun light in the chase camera until the cockpit camera had been used once, and after that with the
+cockpit's shadows frozen on the screen. The cause, from the code and checked in the game:
+
+- The world and car materials take the sun's light from the screen-space shadow mask (`ShadowMaskSamp`, fetch constant
+  13; docs/graphics-detail.md, "How the game filters its shadows"). `sub_82472280` / `sub_82442060` binds it for every
+  scene setup whenever the shadow system's +4002 ("shadows on") is set, whether or not the mask was drawn that frame;
+  only with +4002 clear does it bind the game's 32x32 white texture (made at start by `sub_82CEAEA8`).
+- With the pass skipped nothing resolves into the mask (a 1280x720 `k_8_8_8_8` texture, its header a static at TU4
+  `833D58D4`). Before any cockpit frame its memory is 0, so every material's sun term is 0: the unlit world, and at
+  07:47 an exposure pushed to a washed-out picture. After a cockpit frame it holds that frame's mask, which then stays:
+  the pole and tree shadows seen from the driver's seat drawn over the chase view and photo mode (the render tests'
+  "after the cockpit" pictures, which looked lit, had them), and at night a cyan cast.
+- Read back from the game (`readback_resolve=full`, the mask after its resolve, every 300th frame), a drawn mask is
+  bytes `00 FF FF 00` where the sun reaches (red the sun, green 1, blue and alpha 0), `00 00 FF 00` in shadow and
+  `FF FF FF FF` (its clear) where no pass drew, by day and at 23:00 alike.
+- The skipped pass is more than the sun: without it the cars' headlights light nothing right. Bound to a constant
+  mask (white; or 1, 1, 0, 0 or 0, 1, 1, 0 through the fetch constant's swizzle), with the scene setup's white fetch
+  constant 11 or the game's texture there, a night scene showed no headlight beams, or a cyan or purple wash over
+  everything. The beams come back only with the pass drawn.
+
+So Shadow detail Very low does, outside the cockpit view:
+
+- **While no car has its lights on** (the game's `SetHeadLightAmount`, which `cockpit_gauges.cpp` already hooks; the
+  gate below): the game's setting for the shadow update's read only (no shadow maps, depth pre-pass or mask), and on
+  each frame whose pass was skipped, the mask bound lit: +4002 cleared around `sub_82472280` so that it binds the
+  white texture, then the fetch constant's swizzle set to (1, 1, 0, 0), the drawn mask's value where the sun reaches
+  (all 1 lights the car paint wrong; Pinyon Shift saw that in its garage, #700 there). The cockpit view draws its
+  shadows as before. The idea of a mask kept lit while the game skips its passes, and of limiting the cut to the hours
+  without car lights, is Pinyon Shift's (`src/native_renderer/graphics_hooks.cpp`, BSD-3-Clause; it fills the mask's
+  memory with `00 FF FF 00` through its Vulkan executor and allows the cut from 08:02 to 18:50 game time). No code is
+  shared; ours sets the binding, so it needs no renderer support.
+- **While the lights are on** (dusk, night): the whole shadow pass as the game draws it, without the sun's shadow
+  casters: the shadow system's +4007, which only the cascade function (`sub_82433BE8` / `sub_82403C38`) reads, cleared
+  around it. The game computes the mask, headlights included; the cars still draw their own shadows into the maps
+  (seen at dawn: the car's long shadow stayed until the last car turned its lights off). This cuts much less (the
+  benchmark scene forced onto this path: 4,228 -> 3,884 executed draws a frame at 30 fps, against 3,105 on the day
+  path).
+
+### The car lights gate
+
+The day path is only right while no car has its lights on: a night frame drawn with the lit mask has no headlight
+beams and a colored wash (cyan) over the scene. The test switch followed the latest `SetHeadLightAmount` call, but the
+game calls it once a frame for every car (about 24 calls a frame in free roam), with 0 or 1, and the cars do not agree:
+
+- Logged once a second in free roam at the spawn (RX 9060 XT, Title Update 4, 60 fps): at the step from 18:30 to 19:00
+  the calls of the next two seconds mixed lit and dark cars (237 lit, 1,203 dark; then 1,203 lit, 191 dark), and the
+  flag flipped 248 and 339 times a second; at night, a car that had just appeared reported 0 for a frame now and then
+  (13 dark calls among 1,420 lit, 26 flips). The frame captured in that second at 21:00 was the cyan wash.
+- By day (17:00 to 18:30 and in a race at 12:00) every call was 0, traffic included: no car drives with its lights on
+  by day there.
+
+So the gate (`cockpit_gauges::CarLightsGate`) turns on at the first lit call and off only after 128 dark calls in a row
+(no car lit for about five frames); without calls (the game paused) it keeps its value. With it the flag changed once
+at each switch (below).
+
+### Pictures and checks (RX 9060 XT, RADV, Title Update 4, 1280x720, 60 fps; render test probe sessions)
+
+Shadow detail Very low on, the lights gate above; the clock held by the render tests' tool, the car driven straight
+ahead with the throttle held:
+
+- **Time of day.** Free roam at the spawn from 17:00 to 21:00 and from 04:00 to 07:30 in 30-minute steps: lit, no sun
+  shadows by day; the headlight beams on the road from 19:30; the game's car lights come on between 18:30 and 19:00 and
+  were still on at 07:30. The same scan with the test switch's gate had the cyan night frame at 21:00 (above).
+- **Dusk and dawn while driving.** 60 frames, every second frame over two seconds, after a step from 18:30 to 19:00
+  and from 07:30 to 08:30: no flash, no unlit or tinted frame, the picture's mean brightness smooth from frame to frame
+  at dusk. The gate changed once at each step, once more for about a fifth of a second at 18:30 when a single traffic
+  car switched its lights on early. At dawn the player's car kept its long sun shadow until the last car had turned
+  its lights off, about two seconds after the step, and lost it in one frame: on the lights-on path the cars still
+  draw their own shadows. A stated trade-off of the option.
+- **Night.** Driving at 22:00: the headlight beams on the road in every frame. In two runs, about 170 seconds with
+  the lights on, the gate changed only at the steps above, although some car reported 0 in 21 of those seconds.
+- **Photo mode** at 22:00 (the game paused, no `SetHeadLightAmount` calls): the lights and beams as before, and
+  driving on after it. At 12:00 the render tests' photo mode scene (below).
+- **A race** (GoPro Millennia Masters at 12:00): the start, the countdown and driving lit with no sun shadows; no car
+  had its lights on (0 lit calls in 121 seconds). **Rewind** (Y): the rewound frames and driving on after "Resume
+  from here" lit, no flash; the cockpit view in the race keeps its shadows. **Restart** (pause menu, Restart, Yes): the race's start menu, the countdown and GO lit, no flash. The race's pause menu
+  has no replay (Restart, Map, Photo mode, Sponsor challenges, My profile, Graphics, Quit race); a replay, offered
+  after a finished race, was not reached.
+- **Cockpit view**: its shadows kept, by day and at 08:30.
+- **Traffic with its lights on by day**: none seen; every call was 0 from 17:00 to 18:30 and in the race, except the
+  one car at 18:30.
+- **Reflection detail Very low** (the test switch at 0.25, and 0.5 for comparison, against the game's 1.0): consecutive
+  frames of the car paint driving by day in the chase view (75 to 80 km/h) and the cockpit view (124 to 130 km/h) and
+  at night in the chase view (76 to 82 km/h) showed no seams or jumps between the cube's faces; the lag (each face up
+  to six frames old) is not visible in single frames. The night cockpit view was only seen with the car standing.
+  0.25 is the lowest rate that still updates the reflections (0 freezes them, which the render tests show on the car
+  paint), so Very low uses it.
+
+**Render tests (the 6 scenes against baselines recorded from main: title, free roam at 12:00 and 07:47, cockpit, photo
+mode, race start).** This branch's build with both options off: 6 of 6 pass. With both on (Shadow and Reflection
+detail Very low): the title, the cockpit and 07:47 pass (at 07:47 the car lights are on, and the change is within its
+tolerance); 12:00 (dssim 0.066), photo mode (0.045) and the race start (0.046) differ by the missing sun shadows only:
+the car's shadow on the road, the trees' on the hillside, the shade inside the cabin in photo mode. The car stands in
+these scenes, so the reflection rate shows nothing there (0.25 alone passed all six). The fixed test switch scored
+0.097, 0.047 and 0.046 in those three scenes, its first version 0.193 at 12:00 and 0.227 in photo mode (the unlit
+world).
+
+### What they cost and save
+
+- `EnvMapFrequencyScale` 0.5: the pass ledger counts 3.00 reflection cube segments a frame (`p1 #0`-`#2`) against 6.00
+  without the switch (30 fps, the measured minute, 1,800 frames each); 0.25 (Reflection detail Very low): one face a
+  frame, and the render tests all pass (they have the car standing); 0: no cube updates, so the reflections on the car
+  stop following the world (the render tests' car paint differs; 0.5 passes all of them).
+- `SkipShadowMapUnlessCockpit` with the lit mask, by day: in the chase camera the shadow maps' render targets
+  disappear from the GPU profile, and the executed draws fall from 4,228 to 3,105 a frame (benchmark, 30 fps, measured
+  minute; the test switch's first version: 3,074). The pass ledger cannot be used with it: it switches on at the first
+  shadow mask, which the chase camera then never draws.
+
+**Benchmark GPU frame time (this GPU only).** The built-in benchmark (by day, so the switch takes its day path), its
+measured minute, uncapped (`--frame_rate=240`), resolution scale 1, `--fh1_gpu_profile=5` (the median of its 5 s
+windows), the pass ledger off, warm caches, 3 rounds with the arms rotated, BENCH lock held, other load 0.2 cores.
+These runs used the test switch builds (2026-12-09); "first version" is the switch before the lit-mask fix:
+
+| Arm | GPU ms a frame | fps | 1% low | p99 ms | Executed draws a frame |
+| --- | --- | --- | --- | --- | --- |
+| off | 4.49 (4.12-5.00) | 179.1 | 123.6 | 7.31 | 4,501 |
+| test switch, first version | 3.50 (3.41-3.54) | 222.9 | 137.4 | 6.64 | 3,141 |
+| test switch, fixed | 3.51 (3.44-3.60) | 222.9 | 138.8 | 6.58 | 3,152 |
+
+Paired by round, against off: the fixed switch -0.97 ms of GPU time a frame (-0.69, -0.83, -1.40; every run below every
+off run), +44 fps; the first version -0.99 ms (-0.58, -0.92, -1.46). The fix keeps the whole gain. An earlier session
+(2026-12-08, same setup, first version) measured -1.15 ms against off, with env map 0 at -0.36 ms (within the
+benchmark's noise, its content varies from race to race) and both switches at -1.27 ms.
+
+**After the rename (2026-12-09, the options as players get them).** The same setup, this branch's build with both
+options: off against Shadow detail and Reflection detail Very low together (`--world_shadow_detail=very_low
+--world_reflection_detail=very_low`), one unmeasured warm-up pair, then 3 rounds alternated (off on, on off, off on),
+other load 0.22 to 0.96 cores, every run valid (both option lines in every on run, none in the off runs):
+
+| Arm | GPU ms a frame | fps | 1% low | p99 ms | Executed draws a frame |
+| --- | --- | --- | --- | --- | --- |
+| off | 4.99 (4.78-5.10) | 161.7 | 101.6 | 8.88 | 5,056 |
+| both Very low | 3.46 (3.34-3.61) | 222.8 | 131.9 | 6.66 | 3,060 |
+
+Paired by round: -1.53 ms of GPU time a frame (-1.44, -1.49, -1.67), every on run below every off run, +61 fps. The
+off arm's third run had the most other load (0.96 cores) and the lowest 1% low (79.6). The gain is still there after
+the rename. It is larger than the shadow switch's alone in the session above (-0.97 ms), but that session's off arm
+was faster (4.49 ms) and the reflections were not changed there, so the two sessions do not split the gain between
+the two options; Reflection detail alone was not timed at 0.25.
+
+**Intel UHD (the target hardware).** A Windows 11 laptop with an Intel UHD Graphics (10th generation, i5-10300H,
+Intel driver 31.0.101.2141, one memory module, single channel), Direct3D 12 on its render target view path, the 540p
+scene, anti-aliasing off, no frame cap, the built-in benchmark, 3 alternated rounds per arm after one warm-up run;
+the test switch builds of this branch (head bc5f4791), so the reflection arm is no cube updates at all (0), not
+Reflection detail Very low (0.25):
+
+| Arm | fps (3 runs) | mean | 1% low | p99 ms |
+| --- | --- | --- | --- | --- |
+| off | 9.35 / 9.04 / 9.44 | 9.3 | 5.76 / 5.65 / 5.56 | 142 / 144 / 141 |
+| no sun shadow maps outside the cockpit (Shadow detail Very low) | 16.01 / 15.58 / 15.89 | 15.8 (+71%) | 11.29 / 10.94 / 10.93 | 77 / 78 / 76 |
+| no reflection cube updates | 9.67 / 9.06 / 9.39 | 9.4 (+1%, within the spread) | 5.67 / 5.10 / 5.97 | 143 / 150 / 139 |
+| both | 16.97 / 17.06 / 16.93 | 17.0 (+83%) | 12.14 / 11.81 / 11.80 | 73 / 76 / 72 |
+
+On this chip the sun shadow maps are the big cost; the reflection cube alone is within the noise, and adds about 8% on
+top of the shadow option. All runs of this test used a bumper camera (a camera choice an earlier picture session had
+saved in the test profile), the same in every arm: the gains between arms hold, the absolute fps are a bit higher than
+in the chase camera. The lit mask is right on Direct3D 12 on this chip, on both render target paths (no tint, the
+headlights on the road at night).
+
+**ReGPU.** The lit mask is the game's white texture with the fetch constant's swizzle set to (1, 1, 0, 0) for that one
+binding. Vulkan and Direct3D 12 apply a fetch constant's swizzle at each binding. ReGPU (experimental) decodes a
+texture on the CPU with the swizzle of its first use baked in and caches it by address, format and size
+(`TextureKey` in its `renderer.cpp`), so one binding cannot have its own swizzle there; with `gpu_plugin = "regpu"`
+the game ignores Shadow detail Very low and logs `world_shadow_detail very_low: not applied with ReGPU`. Reflection
+detail Very low only changes the game's own setting and does not depend on the GPU backend (not run on ReGPU).
+
+Not measured: the night path's GPU time (the benchmark is by day; the benchmark scene forced onto it executed 3,884
+draws a frame here against 3,105 on the day path); Reflection detail Very low (0.25) on the Intel UHD, where only 0 was
+timed, and Intel graphics on Vulkan (both measured on 2026-12-10, below); integrated graphics on Linux, and ReGPU; a
+replay; the disc build in the game (it compiles and links, with the same offsets).
+
+### The Windows laptop check of 2026-12-10 (#1046)
+
+The same laptop (Core i5-10300H with its Intel UHD Graphics, 10th generation; 8 GB as one memory module, single
+channel; Windows 11, mains power), the built-in benchmark (60 s measured), 540p 3D scene, Scene anti-aliasing Off,
+no frame cap, offline, **chase camera**, warm shader caches (on Direct3D 12 the launcher's Setup > Prebuild shaders
+ran first, 1249 pipelines, and the runs did not add to the store), one unmeasured warm-up run per graphics API, then 3
+rounds with the order of the three settings rotated each round. "Shadow" is Shadow detail Very low, "Both" adds
+Reflection detail Very low. These are the paths players really get: Direct3D 12 on its default ROV path with Intel
+driver 26.20.100.7985 (that driver cannot run Vulkan), and Vulkan with Intel driver 31.0.101.2141.
+
+Direct3D 12 (ROV, driver 26.20.100.7985):
+
+| Setting | Round 1 | Round 2 | Round 3 | Mean FPS | Mean 1% low | Mean p99 frame time | FPS vs Off |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Off (Console) | 6.18 | 6.22 | 6.13 | 6.18 | 3.37 | 223 ms | - |
+| Shadow Very low | 9.31 | 9.36 | 9.67 | 9.45 | 6.17 | 128 ms | +53% |
+| Both Very low | 10.35 | 10.33 | 10.33 | 10.34 | 7.10 | 118 ms | +67% |
+
+Vulkan (driver 31.0.101.2141):
+
+| Setting | Round 1 | Round 2 | Round 3 | Mean FPS | Mean 1% low | Mean p99 frame time | FPS vs Off |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Off (Console) | 7.74 | 7.63 | 7.74 | 7.70 | 4.91 | 183 ms | - |
+| Shadow Very low | 12.92 | 13.44 | 13.46 | 13.27 | 10.53 | 92 ms | +72% |
+| Both Very low | 14.05 | 13.89 | 13.71 | 13.88 | 10.91 | 89 ms | +80% |
+
+Reflection detail Very low on top of Shadow detail Very low added 9% FPS (15% on the 1% low) on Direct3D 12 and 5%
+(4% on the 1% low) on Vulkan. The pictures were checked on both APIs, each shot next to the same shot with the options
+off, and were fine.
+
+The earlier figure of 9.3 to 15.8 FPS (+71%) above was measured under other conditions: Direct3D 12 on its render
+target view path (Intel driver 31.0.101.2141), with a bumper camera, and with no cube updates at all for the reflection
+arm (not Reflection detail Very low). The launcher texts and launcher.md now quote the 2026-12-10 numbers, which are
+for the paths players get; the earlier tables stay as the record.
+
+On Direct3D 12 with driver 26.20.100.7985 the graphics device hung in 3 of 8 drives of the picture route, and never in
+the benchmark (issue #1093); the hangs also happened with both options off (1 of 2 drives; 2 of 2 with both on).
+For those device losses, `--d3d12_readback_release=keep` or `late` (ReIGlue 1450, a test switch, a restart setting)
+keeps the readback buffers no longer needed for reuse, or destroys them only `d3d12_readback_release_delay` (600)
+submissions later; `normal`, the default, releases them as before ([sdk_patches.md](sdk_patches.md)).
+The address log at a device loss (the readback buffers near the fault address, made or freed) is a switch of its own,
+`--d3d12_readback_address_log=true` (also a restart setting, off by default): `keep` or `late` alone record no address.
+
+## The Intel UHD on Intel's legacy driver (#640, #1065, #725, 2026-12-09)
+
+**Setup.** The laptop of the sections above (i5-10300H, 4 cores and 8 threads; one 8 GB memory module, so the memory
+runs single channel; GeForce GTX 1650 Ti on driver 555.97), Windows 11, on mains power with the Balanced plan. Its
+Intel UHD Graphics (10th generation, device 0x9BC4) has the legacy branch's driver
+31.0.101.2115 (Vulkan 1.3.215); the last section below is the same chip on 31.0.101.2141. Offline, `--gpu_vendor=intel`, AMD FSR 1, a 1280x720 window, no frame cap
+(`--frame_rate=240`), warm shader caches unless said. The fps are guest swaps (the benchmark's own counter; in free
+roam from `FORZA_FPSLOG`); free roam is a 2-minute drive. `FORZA_FRAMETIME_CSV` counts the main loop's frames,
+not the frames shown (32.4 and 19.6 "fps" for drives that showed 6.7 and 8.5), so it was not used for fps.
+
+**Vulkan crashes in every start.** All 10 starts ended 2 to 3 s after the guest launch (3 to 4 s after the process
+started); with the defaults: `Unhandled read fault at host
+0xF0A (pc igvk64.dll+0x56BCBA)`, on the submission thread inside `vkCmdDraw`. Device and swapchain creation work, all 318
+pipelines are created, and the menu draws about 60 frames first; the fault follows the second resolve readback. One
+switch at a time changed nothing: `--gpu_device_lost_breadcrumbs=false`, `--vulkan_dynamic_rendering=false`,
+`--vulkan_threaded_submission=false` (the crash moves to the command processor thread, same driver address),
+`--vulkan_render_target_initial_fill=1`, and the loader's `DISABLE_LAYER_NV_OPTIMUS_1=1` (NVIDIA's Optimus layer,
+which Windows puts in the Intel device's chain on this hybrid laptop). `--readback_resolve=none` only moves the fault
+to `vkCmdBeginRendering` (host 0x68, `igvk64.dll+0x5CFAB9`); with dynamic rendering off as well it is back in
+`vkCmdDraw`. With this driver no setting the game has today runs Vulkan on this chip, which is why the launcher picks
+Direct3D 12 for the legacy builds up to 31.0.101.2140 (#1065; the next section is 31.0.101.2141).
+
+**Direct3D 12, built-in benchmark and free roam (warm).** Without `--render_target_path_d3d12` the SDK puts every
+Intel GPU on its ROV path (a 2021 workaround for broken stencil clears on a UHD 630); the launcher does not change
+it. The RTV rows were run with `--render_target_path_d3d12=rtv`.
+
+| GPU, path | 3D scene, Scene anti-aliasing | Benchmark fps (1% low) | Free roam fps |
+|---|---|---|---|
+| UHD, RTV | 720p, game (4x) | 5.7 (2.2) | |
+| UHD, RTV | 720p, Off | 6.8 (3.0) | |
+| UHD, RTV | 540p, Off | 8.0 (4.7); again 8.1 (4.8) | 8.5 (7.8-9.3) |
+| UHD, ROV (the default) | 540p, Off | the race never loads (#725) | 6.7 (5.7-7.6) |
+| GTX 1650 Ti, RTV | 540p, Off | 46.6 (32.6) | |
+| GTX 1650 Ti, RTV | 720p, game (4x) | 37.2 (26.5), possibly not fully warm | |
+
+- **The chip is the limit.** The same Direct3D 12 settings run 5.8 times faster on the GeForce of the same laptop,
+  and the UHD keeps fewer cores busy (1.9 against 2.3 of 8), so it waits on the GPU. Scene anti-aliasing Off gives
+  21% and the 540p scene 17% more on the UHD. Shadow and world detail are already at their lowest (Console) by
+  default, and `--gpu_split_command_processor` is ignored on Direct3D 12. Even the best setting stays under 10 fps.
+- **RTV against ROV:** in free roam RTV is 27% faster, and the ranges do not overlap. With ROV the benchmark's race
+  still never loads with warm caches (quit 200 s after the request; the loading screen stays), so #725 is not only
+  a cold-cache problem. In the 540p race screenshots on RTV, dark blocky patches show on the road near the camera
+  (not at 720p, not in free roam at 540p on either path): to check before RTV could become Intel's default.
+- **The first runs after the driver update, caches cold or partly warm, at the Intel preset** (Direct3D 12, 30 fps
+  cap, the 720p scene with the game's anti-aliasing): the benchmark on RTV 5.6 fps (1% low 1.8), on ROV no frame for
+  42 s at the event start and no race (#725). In free roam ROV had two 10 s stretches without a frame; the free-roam
+  figures of those runs (about 1.8 fps on ROV, 5.5 on RTV) come from the frame CSV, which counts main-loop frames
+  (above), so they are not comparable with the table. No device was lost.
+- Newer Intel graphics (Iris Xe, Arc) were not measured on Direct3D 12.
+
+**The same chip on Intel's driver 31.0.101.2141 (Vulkan runs).** The WHQL 31.0.101.2141 of April 2026 (from Intel's
+website; Windows Update did not offer it here) was installed on the laptop above (one memory module, so single
+channel). Its package lists 7th to 10th generation devices and no 6th generation ones (no HD 520/530 ids). The game
+logs the same Vulkan API (1.3.215) as on 2115; only the driver build differs (0x194843 = 2115, 0x19485D = 2141),
+which is why the launcher reads the build. Vulkan no longer crashes after 2 to 4 s and draws a correct picture.
+The 540p scene with Scene anti-aliasing Off, three runs each:
+
+| API | Benchmark fps (mean of 3) | 1% low |
+|---|---|---|
+| Vulkan | 7.7 (7.76 / 7.71 / 7.75) | 5.4 |
+| Direct3D 12, ROV (Intel's default there) | 6.0 | 2.3 |
+| Direct3D 12, RTV | 7.8 to 8.1 | 4.3 to 4.9 |
+
+At 720p Vulkan ran 6.5 fps with Scene anti-aliasing Off and 5.4 with the game's anti-aliasing (3 runs each, alternated,
+after one unmeasured warm-up, with `--fh1_gpu_profile=5`: 5.35 / 5.52 / 5.33 fps, 1% low 3.05 / 3.28 / 3.29, GPU time
+103 / 102 / 104 ms a frame with the game's 4x; 6.46 / 6.49 / 6.62 fps, 1% low 2.67 / 3.22 / 4.20, 80 / 79 / 78 ms with
+it Off; the GPU time is the sum of the profile's zones a frame, median of the 5 s windows). RTV on this driver
+still shows its defects (black HUD bars, missing headlight pools at night, dark road blocks), so it is not the
+default; ROV is the only Direct3D 12 path with a correct picture, and Vulkan is 29% faster than it. A free-roam
+drive of 92 minutes (a 12.6 km loop through day and night, one game process) ended without a crash, device loss or
+Vulkan error (mean 8.3 fps, lowest 5-second window 6.3 fps), and 14 more benchmark sessions with a race (Vulkan and
+Direct3D 12, about 2.5 minutes of race each) did not crash. A second long session, 93.5 minutes in one game process
+at 540p with a 30 fps cap, held three whole festival races from the sign-up to the finish (two of about 13 minutes,
+one of about 14) and 40 minutes of free roam by day and night: no crash, device loss or Vulkan error either (mean 9.7
+fps over its 93 per-minute readings, lowest minute 8.4, longest frame 467 ms). Not tested:
+the builds 2140 and 2142 to 2145 (Intel's website now offers 2145; players of another project report 2140 and 2145 run
+Vulkan, and four of them report a crash on 2145 after 4 to 80 minutes at a different address than on 2115), other Intel chips, 6th generation graphics (the 2141 package does not list
+them). From 31.0.101.2141 on the launcher treats the Intel driver as a working Vulkan driver: a new launcher.json,
+"Use the recommended settings" and Reset settings give Vulkan; on 2114 to 2140 they still give Direct3D 12.
+
+## Direct3D 12 shader prebuild on the Intel UHD, end to end (#1074, #725, 2026-12-09)
+
+**Setup.** The laptop above (i5-10300H; 8 GB of RAM as one module, so single channel), its 10th-generation Intel
+UHD on the legacy driver 31.0.101.2141, Windows 11, on mains power. A game built by the launcher with ReIGlue
+a3d8a64 (#98, #99) and the shipped ROV list ([shader_prebuild.md](shader_prebuild.md#direct3d-12-1074)). Direct3D 12
+on the ROV path (the Intel default), the 540p scene, Scene anti-aliasing Off, the launcher's 30 fps cap, offline. The
+saved camera was the cockpit view in all these benchmark runs, so the fps are lower than in chase-camera runs.
+"Frames over 2 s" are frames the game's own stall check (`FORZA_STALL`) logged as taking over 2 s, counted in the
+first 3 minutes of game time. "Built in play" is the growth of the game's own ROV store during the session.
+
+Two arms, each from the game's own store and the game's driver cache folder (`D3DSCache`) set aside:
+
+- **Without prebuild:** 6 benchmark starts in a row, then a session with 3 race sign-ups (GoPro Millennia Masters,
+  Goodyear Mountain Blast, Rockstar Cliff Run, with drives at Red Rock Heights at 12:00 and Finley Dam at 23:00).
+- **With the launcher's prebuild:** Setup > Prebuild shaders first (it adds the list's 1234 pipelines to the empty
+  store, then builds them), then the same 6 benchmark starts and the same session.
+
+| | Without prebuild | With the launcher's prebuild |
+| --- | --- | --- |
+| Before the first start | nothing | the step: about 189 s (adding the list to the store about 3 s, then the game's run 186 s, of which 181 s creating the 1234 pipelines) |
+| Benchmark race started (6 starts) | 4 of 6: in the first two the race never started (still waiting 600 s after the event's request, #725) | 6 of 6 |
+| Frames over 2 s in the first 3 minutes | 0, 0, 12 (longest 8.8 s), 0, 0, 0 | 0 in every start (longest frame 0.36-0.44 s) |
+| Benchmark fps (1% low), starts 3 to 6 / 1 to 6 | 3.3 (0.3), 6.0 (0.9), 6.8 (2.9), 6.4 (1.9) | 5.4 (2.3), 5.7 (2.3), 5.8 (2.4), 6.7 (2.9), 6.5 (2.8), 6.7 (2.9) |
+| Pipelines built in play, the 6 starts | 96, 46, 320, 19, 2, 1 | 3, 0, 0, 0, 0, 0 |
+| The race session: pipelines built in play | 135 | 12 |
+| The race session: longest frame | 1.9 s (10 frames over 1 s) | 0.6 s |
+| Warm-up at later starts (stored pipelines) | 0.1-3.2 s (96 to 484) | 0.3 s right after the step, then 5.8-6.8 s (1237) |
+| Devices lost | 0 | 0 |
+| Private bytes, peak, benchmark starts | 1.6-2.5 GB | 2.6-2.8 GB |
+| Private bytes, peak, the race session | 2.7 GB | 2.9 GB |
+
+- **The prebuild avoided #725 in these runs.** Without it the first two benchmark starts after an empty cache never got
+  their race; the game kept drawing (about 11 to 13 fps in the menu world) and waited. With the step every race started
+  at once, and no frame took over 0.6 s in any session. On the 2020 driver 26.20.100.7985, the 10 benchmark runs of
+  the 2026-12-10 check (above; the step ran first, then warm shader caches, so not first starts) all raced too. On that
+  driver and on the legacy 31.0.101.2115, earlier game builds mostly did not get their race without the step (on 7985
+  from an empty driver cache, the 2026-11-06 and 2026-11-07 sections; on 2115 the ROV race never loaded even with warm
+  caches); the step itself was not measured from an empty cache on those drivers. This is why the Prebuild shaders card says "Recommended" before its first run to a player
+  the launcher put on Direct3D 12 for the Intel Vulkan driver ([launcher.md](launcher.md)), quoting only the 2 of 6 and
+  6 of 6 above.
+- **What the list does not remove:** a start after Windows or the driver cleared the shader cache waits for every
+  stored pipeline again: with the seeded store of 1249 pipelines and the driver cache set aside, the next start was
+  black for 190 s before the title (the launcher's card says "Recommended" again in that case). The list also makes
+  every start create 1237 pipelines from the driver's cache (about 6 s), against 1-3 s for the 480 a player had
+  stored after six benchmarks.
+- **Memory:** the larger store costs about 0.3-0.4 GB of private bytes on this chip (2.6-2.8 GB peak in the
+  benchmark against 2.2-2.4 GB in the last starts without the list).
+- **On the GeForce of the same laptop** nothing changes: the game of this build, 540p, anti-aliasing Off, no frame
+  cap, chase camera, one benchmark each after all the runs above: 46.9 fps (1% low 32.0) on Direct3D 12 (RTV, which
+  has no list) and 59.9 (37.3) on Vulkan, against 48.2 (33.2) and 61.7 (34.4) in the first runs of the day, within
+  3%.
+
+## Scene anti-aliasing Off by default on integrated graphics (#640, 2026-12-21)
+
+**What changed (launcher only).** On integrated graphics a new launcher.json, Reset settings and "Use the
+recommended settings for this card" set Settings > Graphics > Picture > Scene anti-aliasing (MSAA) to Off
+(`scene_msaa = "off"`): the scene is drawn in one pass without MSAA. The project owner chose the speed over the
+picture: edges are rougher. A launcher.json that already holds the player's settings is never changed (the PC-specs
+banner's "Use recommended" does not set it either), discrete cards keep the game's 4x, and the Steam Deck had it
+already (its preset, #140).
+
+- **Which PCs.** A new launcher.json uses the launcher's rule for the card the game would use
+  (`specs.integrated_graphics`; the Vulkan probe does not exist yet at that moment), whatever card is chosen,
+  "Other / not sure" included, exactly as the 540p 3D scene does; on a laptop with a discrete card as well, the
+  discrete card decides. "Use the recommended settings for this card", Yes when choosing a card, and Reset settings
+  also count the device the game takes for the chosen card in the stored Vulkan probe (`Config.integrated_graphics`):
+  on a laptop with an Intel UHD and a GeForce, choosing Intel sets Off, choosing NVIDIA does not. The probe counts
+  only where it names the game's device: on Vulkan, and on Direct3D 12 without a device index or `d3d12_adapter` of
+  the player's; never on ReGPU, which takes its own adapter. With "Other / not sure" the card area says that the
+  general defaults include it on integrated graphics.
+- **Switching cards.** Off stays after a change from integrated to discrete graphics, as the 540p scene does: the
+  launcher cannot tell an Off it set from one the player chose. Reset settings brings back 4x.
+- **Classification fixes in the same change**, which also change the graphics tier and the 540p scene of these PCs
+  on a new profile:
+  - Intel Arc A-series laptop cards (A370M, A550M, A730M, A770M, Pro A60M) were taken for integrated graphics (no
+    word boundary before the M; on Linux lspci drops the "DG2" prefix) and count as discrete.
+  - Panther Lake's integrated graphics, Arc B370 and Arc B390, also as Arc Pro B370 / B390 (no other numbers), count
+    as integrated; B570, B580 and the A-series stay discrete. On Linux, lspci names whose bracket is only generic keep
+    their codename: "DG2 [Intel Xe Graphics]", "DG2 [Arc Xe Graphics]", "Battlemage G21 [Intel Graphics]" and "ACMP
+    [Xe Graphics]" count as discrete, "Lunar Lake [Intel Graphics]" and the like as integrated.
+  - On Linux, lspci's names of Radeon APUs without a marketing name, "Phoenix1", "Phoenix2" (Radeon 740M to 780M),
+    "HawkPoint1", "HawkPoint2" (8040 series) and "Krackan2", count as integrated whatever their memory carve-out
+    (before, only a carve-out of 2 GB or less did; names from the PCI ID database, hwdata `pci.ids` 2026.07.30).
+  - Strix Halo (Radeon 8050S / 8060S) counts as discrete on both systems, also against the probe (before, Linux
+    called it integrated, and Windows called it discrete only with a memory carve-out above 2 GB), and so does a Navi chip whose lspci name is "Navi 33 [Radeon Graphics]"
+    (1002:7481/7487/748b; `parse_lspci` keeps the codename when the bracket says only "Radeon Graphics").
+  - launcher.json keeps the detected specs; those of an older launcher (no `specs.rules`, or one below `specs.RULES`)
+    are detected once again at the next start (at most once per launcher run; a detection that finds nothing, or
+    no card name or only the card's vendor where a card name was stored, keeps the stored specs and is tried again
+    at the next start, at most at three starts, then the stored specs are kept for these rules), so a 0.5.0 profile
+    gets the new classification too. The
+    stored settings stay as they are, but (a) Match display follows the graphics tier, so a PC that moves out of the
+    low or mid tier loses its 60 fps cap there and one that moves into them gets it; (b) a profile whose earlier
+    detection had failed can now get the one-time move to the 540p 3D scene, with its notice; (c) the PC-specs banner
+    can come back once for the hardware.
+- Post-process anti-aliasing stays as it was (Anti-aliasing post effect None, Anti-aliasing "Game default"): FXAA
+  is not on by default and its cost on these chips is not measured.
+
+**The measurements behind it** (built-in benchmark; no new measurement was made for this change):
+
+| GPU | API, path, driver | 3D scene | Game's anti-aliasing -> with it Off | Runs | Source |
+| --- | --- | --- | --- | --- | --- |
+| Intel UHD (10th generation, i5-10300H) | Direct3D 12, RTV path (`--render_target_path_d3d12=rtv`, not Intel's default ROV), 31.0.101.2115 | 720p, 4x -> none | 5.7 -> 6.8 fps (1% low 2.2 -> 3.0) | 1 each | [The Intel UHD on Intel's legacy driver](#the-intel-uhd-on-intels-legacy-driver-640-1065-725-2026-12-09) |
+| Intel UHD (the same laptop) | Vulkan, 31.0.101.2141 | 720p, 4x -> none | 5.40 -> 6.52 fps (1% low 3.05-3.29 -> 2.67-4.20); GPU time 102-104 -> 78-80 ms a frame | 3 alternated runs each, after a warm-up | the same section, "The same chip on Intel's driver 31.0.101.2141" |
+| AMD Radeon 740M (Ryzen 5 PRO 7540U, a player's PC) | Vulkan, AMD 32.0.31041.1004, Windows 11 | 540p, 2x (one pass) -> none | 32.6 -> 34.8 fps (1% low 21.7 -> 21.1) | 1 each | #1081 |
+
+The UHD runs: Windows 11, one 8 GB memory module (single channel), offline, `--gpu_vendor=intel` on that hybrid
+laptop (it also has a GTX 1650 Ti), AMD FSR 1, a 1280x720 window, no frame cap, warm shader caches. With it Off the
+UHD ran about a fifth faster (+19 to 21%, depending on rounding), at the 720p scene. The 740M run used the
+launcher's defaults for it (540p scene, AMD FSR 1, 60 fps cap): with it Off +7%, the 1% low no better; its log shows
+a PC limited by the command processor's CPU time (about 18-22 ms a frame), not by the GPU. The player reported the
+second run as "anti-aliasing off"; that run's log was not attached, and Scene anti-aliasing (MSAA) is the only
+anti-aliasing row with an Off choice.
+
+**Not measured:** a new profile on the UHD itself (540p scene, where the game's setting is 2x MSAA in one pass, not
+4x; only the 740M has that pair), Direct3D 12's default ROV path on Intel with and without it (every ROV figure above
+already has it Off), Iris Xe, Arc integrated graphics, other Radeon integrated graphics, and Linux. A run on an
+integrated GPU with the new default is owed.
+
+**Direct3D 12 shader prebuild.** The launcher picks a list by the Scene anti-aliasing mode
+(`shader_prebuild.d3d12_list_path`, #1090) and falls back to the combined list of the render target path. Only the
+combined ROV list is shipped; it holds the Off captures' 1-sample pipelines (666 of its 1234,
+[shader_prebuild.md](shader_prebuild.md#direct3d-12-1074)), so an Intel player on Direct3D 12 gets it with Off as with
+4x. The Vulkan list does not depend on the setting. Tests: `launcher/test_igpu_scene_aa.py`.

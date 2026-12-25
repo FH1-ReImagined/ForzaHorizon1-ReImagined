@@ -113,13 +113,25 @@ if (Test-Path $exe) {
     Check (($LASTEXITCODE -le 1) -and $d.Trim() -ne "") "--dry-run runs and prints something (exit $LASTEXITCODE)"
 }
 
+# The SDL folder holds SDL2.dll only (#354). The first install above also ran [InstallDelete] with no folder yet.
+$sdlDir = Join-Path $app "_internal\sdl2dll\dll"
+$sdlFiles = @(Get-ChildItem -LiteralPath $sdlDir -File -ErrorAction SilentlyContinue | ForEach-Object Name)
+Check ($sdlFiles.Count -eq 1 -and $sdlFiles[0] -eq 'SDL2.dll') "SDL folder holds SDL2.dll only ($($sdlFiles -join ', '))"
+# What an update from 0.5.0 finds there: the old SDL2_image and SDL2_mixer DLLs (dummies), which Setup removes.
+$oldSdl = @("SDL2_image.dll", "SDL2_mixer.dll") | ForEach-Object { Join-Path $sdlDir $_ }
+New-Item -ItemType Directory -Force -Path $sdlDir | Out-Null
+foreach ($f in $oldSdl) { Set-Content -LiteralPath $f -Value "old" }
+
 # An update with the option unticked: the launcher turns the online features off once.
 Install @("/ONLINE=no")
 CheckSeed $false
 Check (Test-Path $exe) "forza-launcher.exe still in $app after the second install"
+foreach ($f in $oldSdl) { Check (-not (Test-Path -LiteralPath $f)) "$(Split-Path -Leaf $f) of an older version removed by the update" }
+Check (Test-Path -LiteralPath (Join-Path $sdlDir "SDL2.dll")) "SDL2.dll in place after the update"
 
 $unins = Join-Path $app "unins000.exe"
 Check (Test-Path $unins) "uninstaller present"
+Check (Test-Path (Join-Path $app "unins000.dat")) "uninstaller data present (a copy installed by Setup is never managed)"
 if (Test-Path $unins) {
     $u = Start-Process $unins -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
     Check ($u.ExitCode -eq 0) "uninstaller exit code 0 (was $($u.ExitCode))"

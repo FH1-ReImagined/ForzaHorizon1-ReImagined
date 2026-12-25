@@ -13,13 +13,13 @@ MAX_PIXELS = 4 * 1024**2
 BPB_LOG2 = 2
 
 
-def tiled_offset(x, y, width):
-    macro = ((y >> 5) * (width >> 5)) << (BPB_LOG2 + 7)
-    micro = ((y & 6) << 2) << BPB_LOG2
+def tiled_offset(x, y, width, block_log2=BPB_LOG2):
+    macro = ((y >> 5) * (width >> 5)) << (block_log2 + 7)
+    micro = ((y & 6) << 2) << block_log2
     base = (macro + ((micro & ~0xF) << 1) + (micro & 0xF)
-            + ((y & 8) << (3 + BPB_LOG2)) + ((y & 1) << 4))
-    macro = (x >> 5) << (BPB_LOG2 + 7)
-    micro = (x & 7) << BPB_LOG2
+            + ((y & 8) << (3 + block_log2)) + ((y & 1) << 4))
+    macro = (x >> 5) << (block_log2 + 7)
+    micro = (x & 7) << block_log2
     off = base + macro + ((micro & ~0xF) << 1) + (micro & 0xF)
     return (((off & ~0x1FF) << 3) + ((off & 0x1C0) << 2) + (off & 0x3F)
             + ((y & 16) << 7) + (((((y & 8) >> 2) + (x >> 3)) & 3) << 6))
