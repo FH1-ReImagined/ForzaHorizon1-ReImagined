@@ -616,6 +616,13 @@ game must be built. This is the Vulkan step; Direct3D 12 has its own ([below](#d
    filename fields. Older stamps and unrecognized headers keep the file presence
    check. This cannot tell whether a new driver accepts an unchanged file.
 
+   After a change of Vulkan device index, a clean non-VR Play can confirm the new
+   selection. If the game logged that index in use and a recorded folder has no
+   surviving entry for that card, the launcher offers prebuild again. It keeps this
+   observation in memory for the current launcher, tied to the same settings and
+   stamp. It never transfers the other card's UUID. Without a confirmed selection
+   the usual file check still applies.
+
 The card shows Optional (never run, on Direct3D 12 outside the Intel case below, on an Intel Vulkan driver the launcher
 warns about, or when the game has stored 1,000 pipelines or more already), Done (pipelines, "their shaders translated" when the pack is there, and time), or
 Recommended with the reason: it has never run (#1258, [measured below](#the-first-drive-with-and-without-it-1258);

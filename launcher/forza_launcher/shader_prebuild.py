@@ -451,7 +451,7 @@ def _sha1(path: Path) -> str:
     return _SHA1_MEMO[key]
 
 
-def _vulkan_driver_prefix(plan, log_file):
+def _vulkan_driver_prefix(plan, log_file, index=None):
     """The device the SDK opened, which can differ from the requested index or vendor."""
     from .game import session_roll, session_start
     # The selection precedes "Initializing shader storage", outside _log_tail.
@@ -462,11 +462,13 @@ def _vulkan_driver_prefix(plan, log_file):
             startup = f.read(32768)
     except (OSError, TypeError):
         return ""
-    devices = re.findall(rb"Vulkan device in use: \d+: [^\r\n]+ \(vendor 0x([0-9A-Fa-f]{4,8}), "
+    if index is not None and b"Vulkan device chosen by the creation hook" in startup:
+        return ""  # OpenXR can override an explicit index.
+    devices = re.findall(rb"Vulkan device in use: (\d+): [^\r\n]+ \(vendor 0x([0-9A-Fa-f]{4,8}), "
                          rb"device 0x([0-9A-Fa-f]{4,8}),", startup)
-    if len(devices) != 1:
+    if len(devices) != 1 or (index is not None and devices[0][0] != index.encode("ascii")):
         return ""
-    vendor, device = devices[0]
+    _, vendor, device = devices[0]
     return f"{TITLE_ID}-{int(vendor, 16):08X}-{int(device, 16):08X}-"
 
 
@@ -474,6 +476,25 @@ def _vulkan_request(plan):
     settings = _toml_settings(plan)
     return {"gpu_vendor": (_setting(plan, "gpu_vendor", settings) or "").lower(),
             "vulkan_device": _setting(plan, "vulkan_device", settings) or "-1"}
+
+
+def vulkan_play(plan):
+    """The stamp and explicit device confirmed by this Play. Keep only in memory for this launcher."""
+    from .game import log_is_current, log_path_of
+    if (getattr(plan, "vr", False) or not uses_vulkan(plan) or not _cache_on(plan, DRIVER_SETTING)
+            or _setting(plan, "vr_mode") not in (None, "", "off")):
+        return None
+    request = _vulkan_request(plan)
+    index = request["vulkan_device"]
+    if not re.fullmatch("[0-9]+", index) or not log_is_current(plan):
+        return None
+    stamp = prebuild_dir(plan) / STAMP_NAME
+    version = _file_id(stamp)
+    if version:
+        prefix = _vulkan_driver_prefix(plan, log_path_of(plan), index)
+        if prefix:
+            return stamp, version, request, prefix
+    return None
 
 
 def driver_files(plan) -> list:
@@ -680,7 +701,8 @@ def card_state(cfg, game) -> tuple:
         return "unavailable", "Build the game first."
     try:
         state = status(status_plan(cfg, game), build_problem(cfg), vendor=cfg.gpu_vendor(),
-                       recommend_first=cfg.d3d12_for_intel_driver())
+                       recommend_first=cfg.d3d12_for_intel_driver(),
+                       last_play=getattr(cfg, "last_vulkan_play", None))
         # An Intel Vulkan driver the launcher warns about: the step would start the game on it, and it can crash there.
         return ("none", "") if state[0] == "recommended" and cfg.intel_vulkan_warning() else state
     except Exception as e:  # a settings combination the plan refuses: say so, do not break the page
@@ -722,11 +744,12 @@ def _missing_store_files(files, stores, selected=None):
     return bool(files) and not any(f.is_file() for f in files)
 
 
-def status(plan, build_problem_text="", vendor="", recommend_first=False) -> tuple:
+def status(plan, build_problem_text="", vendor="", recommend_first=False, last_play=None) -> tuple:
     """(state, text): 'unavailable', 'none' (never prebuilt here), 'recommended' (the same on Vulkan (#1258) unless
     played(), and on Direct3D 12 with recommend_first: see d3d12_status), 'stale' (offer it again: the text says
     why) or 'done'. 'rebuild' when the game's build is missing or out of date (build_problem).
-    vendor: the graphics card chosen in Settings (Direct3D 12's render target path depends on it)."""
+    vendor: the graphics card chosen in Settings (Direct3D 12's render target path depends on it).
+    last_play: vulkan_play's observation from the last successful Play, if available."""
     if build_problem_text:
         return "rebuild", build_problem_text
     which = backend(plan)
@@ -756,8 +779,21 @@ def status(plan, build_problem_text="", vendor="", recommend_first=False) -> tup
     if drivers and _cache_on(plan, DRIVER_SETTING):
         device = stamp.get("driver_device")
         selected = {}
-        if isinstance(device, dict) and device.get("request") == _vulkan_request(plan):
+        request = _vulkan_request(plan)
+        if isinstance(device, dict) and device.get("request") == request:
             selected = _device_drivers(drivers, stores, device.get("prefix"))
+        elif last_play and isinstance(device, dict) and isinstance(device.get("request"), dict):
+            # An index alone doesn't identify a device. Trust only the matching Play's final
+            # selection, and never compare a different GPU's file to the prebuild's UUID.
+            path, version, played_request, prefix = last_play
+            if (request == played_request and prefix != device.get("prefix")
+                    and device["request"].get("vulkan_device") not in (None, request["vulkan_device"])
+                    and path == prebuild_dir(plan) / STAMP_NAME and version == _file_id(path)):
+                recorded = _device_drivers(drivers, stores, device.get("prefix"))
+                found = {f.parent for f in drivers if f.parent in recorded and f.name.startswith(prefix)
+                         and f.is_file()}
+                if recorded.keys() - found:
+                    return "stale", "The last prebuild has no matching cache for the Vulkan device you played on."
         if _missing_store_files(drivers, stores, selected):
             return "stale", "Your graphics driver changed since the last prebuild."
         if selected and isinstance(device.get("uuids"), dict):

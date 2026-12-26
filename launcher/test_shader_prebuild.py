@@ -537,6 +537,52 @@ class OfferAgainTests(unittest.TestCase):
         (split / "ui" / pack).unlink()
         self.assertEqual(shader_prebuild.status(plan)[0], "stale")
 
+    def test_changed_vulkan_index_needs_confirmation_from_play(self):
+        from forza_launcher import game
+        plan = plan_in(self.tmp, "--vulkan_store_pipeline_cache=true", "--vulkan_device=0")
+        local = shader_prebuild.cache_root(plan) / "shaders" / "local"
+        local.mkdir(parents=True)
+        intel = "4D5309C9-00008086-000046A6-"
+        (local / (intel + "00013402-2026022820261018.vkpc")).write_bytes(b"Intel")
+        shader_prebuild.write_stamp(plan, {"driver_prefix": intel}, {})
+        plan.argv[-1] = "--vulkan_device=1"
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        log = game.log_path_of(plan)
+        nvidia = "Vulkan device in use: 1: NVIDIA (vendor 0x10DE, device 0x28A0, discrete, API 1.3.0)\n"
+        for text in ("", nvidia * 2, nvidia.replace("use: 1", "use: 0"),
+                     "Vulkan device chosen by the creation hook (OpenXR runtime): NVIDIA\n" + nvidia):
+            log.write_text(text)
+            self.assertIsNone(shader_prebuild.vulkan_play(plan))
+        log.write_text(nvidia)
+        play = shader_prebuild.vulkan_play(plan)
+        self.assertEqual(shader_prebuild.status(plan, last_play=play)[0], "stale")
+        plan.argv[-1] = "--vulkan_device=2"
+        self.assertEqual(shader_prebuild.status(plan, last_play=play)[0], "done")
+        plan.argv[-1] = "--vulkan_device=1"
+        # A replacement stamp invalidates the observation, even at the same path.
+        with (shader_prebuild.prebuild_dir(plan) / shader_prebuild.STAMP_NAME).open("a") as f:
+            f.write("\n")
+        self.assertEqual(shader_prebuild.status(plan, last_play=play)[0], "done")
+
+    def test_last_play_checks_the_new_card_in_each_store_without_reusing_the_old_uuid(self):
+        from forza_launcher import game
+        plan = plan_in(self.tmp, "--fh1_scene_720p_native_hud=true", "--vulkan_store_pipeline_cache=true",
+                       "--vulkan_device=1")
+        for store in shader_prebuild.vulkan_stores(plan):
+            local = store.parent.parent / "local"
+            local.mkdir(parents=True)
+            (local / VKPC_NAME).write_bytes(VKPC)
+            intel = local / "4D5309C9-00008086-000046A6-00013402-2026022820261018.vkpc"
+            intel.write_bytes(b"Intel")
+        shader_prebuild.write_stamp(plan, {"driver_prefix": VKPC_PREFIX}, {})
+        plan.argv[-1] = "--vulkan_device=0"
+        game.log_path_of(plan).write_text("Vulkan device in use: 0: Intel (vendor 0x8086, device 0x46A6, integrated)\n")
+        play = shader_prebuild.vulkan_play(plan)
+        with mock.patch.object(shader_prebuild, "_driver_uuid", side_effect=AssertionError):
+            self.assertEqual(shader_prebuild.status(plan, last_play=play)[0], "done")
+            intel.unlink()  # The scene lost Intel. Both UI files and NVIDIA's scene remain.
+            self.assertEqual(shader_prebuild.status(plan, last_play=play)[0], "stale")
+
     def test_driver_uuid_change_at_the_same_path(self):
         plan = plan_in(self.tmp, "--fh1_scene_720p_native_hud=true", "--vulkan_store_pipeline_cache=true")
         for store in shader_prebuild.vulkan_stores(plan):
