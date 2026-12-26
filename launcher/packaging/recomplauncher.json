@@ -20,7 +20,7 @@
       "formats": [{ "type": "file" }, { "type": "folder" }]
     }
   ],
-  "start": { "program": ["forza-launcher.exe", "forza-launcher"] },
+  "start": { "program": ["forza-launcher.exe", "forza-launcher"], "opens": "launcher" },
   "prepare": {
     "program": ["forza-launcher.exe", "forza-launcher"],
     "args": ["--prepare", "--game={input:game}", "--title-update={input:update}"],
@@ -40,5 +40,15 @@
     ]
   },
   "folders": { "game": [{ "path": "{data}/game" }] },
-  "saves": ["{data}/B13EBABEBABEBABE/4D5309C9"]
+  "saves": ["{data}/B13EBABEBABEBABE/4D5309C9"],
+  "system": {
+    "windows": { "version": "10" },
+    "linux": { "graphics": { "vulkan": "1.3" } },
+    "minimum": {
+      "os": "Windows 10/11 64-bit, or Linux x86-64",
+      "gpu": "Windows can use Vulkan or Direct3D 12. Linux uses Vulkan. Vulkan 1.3 is what the Vulkan path asks for.",
+      "ram": "About 4 GB of free RAM while playing (the game peaks near 1.1 GB). A build needs more: about 2 GB at 4 jobs, about 3.2 GB at 8.",
+      "storage": "About 15 GB of disk"
+    }
+  }
 }
