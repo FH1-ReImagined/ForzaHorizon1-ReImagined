@@ -1435,14 +1435,18 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
                 notes.append(f"{have} of the DLC's cars are in FH1 or its DLC already")
             notes += [f"{name}: {reason}" for cid, name, reason in candidates
                       if reason and cid in dlc_ids and reason != "an FH1 DLC car"]
+        # A traffic twin such as the Leaf (#841) can be ruled out before run(). Show why even
+        # when there is nothing to import. On success the DLC notes already name their cars.
+        twins = conv.twins() if hasattr(conv, "twins") else {}
+        skipped_twins = [(cid, f"{name}: {reason}") for cid, name, reason in candidates
+                         if reason and cid in twins]
+        twin_note = "".join(f" {why}." for _, why in skipped_twins if not ids or why not in notes)
         if not ids:
+            if twin_note:
+                raise Fm4Error("No cars could be converted." + twin_note)
             raise Fm4Error("Your FM4 files have no car that FH1 lacks.")
         report = conv.run(ids, progress, cancelled)
-        # an FM4 car FH1 has as a traffic car that is left out (the Leaf, #841) is named with the
-        # cars that could not be converted, not passed over in silence
-        twins = conv.twins() if hasattr(conv, "twins") else {}
-        report["skipped"] += [(cid, f"{name}: {reason}") for cid, name, reason in candidates
-                              if reason and cid in twins]
+        report["skipped"] += skipped_twins
     except tools.Cancelled:
         raise Cancelled() from None
     except tools.ConvertError as e:
@@ -1528,6 +1532,7 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
     _remove(old_package)
     n, skipped = len(info["cars"]), len(info["skipped"])
     more = f" {skipped} could not be converted (see the mod's {MARKER})." if skipped else ""
+    more += twin_note
     rally = report.get("rally")
     if rally and rally.get("cars"):
         # with or without the Rally Expansion: a fitted part keeps its row on the next import (#924)
