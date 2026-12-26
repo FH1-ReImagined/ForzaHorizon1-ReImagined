@@ -350,6 +350,7 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, bool available, f
   using Clock = std::chrono::steady_clock;
   static thread_local uint32_t owner = 0;
   static thread_local bool active = false, was_down = false;
+  static thread_local uint32_t resume = 0;
   static thread_local Clock::time_point previous;
   static thread_local float saved[16];
   static thread_local bool replaying = false, replay_down = false, pause_down = false, seeking = false;
@@ -382,9 +383,12 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, bool available, f
   auto& controller = forza::replay::ReplayController();
   const auto drive = forza::telemetry::Player().State();
   using forza::telemetry::Drive;
-  if (controller.Suspended() || drive == Drive::kPause || drive == Drive::kRewind ||
+  const bool suspended = controller.Suspended();
+  if (suspended || drive == Drive::kPause || drive == Drive::kRewind ||
       drive == Drive::kMenu || drive == Drive::kLoading) {
-    camera_pad.SetMode(Mode::Off);
+    // The input router already passes the full pad through during suspension.
+    // Keep its live mode ready for a click between dismissal and this view.
+    if (!suspended) camera_pad.SetMode(Mode::Off);
     previous = {};
     if (advance && replaying) forza::ReplayHud(false, false, 0, 0, -1);
     return false;
@@ -407,8 +411,12 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, bool available, f
         std::chrono::duration<double>(now - previous).count();
     const double dt = std::min(elapsed, 0.1);
     previous = now;
-    // The menu's held keys are not new camera or replay commands.
-    if (controller.TakeResume()) was_down = replay_down = pause_down = home_down = hud_down = true;
+    // The input owners discarded pre-resume keys and stick clicks. Only
+    // the optional scripted input still needs its held commands filtered.
+    if (controller.ResumedSince(resume)) {
+      was_down = false;
+      replay_down = pause_down = home_down = hud_down = test_keys != 0;
+    }
     if (owner != director) active = false;
     owner = director;
     const auto pad = replaying ? controller.Poll() : forza::replay::CameraPad{};

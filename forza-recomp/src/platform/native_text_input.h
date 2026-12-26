@@ -1,5 +1,6 @@
 #pragma once
 #include "hud_overlay.h"
+#include "creator_replay_pad.h"
 #include "drone_camera.h"
 #include "social_hint_input.h"
 #include <rex/string/utf8.h>
@@ -24,6 +25,7 @@ class NativeTextInput final : public rex::ui::WindowInputListener {
   drone::Controls CameraKeys() {
     std::lock_guard lock(mutex_);
     if (active_) return {};
+    if (replay::ReplayController().ResumedSince(resume_)) down_.clear();
     using Key = rex::ui::VirtualKey;
     auto held = [&](Key key) { return down_.contains(key); };
     return {
@@ -49,6 +51,7 @@ class NativeTextInput final : public rex::ui::WindowInputListener {
     std::lock_guard lock(mutex_);
     if (!active_) {
       // Enable() clears down_ on editor transitions, loss of focus and close.
+      if (replay::ReplayController().ResumedSince(resume_)) down_.clear();
       if (!e.prev_state()) down_.insert(e.virtual_key());
       return;
     }
@@ -101,6 +104,7 @@ class NativeTextInput final : public rex::ui::WindowInputListener {
   bool active_ = false;
   HudKeys keys_;
   std::set<rex::ui::VirtualKey> down_;
+  uint32_t resume_ = 0;
   char16_t high_surrogate_ = 0;
 };
 } // namespace forza
