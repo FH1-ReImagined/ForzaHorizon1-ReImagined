@@ -395,6 +395,34 @@ class StaleTests(Base):
         self.assertEqual(SP.read_stamp(self.plan, "d3d12")["d3dscache"], [])
         self.assertEqual(SP.status(self.plan)[0], "done")
 
+    def test_nvidia_switch_back_ignores_inactive_split_settings(self):
+        (self.lists / SP.LIST_NAME).write_bytes(b"{}")
+        native = "resolution_scale = 2\n"
+        vk = plan_in(self.tmp, "--gpu_vendor=nvidia", toml=native)
+        SP.write_stamp(vk, {"pipelines": 2}, {})
+        # A preset imported while on Direct3D 12 can retain the old split size.
+        preset = native + "[fh1]\noutput_width = 1920\noutput_height = 1080\nnative_scene_scale = 2\n"
+        dx = plan_in(self.tmp, "--gpu_vendor=nvidia", toml='gpu_backend = "d3d12"\n' + preset)
+        write_store(dx, "rtv", record(1, 2))
+        self.stamp(dx, "nvidia")
+        vk.toml_text = preset
+        self.assertEqual(SP.status(vk)[0], "done")
+        vk.toml_text += "scene_720p_native_hud = true\n"
+        self.assertEqual(SP.status(vk)[0], "stale")
+        SP.write_stamp(vk, {"pipelines": 2}, {})
+        vk.toml_text = vk.toml_text.replace("native_scene_scale = 2", "native_scene_scale = 1")
+        self.assertEqual(SP.status(vk)[0], "stale")
+        self.assertEqual(SP.status(dx)[0], "done")
+
+    def test_dlss_uses_its_own_scene_scale_after_switching_from_d3d12(self):
+        (self.lists / SP.LIST_NAME).write_bytes(b"{}")
+        plan = plan_in(self.tmp, "--gpu_backend=vulkan", "--fh1_upscaler=quality", "--resolution_scale=2")
+        SP.write_stamp(plan, {"pipelines": 2}, {})
+        plan.toml_text += "fh1_native_scene_scale = 2\n"
+        self.assertEqual(SP.status(plan)[0], "done")
+        plan.toml_text += "fh1_output_width = 1920\nfh1_output_height = 1080\n"
+        self.assertEqual(SP.status(plan)[0], "stale")
+
     def test_vulkan_leftovers_never_count(self):
         """A Vulkan prebuild's stamp and driver cache files say nothing about Direct3D 12."""
         other = plan_in(self.sub("v"), "--gpu_vendor=intel")

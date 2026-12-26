@@ -633,6 +633,14 @@ def _vulkan_overrides(settings):
         del values["render_target_path_vulkan"]
     if "fh1_scene_720p_native_hud" in values:
         values["fh1_scene_720p_native_hud"] = _plugin_bool(values["fh1_scene_720p_native_hud"])
+    # Like vulkan_stores, ignore a saved split size when using the main cache.
+    # An upscaler chooses the scene size itself, but still uses the output size.
+    mode = values.get("fh1_upscaler", "off")
+    if mode == "off" and values.get("fh1_scene_720p_native_hud") != "true":
+        for name in ("fh1_output_width", "fh1_output_height", "fh1_native_scene_scale"):
+            values.pop(name, None)
+    elif isinstance(mode, str) and mode in SCENE_RATIOS:
+        values.pop("fh1_native_scene_scale", None)
     return {k: v for k, v in values.items() if v != defaults.get(k)}
 
 
