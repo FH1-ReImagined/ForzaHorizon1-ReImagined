@@ -6,7 +6,8 @@
 # input, 0.1 s presses 0.8 s apart), world [timeout] (free roam has loaded and its clock has
 # started), land [timeout] (the car dropped at the spawn has come to rest where a recorded run's
 # did), start [timeout] (the race has started: a CPU driver moves off), at S (S seconds of game time, main loop frames at 60 fps, after the latest
-# "world" or "start", or after the boot), clock HH:MM|off (hold the time of day), capture NAME [shots=N]
+# "world" or "start", or after the boot), clock HH:MM|off (hold the time of day),
+# clock check (verify the held minute in the current world), capture NAME [shots=N]
 # [interval=S], trace on|off (log the clock to clock_trace.txt), log TEXT. "wait" is real time
 # before "world" and game time after it; a capture's interval is game time (docs/render-tests.md).
 #
@@ -93,10 +94,12 @@ steps = [
   "land",
   "clock 23:00",
   "at 20",            # exposure settles at night
+  "clock check",      # confirm the time before pausing the world (#1096)
   "press START DOWN DOWN DOWN A A",   # pause, PHOTO MODE, TAKE PHOTO
   "at 32",
   "press RSUP:3",     # the camera up at the sky, held to its limit so every run looks the same way
   "at 38",            # (the paused picture is the last frame the camera moved in)
+  "clock check",
   "capture night_sky_off",
 ]
 

@@ -138,7 +138,15 @@ does not end the attempt: the scenes are captured and compared, and a real chang
 car every run fails with pictures. The game's guest memory file in /dev/shm is removed once no
 process maps it.
 
-**Night sky (#1096).** Until the game exposes the cloud state, `night_sky_off` gets at most one
+**Night sky (#1096).** The `night_off` session reads the live world clock just before pausing
+for photo mode and before each of the six shots. Each `clock check` logs the frame since
+`world` and the seconds after midnight. Any shot can win the comparison, so every reading
+must come from the same world and clock and fall in the requested minute (23:00).
+A missing or replaced clock, a different world or a wrong minute discards the whole
+group and uses the same retry budget as a hang. Checking before pause
+matters because a later clock write can hide the time at which the world was paused.
+
+These readings do not identify the cloud state. `night_sky_off` still gets at most one
 comparison retry (`retry_on_fail = 1`). It shares the session's `--retries` budget with hangs and
 bad landings. With `--retries 1`, a hang followed by a failed comparison ends the check for that
 scene. With `--retries 0`, the first result stands. A terminal failure is reported in the scene
