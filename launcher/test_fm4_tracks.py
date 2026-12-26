@@ -1,6 +1,7 @@
 """Import FM4 tracks (#648, experimental): the disc's circuits, the import with a stand-in
 converter, removal, the Play page's choice and what a start on a circuit passes to the game.
 Synthetic files only (no game file is read)."""
+import errno
 import os
 import shutil
 import sqlite3
@@ -10,6 +11,7 @@ import tempfile
 import time
 import unittest
 import xml.etree.ElementTree as ET
+from functools import partial
 from pathlib import Path
 from unittest import mock
 
@@ -452,6 +454,319 @@ class Fm1(Base):
         with self.assertRaises(fm4tracks.Fm4TrackError) as e:
             fm4tracks.build(self.cfg, disc, ["Tsukuba"], runner=self.stand_in([]), fm1_dir=self.fm1)
         self.assertIn("Suzuka", str(e.exception))
+
+
+class Publish(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.cfg = Config(root / "launcher.json")
+        self.cfg.advanced["data_root"] = str(root / "home")
+        self.track = fm4tracks.store(self.cfg) / "suzuka"
+        self.mod = mods.mods_dir(self.cfg) / fm4tracks.mod_folder("suzuka")
+        self.staged, self.db = root / "staged", root / "db"
+        for folder in (self.track, self.mod, self.staged, self.db):
+            folder.mkdir(parents=True)
+            (folder / "sentinel").write_text(folder.name)
+        for folder in (self.track, self.staged):
+            (folder / fm4tracks.MARKER).write_text('{"key":"suzuka"}')
+
+    def publish(self):
+        fm4tracks._publish(self.cfg, "suzuka", self.staged, self.db)
+
+    def check_originals(self):
+        for folder in (self.track, self.mod):
+            self.assertEqual((folder / "sentinel").read_text(), folder.name)
+            self.assertEqual([p for p in folder.parent.iterdir() if p.is_dir()], [folder])
+
+    def check_failed_backup(self, held):
+        rename = Path.rename
+
+        def fail_backup(src, dst):
+            if src == held:
+                raise OSError("backup failed")
+            return rename(src, dst)
+
+        with mock.patch.object(Path, "rename", fail_backup), self.assertRaisesRegex(OSError, "backup failed"):
+            self.publish()
+        self.check_originals()
+        self.assertTrue(self.staged.exists() and self.db.exists())
+
+    def test_failed_track_backup_keeps_both_originals(self):
+        self.check_failed_backup(self.track)
+
+    def test_failed_mod_backup_restores_track_and_keeps_mod(self):
+        self.check_failed_backup(self.mod)
+
+    def test_failed_remove_keeps_both_originals_and_selection(self):
+        fm4tracks.select(self.cfg, "suzuka")
+        rename = Path.rename
+
+        def fail_backup(src, dst):
+            if src == self.mod:
+                raise PermissionError("mod busy")
+            return rename(src, dst)
+
+        with mock.patch.object(Path, "rename", fail_backup), \
+                self.assertRaisesRegex(fm4tracks.Fm4TrackError, "mod busy"):
+            fm4tracks.remove(self.cfg, "suzuka")
+        self.check_originals()
+        self.assertEqual(fm4tracks.selected(self.cfg), "suzuka")
+
+    def test_failed_settings_write_restores_selection_with_the_folders(self):
+        fm4tracks.select(self.cfg, "suzuka")
+        with mock.patch.object(self.cfg, "save", side_effect=PermissionError("settings busy")), \
+                self.assertRaisesRegex(PermissionError, "settings busy"):
+            fm4tracks.remove(self.cfg, "suzuka")
+        self.check_originals()
+        self.assertEqual(fm4tracks.selected(self.cfg), "suzuka")
+        self.assertEqual(fm4tracks.selected(Config(self.cfg.path)), "suzuka")
+
+    def test_remove_after_interruption_does_not_reselect_on_reimport(self):
+        fm4tracks.select(self.cfg, "suzuka")
+        self.track.rename(self.track.with_name(".suzuka.previous-" + "a" * 32))
+        for _ in range(2):
+            fm4tracks.remove(self.cfg, "suzuka")
+        self.publish()
+        self.assertEqual(fm4tracks.selected(self.cfg), fm4tracks.DEFAULT)
+        self.assertEqual(fm4tracks.selected(Config(self.cfg.path)), fm4tracks.DEFAULT)
+
+    @unittest.skipUnless(os.name == "nt", "Windows blocks renaming a folder with an open file")
+    def test_remove_with_open_track_file_can_be_retried(self):
+        held = self.track / "zz-busy"
+        held.touch()
+        with held.open("rb"), mock.patch.object(fm4tracks.fm4cars, "_WAITS", ()), \
+                self.assertRaises(fm4tracks.Fm4TrackError):
+            fm4tracks.remove(self.cfg, "suzuka")
+        self.check_originals()
+        self.assertTrue((self.track / fm4tracks.MARKER).is_file())
+        fm4tracks.remove(self.cfg, "suzuka")
+        self.assertFalse(self.track.exists() or self.mod.exists())
+
+    def check_failed_move(self, held):
+        move = fm4tracks.fm4cars._move
+
+        def fail_move(src, dst):
+            if Path(dst) == held:
+                if held == self.mod:
+                    self.assertFalse(self.track.exists())  # an open track file could block rollback
+                Path(dst).mkdir()  # a cross-drive copy can leave a partial folder
+                (Path(dst) / "partial").touch()
+                raise OSError("copy failed")
+            move(src, dst)
+
+        with mock.patch.object(fm4tracks.fm4cars, "_move", fail_move), self.assertRaisesRegex(OSError, "copy failed"):
+            self.publish()
+        self.check_originals()
+
+    def test_partial_track_move_restores_both_originals(self):
+        self.check_failed_move(self.track)
+
+    def test_partial_mod_move_restores_both_originals(self):
+        self.check_failed_move(self.mod)
+
+    def test_busy_new_mod_keeps_the_previous_pair_together_until_retry(self):
+        move, rename = fm4tracks.fm4cars._move, Path.rename
+
+        def fail_track(src, dst):
+            if Path(dst) == self.track:
+                raise PermissionError("track busy")
+            move(src, dst)
+
+        def busy_mod(src, dst):
+            if src == self.mod and (src / "sentinel").read_text() == "db":
+                raise PermissionError("new mod busy")
+            return rename(src, dst)
+
+        with mock.patch.object(fm4tracks.fm4cars, "_move", fail_track), \
+                mock.patch.object(Path, "rename", busy_mod), self.assertRaisesRegex(OSError, "new mod busy"):
+            self.publish()
+        self.assertFalse(self.track.exists())
+        self.assertEqual((self.mod / "sentinel").read_text(), "db")
+        track, = self.track.parent.glob(".suzuka.previous-*")
+        mod, = self.mod.parent.glob(".fm4-track-suzuka.previous-*")
+        self.assertEqual(track.suffix, mod.suffix)
+        self.assertEqual((track / "sentinel").read_text(), self.track.name)
+        self.assertEqual((mod / "sentinel").read_text(), self.mod.name)
+        self.db.mkdir()
+        (self.db / "sentinel").write_text("retry")
+        self.publish()
+        self.assertFalse(track.exists() or mod.exists())
+        self.assertEqual((self.mod / "sentinel").read_text(), "retry")
+
+    def test_failed_mod_restore_keeps_its_backup_and_still_restores_track(self):
+        rename = Path.rename
+
+        def fail_restore(src, dst):
+            if dst == self.mod:
+                raise OSError("restore failed")
+            return rename(src, dst)
+
+        with mock.patch.object(Path, "rename", fail_restore), \
+                mock.patch.object(fm4tracks.fm4cars, "_move", side_effect=OSError("move failed")):
+            with self.assertRaisesRegex(OSError, "restore failed"):
+                self.publish()
+        self.assertEqual((self.track / "sentinel").read_text(), self.track.name)
+        backup, = (p for p in self.mod.parent.iterdir() if p.is_dir())
+        self.assertFalse(self.mod.exists())
+        self.assertEqual((backup / "sentinel").read_text(), self.mod.name)
+        self.publish()
+        self.assertFalse(backup.exists())
+
+    def earlier_backups(self):
+        folders = [parent / (name + suffix)
+                   for parent, name in ((self.track.parent, ".suzuka"), (self.mod.parent, ".fm4-track-suzuka"))
+                   for suffix in (".previous", ".previous-" + "a" * 32)]
+        for folder in folders:
+            folder.mkdir()
+            (folder / "sentinel").write_text("older")
+        return folders
+
+    def test_failed_copy_keeps_previous_backups_and_both_originals(self):
+        previous = self.earlier_backups()
+        rename = os.rename
+
+        def cross_drive(src, dst):
+            if Path(src) == self.db:
+                raise OSError(errno.EXDEV, "another drive")
+            return rename(src, dst)
+
+        def disk_full(src, dst):
+            Path(dst).write_bytes(b"partial")
+            raise OSError(errno.ENOSPC, "disk full")
+
+        with mock.patch.object(os, "rename", cross_drive), \
+                mock.patch.object(shutil, "move", partial(shutil.move, copy_function=disk_full)), \
+                self.assertRaisesRegex(OSError, "disk full"):
+            self.publish()
+        for folder in previous:
+            self.assertEqual((folder / "sentinel").read_text(), "older")
+        for folder in (self.track, self.mod):
+            self.assertEqual((folder / "sentinel").read_text(), folder.name)
+
+    def test_success_reclaims_backups_only_for_the_imported_circuit(self):
+        previous = self.earlier_backups()
+        others = (self.track.with_name(".suzuka.previous-personal"), self.track.with_name(".lemans.previous"),
+                  self.mod.with_name(".fm4-track-suzuka.previous-copy"))
+        for folder in others:
+            folder.mkdir()
+        self.publish()
+        self.assertFalse(any(p.exists() for p in previous))
+        self.assertTrue(all(p.is_dir() for p in others))
+        self.assertEqual((self.track / "sentinel").read_text(), "staged")
+        self.assertEqual((self.mod / "sentinel").read_text(), "db")
+
+    def test_unrecognized_marker_cannot_authorize_replacement_or_removal(self):
+        previous = self.earlier_backups()
+        marker = self.track / fm4tracks.MARKER
+        for data in ("bad json", "{}", '{"key":"lemans"}', None):
+            if data is None:
+                marker.unlink()
+            else:
+                marker.write_text(data)
+            self.assertIsNone(fm4tracks.find(self.cfg, "suzuka"))
+            with self.assertRaises(fm4tracks.Fm4TrackError, msg=data):
+                self.publish()
+            with self.assertRaises(fm4tracks.Fm4TrackError, msg=data):
+                fm4tracks.remove(self.cfg, "suzuka")
+            for folder in (self.track, self.mod):
+                self.assertEqual((folder / "sentinel").read_text(), folder.name)
+            self.assertTrue(all((p / "sentinel").read_text() == "older" for p in previous))
+
+    def test_remove_retries_cleanup_refused_after_success(self):
+        previous = self.earlier_backups()
+        with mock.patch.object(shutil, "rmtree", side_effect=PermissionError("still open")):
+            self.publish()
+            self.assertEqual((self.mod / "sentinel").read_text(), "db")
+            with self.assertRaisesRegex(fm4tracks.Fm4TrackError, "could not be deleted"):
+                fm4tracks.remove(self.cfg, "suzuka")
+        self.assertTrue(all(p.is_dir() for p in previous))
+        self.assertIn("db", [(p / "sentinel").read_text() for p in self.mod.parent.iterdir() if p.is_dir()])
+        fm4tracks.remove(self.cfg, "suzuka")
+        for folder in (self.track, self.mod):
+            self.assertFalse(any(p.is_dir() for p in folder.parent.iterdir()))
+
+    def test_partial_remove_does_not_block_reimport_or_sweep_older_backups(self):
+        previous = self.earlier_backups()
+
+        def partial_delete(folder):
+            (folder / fm4tracks.MARKER).unlink()
+            raise PermissionError("still open")
+
+        with mock.patch.object(shutil, "rmtree", partial_delete), \
+                self.assertRaisesRegex(fm4tracks.Fm4TrackError, "could not be deleted"):
+            fm4tracks.remove(self.cfg, "suzuka")
+        self.assertFalse(self.track.exists() or self.mod.exists())
+        self.assertTrue(all(p.is_dir() for p in previous))
+        backup, = (p for p in self.mod.parent.iterdir() if p.is_dir() and p not in previous)
+        self.assertEqual((backup / "sentinel").read_text(), self.mod.name)
+        self.publish()
+        self.assertEqual((self.track / "sentinel").read_text(), "staged")
+        self.assertEqual((self.mod / "sentinel").read_text(), "db")
+        self.assertFalse(backup.exists() or any(p.exists() for p in previous))
+
+    def test_without_locks_neither_publish_nor_remove_touches_the_install_or_backups(self):
+        previous = self.earlier_backups()
+        with mock.patch("msvcrt.locking" if os.name == "nt" else "fcntl.flock",
+                        side_effect=OSError(errno.ENOLCK, "no locks")):
+            with self.assertRaisesRegex(fm4tracks.Fm4TrackError, "lock the mods folder"):
+                self.publish()
+            with self.assertRaisesRegex(fm4tracks.Fm4TrackError, "lock the mods folder"):
+                fm4tracks.remove(self.cfg, "suzuka")
+        for folder in (self.track, self.mod, self.staged, self.db):
+            self.assertEqual((folder / "sentinel").read_text(), folder.name)
+        for folder in previous:
+            self.assertEqual((folder / "sentinel").read_text(), "older")
+
+    def test_cleanup_leaves_directory_links_with_backup_names_alone(self):
+        other = self.staged.parent / "other"
+        other.mkdir()
+        (other / "sentinel").write_text("keep")
+        links = (self.track.with_name(".suzuka.previous"),
+                 self.mod.with_name(self.mod.name + ".previous-" + "a" * 32))
+        for link in links:
+            if os.name == "nt":
+                import _winapi
+                _winapi.CreateJunction(str(other), str(link))
+            else:
+                link.symlink_to(other, target_is_directory=True)
+        self.publish()
+        fm4tracks.remove(self.cfg, "suzuka")
+        for link in links:
+            self.assertTrue(link.samefile(other))
+        self.assertEqual((other / "sentinel").read_text(), "keep")
+
+    def test_remove_refuses_a_mod_replaced_by_a_file_or_directory_link(self):
+        other = self.mod.with_name("other")
+        self.mod.rename(other)
+        self.mod.write_text("keep")
+        with self.assertRaises(fm4tracks.Fm4TrackError):
+            fm4tracks.remove(self.cfg, "suzuka")
+        self.assertEqual(self.mod.read_text(), "keep")
+        self.mod.unlink()
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(other), str(self.mod))
+        else:
+            self.mod.symlink_to(other, target_is_directory=True)
+        with self.assertRaises(fm4tracks.Fm4TrackError):
+            fm4tracks.remove(self.cfg, "suzuka")
+        self.assertTrue(self.mod.samefile(other))
+        self.assertEqual((other / "sentinel").read_text(), self.mod.name)
+        self.assertEqual((self.track / "sentinel").read_text(), self.track.name)
+
+    def test_another_launcher_cannot_replace_or_remove_during_the_swap(self):
+        def overlap(src, dst):
+            with self.assertRaises(fm4tracks.Fm4TrackError):
+                fm4tracks.remove(self.cfg, "suzuka")
+            with self.assertRaises(fm4tracks.Fm4TrackError):
+                self.publish()
+            raise OSError("move failed")
+
+        with mock.patch.object(fm4tracks.fm4cars, "_move", overlap), self.assertRaisesRegex(OSError, "move failed"):
+            self.publish()
+        self.check_originals()
 
 
 class Start(Base):
