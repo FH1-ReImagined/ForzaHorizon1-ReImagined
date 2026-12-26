@@ -18,7 +18,6 @@ class ReplayPad {
     if (capture_.load() == on) return;
     std::lock_guard lock(mutex_);
     capture_ = on;
-    if (!on) inherited_bumpers_ = 0;
     UpdateRoute();
   }
 
@@ -50,20 +49,21 @@ class ReplayPad {
   // Driving triggers remain the driver's. Consume the camera sticks and replay
   // buttons before FH1 sees them. A held dismiss button must not leak on exit.
   void Route(uint16_t& buttons, int16_t (&sticks)[4]) {
-    if (!capture_.load() && !held_.load()) return;
+    if (!active_.load() && !held_.load() && !suspended_.load() && !inherited_bumpers_.load()) return;
     std::lock_guard lock(mutex_);
     constexpr uint16_t commands = 0x7380;  // A, B, X, LB, RB, right stick press
+    // Pause owns both bumpers even before a clip starts. After it closes,
+    // remember only the ones still held, without masking ordinary driving.
+    const uint16_t inherited = buttons & (suspended_ ? 0x0300 : inherited_bumpers_.load());
+    inherited_bumpers_.store(inherited, std::memory_order_relaxed);
     if (!active_) {
-      // A menu can use either bumper to change tabs while replay is suspended.
-      if (capture_) inherited_bumpers_ = buttons & 0x0300;
       held_ = uint16_t(held_.load() & buttons);
       buttons &= ~held_.load();
       return;
     }
     const uint16_t now = buttons & commands;
     // Scrubbing uses held buttons, so suppress each menu bumper until released.
-    inherited_bumpers_ &= now;
-    const uint16_t routed = now & ~inherited_bumpers_;
+    const uint16_t routed = now & ~inherited;
     if (!first_) current_.pressed |= uint16_t(routed & ~current_.buttons);
     first_ = false;
     current_.buttons = routed;
@@ -101,10 +101,10 @@ class ReplayPad {
   std::atomic<bool> resumed_{false};
   std::atomic<bool> active_{false};
   std::atomic<uint16_t> held_{0};
+  std::atomic<uint16_t> inherited_bumpers_{0};
   bool world_paused_ = false;
   std::atomic<uint32_t> pause_menu_{0};
   bool first_ = true;
-  uint16_t inherited_bumpers_ = 0;
   CameraPad current_;
 };
 inline ReplayPad& ReplayController() { static ReplayPad pad; return pad; }

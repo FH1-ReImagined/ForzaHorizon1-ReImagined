@@ -164,4 +164,19 @@ int main() {
   pad.UnbindPauseMenu(31);
   b = 0x0100; pad.Route(b, sticks);
   assert(!b && pad.Poll().buttons == 0x0100);  // Fresh on the first gameplay poll.
+
+  // Starting a clip from pause also transfers the pad, without a prior capture.
+  ReplayPad opening_pad;
+  opening_pad.BindPauseMenu(40);
+  b = 0x1100; opening_pad.Route(b, sticks);
+  assert(b == 0x1100);
+  opening_pad.UnbindPauseMenu(40);
+  b = 0x0100; opening_pad.Route(b, sticks);
+  assert(b == 0x0100);  // Ordinary driving still owns the pad until capture.
+  opening_pad.Capture(true);
+  b = 0x0100; opening_pad.Route(b, sticks);
+  assert(!b && !opening_pad.Poll().buttons);
+  b = 0; opening_pad.Route(b, sticks);
+  b = 0x0100; opening_pad.Route(b, sticks);
+  assert(!b && opening_pad.Poll().buttons == 0x0100);
 }
