@@ -1286,11 +1286,11 @@ def crash_reason(plan: "LaunchPlan", code) -> str:
     tail = _log_tail(plan)
     errors = last_errors(tail)
     if code == FATAL_ERROR_EXIT_CODE:
-        text = (f"The game stopped with an internal fatal error (exit code {code}). "
-                "Details were written to forza.log.")
+        text = f"The game stopped with an internal fatal error (exit code {code})."
         if errors:
-            text += "\nLast errors in the log:\n" + "\n".join(errors)
-        text += f"\nLog: {log}" if log is not None else "\nOpen the log folder: forza.log has the details."
+            text += " Details were written to forza.log.\nLast errors in the log:\n" + "\n".join(errors)
+        if tail:
+            text += f"\nLog: {log}"
         return text
     settings = plan_settings(plan)
     loss = device_loss(tail, plan_renderer(settings))

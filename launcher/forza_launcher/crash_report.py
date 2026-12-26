@@ -166,6 +166,8 @@ def fault_line(tail, code, clean=str):
             and faults[-1][0] - faults[-2][0] <= ABORT_CAUSE_WINDOW:
         faults.pop()
     lines = [ln for _, ln in faults] or game.last_errors(tail)
+    if not lines and code == game.FATAL_ERROR_EXIT_CODE:
+        return f"Internal fatal error (exit code {code})"
     return clean(_message(lines[-1]))[:400] if lines else f"Unexpected exit (code {code})"
 
 
@@ -237,6 +239,8 @@ def collect(plan, code, context):
     # A log the launcher could not move aside (#1191) also holds the session before, first: say where this one
     # starts, so whoever opens the attached file does not read the old session's end as this crash.
     kept_note = "".join(KEPT_LOG_NOTE.format(name=clean(p.name), start=n) + "\n" for p, n in starts.items() if n)
+    # Without output from this session, forza.log may still belong to the previous run.
+    full_log = f"\n## Full log\n{LOG_FILES_NOTE}\n{kept_note}" if tail or startup else ""
     heap_failure = game.heap_failure_summary(tail)
     diagnosis = f"## Internal heap allocation failure\n{heap_failure}\n\n" if heap_failure else ""
     short_read = dlccheck.short_read_summary(tail)
@@ -260,9 +264,8 @@ def collect(plan, code, context):
         f"## Call chain\n```text\n{clean(chr(10).join(chain)) or 'Not recorded'}\n```\n\n"
         f"## Graphics device from log\n```text\n{clean(chr(10).join(device)) or 'Not recorded'}\n```\n\n"
         f"## Launch settings\n```text\n{clean(settings)}\n```\n\n"
-        f"## Log tail (up to 200 lines / 64 KiB)\n```text\n{clean(chr(10).join(tail)) or note}\n```\n\n"
-        f"## Full log\n{LOG_FILES_NOTE}\n"
-        f"{kept_note}"
+        f"## Log tail (up to 200 lines / 64 KiB)\n```text\n{clean(chr(10).join(tail)) or note}\n```\n"
+        f"{full_log}"
     )
     return CrashReport(title, body, log)
 

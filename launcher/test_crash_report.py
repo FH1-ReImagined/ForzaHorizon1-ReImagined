@@ -65,6 +65,22 @@ class ReportTests(unittest.TestCase):
         self.assertIn("sub_82CC9750", reason)
         self.assertIn("lr=8255EF60", reason)
 
+    def test_fatal_stop_without_log_does_not_claim_details_were_written(self):
+        reason = game.crash_reason(self.plan, game.FATAL_ERROR_EXIT_CODE)
+        self.assertIn("internal fatal error", reason)
+        self.assertNotIn("Details were written", reason)
+        self.assertNotIn(str(self.log), reason)
+
+    def test_fatal_stop_keeps_its_reason_when_the_tail_has_no_fault(self):
+        # Logging can be off, or only the stack can still fit in the bounded tail.
+        for lines in ("", STACK):
+            with self.subTest(lines=lines):
+                self.log.write_text(lines)
+                report = crash_report.collect(self.plan, game.FATAL_ERROR_EXIT_CODE,
+                                              crash_report.launch_context(self.cfg, self.plan))
+                self.assertEqual(report.title, "Crash: Internal fatal error (exit code 77)")
+                self.assertIn("Internal fatal error (exit code 77)", report.body)
+
     def test_private_paths_profiles_endpoints_and_secrets_are_removed(self):
         self.cfg.profile.update(xenia_xuid="E000123456789ABC", xenia_content="D:/my-private-content")
         self.cfg.advanced.update(extra_env="PRIVATE_TOKEN=secret-value", extras_toml='private = "secret-value"')
@@ -84,6 +100,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn("wrote no log in this session", report.body)
         self.assertIn("Exit code: 134", report.body)
         self.assertIn("Not recorded", report.body)
+        self.assertNotIn(crash_report.LOG_FILES_NOTE, report.body)
 
     def test_custom_scene_dimensions_only_report_effective_values(self):
         self.cfg.settings.update(fh1_native_scene_width=1920, fh1_native_scene_height=1080)
@@ -167,8 +184,10 @@ Authorization: Bearer private-unquoted
         report = self.report()
         self.assertIn("previous run's log has been excluded", report.body)
         self.assertNotIn("0x0AF048B8", report.body)
+        self.assertNotIn(crash_report.LOG_FILES_NOTE, report.body)
         self.log.write_text("New run\n" + FAULT + "\n" + CHAIN)
         self.assertIn("0x0AF048B8", self.report().body)
+        self.assertIn(crash_report.LOG_FILES_NOTE, self.report().body)
 
     def test_issue_link_roundtrips_unicode_and_query_characters(self):
         body = "GPU & settings = test\nsteps: café + 日本語 #fragment"

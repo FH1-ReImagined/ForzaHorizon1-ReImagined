@@ -702,7 +702,9 @@ file to `forza.1.log`; once nothing else has it open that works, and the point c
 from its start. A file that became smaller, another file, or one whose bytes before that point
 changed is read from its start. When a kept part is skipped, the report's "Full log" part also
 says which file still holds the session before and at which byte this one starts. If startup fails before writing a
-new log, the previous run's log is excluded from both crash classification and the report. The report ends with which files to attach.
+new log, the previous run's log is excluded from both crash classification and the report. The report
+lists files to attach only when it found output from this session. If the game stops with an internal
+fatal error (exit code 77), Play and the report can identify the stop even when logging is off.
 A stop the abort handler ends ("Aborted (signal 22)" on Windows, 6 on Linux) is titled by the critical
 line logged just before it, when there is one (a `[FATAL]` line, for example). After a graphics device loss
 (#1189: the game logs `Graphics device lost` and stops) the Play page says that the graphics driver reset or
