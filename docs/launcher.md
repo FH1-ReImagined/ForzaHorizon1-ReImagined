@@ -717,9 +717,12 @@ Vulkan's `VK_ERROR_DEVICE_LOST` lines, or its failed-submission line when the de
 and the device-lost line, and says to send forza.log; on Vulkan it also names Settings > Advanced > Log >
 **Detailed GPU reset report** (AMD only), unless that setting was on or the launch chose an NVIDIA or Intel
 card. The report's title is "Crash: Graphics device lost (HRESULT 0x887A0005 DEVICE_REMOVED)" or
-"(VK_ERROR_DEVICE_LOST)"; when the log does not say the result, it names the renderer the game started with
-("(Vulkan)", "(Direct3D 12)"; on Windows only `gpu_backend = "vulkan"` or no `gpu_backend` is Vulkan, since the
-stock plugin starts Direct3D 12 for any other value). Its Fault holds the same lines, and its graphics card
+"(VK_ERROR_DEVICE_LOST)". For a generic loss, Play and the report look for a single device selection in
+this session's startup and tail. Conflicting selections leave the API unnamed. Without a selection, the
+original launch can fall back to its planned renderer. After a launcher restart of the game (exit 75),
+the report labels the settings as the initial launch's. They omit environment overrides and the game
+can read a changed `forza.toml` on restart, so only the new process's log can name its renderer.
+The report's Fault holds the same lines, and its graphics card
 line shows the card's name only, or the vendor ("NVIDIA graphics") when Windows gave only a device id. ReGPU logs its device loss to its own `regpu.log`, not forza.log, so the
 launcher does not see it. Tests: `launcher/test_device_loss.py`.
 

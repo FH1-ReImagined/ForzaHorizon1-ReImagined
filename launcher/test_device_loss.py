@@ -312,6 +312,63 @@ class MoreLossTests(LogTests):
                 self.assertEqual(game.DEVICE_LOSS_VULKAN_SETTING in text, asks, text)
 
 
+class RestartLossTests(LogTests):
+    DXGI = "[info] [gpu] [t42] DXGI adapter in use: 2: AMD Radeon (vendor 0x1002, device 0x72D0)"
+    VK = ("[info] [core] [t42] Vulkan device in use: 0: AMD Radeon "
+          "(vendor 0x1002, device 0x72D0, discrete, API 1.3.0)")
+
+    def setUp(self):
+        super().setUp()
+        self.plan.toml_text = 'gpu_backend = "vulkan"\nvulkan_device = 1\n'
+        self.plan.toml_path.write_text('gpu_backend = "d3d12"\nd3d12_adapter = 2\n')
+        self.write([self.VK])
+        with patch.object(game.subprocess, "Popen"):
+            self.assertTrue(game.Session(self.plan, log=lambda _: None).relaunch())
+
+    def test_restart_uses_the_current_device_even_when_only_the_roll_names_it(self):
+        self.write([self.DXGI] + ["[info] line " + "x" * 200] * 400)
+        self.log.replace(game.rolled_log_path(self.log))
+        self.write([D3D12_LOST])
+        report = self.report()
+        self.assertEqual(report.title, "Crash: Graphics device lost (Direct3D 12)")
+        self.assertNotIn(game.DEVICE_LOSS_VULKAN_SETTING, game.crash_reason(self.plan, 3))
+        self.assertIn("Initial launch settings", report.body)
+        self.assertIn("vulkan_device = 1", report.body)
+
+    def test_a_generic_loss_needs_one_unambiguous_renderer_after_restart(self):
+        for lines in ([], [self.DXGI, self.VK], [self.VK, self.DXGI],
+                      [self.DXGI.replace("in use: 2:", "2:")], [self.VK.replace("[core]", "[audio]")]):
+            with self.subTest(lines=lines):
+                self.write([*lines, D3D12_LOST])
+                self.assertEqual(self.report().title, "Crash: Graphics device lost")
+                self.assertNotIn(game.DEVICE_LOSS_VULKAN_SETTING, game.crash_reason(self.plan, 3))
+        self.write([self.VK, VULKAN_LOST])
+        self.assertEqual(self.report().title, "Crash: Graphics device lost (Vulkan)")
+        self.assertIn(game.DEVICE_LOSS_VULKAN_SETTING, game.crash_reason(self.plan, 3))
+
+    def test_the_specific_fault_takes_priority_across_a_roll(self):
+        self.write([self.VK, D3D12_REMOVED])
+        self.log.replace(game.rolled_log_path(self.log))
+        self.write([D3D12_LOST])
+        self.assertIn("HRESULT 0x887A0005", self.report().title)
+        self.assertIn(D3D12_REMOVED, game.crash_reason(self.plan, 3))
+        self.write([self.DXGI, VULKAN_LOST_FENCE, VULKAN_LOST])
+        game.rolled_log_path(self.log).unlink()
+        self.assertIn("VK_ERROR_DEVICE_LOST", self.report().title)
+
+    def test_conflicting_faults_keep_the_evidence_without_guessing_the_api(self):
+        self.write([self.DXGI, D3D12_REMOVED, VULKAN_LOST_FENCE, D3D12_LOST])
+        report = self.report()
+        self.assertEqual(report.title, "Crash: Graphics device lost")
+        self.assertIn("HRESULT 0x887A0005", report.body)
+        self.assertIn("VK_ERROR_DEVICE_LOST", report.body)
+        self.assertNotIn(game.DEVICE_LOSS_VULKAN_SETTING, game.crash_reason(self.plan, 3))
+
+    def test_an_unrelated_error_quoting_another_api_does_not_override_the_selected_device(self):
+        self.write([self.VK, "[error] [core] example: D3D12 device removed: HRESULT 0x887A0005", VULKAN_LOST])
+        self.assertEqual(self.report().title, "Crash: Graphics device lost (Vulkan)")
+
+
 class StartupLineTests(LogTests):
     def test_the_online_start_line_is_not_a_last_error(self):
         # The shape of a real unhandled-fault log: the start line of normal play, then the fault 76 s later.

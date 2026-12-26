@@ -326,6 +326,7 @@ class LaunchPlan:
     haptics_settings: dict = field(default_factory=dict)
     save_profile: object = None
     log_before_start: tuple | None = None  # identify a leftover log if this process never writes one
+    relaunched: bool = field(default=False, init=False)  # the original TOML may no longer describe this start
     roll_before_start: tuple | None = None  # the same for its roll (forza.1.log, session_roll)
     # the track folder of the circuit or world this start drives on (#648), "" for Colorado: the
     # game names its state in the save by it (save_editor.trim_circuit_states). Both FH2 worlds'
@@ -1121,16 +1122,50 @@ class DeviceLoss:
         return DEVICE_LOST_LINE + (f" ({detail})" if detail else "")
 
 
-def device_loss(tail, renderer=None):
+# The SDK's providers also list other adapters. Only their selection messages corroborate
+# a generic loss (d3d12_provider.cpp uses REXGPU_INFO, vulkan_provider.cpp uses REXLOG_INFO).
+_INFO = r"(?:\[[\d:. -]+\] )?\[info\] "
+_DEVICE = r" in use: \d+: \S.* \(vendor 0x[\da-fA-F]{4,8}, device 0x[\da-fA-F]{4,8}"
+_DXGI = re.compile(_INFO + r"\[gpu\] (?:\[t\d+\] )?(DXGI adapter" + _DEVICE + r"\))")
+_VK = re.compile(_INFO + r"\[core\] (?:\[t\d+\] )?(Vulkan device" + _DEVICE +
+                 r", (?:discrete|integrated|virtual|software|other), API \d+\.\d+\.\d+\))")
+
+
+def _loss_renderer(startup, tail, fallback):
+    seen = set()
+    for lines in (startup.splitlines(), tail):
+        for line in lines:
+            if _is_error_line(line):
+                message = _log_message(line)
+                if message.startswith(DEVICE_LOST_LINE):
+                    break
+                # DXGI logs the selection before D3D12CreateDevice. A failed setup proves nothing.
+                if message.startswith(("Failed to create a Direct3D 12 feature level 11_0 device",
+                                       "Graphics presentation setup failed", "Unable to create graphics provider",
+                                       "Unable to create presenter")):
+                    return None
+            if " in use: " in line:
+                for api, pattern in ((DIRECT3D12, _DXGI), (VULKAN, _VK)):
+                    match = pattern.fullmatch(line)
+                    if match:
+                        seen.add((api, match[1]))  # startup and tail can overlap
+    if not seen:
+        return fallback
+    return next(iter(seen))[0] if len(seen) == 1 else None
+
+
+def device_loss(tail, renderer=None, *, startup=""):
     """The graphics device loss this log tail ends with, or None. renderer (DIRECT3D12 or VULKAN, from the
     launch's settings: plan_renderer) names the API when the log lines do not."""
     errors = [ln.strip() for ln in tail if _is_error_line(ln)]
-    find = lambda pattern: next((ln for ln in errors if pattern.search(_log_message(ln))), None)
+    find = lambda pattern: next((ln for ln in errors if pattern.match(_log_message(ln))), None)
     lost = next((ln for ln in errors if _log_message(ln).startswith(DEVICE_LOST_LINE)), None)
     d3d12, vulkan = find(_D3D12_REMOVED), find(_VULKAN_LOSS)
     submit = find(_VULKAN_SUBMIT_FAILED) if lost is not None else None
     if lost is None and d3d12 is None and vulkan is None:
         return None
+    if d3d12 is not None and vulkan is not None:
+        return DeviceLoss(tuple(ln for ln in (d3d12, vulkan, lost) if ln is not None), None, "")
     if d3d12 is not None:
         m = _D3D12_REMOVED.search(_log_message(d3d12))
         api, detail, cause = DIRECT3D12, " ".join(filter(None, ("HRESULT " + m[1], m[2]))), d3d12
@@ -1139,7 +1174,7 @@ def device_loss(tail, renderer=None):
     elif submit is not None:
         api, detail, cause = VULKAN, "", submit
     else:
-        api, detail, cause = renderer, "", None
+        api, detail, cause = _loss_renderer(startup, tail, renderer), "", None
     return DeviceLoss(tuple(ln for ln in (cause, lost) if ln is not None), api, detail)
 
 
@@ -1148,8 +1183,8 @@ _LATE_BOOLEANS = ("gpu_device_lost_setup_breadcrumbs",)   # defined in the GPU p
 
 
 def plan_settings(plan) -> dict:
-    """The few settings a stop's explanation reads, as the game got them: forza.toml, then the command line."""
-    text = getattr(plan, "toml_text", "")
+    """The stop explanation's settings from forza.toml and the command line. Only the arguments survive a restart."""
+    text = "" if getattr(plan, "relaunched", False) else getattr(plan, "toml_text", "")
     try:
         settings = {k: v for k, v in flatten(parse_toml(text)).items() if k in _PLAN_KEYS} \
             if isinstance(text, str) else {}
@@ -1193,6 +1228,30 @@ DEVICE_LOSS_SEND = "To report it, send forza.log (Open log folder) with the cras
 # Settings > Advanced > Log > Detailed GPU reset report (schema.py gpu_device_lost_setup_breadcrumbs).
 DEVICE_LOSS_VULKAN_SETTING = (" On an AMD graphics card, Settings > Advanced > Log > Detailed GPU reset report "
                               "adds more about the next reset to the log.")
+
+
+def session_evidence(log, roll, starts, tail, *, loss_only=False):
+    """Include the current session's rolled tail and startup for Play and the crash report."""
+    if roll is not None and len(tail) < 200:
+        try:
+            tail = read_log_tail(roll, 200 - len(tail), start=starts[roll]) + tail
+        except OSError:
+            pass
+    first = roll or log
+    if first is not None and (not loss_only or any(DEVICE_LOST_LINE in line for line in tail)):
+        try:
+            with first.open("rb") as f:
+                f.seek(starts[first])
+                return tail, f.read(32768).decode("utf-8", errors="replace")
+        except OSError:
+            pass
+    return tail, ""
+
+
+def session_device_loss(plan, tail, startup, settings):
+    # A restart reads forza.toml again. Only the new process's own log can confirm its renderer.
+    fallback = None if getattr(plan, "relaunched", False) else plan_renderer(settings)
+    return device_loss(tail, fallback, startup=startup)
 
 
 def device_loss_summary(loss, code, settings=None):
@@ -1295,7 +1354,12 @@ def crash_reason(plan: "LaunchPlan", code) -> str:
             text += f"\nLog: {log}"
         return text
     settings = plan_settings(plan)
-    loss = device_loss(tail, plan_renderer(settings))
+    loss_tail, startup = tail, ""
+    if log is not None and log_is_current(plan):
+        roll = session_roll(plan)
+        starts = {p: session_start(plan, p) for p in (log, roll) if p is not None}
+        loss_tail, startup = session_evidence(log, roll, starts, tail, loss_only=True)
+    loss = session_device_loss(plan, loss_tail, startup, settings)
     if loss is not None:
         text = device_loss_summary(loss, code, settings)
         text += f"\nLog: {log}" if log is not None else "\nOpen the log folder: forza.log has the details."
@@ -1446,6 +1510,7 @@ class Session:
 
     def _start_game(self, extra):
         plan = self.plan
+        plan.relaunched = bool(extra.get("FORZA_RELAUNCHED"))
         self._acquire_save_lease()
         prepare_log(plan, lambda text: (self.log(text), paths.log_error(text)))
         from .shader_warmup import Monitor

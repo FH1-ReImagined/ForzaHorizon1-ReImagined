@@ -200,23 +200,12 @@ def collect(plan, code, context):
         tail, note = [], "The game wrote no log in this session."
     except OSError:
         tail, note = [], "The game log could not be read."
-    if roll is not None and len(tail) < 200:
-        try:
-            tail = game.read_log_tail(roll, 200 - len(tail), start=starts[roll]) + tail
-        except OSError:
-            pass
     startup = ""
     if not current:
         note = "No new log output was written. The previous run's log has been excluded."
     if log is not None and current:
-        try:
-            first = roll or log
-            with first.open("rb") as f:
-                f.seek(starts[first])
-                startup = f.read(32768).decode("utf-8", errors="replace")
-        except OSError:
-            pass
-    loss = game.device_loss(tail, game.plan_renderer(game.plan_settings(plan)))
+        tail, startup = game.session_evidence(log, roll, starts, tail)
+    loss = game.session_device_loss(plan, tail, startup, game.plan_settings(plan))
     if loss is not None:
         fault = "\n".join(clean(_message(ln))[:400] for ln in loss.lines) or game.DEVICE_LOST_LINE
         title = "Crash: " + loss.title()
@@ -237,6 +226,7 @@ def collect(plan, code, context):
     except OSError:
         version = "unknown build"
     settings = "\n".join(f"{k} = {v}" for k, v in context["settings"].items()) or "Not available"
+    heading = "Initial launch settings (before restart)" if getattr(plan, "relaunched", False) else "Launch settings"
     # A log the launcher could not move aside (#1191) also holds the session before, first: say where this one
     # starts, so whoever opens the attached file does not read the old session's end as this crash.
     kept_format = KEPT_LOG_NOTE
@@ -272,7 +262,7 @@ def collect(plan, code, context):
         f"{diagnosis}"
         f"## Call chain\n```text\n{clean(chr(10).join(chain)) or 'Not recorded'}\n```\n\n"
         f"## Graphics device from log\n```text\n{clean(chr(10).join(device)) or 'Not recorded'}\n```\n\n"
-        f"## Launch settings\n```text\n{clean(settings)}\n```\n\n"
+        f"## {heading}\n```text\n{clean(settings)}\n```\n\n"
         f"## Log tail (up to 200 lines / 64 KiB)\n```text\n{clean(chr(10).join(tail)) or note}\n```\n"
         f"{full_log}"
     )
