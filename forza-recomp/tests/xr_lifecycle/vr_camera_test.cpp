@@ -6,12 +6,12 @@ bool mnk_mode = false;
 #include <vector>
 bool vr_cull_scale = true;
 bool forza_minimap_camera = false;
-bool active = false, online = false;
+bool active = false, online = false, replay_visible = false;
 uint32_t activity = 1;
 forza::drone::Controls keys;
 namespace forza {
 drone::Controls drone::Keyboard() { return keys; }
-void ReplayHud(bool, bool, double, double, double) {}
+void ReplayHud(bool visible, bool, double, double, double) { replay_visible = visible; }
 bool NetworkOn() { return online; }
 bool LiveLocalActivity(uint32_t& presence, uint32_t& region) {
   presence = activity; region = 0;
@@ -111,6 +111,15 @@ int main() {
     { PosedView posed(base, director, "view"); }
     CHECK(!photo.Open());
     allowed = true;
+    photo.Request();
+    photo.CameraScreen(0);
+    CHECK(photo.Advance(false));
+    // VR or online can take ownership before another view or UI update.
+    allowed = false;
+    sticks[2] = 18000;
+    CHECK(route(0xc0 | movement) == (0xc0 | movement));
+    CHECK(sticks[2] == 18000 && !photo.Open());
+    allowed = true;
     // Translation cannot escape the radius, but yaw still takes effect.
     float edge[16]{};
     edge[0] = edge[5] = edge[10] = edge[15] = 1;
@@ -191,7 +200,17 @@ int main() {
   keys.photo_swap = false;
   visit.Close();
   CHECK(!std::memcmp(stock, matrix, sizeof(stock)) && !forza::drone::Pad().Enabled());
+
+  // Pause and enter Drone Mode without showing an intervening paused view.
   creator_camera = true;
+  replay_visible = true;
+  forza::replay::ReplayController().BindPauseMenu(20);
+  visit.Request();
+  visit.CameraScreen(0);
+  submit();
+  CHECK(visit.Flying() && !replay_visible);
+  visit.Close();
+  forza::replay::ReplayController().UnbindPauseMenu(20);
   submit();
   CHECK(route(0x20) == 0x20);  // Back still opens the map.
   CHECK(route(chord) == 0);

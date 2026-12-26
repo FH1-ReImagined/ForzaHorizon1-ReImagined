@@ -581,6 +581,8 @@ class PosedView {
     const bool drone = photo.Open();
     if (drone) forza::drone::Pad().SetMode(forza::drone::Mode::Off);
     const bool enabled = forza::replay::CameraEnabled();
+    // A direct switch from replay bypasses PromoView's paused frame.
+    if (drone && enabled && view_hook) forza::ReplayHud(false, false, 0, 0, -1);
     if (drone || enabled || forza::drone::Pad().Enabled()) {
       float view[16];
       if (drone ? Valid(director) && director == FirstViewDirector(base) &&
