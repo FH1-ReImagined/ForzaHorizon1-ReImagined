@@ -413,6 +413,97 @@ class OfferAgainTests(unittest.TestCase):
         other.rename(other.with_name(name.replace("00001111", "00002222")))
         self.assertEqual(shader_prebuild.status(plan)[0], "stale")
 
+    def test_legacy_vulkan_store_defaults(self):
+        plan = plan_in(self.tmp)
+        self.stamp(plan)
+        # Older launchers recorded only command-line settings. Explicit defaults
+        # in the plan still select the same cache as the empty record.
+        plan.toml_text = 'gpu_backend = "vulkan"\nresolution_scale = 1\n[fh1]\nupscaler = "off"'
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        plan.env["REX_RESOLUTION_SCALE"] = "2"
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        plan.argv.append("--resolution_scale=1")
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        self.stamp(plan_in(self.tmp, "--resolution_scale=1"))
+        self.assertEqual(shader_prebuild.status(plan_in(self.tmp))[0], "done")
+
+    def test_prebuild_backend_and_pack_overrides(self):
+        plan = plan_in(self.tmp)
+        plan.toml_text = '[vulkan]\nshader_pack = false'
+        self.stamp(plan)
+        plan.toml_text = ""
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        plan.env["REX_VULKAN_SHADER_PACK"] = "false"
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        plan.argv.append("--vulkan_shader_pack=true")
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        plan.env["REX_GPU_BACKEND"] = "d3d12"
+        self.assertEqual(shader_prebuild.backend(plan), "d3d12")
+        plan.argv.append("--gpu_backend=vulkan")
+        self.assertEqual(shader_prebuild.backend(plan), "vulkan")
+
+    def test_late_vulkan_flags_match_the_plugin(self):
+        plan = plan_in(self.tmp, "--resolution_scale=2", "--fh1_scene_720p_native_hud")
+        # The GPU plugin registers after command-line parsing. A bare flag
+        # means true even before a positional value. The last override wins.
+        self.assertEqual(len(shader_prebuild.vulkan_stores(plan)), 2)
+        plan.argv += ["--no-vulkan_shader_pack", "--vulkan_shader_pack", "false"]
+        self.assertTrue(shader_prebuild.shader_pack_on(plan))
+        plan.argv.append("--no-vulkan_shader_pack")
+        self.assertFalse(shader_prebuild.shader_pack_on(plan))
+        self.stamp(plan)
+        stamp = shader_prebuild.read_stamp(plan)
+        stamp["stores"]["fh1_scene_720p_native_hud"] = "1"  # old raw command-line value
+        (shader_prebuild.prebuild_dir(plan) / shader_prebuild.STAMP_NAME).write_text(json.dumps(stamp))
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        plan.argv.append("--fh1_scene_720p_native_hud=TRUE")   # late flags are case-sensitive
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+
+    def test_split_stamp_checks_each_recorded_store(self):
+        plan = plan_in(self.tmp, "--fh1_scene_720p_native_hud=true", "--resolution_scale=2")
+        root = shader_prebuild.cache_root(plan)
+        split = root / "fh1-live-v1-2560x1440-1x1"
+        driver = Path("shaders/local/4D5309C9-000010DE-00002684-00001111-2026022820261018.vkpc")
+        pack = Path("shaders/translated/4D5309C9.0000000000000001.vk.xspv")
+        for folder in (root, split / "ui", split / "scene"):
+            for path in (folder / driver, folder / pack):
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"fixture")
+        self.stamp(plan, vkpc=False)
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        # Identically named UI and main files cannot replace the scene's.
+        (split / "scene" / driver).unlink()
+        self.assertIn("driver", shader_prebuild.status(plan)[1])
+        (split / "scene" / driver).write_bytes(b"fixture")
+        (split / "scene" / pack).unlink()
+        self.assertIn("deleted", shader_prebuild.status(plan)[1])
+        self.stamp(plan, vkpc=False)   # only the UI wrote a pack this time
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        (split / "ui" / pack).unlink()
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+
+    def test_disabled_driver_cache_ignores_leftovers(self):
+        for args in ((), ("--fh1_scene_720p_native_hud=true", "--resolution_scale=2")):
+            with self.subTest(args=args):
+                plan = plan_in(self.tmp, *args)
+                self.stamp(plan)   # an older stamp listed the main file even when disabled
+                old, = shader_prebuild.read_stamp(plan)["driver"]
+                plan.toml_text = "vulkan_store_pipeline_cache = false"
+                (shader_prebuild.cache_root(plan) / old).unlink()
+                self.assertEqual(shader_prebuild.status(plan)[0], "done")
+                self.stamp(plan)
+                self.assertEqual(shader_prebuild.read_stamp(plan)["driver"], [])
+
+    def test_unknown_store_or_native_fallback_keeps_the_legacy_check(self):
+        for mode in ("new_mode", "quality"):
+            with self.subTest(mode=mode):
+                plan = plan_in(self.tmp, "--fh1_upscaler=" + mode)
+                self.stamp(plan)   # the SDK can fall back to native rendering
+                old, = shader_prebuild.read_stamp(plan)["driver"]
+                self.assertEqual(shader_prebuild.status(plan)[0], "done")
+                (shader_prebuild.cache_root(plan) / old).unlink()
+                self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+
     def test_current_4k_store_is_checked_even_with_eight_earlier_sizes(self):
         plan = plan_in(self.tmp, "--fh1_scene_720p_native_hud=true", "--fh1_native_scene_scale=3",
                        "--fh1_output_width=3840", "--fh1_output_height=2160")

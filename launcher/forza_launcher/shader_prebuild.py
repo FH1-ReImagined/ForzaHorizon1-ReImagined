@@ -65,6 +65,7 @@ D3D12_STALL_LIMIT = 10 * 60
 D3D12_EXIT_LIMIT = 120
 STOP_GRACE = 10     # seconds between asking the game to end and killing it
 PACK_SETTING = "vulkan_shader_pack"
+DRIVER_SETTING = "vulkan_store_pipeline_cache"
 PACK_LINE = "Vulkan shader pack: wrote "
 # Arguments that choose which pipeline stores the game uses (and so what a prebuild built).
 STORE_ARGS = ("--gpu_backend", "--render_target_path_vulkan", "--fh1_upscaler",
@@ -171,47 +172,67 @@ def store_key(plan) -> dict:
     return {name[2:]: _arg(plan.argv, name) for name in STORE_ARGS if _arg(plan.argv, name) is not None}
 
 
-def vulkan_store_key(plan) -> dict:
-    """Use the same store settings for the prebuild record and the Vulkan file lookup."""
+def _toml_settings(plan):
     from .config import flatten, parse_toml
     try:
-        settings = flatten(parse_toml(getattr(plan, "toml_text", "") or ""))
+        return flatten(parse_toml(getattr(plan, "toml_text", "") or ""))
     except ValueError:
-        settings = {}
-    key = store_key(plan)
-    for option in STORE_ARGS:
-        name = option[2:]
-        if name in key:
-            continue  # the command line wins over the environment and forza.toml
+        return {}
+
+
+def _plugin_flag(argv, name):
+    # The Vulkan plugin registers after cvar::Init. It takes the last pending
+    # --name=value, --name or --no-name, never a separate positional value.
+    option = "--" + name
+    for arg in reversed(argv):
+        if arg == option:
+            return "true"
+        if arg == "--no-" + name:
+            return "false"
+        if str(arg).startswith(option + "="):
+            return str(arg).split("=", 1)[1]
+    return None
+
+
+def _plugin_bool(value):
+    return "true" if value in ("true", "1", "yes") else "false"  # rex::string::from_string<bool>
+
+
+def _setting(plan, name, settings=None):
+    """Game precedence for the prebuild and its status check, including run_game's environment changes."""
+    flag = name in ("fh1_scene_720p_native_hud", PACK_SETTING, DRIVER_SETTING)
+    value = _plugin_flag(plan.argv, name) if flag else _arg(plan.argv, "--" + name)
+    if value is None:
         variable = "REX_" + name.upper()
         value = getattr(plan, "env", {}).get(variable)
         if value is None and variable not in getattr(plan, "unset", ()):
             value = os.environ.get(variable)
         if value is None:
-            value = settings.get(name)
-        elif name == "fh1_scene_720p_native_hud":
-            value = value in ("true", "1", "yes")  # rex::string::from_string<bool> for REX_ variables
+            value = (_toml_settings(plan) if settings is None else settings).get(name)
+    if value is None:
+        return None
+    text = str(value).lower() if isinstance(value, bool) else str(value)
+    return _plugin_bool(text) if flag else text.strip()
+
+
+def vulkan_store_key(plan) -> dict:
+    """Use the same store settings for the prebuild record and the Vulkan file lookup."""
+    settings = _toml_settings(plan)
+    key = {}
+    for option in STORE_ARGS:
+        name = option[2:]
+        value = _setting(plan, name, settings)
         if value is not None:
-            key[name] = str(value).lower() if isinstance(value, bool) else str(value).strip()
+            key[name] = value
     return key
 
 
-def _toml_setting(plan, name):
-    from .config import parse_toml
-    try:
-        return parse_toml(getattr(plan, "toml_text", "") or "").get(name)
-    except ValueError:
-        return None
+def _cache_on(plan, name):
+    return _setting(plan, name) != "false"
 
 
 def shader_pack_on(plan) -> bool:
-    """The game's vulkan_shader_pack for this plan: on unless the command line or forza.toml turns it off."""
-    value = _arg(plan.argv, "--" + PACK_SETTING)
-    if value is None:
-        value = _toml_setting(plan, PACK_SETTING)
-    if value is None or isinstance(value, bool):
-        return value is not False
-    return str(value).strip().lower() not in ("false", "0", "no", "off")
+    return _cache_on(plan, PACK_SETTING)
 
 
 def _vulkan_cache_dirs(plan, name):
@@ -237,18 +258,8 @@ def pack_files(plan, since=None) -> list:
     return out
 
 
-def _setting(plan, name):
-    """A game setting for this plan as a string: the command line's, else forza.toml's, else None."""
-    value = _arg(plan.argv, "--" + name)
-    if value is None:
-        value = _toml_setting(plan, name)
-        if isinstance(value, bool):
-            value = "true" if value else "false"
-    return None if value is None else str(value).strip()
-
-
 def uses_vulkan(plan) -> bool:
-    """The Direct3D 12 backends (and ReGPU) are chosen in forza.toml, the command line can override it."""
+    """Whether this launch selects Vulkan."""
     return (_setting(plan, "gpu_backend") or "vulkan") == "vulkan"
 
 
@@ -571,7 +582,7 @@ def vulkan_stores(plan, settings=None) -> list:
         settings = vulkan_store_key(plan)
     fsi = settings.get("render_target_path_vulkan") == "fsi"
     folders, mode = [root], settings.get("fh1_upscaler") or "off"
-    split_hud = settings.get("fh1_scene_720p_native_hud", "").lower() in ("true", "1", "yes", "on")
+    split_hud = settings.get("fh1_scene_720p_native_hud") == "true"
     if not fsi and (mode != "off" or split_hud):
         try:
             width = int(settings.get("fh1_output_width") or 2560)
@@ -610,6 +621,31 @@ def card_state(cfg, game) -> tuple:
         return "unavailable", str(e)
 
 
+def _vulkan_overrides(settings):
+    # Compare both old (command line only) and new stamps by effective value.
+    # The SDK's default render target path is the empty string, which selects FBO.
+    defaults = {"gpu_backend": "vulkan", "render_target_path_vulkan": "fbo", "fh1_upscaler": "off",
+                "fh1_scene_720p_native_hud": "false", "fh1_native_scene_scale": "1",
+                "fh1_output_width": "2560", "fh1_output_height": "1440", "resolution_scale": "1",
+                "draw_resolution_scale_x": "1", "draw_resolution_scale_y": "1"}
+    values = dict(settings)
+    if values.get("render_target_path_vulkan") == "":
+        del values["render_target_path_vulkan"]
+    if "fh1_scene_720p_native_hud" in values:
+        values["fh1_scene_720p_native_hud"] = _plugin_bool(values["fh1_scene_720p_native_hud"])
+    return {k: v for k, v in values.items() if v != defaults.get(k)}
+
+
+def _missing_store_files(files, stores):
+    # UI and scene are separate caches, even if their filenames match. Only
+    # require folders the prebuild recorded, as a run can write just one.
+    active = [f for f in files if f.parent.parent in stores]
+    if active:
+        return {f.parent for f in active} != {f.parent for f in active if f.is_file()}
+    # Unknown layout or a fallback to native rendering. Keep the old check.
+    return bool(files) and not any(f.is_file() for f in files)
+
+
 def status(plan, build_problem_text="", vendor="", recommend_first=False) -> tuple:
     """(state, text): 'unavailable', 'none' (never prebuilt here), 'recommended' (the same on Vulkan (#1258) unless
     played(), and on Direct3D 12 with recommend_first: see d3d12_status), 'stale' (offer it again: the text says
@@ -632,29 +668,27 @@ def status(plan, build_problem_text="", vendor="", recommend_first=False) -> tup
     if not stamp:
         return ("none", VULKAN_PLAYED) if played(plan) else ("recommended", VULKAN_FIRST)
     now = identity(plan, lst)
-    if stamp.get("stores") != now["stores"]:
+    old = stamp.get("stores")
+    if not isinstance(old, dict) or _vulkan_overrides(old) != _vulkan_overrides(now["stores"]):
         return "stale", "Your graphics settings changed since the last prebuild."
     if stamp.get("list") != now["list"] or stamp.get("launcher") != now["launcher"] \
             or stamp.get("plugin") != now["plugin"]:
         return "stale", "The launcher or the game was updated since the last prebuild."
-    files = stamp.get("driver") or []
     root = cache_root(plan)
-    if files:
-        # The SDK drops old driver files only in the stores it opens. An unused split
-        # size can keep the old file. Fall back to the whole record for an unknown layout.
-        local = {store.parent.parent / "local" for store in vulkan_stores(plan, now["stores"])}
-        current = [f for f in files if (root / f).parent in local]
-        if not any((root / f).is_file() for f in current or files):
-            return "stale", "Your graphics driver changed since the last prebuild."
-    packs = [f for f in stamp.get("packs") or [] if (root / f).is_file()]
-    if shader_pack_on(plan) and stamp.get("packs") is not None:
+    stores = {store.parent.parent for store in vulkan_stores(plan, now["stores"])}
+    drivers = [root / f for f in stamp.get("driver") or []]
+    if drivers and _cache_on(plan, DRIVER_SETTING) and _missing_store_files(drivers, stores):
+        return "stale", "Your graphics driver changed since the last prebuild."
+    packs = [root / f for f in stamp.get("packs") or []]
+    pack_on = shader_pack_on(plan)
+    if pack_on and stamp.get("packs") is not None:
         # A prebuild of this launcher with the pack on lists what it wrote; with the pack off, none.
         if not stamp.get("pack_on", True):
             return "stale", "Prebuild again to keep the translated shaders (Advanced setting turned on)."
-        if stamp.get("packs") and not packs:
+        if _missing_store_files(packs, stores):
             return "stale", "The translated shaders of the last prebuild were deleted."
     return "done", (f"{stamp.get('pipelines', 0):,} pipelines ready"
-                    + (", their shaders translated" if packs and shader_pack_on(plan) else "")
+                    + (", their shaders translated" if packs and pack_on else "")
                     + (f", built in {stamp['seconds']:.0f} s" if stamp.get("seconds") else "") + ".")
 
 
@@ -861,7 +895,8 @@ def _log_tail(log_file, max_bytes=256 * 1024, start=0):
 
 def write_stamp(plan, result: dict, files: dict):
     pack_on = shader_pack_on(plan)
-    stamp = dict(identity(plan), driver=driver_files(plan), pipelines=result.get("pipelines", 0),
+    stamp = dict(identity(plan), driver=driver_files(plan) if _cache_on(plan, DRIVER_SETTING) else [],
+                 pipelines=result.get("pipelines", 0),
                  listed=files.get("pipelines", 0), shaders=files.get("shaders", 0),
                  seconds=round(result.get("seconds", 0), 1), time=int(time.time()), pack_on=pack_on,
                  packs=pack_files(plan, result.get("started")) if pack_on else [],
