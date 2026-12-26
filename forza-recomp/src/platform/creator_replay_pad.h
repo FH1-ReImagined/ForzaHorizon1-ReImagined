@@ -43,6 +43,9 @@ class ReplayPad {
 
   bool Suspended() const { return suspended_.load(); }
 
+  // A whole pause can pass between two camera views, even outside a replay.
+  bool TakeResume() { return resumed_.load() && resumed_.exchange(false); }
+
   // Driving triggers remain the driver's. Consume the camera sticks and replay
   // buttons before FH1 sees them. A held dismiss button must not leak on exit.
   void Route(uint16_t& buttons, int16_t (&sticks)[4]) {
@@ -77,6 +80,7 @@ class ReplayPad {
   void UpdateRoute() {
     const bool suspended = world_paused_ || pause_menu_.load() != 0;
     const bool active = capture_.load() && !suspended;
+    if (!suspended && suspended_) resumed_ = true;
     suspended_ = suspended;
     // Route passes new menu input through, but masks held replay buttons until release.
     if (active == active_.load()) return;
@@ -88,6 +92,7 @@ class ReplayPad {
   std::mutex mutex_;
   std::atomic<bool> capture_{false};
   std::atomic<bool> suspended_{false};
+  std::atomic<bool> resumed_{false};
   std::atomic<bool> active_{false};
   std::atomic<uint16_t> held_{0};
   bool world_paused_ = false;

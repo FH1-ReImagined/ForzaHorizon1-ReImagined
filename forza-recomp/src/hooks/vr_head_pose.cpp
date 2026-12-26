@@ -407,6 +407,8 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, bool available, f
         std::chrono::duration<double>(now - previous).count();
     const double dt = std::min(elapsed, 0.1);
     previous = now;
+    // The menu's held keys are not new camera or replay commands.
+    if (controller.TakeResume()) was_down = replay_down = pause_down = home_down = hud_down = true;
     if (owner != director) active = false;
     owner = director;
     const auto pad = replaying ? controller.Poll() : forza::replay::CameraPad{};
