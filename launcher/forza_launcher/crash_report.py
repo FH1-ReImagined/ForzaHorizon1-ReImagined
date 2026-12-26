@@ -150,16 +150,22 @@ ABORT_CAUSE_WINDOW = 20
 
 
 def fault_line(tail, code, clean=str):
-    """The line that says what stopped the game: the last critical or fatal line, but the one before
-    the abort handler's own line when there is one close before it; else the last error line."""
+    """Prefer the game's own stop for exit 77. Otherwise use the last critical or fatal line, the cause
+    just before the abort handler's line, or the last error."""
+    if code == game.FATAL_ERROR_EXIT_CODE:
+        # fatal_error.cpp logs at Critical (Error in older builds). Other threads can log around it.
+        for line in reversed(tail):
+            if "[critical] [core]" in line or "[error] [core]" in line:
+                message = _message(line)
+                if message.startswith("FORZA: game stopped with a fatal error (sub_"):
+                    return clean(message)[:400]
+        return f"Internal fatal error (exit code {code})"
     faults = [(i, ln) for i, ln in enumerate(tail) if any(level in ln for level in ("[critical]", "[fatal]"))]
     if len(faults) > 1 and _ABORT_LINE.match(_message(faults[-1][1])) \
             and not _ABORT_LINE.match(_message(faults[-2][1])) \
             and faults[-1][0] - faults[-2][0] <= ABORT_CAUSE_WINDOW:
         faults.pop()
     lines = [ln for _, ln in faults] or game.last_errors(tail)
-    if not lines and code == game.FATAL_ERROR_EXIT_CODE:
-        return f"Internal fatal error (exit code {code})"
     return clean(_message(lines[-1]))[:400] if lines else f"Unexpected exit (code {code})"
 
 
@@ -196,7 +202,9 @@ def collect(plan, code, context):
         note = "No new log output was written. The previous run's log has been excluded."
     if log is not None and current:
         tail, startup = game.session_evidence(log, roll, starts, tail)
-    loss = game.session_device_loss(plan, tail, startup, game.plan_settings(plan))
+    loss = None
+    if code != game.FATAL_ERROR_EXIT_CODE:
+        loss = game.session_device_loss(plan, tail, startup, game.plan_settings(plan))
     if loss is not None:
         fault = "\n".join(clean(_message(ln))[:400] for ln in loss.lines) or game.DEVICE_LOST_LINE
         title = "Crash: " + loss.title()
