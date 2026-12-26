@@ -1501,7 +1501,7 @@ with defaults instead, move the file to a backup folder before restarting.
 range and help text: Display (frame rate, vsync, fullscreen, window, resolution preset, render
 scale, filtering, FSR/CAS, FXAA, ...), Controls (keyboard and mouse `mnk_*` with the steering ramp, 25 keybinds,
 racing wheel `wheel_*` (mode, rotation, pedals, curves, buttons, force feedback and its centring, engine rumble and road rumble strengths, rumble style, clutch and shifter, pedal and shifter devices; [playing.md](playing.md#racing-wheels-issue-4)), controller bindings `controller_remap` (written by Controls, Bindings; [playing.md](playing.md#remapping-a-controller-279)),
-deadzones, vibration, `FORZA_PAD_PER_USER`), Gameplay (the CPU drivers' rubber banding), Audio, Online (server mode, live room, Horizon
+deadzones, vibration, `FORZA_PAD_PER_USER`), Gameplay (CPU driver rubber banding and the optional TU4 local rival), Audio, Online (server mode, live room, Horizon
 World switches), Profile (own save or a copy of a Xenia Canary save, gamertag, language),
 Advanced (log, GPU, game/data folders, extra command-line flags, environment variables,
 a free-form "other settings" box for any further `forza.toml` key, a live preview of the
@@ -1540,6 +1540,13 @@ loading/finish fades retain their behavior
 Gameplay > CPU drivers > **Rubber banding** (`ai_rubber_banding`, Game by default, #433): Off
 races every CPU driver at its own skill wherever you are, in single-player races and free roam;
 online races keep the game's AI ([playing.md](playing.md#running-the-game)).
+Gameplay > Drivatar > **Local rival** is off by default. On launcher-built
+Title Update 4 games with Drivatar support, turn it on to learn your braking
+and cornering in single-player races and free roam. One local rival uses the
+profile saved before launch for your car class. The page shows how many samples
+each class has. Close the game and confirm **Reset profile** to clear all classes.
+An explicit `drivatar_profile` in Advanced takes priority over the switch
+([modes and file handling](playing.md#running-the-game)).
 Gameplay > Map > **Fast Travel Anywhere** (`fast_travel_anywhere`, on by default, #424, Title
 Update 4): fast travel from the map to any road for free, as the unlock once bought with Tokens
 did. No Tokens are given and the other Token offers stay; off brings the game's offer back

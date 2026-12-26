@@ -138,6 +138,7 @@ class DrivatarTests(TemporaryGame):
                     E + b"route\n", E * 50, E + b"\xff\n", b"FH1Drivatar2 1 1 0 12 3\n",
                     b"FH1Drivatar2 0 12 9 12 3\n", b"FH1Drivatar2 10 12 9 12 3\n",
                     b"FH1Drivatar2 1 0 0 0 0\n", b"FH1Drivatar2 1 0 9 12 3\n",
+                    b"FH1Drivatar2 1 0 -0 12 4\n",
                     b"FH1Drivatar2 1 4097 9 12 3\n", b"FH1Drivatar2 1 012 9 12 3\n",
                     b"FH1Drivatar2 1 12 9.0 12 3\n", b"FH1Drivatar2 1 12 nan 12 3\n"):
             with self.subTest(raw=raw[:60]), self.assertRaises(ValueError):
@@ -153,6 +154,39 @@ class DrivatarTests(TemporaryGame):
         with self.assertRaises(ValueError):
             drivatar.read(self.cfg)
         self.assertEqual(self.path.read_bytes(), E)
+
+    def test_reset_respects_native_writer_and_rechecks_under_lock(self):
+        self.path.write_bytes(E)
+        snapshot = drivatar.read(self.cfg)
+        stage = self.home / (drivatar.FILENAME + ".saving")
+        stage.mkdir()
+        temp = stage / "summary"
+        temp.write_bytes(S)
+        with self.assertRaises(FileExistsError):
+            drivatar.reset(self.cfg, snapshot)
+        self.assertEqual(temp.read_bytes(), S)
+        self.assertEqual(self.path.read_bytes(), E)
+        temp.unlink()
+        stage.rmdir()
+        original = self.path.stat()
+        edited = E.replace(b" 9 ", b" 8 ")
+        self.path.write_bytes(edited)
+        os.utime(self.path, ns=(original.st_atime_ns, original.st_mtime_ns))
+        with self.assertRaises(saves.SaveError):
+            drivatar.reset(self.cfg, snapshot)
+        self.assertEqual(self.path.read_bytes(), edited)
+        self.assertFalse(stage.exists())
+        current = drivatar.read(self.cfg)
+        unlink = Path.unlink
+
+        def guarded_unlink(path):
+            self.assertTrue(stage.is_dir())
+            unlink(path)
+
+        with patch.object(Path, "unlink", guarded_unlink):
+            drivatar.reset(self.cfg, current)
+        self.assertFalse(self.path.exists())
+        self.assertFalse(stage.exists())
 
 
 @unittest.skipIf(QApplication is None, "PySide6 is not installed")
@@ -185,6 +219,8 @@ class GameplayTests(TemporaryGame):
         from forza_launcher.ui.widgets import Switch
         panel = self.panel
         self.assertTrue(panel.isVisible())
+        self.assertIs(self.page.rows["drivatar_enabled"], panel.row)
+        self.assertEqual([t.group for t in self.page.search.targets if t.widget is panel.row], ["Gameplay"])
         self.assertIsInstance(panel.row.control, Switch)
         self.assertFalse(panel.row.control.isChecked())
         self.assertFalse(panel.reset.isEnabled())

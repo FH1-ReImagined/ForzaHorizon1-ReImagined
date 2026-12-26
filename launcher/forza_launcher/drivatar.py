@@ -127,8 +127,14 @@ def read(cfg, root=None):
 
 def reset(cfg, confirmed):
     # The modal question can outlive a profile switch, a save, or a game start.
-    # Take the same cross-process lock as GameSession and recheck before unlinking.
+    # GameSession locks the launcher home. Other launchers or native games
+    # can target this root too, so share ReplaceSummary's exclusive directory.
     with saves.locked(confirmed.profile):
-        if not confirmed.writable or read(cfg) != confirmed:
-            raise saves.SaveError("The profile changed or became read-only. Check it before resetting.")
-        (confirmed.profile.root / FILENAME).unlink()
+        stage = confirmed.profile.root / (FILENAME + ".saving")
+        stage.mkdir()
+        try:
+            if not confirmed.writable or read(cfg) != confirmed:
+                raise saves.SaveError("The profile changed or became read-only. Check it before resetting.")
+            (confirmed.profile.root / FILENAME).unlink()
+        finally:
+            stage.rmdir()

@@ -101,6 +101,14 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
   The switch passes `--drivatar_profile=on`. An explicit `drivatar_profile`
   in Advanced takes precedence. Use `"learn"` to record without changing a
   rival, `"drive"` to use a saved style without learning, or `"off"` to disable both.
+
+  If the summary is unreadable, linked or in an unrecognized format, the
+  local rival stays off for that launch and the launcher leaves the file alone.
+  The game skips a save if the file has changed or been deleted.
+  Close the game before editing or syncing the summary
+  because another program can write between the check and the save.
+  If a crash leaves a `drivatar-profile-v2.txt.saving` folder, close all game
+  and launcher instances and move that folder aside before saving or resetting.
 - **Fast Travel Anywhere (#424, Title Update 4):** the map's Y offered it for Tokens, which were
   bought on Xbox LIVE and can no longer be bought (offline the offer ends at "You must have an
   Xbox LIVE enabled profile"). `fast_travel_anywhere = true` (the default; launcher: Gameplay,
