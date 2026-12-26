@@ -172,6 +172,7 @@ extern "C" REX_FUNC(__imp__sub_82736B08) { Unexpected(); }
 extern "C" REX_FUNC(__imp__sub_8283CB68) { Unexpected(); }
 namespace forza::replay {
 bool CameraEnabled() { return false; }
+bool ControlsAvailable() { Unexpected(); return false; }
 }
 
 namespace forza::benchmark {
