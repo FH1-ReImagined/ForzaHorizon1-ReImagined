@@ -282,7 +282,8 @@ void ChildOwnershipAndInputPolicy() {
 
 // Walk the real D-pad graph from every starting tile; FocusTile alone can
 // select actions that cannot actually be reached from their neighbors.
-void AssertReachable(Controller& menu, const Page& page) {
+// Keep the last tile visited in unordered-set order out of later focus checks.
+void AssertReachable(Controller menu, const Page& page) {
   std::unordered_set<std::string> focusable;
   for (const auto& tile : page.tiles) if (Focusable(tile)) focusable.insert(tile.id);
   for (const auto& start : focusable) {

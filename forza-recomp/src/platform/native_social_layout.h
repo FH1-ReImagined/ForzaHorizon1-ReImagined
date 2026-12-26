@@ -240,7 +240,7 @@ inline Sheet ComposeEditor(const SocialHudFrame& frame,const Panel& panel,bool h
   const bool hints=!frame.hints.empty() || !frame.footer.empty();
   const float total=header_h+48+14+keys_h+(hints?48:12);
   const float top=hosted ? 166+(452-total)/2 : (720-total)/2;
-  sheet.Face({0,0,1280,720},colors::ink,40,hosted?36:50);
+  sheet.Face({0,0,1280,720},colors::ink,40,hosted?36.f:50.f);
   sheet.Face({x,top,width,total},kKeyboardTray,20);
   const Rect header{inner,top+7,usable,40};
   sheet.Text({inner,header.y,beside?usable*.55f:usable,header.height},
@@ -321,7 +321,7 @@ inline Sheet Compose(const SocialHudFrame& frame,const Panel& panel,bool hosted=
     for(size_t i=0;i<frame.tabs.size();++i) {
       const Rect face{x+float(i)*tab,y,tab-gap,header_h};
       const bool active=int(i)==frame.active_tab;
-      sheet.Face(face,active?colors::tab_focus:colors::ink,14,active?100:95);
+      sheet.Face(face,active?colors::tab_focus:colors::ink,14,active?100.f:95.f);
       sheet.Text(TextBounds(face,5,48),Heading(frame.tabs[i]),22,colors::paper_white,Align::Center);
     }
   } else {
