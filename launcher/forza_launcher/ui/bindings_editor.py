@@ -171,10 +171,12 @@ class BindingRow(QWidget):
         lay.setContentsMargins(0, 2, 0, 2)
         lay.setSpacing(10)
         self.title = QLabel(action.label)
+        self.title.setTextFormat(Qt.PlainText)   # device names
         self.title.setMinimumWidth(150)
         self.title.setWordWrap(True)
         lay.addWidget(self.title, 3)
         self.value = QLabel("")
+        self.value.setTextFormat(Qt.PlainText)
         self.value.setObjectName("muted")
         self.value.setMinimumWidth(120)
         self.value.setWordWrap(True)

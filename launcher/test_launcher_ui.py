@@ -1,5 +1,6 @@
 """Launcher UI behavior: details, failure visibility, and setting dependencies."""
 import contextlib
+import json
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from pathlib import Path
@@ -11,6 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from forza_launcher import dlss
 try:
     from PySide6.QtCore import QCoreApplication, QEvent, QTimer
     from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
@@ -358,6 +360,142 @@ class LauncherUITests(unittest.TestCase):
         page._finished(False, "Cancelled.")
         self.assertFalse(page.build_details.toggle.isChecked())
 
+    def _fail_build(self, message, state):
+        page = self.window.setup
+        page.task = Mock(blocked=False, busy=False)
+        page.task.isRunning.return_value = False
+        page._bar, page._cancel_btn, page._msg = page.bar3, page.cancel3, page.status3
+        with patch("forza_launcher.builder.build_status", return_value=(state, "detail")), \
+                patch.object(QMessageBox, "warning") as warning:
+            page._finished(False, message)
+        return page, warning
+
+    def test_build_error_names_the_button_as_it_reads(self):
+        for state, button in (("none", "Build"), ("partial", "Resume build"), ("stale", "Rebuild"),
+                              ("built", "Rebuild")):
+            with self.subTest(state=state):
+                page, warning = self._fail_build("Build failed", state)
+                self.assertEqual(page.go3.text(), button)
+                for text in (page.status3.text(), warning.call_args.args[2]):
+                    self.assertIn(f"use {button} to retry.", text)
+                    if button != "Resume build":
+                        self.assertNotIn("Resume build", text)
+
+    def test_runtime_missing_error_offers_the_download(self):
+        from forza_launcher import vcruntime
+        text = vcruntime.message(None, "build")
+        page, warning = self._fail_build(text, "none")
+        self.assertFalse(page.runtime_link.isHidden())
+        self.assertIn(vcruntime.REDIST_URL, page.status3.text())       # still there to copy
+        self.assertIn(f'<a href="{vcruntime.REDIST_URL}">{vcruntime.REDIST_URL}</a>', warning.call_args.args[2])
+        with patch("forza_launcher.browser.open_url") as opened:
+            page.runtime_link.click()
+        self.assertEqual(opened.call_args.args[0].toString(), vcruntime.REDIST_URL)
+        # another failure has no such button
+        page, _ = self._fail_build("Build failed", "none")
+        self.assertTrue(page.runtime_link.isHidden())
+
+    def test_retry_build_hides_the_runtime_download(self):
+        # The player installs the runtime and builds again: the button must not stay
+        # under the progress line for the whole build (nothing refreshes the page then).
+        from forza_launcher import vcruntime
+        page, _ = self._fail_build(vcruntime.message(None, "build"), "none")
+        self.assertFalse(page.runtime_link.isHidden())
+        task = Mock()
+        task.isRunning.return_value = False
+        page._start(task, page.bar3, page.cancel3, page.status3)
+        self.assertTrue(page.runtime_link.isHidden())
+        page.task = None
+        self.window.set_busy(False)
+
+    def test_dlss_rows_follow_the_card_name(self):
+        # Windows only: the DLSS rows are not in the schema elsewhere
+        page = self.window.settings
+        if "fh1_upscaler" not in page.rows:
+            self.skipTest("the DLSS rows exist on Windows only")
+        self.cfg.gpu["name"] = "NVIDIA GeForce RTX 4070"   # the first start's card: not what decides (#1181)
+        for name, offered in (("NVIDIA GeForce GTX 1650 Ti", False), ("NVIDIA GeForce RTX 3060", True), ("", True)):
+            self.cfg.d["specs"]["values"] = {"gpu_name": name}
+            page._apply_dependencies()
+            aa = page.rows["forza_antialiasing"].control
+            self.assertEqual(not page.rows["fh1_upscaler"].isHidden(), offered, name)
+            self.assertEqual(aa.model().item(aa.findData("dlaa")).isEnabled(), offered, name)
+            self.assertNotIn("RTX card", aa.toolTip())
+            self.assertEqual(page.rows["forza_antialiasing"].warning.text(), "")   # nothing stored: no reason
+
+    def gtx_page(self, name="NVIDIA GeForce GTX 1650 Ti", **settings):
+        page = self.window.settings
+        if "fh1_upscaler" not in page.rows:
+            self.skipTest("the DLSS rows exist on Windows only")
+        self.cfg.d["specs"]["values"] = {"gpu_name": name}
+        self.cfg.settings.update(dict(fh1_upscaler="quality", forza_antialiasing="game", present_effect="bilinear",
+                                      swap_post_effect="none", forza_ultrawide=False), **settings)
+        page._apply_dependencies()
+        page._refresh_gpu_warnings()
+        return page
+
+    def test_stored_dlss_on_a_gtx_shows_the_reason_and_frees_the_anti_aliasing_row(self):
+        page = self.gtx_page()
+        row = page.rows["forza_antialiasing"]
+        self.assertTrue(row.control.isEnabled())
+        self.assertEqual(row.warning.text().count("NVIDIA DLSS and DLAA need an NVIDIA RTX card; this PC has "
+                                                  "NVIDIA GeForce GTX 1650 Ti."), 1)
+        self.assertEqual(self.cfg.settings["fh1_upscaler"], "quality")   # the player's value stays
+        self.assertEqual(page._play_refuses({**self.cfg.settings, "forza_antialiasing": "dlaa"}), "")
+        self.cfg.d["specs"]["values"] = {"gpu_name": "NVIDIA GeForce RTX 3060"}
+        page._refresh_gpu_warnings()
+        self.assertEqual(row.warning.text(), "")
+
+    def test_gtx_post_effect_is_kept_and_the_hidden_dlss_mode_is_replaced(self):
+        page = self.gtx_page()
+        page.set_value("swap_post_effect", "fxaa")
+        self.assertEqual(self.cfg.settings["swap_post_effect"], "fxaa")
+        self.assertEqual(self.cfg.settings["fh1_upscaler"], "off")
+        self.assertEqual(page.rows["forza_antialiasing"].warning.text(), "")
+        self.assertEqual(dlss.fallback(self.cfg), {})
+
+    def test_gtx_anti_aliasing_choice_replaces_the_hidden_dlss_mode(self):
+        page = self.gtx_page()
+        page.set_value("forza_antialiasing", "smaa")
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "smaa")
+        self.assertEqual(self.cfg.settings["fh1_upscaler"], "off")
+        self.assertEqual(page.rows["forza_antialiasing"].warning.text(), "")
+
+    def test_gtx_stored_dlaa_goes_when_another_method_is_chosen(self):
+        for key, value in (("present_effect", "fsr3"), ("swap_post_effect", "fxaa")):
+            page = self.gtx_page(fh1_upscaler="off", forza_antialiasing="dlaa")
+            page.set_value(key, value)
+            self.assertEqual(self.cfg.settings["forza_antialiasing"], "game", key)
+            self.assertEqual(self.cfg.settings[key], value)
+            self.assertEqual(dlss.fallback(self.cfg), {})
+
+    def test_gtx_unrelated_change_keeps_the_stored_dlss_mode(self):
+        page = self.gtx_page(swap_post_effect="fxaa")
+        page.set_value("vsync", False)
+        page.set_value("frame_rate", 60)
+        self.assertEqual(self.cfg.settings["fh1_upscaler"], "quality")
+        self.assertEqual(self.cfg.settings["swap_post_effect"], "fxaa")   # not rewritten to none
+        self.assertEqual(dlss.fallback(self.cfg), {"fh1_upscaler": "off"})
+
+    def test_rtx_keeps_its_dlss_rules(self):
+        page = self.gtx_page("NVIDIA GeForce RTX 3060")
+        page.set_value("swap_post_effect", "fxaa")      # as on main: DLSS includes anti-aliasing, none stays
+        self.assertEqual((self.cfg.settings["swap_post_effect"], self.cfg.settings["fh1_upscaler"]), ("none", "quality"))
+        page.set_value("present_effect", "fsr3")
+        self.assertEqual((self.cfg.settings["present_effect"], self.cfg.settings["fh1_upscaler"],
+                          self.cfg.settings["forza_antialiasing"]), ("fsr3", "quality", "game"))
+
+    def test_graphics_card_change_does_not_reapply_a_hidden_dlss_mode(self):
+        page = self.gtx_page(forza_antialiasing="smaa", fh1_upscaler="quality")
+        with patch.object(page, "rebuild"), patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            page._gpu_chosen("nvidia", False)       # no preset applied: only the vendor is chosen again
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "smaa")
+        self.assertEqual(self.cfg.settings["fh1_upscaler"], "quality")
+        self.cfg.d["specs"]["values"] = {"gpu_name": "NVIDIA GeForce RTX 3060"}
+        with patch.object(page, "rebuild"), patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            page._gpu_chosen("nvidia", False)       # a card with RTX: the mode is applied as before
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
+
     def test_graphics_dependency_reasons_follow_selected_upscaler(self):
         from forza_launcher.paths import IS_WINDOWS
         page = self.window.settings
@@ -383,6 +521,89 @@ class LauncherUITests(unittest.TestCase):
         for key in ("resolution_scale",) + backend_keys:
             self.assertTrue(page.rows[key].control.isEnabled())
             self.assertEqual(page.rows[key].dependency.text(), "")
+
+    def test_fsr_native_aa_keeps_resolution_preset_and_says_what_it_needs(self):
+        # #1180: FSR Native AA reconstructs at the Resolution preset (1080p, 1440p or 4K). The row stays
+        # reachable, both rows say what is needed, and Play is not refused at Default (it uses Game MSAA).
+        page = self.window.settings
+        self.cfg.settings.update(fh1_upscaler="off", present_effect="bilinear", forza_ultrawide=False, resolution="")
+        page._apply_dependencies()
+        page.set_value("forza_antialiasing", "fsr3_native")
+        row = page.rows["resolution"]
+        self.assertTrue(row.control.isEnabled())
+        self.assertEqual(row.dependency.text(), "")
+        from forza_launcher import fsr3
+        for key in ("resolution", "forza_antialiasing"):
+            self.assertIn(fsr3.native_aa_text(self.cfg.settings), page.rows[key].warning.text())
+        self.assertIn("at Default, Play uses the game's own anti-aliasing", row.warning.text())
+        self.assertEqual(page._play_refuses(dict(self.cfg.settings)), "")
+        # that start runs the game's own anti-aliasing with the stored Render scale and 3D scene resolution:
+        # both stay available (#1180)
+        for key in ("resolution_scale", "scene_resolution"):
+            if key in page.rows:
+                self.assertTrue(page.rows[key].control.isEnabled(), key)
+        page.set_value("resolution", "720p")
+        self.assertIn("at 720p, Play uses", row.warning.text())
+        page.set_value("resolution", "1080p")
+        for key in ("resolution", "forza_antialiasing"):
+            self.assertNotIn("FSR Native AA needs", page.rows[key].warning.text())
+        self.assertFalse(page.rows["resolution_scale"].control.isEnabled())   # FSR Native AA runs at 1080p
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "fsr3_native")
+        # AMD FSR 3 as the upscaling filter still sets the output itself
+        page.set_value("present_effect", "fsr3")
+        self.assertFalse(row.control.isEnabled())
+        self.assertIn("FSR 3 output resolution", row.dependency.text())
+
+    def test_fsr_native_aa_from_1080p_to_default_brings_the_scene_rows_back(self):
+        # #1180: FSR Native AA runs at 1080p (Render scale and 3D scene resolution unused); at Default Play starts
+        # with the game's own anti-aliasing, which uses both: they come back, with Render scale's own tooltip.
+        from forza_launcher import schema
+        page = self.window.settings
+        self.cfg.settings.update(fh1_upscaler="off", present_effect="bilinear", forza_ultrawide=False,
+                                 resolution="1080p", scene_resolution="720")
+        page._apply_dependencies()
+        page.set_value("forza_antialiasing", "fsr3_native")
+        keys = [k for k in ("resolution_scale", "scene_resolution") if k in page.rows]
+        self.assertIn("scene_resolution", keys)
+        for key in keys:
+            self.assertFalse(page.rows[key].control.isEnabled(), key)
+        page.set_value("resolution", "")
+        for key in keys:
+            self.assertTrue(page.rows[key].control.isEnabled(), key)
+            self.assertEqual(page.rows[key].dependency.text(), "", key)
+        self.assertEqual(page.rows["resolution_scale"].control.toolTip(), schema.BY_KEY["resolution_scale"].help)
+        page.set_value("forza_antialiasing", "game")
+
+    def test_ultrawide_takes_a_separate_anti_aliasing_method_back_and_says_why(self):
+        # one rule (antialiasing.for_backend), told in the status line as "Use Direct3D 12" and the preset do
+        page = self.window.settings
+        self.cfg.settings.update(fh1_upscaler="off", present_effect="bilinear", forza_ultrawide=False,
+                                 resolution="1080p")
+        page.set_value("forza_antialiasing", "smaa")
+        page.set_value("forza_ultrawide", True)
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
+        self.assertIn("needs standard 16:9 output, not Ultrawide gameplay", self.window.footer.text())
+        page.set_value("forza_ultrawide", False)
+
+    def test_the_row_a_refused_anti_aliasing_names_stays_reachable(self):
+        # #1180: Play names the row that fixes a separate anti-aliasing method it refuses (antialiasing.refusal):
+        # Ultrawide gameplay, or Graphics API (Windows) with FSR Native AA, which AMD FSR 3 no longer greys there.
+        from forza_launcher import antialiasing
+        page = self.window.settings
+        self.cfg.settings.update(fh1_upscaler="off", present_effect="bilinear", forza_antialiasing="fsr3_native",
+                                 resolution="", forza_ultrawide=True)
+        page._apply_dependencies()
+        self.assertIn("Ultrawide gameplay", antialiasing.refusal(self.cfg.settings))
+        self.assertTrue(page.rows["forza_ultrawide"].control.isEnabled())
+        self.assertIn("Ultrawide gameplay", page._play_refuses(dict(self.cfg.settings)))
+        self.cfg.settings.update(forza_ultrawide=False, gpu_backend="d3d12")
+        page._apply_dependencies()
+        self.assertIn("needs Vulkan", page._play_refuses(dict(self.cfg.settings)))
+        if "gpu_backend" in page.rows:
+            self.assertTrue(page.rows["gpu_backend"].control.isEnabled())
+            page.set_value("gpu_backend", "vulkan")
+            self.assertEqual(page._play_refuses(dict(self.cfg.settings)), "")
+        self.cfg.settings["gpu_backend"] = "vulkan"
 
     def test_settings_tabs_preserve_values_and_selected_page_after_rebuild(self):
         page = self.window.settings
@@ -485,6 +706,26 @@ class PortableFolderUITests(unittest.TestCase):
             self.assertTrue(buttons)
             self.assertTrue(all(b.isHidden() for b in buttons))      # Settings > Advanced > Game data folder too
 
+    def test_a_copy_into_a_folder_inside_the_data_folder_is_refused(self):
+        # the copy only reads the old folder: a new folder inside it (or holding it) is refused before anything
+        with self.window(False) as (window, root):
+            setup = window.setup
+            with open(root / "saves.dat", "wb") as f:
+                f.truncate(2 << 20)                                     # enough to be offered a copy
+            new = root / "sub" / "ForzaReImagined"
+            copy_b, empty_b, cancel_b = object(), object(), object()
+            with patch("forza_launcher.ui.pages.QMessageBox") as box, \
+                    patch("forza_launcher.ui.pages.workers.move_task") as move:
+                box.return_value.addButton.side_effect = [copy_b, empty_b, cancel_b]
+                box.return_value.clickedButton.return_value = copy_b   # "Copy them"
+                setup.change_folder(preset=new)
+            move.assert_not_called()
+            box.warning.assert_called_once()
+            self.assertEqual(box.warning.call_args[0][1], "This folder will not do")
+            self.assertIn("is inside the folder in use now", box.warning.call_args[0][2])
+            self.assertEqual(window.cfg.advanced["data_root"], str(root))      # not switched
+            self.assertFalse(new.exists())
+
     def test_building_the_window_shows_no_window_of_its_own(self):
         # the Change folder button once flashed as a window of its own at every start (setVisible before it
         # had a parent); nothing in the Setup page may be shown before it is in the window
@@ -511,7 +752,7 @@ class PortableFolderUITests(unittest.TestCase):
                 self.app.processEvents()
             asked.assert_called_once_with(root, "Access is denied")
             closed.assert_called_once()
-            with patch("forza_launcher.ui.window.carry_over", return_value="") as retried, \
+            with patch("forza_launcher.ui.window.carry_over", return_value=("", "")) as retried, \
                     patch.object(window, "carry_failure_choice", return_value="retry"):
                 self.assertFalse(window.carry_failure_cleared())       # still failed: still no game
             retried.assert_called_once()
@@ -523,15 +764,93 @@ class PortableFolderUITests(unittest.TestCase):
                 self.assertTrue(window.carry_failure_cleared())
             asked.assert_not_called()                                  # asked once only
 
+    def retry_naming_the_title_update(self, window, root, chosen=""):
+        """Retry in the open window: the copy names the kept Title Update 4 in P's launcher.json and copies the
+        in-game graphics changes not read yet; while it runs, the window saves its own settings (a setting
+        changed, the Vulkan probe), which before #1062 wrote the empty value back over the file; the saves still
+        fail."""
+        from forza_launcher import datafolder
+        if chosen:
+            window.cfg["tu_package"] = chosen
+        window.cfg.save()
+        datafolder._write_json(root / "config" / datafolder.CARRY_MARK,
+                               {"state": "started", "profile": "failed", "reason": "Access is denied"})
+        kept = root / "title-update" / "TU4_package"
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_bytes(b"tu")
+
+        def copy(_app, parent=None):
+            on_disk = json.loads((root / "config" / "launcher.json").read_text(encoding="utf-8"))
+            if not on_disk.get("tu_package"):
+                on_disk["tu_package"] = os.path.join("title-update", "TU4_package")
+            on_disk["settings"]["frame_rate"] = 12345
+            (root / "config" / "launcher.json").write_text(json.dumps(on_disk), encoding="utf-8")
+            (root / "graphics-settings.json").write_text(json.dumps(
+                {"version": 1, "settings": {"world_car_detail": "ultra"}}), encoding="utf-8")
+            window.cfg.save()                    # the window saves during the copy
+            return "", (str(kept) if not chosen else "")
+        with patch("forza_launcher.ui.window.carry_over", side_effect=copy), \
+                patch.object(window, "carry_failure_choice", return_value="retry"), \
+                patch.object(window.play, "refresh") as play_refreshed:
+            self.assertFalse(window.carry_failure_cleared())         # the saves still failed
+        return kept, play_refreshed
+
+    def test_a_retry_takes_the_title_update_the_copy_named(self):
+        # The window's settings were loaded before the Retry's copy named the kept Title Update 4: its save during
+        # the copy keeps what the copy wrote in the file and takes it (#1062), and the window shows the value the
+        # copy hands back, also when the saves still failed.
+        from forza_launcher import ingame
+        with self.window() as (window, root):
+            kept, play_refreshed = self.retry_naming_the_title_update(window, root)
+            self.assertEqual(window.cfg["tu_package"], str(kept))
+            self.assertEqual(window.setup.tu.text(), str(kept))
+            play_refreshed.assert_called()
+            self.assertEqual(window.cfg.settings.get("frame_rate"), 12345)   # the file's newer value, not undone
+            saved = json.loads((root / "config" / "launcher.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["tu_package"], os.path.join("title-update", "TU4_package"))   # kept
+            self.assertEqual(saved["settings"]["frame_rate"], 12345)
+            self.assertTrue((root / "graphics-settings.json").is_file())          # the copied changes wait
+            ingame.import_pending(window.cfg, log=lambda _t: None)               # what Play does
+            self.assertEqual(window.cfg.settings.get("world_car_detail"), "ultra")
+
+    def test_the_retry_copy_box_blocks_the_open_window(self):
+        # While the Retry copies, the open window takes no input (a setting changed then would be saved over
+        # what the copy writes): the box is the window's, and window-modal.
+        from PySide6 import QtWidgets
+        from PySide6.QtCore import Qt
+        from forza_launcher import datafolder
+        shown = []
+
+        class Box(QtWidgets.QProgressDialog):
+            def show(self):
+                shown.append((self.parentWidget(), self.windowModality()))
+                super().show()
+        with self.window() as (window, root):
+            datafolder._write_json(root / "config" / datafolder.CARRY_MARK,
+                                   {"state": "started", "profile": "failed", "reason": "Access is denied"})
+            with patch.object(QtWidgets, "QProgressDialog", Box), \
+                    patch.object(datafolder, "carry_to_portable", return_value=None), \
+                    patch.object(window, "carry_failure_choice", return_value="retry"):
+                self.assertFalse(window.carry_failure_cleared())
+            self.assertEqual(shown, [(window, Qt.WindowModal)])
+
+    def test_a_retry_never_replaces_a_title_update_set_in_this_copy(self):
+        with self.window() as (window, root):
+            mine = str(root / "my TU")
+            self.retry_naming_the_title_update(window, root, chosen=mine)
+            self.assertEqual(window.cfg["tu_package"], mine)
+            window.take_kept_title_update(str(root / "title-update" / "TU4_package"))
+            self.assertEqual(window.cfg["tu_package"], mine)
+
     def test_a_retry_that_works_starts_the_game(self):
         from forza_launcher import datafolder
         with self.window() as (window, root):
             datafolder._write_json(root / "config" / datafolder.CARRY_MARK,
                                    {"state": "started", "profile": "failed", "reason": "Access is denied"})
 
-            def works(_app):
+            def works(_app, parent=None):
                 datafolder._write_json(root / "config" / datafolder.CARRY_MARK, {"state": "done"})
-                return "Your saves were copied."
+                return "Your saves were copied.", ""
             with patch("forza_launcher.ui.window.carry_over", side_effect=works), \
                     patch.object(window, "carry_failure_choice", return_value="retry"):
                 self.assertTrue(window.carry_failure_cleared())
@@ -606,19 +925,25 @@ class PortableFolderUITests(unittest.TestCase):
             save = usual / "B13EBABEBABEBABE" / "4D5309C9" / "00000001" / "ForzaProfile" / "ForzaProfile"
             save.parent.mkdir(parents=True)
             save.write_bytes(b"save")
+            (t / "TU").mkdir()
+            (t / "TU" / "TU4_package").write_bytes(b"tu")
+            (t / "config").mkdir()
+            (t / "config" / "launcher.json").write_text(json.dumps({"tu_package": str(t / "TU" / "TU4_package")}),
+                                                        encoding="utf-8")
             with patch("forza_launcher.paths.portable_root", return_value=None):
-                self.assertEqual(window.carry_over(self.app), "")              # the usual folders: nothing
+                self.assertEqual(window.carry_over(self.app), ("", ""))        # the usual folders: nothing
             with patch("forza_launcher.paths.portable_root", return_value=root), \
                     patch("forza_launcher.paths.config_dir", return_value=root / "config"), \
                     patch("forza_launcher.paths.standard_config_dir", return_value=t / "config"), \
                     patch("forza_launcher.paths.standard_data_home", return_value=usual), \
                     patch.object(datafolder, "IS_WINDOWS", False):
-                text = window.carry_over(self.app)
-                self.assertIn(f"Your saves were copied from {usual}", text)
+                text, named = window.carry_over(self.app)
+                self.assertIn(f"Your saves, Title Update 4, settings were copied from {usual}", text)
+                self.assertEqual(named, str(root / "title-update" / "TU4_package"))    # handed to the open window
                 self.assertEqual((root / "B13EBABEBABEBABE" / "4D5309C9" / "00000001" / "ForzaProfile"
                                   / "ForzaProfile").read_bytes(), b"save")
                 self.assertTrue(save.is_file())
-                self.assertEqual(window.carry_over(self.app), "")              # once
+                self.assertEqual(window.carry_over(self.app), ("", ""))        # once
 
 
 if __name__ == "__main__":

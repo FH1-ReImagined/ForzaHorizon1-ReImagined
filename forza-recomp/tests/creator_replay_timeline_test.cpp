@@ -50,7 +50,7 @@ int main() {
   timeline.End();
   assert(timeline.Begin() && timeline.Sample(shown) && shown[12] == 80);
 
-  // Half turns on all three axes, and negative-dot shortest arc across +/-180.
+  // Half turns on all three axes across +/-180.
   constexpr float pi = 3.14159265359f;
   for (auto rotation : {forza::xr::AxisX, forza::xr::AxisY, forza::xr::AxisZ}) {
     timeline.Reset();
@@ -64,6 +64,18 @@ int main() {
     Transform(m, 1, rotation(pi));
     for (int i = 0; i < 16; ++i) assert(std::abs(m[i] - shown[i]) < .0001f);
   }
+  // At -90 degrees the largest quaternion component changes from w to y.
+  // The reconstructed endpoints have opposite signs but only two degrees between them.
+  timeline.Reset();
+  Transform(m, 0, forza::xr::AxisY(-89 * pi / 180));
+  assert(timeline.Record(0, m));
+  Transform(m, 2, forza::xr::AxisY(-91 * pi / 180));
+  assert(timeline.Record(1, m) && timeline.Begin());
+  timeline.SeekBy(-.5);
+  assert(timeline.Sample(shown));
+  Transform(m, 1, forza::xr::AxisY(-pi / 2));
+  for (int i = 0; i < 16; ++i) assert(std::abs(m[i] - shown[i]) < .0001f);
+
   timeline.Reset();
   assert(!timeline.Begin());
   Transform(m, 1);

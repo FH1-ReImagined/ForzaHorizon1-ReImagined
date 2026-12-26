@@ -1,3 +1,4 @@
+#include "../platform/creator_replay.h"
 // FH1 TU4 pause composition: original native donor widgets, repository-owned
 // page geometry and controller. No second game's assets or translated code.
 // tu_address_map: TU4 addresses
@@ -29,6 +30,7 @@
 #include "../platform/fh1_festival_travel.h"
 #include "../platform/fh1_car_recovery.h"
 #include "../platform/offline_cars.h"
+#include "../kernel/input_own_read.h"
 #include "../kernel/live.h"
 #include "../kernel/native_keyboard.h"
 #include "../kernel/gamertag_text.h"
@@ -53,7 +55,6 @@ extern "C" REX_FUNC(__imp__sub_827DAB28);
 extern "C" REX_FUNC(__imp__sub_827DE0D0);
 extern "C" REX_FUNC(__imp__sub_827618F8);
 extern "C" REX_FUNC(__imp__sub_827540F8);
-extern "C" REX_FUNC(__imp__XamInputGetState);
 extern "C" REX_FUNC(__imp__XamUserGetName);
 extern "C" REX_FUNC(__imp__XamUserGetSigninState);
 
@@ -241,6 +242,7 @@ menu::PauseCapabilities Capabilities(Native& ui) {
     if (const auto row = fh1_pause_actions::FindRow(ui.base,state.screen,action))
       caps.native[action] = {true,row->enabled,NativeRowLabel(ui,row->text)};
   }
+  caps.instant_replay = caps.photo_mode && replay::CameraEnabled() && replay::CanOpenFromPause();
   // TU4's action list includes marketplace offers. The original Rally and
   // Club entry guards each query the mounted content database before entry.
   const auto content = Read(ui.base, 0x833D23E0);
@@ -454,6 +456,7 @@ std::string Description(std::string_view id, bool enabled) {
   if (id == "garage") return "Fast travel for car upgrades";
   if (id == "autoshow") return "Fast travel to buy cars";
   if (id == "settings") return "Audio, graphics, controls and difficulty";
+  if (id == "instant_replay") return "Rewind your drive";
   if (id == "photo_mode") return forza::online_photo::Active() ?
       "Single frame\nSession stays live" : "Frame your shot";
   if (id == "car_tuning") return "Adjust your current car setup";
@@ -1016,7 +1019,7 @@ bool DrawPauseTabs(Native& ui,const menu::Page& page,double elapsed) {
           const bool selected = cells[slot].selected;
           const auto& bounds = cells[slot].bounds;
           const bool has_trim = tab.frame_material != 0;
-          const auto face_color = selected && has_trim ? 0x481625u : color;
+          const auto face_color = selected && has_trim ? colors::selected_panel : color;
           Face(ui,tab.donor,tab.paper,tab.material,{r.x,r.y,r.w,r.h},face_color,3,selected?100:91);
           if (has_trim) {
             const double height = selected ? 5 : 2;
@@ -1729,6 +1732,14 @@ void Activate(Native& ui, const std::string& id) {
       (*action == menu::PauseAction::CreateGame && !caps.create_game)) return;
   if(*action==menu::PauseAction::LeaveSession&&!caps.leave_session)return;
   if(*action==menu::PauseAction::HorizonSolo&&!caps.can_go_solo)return;
+  if (*action == menu::PauseAction::InstantReplay) {
+    if (caps.instant_replay && replay::UpdatePlayback(true, false, 0, 0).active) {
+      Resume(ui);
+      if (state.screen) replay::UpdatePlayback(true, false, 0, 0);
+      else REXLOG_INFO("Creator replay: opened from native pause");
+    }
+    return;
+  }
   if (*action == menu::PauseAction::TuneCar && !caps.car_tuning) return;
   if (*action == menu::PauseAction::ChangeCar && !caps.change_car) return;
   if ((*action == menu::PauseAction::WorldMap || *action == menu::PauseAction::ChangeCar ||
@@ -1833,7 +1844,7 @@ void OpenQuit(Native& ui) {
 }
 std::optional<uint16_t> Pad(Native& ui) {
   ui.ctx.r3.u64 = 0; ui.ctx.r4.u64 = 0; ui.ctx.r5.u64 = ui.scratch;
-  __imp__XamInputGetState(ui.ctx, ui.base);
+  forza::OwnPadRead(ui.ctx, ui.base);
   if (ui.ctx.r3.u32) return std::nullopt;
   auto held = uint16_t(Read(ui.base, ui.scratch + 4) >> 16);
   const auto axes = Read(ui.base, ui.scratch + 8);
@@ -2189,10 +2200,7 @@ void Tick(PPCContext& ctx, uint8_t* base, uint32_t screen) {
       if (i==0 || i+1==state.tabs.size()) {
         if (!tab.icon || !tab.icon_material) { valid=false; break; }
         retained.push_back(tab.icon);
-        const auto* path = i==0 ? R"(GAME:\Media\UI\Textures\Horizon\Controller\LBumper.tga)"
-                                : R"(GAME:\Media\UI\Textures\Horizon\Controller\RBumper.tga)";
-        BindTexture(ui,tab.donor,tab.icon_material,path);
-        ui.CropImage(tab.icon_material,0,0,1,1);
+        ui.BindTabBumper(tab.donor.presentation, tab.icon_material, i != 0);
       }
       valid=tab.donor.Isolate(ui,retained) && valid;
     }

@@ -67,10 +67,8 @@
 #include <rex/ppc/func.h>
 
 #include <atomic>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -79,15 +77,22 @@
 REXCVAR_DECLARE(bool, forza_minimap_camera);
 
 #include "../platform/creator_replay.h"
-#include "../platform/creator_replay_camera.h"
+#include "../platform/creator_replay_pad.h"
+#include "../platform/hud_overlay.h"
 #include "../platform/drone_camera.h"
+#include "../platform/driving_gate.h"
+#include <chrono>
+#include <cstdio>
+#include "../platform/creator_replay_camera.h"
+#include "../kernel/live.h"
+#include "../platform/pause_car_access.h"
 #ifndef _WIN32
 #include <fcntl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #endif
 
-REXCVAR_DEFINE_BOOL(creator_camera, false, "Camera", "Enable the F8 free camera for filming");
+REXCVAR_DEFINE_BOOL(creator_camera, false, "Camera", "Enable Creator Camera in offline Colorado free roam");
 REXCVAR_DEFINE_BOOL(vr_head_pose_test, false, "VR",
                     "Experimental: apply a test head pose (FORZA_VR_POSE / FORZA_VR_POSE_FIFO) "
                     "to the in-car camera");
@@ -333,7 +338,7 @@ unsigned ReplayTestKeys() {
   unsigned mask = 0;
   if (path && *path) {
     if (auto* f = std::fopen(path, "r")) {
-      if (std::fscanf(f, "%u", &mask) != 1 || mask > 255) mask = 0;
+      if (std::fscanf(f, "%u", &mask) != 1 || mask > 1023) mask = 0;
       std::fclose(f);
     }
   }
@@ -341,7 +346,7 @@ unsigned ReplayTestKeys() {
 }
 
 // Both director readers run on the main loop. Advance only on presentation.
-bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]) {
+bool PromoView(uint8_t* base, uint32_t director, bool advance, bool available, float (&view)[16]) {
   using Clock = std::chrono::steady_clock;
   static thread_local uint32_t owner = 0;
   static thread_local bool active = false, was_down = false;
@@ -349,22 +354,54 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
   static thread_local float saved[16];
   static thread_local bool replaying = false, replay_down = false, pause_down = false, seeking = false;
   static thread_local bool orbiting = false;
-  static thread_local bool home_down = false;
+  static thread_local bool home_down = false, hud_down = false, hud_hidden = false;
   static thread_local float previous_target[3]{};
-  if (!Valid(director) || director != FirstViewDirector(base)) return false;
+  using forza::drone::Mode;
+  auto& camera_pad = forza::drone::Pad();
+  if (!Valid(director) || director != FirstViewDirector(base)) {
+    if (advance && !Valid(director)) camera_pad.SetMode(Mode::Off);
+    return false;
+  }
+  uint32_t presence = 0, region = 0;
+  const bool known = forza::LiveLocalActivity(presence, region);
+  if (!available || REXCVAR_QUERY(bool, mnk_mode) ||
+      !forza::pause_car_access::Allowed(known, presence, region, forza::NetworkOn(),
+                                        forza::LiveCurrentSession().has_value())) {
+    if (replaying) {
+      forza::replay::SetReplayWorld(0);
+      forza::replay::ReplayController().Capture(false);
+      forza::ReplayHud(false, false, 0, 0, -1);
+    }
+    camera_pad.SetMode(Mode::Off);
+    active = replaying = seeking = orbiting = false;
+    // Require a fresh key press after returning to eligible free roam.
+    was_down = replay_down = pause_down = home_down = true;
+    previous = {};
+    return false;
+  }
+  auto& controller = forza::replay::ReplayController();
+  const auto drive = forza::telemetry::Player().State();
+  using forza::telemetry::Drive;
+  if (controller.Suspended() || drive == Drive::kPause || drive == Drive::kRewind ||
+      drive == Drive::kMenu || drive == Drive::kLoading) {
+    camera_pad.SetMode(Mode::Off);
+    previous = {};
+    if (advance && replaying) forza::ReplayHud(false, false, 0, 0, -1);
+    return false;
+  }
   if (advance) {
+    auto keys = forza::drone::Keyboard();
+    if (!replaying) camera_pad.AddTo(keys);
     const unsigned test_keys = ReplayTestKeys();
-    auto key = [test_keys](int vk) {
-      if (test_keys) {
-        constexpr int keys[] = {int(rex::ui::VirtualKey::kF6), int(rex::ui::VirtualKey::kF7),
-                                int(rex::ui::VirtualKey::kOem4), int(rex::ui::VirtualKey::kOem6),
-                                int(rex::ui::VirtualKey::kHome), int(rex::ui::VirtualKey::kMenu),
-                                int(rex::ui::VirtualKey::kLeft), int(rex::ui::VirtualKey::kRight)};
-        for (unsigned i = 0; i < 8; ++i)
-          if (vk == keys[i] && (test_keys & (1u << i))) return true;
-      }
-      return forza::drone::Held(vk);
-    };
+    keys.replay |= (test_keys & 1) != 0;
+    keys.pause |= (test_keys & 2) != 0;
+    keys.earlier |= (test_keys & 4) != 0;
+    keys.later |= (test_keys & 8) != 0;
+    keys.jump |= (test_keys & 16) != 0;
+    keys.orbit |= (test_keys & 32) != 0;
+    keys.look_left |= (test_keys & 64) != 0;
+    keys.look_right |= (test_keys & 128) != 0;
+    keys.hud |= (test_keys & 512) != 0;
     const auto now = Clock::now();
     const double elapsed = previous == Clock::time_point{} ? 0. :
         std::chrono::duration<double>(now - previous).count();
@@ -372,15 +409,29 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
     previous = now;
     if (owner != director) active = false;
     owner = director;
-    const bool down = key(int(rex::ui::VirtualKey::kF8));
-    const bool replay_key = key(int(rex::ui::VirtualKey::kF6));
-    const bool pause_key = key(int(rex::ui::VirtualKey::kF7));
-    const double seek = 5 * std::min(elapsed, 0.5) *
-        (key(int(rex::ui::VirtualKey::kOem6)) - key(int(rex::ui::VirtualKey::kOem4)));
-    const bool pause_pressed = pause_key && !pause_down;
-    const bool home_key = key(int(rex::ui::VirtualKey::kHome));
-    const auto replay = forza::replay::UpdatePlayback(replay_key && !replay_down,
-        pause_pressed, seek, elapsed, home_key && !home_down);
+    const auto pad = replaying ? controller.Poll() : forza::replay::CameraPad{};
+    const bool down = keys.toggle;
+#if defined(_WIN32) && FORZA_TU4
+    constexpr bool can_replay = true;
+#else
+    constexpr bool can_replay = false;
+#endif
+    const bool replay_key = can_replay && keys.replay, pause_key = keys.pause;
+    const double seek = 5 * std::min(elapsed, 0.5) * (int(keys.later || (pad.buttons & 0x200)) - int(keys.earlier || (pad.buttons & 0x100)));
+    const bool pause_pressed = (pause_key && !pause_down) || (pad.pressed & 0x1000);
+    const bool home_key = keys.jump;
+    const bool toggle_replay = (replay_key && !replay_down) || (pad.pressed & 0x2000);
+    const auto replay = can_replay ? forza::replay::UpdatePlayback(toggle_replay,
+        pause_pressed, seek, elapsed, (home_key && !home_down) || (pad.pressed & 0x4000))
+        : forza::replay::ReplayFrame{};
+    controller.Capture(replay.active);
+    const bool hud_key = keys.hud;
+    if (!replaying) hud_hidden = false;
+    if (replay.active && ((hud_key && !hud_down) || (pad.pressed & 0x0080))) hud_hidden = !hud_hidden;
+    hud_down = hud_key;
+    if (replay.active || replaying)
+      forza::ReplayHud(replay.active && !hud_hidden, replay.paused, replay.age,
+                       replay.duration, replay.jump_age);
     home_down = home_key;
     if (replay.at_jump)
       REXLOG_INFO("Creator replay: paused at airborne apex ({:.2f}, {:.2f}, {:.2f}) {:.2f}s back",
@@ -391,7 +442,7 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
     pause_down = pause_key;
     if (replaying != replay.active || (!replay.active && down && !was_down)) {
       active = replaying != replay.active ? replay.active : !active;
-      REXLOG_INFO("Promo camera: {}", active ? "detached" : "following");
+      REXLOG_INFO("Creator Camera: {}", active ? "detached" : "following");
       if (active) {
         for (int i = 0; i < 16; ++i) saved[i] = LoadFloat(base, director + kViewMatrix + 4 * i);
       }
@@ -413,17 +464,19 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
     seeking = replay.active && seek != 0;
     replaying = replay.active;
     was_down = down;
+    // Both thumbsticks recentre OpenXR. Keep that chord and all replay inputs available.
+    camera_pad.SetMode(replaying || forza::xr::SessionRunning() ? Mode::Off :
+                       active ? Mode::Detached : Mode::Ready);
     if (active) {
-      const float move = float(dt) * (key(int(rex::ui::VirtualKey::kShift)) ? 15.f : 3.f);
+      const float move = float(dt) * (keys.boost ? 15.f : 3.f);
       const float turn = float(dt) * 35.f;
       HeadPose step{};
-      step.x = move * (key(int(rex::ui::VirtualKey::kL)) - key(int(rex::ui::VirtualKey::kJ)));
-      step.z = move * (key(int(rex::ui::VirtualKey::kI)) - key(int(rex::ui::VirtualKey::kK)));
-      step.y = move * (key(int(rex::ui::VirtualKey::kO)) - key(int(rex::ui::VirtualKey::kU)));
-      step.yaw = turn * (key(int(rex::ui::VirtualKey::kLeft)) - key(int(rex::ui::VirtualKey::kRight)));
-      step.pitch = turn * (key(int(rex::ui::VirtualKey::kUp)) - key(int(rex::ui::VirtualKey::kDown)));
-      const bool orbit =
-          replay.active && key(int(rex::ui::VirtualKey::kMenu)) && (step.yaw || step.pitch);
+      step.x = move * (keys.right - keys.left + pad.sticks[0]);
+      step.z = move * (keys.forward - keys.back + pad.sticks[1]);
+      step.y = move * (keys.up - keys.down);
+      step.yaw = turn * (keys.look_left - keys.look_right - pad.sticks[2]);
+      step.pitch = turn * (keys.look_up - keys.look_down + pad.sticks[3]);
+      const bool orbit = replay.active && (keys.orbit || pad.sticks[2] || pad.sticks[3]) && (step.yaw || step.pitch);
       if (orbit) {
         constexpr float radians = 0.01745329252f;
         forza::replay::Orbit(saved, target, step.yaw * radians, step.pitch * radians);
@@ -433,6 +486,10 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]
         REXLOG_INFO("Creator replay: orbit ended around ({:.2f}, {:.2f}, {:.2f}) at {:.2f}s back",
                     target[0], target[1], target[2], replay.age);
       orbiting = orbit;
+      if (step.yaw) {
+        forza::drone::Pan(saved, step.yaw);
+        step.yaw = 0;
+      }
       if (!step.IsIdentity()) forza::vr::ApplyHeadTransform(saved, forza::vr::ToTransform(step));
     }
   }
@@ -449,9 +506,10 @@ class PosedView {
     const bool xr = forza::xr::CockpitActive();
     const bool view_hook = std::strcmp(hook, "view") == 0;
     const bool trace = view_hook && forza::xr::Tracing();
-    if (forza::replay::CameraEnabled() && !xr && !REXCVAR_GET(vr_head_pose_test)) {
+    const bool enabled = forza::replay::CameraEnabled();
+    if (enabled || forza::drone::Pad().Enabled()) {
       float view[16];
-      if (PromoView(base, director, view_hook, view)) {
+      if (PromoView(base, director, view_hook, enabled && !xr && !REXCVAR_GET(vr_head_pose_test), view)) {
         matrix_ = forza::GuestPtr(base, director + kViewMatrix);
         std::memcpy(original_, matrix_, sizeof(original_));
         for (int i = 0; i < 16; ++i) PutFloat(posed_ + 4 * i, view[i]);
@@ -652,9 +710,7 @@ extern "C" REX_FUNC(sub_8284EF98) {
 extern "C" REX_FUNC(__imp__sub_825A9D20);
 extern "C" REX_FUNC(sub_825A9D20) {
   const uint32_t view = ctx.r3.u32;
-  PosedView posed(base, Valid(view) ? Load32(base, view + 8) : 0, "view");
-  // Capture the exact submitted gameplay view, including native look-around
-  // and blends, on its owning thread. Never read that matrix from render.
+  // Publish the gameplay heading before the detached view temporarily replaces it.
   if (REXCVAR_GET(forza_minimap_camera) && !REXCVAR_GET(vr_head_pose_test) &&
       !forza::xr::CockpitActive() && Valid(view)) {
     const auto director = Load32(base, view + 8);
@@ -666,6 +722,7 @@ extern "C" REX_FUNC(sub_825A9D20) {
           forza::camera::camera_world.load(std::memory_order_relaxed), forza::minimap::NowMs());
     }
   }
+  PosedView posed(base, Valid(view) ? Load32(base, view + 8) : 0, "view");
   __imp__sub_825A9D20(ctx, base);
 }
 

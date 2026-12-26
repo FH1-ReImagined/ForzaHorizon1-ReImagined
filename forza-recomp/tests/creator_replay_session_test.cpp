@@ -1,4 +1,5 @@
 #include "../src/platform/creator_replay.h"
+#include "../src/platform/creator_replay_pad.h"
 
 #include <cassert>
 #include <cmath>
@@ -49,6 +50,16 @@ int main() {
   RecordJumpContact(false, 10, now - .7);
   RecordJumpContact(false, 3, now - .6);
   RecordJumpContact(true, 0, now - .5);
+  // The menu can stay open longer than the rolling window. World time stops
+  // for the whole interval; a focus change or repeated bind cannot add it twice.
+  MarkPauseMenu();
+  assert(CanOpenFromPause());
+  { std::lock_guard lock(r.mutex); *r.pause_started -= 60; }
+  SetReplayWorld(10, true);
+  assert(!PlayerRenderPose(42, pose, shown) && CanOpenFromPause());
+  SetReplayWorld(10);
+  assert(r.time_paused >= 60);
+  { std::lock_guard lock(r.mutex); r.time_paused = 0; } // Clock for synthetic samples below.
   auto frame = UpdatePlayback(true, false, 0, 0);
   assert(frame.active && frame.paused && frame.age == 0);
   RecordJumpContact(false, 1, now - .4);
@@ -76,4 +87,49 @@ int main() {
   assert(!PlayerRenderPose(42, pose, shown));
   assert(!r.timeline.Active() && !r.wheels[0].Active() && !r.jumps.Latest() && !r.clip_jump);
   SetReplayWorld(0);
+  assert(!CanOpenFromPause());
+  ReplayPad pad;
+  uint16_t b = 0x1000;
+  int16_t sticks[4] = {4000,0,20000,0};
+  pad.Capture(true);
+  pad.Route(b, sticks);
+  const auto opening = pad.Poll();
+  assert(!b && !opening.pressed && opening.sticks[0] == 0 && opening.sticks[2] > .4f);
+  b = 0; pad.Route(b, sticks);
+  b = 0xc010; pad.Route(b, sticks);
+  assert(b == 0x8010 && pad.Poll().pressed == 0x4000 && !pad.Poll().pressed);
+  b = 0x2000; pad.Route(b, sticks);
+  assert(pad.Poll().pressed == 0x2000);
+  pad.Capture(false);
+  b = 0x2000; pad.Route(b, sticks); assert(b == 0);
+  b = 0; pad.Route(b, sticks);
+  b = 0x2000; pad.Route(b, sticks); assert(b == 0x2000);
+
+  pad.Capture(true);
+  b = 0; pad.Route(b, sticks);
+  b = 0x2210; pad.Route(b, sticks);
+  assert(b == 0x10);  // Start opens the menu while B and RB are still held.
+  pad.BindPauseMenu(10);
+  b = 0x3200; sticks[0] = 25000; pad.Route(b, sticks);
+  assert(pad.Suspended() && b == 0x1000 && sticks[0] == 25000);  // Fresh A only.
+  assert(!pad.Poll().pressed && !pad.Poll().sticks[0]);
+
+  pad.SetWorldPaused(true);
+  pad.UnbindPauseMenu(10);
+  b = 0x0200; pad.Route(b, sticks);
+  assert(pad.Suspended() && b == 0);  // Releasing B doesn't release RB.
+  b = 0; pad.Route(b, sticks);
+  b = 0x2200; pad.Route(b, sticks);
+  assert(b == 0x2200);  // Both work in pause once released and pressed again.
+  pad.BindPauseMenu(20);
+  pad.SetWorldPaused(false);
+  pad.UnbindPauseMenu(10);  // Teardown of an older screen must leave the bound screen alone.
+  b = 0x2000; pad.Route(b, sticks);
+  assert(pad.Suspended() && b == 0x2000);
+  pad.UnbindPauseMenu(20);
+  b = 0x2000; pad.Route(b, sticks);
+  assert(!pad.Suspended() && b == 0 && !pad.Poll().pressed && sticks[0] == 0);
+  b = 0; pad.Route(b, sticks);
+  b = 0x1000; pad.Route(b, sticks);
+  assert(b == 0 && pad.Poll().pressed == 0x1000);
 }

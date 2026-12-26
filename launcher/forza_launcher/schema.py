@@ -68,11 +68,14 @@ CAMERA_FOVS = (
 )
 CAMERA_FOV_KEYS = {key for key, _, _ in CAMERA_FOVS}
 add("creator_camera", "Creator Camera", "Display", "bool", False,
-    "Press F8 (or the pad's Back button) to detach the camera or resume following the car. "
-    "Move with I/K, J/L and O/U, or the D-pad with LB/RB for down/up; look with the arrow keys "
-    "or the right stick, and hold Shift or X to fly faster. In offline TU4 free roam, "
-    "F6 opens the last 30 seconds of the player car. Hold [ or ] to scrub, F7 to play or pause, "
-    "Home to find the last jump, and Alt + arrows to orbit. F6 returns to live driving. Works outside VR cockpit mode.",
+    "Off by default. Go to Online > Servers, select Offline and click Use this server. "
+    "Turning off Sign in to Xbox LIVE is not enough. Turn off Settings > Controls > Keyboard and mouse. "
+    "In Colorado free roam, press numpad divide or click both sticks together to detach or follow the car. "
+    "Move with I/K, J/L and O/U or the D-pad and bumpers. Look with the arrows or right stick. "
+    "Hold Shift or X to fly faster. The stick shortcut is reserved for recentering in VR. "
+    "On Windows with TU4, F6 or Instant Replay in the pause menu opens up to 30 seconds of player-car replay. "
+    "Hold [ or ] to scrub, use numpad multiply to play or pause, Home for the last jump, and Alt + arrows to orbit. "
+    "H toggles the controls overlay and F6 returns to live driving. Works outside VR cockpit mode.",
     "Camera", restart=True)
 for key, label, stock in CAMERA_FOVS:
     add(key, f"{label} base FOV (vertical degrees)", "Display", "choice", 0,
@@ -212,10 +215,10 @@ if IS_WINDOWS:
                                 ("4k", "3840 x 2160 (4K)")], platform="windows", restart=True)
 
 add("forza_antialiasing", "Anti-aliasing", "Display", "choice", "game",
-    "Game default preserves guest MSAA. SMAA 1x is spatial and needs no NVIDIA runtime. "
+    "Game default uses the game's own anti-aliasing, as set in Scene anti-aliasing (MSAA). SMAA 1x is spatial and needs no NVIDIA runtime. "
     "DLAA and FSR Native AA are temporal at output resolution. A separate method is available "
     "only with upscaling off; filtering occurs before the native HUD.", "Picture",
-    choices=[("game", "Game default (MSAA)"), ("smaa", "SMAA 1x"),
+    choices=[("game", "Game default"), ("smaa", "SMAA 1x"),
              *([("dlaa", "NVIDIA DLAA")] if IS_WINDOWS else []),
              ("fsr3_native", "FSR Native AA (TAA)")], restart=True)
 add("swap_post_effect", "Anti-aliasing post effect", "Display", "choice", "none",
@@ -269,9 +272,24 @@ add("forza_pause_on_controller_disconnect", "Pause when the controller disconnec
 add("world_shadow_detail", "Shadow detail", "Display", "choice", "console",
     "How far away small objects (trees on a hillside, posts, rocks, bushes) still cast a shadow. "
     "Console is the game's own range; High casts them 3 times as far, Ultra 10 times. A few "
-    "hundred more shadow draws a frame; see docs/graphics-detail.md for the measured cost.",
+    "hundred more shadow draws a frame; see docs/graphics-detail.md for the measured cost. "
+    "Very low is below the console's picture, only for weak integrated graphics that cannot hold "
+    "30 FPS at Console: no sun shadows outside the cockpit view by day, and from dusk to dawn only the "
+    "cars cast shadows (the headlights still light the road). On a 10th-generation Intel UHD with one "
+    "memory module it made the built-in benchmark 72% faster on Vulkan (7.7 to 13.3 FPS) and 53% faster on "
+    "Direct3D 12 (6.2 to 9.4 FPS), with a 540p scene and anti-aliasing off. "
+    "Nothing sets it for you; not used with ReGPU (experimental).",
     "World detail",
-    choices=[("console", "Console"), ("high", "High"), ("ultra", "Ultra")], restart=True)
+    choices=[("very_low", "Very low (below console)"), ("console", "Console"), ("high", "High"),
+             ("ultra", "Ultra")], restart=True)
+add("world_reflection_detail", "Reflection detail", "Display", "choice", "console",
+    "How often the reflections on the cars are redrawn. Console redraws all of them every frame. Very "
+    "low is below the console's picture, only for weak integrated graphics that cannot hold 30 FPS at "
+    "Console: it redraws a sixth of them a frame, so while driving they follow the world a few frames "
+    "late. It saves little: on a 10th-generation Intel UHD, on top of Shadow detail Very low, it was 5% "
+    "faster on Vulkan and 9% faster on Direct3D 12. Nothing sets it for you.",
+    "World detail", choices=[("very_low", "Very low (below console)"), ("console", "Console")],
+    restart=True)
 add("world_texture_detail", "Distant texture detail", "Display", "choice", "console",
     "Sharper terrain, road and scenery textures in the distance (the track's texture LOD bias: "
     "Console 0, High -0.5, Ultra -1). Best with 8x or 16x anisotropic filtering; Ultra can "
@@ -286,6 +304,14 @@ add("world_car_detail", "Car detail", "Display", "choice", "console",
     "in-game Graphics screen, where it applies without a restart.",
     "World detail",
     choices=[("console", "Console"), ("high", "High"), ("ultra", "Ultra")])
+add("world_lighting", "Lighting", "Display", "choice", "console",
+    "Console is the game's own look: a warm, yellow tint on the sun, the ground bounce and the "
+    "haze. Realistic keeps each light's brightness but makes its colour closer to real daylight "
+    "(the sun stays warm at sunrise and sunset) and lightens the colour grading. Shadow depth "
+    "stays the game's; shadows follow the sky light's colour. It adds no GPU work. Also in the "
+    "in-game Graphics screen, where it applies without a restart. See docs/graphics-detail.md.",
+    "World detail",
+    choices=[("console", "Console"), ("realistic", "Realistic")])
 add("livery_bake_scale", "Paint job detail", "Display", "choice", 1,
     "Sharper vinyls and decals on cars in free roam and races. The Paint Shop shows your "
     "design at full detail, but for driving the game draws it into a 1024x1024 texture per car, "

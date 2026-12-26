@@ -1,56 +1,57 @@
-# Promo camera (TU4)
+# Creator Camera and Instant Replay
 
-In the launcher, enable **Settings → Display → Camera → Creator Camera**,
-then start the game. Both the launcher and game must include the feature.
-For a direct launch, the environment variable `FORZA_PROMO_CAMERA=1` also enables it.
-Use a normal single-player view with VR cockpit and
-`vr_head_pose_test` off. Press **F8** (or the pad's **Back** button) in the game window to
-detach at the current camera position. Press it again to resume the game camera.
+Creator Camera is off by default on all platforms. Instant Replay requires Windows and Title Update 4.
+Enable **Settings → Display → Camera → Creator Camera** in the launcher. Go to **Online → Servers**,
+select **Offline** and click **Use this server**. Turning off **Sign in to Xbox LIVE** is not enough.
+Turn off **Settings → Controls → Keyboard and mouse** before starting the game.
+For a direct launch, `FORZA_PROMO_CAMERA=1` enables Creator Camera. Leave
+`live_server` empty. Both features work in offline Colorado free roam outside VR cockpit mode.
+Turning on **Keyboard and mouse** or the VR test pose (`vr_head_pose_test`) ends an active replay
+and clears the recording. Turn the setting off and drive again to record a new clip.
 
-It runs on every platform: the keyboard is the window's own key events and the pad is the
-same merged controller state the game polls, with no OS key polling.
+## Free camera
 
-| Input | Movement |
-| --- | --- |
-| I / K | Forward / backward |
-| J / L | Left / right |
-| O / U | Up / down |
-| Arrow keys | Turn and tilt |
-| Hold Shift | Increase travel from 3 to 15 metres per second |
+Press **numpad divide** or click **both sticks together** to detach at the current view.
+Repeat to follow the car. During a VR session the stick shortcut stays with headset recentering.
+The keyboard and controller work together. Opposite directions cancel.
 
-The pad mirrors the same actions, and is preferred when both are used:
+| Keyboard | Controller | Camera movement |
+| --- | --- | --- |
+| I / K | D-pad up / down | Forward / backward |
+| J / L | D-pad left / right | Left / right |
+| O / U | RB / LB | Up / down |
+| Arrow keys | Right stick | Turn and tilt |
+| Hold Shift | Hold X | Increase travel from 3 to 15 metres per second |
 
-| Pad | Movement |
-| --- | --- |
-| D-pad | Forward / backward / left / right |
-| Right stick | Turn and tilt |
-| LB / RB | Down / up |
-| X | Boost (the Shift speed) |
-| Back | Toggle the camera |
+The detached camera takes these controller inputs. Steering and triggers still drive the
+live car. **Back** still opens the map. F7 and F8 keep their normal shortcuts.
 
-For a drive-by, park the camera looking across the road, release the camera
-keys, then drive using a controller. The game keeps simulating. Streaming
-and HUD behavior still follow the game, so stay near the car for filming.
+## Instant Replay (Windows TU4)
 
-## Rewind a jump
+Press **F6** or choose **Instant Replay** from the pause menu. The replay camera starts in your
+current view, including bumper, hood and cockpit views. Choose an exterior chase view first to
+see the whole car. Replay opens paused at the latest recorded frame and keeps up to 30 seconds
+of motion for the car body and all four wheels.
 
-Enable Creator Camera in the launcher, start **offline Colorado free roam**,
-and switch to an exterior chase view. Drive the jump. The recorder keeps a
-rolling 30 seconds of the player car's body and four wheel poses, including
-body pitch and roll, wheel steering and suspension position. You can also
-replay a shorter clip after starting.
+The stock menu lists **Instant Replay** after **Photo Mode**. In Menu 2.0, it appears beside
+**Photo Mode** on Home when a replay is available.
 
-| Input | Replay control |
-| --- | --- |
-| F6 | Freeze the current clip at its last pose, or leave replay |
-| Hold [ / ] | Scrub backward / forward at five seconds per second; release to hold |
-| F7 | Play / pause from the selected point |
-| Home | Pause at the highest recorded airborne pose of the last completed jump in the clip |
-| Alt + arrow keys | Orbit around the recorded car |
-| I/K, J/L, O/U and arrows | Fly and look around the recorded car |
+| Keyboard | Controller | Replay control |
+| --- | --- | --- |
+| F6 | B | Return to live driving (F6 also opens a replay) |
+| Hold [ / ] | Hold LB / RB | Scrub backward / forward at five seconds per second |
+| Numpad multiply | A | Play / pause |
+| Home | X | Pause at the apex of the latest completed jump in the replay |
+| I / K / J / L | Left stick | Move the camera |
+| O / U | | Move the camera up / down |
+| Alt + arrows | Right stick | Orbit around the replay car |
+| H | Right stick press (R3) | Toggle the replay controls overlay |
 
-To film the apex, press **F6** after landing and tap **Home**. You can also
-hold **[** to pick the moment yourself. Hold **Alt + Left** to orbit. Driving input still
-reaches the live car. F6 brings the camera back to its current location.
-Traffic, tire smoke, lighting and other world activity run live. The clip
-holds car poses in memory and is discarded on leaving the recording session.
+During a replay the camera takes both sticks and the replay buttons. The triggers still
+control the live car. **Start** opens the normal pause menu. Release any replay buttons you
+were holding before pressing them again in the menu. Resume to regain replay controls at
+the same playback position.
+
+To see a jump's apex, open Instant Replay after landing and press **Home** or **X**. Traffic,
+tire smoke, lighting and other world activity follow the live simulation. Instant Replay
+keeps car poses in memory until you leave eligible free roam.

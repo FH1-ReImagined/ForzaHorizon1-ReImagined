@@ -2,7 +2,6 @@
 #pragma once
 
 #include "native_social_hud.h"
-#include <rex/ui/virtual_key.h>
 #include <string>
 
 struct ImFontAtlas;
@@ -20,6 +19,7 @@ void InstallHud(rex::ui::ImGuiDrawer* drawer, rex::ui::WindowedAppContext& app_c
                 rex::ui::Window* window);
 
 // Passive performance overlay: Off / FPS / FPS with frame-time history.
+void ReplayHud(bool visible, bool paused, double age, double duration, double jump_age);
 void ConfigurePerformanceFont(ImFontAtlas* atlas);
 void PerformanceOverlayFrame();  // called only for guest VdSwap, any thread
 void UpdatePerformanceOverlay(); // checks its hot cvar, any thread
@@ -40,10 +40,6 @@ struct HudKeys {
 };
 bool NativeTextKeys(bool active);  // Window input for a guest-rendered keyboard; never opens a host dialog.
 HudKeys TakeNativeTextKeys();
-// A physical key currently held, from the window's own key events (any platform).
-bool HudKeyHeld(rex::ui::VirtualKey key);
-// Whether a native editor owns the keyboard right now (its keys are text, not shortcuts).
-bool HudKeysActive();
 void HudWantKeys(SocialHudOwner owner, bool on);  // any thread
 HudKeys HudTakeKeys(SocialHudOwner owner);
 
