@@ -72,31 +72,40 @@ bool EnvOn(const char* name) {
   return !(v && std::strcmp(v, "0") == 0);
 }
 
-void SetSync(bool on) {
-  for (rex::cvar::FlagEntry& entry : rex::cvar::GetRegistry()) {
+// Use the entry directly so a temporary change keeps the setting's original source.
+bool ChangeSync(bool on) {
+  for (const auto& entry : rex::cvar::GetRegistry()) {
     if (entry.name == "sync_pipeline_creation") {
-      entry.setter(on ? "true" : "false");
-      return;
+      const char* value = on ? "true" : "false";
+      return entry.getter() != value && entry.setter(value);
     }
   }
+  return false;
 }
 
 std::mutex g_sync_mutex;
 uint64_t g_generation = 0;  // Protected with the corresponding flag update.
+bool g_holding = false;
 
-// Sets the SDK setting now and clears it kWindow after the last call.
+// Only undo a change we made. Renewals extend the timer without writing over a
+// user turning sync off, and an already enabled setting needs no timer at all.
 void HoldSync() {
   uint64_t generation;
   {
     std::lock_guard lock(g_sync_mutex);
+    if (!g_holding) {
+      if (!ChangeSync(true)) return;
+      g_holding = true;
+    }
     generation = ++g_generation;
-    SetSync(true);
   }
   std::thread([generation] {
     std::this_thread::sleep_for(kWindow);
     // An expired timer must not clear a hold renewed between its check and flag write.
     std::lock_guard lock(g_sync_mutex);
-    if (g_generation == generation) SetSync(false);
+    if (g_generation != generation) return;
+    ChangeSync(false);
+    g_holding = false;
   }).detach();
 }
 

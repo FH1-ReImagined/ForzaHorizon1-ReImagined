@@ -14,19 +14,26 @@
 std::vector<std::function<void()>> timers;
 struct FakeTimer { template<class F> FakeTimer(F f) { timers.emplace_back(f); } void detach() {} };
 std::atomic<bool> sync_on{false};
+std::atomic<int> writes{0};
 std::mutex gate_mutex;
 std::condition_variable gate_cv;
 bool block_expiry=false,expiry_entered=false,release_expiry=false,renew_entered=false,renew_done=false;
-void SetFlag(const char* value) {
+bool SetFlag(const char* value) {
+  ++writes;
   const bool on=std::string(value)=="true";
   if (!on && block_expiry) {
     std::unique_lock lock(gate_mutex);expiry_entered=true;gate_cv.notify_all();
     if (!gate_cv.wait_for(lock,std::chrono::seconds(1),[]{return release_expiry;})) std::abort();
   }
   sync_on=on;
+  return true;
 }
 namespace rex::cvar {
-struct FlagEntry { std::string name; void(*setter)(const char*); };
+struct FlagEntry {
+  std::string name;
+  bool (*setter)(const char*);
+  std::string getter() const { return sync_on ? "true" : "false"; }
+};
 std::vector<FlagEntry>& GetRegistry() { static std::vector<FlagEntry> r{{"sync_pipeline_creation",SetFlag}};return r; }
 }
 int64_t now_ms=1000;
@@ -70,6 +77,53 @@ int main(int argc,char**argv) {
   } else if(mode=="expiry") {
     HoldSync();HoldSync();timers[0]();require(sync_on,"stale timer cannot clear renewed hold");
     timers[1]();require(!sync_on,"latest timer expires hold");
+  } else if(mode=="preference") {
+    sync_on=true;
+    HoldSync();
+    forza::thumbnail_sync::HoldForReplayMovie();
+    for (auto& timer : timers) timer();
+    require(sync_on,"--sync_pipeline_creation=true survives overlapping holds");
+    require(timers.empty() && writes==0,"already enabled sync needs no timer or writes");
+
+    sync_on=false;
+    HoldSync();
+    HoldSync();
+    require(sync_on && timers.size()==2,"a later off setting gets a temporary hold");
+    timers[1]();
+    require(!sync_on,"the last renewal restores off");
+    HoldSync();
+    require(timers.size()==3,"the next cycle starts a fresh timer");
+    timers[0]();
+    require(sync_on,"a late timer cannot end the next cycle");
+    timers[2]();
+    require(!sync_on,"the next cycle restores off too");
+  } else if(mode=="override") {
+    HoldSync();
+    require(sync_on,"first hold enabled sync");
+    sync_on=false;
+    HoldSync();
+    require(!sync_on,"renewal respects an explicit off during the hold");
+    for (auto& timer : timers) timer();
+    require(!sync_on && writes==1,"expiry leaves an explicit off alone");
+  } else if(mode=="absent") {
+    auto& registry=rex::cvar::GetRegistry();
+    const auto flag=registry.front();
+    registry.clear();
+    HoldSync();
+    registry.push_back(flag);
+    sync_on=true;
+    for (auto& timer : timers) timer();
+    require(sync_on && timers.empty() && writes==0,"late registration keeps its own value");
+    sync_on=false;
+    HoldSync();
+    require(sync_on && timers.size()==1,"a registered off flag gets a hold");
+    registry.clear();
+    timers.front()();
+    require(writes==1,"expiry rechecks registration");
+    registry.push_back(flag);
+    sync_on=false;
+    HoldSync();
+    require(sync_on,"a missing flag at expiry does not block later holds");
   } else if(mode=="photo") {
     forza::thumbnail_sync::HoldForPhotoMode();require(sync_on&&timers.size()==1,"first photo holds sync");
     now_ms=1999;for(int i=0;i<60;++i)forza::thumbnail_sync::HoldForPhotoMode();
@@ -93,6 +147,9 @@ int main(int argc,char**argv) {
 #endif
     forza::thumbnail_sync::HoldForPhotoMode();
     require(!sync_on&&timers.empty(),"FORZA_PHOTO_SYNC=0 leaves sync unchanged");
+    sync_on=true;
+    forza::thumbnail_sync::HoldForPhotoMode();
+    require(sync_on && timers.empty() && writes==0,"disabled photo hook leaves forced sync alone");
   }
   std::cout<<"PASS "<<mode<<'\n';
 }
