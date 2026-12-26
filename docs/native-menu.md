@@ -27,8 +27,10 @@ The Festival ticket opens the Festival tab with Career Stats selected. In activi
 without a profile or sponsor action, Home can offer Career Stats directly.
 In free roam, Forza Live shares the lower strip with Message Center and Photo Mode when available.
 In offline Colorado free roam, [Drone Mode](drone-mode.md) opens Photo Mode with a free camera.
-Press the right stick or T to switch cameras. One action fills the strip.
-With no actions the map and tickets grow taller.
+Press the right stick or T to switch cameras. With both expansions installed
+and Drone Mode, Instant Replay and Forza Live all available, open Message Center
+from **Festival** to the right of Home.
+One action fills the strip. With no actions the map and tickets grow taller.
 A published, disabled action keeps its place and cannot be activated. Press **RB**
 once for **Festival**, which also collects sponsor challenges and the other activities
 available to the current player.

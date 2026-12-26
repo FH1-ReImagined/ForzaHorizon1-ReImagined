@@ -20,6 +20,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -43,6 +44,11 @@ class FolderBlocked(BuildError):
     """The data folder cannot be written: Windows denied access (OneDrive, antivirus, Controlled folder
     access, #38), or on Linux it is read-only (in the Flatpak: a folder the sandbox may only read,
     #717). The player should allow the access or choose another folder."""
+
+
+class FolderUnbuildable(FolderBlocked):
+    """Windows: the data folder's path has characters the build tools cannot read on this PC (#1040). Like
+    FolderBlocked the player chooses another folder, but nothing was denied: no "access denied" is kept."""
 
 
 class BuildBusy(BuildError):
@@ -76,6 +82,7 @@ class Options:
     prefer_downloaded: bool = False
     clean: bool = False
     title_update: str = ""   # the player's TU4 package (recommended: Rally, 1000 Club; optional)
+    holder: str = ""         # who builds, in plain words, for one refused by the build lock (HOLDER_*)
 
     def __post_init__(self):
         self.root = Path(self.root)
@@ -94,8 +101,8 @@ def project_dir() -> Path | None:
 
 
 def sdk_overlay_archive() -> Path | None:
-    """The patched SDK pieces CI builds (Linux: plugin, runtime, codegen tool; Windows: the whole
-    SDK prefix), shipped next to the launcher."""
+    """The patched SDK pieces CI builds (Linux: plugin, runtime, codegen tool, headers and
+    share/rexglue; Windows: the whole SDK prefix), shipped next to the launcher."""
     name = f"rexglue-overlay-{PLAT}-amd64.tar.gz"
     for d in (paths.app_dir() / "sdk-overlay", paths.LAUNCHER_ROOT / "sdk-overlay", paths.app_dir()):
         if (d / name).is_file():
@@ -197,15 +204,15 @@ def build_root(root: Path, rep: Reporter) -> Path:
 
 
 EXCLUDE_DIRS = {"out", "__pycache__", ".git"}
-# Original preparation source only; no generated tuning assets are distributed.
-NATIVE_TUNING_FILES = ("native_tuning_assets.py",)
+# Tuning preparation ships its original lock artwork alongside the tool.
+NATIVE_TUNING_FILES = ("native_tuning_assets.py", "native_menu/icons/tuning_lock.xds")
 
 # Original resource preparation shipped with the project; no generated game assets.
 NATIVE_MENU_FILES = ("native_menu_scene.py", "native_sponsor_marks.py", "xdc_decode.py", "offline_cars_flow.py", "lzx_delta.py",
                      "native_menu/fh1_donors.json", "native_menu/icons/ATTRIBUTION.md",
                      "native_menu/icons/FONT-AWESOME-LICENSE.txt",
                      *(f"native_menu/icons/{name}.xds" for name in
-                       ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection", "social_search", "social_block", "message_center", "playlist_brand")))
+                       ("change_car", "tune_car", "garage", "autoshow", "social_friends", "social_world", "social_game", "social_requests", "social_chat", "social_connection", "social_search", "social_block", "message_center", "playlist_brand", "tuning_lock")))
 
 
 # ReGPU (the thirdparty/ReGPU submodule, FH1-ReImagined/ReGPU) is built only into the Windows GPU plugin
@@ -243,10 +250,11 @@ def source_files(proj: Path, windows: bool = IS_WIN):
 
 def server_files(server: Path):
     """The Forza Live server files a release ships, relative to server/ (the submodule): the
-    entry point and the forza_live package with its data, without tests or caches."""
+    entry point and the forza_live package with its data and operator panel static assets,
+    without tests or caches."""
     yield Path("forza_live_server.py")
     for f in sorted((server / "forza_live").rglob("*")):
-        if f.is_file() and f.suffix in (".py", ".xml") and "__pycache__" not in f.parts:
+        if f.is_file() and f.suffix in (".py", ".xml", ".html", ".css", ".js") and "__pycache__" not in f.parts:
             yield f.relative_to(server)
 
 
@@ -517,6 +525,33 @@ def root_hint(cwd):
     return CURRENT_ROOT or cwd
 
 
+ANSI_CODEC = "mbcs"     # Windows: the PC's ANSI code page
+
+
+def decode_output_line(raw: bytes, ansi=None) -> str:
+    """A line of a program's output (Windows): UTF-8 when it is valid UTF-8, else the PC's ANSI code page (what
+    native tools write), never failing. A line's \r\n becomes \n, as in text mode."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        try:
+            text = raw.decode(ansi or ANSI_CODEC, errors="replace")
+        except LookupError:      # (no such codec outside Windows)
+            text = raw.decode("utf-8", errors="replace")
+    return text[:-2] + "\n" if text.endswith("\r\n") else text
+
+
+def decoded_lines(stream, ansi=None):
+    """The lines of a program's byte output (Windows), decoded by decode_output_line and split as text mode splits
+    them: at \n, \r\n and a lone \r."""
+    for raw in stream:
+        parts = decode_output_line(raw, ansi).split("\r")
+        for part in parts[:-1]:
+            yield part + "\n"
+        if parts[-1]:
+            yield parts[-1]
+
+
 def run(cmd, cwd, env, rep: Reporter, on_line=None, low_priority=False, monitor=None):
     """Run a command, streaming its output to rep.log; raises BuildError on failure and
     Cancelled when the player cancels."""
@@ -547,10 +582,13 @@ def run(cmd, cwd, env, rep: Reporter, on_line=None, low_priority=False, monitor=
             kw["preexec_fn"] = (lambda: (die(), os.nice(10))) if low_priority else die
         elif low_priority:
             kw["preexec_fn"] = lambda: os.nice(10)
+    # Windows: a program's line that is not UTF-8 is in the PC's ANSI code page (a native tool, #1040): read as
+    # bytes and decoded per line, so the log shows the real letters. Elsewhere: text as before.
+    text_kw = (dict(text=False) if IS_WIN else
+               dict(text=True, encoding="utf-8", errors="replace", bufsize=1))
     try:
         proc = subprocess.Popen([str(c) for c in cmd], cwd=str(cwd), env=env, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True,
-                                encoding="utf-8", errors="replace", bufsize=1, **kw)
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **text_kw, **kw)
     except OSError as e:
         raise failure(f"Could not start {cmd[0]}: {e}") from e
     denied = []     # lines saying access was denied (Windows: OneDrive, antivirus, Controlled folder access)
@@ -567,7 +605,7 @@ def run(cmd, cwd, env, rep: Reporter, on_line=None, low_priority=False, monitor=
                 return
     threading.Thread(target=watch, daemon=True).start()
     try:
-        for line in proc.stdout:
+        for line in (decoded_lines(proc.stdout) if IS_WIN else proc.stdout):
             line = line.rstrip("\n")
             output_tail = (output_tail + "\n" + line[-2000:])[-5500:]
             if len(error_lines) < 3 and re.search(
@@ -797,18 +835,90 @@ def ensure_toolchain(opts: Options, rep: Reporter, lo, hi):
     return tools
 
 
+# The SDK trees the Linux overlay carries (#1195): ReIGlue's headers (the entries of include/ that
+# the SDK's own install rules make: rex/ and the headers it vendors) and the sources the SDK gives a
+# game to compile (share/rexglue/: rex_app.cpp, the entry point). Each replaces the nightly's tree of
+# the same name whole, so no nightly file stays among ReIGlue's; the other entries of include/ (the
+# third-party projects' own headers) stay the nightly's. An overlay made before carried none.
+
+
+def overlay_trees(archive: Path) -> list[str]:
+    """The trees of include/ and share/rexglue/ an overlay archive carries, as SDK-relative paths
+    ("include/rex", "include/toml++", "share/rexglue", or a single header "include/xxhash.h").
+    A member name with a "." or ".." part after a leading "./" names no tree."""
+    found = set()
+    with open(archive, "rb") as raw, tarfile.open(fileobj=raw, mode="r|*") as tar:
+        for member in tar:
+            parts = [part for part in member.name.split("/") if part]  # not Path: it drops "." parts
+            parts = parts[1:] if parts and parts[0] == "." else parts
+            if not parts or any(part in (".", "..") for part in parts):
+                continue
+            if len(parts) >= 2 and parts[0] == "include":
+                found.add(f"include/{parts[1]}")
+            elif len(parts) >= 3 and parts[:2] == ["share", "rexglue"]:
+                found.add("share/rexglue")
+    return sorted(found)
+
+
+def dev_overlay_trees(dev: Path) -> list[str]:
+    """The same for a development overlay: include/'s entries that are ReIGlue's own (not links to
+    the nightly's) and share/rexglue/. An older one links include/ and share/ to the nightly's whole."""
+    trees = []
+    inc = dev / "include"
+    if not inc.is_symlink() and (inc / "rex/version.h").is_file() and not (inc / "rex").is_symlink():
+        trees += [f"include/{e.name}" for e in sorted(inc.iterdir()) if not e.is_symlink()]
+    share = dev / "share/rexglue"
+    if not (dev / "share").is_symlink() and not share.is_symlink() and (share / "rex_app.cpp").is_file():
+        trees.append("share/rexglue")
+    return trees
+
+
+def _remove_tree(stage: Path, tree: str) -> None:
+    """Deletes one of overlay_trees' or dev_overlay_trees' trees from a staged SDK: only a direct
+    child of stage/include or stage/share/rexglue itself, and never through a link."""
+    parts = Path(tree).parts
+    if not ((len(parts) == 2 and parts[0] == "include" and parts[1] not in (".", "..")) or
+            parts == ("share", "rexglue")):
+        raise BuildError(f"The patched SDK names a folder it may not replace: {tree}")
+    parent = stage / parts[0]
+    if parent.is_symlink():
+        raise BuildError(f"The SDK's {parts[0]} folder is a link; not replacing {tree} in it")
+    path = stage / tree
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def apply_overlay(overlay: Path, stage: Path, cancelled=lambda: False) -> None:
+    """Unpacks a Linux overlay archive over the unpacked nightly in stage, as a player's launcher
+    does: the trees of include/ and share/rexglue/ it carries replace the nightly's whole (#1195).
+    CI stages the SDK its game-source tests compile against with this too
+    (launcher/packaging/ci_stage_sdk.py)."""
+    for tree in overlay_trees(overlay):
+        _remove_tree(stage, tree)
+    fetch.extract_tar(overlay, stage, cancelled=cancelled)
+
+
 def sdk_identity(overlay: Path | None, dev: Path | None) -> str:
     ident = f"{pins.SDK_TAG}|{overlay.stat().st_size if overlay else (str(dev) if dev else 'none')}"
     if overlay is None and dev is not None:
         helper = dev / "lib/cmake/rexglue/rexglue_helpers.cmake"
         if helper.is_file():
             ident += "|cmake=" + hashlib.sha256(helper.read_bytes()).hexdigest()
+        # ReIGlue's headers and rex_app.cpp: version.h has the SDK build's time, so a rebuilt
+        # development overlay stages again.
+        trees = dev_overlay_trees(dev)
+        for tree, mark in (("include/rex", "include/rex/version.h"), ("share/rexglue", "share/rexglue/rex_app.cpp")):
+            if tree in trees:
+                ident += f"|{tree}=" + hashlib.sha256((dev / mark).read_bytes()).hexdigest()
     return ident
 
 
 def ensure_sdk(opts: Options, rep: Reporter, lo, hi) -> Path:
-    """The patched SDK prefix: the pinned nightly plus this project's patched plugin, runtime and
-    codegen tool (Linux), or the project's own SDK build (Windows). Returns the prefix."""
+    """The patched SDK prefix: the pinned nightly plus this project's patched plugin, runtime,
+    codegen tool, headers and share/rexglue (Linux), or the project's own SDK build (Windows).
+    Returns the prefix."""
     prefix = sdk_dir(opts.root)
     marker = prefix / ".forza-sdk-ready"
     overlay = sdk_overlay_archive()
@@ -834,7 +944,7 @@ def ensure_sdk(opts: Options, rep: Reporter, lo, hi) -> Path:
         rep.status("Unpacking the SDK")
         fetch.extract_zip(arc, stage, strip=1, cancelled=rep.cancelled)
         if overlay is not None:
-            fetch.extract_tar(overlay, stage, cancelled=rep.cancelled)
+            apply_overlay(overlay, stage, cancelled=rep.cancelled)
         else:  # development: the checkout's own overlay
             for rel in ("lib/librexgpu-xenos.so", "lib/librexruntime.so", "bin/rexglue",
                         "lib/cmake/rexglue/rexglue_helpers.cmake"):
@@ -843,6 +953,12 @@ def ensure_sdk(opts: Options, rep: Reporter, lo, hi) -> Path:
                 dst = stage / rel
                 dst.unlink(missing_ok=True)
                 shutil.copy2((dev / rel).resolve(), dst)
+            for tree in dev_overlay_trees(dev):
+                _remove_tree(stage, tree)
+                if (dev / tree).is_dir():
+                    shutil.copytree(dev / tree, stage / tree, symlinks=False)
+                else:
+                    shutil.copy2(dev / tree, stage / tree)
         for rel in ("bin/rexglue", "lib/librexgpu-xenos.so", "lib/librexruntime.so"):
             if not (stage / rel).is_file():
                 raise BuildError(f"The patched SDK is missing {rel}")
@@ -850,6 +966,16 @@ def ensure_sdk(opts: Options, rep: Reporter, lo, hi) -> Path:
     marker.write_text(ident)
     rep.progress(hi)
     return prefix
+
+
+def script_environment() -> dict:
+    """The environment of a bundled Python tool the build runs (Title Update 4, native tuning and menu): as the
+    player's, with its output in UTF-8. The frozen launcher's --run-script makes it UTF-8 itself (cli.utf8_stdio);
+    a launcher run from source starts a plain Python, which would write the PC's code page and stop on a folder
+    name with letters outside it (#1040)."""
+    env = cleanenv.clean_environment()
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
 
 
 def title_update_script() -> Path | None:
@@ -887,7 +1013,7 @@ def apply_title_update(opts: Options, rep: Reporter, game_files: Path) -> Path |
     rep.status("Applying your title update")
     cmd = [sys.executable] + (["--run-script"] if paths.FROZEN else []) + [
         script, game_files / "default.xex", pkg, out]
-    run(cmd, opts.root, cleanenv.clean_environment(), rep, low_priority=opts.low_priority)
+    run(cmd, opts.root, script_environment(), rep, low_priority=opts.low_priority)
     missing = [n for n in TU_EXECUTABLES if not (out.parent / n).is_file()]
     if missing:
         raise BuildError("The title update step did not produce " + ", ".join(missing) + ".")
@@ -1015,7 +1141,7 @@ def stage_runtime_update(opts: Options, rep: Reporter, tu: Path | None) -> bool:
         try:
             cmd = [sys.executable] + (["--run-script"] if paths.FROZEN else []) + [
                 script, tu, "--output", prepared]
-            run(cmd, opts.root, cleanenv.clean_environment(), rep, low_priority=opts.low_priority,
+            run(cmd, opts.root, script_environment(), rep, low_priority=opts.low_priority,
                 on_line=preparation_line)
             required = (*TU_EXECUTABLES, "media.zip", "native-tuning-provenance.json")
             missing = [name for name in required if not (prepared / name).is_file()]
@@ -1068,7 +1194,7 @@ def stage_native_menu_update(opts: Options, rep: Reporter, tu: Path | None, game
                 script, tu, "--output", prepared]
             if game_files is not None:
                 cmd.extend(["--game", game_files])
-            run(cmd, opts.root, cleanenv.clean_environment(), rep, low_priority=opts.low_priority)
+            run(cmd, opts.root, script_environment(), rep, low_priority=opts.low_priority)
             required = (*TU_EXECUTABLES, "media.zip", "native-menu-provenance.json")
             missing = [name for name in required if not (prepared / name).is_file()]
             if missing:
@@ -1225,6 +1351,86 @@ def regpu_only_failure(failed) -> bool:
 
 BUILD_LOCK = "build.lock"
 _HELD = threading.local()   # the data folders whose lock --prepare holds in this thread (for_this_thread)
+# Who holds ROOT/build.lock, in plain words for the one refused (#1012): written beside it by a holder that says
+# who it is, removed when it lets go. The pid tells a holder that was killed (its record stays) from a live one.
+LOCK_HOLDER = "build.lock.holder"
+HOLDER_WINDOW_BUILD = "a build in a launcher window"
+HOLDER_WINDOW_EXTRACT = "an extraction of the game files in a launcher window"
+HOLDER_BUILD = "a build started with forza-launcher --build"
+HOLDER_EXTRACT = "an extraction of the game files started with forza-launcher --extract"
+HOLDER_PREPARE = "a setup started by another program, such as RecompLauncher (forza-launcher --prepare)"
+THEN_BUILD = "start the build again"
+THEN_EXTRACT = "extract the game files again"
+
+
+def _pid_alive(pid) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if IS_WIN:
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = ctypes.c_void_p
+        h = k32.OpenProcess(0x00100000, False, pid)              # SYNCHRONIZE
+        if not h:
+            return ctypes.get_last_error() == 5                    # access denied: it exists
+        try:
+            return k32.WaitForSingleObject(ctypes.c_void_p(h), 0) == 0x102   # WAIT_TIMEOUT: still running
+        finally:
+            k32.CloseHandle(ctypes.c_void_p(h))
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def lock_holder(root: Path) -> str:
+    """Who holds the build lock of ROOT, as its holder wrote it, when that holder is another process still
+    running; '' when not known (a holder that said nothing, or one that was killed)."""
+    try:
+        data = json.loads((Path(root) / LOCK_HOLDER).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, dict) or not isinstance(data.get("holder"), str):
+        return ""
+    pid = data.get("pid")
+    if type(pid) is not int or not 0 < pid < 2 ** 31 or pid == os.getpid():
+        return ""
+    try:
+        return data["holder"] if _pid_alive(pid) else ""
+    except Exception:       # (only a nicer message: never a reason to fail the one refused)
+        return ""
+
+
+def busy_message(root: Path, then: str = THEN_BUILD) -> str:
+    """The text of BuildBusy: who holds the data folder when that is known, and what to do."""
+    who = lock_holder(root)
+    if who:
+        return f"The data folder {root} is in use by {who}. Wait for it to finish, then {then}."
+    return f"Another build of the game is running in {root}. Wait for it to finish, then {then}."
+
+
+def _write_holder(root: Path, holder: str):
+    path = Path(root) / LOCK_HOLDER
+    part = path.with_name(path.name + ".part")
+    try:
+        part.write_text(json.dumps({"holder": holder, "pid": os.getpid()}), encoding="utf-8")
+        os.replace(part, path)
+    except OSError:
+        pass             # only a nicer message for someone refused: never a reason to stop
+
+
+def _clear_holder(root: Path):
+    path = Path(root) / LOCK_HOLDER
+    try:
+        if json.loads(path.read_text(encoding="utf-8")).get("pid") == os.getpid():
+            path.unlink()
+    except (OSError, ValueError, AttributeError):
+        pass
 
 
 def _lock_key(root: Path) -> str:
@@ -1232,7 +1438,7 @@ def _lock_key(root: Path) -> str:
 
 
 @contextlib.contextmanager
-def build_lock(root: Path, log=None, for_this_thread=False):
+def build_lock(root: Path, log=None, for_this_thread=False, holder="", then=THEN_BUILD):
     """One build at a time per data folder: an operating-system lock on ROOT/build.lock, held for the whole
     build and given back on every way out (the system also frees it when the process is killed, so no lock
     is ever left behind). Windows locks the first byte with msvcrt, elsewhere flock; a second builder gets
@@ -1242,15 +1448,14 @@ def build_lock(root: Path, log=None, for_this_thread=False):
     `for_this_thread` (only `--prepare`, which holds the lock from before the extraction until after
     run_build): a build_lock of the same folder taken later by the same thread is already held, so nothing
     more is locked or freed. Without it, as before, a second lock is refused even in the same thread; another
-    thread or process is always refused."""
+    thread or process is always refused. `holder`: who this is, in plain words (HOLDER_*), written beside the lock
+    while it is held so that one refused can be told (busy_message); `then`: what the one refused does after."""
     root = Path(root)
     already = getattr(_HELD, "roots", None)
     if already and _lock_key(root) in already:
         yield
         return
     root.mkdir(parents=True, exist_ok=True)
-    busy = BuildBusy(f"Another build of the game is running in {root}. "
-                     "Wait for it to finish, then start the build again.")
     f = open(root / BUILD_LOCK, "a+b")
     try:
         held = False
@@ -1265,7 +1470,7 @@ def build_lock(root: Path, log=None, for_this_thread=False):
             held = True
         except OSError as e:
             if e.errno in ((errno.EACCES, errno.EDEADLK) if IS_WIN else (errno.EWOULDBLOCK, errno.EAGAIN)):
-                raise busy from None
+                raise BuildBusy(busy_message(root, then)) from None
             text = f"build lock: {root / BUILD_LOCK} cannot be locked ({e}); building without the lock"
             paths.log_error(text, e)
             if log is not None:
@@ -1277,10 +1482,14 @@ def build_lock(root: Path, log=None, for_this_thread=False):
                 mine = _HELD.roots = set()
             key = _lock_key(root)
             mine.add(key)
+        if held and holder:
+            _write_holder(root, holder)
         try:
             yield
         finally:
             mine.discard(key)
+            if held and holder:
+                _clear_holder(root)
             if held:
                 try:   # closing the file frees it as well; this is for the platforms that are slow to
                     if IS_WIN:
@@ -1302,12 +1511,20 @@ def run_build(opts: Options, rep: Reporter, game_files: Path) -> Path:
     global CURRENT_ROOT
     CURRENT_ROOT = opts.root
     for lvl, text in datafolder.check_folder(opts.root, need_toolchain=False):
+        if lvl == "error" and text.startswith(datafolder.UNBUILDABLE_START):
+            raise FolderUnbuildable(text)
         if lvl == "error" and text.startswith("Cannot write"):
             raise FolderBlocked(text)
         if lvl == "warn":
             rep.log("Warning: " + text)
+    # Game files kept outside the data folder (#1040): the code generator (base game) cannot read their path, and
+    # the game cannot start from them (--game_data_root "does not exist" on Windows with another code page), so a
+    # build with or without Title Update 4 stops here, as Play does (datafolder.play_blocker)
+    chars = datafolder.unbuildable_chars(game_files)
+    if chars:
+        raise BuildError(datafolder.game_files_unbuildable_message(game_files, chars))
     try:
-        with build_lock(opts.root, rep.log):
+        with build_lock(opts.root, rep.log, holder=opts.holder):
             # A folder CMake cannot build under (#691) is built through a link to it; messages that name
             # the folder (CURRENT_ROOT) keep its own path.
             root = build_root(opts.root, rep)

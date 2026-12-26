@@ -1,5 +1,6 @@
 #pragma once
 
+#include "drone_camera.h"
 #include <atomic>
 #include <cstdint>
 
@@ -11,10 +12,21 @@ bool Allowed();
 class PhotoVisit {
  public:
   void Request() {
+    pad_.Clear();
     controls_ = false;
     mode_ = Mode::Waiting;
   }
-  void Close() { mode_ = Mode::Closed; }
+  void Close() {
+    mode_ = Mode::Closed;
+    pad_.Clear();
+  }
+  void ClearPad() { pad_.Clear(); }
+  void Route(uint16_t& buttons, int16_t (&sticks)[4]) {
+    const auto input = Controls();
+    if (input == Input::None) pad_.Clear();
+    else pad_.RoutePhoto(buttons, sticks, input == Input::Flight);
+  }
+  void AddTo(drone::Controls& keys) const { pad_.AddTo(keys); }
   bool Open() const { return mode_ != Mode::Closed; }
   bool Flying() const { return mode_ == Mode::Flying; }
   enum class Input { None, Toggle, Flight };
@@ -28,6 +40,7 @@ class PhotoVisit {
   // require a stationary camera, including across all tiles of a Big Shot.
   void CameraScreen(uint32_t state) {
     controls_ = state == 0;
+    if (state) pad_.Clear();
     Mode waiting = Mode::Waiting;
     if (state == 0) mode_.compare_exchange_strong(waiting, Mode::Ready);
   }
@@ -47,6 +60,7 @@ class PhotoVisit {
 
  private:
   enum class Mode : uint8_t { Closed, Waiting, Ready, Flying, Stock };
+  CameraPad pad_;
   std::atomic<Mode> mode_{Mode::Closed};
   std::atomic<bool> controls_{false};
   bool was_down_ = false;  // presentation thread only

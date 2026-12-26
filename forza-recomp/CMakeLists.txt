@@ -172,15 +172,18 @@ set(FORZA_SOURCES
     src/hooks/car_livery_fallback.cpp
     src/hooks/native_car_tuning.cpp
     src/hooks/native_car_tuning_menu.cpp
+    src/disc/pause_hooks.cpp
     src/hooks/gpu_wait.cpp
     src/hooks/render_idle.cpp
     src/hooks/gamma_transition.cpp
     src/hooks/scene_resolution.cpp
     src/hooks/scene_tiling.cpp
     src/hooks/world_detail.cpp
+    src/hooks/world_lighting.cpp
     src/hooks/car_detail.cpp
     src/hooks/livery_bake.cpp
     src/hooks/shadow_filter.cpp
+    src/hooks/very_low_detail.cpp
     src/hooks/native_device.cpp
     src/hooks/native_lists.cpp
     src/hooks/pass_ledger.cpp
@@ -210,6 +213,7 @@ set(FORZA_SOURCES
     src/hooks/world_events.cpp
     src/hooks/telemetry.cpp
     src/hooks/discord_details.cpp
+    src/hooks/fatal_error.cpp
     src/kernel/content_manifest.cpp
     src/kernel/critical_section.cpp
     src/kernel/file_delete_on_close.cpp
@@ -237,6 +241,7 @@ set(FORZA_SOURCES
     src/platform/achievement_toast.cpp
     src/platform/guest_cpu.cpp
     src/platform/discord_presence.cpp
+    src/platform/close_watchdog.cpp
     src/platform/cursor_idle.cpp
     src/platform/auto_pause.cpp
     src/platform/cpu_target.cpp
@@ -294,6 +299,7 @@ if(WIN32)
     set(FORZA_ICON_RC "")
     if(CMAKE_RC_COMPILER)
         enable_language(RC)
+        include(cmake/LlvmRc.cmake)   # a build folder with letters outside ASCII (#1040)
         set(FORZA_ICON_RC "${CMAKE_CURRENT_BINARY_DIR}/forza-icon.rc")
         configure_file(resources/app.rc.in "${FORZA_ICON_RC}" @ONLY)
         set_source_files_properties("${FORZA_ICON_RC}" PROPERTIES
@@ -304,7 +310,8 @@ if(WIN32)
     add_executable(forza WIN32 ${FORZA_SOURCES} ${FORZA_ICON_RC})
     target_compile_definitions(forza PRIVATE _CRT_SECURE_NO_WARNINGS)
     target_link_libraries(forza PRIVATE ws2_32)
-    # Per-monitor-v2 DPI awareness from the first instruction (#418), from resources/forza.manifest.
+    # Per-monitor-v2 DPI awareness (#418) and the UTF-8 code page (#1040) from the first instruction,
+    # from resources/forza.manifest.
     # With a resource compiler it is the exe's RT_MANIFEST resource (app.rc.in) and the linker's own
     # default manifest is off (it would collide); without one the linker merges the file itself.
     if(FORZA_ICON_RC)

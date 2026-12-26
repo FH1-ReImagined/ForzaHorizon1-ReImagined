@@ -113,8 +113,25 @@ int main() {
   using namespace forza::pad;
   using Button = SocialHudButton;
   NativeTextInput editor;
-  editor.Enable(true);
   using Key = rex::ui::VirtualKey;
+  auto press = [&](Key key) {
+    rex::ui::KeyEvent event(nullptr, key, 1, false, false, false, false, false);
+    editor.OnKeyDown(event);
+    assert(!event.is_handled());
+  };
+  press(Key::kF7);
+  press(Key::kF8);
+  assert(!editor.CameraKeys().toggle && !editor.CameraKeys().pause);
+  press(Key::kDivide);
+  press(Key::kMultiply);
+  press(Key::kT);
+  assert(editor.CameraKeys().toggle && editor.CameraKeys().pause && editor.CameraKeys().photo_swap);
+  editor.Enable(false);  // Losing focus releases all camera keys.
+  assert(!editor.CameraKeys().toggle && !editor.CameraKeys().pause && !editor.CameraKeys().photo_swap);
+  editor.Enable(true);
+  press(Key::kI);
+  press(Key::kT);
+  assert(!editor.CameraKeys().forward && !editor.CameraKeys().photo_swap);
   for (auto key : {Key::kF8, Key::kF9, Key::kA, Key::kBack, Key::kEscape, Key::kLeft}) {
     rex::ui::KeyEvent event(nullptr, key, 1, false, false, false, false, false);
     editor.OnKeyDown(event);

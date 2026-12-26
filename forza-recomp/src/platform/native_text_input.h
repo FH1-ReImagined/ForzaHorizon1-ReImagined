@@ -1,5 +1,6 @@
 #pragma once
 #include "hud_overlay.h"
+#include "drone_camera.h"
 #include "social_hint_input.h"
 #include <rex/string/utf8.h>
 #include <rex/ui/ui_event.h>
@@ -20,15 +21,23 @@ class NativeTextInput final : public rex::ui::WindowInputListener {
     down_.clear();
     high_surrogate_ = 0;
   }
-  // Held physical keys are tracked whether or not an editor is active, so a
-  // free camera can read them on every platform without OS key polling.
-  bool Held(rex::ui::VirtualKey key) {
+  drone::Controls CameraKeys() {
     std::lock_guard lock(mutex_);
-    return held_.count(key) != 0;
-  }
-  void ClearHeld() {
-    std::lock_guard lock(mutex_);
-    held_.clear();
+    if (active_) return {};
+    using Key = rex::ui::VirtualKey;
+    auto held = [&](Key key) { return down_.contains(key); };
+    return {
+        .toggle = held(Key::kDivide),
+        .forward = held(Key::kI), .back = held(Key::kK),
+        .left = held(Key::kJ), .right = held(Key::kL),
+        .up = held(Key::kO), .down = held(Key::kU),
+        .boost = held(Key::kShift) || held(Key::kLShift) || held(Key::kRShift),
+        .look_left = held(Key::kLeft), .look_right = held(Key::kRight),
+        .look_up = held(Key::kUp), .look_down = held(Key::kDown),
+        .orbit = held(Key::kMenu) || held(Key::kLMenu) || held(Key::kRMenu),
+        .replay = held(Key::kF6), .pause = held(Key::kMultiply),
+        .earlier = held(Key::kOem4), .later = held(Key::kOem6),
+        .jump = held(Key::kHome), .hud = held(Key::kH), .photo_swap = held(Key::kT)};
   }
   HudKeys Take() {
     std::lock_guard lock(mutex_);
@@ -38,10 +47,13 @@ class NativeTextInput final : public rex::ui::WindowInputListener {
   }
   void OnKeyDown(rex::ui::KeyEvent& e) override {
     std::lock_guard lock(mutex_);
+    if (!active_) {
+      // Enable() clears down_ on editor transitions, loss of focus and close.
+      if (!e.prev_state()) down_.insert(e.virtual_key());
+      return;
+    }
     using Key = rex::ui::VirtualKey;
     const auto key = e.virtual_key();
-    held_.insert(key);
-    if (!active_) return;
     RecordSocialKeyboardInput();
     down_.insert(key);
     ++keys_.key_frames;
@@ -59,8 +71,8 @@ class NativeTextInput final : public rex::ui::WindowInputListener {
   }
   void OnKeyUp(rex::ui::KeyEvent& e) override {
     std::lock_guard lock(mutex_);
-    held_.erase(e.virtual_key());
-    if (active_) { down_.erase(e.virtual_key()); ++keys_.key_frames; }
+    down_.erase(e.virtual_key());
+    if (active_) ++keys_.key_frames;
     // An underlying listener may have seen the press before the editor opened.
   }
   void OnKeyChar(rex::ui::KeyEvent& e) override {
@@ -89,7 +101,6 @@ class NativeTextInput final : public rex::ui::WindowInputListener {
   bool active_ = false;
   HudKeys keys_;
   std::set<rex::ui::VirtualKey> down_;
-  std::set<rex::ui::VirtualKey> held_;
   char16_t high_surrogate_ = 0;
 };
 } // namespace forza

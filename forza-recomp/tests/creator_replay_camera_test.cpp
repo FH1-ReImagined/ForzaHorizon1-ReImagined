@@ -1,4 +1,6 @@
 #include "../src/platform/creator_replay_camera.h"
+#include "../src/platform/drone_camera.h"
+#include "../src/platform/vr_head_pose_math.h"
 
 #include <cassert>
 #include <cmath>
@@ -34,7 +36,43 @@ static void ExpectRigid(const float (&view)[16]) {
   Near(view[15], 1);
 }
 
+static void PortableControls() {
+  using namespace forza::drone;
+  CameraPad pad;
+  int16_t sticks[4] = {123, -456, -32768, 32767};
+  uint16_t buttons = 0x4305 | 0x30;  // X, shoulders, Up/Left and Start/Back.
+  pad.SetMode(Mode::Ready);
+  pad.Route(buttons, sticks);
+  assert(buttons == 0x4335 && sticks[2] == -32768 && sticks[3] == 32767);
+  pad.SetMode(Mode::Detached);
+  pad.Route(buttons, sticks);
+  assert(buttons == 0x30 && sticks[0] == 123 && sticks[1] == -456 && !sticks[2] && !sticks[3]);
+  Controls keys;
+  keys.right = true;  // Simultaneous keyboard input survives the pad snapshot.
+  pad.AddTo(keys);
+  assert(keys.forward && keys.left && keys.right && keys.boost && keys.up && keys.down);
+  assert(keys.look_left && keys.look_up && !keys.look_right && !keys.look_down);
+  pad.Clear();
+  keys = {};
+  pad.AddTo(keys);
+  assert(!keys.forward && !keys.look_left && !keys.boost);
+
+  // Pan a pitched camera about world up without introducing roll or moving its eye.
+  float view[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, -10,-2,-5,1};
+  const float eye[3] = {10,2,5};
+  forza::vr::HeadPose tilt;
+  tilt.pitch = 30;
+  forza::vr::ApplyHeadPose(view, tilt);
+  Pan(view, 90);
+  ExpectRigid(view);
+  ExpectCameraSpace(view, eye, 0, 0, 0);
+  Near(view[4], 0);
+  Near(view[6], .5f);
+  Near(view[2], -std::sqrt(.75f));
+}
+
 int main() {
+  PortableControls();
   using forza::replay::Orbit;
   using forza::replay::Track;
   // Eye (10,2,0), looking along +Z at a car centred five metres ahead.
@@ -69,6 +107,14 @@ int main() {
     ExpectRigid(view);
     ExpectCameraSpace(view, jumped, 0, 0, 5);
   }
+
+  // Starting an orbit from an off-centre chase shot must preserve its framing.
+  float chase[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, -9,-3,0,1};
+  Orbit(chase, car, .001f, 0);
+  ExpectCameraSpace(chase, car, 1, -1, 5);
+  Orbit(chase, car, .2f, -.15f);
+  ExpectRigid(chase);
+  ExpectCameraSpace(chase, car, 1, -1, 5);
 
   // Eye exactly on the pivot has no azimuth. The one-metre fallback gives
   // it a usable, finite view in which to begin orbiting.

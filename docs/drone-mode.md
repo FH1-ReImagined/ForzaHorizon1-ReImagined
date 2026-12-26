@@ -2,7 +2,7 @@
 
 In **offline Colorado free roam**, open the TU4 **native pause menu** and
 choose **Home → Drone Mode**. The tile requires an enabled Photo Mode action.
-It is unavailable in events, online sessions, the VR cockpit, test head pose
+It is unavailable in events, online sessions, an active OpenXR session, test head pose
 and mouse/keyboard controller emulation (`mnk_mode`).
 
 Drone Mode opens Photo Mode with a free camera. The world stays paused and
@@ -26,5 +26,6 @@ The drone's slight hover stops during effects, shutter and save screens.
 Flight is limited to 200 metres from the starting camera because streaming
 follows the car. You can still turn at the boundary.
 
-[Creator Camera](promo-camera.md) has its own launcher setting and F8 / Back
-shortcut. It keeps the car's driving controls for filming a drive-by.
+[Creator Camera](promo-camera.md) has its own launcher setting. Press numpad
+divide or click both sticks together to detach while driving. Back still
+opens the map. F7 and F8 keep their usual shortcuts.

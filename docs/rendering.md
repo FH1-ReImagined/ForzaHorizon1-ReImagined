@@ -230,8 +230,10 @@ driver; it needs a capture from an affected machine first to see which draw.
   have 1 memory types"), so compare screenshots of the same place instead.
 - **Direct3D 12 without Windows:** `tools/build_windows.sh`, then from the package folder
   `WINEPREFIX=<scratch prefix> GAMEID=0 PROTONPATH=GE-Proton11-1 umu-run ./forza.exe
-  --gpu_backend=d3d12 --game_data_root=Z:\...` (Windows paths under `Z:`). The input FIFO is
-  POSIX-only: use the `FORZA_AUTOPRESS="8:START,10:START,...,95:RT:40"` schedule. Set
+  --gpu_backend=d3d12 --game_data_root=Z:\...` (Windows paths under `Z:`), or
+  `tools/run_regpu_wine.sh`, which converts the paths itself. On Windows,
+  `FORZA_AUTOPRESS_FIFO` is a plain file the game tails (a `Z:` path, ASCII lines ending in LF
+  or CRLF); the `FORZA_AUTOPRESS="8:START,10:START,...,95:RT:40"` schedule works too. Set
   `FORZA_FRAMEDUMP_DIR` (a `Z:` path) or screenshots land in `/tmp`.
 - **Uninitialized render targets:** `--vulkan_render_target_initial_fill=2` (SDK patch 0042)
   fills every new color render target with magenta (64, 0, 64, 1) before its first use; any
@@ -803,7 +805,10 @@ and takes it out in Effects Mode (state 1), at the shutter (state 3 while the ph
 Big Shot keeps the front buffers to itself) and 250 ms after the screen's last frame (leaving
 photo mode). The setting holds one range, so the Big Shot, the online photo and FOCUS now ask
 for theirs through `src/platform/readback_wait.h`, which sets the range that covers all of them
-(`tests/readback_wait_test.cpp`). `FORZA_PHOTO_FOCUS_READBACK=0` switches it off.
+(`tests/readback_wait_test.cpp`). `FORZA_PHOTO_FOCUS_READBACK=0` switches it off. When the
+game cannot make the thread that ends the range (FOCUS) or its 10 minute limit (the Big Shot),
+FOCUS does not ask for the range (the next frame tries again) and the Big Shot gives it back at
+once, with one warning in the log (#1188).
 
 Cost: the depth's resolves wait for the GPU while the camera is up, and only there. In the
 camera, holding still (the preview accumulates), RX 9060 XT at render scale 1: at the default 60 fps
@@ -1186,8 +1191,8 @@ Not reproduced on Linux (TU4, RX 9060 XT on RADV, the reporter's settings, a new
 driven to the festival): FMV_01 played clean under RenderDoc, with render sync on (122 fps
 during the video) and with `FORZA_RENDER_SYNC=0` (main loop 240, render thread 122). Both
 machines enable the same Vulkan extensions (fragment shader interlock included). Not tried:
-the Windows build under Proton (its input FIFO is POSIX-only, and the video is 13 minutes of
-driving in). FMV_01 copied over a boot video (`T10_MS_Combined.wmv`) stays black, and over
+the Windows build under Proton (its input FIFO was POSIX-only at the time, and the video is
+13 minutes of driving in). FMV_01 copied over a boot video (`T10_MS_Combined.wmv`) stays black, and over
 the new-game intro (`Forza_Tone.wmv`) it is skipped, so it only plays in its own place.
 
 Reaching the video: a new `--user_data_root`, START through the boot videos and the title,
@@ -1383,15 +1388,17 @@ compiles it (`-DFORZA_REGPU_PLUGIN=ON`). When only the plugin fails to compile, 
 builds the game without it. Players turn it on in Settings > Graphics > Picture > Graphics API >
 ReGPU (experimental) (`launcher/forza_launcher/regpu.py`). forza.toml then gets
 `gpu_backend = "d3d12"` and `gpu_plugin = "regpu"`. A build without the plugin plays with Vulkan
-and shows a note. The Vulkan-only features (DLSS, FSR 3, SMAA, HDR, VR, ultrawide, shader prebuild)
-are off with it, as on the SDK's own Direct3D 12 backend.
+and shows a note. The Vulkan-only features (DLSS, FSR 3, SMAA, HDR, VR, ultrawide) are off with it, as on the
+SDK's own Direct3D 12 backend. Shader prebuild is off with it too; the SDK's own Direct3D 12
+backend has it since ReIGlue 1300 (#1074).
 
 - **GPU:** ReGPU uses the first adapter in DXGI's high-performance order. Laptops with an integrated
   GPU and a GeForce (Optimus) otherwise drew on the integrated one: `forza.exe` exports no
   `NvOptimusEnablement`, and a plugin DLL can't export it for the exe. `REGPU_ADAPTER=<n>` picks
   another adapter. regpu.log (`<cache_root>/regpu/`) names the one in use.
 - **Resolution:** the output size, upscaler and MSAA scene size come from the in-game Graphics
-  screen's saved choices (`graphics-settings.json`), and otherwise from the launcher's settings.
+  screen's saved choices (`graphics-settings.json`), and otherwise from the launcher's settings, key by
+  key: a Save stores only the rows the player changed (#1092), so a key it lacks is the launcher's.
 - **First start:** ReGPU compiles every shader in the game files (1,688) behind a boot screen, then
   builds the 1,183 pipelines from its recorded seed. Both are stored, and later starts load them in
   about 20 s. The first drives also compile the shaders the game makes in play (about 125). Until
@@ -1602,7 +1609,8 @@ first, which 1100's line says once the player turns on Detailed GPU reset report
 A measurement tool for the native renderer roadmap's first milestone (R0): per pass of the frame,
 the time of the three threads that limit it (the game's render thread, the GPU command decoder
 "GPU Commands" and the GPU recorder "GPU Recorder"; with the command processor not split, the
-decoder's column is the whole command processor), the GPU's time with `fh1_gpu_profile`, the
+decoder's column is the whole command processor), the GPU's time with `fh1_gpu_profile` (Vulkan, and
+Direct3D 12 since ReIGlue 1440), the
 draws the game submits per pass (counted where the game makes them, so the count does not change
 with the EDRAM tiles), and with the change-mask counter, per draw, which render state groups and
 recorder stages are unchanged since the previous draw. It ships off: without
@@ -1745,3 +1753,21 @@ registered with the plugin before the hook returns.
 
     FORZA_TEST_SKIP_PASS=shadow,copies forza ... --fh1_pass_cost_csv=pass.csv
     FORZA_TEST_SKIP_LIST_GROUPS=18,19,20 forza ... --fh1_pass_cost_csv=pass.csv
+
+## Clear views on their 1x owner (#1221)
+
+The game's D3D Clear of a 1x depth buffer draws a 1x rectangle list and then a rectangle list on
+a 4x surface of half the pitch over the same EDRAM tiles (each 4x pixel a 2x2 block of 1x pixels).
+On Vulkan, ReIGlue 1510 can draw that 4x view on the 1x render target at twice its coordinates when
+the result is bit for bit the same (depth only, z ALWAYS, stencil off, axis-aligned rectangles on
+the half grid of the 4x pixels, one depth, a pass-through vertex shader; render scale 1, no VR, no
+scene/HUD split), so the sun shadow map's clears no longer move it between a 4x and a 1x render
+target. The switch `vulkan_clear_view_on_owner` is on by default since ReIGlue 1590 and applies at
+Render scale 1 on host render targets, without AMD FSR 3, NVIDIA DLSS or a separate Anti-aliasing
+method, and outside VR; `false` draws the 4x view as before. Measured with the switch off against
+on: on Windows on an Intel UHD the built-in benchmark went from 8.0 to 8.9 fps; on a GeForce GTX
+1650 Ti the shadow map's transfer rows went to 0 with the frame rate unchanged (that run is limited
+by the CPU); the pictures and the resolved shadow maps were byte-identical on all three GPUs
+(also a Radeon RX 9060 XT on Linux).
+[sdk_patches.md](sdk_patches.md#reiglue-1510-direct3ds-clear-view-drawn-on-its-1x-owner-off-by-default-1221)
+and [the 1590 section](sdk_patches.md#reiglue-1590-clear-views-on-their-1x-owner-by-default-1221) have what was measured.

@@ -13,6 +13,7 @@ import shutil
 import struct
 import tempfile
 import zipfile
+import zlib
 
 TITLE_ID=0x4D5309C9
 TU4_VERSION=0x0000040C
@@ -29,6 +30,7 @@ def is_title_update_4(version):
 
 ORIGINAL_ARCHIVE_SHA256="dfb31d11bf00153cfc5f3634681a41ea7e2a877d470230a148721ba3ccd5bab3"
 MAX_PAYLOAD_BYTES=64*1024*1024
+LOCK_ICON = "ui/textures/ui4/native_menu/tuning_lock.xds"
 
 class PreparationError(ValueError):
     def __init__(self, code, reason, action, detail=""):
@@ -184,6 +186,13 @@ def stage(update,output):
         shutil.copyfile(source,staged/"media.zip")
         records=[]
         with zipfile.ZipFile(staged/"media.zip","a",allowZip64=False) as archive:
+            lock = (Path(__file__).parent / "native_menu/icons/tuning_lock.xds").read_bytes()
+            if len(lock) != 52 + 256 * 256 * 4 or lock[:8] != struct.pack(">II", 3, 1):
+                raise ValueError("Invalid tuning lock artwork")
+            texture = zipfile.ZipInfo(LOCK_ICON)
+            texture.file_size = texture.compress_size = len(lock)
+            texture.CRC = zlib.crc32(lock)
+            append_compressed(archive, LOCK_ICON, texture, lock)
             for i in range(22):
                 for info,extension,payload in payloads:
                     alias=f"ui/scenes/ui4/native_menu_tuning_{i}.{extension}"
@@ -192,7 +201,10 @@ def stage(update,output):
         for name in ("default.xex","XMediaFacade_default.xex","SpeechFacade_default.xex"):
             if (update/name).is_file(): shutil.copyfile(update/name,staged/name)
         if digest(source)!=ORIGINAL_ARCHIVE_SHA256: raise ValueError("Source changed during staging")
-        (staged/"native-tuning-provenance.json").write_text(json.dumps({"schema":1,"source_archive_sha256":ORIGINAL_ARCHIVE_SHA256,"entries":records},indent=2)+"\n")
+        (staged/"native-tuning-provenance.json").write_text(json.dumps({
+            "schema":1,"source_archive_sha256":ORIGINAL_ARCHIVE_SHA256,"entries":records,
+            "lock_icon":{"entry":LOCK_ICON,"sha256":hashlib.sha256(lock).hexdigest()},
+        },indent=2)+"\n")
         staged.rename(output)
 
 if __name__=="__main__":

@@ -18,6 +18,84 @@ unsigned world_calls = 0, substep_calls = 0, physics_calls = 0;
 namespace forza::xr {
 bool SessionRunning() { return xr_running; }
 }
+#if FORZA_TU4
+// The SDK supplies mnk_mode. The game normally defines this in vr_head_pose.cpp.
+REXCVAR_DEFINE_BOOL(vr_head_pose_test, false, "VR", "Test pose fixture");
+namespace {
+bool creator_enabled = false, replay_hud = false;
+}
+namespace forza::replay {
+bool CameraEnabled() { return creator_enabled; }
+}
+namespace forza {
+void ReplayHud(bool visible, bool, double, double, double) { replay_hud = visible; }
+bool NetworkOn() { return false; }
+bool LiveLocalActivity(uint32_t& presence, uint32_t& region) {
+  presence = 1; region = 0;  // Offline Colorado free roam.
+  return true;
+}
+std::optional<LiveSessionView> LiveCurrentSession() { return std::nullopt; }
+}
+namespace forza::xr {
+bool CockpitActive() { return false; }
+}
+namespace forza::telemetry {
+bool LocalCarPhysics(uint8_t*, CarPhysicsView&, float*) { return false; }
+}
+
+void CheckReplayEligibility(PPCContext& ctx, uint8_t* base) {
+  using namespace forza::replay;
+  auto& recorder = Capture();
+  assert(!recorder.world);
+  creator_enabled = true;
+  for (const char* setting : {"mnk_mode", "vr_head_pose_test"}) {
+    assert(rex::cvar::SetFlagByName(setting, "true"));
+    sub_823E40D8(ctx, base);
+    assert(!recorder.world && !CanOpenFromPause());
+    assert(!UpdatePlayback(true, false, 0, 0).active);
+
+    assert(rex::cvar::SetFlagByName(setting, "false"));
+    sub_823E40D8(ctx, base);
+    assert(recorder.world == ctx.r3.u32 && !CanOpenFromPause());
+    const float pose[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    recorder.player = 42;
+    for (double t : {1., 2.}) {
+      assert(recorder.timeline.Record(t, pose));
+      assert(recorder.wheels[0].Record(t, pose));
+    }
+    assert(CanOpenFromPause());
+    auto* world = forza::GuestPtr(base, ctx.r3.u32);
+    world[0x0c] = 1;  // Pausing and then rewinding must retain the recording.
+    sub_823E40D8(ctx, base);
+    assert(recorder.pause_started && CanOpenFromPause());
+    world[0x0c] = 0;
+    world[0x28] = 0xbf;
+    sub_823E40D8(ctx, base);
+    assert(recorder.pause_started && CanOpenFromPause());
+    world[0x28] = 0x3f;
+    sub_823E40D8(ctx, base);
+    assert(!recorder.pause_started && CanOpenFromPause());
+    assert(UpdatePlayback(true, false, 0, 0).active && recorder.wheels[0].Active());
+    ReplayController().Capture(true);
+    uint16_t buttons = 0x1000;
+    int16_t sticks[4]{};
+    ReplayController().Route(buttons, sticks);
+    assert(!buttons);
+    replay_hud = true;
+
+    // No camera update runs in these modes. The world hook alone must end the clip.
+    assert(rex::cvar::SetFlagByName(setting, "true"));
+    sub_823E40D8(ctx, base);
+    assert(!recorder.world && !recorder.timeline.Active() && !recorder.wheels[0].Active());
+    assert(!CanOpenFromPause() && !replay_hud);
+    assert(!UpdatePlayback(true, false, 0, 0).active);
+    buttons = 0x2000;
+    ReplayController().Route(buttons, sticks);
+    assert(buttons == 0x2000);
+    assert(rex::cvar::SetFlagByName(setting, "false"));
+  }
+}
+#endif
 namespace forza::discord {
 void WorldFrame(const PPCContext&, uint8_t*) {}
 }
@@ -139,6 +217,9 @@ int main() {
   ++sequence; assert(!auto_pause::Poll(base, 0, 15));  // stale/unmapped world is safe
   assert(VirtualProtect(world, 0x1000, previous, &previous));
   assert(!auto_pause::Poll(base, 0, 15));
+#if FORZA_TU4
+  CheckReplayEligibility(ctx, base);
+#endif
   auto_pause::World(0);
   VirtualFree(base, 0, MEM_RELEASE);
   std::fprintf(stderr, "native auto-pause: live paused/loading/rewind/unmapped guards, world hook and manual resume pass\n");

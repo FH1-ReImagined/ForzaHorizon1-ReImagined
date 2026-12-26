@@ -1,10 +1,24 @@
 // Actual camera hook: flat/menu/session-loss transitions, without guest code or a headset.
+bool mnk_mode = false;
+#define REXCVAR_QUERY(type, name) name
 #include "../../src/hooks/vr_head_pose.cpp"
 #include <cstdio>
 #include <vector>
 bool vr_cull_scale = true;
 bool forza_minimap_camera = false;
-bool active = false;
+bool active = false, online = false;
+uint32_t activity = 1;
+forza::drone::Controls keys;
+namespace forza {
+drone::Controls drone::Keyboard() { return keys; }
+void ReplayHud(bool, bool, double, double, double) {}
+bool NetworkOn() { return online; }
+bool LiveLocalActivity(uint32_t& presence, uint32_t& region) {
+  presence = activity; region = 0;
+  return true;
+}
+std::optional<LiveSessionView> LiveCurrentSession() { return std::nullopt; }
+}
 float exposure = 1;
 int exposure_writes = 0;
 namespace forza::drone {
@@ -13,6 +27,7 @@ bool Allowed() { return allowed; }
 }
 namespace forza::xr {
 bool CockpitActive() { return active; }
+bool SessionRunning() { return active; }
 bool Tracing() { return false; }
 bool CockpitView(vr::HeadTransform&, float& fov, float& aspect, uint32_t& tag) {
   fov = 1.9f; aspect = 1.2f; tag = 1; return true;
@@ -47,38 +62,48 @@ int main() {
   PutFloat(base + director + kFov, 1.0821f);
   {
     using namespace forza::drone;
-    using namespace rex::input;
     float view[16]{};
     for (int i = 0; i < 16; i += 5) PutFloat(base + director + kViewMatrix + i * 4, 1);
     photo.CameraScreen(0);  // ordinary Photo Mode must not arm the drone
-    CHECK(!photo.Open());
+    int16_t sticks[4]{17, -29, 18000, -24000};
+    auto route = [&](uint16_t buttons) {
+      photo.Route(buttons, sticks);
+      return buttons;
+    };
+    constexpr uint16_t rs = 0x80, movement = 0x430f, back = 0x20;
+    CHECK(!photo.Open() && route(rs | movement) == (rs | movement));
+    CHECK(sticks[2] == 18000 && sticks[3] == -24000);
     photo.Request();
     CHECK(!DroneView(base, director, true, view));
     photo.CameraScreen(0);
     CHECK(DroneView(base, director, true, view));
     CHECK(photo.Flying() && !forza::replay::CameraEnabled());
-    uint16_t buttons = X_INPUT_GAMEPAD_RIGHT_SHOULDER | X_INPUT_GAMEPAD_X |
-                       X_INPUT_GAMEPAD_DPAD_UP | X_INPUT_GAMEPAD_RIGHT_THUMB | X_INPUT_GAMEPAD_BACK;
-    int16_t x = 123, y = -456;
-    FilterPhotoPad(buttons, x, y);
-    CHECK(buttons == X_INPUT_GAMEPAD_BACK && !x && !y);
+    CHECK(route(rs | movement | back) == back);
+    CHECK(sticks[0] == 17 && sticks[1] == -29 && !sticks[2] && !sticks[3]);
+    Controls sampled;
+    photo.AddTo(sampled);
+    CHECK(sampled.photo_swap && !sampled.toggle && sampled.forward && sampled.boost &&
+          sampled.look_right && sampled.look_down);
     // Save and Big Shot hold the same view and return the controls to FH1.
     float held[16];
     photo.CameraScreen(3);
-    ObservePad({X_INPUT_GAMEPAD_DPAD_UP});
+    CHECK(route(rs | movement) == (rs | movement));
     CHECK(DroneView(base, director, true, held) && !std::memcmp(held, view, sizeof(view)));
-    buttons = X_INPUT_GAMEPAD_X;
-    FilterPhotoPad(buttons, x, y);
-    CHECK(buttons == X_INPUT_GAMEPAD_X);
     photo.CameraScreen(0);
-    ObservePad({X_INPUT_GAMEPAD_RIGHT_THUMB});
+    CHECK(route(rs) == 0);
     CHECK(!DroneView(base, director, true, view) && photo.Open());
+    sticks[2] = 18000;
+    CHECK(route(rs | movement) == movement && sticks[2] == 18000);
     CHECK(!DroneView(base, director, true, view));  // held RS is one edge
-    ObservePad({});
+    route(0);
     CHECK(!DroneView(base, director, true, view));
-    ObservePad({X_INPUT_GAMEPAD_RIGHT_THUMB});
+    CHECK(route(rs) == 0);
     CHECK(DroneView(base, director, true, view));
-    ObservePad({});
+    route(0);
+    CHECK(DroneView(base, director, true, view));
+    keys.photo_swap = true;
+    CHECK(!DroneView(base, director, true, view) && photo.Open());
+    keys.photo_swap = false;
     photo.Close();
     CHECK(!DroneView(base, director, true, view));
     photo.Request();
@@ -124,5 +149,100 @@ int main() {
   Store32(base + camera, 0);
   { PosedView view(base, director, "view"); }
   CHECK(exposure == 1 && cull_scale == 1);
-  std::puts("camera transition cases pass");
+  // Build the actual view-zero chain without allocating an entire guest address space.
+  active = false;
+  constexpr uint32_t root = 0x104000, world = 0x105000, split = 0x106000;
+  rex::memory::view_root_address = FORZA_ADDR(0x832DF024);
+  Store32(base, root);
+  Store32(base + root + 4, root + 16);
+  Store32(base + root + 20, root + 32);
+  Store32(base + root + 32 + 252, director);
+  Store32(base + split + 8, director);
+  forza::camera::camera_world = world;
+  auto* matrix = base + director + kViewMatrix;
+  for (int i = 0; i < 16; ++i) PutFloat(matrix + i * 4, i % 5 ? 0.f : 1.f);
+  auto submit = [&] { PosedView view(base, director, "view"); };
+  auto route = [](uint16_t buttons) {
+    int16_t sticks[4]{};
+    forza::drone::Pad().Route(buttons, sticks);
+    return buttons;
+  };
+  constexpr uint16_t chord = 0xc0, movement = 0x430f;
+  CHECK(route(chord | movement) == (chord | movement));  // Default off.
+  // The tile works with Creator Camera disabled. The stock matrix is restored
+  // after each call, and the frustum uses the presented view without advancing.
+  auto& visit = forza::drone::photo;
+  visit.Request();
+  visit.CameraScreen(0);
+  uint8_t stock[64], shown[64];
+  std::memcpy(stock, matrix, sizeof(stock));
+  { PosedView view(base, director, "view"); std::memcpy(shown, matrix, sizeof(shown)); }
+  CHECK(visit.Flying() && std::memcmp(stock, shown, sizeof(stock)) != 0);
+  CHECK(!std::memcmp(stock, matrix, sizeof(stock)));
+  { PosedView view(base, director, "frustum"); CHECK(!std::memcmp(shown, matrix, sizeof(shown))); }
+  keys.photo_swap = true;
+  submit();
+  CHECK(visit.Open() && !visit.Flying() && !forza::replay::CameraEnabled());
+  keys.photo_swap = false;
+  submit();
+  keys.photo_swap = true;
+  submit();
+  CHECK(visit.Flying());  // Switching back works without the Creator Camera opt-in.
+  keys.photo_swap = false;
+  visit.Close();
+  CHECK(!std::memcmp(stock, matrix, sizeof(stock)) && !forza::drone::Pad().Enabled());
+  creator_camera = true;
+  submit();
+  CHECK(route(0x20) == 0x20);  // Back still opens the map.
+  CHECK(route(chord) == 0);
+  submit();
+  CHECK(route(movement | 0x30) == 0x30);
+  route(0);
+  submit();
+  // The live view turns while the detached one stays fixed. Only the former feeds the map.
+  PutFloat(matrix + 8, 1.f);
+  PutFloat(matrix + 40, 0.f);
+  { PosedView view(base, director, "view"); CHECK(LoadFloat(base, director + kViewMatrix + 40) == 1); }
+  forza_minimap_camera = true;
+  PPCContext ctx{};
+  ctx.r3.u32 = split;
+  sub_825A9D20(ctx, base);
+  auto heading = forza::minimap::heading.Read(world, forza::minimap::NowMs());
+  CHECK(heading && heading->x == 1 && heading->z == 0);
+  CHECK(route(chord) == 0);
+  submit();
+  CHECK(route(movement) == movement);
+  route(0);
+  submit();
+  keys.toggle = true;
+  submit();
+  CHECK(route(movement) == 0);  // Keyboard detach also captures camera controls.
+  for (int blocked = 0; blocked < 4; ++blocked) {
+    mnk_mode = blocked == 0;
+    online = blocked == 1;
+    activity = blocked == 2 ? 2u : 1u;  // Race.
+    vr_head_pose_test = blocked == 3;
+    submit();
+    CHECK(route(chord | movement) == (chord | movement));
+  }
+  vr_head_pose_test = false;
+  submit();
+  CHECK(route(movement) == movement);  // A held toggle cannot detach on re-entry.
+  keys.toggle = false;
+  submit();
+  keys.toggle = true;
+  submit();
+  CHECK(route(movement) == 0);
+  creator_camera = false;
+  submit();
+  CHECK(route(chord | movement) == (chord | movement));  // No stale capture after disable.
+  // Resuming the world also ends a tile visit if the pause menu was skipped.
+  visit.Request();
+  visit.CameraScreen(0);
+  submit();
+  CHECK(visit.Flying());
+  for (uint64_t ms : {1, 301, 601}) forza::telemetry::Player().Frame(ms, {.stepped = true});
+  submit();
+  CHECK(!visit.Open() && route(chord | movement) == (chord | movement));
+  std::puts("camera transitions, photo visits, free-roam guards, pad ownership and minimap pass");
 }

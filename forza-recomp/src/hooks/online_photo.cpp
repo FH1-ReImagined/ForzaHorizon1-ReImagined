@@ -50,8 +50,8 @@ REXCVAR_DEFINE_BOOL(forza_online_photo, false, "Interface",
 
 bool forza::drone::Allowed() {
 #if FORZA_TU4
-  if (online_photo::Active() || xr::CockpitActive() || REXCVAR_QUERY(bool, vr_head_pose_test) ||
-      REXCVAR_QUERY(bool, mnk_mode)) return false;
+  if (online_photo::Active() || xr::CockpitActive() || xr::SessionRunning() ||
+      REXCVAR_QUERY(bool, vr_head_pose_test) || REXCVAR_QUERY(bool, mnk_mode)) return false;
   uint32_t presence = 0, region = 0;
   const bool known = LiveLocalActivity(presence, region);
   return pause_car_access::Allowed(known, presence, region, NetworkOn(),

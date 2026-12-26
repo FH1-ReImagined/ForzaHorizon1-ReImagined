@@ -1,93 +1,103 @@
-// forza - portable input for the creator/promo free camera and drone mode.
-//
-// The pad is the merged XInput state the game already polls (src/kernel/input_autopress.cpp),
-// and the keyboard is the window's own held-key set (HudKeyHeld, src/platform/hud_overlay.cpp).
-// No OS key polling: both sources exist on Windows, Linux and macOS. The pad is preferred:
-// when it reports an input that answer wins, and the keyboard fills in otherwise.
 #pragma once
-
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 
-#include "drone_mode.h"
-#include "hud_overlay.h"
-#include <rex/input/input.h>
-
 namespace forza::drone {
-
-// One poll of the merged player-1 pad.
-struct PadState {
-  uint16_t buttons = 0;
-  int16_t left_x = 0, left_y = 0, right_x = 0, right_y = 0;
-  uint8_t left_trigger = 0, right_trigger = 0;
+// The window listener snapshots the physical keys once per view, outside the
+// camera hook. The hook and its test do not need SDK input or window headers.
+struct Controls {
+  bool toggle{}, forward{}, back{}, left{}, right{}, up{}, down{}, boost{};
+  bool look_left{}, look_right{}, look_up{}, look_down{}, orbit{};
+  bool replay{}, pause{}, earlier{}, later{}, jump{}, hud{}, photo_swap{};
 };
+Controls Keyboard();
 
-inline std::atomic<PadState>& LatestPad() {
-  static std::atomic<PadState> pad;
-  return pad;
-}
-inline std::atomic<bool>& ActiveFlag() {
-  static std::atomic<bool> active{false};
-  return active;
-}
-
-// Called by XamInputGetState with the physical pad, before any screen hides it.
-inline void ObservePad(const PadState& pad) {
-  LatestPad().store(pad, std::memory_order_relaxed);
-}
-inline bool Active() { return ActiveFlag().load(std::memory_order_relaxed); }
-inline void SetActive(bool on) { ActiveFlag().store(on, std::memory_order_relaxed); }
-
-// The stock camera keeps the shutter, Back and its other UI controls.
-// RS belongs to the whole tile visit. Only the drone owns movement and boost.
-inline void FilterPhotoPad(uint16_t& buttons, int16_t& right_x, int16_t& right_y) {
-  const auto input = photo.Controls();
-  if (input == PhotoVisit::Input::None) return;
-  using namespace rex::input;
-  buttons &= ~X_INPUT_GAMEPAD_RIGHT_THUMB;
-  if (input == PhotoVisit::Input::Toggle) return;
-  buttons &= ~(X_INPUT_GAMEPAD_DPAD_LEFT | X_INPUT_GAMEPAD_DPAD_RIGHT |
-               X_INPUT_GAMEPAD_DPAD_UP | X_INPUT_GAMEPAD_DPAD_DOWN |
-               X_INPUT_GAMEPAD_LEFT_SHOULDER | X_INPUT_GAMEPAD_RIGHT_SHOULDER |
-               X_INPUT_GAMEPAD_X);
-  right_x = right_y = 0;
-}
-
-// An XInput stick axis outside the deadzone, as -1..1.
-inline float Axis(int16_t value) {
-  constexpr float kDeadzone = 0.35f;
-  const float v = value / 32767.0f;
-  return std::fabs(v) < kDeadzone ? 0.0f : v;
-}
-inline bool Trigger(uint8_t value) { return value > 30; }
-
-// Whether `virtual_key` is held on the pad or the keyboard. The camera's keys are the
-// original free-camera layout (movement I/K/J/L, up/down O/U, look arrows, Shift boost,
-// F8 toggle), and the pad mirrors them so one code path serves both.
-inline bool Held(int virtual_key) {
-  const PadState pad = LatestPad().load(std::memory_order_relaxed);
-  const auto key = rex::ui::VirtualKey(virtual_key);
-  bool on_pad = false;
-  switch (key) {
-    case rex::ui::VirtualKey::kI: on_pad = (pad.buttons & rex::input::X_INPUT_GAMEPAD_DPAD_UP) != 0; break;
-    case rex::ui::VirtualKey::kK: on_pad = (pad.buttons & rex::input::X_INPUT_GAMEPAD_DPAD_DOWN) != 0; break;
-    case rex::ui::VirtualKey::kJ: on_pad = (pad.buttons & rex::input::X_INPUT_GAMEPAD_DPAD_LEFT) != 0; break;
-    case rex::ui::VirtualKey::kL: on_pad = (pad.buttons & rex::input::X_INPUT_GAMEPAD_DPAD_RIGHT) != 0; break;
-    case rex::ui::VirtualKey::kO: on_pad = (pad.buttons & rex::input::X_INPUT_GAMEPAD_RIGHT_SHOULDER) != 0; break;
-    case rex::ui::VirtualKey::kU: on_pad = (pad.buttons & rex::input::X_INPUT_GAMEPAD_LEFT_SHOULDER) != 0; break;
-    case rex::ui::VirtualKey::kUp: on_pad = Axis(pad.right_y) > 0; break;
-    case rex::ui::VirtualKey::kDown: on_pad = Axis(pad.right_y) < 0; break;
-    case rex::ui::VirtualKey::kLeft: on_pad = Axis(pad.right_x) < 0; break;
-    case rex::ui::VirtualKey::kRight: on_pad = Axis(pad.right_x) > 0; break;
-    case rex::ui::VirtualKey::kShift: on_pad = (pad.buttons & rex::input::X_INPUT_GAMEPAD_X) != 0; break;
-    case rex::ui::VirtualKey::kT: on_pad = (pad.buttons & rex::input::X_INPUT_GAMEPAD_RIGHT_THUMB) != 0; break;
-    case rex::ui::VirtualKey::kF8: on_pad = (pad.buttons & rex::input::X_INPUT_GAMEPAD_BACK) != 0; break;
-    default: break;
+// Pan about the world's vertical axis. Rotate the three basis columns and
+// recompute the translation so a tilted camera keeps both its eye and roll.
+inline void Pan(float (&view)[16], float degrees) {
+  const float radians = degrees * (3.14159265f / 180.f);
+  const float c = std::cos(radians), s = std::sin(radians);
+  float eye_x = 0, eye_z = 0;
+  for (int col = 0; col < 3; ++col) {
+    eye_x -= view[col] * view[12 + col];
+    eye_z -= view[8 + col] * view[12 + col];
   }
-  if (on_pad) return true;
-  // A native editor's keys are text, not camera shortcuts.
-  return !HudKeysActive() && HudKeyHeld(key);
+  for (int col = 0; col < 3; ++col) {
+    const float x = view[col], z = view[8 + col];
+    view[col] = c*x - s*z;
+    view[8 + col] = s*x + c*z;
+    view[12 + col] += eye_x * (x - view[col]) + eye_z * (z - view[8 + col]);
+  }
 }
 
+enum class Mode { Off, Ready, Detached };
+class CameraPad {
+ public:
+  bool Enabled() const { return mode_.load(std::memory_order_relaxed) != Mode::Off; }
+  void SetMode(Mode mode) {
+    mode_.store(mode, std::memory_order_relaxed);
+    if (mode == Mode::Off) Clear();
+  }
+  void Clear() { sample_.store(0, std::memory_order_relaxed); }
+
+  // Called after prompts and before gameplay. Leave Back, Start, steering
+  // and triggers alone. A single stick click is still a normal game input.
+  void Route(uint16_t& buttons, int16_t (&sticks)[4]) {
+    const auto mode = mode_.load(std::memory_order_relaxed);
+    if (mode == Mode::Off) return;
+    const bool toggle = (buttons & kBothSticks) == kBothSticks;
+    if (toggle) buttons &= ~kBothSticks;
+    Store(buttons, sticks, toggle ? kBothSticks : 0, mode == Mode::Detached || toggle);
+  }
+
+  // A separate Photo Mode sample owns RS alone. Stock photo controls return
+  // when the player switches back to the normal camera.
+  void RoutePhoto(uint16_t& buttons, int16_t (&sticks)[4], bool flying) {
+    const uint16_t toggle = buttons & kRightStick;
+    buttons &= ~kRightStick;
+    Store(buttons, sticks, toggle, flying);
+  }
+
+  void AddTo(Controls& keys) const {
+    const auto sample = sample_.load(std::memory_order_relaxed);
+    const auto x = std::bit_cast<int16_t>(uint16_t(sample >> 16));
+    const auto y = std::bit_cast<int16_t>(uint16_t(sample >> 32));
+    constexpr int deadzone = 11468;  // 35% of stick travel
+    keys.toggle |= (sample & kBothSticks) == kBothSticks;
+    keys.photo_swap |= (sample & kBothSticks) == kRightStick;
+    keys.forward |= (sample & 1) != 0;
+    keys.back |= (sample & 2) != 0;
+    keys.left |= (sample & 4) != 0;
+    keys.right |= (sample & 8) != 0;
+    keys.down |= (sample & 0x100) != 0;
+    keys.up |= (sample & 0x200) != 0;
+    keys.boost |= (sample & 0x4000) != 0;
+    keys.look_left |= x < -deadzone;
+    keys.look_right |= x > deadzone;
+    keys.look_down |= y < -deadzone;
+    keys.look_up |= y > deadzone;
+  }
+
+ private:
+  void Store(uint16_t& buttons, int16_t (&sticks)[4], uint64_t sample, bool movement_active) {
+    if (movement_active) {
+      constexpr uint16_t movement = 0x430f;  // D-pad, shoulders and X
+      sample |= buttons & movement;
+      sample |= uint64_t(uint16_t(sticks[2])) << 16;
+      sample |= uint64_t(uint16_t(sticks[3])) << 32;
+      buttons &= ~movement;
+      sticks[2] = sticks[3] = 0;
+    }
+    sample_.store(sample, std::memory_order_relaxed);
+  }
+
+  static constexpr uint16_t kBothSticks = 0xc0, kRightStick = 0x80;
+  std::atomic<Mode> mode_{Mode::Off};
+  // Only the button mask and right stick cross threads. A full 12-byte pad
+  // would require a separate atomic runtime on Linux.
+  std::atomic<uint64_t> sample_{0};
+};
+inline CameraPad& Pad() { static CameraPad pad; return pad; }
 }  // namespace forza::drone
