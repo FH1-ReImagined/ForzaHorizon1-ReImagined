@@ -4,6 +4,9 @@
 #include <cassert>
 #include <cmath>
 
+// The Windows world-hook probe exercises the live input and session checks.
+bool forza::replay::ControlsAvailable() { return true; }
+
 int main() {
   using namespace forza::replay;
   JumpMarker jumped;

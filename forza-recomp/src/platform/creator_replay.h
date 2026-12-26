@@ -8,6 +8,7 @@
 
 namespace forza::replay {
 bool CameraEnabled();
+bool ControlsAvailable();
 // Bookmarks are published only on landing after observed ground contact.
 // Samples and the car timeline share a steady clock in seconds.
 class JumpMarker {
@@ -83,6 +84,8 @@ inline void SetReplayWorld(uint32_t world, bool paused = false) {
 }
 
 inline bool CanOpenFromPause() {
+  // A menu selection can follow a change of input owner before the next world update.
+  if (!ControlsAvailable()) return false;
   auto& r = Capture();
   std::lock_guard lock(r.mutex);
   return r.world && r.player && r.timeline.CanBegin();

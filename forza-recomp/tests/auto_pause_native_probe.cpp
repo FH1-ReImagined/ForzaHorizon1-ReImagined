@@ -22,14 +22,14 @@ bool SessionRunning() { return xr_running; }
 // The SDK supplies mnk_mode. The game normally defines this in vr_head_pose.cpp.
 REXCVAR_DEFINE_BOOL(vr_head_pose_test, false, "VR", "Test pose fixture");
 namespace {
-bool creator_enabled = false, replay_hud = false;
+bool creator_enabled = false, replay_hud = false, cockpit = false, network = false;
 }
 namespace forza::replay {
 bool CameraEnabled() { return creator_enabled; }
 }
 namespace forza {
 void ReplayHud(bool visible, bool, double, double, double) { replay_hud = visible; }
-bool NetworkOn() { return false; }
+bool NetworkOn() { return network; }
 bool LiveLocalActivity(uint32_t& presence, uint32_t& region) {
   presence = 1; region = 0;  // Offline Colorado free roam.
   return true;
@@ -37,7 +37,7 @@ bool LiveLocalActivity(uint32_t& presence, uint32_t& region) {
 std::optional<LiveSessionView> LiveCurrentSession() { return std::nullopt; }
 }
 namespace forza::xr {
-bool CockpitActive() { return false; }
+bool CockpitActive() { return cockpit; }
 }
 namespace forza::telemetry {
 bool LocalCarPhysics(uint8_t*, CarPhysicsView&, float*) { return false; }
@@ -63,6 +63,18 @@ void CheckReplayEligibility(PPCContext& ctx, uint8_t* base) {
       assert(recorder.timeline.Record(t, pose));
       assert(recorder.wheels[0].Record(t, pose));
     }
+    // Both pause menus can receive a selection before the next world tick.
+    MarkPauseMenu();
+    assert(CanOpenFromPause());
+    assert(rex::cvar::SetFlagByName(setting, "true"));
+    assert(!CanOpenFromPause());
+    assert(rex::cvar::SetFlagByName(setting, "false"));
+    cockpit = true;
+    assert(!CanOpenFromPause());
+    cockpit = false;
+    network = true;
+    assert(!CanOpenFromPause());
+    network = false;
     assert(CanOpenFromPause());
     assert(UpdatePlayback(true, false, 0, 0).active && recorder.wheels[0].Active());
     ReplayController().Capture(true);

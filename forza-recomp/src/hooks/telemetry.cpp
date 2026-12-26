@@ -29,6 +29,21 @@ REXCVAR_DECLARE(bool, vr_head_pose_test);
 #include <atomic>
 #include <bit>
 #include <cstring>
+
+namespace forza::replay {
+bool ControlsAvailable() {
+#if defined(_WIN32) && FORZA_TU4
+  if (xr::CockpitActive() || REXCVAR_GET(vr_head_pose_test) || REXCVAR_QUERY(bool, mnk_mode))
+    return false;
+  uint32_t presence = 0, region = 0;
+  const bool known = LiveLocalActivity(presence, region);
+  return pause_car_access::Allowed(known, presence, region, NetworkOn(), LiveCurrentSession().has_value());
+#else
+  return false;
+#endif
+}
+}
+
 namespace {
 std::atomic<uint32_t> g_substeps{0};
 }
@@ -49,16 +64,10 @@ extern "C" REX_FUNC(sub_823E40D8) {
   const bool creator_enabled = forza::replay::CameraEnabled();
   if (creator_enabled || had_replay_world) {
     const auto* state = forza::GuestPtr(base, world);
-    uint32_t presence = 0, region = 0;
-    const bool known = forza::LiveLocalActivity(presence, region);
     uint32_t scale_bits;
     std::memcpy(&scale_bits, state + 0x28, sizeof(scale_bits));
     const bool forward_time = std::bit_cast<float>(std::byteswap(scale_bits)) > 0;
-    // PromoView cannot drive or dismiss a clip while another input or pose mode owns the view.
-    const bool eligible = creator_enabled && state[0x0D] && !forza::xr::CockpitActive() &&
-        !REXCVAR_GET(vr_head_pose_test) && !REXCVAR_QUERY(bool, mnk_mode) &&
-        forza::pause_car_access::Allowed(known, presence, region, forza::NetworkOn(),
-                                        forza::LiveCurrentSession().has_value());
+    const bool eligible = creator_enabled && state[0x0D] && forza::replay::ControlsAvailable();
     const bool roaming = eligible && !state[0x0C] && forward_time;
     auto& controller = forza::replay::ReplayController();
     if (had_replay_world && !eligible) controller.Capture(false);
