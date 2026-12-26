@@ -1,13 +1,32 @@
 """Real native sampler -> UDP -> independent Horizon/FM7 receiver; synthetic memory only."""
 import os
+from pathlib import Path
 import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 
 def main():
+    # Use the game's log sink. The launcher does not capture stderr.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
+        receiver.bind(('127.0.0.1', 0))
+        port = str(receiver.getsockname()[1])
+        for address, rate, expected in (('127.0.0.1', '24', 'on'), ('127.0.0.1', '61', 'off'),
+                                        ('invalid.example', '24', 'off')):
+            env = dict(os.environ, FORZA_DATA_OUT_ENABLE='1', FORZA_DATA_OUT_IP=address,
+                       FORZA_DATA_OUT_PORT=port, FORZA_DATA_OUT_RATE=rate, FORZA_DATA_OUT_FORMAT='fm7')
+            with tempfile.TemporaryDirectory() as folder:
+                proc = subprocess.run([str(Path(sys.argv[1]).resolve()), '--data-out-log'], cwd=folder,
+                                      env=env, timeout=3, capture_output=True, check=True)
+                log = (Path(folder) / 'forza.log').read_bytes()
+                assert address.encode() not in log + proc.stdout + proc.stderr
+                assert log.count(b'Data Out:') == 1 and f'Data Out: {expected}'.encode() in log
+                if expected == 'on':
+                    assert all(field in log for field in (b'fm7', port.encode(), b'24 Hz'))
+    print('Data Out startup and invalid settings logged without the destination')
     for form, length, offset, bad_temperature in (
             ('horizon', 324, 244, False), ('fm7', 311, 232, False),
             ('horizon', 324, 244, True), ('fm7', 311, 232, True)):

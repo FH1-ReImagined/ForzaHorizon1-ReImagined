@@ -29,6 +29,11 @@ Output is off by default and scoped to this process. Advanced direct launches
 can set FORZA_DATA_OUT_ENABLE=1, FORZA_DATA_OUT_IP, FORZA_DATA_OUT_PORT,
 FORZA_DATA_OUT_RATE and FORZA_DATA_OUT_FORMAT (horizon or fm7).
 
+Use the receiver's unicast IPv4 address. Broadcast is unsupported. When enabled,
+Data Out logs the format, port and rate or a startup error in `forza.log`.
+Only the first UDP send failure is logged. These messages omit the destination
+address. A successful UDP send does not confirm that the receiver got the packet.
+
 **Available fields**
 
 - Actual engine current/idle/maximum RPM, speed, gear and processed gas/brake/

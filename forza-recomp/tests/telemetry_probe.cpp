@@ -4,16 +4,25 @@
 #include "../src/platform/data_out.h"
 #include "../src/platform/guest_addr.h"
 #include "../src/platform/driving_gate.h"
+#include <rex/logging.h>
 #include <rex/memory/utils.h>
 #include <bit>
 #include <chrono>
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <thread>
 #include <limits>
 
 int main(int argc, char** argv) {
+  if (argc == 2 && std::strcmp(argv[1], "--data-out-log") == 0) {
+    rex::InitLogging(std::filesystem::path("forza.log"));
+    forza::data_out::Enabled();
+    forza::data_out::Stop();
+    rex::ShutdownLogging();
+    return 0;
+  }
   using namespace rex::memory;
   constexpr size_t guest_size = 0x100000000ull;
   const size_t page = page_size();

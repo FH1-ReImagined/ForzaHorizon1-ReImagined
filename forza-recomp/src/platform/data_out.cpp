@@ -3,11 +3,13 @@
 #include <ws2tcpip.h>
 #else
 #include <arpa/inet.h>
+#include <cerrno>
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
 #include "data_out.h"
+#include <rex/logging.h>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
@@ -16,7 +18,6 @@
 #include <thread>
 #include <string>
 #include <atomic>
-#include <cstdio>
 
 namespace forza::data_out {
 namespace {
@@ -47,14 +48,17 @@ struct Sender {
       return std::strtol(text, nullptr, 10);
     };
     long p = integer(port_text, 5300), r = integer(rate_text, 60);
-    if (p < 1 || p > 65535 || r < 1 || r > 60) return;
-    if (format && std::strcmp(format, "horizon") && std::strcmp(format, "fm7")) return;
+    if (p < 1 || p > 65535 || r < 1 || r > 60 ||
+        (format && std::strcmp(format, "horizon") && std::strcmp(format, "fm7"))) {
+      REXLOG_WARN("Data Out: off, expected port 1-65535, rate 1-60 Hz and format horizon or fm7");
+      return;
+    }
     horizon = !format || std::strcmp(format, "fm7") != 0;
     port = unsigned(p); rate = unsigned(r); enabled = true;
     try { worker = std::thread([this] { Run(); }); }
     catch (const std::exception& error) {
       enabled = false;
-      std::fprintf(stderr, "Data Out: cannot start sender: %s\n", error.what());
+      REXLOG_WARN("Data Out: off, cannot start sender ({})", error.what());
     }
   }
   ~Sender() { Shutdown(); }
@@ -67,7 +71,11 @@ struct Sender {
   void Run() {
 #ifdef _WIN32
     WSADATA startup;
-    if (WSAStartup(MAKEWORD(2, 2), &startup)) { enabled = false; return; }
+    if (const int error = WSAStartup(MAKEWORD(2, 2), &startup)) {
+      enabled = false;
+      REXLOG_WARN("Data Out: off, cannot start Winsock ({})", error);
+      return;
+    }
     using Socket = SOCKET;
     constexpr Socket bad = INVALID_SOCKET;
 #else
@@ -78,7 +86,8 @@ struct Sender {
     target.sin_family = AF_INET; target.sin_port = htons(uint16_t(port));
     // Numeric IPv4 only: never resolve DNS on a game/guest thread.
     Socket socket = bad;
-    if (inet_pton(AF_INET, ip.c_str(), &target.sin_addr) == 1)
+    if (inet_pton(AF_INET, ip.c_str(), &target.sin_addr) == 1 &&
+        target.sin_addr.s_addr != INADDR_BROADCAST)
       socket = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (socket != bad) {
 #ifdef _WIN32
@@ -91,18 +100,28 @@ struct Sender {
     const auto started = Clock::now();
     if (socket == bad) {
       enabled = false;
-      std::fprintf(stderr, "Data Out: cannot open UDP output to %s:%u\n", ip.c_str(), port);
+      REXLOG_WARN("Data Out: off, check the IPv4 destination and UDP socket permissions");
 #ifdef _WIN32
       WSACleanup();
 #endif
       return;
     }
+    REXLOG_INFO("Data Out: on, {}, UDP port {}, {} Hz", horizon ? "horizon" : "fm7", port, rate);
+    bool reported = false;
     std::unique_lock lock(mutex);
     auto send = [&](Sample sample) {
       const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count();
       const auto packet = Encode(sample, uint32_t(ms), horizon);
-      if (socket != bad) sendto(socket, reinterpret_cast<const char*>(packet.data()), horizon ? 324 : 311,
-                               0, reinterpret_cast<const sockaddr*>(&target), sizeof(target));
+      if (sendto(socket, reinterpret_cast<const char*>(packet.data()), horizon ? 324 : 311,
+                 0, reinterpret_cast<const sockaddr*>(&target), sizeof(target)) < 0 && !reported) {
+#ifdef _WIN32
+        const int error = WSAGetLastError();
+#else
+        const int error = errno;
+#endif
+        reported = true;
+        REXLOG_WARN("Data Out: UDP send failed ({}). Check the destination and use a unicast address.", error);
+      }
     };
     const auto period = std::chrono::microseconds(1000000 / rate);
     auto deadline = started + period;
