@@ -354,6 +354,89 @@ class OfferAgainTests(unittest.TestCase):
             self.assertEqual(shader_prebuild.status(plan)[0], "done")
         self.assertIn("updated", shader_prebuild.status(plan)[1])
 
+    def test_vulkan_stamp_uses_the_settings_that_select_the_store(self):
+        plan = plan_in(self.tmp)
+        self.stamp(plan)
+        plan.toml_text = 'render_target_path_vulkan = "fsi"'
+        self.assertEqual(shader_prebuild.vulkan_stores(plan)[0].name, "4D5309C9.fsi.vk.xpso")
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        self.stamp(plan)
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        # A command-line override still wins. Moving the same setting does not change the store.
+        plan.toml_text = 'render_target_path_vulkan = "fbo"'
+        plan.argv += ["--render_target_path_vulkan=fsi"]
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        plan.toml_text += "\nresolution_scale = 2"
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        plan.toml_text = "frame_rate = 60"
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+
+    def test_vulkan_store_overrides_match_the_game(self):
+        plan = plan_in(self.tmp)
+        plan.toml_text = '[fh1]\nscene_720p_native_hud = true\nnative_scene_scale = 2'
+        self.stamp(plan)
+        with mock.patch.dict(os.environ, REX_FH1_NATIVE_SCENE_SCALE="1"):
+            self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+            plan.unset.append("REX_FH1_NATIVE_SCENE_SCALE")
+            self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        plan.env["REX_FH1_NATIVE_SCENE_SCALE"] = "1"
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        self.assertIn("fh1-live-v1-2560x1440-1x1", shader_prebuild.vulkan_stores(plan)[0].parts)
+        plan.argv.append("--fh1_native_scene_scale=2")
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        self.assertIn("fh1-live-v1-2560x1440-2x2", shader_prebuild.vulkan_stores(plan)[0].parts)
+        plan.env["REX_FH1_SCENE_720P_NATIVE_HUD"] = "1"
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        self.assertEqual(len(shader_prebuild.vulkan_stores(plan)), 2)
+
+    def test_an_unused_partition_cannot_hide_a_driver_change(self):
+        plan = plan_in(self.tmp)
+        root = shader_prebuild.cache_root(plan)
+        name = "4D5309C9-000010DE-00002684-00001111-2026022820261018.vkpc"
+        active = root / "shaders" / "local" / name
+        other = root / "fh1-live-v1-2560x1440-2x2" / "ui" / "shaders" / "local" / name
+        for file in (active, other):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(b"fixture")
+        self.stamp(plan, vkpc=False)
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        # The SDK only replaces the previous driver's files in the store it opened.
+        active.rename(active.with_name(name.replace("00001111", "00002222")))
+        self.assertEqual(shader_prebuild.status(plan), ("stale", "Your graphics driver changed since the last prebuild."))
+        self.assertEqual(other.read_bytes(), b"fixture")
+        # The inverse case: prebuild for the split size, then the main store changes.
+        plan.argv += ["--fh1_scene_720p_native_hud=true", "--fh1_native_scene_scale=2"]
+        self.stamp(plan, vkpc=False)
+        active.with_name(name.replace("00001111", "00002222")).rename(active)
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        self.stamp(plan, vkpc=False)
+        other.rename(other.with_name(name.replace("00001111", "00002222")))
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+
+    def test_current_4k_store_is_checked_even_with_eight_earlier_sizes(self):
+        plan = plan_in(self.tmp, "--fh1_scene_720p_native_hud=true", "--fh1_native_scene_scale=3",
+                       "--fh1_output_width=3840", "--fh1_output_height=2160")
+        root = shader_prebuild.cache_root(plan)
+        for size in ("1920x1080", "2560x1440", "3840x2160"):
+            for scale in (1, 2, 3):
+                for part in ("scene", "ui"):
+                    folder = root / f"fh1-live-v1-{size}-{scale}x{scale}" / part / "shaders"
+                    (folder / "local").mkdir(parents=True)
+                    (folder / "translated").mkdir()
+        # Both 4K folders sort beyond the launcher's fallback scan of sixteen folders.
+        active = root / "fh1-live-v1-3840x2160-3x3" / "ui" / "shaders"
+        driver = active / "local" / "4D5309C9-000010DE-00002684-00001111-2026022820261018.vkpc"
+        pack = active / "translated" / "4D5309C9.0000000000000001.vk.xspv"
+        for path in (driver, pack):
+            path.write_bytes(b"fixture")
+        self.stamp(plan, vkpc=False)
+        stamp = shader_prebuild.read_stamp(plan)
+        self.assertEqual(stamp["driver"], [str(driver.relative_to(root))])
+        self.assertEqual(stamp["packs"], [str(pack.relative_to(root))])
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        pack.unlink()
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+
     def test_shader_pack(self):
         """The pack the prebuild wrote (ReIGlue 0600): gone, or the setting turned on since, offers it again."""
         plan = plan_in(self.tmp)

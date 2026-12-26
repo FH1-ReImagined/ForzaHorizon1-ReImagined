@@ -171,6 +171,31 @@ def store_key(plan) -> dict:
     return {name[2:]: _arg(plan.argv, name) for name in STORE_ARGS if _arg(plan.argv, name) is not None}
 
 
+def vulkan_store_key(plan) -> dict:
+    """Use the same store settings for the prebuild record and the Vulkan file lookup."""
+    from .config import flatten, parse_toml
+    try:
+        settings = flatten(parse_toml(getattr(plan, "toml_text", "") or ""))
+    except ValueError:
+        settings = {}
+    key = store_key(plan)
+    for option in STORE_ARGS:
+        name = option[2:]
+        if name in key:
+            continue  # the command line wins over the environment and forza.toml
+        variable = "REX_" + name.upper()
+        value = getattr(plan, "env", {}).get(variable)
+        if value is None and variable not in getattr(plan, "unset", ()):
+            value = os.environ.get(variable)
+        if value is None:
+            value = settings.get(name)
+        elif name == "fh1_scene_720p_native_hud":
+            value = value in ("true", "1", "yes")  # rex::string::from_string<bool> for REX_ variables
+        if value is not None:
+            key[name] = str(value).lower() if isinstance(value, bool) else str(value).strip()
+    return key
+
+
 def _toml_setting(plan, name):
     from .config import parse_toml
     try:
@@ -189,11 +214,20 @@ def shader_pack_on(plan) -> bool:
     return str(value).strip().lower() not in ("false", "0", "no", "off")
 
 
+def _vulkan_cache_dirs(plan, name):
+    # Check the selected split size first. With nine sizes its two folders can
+    # both sort past the limit of sixteen. Keep the bounded scan for other layouts.
+    root = cache_root(plan)
+    selected = [store.parent.parent / name for store in vulkan_stores(plan)]
+    others = sorted(root.glob(f"fh1-live-*/*/shaders/{name}"))
+    return list(dict.fromkeys([root / "shaders" / name, *selected, *others]))[:17]
+
+
 def pack_files(plan, since=None) -> list:
     """The shader packs under the cache root (the main cache's, and split rendering's two), relative to
     it; since: only those written from that time on (a little slack for coarse file times)."""
     root, out = cache_root(plan), []
-    for d in [root / "shaders" / "translated"] + sorted(root.glob("fh1-live-*/*/shaders/translated"))[:16]:
+    for d in _vulkan_cache_dirs(plan, "translated"):
         try:
             for p in sorted(d.glob(f"{TITLE_ID}.*.vk.xspv")):
                 if since is None or p.stat().st_mtime >= since - 2.0:
@@ -407,7 +441,7 @@ def driver_files(plan) -> list:
     """The SDK's driver pipeline cache files (<title>-<vendor>-<device>-<driver>-<versions>.vkpc) under
     the cache root: their names change with the GPU and its driver."""
     root, out = cache_root(plan), []
-    for d in [root / "shaders" / "local"] + sorted(root.glob("fh1-live-*/*/shaders/local"))[:16]:
+    for d in _vulkan_cache_dirs(plan, "local"):
         try:
             out += sorted(str(p.relative_to(root)) for p in d.glob(f"{TITLE_ID}-*.vkpc"))
         except OSError:
@@ -419,7 +453,7 @@ def identity(plan, list_file=None) -> dict:
     """What a prebuild depends on, apart from the driver."""
     list_file = list_file or list_path()
     return {"launcher": __version__, "list": _sha1(list_file) if list_file else "",
-            "plugin": _file_id(plugin_file(plan)), "stores": store_key(plan)}
+            "plugin": _file_id(plugin_file(plan)), "stores": vulkan_store_key(plan)}
 
 
 def d3d12_identity(plan, path, vendor="") -> dict:
@@ -528,18 +562,21 @@ SCENE_RATIOS = {"smaa": 1.0, "dlaa": 1.0, "quality": 1.5, "balanced": 1.7, "dlss
                 "fsr3_native": 1.0, "fsr3_quality": 1.5, "fsr3_balanced": 1.7, "fsr3_performance": 2.0}
 
 
-def vulkan_stores(plan) -> list:
+def vulkan_stores(plan, settings=None) -> list:
     """The files where the game stores its Vulkan pipelines with these settings (the SDK's InitializeShaderStorage):
     one for each render target path; with split scene/HUD rendering (fbo only) two for each output size and scene
     scale. Empty when the scene scale of the upscaling mode is not known."""
     root = cache_root(plan)
-    fsi = _setting(plan, "render_target_path_vulkan") == "fsi"
-    folders, mode = [root], _setting(plan, "fh1_upscaler") or "off"
-    if not fsi and (mode != "off" or (_setting(plan, "fh1_scene_720p_native_hud") or "").lower() == "true"):
+    if settings is None:
+        settings = vulkan_store_key(plan)
+    fsi = settings.get("render_target_path_vulkan") == "fsi"
+    folders, mode = [root], settings.get("fh1_upscaler") or "off"
+    split_hud = settings.get("fh1_scene_720p_native_hud", "").lower() in ("true", "1", "yes", "on")
+    if not fsi and (mode != "off" or split_hud):
         try:
-            width = int(_setting(plan, "fh1_output_width") or 2560)
-            height = int(_setting(plan, "fh1_output_height") or 1440)
-            scale = (int(_setting(plan, "fh1_native_scene_scale") or 1) if mode == "off"
+            width = int(settings.get("fh1_output_width") or 2560)
+            height = int(settings.get("fh1_output_height") or 1440)
+            scale = (int(settings.get("fh1_native_scene_scale") or 1) if mode == "off"
                      else math.ceil(height / SCENE_RATIOS[mode] / 720))
         except (KeyError, ValueError):
             return []
@@ -602,8 +639,13 @@ def status(plan, build_problem_text="", vendor="", recommend_first=False) -> tup
         return "stale", "The launcher or the game was updated since the last prebuild."
     files = stamp.get("driver") or []
     root = cache_root(plan)
-    if files and not any((root / f).is_file() for f in files):
-        return "stale", "Your graphics driver changed since the last prebuild."
+    if files:
+        # The SDK drops old driver files only in the stores it opens. An unused split
+        # size can keep the old file. Fall back to the whole record for an unknown layout.
+        local = {store.parent.parent / "local" for store in vulkan_stores(plan, now["stores"])}
+        current = [f for f in files if (root / f).parent in local]
+        if not any((root / f).is_file() for f in current or files):
+            return "stale", "Your graphics driver changed since the last prebuild."
     packs = [f for f in stamp.get("packs") or [] if (root / f).is_file()]
     if shader_pack_on(plan) and stamp.get("packs") is not None:
         # A prebuild of this launcher with the pack on lists what it wrote; with the pack off, none.
