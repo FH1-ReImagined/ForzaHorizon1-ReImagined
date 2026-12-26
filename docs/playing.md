@@ -90,6 +90,12 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
   spawns, your current car's class selects its profile. An unknown class or
   fewer than 12 samples of either kind leaves the rival's settings unchanged.
   Only braking and cornering change, within the game's existing ranges.
+  If the summary is unreadable or unrecognized, learning stays off for that
+  launch. The game checks for changes before each save and skips the save
+  if the file changed. Close the game before editing or syncing the summary
+  because another program can write between the check and the save.
+  If a crash leaves a `drivatar-profile-v2.txt.saving` folder, close all
+  game instances and move that folder aside before training again.
   To reset all classes, close the game and delete `drivatar-profile-v2.txt`.
 - **Fast Travel Anywhere (#424, Title Update 4):** the map's Y offered it for Tokens, which were
   bought on Xbox LIVE and can no longer be bought (offline the offer ends at "You must have an

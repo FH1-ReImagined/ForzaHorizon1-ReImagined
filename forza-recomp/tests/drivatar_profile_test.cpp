@@ -1,6 +1,7 @@
 // Exercise the real summary file and launch settings with synthetic telemetry.
 #include "../src/platform/drivatar_profile.cpp"
 
+#include <chrono>
 #include <cstdio>
 #include <sstream>
 
@@ -34,6 +35,78 @@ std::string Contents(const fs::path& file) {
   std::ifstream input(file);
   return {std::istreambuf_iterator<char>(input), {}};
 }
+
+#if FORZA_TITLE_UPDATE == 4
+void CheckSaveGuard(const fs::path& root) {
+  fs::create_directory(root);
+  const auto file = root / "drivatar-profile-v2.txt";
+  const std::string valid = "FH1Drivatar2 1 12 9 12 4\r\n";
+  const std::string newer = "FH1Drivatar3 1 12 9 12 4\r\n";
+  const auto write = [&](const std::string& bytes) {
+    std::ofstream(file, std::ios::binary) << bytes;
+  };
+  const auto unchanged = [&](const std::string& bytes) {
+    std::ifstream input(file, std::ios::binary);
+    return input && std::string(std::istreambuf_iterator<char>(input), {}) == bytes;
+  };
+
+  drivatar_profile = "learn";
+  for (const auto& bad : {std::string{}, newer, valid + "partial", valid + "\x1a" + "extra",
+                          std::string(1153, ' ') + valid}) {
+    write(bad);
+    d::Initialize(root);
+    Pair(1000);
+    d::Save();
+    Check(unchanged(bad) && !d::Training(), "preserve unreadable format at startup");
+  }
+
+  fs::remove(file);
+  fs::create_directory(file);
+  d::Initialize(root);
+  Check(!d::Training() && fs::is_directory(file), "non-regular summary blocks learning");
+  fs::remove(file);
+  d::Initialize(root);
+  Pair(1000);
+  write(newer);
+  d::Save();
+  Check(unchanged(newer), "summary appeared after startup");
+
+  write(valid);
+  d::Initialize(root);
+  Pair(1000);
+  const auto stamp = fs::last_write_time(file);
+  const std::string edited = "FH1Drivatar2 1 12 9 12 5\r\n";
+  write(edited);
+  fs::last_write_time(file, stamp);
+  d::Save();
+  Check(unchanged(edited), "same-size edit with unchanged timestamp");
+  d::Initialize(root);
+  Pair(1000);
+  fs::remove(file);
+  d::Save();
+  Check(!fs::exists(file), "do not resurrect deleted summary");
+
+  write(valid);
+  d::Initialize(root);
+  Pair(1000);
+  auto stage = file;
+  stage += ".saving";
+  fs::create_directory(stage);
+  std::ofstream(stage / "summary") << "occupied";
+  d::Save();
+  Check(unchanged(valid) && Contents(stage / "summary") == "occupied",
+        "failed staging preserves both files");
+  fs::remove(stage / "summary");
+  fs::remove(stage);
+  d::Save();
+  Check(Contents(file).starts_with("FH1Drivatar2 1 13 9 13 ") && !fs::exists(stage),
+        "retry retains training after failed save");
+  Pair(1400);
+  write(newer);
+  d::Save();
+  Check(unchanged(newer), "summary replaced after first save");
+}
+#endif
 }  // namespace
 
 namespace forza::telemetry {
@@ -73,6 +146,7 @@ int main() {
   Check(!d::Training() && !d::Playing() && !fs::exists(a) && fs::is_empty(first), "default off");
 
 #if FORZA_TITLE_UPDATE == 4
+  CheckSaveGuard(root / "guard");
   const auto legacy = first / "drivatar-profile.txt";
   const std::string pooled = "FH1Drivatar1 12 9 12 4\n";
   std::ofstream(legacy) << pooled;

@@ -8,7 +8,6 @@
 
 #include <array>
 #include <charconv>
-#include <chrono>
 #include <fstream>
 #include <iomanip>
 #include <iterator>
@@ -17,6 +16,8 @@
 #include <mutex>
 #include <optional>
 #include <sstream>
+#include <string>
+#include <utility>
 
 #if FORZA_TITLE_UPDATE == 4
 REXCVAR_DEFINE_STRING(drivatar_profile, "off", "Gameplay",
@@ -29,6 +30,7 @@ namespace {
 enum class Mode { kOff, kLearn, kDrive };
 Mode mode = Mode::kOff;  // Set before the guest is started.
 std::filesystem::path path;
+std::string saved_bytes;  // Empty only when the file was absent.
 // Index by the game's class ID (E through R1). Never fold an unknown
 // class into a known one or infer tire grip from the car's PI.
 using Profiles = std::array<Profile, custom_race::kClasses.back().id + 1>;
@@ -41,6 +43,42 @@ bool dirty = false;
 
 bool KnownClass(uint32_t id) {
   return id >= custom_race::kClasses.front().id && id <= custom_race::kClasses.back().id;
+}
+
+// Only a missing file is safe to start from scratch. Existing empty files,
+// links, short reads and oversized summaries all fail closed.
+std::optional<std::string> ReadSummary(const std::filesystem::path& file) {
+  std::error_code ec;
+  const auto status = std::filesystem::symlink_status(file, ec);
+  if (status.type() == std::filesystem::file_type::not_found &&
+      (!ec || ec == std::errc::no_such_file_or_directory)) return std::string{};
+  if (ec || !std::filesystem::is_regular_file(status)) return {};
+  const auto size = std::filesystem::file_size(file, ec);
+  if (ec || !size || size > 128 * custom_race::kClasses.size()) return {};
+  std::ifstream input(file, std::ios::binary);
+  std::string bytes(static_cast<size_t>(size), '\0');
+  if (!input.read(bytes.data(), static_cast<std::streamsize>(size)) ||
+      input.peek() != std::char_traits<char>::eof() || input.bad()) return {};
+  return bytes;
+}
+
+// Exclusive staging serializes game writers. An external editor can still
+// change the file between our last comparison and the rename.
+bool ReplaceSummary(const std::string& bytes) {
+  auto stage = path;
+  stage += ".saving";
+  std::error_code ec;
+  if (!std::filesystem::create_directory(stage, ec)) return false;
+  const auto temp = stage / "summary";
+  std::ofstream output(temp, std::ios::binary);
+  output << bytes;
+  output.close();
+  const bool unchanged = output && ReadSummary(path) == saved_bytes;
+  if (unchanged) std::filesystem::rename(temp, path, ec);
+  const bool saved = unchanged && !ec;
+  if (!saved) std::filesystem::remove(temp, ec);
+  std::filesystem::remove(stage, ec);
+  return saved;
 }
 
 #if FORZA_TITLE_UPDATE == 4
@@ -58,11 +96,9 @@ bool ReadMetric(std::istream& input, Metric& metric) {
   return ReadUnsigned(input, metric.samples) && (input >> metric.mean) && metric.Valid();
 }
 
-std::optional<Profiles> ReadProfiles(const std::filesystem::path& file) {
-  std::error_code ec;
-  const auto size = std::filesystem::file_size(file, ec);
-  if (ec || size > 128 * custom_race::kClasses.size()) return {};
-  std::ifstream input(file);
+std::optional<Profiles> ParseProfiles(const std::string& bytes) {
+  if (bytes.empty()) return Profiles{};
+  std::istringstream input(bytes);
   Profiles data{};
   std::string line, version;
   uint32_t last = 0;
@@ -88,6 +124,7 @@ void Initialize([[maybe_unused]] const std::filesystem::path& root) {
   // A new launch must not inherit another root's opt-in or unsaved samples.
   mode = Mode::kOff;
   path.clear();
+  saved_bytes.clear();
   profiles = {};
   previous.reset();
   previous_class = 0;
@@ -99,7 +136,15 @@ void Initialize([[maybe_unused]] const std::filesystem::path& root) {
   if (mode == Mode::kOff) return;
   // The old summary pooled every class and cannot be assigned to one.
   path = root / "drivatar-profile-v2.txt";
-  if (auto saved = ReadProfiles(path)) profiles = *saved;
+  auto bytes = ReadSummary(path);
+  const auto saved = bytes ? ParseProfiles(*bytes) : std::nullopt;
+  if (!saved) {
+    mode = Mode::kOff;
+    REXLOG_WARN("Drivatar profile: unreadable or unrecognized summary, leaving it untouched");
+    return;
+  }
+  saved_bytes = std::move(*bytes);
+  profiles = *saved;
   if (Playing() && std::ranges::none_of(profiles, &Profile::Ready)) {
     mode = Mode::kOff;
     REXLOG_INFO("Drivatar profile: no usable profile. Use learn mode first.");
@@ -163,10 +208,7 @@ void Save() {
   if (!Training()) return;
   std::lock_guard lock(training_mutex);
   if (!dirty) return;
-  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-  auto temp = path;
-  temp += ".tmp." + std::to_string(stamp);
-  std::ofstream output(temp);
+  std::ostringstream output;
   output.imbue(std::locale::classic());
   output << std::setprecision(std::numeric_limits<float>::max_digits10);
   for (const auto& choice : custom_race::kClasses) {
@@ -176,14 +218,12 @@ void Save() {
            << profile.braking.mean << ' ' << profile.cornering.samples << ' '
            << profile.cornering.mean << '\n';
   }
-  output.close();
-  std::error_code ec;
-  if (output) std::filesystem::rename(temp, path, ec);
-  if (!output || ec) {
-    std::filesystem::remove(temp, ec);
-    REXLOG_WARN("Drivatar profile: could not save driving summary");
+  auto bytes = output.str();
+  if (!output || !ReplaceSummary(bytes)) {
+    REXLOG_WARN("Drivatar profile: summary changed or unavailable, skipped save");
     return;
   }
+  saved_bytes = std::move(bytes);
   dirty = false;
   for (const auto& choice : custom_race::kClasses) {
     const auto& profile = profiles[choice.id];
