@@ -121,6 +121,10 @@ class Navigation(QObject):
     @staticmethod
     def target(scope):
         focus = QApplication.focusWidget()
+        # After a nested prompt closes, Qt can leave the application focus unset while
+        # the active dialog still remembers its focused control.
+        if focus is None and scope is not None and scope is QApplication.activeModalWidget():
+            focus = scope.focusWidget()
         if focus and (focus is scope or scope.isAncestorOf(focus)):
             # Spin boxes and editable combos delegate focus to their line edit.
             if isinstance(focus.parentWidget(), (QAbstractSpinBox, QComboBox)):
