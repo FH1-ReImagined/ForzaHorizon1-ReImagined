@@ -197,7 +197,7 @@ def ok_ptr(p):
 
 
 def clock_reading(g):
-    """The clock address and seconds after midnight in free roam and races, or None.
+    """The clock address, seconds after midnight and owning world, or None.
 
     TU4: the world is *(*(*0x833CAAE4 + 4) + 4) (the car list's owner, tools/carlog.py); its
     time-of-day object is *(world + 232), which points back at the world in its first word;
@@ -214,7 +214,7 @@ def clock_reading(g):
             return None
         addr = tod + 10488
         value = g.f32(addr)
-        return (addr, value) if 0.0 <= value <= 86400.0 else None
+        return (addr, value, world) if 0.0 <= value <= 86400.0 else None
     except (OSError, struct.error):
         return None
 
@@ -313,7 +313,7 @@ class ClockHold(threading.Thread):
             self.target = seconds
             self.addr = None
 
-    def check_minute(self, frame):
+    def check_minute(self, frame, expected=None):
         # A write after pausing can leave the clock right but the frozen sky wrong (#1096).
         # Share the writer's lock: Guest reads and writes use the same file position.
         with self.lock:
@@ -322,12 +322,16 @@ class ClockHold(threading.Thread):
             reading = clock_reading(self.g) if self.addr is not None else None
             if reading is None or reading[0] != self.addr:
                 raise Hang(f"clock check at frame {frame}: no held clock in the current world")
-            seconds = reading[1]
+            addr, seconds, world = reading
+            # The writer can follow a replacement clock between two shots.
+            if expected is not None and (world, addr) != expected:
+                raise Hang(f"clock check at frame {frame}: world or clock changed")
             minute = int(self.target // 60)
             if seconds // 60 != minute:
                 raise Hang(f"clock check at frame {frame}: read {seconds:.2f} s after midnight,"
                            f" expected {minute // 60:02d}:{minute % 60:02d}")
         log(f"clock check at frame {frame}: {seconds:.2f} s after midnight")
+        return world, addr
 
     def run(self):
         last_trace = 0.0
@@ -750,6 +754,7 @@ class Session:
 
     # -- steps
     def run_steps(self, steps, wanted):
+        checked_clock = None
         last_capture = max((i for i, s in enumerate(steps)
                             if s.split()[0] == "capture" and s.split()[1] in wanted), default=-1)
         for i, step in enumerate(steps):
@@ -787,9 +792,11 @@ class Session:
                 self.wait_frame((self.world_frame or 0) + round(float(rest[0]) * self.fps))
             elif op == "clock":
                 if rest[0] == "check":
-                    self.clock.check_minute(self.game_frames() - (self.world_frame or 0))
+                    frame = self.game_frames() - (self.world_frame or 0)
+                    checked_clock = self.clock.check_minute(frame, checked_clock)
                 else:
                     self.clock.set(None if rest[0] == "off" else parse_time(rest[0]))
+                    checked_clock = None
             elif op == "capture":
                 name = rest[0]
                 opts = dict(o.split("=", 1) for o in rest[1:])
@@ -807,6 +814,9 @@ class Session:
                     if k:  # shot k at k * INTERVAL game seconds after the first (a slow shot
                         # can make the next ones follow at once)
                         self.wait_frame(first + round(k * interval * self.fps))
+                        # Any shot can win best_match, including the last one.
+                        if checked_clock is not None:
+                            self.clock.check_minute(self.game_frames() - (self.world_frame or 0), checked_clock)
                     paths += self.shot(self.dir / f"{name}_{k}")
                 self.shots[name] = paths
                 at = "" if self.world_frame is None else f", from frame {first - self.world_frame} after world/start"

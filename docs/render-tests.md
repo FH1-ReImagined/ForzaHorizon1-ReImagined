@@ -139,10 +139,11 @@ car every run fails with pictures. The game's guest memory file in /dev/shm is r
 process maps it.
 
 **Night sky (#1096).** The `night_off` session reads the live world clock just before pausing
-for photo mode and again before the first shot. Each `clock check` logs the frame since
-`world` and the seconds after midnight. Both readings must be in the requested minute
-(23:00), since the clock can advance between writes. A missing or replaced clock or a wrong
-minute ends the attempt and uses the same retry budget as a hang. Checking before pause
+for photo mode and before each of the six shots. Each `clock check` logs the frame since
+`world` and the seconds after midnight. Any shot can win the comparison, so every reading
+must come from the same world and clock and fall in the requested minute (23:00).
+A missing or replaced clock, a different world or a wrong minute discards the whole
+group and uses the same retry budget as a hang. Checking before pause
 matters because a later clock write can hide the time at which the world was paused.
 
 These readings do not identify the cloud state. `night_sky_off` still gets at most one

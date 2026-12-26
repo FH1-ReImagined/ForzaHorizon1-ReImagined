@@ -245,6 +245,43 @@ class SafetyTests(unittest.TestCase):
                     s.shot.assert_not_called()
                 guest.put_f32.assert_not_called()
 
+    def test_night_rejects_a_clock_handoff_or_drift_between_shots(self):
+        cfg = rt.load_cfg()
+        steps = next(session["steps"] for session in cfg["session"] if session["name"] == "night_off")
+        world, tod, night = 0x400000, 0x500000, 82800.0
+        for after, new_world, new_tod, seconds in (
+                (1, 0x600000, tod, night),  # a different world reusing the time-of-day object
+                (3, world, 0x700000, night),  # the writer has already adopted the replacement
+                (4, world, 0, night),  # the clock disappeared
+                (5, world, tod, night + 60)):  # the last shot could win the comparison
+            with self.subTest(after=after):
+                s = self.session()
+                s.cfg, s.fps, s.world_frame = cfg, 60, 100
+                s.wait, s.send = Mock(), Mock()
+                captured = []
+                guest = Mock()
+                with patch.object(rt, "Guest", return_value=guest):
+                    s.clock = rt.ClockHold(0)
+
+                def wait_frame(frame):
+                    s.game_frames = lambda: frame
+                    w, t = (new_world, new_tod) if len(captured) == after else (world, tod)
+                    guest.u32.side_effect = {0x833CAAE4: 0x200000, 0x200004: 0x300000,
+                                             0x300004: w, w + 232: t, t: w}.__getitem__
+                    guest.f32.return_value = seconds if len(captured) == after else night + 59.5
+                    s.clock.addr = rt.clock_address(guest)
+
+                def shot(stem):
+                    captured.append(s.game_frames() - s.world_frame)
+                    return [stem]
+
+                s.wait_frame, s.shot = wait_frame, shot
+                with self.assertRaisesRegex(rt.Hang, f"clock check at frame {2280 + 18 * after}"):
+                    s.run_steps(steps[steps.index("clock 23:00"):], {"night_sky_off"})
+                self.assertEqual(captured, [2280 + 18 * i for i in range(after)])
+                self.assertNotIn("night_sky_off", s.shots)
+                guest.put_f32.assert_not_called()
+
     def test_dead_clock_without_an_exception_also_fails_session(self):
         s = self.session()
         s.clock = Mock(error=None, addr=0x500000)
