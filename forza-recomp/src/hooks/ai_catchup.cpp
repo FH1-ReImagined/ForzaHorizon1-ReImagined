@@ -44,6 +44,7 @@
 #include "../platform/drivatar_profile.h"
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
+#include "../platform/telemetry.h"
 #if FORZA_TU4
 #include "fh1_game_database.h"
 #endif
@@ -256,7 +257,7 @@ bool Due(uint32_t controller, double now) {
 
 }  // namespace
 
-uint32_t forza::drivatar::PlayerClass(const PPCContext& ctx, uint8_t* base) {
+uint32_t forza::drivatar::PlayerClass(const PPCContext& ctx, uint8_t* base, uint32_t model_id) {
 #if FORZA_TU4
   // Same loaded car and class as the PlayerBar and discord_details.cpp. Use a
   // copy of the guest registers, no SQL or scratch, and never cache a prior car.
@@ -265,10 +266,13 @@ uint32_t forza::drivatar::PlayerClass(const PPCContext& ctx, uint8_t* base) {
   const uint32_t player = g.Call(0x82915BE0, {});
   const uint32_t car = g.Virtual(player, 0x78, {player});
   const uint32_t model = Plausible(car) ? g.Call(0x826BDCB0, {car}) : 0;
-  return Plausible(model) && Read(base, model) ? g.Call(0x825E6518, {car}) : 0;
+  const uint32_t loaded = Plausible(model) ? Read(base, model) : 0;
+  if (!MatchesModel(loaded, model_id)) return 0;
+  return g.Call(0x825E6518, {car});
 #else
   (void)ctx;
   (void)base;
+  (void)model_id;
   return 0;
 #endif
 }
@@ -326,7 +330,8 @@ extern "C" REX_FUNC(sub_82C3BDB0) {
     if (race_type == ac::kCareerRace || race_type == ac::kFreeRoam) {
       // The spawn has finished adjusting skill. The native constructor copies
       // the r5 initializer (+368 is AI config) before initializing its controller.
-      const auto car_class = forza::drivatar::PlayerClass(ctx, base);
+      const auto model = forza::telemetry::LocalCarModel(base);
+      const auto car_class = forza::drivatar::PlayerClass(ctx, base, model);
       if (const auto* profile = forza::drivatar::Playback(car_class)) {
         applied = ApplyLearnedProfile(forza::GuestPtr(base, ctx.r5.u32 + kConfigWithinSpawnData), *profile);
       }

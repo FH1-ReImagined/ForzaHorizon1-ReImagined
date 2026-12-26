@@ -83,8 +83,12 @@ void Initialize(const std::filesystem::path& user_data_root);
 void Save();
 bool Training();
 bool Playing();
-// The loaded player's native class, or zero when unavailable (hooks/ai_catchup.cpp).
-uint32_t PlayerClass(const PPCContext& ctx, uint8_t* base);
+// A rival can spawn before the world vehicle. Once both models are available they must agree.
+inline bool MatchesModel(uint32_t player_model, uint32_t world_model) {
+  return player_model && (!world_model || player_model == world_model);
+}
+// The player's native class, or zero when unavailable or for a different world vehicle.
+uint32_t PlayerClass(const PPCContext& ctx, uint8_t* base, uint32_t model_id);
 const Profile* Playback(uint32_t car_class);
 void Observe(const PPCContext& ctx, uint8_t* base, uint64_t now, bool driving);
 void WorldFrame(const PPCContext& ctx, uint8_t* base, uint64_t now, bool active, bool stepped, bool paused);

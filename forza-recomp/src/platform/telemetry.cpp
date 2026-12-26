@@ -122,25 +122,34 @@ bool Vector(uint8_t* base, uint32_t address, std::array<float, 3>& value) {
   }
   return true;
 }
-bool LocalCar(uint8_t* base, uint32_t& id, std::array<float, 3>& position,
-              std::array<float, 3>& forward) {
+// The vehicle's car description starts with Data_Car.Id (native_car_tuning.cpp).
+constexpr uint32_t kVehicleModel = 0x2E50;
+bool LocalVehicle(uint8_t* base, auto accept) {
   uint32_t root, holder, list, first, end;
   if (!Word(base, FORZA_ADDR(0x832DF024), root) || !Word(base, root + 4, holder) ||
       !Word(base, holder + 4, list) || !Word(base, list + 0x80, first) ||
       !Word(base, list + 0x84, end) || first > end || end - first > 256 || (end-first)%4) return false;
   for (uint32_t slot = first; slot < end; slot += 4) {
-    uint32_t vehicle, kind, car;
+    uint32_t vehicle, kind;
     if (!Word(base, slot, vehicle) || vehicle > 0xEFFF0000 ||
-        !Word(base, vehicle + 0x2DD0, kind) || kind != 0 ||
-        !Word(base, vehicle + 0x2D90, car) || car < 0x100A50) continue;
-    if (!Vector(base, car - 0xA20, position) || !Vector(base, car - 0xA40, forward)) continue;
-    float norm = 0;
-    for (float f : forward) norm += f*f;
-    if (norm < .8f || norm > 1.2f) continue;
-    id = car;
-    return true;
+        !Word(base, vehicle + 0x2DD0, kind) || kind != 0) continue;
+    if (accept(vehicle)) return true;
   }
   return false;
+}
+bool LocalCar(uint8_t* base, uint32_t& id, std::array<float, 3>& position,
+              std::array<float, 3>& forward, uint32_t* model_id = nullptr) {
+  return LocalVehicle(base, [&](uint32_t vehicle) {
+    uint32_t car;
+    if (!Word(base, vehicle + 0x2D90, car) || car < 0x100A50) return false;
+    if (!Vector(base, car - 0xA20, position) || !Vector(base, car - 0xA40, forward)) return false;
+    float norm = 0;
+    for (float f : forward) norm += f*f;
+    if (norm < .8f || norm > 1.2f) return false;
+    id = car;
+    if (model_id && !Word(base, vehicle + kVehicleModel, *model_id)) *model_id = 0;
+    return true;
+  });
 }
 template<size_t N, class T> void Put(std::array<uint8_t, N>& data, size_t& offset, T value) {
   static_assert(std::endian::native == std::endian::little);
@@ -222,13 +231,22 @@ bool LocalCarPose(uint8_t* base, float position_out[3], float forward_out[3]) {
   }
   return true;
 }
+uint32_t LocalCarModel(uint8_t* base) {
+  // The model can already be known at spawn before the physics or pose is ready.
+  uint32_t model = 0;
+  LocalVehicle(base, [&](uint32_t vehicle) { return Word(base, vehicle + kVehicleModel, model) && model; });
+  return model;
+}
 bool LocalCarPhysics(uint8_t* base, CarPhysicsView& out) {
   uint32_t car;
   std::array<float, 3> position{}, forward{};
-  if (!LocalCar(base, car, position, forward)) return false;
+  if (!LocalCar(base, car, position, forward, &out.model_id)) return false;
   const CarPhysics p = ReadCarPhysics(
       car, FORZA_TU4 != 0, [base](uint32_t a, void* d, size_t n) { return Read(base, a, d, n); });
   if (!p.valid) return false;
+  out.body = car;
+  std::copy(position.begin(), position.end(), out.position);
+  std::copy(forward.begin(), forward.end(), out.forward);
   out.rpm = p.rpm;
   out.redline = p.redline;
   out.speed = p.speed;

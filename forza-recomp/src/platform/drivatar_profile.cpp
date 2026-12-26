@@ -40,7 +40,11 @@ Profiles profiles{};
 Profiles launch_profiles{};
 std::mutex training_mutex;
 std::optional<DrivingSample> previous;
-uint32_t previous_class = 0;
+struct Source {
+  uint32_t car_class, model_id, body;
+  bool operator==(const Source&) const = default;
+};
+Source previous_source{};
 uint64_t last_sample = 0;
 bool dirty = false;
 
@@ -151,7 +155,7 @@ void Initialize([[maybe_unused]] const std::filesystem::path& root) {
   profiles = {};
   launch_profiles = {};
   previous.reset();
-  previous_class = 0;
+  previous_source = {};
   last_sample = 0;
   dirty = false;
   const auto setting = REXCVAR_GET(drivatar_profile);
@@ -207,23 +211,22 @@ void Observe(const PPCContext& ctx, uint8_t* base, uint64_t now, bool driving) {
   last_sample = now;
 
   telemetry::CarPhysicsView physics;
-  float position[3], forward[3];
-  if (!telemetry::LocalCarPhysics(base, physics) ||
-      !telemetry::LocalCarPose(base, position, forward) ||
+  if (!telemetry::LocalCarPhysics(base, physics) || !physics.model_id ||
       physics.gear < 1 || physics.gear > 8 || physics.speed < 8 || physics.speed > 70 ||
       physics.controls[4] > .1f || std::count(std::begin(physics.contact), std::end(physics.contact), true) < 3 ||
-      std::hypot(forward[0], forward[2]) < .5f) {
+      std::hypot(physics.forward[0], physics.forward[2]) < .5f) {
     previous.reset();
     return;
   }
-  const auto car_class = PlayerClass(ctx, base);
+  const auto car_class = PlayerClass(ctx, base, physics.model_id);
   if (!KnownClass(car_class)) {
     previous.reset();
     return;
   }
-  const DrivingSample sample{position[0], position[2], std::atan2(forward[0], forward[2]),
-                             physics.speed, physics.controls[1]};
-  if (previous && previous_class == car_class) {
+  const DrivingSample sample{physics.position[0], physics.position[2],
+                             std::atan2(physics.forward[0], physics.forward[2]), physics.speed, physics.controls[1]};
+  const Source source{car_class, physics.model_id, physics.body};
+  if (previous && previous_source == source) {
     auto& player_profile = profiles[car_class];
     const Profile before = player_profile;
     Learn(player_profile, *previous, sample);
@@ -233,7 +236,7 @@ void Observe(const PPCContext& ctx, uint8_t* base, uint64_t now, bool driving) {
              player_profile.cornering.mean != before.cornering.mean;
   }
   previous = sample;
-  previous_class = car_class;
+  previous_source = source;
 }
 
 void Save() {

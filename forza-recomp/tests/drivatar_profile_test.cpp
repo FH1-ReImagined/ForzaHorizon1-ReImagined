@@ -7,12 +7,15 @@
 
 namespace fs = std::filesystem;
 namespace d = forza::drivatar;
-struct PPCContext { uint32_t car_class; };
-uint32_t d::PlayerClass(const PPCContext& ctx, uint8_t*) { return ctx.car_class; }
+struct PPCContext { uint32_t car_class, model_id = 101; };
+uint32_t d::PlayerClass(const PPCContext& ctx, uint8_t*, uint32_t model_id) {
+  return d::MatchesModel(ctx.model_id, model_id) ? ctx.car_class : 0;
+}
 
 namespace {
 constexpr PPCContext slow{1};  // E
 bool braking = false;
+uint32_t body = 1, model = 101;
 float initial_speed = 0;
 int failures = 0;
 
@@ -139,17 +142,13 @@ bool LocalCarPhysics(uint8_t*, CarPhysicsView& car) {
   if (initial_speed) car.speed = initial_speed * (braking ? .95f : 1.f);
   car.controls[1] = .5f;
   std::fill(std::begin(car.contact), std::end(car.contact), true);
-  return true;
-}
-
-bool LocalCarPose(uint8_t*, float position[3], float forward[3]) {
-  position[0] = braking ? 1235.5f : 1234.f;
-  if (initial_speed) position[0] = braking ? initial_speed * .0975f : 0.f;
-  position[1] = 0;
-  position[2] = 879.f;
-  forward[0] = braking ? .03f : 0;
-  forward[1] = 0;
-  forward[2] = 1;
+  car.body = body;
+  car.model_id = model;
+  car.position[0] = braking ? 1235.5f : 1234.f;
+  if (initial_speed) car.position[0] = braking ? initial_speed * .0975f : 0.f;
+  car.position[2] = 879.f;
+  car.forward[0] = braking ? .03f : 0;
+  car.forward[2] = 1;
   return true;
 }
 }  // namespace forza::telemetry
@@ -281,6 +280,23 @@ int main() {
   Pair(7900, {10});
   d::Save();
   Check(!fs::exists(b), "no pair across classes or in an unknown class");
+
+  Check(d::MatchesModel(101, 0) && d::MatchesModel(101, 101) &&
+        !d::MatchesModel(0, 101) && !d::MatchesModel(101, 202), "model at spawn and during a car switch");
+  // Even in one class a new vehicle cannot complete the old one's braking and cornering sample.
+  braking = false;
+  d::Observe(slow, nullptr, 8300, true);
+  body = 2;
+  braking = true;
+  d::Observe(slow, nullptr, 8400, true);
+  model = 202;
+  Pair(8700, slow);  // the world changed car before the player's class source caught up
+  model = 0;
+  Pair(8900, slow);  // no world model yet: a rival can spawn but learning must wait
+  d::Save();
+  Check(!fs::exists(b), "no learning across bodies or from a different model's class");
+  model = 101;
+  d::Initialize(second);
 
   // Same brake input and 5% speed loss over 100 ms. Integrating the mean
   // speed gives distances of .975 and 1.95 m, hence demands of 5 and 10 m/s².
