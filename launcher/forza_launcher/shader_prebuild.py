@@ -11,8 +11,8 @@ and exits before the game itself starts. That run also writes the shader pack (R
 which later starts take instead of translating again (the Advanced setting vulkan_shader_pack turns
 it off). The game uses a pack only when it was written by its own build for its exact configuration.
 
-It is offered again when the result no longer fits: another graphics driver (the driver cache files
-of the last prebuild are gone: the SDK deletes those of an earlier driver), another launcher, list or
+It is offered again when the result no longer fits: the last prebuild's driver cache files are
+gone or the Vulkan pipeline cache UUID changed at the same path, another launcher, list or
 GPU plugin, or a graphics setting that selects other pipeline stores (split scene/HUD rendering,
 output size, render scale, render target path, API), or the shader pack it wrote is gone.
 
@@ -31,6 +31,8 @@ import json
 import math
 import os
 import re
+import stat
+import struct
 import subprocess
 import tempfile
 import time
@@ -486,6 +488,44 @@ def driver_files(plan) -> list:
     return out
 
 
+def _device_drivers(files, stores, prefix):
+    # Other GPUs' files survive in the same folder. Use only an unambiguous
+    # match for the device the SDK opened, independently for each active store.
+    if not isinstance(prefix, str) or not re.fullmatch(TITLE_ID + r"-[0-9A-F]{8}-[0-9A-F]{8}-", prefix):
+        return {}
+    matches = [f for f in files if f.parent.parent in stores and f.parent.name == "local"
+               and f.name.startswith(prefix)]
+    counts = Counter(f.parent for f in matches)
+    return {f.parent: f for f in matches if counts[f.parent] == 1}
+
+
+def _driver_uuid(path):
+    """Read only ReIGlue's driver_cache_file.h header. The filename omits pipelineCacheUUID."""
+    try:
+        if path.suffix != ".vkpc" or not stat.S_ISREG(path.lstat().st_mode):
+            return None
+        with path.open("rb", buffering=0) as f:
+            size = os.fstat(f.fileno()).st_size
+            header = f.read(64)
+    except OSError:
+        return None
+    if len(header) != 64 or size > (512 << 20):
+        return None
+    magic, version, vendor, device, driver, abi, uuid, count, checksum = struct.unpack("<8sIIIIQ16sQQ", header)
+    if (magic != b"FH1VKPC\0" or version not in (2, 3) or
+            path.name != f"{TITLE_ID}-{vendor:08X}-{device:08X}-{driver:08X}-{abi:016X}.vkpc"):
+        return None
+    # Each 24-byte record has a payload larger than its 32-byte Vulkan header.
+    # Format 3 can reference an earlier payload after the first record.
+    minimum = 64 + 24 * count + 33 * (count if version == 2 else min(count, 1))
+    if not minimum <= size <= 64 + count * (24 + (16 << 20)):
+        return None
+    value = 14695981039346656037  # driver_cache_file::Checksum (FNV-1a)
+    for byte in header[:56]:
+        value = ((value ^ byte) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+    return uuid.hex() if value == checksum else None
+
+
 def identity(plan, list_file=None) -> dict:
     """What a prebuild depends on, apart from the driver."""
     list_file = list_file or list_path()
@@ -670,16 +710,13 @@ def _vulkan_overrides(settings):
     return {k: v for k, v in values.items() if v != defaults.get(k)}
 
 
-def _missing_store_files(files, stores, prefix=""):
+def _missing_store_files(files, stores, selected=None):
     # UI and scene are separate caches, even if their filenames match. Only
     # require folders the prebuild recorded, as a run can write just one.
     active = [f for f in files if f.parent.parent in stores]
     if active:
-        if prefix:
-            # The SDK leaves other GPUs' files here. Narrow each folder only
-            # when the prebuild identified one exact file for the device.
-            counts = Counter(f.parent for f in active if f.name.startswith(prefix))
-            active = [f for f in active if counts[f.parent] != 1 or f.name.startswith(prefix)]
+        if selected:
+            active = [f for f in active if f == selected.get(f.parent, f)]
         return {f.parent for f in active} != {f.parent for f in active if f.is_file()}
     # Unknown layout or a fallback to native rendering. Keep the old check.
     return bool(files) and not any(f.is_file() for f in files)
@@ -718,12 +755,18 @@ def status(plan, build_problem_text="", vendor="", recommend_first=False) -> tup
     drivers = [root / f for f in stamp.get("driver") or []]
     if drivers and _cache_on(plan, DRIVER_SETTING):
         device = stamp.get("driver_device")
-        prefix = ""
-        if isinstance(device, dict) and isinstance(device.get("prefix"), str) \
-                and device.get("request") == _vulkan_request(plan):
-            prefix = device["prefix"]
-        if _missing_store_files(drivers, stores, prefix):
+        selected = {}
+        if isinstance(device, dict) and device.get("request") == _vulkan_request(plan):
+            selected = _device_drivers(drivers, stores, device.get("prefix"))
+        if _missing_store_files(drivers, stores, selected):
             return "stale", "Your graphics driver changed since the last prebuild."
+        if selected and isinstance(device.get("uuids"), dict):
+            for path in selected.values():
+                old_uuid = device["uuids"].get(str(path.relative_to(root)))
+                if isinstance(old_uuid, str) and re.fullmatch("[0-9a-f]{32}", old_uuid):
+                    current = _driver_uuid(path)
+                    if current and current != old_uuid:
+                        return "stale", "The Vulkan driver cache changed since the last prebuild."
     packs = [root / f for f in stamp.get("packs") or []]
     pack_on = shader_pack_on(plan)
     if pack_on and stamp.get("packs") is not None:
@@ -950,8 +993,13 @@ def write_stamp(plan, result: dict, files: dict):
                  packs=pack_files(plan, result.get("started")) if pack_on else [],
                  translated=result.get("translated", 0))
     # Keep the full list for older launchers and for a changed adapter request.
-    if len(stamp["driver"]) > 1 and result.get("driver_prefix"):
-        stamp["driver_device"] = {"prefix": result["driver_prefix"], "request": _vulkan_request(plan)}
+    if stamp["driver"] and result.get("driver_prefix"):
+        prefix = result["driver_prefix"]
+        root = cache_root(plan)
+        stores = {store.parent.parent for store in vulkan_stores(plan, stamp["stores"])}
+        selected = _device_drivers([root / f for f in stamp["driver"]], stores, prefix)
+        uuids = {str(f.relative_to(root)): uuid for f in selected.values() if (uuid := _driver_uuid(f))}
+        stamp["driver_device"] = {"prefix": prefix, "request": _vulkan_request(plan), "uuids": uuids}
     d = prebuild_dir(plan)
     d.mkdir(parents=True, exist_ok=True)
     tmp = d / (STAMP_NAME + ".new")

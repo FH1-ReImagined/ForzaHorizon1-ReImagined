@@ -32,6 +32,22 @@ SAMPLE_XPL = bytes.fromhex(
     "00000000000000000000000000000000")
 
 
+# Synthetic single-entry files from ReIGlue's driver_cache_file::Write. Same name
+# and size, one bit of the pipeline cache UUID differs along with the checksums.
+VKPC_PREFIX = "4D5309C9-000010DE-000028A0-"
+VKPC_NAME = VKPC_PREFIX + "90204000-2026022820261018.vkpc"
+VKPC = bytes.fromhex(
+    "464831564b50430003000000de100000a0280000004020901810262028022620"
+    "000102030405060708090a0b0c0d0e0f01000000000000007e8b4735dffaab3b"
+    "01000000000000002100000021000000dd6df2ed9c90d1e62000000001000000"
+    "de100000a0280000000102030405060708090a0b0c0d0e0fa6")
+VKPC_OTHER = bytes.fromhex(
+    "464831564b50430003000000de100000a0280000004020901810262028022620"
+    "000102030405060708090a0b0c0d0e8f0100000000000000fe81cce7144c8186"
+    "010000000000000021000000210000005d956b7883998ebd2000000001000000"
+    "de100000a0280000000102030405060708090a0b0c0d0e8fa6")
+
+
 def blob(magic, ucode):
     """A D3D shader blob as the game files hold it (fxobj_shaders.find_blobs)."""
     vsize = 0x24 + 8
@@ -520,6 +536,52 @@ class OfferAgainTests(unittest.TestCase):
         self.assertEqual(shader_prebuild.status(plan)[0], "done")
         (split / "ui" / pack).unlink()
         self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+
+    def test_driver_uuid_change_at_the_same_path(self):
+        plan = plan_in(self.tmp, "--fh1_scene_720p_native_hud=true", "--vulkan_store_pipeline_cache=true")
+        for store in shader_prebuild.vulkan_stores(plan):
+            local = store.parent.parent / "local"
+            local.mkdir(parents=True)
+            (local / VKPC_NAME).write_bytes(VKPC)
+            other = local / VKPC_NAME.replace("000028A0", "000028A1")
+            other.write_bytes(b"another GPU")
+        shader_prebuild.write_stamp(plan, {"driver_prefix": VKPC_PREFIX}, {})
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        (local / VKPC_NAME).write_bytes(VKPC_OTHER)  # scene only, UI still matches
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        plan.argv.append("--vulkan_device=2")
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        plan.argv.pop()
+        plan.argv.append("--vulkan_store_pipeline_cache=false")
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        plan.argv.pop()
+        stamp = shader_prebuild.read_stamp(plan)
+        del stamp["driver_device"]["uuids"]  # prebuild recorded only the device
+        (shader_prebuild.prebuild_dir(plan) / shader_prebuild.STAMP_NAME).write_text(json.dumps(stamp))
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+
+    def test_driver_uuid_requires_two_recognized_headers(self):
+        plan = plan_in(self.tmp, "--vulkan_store_pipeline_cache=true")
+        local = shader_prebuild.cache_root(plan) / "shaders" / "local"
+        local.mkdir(parents=True)
+        path = local / VKPC_NAME
+        path.write_bytes(VKPC)
+        shader_prebuild.write_stamp(plan, {"driver_prefix": VKPC_PREFIX}, {})
+
+        # Rechecksummed headers for the previous and an unknown version.
+        def version(number, checksum):
+            return (VKPC_OTHER[:8] + struct.pack("<I", number) + VKPC_OTHER[12:56]
+                    + bytes.fromhex(checksum) + VKPC_OTHER[64:])
+
+        for data in (VKPC_OTHER[:63], VKPC_OTHER[:56] + VKPC[56:], version(4, "ed29aed42e9f73c0")):
+            path.write_bytes(data)
+            self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        path.write_bytes(version(2, "ab006c58b03b7015"))
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        path.write_bytes(b"unknown")
+        shader_prebuild.write_stamp(plan, {"driver_prefix": VKPC_PREFIX}, {})
+        path.write_bytes(VKPC_OTHER)
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
 
     def test_disabled_driver_cache_ignores_leftovers(self):
         for args in ((), ("--fh1_scene_720p_native_hud=true", "--resolution_scale=2")):

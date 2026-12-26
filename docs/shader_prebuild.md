@@ -609,6 +609,13 @@ game must be built. This is the Vulkan step; Direct3D 12 has its own ([below](#d
    pack was on and the packs this run wrote. Command-line options take precedence over
    `REX_` environment variables, which take precedence over `forza.toml`.
 
+   For the device the SDK logged, the launcher also records the pipeline cache UUID
+   when one filename matches in an active folder. With the same adapter request, a
+   different UUID at that path prompts another prebuild. This reads only the 64-byte
+   header of each selected file (ReIGlue formats 2 and 3), checking its checksum and
+   filename fields. Older stamps and unrecognized headers keep the file presence
+   check. This cannot tell whether a new driver accepts an unchanged file.
+
 The card shows Optional (never run, on Direct3D 12 outside the Intel case below, on an Intel Vulkan driver the launcher
 warns about, or when the game has stored 1,000 pipelines or more already), Done (pipelines, "their shaders translated" when the pack is there, and time), or
 Recommended with the reason: it has never run (#1258, [measured below](#the-first-drive-with-and-without-it-1258);
