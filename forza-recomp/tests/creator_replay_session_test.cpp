@@ -92,11 +92,20 @@ int main() {
   // A menu can open and close between keyboard polls, with no replay active.
   uint32_t keyboard = 0, camera = 0;
   assert(!pad.ResumedSince(camera));
+  using Clock = std::chrono::steady_clock;
+  auto previous = Clock::now() - std::chrono::seconds(1);
   pad.BindPauseMenu(9);
+  const auto before_resume = Clock::now();
   pad.UnbindPauseMenu(9);
+  const auto after_resume = Clock::now();
   pad.SetWorldPaused(false);
   assert(pad.ResumedSince(keyboard) && !pad.ResumedSince(keyboard));
-  assert(pad.ResumedSince(camera) && !pad.ResumedSince(camera));
+  // Scrubbing and playback count time since dismissal, even if no view saw the menu.
+  assert(pad.ResumeView(camera, previous) && !pad.ResumedSince(camera));
+  assert(previous >= before_resume && previous <= after_resume);
+  const auto next = after_resume + std::chrono::milliseconds(16);
+  previous = next;
+  assert(!pad.ResumeView(camera, previous) && previous == next);
   uint16_t b = 0x1000;
   int16_t sticks[4] = {4000,0,20000,0};
   pad.Capture(true);
@@ -136,7 +145,10 @@ int main() {
   assert(pad.Suspended() && b == 0x2000);
   assert(!pad.ResumedSince(camera));
   pad.UnbindPauseMenu(20);
-  assert(pad.ResumedSince(camera) && !pad.ResumedSince(camera));
+  // An independent driving gate may have reset the view clock after dismissal.
+  previous = {};
+  assert(pad.ResumeView(camera, previous) && previous == Clock::time_point{});
+  assert(!pad.ResumedSince(camera));
   assert(pad.ResumedSince(keyboard));
   b = 0x2000; pad.Route(b, sticks);
   assert(!pad.Suspended() && b == 0 && !pad.Poll().pressed && sticks[0] == 0);

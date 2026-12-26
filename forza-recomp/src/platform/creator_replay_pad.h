@@ -2,6 +2,7 @@
 #include "drone_camera.h"
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <mutex>
@@ -14,6 +15,8 @@ struct CameraPad {
 };
 
 class ReplayPad {
+  using Clock = std::chrono::steady_clock;
+
  public:
   void Capture(bool on) {
     if (capture_.load() == on) return;
@@ -53,6 +56,16 @@ class ReplayPad {
     return true;
   }
 
+  // A whole pause may pass between views. Restart an existing view clock at
+  // dismissal so fresh input gets only the time since the last owner let go.
+  bool ResumeView(uint32_t& observed, Clock::time_point& previous) {
+    if (observed == resumes_.load()) return false;
+    std::lock_guard lock(mutex_);
+    observed = resumes_.load();
+    if (previous != Clock::time_point{}) previous = resumed_at_;
+    return true;
+  }
+
   // Driving triggers remain the driver's. Consume the camera sticks and replay
   // buttons before FH1 sees them. A held dismiss button must not leak on exit.
   void Route(uint16_t& buttons, int16_t (&sticks)[4]) {
@@ -88,8 +101,12 @@ class ReplayPad {
     const bool suspended = world_paused_ || pause_menu_.load() != 0;
     const bool active = capture_.load() && !suspended;
     if (suspended != suspended_) {
-      if (suspended) drone::Pad().Clear();
-      else ++resumes_;
+      if (suspended) {
+        drone::Pad().Clear();
+      } else {
+        resumed_at_ = Clock::now();
+        ++resumes_;
+      }
       suspended_ = suspended;
     }
     // Route passes new menu input through, but masks held replay buttons until release.
@@ -100,6 +117,7 @@ class ReplayPad {
   }
 
   std::mutex mutex_;
+  Clock::time_point resumed_at_{};
   std::atomic<bool> capture_{false};
   std::atomic<bool> suspended_{false};
   std::atomic<uint32_t> resumes_{0};

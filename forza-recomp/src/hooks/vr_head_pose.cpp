@@ -388,8 +388,10 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, bool available, f
       drive == Drive::kMenu || drive == Drive::kLoading) {
     // The input router already passes the full pad through during suspension.
     // Keep its live mode ready for a click between dismissal and this view.
-    if (!suspended) camera_pad.SetMode(Mode::Off);
-    previous = {};
+    if (!suspended) {
+      camera_pad.SetMode(Mode::Off);
+      previous = {};
+    }
     if (advance && replaying) forza::ReplayHud(false, false, 0, 0, -1);
     return false;
   }
@@ -406,6 +408,7 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, bool available, f
     keys.look_left |= (test_keys & 64) != 0;
     keys.look_right |= (test_keys & 128) != 0;
     keys.hud |= (test_keys & 512) != 0;
+    const bool resumed = controller.ResumeView(resume, previous);
     const auto now = Clock::now();
     const double elapsed = previous == Clock::time_point{} ? 0. :
         std::chrono::duration<double>(now - previous).count();
@@ -413,7 +416,7 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, bool available, f
     previous = now;
     // The input owners discarded pre-resume keys and stick clicks. Only
     // the optional scripted input still needs its held commands filtered.
-    if (controller.ResumedSince(resume)) {
+    if (resumed) {
       was_down = false;
       replay_down = pause_down = home_down = hud_down = test_keys != 0;
     }
