@@ -18,8 +18,12 @@ inline Layout ComputeLayout(uint32_t width, uint32_t height, double safe_width,
           std::clamp(offset_y / 50.0, -(1.0-sy), 1.0-sy), edges ? fit-sx : 0.0};
 }
 inline bool GameplayLayoutActive(double aspect, bool was_wide, uint64_t now,
-                         uint64_t game, uint64_t map) {
+                         uint64_t game, uint64_t map, uint64_t pause = 0) {
   if (aspect < 1.0 || !game || (map && now-map <= 3)) return false;
+  // A pause bind retires the previous camera's hold. Queries and binds between
+  // swaps share a stamp. Keep a live background wide until the first missed
+  // camera, and let any later gameplay query start its own hold.
+  if (aspect > 1.0 && game <= pause && (!was_wide || now-game > 1)) return false;
   return now-game <= (was_wide ? 30u : 2u);
 }
 // Resolve addresses use whole guest-height multiples. For fractional window
