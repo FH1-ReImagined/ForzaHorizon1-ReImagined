@@ -61,7 +61,8 @@ TAB_SECTIONS = {
     "Controls": [("Controls", "Controller"), ("Controls", "Auto-pause"), ("Controls", "Keyboard"),
                  ("Controls", "Keyboard bindings (used when keyboard and mouse is on)"),
                  ("Controls", "Racing wheel"), ("Controls", "Shifter and clutch")],
-    "Gameplay": [("Gameplay", "CPU drivers"), ("Gameplay", "Car tuning"), ("Gameplay", "Custom Race"),
+    "Gameplay": [("Gameplay", "CPU drivers"), ("Gameplay", "Drivatar"),
+                 ("Gameplay", "Car tuning"), ("Gameplay", "Custom Race"),
                  ("Advanced", "Menu"), ("Gameplay", "Startup")],
     "Advanced": [("Advanced", "GPU"), ("Advanced", "Log"), ("Advanced", "Discord setup")],
 }
@@ -885,6 +886,12 @@ class SettingsPage(QWidget):
         if g == "Profile":
             self._profile_block(lay)
         self._rows(lay, g)
+        if g == "Gameplay":
+            from .drivatar_status import DrivatarStatus
+            content = self.section_contents["Drivatar"]
+            self.drivatar = DrivatarStatus(self.cfg, self.window, self.rows["drivatar_mode"],
+                                           content.parentWidget(), scroll)
+            content.addWidget(self.drivatar)
         if g == "VR":
             self._vr_extras_block(lay)
         if g == "Graphics":

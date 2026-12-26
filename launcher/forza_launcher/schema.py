@@ -608,6 +608,12 @@ add("ai_rubber_banding", "Rubber banding", "Gameplay", "choice", "game",
     "Festival rounds always play as shipped.",
     "CPU drivers", choices=[("game", "Game"), ("off", "Off")])
 
+add("drivatar_mode", "Local rival", "Gameplay", "choice", "off",
+    "Requires a Title Update 4 build with Drivatar class profiles. Learn records your braking "
+    "and cornering in single-player races and free roam. On a later launch, choose Drive to "
+    "apply your car class’s saved style to one rival. Drive does not train. Nothing is uploaded.",
+    "Drivatar", choices=[("off", "Off"), ("learn", "Learn"), ("drive", "Drive")], restart=True)
+
 add("forza_car_tuning", "Native car tuning", "Gameplay", "bool", False,
     "Add Car Tuning to the stock pause menu for your owned car in Colorado free roam. "
     "Offline only: go to Online > Servers, select Offline and click Use this server. "

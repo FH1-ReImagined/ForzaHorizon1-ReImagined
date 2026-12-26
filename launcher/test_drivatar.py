@@ -1,0 +1,282 @@
+"""Local Gameplay modes and safe profile management, using synthetic files only."""
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from forza_launcher import builder, config, datafolder, drivatar, game, paths, saves
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+try:
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QApplication, QMessageBox
+except ImportError:
+    QApplication = None
+
+E = b"FH1Drivatar2 1 12 9 12 3.64890552\n"
+S = b"FH1Drivatar2 6 23 10 2 5\n"
+
+
+class TemporaryGame(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name).resolve()
+        self.enterContext(patch.dict(os.environ, FORZA_GAME_DIR=str(self.home / "unused")))
+        for name in ("REX_DRIVATAR_PROFILE", "REX_USER_DATA_ROOT"):
+            os.environ.pop(name, None)
+        self.enterContext(patch.object(datafolder, "game_default_data_home", return_value=self.home / "legacy"))
+        self.enterContext(patch.object(game, "default_xenia_content", return_value=self.home / "unused"))
+        self.cfg = config.Config(self.home / "launcher.json", root=self.home)
+        self.cfg.gpu.update(checked=True, vendor="nvidia")
+        self.cfg.online.update(mode="offline")
+        self.cfg.profile["xenia_content"] = str(self.home / "unused")
+        runtime = builder.runtime_dir(self.home)
+        runtime.mkdir(parents=True)
+        (runtime / game.EXE).touch()
+        builder.write_state(self.home, {"complete": True, "tu4": True})
+        self.install = game.find_game(self.cfg)[0]
+        self.path = self.home / drivatar.FILENAME
+
+    def flags(self):
+        plan = game.build_plan(self.cfg, self.install, write=False, battery_saver=False)
+        self.assertIsNone(plan.server_argv)
+        return [a for a in plan.argv if a.startswith("--drivatar")]
+
+
+class DrivatarTests(TemporaryGame):
+    def test_launch_modes_and_title_gate(self):
+        self.assertEqual(self.cfg.settings["drivatar_mode"], "off")
+        self.assertEqual(self.flags(), [])
+        for mode in ("learn", "drive"):
+            self.cfg.settings["drivatar_mode"] = mode
+            self.assertEqual(self.flags(), [f"--drivatar_profile={mode}"])
+            self.assertNotIn("drivatar", config.render_toml(self.cfg))
+            self.cfg.save()
+            again = config.Config(self.cfg.path, root=self.home)
+            self.assertEqual(again.settings["drivatar_mode"], mode)
+        self.cfg.d["tu_package"] = "selected-but-not-built"
+        for state in ({"tu4": False, "complete": True}, {"tu4": True, "complete": False}, {}):
+            builder.write_state(self.home, state)
+            self.assertEqual(self.flags(), [])
+        builder.write_state(self.home, {"complete": True, "tu4": True})
+        self.assertFalse(drivatar.supported(self.cfg, game.GameInstall(self.home, self.home / "other")))
+
+    def test_advanced_toml_environment_and_arguments_still_win(self):
+        self.cfg.settings["drivatar_mode"] = "learn"
+        for field, text in (("extras_toml", '[drivatar]\nprofile = "drive"'),
+                            ("extra_env", "REX_DRIVATAR_PROFILE=drive"),
+                            ("extra_args", "--drivatar_profile drive")):
+            with patch.dict(self.cfg.advanced, {field: text}):
+                self.assertEqual(drivatar.launch_args(self.cfg, self.install, self.home, []), [])
+                self.assertEqual(self.cfg.advanced[field], text)
+        with patch.dict(os.environ, REX_DRIVATAR_PROFILE="off"):
+            self.assertEqual(self.flags(), [])
+        config.import_toml(self.cfg, 'drivatar_profile = "drive"')
+        self.assertIn('drivatar_profile = "drive"', config.render_toml(self.cfg))
+        self.assertEqual(self.flags(), [])
+
+    def test_selected_profile_and_advanced_roots(self):
+        self.path.write_bytes(E)
+        self.assertEqual(drivatar.read(self.cfg).rows, (("E", 12, 12),))
+        xuid = "1234567812345678"
+        copied = self.home / ("xenia-" + xuid)
+        copied.mkdir()
+        (copied / drivatar.FILENAME).write_bytes(S)
+        with patch.dict(self.cfg.profile, mode="xenia", xenia_xuid=xuid):
+            self.assertEqual(drivatar.read(self.cfg).profile.root, copied)
+            self.assertEqual(drivatar.read(self.cfg).rows, (("S", 23, 2),))
+        other = self.install.dir / "relative"
+        other.mkdir()
+        (other / drivatar.FILENAME).write_bytes(E + S)
+        for args in ("--user_data_root=relative", "--user_data_root relative"):
+            with patch.dict(self.cfg.advanced, extra_args=args):
+                self.assertEqual(drivatar.read(self.cfg).profile.root, other)
+        with patch.dict(self.cfg.advanced, extra_args="--user_data_root=a --user_data_root=b"):
+            with self.assertRaises(ValueError):
+                drivatar.read(self.cfg)
+        with patch.object(paths, "IS_WINDOWS", False), patch.object(self.cfg, "portable", return_value=False):
+            with patch.dict(self.cfg.advanced, extra_env=f"REX_USER_DATA_ROOT={other}"):
+                self.assertEqual(drivatar.read(self.cfg).profile.root, other)
+
+    def test_learn_does_not_replace_unknown_or_unwritable_data(self):
+        self.cfg.settings["drivatar_mode"] = "learn"
+        unknown = b"FH1Drivatar3 1 12 9 12 4\n"
+        self.path.write_bytes(unknown)
+        self.assertEqual(self.flags(), [])
+        self.assertEqual(self.path.read_bytes(), unknown)
+        self.path.write_bytes(E)
+        self.path.chmod(0o444)
+        try:
+            self.assertEqual(self.flags(), [])
+        finally:
+            self.path.chmod(0o644)
+        self.assertEqual(self.path.read_bytes(), E)
+        self.assertEqual(self.flags(), ["--drivatar_profile=learn"])
+        fallback = self.home / "legacy"
+        fallback.mkdir()
+        (fallback / drivatar.FILENAME).write_bytes(unknown)
+        notes = []
+        self.assertEqual(drivatar.launch_args(self.cfg, self.install, fallback, notes), [])
+        self.assertTrue(notes)
+
+    def test_reject_unrecognized_or_noncanonical_summaries(self):
+        self.assertEqual(drivatar.parse((E + S).replace(b"\n", b"\r\n")), (("E", 12, 12), ("S", 23, 2)))
+        for raw in (b"", b"FH1Drivatar1 12 9 12 3\n", E.replace(b"tar2", b"tar3"),
+                    E.rstrip(), E + E, S + E, E + S.replace(b"\n", b"\r\n"),
+                    E + b"route\n", E * 50, E + b"\xff\n", b"FH1Drivatar2 1 1 0 12 3\n",
+                    b"FH1Drivatar2 0 12 9 12 3\n", b"FH1Drivatar2 10 12 9 12 3\n",
+                    b"FH1Drivatar2 1 0 0 0 0\n", b"FH1Drivatar2 1 0 9 12 3\n",
+                    b"FH1Drivatar2 1 4097 9 12 3\n", b"FH1Drivatar2 1 012 9 12 3\n",
+                    b"FH1Drivatar2 1 12 9.0 12 3\n", b"FH1Drivatar2 1 12 nan 12 3\n"):
+            with self.subTest(raw=raw[:60]), self.assertRaises(ValueError):
+                drivatar.parse(raw)
+
+    def test_link_and_concurrent_session_protection(self):
+        self.path.write_bytes(E)
+        snapshot = drivatar.read(self.cfg)
+        with saves.locked(snapshot.profile), self.assertRaises(saves.SaveError):
+            drivatar.reset(self.cfg, snapshot)
+        self.assertEqual(self.path.read_bytes(), E)
+        os.link(self.path, self.home / "second-link")
+        with self.assertRaises(ValueError):
+            drivatar.read(self.cfg)
+        self.assertEqual(self.path.read_bytes(), E)
+
+
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
+class GameplayTests(TemporaryGame):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        super().setUp()
+        from forza_launcher.ui.settings_page import SettingsPage
+        self.window = Mock()
+        self.window.start_blocked.return_value = False
+        self.window.preview_text.return_value = "game.exe"
+        self.page = SettingsPage(self.cfg, self.window)
+        self.page.resize(850, 680)
+        self.page.show()
+        self.page.show_tab("Gameplay")
+        self.page._save_timer.stop()
+        self.app.processEvents()
+        self.panel = self.page.drivatar
+
+    def tearDown(self):
+        self.page._save_timer.stop()
+        self.page.close()
+        self.page.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+    def test_gameplay_modes_progress_and_disc_visibility(self):
+        panel = self.panel
+        self.assertTrue(panel.isVisible())
+        self.assertEqual(panel.row.control.currentData(), "off")
+        self.assertFalse(panel.reset.isEnabled())
+        self.path.write_bytes(E + S)
+        panel.refresh()
+        self.assertIn("E   ·   12 braking   ·   12 cornering   ·   Ready", panel.status.text())
+        self.assertIn("S   ·   23 braking   ·   2 cornering   ·   Needs 12", panel.status.text())
+        self.assertTrue(panel.reset.isEnabled())
+        panel.reset.setFocus()
+        panel.refresh()
+        self.assertIs(self.page.focusWidget(), panel.reset)
+        for mode in ("learn", "drive", "off"):
+            panel.row.control.setCurrentIndex(panel.row.control.findData(mode))
+            self.page._save_timer.stop()
+            self.assertEqual(self.flags(), [] if mode == "off" else [f"--drivatar_profile={mode}"])
+        with patch.dict(self.cfg.advanced, extras_toml='drivatar_profile = "drive"'):
+            panel.refresh()
+            self.assertFalse(panel.row.control.isEnabled())
+        builder.write_state(self.home, {"complete": True, "tu4": False})
+        with patch.object(drivatar, "read", side_effect=AssertionError("read on disc")):
+            panel.refresh()
+        self.assertTrue(panel.card.isHidden())
+        self.assertTrue(panel.row.isHidden())
+        self.assertEqual(self.path.read_bytes(), E + S)
+
+    def test_reset_is_confirmed_and_limited_to_this_summary(self):
+        self.path.write_bytes(E + S)
+        legacy = self.home / "drivatar-profile.txt"
+        legacy.write_bytes(b"untouched")
+        self.panel.refresh()
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.No) as question:
+            self.panel.reset.click()
+            self.assertEqual(question.call_args.args[-1], QMessageBox.No)
+        self.assertEqual(self.path.read_bytes(), E + S)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            self.panel.reset.click()
+        self.assertFalse(self.path.exists())
+        self.assertFalse(self.panel.reset.isEnabled())
+        self.assertEqual(legacy.read_bytes(), b"untouched")
+
+    def test_invalid_read_only_and_running_are_never_reset(self):
+        with patch.object(QMessageBox, "question") as question:
+            for raw in (b"FH1Drivatar3 1 12 9 12 4\n", b"FH1Drivatar2 1 12 9.0 12 4\n", b""):
+                self.path.write_bytes(raw)
+                self.panel.refresh()
+                self.assertFalse(self.panel.reset.isEnabled())
+                self.panel.reset.click()
+                self.assertEqual(self.path.read_bytes(), raw)
+            self.path.write_bytes(E)
+            self.path.chmod(0o444)
+            try:
+                self.panel.refresh()
+                self.assertFalse(self.panel.reset.isEnabled())
+                self.panel.reset.click()
+            finally:
+                self.path.chmod(0o644)
+            self.window.start_blocked.return_value = True
+            self.panel.refresh()
+            self.assertFalse(self.panel.reset.isEnabled())
+            self.panel.reset.click()
+            question.assert_not_called()
+        self.assertEqual(self.path.read_bytes(), E)
+
+    def test_busy_or_changed_file_during_confirmation_is_kept(self):
+        self.path.write_bytes(E)
+        self.panel.refresh()
+
+        def started(*args):
+            self.window.start_blocked.return_value = True
+            return QMessageBox.Yes
+
+        with patch.object(QMessageBox, "question", side_effect=started):
+            self.panel.reset.click()
+        self.assertEqual(self.path.read_bytes(), E)
+        self.window.start_blocked.return_value = False
+        self.panel.refresh()
+
+        def replaced(*args):
+            self.path.write_bytes(S)
+            self.panel.refresh()  # The refresh timer can run inside a modal question.
+            return QMessageBox.Yes
+
+        with patch.object(QMessageBox, "question", side_effect=replaced):
+            self.panel.reset.click()
+        self.assertEqual(self.path.read_bytes(), S)
+        self.assertIn("S   ·   23 braking", self.panel.status.text())
+
+    def test_profile_switch_during_confirmation_preserves_both(self):
+        self.path.write_bytes(E)
+        other = self.home / "xenia-1234567812345678"
+        other.mkdir()
+        alternate = other / drivatar.FILENAME
+        alternate.write_bytes(E)
+        self.panel.refresh()
+
+        def switched(*args):
+            self.cfg.profile.update(mode="xenia", xenia_xuid="1234567812345678")
+            return QMessageBox.Yes
+
+        with patch.object(QMessageBox, "question", side_effect=switched):
+            self.panel.reset.click()
+        self.assertEqual(self.path.read_bytes(), E)
+        self.assertEqual(alternate.read_bytes(), E)
+
+
+if __name__ == "__main__":
+    unittest.main()
