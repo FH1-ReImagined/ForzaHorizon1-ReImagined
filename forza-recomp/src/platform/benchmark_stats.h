@@ -1,12 +1,27 @@
 #pragma once
+#include "benchmark_start.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <numeric>
 #include <vector>
 
 namespace forza::benchmark {
+// Only complete VdSwap intervals count towards the statistics. The no-frame
+// timeout also sees the gap into the first swap, as the main loop does.
+struct MeasuredFrames {
+  std::vector<double> intervals;
+  bool started = false, stalled = false;
+
+  void OnSwap(int64_t gap_ns) {
+    if (double(gap_ns) / 1e9 >= kNoFrameSeconds) stalled = true;
+    if (started) intervals.push_back(double(gap_ns) / 1e6);
+    started = true;
+  }
+};
+
 struct Statistics {
   size_t frames = 0, stalls50 = 0, stalls100 = 0;
   double seconds = 0, fps = 0, low1 = 0, p99_ms = 0, worst_ms = 0;

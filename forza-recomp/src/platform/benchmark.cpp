@@ -47,8 +47,7 @@ double Distance(Position a, Position b) {
 }
 std::atomic<bool> recording{false};
 std::mutex samples_mutex;
-std::vector<double> samples;
-Clock::time_point last_swap;
+forza::benchmark::MeasuredFrames samples;
 enum class Phase { waiting, warmup, measuring, finished };
 Phase phase = Phase::waiting;
 uint32_t race_vehicle = 0;
@@ -56,15 +55,19 @@ Position origin{}, last_moved{};
 Clock::time_point armed_at, phase_at, moved_at;
 
 void Finish(bool valid, const char *reason) {
-  recording.store(false);
   phase = Phase::finished;
   const char *path = std::getenv("FORZA_BENCHMARK_OUTPUT");
-  if (!path || !*path)
-    return;
   std::vector<double> frames;
   {
     std::lock_guard lock(samples_mutex);
-    frames = samples;
+    recording.store(false);
+    if (!path || !*path)
+      return;
+    if (valid && samples.stalled) {
+      valid = false;
+      reason = "benchmark_stalled";
+    }
+    frames = samples.intervals;
   }
   const auto stats = forza::benchmark::Summarize(frames);
   const auto request = forza::benchmark::RequestSummary();
@@ -159,8 +162,7 @@ void Observe(uint8_t *base, uint32_t vehicle) {
   if (phase == Phase::warmup && now - phase_at >= std::chrono::seconds(15)) {
     {
       std::lock_guard lock(samples_mutex);
-      samples.clear();
-      last_swap = {};
+      samples = {};
     }
     phase = Phase::measuring;
     phase_at = now;
@@ -226,21 +228,18 @@ Drawing DrawingNow() {
 }
 void OnSwap() {
   const int64_t now_ns = NowNs();
+  // A returning swap resets SecondsSinceSwap() before the next FlowTick.
+  // Publish it and record its gap together with respect to Finish().
+  std::unique_lock lock(samples_mutex, std::defer_lock);
+  if (recording.load())
+    lock.lock();
   const int64_t before = last_swap_ns.exchange(now_ns, std::memory_order_relaxed);
   if (before && double(now_ns - before) / 1e9 > kSteadyGapSeconds) {
     gap_ns.store(now_ns - before, std::memory_order_relaxed);
     gap_end_ns.store(now_ns, std::memory_order_relaxed);
   }
-  if (!recording.load())
-    return;
-  const auto now = Clock::now();
-  std::lock_guard lock(samples_mutex);
-  if (!recording.load())
-    return;
-  if (last_swap != Clock::time_point{})
-    samples.push_back(
-        std::chrono::duration<double, std::milli>(now - last_swap).count());
-  last_swap = now;
+  if (lock && recording.load())
+    samples.OnSwap(before ? now_ns - before : 0);
 }
 void Tick(PPCContext &ctx, uint8_t *base) {
   FlowTick(ctx, base);

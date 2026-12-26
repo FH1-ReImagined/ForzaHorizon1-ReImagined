@@ -5,6 +5,27 @@
 #include <limits>
 using forza::benchmark::Summarize;
 int main() {
+  // A returning swap must not erase the 60 s timeout before the next
+  // main-loop tick. The first swap starts the trace, even if it came late.
+  using forza::benchmark::MeasuredFrames;
+  constexpr int64_t second = 1'000'000'000;
+  for (int64_t gap : {60 * second - 1, 60 * second, 60 * second + 1}) {
+    MeasuredFrames run;
+    run.OnSwap(gap);
+    run.OnSwap(25'000'000);
+    run.OnSwap(25'000'000);
+    assert(run.stalled == (gap >= 60 * second));
+    assert(run.intervals == std::vector<double>({25, 25}));
+  }
+  MeasuredFrames slow;
+  slow.OnSwap(0);
+  slow.OnSwap(30 * second);
+  slow.OnSwap(30 * second);
+  assert(!slow.stalled && Summarize(slow.intervals).seconds == 60);
+  slow.OnSwap(60 * second);
+  slow.OnSwap(2 * second);
+  assert(slow.stalled && Summarize(slow.intervals).worst_ms == 60000);
+
   auto empty = Summarize({});
   assert(empty.frames == 0 && empty.fps == 0);
   auto sixty = Summarize(std::vector<double>(600, 1000.0 / 60));

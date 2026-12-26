@@ -45,6 +45,13 @@ Hold output resolution and frame cap constant when comparing other settings. War
 
 The graph preserves each bucket's longest interval. Measurements come from guest VdSwap intervals and include real stalls; they do not count generated frames or the display's refresh rate. The 1% low is the reciprocal of the mean of the slowest ceil(N/100) intervals. P99 uses the nearest-rank interval. Losing the race session or remaining stationary for ten seconds invalidates the run.
 
+The first race tick after 60 seconds of elapsed time ends the measurement. The first recorded swap
+starts the trace, and each later swap ends one interval. Check `seconds` in `result.json` before
+comparing runs. Gaps before the first swap and after the last can shorten the trace considerably.
+The 60-second timeout applies to each gap separately, including the gap from the last warmup frame
+to the first recorded swap. If a gap reaches that limit, the run is incomplete (`benchmark_stalled`)
+even if drawing resumes before the next race tick.
+
 ## Files and save isolation
 
 Each run writes an independent profile and its reports under `user_data_root/benchmarks/recaro-<timestamp>/`:
