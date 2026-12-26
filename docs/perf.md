@@ -95,13 +95,24 @@ for new pipelines at the frame end, which it counted as idle, "the game").
 
 ## Slow controller polls (FORZA_INPUT)
 
-When `XamInputGetState` returns after at least 200 ms, `forza.log` records its elapsed
-time in microseconds, up to 100 lines per run (#187). `SDK` sums the calls to the original
-input function. The four slots are in order from 0 to 3. `direct` is a request forwarded
-unchanged, and `-1` means no call. `host` covers the rest, including wheel handling,
-scripted input and menu hooks. No controller identifiers or button values are recorded.
-Compare these lines with nearby `FORZA_STALL` samples. Wall time includes scheduling
-delays, and a call that never returns cannot emit this line.
+`FORZA_INPUT` in `forza.log` reports elapsed microseconds for completed `XamInputGetState`
+polls (#187). Both kinds of warning share a limit of 100 lines per run.
+
+- `1 call` means one poll took at least 200 ms on any thread. Each such poll reports separately.
+- `2 calls in this main frame so far`, for example, means shorter polls on the main loop
+  thread together reached 200 ms. This warning appears at most once per main frame, at
+  the first crossing. It sums only the polls through that point, excluding gaps and later
+  polls. Two 105 ms polls give `210000 us` even if the frame takes longer. A single slow
+  poll also stops accumulation until the next main frame.
+
+`SDK state reads` sums the four slot times (0 to 3) and `direct` (a request forwarded
+unchanged). A slot can include several devices, enumeration of other devices and waits
+for the SDK lock. `-1` means no read. `other` covers the remaining time, including wheel
+capability queries into the SDK, scripted input and menu hooks.
+
+Compare nearby `FORZA_STALL` samples. Wall time includes scheduling delays. A slow slot
+alone cannot identify a device or backend, and a poll that never returns cannot log its
+timing. No controller identifiers or button values are recorded.
 
 ## Slow database queries (FORZA_SQL)
 
