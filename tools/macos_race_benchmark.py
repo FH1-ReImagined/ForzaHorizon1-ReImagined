@@ -58,6 +58,8 @@ def launcher_race_candidate(cfg):
     if settings is None:
         raise DriveError("The launcher in this checkout needs the Mac race preset.")
     candidate = deepcopy(cfg)
+    # Match drive_session before rendering the plan, including when the launcher uses a public server.
+    candidate.online["mode"] = "offline"
     candidate.settings.update(settings, macos_three_tick_60=True)
     install, looked = game.find_game(candidate)
     if install is None:

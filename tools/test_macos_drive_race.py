@@ -211,7 +211,7 @@ class RaceWindowTest(unittest.TestCase):
                     race.timing_configs(cfg, {}, True, None, 2, staged)
 
     def test_launcher_preset_uses_its_plan_and_keeps_controls_clean(self):
-        cfg = SimpleNamespace(settings={"vulkan_max_frames_in_flight": 2})
+        cfg = SimpleNamespace(settings={"vulkan_max_frames_in_flight": 2}, online={"mode": "public"})
         plan = SimpleNamespace(env={"FORZA_VBLANK_DIVIDER": "3", "FORZA_GAMERTAG": "private"})
         settings = {"vulkan_max_frames_in_flight": 1}
         with patch.object(race.gpu, "MAC_RACE_SETTINGS", settings, create=True), \
@@ -221,6 +221,8 @@ class RaceWindowTest(unittest.TestCase):
             candidate, timing = race.launcher_race_candidate(cfg)
         self.assertEqual(timing, {"FORZA_VBLANK_DIVIDER": "3", "FORZA_MACOS_RECOVER_PRESENT_QUEUE": "1"})
         self.assertTrue(candidate.settings["macos_three_tick_60"])
+        self.assertEqual(candidate.online["mode"], "offline")
+        self.assertEqual(cfg.online["mode"], "public")
         self.assertEqual(cfg.settings, {"vulkan_max_frames_in_flight": 2})
 
         for trace in (False, True):
