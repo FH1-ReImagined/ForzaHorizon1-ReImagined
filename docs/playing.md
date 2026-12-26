@@ -79,6 +79,36 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
   In shared Horizon World free roam, a Forza Live server can add up to two rivals with
   `--world-free-roam-rivals 2`. TU4 clients apply the same native-slot styles to those
   shared rivals automatically.
+- **Local rival (TU4 Drivatar prototype)** is off by default. With a launcher-built
+  Title Update 4 game, open Settings > Gameplay > Drivatar and turn on Local rival.
+  Your first drive in single-player career or free roam teaches the game how you
+  brake and corner. Each class from E through R1 needs 12 samples of each kind.
+  The launcher shows the counts after you close the game.
+
+  At launch the game reads your saved style. When one local rival spawns, your
+  current car’s class selects its braking and cornering within the game’s usual
+  ranges. Unknown or unfinished classes use the game’s settings. New samples
+  keep accumulating, but even after a pause save they only affect the next
+  launch. Online rivals and the base-disc game are unchanged.
+
+  Only class numbers, counts and averages go into `drivatar-profile-v2.txt` in
+  the game’s user-data folder. The game saves on local pause or exit. Raw
+  controls and routes are never stored or uploaded. Turning the switch off
+  keeps your progress. Close the game and confirm **Reset profile** to clear
+  all classes. The older `drivatar-profile.txt` stays untouched because it has
+  no class information.
+
+  The switch passes `--drivatar_profile=on`. An explicit `drivatar_profile`
+  in Advanced takes precedence. Use `"learn"` to record without changing a
+  rival, `"drive"` to use a saved style without learning, or `"off"` to disable both.
+
+  If the summary is unreadable, linked or in an unrecognized format, the
+  local rival stays off for that launch and the launcher leaves the file alone.
+  The game skips a save if the file has changed or been deleted.
+  Close the game before editing or syncing the summary
+  because another program can write between the check and the save.
+  If a crash leaves a `drivatar-profile-v2.txt.saving` folder, close all game
+  and launcher instances and move that folder aside before saving or resetting.
 - **Fast Travel Anywhere (#424, Title Update 4):** the map's Y offered it for Tokens, which were
   bought on Xbox LIVE and can no longer be bought (offline the offer ends at "You must have an
   Xbox LIVE enabled profile"). `fast_travel_anywhere = true` (the default; launcher: Gameplay,

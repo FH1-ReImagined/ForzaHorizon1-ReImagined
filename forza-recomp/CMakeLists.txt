@@ -241,6 +241,7 @@ set(FORZA_SOURCES
     src/platform/guest_cpu.cpp
     src/platform/discord_presence.cpp
     src/platform/close_watchdog.cpp
+    src/platform/drivatar_profile.cpp
     src/platform/cursor_idle.cpp
     src/platform/auto_pause.cpp
     src/platform/cpu_target.cpp

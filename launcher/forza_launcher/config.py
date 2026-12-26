@@ -17,7 +17,7 @@ from .haptics.settings import DEFAULTS as HAPTICS_DEFAULTS, normalize as normali
 LAUNCHER_ONLY = ("fh1_native_scene_width", "fh1_native_scene_height",
                  "share_shader_list", "coop_results", "challenges", "battery_saver", "game_language",
                  "vr_mode", "vr_picture", "vr_seat_height_cm", "vr_swap_eyes",
-                 "reimagined_loading_tips")
+                 "reimagined_loading_tips", "drivatar_enabled")
 ONLINE_MODES = ["public", "local", "custom", "offline"]
 # First-run values that differ from the game's own defaults.
 FIRST_RUN = {"frame_rate": 60, "present_effect": "fsr"}

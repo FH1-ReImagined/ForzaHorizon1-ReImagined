@@ -11,6 +11,7 @@
 #include "kernel/live.h"
 #include "platform/achievement_toast.h"
 #include "platform/discord_presence.h"
+#include "platform/drivatar_profile.h"
 #include "platform/cursor_idle.h"
 #include "platform/auto_pause.h"
 #include "platform/close_watchdog.h"
@@ -181,6 +182,7 @@ class ForzaApp : public rex::ReXApp {
     forza::discord::Shutdown();
     forza::perf::Shutdown();
     forza::ffcb::LogSummary();  // the HUD command buffer ring's guards (#582)
+    forza::drivatar::Save();
     forza::LogGuestThreads("at close");
     return true;
   }
@@ -194,6 +196,7 @@ class ForzaApp : public rex::ReXApp {
     forza::close_watch::SetSaveRoot(user_data_root());
     forza::graphics_menu::Initialize(user_data_root());
     forza::benchmark::Initialize(user_data_root());
+    forza::drivatar::Initialize(user_data_root());
     forza::discord::Initialize();
 
     if (!achievement_listener_) achievement_listener_ = forza::InstallAchievementHud(achievements());
