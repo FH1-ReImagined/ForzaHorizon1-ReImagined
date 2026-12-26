@@ -141,6 +141,11 @@ def _message(line):
     return re.sub(r"^(?:\[[^\]\n]*\]\s*)+", "", line).strip()
 
 
+# fault_guard.cpp logs a frame number followed by a module+offset or a bare address.
+# GPU breadcrumbs also contain numbered draws. Keep those in the log tail only.
+_CALL_CHAIN = re.compile(r"#\d+ (?:.+\+)?0x[0-9A-Fa-f]+\b|Guest call chain \(return addresses\):")
+
+
 # The game's abort handler (forza-recomp/src/debug/fault_guard.cpp OnAbort): "Aborted (signal 22)" on
 # Windows, 6 on Linux. A stop that said why first (REX_FATAL's "[FATAL] ..." line, "Graphics device
 # lost") logs that line at critical level right before it.
@@ -211,7 +216,7 @@ def collect(plan, code, context):
     else:
         fault = fault_line(tail, code, clean)
         title = "Crash: " + fault[:110]
-    chain = [ln for ln in tail if "Guest call chain" in ln or re.search(r"\s#\d+\s", ln)]
+    chain = [ln for ln in tail if _CALL_CHAIN.match(_message(ln))]
     startup_lines = startup.splitlines()
     device = [ln for ln in startup_lines if any(marker in ln.lower() for marker in
               ("vulkan device '", "device name:", "driver version:", "driver name:", "physical device:"))]

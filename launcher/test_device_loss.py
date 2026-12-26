@@ -192,6 +192,27 @@ class CrashReportTests(LogTests):
         self.assertEqual(report.title, "Crash: Graphics device lost (VK_ERROR_DEVICE_LOST)")
         fault = report.body.split("## Fault\n```text\n")[1].split("\n```")[0]
         self.assertEqual(fault.splitlines(), [VULKAN_LOST_FENCE.split("] ")[-1], VULKAN_LOST.split("] ")[-1]])
+        chain = report.body.split("## Call chain\n```text\n")[1].split("\n```")[0]
+        self.assertEqual(chain.splitlines(), VULKAN_TAIL[-3:])
+        self.assertEqual(report.body.count("GPU breadcrumbs, unfinished #813"), 1)
+
+    def test_call_chain_keeps_host_addresses_and_guest_chain_but_not_numbered_messages(self):
+        frames = ["[error] [core] [t1]   #0 Forza Horizon.exe+0xABC sub_82001000+0x4",
+                  "[error] [core] [t1]   #1 0x7FF12345 sub_82002000+0x8",
+                  "[error] [core]   #2 0x7fdeadbeef",
+                  "[error] [core] Guest call chain (return addresses):"]
+        other = ["[error] [gpu] GPU breadcrumbs (VK_NV_device_diagnostic_checkpoints): last finished #76 (draw)",
+                 "[error] [core] Track #3 failed to load",
+                 "[error] [core] #4 is not an address",
+                 "[info] [core] No Guest call chain available",
+                 "[error] [core] Guest thread F8000018 registers (lr=8255EF64 ctr=8255DA00):"]
+        self.write(frames + other)
+        body = self.report().body
+        chain = body.split("## Call chain\n```text\n")[1].split("\n```")[0]
+        self.assertEqual(chain.splitlines(), frames)
+        tail = body.split("## Log tail")[1]
+        for line in other:
+            self.assertIn(line, tail)
 
     def test_an_abort_after_a_fatal_line_is_titled_by_that_line(self):
         self.write(["[info] [core] something",
