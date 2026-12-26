@@ -8,7 +8,7 @@ using forza::replay::Timeline;
 using forza::xr::Quat;
 using forza::xr::Vec3;
 
-static void Transform(float (&m)[16], float x, Quat q = {}) {
+static void Transform(float (&m)[16], float x, Quat q = Quat{}) {
   Vec3 rows[] = {forza::xr::Rotate(q, {1,0,0}), forza::xr::Rotate(q, {0,1,0}),
                  forza::xr::Rotate(q, {0,0,1})};
   for (int i = 0; i < 3; ++i) {
