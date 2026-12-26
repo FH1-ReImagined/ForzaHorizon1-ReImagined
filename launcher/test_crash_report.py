@@ -231,6 +231,24 @@ class DialogTests(unittest.TestCase):
         self.browser.assert_not_called()
         self.assertEqual(self.dialog.body.toPlainText(), body)
 
+    def test_controller_keeps_report_focus_when_the_prompt_closes(self):
+        from PySide6.QtCore import Qt
+        from forza_launcher.ui.gamepad import Navigation
+        self.dialog.open()
+        self.dialog.github.setFocus()
+        self.app.processEvents()
+        prompt = QMessageBox(self.dialog)
+        prompt.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
+        prompt.setDefaultButton(QMessageBox.Cancel)
+        prompt.open()
+        self.app.processEvents()
+        # Qt may still have no application-wide focus when the report becomes modal again.
+        with patch.object(QApplication, "focusWidget", return_value=None):
+            self.assertIsNone(Navigation.target(self.dialog))
+            self.assertIs(Navigation.target(prompt), prompt.button(QMessageBox.Cancel))
+            Navigation.key(prompt, Qt.Key_Escape)
+            self.assertIs(Navigation.target(self.dialog), self.dialog.github)
+
     def test_long_report_is_copied_intact_and_draft_has_no_placeholder(self):
         title = "日" * self.dialog.title.maxLength()
         body = "日本語\n" * 8000
