@@ -5,6 +5,7 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 
+#include <charconv>
 #include <chrono>
 #include <fstream>
 #include <iomanip>
@@ -31,24 +32,41 @@ std::optional<DrivingSample> previous;
 uint64_t last_sample = 0;
 bool dirty = false;
 
+#if FORZA_TITLE_UPDATE == 4
 std::optional<Profile> ReadProfile(const std::filesystem::path& file) {
   std::error_code ec;
   if (const auto size = std::filesystem::file_size(file, ec); ec || size > 128) return {};
   std::ifstream input(file);
   input.imbue(std::locale::classic());
+  const auto read_metric = [&](Metric& metric) {
+    // Reading straight into an unsigned integer accepts a wrapped negative
+    // count and can split "12.5" into a count of 12 and a mean of .5.
+    std::string count;
+    if (!(input >> count >> metric.mean)) return false;
+    const auto end = count.data() + count.size();
+    const auto result = std::from_chars(count.data(), end, metric.samples);
+    return result.ec == std::errc{} && result.ptr == end && metric.Valid();
+  };
   std::string version;
   Profile data;
-  if (!(input >> version >> data.braking.samples >> data.braking.mean >>
-        data.cornering.samples >> data.cornering.mean) || version != "FH1Drivatar1" ||
-      !data.braking.Valid() || !data.cornering.Valid()) return {};
+  if (!(input >> version) || version != "FH1Drivatar1" ||
+      !read_metric(data.braking) || !read_metric(data.cornering)) return {};
   input >> std::ws;
   return input.eof() ? std::optional(data) : std::nullopt;
 }
+#endif
 
 }  // namespace
 
 void Initialize([[maybe_unused]] const std::filesystem::path& root) {
 #if FORZA_TITLE_UPDATE == 4
+  // A new launch must not inherit another root's opt-in or unsaved samples.
+  mode = Mode::kOff;
+  path.clear();
+  player_profile = {};
+  previous.reset();
+  last_sample = 0;
+  dirty = false;
   const auto setting = REXCVAR_GET(drivatar_profile);
   if (setting == "learn") mode = Mode::kLearn;
   if (setting == "drive") mode = Mode::kDrive;
