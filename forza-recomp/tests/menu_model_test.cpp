@@ -623,7 +623,7 @@ void NativeContextPages() {
   menu.SetPages(MakePausePages(caps));
   assert(menu.SelectPage("activity"));
   menu.FocusTile("quit_race");assert(menu.Activate()=="quit_race");
-  assert(NativePauseAction(*menu.Activate())==14);
+  assert(NativePauseAction(*menu.Activate())==14u);
   caps.native[14].label="RETIRE";
   caps.native[10].enabled=false;
   const auto changed=MakePausePages(caps);
@@ -641,7 +641,7 @@ void NativeContextPages() {
   menu.SetPages(MakePausePages(caps));
   assert(menu.SelectPage("horizon"));
   assert(!menu.FocusTile("horizon_rally"));
-  menu.FocusTile("thousand_club");assert(NativePauseAction(*menu.Activate())==19);
+  menu.FocusTile("thousand_club");assert(NativePauseAction(*menu.Activate())==19u);
   caps.native[19]={};
   menu.SetPages(MakePausePages(caps));
   assert(!menu.FocusTile("thousand_club"));
@@ -659,7 +659,7 @@ void NativeContextPages() {
     assert(NativePauseDialogOutcome(*dialog,0)==(*dialog==5?O::Restart:O::Leave));
     assert(NativePauseDialogOutcome(*dialog,*dialog==5?3:1)==O::Cancel);
   }
-  assert(NativePauseDialog(0)==0); // Zero is a real confirmation ID.
+  assert(NativePauseDialog(0)==0u); // Zero is a real confirmation ID.
   assert(!NativePauseDialog(19));
   assert(NativePauseDialogOutcome(5,6)==O::Child);
   assert(NativePauseDialogOutcome(2,6)==O::Leave);
@@ -716,11 +716,11 @@ void HomeTickets() {
     const auto shortcut = profile == RowState::Absent ? "driver_stats" : "festival_progress";
     const auto& first = CheckHomeTile(home, 1, has_club ? "thousand_club" : has_rally ? "horizon_rally" : shortcut,
                                       has_club ? club == RowState::Enabled : !has_rally || rally == RowState::Enabled);
-    if (has_club) assert(first.label == "Club des 1000" && NativePauseAction(first.action) == 19);
-    if (has_rally && !has_club) assert(first.label == "Rallye Horizon" && NativePauseAction(first.action) == 6);
+    if (has_club) assert(first.label == "Club des 1000" && NativePauseAction(first.action) == 19u);
+    if (has_rally && !has_club) assert(first.label == "Rallye Horizon" && NativePauseAction(first.action) == 6u);
     if (has_club && has_rally) {
       const auto& second = CheckHomeTile(home, 2, "horizon_rally", rally == RowState::Enabled);
-      assert(second.label == "Rallye Horizon" && NativePauseAction(second.action) == 6);
+      assert(second.label == "Rallye Horizon" && NativePauseAction(second.action) == 6u);
       assert(home.tiles.size()==3 && first.bounds.x+first.bounds.width < second.bounds.x);
       assert(second.bounds.x+second.bounds.width == wide.x+wide.width);
       assert(first.bounds.y == second.bounds.y && first.bounds.y >= wide.y + 24);
@@ -766,8 +766,8 @@ void HomeExpansionOwnership() {
     }
     const auto& festival = PageById(pages, "horizon");
     assert(festival.tiles.size()==3 && festival.tiles[0].id=="driver_stats");
-    assert(Focusable(festival.tiles[1]) && NativePauseAction(festival.tiles[1].action) == 19);
-    assert(Focusable(festival.tiles[2]) && NativePauseAction(festival.tiles[2].action) == 6);
+    assert(Focusable(festival.tiles[1]) && NativePauseAction(festival.tiles[1].action) == 19u);
+    assert(Focusable(festival.tiles[2]) && NativePauseAction(festival.tiles[2].action) == 6u);
     assert(HasAction(pages, "driver_stats", true));
   }
 }
@@ -791,7 +791,7 @@ void HomeUtilityRibbon() {
     size_t slot = 2; // No Rally or profile, so the ribbon follows a single ticket.
     if (message != RowState::Absent) {
       const auto& tile = CheckHomeTile(home, slot++, "message_center", message == RowState::Enabled);
-      assert(tile.label == "Messages" && NativePauseAction(tile.action) == 5);
+      assert(tile.label == "Messages" && NativePauseAction(tile.action) == 5u);
     }
     if (photo != RowState::Absent) CheckHomeTile(home, slot++, "photo_mode", photo == RowState::Enabled);
     assert(home.tiles.size() == slot);
@@ -874,19 +874,19 @@ void FestivalShortcuts() {
   Controller menu;
   menu.SetPages(pages);
   menu.FocusTile("thousand_club");
-  assert(NativePauseAction(*menu.Activate()) == 19);
+  assert(NativePauseAction(*menu.Activate()) == 19u);
   assert(menu.FocusTile("photo_mode"));
   assert(!menu.FocusTile("horizon_rally"));
   assert(menu.ChangePage(1) && menu.page_id() == "horizon");
   menu.FocusTile("message_center");
-  assert(NativePauseAction(*menu.Activate()) == 5);
+  assert(NativePauseAction(*menu.Activate()) == 5u);
   // Resume by ID even if Home's former first ticket and ribbon positions changed.
   menu.Suspend();
   caps.native[6].enabled = true;
   menu.SetPages(MakePausePages(caps));
   menu.Resume();
   assert(menu.page_id() == "horizon" && menu.Activate() == "message_center");
-  assert(menu.FocusTile("horizon_rally") && NativePauseAction(*menu.Activate()) == 6);
+  assert(menu.FocusTile("horizon_rally") && NativePauseAction(*menu.Activate()) == 6u);
   assert(menu.ChangePage(-1) && menu.page_id() == "home" && menu.Activate() == "photo_mode");
   menu.Suspend();
   caps.native[19].label.clear(); // A missing stock label cannot expose Club.
