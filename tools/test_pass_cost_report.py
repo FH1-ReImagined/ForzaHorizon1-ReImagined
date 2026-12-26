@@ -174,6 +174,41 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(frame["frames"], 7)
         self.assertEqual(frame["skip_switch"], 2)
 
+    def test_interrupted_ledger_window(self):
+        # Even with no issued draws the writer finishes each window with a frame row.
+        segment = row(0, 1, "02040000", "p4 #0", "segment", SKIP_HEADER, epoch=2000, segments=1)
+        draw = row(0, 1, "02040000", "p4 #0", "track", SKIP_HEADER, epoch=2000,
+                   dec_ms=1, rec_draws=6)
+        frame = row(0, 1, "00000000", "frame", "frame", SKIP_HEADER, epoch=2000, dec_thread_ms=1)
+        prefix = ledger() + ",".join(SKIP_HEADER) + "\n" + segment + "\n"
+        partial = prefix + draw + "\n"
+        # Other windows supply enough frames and decoder time to hide this interrupted write.
+        short_row = partial + frame.rsplit(",", 1)[0]
+        for capture in (prefix, partial, short_row, short_row + ",", partial + ledger()):
+            for flags in ([], ["--check"]):
+                with self.subTest(length=len(capture), flags=flags):
+                    path = self.write("partial.csv", capture)
+                    js = self.write("saved.json", "unchanged")
+                    out, err = io.StringIO(), io.StringIO()
+                    with redirect_stdout(out), redirect_stderr(err):
+                        with self.assertRaises(SystemExit) as ex:
+                            pass_cost_report.main([path, "--json", js] + flags)
+                    self.assertEqual(ex.exception.code, 2)
+                    self.assertIn("session 2, window 0", err.getvalue())
+                    self.assertIn("incomplete", err.getvalue())
+                    self.assertEqual(out.getvalue(), "")
+                    with open(js) as f:
+                        self.assertEqual(f.read(), "unchanged")
+
+        # Window and timestamp selection apply before validation. A zero draw counter can
+        # also mean the backend didn't keep that counter. The frame row is still present.
+        path = self.write("partial.csv", partial)
+        self.assertEqual(run([path, "--windows", "1-1", "--check"])[0], 0)
+        _, totals, _, _ = pass_cost_report.read_ledger(path, epochs=(1000, 1002))
+        self.assertEqual(totals["frames"], 120)
+        path = self.write("complete.csv", partial + frame)
+        self.assertEqual(run([path, "--check"])[0], 0)
+
     def test_mixed_command_processor_modes_rejected_before_output(self):
         split, single = ledger(), single_thread_ledger()
         for first, second in ((split, single), (single, split)):

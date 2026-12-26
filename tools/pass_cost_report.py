@@ -26,7 +26,8 @@ chosen:
                             [--delta] [--check] [--json OUT]
 
 Each CSV header starts a session. Window ranges select the recorded numbers in every session.
-Selected ledger rows must use the same command processor mode (split or single-thread).
+Selected ledger windows must be complete and use the same command processor mode (split or
+single-thread). Incomplete windows and mixed modes exit 2 before writing a report.
 The ledger and GPU profile have independent windows and no shared session identifier. Use
 matching captures for comparisons. --run filters only the ledger by snapshot time.
 
@@ -63,7 +64,11 @@ def num(v):
         return 0.0
 
 
-def profile_rows(f, windows):
+class IncompleteLedgerWindow(ValueError):
+    """A selected window ended before the ledger finished writing it."""
+
+
+def profile_rows(f, windows, *, ledger=False, epochs=None):
     """Yield ((session, recorded window), row) for the selected windows in each CSV section."""
     session = 0
     header = None
@@ -78,8 +83,14 @@ def profile_rows(f, windows):
             continue
         row = dict(zip(header, fields))
         w = int(num(row["window"]))
-        if not windows or windows[0] <= w <= windows[1]:
-            yield (session, w), row
+        if windows and not (windows[0] <= w <= windows[1]):
+            continue
+        if epochs and not (epochs[0] <= num(row.get("epoch")) <= epochs[1]):
+            continue
+        if ledger and (len(fields) != len(header) or not fields[-1]):
+            raise IncompleteLedgerWindow(
+                "incomplete ledger row in session %d, window %d" % (session, w))
+        yield (session, w), row
 
 
 class MixedLedgerModes(ValueError):
@@ -94,9 +105,8 @@ def read_ledger(path, windows=None, epochs=None):
     per_window = collections.defaultdict(lambda: collections.Counter())
     split = None
     with open(path, newline="") as f:
-        for w, r in profile_rows(f, windows):
-            if epochs and not (epochs[0] <= num(r["epoch"]) <= epochs[1]):
-                continue
+        for w, r in profile_rows(f, windows, ledger=True, epochs=epochs):
+            counts = per_window[w]
             row_split = r.get("split") == "1"
             if split is not None and split != row_split:
                 raise MixedLedgerModes(
@@ -110,8 +120,8 @@ def read_ledger(path, windows=None, epochs=None):
                     frame[k] += num(r.get(k))
                 # FORZA_TEST_SKIP_PASS as the plugin read it: 1 none, 2 on, 3 not readable.
                 frame["skip_switch"] = max(frame["skip_switch"], num(r.get("skip_switch")))
-                per_window[w]["frame_draws"] += num(r["frame_draws"])
-                per_window[w]["dec_thread_ms"] += num(r["dec_thread_ms"])
+                counts["frame_draws"] += num(r["frame_draws"])
+                counts["dec_thread_ms"] += num(r["dec_thread_ms"])
                 continue
             label = r["label"]
             e = labels.setdefault(label, {"name": r["name"], "rt": "", "sums": collections.Counter(),
@@ -130,7 +140,12 @@ def read_ledger(path, windows=None, epochs=None):
                     continue
                 c[k] += num(r.get(k))  # 0670's CSV has no 0680 columns
                 e["sums"][k] += num(r.get(k))
-            per_window[w]["issued"] += num(r["rec_draws"]) + num(r["rec_copies"])
+            counts["issued"] += num(r["rec_draws"]) + num(r["rec_copies"])
+    # CsvLines writes the frame row last, including when frame_draws isn't measured (zero).
+    for w, counts in per_window.items():
+        if "frame_draws" not in counts:
+            raise IncompleteLedgerWindow(
+                "incomplete ledger window in session %d, window %d (missing frame row)" % w)
     # In the order of the frame (a label's mean place among the frame's labels).
     ordered = sorted(labels.items(), key=lambda kv: kv[1]["sums"]["order_x_frames"] /
                      max(kv[1]["sums"]["order_frames"], 1))
@@ -419,7 +434,7 @@ def main(argv=None):
     proc = read_proc(a.run) if a.run else None
     try:
         labels, frame, per_window, split = read_ledger(a.csv, windows, proc[2] if proc else None)
-    except MixedLedgerModes as e:
+    except (MixedLedgerModes, IncompleteLedgerWindow) as e:
         p.error(str(e))
     gpu_windows = None
     if a.gpu_windows:
