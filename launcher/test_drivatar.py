@@ -83,6 +83,8 @@ class DrivatarTests(TemporaryGame):
                 self.assertEqual(self.flags(), [flag])
         with patch.dict(os.environ, REX_DRIVATAR_PROFILE="off"):
             self.assertEqual(self.flags(), [])
+        with patch.object(paths, "IS_WINDOWS", True), patch.dict(self.cfg.advanced, extra_env="rex_drivatar_profile=off"):
+            self.assertEqual(drivatar.launch_args(self.cfg, self.install, self.home, []), [])
         config.import_toml(self.cfg, 'drivatar_profile = "drive"')
         self.assertIn('drivatar_profile = "drive"', config.render_toml(self.cfg))
         self.assertEqual(self.flags(), [])
@@ -100,15 +102,82 @@ class DrivatarTests(TemporaryGame):
         other = self.install.dir / "relative"
         other.mkdir()
         (other / drivatar.FILENAME).write_bytes(E + S)
-        for args in ("--user_data_root=relative", "--user_data_root relative"):
-            with patch.dict(self.cfg.advanced, extra_args=args):
-                self.assertEqual(drivatar.read(self.cfg).profile.root, other)
-        with patch.dict(self.cfg.advanced, extra_args="--user_data_root=a --user_data_root=b"):
+        # Portable Play already supplies a root. CLI11 refuses a second one.
+        with patch.dict(self.cfg.advanced, extra_args="--user_data_root=relative"):
             with self.assertRaises(ValueError):
                 drivatar.read(self.cfg)
         with patch.object(paths, "IS_WINDOWS", False), patch.object(self.cfg, "portable", return_value=False):
+            for args in ("--user_data_root=relative", "--user_data_root relative"):
+                with patch.dict(self.cfg.advanced, extra_args=args):
+                    self.assertEqual(drivatar.read(self.cfg).profile.root, other)
+            for args in ("--user_data_root=a --user_data_root=b", "-- --user_data_root=relative"):
+                with patch.dict(self.cfg.advanced, extra_args=args), self.assertRaises(ValueError):
+                    drivatar.read(self.cfg)
             with patch.dict(self.cfg.advanced, extra_env=f"REX_USER_DATA_ROOT={other}"):
                 self.assertEqual(drivatar.read(self.cfg).profile.root, other)
+
+    def test_reset_uses_the_game_directory_and_environment(self):
+        self.path.write_bytes(E)
+        literal = self.install.dir / "~" / "Rival"
+        literal.mkdir(parents=True)
+        expanded = self.home / "Rival"
+        expanded.mkdir()
+        (expanded / drivatar.FILENAME).write_bytes(E)
+        data = self.home / "Donn\u00e9es"
+        with patch.object(paths, "IS_WINDOWS", False), patch.object(self.cfg, "portable", return_value=False), \
+                patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)):
+            os.environ.pop("XDG_DATA_HOME", None)
+            for args, env, root in (("--user_data_root=~/Rival", "", literal),
+                                    ("", f"XDG_DATA_HOME={data}", data / "forza"),
+                                    ("", f"HOME={data}", data / ".local/share/forza")):
+                root.mkdir(parents=True, exist_ok=True)
+                summary = root / drivatar.FILENAME
+                summary.write_bytes(S)
+                with self.subTest(root=root), patch.dict(self.cfg.advanced, extra_args=args, extra_env=env):
+                    selected = drivatar.read(self.cfg)
+                    self.assertEqual(selected.profile.root, root)
+                    drivatar.reset(self.cfg, selected)
+                    self.assertFalse(summary.exists())
+                    self.assertEqual(self.path.read_bytes(), E)
+                    self.assertEqual((expanded / drivatar.FILENAME).read_bytes(), E)
+
+    def test_windows_reset_waits_for_the_carry_over_root(self):
+        self.cfg.root = None
+        self.cfg.advanced["data_root"] = str(self.home)
+        legacy = self.home / "legacy"
+        (legacy / game.LOCAL_PROFILE / game.TITLE_ID / "00000001").mkdir(parents=True)
+        old = legacy / drivatar.FILENAME
+        old.write_bytes(S)
+        self.path.write_bytes(E)
+        with patch.object(paths, "IS_WINDOWS", True):
+            with self.assertRaises(saves.SaveError):
+                drivatar.read(self.cfg)
+            self.assertEqual(drivatar.read(self.cfg, legacy).rows, (("S", 23, 2),))
+            # This folder alone prevents carry-over, even before the first save.
+            (self.home / game.LOCAL_PROFILE).mkdir()
+            selected = drivatar.read(self.cfg)
+            self.assertEqual(selected.profile.root, self.home)
+            drivatar.reset(self.cfg, selected)
+            self.assertFalse(self.path.exists())
+            self.assertEqual(old.read_bytes(), S)
+
+    def test_linked_xenia_copy_cannot_reset_the_local_summary(self):
+        self.path.write_bytes(E)
+        xuid = "1234567812345678"
+        copy = self.home / ("xenia-" + xuid)
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(self.home), str(copy))
+            self.addCleanup(copy.rmdir)
+        else:
+            copy.symlink_to(self.home, target_is_directory=True)
+            self.addCleanup(copy.unlink)
+        self.cfg.profile.update(mode="xenia", xenia_xuid=xuid)
+        self.cfg.settings["drivatar_enabled"] = True
+        with self.assertRaises(saves.SaveError):
+            drivatar.read(self.cfg)
+        self.assertEqual(self.flags(), [])
+        self.assertEqual(self.path.read_bytes(), E)
 
     def test_learn_does_not_replace_unknown_or_unwritable_data(self):
         self.cfg.settings["drivatar_enabled"] = True
