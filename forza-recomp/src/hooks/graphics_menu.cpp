@@ -838,6 +838,7 @@ extern "C" REX_FUNC(MenuBind) {
   using namespace forza::graphics_menu;
   active_menu = ctx.r3.u32;
   from_main_menu = false;
+  forza::ultrawide::PauseListBind(base, active_menu);
   AddOnlinePhoto(ctx, base, active_menu);
   if(forza::native_pause_scene::Owns(active_menu))return;
   Native ui(ctx, base);

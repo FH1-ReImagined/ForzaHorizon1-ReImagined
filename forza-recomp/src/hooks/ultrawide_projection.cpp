@@ -14,6 +14,14 @@ uint32_t Read32(const uint8_t* p) {
 }
 }
 
+void forza::ultrawide::PauseListBind(uint8_t* base, uint32_t screen) {
+  if (!DrawingSize().width || !base || !screen || screen > 0xFFFFFFFCu) return;
+  // Only CPause, even when the stock list has been replaced by the native scene.
+  // See disc car tuning's AccessFor and TU4's fh1_pause_actions::detail::IsPause.
+  constexpr uint32_t pause_vtable = FORZA_TU4 ? 0x82061F94 : 0x8205109C;
+  if (Read32(GuestPtr(base, screen)) == pause_vtable) PauseShown();
+}
+
 extern "C" REX_FUNC(__imp__sub_823E22C8);
 extern "C" REX_FUNC(sub_823E22C8) {
   const uint32_t viewport = ctx.r3.u32;

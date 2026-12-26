@@ -4,7 +4,52 @@
 #include <utility>
 using namespace forza::ultrawide;
 static bool Near(double a, double b) { return std::abs(a-b) < 1e-6; }
+static void PauseTransitions() {
+  const auto layout = ComputeLayout(3440,1440,100,100,0,0);
+  uint64_t frame = 1, game = 0, map = 0, pause = 0;
+  bool wide = false;
+  // Projection and pause hooks stamp the current frame. Frame() increments it at swap.
+  auto swap = [&] {
+    wide = GameplayLayoutActive(layout.aspect_scale, wide, ++frame, game, map, pause);
+    return wide;
+  };
+  for (int i=0; i<35; ++i) assert(!swap());  // Waiting for the first camera.
+  game = frame;
+  for (int age=1; age<=30; ++age) assert(swap());
+  assert(!swap());
+
+  game = frame;
+  assert(swap());
+  pause = frame;
+  assert(!swap());  // First missed camera after the pause list binds.
+  for (int i=0; i<35; ++i) assert(!swap());
+  game = frame;  // A child with a camera, then back to the same pause page.
+  assert(swap());
+  pause = frame;
+  assert(!swap());
+  game = map = frame;  // Map child with the world behind it.
+  for (int i=0; i<3; ++i) assert(!swap());
+  pause = frame;
+  assert(!swap());
+  game = frame;
+  assert(swap());  // Resume on the first fresh projection.
+  for (int age=2; age<=30; ++age) assert(swap());  // Full hold again when driving.
+  assert(!swap());
+
+  game = frame;
+  assert(swap());
+  game = pause = frame;
+  assert(swap());  // No flash if the background keeps rendering at bind.
+  game = frame;
+  assert(swap());
+  game = pause = frame;
+  assert(swap());
+  assert(!swap());  // The last camera and the bind shared a swap.
+  assert(!GameplayLayoutActive(layout.aspect_scale,false,10,9,0,9));
+  assert(GameplayLayoutActive(1.0,true,10,4,0,8));  // HUD-only mode unchanged.
+}
 int main() {
+  PauseTransitions();
   assert(NativeSizeSupported(3440, 1440));
   assert(NativeSizeSupported(5120, 1440));
   assert(NativeSizeSupported(1720, 720));
