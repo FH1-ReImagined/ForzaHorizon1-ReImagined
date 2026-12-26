@@ -187,7 +187,7 @@ class ParseTests(unittest.TestCase):
     def test_the_real_manifest_passes(self):
         sources = mirror.parse_sources(mirror.MANIFEST.read_text(encoding="utf-8"))
         self.assertEqual(mirror.problems(sources), [])
-        self.assertGreaterEqual(len(sources), 8)
+        self.assertIn("SDL3-3.4.22.tar.gz", mirror.pinned(sources))
         self.assertIn("krb5-1.22.3.tar.gz", mirror.pinned(sources))
 
     def test_the_real_manifest_reads_the_same_with_a_yaml_parser(self):

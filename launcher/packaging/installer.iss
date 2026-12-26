@@ -96,11 +96,12 @@ InfoBeforeLabel=Please read how the launcher and the game use the network.
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
 
-; Setup installs over the old folder (also the launcher's own update) and [Files] never deletes. 0.5.0 and older
-; shipped SDL2_image, SDL2_mixer, SDL2_ttf, SDL2_gfx and their codec DLLs here, unused and flagged by antivirus
-; (#354). Processed before [Files], which puts SDL2.dll back. Files only, no subfolders; nothing to do on a first install.
+; Upgrades remove the old bundled SDL2 library and the unused add-ons from 0.5.0 (#354).
+; This directory belongs to the launcher payload. Game data and settings live elsewhere.
 [InstallDelete]
 Type: files; Name: "{app}\_internal\sdl2dll\dll\*"
+Type: dirifempty; Name: "{app}\_internal\sdl2dll\dll"
+Type: dirifempty; Name: "{app}\_internal\sdl2dll"
 
 [Files]
 Source: "{#Stage}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion

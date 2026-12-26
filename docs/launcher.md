@@ -864,6 +864,13 @@ Deck's gamepad mode. Connect a controller, release its buttons/stick, and use:
 | B / circle | Close a dropdown/dialog; otherwise return to Play |
 | LB/RB / L1/R1 | Previous/next sidebar section (wraps) |
 
+On a controller with the A and B buttons reversed, A still selects and B goes back.
+The Bindings editor shows the letters SDL reports for that controller. Saved profiles keep the
+game's positional keys, so the east button on a Switch Pro is shown as A and stored as `b`.
+The launcher hints include the PlayStation equivalents of the Xbox badges. For the game's
+Back button, the Bindings editor shows Share on DualShock 4 and Create on DualSense.
+It uses SDL's controller type so third-party pads get the same labels for the same layout.
+
 Play starts focused. An orange outline marks the focused control, skipping page containers
 and descriptive labels. The focused action button carries an A badge; sidebar section buttons
 stay text-only. **Settings > Controls** shows launcher button hints and connected,
@@ -893,7 +900,7 @@ after 400 ms, then every 120 ms; action buttons never repeat. The left stick has
 Unsupported/unmapped devices do not prevent mouse/keyboard use. Initialization or read
 errors appear in Controls and in the launcher log.
 
-PySDL2 and `pysdl2-dll` supply the controller mappings/native runtime, with no SDL video or
+The launcher uses SDL3 for built-in controller mappings and raw joystick input, with no SDL video or
 audio initialization. Both standalone bundles and the Flatpak include these dependencies.
 The Flatpak already grants controller device access. `launcher/test_gamepad.py` covers
 state/repeat logic, real SDL virtual-device mapping and hotplug, Qt focus and settings,
@@ -902,10 +909,10 @@ modal dialogs, game launch signals and input suspension. Run it on either OS wit
 platform. Release CI also runs `launcher/packaging/gamepad_smoke.py` through each frozen
 launcher to verify its bundled SDL library. These automated virtual-device checks do not
 replace a physical-controller/Steam Deck acceptance check.
-The standalone bundles ship SDL2 itself only (`SDL2.dll`, `libSDL2-2.0.so`; `SDL2_CORE_LIBS` in
-`forza-launcher.spec`), not the wheel's SDL2_image, SDL2_mixer, SDL2_ttf, SDL2_gfx and their codec
-libraries, which the launcher never loads (#354). The smoke script prints the SDL version and the file it
-loaded, and fails when that file is not the bundle's or when the bundle's SDL folder holds anything else.
+The standalone bundles ship the pinned SDL3 library and its license. The launcher does not
+download controller libraries at runtime. SDL3 finds mapped gamepads, wheels and their auxiliary
+devices. Linux also keeps an evdev fallback for devices SDL cannot see, with one entry per device.
+The binding file format and the saved device selectors are unchanged.
 
 ## Controller guide
 
@@ -2051,7 +2058,7 @@ draws the console's picture. The measurements and the cause of each change are i
   product, description, original file name). Linux is untouched: the spec only passes `version=` on
   Windows, and the Linux job and the Flatpak build use the stock PyInstaller wheel or none.
   Two of the files flagged in the 0.5.0 zip were `SDL2_image.dll` and `SDL2_mixer.dll` from
-  `pysdl2-dll`, which the launcher never used; since #354 the spec keeps only `SDL2.dll` from that wheel.
+  the old SDL2 wheel. The launcher now bundles SDL3 and Setup removes the obsolete SDL2 payload on upgrade.
   Code signing (#354) goes through SignPath Foundation and is off until the repository variable
   `SIGNPATH_ORGANIZATION_ID` and the secret `SIGNPATH_API_TOKEN` exist (`SIGNPATH_PROJECT_SLUG` if the
   SignPath project is not `ForzaHorizon1-ReImagined`); it never runs on pull requests, so until then
@@ -2164,10 +2171,16 @@ draws the console's picture. The measurements and the cause of each change are i
 
 ```sh
 python3 -m venv launcher/.venv && launcher/.venv/bin/pip install -r launcher/requirements.txt -r launcher/requirements-build.txt
+launcher/.venv/bin/python launcher/packaging/prepare_sdl3.py   # pin and stage the native controller library
 launcher/.venv/bin/python launcher/main.py            # the window (in a checkout it also finds this tree's own build and overlay)
 launcher/.venv/bin/python launcher/main.py --build --root /path --jobs 4   # the same build without the window
 cd launcher && .venv/bin/pyinstaller --noconfirm forza-launcher.spec    # the frozen app
 ```
+
+SDL3 staging uses the official Windows x64 library or builds the pinned SDL3 release on Linux.
+On Linux, install a C compiler, CMake, libudev development headers and libusb development headers
+for device discovery and HID drivers. A source run can also use a system SDL3 library. Qt owns
+the window and the event loop.
 
 Run the launcher suite from the repository root after installing `launcher/requirements.txt`:
 `python -m unittest discover -s launcher -p 'test_*.py' -v`. Qt runs offscreen. The tests
@@ -2307,7 +2320,7 @@ Files: `flatpak/` (manifest `io.github.dyotson.ForzaHorizon1ReImagined.yml`, `.d
 org.freedesktop.Sdk.Extension.llvm22//26.08`; big files go to `~/.cache/forza-flatpak/`).
 
 Downloaded sources: MIT Kerberos's tarball (kerberos.org) and the pinned wheels (PySide6
-Essentials/Addons/WebEngine, shiboken6, PySDL2, pysdl2-dll, certifi; files.pythonhosted.org). Each pins
+Essentials/Addons/WebEngine, shiboken6 and certifi; files.pythonhosted.org) and SDL3 source from GitHub. Each pins
 its sha256 and has one `mirror-urls` entry, its copy in this repository's pre-release
 `ci-flatpak-sources` (never the latest release). flatpak-builder tries the url first and the copy only
 when that fails (a host down or timing out, as kerberos.org did on 2026-11-15), and checks the same sha256

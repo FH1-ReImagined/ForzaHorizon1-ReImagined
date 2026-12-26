@@ -113,21 +113,23 @@ if (Test-Path $exe) {
     Check (($LASTEXITCODE -le 1) -and $d.Trim() -ne "") "--dry-run runs and prints something (exit $LASTEXITCODE)"
 }
 
-# The SDL folder holds SDL2.dll only (#354). The first install above also ran [InstallDelete] with no folder yet.
-$sdlDir = Join-Path $app "_internal\sdl2dll\dll"
-$sdlFiles = @(Get-ChildItem -LiteralPath $sdlDir -File -ErrorAction SilentlyContinue | ForEach-Object Name)
-Check ($sdlFiles.Count -eq 1 -and $sdlFiles[0] -eq 'SDL2.dll') "SDL folder holds SDL2.dll only ($($sdlFiles -join ', '))"
-# What an update from 0.5.0 finds there: the old SDL2_image and SDL2_mixer DLLs (dummies), which Setup removes.
-$oldSdl = @("SDL2_image.dll", "SDL2_mixer.dll") | ForEach-Object { Join-Path $sdlDir $_ }
-New-Item -ItemType Directory -Force -Path $sdlDir | Out-Null
-foreach ($f in $oldSdl) { Set-Content -LiteralPath $f -Value "old" }
+# The launcher ships only SDL3 and its license for controller input.
+$sdlDir = Join-Path $app "_internal\forza_launcher\_sdl3"
+$sdlFiles = @(Get-ChildItem -LiteralPath $sdlDir -File -ErrorAction SilentlyContinue | ForEach-Object Name | Sort-Object)
+Check (($sdlFiles -join ',') -eq 'LICENSE.txt,SDL3.dll') "SDL folder holds SDL3.dll and license ($($sdlFiles -join ', '))"
+$legacySdl = Join-Path $app "_internal\sdl2dll"
+$oldLibraries = Join-Path $legacySdl "dll"
+New-Item -ItemType Directory -Force -Path $oldLibraries | Out-Null
+foreach ($name in @("SDL2.dll", "SDL2_image.dll", "SDL2_mixer.dll")) {
+    Set-Content -LiteralPath (Join-Path $oldLibraries $name) -Value "old"
+}
 
 # An update with the option unticked: the launcher turns the online features off once.
 Install @("/ONLINE=no")
 CheckSeed $false
 Check (Test-Path $exe) "forza-launcher.exe still in $app after the second install"
-foreach ($f in $oldSdl) { Check (-not (Test-Path -LiteralPath $f)) "$(Split-Path -Leaf $f) of an older version removed by the update" }
-Check (Test-Path -LiteralPath (Join-Path $sdlDir "SDL2.dll")) "SDL2.dll in place after the update"
+Check (-not (Test-Path -LiteralPath $legacySdl)) "Legacy SDL2 payload removed by the update"
+Check (Test-Path -LiteralPath (Join-Path $sdlDir "SDL3.dll")) "SDL3.dll in place after the update"
 
 $unins = Join-Path $app "unins000.exe"
 Check (Test-Path $unins) "uninstaller present"

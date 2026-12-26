@@ -19,7 +19,7 @@ from forza_launcher.gamepad import DeviceInfo
 
 try:
     from PySide6.QtWidgets import QApplication
-    import sdl2
+    from forza_launcher import sdl3
     from test_wheel_devices import VirtualDevice
 except ImportError:
     QApplication = None
@@ -94,7 +94,7 @@ class Order(unittest.TestCase):
         self.assertEqual(b.primary_wheel(DEVICES, dict(on, wheel_device="none")), 2, "none: auto")
 
 
-@unittest.skipIf(QApplication is None, "PySide6 or PySDL2 is not installed")
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
 class Editor(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -109,7 +109,7 @@ class Editor(unittest.TestCase):
         self.cfg.settings["wheel_mode"] = "on"
         self.vjoy = VirtualDevice("vJoy - Virtual Joystick", 0x1234, 0xBEAD, 8, 32)
         self.wheel = VirtualDevice("FANATEC Wheel", 0x0EB7, 0x0020, 4, 20, 1,
-                                   sdl2.SDL_JOYSTICK_TYPE_WHEEL)
+                                   sdl3.JoystickType.WHEEL)
         for d in (self.wheel, self.vjoy):
             self.addCleanup(d.detach)
         self.page = ControlsPage(self.cfg)

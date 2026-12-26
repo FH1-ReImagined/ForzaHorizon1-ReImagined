@@ -1,12 +1,11 @@
 """Pedals and shifters on their own USB device (#272): the settings match the SDK's cvars (patch
 0128), the known devices and the picking follow the driver, the bindings write the device
 settings, the Bindings editor binds a pedal on a pedal device and a gear on a shifter device with
-SDL's virtual joysticks (no hardware), and on Linux the devices SDL2 leaves out are read from
+SDL's virtual joysticks (no hardware), and on Linux the devices SDL may leave out are read from
 evdev (a uinput pedal set, when /dev/uinput is writable). Runs alone from the repository root too:
 python3 launcher/test_wheel_devices.py"""
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-import ctypes
 import re
 import sys
 import tempfile
@@ -21,7 +20,7 @@ from forza_launcher.gamepad import DeviceInfo
 
 try:
     from PySide6.QtWidgets import QApplication
-    import sdl2
+    from forza_launcher import sdl3
 except ImportError:
     QApplication = None
 
@@ -334,7 +333,7 @@ class LiveView(unittest.TestCase):
 
 
 class Evdev(unittest.TestCase):
-    """SDL3's numbering of an evdev device, for the devices SDL2 leaves out on Linux."""
+    """SDL3's numbering of an evdev device, for the Linux fallback devices."""
     def test_numbers_like_sdl3(self):
         from forza_launcher import evdev_joysticks as ej
         # Rx, Ry, Rz and a hat pair: the hat is no axis.
@@ -348,9 +347,44 @@ class Evdev(unittest.TestCase):
         self.assertTrue(ej.looks_like_joystick(set(), {0x120}))
         self.assertFalse(ej.looks_like_joystick(set(), {0x1E}))  # a keyboard's A
 
+    def test_fallback_hides_devices_already_reported_by_sdl(self):
+        from unittest.mock import Mock, patch
+        from forza_launcher import evdev_joysticks as ej
+        from forza_launcher.gamepad import Joysticks
+
+        def pedals():
+            joy = Mock(fd=10, vid=0x0483, pid=0x0525, counts=(3, 0, 0))
+            joy.name = "USB pedals"
+            return joy
+
+        first, second = pedals(), pedals()
+        with patch.object(ej.Path, "glob", return_value=[Path("/dev/input/event1"), Path("/dev/input/event2")]), \
+                patch.object(ej, "_udev_joystick", return_value=True), \
+                patch.object(ej, "EvdevJoystick", return_value=second) as opened:
+            self.assertEqual(ej.scan(paths=[str(Path("/dev/input/event1"))]), {2: second})
+            opened.assert_called_once_with(str(Path("/dev/input/event2")))
+        with patch.object(ej.Path, "glob", return_value=[Path("/dev/input/event1"), Path("/dev/input/event2")]), \
+                patch.object(ej, "_udev_joystick", return_value=True), \
+                patch.object(ej, "EvdevJoystick", side_effect=[first, second]):
+            self.assertEqual(ej.scan([("USB pedals", 0x0483, 0x0525)]), {2: second})
+            first.close.assert_called_once_with()
+
+        backend = Joysticks()
+        self.addCleanup(backend.close)
+        with patch("forza_launcher.gamepad.sys.platform", "linux"), \
+                patch("forza_launcher.gamepad.os.listdir", return_value=["event2"]), \
+                patch.object(ej, "scan", side_effect=[{2: second}, {}]):
+            found = backend.scan_evdev([], [])
+            self.assertEqual(len(found), 1)
+            backend.watch([found[0].instance])
+            self.assertIn(found[0].instance, backend.extra)
+            self.assertEqual(backend.scan_evdev(["/dev/input/event2"], []), [])
+            self.assertEqual(backend.extra, {})
+            second.close.assert_called_once_with()
+
     @unittest.skipUnless(sys.platform.startswith("linux") and os.access("/dev/uinput", os.W_OK),
                          "Linux with a writable /dev/uinput")
-    def test_pedals_sdl2_leaves_out(self):
+    def test_linux_pedals_are_listed_once(self):
         try:
             from evdev import AbsInfo, UInput, ecodes as e
         except ImportError:
@@ -365,17 +399,17 @@ class Evdev(unittest.TestCase):
         try:
             backend = Joysticks()
         except (ImportError, OSError, RuntimeError) as exc:
-            self.skipTest(f"SDL2: {exc}")
+            self.skipTest(f"SDL3: {exc}")
         self.addCleanup(backend.close)
         for _ in range(40):  # udev tags the new node
             found = [d for d in backend.devices() if d.name == "Test Sim Pedals 272"]
             if found:
                 break
             time.sleep(0.05)
-            backend.evdev_nodes = None
+            backend.evdev_inventory = None
         self.assertEqual(len(found), 1)
         pedals = found[0]
-        self.assertLess(pedals.instance, 0)
+        # SDL3 may enumerate it directly. Either way the input is exposed exactly once.
         self.assertEqual(b.detect_aux_role(pedals.vid, pedals.pid, pedals.name), "pedals")
         backend.watch([pedals.instance])
         self.assertEqual(backend.extra_counts(pedals.instance), (3, 0, 0))
@@ -389,45 +423,33 @@ class Evdev(unittest.TestCase):
 class VirtualDevice:
     """An SDL virtual joystick with its own name, vendor and product."""
     def __init__(self, name, vid, pid, axes, buttons, hats=0, kind=None):
-        s = sdl2
-        self.name = name.encode()
-        desc = s.SDL_VirtualJoystickDesc()
-        desc.version = s.SDL_VIRTUAL_JOYSTICK_DESC_VERSION
-        desc.type = kind if kind is not None else s.SDL_JOYSTICK_TYPE_UNKNOWN
-        desc.naxes, desc.nbuttons, desc.nhats = axes, buttons, hats
-        desc.vendor_id, desc.product_id = vid, pid
-        desc.name = self.name
-        self.index = s.SDL_JoystickAttachVirtualEx(ctypes.byref(desc))
-        if self.index < 0:
-            raise RuntimeError(s.SDL_GetError())
-        self.joy = s.SDL_JoystickOpen(self.index)
-        self.instance = s.SDL_JoystickInstanceID(self.joy)
+        s = sdl3.load()
+        self.s = s
+        self.instance = sdl3.attach_virtual(
+            s, kind if kind is not None else sdl3.JoystickType.UNKNOWN,
+            axes, buttons, hats, name=name.encode(), vid=vid, pid=pid)
+        self.joy = s.SDL_OpenJoystick(self.instance)
+        if not self.joy:
+            s.SDL_DetachVirtualJoystick(self.instance)
+            raise RuntimeError(s.SDL_GetError().decode("utf-8", "replace"))
         self.attached = True
 
     def axis(self, n, value):
-        sdl2.SDL_JoystickSetVirtualAxis(self.joy, n, value)
+        self.s.SDL_SetJoystickVirtualAxis(self.joy, n, value)
 
     def button(self, n, down):
-        sdl2.SDL_JoystickSetVirtualButton(self.joy, n, 1 if down else 0)
+        self.s.SDL_SetJoystickVirtualButton(self.joy, n, down)
 
     def detach(self):
         if self.attached:
-            index = self.device_index()
-            sdl2.SDL_JoystickClose(self.joy)
-            if index >= 0:
-                sdl2.SDL_JoystickDetachVirtual(index)
+            self.s.SDL_CloseJoystick(self.joy)
+            self.s.SDL_DetachVirtualJoystick(self.instance)
             self.attached = False
-
-    def device_index(self):
-        for i in range(sdl2.SDL_NumJoysticks()):
-            if sdl2.SDL_JoystickGetDeviceInstanceID(i) == self.instance:
-                return i
-        return -1
 
 
 def three_devices(test):
     """A Simagic EVO Pro, P1000 pedals and a DS-8X shifter, attached and set at rest."""
-    wheel = VirtualDevice("SIMAGIC EVO PRO", 0x3670, 0x0502, 4, 20, 1, sdl2.SDL_JOYSTICK_TYPE_WHEEL)
+    wheel = VirtualDevice("SIMAGIC EVO PRO", 0x3670, 0x0502, 4, 20, 1, sdl3.JoystickType.WHEEL)
     pedals = VirtualDevice("SIMAGIC P1000", 0x0483, 0x0525, 3, 0)
     shifter = VirtualDevice("SIMAGIC DS-8X", 0x0483, 0x0531, 0, 11)
     for d in (shifter, pedals, wheel):
@@ -439,7 +461,7 @@ def three_devices(test):
     return wheel, pedals, shifter
 
 
-@unittest.skipIf(QApplication is None, "PySide6 or PySDL2 is not installed")
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
 class EditorWithThreeDevices(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -724,7 +746,7 @@ class DeviceIds(unittest.TestCase):
         self.assertEqual(out["wheel_pedal_axes"], "throttle=0,brake=2,clutch=1")
 
 
-@unittest.skipIf(QApplication is None, "PySide6 or PySDL2 is not installed")
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
 class EditorMovesNamesToIds(unittest.TestCase):
     """Opening Controls with the three devices saved by name (an earlier launcher) saves them by
     their ids; a device that is not connected keeps its name."""

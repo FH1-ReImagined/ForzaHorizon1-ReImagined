@@ -124,24 +124,6 @@ modules:
         sha256: c041c9921d7c91c9e51a2c027f434d05c3c59baa2c8f17b71dc8194e77791f06
         only-arches: [x86_64]
 
-  # SDL's mapped controller API; the same runtime is bundled with the standalone launchers.
-  - name: launcher-gamepad
-    buildsystem: simple
-    build-commands:
-      - pip3 install --verbose --exists-action=i --no-index --find-links="file://${PWD}" --prefix=${FLATPAK_DEST} --no-build-isolation PySDL2 pysdl2-dll
-    sources:
-      - type: file
-        url: https://files.pythonhosted.org/packages/5d/e2/399ea7900e7510096aeb41439e6f1540bef0bdf7e15cc2d8464e4adb71e8/PySDL2-0.9.17-py3-none-any.whl
-        mirror-urls:
-          - https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/releases/download/ci-flatpak-sources/PySDL2-0.9.17-py3-none-any.whl
-        sha256: fe923dbf5c7b27bbc1eb2bf58abfa793f8f13fd7ae8b27b1bc2de49920bcbd41
-      - type: file
-        url: https://files.pythonhosted.org/packages/2b/1c/91fb667c3968b420de5dd76e840259b44b876b6fc84c5889151633fcc06e/pysdl2_dll-2.32.10-py2.py3-none-manylinux_2_28_x86_64.whl
-        mirror-urls:
-          - https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/releases/download/ci-flatpak-sources/pysdl2_dll-2.32.10-py2.py3-none-manylinux_2_28_x86_64.whl
-        sha256: 1e6139e3ce832d95d8376b77f4c9288bef34d6b131f844f2a5fcc8873ce8e6da
-        only-arches: [x86_64]
-
   # certifi's CA bundle, the launcher's fallback when the runtime has none for its OpenSSL (#85).
   - name: certifi
     buildsystem: simple
@@ -158,6 +140,10 @@ modules:
     buildsystem: simple
     build-commands:
       - install -d ${FLATPAK_DEST}/share/forza-reimagined
+      - python3 stage/prepare_sdl3.py --source sdl3 --dest stage/forza_launcher/_sdl3
+      - python3 stage/gamepad_smoke.py gamepad-smoke.txt
+      - cat gamepad-smoke.txt
+      - rm stage/prepare_sdl3.py stage/gamepad_smoke.py
       - cp -r stage/. ${FLATPAK_DEST}/share/forza-reimagined/
       - python3 -m compileall -q ${FLATPAK_DEST}/share/forza-reimagined/forza_launcher
       - install -Dm755 forza-reimagined.sh ${FLATPAK_DEST}/bin/forza-reimagined
@@ -166,6 +152,12 @@ modules:
       - install -Dm644 stage/assets/logo.svg ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/io.github.dyotson.ForzaHorizon1ReImagined.svg
       - install -Dm644 stage/assets/logo.png ${FLATPAK_DEST}/share/icons/hicolor/512x512/apps/io.github.dyotson.ForzaHorizon1ReImagined.png
     sources:
+      - type: archive
+        url: https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz
+        mirror-urls:
+          - https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/releases/download/ci-flatpak-sources/SDL3-3.4.22.tar.gz
+        sha256: 60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427
+        dest: sdl3
       - type: dir
         path: stage
         dest: stage

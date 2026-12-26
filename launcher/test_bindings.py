@@ -359,12 +359,12 @@ class RemapTests(unittest.TestCase):
 
 try:
     from PySide6.QtWidgets import QApplication
-    import sdl2
+    from forza_launcher import sdl3
 except ImportError:
     QApplication = None
 
 
-@unittest.skipIf(QApplication is None, "PySide6 or PySDL2 is not installed")
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
 class EditorTests(unittest.TestCase):
     """The editor on a virtual SDL wheel: bind by moving and pressing, as a player would."""
     @classmethod
@@ -379,15 +379,15 @@ class EditorTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.cfg = Config(Path(self.temp.name) / "launcher.json")
         self.backend = Joysticks()
-        s = sdl2
-        self.index = s.SDL_JoystickAttachVirtual(s.SDL_JOYSTICK_TYPE_WHEEL, 4, 20, 1)
-        self.assertGreaterEqual(self.index, 0, s.SDL_GetError())
-        self.addCleanup(lambda: s.SDL_JoystickDetachVirtual(self.index))
-        self.joy = s.SDL_JoystickOpen(self.index)
-        self.addCleanup(lambda: s.SDL_JoystickClose(self.joy))
-        self.instance = s.SDL_JoystickInstanceID(self.joy)
+        s = sdl3.load()
+        self.index = sdl3.attach_virtual(s, sdl3.JoystickType.WHEEL, 4, 20, 1)
+        self.assertGreater(self.index, 0, s.SDL_GetError())
+        self.addCleanup(lambda: s.SDL_DetachVirtualJoystick(self.index))
+        self.joy = s.SDL_OpenJoystick(self.index)
+        self.addCleanup(lambda: s.SDL_CloseJoystick(self.joy))
+        self.instance = self.index
         for axis, value in ((0, 0), (1, 32767), (2, 32767), (3, 32767)):
-            s.SDL_JoystickSetVirtualAxis(self.joy, axis, value)
+            s.SDL_SetJoystickVirtualAxis(self.joy, axis, value)
         self.page = ControlsPage(self.cfg)
         self.page.bindings.start(self.backend)
         self.addCleanup(self.page.bindings.stop)
@@ -405,35 +405,35 @@ class EditorTests(unittest.TestCase):
         return next(r for r in self.ed.rows if r.action.key == key)
 
     def test_bind_throttle_paddle_and_gear_by_pressing_them(self):
-        s = sdl2
+        s = sdl3.load()
         self.assertEqual(self.ed.kind_of(self.ed.device), "wheel")
         self.assertEqual(len(self.ed.view.snap.axes), 4)
         self.ed.begin(self.row("throttle"))
         self.assertTrue(self.page.captures(self.instance))
         self.step()
-        s.SDL_JoystickSetVirtualAxis(self.joy, 2, -32768)  # press the pedal
+        s.SDL_SetJoystickVirtualAxis(self.joy, 2, -32768)  # press the pedal
         self.step()
         self.assertFalse(self.page.captures(self.instance))
         self.assertEqual(self.cfg.settings["wheel_axes"], "throttle=2")
         self.assertFalse(self.cfg.settings["wheel_invert_throttle"])
         self.assertIn("Axis 2, down from the maximum", self.ed.status.text())
-        s.SDL_JoystickSetVirtualAxis(self.joy, 2, 32767)
+        s.SDL_SetJoystickVirtualAxis(self.joy, 2, 32767)
         self.ed.begin(self.row("rb"))
-        s.SDL_JoystickSetVirtualButton(self.joy, 7, 1)
+        s.SDL_SetJoystickVirtualButton(self.joy, 7, 1)
         self.step()
-        s.SDL_JoystickSetVirtualButton(self.joy, 7, 0)
+        s.SDL_SetJoystickVirtualButton(self.joy, 7, 0)
         self.assertEqual(self.cfg.settings["wheel_buttons"], "rb=7")
         self.ed.begin(self.row("gear3"))
-        s.SDL_JoystickSetVirtualButton(self.joy, 14, 1)
+        s.SDL_SetJoystickVirtualButton(self.joy, 14, 1)
         self.step()
         self.assertEqual(self.cfg.settings["wheel_shifter_buttons"], "3=14")
         self.assertEqual(self.row("gear3").value.text(), "Button 14")
         # A conflict shows once the shifter is on and a pad button shares a gear's button.
         self.cfg.settings["wheel_shifter"] = "h"
         self.ed.begin(self.row("x"))
-        s.SDL_JoystickSetVirtualButton(self.joy, 14, 0)
+        s.SDL_SetJoystickVirtualButton(self.joy, 14, 0)
         self.step()
-        s.SDL_JoystickSetVirtualButton(self.joy, 14, 1)
+        s.SDL_SetJoystickVirtualButton(self.joy, 14, 1)
         self.step()
         self.assertTrue(self.ed.conflicts.isVisible() or not self.page.isVisible())
         self.assertIn("Button 14", self.ed.conflicts.text())
@@ -450,7 +450,7 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(self.row("up").value.text(), "Not bound")
 
     def test_combined_pedals_bind_and_clear_both_on_the_throttle_row(self):
-        s = sdl2
+        s = sdl3.load()
         self.ed.apply({"wheel_pedals": "combined", "wheel_axes": "steer=0,throttle=3"})
         self.ed.refresh()
         throttle, brake = self.row("throttle"), self.row("brake")
@@ -462,10 +462,10 @@ class EditorTests(unittest.TestCase):
         self.assertIsNone(self.ed.binding)
         self.assertEqual(dict(self.cfg.settings), before)
         # A combined axis rests in the middle; throttle pushes it up here, so it needs the invert.
-        s.SDL_JoystickSetVirtualAxis(self.joy, 3, 0)
+        s.SDL_SetJoystickVirtualAxis(self.joy, 3, 0)
         self.step()
         self.ed.begin(throttle)
-        s.SDL_JoystickSetVirtualAxis(self.joy, 3, 32767)
+        s.SDL_SetJoystickVirtualAxis(self.joy, 3, 32767)
         self.step()
         self.assertEqual(self.cfg.settings["wheel_axes"], "steer=0,throttle=3")
         self.assertTrue(self.cfg.settings["wheel_invert_throttle"])
@@ -480,7 +480,7 @@ class EditorTests(unittest.TestCase):
 
     def test_steering_direction_sets_the_invert_switch(self):
         self.ed.begin(self.row("steer"))
-        sdl2.SDL_JoystickSetVirtualAxis(self.joy, 0, -12000)  # turned left when asked for right
+        sdl3.load().SDL_SetJoystickVirtualAxis(self.joy, 0, -12000)  # turned left when asked for right
         self.step()
         self.assertEqual(self.cfg.settings["wheel_axes"], "steer=0")
         self.assertTrue(self.cfg.settings["wheel_invert_steering"])
@@ -496,14 +496,14 @@ class EditorTests(unittest.TestCase):
         self.ed.cancel("Binding cancelled.")
         self.assertEqual(self.cfg.settings["wheel_axes"], "")
         self.ed.begin(self.row("brake"))
-        sdl2.SDL_JoystickDetachVirtual(self.index)
+        sdl3.load().SDL_DetachVirtualJoystick(self.index)
         self.step()
         self.assertIsNone(self.ed.binding)
         self.assertFalse(self.page.captures(self.instance))
         self.assertEqual(bindings_editor.BIND_TIMEOUT, 10.0)
 
     def test_calibration_writes_axes_rotation_inversion_and_deadzone(self):
-        s = sdl2
+        s = sdl3.load()
         ed = self.ed
         ed.begin_calibration()
         panel = ed.calibration
@@ -511,7 +511,7 @@ class EditorTests(unittest.TestCase):
 
         def at(*axes):
             for n, v in enumerate(axes):
-                s.SDL_JoystickSetVirtualAxis(self.joy, n, v)
+                s.SDL_SetJoystickVirtualAxis(self.joy, n, v)
             self.step()
 
         at(0, 32767, 32767, 32767)
@@ -585,7 +585,7 @@ class EditorTests(unittest.TestCase):
             QTimer.singleShot = orig
 
 
-@unittest.skipIf(QApplication is None, "PySide6 or PySDL2 is not installed")
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
 class ControllerEditorTests(unittest.TestCase):
     """Remapping a controller in the editor: SDL's virtual gamepad stands in for an Xbox pad."""
     @classmethod
@@ -599,14 +599,14 @@ class ControllerEditorTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.cfg = Config(Path(self.temp.name) / "launcher.json")
-        s = sdl2
+        s = sdl3.load()
         self.backend = Joysticks()
-        self.index = s.SDL_JoystickAttachVirtual(s.SDL_JOYSTICK_TYPE_GAMECONTROLLER, 6, 21, 0)
-        self.assertGreaterEqual(self.index, 0, s.SDL_GetError())
-        self.addCleanup(lambda: s.SDL_JoystickDetachVirtual(self.index))
-        self.joy = s.SDL_JoystickOpen(self.index)
-        self.addCleanup(lambda: s.SDL_JoystickClose(self.joy))
-        self.instance = s.SDL_JoystickInstanceID(self.joy)
+        self.index = sdl3.attach_virtual(s, sdl3.JoystickType.GAMEPAD, 6, 21, 0)
+        self.assertGreater(self.index, 0, s.SDL_GetError())
+        self.addCleanup(lambda: s.SDL_DetachVirtualJoystick(self.index))
+        self.joy = s.SDL_OpenJoystick(self.index)
+        self.addCleanup(lambda: s.SDL_CloseJoystick(self.joy))
+        self.instance = self.index
         self.page = ControlsPage(self.cfg)
         self.page.bindings.start(self.backend)
         self.addCleanup(self.page.bindings.stop)
@@ -624,15 +624,15 @@ class ControllerEditorTests(unittest.TestCase):
         return next(r for r in self.ed.rows if r.action.key == key)
 
     def test_throttle_on_a_with_a_warning_then_its_own_profile(self):
-        s = sdl2
+        s = sdl3.load()
         self.assertEqual(self.ed.kind(), "controller")
         self.assertEqual(self.view_names()[:4], ["A", "B", "X", "Y"])
         self.assertEqual(self.row("rt").value.text(), "RT (default)")
         self.ed.begin(self.row("rt"))
         self.assertTrue(self.page.captures(self.instance))
-        s.SDL_JoystickSetVirtualButton(self.joy, s.SDL_CONTROLLER_BUTTON_A, 1)
+        s.SDL_SetJoystickVirtualButton(self.joy, sdl3.Button.SOUTH, 1)
         self.step()
-        s.SDL_JoystickSetVirtualButton(self.joy, s.SDL_CONTROLLER_BUTTON_A, 0)
+        s.SDL_SetJoystickVirtualButton(self.joy, sdl3.Button.SOUTH, 0)
         self.assertEqual(self.cfg.settings["controller_remap"], f"{self.guid}:rt=a")
         self.assertEqual(self.row("rt").value.text(), "A")
         self.assertIn("A: Accelerate, Handbrake / select", self.ed.conflicts.text())
@@ -641,13 +641,13 @@ class ControllerEditorTests(unittest.TestCase):
         self.assertEqual(self.row("a").value.text(), "Not bound")
         # The handbrake on the left trigger, the brake on the right stick pulled down.
         self.ed.begin(self.row("a"))
-        s.SDL_JoystickSetVirtualAxis(self.joy, s.SDL_CONTROLLER_AXIS_TRIGGERLEFT, 30000)
+        s.SDL_SetJoystickVirtualAxis(self.joy, sdl3.Axis.LEFT_TRIGGER, 30000)
         self.step()
-        s.SDL_JoystickSetVirtualAxis(self.joy, s.SDL_CONTROLLER_AXIS_TRIGGERLEFT, 0)
+        s.SDL_SetJoystickVirtualAxis(self.joy, sdl3.Axis.LEFT_TRIGGER, 0)
         self.ed.begin(self.row("lt"))
-        s.SDL_JoystickSetVirtualAxis(self.joy, s.SDL_CONTROLLER_AXIS_RIGHTY, 30000)
+        s.SDL_SetJoystickVirtualAxis(self.joy, sdl3.Axis.RIGHTY, 30000)
         self.step()
-        s.SDL_JoystickSetVirtualAxis(self.joy, s.SDL_CONTROLLER_AXIS_RIGHTY, 0)
+        s.SDL_SetJoystickVirtualAxis(self.joy, sdl3.Axis.RIGHTY, 0)
         self.assertEqual(self.cfg.settings["controller_remap"], f"{self.guid}:a=lt,lt=ry-,rt=a")
         self.assertIn("Right stick Y: Brake / reverse, Look up / down", self.ed.conflicts.text())
         self.ed.reset_everything()
@@ -656,6 +656,87 @@ class ControllerEditorTests(unittest.TestCase):
 
     def view_names(self):
         return list(self.ed.view.names.values())
+
+    def test_playstation_back_button_matches_the_guide(self):
+        s = sdl3.load()
+        for product, family, name in ((0x09CC, "dualshock", "Share"), (0x0CE6, "dualsense", "Create")):
+            with self.subTest(family=family):
+                pad = sdl3.attach_virtual(s, sdl3.JoystickType.GAMEPAD, 6, 21, vid=0x054C, pid=product)
+                self.addCleanup(s.SDL_DetachVirtualJoystick, pad)
+                self.ed.scan(force=True)
+                self.ed.picker.setCurrentIndex(self.ed.picker.findData(pad))
+                self.step()
+                self.assertEqual(self.ed.device.instance, pad)
+                self.assertEqual(self.ed.view.names["back"], name)
+                self.assertEqual(self.row("back").value.text(), f"{name} (default)")
+                self.page.family.setCurrentIndex(self.page.family.findData(family))
+                self.page.select_button("back")
+                self.assertIn(name, self.page.prompt.text())
+                self.assertIn("Xbox prompt: Back", self.page.prompt.text())
+
+    def test_playstation_labels_follow_sdl_type_instead_of_usb_vendor(self):
+        s = sdl3.load()
+        # HORIPAD 4 FPS, a standard pad with a Sony vendor ID, and a PS3 pad.
+        for vid, pid, south, back in ((0x0F0D, 0x0055, "Cross", "Share"),
+                                      (0x054C, 0xFEF0, "A", "Back"),
+                                      (0x054C, 0x0268, "Cross", "Back")):
+            with self.subTest(vid=vid, pid=pid):
+                pad = sdl3.attach_virtual(s, sdl3.JoystickType.GAMEPAD, 6, 21, vid=vid, pid=pid)
+                self.addCleanup(s.SDL_DetachVirtualJoystick, pad)
+                self.ed.scan(force=True)
+                self.ed.picker.setCurrentIndex(self.ed.picker.findData(pad))
+                self.step()
+                self.assertEqual(self.ed.device.instance, pad)
+                self.assertEqual(self.ed.view.names["a"], south)
+                self.assertEqual(self.ed.view.names["back"], back)
+                self.ed.begin(self.row("rt"))
+                joy = self.backend.joystick
+                self.assertTrue(s.SDL_SetJoystickVirtualButton(joy, sdl3.Button.BACK, True))
+                self.step()
+                self.assertEqual(self.row("rt").value.text(), back)
+                self.assertEqual(self.ed.rules()["rt"].token, "back")
+                self.assertTrue(s.SDL_SetJoystickVirtualButton(joy, sdl3.Button.BACK, False))
+
+    def test_switch_button_labels_and_positional_profile(self):
+        from forza_launcher.config import Config
+        from forza_launcher.gamepad import SDLController
+        s = sdl3.load()
+        # A virtual Switch Pro has A on the east and B on the south.
+        pad = sdl3.attach_virtual(s, sdl3.JoystickType.GAMEPAD, 6, 21, vid=0x057E, pid=0x2009)
+        self.addCleanup(lambda: s.SDL_DetachVirtualJoystick(pad))
+        self.ed.scan(force=True)
+        self.ed.picker.setCurrentIndex(self.ed.picker.findData(pad))
+        self.step()
+        self.assertEqual(self.ed.device.instance, pad)
+        nav = SDLController()
+        self.addCleanup(nav.close)
+        nav.controller = s.SDL_OpenGamepad(pad)
+        self.assertTrue(nav.controller)
+        self.ed.begin(self.row("rt"))
+        for button, action in ((sdl3.Button.EAST, "accept"), (sdl3.Button.SOUTH, "back")):
+            self.assertTrue(s.SDL_SetJoystickVirtualButton(self.backend.joystick, button, True))
+            self.step()
+            self.assertEqual(nav.read().buttons, {action})
+            self.assertTrue(s.SDL_SetJoystickVirtualButton(self.backend.joystick, button, False))
+            self.step()
+        self.assertEqual(self.view_names()[:4], ["B", "A", "Y", "X"])
+        self.assertEqual(self.row("rt").value.text(), "A")
+        saved = Config(self.cfg.path).settings["controller_remap"]
+        self.assertEqual(saved, f"{self.ed.device.guid}:rt=b")
+        self.ed.picker.setCurrentIndex(self.ed.picker.findData(self.instance))
+        self.step()
+        self.assertEqual(self.view_names()[:4], ["A", "B", "X", "Y"])
+
+    def test_sdl3_paddles_keep_existing_profile_names(self):
+        s = sdl3.load()
+        for button, name in ((sdl3.Button.RIGHT_PADDLE1, "paddle1"),
+                             (sdl3.Button.LEFT_PADDLE1, "paddle2"),
+                             (sdl3.Button.RIGHT_PADDLE2, "paddle3"),
+                             (sdl3.Button.LEFT_PADDLE2, "paddle4")):
+            with self.subTest(name=name):
+                self.assertTrue(s.SDL_SetJoystickVirtualButton(self.joy, button, True))
+                self.assertIn(name, self.backend.read().pad_buttons)
+                self.assertTrue(s.SDL_SetJoystickVirtualButton(self.joy, button, False))
 
     def test_reset_all_shadows_fallbacks_without_changing_other_profiles(self):
         from dataclasses import replace

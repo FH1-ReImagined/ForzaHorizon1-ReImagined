@@ -8,7 +8,7 @@ from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QPushButton,
                                QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
-from .. import bindings, paths
+from .. import bindings, paths, sdl3
 from ..paths import IS_WINDOWS
 from . import theme
 from .widgets import label
@@ -16,10 +16,13 @@ from .widgets import label
 BIND_TIMEOUT = 10.0  # seconds without an input before a Bind gives up
 HATS = {1: "up", 2: "right", 4: "down", 8: "left", 3: "up right", 6: "down right", 12: "down left",
         9: "up left"}
-SONY = 0x054C
 PLAYSTATION_NAMES = {"a": "Cross", "b": "Circle", "x": "Square", "y": "Triangle", "lb": "L1",
-                     "rb": "R1", "lt": "L2", "rt": "R2", "ls": "L3", "rs": "R3", "back": "Create",
-                     "start": "Options", "guide": "PS", "misc1": "Mute"}
+                     "rb": "R1", "lt": "L2", "rt": "R2", "ls": "L3", "rs": "R3", "guide": "PS"}
+PAD_NAMES = {
+    sdl3.GamepadType.PS3: PLAYSTATION_NAMES,
+    sdl3.GamepadType.PS4: dict(PLAYSTATION_NAMES, back="Share", start="Options", misc1="Misc"),
+    sdl3.GamepadType.PS5: dict(PLAYSTATION_NAMES, back="Create", start="Options", misc1="Mute"),
+}
 PAD_AXES = ("Left stick X", "Left stick Y", "Right stick X", "Right stick Y", "LT", "RT")
 LAMP_NAMES = {"back": "Back", "guide": "Guide", "start": "Start", "up": "Up", "down": "Down",
               "left": "Left", "right": "Right", "misc1": "Misc", "paddle1": "P1", "paddle2": "P2",
@@ -707,7 +710,9 @@ class BindingsEditor(QWidget):
 
     def names(self):
         """Button names for this controller's prompts (PlayStation pads have their own)."""
-        return PLAYSTATION_NAMES if self.device is not None and self.device.vid == SONY else {}
+        if self.device is not None and self.device.gamepad_type in PAD_NAMES:
+            return PAD_NAMES[self.device.gamepad_type]
+        return self.backend.face_names if self.backend else {}
 
     def rules(self):
         return bindings.controller_rules(self.settings().get("controller_remap", ""), self.device.guid)

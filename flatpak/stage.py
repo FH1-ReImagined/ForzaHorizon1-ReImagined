@@ -52,8 +52,10 @@ def main():
     shutil.rmtree(out, ignore_errors=True)
 
     shutil.copytree(REPO / "launcher" / "forza_launcher", out / "forza_launcher",
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "_sdl3"))
     copy(REPO / "launcher" / "main.py", out / "main.py")
+    for helper in ("prepare_sdl3.py", "gamepad_smoke.py"):
+        copy(REPO / "launcher" / "packaging" / helper, out / helper)
     if a.version:
         (out / "forza_launcher" / "_version.py").write_text(
             f'"""Launcher version."""\n__version__ = "{a.version}"\n', encoding="utf-8")

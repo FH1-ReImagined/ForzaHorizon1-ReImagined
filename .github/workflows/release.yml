@@ -62,9 +62,11 @@ jobs:
       - if: runner.os == 'Linux'
         name: Qt runtime libraries
         # ci_apt.sh: APT with retries, and archive.ubuntu.com when the runner's Azure mirror does not resolve
-        run: launcher/packaging/ci_apt.sh update && launcher/packaging/ci_apt.sh install -y libegl1 libgl1 libfontconfig1 libfreetype6 libxkbcommon0 libdbus-1-3
+        run: launcher/packaging/ci_apt.sh update && launcher/packaging/ci_apt.sh install -y libegl1 libgl1 libfontconfig1 libfreetype6 libxkbcommon0 libdbus-1-3 libudev-dev libusb-1.0-0-dev
       - name: Install launcher dependencies
         run: python -m pip install -r launcher/requirements.txt
+      - name: Prepare launcher SDL3
+        run: python launcher/packaging/prepare_sdl3.py
       - name: Verify Qt runtime is available
         run: python -c "from PySide6.QtWidgets import QApplication"
       - name: Texture pack compressor and its round trip (forza-texcompress, #413)
@@ -791,9 +793,12 @@ jobs:
           case "$GITHUB_REF" in refs/tags/v*) v="${GITHUB_REF_NAME#v}" ;; *) v="0.0.0-dev.${GITHUB_SHA::7}" ;; esac
           printf '"""Launcher version."""\n__version__ = "%s"\n' "$v" > launcher/forza_launcher/_version.py
           echo "VERSION=$v" >> "$GITHUB_ENV"
+      - name: SDL3 build dependencies
+        run: launcher/packaging/ci_apt.sh update && launcher/packaging/ci_apt.sh install -y libudev-dev libusb-1.0-0-dev
       - name: Build the launcher
         run: |
           pip install -r launcher/requirements.txt -r launcher/requirements-build.txt
+          python launcher/packaging/prepare_sdl3.py
           cd launcher
           pyinstaller --noconfirm forza-launcher.spec
           dist/forza-launcher/forza-launcher --version
@@ -806,7 +811,7 @@ jobs:
         run: |
           launcher/packaging/ci_apt.sh update && launcher/packaging/ci_apt.sh install -y libegl1 libxkbcommon0 libxcb-cursor0 libdbus-1-3
           QT_QPA_PLATFORM=offscreen python -m unittest discover -s launcher -p 'test_gamepad.py' -v
-          # also: SDL2 loads from the bundle, whose SDL folder holds SDL2 itself only (#354)
+          # Verify the bundle loads its own SDL3 and can use a virtual gamepad.
           launcher/dist/forza-launcher/forza-launcher --run-script launcher/packaging/gamepad_smoke.py gamepad-smoke.txt || { cat gamepad-smoke.txt; exit 1; }
           cat gamepad-smoke.txt
           test -s gamepad-smoke.txt
@@ -862,11 +867,12 @@ jobs:
         shell: bash
         run: |
           pip install -r launcher/requirements.txt -r launcher/requirements-build.txt pillow
+          python launcher/packaging/prepare_sdl3.py
           QT_QPA_PLATFORM=offscreen python -m unittest discover -s launcher -p 'test_gamepad.py' -v
           cd launcher
           pyinstaller --noconfirm forza-launcher.spec
           dist/forza-launcher/forza-launcher.exe --version
-          # also: SDL2.dll loads from the bundle, whose SDL folder holds SDL2.dll only (#354)
+          # Verify the bundle loads its own SDL3 and can use a virtual gamepad.
           dist/forza-launcher/forza-launcher.exe --run-script packaging/gamepad_smoke.py gamepad-smoke.txt || { cat gamepad-smoke.txt; exit 1; }
           cat gamepad-smoke.txt
           test -s gamepad-smoke.txt

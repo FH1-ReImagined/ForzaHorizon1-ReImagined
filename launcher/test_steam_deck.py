@@ -259,7 +259,7 @@ class WithThePad(unittest.TestCase):
             from forza_launcher.ui.gamepad import Navigation
             from forza_launcher.ui.window import MainWindow
         except ImportError as e:
-            self.skipTest(f"PySide6 or PySDL2 is not installed ({e})")
+            self.skipTest(f"PySide6 is not installed ({e})")
         app = QApplication.instance() or QApplication([])
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
