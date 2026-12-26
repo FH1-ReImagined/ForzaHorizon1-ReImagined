@@ -868,7 +868,8 @@ On a controller with the A and B buttons reversed, A still selects and B goes ba
 The Bindings editor shows the letters SDL reports for that controller. Saved profiles keep the
 game's positional keys, so the east button on a Switch Pro is shown as A and stored as `b`.
 The launcher hints include the PlayStation equivalents of the Xbox badges. For the game's
-Back button, Bindings shows Share on DualShock 4 and Create on DualSense, matching the guide.
+Back button, the Bindings editor shows Share on DualShock 4 and Create on DualSense.
+It uses SDL's controller type so third-party pads get the same labels for the same layout.
 
 Play starts focused. An orange outline marks the focused control, skipping page containers
 and descriptive labels. The focused action button carries an A badge; sidebar section buttons

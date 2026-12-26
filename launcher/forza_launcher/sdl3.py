@@ -25,6 +25,7 @@ class JoystickType(IntEnum):
 
 class GamepadType(IntEnum):
     UNKNOWN = 0
+    PS3 = 4
     PS4 = 5
     PS5 = 6
 

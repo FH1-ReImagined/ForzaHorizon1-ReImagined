@@ -674,6 +674,29 @@ class ControllerEditorTests(unittest.TestCase):
                 self.assertIn(name, self.page.prompt.text())
                 self.assertIn("Xbox prompt: Back", self.page.prompt.text())
 
+    def test_playstation_labels_follow_sdl_type_instead_of_usb_vendor(self):
+        s = sdl3.load()
+        # HORIPAD 4 FPS, a standard pad with a Sony vendor ID, and a PS3 pad.
+        for vid, pid, south, back in ((0x0F0D, 0x0055, "Cross", "Share"),
+                                      (0x054C, 0xFEF0, "A", "Back"),
+                                      (0x054C, 0x0268, "Cross", "Back")):
+            with self.subTest(vid=vid, pid=pid):
+                pad = sdl3.attach_virtual(s, sdl3.JoystickType.GAMEPAD, 6, 21, vid=vid, pid=pid)
+                self.addCleanup(s.SDL_DetachVirtualJoystick, pad)
+                self.ed.scan(force=True)
+                self.ed.picker.setCurrentIndex(self.ed.picker.findData(pad))
+                self.step()
+                self.assertEqual(self.ed.device.instance, pad)
+                self.assertEqual(self.ed.view.names["a"], south)
+                self.assertEqual(self.ed.view.names["back"], back)
+                self.ed.begin(self.row("rt"))
+                joy = self.backend.joystick
+                self.assertTrue(s.SDL_SetJoystickVirtualButton(joy, sdl3.Button.BACK, True))
+                self.step()
+                self.assertEqual(self.row("rt").value.text(), back)
+                self.assertEqual(self.ed.rules()["rt"].token, "back")
+                self.assertTrue(s.SDL_SetJoystickVirtualButton(joy, sdl3.Button.BACK, False))
+
     def test_switch_button_labels_and_positional_profile(self):
         from forza_launcher.config import Config
         from forza_launcher.gamepad import SDLController
