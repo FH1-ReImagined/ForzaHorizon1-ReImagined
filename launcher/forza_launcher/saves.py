@@ -152,12 +152,19 @@ def _inside(path, root, *, xenia_source=False):
     return path
 
 
-def _remove(path, root):
+def _remove(path, root, *, staged_copy=False):
     path = _inside(path, root)
     if path == Path(root).absolute() or not path.resolve().is_relative_to(Path(root).resolve()):
         raise SaveError('Refusing to remove a folder outside save storage.')
     if path.exists():
-        shutil.rmtree(path)
+        try:
+            shutil.rmtree(path)
+        except PermissionError:
+            # copytree can preserve read-only attributes. Only relax permissions on
+            # a disposable copy, never on a working save, a backup or another hard link.
+            from . import own_files
+            if not staged_copy or not path.is_dir() or not own_files.remove_own(path):
+                raise
 
 
 @contextmanager

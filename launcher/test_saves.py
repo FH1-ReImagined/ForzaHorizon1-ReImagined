@@ -307,6 +307,25 @@ game.prepare_xenia(Config(Path(sys.argv[1])), refresh=True)
         self.assertEqual((self.dest/self.career).read_bytes(), self.progress)
         self.assertEqual(len(list(parent.glob('.xenia-*/keep'))), 3)
 
+    def test_failed_refresh_cleans_read_only_copy_without_changing_source(self):
+        self.prepare()
+        (self.dest/self.career).write_bytes(self.progress)
+        # copytree preserves the Windows read-only flag and the Unix directory mode.
+        path = self.source/'header' if os.name == 'nt' else (self.source/self.career).parent
+        before = path.stat().st_mode
+        try:
+            path.chmod(0o444 if os.name == 'nt' else 0o555)
+            readonly = path.stat().st_mode
+            with patch.object(os, 'replace', side_effect=PermissionError('rename refused')), \
+                    self.assertRaisesRegex(PermissionError, 'rename refused'):
+                self.prepare(refresh=True)
+            self.assertEqual(list(self.dest.parent.glob('.xenia-import-*')), [])
+            self.assertEqual(path.stat().st_mode, readonly)
+            self.assertEqual((self.source/self.career).read_bytes(), self.original)
+            self.assertEqual((self.dest/self.career).read_bytes(), self.progress)
+        finally:
+            path.chmod(before)
+
     @unittest.skipUnless(os.name == 'nt', 'Windows denies deletion of an open file')
     def test_failed_copy_keeps_marker_until_open_staged_file_can_be_removed(self):
         self.prepare()

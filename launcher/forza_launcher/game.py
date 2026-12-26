@@ -214,7 +214,7 @@ def _clean_xenia_import(work: Path, log):
         marker = saves._inside(work / ".importing", work.parent)
         if marker.is_file():
             # Leave the marker for another attempt if a staged file is still open.
-            saves._remove(work / "new", work.parent)
+            saves._remove(work / "new", work.parent, staged_copy=True)
             marker.unlink()
             work.rmdir()
     except (OSError, saves.SaveError) as exc:
