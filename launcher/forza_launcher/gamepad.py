@@ -123,6 +123,7 @@ class DeviceInfo:
     pid: int
     gamepad: bool  # SDL has a gamepad mapping for it
     sdl_wheel: bool  # SDL says it is a wheel
+    gamepad_type: int = sdl3.GamepadType.UNKNOWN
 
 
 class Joysticks:
@@ -192,11 +193,13 @@ class Joysticks:
             buf = ctypes.create_string_buffer(33)
             s.SDL_GUIDToString(s.SDL_GetJoystickGUIDForID(instance), buf, len(buf))
             name = s.SDL_GetJoystickNameForID(instance)
+            gamepad = s.SDL_IsGamepad(instance)
             device = DeviceInfo(
                 instance, name.decode("utf-8", "replace") if name else f"Joystick {instance}",
                 buf.value.decode("ascii"), s.SDL_GetJoystickVendorForID(instance),
-                s.SDL_GetJoystickProductForID(instance), s.SDL_IsGamepad(instance),
-                s.SDL_GetJoystickTypeForID(instance) == sdl3.JoystickType.WHEEL)
+                s.SDL_GetJoystickProductForID(instance), gamepad,
+                s.SDL_GetJoystickTypeForID(instance) == sdl3.JoystickType.WHEEL,
+                s.SDL_GetGamepadTypeForID(instance) if gamepad else sdl3.GamepadType.UNKNOWN)
             raw_devices.append(device)
             path = s.SDL_GetJoystickPathForID(instance)
             if path and path.startswith(b"/dev/input/"):

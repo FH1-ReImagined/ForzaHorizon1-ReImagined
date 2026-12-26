@@ -657,6 +657,23 @@ class ControllerEditorTests(unittest.TestCase):
     def view_names(self):
         return list(self.ed.view.names.values())
 
+    def test_playstation_back_button_matches_the_guide(self):
+        s = sdl3.load()
+        for product, family, name in ((0x09CC, "dualshock", "Share"), (0x0CE6, "dualsense", "Create")):
+            with self.subTest(family=family):
+                pad = sdl3.attach_virtual(s, sdl3.JoystickType.GAMEPAD, 6, 21, vid=0x054C, pid=product)
+                self.addCleanup(s.SDL_DetachVirtualJoystick, pad)
+                self.ed.scan(force=True)
+                self.ed.picker.setCurrentIndex(self.ed.picker.findData(pad))
+                self.step()
+                self.assertEqual(self.ed.device.instance, pad)
+                self.assertEqual(self.ed.view.names["back"], name)
+                self.assertEqual(self.row("back").value.text(), f"{name} (default)")
+                self.page.family.setCurrentIndex(self.page.family.findData(family))
+                self.page.select_button("back")
+                self.assertIn(name, self.page.prompt.text())
+                self.assertIn("Xbox prompt: Back", self.page.prompt.text())
+
     def test_switch_button_labels_and_positional_profile(self):
         from forza_launcher.config import Config
         from forza_launcher.gamepad import SDLController

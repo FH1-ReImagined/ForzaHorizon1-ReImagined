@@ -52,8 +52,9 @@ class ControllerGuide(QFrame):
         rows = self.controls.content
         rows.setSpacing(5)
         for buttons, text in ((("↑↓",), "Move focus"), (("←→",), "Change value"),
-                              (("A",), "Select"), (("B",), "Back"),
-                              (("LB", "RB"), "Pages")):
+                              (("A",), "Select (Cross on PlayStation)"),
+                              (("B",), "Back (Circle on PlayStation)"),
+                              (("LB", "RB"), "Pages (L1/R1 on PlayStation)")):
             row = QHBoxLayout()
             row.setSpacing(6)
             for button in buttons:

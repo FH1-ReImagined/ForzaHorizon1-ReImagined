@@ -23,6 +23,12 @@ class JoystickType(IntEnum):
     WHEEL = 2
 
 
+class GamepadType(IntEnum):
+    UNKNOWN = 0
+    PS4 = 5
+    PS5 = 6
+
+
 class Button(IntEnum):
     SOUTH = 0
     EAST = 1
@@ -95,6 +101,7 @@ _SIGNATURES = (
     ("GetGamepads", C.POINTER(_ID), C.POINTER(_COUNT)),
     ("free", None, _PTR),
     ("IsGamepad", _BOOL, _ID),
+    ("GetGamepadTypeForID", C.c_int, _ID),
     ("OpenGamepad", _PTR, _ID),
     ("CloseGamepad", None, _PTR),
     ("GamepadConnected", _BOOL, _PTR),

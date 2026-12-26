@@ -8,7 +8,7 @@ from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QPushButton,
                                QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
-from .. import bindings, paths
+from .. import bindings, paths, sdl3
 from ..paths import IS_WINDOWS
 from . import theme
 from .widgets import label
@@ -20,6 +20,7 @@ SONY = 0x054C
 PLAYSTATION_NAMES = {"a": "Cross", "b": "Circle", "x": "Square", "y": "Triangle", "lb": "L1",
                      "rb": "R1", "lt": "L2", "rt": "R2", "ls": "L3", "rs": "R3", "back": "Create",
                      "start": "Options", "guide": "PS", "misc1": "Mute"}
+DUALSHOCK_NAMES = dict(PLAYSTATION_NAMES, back="Share", misc1="Misc")
 PAD_AXES = ("Left stick X", "Left stick Y", "Right stick X", "Right stick Y", "LT", "RT")
 LAMP_NAMES = {"back": "Back", "guide": "Guide", "start": "Start", "up": "Up", "down": "Down",
               "left": "Left", "right": "Right", "misc1": "Misc", "paddle1": "P1", "paddle2": "P2",
@@ -707,8 +708,11 @@ class BindingsEditor(QWidget):
 
     def names(self):
         """Button names for this controller's prompts (PlayStation pads have their own)."""
-        if self.device is not None and self.device.vid == SONY:
-            return PLAYSTATION_NAMES
+        if self.device is not None:
+            if self.device.gamepad_type == sdl3.GamepadType.PS4:
+                return DUALSHOCK_NAMES
+            if self.device.gamepad_type == sdl3.GamepadType.PS5 or self.device.vid == SONY:
+                return PLAYSTATION_NAMES
         return self.backend.face_names if self.backend else {}
 
     def rules(self):
