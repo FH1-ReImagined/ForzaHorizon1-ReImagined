@@ -27,11 +27,14 @@ def supported(cfg, install):
 def manual(cfg):
     from . import game
     try:
+        env = game.parse_env(cfg.advanced.get("extra_env", ""))
+        if paths.IS_WINDOWS:
+            env = {name.upper() for name in env}
         return ("drivatar_profile" in flatten(parse_toml(cfg.advanced.get("extras_toml", "")))
                 or any(arg.split("=", 1)[0] == "--drivatar_profile"
                        for arg in game.split_args(cfg.advanced.get("extra_args", "")))
                 or "REX_DRIVATAR_PROFILE" in os.environ
-                or "REX_DRIVATAR_PROFILE" in game.parse_env(cfg.advanced.get("extra_env", "")))
+                or "REX_DRIVATAR_PROFILE" in env)
     except ValueError:
         return True  # Leave an invalid Advanced field to the launcher's usual error handling.
 
@@ -55,20 +58,44 @@ def _profile(cfg, root):
     from . import game
     args = game.split_args(cfg.advanced.get("extra_args", ""))
     roots = [i for i, arg in enumerate(args) if arg.split("=", 1)[0] == "--user_data_root"]
+    # game._build_plan already supplies this flag for all but a standard
+    # Linux profile. CLI11 rejects a duplicate, so never reset either folder.
+    automatic = (paths.IS_WINDOWS or cfg.portable() or cfg.advanced.get("data_root", "").strip()
+                 or cfg.profile["mode"] == "xenia")
     if roots:
         i = roots[0]
-        if len(roots) != 1 or (args[i] == "--user_data_root" and
-                               (i + 1 == len(args) or args[i + 1].startswith("--"))):
+        if automatic or len(roots) != 1 or "--" in args[:i] or (
+                args[i] == "--user_data_root" and (i + 1 == len(args) or args[i + 1].startswith("--"))):
             raise ValueError("Ambiguous user data folder")
-        return saves.profile_for(cfg)  # Resolves CLI paths from the game's working directory.
-    elif not (paths.IS_WINDOWS or cfg.portable() or cfg.advanced.get("data_root", "").strip()
-              or cfg.profile["mode"] == "xenia"):
-        # Only an ordinary local Linux launch omits the launcher's root flag.
-        env = game.parse_env(cfg.advanced.get("extra_env", ""))
-        override = env.get("REX_USER_DATA_ROOT", os.environ.get("REX_USER_DATA_ROOT"))
-        if override:
-            root = Path(override)
-    return saves.profile_for(cfg, root=root)
+        root = saves.data_root_arg(args, root)
+    elif not automatic:
+        # ReXApp chooses this folder before loading forza.toml.
+        env = {**os.environ, **game.parse_env(cfg.advanced.get("extra_env", ""))}
+        if env.get("REX_USER_DATA_ROOT"):
+            root = Path(env["REX_USER_DATA_ROOT"])
+        elif "XDG_DATA_HOME" in env:
+            root = Path(env["XDG_DATA_HOME"]) / "forza"
+        elif "HOME" in env:
+            root = Path(env["HOME"]) / ".local" / "share" / "forza"
+    elif root is None and paths.IS_WINDOWS and not cfg.portable() and cfg.profile["mode"] != "xenia":
+        # Play picks the old folder only if carry_game_written_data fails.
+        # Until then neither copy is a safe reset target.
+        from . import datafolder
+        root = cfg.data_home()
+        if not (root / game.LOCAL_PROFILE).exists():
+            legacy = datafolder.game_default_data_home()
+            if legacy.resolve() != root.resolve() and (legacy / game.LOCAL_PROFILE).is_dir():
+                raise saves.SaveError("The Windows profile has not been copied yet.")
+    if root is not None and not root.is_absolute():
+        # Play passes argv directly. Even a leading "~" is a literal folder.
+        install, _ = game.find_game(cfg)
+        if install is None:
+            raise ValueError("Unknown game directory")
+        root = install.dir / root
+    profile = saves.profile_for(cfg, root=root)
+    if profile.key.startswith("xenia-") and profile.root != profile.home / profile.key:
+        raise saves.SaveError("A linked Xenia copy may belong to another profile.")
+    return profile
 
 
 def _metric(count, mean):
