@@ -149,7 +149,9 @@ def read(cfg, root=None):
     with path.open("rb") as stream:
         raw = stream.read(MAX_BYTES + 1)
     writable = all(p.stat().st_mode & 0o222 and os.access(p, os.W_OK) for p in (path, profile.root))
-    return Summary(profile, parse(raw), (info.st_dev, info.st_ino, info.st_mtime_ns, raw), writable)
+    # A restore can reuse an inode and preserve both mtime and bytes.
+    fingerprint = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, raw)
+    return Summary(profile, parse(raw), fingerprint, writable)
 
 
 def reset(cfg, confirmed):

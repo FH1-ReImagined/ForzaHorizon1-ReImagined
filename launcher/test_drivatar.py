@@ -378,6 +378,31 @@ class GameplayTests(TemporaryGame):
         self.assertEqual(self.path.read_bytes(), S)
         self.assertIn("S   ·   23 braking", self.panel.status.text())
 
+    def test_restored_summary_with_recycled_inode_needs_a_new_confirmation(self):
+        self.path.write_bytes(E)
+        self.panel.refresh()
+        original = self.path.lstat()
+        lstat = Path.lstat
+
+        # Model a filesystem that immediately reuses the old inode. A restore
+        # can also preserve the bytes and mtime, but has a new status-change time.
+        class Restored:
+            st_ctime_ns = original.st_ctime_ns + 1
+
+            def __getattr__(self, name):
+                return getattr(original, name)
+
+        def restore(*args):
+            self.path.unlink()
+            self.path.write_bytes(E)
+            self.enterContext(patch.object(Path, "lstat", lambda p: Restored() if p == self.path else lstat(p)))
+            return QMessageBox.Yes
+
+        with patch.object(QMessageBox, "question", side_effect=restore):
+            self.panel.reset.click()
+        self.assertEqual(self.path.read_bytes(), E)
+        self.assertTrue(self.panel.reset.isEnabled())
+
     def test_profile_switch_during_confirmation_preserves_both(self):
         self.path.write_bytes(E)
         other = self.home / "xenia-1234567812345678"
