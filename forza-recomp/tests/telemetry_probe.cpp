@@ -1,17 +1,28 @@
 // Native producer probe using sparse synthetic guest memory. Link with
-// platform/telemetry.cpp, rexruntime and (on Windows) ws2_32, then receive FH1T UDP.
+// platform/telemetry.cpp, platform/data_out.cpp, rexruntime and (on Windows) ws2_32, then receive FH1T UDP.
 #include "../src/platform/telemetry.h"
+#include "../src/platform/data_out.h"
 #include "../src/platform/guest_addr.h"
 #include "../src/platform/driving_gate.h"
+#include <rex/logging.h>
 #include <rex/memory/utils.h>
 #include <bit>
 #include <chrono>
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <thread>
+#include <limits>
 
 int main(int argc, char** argv) {
+  if (argc == 2 && std::strcmp(argv[1], "--data-out-log") == 0) {
+    rex::InitLogging(std::filesystem::path("forza.log"));
+    forza::data_out::Enabled();
+    forza::data_out::Stop();
+    rex::ShutdownLogging();
+    return 0;
+  }
   using namespace rex::memory;
   constexpr size_t guest_size = 0x100000000ull;
   const size_t page = page_size();
@@ -36,8 +47,13 @@ int main(int argc, char** argv) {
     const auto wheel = 3936 + i * (FORZA_TU4 ? 1040u : 1024u);
     number(wheel, .1f); number(wheel + (FORZA_TU4 ? 876 : 860), .02f); number(wheel + 12, 100);
     number(wheel + 496, float(i) + .25f); number(wheel + 520, -.5f);
+    number(wheel + 64, 70.0f + 10 * i);
+    number(wheel + 52, 1.0f + 3 * i); number(wheel + 56, 7.0f + 3 * i);
+    number(wheel + 60, 19.0f + 3 * i);
     word(car + wheel + (FORZA_TU4 ? 800 : 796), 0x01000000);
   }
+  const bool bad_temperature = argc > 1 && std::strcmp(argv[1], "--bad-temperature") == 0;
+  if (bad_temperature) number(3936 + 52, std::numeric_limits<float>::quiet_NaN());
   const auto now = forza::telemetry::DrivingNowMs();
   for (auto time : {now - 600, now - 300, now})
     forza::telemetry::Player().Frame(time, {.stepped = true});
@@ -47,6 +63,21 @@ int main(int argc, char** argv) {
       word(car-0xA40+i*4, std::bit_cast<uint32_t>(i == 2 ? 1.f : 0.f));
     }
   };
+  if (argc > 1 && std::strcmp(argv[1], "--data-out-gate") == 0) {
+    using namespace forza::telemetry;
+    // A wheel never rumbles. Then a pad starts rumbling, pauses online while
+    // physics keeps stepping, and resumes. Position identifies each phase.
+    for (int step = 0; step < 24; ++step) {
+      position(float(step));
+      if (step == 6 || step == 18) Rumble(0, 1000);
+      if (step == 12) Gate().Rumble(0, 1000, DrivingNowMs() - kDrivingHoldMs - 1);
+      Physics(base);
+      std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    forza::data_out::Stop();
+    DeallocFixed(base, guest_size, DeallocationType::kRelease);
+    return 0;
+  }
   for (int step = 0; step < 6; ++step) {
     std::this_thread::sleep_for(std::chrono::milliseconds(25));
     position(step < 3 ? step*.1f : 10000.f); // Teleport resets derivatives.
@@ -59,7 +90,7 @@ int main(int argc, char** argv) {
     forza::telemetry::Input(step != 3, 255, 128, 0x1000, -32768);
     forza::telemetry::Physics(base);
   }
-  if (argc > 1 && std::strcmp(argv[1], "--xbox") == 0) {
+  if (bad_temperature || (argc > 1 && std::strcmp(argv[1], "--xbox") == 0)) {
     word(FORZA_ADDR(0x832DF024), root);
     word(vehicle+0x2DD0, 0);
     for (int step = 0; step < 20; ++step) {
