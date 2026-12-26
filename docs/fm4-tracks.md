@@ -47,8 +47,11 @@ rename the backups for the missing folders in your [data folder](#removing-circu
 - In `fm4-tracks/`, rename `.<circuit>.previous-…` to `<circuit>`.
 - In `mods/`, rename `.fm4-track-<circuit>.previous-…` to `.fm4-track-<circuit>`.
 
-If both folders are missing, choose backups with matching suffixes. Older backups end in `.previous`.
-Keep any folders already in place. Retrying the import converts the circuit from disc again.
+If there are backups for both folders, choose a pair with matching suffixes. Older backups end
+in `.previous`. Windows can leave a new folder in place if a program has a file open. In that
+case, move the new folder somewhere safe before restoring the pair. If only one backup exists,
+keep the folder already in place and restore the missing one. Retrying the import converts the
+circuit from disc again.
 After a successful import or removal, the launcher tries to delete that circuit's backups.
 You can then delete any it could not remove.
 

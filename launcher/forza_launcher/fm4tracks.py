@@ -237,8 +237,14 @@ def _change_circuit(cfg, key):
         track = store(cfg) / key
         mod = mods.mods_dir(cfg) / mod_folder(key)
         for p in (track, mod):
-            if p.is_symlink():
+            try:
+                st = p.lstat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0):
                 raise Fm4TrackError(f"{p} is a link, not made by Import FM4 tracks. Move it first.")
+            if not stat.S_ISDIR(st.st_mode):
+                raise Fm4TrackError(f"{p} is not a folder: it is left alone.")
         if track.exists() and not (track / MARKER).is_file():
             raise Fm4TrackError(f"{track} was not made by Import FM4 tracks: it is left alone.")
         yield track, mod
@@ -247,17 +253,45 @@ def _change_circuit(cfg, key):
         _discard_backups(mod)
 
 
+def _move_aside(dest, suffix):
+    backup = dest.with_name("." + dest.name.lstrip(".") + suffix)
+    fm4cars._retry(dest.rename, backup)
+    return backup
+
+
+def _back_up_pair(track, mod, rollback):
+    # A backup left by an interrupted import may be the only copy. Give this pair its own names.
+    suffix = ".previous-" + uuid.uuid4().hex
+    backups = []
+    for dest in (track, mod):
+        if dest.exists():
+            backup = _move_aside(dest, suffix)
+            rollback.callback(fm4cars._retry, backup.rename, dest)
+            backups.append(backup)
+    return backups
+
+
 def remove(cfg, key: str):
     """Deletes an imported circuit (its folder and its database mod). Play goes back to Colorado
     when it was the chosen one."""
     if not re.fullmatch(r"[a-z0-9_]+", key or ""):
         raise Fm4TrackError(f"{key!r} is not an imported circuit.")
     with _change_circuit(cfg, key) as (track, mod):
-        if selected(cfg) == key:
-            select(cfg, DEFAULT)
-        for p in (mod, track):
-            if p.exists() and not fm4cars._remove(p):
-                raise Fm4TrackError(f"{p} could not be deleted: a program has a file of it open.")
+        # Deleting in place can lose track.json before Windows reports an open file.
+        # Move both folders first, just as for a replacement. Never restore a partial tree.
+        chosen = selected(cfg) == key
+        with ExitStack() as rollback:
+            try:
+                backups = _back_up_pair(track, mod, rollback)
+            except OSError as e:
+                raise Fm4TrackError(f"Could not move the circuit aside for removal: {e}") from e
+            if chosen:
+                select(cfg, DEFAULT)
+            rollback.pop_all()
+        for backup in backups:
+            if not fm4cars._remove(backup):
+                raise Fm4TrackError(f"The circuit was removed, but {backup} could not be deleted. "
+                                    "Close any open files and try again.")
 
 
 # ---- The disc -----------------------------------------------------------------------------------
@@ -813,21 +847,31 @@ def _build_one(cfg, disc_root: Path, folder, game: Path, update: Path, work: Pat
     _publish(cfg, key, staged, db_mod)
 
 
+def _withdraw_replacement(dest, restore):
+    if not dest.exists():
+        return
+    try:
+        discarded = _move_aside(dest, ".previous-" + uuid.uuid4().hex)
+    except OSError:
+        # A new file is already open. Keep the old pair together instead of
+        # restoring the old circuit over a different (or half-deleted) mod.
+        restore.pop_all()
+        raise
+    fm4cars._remove(discarded)
+
+
 def _publish(cfg, key, staged: Path, db_mod: Path):
     """Moves the staged circuit and its mod in place of an earlier import of it."""
-    # A backup left by an interrupted import may be the only copy. Give this pair its own names.
-    suffix = ".previous-" + uuid.uuid4().hex
-    with _change_circuit(cfg, key) as (target, mtarget), ExitStack() as rollback:
-        for dest in (target, mtarget):
-            if dest.exists():
-                backup = dest.with_name("." + dest.name.lstrip(".") + suffix)
-                fm4cars._retry(dest.rename, backup)
-                rollback.callback(fm4cars._retry, backup.rename, dest)
-        for src, dest in ((staged, target), (db_mod, mtarget)):
+    with _change_circuit(cfg, key) as (target, mtarget), ExitStack() as restore, ExitStack() as withdraw:
+        _back_up_pair(target, mtarget, restore)
+        # Publish track.json last. Opening a new track file while the mod is still
+        # moving could otherwise strand a partially deleted track on rollback.
+        for src, dest in ((db_mod, mtarget), (staged, target)):
             # Both originals are safe now. A cross-drive move can leave a partial copy on failure.
-            rollback.callback(fm4cars._remove, dest)
+            withdraw.callback(_withdraw_replacement, dest, restore)
             fm4cars._move(str(src), str(dest))
-        rollback.pop_all()
+        withdraw.pop_all()
+        restore.pop_all()
 
 
 # ---- Starting the game on a circuit ---------------------------------------------------------------
