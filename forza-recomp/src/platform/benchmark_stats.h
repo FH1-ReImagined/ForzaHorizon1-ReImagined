@@ -18,14 +18,18 @@ using FrameTimeGraph = std::array<double, 48>;
 // single hitch survives downsampling and appears where the frame held.
 inline FrameTimeGraph PeakFrameTimes(const std::vector<double>& samples, double seconds) {
   FrameTimeGraph peaks{};
-  if (!std::isfinite(seconds) || seconds <= 0) return peaks;
-  double elapsed = 0;
+  // Use whole nanoseconds and scale before dividing. Rounding a fraction
+  // down at an exact boundary can hide a hitch in the preceding bucket.
+  const double duration_ns = std::round(seconds * 1e9);
+  if (!std::isfinite(duration_ns) || duration_ns <= 0) return peaks;
+  double elapsed_ms = 0;
   for (double ms : samples) {
     if (!std::isfinite(ms) || ms <= 0) continue;
-    const double fraction = std::min(elapsed / 1000 / seconds, 1.0);
-    const size_t bucket = std::min(size_t(fraction * peaks.size()), peaks.size() - 1);
+    const double start_ns = std::round(elapsed_ms * 1e6);
+    const double index = start_ns * peaks.size() / duration_ns;
+    const size_t bucket = size_t(std::min(index, double(peaks.size() - 1)));
     peaks[bucket] = std::max(peaks[bucket], ms);
-    elapsed += ms;
+    elapsed_ms += ms;
   }
   return peaks;
 }

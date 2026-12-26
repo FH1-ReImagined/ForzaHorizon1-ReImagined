@@ -30,6 +30,16 @@ int main() {
   auto peaks = PeakFrameTimes({20, 20, 20, 20, 120, -1}, 1.2);
   assert(peaks[0] == 20 && peaks[1] == 20 && peaks[2] == 20);
   assert(peaks[3] == 120 && peaks[4] == 0);
+  // 17,493 ms is the start of bucket 14 in a 59,976 ms trace. A 120 ms
+  // hitch there must not disappear behind the 200 ms hitch in bucket 13.
+  for (double shift_ms : {-0.000001, 0.0, 0.000001}) {  // one ns either side
+    std::vector<double> trace(690, 25);
+    trace.insert(trace.end(), {43 + shift_ms, 200, 120});
+    trace.insert(trace.end(), 1693, 25);
+    trace.push_back(38 - shift_ms);
+    auto graph = PeakFrameTimes(trace, Summarize(trace).seconds);
+    assert(graph[13] == 200 && graph[14] == (shift_ms < 0 ? 25 : 120));
+  }
   auto final_bucket = PeakFrameTimes({1199, 1}, 1.2);
   assert(final_bucket.front() == 1199 && final_bucket.back() == 1);
   assert(PeakFrameTimes({10}, 0).front() == 0);
