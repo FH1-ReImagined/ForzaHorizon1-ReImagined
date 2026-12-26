@@ -25,12 +25,14 @@
 #             screen is gone). Needs Pillow and 10 GB of free memory.
 #   server    a local Forza Live server on ports 21310/21311: the TU4 build signs in to it, reaches
 #             the main menu and sends its stats reads (XUserReadStats) without hanging
-#   render    (#507) tools/render_test.py check: the TU4 build plays the six render scenes (title,
-#             free roam at midday and dawn, cockpit, photo mode, a race start) and each is compared
+#   render    (#507) tools/render_test.py check: the TU4 build plays the seven render scenes (title,
+#             free roam at midday and dawn, cockpit, photo mode, a race start, and in a second game
+#             the night sky with scene_msaa off, #994) and each is compared
 #             with the image baselines in ~/.local/share/forza-render-baselines (FORZA_RENDER_BASELINES;
-#             record them once on a known-good build: docs/render-tests.md). SKIP when there are no
+#             record them once on a known-good build, a new scene with record --scenes NAME:
+#             docs/render-tests.md). SKIP when there are no
 #             baselines; FAIL when a scene differs beyond its tolerance or cannot be captured. About
-#             3 min, needs Pillow and 10 GB of free memory. Extra game flags for a graphics change
+#             4 min, needs Pillow and 10 GB of free memory. Extra game flags for a graphics change
 #             go in PRERELEASE_RENDER_FLAGS, e.g. "--anisotropic_override=0".
 #   launcher  the launcher the way the frozen build runs it (LD_LIBRARY_PATH pointing at foreign
 #             libraries, #53): default.xex out of the disc image and its check, the AES helper

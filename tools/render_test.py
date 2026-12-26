@@ -374,8 +374,9 @@ def default_sdk():
 
 
 class Session:
-    def __init__(self, cfg, args, run_dir, save_dir, xuid):
+    def __init__(self, cfg, args, run_dir, save_dir, xuid, session_args=()):
         self.cfg, self.args, self.dir = cfg, args, run_dir
+        self.session_args = list(session_args)  # the session's own game flags ("args")
         self.save_dir, self.xuid = save_dir, xuid
         self.proc = None
         self.clock = None
@@ -446,7 +447,7 @@ class Session:
                f"--game_data_root={self.args.game_data}", f"--update_data_root={self.args.update_data}",
                f"--user_data_root={ud}", f"--cache_root={d / 'cache'}",
                f"--log_file={d / 'forza.log'}", "--log_level=info",
-               *self.cfg["game"]["args"], *self.args.extra]
+               *self.cfg["game"]["args"], *self.session_args, *self.args.extra]
         self.fps = frame_rate(self.cfg, self.args)
         (d / "command.txt").write_text(" ".join(cmd) + "\n")
         with open(d / "run.out", "wb") as out:
@@ -850,20 +851,26 @@ def scene_value(cfg, scene, key):
     return scene.get(key, cfg["defaults"][key])
 
 
+def _next_attempt(replays, session):
+    # Each entry represents one extra launch, including retries after a comparison.
+    return 1 + sum(r["session"] == session for r in (replays or ()))
+
+
 def play(cfg, args, wanted, label, save_dir, xuid, spawns=None, replays=None):
     """Runs every session that captures a wanted scene, each again after a hang (--retries).
     Returns ({scene: [png paths]}, {scene: error} for the scenes of a session that failed).
     SPAWNS, a list, gets where the car came to rest at the spawn ("land") in each session;
-    REPLAYS, a list, gets {session, attempt, reason} of every attempt that failed."""
+    REPLAYS tracks the attempts actually replayed and the budget used by each session."""
     shots, errors = {}, {}
     for sess in cfg["session"]:
         names = [s.split()[1] for s in sess["steps"] if s.split()[0] == "capture"]
         if not set(names) & wanted:
             continue
-        for attempt in range(1, args.retries + 2):
+        first_attempt = _next_attempt(replays, sess["name"])
+        for attempt in range(first_attempt, args.retries + 2):
             bench_lock_wait(args.lock_wait)
             run_dir = args.work / "runs" / f"{label}-{sess['name']}-{attempt}-{uuid.uuid4().hex}"
-            s = Session(cfg, args, run_dir, save_dir, xuid)
+            s = Session(cfg, args, run_dir, save_dir, xuid, session_args=sess.get("args", []))
             s.last_attempt = attempt == args.retries + 1
             t0 = time.monotonic()
             failure = None
@@ -884,11 +891,13 @@ def play(cfg, args, wanted, label, save_dir, xuid, spawns=None, replays=None):
                 log(f"session {sess['name']} done in {time.monotonic() - t0:.0f} s")
                 break
             log(f"session {sess['name']} attempt {attempt}: {failure}")
-            if replays is not None:
+            if replays is not None and not s.last_attempt:
                 replays.append({"session": sess["name"], "attempt": attempt, "reason": str(failure)})
             if attempt == args.retries + 1:
+                failed = attempt - first_attempt + 1
                 for n in set(names) & wanted:
-                    errors[n] = f"session {sess['name']} failed {attempt} times ({failure}); log in {run_dir}"
+                    errors[n] = (f"session {sess['name']} failed {failed} time{'s' if failed != 1 else ''}"
+                                 f" ({failure}); log in {run_dir}")
     return shots, errors
 
 
@@ -1118,6 +1127,34 @@ def cmd_record(cfg, args):
         prune_runs(args.work)
 
 
+def _night_sky_variation(res, scene):
+    """Conservative proxy for #1096 until captures expose the cloud state."""
+    # Observed DSSIM 0.0459 and 0.0599, MAE 8.2. Missing stars (#994) scored 0.0071.
+    if not (0.03 <= res["dssim"] <= 0.08 and res["mae"] <= 12 and res["bad"] < 0.5):
+        return False
+
+    # Compare coarse luminance tiles away from masks. A moving cloud layer changes
+    # the amount of darkening across the sky, unlike a uniform exposure shift.
+    size = (32, 18)
+    with Image.open(res["baseline"]) as baseline, Image.open(res["current"]) as current:
+        mask = mask_image(baseline.size, scene.get("masks", [])).resize(size, Image.BOX)
+        before = baseline.convert("L").resize(size, Image.BOX)
+        after = current.convert("L").resize(size, Image.BOX)
+    tiles = [(a, b) for a, b, m in zip(pixels(before), pixels(after), pixels(mask)) if m == 255]
+    if not tiles or len({b for _, b in tiles}) == 1:
+        return False
+    drops = sorted(a - b for a, b in tiles)
+    n = len(drops)
+    return drops[n // 3] >= 2 and drops[9 * n // 10] - drops[n // 10] >= 4
+
+
+def _scene_session(cfg, name):
+    for sess in cfg.get("session", ()):
+        if any(s.split()[0] == "capture" and s.split()[1] == name for s in sess["steps"]):
+            return sess["name"]
+    return name
+
+
 def cmd_check(cfg, args):
     names = selected(cfg, args)
     base = args.baselines
@@ -1160,6 +1197,37 @@ def cmd_check(cfg, args):
             log(f"{name}: FAIL {err}")
             continue
         ok = res["dssim"] <= tol["max_dssim"] and res["bad"] <= tol["max_bad"]
+        reruns = scene.get("retry_on_fail", 0) if name == "night_sky_off" else 0
+        for _ in range(reruns):
+            if ok or getattr(args, "retries", 0) <= 0:
+                break
+            sess_name = _scene_session(cfg, name)
+            attempt = _next_attempt(replays, sess_name)
+            if attempt > args.retries or not _night_sky_variation(res, scene):
+                break
+            why = (f"{name} failed (dssim {res['dssim']:.4f}/{tol['max_dssim']},"
+                   f" changed {res['bad']:.2%}/{tol['max_bad']:.2%}, mae {res['mae']:.2f});"
+                   " rerunning (#1096)")
+            log(why)
+            diff_name = f"{name}.attempt{attempt}.png"
+            cur_name = f"{name}.attempt{attempt}.current.png"
+            replays.append({"session": sess_name, "attempt": attempt, "reason": why,
+                            "diff": diff_name, "current": cur_name})
+            diff_image(res, out / diff_name)
+            shutil.copy2(res["current"], out / cur_name)
+            retry_shots, retry_errors = play(cfg, args, {name}, f"{stamp}-check-rerun{attempt}",
+                                             save / TITLE, xuid, replays=replays)
+            if name not in retry_shots:
+                row["rerun_error"] = retry_errors.get(name, "not captured")
+                log(f"{name}: rerun failed ({row['rerun_error']}); keeping previous comparison result")
+                break
+            try:
+                res = best_match([base / name / f for f in meta["files"]], retry_shots[name], scene)
+            except ValueError as err:
+                row["rerun_error"] = str(err)
+                log(f"{name}: rerun could not be compared ({err}); keeping previous comparison result")
+                break
+            ok = res["dssim"] <= tol["max_dssim"] and res["bad"] <= tol["max_bad"]
         diff_image(res, out / f"{name}.png")
         shutil.copy2(res["current"], out / f"{name}.current.png")
         shutil.copy2(res["baseline"], out / f"{name}.baseline.png")
@@ -1196,7 +1264,15 @@ def write_html(path, info, rows):
     replays = info.get("replays") or []
     out.append(f"<b>replayed attempts</b>: {len(replays)}<br>")
     for rp in replays:
-        out.append(f"&nbsp;&nbsp;session {e(str(rp['session']))}, attempt {rp['attempt']}: {e(str(rp['reason']))}<br>")
+        links = ""
+        if rp.get("diff") or rp.get("current"):
+            parts = []
+            if rp.get("diff"):
+                parts.append(f"<a href='{e(str(rp['diff']))}'>diff</a>")
+            if rp.get("current"):
+                parts.append(f"<a href='{e(str(rp['current']))}'>capture</a>")
+            links = " (" + " · ".join(parts) + ")"
+        out.append(f"&nbsp;&nbsp;session {e(str(rp['session']))}, attempt {rp['attempt']}: {e(str(rp['reason']))}{links}<br>")
     out.append("</p><table><tr><th>scene</th><th>result</th><th>dssim / tolerance</th>"
                "<th>changed blocks / tolerance</th><th>mean abs diff</th>"
                "<th>noise when recorded (dssim, changed)</th></tr>")
@@ -1216,10 +1292,12 @@ def write_html(path, info, rows):
         if "error" in r:
             continue
         s = e(r["scene"])
+        rerun_note = f"<p><b>rerun error</b>: {e(r['rerun_error'])}</p>" if r.get("rerun_error") else ""
         out.append(f"<h2 id='{s}'>{s} <span class={r['result']}>{r['result']}</span></h2><p>{e(r['description'])}</p>"
+                   f"{rerun_note}"
                    f"<a href='{s}.png'><img src='{s}.png' alt='{s}: baseline, this run, changes'></a><br>"
                    f"<a href='{s}.baseline.png'>baseline</a> · <a href='{s}.current.png'>this run</a>")
-    path.write_text("\n".join(out))
+    path.write_text("\n".join(out), encoding="utf-8")
 
 
 def cmd_probe(cfg, args):
@@ -1284,7 +1362,7 @@ def main():
                        help="the extracted Title Update 4")
         s.add_argument("--hang-secs", type=float, default=40, help="no new frame for this long is a hang")
         s.add_argument("--retries", type=int, default=2,
-                       help="new attempts after a hang (#512) or a bad landing at the spawn (#960)")
+                       help="extra launches per session shared by hangs, bad landings and night sky retries")
         s.add_argument("--lock-wait", type=int, default=3600, help="seconds to wait for a benchmark lock")
         s.add_argument("--keep-runs", action="store_true", help="keep every run folder (logs, raw shots)")
         if name in ("record", "probe"):

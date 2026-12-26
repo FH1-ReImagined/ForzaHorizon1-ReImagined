@@ -9,8 +9,10 @@ Title Update 4 only. Off by default.
 ## Playing
 
 1. In the launcher, enable **Settings > Gameplay > Custom Race** and set
-   **Online > Online > Sign in to Xbox LIVE: off**. Custom Race is offered only
-   offline, the same gate as [car tuning](car-tuning.md).
+   choose **Offline** under **Online > Servers** (select the Offline row, then click
+   **Use this server**). Turning off **Sign in to Xbox LIVE** is not enough: any server
+   keeps the game's network on. Custom Race is offered only offline, the same gate as
+   [car tuning](car-tuning.md).
 2. Drive to a festival race (point-to-point or circuit) you have already won and open
    its title card, or drive into a street race hub and move the cursor to a street race
    you have already won.

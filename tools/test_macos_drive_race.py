@@ -45,6 +45,32 @@ class RaceWindowTest(unittest.TestCase):
                 "fullscreen": False, "gpu_split_command_processor": False,
             })
 
+    def test_prebuild_uses_shipped_mac_pipelines_without_community_downloads(self):
+        from forza_launcher import paths, shader_share
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            config = root / "forza.toml"
+            config.write_text("")
+            seed = SimpleNamespace(cwd=root, argv=["game", f"--cache_root={root / 'cache'}"],
+                                   env={"FORZA_GAME_CONFIG": str(config)})
+            with patch.object(paths, "IS_MACOS", True), \
+                 patch.object(shader_share, "community_list", side_effect=AssertionError("must stay offline")), \
+                 patch.object(race.game, "find_game", return_value=(object(), [])), \
+                 patch.object(race.shader_prebuild, "game_sources", return_value=[]), \
+                 patch.object(race.pipeline_list, "write_prebuild", return_value={}) as write, \
+                 patch.object(race.shader_prebuild, "run_game", return_value={"pipelines": 0}):
+                race.prebuild_shipped_list(None, seed, root)
+                self.assertEqual(write.call_args.args[0], shader_share.shipped_list())
+
+    def test_freeroam_requires_v4_before_opening_the_seed_session(self):
+        from forza_launcher.haptics import telemetry
+
+        with patch.dict(telemetry.SIZES, clear=True), \
+             patch.object(race, "drive_session", side_effect=AssertionError("opened a session")), \
+             self.assertRaisesRegex(DriveError, "FH1T v4"):
+            race.compare_freeroam(SimpleNamespace(settings={}), Path("."), {})
+
     def test_guest_swap_cadence_uses_display_thresholds_and_checks_coverage(self):
         with tempfile.TemporaryDirectory() as folder:
             frames = Path(folder) / "frames.csv"
@@ -101,7 +127,7 @@ class RaceWindowTest(unittest.TestCase):
             self.assertEqual(race.loaded_graphics_libraries(exe, listing),
                              ["librexgpu-xenos.dylib", "vulkan/lib/libMoltenVK.dylib"])
             with self.assertRaises(race.DriveError):
-                race.loaded_graphics_libraries(exe, listing + "/elsewhere/libMoltenVK.dylib\n")
+                race.loaded_graphics_libraries(exe, listing + f"{root / 'elsewhere/libMoltenVK.dylib'}\n")
             (root / "librexruntime.dylib").touch()
             self.assertIsNone(race.loaded_graphics_libraries(exe, listing))
 
@@ -164,7 +190,7 @@ class RaceWindowTest(unittest.TestCase):
 
     def test_explicit_candidate_keeps_selected_control_and_save_source(self):
         current = Path("/installed/game")
-        staged = Path("/staged/game")
+        staged = Path("/staged/game").resolve()
         cfg = SimpleNamespace(settings={}, advanced={"game_dir": str(current), "data_root": "/selected/save"})
         def select(c):
             return SimpleNamespace(dir=Path(c.advanced["game_dir"])), []
@@ -199,7 +225,7 @@ class RaceWindowTest(unittest.TestCase):
 
         for trace in (False, True):
             release_dir = Path("/test/release")
-            original_dir = Path("/test/original")
+            original_dir = Path("/test/original").resolve()
             cfg.advanced = {"game_dir": str(release_dir)}
             candidate.advanced = cfg.advanced.copy()
             def install(config):

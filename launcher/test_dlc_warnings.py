@@ -183,8 +183,11 @@ class DlcWarningUI(unittest.TestCase):
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             self.app.processEvents()
-            # Setup clears the task after the GUI handles the thread's finished signal.
+            # A fast install can finish its thread before Qt delivers the queued
+            # done signal; wait for _finished to consume it and clear task too.
             if not self.setup._probes and self.setup.task is None:
+                for thread in getattr(self.setup, "_zombies", []):
+                    self.assertTrue(thread.wait(1000))
                 return
             time.sleep(.005)
         self.fail("DLC scan/install did not finish")

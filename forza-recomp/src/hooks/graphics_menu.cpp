@@ -11,11 +11,12 @@
 #include "../platform/hud_overlay.h"
 #include "../platform/graphics_presets.h"
 #include "../platform/graphics_resolution.h"
+#include "../platform/graphics_menu_save.h"
+#include "../platform/motion_blur.h"
 #include "../platform/frame_rate_choices.h"
 #include "../platform/ultrawide.h"
 #ifdef __APPLE__
 #include "../platform/macos_graphics_config.h"
-#include <iterator>
 #endif
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
@@ -24,11 +25,14 @@
 #include <bit>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
 #include <rex/system/kernel_state.h>
+#include <optional>
+#include <set>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -46,14 +50,23 @@ std::filesystem::path pending_path;
 #ifdef __APPLE__
 std::filesystem::path native_config_path;
 #endif
+// The file a Save writes and a start reads: FORZA_GRAPHICS_SETTINGS (the launcher sets it) or
+// graphics-settings.json in the user data folder. Read wide on Windows: a folder with letters outside
+// the ANSI code page survives (ApplySavedChoices sets it wide).
+std::filesystem::path SettingsPath(const std::filesystem::path &root) {
+#ifdef _WIN32
+  const wchar_t *path = _wgetenv(L"FORZA_GRAPHICS_SETTINGS");
+#else
+  const char *path = std::getenv("FORZA_GRAPHICS_SETTINGS");
+#endif
+  return path && *path ? std::filesystem::path(path) : root / "graphics-settings.json";
+}
 }
 void Initialize(const std::filesystem::path &root) {
 #ifdef __APPLE__
   native_config_path = root / "forza.toml";
 #endif
-  const char *path = std::getenv("FORZA_GRAPHICS_SETTINGS");
-  pending_path = path && *path ? std::filesystem::path(path)
-                               : root / "graphics-settings.json";
+  pending_path = SettingsPath(root);
 }
 } // namespace forza::graphics_menu
 
@@ -199,6 +212,9 @@ private:
 
 struct Choice {
   std::string value, label;
+  // A value the row only keeps: set for this start (forza.toml) but not offered, not running
+  // (save::MissingChoice). Presets and rebuild requests leave it out.
+  bool kept = false;
 };
 struct Setting {
   std::string key, cvar, label, value;
@@ -249,6 +265,8 @@ std::vector<Setting> applying_settings;
 std::string applying_request;
 uint64_t request_id = 0;
 bool save_requested = false;
+// Rows a Save applied but could not write: the next Save writes them too.
+std::set<std::string> unsaved_keys;
 size_t selected_setting = 8;
 std::vector<std::pair<std::string, std::string>> preview_baseline;
 
@@ -256,7 +274,8 @@ bool IsLive(const Setting &setting) {
   return setting.key == "vsync" || setting.key == "anisotropic_override" ||
          setting.key == "forza_hud_edges" || setting.key == "forza_performance_overlay" ||
          setting.key == "world_shadow_filter" || setting.key == "world_ambient_occlusion" ||
-         setting.key == "world_car_detail" || setting.key == "motion_blur" ||
+         setting.key == "world_car_detail" || setting.key == "world_lighting" ||
+         setting.key == "motion_blur" ||
          setting.key == "forza_cockpit_fov" || setting.key == "forza_chase_near_fov" ||
          setting.key == "forza_chase_far_fov" || setting.key == "forza_hood_fov" ||
          setting.key == "forza_bumper_fov" || setting.key == "forza_minimap_camera";
@@ -286,8 +305,10 @@ bool ApplyPreview() {
     if (!IsLive(setting) ||
         rex::cvar::GetFlagByName(setting.cvar) == setting.value)
       continue;
+    // "set": the setting took the value; what it changes is up to its own code (Motion blur's
+    // waits for the next start, below).
     const bool applied = rex::cvar::SetFlagByName(setting.cvar, setting.value);
-    REXLOG_INFO("Graphics menu: live {}={} applied={}", setting.cvar,
+    REXLOG_INFO("Graphics menu: live {}={} set={}", setting.cvar,
                 setting.value, applied);
     success &= applied;
   }
@@ -303,11 +324,68 @@ constexpr std::array<size_t, 5> kCameraFovs{kChaseNearFov, kChaseFarFov, kCockpi
 constexpr size_t kMinimapOrientation = 17;
 constexpr size_t kMotionBlur = 18;
 constexpr size_t kCarDetail = 19;
-constexpr std::array<size_t, 20> kDisplayOrder{8, 0, 1, kAntiAliasing, 2, 5,
-    kShadowSoftness, kAmbientOcclusion, kCarDetail, kMotionBlur, 3, 4,
+constexpr size_t kLighting = 20;
+constexpr std::array<size_t, 21> kDisplayOrder{8, 0, 1, kAntiAliasing, 2, 5,
+    kShadowSoftness, kAmbientOcclusion, kCarDetail, kLighting, kMotionBlur, 3, 4,
     kChaseNearFov, kChaseFarFov, kCockpitFov, kHoodFov, kBumperFov, 6, kMinimapOrientation, 7};
-void AntiAliasingChoices() {
+// Set once the renderer's status for the launcher (FORZA_DLSS_STATUS_FILE) says this start's DLSS
+// or DLAA is not running: "initialization failed" or "output/scale or render-target path is
+// incompatible", both "continuing with native rendering", while the session is still on that mode
+// (save::DlssDidNotStart). From then on the DLSS choices are not offered, and the value this start
+// set is shown as kept, "(not running)", as in a start without the runtime.
+bool dlss_did_not_start = false;
+void CheckDlssStatus() {
+  if (dlss_did_not_start) return;
+#ifdef _WIN32
+  const wchar_t *path = _wgetenv(L"FORZA_DLSS_STATUS_FILE");
+#else
+  const char *path = std::getenv("FORZA_DLSS_STATUS_FILE");
+#endif
+  if (!path || !*path) return;
+  std::ifstream in(std::filesystem::path(path), std::ios::binary);
+  std::string status(256, '\0');
+  in.read(status.data(), std::streamsize(status.size()));
+  status.resize(size_t(std::max<std::streamsize>(in.gcount(), 0)));
+  if (!save::DlssDidNotStart(status, rex::cvar::GetFlagByName("fh1_upscaler"))) return;
+  dlss_did_not_start = true;
+  REXLOG_INFO("Graphics menu: DLSS did not start in this run ({}); its choices are not offered", status);
+}
+// DLSS starts only from the runtime folder the launcher prepares and names (FORZA_DLSS_RUNTIME;
+// the renderer refuses it otherwise), and not again once it failed in this run.
+[[maybe_unused]] bool DlssOffered() {
+  return std::getenv("FORZA_DLSS_RUNTIME") && !dlss_did_not_start;
+}
+// A value the row does not offer (DLSS or DLAA from forza.toml in a start without the DLSS runtime,
+// for example) is shown as it is, "(not running)", so a Save that leaves the row alone keeps it.
+// Both rows keep that choice for the whole visit, also after the player moved away from it.
+std::optional<Choice> MissingChoice(const Setting &setting) {
+  std::vector<std::string> offered;
+  for (const auto &choice : setting.choices) offered.push_back(choice.value);
+  const auto missing = save::MissingChoice(offered, setting.value);
+  if (!missing) return std::nullopt;
+  return Choice{missing->value, missing->label, true};
+}
+bool IsKept(const Setting &setting) {
+  return std::any_of(setting.choices.begin(), setting.choices.end(), [&](const Choice &choice) {
+    return choice.kept && choice.value == setting.value;
+  });
+}
+std::optional<Choice> kept_anti_aliasing;  // the Anti-aliasing value kept for this visit
+// `opening`: the screen opens (Snapshot); the value it shows then decides what the row keeps.
+void AntiAliasingChoices(bool opening = false) {
   auto &aa = settings[kAntiAliasing];
+  if (opening) kept_anti_aliasing.reset();
+  // A kept Upscaling value (not running): the game draws natively with the game's MSAA, and that is
+  // what the row shows. It offers nothing else there: a different anti-aliasing would have to store
+  // an Upscaling the player did not pick (the launcher checks the two together). Upscaling Off first.
+  // The value stays "integrated", the one the launcher accepts beside an upscaler, should the pair
+  // be stored with the kept value (Off, Save, back to the kept value, Save); RequestedMode ignores
+  // Anti-aliasing while Upscaling is not off, and Upscaling Off turns it into "game" below.
+  if (IsKept(settings[1])) {
+    aa.choices = {{"integrated", "Game MSAA"}};
+    aa.value = "integrated";
+    return;
+  }
   if (settings[1].value != "off") {
     aa.choices = {{"integrated", settings[1].value == "metalfx_spatial" ?
         "Game MSAA (spatial upscale)" : "Included (upscaler)"}};
@@ -319,14 +397,27 @@ void AntiAliasingChoices() {
   if (rex::cvar::GetFlagByName("gpu_backend") == "vulkan") {
     aa.choices.push_back({"smaa", "SMAA 1x"});
 #ifdef _WIN32
-    if (std::getenv("FORZA_DLSS_RUNTIME")) aa.choices.push_back({"dlaa", "NVIDIA DLAA"});
+    if (DlssOffered()) aa.choices.push_back({"dlaa", "NVIDIA DLAA"});
 #endif
     aa.choices.push_back({"fsr3_native", "FSR Native AA (TAA)"});
   }
+  if (opening) kept_anti_aliasing = MissingChoice(aa);
+  if (kept_anti_aliasing) aa.choices.push_back(*kept_anti_aliasing);
 }
-std::string BackendMode() {
-  return settings[1].value != "off" ? settings[1].value :
-      settings[kAntiAliasing].value == "game" ? "off" : settings[kAntiAliasing].value;
+// What a rebuild request asks for: the Upscaling mode, else the Anti-aliasing one ("off" for the
+// game's MSAA), with a kept value (not running) counted as "off",
+// what the game draws with then (save::RequestedMode).
+std::string RequestedMode(const std::vector<Setting> &rows = settings) {
+  return save::RequestedMode(rows[1].value, IsKept(rows[1]),
+                             rows[kAntiAliasing].value, IsKept(rows[kAntiAliasing]));
+}
+// A Save needs the renderer when what it draws changes: Output, MSAA scene resolution, or the mode
+// asked for. Moving a kept value (not running) to Off changes nothing drawn, so it is only stored,
+// on Direct3D 12 too.
+bool NeedsRebuild() {
+  return settings[0].value != saved_settings[0].value ||
+         settings[2].value != saved_settings[2].value ||
+         RequestedMode(settings) != RequestedMode(saved_settings);
 }
 // The launcher's rates (#783), and the one in effect when it is not among them (a typed 72),
 // so opening the menu and saving keeps it.
@@ -337,6 +428,7 @@ void FrameRateMenuChoices(const std::string &current) {
     rate.choices.push_back({std::to_string(fps), FrameRateLabel(fps)});
 }
 void Snapshot() {
+  CheckDlssStatus();
   settings = {
       {"output",
        "resolution",
@@ -401,6 +493,8 @@ void Snapshot() {
        {{"true", "On"}, {"false", "Off"}}},
       {"world_car_detail", "world_car_detail", "Car detail", "",
        {{"console", "Console"}, {"high", "High"}, {"ultra", "Ultra"}}},
+      {"world_lighting", "world_lighting", "Lighting", "",
+       {{"console", "Console"}, {"realistic", "Realistic"}}},
   };
   FrameRateMenuChoices(rex::cvar::GetFlagByName("frame_rate"));
   for (const auto index : kCameraFovs)
@@ -408,9 +502,7 @@ void Snapshot() {
       settings[index].choices.push_back({std::to_string(degrees), std::to_string(degrees) + " degrees"});
   auto &modes = settings[1].choices;
 #ifdef _WIN32
-  if (rex::cvar::GetFlagByName("gpu_backend") == "vulkan" &&
-      (rex::cvar::GetFlagByName("gpu_vendor") == "nvidia" ||
-       std::getenv("FORZA_DLSS_RUNTIME"))) {
+  if (rex::cvar::GetFlagByName("gpu_backend") == "vulkan" && DlssOffered()) {
     modes.insert(modes.end(), {{"quality", "DLSS Quality"},
                                {"balanced", "DLSS Balanced"},
                                {"dlss", "DLSS Performance"}});
@@ -434,15 +526,17 @@ void Snapshot() {
     if (setting.key == "preset" || setting.key == "anti_aliasing") continue;
     setting.value = rex::cvar::GetFlagByName(setting.cvar);
 #ifdef __APPLE__
-    if (setting.key == "output" && setting.value.empty()) {
+    if (setting.key == "output") {
       const auto mode = rex::cvar::GetFlagByName("fh1_upscaler");
-      const bool split = mode != "off" ||
+      const bool split = (!mode.empty() && mode != "off") ||
           rex::cvar::GetFlagByName("fh1_scene_720p_native_hud") == "true";
-      const auto extent = split ? rex::cvar::GetFlagByName("fh1_output_height") :
-          rex::cvar::GetFlagByName("resolution_scale") == "3" ? "2160" :
-          rex::cvar::GetFlagByName("resolution_scale") == "2" ? "1440" : "720";
-      setting.value = extent == "2160" ? "4k" : extent == "1440" ? "1440p" :
-          extent == "1080" ? "1080p" : "720p";
+      if (split || setting.value.empty()) {
+        const auto extent = split ? rex::cvar::GetFlagByName("fh1_output_height") :
+            rex::cvar::GetFlagByName("resolution_scale") == "3" ? "2160" :
+            rex::cvar::GetFlagByName("resolution_scale") == "2" ? "1440" : "720";
+        setting.value = extent == "2160" ? "4k" : extent == "1440" ? "1440p" :
+            extent == "1080" ? "1080p" : "720p";
+      }
     }
 #endif
     if (setting.key == "output") setting.value = CurrentOutput(setting.value);
@@ -451,7 +545,7 @@ void Snapshot() {
   }
   // A value the screen does not offer would be saved back as it is; show and keep the
   // game's look (Console, Off).
-  for (const size_t world : {kShadowSoftness, kAmbientOcclusion, kCarDetail}) {
+  for (const size_t world : {kShadowSoftness, kAmbientOcclusion, kCarDetail, kLighting}) {
     auto &setting = settings[world];
     if (std::none_of(setting.choices.begin(), setting.choices.end(),
                      [&](const Choice &choice) { return choice.value == setting.value; }))
@@ -491,46 +585,172 @@ void Snapshot() {
       if (!IsLive(settings[i]) && settings[i].key != "preset")
         settings[i].value = saved_settings[i].value;
   }
+  // A launcher Render scale of 4 to 8 has no choice here: offer it as it is, as Output does, so the
+  // spinner shows it and a Save that leaves the row alone keeps it (not 1x, the first choice).
+  if (auto &scale = settings[2];
+      std::none_of(scale.choices.begin(), scale.choices.end(),
+                   [&](const Choice &choice) { return choice.value == scale.value; }) &&
+      scale.value.size() == 1 && scale.value[0] >= '4' && scale.value[0] <= '8') {
+    const int factor = scale.value[0] - '0';
+    scale.choices.push_back({scale.value, std::to_string(1280 * factor) + " x " +
+        std::to_string(720 * factor) + " (" + scale.value + "x, current)"});
+  }
+  if (const auto kept = MissingChoice(settings[1])) settings[1].choices.push_back(*kept);
   FrameRateMenuChoices(settings[3].value);
-  AntiAliasingChoices();
+  AntiAliasingChoices(true);
   RememberPreview();
   saved_settings = settings;
   save_requested = false;
 }
 
-bool Save() {
+// The rows a Save may store: not the preset (a shortcut), not an output the screen cannot apply, and
+// not what native ultrawide owns until restart.
+std::vector<save::Row> StorableRows(const std::vector<Setting> &rows) {
+  std::vector<save::Row> out;
+  for (const auto &s : rows) {
+    if (s.key == "preset") continue;
+#ifdef __APPLE__
+    // Do not let a paired upscaler/AA change replace automatic output on the Mac.
+    // Save merges earlier edits into the pending file and retries unsaved rows.
+    if (s.key == "output" && settings[0].value == saved_settings[0].value &&
+        !unsaved_keys.count("output")) continue;
+#endif
+    if (s.key == "output" && s.value != "720p" && !LiveOutputSupported(s.value)) continue;
+    if (forza::ultrawide::OutputSize().width &&
+        (s.key == "output" || s.key == "upscaler" ||
+         s.key == "resolution_scale" || s.key == "anti_aliasing")) continue;
+    out.push_back({s.key, s.value});
+  }
+  return out;
+}
+
+// What the file was when a Save read it: a Save renames its result into place only while it still is.
+struct FileState {
+  bool exists = false;
+  uintmax_t size = 0;
+  std::filesystem::file_time_type time{};
+  bool operator==(const FileState &other) const {
+    return exists == other.exists && size == other.size && time == other.time;
+  }
+};
+// False when the file is there but cannot be looked at (or is not a file).
+bool StatPending(FileState &state) {
+  std::error_code ec;
+  const auto status = std::filesystem::status(pending_path, ec);
+  state = {};
+  if (status.type() == std::filesystem::file_type::not_found)
+    return true;
+  if (ec || status.type() != std::filesystem::file_type::regular)
+    return false;
+  state.exists = true;
+  state.size = std::filesystem::file_size(pending_path, ec);
+  if (ec)
+    return false;
+  state.time = std::filesystem::last_write_time(pending_path, ec);
+  return !ec;
+}
+// The file's text, or "too large" (the launcher refuses it for good, so it is not read). False when
+// it cannot be read completely: the Save then leaves it alone.
+bool ReadPending(const FileState &state, std::string &text, bool &too_large) {
+  text.clear();
+  too_large = state.exists && state.size > save::kMaxFileBytes;
+  if (!state.exists || too_large)
+    return true;
+  try {
+    std::ifstream in(pending_path, std::ios::binary);
+    if (!in)
+      return false;
+    text.resize(size_t(state.size));
+    in.read(text.data(), std::streamsize(state.size));
+    return in.gcount() == std::streamsize(state.size);
+  } catch (...) {
+    return false;
+  }
+}
+
+// Tests only: runs between writing the temporary file and the check before the rename.
+void (*before_rename_check)() = nullptr;
+
+// Writes the rows this Save changed into graphics-settings.json, keeping what an earlier Save left
+// there for the launcher (#1092). Nothing changed: the file stays as it is.
+// The launcher may take the file in (and remove or rewrite it) while this runs: at its start, at
+// Play, when the game it started ends, and before a change on its Settings page. The file is
+// checked again right before the rename, and a file that changed since it was read (or went away
+// while being read) is read and merged again, so rows the launcher has just taken in are not
+// written back over a newer launcher change. No lock is shared with the launcher, so these windows
+// are left (both were there when a Save wrote every row, too):
+// - the moment between that check and the rename;
+// - a whole Save renamed in after the launcher read the file and before it checks the file is
+//   unchanged: the launcher then leaves the file, and the rows it already took in are taken in again
+//   later, over a launcher change made in between;
+// - a Save renamed in after that check and before the launcher removes or rewrites the file: that
+//   Save's rows are lost, although the screen said "Settings saved."
+bool Save(const std::vector<save::Row> &changed) {
+  if (changed.empty())
+    return true;
   std::error_code ec;
   std::filesystem::create_directories(pending_path.parent_path(), ec);
   if (ec)
     return false;
   auto temp = pending_path;
   temp += ".tmp";
-  std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-  out << "{\n  \"version\": 1,\n  \"settings\": {\n";
-  bool first = true;
-  for (const auto &s : settings) {
-    if (s.key == "preset") continue;
-    if (s.key == "output" && s.value != "720p" && !LiveOutputSupported(s.value)) continue;
-    if (forza::ultrawide::OutputSize().width &&
-        (s.key == "output" || s.key == "upscaler" ||
-         s.key == "resolution_scale" || s.key == "anti_aliasing")) continue;
-    if (!first) out << ",\n";
-    first = false;
-    out << "    \"" << s.key << "\": \"" << s.value << "\"";
-  }
-  out << "\n  }\n}\n";
-  out.close();
-  if (!out)
-    return false;
-  // Windows rename does not replace an existing destination. Keep the previous
-  // request intact until the complete replacement has been written.
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    FileState before, after;
+    std::string existing;
+    bool too_large = false;
+    if (!StatPending(before))
+      return false;
+    if (!ReadPending(before, existing, too_large)) {
+      // Removed or replaced between the look and the read: go round again.
+      if (StatPending(after) && !(after == before))
+        continue;
+      return false;
+    }
+    bool damaged = too_large;
+    const auto text = too_large ? save::MergeSettingsFile({}, changed)
+                                : save::MergeSettingsFile(existing, changed, &damaged);
+    {
+      std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+      out << text;
+      out.close();
+      if (!out)
+        return false;
+    }
+    if (before_rename_check)
+      before_rename_check();
+    if (!StatPending(after))
+      break;
+    if (!(after == before))
+      continue;   // the launcher took the file in meanwhile: merge with what is there now
+    if (damaged)
+      REXLOG_WARN("Graphics menu: {} could not be kept (damaged or too large); it now holds only "
+                  "this Save's changes", pending_path.filename().string());
+    // Windows rename does not replace an existing destination. Keep the previous
+    // request intact until the complete replacement has been written.
 #ifdef _WIN32
-  return MoveFileExW(temp.c_str(), pending_path.c_str(),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    return MoveFileExW(temp.c_str(), pending_path.c_str(),
+                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
 #else
-  std::filesystem::rename(temp, pending_path, ec);
-  return !ec;
+    std::filesystem::rename(temp, pending_path, ec);
+    return !ec;
 #endif
+  }
+  std::filesystem::remove(temp, ec);
+  return false;
+}
+
+// Only the rows changed since the screen opened or since its last Save in this visit, and those
+// an earlier Save could not write.
+bool SaveChangedRows() {
+  // Upscaling and Anti-aliasing go together: the launcher checks one against the other.
+  const auto current = StorableRows(settings);
+  const auto changed = save::WithPairedRows(
+      save::ChangedRows(StorableRows(saved_settings), current, unsaved_keys), current);
+  const bool saved = Save(changed);
+  unsaved_keys.clear();
+  if (!saved)
+    for (const auto &row : changed) unsaved_keys.insert(row.key);
+  return saved;
 }
 
 #ifdef __APPLE__
@@ -540,19 +760,19 @@ bool SaveNativeConfig() {
   if (!input && std::filesystem::exists(native_config_path, ec)) return false;
   const std::string original((std::istreambuf_iterator<char>(input)), {});
   std::vector<std::pair<std::string, std::string>> updates;
-  for (const char* name : {"resolution", "frame_rate", "video_mode_refresh_rate",
+  for (const char* name : {"frame_rate", "video_mode_refresh_rate",
       "fh1_upscaler", "fh1_output_width", "fh1_output_height", "resolution_scale",
       "draw_resolution_scale_x", "draw_resolution_scale_y", "fh1_scene_720p_native_hud",
       "fh1_native_scene_scale", "swap_post_effect", "anisotropic_override", "vsync",
       "forza_hud_edges", "forza_performance_overlay", "world_shadow_filter", "world_ambient_occlusion",
       "world_car_detail", "forza_cockpit_fov", "forza_chase_near_fov", "forza_chase_far_fov", "forza_hood_fov", "forza_bumper_fov",
-      "forza_minimap_camera", "motion_blur"}) {
+      "forza_minimap_camera", "motion_blur", "world_lighting"}) {
     auto value = rex::cvar::GetFlagByName(name);
     if (value.empty()) continue;
     const std::string key(name);
-    if (key == "resolution" || key == "fh1_upscaler" || key == "swap_post_effect" ||
+    if (key == "fh1_upscaler" || key == "swap_post_effect" ||
         key == "forza_performance_overlay" || key == "world_shadow_filter" ||
-        key == "world_ambient_occlusion" || key == "world_car_detail")
+        key == "world_ambient_occlusion" || key == "world_car_detail" || key == "world_lighting")
       value = "\"" + value + "\"";
     updates.emplace_back(key, value);
   }
@@ -573,9 +793,12 @@ bool CommitSettings() {
   rex::cvar::SetFlagByName("frame_rate", settings[3].value);
   rex::cvar::SetFlagByName("video_mode_refresh_rate", std::to_string(frame_time::VblankHz()));
   if (rate_changed) frame_time::ResetRenderTiming();
+  // Cocoa already applied the output. Changing resolution here resizes the window.
+#ifndef __APPLE__
   if (!forza::ultrawide::OutputSize().width)
     rex::cvar::SetFlagByName("resolution", settings[0].value);
-  bool saved = Save();
+#endif
+  bool saved = SaveChangedRows();
 #ifdef __APPLE__
   // The launcher imports the pending JSON and regenerates its TOML, including custom tables.
   // Standalone preset bundles own their flat native profile and can update it directly.
@@ -692,11 +915,46 @@ void PauseRows(Native &ui, uint8_t *base, bool show) {
     else title_layout_pending = true;
   }
 }
+// Motion blur can't change while the game runs (platform/motion_blur_fix.cpp). Every start takes the
+// saved choice: the launcher takes the Save in, a direct start reads it (ApplySavedChoices), and the
+// macOS app writes its forza.toml itself.
+constexpr const char *kMotionBlurLater = " Motion blur changes at the next start.";
+// Why the renderer would refuse a rebuild at this Output (save::LiveOutputProblem); empty when it can
+// rebuild there. ReGPU answers every request itself.
+std::string LiveOutputProblem() {
+  if (rex::cvar::GetFlagByName("gpu_plugin") == "regpu") return {};
+#ifdef __APPLE__
+  constexpr bool macos = true;
+#else
+  constexpr bool macos = false;
+#endif
+  return save::LiveOutputProblem(settings[0].value, OutputLabel(settings[0].value), RequestedMode(), macos,
+                                 settings[0].value != saved_settings[0].value);
+}
+// The renderer's request: "id width height scale mode", for what the screen shows, a kept value
+// counted as off (RequestedMode).
+std::string RebuildRequest(uint64_t id) {
+  const auto &output = settings[0].value;
+  const auto width = output == "4k" ? "3840" : output == "720p" ? "1280" :
+      output == "1080p" ? "1920" : "2560";
+  const auto height = output == "4k" ? "2160" : output == "720p" ? "720" :
+      output == "1080p" ? "1080" : "1440";
+  return std::to_string(id) + " " + width + " " + height + " " + settings[2].value + " " +
+         RequestedMode();
+}
+// A successful Save's message, with the note when Motion blur differs from what the game draws.
+std::string WithMotionBlurNote(std::string message, bool success) {
+  if (success && forza::MotionBlurWaitsForRestart())
+    message = save::WithNote(message, kMotionBlurLater, " Motion blur: at the next start.");
+  return message;
+}
 std::string Help(size_t i) {
   if (i == kCarDetail)
     return "How far other cars keep their detailed models: High twice the game's distance and twice as many detailed cars, Ultra four times. Console is the game's. Save applies this change.";
+  if (i == kLighting)
+    return "Console keeps the game's warm, hazy colours. Realistic gives neutral daylight, a less orange haze and lighter colour grading. Shadow depth stays the game's; shadows follow the sky light's colour. Save applies this change.";
   if (i == kMotionBlur)
-    return "Blur moving scenery and wheels while driving fast. Off eliminates speed blur trails while keeping tone mapping, bloom and vignette untouched. Save applies this change.";
+    return std::string("Blur moving scenery and wheels while driving fast. Off eliminates speed blur trails while keeping tone mapping, bloom and vignette untouched. Save keeps the choice.") + kMotionBlurLater;
   if (i == kMinimapOrientation)
     return "Vehicle keeps the stock minimap. Camera rotates it with where you look. TU4 desktop gameplay only; the full map stays unchanged. Save keeps the choice; Back discards.";
   if (std::find(kCameraFovs.begin(), kCameraFovs.end(), i) != kCameraFovs.end())
@@ -711,7 +969,10 @@ std::string Help(size_t i) {
       !LiveOutputSupported(settings[0].value))
     return "This launcher resolution is active. Live rendering changes require 1080p, 1440p or 4K. Use the launcher for other modes.";
   if (i == 1 || i == 2 || i == kAntiAliasing) {
-    const auto mode = BackendMode();
+    // What is drawn: a kept value (not running) counts as off.
+    const auto mode = RequestedMode();
+    const std::string kept = (i == 1 || i == kAntiAliasing) && IsKept(settings[i]) ?
+        "Set for this start but not running: the game draws natively. Leave it to keep it. " : "";
     const auto output = settings[0].value == "4k" ? "3840 x 2160" :
         settings[0].value == "720p" ? "1280 x 720" :
         settings[0].value == "1080p" ? "1920 x 1080" : "2560 x 1440";
@@ -725,7 +986,7 @@ std::string Help(size_t i) {
     } else {
       scene = "Upscaling uses a lower-resolution scene. MSAA scene resolution is unused.";
     }
-    return scene + " Output / HUD: " + output + ". Save applies; Back discards.";
+    return kept + scene + " Output / HUD: " + output + ". Save applies; Back discards.";
   }
   constexpr const char *help[] = {
       "Output and HUD resolution. Save applies changes; Back discards unsaved edits.",
@@ -762,7 +1023,8 @@ bool Relevant(size_t i) {
   if ((i == 1 || i == 2 || i == 8 || i == kAntiAliasing) &&
       !LiveOutputSupported(settings[0].value)) return false;
 #endif
-  if (i == 2) return BackendMode() == "off";
+  // What is drawn decides: a kept value (not running) counts as off (RequestedMode).
+  if (i == 2) return RequestedMode() == "off";
   if (i == kAntiAliasing) return settings[1].value == "off";
   // The occlusion is a pass of the Vulkan renderer (SDK patch 0350) and of the ReGPU plugin.
   if (i == kAmbientOcclusion) return rex::cvar::GetFlagByName("gpu_backend") != "d3d12" ||
@@ -826,6 +1088,22 @@ void RefreshRelevance(PPCContext &, uint8_t *base) {
     }
   }
 }
+// The Quality preset just picked sets Upscaling, Anti-aliasing, MSAA scene resolution and Texture
+// filtering. Only the modes the Upscaling row really offers count, not a value it only keeps.
+void ApplyPreset() {
+  const auto &modes = settings[1].choices;
+  auto available = [&](const char *mode) {
+    return std::any_of(modes.begin(), modes.end(), [&](const Choice &choice) {
+      return !choice.kept && choice.value == mode;
+    });
+  };
+  const auto preset = ChoosePreset(settings[8].value, settings[0].value,
+                                   available("quality"), available("fsr3_quality"));
+  settings[1].value = preset.mode;
+  settings[kAntiAliasing].value = "game";
+  settings[2].value = std::to_string(preset.scene_scale);
+  settings[5].value = std::to_string(preset.filtering);
+}
 void SyncSettings(Native &ui, uint8_t *base) {
   const auto previous_output = settings[0].value;
   const auto previous_mode = settings[1].value;
@@ -841,18 +1119,7 @@ void SyncSettings(Native &ui, uint8_t *base) {
   const auto old_aa_choices = settings[kAntiAliasing].choices;
   bool refresh = false;
   if (settings[8].value != previous_preset && settings[8].value != "custom") {
-    const auto &modes = settings[1].choices;
-    auto available = [&](const char *mode) {
-      return std::any_of(modes.begin(), modes.end(), [&](const Choice &choice) {
-        return choice.value == mode;
-      });
-    };
-    const auto preset = ChoosePreset(settings[8].value, settings[0].value,
-                                     available("quality"), available("fsr3_quality"));
-    settings[1].value = preset.mode;
-    settings[kAntiAliasing].value = "game";
-    settings[2].value = std::to_string(preset.scene_scale);
-    settings[5].value = std::to_string(preset.filtering);
+    ApplyPreset();
     refresh = true;
   } else if (settings[0].value != previous_output || settings[1].value != previous_mode || settings[2].value != previous_scale ||
              settings[5].value != previous_filtering || settings[kAntiAliasing].value != previous_aa) {
@@ -881,6 +1148,63 @@ void SyncSettings(Native &ui, uint8_t *base) {
     ui.Call(Read(base, Read(base, component + 0x6C) + 0x28), {component + 0x6C});
   }
 }
+// The rows that need a rebuild and go back when the renderer can't do it: Output and MSAA scene
+// resolution, and Upscaling and Anti-aliasing only when the mode asked for changes (a kept value
+// moved to Off changes nothing drawn and is kept: it is only stored).
+std::vector<size_t> RebuildRows() {
+  if (RequestedMode(settings) != RequestedMode(saved_settings)) return {0, 1, 2, kAntiAliasing};
+  return {0, 2};
+}
+bool PresetPicked() {
+  return settings[8].value != saved_settings[8].value && settings[8].value != "custom";
+}
+// Puts the rebuild rows back; true when other edits are left to apply and save.
+bool PutBackRebuildRows() {
+  for (const size_t i : RebuildRows())
+    settings[i].value = saved_settings[i].value;
+  AntiAliasingChoices();
+  return !unsaved_keys.empty() ||
+         !save::ChangedRows(StorableRows(saved_settings), StorableRows(settings)).empty();
+}
+// A Save the renderer would refuse on Vulkan (an Output or Render scale it can't rebuild at): the
+// rebuild rows go back; true when other edits are left to apply and save. A Quality preset picked
+// in this Save is applied whole or not at all, so then the whole Save is refused (false).
+bool KeepEditsWithoutRebuild() {
+  if (PresetPicked())
+    return false;
+  return PutBackRebuildRows();
+}
+// A Save Direct3D 12 cannot rebuild for: the rebuild rows changed by hand go back to what the screen
+// showed. True when other edits are left to apply and save. The Quality preset row decides what
+// counts as a preset: when it reads a preset this Save picked (not Custom) and one of those rows
+// moved, by the preset or by hand in the same Save, the whole Save is refused as before, and
+// `message` names the rows. A preset picked and then edited by hand reads Custom (SyncSettings), so
+// its rows count as changed by hand: the refused ones go back, the rest stay.
+bool KeepOtherEdits(std::string &message) {
+  std::vector<std::string> moved;
+  for (const size_t i : RebuildRows())
+    if (settings[i].value != saved_settings[i].value) moved.push_back(settings[i].label);
+  if (!moved.empty() && PresetPicked()) {
+    message = save::PresetRefusal(moved);
+    return false;
+  }
+  return PutBackRebuildRows();
+}
+// A Save's message stays in the description box until the cursor moves or a row changes. The game
+// calls the input handler below every frame, with or without a button, and it used to put the
+// row's help back each time, so the message was gone within a frame and never seen (#1092).
+bool save_message_shown = false;
+std::vector<std::string> ShownValues() {
+  std::vector<std::string> values;
+  for (const auto &setting : settings) values.push_back(setting.value);
+  return values;
+}
+void ShowHelp(Native &ui, bool moved) {
+  if (save::KeepSaveMessage(save_message_shown, moved))
+    return;
+  save_message_shown = false;
+  ui.Binding(graphics_screen + 0x17C, Help(selected_setting));
+}
 void Footer(Native &ui, uint8_t *base) {
   const auto footer = ui.Call(0x82746638, {graphics_screen});
   if (!footer) return;
@@ -908,6 +1232,19 @@ void RefreshRows(Native &ui, uint8_t *base) {
   }
   const auto component = Read(base, graphics_screen + 0x16C);
   ui.Call(Read(base, Read(base, component + 0x6C) + 0x28), {component + 0x6C});
+}
+// The tail of a Save the renderer can't rebuild for, once the rebuild rows went back: the other edits
+// are applied and saved, the rows shown as they are now, and `message` says what was saved and why
+// the rest went back (`saved` then `reason`); when the file can't be written, it says so and still
+// gives the reason.
+bool SaveOtherEdits(Native &ui, uint8_t *base, std::string_view saved, const std::string &reason,
+                    std::string &message) {
+  const bool success = CommitSettings();
+  message = save::WithNote(success ? std::string(saved) : "Applied, but could not save settings.",
+                           " " + reason, "");
+  if (success)
+    RefreshRows(ui, base);
+  return success;
 }
 
 } // namespace
@@ -1000,11 +1337,13 @@ extern "C" REX_FUNC(sub_82739190) {
     return;
   uint32_t component = Read(base, graphics_screen + 0x16C);
   if (ctx.r5.u32 == component + 8) {
+    const auto previous = selected_setting;
     selected_setting = ctx.r6.u32 < kDisplayOrder.size() ? kDisplayOrder[ctx.r6.u32] : 0;
-    ui.Binding(graphics_screen + 0x17C, Help(selected_setting));
+    ShowHelp(ui, selected_setting != previous);
   } else {
+    const auto before = ShownValues();
     SyncSettings(ui, base);
-    ui.Binding(graphics_screen + 0x17C, Help(selected_setting));
+    ShowHelp(ui, ShownValues() != before);
   }
 }
 extern "C" REX_FUNC(sub_827142C0) {
@@ -1038,6 +1377,7 @@ extern "C" REX_FUNC(sub_827142C0) {
   text_controls.clear();
   graphics_screen = 0;
   save_requested = false;
+  save_message_shown = false;
 }
 extern "C" REX_FUNC(sub_82736B08) {
   if (forza::custom_race::TryInput(ctx, base)) return;
@@ -1065,9 +1405,11 @@ extern "C" REX_FUNC(sub_82736B08) {
     return;
   }
   const auto component = Read(base, graphics_screen + 0x16C);
+  const auto before = ShownValues();
+  const auto previous = selected_setting;
   ui.Call(Read(base, Read(base, component) + 0x34), {component, ctx.r4.u32});
   SyncSettings(ui, base);
-  ui.Binding(graphics_screen + 0x17C, Help(selected_setting));
+  ShowHelp(ui, selected_setting != previous || ShownValues() != before);
 }
 namespace forza::graphics_menu {
 namespace {
@@ -1227,10 +1569,7 @@ void Tick(PPCContext& ctx, uint8_t* base) {
   bool success = false;
   if (applying_request.empty() && save_requested) {
     save_requested = false;
-    const bool rebuild = settings[0].value != saved_settings[0].value ||
-        settings[1].value != saved_settings[1].value ||
-        settings[2].value != saved_settings[2].value ||
-        settings[kAntiAliasing].value != saved_settings[kAntiAliasing].value;
+    const bool rebuild = NeedsRebuild();
     if (!rebuild) {
       success = CommitSettings();
       completed = true;
@@ -1239,20 +1578,29 @@ void Tick(PPCContext& ctx, uint8_t* base) {
                 rex::cvar::GetFlagByName("gpu_plugin") != "regpu") ||
                !rex::cvar::GetFlagInfo("fh1_graphics_request")) {
       // Only Vulkan and the ReGPU plugin answer it: rexgpu-xenos.dll registers the flag on
-      // Direct3D 12 too, where nothing would answer.
+      // Direct3D 12 too, where nothing would answer. The rows that need the rebuild go back;
+      // the other edits of this Save are still applied and saved (#1092).
       completed = true;
       message = "Live graphics requires the updated Vulkan renderer.";
+      if (KeepOtherEdits(message))
+        success = SaveOtherEdits(ui, base, "Saved.",
+                                 "Output and MSAA scene resolution need the Vulkan renderer.", message);
+    } else if (auto problem = LiveOutputProblem(); !problem.empty() ||
+               (rex::cvar::GetFlagByName("gpu_plugin") != "regpu" &&
+                !(problem = save::LiveSceneScaleProblem(settings[2].value)).empty())) {
+      // The renderer would refuse the request: at an Output it can't rebuild at (it used to answer
+      // "unsupported graphics settings", #1194), or at a launcher Render scale of 4x to 8x (never
+      // lowered without the player). Say why; the rows that need the rebuild go back and the other
+      // edits are applied and saved, as on Direct3D 12.
+      completed = true;
+      message = problem;
+      if (KeepEditsWithoutRebuild())
+        success = SaveOtherEdits(ui, base, "Saved the rest.", problem, message);
     } else {
-      const auto output = settings[0].value;
-      const auto width = output == "4k" ? "3840" : output == "720p" ? "1280" :
-          output == "1080p" ? "1920" : "2560";
-      const auto height = output == "4k" ? "2160" : output == "720p" ? "720" :
-          output == "1080p" ? "1080" : "1440";
       applying_settings = settings;
-      applying_request = std::to_string(++request_id) + " " + width + " " + height +
-          " " + settings[2].value + " " + BackendMode();
+      applying_request = RebuildRequest(++request_id);
       // A switch to DLSS takes the swap's old wait for the frame's replay first (src/main.cpp).
-      forza::ApplyPresentOnSubmissionDefault(BackendMode());
+      forza::ApplyPresentOnSubmissionDefault(RequestedMode());
       if (!rex::cvar::SetFlagByName("fh1_graphics_request", applying_request)) {
         forza::ApplyPresentOnSubmissionDefault(rex::cvar::GetFlagByName("fh1_upscaler"));
         applying_request.clear();
@@ -1268,6 +1616,7 @@ void Tick(PPCContext& ctx, uint8_t* base) {
     const auto prefix = applying_request + "|";
     if (result.rfind(prefix, 0) != 0) return;
     const auto status = result.substr(prefix.size());
+    const auto request = applying_request;
     applying_request.clear();
     completed = true;
     // The upscaler now in use: the new one, or the old one again after a failure.
@@ -1277,11 +1626,12 @@ void Tick(PPCContext& ctx, uint8_t* base) {
       success = CommitSettings();
       message = success ? "Settings saved." : "Applied, but could not save settings.";
     } else {
-      message = status;
+      message = save::RebuildFailureMessage(status, request);
     }
     applying_settings.clear();
   }
   if (!completed) return;
+  message = WithMotionBlurNote(message, success);
   if (!success) {
     RestorePreview();
     settings = saved_settings;
@@ -1291,10 +1641,170 @@ void Tick(PPCContext& ctx, uint8_t* base) {
   }
   REXLOG_INFO("Graphics menu: {}", message);
   ui.Binding(graphics_screen + 0x17C, message);
+  save_message_shown = true;
+}
+
+// The saved choices at start (#1092 step 2, graphics_menu.h).
+namespace {
+// What the first call read; each call removes the rows it dealt with.
+std::optional<save::StartChoices> start_choices;
+std::string Joined(const std::vector<std::string> &items) {
+  std::string out;
+  for (const auto &item : items) out += (out.empty() ? "" : ", ") + item;
+  return out;
+}
+save::Origin OriginOf(std::string_view name) {
+  switch (rex::cvar::GetFlagSource(name)) {
+  case rex::cvar::Source::kConfig: return save::Origin::kConfig;
+  case rex::cvar::Source::kEnvironment: return save::Origin::kEnvironment;
+  case rex::cvar::Source::kCommandLine: return save::Origin::kCommandLine;
+  case rex::cvar::Source::kRuntime: return save::Origin::kRuntime;
+  default: return save::Origin::kDefault;
+  }
+}
+std::string_view OriginName(save::Origin origin) {
+  return origin == save::Origin::kCommandLine   ? "the command line"
+         : origin == save::Origin::kEnvironment ? "a REX_ variable"
+                                                : "this start";
+}
+void ReadStartFile(const std::filesystem::path &path) {
+  start_choices.emplace();
+  std::error_code error;
+  const bool exists = std::filesystem::exists(path, error);
+  if (error)
+    REXLOG_WARN("Graphics menu: the saved Graphics choices could not be looked at ({}); this start uses "
+                "forza.toml and the command line", error.message());
+  if (!exists) return;
+  std::ifstream in(path, std::ios::binary);
+  std::string text(save::kMaxFileBytes + 1, '\0');
+  if (in) in.read(text.data(), std::streamsize(text.size()));
+  if (!in && !in.eof()) {
+    REXLOG_WARN("Graphics menu: graphics-settings.json could not be read; this start uses "
+                "forza.toml and the command line");
+    return;
+  }
+  text.resize(size_t(in.gcount()));
+  *start_choices = save::ReadStartChoices(text);
+  if (start_choices->damaged)
+    REXLOG_WARN("Graphics menu: graphics-settings.json is damaged or larger than {} bytes; this start "
+                "uses forza.toml and the command line, and the next Save replaces the file", save::kMaxFileBytes);
+  if (!start_choices->refused.empty())
+    REXLOG_WARN("Graphics menu: saved choices not used, not a value the Graphics screen offers: {}",
+                Joined(start_choices->refused));
+}
+
+// The saved Output, Upscaling, MSAA scene resolution and Anti-aliasing (save::RenderStartFlags), once the
+// renderer's settings exist. All of them or none: a setting that refuses its value puts the others back.
+void ApplyRenderChoices() {
+  if (start_choices->render.empty()) return;
+  const auto flag = [](std::string_view name) {
+    return rex::cvar::GetFlagInfo(name) ? rex::cvar::GetFlagByName(name) : std::string();
+  };
+  save::RenderStart start;
+  start.backend = flag("gpu_backend");
+  start.regpu = flag("gpu_plugin") == "regpu";
+  start.prebuild = flag("shader_prebuild_only") == "true";
+  start.vr = !flag("vr_mode").empty() && flag("vr_mode") != "off";
+  start.ultrawide = flag("forza_ultrawide") == "true";
+#ifdef _WIN32
+  start.windows = true;
+#endif
+  const char *runtime = std::getenv("FORZA_DLSS_RUNTIME");
+  start.dlss_runtime = runtime && *runtime;
+  start.resolution = flag("resolution");
+  start.resolution_scale = flag("resolution_scale");
+  start.upscaler = flag("fh1_upscaler").empty() ? "off" : flag("fh1_upscaler");
+  start.present_effect = flag("present_effect");
+  for (const auto name : save::kRenderSettings)
+    if (rex::cvar::GetFlagInfo(name) && !save::SavedChoiceApplies(OriginOf(name)))
+      start.set_for_start.emplace_back(name);
+  std::vector<std::string> saved;
+  for (const auto &row : start_choices->render) saved.push_back(row.key + "=" + row.value);
+  const auto flags = save::RenderStartFlags(start_choices->render, start);
+  start_choices->render.clear();
+  if (!flags.reason.empty()) {
+    REXLOG_INFO("Graphics menu: saved {} not applied: {}; this start keeps forza.toml's", Joined(saved),
+                flags.reason);
+    return;
+  }
+  struct Before {
+    std::string name, value;
+    bool was_default;
+  };
+  std::vector<Before> previous;
+  std::vector<std::string> applied;
+  for (const auto &[name, value] : flags.set) {
+    const auto before = flag(name);
+    const bool was_default = OriginOf(name) == save::Origin::kDefault;
+    if (!rex::cvar::GetFlagInfo(name) || !rex::cvar::SetFlagByName(name, value)) {
+      // A default goes back as a default (value and source). A forza.toml value gets its value back but
+      // counts as set at run time afterwards: the SDK has no call that sets a value as the config's, so
+      // it drops out of the "Settings set on the command line, in forza.toml ..." line.
+      for (auto it = previous.rbegin(); it != previous.rend(); ++it) {
+        if (it->was_default) rex::cvar::ResetToDefault(it->name);
+        else rex::cvar::SetFlagByName(it->name, it->value);
+      }
+      REXLOG_WARN("Graphics menu: saved {} not applied: {} refused {}; this start keeps forza.toml's",
+                  Joined(saved), name, value);
+      return;
+    }
+    previous.push_back({name, before, was_default});
+    applied.push_back(name + "=" + value);
+  }
+  REXLOG_INFO("Graphics menu: saved {} applied at start: {}{}", Joined(saved), Joined(applied),
+              flags.note.empty() ? "" : "; " + flags.note);
+}
+} // namespace
+
+void ApplySavedChoices(const std::filesystem::path &root, bool last) {
+#ifdef __APPLE__
+  // macOS: a Save also writes forza.toml (SaveNativeConfig), which every start reads.
+  (void)root;
+  (void)last;
+#else
+  if (!start_choices) {
+    const auto path = SettingsPath(root);
+    // ReGPU reads Output, Upscaling and MSAA scene resolution from the same file itself
+    // (SavedGraphicsSettings); without the launcher's variable it would look in user_data_root,
+    // which is empty when the game picked its own folder. (With it, `path` is its value.)
+#ifdef _WIN32
+    _wputenv_s(L"FORZA_GRAPHICS_SETTINGS", path.wstring().c_str());
+#else
+    setenv("FORZA_GRAPHICS_SETTINGS", path.c_str(), 1);
+#endif
+    ReadStartFile(path);
+  }
+  std::vector<std::string> applied, kept, refused;
+  auto &rows = start_choices->rows;
+  for (auto row = rows.begin(); row != rows.end();) {
+    if (!rex::cvar::GetFlagInfo(row->key)) {
+      if (!last) { ++row; continue; }  // a renderer setting: defined once its plugin is loaded
+      refused.push_back(row->key + "=" + row->value + " (no such setting in this build)");
+    } else if (const auto origin = OriginOf(row->key); !save::SavedChoiceApplies(origin)) {
+      // Also when the value is the saved one: this start's comes from there.
+      kept.push_back(row->key + "=" + rex::cvar::GetFlagByName(row->key) + " from " +
+                     std::string(OriginName(origin)) + ", saved " + row->value);
+    } else if (rex::cvar::SetFlagByName(row->key, row->value)) {
+      applied.push_back(row->key + "=" + row->value);
+    } else {
+      refused.push_back(row->key + "=" + row->value + " (refused by the setting)");
+    }
+    row = rows.erase(row);
+  }
+  if (!applied.empty())
+    REXLOG_INFO("Graphics menu: saved choices applied at start: {}", Joined(applied));
+  if (!kept.empty())
+    REXLOG_INFO("Graphics menu: saved choices not applied, set for this start: {}", Joined(kept));
+  if (!refused.empty())
+    REXLOG_WARN("Graphics menu: saved choices not applied: {}", Joined(refused));
+  if (last) ApplyRenderChoices();
+#endif
 }
 } // namespace forza::graphics_menu
 #else
 namespace forza::graphics_menu {
 void Tick(PPCContext&, uint8_t*) { UpdatePerformanceOverlay(); }
+// No Graphics screen without Title Update 4: its rows stay launcher settings.
+void ApplySavedChoices(const std::filesystem::path&, bool) {}
 }
 #endif // FORZA_TU4

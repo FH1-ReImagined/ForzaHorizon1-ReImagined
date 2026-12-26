@@ -7,6 +7,7 @@ their database rows and names as one generated mod ("FM4 cars" on the Mods page)
 the mod hides the cars; remove() deletes both.
 Nothing is downloaded and nothing leaves this PC. docs/modding/fm4-cars.md has the details.
 """
+import contextlib
 import copy
 import errno
 import json
@@ -57,6 +58,17 @@ def _dlc(cfg):
     return sorted(p for p in datafolder.dlc_packages(cfg.data_home()) if p != PACKAGE)
 
 
+def buy_unicorns(cfg):
+    """The Mods page's "Sell FM4's unicorn cars in the Autoshow" (#868), off by default. It takes
+    effect at the next import."""
+    return bool((cfg.d.get("fm4_cars") or {}).get("buy_unicorns"))
+
+
+def set_buy_unicorns(cfg, on):
+    cfg.d["fm4_cars"] = {**(cfg.d.get("fm4_cars") or {}), "buy_unicorns": bool(on)}
+    cfg.save()
+
+
 def status(cfg):
     """What the installed import holds ({"cars": [...], "dlc": [...]}), or None."""
     marker = mods.mods_dir(cfg) / MOD / MARKER
@@ -72,7 +84,88 @@ def stale(cfg):
     info = status(cfg)
     if not info:
         return False
-    return _dlc(cfg) != sorted(info.get("dlc", []))
+    # an import made by an older launcher may have noted its own .previous folder as DLC (#1120)
+    return _dlc(cfg) != sorted(p for p in info.get("dlc", []) if not p.endswith(".previous"))
+
+
+# The import puts a whole copy of the player's game database, with the cars' rows added, in the
+# mod (tools/fm4_cars.py write_full_db): the title update's when the build had it at the time,
+# else the disc's. Title Update 4's has 9 tables the disc's lacks (RallyWristbandLevels among
+# them), and its code reads them at start: an import made before the title update was added stops
+# the game with a null read at every start (CLevelsXP::Load, #1053). Play leaves such an import
+# out until it is made again.
+_update_tables = {}  # (the update's media.zip, size, mtime) -> the tables of its database
+
+
+def _tables(path):
+    """The table names of the SQLite database at `path`, or None when it cannot be read."""
+    import sqlite3
+    if not os.path.isfile(path):
+        return None
+    try:
+        db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            return {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            db.close()  # Windows: no handle left on the file (#551)
+    except sqlite3.Error:
+        return None
+
+
+def _game_tables(cfg):
+    """The tables of the database the game reads without the mod: the title update's when the
+    build has it (the import's own rule, _update_root), else the game files'. None when unknown."""
+    tools = _tools()
+    update = _update_root(cfg)
+    if update:
+        zip_path = Path(update) / "media.zip"
+        try:
+            st = zip_path.stat()
+        except OSError:
+            return None
+        key = (os.path.normcase(str(zip_path)), st.st_size, st.st_mtime_ns)
+        if key not in _update_tables:
+            try:
+                data = tools.zip_member(str(zip_path), "db/gamedb.slt")
+            except Exception:
+                return None
+            finally:
+                tools.ZIPS.close(str(update))  # the build may replace the update's zip next
+            if not data:
+                return None
+            fd, tmp = tempfile.mkstemp(suffix=".slt")
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+                tables = _tables(tmp)
+            finally:
+                os.unlink(tmp)
+            if tables is None:
+                return None
+            _update_tables[key] = tables
+        return _update_tables[key]
+    path = tools.find_ci(str(cfg.game_files()), "media", "db", "gamedb.slt")
+    return _tables(path) if path else None
+
+
+def missing_tables(cfg):
+    """The game database's tables the import's copy lacks: a non-empty list when the import was
+    made for other game files than the build's now (before the title update was added, #1053).
+    Empty when there is no import or either database cannot be read: never in the way of Play."""
+    if not status(cfg):
+        return []
+    try:
+        mod_db = _tools().find_ci(str(mods.mods_dir(cfg) / MOD), "media", "db", "gamedb.slt")
+        have = _tables(mod_db) if mod_db else None
+        need = _game_tables(cfg) if have is not None else None
+    except Exception:
+        return []
+    return sorted(need - have) if need is not None else []
+
+
+OLD_DB_NOTICE = ("Your FM4 cars were imported before your game's title update was added, and the game "
+                 "cannot start with them, so they are left out. Import them again (Mods > Forza "
+                 "Motorsport 4 cars) to bring them back.")
 
 
 SOUND_NOTICE = ("Some imported FM4 DLC cars (such as the 1986 Audi Sport quattro S1) had no engine sound bank, "
@@ -186,6 +279,13 @@ def hull_notice(cfg, log=print):
         log(f"FM4 cars: could not note the collision hull notice ({e})")
         return None
     return HULL_NOTICE
+
+
+def dark_at_night(cfg):
+    """Whether the import is one made before #774 (its marker has no "night"): the cars' head and
+    tail lamps do not follow the headlight switch and their dials stay dark."""
+    info = status(cfg)
+    return bool(info and info.get("cars") and not info.get("night"))
 
 
 # ---- What the player chose (#681) --------------------------------------------------------------
@@ -466,7 +566,8 @@ def _tool_size(exe, p: Path):
     if Path(exe).name.lower().removesuffix(".exe") not in ("7zz", "7z", "7za", "7zr"):
         return None
     try:
-        r = subprocess.run([exe, "l", "-slt", "-ba", str(p)], capture_output=True, text=True, timeout=120,
+        r = subprocess.run([exe, "l", "-slt", "-ba", "-sccUTF-8", str(p)], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=120,
                            creationflags=0x08000000 if paths.IS_WINDOWS else 0)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -1162,19 +1263,71 @@ def _in_use(e):
                     "then import again.")
 
 
+IMPORT_LOCK = ".fm4-import.lock"
+
+
+class _LockUnknown(OSError):
+    """The mods folder's file system has no locks: whether an import runs cannot be told."""
+
+
+@contextlib.contextmanager
+def _import_lock(cfg, need=True):
+    """Held for a whole import, and while its cars are removed or a stopped one's are put back
+    (#1120): an operating-system lock on a file in the mods folder, so another launcher is told at
+    once and a launcher that was closed or killed never leaves it held. The file stays there
+    (deleting it would let two launchers lock two files of one name). Yields False when someone
+    else holds it. need=False: _LockUnknown on a file system without locks, where an import runs
+    without one, as before."""
+    folder = mods.mods_dir(cfg)
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / IMPORT_LOCK, "a+b") as f:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held = True
+        except OSError as e:
+            busy = (errno.EACCES, errno.EDEADLK) if os.name == "nt" else (errno.EWOULDBLOCK, errno.EAGAIN)
+            if e.errno in busy:
+                yield False
+                return
+            if not need:
+                raise _LockUnknown(str(e)) from e
+            held = False
+        try:
+            yield True
+        finally:
+            if held and os.name == "nt":  # closing the file frees it as well, but not always at once
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+_BUSY_IMPORT = "Another launcher is importing FM4 cars. Wait for it to finish, then try again."
+
+
 def build(cfg, disc1, disc2=None, progress=lambda n, total, text: None, cancelled=lambda: False,
           converter=None, dlc=None):
     """Convert every FM4 car FH1 lacks and publish them as the FM4 cars mod: those of the discs
     and, with dlc (a list of files and folders the player chose), those of their FM4 DLC packs.
     The previous import stays until the new one is complete. Returns a message for the player."""
+    with _import_lock(cfg) as mine:
+        if not mine:
+            raise Fm4Error(_BUSY_IMPORT)
+        return _import(cfg, disc1, disc2, progress, cancelled, converter, dlc)
+
+
+def _import(cfg, disc1, disc2, progress, cancelled, converter, dlc):
     tools = _tools()
     target = mods.mods_dir(cfg) / MOD
     target.parent.mkdir(parents=True, exist_ok=True)
+    backup = target.with_name("." + MOD + ".previous")
+    _restore_previous(cfg, target, backup)
     if target.is_symlink() or (target.exists() and not (target / MARKER).is_file()):
         raise Fm4Error(f"{target} already exists and was not made by Import FM4 cars. Move it first.")
-    backup = target.with_name("." + MOD + ".previous")
-    if backup.exists():
-        _remove(backup)
     for old in target.parent.glob(".fm4-import-*"):  # an earlier import's, its cleanup refused
         if old.is_dir() and not old.is_symlink():
             _remove(old)
@@ -1191,8 +1344,70 @@ def build(cfg, disc1, disc2=None, progress=lambda n, total, text: None, cancelle
     return message
 
 
+def restore(cfg):
+    """Puts back the cars of an import that was stopped during its final swap when the Mods page
+    loads, not only at the next import (#1120): until then the game had no FM4 cars, and the page
+    showed none. True when something was put back. Nothing is waited for (this runs in the
+    window): a file in use raises Fm4Error, and the next visit of the page tries again. While
+    another launcher imports, its swap is left alone, however long it takes. Without anything
+    moved aside, nothing is written."""
+    target = mods.mods_dir(cfg) / MOD
+    backup = target.with_name("." + MOD + ".previous")
+    package, _ = _package(cfg)
+    if not backup.is_dir() and not package.with_name(package.name + ".previous").is_dir():
+        return False
+    try:
+        with _import_lock(cfg, need=False) as mine:
+            return mine and _restore_previous(cfg, target, backup, retry=lambda fn, *args: fn(*args))
+    except _LockUnknown:  # an import may be running: the next one puts them back
+        return False
+    except Fm4Error as e:  # _in_use's text is the import's
+        raise Fm4Error(f"{getattr(e.__cause__, 'filename', None) or 'a file'} is in use by another program. "
+                       "Open this page again in a minute.") from e
+
+
+def _write_header(header):
+    """The package's header, always the same bytes (the converter writes them too)."""
+    header.parent.mkdir(parents=True, exist_ok=True)
+    header.write_bytes(_tools().package_header(PACKAGE))
+
+
+def _restore_previous(cfg, target, backup, retry=_retry):
+    """Puts back the cars of an import stopped during its final swap (#1120): the launcher closed,
+    the PC lost power or the swap's own undo was refused between moving the installed cars or
+    package aside and the new ones arriving. Their .previous folder is then the only copy, so it
+    goes back in place before anything else; a .previous next to a complete import is left for
+    the swap to delete, once the new import has converted its cars. The header is written with the
+    package: the swap may have stopped while copying it, or an older launcher's Remove took it.
+    True when something was put back."""
+    package, header = _package(cfg)
+    old_package = package.with_name(package.name + ".previous")
+    stopped = not target.exists() and not target.is_symlink() and backup.is_dir() and not backup.is_symlink() \
+        and (backup / MARKER).is_file()
+    restored = False
+    try:
+        # the header goes before each rename: stopped in between, the next call does it all again
+        if old_package.is_dir() and not old_package.is_symlink() and (stopped or not package.exists()):
+            if package.exists():  # the new package, maybe a partial copy: its cars never arrived
+                retry(shutil.rmtree, package)
+            _write_header(header)
+            retry(old_package.rename, package)
+            restored = True
+        if stopped:
+            if package.exists():
+                _write_header(header)
+            retry(backup.rename, target)
+            restored = True
+    except OSError as e:
+        if _locked(e):
+            raise _in_use(e) from e
+        raise
+    return restored
+
+
 def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, converter, dlc=None):
     dlc_root = Path(cfg.data_home()) / datafolder.DLC_DIR / "00000002"
+    for_sale = buy_unicorns(cfg)  # as it was when the import started
     archives = {}  # the DLC's: the discs' are prepare()'s
     # what was chosen for the DLC is looked at first: a wrong choice is named before the discs' copy
     found = dlc_choice(dlc, work / "dlc", archives, progress, cancelled) if dlc else None
@@ -1210,6 +1425,7 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
         conv = (converter or tools.Converter)(fm4, fh1, str(staged), str(staged_pack))
         version = import_version()
         conv.mod_version = version
+        conv.buy_unicorns = for_sale
         candidates = conv.candidates()
         ids = [cid for cid, _, reason in candidates if not reason]
         dlc_ids = getattr(fm4, "dlc_car_ids", set())
@@ -1222,6 +1438,11 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
         if not ids:
             raise Fm4Error("Your FM4 files have no car that FH1 lacks.")
         report = conv.run(ids, progress, cancelled)
+        # an FM4 car FH1 has as a traffic car that is left out (the Leaf, #841) is named with the
+        # cars that could not be converted, not passed over in silence
+        twins = conv.twins() if hasattr(conv, "twins") else {}
+        report["skipped"] += [(cid, f"{name}: {reason}") for cid, name, reason in candidates
+                              if reason and cid in twins]
     except tools.Cancelled:
         raise Cancelled() from None
     except tools.ConvertError as e:
@@ -1238,12 +1459,16 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
     # banks: made with the engine sound banks FH1 lacks (#776), nothing for repair_sound to do
     # engine_tuning 2: FM4's own engine tuning where FH1's is a cut traffic car's (#840)
     # hull 2: the collision hulls face forward, from vertex positions read as stored (#931)
-    info = {"format": 1, "banks": True, "engine_tuning": 2, "hull": 2, "cars": [c[1] for c in report["cars"]],
+    # ids 1: the cars and parts have the ids of the id table, so fm4_ids may move a save's cars (#925)
+    info = {"format": 1, "banks": True, "engine_tuning": 2, "hull": 2, "ids": 1,
+            "cars": [c[1] for c in report["cars"]],
             "skipped": [s[1] for s in report["skipped"]],
-            "dlc": _dlc(cfg), "launcher": version}
+            "dlc": _dlc(cfg), "launcher": version, "rally": report.get("rally")}
     if dlc_packs or dlc:
         info["fm4_dlc"] = {"packs": [name for _, name in dlc_packs],
                            "cars": [c[1] for c in report.get("dlc_cars", [])], "notes": notes}
+    info["buy_unicorns"] = for_sale  # (#868)
+    info["night"] = 1  # the lamps follow the headlight switch, the dials glow (#774)
     (staged / MARKER).write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
     if cancelled():
         raise Cancelled()
@@ -1251,20 +1476,24 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
     package, header = _package(cfg)
     new_header = work / "Headers" / "00000002" / header.name  # where the converter puts it
     existed = target.exists()
-    if existed:
-        try:
-            _retry(target.rename, backup)
-        except OSError as e:
-            if _locked(e):
-                raise _in_use(e) from e
-            raise
     old_package = package.with_name(package.name + ".previous")
+    try:
+        # an older import's, its cleanup refused: the new cars are ready now. Both go before the
+        # swap starts, so a .previous next to a stopped swap is always that swap's own (#1120)
+        if existed and backup.exists():
+            _retry(shutil.rmtree, backup)
+        if old_package.exists():
+            _retry(shutil.rmtree, old_package)
+        if existed:
+            _retry(target.rename, backup)
+    except OSError as e:
+        if _locked(e):
+            raise _in_use(e) from e
+        raise
     had_package = package.exists()
     moved = False
     try:
         if had_package:
-            if old_package.exists():
-                _retry(shutil.rmtree, old_package)
             _retry(package.rename, old_package)
         if staged_pack.exists():
             package.parent.mkdir(parents=True, exist_ok=True)
@@ -1278,11 +1507,12 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
                          "disabled": [f for f in state["disabled"] if f != MOD]}
         cfg.save()
     except BaseException as e:
-        if target.exists():
+        # only what this import moved in is deleted, and only what it moved aside goes back
+        if target.exists() and not staged.exists():
             _retry(shutil.rmtree, target)
-        if existed:
+        if existed and not target.exists():
             _retry(backup.rename, target)
-        if moved and package.exists():
+        if moved and package.exists() and (old_package.exists() or not had_package):
             _retry(shutil.rmtree, package)
         if old_package.exists():
             _retry(old_package.rename, package)
@@ -1298,7 +1528,13 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
     _remove(old_package)
     n, skipped = len(info["cars"]), len(info["skipped"])
     more = f" {skipped} could not be converted (see the mod's {MARKER})." if skipped else ""
+    rally = report.get("rally")
+    if rally and rally.get("cars"):
+        # with or without the Rally Expansion: a fitted part keeps its row on the next import (#924)
+        more += f" {rally['cars']} of the added cars have rally parts."
     from_dlc = ""
+    if report.get("unicorns"):
+        more += f" {len(report['unicorns'])} of the added cars are FM4 unicorn cars, for sale at FM4's prices."
     if "fm4_dlc" in info:
         from_dlc = f", {len(info['fm4_dlc']['cars'])} of them from your FM4 DLC"
         if notes:
@@ -1310,10 +1546,21 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
 def remove(cfg):
     """Removes the imported cars (the mod and its package). Cars of them in a garage then show
     as missing content until they are imported again."""
+    with _import_lock(cfg) as mine:
+        if not mine:
+            raise mods.InstallError(_BUSY_IMPORT)
+        _remove_import(cfg)
+
+
+def _remove_import(cfg):
+    package, header = _package(cfg)
+    # the .previous folders first: one left behind would make the next import put them back (#1120)
+    for old in (mods.mods_dir(cfg) / ("." + MOD + ".previous"), package.with_name(package.name + ".previous")):
+        if old.is_dir() and not old.is_symlink():
+            _retry(shutil.rmtree, old)  # a scan may hold a file of it for a moment
     if (mods.mods_dir(cfg) / MOD).exists():
         mods.remove(cfg, MOD)
-    package, header = _package(cfg)
     if package.exists():
-        shutil.rmtree(package)
+        _retry(shutil.rmtree, package)
     if header.exists():
         header.unlink()

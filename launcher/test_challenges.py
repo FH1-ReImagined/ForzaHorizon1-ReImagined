@@ -94,7 +94,7 @@ class WhenTests(Base):
         self.assertEqual(challenges.state(self.cfg), "off")
 
     def test_online_features_off_turns_them_off(self):
-        online_features.answer(self.cfg, False)
+        online_features.turn_off(self.cfg)
         self.assertIs(self.cfg.settings["challenges"], False)
         self.cfg.online["mode"] = "public"   # online play turned back on: challenges stay off
         self.assertEqual(challenges.state(self.cfg), "off")
@@ -363,6 +363,25 @@ class CardTests(Base):
             self.spin()
             self.assertFalse(self.card.isVisible())
         self.assertEqual(self.calls, [])
+
+    def test_private_server_only_points_to_a_prepared_native_playlist(self):
+        from forza_launcher import game
+        install = Path(self.temp.name) / "runtime"
+        install.mkdir()
+        (install / game.EXE).touch()
+        self.cfg.advanced["game_dir"] = str(install)
+        self.cfg.online["mode"] = "custom"
+        self.cfg.settings["forza_native_pause"] = True
+        self.card.show_state()
+        self.assertNotIn("Festival Playlist", self.card.note.text())
+        menu = install / "update-menu"
+        menu.mkdir()
+        (menu / "native-menu-provenance.json").touch()
+        self.card.show_state()
+        self.assertIn("Festival Playlist", self.card.note.text())
+        self.cfg.settings["forza_native_pause"] = False
+        self.card.show_state()
+        self.assertNotIn("Festival Playlist", self.card.note.text())
 
     def test_a_failure_is_a_note(self):
         from forza_launcher.ui import challenges_card

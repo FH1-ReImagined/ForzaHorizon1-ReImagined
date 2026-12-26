@@ -5,11 +5,11 @@ import copy
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QProgressBar,
-                               QPushButton, QScrollArea, QVBoxLayout, QWidget)
+                               QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                               QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from .. import radio
-from .widgets import label
+from .widgets import label, literal
 from .workers import Task
 
 
@@ -68,12 +68,14 @@ class RadioPage(QWidget):
         self.songs.setSelectionMode(QListWidget.ExtendedSelection)
         self.songs.itemDoubleClicked.connect(self._edit)
         form.addRow("Songs", self.songs)
-        buttons = QHBoxLayout()
-        for text, callback in (("Add songs…", self._songs), ("Add folder…", self._folder),
-                               ("Edit artist and title…", self._edit), ("Remove selected", self._remove)):
+        buttons = QGridLayout()    # two by two: four in a row are wider than the smallest window (#1185)
+        for i, (text, callback) in enumerate((("Add songs…", self._songs), ("Add folder…", self._folder),
+                                              ("Edit artist and title…", self._edit),
+                                              ("Remove selected", self._remove))):
             button = QPushButton(text)
             button.clicked.connect(callback)
-            buttons.addWidget(button)
+            buttons.addWidget(button, i // 2, i % 2)
+        buttons.setColumnStretch(2, 1)
         form.addRow("", buttons)
         remove = QPushButton("Restore this station on next build")
         remove.clicked.connect(self._restore)
@@ -233,7 +235,7 @@ class RadioPage(QWidget):
             item.setText(f"{artist} – {title}    ({Path(song).name})")
         else:
             item.setText(song)
-        item.setToolTip(song)
+        item.setToolTip(literal(song))
 
     def _add(self, files):
         existing = set(self._paths())

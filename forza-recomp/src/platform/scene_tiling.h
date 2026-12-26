@@ -46,6 +46,26 @@ inline uint32_t RecordedListPass(uint32_t pass) {
   return pass == kTwoTileScenePass || pass == kOneTileScenePass ? kThreeTileScenePass : pass;
 }
 
+// The night sky's stars (one list of 9,096 points) are drawn only in the scene pass of three
+// tiles: the sky's star function starts with a test for pass 4. With a scenario our settings
+// chose, the scene pass is 3 (scene_msaa = 2x) or 5 (off, and the smaller scene of
+// scene_resolution, always one pass), and the night sky had no stars (#994). That pass is given
+// pass 4 for the test. Other passes stay: with scene_msaa = game and the full-size scene
+// nothing changes, and with 2x a one-pass scenario of the game (pass 5) keeps its own. The
+// lowered value does not tell which scenario the game chose (the scene reads the current
+// scenario's copy of it), so the game's own two-tile scenes (its 12- and 16-car races and
+// Autocross, no stars in the original) show the stars too while 2x, off or the smaller scene
+// is on. Telling them apart would need the game's scenario switch hooked in both builds.
+inline uint32_t StarPass(Mode mode, bool smaller_scene, uint32_t pass) {
+  uint32_t ours = kThreeTileScenePass;
+  if (smaller_scene || mode == Mode::kOff) {
+    ours = kOneTileScenePass;
+  } else if (mode == Mode::k2x) {
+    ours = kTwoTileScenePass;
+  }
+  return pass == ours ? kThreeTileScenePass : pass;
+}
+
 // A list recorded for the three tiles holds their layout in these PM4 packets, which the
 // scene's own state already covers when the list runs in a scene of two tiles or one:
 // - writes of PA_SC_WINDOW_OFFSET and the window scissor (registers 0x2080-0x2082), one per

@@ -8,23 +8,29 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLab
                                QMessageBox, QProgressBar, QPushButton, QSpinBox,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from .. import paths, save_editor, saves
+from .. import catalog_import, fm4_ids, paths, save_editor, saves
 from ..fetch import Cancelled
 from ..installer import InstallError
 from .pages import open_folder, scroll_page
-from .widgets import Switch, card, label
+from .widgets import Switch, card, label, literal
 from .workers import Task
 from . import theme
 
 
 class FolderLabel(QLabel):
+    """A folder on one line, shortened in the middle, the whole path in its tooltip; selectable, shown as written."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setTextFormat(Qt.PlainText)
+        self.setTextInteractionFlags(Qt.TextSelectableByMouse)
+
     def set_folder(self, folder):
         self.setToolTip(str(folder))
-        self.setMinimumWidth(0)
+        self.setMinimumWidth(1)    # 0 would leave the minimum at the text's width: the label could never get narrower
         self._elide()
 
     def _elide(self):
-        self.setText(self.fontMetrics().elidedText(self.toolTip(), Qt.ElideMiddle, max(1, self.width())))
+        self.setText(self.fontMetrics().elidedText(self.toolTip(), Qt.ElideMiddle, max(1, self.contentsRect().width())))
 
     def resizeEvent(self, event):
         self._elide()
@@ -55,7 +61,6 @@ class SavesPage(QWidget):
         row.addWidget(self.edit_button)
         self.location = FolderLabel()
         self.location.setObjectName('muted')
-        self.location.setTextInteractionFlags(Qt.TextSelectableByMouse)
         cl.addLayout(row)
         cl.addWidget(self.location)
         cl.addWidget(label('Uses the profile selected in Settings. Xenia backups use the launcher’s copy; '
@@ -221,6 +226,8 @@ class SavesPage(QWidget):
             self.window.play.refresh()
             if self.closing:
                 self.closing = False
+                if failed is not None:   # the start did not happen: before the window goes (#1092)
+                    failed('Launch cancelled.')
                 self.window.close()
                 return
             ok, message = self._result
@@ -286,7 +293,7 @@ class SavesPage(QWidget):
                 size = f'{snap.size / 2**20:.1f} MB' if snap.size >= 2**20 else f'{max(1, snap.size / 1024):.0f} KB'
                 for col, text in enumerate((snap.label, date, kind, size)):
                     item = QTableWidgetItem(text)
-                    item.setToolTip(snap.label if col == 0 else text)
+                    item.setToolTip(literal(snap.label if col == 0 else text))
                     self.table.setItem(row, col, item)
             self.message.setText((f'{len(self.entries)} backup(s).' if self.entries else
                                   'No backups yet. Create one here or press Play to back up automatically.') +
@@ -315,8 +322,8 @@ class SavesPage(QWidget):
         if not self.restore_button.isEnabled() or row < 0:
             return
         snapshot, profile = self.entries[row], self.profile
-        if QMessageBox.question(self, 'Restore backup', f'Restore “{snapshot.label}” to {profile.label}?\n\n'
-                                'Your current save will be backed up before it is replaced.',
+        if QMessageBox.question(self, 'Restore backup', literal(f'Restore “{snapshot.label}” to {profile.label}?\n\n'
+                                'Your current save will be backed up before it is replaced.'),
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         self._run('Restoring backup…', lambda t: saves.restore(profile, snapshot, cancelled=t.cancelled,
@@ -338,7 +345,42 @@ class SavesPage(QWidget):
         self.editor.show()
         self.editor.reload()
 
-    def before_launch(self, plan, launch):
+    @staticmethod
+    def _start_identity(plan):
+        """The profile XUID this start signs in with and what sets one; None: take the one of the settings."""
+        try:
+            return catalog_import.identity_for_plan(plan)
+        except (AttributeError, TypeError, ValueError) as exc:  # the check must never stop a start
+            paths.log_error('read the profile XUID of this start', exc)
+            return None, ()
+
+    def _play_refused_save(self, text) -> bool:
+        """The game will not take this save (another profile's, or damaged): True for Play anyway."""
+        box = QMessageBox(self.window)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle('The game cannot use this save')
+        box.setTextFormat(Qt.PlainText)
+        box.setText(text)
+        anyway = box.addButton('Play anyway', QMessageBox.DestructiveRole)
+        cancel = box.addButton('Cancel', QMessageBox.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)  # Esc and the close button
+        box.exec()
+        return box.clickedButton() is anyway
+
+    def before_launch(self, plan, launch, failed=None):
+        """launch() after the save backup or check; failed(message) when it failed or was cancelled."""
+        try:
+            refusal = catalog_import.identity_refusal(plan)
+        except (AttributeError, TypeError, ValueError) as exc:
+            paths.log_error('read the profile XUID of this start', exc)
+            refusal = ''
+        if refusal:  # before a backup or a question about the save (#1049)
+            self.message.setText(refusal)
+            self.window.play.show_message(refusal, True, keep=True)
+            if failed is not None:
+                failed(refusal)
+            return
         profile = plan.save_profile
         if profile is None:
             launch()
@@ -351,6 +393,8 @@ class SavesPage(QWidget):
             launch()
             return
 
+        owner, overrides = self._start_identity(plan)
+
         def prepare(task):
             if automatic:
                 saves.create(profile, kind='automatic', keep=keep, cancelled=task.cancelled,
@@ -359,21 +403,103 @@ class SavesPage(QWidget):
                 saves.recover(profile)
             # the FM4 circuits' states out of the profile before it overflows (#850)
             try:
-                return save_editor.trim_circuit_states(
+                trim = save_editor.trim_circuit_states(
                     self.cfg, profile, getattr(plan, 'fm4_track', '') or '', task.cancelled,
-                    self._copy_progress(task), keep_automatic=keep)
+                    self._copy_progress(task), keep_automatic=keep, owner=owner,
+                    overrides=overrides)
             except saves.Cancelled:
                 raise
             except (saves.SaveError, OSError, ValueError, struct.error) as exc:
                 paths.log_error('check the save profile before the start', exc)
-                return None
+                trim = None
+            # FM4 cars of an older import under ids the id table changed (#925): asked about below.
+            # A best-effort check: any error is logged and the game starts (#925 review).
+            try:
+                ids = fm4_ids.pending(self.cfg, profile, task.cancelled)
+            except saves.Cancelled:
+                raise
+            except Exception as exc:
+                paths.log_error('check the garage for FM4 car ids before the start', exc)
+                ids = None
+            return trim, ids
 
-        def complete(trim):
+        def complete(result):
+            trim, ids = result
             note = trim.note() if trim is not None else ''
+            # the game stops on such a save: say so before it starts, not under its window (#1049)
+            if trim is not None and trim.warning and not self._play_refused_save(note):
+                self.message.setText('Launch cancelled.')
+                self.window.play.show_message(note, True, keep=True)
+                if failed is not None:
+                    failed('Launch cancelled.')
+                return
             if note:  # before the start, so a start error still shows over it
                 self.message.setText(note)
                 self.window.play.show_message(note, True, keep=True)
+            if ids is not None and not ids.changed():
+                self._tell_fm4_ids_left(profile, ids, launch)
+                return
+            if ids is not None:
+                self._ask_fm4_ids(profile, ids, launch, failed)
+                return
             launch()
 
         self._run('Backing up saves…' if automatic else 'Checking saves…', prepare, complete,
-                  abort_on_cancel=True)
+                  abort_on_cancel=True, failed=failed)
+
+    def _remember_fm4_ids_shown(self, profile):
+        try:
+            fm4_ids.tell(self.cfg, profile)
+        except OSError as exc:  # only means the list is shown again next time
+            paths.log_error('remember the FM4 cars left on their old ids', exc)
+
+    def _tell_fm4_ids_left(self, profile, found, launch):
+        """Before Play: nothing would change, but cars stay on their old ids (#925 review). Shown
+        once per profile and import, then the game starts."""
+        box = QMessageBox(self)
+        box.setWindowTitle('FM4 cars left on their old ids')
+        box.setText(found.left_aside())
+        box.addButton('OK', QMessageBox.AcceptRole)
+        box.exec()
+        self._remember_fm4_ids_shown(profile)
+        launch()
+
+    def _ask_fm4_ids(self, profile, found, launch, start_failed=None):
+        """Before Play: move the save's FM4 cars to their new ids (#925), or Not now (not asked
+        again for this profile until FM4 cars are imported again). A Move that fails or is
+        cancelled leaves the save as it was and does not start the game: the player sees why, and
+        the next Play asks again (Not now starts without moving); start_failed(message) as
+        before_launch's failed."""
+        ask = QMessageBox(self)
+        ask.setWindowTitle('Move FM4 cars to their new ids')
+        ask.setText(found.question())
+        move = ask.addButton('Move', QMessageBox.AcceptRole)
+        ask.addButton('Not now', QMessageBox.RejectRole)
+        ask.exec()
+        if ask.clickedButton() is not move:
+            try:
+                fm4_ids.decline(self.cfg, profile)
+            except OSError as exc:  # only means the player is asked again next time
+                paths.log_error('remember Not now for moving FM4 car ids', exc)
+            launch()
+            return
+
+        def moved(result):
+            if result is not None and result.skipped:  # the question listed them
+                self._remember_fm4_ids_shown(profile)
+            note = result.note() if result is not None else ''
+            if note:
+                self.message.setText(note)
+                self.window.play.show_message(note, False, keep=True)
+            launch()
+
+        def failed(message):
+            note = (f'{message} The save was not changed and the game was not started. Press Play '
+                    'again to try once more, or choose Not now to start without moving.')
+            self.message.setText(note)
+            self.window.play.show_message(note, True, keep=True)
+            if start_failed is not None:  # the start did not happen (#1092)
+                start_failed(message)
+
+        self._run('Moving FM4 cars…', lambda t: fm4_ids.move(self.cfg, profile, t.cancelled,
+                  self._copy_progress(t)), moved, abort_on_cancel=True, failed=failed)

@@ -132,7 +132,13 @@ def shipped_list():
     paths.ensure_tools_importable()
     import pipeline_list
     f = shader_prebuild.list_path()
-    return pipeline_list.load_list(str(f)) if f else None
+    if not f:
+        return None
+    shared = pipeline_list.load_list(str(f))
+    # Use the same platform list for prebuilding and excluding already shipped records from uploads.
+    if paths.IS_MACOS and (extra := f.with_name(shader_prebuild.MACOS_LIST_NAME)).is_file():
+        return pipeline_list.merge_lists([shared, pipeline_list.load_list(str(extra))])
+    return shared
 
 
 def collect_new(files, versions, sent: dict, shipped_keys: set) -> dict:

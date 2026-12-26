@@ -21,10 +21,10 @@ import tempfile
 import time
 
 from macos_drive_session import drive_session, Config, DriveSessionError
-from macos_drive_test import run_once, stop_game, DriveError
+from macos_drive_test import DriveError, require_steering_telemetry, run_once, stop_game
 from macos_drive_metrics import road_window
 from macos_drawable_metrics import frame_cadence, read_present_stages, summarize_drawables
-from forza_launcher import cleanenv, game, gpu, macos_game, shader_prebuild
+from forza_launcher import cleanenv, game, gpu, macos_game, shader_prebuild, shader_share
 from forza_launcher.config import _atomic_write, parse_toml
 import pipeline_list
 
@@ -132,10 +132,9 @@ def prebuild_shipped_list(cfg, session, folder):
             for arg in session.argv]
     unset = list(cleanenv.clean_environment().keys() - session.env.keys())
     plan = game.LaunchPlan(install, session.cwd, argv, session.env, unset, config, config.read_text())
-    path = shader_prebuild.list_path()
-    if path is None:
+    recipes = shader_share.shipped_list()
+    if recipes is None:
         raise DriveError("The launcher has no shipped shader list.")
-    recipes = pipeline_list.load_list(path)
     problems = pipeline_list.check_list(recipes)
     if problems:
         raise DriveError(f"Invalid shipped shader list: {problems[0]}")
@@ -182,7 +181,7 @@ def loaded_graphics_libraries(executable, listing):
     libraries = [directory / "librexgpu-xenos.dylib", directory / "vulkan/lib/libMoltenVK.dylib"]
     if (directory / "librexruntime.dylib").is_file():
         libraries.append(directory / "librexruntime.dylib")
-    mapped = [Path(line) for line in listing.splitlines() if line.startswith("/")]
+    mapped = [path for path in map(Path, listing.splitlines()) if path.is_absolute()]
     verified = []
     for library in libraries:
         matches = {path.resolve() for path in mapped if path.name == library.name}
@@ -190,7 +189,7 @@ def loaded_graphics_libraries(executable, listing):
             return None
         if matches != {library.resolve()}:
             raise DriveError(f"The game loaded an unexpected copy of {library.name}: {matches}")
-        verified.append(str(library.relative_to(directory)))
+        verified.append(library.relative_to(directory).as_posix())
     return verified
 
 
@@ -702,6 +701,7 @@ def measure_freeroam_run(cfg, directory, ticks, cache, probe, hashes, *, preset_
 
 def compare_freeroam(cfg, folder, report, *, prebuild=False, candidate_queued_frames=2,
                      launcher_preset=False, control_game_dir=None, candidate_game_dir=None):
+    require_steering_telemetry()
     cfg, candidate, timing = timing_configs(cfg, report, launcher_preset, control_game_dir, candidate_queued_frames,
                                           candidate_game_dir)
     first = ("2-ticks", "3-ticks", "preset") if launcher_preset else ("2-ticks", "3-ticks")

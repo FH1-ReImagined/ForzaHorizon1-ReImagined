@@ -230,8 +230,10 @@ driver; it needs a capture from an affected machine first to see which draw.
   have 1 memory types"), so compare screenshots of the same place instead.
 - **Direct3D 12 without Windows:** `tools/build_windows.sh`, then from the package folder
   `WINEPREFIX=<scratch prefix> GAMEID=0 PROTONPATH=GE-Proton11-1 umu-run ./forza.exe
-  --gpu_backend=d3d12 --game_data_root=Z:\...` (Windows paths under `Z:`). The input FIFO is
-  POSIX-only: use the `FORZA_AUTOPRESS="8:START,10:START,...,95:RT:40"` schedule. Set
+  --gpu_backend=d3d12 --game_data_root=Z:\...` (Windows paths under `Z:`), or
+  `tools/run_regpu_wine.sh`, which converts the paths itself. On Windows,
+  `FORZA_AUTOPRESS_FIFO` is a plain file the game tails (a `Z:` path, ASCII lines ending in LF
+  or CRLF); the `FORZA_AUTOPRESS="8:START,10:START,...,95:RT:40"` schedule works too. Set
   `FORZA_FRAMEDUMP_DIR` (a `Z:` path) or screenshots land in `/tmp`.
 - **Uninitialized render targets:** `--vulkan_render_target_initial_fill=2` (SDK patch 0042)
   fills every new color render target with magenta (64, 0, 64, 1) before its first use; any
@@ -803,7 +805,10 @@ and takes it out in Effects Mode (state 1), at the shutter (state 3 while the ph
 Big Shot keeps the front buffers to itself) and 250 ms after the screen's last frame (leaving
 photo mode). The setting holds one range, so the Big Shot, the online photo and FOCUS now ask
 for theirs through `src/platform/readback_wait.h`, which sets the range that covers all of them
-(`tests/readback_wait_test.cpp`). `FORZA_PHOTO_FOCUS_READBACK=0` switches it off.
+(`tests/readback_wait_test.cpp`). `FORZA_PHOTO_FOCUS_READBACK=0` switches it off. When the
+game cannot make the thread that ends the range (FOCUS) or its 10 minute limit (the Big Shot),
+FOCUS does not ask for the range (the next frame tries again) and the Big Shot gives it back at
+once, with one warning in the log (#1188).
 
 Cost: the depth's resolves wait for the GPU while the camera is up, and only there. In the
 camera, holding still (the preview accumulates), RX 9060 XT at render scale 1: at the default 60 fps
@@ -1186,8 +1191,8 @@ Not reproduced on Linux (TU4, RX 9060 XT on RADV, the reporter's settings, a new
 driven to the festival): FMV_01 played clean under RenderDoc, with render sync on (122 fps
 during the video) and with `FORZA_RENDER_SYNC=0` (main loop 240, render thread 122). Both
 machines enable the same Vulkan extensions (fragment shader interlock included). Not tried:
-the Windows build under Proton (its input FIFO is POSIX-only, and the video is 13 minutes of
-driving in). FMV_01 copied over a boot video (`T10_MS_Combined.wmv`) stays black, and over
+the Windows build under Proton (its input FIFO was POSIX-only at the time, and the video is
+13 minutes of driving in). FMV_01 copied over a boot video (`T10_MS_Combined.wmv`) stays black, and over
 the new-game intro (`Forza_Tone.wmv`) it is skipped, so it only plays in its own place.
 
 Reaching the video: a new `--user_data_root`, START through the boot videos and the title,
@@ -1383,15 +1388,17 @@ compiles it (`-DFORZA_REGPU_PLUGIN=ON`). When only the plugin fails to compile, 
 builds the game without it. Players turn it on in Settings > Graphics > Picture > Graphics API >
 ReGPU (experimental) (`launcher/forza_launcher/regpu.py`). forza.toml then gets
 `gpu_backend = "d3d12"` and `gpu_plugin = "regpu"`. A build without the plugin plays with Vulkan
-and shows a note. The Vulkan-only features (DLSS, FSR 3, SMAA, HDR, VR, ultrawide, shader prebuild)
-are off with it, as on the SDK's own Direct3D 12 backend.
+and shows a note. The Vulkan-only features (DLSS, FSR 3, SMAA, HDR, VR, ultrawide) are off with it, as on the
+SDK's own Direct3D 12 backend. Shader prebuild is off with it too; the SDK's own Direct3D 12
+backend has it since ReIGlue 1300 (#1074).
 
 - **GPU:** ReGPU uses the first adapter in DXGI's high-performance order. Laptops with an integrated
   GPU and a GeForce (Optimus) otherwise drew on the integrated one: `forza.exe` exports no
   `NvOptimusEnablement`, and a plugin DLL can't export it for the exe. `REGPU_ADAPTER=<n>` picks
   another adapter. regpu.log (`<cache_root>/regpu/`) names the one in use.
 - **Resolution:** the output size, upscaler and MSAA scene size come from the in-game Graphics
-  screen's saved choices (`graphics-settings.json`), and otherwise from the launcher's settings.
+  screen's saved choices (`graphics-settings.json`), and otherwise from the launcher's settings, key by
+  key: a Save stores only the rows the player changed (#1092), so a key it lacks is the launcher's.
 - **First start:** ReGPU compiles every shader in the game files (1,688) behind a boot screen, then
   builds the 1,183 pipelines from its recorded seed. Both are stored, and later starts load them in
   about 20 s. The first drives also compile the shaders the game makes in play (about 125). Until
@@ -1602,7 +1609,8 @@ first, which 1100's line says once the player turns on Detailed GPU reset report
 A measurement tool for the native renderer roadmap's first milestone (R0): per pass of the frame,
 the time of the three threads that limit it (the game's render thread, the GPU command decoder
 "GPU Commands" and the GPU recorder "GPU Recorder"; with the command processor not split, the
-decoder's column is the whole command processor), the GPU's time with `fh1_gpu_profile`, the
+decoder's column is the whole command processor), the GPU's time with `fh1_gpu_profile` (Vulkan, and
+Direct3D 12 since ReIGlue 1440), the
 draws the game submits per pass (counted where the game makes them, so the count does not change
 with the EDRAM tiles), and with the change-mask counter, per draw, which render state groups and
 recorder stages are unchanged since the previous draw. It ships off: without
@@ -1665,3 +1673,101 @@ What to keep in mind:
 - Not measured: the EDRAM surfaces a pass reads before writing them, who reads each resolve, and
   per-class GPU time (the GPU profile's rows are per label and class, the report shows them per
   label).
+
+### Pass deletion: what the frame costs without a pass (test only)
+
+Two environment variables, for measuring only (like `FORZA_TEST_NO_STENCIL_EXPORT`: no setting,
+no launcher option; the frame is wrong by design while either is set, and the log says so every
+10 seconds). They answer how much of each thread and of the GPU a pass takes, by taking it out.
+
+`FORZA_TEST_SKIP_PASS=<kinds>[,copies]` (ReIGlue 0680; needs the pass ledger on, since its marks
+name the passes): the GPU recorder returns at the top of IssueDraw for the draws of those passes.
+The render thread and the decoder still do all their work, so the change is the recorder's (or,
+unsplit, the command processor's per-draw part) and the GPU's draws. Without `copies` a skipped
+draw still binds its render targets as the draw would (the EDRAM ownership transfers into and out
+of the pass's surfaces stay) and the pass's resolves run; with `copies` neither does: the pass's
+EDRAM share on the GPU goes too, except that a skipped resolve still clears what it clears and,
+where a copy would run (a known copy shader), ends the render pass and marks its destination
+resolved (the passes that remain draw on the same
+cleared surfaces and load the same textures again, with old contents; the render targets' layout
+change a copy makes, and the HUD layer's mirror of the resolve, are not done). The kinds, by the ledger's labels on the track:
+
+| kind | labels | what |
+| --- | --- | --- |
+| `shadow` | `p6 #k`, `c2 #k`, `c3 #k`, each with `+j` | every segment of the sun's shadow maps: the track's (list groups 18-20) and the cars' (car passes 2 and 3, whose segments start in the same 1040-wide render target as the track's second one), with the frame's start before them |
+| `prepass` | `p0 #k` | the depth pre-pass |
+| `cube` | `p1 #k` | the reflection cube's six faces |
+| `scene` | `p4 #k`, `+1` to `+3` | the 3D scene: its tiles and the tiles' resolves |
+| `tiles` | the same, read again | the scene's second and third EDRAM tiles only |
+| `post` | `p4 #k +4` on | post-processing, bloom, the minimap, the HUD |
+| `mask` | `mask #k`, `+j` | the sun's shadow mask |
+| `cars` | `c<pass> #k` | the cars-only segments |
+| `start` | `start`, `+j` | the frame's segments before its first named one |
+| `none` | | nothing: the baseline run (the game marks the pass ids as in the others) |
+| `pN`, `pN+A`, `pN+A-B`, `cN` | | a presentation (cars-only) pass N: its named segments, or those A to B after them (`p6`: the track's shadow map segments only, what `shadow` was before) |
+
+A segment's label is only known at its end (it is the first pass whose lists it draws), so with the
+switch set the game's class marks carry each draw's pass id so far. Until the segment has drawn a
+pass's lists (a clear, D3D's own draws, other lists, a car drawn before the track's lists), the
+label is predicted from what the segment drew first (nothing yet, D3D or UP draws, another list, or
+a car of pass N) and the label of the segment before it: the label such a segment had at the same
+place in an earlier frame, else the last one. So a frame whose structure changes from one frame to
+the next is followed as long as its segments start differently: at 30-50 fps the shadow maps do (a
+second track shadow map, which starts with D3D's draws, comes and goes before the cars' one, which
+starts with other lists). What no rule can tell before the segment ends is the same start ending as
+different labels: a segment's clear before anything else, and a cars' shadow map that the track
+draws lists into after the cars (it is then `p6 #k`, else `c3 #k`), which at 30-50 fps changes from
+frame to frame. That is why `shadow` takes all of the shadow maps' segments: the pattern `p6` alone
+keeps that error. The recorder counts the draws whose pass id was not their segment's final label,
+and `tools/pass_cost_report.py --check` fails when they are above 1% of the skipped draws and
+resolves (`deletion switch skipped only its passes`); its table has the skipped draws and resolves
+per label (`del`). The check is meant for the measured windows (`--windows`); over a whole run the
+loading fails it. Measured: in the benchmark at 240 fps on a Ryzen 7 7800X3D (class A, the previous
+prediction, `shadow` then `p6`) 0 to 0.8% in the measured window; at 30-50 fps the previous
+prediction missed far more (the class B laptop's shadow runs 4.3-5%, 20% at 30 fps on class A); with
+this rule and `shadow`, a 30 fps run on class A had 0.02% in the measured window and at most 0.20%
+in every window from the first one with whole race frames, and five runs on the class B laptop (GTX
+1650 Ti, about 50 fps) 0.00-0.01% in the measured minute and at most 0.35% in those windows (the
+loading and the window in which the race's first frames appear fail it). `tiles` and `post` assume
+the default three-tile scene (`scene_msaa=game`); the skipped draws do not follow the HUD layer's
+switch, so `post` is for runs without an upscaler or an independent scene size. A skipped draw can
+change what other passes cost (deleting the depth pre-pass makes the scene shade more; a skipped
+resolve leaves its texture and its clear undone): compare the other passes' zones between runs
+before reading a pass's number, against a baseline with `FORZA_TEST_SKIP_PASS=none` (the pass ids
+cost the marks a little). Also lost with a skipped draw: its occlusion query samples (the game may
+cull other things the next frame), its memexport writes, and its texture and memory uploads (they
+move into the next pass that uses the same textures), and the window offset and viewport that a
+fractional raster's resolves read from the last draw (#785, #879). D3D12 binds nothing for a skipped
+draw, and off the host render target path a skipped resolve does not clear (both are logged once);
+in VR the right eye's replay reads the marks again, so `tiles` skips its scene; the native
+renderer's own shadow mask draws are not skipped. A draw between the game's last segment end and the
+swap (none in the benchmark) is decided with the next frame's first pass id.
+
+`FORZA_TEST_SKIP_LIST_GROUPS=18,19,20` (the game): the RunCommandBuffer hook (`sub_824469B0`)
+does not run the track's and procedural models' command lists of those list groups (pass x 3 +
+layer; 18-20 are the shadow maps' three layers): nothing of them is made on the render thread, so
+the decoder, the recorder and the GPU never see them either. With the ledger on, the segments keep
+their labels. The difference between this and `FORZA_TEST_SKIP_PASS` for the same lists is the
+render thread's and the decoder's part. With `native_lists=shadow` the skipped lists are still
+registered with the plugin before the hook returns.
+
+    FORZA_TEST_SKIP_PASS=shadow,copies forza ... --fh1_pass_cost_csv=pass.csv
+    FORZA_TEST_SKIP_LIST_GROUPS=18,19,20 forza ... --fh1_pass_cost_csv=pass.csv
+
+## Clear views on their 1x owner (#1221)
+
+The game's D3D Clear of a 1x depth buffer draws a 1x rectangle list and then a rectangle list on
+a 4x surface of half the pitch over the same EDRAM tiles (each 4x pixel a 2x2 block of 1x pixels).
+On Vulkan, ReIGlue 1510 can draw that 4x view on the 1x render target at twice its coordinates when
+the result is bit for bit the same (depth only, z ALWAYS, stencil off, axis-aligned rectangles on
+the half grid of the 4x pixels, one depth, a pass-through vertex shader; render scale 1, no VR, no
+scene/HUD split), so the sun shadow map's clears no longer move it between a 4x and a 1x render
+target. The switch `vulkan_clear_view_on_owner` is on by default since ReIGlue 1590 and applies at
+Render scale 1 on host render targets, without AMD FSR 3, NVIDIA DLSS or a separate Anti-aliasing
+method, and outside VR; `false` draws the 4x view as before. Measured with the switch off against
+on: on Windows on an Intel UHD the built-in benchmark went from 8.0 to 8.9 fps; on a GeForce GTX
+1650 Ti the shadow map's transfer rows went to 0 with the frame rate unchanged (that run is limited
+by the CPU); the pictures and the resolved shadow maps were byte-identical on all three GPUs
+(also a Radeon RX 9060 XT on Linux).
+[sdk_patches.md](sdk_patches.md#reiglue-1510-direct3ds-clear-view-drawn-on-its-1x-owner-off-by-default-1221)
+and [the 1590 section](sdk_patches.md#reiglue-1590-clear-views-on-their-1x-owner-by-default-1221) have what was measured.

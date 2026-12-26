@@ -275,12 +275,16 @@ def stop_game(child):
                 child.wait()
 
 
+def require_steering_telemetry():
+    if 4 not in getattr(telemetry, "SIZES", {}):
+        raise DriveError("this checkout needs FH1T v4 steering diagnostics (#1005); "
+                         "update the checkout and rebuild the Mac game before running the drive")
+
+
 def run_once(output, seconds, max_frame_ms, *, target_fps=None, drawable_probe=None, session=None, observe_road=None):
     result = {"passed": False}
     try:
-        if 4 not in getattr(telemetry, "SIZES", {}):
-            raise DriveError("this checkout needs FH1T v4 steering diagnostics (#1005); "
-                             "update the checkout and rebuild the Mac game before running the drive")
+        require_steering_telemetry()
         with (nullcontext(session) if session is not None else drive_session(output)) as session, ExitStack() as stack:
             for name in ("gamepad.fifo", "markers.fifo"):
                 path = output / name

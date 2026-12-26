@@ -74,7 +74,8 @@ def prepare_archive(archive, asset, version, destination, config_dir, protected=
         job = {"destination": str(destination), "staged": str(staged), "backup": str(work / "previous"),
                "fingerprint": [info.st_dev, info.st_ino], "version": version,
                "parent_pid": os.getpid(), "result": str(config_dir / "update-result.txt"),
-               "log": str(config_dir / "update-install.log"), "ready": str(work / "ready")}
+               "log": str(config_dir / "update-install.log"), "ready": str(work / "ready"),
+               "args": paths.relaunch_args()}
         job_file = work / "job.json"
         job_file.write_text(json.dumps(job), encoding="utf-8")
         return helper, job_file, job

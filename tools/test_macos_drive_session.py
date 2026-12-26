@@ -106,6 +106,46 @@ class DriveSessionTest(unittest.TestCase):
         self.assertFalse(session.cwd.exists())
         self.assertFalse(self.cache.exists())
 
+    def test_menu_validation_can_start_cold_with_an_existing_cache(self):
+        self.cache.mkdir()
+        warm = self.cache / "existing.vkpc"
+        warm.write_bytes(b"previous")
+        with drive_session(self.base / "result", self.cfg, warm_cache=False) as session:
+            args = dict(a[2:].split("=", 1) for a in session.argv[1:])
+            self.assertEqual(list(Path(args["cache_root"]).iterdir()), [])
+        self.assertEqual(warm.read_bytes(), b"previous")
+
+    def test_imported_xenia_career_uses_its_own_copy_and_identity(self):
+        xuid = "E000000123456789"
+        self.cfg.profile.update(mode="xenia", xenia_xuid=xuid)
+        source = self.base / "xenia content"
+        self.cfg.profile["xenia_content"] = str(source)
+        original = source / xuid / "4D5309C9/00000001/ForzaProfile/ForzaProfile"
+        original.parent.mkdir(parents=True)
+        original.write_bytes(b"emulator save")
+        imported = saves.profile_for(self.cfg)
+        with self.assertRaisesRegex(DriveSessionError, "no imported Xenia career"):
+            with drive_session(self.base / "missing", self.cfg):
+                self.fail("used the native career or imported from Xenia during a benchmark")
+        self.assertFalse(imported.root.exists())
+        save = imported.folder / "ForzaProfile" / "ForzaProfile"
+        save.parent.mkdir(parents=True)
+        save.touch()
+        with self.assertRaisesRegex(DriveSessionError, "no imported Xenia career"):
+            with drive_session(self.base / "empty", self.cfg):
+                self.fail("accepted a career without profile data")
+        save.write_bytes(b"progressed in the launcher")
+        with drive_session(self.base / "result", self.cfg) as session:
+            args = dict(a[2:].split("=", 1) for a in session.argv[1:])
+            clone = Path(args["user_data_root"]) / save.relative_to(imported.root)
+            config = parse_toml(Path(session.env["FORZA_GAME_CONFIG"]).read_text())
+            self.assertEqual(config["profile_xuid"], xuid)
+            self.assertEqual(clone.read_bytes(), b"progressed in the launcher")
+            clone.write_bytes(b"private test")
+        self.assertEqual(save.read_bytes(), b"progressed in the launcher")
+        self.assertEqual(original.read_bytes(), b"emulator save")
+        self.assertEqual(self.save.read_bytes(), b"original")
+
     def test_busy_and_linked_saves(self):
         with saves.locked(self.profile), self.assertRaisesRegex(DriveSessionError, "Close the game"):
             with drive_session(self.base / "busy", self.cfg):

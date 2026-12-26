@@ -8,16 +8,29 @@ presenter's spatial upscaling filter. Changes require restarting the game.
 These controls appear only for an NVIDIA GPU. A saved DLSS setting is inactive
 on AMD, Intel or an unknown GPU: it does not download the runtime or override
 the native renderer settings.
+DLSS and DLAA are also not offered on an NVIDIA card the launcher knows by its current name to be without RTX
+(a GeForce GTX, GT or MX, a GeForce 9xx, a Quadro K, M, P or T card, a TITAN X, Xp or V, or an NVIDIA T400, T600,
+T1000 or T1200): such a card cannot run them. The name is the one of "Check this PC again", not the one of the first
+start. When the launcher has no name, only the vendor, or a datacenter card (Tesla T4, A10, L4), they stay offered
+(#1181). A saved DLSS mode or DLAA stays in launcher.json, but Play starts without it (the game's own
+anti-aliasing) and says so on the Play page; Settings shows the reason on the Anti-aliasing row. When the player
+then picks another method there (Anti-aliasing, Upscaling filter or Anti-aliasing post effect), that method is used
+and the saved DLSS value is cleared; other changes leave it alone.
 
 On first Play, the launcher downloads the runtime and its license directly from
 NVIDIA's public DLSS SDK, verifies pinned SHA-256 hashes, and stores them under
 `<data folder>/graphics/nvidia-dlss/<SDK revision>`. Later launches reuse verified
 files offline; changed or incomplete files are downloaded again. Preparation runs
-in the background and can be cancelled. No manual DLL copying or system
+in the background. No manual DLL copying or system
 installation is needed. Completed downloads are moved into the private runtime
 folder instead of retaining a second copy. Unchanged-file verification is cached;
 settings previews do not hash binaries. Session-owned status files are removed
 when the game ends.
+
+Select **Cancel** during DLSS setup to stop the game from launching, even if
+setup has just finished. If the launcher is downloading DLSS only for the
+in-game graphics menu and the download fails, the game still starts with
+native rendering.
 
 The output selector sets the native HUD/menu/label resolution independently of
 the scene. `NGX_DLSS_GET_OPTIMAL_SETTINGS` supplies the scene dimensions for the

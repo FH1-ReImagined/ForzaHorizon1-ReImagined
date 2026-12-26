@@ -72,6 +72,10 @@ NAMES = {
     "MapleValley": "Maple Valley", "Nurburgring": "Nürburgring Nordschleife",
     "NurburgringF1": "Nürburgring GP", "RoadAmerica": "Road America", "RoadAtlanta": "Road Atlanta",
     "SunsetInfield": "Sunset Peninsula", "TopGear": "Top Gear Test Track",
+    # FM1-only circuits (tools/fm1_tracks.py OWN_CIRCUITS), staged under names of their own
+    "FM1Fujimi": "Fujimi Kaido Hill Climb", "FM1Tokyo": "Tokyo", "FM1NewYork": "New York",
+    "FM1PacificShipyards": "Pacific Shipyards", "FM1Rio": "Rio de Janeiro", "FM1AlpineRing": "Alpine Ring",
+    "FM1BlueMountains": "Blue Mountains", "FM1RoadAtlanta": "Road Atlanta", "FM1TestTrack": "Test Track",
 }
 NOT_CIRCUITS = re.compile(r"(?i)^(homespace\d*|ui.*)$")  # FM4's garage sets and menu scenes
 
@@ -89,6 +93,13 @@ EXPERIMENTAL_SHORT = ("Experimental: free driving and timed laps on the circuit 
 
 # Disc 1's files the converter reads besides the circuits' folders.
 DISC1_COMMON = ("default.xex", "Media/db", "Media/physics", "Media/AI/Tracks")
+
+# Forza Motorsport (2005, original Xbox) circuits (#930, tools/fm1_tracks.py): FM1's visuals on FM4's
+# collision, AI lines and names of the same circuit. Their models take the drawing data (command
+# buffers) of FM4 models from these circuits, so Disc 1 must have them.
+FM1_TEMPLATES = ("Tsukuba", "Suzuka")
+FM1_SUFFIX = " (FM1)"
+MEGA_IN_IMAGE = "media/cabs/mega.ca2"  # FM1's database archive: the FM1-only circuits' grid and lap
 
 
 class Fm4TrackError(Fm4Error):
@@ -183,7 +194,13 @@ def select(cfg, key: str):
 
 def choices(cfg) -> list:
     """[(key, label)] for the picker: Colorado first."""
-    return [(DEFAULT, COLORADO)] + [(i["key"], f"{i['name']} (FM4, experimental)") for i in installed(cfg)]
+    def text(i):
+        if i.get("kind") in ("fh2ff", "fh2"):
+            return f"{i['name']} (FH2 world, experimental)"
+        if i.get("source") == "FM1":  # its name already says (FM1)
+            return f"{i['name']} (experimental)"
+        return f"{i['name']} (FM4, experimental)"
+    return [(DEFAULT, COLORADO)] + [(i["key"], text(i)) for i in installed(cfg)]
 
 
 def remove(cfg, key: str):
@@ -452,7 +469,7 @@ def laps(cfg, key: str) -> list:
 
 def lap_circuits(cfg) -> list:
     """[(key, name)] of the imported circuits and of those with laps (removed since), by name."""
-    names = {i["key"]: i.get("name", i["key"]) for i in installed(cfg)}
+    names = {i["key"]: i.get("name", i["key"]) for i in installed(cfg) if i.get("kind") not in ("fh2ff", "fh2")}  # no lap timer in a world
     try:
         for p in (store(cfg) / LAPS).glob("*.jsonl"):
             lower = {k.lower(): v for k, v in NAMES.items()}
@@ -500,11 +517,111 @@ def estimate(disc: Disc, names) -> tuple:
     return kept, kept + (max(sizes) * 7 if sizes else 0)
 
 
-def build(cfg, disc: Disc, names, progress=lambda f, text: None, cancelled=lambda: False, runner=run_tool):
+def _fm1_image_tracks(image) -> dict:
+    """{FM1 folder name, lower case: its path in the image} of the circuits an FM1 disc image
+    (the original Xbox's XGD1, or a plain XDVDFS image: tools/xiso_extract.py) holds."""
+    import xiso_extract
+    try:
+        iso = xiso_extract.open_iso(image)
+    except (OSError, xiso_extract.IsoError) as e:
+        raise Fm4TrackError(f"{Path(image).name} could not be read as a disc image: {e}") from None
+    try:
+        out = {}
+        for e in iso.entries():
+            parts = e.path.replace("\\", "/").split("/")
+            if (len(parts) == 4 and parts[0].lower() == "media" and parts[1].lower() == "tracks"
+                    and parts[3].lower() == "quickpreview1.xb2"):
+                out[parts[2].lower()] = "/".join(parts[:3])
+            if (len(parts) == 4 and parts[0].lower() == "media" and parts[1].lower() == "tracks"
+                    and parts[3].lower() == "quickpreview1.col"):  # FM1-only circuits' collision
+                out["/".join(parts).lower()] = "/".join(parts)
+            if "/".join(parts).lower() == MEGA_IN_IMAGE:  # the FM1-only circuits' grid and lap
+                out[MEGA_IN_IMAGE] = "/".join(parts)
+        return out
+    except xiso_extract.IsoError as e:
+        raise Fm4TrackError(f"{Path(image).name}: {e}") from None
+    finally:
+        iso.close()
+
+
+def fm1_folder(fm1_choice, names, work: Path, progress=lambda d, t, n: None, cancelled=lambda: False) -> Path:
+    """The FM1 disc's folder for the circuits `names` (FM4 folder names): the chosen folder, or
+    those circuits' folders read from the chosen disc image into work/fm1."""
+    choice = Path(fm1_choice)
+    if not choice.is_file():
+        return choice
+    paths.ensure_tools_importable()
+    import fm1_tracks
+    import xiso_extract
+    have = _fm1_image_tracks(choice)
+    folders = {n: (fm1_tracks.CIRCUITS.get(n) or fm1_tracks.OWN_CIRCUITS.get(n) or ("",))[0].lower() for n in names}
+    wanted = [have[f] for f in folders.values() if f in have]
+    if any(n in fm1_tracks.OWN_CIRCUITS for n in names):  # their grid, cameras and lap: the database archive
+        wanted.append("media/cabs/Mega.ca2")
+    out = work / "fm1"
+    iso = xiso_extract.open_iso(choice)
+    try:
+        fm4cars._extract(iso, out, wanted, "Reading FM1's disc: ", progress, cancelled)
+    finally:
+        iso.close()
+    return out
+
+
+def _fm1_own() -> dict:
+    """tools/fm1_tracks.py OWN_CIRCUITS: FM1 circuits FM4 has no collision of, made from FM1's own"""
+    paths.ensure_tools_importable()
+    import fm1_tracks
+    return fm1_tracks.OWN_CIRCUITS
+
+
+def fm1_circuits(fm1_dir) -> list:
+    """The circuits of Forza Motorsport's (2005, original Xbox) disc that can be imported, by FM4
+    folder name (tools/fm1_tracks.py CIRCUITS): fm1_dir is the disc's folder or its disc image.
+    Raises Fm4TrackError in plain words when it is not that disc."""
+    paths.ensure_tools_importable()
+    import fm1_tracks
+    if Path(fm1_dir).is_file():
+        have = _fm1_image_tracks(fm1_dir)
+        if not have:
+            raise Fm4TrackError(f"{Path(fm1_dir).name} is not Forza Motorsport's disc image: it has no "
+                                "circuits under media/Tracks.")
+        found = [c for c, (f1, _) in fm1_tracks.CIRCUITS.items() if f1.lower() in have]
+        if MEGA_IN_IMAGE in have:
+            found += [c for c, own in fm1_tracks.OWN_CIRCUITS.items()
+                      if own[0].lower() in have and f"media/tracks/{own[0].lower()}/quickpreview1.col" in have]
+        if not found:
+            raise Fm4TrackError(f"{Path(fm1_dir).name} has none of the circuits the import knows "
+                                f"({', '.join(display_name(c) for c in fm1_tracks.CIRCUITS)}).")
+        return found
+    tracks = fm1_tracks.fm1_tracks_dir(str(fm1_dir))
+    if not tracks:
+        raise Fm4TrackError(f"{Path(fm1_dir).name} is not Forza Motorsport's disc: it has no media/Tracks folder. "
+                            "Choose the original Xbox game's disc image, or the folder with its disc's files.")
+    found = [c for c, (f1, _) in fm1_tracks.CIRCUITS.items() if fm1_tracks.find_ci(tracks, f1, "QuickPreview1.xb2")]
+    if fm1_tracks.find_ci(str(fm1_dir), "media", "cabs", "Mega.ca2"):  # FM1-only circuits: their grid and lap
+        found += [c for c, own in fm1_tracks.OWN_CIRCUITS.items()
+                  if fm1_tracks.find_ci(tracks, own[0], "QuickPreview1.xb2")
+                  and fm1_tracks.find_ci(tracks, own[0], "QuickPreview1.col")]
+    if not found:
+        raise Fm4TrackError(f"{Path(fm1_dir).name} has none of the circuits the import knows "
+                            f"({', '.join(display_name(c) for c in fm1_tracks.CIRCUITS)}).")
+    return found
+
+
+def build(cfg, disc: Disc, names, progress=lambda f, text: None, cancelled=lambda: False, runner=run_tool,
+          fm1_dir=None):
     """Converts and installs the circuits `names` (FM4 folder names) of `disc`. A circuit imported
-    before is replaced once its new conversion is complete. Returns a message for the player."""
+    before is replaced once its new conversion is complete. Returns a message for the player.
+    fm1_dir: Forza Motorsport's (2005) disc folder or disc image: the circuits are FM1's (#930), laid out as FM4
+    ones by tools/fm1_tracks.py with FM4's collision, AI lines and names for them, and replace an
+    FM4 import of the same circuit."""
     if not names:
         raise Fm4TrackError("Choose at least one circuit.")
+    if fm1_dir is not None:
+        missing = [t for t in FM1_TEMPLATES if t not in disc.circuits]
+        if missing:
+            raise Fm4TrackError(f"FM1 circuits take FM4 models' drawing data from {' and '.join(missing)}, "
+                                "which this Disc 1 does not have.")
     game = Path(cfg.game_files())
     if not (game / "default.xex").is_file() or not (game / "media" / "zipmanifest.xml").is_file():
         raise Fm4TrackError("FH1's game files are not set up yet: open Setup first.")
@@ -520,7 +637,8 @@ def build(cfg, disc: Disc, names, progress=lambda f, text: None, cancelled=lambd
         if old.is_dir() and not old.is_symlink():
             fm4cars._remove(old)
     work = Path(tempfile.mkdtemp(prefix=".work-", dir=root))
-    steps = len(names) * 3 + 1
+    per = 4 if fm1_dir is not None else 3
+    steps = len(names) * per + 1
     done = [0]
 
     def step(text, inner=0.0):
@@ -528,19 +646,33 @@ def build(cfg, disc: Disc, names, progress=lambda f, text: None, cancelled=lambd
 
     imported, failed = [], []
     try:
-        src = disc.folder(names, lambda d, t, n: step(n, d / t if t else 0), cancelled)
+        own = set(_fm1_own()) if fm1_dir is not None else set()
+        wanted = ([n for n in names if n not in own]  # FM1-only circuits have no FM4 folder
+                  + ([t for t in FM1_TEMPLATES if t not in names] if fm1_dir is not None else []))
+        src = disc.folder(wanted, lambda d, t, n: step(n, d / t if t else 0), cancelled)
+        if fm1_dir is not None:  # a disc image: the chosen circuits' folders are read from it
+            fm1_dir = fm1_folder(fm1_dir, names, work, lambda d, t, n: step(n, d / t if t else 0), cancelled)
         done[0] = 1
         for folder in names:
             if cancelled():
                 raise Cancelled()
-            name = display_name(folder)
+            name = display_name(folder) + (FM1_SUFFIX if fm1_dir is not None else "")
 
             def circuit_step(k, text, name=name):  # k: converter steps finished with this line
                 done[0] += k
                 step(f"{name}: {text}")
+            staged = work / (key_of(folder) + "-fm1")
             try:
-                _build_one(cfg, src, folder, game, Path(update), work / key_of(folder), name,
-                           circuit_step, cancelled, runner)
+                circuit_src, source = src, "FM4"
+                if fm1_dir is not None:
+                    # FM1's visuals in an FM4-disc-shaped folder, with FM4's files for the circuit
+                    circuit_step(0, "laying out FM1's circuit")
+                    runner(tool_command("fm1_tracks.py", "stage", fm1_dir, src, folder, staged),
+                           _tool_env(), lambda line: circuit_step(0, line[:120]), cancelled)
+                    circuit_step(1, "laid out")
+                    circuit_src, source = staged, "FM1"
+                _build_one(cfg, circuit_src, folder, game, Path(update), work / key_of(folder), name,
+                           circuit_step, cancelled, runner, source)
                 imported.append(name)
             except Fm4TrackError as e:
                 failed.append(f"{name}: {e}")
@@ -548,19 +680,22 @@ def build(cfg, disc: Disc, names, progress=lambda f, text: None, cancelled=lambd
                 raise
             finally:
                 shutil.rmtree(work / key_of(folder), ignore_errors=True)
-            done[0] = 1 + 3 * (names.index(folder) + 1)
+                shutil.rmtree(staged, ignore_errors=True)
+            done[0] = 1 + per * (names.index(folder) + 1)
     finally:
         fm4cars._remove(work)  # when a program still holds a file of it, the next import deletes it
     if not imported:
         raise Fm4TrackError("No circuit could be imported. " + " ".join(failed[:3]))
-    msg = (f"Imported {len(imported)} Forza Motorsport 4 circuit(s): {', '.join(imported)}. Choose one "
+    game_name = "Forza Motorsport (2005)" if fm1_dir is not None else "Forza Motorsport 4"
+    msg = (f"Imported {len(imported)} {game_name} circuit(s): {', '.join(imported)}. Choose one "
            "on the Play page to drive it (experimental).")
     if failed:
         msg += f" {len(failed)} could not be converted: " + "; ".join(failed[:3])
     return msg
 
 
-def _build_one(cfg, disc_root: Path, folder, game: Path, update: Path, work: Path, name, step, cancelled, runner):
+def _build_one(cfg, disc_root: Path, folder, game: Path, update: Path, work: Path, name, step, cancelled, runner,
+               source="FM4"):
     key = key_of(folder)
     track_src = fm4cars._find_ci(disc_root, "Media", "tracks", folder)
     db = fm4cars._find_ci(disc_root, "Media", "db", "gamedb.slt")
@@ -579,7 +714,12 @@ def _build_one(cfg, disc_root: Path, folder, game: Path, update: Path, work: Pat
                         *(("--fm4-ai", ai) if ai else ())),
            env, say, cancelled)
     step(1, "converting the layout, zones and collision")
-    runner(tool_command("fm4_pvs.py", "convert", mod, game, out), env, say, cancelled)
+    # FM1's circuits: zones of their own and their six neighbours' instances, without the next ring's
+    # (#940's FM4_PVS_FAR_NEAR). FM1's meshes are models of their own, so a zone and its six then
+    # ask for more models and textures than UpdatePVS's load list of 6,144 holds: Tokyo's 3,023 and
+    # 1,268 faulted in CachedLoadBatcher::AddRequest as it loaded; its 2,594 and 1,100 drive (#933).
+    pvs_env = dict(env, FM4_PVS_FAR_NEAR="0") if source == "FM1" else env
+    runner(tool_command("fm4_pvs.py", "convert", mod, game, out), pvs_env, say, cancelled)
     step(1, "installing")
     staged = work / "staged"
     # the track: the converted loose files, then the mod's own track folder over them
@@ -618,7 +758,7 @@ def _build_one(cfg, disc_root: Path, folder, game: Path, update: Path, work: Pat
     ribbon = free_roam_ribbon(track_src)
     spawn = spawn_of(disc_root, folder, ribbon)
     _ensure_festival_node(dest, spawn)
-    info = {"format": FORMAT, "key": key, "folder": folder, "name": name, "ribbon": ribbon,
+    info = {"format": FORMAT, "key": key, "folder": folder, "name": name, "source": source, "ribbon": ribbon,
             "spawn": spawn, "imported": time.strftime("%Y-%m-%d %H:%M"),
             "size": _tree_size(staged) + _tree_size(db_mod)}
     (staged / MARKER).write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -677,8 +817,9 @@ def _gamedb_of(mod_dir: Path):
 
 
 def merge_db(base_db: Path, track_db: Path, out_db: Path):
-    """out_db: base_db (another mod's database) with the track's rows (its Environments row and
-    free roam's Tracks row, tools/fm4_track_mod.write_db) put in."""
+    """out_db: base_db (another mod's database) with the track's rows put in: its Environments row
+    and free roam's Tracks row (tools/fm4_track_mod.write_db), and the Tracks rows of its own
+    environment that are its alone (an FH2 world's races and arenas, tools/fh2ff_world.py)."""
     out_db.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(base_db, out_db)
     src = sqlite3.connect(f"file:{track_db.as_posix()}?mode=ro", uri=True)
@@ -689,6 +830,9 @@ def merge_db(base_db: Path, track_db: Path, out_db: Path):
             raise Fm4TrackError("The circuit's database has no free roam row: import it again.")
         cols = [r[1] for r in src.execute("PRAGMA table_info(Environments)")]
         env = src.execute("SELECT * FROM Environments WHERE Id=?", (row[1],)).fetchone()
+        tcols = [r[1] for r in src.execute("PRAGMA table_info(Tracks)")]
+        own = src.execute("SELECT * FROM Tracks WHERE EnvironmentId=? AND MediaName=? AND id<>?",
+                          (row[1], row[0], FREE_ROAM_TRACK)).fetchall()
     finally:
         src.close()
     db = sqlite3.connect(out_db)
@@ -700,6 +844,13 @@ def merge_db(base_db: Path, track_db: Path, out_db: Path):
                        f"({','.join('?' * len(pairs))})", [v for _, v in pairs])
         db.execute("UPDATE Tracks SET MediaName=?, EnvironmentId=?, RibbonIndex=? WHERE id=?",
                    (*row, FREE_ROAM_TRACK))
+        if own:
+            have = {r[1] for r in db.execute("PRAGMA table_info(Tracks)")}
+            keep = [i for i, c in enumerate(tcols) if c in have]
+            at = tcols.index("id")
+            db.execute(f"DELETE FROM Tracks WHERE id IN ({','.join('?' * len(own))})", [r[at] for r in own])
+            db.executemany(f"INSERT INTO Tracks ({','.join(tcols[i] for i in keep)}) VALUES "
+                           f"({','.join('?' * len(keep))})", [[r[i] for i in keep] for r in own])
         db.commit()
     finally:
         db.close()
@@ -774,7 +925,8 @@ def configure(cfg, env: dict, args: list, unset: list, notes: list, write=True):
     if info is None:
         return None
     folder = Path(info["path"])
-    if write:
+    world = info.get("kind") in ("fh2ff", "fh2")  # an FH2 world (fh2ffworld.py): its own switches
+    if write and not world:
         spawn_file = folder / SPAWN_FILE
         try:
             with spawn_file.open(encoding="utf-8") as f:
@@ -792,14 +944,21 @@ def configure(cfg, env: dict, args: list, unset: list, notes: list, write=True):
             have = [] if a == "--forza_mods=" + mods.NONE else a.split("=", 1)[1].split("|")
             args[i] = "--forza_mods=" + "|".join([m for m in have if m not in extra] + extra)
     args.append(f"--fm4_track_dir={folder}")
+    # No Discord activity (it would name an area of Colorado), and the window skips the
+    # session's shader-list upload (fm4_track).
+    if not any(a.startswith("--discord_presence") for a in args):
+        args.append("--discord_presence=false")
+    if world:
+        # an FH2 world keeps the server the Online settings chose: single player and online
+        # free roam both start on the world's road, in a room of the world's own
+        from . import fh2ffworld
+        fh2ffworld.configure(info, env, notes, room=str(cfg.settings.get("live_room", "") or ""))
+        return info
     # Other players are in Colorado: a circuit plays offline, and nothing of it goes online. No
-    # server (so no online play, challenges or co-op results), no Discord activity (it would name
-    # an area of Colorado), and the window skips the session's shader-list upload (fm4_track).
+    # server (so no online play, challenges or co-op results).
     env["FORZA_SERVER"] = ""
     if "FORZA_SERVER" in unset:
         unset.remove("FORZA_SERVER")
-    if not any(a.startswith("--discord_presence") for a in args):
-        args.append("--discord_presence=false")
     notes.append(f"Starting on the Forza Motorsport 4 circuit {info['name']} (experimental, offline). "
                  "Choose FH1's Colorado on the Play page to drive in Colorado again.")
     return info

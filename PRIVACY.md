@@ -2,7 +2,7 @@
 
 This policy covers Forza Horizon 1: ReImagined: the Windows installer, the Linux packages, the launcher, the game the launcher builds on your PC, the project's public Forza Live server, and the project website, forza.dyotson.dev, with its optional website accounts. It says what is sent over the network, when, where it goes, what is stored and for how long, what is public, and how to turn each thing off.
 
-Last updated: 2026-11-13. Every change to this policy is a change to this file, so its history on GitHub lists them: https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/commits/main/PRIVACY.md
+Last updated: 2026-12-05. Every change to this policy is a change to this file, so its history on GitHub lists them: https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/commits/main/PRIVACY.md
 
 ## In short
 
@@ -13,7 +13,7 @@ Last updated: 2026-11-13. Every change to this policy is a change to this file, 
   - asking the public server for your progress in its daily and weekly challenges, while the Play page is open;
   - a check for launcher updates on GitHub each time the launcher opens;
   - your activity in the game (with your car, the event and the area of Colorado), shown through the Discord desktop app if it is running.
-- One choice turns all of them off: "Online features" in the Windows installer, or the same question the launcher asks the first time it opens on Linux. You can also turn each one off later in the launcher; see "How to turn each thing off".
+- One choice turns all of them off: "Online features" in the Windows installer, or the Classic preset during launcher setup. Presets and individual options can be changed from Play > Play preset. You can also turn each one off later in the launcher; see "How to turn each thing off".
 - Separately, on Windows with an NVIDIA graphics card, the first Play downloads NVIDIA's DLSS runtime from GitHub, and actions you start (Build, Make HD pack, Make decal pack) download tools. See "Downloads".
 - Online > Servers > "Offline" stops all contact with game servers.
 - When you play online, the server receives your gamertag, a random player ID (your XUID) and your IP addresses. Other players see your gamertag and XUID, and the server gives the players in your room your IP addresses so that their games can connect to yours.
@@ -174,9 +174,9 @@ Your IP address and other players:
 
 - Windows installer: it shows this policy and the "Online features" choice (ticked by default; untick it to turn all of the features above off). It installs the launcher for your user account only, by default in %LOCALAPPDATA%\Programs\ForzaHorizon1-ReImagined, and adds a Start menu entry, a desktop shortcut (which you can untick) and an uninstall entry. It writes your "Online features" choice to install_options.json in the install folder, where the launcher reads it. When you install an update with "Online features" ticked, your current launcher settings stay as they are. For a silent install, /ONLINE=no turns the features off.
 - If the Microsoft Visual C++ 2015-2022 x64 runtime is missing, the installer says so before installing, then installs that runtime for all users of the PC, and Windows asks for administrator approval. The runtime is included in the installer, so the installer itself downloads nothing. Uninstalling leaves the runtime installed.
-- If "Start the launcher" is ticked on the installer's last page, the launcher starts, and with "Online features" on, its update check runs.
-- Linux .tar.gz: install.sh copies files into ~/.local/share/forza-reimagined and adds a menu entry. It uses no network. The first time the launcher opens, it asks the "Online features" question.
-- Flatpak: Flatpak itself downloads the Freedesktop runtime and an LLVM extension from Flathub, after asking you. The first time the launcher opens, it asks the "Online features" question.
+- If "Start the launcher" is ticked on the installer's last page, the launcher starts. A new profile opens the welcome directly at the preset editor with the installer choice applied. The update check waits until you finish setup and runs only if "Check for launcher updates" is on.
+- Linux .tar.gz: install.sh copies files into ~/.local/share/forza-reimagined and adds a menu entry. It uses no network. The first time the launcher opens, it offers Classic (offline) and ReImagined (online) presets with editable settings.
+- Flatpak: Flatpak itself downloads the Freedesktop runtime and an LLVM extension from Flathub, after asking you. The first time the launcher opens, it offers Classic (offline) and ReImagined (online) presets with editable settings.
 
 ## What is stored on your PC
 
@@ -311,7 +311,7 @@ With a linked account you can like community photos, videos and designs on the w
 
 ## How to turn each thing off
 
-- Everything in "In short" at once: untick "Online features" in the Windows installer, or answer the launcher's first-run question with it unticked.
+- Everything in "In short" at once: untick "Online features" in the Windows installer, or choose Classic in the launcher's preset editor and save.
 - All contact with game servers: Online > Servers > "Offline". ("This PC" keeps everything on your own PC.)
 - Room list, presence, friends, chat, stats and title services: Online > Online > "Sign in to Xbox LIVE" off. You stay visible to the server and your room; see "Online play".
 - Position sharing in free roam: Online > Online > "Head-to-head challenges".

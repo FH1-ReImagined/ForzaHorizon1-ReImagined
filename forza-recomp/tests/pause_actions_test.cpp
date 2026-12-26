@@ -1,6 +1,7 @@
 // Run the actual native action adapter against a synthetic native row vector.
 // No translations, game data, SDK or rendering are needed.
 #include "../src/platform/fh1_pause_actions.h"
+#include "../src/platform/horizon_world_shortcut.h"
 #include "../src/platform/native_pause_dialog.h"
 #include <array>
 #include <cassert>
@@ -11,6 +12,9 @@
 namespace {
 std::map<uint32_t,std::array<uint8_t,4096>> pages;
 std::vector<uint32_t> calls;
+std::map<uint32_t, std::pair<uint32_t, uint32_t>> profile_fields;
+bool profile_value_open = false;
+constexpr uint32_t profile_scratch=0xC0000, driver_profile=0xD0000;
 uint32_t selected=0,dispatch_address=0;
 constexpr uint32_t screen=0x10000,entries=0x20000,row=0x30000;
 constexpr uint32_t params=0x50000,table=0x60000,getter=0x70000,child=0x80000;
@@ -22,6 +26,22 @@ void Word(uint32_t address,uint32_t value) {
   for(int i=3;i>=0;--i){p[i]=uint8_t(value);value>>=8;}
 }
 void Native(PPCContext& ctx,uint8_t* base) {
+  if (ctx.r3.u32 == profile_scratch) {
+    if (dispatch_address == 0x82553198) {
+      assert(!profile_value_open && ctx.r4.u32 == driver_profile);
+      profile_value_open = true;
+      const auto field = profile_fields.find(ctx.r5.u32);
+      Word(profile_scratch + 16, field == profile_fields.end() ? 0xFFFFFFFFu : field->second.first);
+      Word(profile_scratch + 8, field == profile_fields.end() ? 0u : field->second.second);
+    } else if (dispatch_address == 0x829C22B0) {
+      assert(profile_value_open && forza::fh1_pause_actions::detail::Read(base, profile_scratch + 16) == 3);
+      ctx.r3.u32 = forza::fh1_pause_actions::detail::Read(base, profile_scratch + 8);
+    } else {
+      assert(dispatch_address == 0x82CC6A30 && profile_value_open);
+      profile_value_open = false;
+    }
+    return;
+  }
   if (dispatch_address==getter) {
     assert(ctx.r3.u32==params || ctx.r3.u32==next_params);
     ctx.r3.u32=forza::fh1_pause_actions::detail::Read(base,ctx.r3.u32+4);
@@ -32,6 +52,8 @@ void Native(PPCContext& ctx,uint8_t* base) {
     assert(ctx.r4.u32==2 && ctx.r5.u32==0 && ctx.r6.u32==selected);
     if (queue_child) TestGuestPtr(screen+264)[0]=1;
     if (observe_guard) forza::fh1_pause_actions::ObserveClubGuard(base,observed_screen,accept_guard);
+  } else if (dispatch_address==0x82789718) {
+    assert(ctx.r4.u32==2 && ctx.r5.u32==0 && ctx.r6.u32==1);
   } else assert(dispatch_address==0x827DABD0);
   ctx.r3.u64=0xAAAAAAAA;ctx.r4.u64=0xBBBBBBBB;ctx.r6.u64=0xCCCCCCCC;
 }
@@ -53,6 +75,37 @@ int main() {
   uint8_t memory=0;PPCContext ctx;
   ctx.r3.u64=1;ctx.r4.u64=2;ctx.r5.u64=3;ctx.r6.u64=4;
   const auto original=ctx;
+  namespace shortcut=forza::horizon_world_shortcut;
+  const auto world_hopper=[&]{
+    return shortcut::WorldHopper(screen,[&](uint32_t addr){return detail::Read(&memory,addr);});
+  };
+  Word(screen+0x11958,0);assert(!world_hopper());
+  Word(screen+0x11958,4);
+  for (uint32_t i=0;i<4;++i) Word(screen+600+i*2232,20); // Co-op Festival is distinct.
+  assert(!world_hopper());
+  Word(screen+600+2*2232,3);assert(world_hopper()==screen+600+2*2232);
+  Word(screen+600+3*2232,3);assert(!world_hopper());
+  Word(screen+0x11958,33);assert(!world_hopper());
+  Word(screen+0x11958,32);Word(screen+600+2*2232,2);Word(screen+600+3*2232,1);
+  Word(screen+600+31*2232,3);assert(world_hopper()==screen+600+31*2232);
+  assert(shortcut::PersonalWorldExit(3,7,7,true,123));
+  assert(shortcut::PersonalWorldExit(0,7,7,true,123));
+  assert(!shortcut::PersonalWorldExit(20,7,7,true,123));
+  assert(!shortcut::PersonalWorldExit(3,8,7,true,123));
+  assert(!shortcut::PersonalWorldExit(3,7,2,true,123));
+  assert(!shortcut::PersonalWorldExit(3,7,7,false,123));
+  assert(!shortcut::PersonalWorldExit(3,7,7,true,0));
+  const auto accept_label=[&]{
+    return shortcut::SoloAcceptLabel(params,[&](uint32_t addr){return detail::Read(&memory,addr);});
+  };
+  Word(params,0x82036984);Word(params+4,2);Word(params+24,entries);Word(params+28,entries+88);
+  Word(entries,0);Word(entries+4,0);Word(entries+44,1);Word(entries+48,1);
+  assert(accept_label()==entries+8);
+  Word(params+4,18);assert(!accept_label());Word(params+4,2);
+  Word(params,0x82033168);assert(!accept_label());Word(params,0x82036984);
+  Word(params+28,entries+132);assert(!accept_label());Word(params+28,entries+88);
+  Word(entries+4,6);assert(!accept_label());Word(entries+4,0);
+  Word(entries+48,0);assert(!accept_label());
   for(uint32_t id=0;id<20;++id) {
     Setup(id);const auto before=pages;
     assert(Available(&memory,screen,id));
@@ -83,6 +136,30 @@ int main() {
   assert(!Dispatch(ctx,nullptr,screen,14) && !Dispatch(ctx,&memory,0,14));
   assert(!Dispatch(ctx,&memory,screen,20) && !Dispatch(ctx,&memory,screen,0x7000));
   assert(calls.empty());
+
+  // The stock Statistics transition needs a valid pause owner, independently
+  // of whether FH1 offers its old My Profile hub as an action.
+  Setup(kMap);
+  assert(OpenCareerStats(ctx,&memory,screen));
+  assert((calls==std::vector<uint32_t>{0x82789718}));
+  assert(std::memcmp(&ctx,&original,sizeof(ctx))==0);
+  calls.clear();
+  Word(screen,0);
+  assert(!OpenCareerStats(ctx,&memory,screen) && calls.empty());
+
+  profile_fields = {{0x820193E4,{3,138}}, {0x820193D0,{3,8}},
+                    {0x82019404,{3,122}}, {0x820193B8,{3,3}}, {0x820193F4,{3,128}}};
+  auto record = ReadDriverRecord(ctx,&memory,driver_profile,profile_scratch);
+  assert(record.races == 130 && record.victories == 119 && record.podiums == 128 && !profile_value_open);
+  for (auto& field : profile_fields) field.second.second = 0;
+  record = ReadDriverRecord(ctx,&memory,driver_profile,profile_scratch);
+  assert(record.races == 0 && record.victories == 0 && record.podiums == 0);
+  profile_fields[0x820193D0].second = 1; // Online races exceed total.
+  profile_fields.erase(0x82019404);       // Missing victories.
+  profile_fields[0x820193F4].first = 7;   // Unexpected signed podium field.
+  record = ReadDriverRecord(ctx,&memory,driver_profile,profile_scratch);
+  assert(!record.races && !record.victories && !record.podiums && !profile_value_open);
+  assert(std::memcmp(&ctx,&original,sizeof(ctx)) == 0);
 
   // The native Club guard may deny without creating any child. Its failure
   // must not be mistaken for a successful transition or leak into later calls.
