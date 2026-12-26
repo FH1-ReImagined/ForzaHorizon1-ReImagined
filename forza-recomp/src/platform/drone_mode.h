@@ -22,12 +22,19 @@ class PhotoVisit {
   }
   void ClearPad() { pad_.Clear(); }
   void Route(uint16_t& buttons, int16_t (&sticks)[4]) {
-    const auto input = Controls();
-    if (input == Input::None) pad_.Clear();
+    if (Controls() == Input::None) {
+      pad_.Clear();
+      return;
+    }
     // The first poll after VR or a session starts can precede both the
     // next camera screen update and the next view. Leave that poll intact.
-    else if (!Allowed()) Close();
-    else pad_.RoutePhoto(buttons, sticks, input == Input::Flight);
+    if (!Allowed()) {
+      Close();
+      return;
+    }
+    // The session lookup can wait while the visit closes or the camera changes.
+    const auto input = Controls();
+    if (input != Input::None) pad_.RoutePhoto(buttons, sticks, input == Input::Flight);
   }
   void AddTo(drone::Controls& keys) const { pad_.AddTo(keys); }
   bool Open() const { return mode_ != Mode::Closed; }

@@ -23,7 +23,11 @@ float exposure = 1;
 int exposure_writes = 0;
 namespace forza::drone {
 bool allowed = true;
-bool Allowed() { return allowed; }
+void (*during_check)() = nullptr;
+bool Allowed() {
+  if (during_check) during_check();
+  return allowed;
+}
 }
 namespace forza::xr {
 bool CockpitActive() { return active; }
@@ -120,6 +124,21 @@ int main() {
     CHECK(route(0xc0 | movement) == (0xc0 | movement));
     CHECK(sticks[2] == 18000 && !photo.Open());
     allowed = true;
+    // The session lookup can wait while the UI or presentation changes pad ownership.
+    photo.Request();
+    photo.CameraScreen(0);
+    CHECK(photo.Advance(false));
+    during_check = [] { photo.CameraScreen(3); };
+    CHECK(route(rs | movement) == (rs | movement) && sticks[2] == 18000);
+    photo.CameraScreen(0);
+    during_check = [] { photo.Advance(true); };
+    CHECK(route(rs | movement) == movement && sticks[2] == 18000);
+    during_check = [] { photo.Close(); };
+    CHECK(route(rs | movement) == (rs | movement));
+    during_check = nullptr;
+    Controls cleared;
+    photo.AddTo(cleared);
+    CHECK(!cleared.photo_swap && !cleared.forward);
     // Translation cannot escape the radius, but yaw still takes effect.
     float edge[16]{};
     edge[0] = edge[5] = edge[10] = edge[15] = 1;
