@@ -46,6 +46,16 @@ MAC_HIGH_REFRESH_SETTINGS = {
 MAC_NATIVE_HUD_SETTINGS = {
     **MAC_HIGH_REFRESH_SETTINGS, "resolution": "1440p", "present_effect": "bilinear",
 }
+MAC_RACE_SETTINGS = {
+    **MAC_NATIVE_HUD_SETTINGS, "frame_rate": 60, "scene_resolution": "720", "scene_msaa": "2x",
+    "fh1_upscaler": "metalfx_spatial", "fh1_output_resolution": "1440p",
+    "vulkan_max_frames_in_flight": 2, "vulkan_present_on_submission_thread": False,
+    "macos_pace_60": True,
+}
+MAC_DRIVING_PRESETS = {
+    "responsive": MAC_RESPONSIVE_SETTINGS, "high_refresh": MAC_HIGH_REFRESH_SETTINGS,
+    "native_hud": MAC_NATIVE_HUD_SETTINGS, "race": MAC_RACE_SETTINGS,
+}
 PCI_VENDOR = {0x10DE: NVIDIA, 0x1002: AMD, 0x1022: AMD, 0x8086: INTEL}
 # the value of the game's gpu_vendor setting (rexglue SDK patch 0054) for each vendor the game can be told
 SDK_VENDORS = {NVIDIA: "nvidia", AMD: "amd", INTEL: "intel"}

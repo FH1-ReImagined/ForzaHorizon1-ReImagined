@@ -1,0 +1,116 @@
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+@@ -32,6 +32,85 @@
+ #import <IOSurface/IOSurfaceRef.h>
+ #if MVK_MACOS && !MVK_MACCAT
+ #include <dlfcn.h>
++#import <objc/runtime.h>
++#include <atomic>
++#include <cstring>
++
++// This state belongs to one presentation layer. A callback may outlive its
++// swapchain image, so capture the state object instead of the C++ image.
++@interface FH1MetalQueueTiming : NSObject {
++@public
++    // Low bit records whether the newest displayed drawable was over 36 ms old.
++    std::atomic<uint64_t> displaySample;
++    std::atomic<uint64_t> nextCorrectionUs;
++}
++@end
++@implementation FH1MetalQueueTiming
++- (instancetype)init {
++    if ((self = [super init])) {
++        displaySample.store(0);
++        nextCorrectionUs.store(0);
++    }
++    return self;
++}
++@end
++
++static double fh1MinimumDuration() {
++    using DurationFn = double (*)();
++    static const auto fn = reinterpret_cast<DurationFn>(dlsym(RTLD_MAIN_ONLY, "FH1MetalMinimumPresentDuration"));
++    return fn ? fn() : 0.0;
++}
++
++static bool fh1QueueRecoveryEnabled() {
++    static const bool enabled = [] {
++        const char* setting = getenv("FORZA_MACOS_RECOVER_PRESENT_QUEUE");
++        return setting && std::strcmp(setting, "1") == 0;
++    }();
++    return enabled;
++}
++
++static char fh1TimingKey;
++static void fh1TrackDrawable(id<CAMetalDrawable> drawable) {
++    CAMetalLayer* layer = drawable.layer;
++    FH1MetalQueueTiming* timing = objc_getAssociatedObject(layer, &fh1TimingKey);
++    if (!timing) {
++        @synchronized(layer) {
++            timing = objc_getAssociatedObject(layer, &fh1TimingKey);
++            if (!timing) {
++                timing = [[[FH1MetalQueueTiming alloc] init] autorelease];
++                objc_setAssociatedObject(layer, &fh1TimingKey, timing, OBJC_ASSOCIATION_RETAIN);
++            }
++        }
++    }
++    const double acquired = CACurrentMediaTime();
++    [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
++        const double displayed = shown.presentedTime;
++        if (displayed <= acquired || displayed - acquired > 0.2) return;
++        const uint64_t stamp = uint64_t(displayed * 1e6);
++        const uint64_t sample = (stamp << 1) | uint64_t(displayed - acquired > 0.036);
++        uint64_t previous = timing->displaySample.load();
++        while ((previous >> 1) < stamp &&
++               !timing->displaySample.compare_exchange_weak(previous, sample)) {}
++
++    }];
++}
++
++static double fh1RecoveredDuration(id<CAMetalDrawable> drawable, double duration) {
++    if (!fh1QueueRecoveryEnabled() || duration != 1.0 / 60.0) return duration;
++    FH1MetalQueueTiming* timing = objc_getAssociatedObject(drawable.layer, &fh1TimingKey);
++    if (!timing) return duration;
++    const uint64_t now = uint64_t(CACurrentMediaTime() * 1e6);
++    const uint64_t sample = timing->displaySample.load();
++    const uint64_t last = sample >> 1;
++    if (!(sample & 1) || now < last || now - last > 100000)
++        return duration;
++    uint64_t next = timing->nextCorrectionUs.load();
++    // On the 120 Hz race preset, allow a single refresh to drain the queue.
++    // The cooldown lets the result reach the presentation callback first.
++    if (now >= next && timing->nextCorrectionUs.compare_exchange_strong(next, now + 250000))
++        return 0.007;
++    return duration;
++}
+ #endif
+ 
+ using namespace std;
+@@ -1621,6 +1700,11 @@
+ 				_mtlDrawable = [_swapchain->getCAMetalLayer().nextDrawable retain];	// retained
+ 				addPerformanceInterval(getPerformanceStats().queue.retrieveCAMetalDrawable, startTime);
+ 				hasInvalidFormat = _mtlDrawable && !_mtlDrawable.texture.pixelFormat;
++#if MVK_MACOS && !MVK_MACCAT
++                if (_mtlDrawable && !hasInvalidFormat && fh1QueueRecoveryEnabled() &&
++                    fh1MinimumDuration() > 0.0 && _mtlDrawable.layer.displaySyncEnabledMVK)
++                    fh1TrackDrawable(_mtlDrawable);
++#endif
+ 				if (hasInvalidFormat) { releaseMetalDrawable(); }
+ 			}
+ 			if (hasInvalidFormat) {
+@@ -1665,12 +1749,9 @@
+ #if MVK_MACOS && !MVK_MACCAT
+ 			// FH1's optional 60 FPS pacing follows its live graphics settings. Older
+ 			// executables and other MoltenVK clients keep the ordinary present path.
+-			using DurationFn = double (*)();
+-			static const auto minimumDuration = reinterpret_cast<DurationFn>(
+-				dlsym(RTLD_MAIN_ONLY, "FH1MetalMinimumPresentDuration"));
+-			const double seconds = minimumDuration ? minimumDuration() : 0.0;
++			const double seconds = fh1MinimumDuration();
+ 			if (seconds > 0.0 && mtlDrwbl.layer.displaySyncEnabledMVK) {
+-				[mtlDrwbl presentAfterMinimumDuration: seconds];
++				[mtlDrwbl presentAfterMinimumDuration: fh1RecoveredDuration(mtlDrwbl, seconds)];
+ 				return;
+ 			}
+ #endif

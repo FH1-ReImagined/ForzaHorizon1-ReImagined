@@ -1,0 +1,32 @@
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+@@ -30,6 +30,9 @@
+ #import "CAMetalLayer+MoltenVK.h"
+ 
+ #import <IOSurface/IOSurfaceRef.h>
++#if MVK_MACOS && !MVK_MACCAT
++#include <dlfcn.h>
++#endif
+ 
+ using namespace std;
+ using namespace SPIRV_CROSS_NAMESPACE;
+@@ -1659,6 +1662,18 @@
+ 		if (presentInfo.desiredPresentTime) {
+ 			[mtlDrwbl presentAtTime: (double)presentInfo.desiredPresentTime * 1.0e-9];
+ 		} else {
++#if MVK_MACOS && !MVK_MACCAT
++			// FH1's optional 60 FPS pacing follows its live graphics settings. Older
++			// executables and other MoltenVK clients keep the ordinary present path.
++			using DurationFn = double (*)();
++			static const auto minimumDuration = reinterpret_cast<DurationFn>(
++				dlsym(RTLD_MAIN_ONLY, "FH1MetalMinimumPresentDuration"));
++			const double seconds = minimumDuration ? minimumDuration() : 0.0;
++			if (seconds > 0.0 && mtlDrwbl.layer.displaySyncEnabledMVK) {
++				[mtlDrwbl presentAfterMinimumDuration: seconds];
++				return;
++			}
++#endif
+ 			[mtlDrwbl present];
+ 		}
+ 	}];
