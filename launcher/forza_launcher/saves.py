@@ -129,8 +129,8 @@ def _check(cancelled):
         raise Cancelled('Cancelled. Your current save was not replaced.')
 
 
-def _inside(path, root):
-    """Check lexical containment and reject links/reparse points below a chosen root."""
+def _inside(path, root, *, xenia_source=False):
+    """Reject links below a chosen root. Only read-only Xenia input may be cloud-synced."""
     path, root = Path(os.path.abspath(path)), Path(os.path.abspath(root))
     try:
         parts = path.relative_to(root).parts
@@ -143,17 +143,28 @@ def _inside(path, root):
             info = cursor.lstat()
         except FileNotFoundError:
             continue
-        if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+        reparse = getattr(info, 'st_file_attributes', 0) & 0x400
+        if reparse and xenia_source:
+            # Windows name surrogates (including junctions) redirect paths. Cloud files do not.
+            reparse = getattr(info, 'st_reparse_tag', 0) & 0x20000000
+        if stat.S_ISLNK(info.st_mode) or reparse:
             raise SaveError(f'Linked folders or files cannot be managed: {cursor.name}')
     return path
 
 
-def _remove(path, root):
+def _remove(path, root, *, staged_copy=False):
     path = _inside(path, root)
     if path == Path(root).absolute() or not path.resolve().is_relative_to(Path(root).resolve()):
         raise SaveError('Refusing to remove a folder outside save storage.')
     if path.exists():
-        shutil.rmtree(path)
+        try:
+            shutil.rmtree(path)
+        except PermissionError:
+            # copytree can preserve read-only attributes. Only relax permissions on
+            # a disposable copy, never on a working save, a backup or another hard link.
+            from . import own_files
+            if not staged_copy or not path.is_dir() or not own_files.remove_own(path):
+                raise
 
 
 @contextmanager
@@ -192,17 +203,17 @@ def locked(profile):
         lock.close()
 
 
-def _files(folder, cancelled):
+def _files(folder, cancelled, *, xenia_source=False):
     out = []
     if not folder.exists():
         return out
-    _inside(folder, folder)
+    _inside(folder, folder, xenia_source=xenia_source)
     pending, total = [folder], 0
     while pending:
         _check(cancelled)
         current = pending.pop()
         for entry in current.iterdir():
-            _inside(entry, folder)
+            _inside(entry, folder, xenia_source=xenia_source)
             info = entry.lstat()
             if stat.S_ISDIR(info.st_mode):
                 pending.append(entry)

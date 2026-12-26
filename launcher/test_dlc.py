@@ -157,8 +157,9 @@ class Warnings(unittest.TestCase):
         self.assertEqual(self.warnings(), [])
 
     def test_launch_plan_links_the_xenia_copy_and_warns_nothing(self):
+        from test_saves import write_xenia_save
         xenia = Path(self.tmp.name) / "xenia" / "content"
-        touch(xenia / "E03000000FB1630A" / "4D5309C9" / "00000001" / "save")
+        write_xenia_save(xenia / "E03000000FB1630A" / "4D5309C9")
         self.cfg.d["profile"] = {"mode": "xenia", "xenia_content": str(xenia), "xenia_xuid": ""}
         self.cfg.online["mode"] = "offline"
         install(self.home)
