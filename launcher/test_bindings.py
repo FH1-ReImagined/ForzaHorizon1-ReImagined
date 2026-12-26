@@ -657,6 +657,36 @@ class ControllerEditorTests(unittest.TestCase):
     def view_names(self):
         return list(self.ed.view.names.values())
 
+    def test_switch_button_labels_and_positional_profile(self):
+        from forza_launcher.config import Config
+        from forza_launcher.gamepad import SDLController
+        s = sdl3.load()
+        # A virtual Switch Pro has A on the east and B on the south.
+        pad = sdl3.attach_virtual(s, sdl3.JoystickType.GAMEPAD, 6, 21, vid=0x057E, pid=0x2009)
+        self.addCleanup(lambda: s.SDL_DetachVirtualJoystick(pad))
+        self.ed.scan(force=True)
+        self.ed.picker.setCurrentIndex(self.ed.picker.findData(pad))
+        self.step()
+        self.assertEqual(self.ed.device.instance, pad)
+        nav = SDLController()
+        self.addCleanup(nav.close)
+        nav.controller = s.SDL_OpenGamepad(pad)
+        self.assertTrue(nav.controller)
+        self.ed.begin(self.row("rt"))
+        for button, action in ((sdl3.Button.EAST, "accept"), (sdl3.Button.SOUTH, "back")):
+            self.assertTrue(s.SDL_SetJoystickVirtualButton(self.backend.joystick, button, True))
+            self.step()
+            self.assertEqual(nav.read().buttons, {action})
+            self.assertTrue(s.SDL_SetJoystickVirtualButton(self.backend.joystick, button, False))
+            self.step()
+        self.assertEqual(self.view_names()[:4], ["B", "A", "Y", "X"])
+        self.assertEqual(self.row("rt").value.text(), "A")
+        saved = Config(self.cfg.path).settings["controller_remap"]
+        self.assertEqual(saved, f"{self.ed.device.guid}:rt=b")
+        self.ed.picker.setCurrentIndex(self.ed.picker.findData(self.instance))
+        self.step()
+        self.assertEqual(self.view_names()[:4], ["A", "B", "X", "Y"])
+
     def test_sdl3_paddles_keep_existing_profile_names(self):
         s = sdl3.load()
         for button, name in ((sdl3.Button.RIGHT_PADDLE1, "paddle1"),

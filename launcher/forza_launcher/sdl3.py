@@ -101,6 +101,7 @@ _SIGNATURES = (
     ("GetGamepadID", _ID, _PTR),
     ("GetGamepadJoystick", _PTR, _PTR),
     ("GetGamepadButton", _BOOL, _PTR, C.c_int),
+    ("GetGamepadButtonLabel", C.c_int, _PTR, C.c_int),
     ("GetGamepadAxis", C.c_int16, _PTR, C.c_int),
     ("GetJoystickGUIDForID", GUID, _ID),
     ("GUIDToString", None, GUID, C.POINTER(C.c_char), _COUNT),
@@ -152,6 +153,16 @@ def init_gamepad():
     if not s.SDL_InitSubSystem(INIT_GAMEPAD):
         raise RuntimeError(s.SDL_GetError().decode("utf-8", "replace"))
     return s
+
+
+def face_labels(s, pad):
+    """Letters in SDL button order. Keep Xbox positions for symbols and unknown layouts."""
+    # SDL_GamepadButtonLabel values 1..4 are A, B, X, Y.
+    labels = [s.SDL_GetGamepadButtonLabel(pad, button) for button in
+              (Button.SOUTH, Button.EAST, Button.WEST, Button.NORTH)]
+    if sorted(labels) != [1, 2, 3, 4]:
+        return "ABXY"
+    return "".join("ABXY"[label - 1] for label in labels)
 
 
 def device_ids(s, get_devices):

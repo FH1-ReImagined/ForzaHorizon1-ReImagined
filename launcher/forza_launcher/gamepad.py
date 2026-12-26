@@ -88,8 +88,10 @@ class SDLController:
                     break
         if not self.controller:
             return None
+        # Follow the launcher's A and B prompts even when A is on the east.
+        labels = sdl3.face_labels(s, self.controller)
         buttons = {
-            "accept": sdl3.Button.SOUTH, "back": sdl3.Button.EAST,
+            "accept": labels.index("A"), "back": labels.index("B"),
             "previous": sdl3.Button.LEFT_SHOULDER,
             "next": sdl3.Button.RIGHT_SHOULDER,
             "up": sdl3.Button.DPAD_UP, "down": sdl3.Button.DPAD_DOWN,
@@ -134,6 +136,7 @@ class Joysticks:
         self.initialized = True
         self.joystick = None
         self.pad = None
+        self.face_names = {}
         self.instance = None
         self.counts = (0, 0, 0)
         self.extra = {}  # instance -> (joystick, counts): pedal and shifter devices (#272)
@@ -224,6 +227,9 @@ class Joysticks:
                 if not self.joystick:
                     s.SDL_CloseGamepad(self.pad)
                     self.pad = None
+                else:
+                    # Only translate the display names. ReIGlue stores the SDL positions.
+                    self.face_names = dict(zip("abxy", sdl3.face_labels(s, self.pad)))
         if not self.joystick:
             self.joystick = s.SDL_OpenJoystick(instance)
         if not self.joystick:
@@ -348,6 +354,7 @@ class Joysticks:
         elif self.joystick:
             s.SDL_CloseJoystick(self.joystick)
         self.pad = self.joystick = self.instance = None
+        self.face_names = {}
         self.counts = (0, 0, 0)
 
     def close(self):

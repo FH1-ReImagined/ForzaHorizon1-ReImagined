@@ -864,6 +864,10 @@ Deck's gamepad mode. Connect a controller, release its buttons/stick, and use:
 | B / circle | Close a dropdown/dialog; otherwise return to Play |
 | LB/RB / L1/R1 | Previous/next sidebar section (wraps) |
 
+On a controller with the A and B buttons reversed, A still selects and B goes back.
+The Bindings editor shows the letters SDL reports for that controller. Saved profiles keep the
+game's positional keys, so the east button on a Switch Pro is shown as A and stored as `b`.
+
 Play starts focused. An orange outline marks the focused control, skipping page containers
 and descriptive labels. The focused action button carries an A badge; sidebar section buttons
 stay text-only. **Settings > Controls** shows launcher button hints and connected,

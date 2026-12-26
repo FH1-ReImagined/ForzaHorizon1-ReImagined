@@ -707,7 +707,9 @@ class BindingsEditor(QWidget):
 
     def names(self):
         """Button names for this controller's prompts (PlayStation pads have their own)."""
-        return PLAYSTATION_NAMES if self.device is not None and self.device.vid == SONY else {}
+        if self.device is not None and self.device.vid == SONY:
+            return PLAYSTATION_NAMES
+        return self.backend.face_names if self.backend else {}
 
     def rules(self):
         return bindings.controller_rules(self.settings().get("controller_remap", ""), self.device.guid)
