@@ -40,6 +40,8 @@ def native_aa_text(settings: dict) -> str:
 
 
 def enabled(cfg) -> bool:
+    if paths.IS_MACOS and cfg.settings.get("fh1_upscaler") in schema.METALFX_MODES:
+        return False
     return (cfg.settings.get("present_effect") == "fsr3" or
             cfg.settings.get("forza_antialiasing") == "fsr3_native") and not dlss.enabled(cfg)
 

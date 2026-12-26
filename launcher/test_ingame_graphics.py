@@ -68,6 +68,64 @@ class InGameGraphicsTests(unittest.TestCase):
         # Reconstruction selectors have separate, higher-output schemas.
         self.assertIn(saved.settings["fsr3_output_resolution"], ("1080p", "1440p", "4k"))
 
+    @unittest.skipUnless(schema.IS_MACOS, "macOS MetalFX settings")
+    def test_metalfx_and_native_output_survive_a_menu_save(self):
+        self.cfg.settings["present_effect"] = "fsr3"
+        for mode in schema.METALFX_MODES:
+            for output in schema.METALFX_OUTPUTS:
+                with self.subTest(mode=mode, output=output):
+                    self.request(output=output, upscaler=mode, anti_aliasing="integrated")
+                    self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+                    saved = Config(self.cfg.path)
+                    self.assertEqual(saved.settings["fh1_upscaler"], mode)
+                    self.assertEqual(saved.settings["fh1_output_resolution"], output)
+                    self.assertEqual(saved.settings["forza_antialiasing"], "game")
+                    self.assertNotEqual(saved.settings["present_effect"], "fsr3")
+        self.request(upscaler="off", output="1080p", anti_aliasing="smaa")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        self.assertEqual(self.cfg.settings["fh1_upscaler"], "off")
+        self.assertEqual(self.cfg.settings["resolution"], "1080p")
+        self.assertEqual(self.cfg.settings["fh1_output_resolution"], "4k")
+
+    @unittest.skipUnless(schema.IS_MACOS, "macOS MetalFX settings")
+    def test_unrelated_menu_save_preserves_automatic_metalfx_output(self):
+        self.cfg.settings.update(fh1_upscaler="metalfx_spatial", fh1_output_resolution="auto",
+                                 resolution="1080p")
+        self.request(upscaler="metalfx_spatial", anti_aliasing="integrated", vsync="false")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        saved = Config(self.cfg.path)
+        self.assertEqual(saved.settings["fh1_output_resolution"], "auto")
+        self.assertEqual(saved.settings["resolution"], "1080p")
+        self.assertFalse(saved.settings["vsync"])
+
+    @unittest.skipUnless(schema.IS_MACOS, "macOS MetalFX settings")
+    def test_unsupported_mac_reconstruction_keeps_unrelated_changes(self):
+        for mode, output, aa in (("metalfx_spatial", "1080p", "integrated"),
+                                 ("metalfx_temporal", "720p", "integrated"),
+                                 ("metalfx_spatial", "1440p", "smaa"),
+                                 ("quality", "1440p", "integrated"), ("off", "1440p", "dlaa")):
+            with self.subTest(mode=mode, output=output, aa=aa):
+                document = {"version": 1, "settings": dict(upscaler=mode, output=output,
+                                                           anti_aliasing=aa, frame_rate="120")}
+                with self.assertRaises(ValueError):
+                    ingame.translate(document, self.cfg.settings)
+                changes, rejected = ingame.translate_partial(document, self.cfg.settings)
+                self.assertTrue(rejected)
+                self.assertEqual(changes["frame_rate"], 120)
+                if mode in schema.METALFX_MODES and output not in schema.METALFX_OUTPUTS:
+                    self.assertEqual(changes, {"frame_rate": 120})
+                    self.assertEqual({key for key, _ in rejected}, {"output", "upscaler", "anti_aliasing"})
+                self.assertNotIn(changes.get("fh1_upscaler"), (*schema.METALFX_MODES, "quality"))
+                self.assertNotIn(changes.get("forza_antialiasing"), ("smaa", "dlaa"))
+
+    @unittest.skipIf(schema.IS_MACOS, "MetalFX requires macOS")
+    def test_non_mac_rejects_metalfx_menu_save(self):
+        self.request(upscaler="metalfx_temporal", output="1440p", anti_aliasing="integrated")
+        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        self.assertEqual(self.cfg.settings["resolution"], "1440p")
+        self.assertNotEqual(self.cfg.settings.get("fh1_upscaler"), "metalfx_temporal")
+        self.assertEqual(json.loads(self.pending.read_text())["settings"]["upscaler"], "metalfx_temporal")
+
     def test_current_720p_does_not_reset_reconstruction_output(self):
         previous = self.cfg.settings["fsr3_output_resolution"]
         self.request(output="720p", upscaler="off", anti_aliasing="game", frame_rate="120")
@@ -135,7 +193,7 @@ class InGameGraphicsTests(unittest.TestCase):
         self.assertTrue(saved.settings["forza_hud_edges"])
         self.assertEqual(saved.settings["frame_rate"], 120)
 
-    @unittest.skipUnless("fh1_upscaler" in schema.BY_KEY, "Windows NVIDIA setting")
+    @unittest.skipUnless(schema.IS_WINDOWS, "Windows NVIDIA setting")
     def test_dlss_choice_preserves_native_output_setting(self):
         self.request(output="1440p", upscaler="quality")
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
@@ -158,8 +216,10 @@ class InGameGraphicsTests(unittest.TestCase):
             self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
             self.assertEqual(Config(self.cfg.path).settings["forza_antialiasing"], aa)
         pairs = [("fsr3_quality", "smaa"), ("fsr3_quality", "fsr3_native"), ("off", "integrated")]
-        if "fh1_upscaler" in schema.BY_KEY:
+        if schema.IS_WINDOWS:
             pairs.insert(0, ("quality", "smaa"))
+        elif schema.IS_MACOS:
+            pairs.insert(0, ("metalfx_spatial", "smaa"))
         for mode, aa in pairs:
             previous = dict(self.cfg.settings)
             errors = []
@@ -188,7 +248,7 @@ class InGameGraphicsTests(unittest.TestCase):
         self.assertEqual(self.cfg.settings["present_effect"], "bilinear")
         self.assertEqual(self.cfg.settings["forza_antialiasing"], "fsr3_native")
         self.assertTrue(any("anti_aliasing" in e for e in errors))
-        if "fh1_upscaler" in schema.BY_KEY:
+        if schema.IS_WINDOWS:
             errors = []
             self.request(upscaler="dlaa", anti_aliasing="msaa8x")
             self.assertTrue(ingame.import_pending(self.cfg, lambda _: None, on_error=errors.append))
@@ -224,7 +284,9 @@ class InGameGraphicsTests(unittest.TestCase):
             saved = Config(self.cfg.path).settings
             self.assertEqual(saved["resolution"], expected)
             self.assertEqual(saved["fsr3_output_resolution"], expected)
-            if "fh1_output_resolution" in schema.BY_KEY:
+            if schema.IS_MACOS and expected not in schema.METALFX_OUTPUTS:
+                self.assertEqual(saved["fh1_output_resolution"], "1440p")  # 1080p leaves MetalFX alone.
+            elif "fh1_output_resolution" in schema.BY_KEY:
                 self.assertEqual(saved["fh1_output_resolution"], expected)
 
         # Battery saver started the game with FSR 3 turned into FSR 1, so the screen showed Upscaling
@@ -297,8 +359,10 @@ class InGameGraphicsTests(unittest.TestCase):
         # (tests/title_menu_test.cpp writes the same rows). The launcher takes that pair in; with "game"
         # beside an upscaler it would refuse both and keep them in the file.
         cases = [("fsr3_quality", "integrated")]
-        if "fh1_upscaler" in schema.BY_KEY:
+        if schema.IS_WINDOWS:
             cases += [("quality", "integrated"), ("off", "dlaa")]
+        elif schema.IS_MACOS:
+            cases += [("metalfx_spatial", "integrated")]
         for upscaler, aa in cases:
             self.request(output="1440p", upscaler=upscaler, anti_aliasing=aa)
             errors = []
@@ -452,7 +516,7 @@ class InGameGraphicsTests(unittest.TestCase):
 
     def test_integrated_legacy_modes_match_reload(self):
         modes = ["fsr3_native"]
-        if "fh1_upscaler" in schema.BY_KEY:
+        if schema.IS_WINDOWS:
             modes.append("dlaa")
         for mode in modes:
             with self.subTest(mode=mode):
@@ -908,8 +972,10 @@ class InGameWindowSyncTests(unittest.TestCase):
         # check passes.
         from forza_launcher import antialiasing
         saves = [("fsr3_quality", "present_effect", "bilinear")]
-        if "fh1_upscaler" in schema.BY_KEY:
+        if schema.IS_WINDOWS:
             saves.append(("quality", "fh1_upscaler", "off"))
+        elif schema.IS_MACOS:
+            saves.append(("metalfx_temporal", "fh1_upscaler", "off"))
         # Each Save also with its Anti-aliasing row, as a Save that stores Upscaling and Anti-aliasing together.
         for (upscaler, key, off), pair in [(save, pair) for save in saves for pair in (False, True)]:
             with self.subTest(upscaler=upscaler, pair=pair):
@@ -1141,7 +1207,7 @@ class InGameWindowSyncTests(unittest.TestCase):
 
     def test_dlss_rows_follow_the_rule_with_real_saves(self):
         # Windows (the NVIDIA rows): the same with Saves the game writes.
-        if "fh1_upscaler" not in schema.BY_KEY:
+        if not schema.IS_WINDOWS:
             self.skipTest("the NVIDIA rows are Windows only")
         for values in ({"upscaler": "dlaa"}, {"upscaler": "off", "anti_aliasing": "dlaa"}):
             with self.subTest(values=values):

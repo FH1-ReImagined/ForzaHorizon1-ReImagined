@@ -288,6 +288,7 @@ class GalleryTests(unittest.TestCase):
 from pathlib import Path
 import sys, time
 sys.path.insert(0, sys.argv[1])
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from forza_launcher import gallery
 from forza_launcher.config import Config
@@ -325,7 +326,7 @@ icon = page.grid.item(0).icon()
 assert icon.availableSizes()[0].width() == 800
 assert icon.availableSizes()[0].width() >= page.grid.iconSize().width() * 2
 pixmap = icon.pixmap(page.grid.iconSize(), 2.0)
-assert pixmap.width() >= page.grid.iconSize().width() * 2
+assert pixmap.size() == icon.availableSizes()[0].scaled(page.grid.iconSize() * 2, Qt.KeepAspectRatio)
 page.shutdown()
 page.close()
 app.processEvents()

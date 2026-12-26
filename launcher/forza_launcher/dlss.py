@@ -10,7 +10,7 @@ import re
 import uuid
 from pathlib import Path
 
-from . import fetch, gpu, paths, pins
+from . import fetch, gpu, paths, pins, schema
 
 SDK_REVISION = "374959484e79a640feaba44c93ac8cfb0a03f5b5"
 _BASE = f"https://raw.githubusercontent.com/NVIDIA/DLSS/{SDK_REVISION}"
@@ -101,7 +101,8 @@ def fallback(cfg, settings=None) -> dict:
     out = {}
     if values.get("forza_antialiasing") == "dlaa":
         out["forza_antialiasing"] = "game"
-    if values.get("fh1_upscaler", "off") != "off":
+    mode = values.get("fh1_upscaler", "off")
+    if mode != "off" and not (paths.IS_MACOS and mode in schema.METALFX_MODES):
         out["fh1_upscaler"] = "off"
     return out
 
@@ -118,6 +119,8 @@ def fallback_text(cfg, settings=None) -> str:
 
 
 def enabled(cfg) -> bool:
+    if paths.IS_MACOS and cfg.settings.get("fh1_upscaler") in schema.METALFX_MODES:
+        return False
     return (supported(cfg) and
             (cfg.settings.get("fh1_upscaler", "off") != "off" or
              cfg.settings.get("forza_antialiasing") == "dlaa"))

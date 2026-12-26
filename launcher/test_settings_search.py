@@ -138,7 +138,12 @@ class SettingsSearchTests(unittest.TestCase):
         fresh = self.query("mnk_sensitivity")[0].widget
         self.assertIsNot(fresh, old)
         self.assertIs(fresh, self.page.rows["mnk_sensitivity"])
-        self.assertFalse(self.query("fh1_output_resolution"))
+        if sys.platform == "darwin":
+            row = self.page.rows["fh1_output_resolution"]
+            self.assertIs(self.query("fh1_output_resolution")[0].widget, row)
+            self.assertIs(self.query("MetalFX output resolution")[0].widget, row)
+        else:
+            self.assertFalse(self.query("fh1_output_resolution"))
         self.query("")
         self.assertEqual(self.search.results.count(), 0)
 

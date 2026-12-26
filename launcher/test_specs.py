@@ -122,11 +122,26 @@ class Parsers(unittest.TestCase):
             s = specs.detect_linux(Path(t, "sys").as_posix(), proc.as_posix(), "", "")
             self.assertEqual((s.cpu_cores, s.avx2, s.ram_gb, s.gpu_name), (10, False, 16.0, ""))
 
+    def test_mac_uses_unified_memory_and_invalidates_old_linux_detection(self):
+        hardware = {"machdep.cpu.brand_string": "Apple M4 Pro", "hw.physicalcpu": "14",
+                    "hw.logicalcpu": "14", "hw.memsize": str(48 * GIB), "hw.model": "Mac16,8"}
+        with mock.patch.object(specs, "IS_WINDOWS", False), mock.patch.object(specs, "IS_MACOS", True), \
+                mock.patch.object(specs.macos_hardware, "sysctl_values", return_value=hardware):
+            s = specs.detect()
+            self.assertTrue(specs.fingerprint().startswith("macos|Mac16,8|Apple M4 Pro|"))
+        self.assertEqual((s.source, s.gpu_name, s.cpu_threads), ("macos", "Apple M4 Pro", 14))
+        self.assertIsNone(s.avx2)
+        self.assertEqual(s.vram_gb, 0)
+        self.assertFalse(specs.entry_card(s))
+        self.assertEqual(specs.describe(s), "This Mac: Apple M4 Pro (14 cores), 48 GB unified memory")
+        with mock.patch.object(specs.macos_hardware, "sysctl_values", return_value={}):
+            self.assertFalse(specs.detect_macos().known())
+
     def test_override_and_never_raises(self):
         s = specs.apply_override(Specs(), "cpu_cores=4,avx2=0,ram=8,vram=4,integrated=0,bogus=1,ram=x")
         self.assertEqual((s.cpu_cores, s.avx2, s.ram_gb, s.vram_gb, s.integrated), (4, False, 8.0, 4.0, False))
         with mock.patch.object(specs, "detect_linux", side_effect=RuntimeError), \
-                mock.patch.object(specs, "IS_WINDOWS", False):
+                mock.patch.object(specs, "IS_WINDOWS", False), mock.patch.object(specs, "IS_MACOS", False):
             self.assertFalse(specs.detect().known())
 
     def test_cache_round_trip(self):

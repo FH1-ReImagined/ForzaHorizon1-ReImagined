@@ -28,20 +28,23 @@ def _translate_one(key, value, current, pc=None, dlss_ok=True):
         if value == "720p":
             return {"resolution": value}  # Reconstruction output selectors start at 1080p.
         out = {"resolution": value, "fsr3_output_resolution": value}
-        if "fh1_output_resolution" in schema.BY_KEY:
+        output = schema.BY_KEY.get("fh1_output_resolution")
+        if output and value in dict(output.choices):
             out["fh1_output_resolution"] = value
         return out
     if key == "upscaler":
-        if value not in {"off"} | NVIDIA | FSR3:
+        if value not in {"off"} | NVIDIA | FSR3 and value not in schema.METALFX_MODES:
             raise ValueError("unsupported upscaler")
-        if value in NVIDIA and "fh1_upscaler" not in schema.BY_KEY:
+        if value in schema.METALFX_MODES and not schema.IS_MACOS:
+            raise ValueError("MetalFX is unavailable on this platform")
+        if value in NVIDIA and not schema.IS_WINDOWS:
             raise ValueError("NVIDIA reconstruction is unavailable on this platform")
         if value in NVIDIA and not dlss_ok:
             raise ValueError("NVIDIA DLAA needs an NVIDIA RTX card" if value == "dlaa"
                              else "NVIDIA DLSS needs an NVIDIA RTX card")
         out = {}
         if "fh1_upscaler" in schema.BY_KEY:
-            out["fh1_upscaler"] = value if value in NVIDIA else "off"
+            out["fh1_upscaler"] = "off" if value in FSR3 else value
         if value in FSR3:
             out.update(present_effect="fsr3", fsr3_mode=value[5:])
         elif current.get("present_effect") == "fsr3":
@@ -50,7 +53,7 @@ def _translate_one(key, value, current, pc=None, dlss_ok=True):
     if key == "anti_aliasing":
         if value not in {"game", "integrated", "smaa", "dlaa", "fsr3_native"}:
             raise ValueError("unsupported anti-aliasing")
-        if value == "dlaa" and "fh1_upscaler" not in schema.BY_KEY:
+        if value == "dlaa" and not schema.IS_WINDOWS:
             raise ValueError("NVIDIA anti-aliasing is unavailable on this platform")
         if value == "dlaa" and not dlss_ok:
             raise ValueError("NVIDIA DLAA needs an NVIDIA RTX card")
@@ -105,6 +108,12 @@ def translate_partial(document, current, pc=None, dlss_ok=True):
     if not isinstance(values, dict) or not values:
         raise ValueError("unknown graphics settings")
     changes, rejected = {}, []
+    if (schema.IS_MACOS and values.get("upscaler", current.get("fh1_upscaler")) in schema.METALFX_MODES
+            and "output" in values and values["output"] not in tuple(schema.METALFX_OUTPUTS)):
+        # Keep this reconstruction choice together. Other changed rows can still be imported.
+        group = ("output", "upscaler", "anti_aliasing")
+        rejected.extend((key, "MetalFX requires 1440p or 4K output") for key in group if key in values)
+        values = {key: value for key, value in values.items() if key not in group}
     upscaler_ok = False
     aa_ok = False
     for key, value in values.items():

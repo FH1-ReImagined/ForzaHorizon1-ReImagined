@@ -1,11 +1,12 @@
 """Whose file dialogs the launcher opens (#884).
 
-The launcher's own (Qt's) by default, everywhere, for two reasons: they take part in controller
+The launcher's own (Qt's) by default on Windows and Linux. They take part in controller
 navigation (ui/gamepad.py moves Qt's focus, and a dialog of the system is not Qt's), and they are
-the same on Windows, on Linux and in the Flatpak.
+the same on Windows, on Linux and in the Flatpak. macOS uses the system dialogs by default
+because a Qt widget folder picker can crash in Cocoa accessibility.
 
 Settings > Advanced > Launcher > "Use the system's file dialogs" (Config.advanced
-"system_file_dialogs", off by default) leaves Qt free to open the system's instead: Windows' own,
+"system_file_dialogs") leaves Qt free to open the system's instead: Windows' own,
 and on Linux the desktop's where Qt has one for it. Where it has none, Qt opens its own as before.
 Only file dialogs change: the launcher's messages and questions are Qt's on both systems.
 
@@ -21,7 +22,8 @@ from .. import paths
 KEY = "system_file_dialogs"
 LABEL = "Use the system's file dialogs"
 HELP = ("Browse, Add and Save open your system's file dialog in place of the launcher's own. "
-        "Off (recommended): the launcher's own, which a controller can move in and which is the same "
+        + ("Off uses " if paths.IS_MACOS else "Off (recommended): ")
+        + "the launcher's own, which a controller can move in and which is the same "
         "on every system. The system's needs the mouse or the keyboard. On a Linux desktop that "
         "gives the launcher none, the launcher's own stays.")
 FLATPAK_REASON = ("Not available in the Flatpak: the system's dialog gives the sandbox only the file you "
