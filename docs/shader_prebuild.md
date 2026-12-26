@@ -611,8 +611,10 @@ game must be built. This is the Vulkan step; Direct3D 12 has its own ([below](#d
 
    For the device the SDK logged, the launcher also records the pipeline cache UUID
    when one filename matches in an active folder. With the same adapter request, a
-   different UUID at that path prompts another prebuild. This reads only the 64-byte
-   header of each selected file (ReIGlue formats 2 and 3), checking its checksum and
+   different UUID at that path prompts another prebuild. The stamp also lists the
+   selected files that held entries. If one now has a valid header with zero entries,
+   the launcher offers prebuild again. Other changes in entry count are normal.
+   This reads only the 64-byte header of each selected file (ReIGlue formats 2 and 3), checking its checksum and
    filename fields. Older stamps and unrecognized headers keep the file presence
    check. This cannot tell whether a new driver accepts an unchanged file.
 

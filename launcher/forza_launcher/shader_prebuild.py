@@ -528,7 +528,7 @@ def _device_drivers(files, stores, prefix):
 
 
 def _driver_uuid(path):
-    """Read only ReIGlue's driver_cache_file.h header. The filename omits pipelineCacheUUID."""
+    """Return (pipelineCacheUUID, entry count) from ReIGlue's 64-byte driver_cache_file.h header."""
     try:
         if path.suffix != ".vkpc" or not stat.S_ISREG(path.lstat().st_mode):
             return None
@@ -551,7 +551,7 @@ def _driver_uuid(path):
     value = 14695981039346656037  # driver_cache_file::Checksum (FNV-1a)
     for byte in header[:56]:
         value = ((value ^ byte) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
-    return uuid.hex() if value == checksum else None
+    return (uuid.hex(), count) if value == checksum else None
 
 
 def identity(plan, list_file=None) -> dict:
@@ -804,12 +804,16 @@ def status(plan, build_problem_text="", vendor="", recommend_first=False, last_p
         if _missing_store_files(drivers, stores, selected):
             return "stale", "Your graphics driver changed since the last prebuild."
         if selected and isinstance(device.get("uuids"), dict):
+            populated = device.get("populated")
             for path in selected.values():
-                old_uuid = device["uuids"].get(str(path.relative_to(root)))
+                name = str(path.relative_to(root))
+                old_uuid = device["uuids"].get(name)
                 if isinstance(old_uuid, str) and re.fullmatch("[0-9a-f]{32}", old_uuid):
-                    current = _driver_uuid(path)
+                    current, count = _driver_uuid(path) or (None, None)
                     if current and current != old_uuid:
                         return "stale", "The Vulkan driver cache changed since the last prebuild."
+                    if count == 0 and isinstance(populated, list) and name in populated:
+                        return "stale", "A Vulkan driver cache from the last prebuild is now empty."
     packs = [root / f for f in stamp.get("packs") or []]
     pack_on = shader_pack_on(plan)
     if pack_on and stamp.get("packs") is not None:
@@ -1041,8 +1045,18 @@ def write_stamp(plan, result: dict, files: dict):
         root = cache_root(plan)
         stores = {store.parent.parent for store in vulkan_stores(plan, stamp["stores"])}
         selected = _device_drivers([root / f for f in stamp["driver"]], stores, prefix)
-        uuids = {str(f.relative_to(root)): uuid for f in selected.values() if (uuid := _driver_uuid(f))}
-        stamp["driver_device"] = {"prefix": prefix, "request": _vulkan_request(plan), "uuids": uuids}
+        # A successful run can itself leave an empty store. Only a later loss of all entries
+        # warrants another prebuild. Normal play can grow or shrink a cache.
+        uuids, populated = {}, []
+        for path in selected.values():
+            header = _driver_uuid(path)
+            if header:
+                name = str(path.relative_to(root))
+                uuids[name], count = header
+                if count:
+                    populated.append(name)
+        stamp["driver_device"] = {"prefix": prefix, "request": _vulkan_request(plan), "uuids": uuids,
+                                  "populated": populated}
     d = prebuild_dir(plan)
     d.mkdir(parents=True, exist_ok=True)
     tmp = d / (STAMP_NAME + ".new")

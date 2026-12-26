@@ -41,6 +41,7 @@ VKPC = bytes.fromhex(
     "000102030405060708090a0b0c0d0e0f01000000000000007e8b4735dffaab3b"
     "01000000000000002100000021000000dd6df2ed9c90d1e62000000001000000"
     "de100000a0280000000102030405060708090a0b0c0d0e0fa6")
+VKPC_EMPTY = VKPC[:48] + bytes.fromhex("00000000000000009fd53640e8c1a65a")  # Write with no entries
 VKPC_OTHER = bytes.fromhex(
     "464831564b50430003000000de100000a0280000004020901810262028022620"
     "000102030405060708090a0b0c0d0e8f0100000000000000fe81cce7144c8186"
@@ -630,6 +631,42 @@ class OfferAgainTests(unittest.TestCase):
         del stamp["driver_device"]["uuids"]  # prebuild recorded only the device
         (shader_prebuild.prebuild_dir(plan) / shader_prebuild.STAMP_NAME).write_text(json.dumps(stamp))
         self.assertEqual(shader_prebuild.status(plan)[0], "done")
+
+    def test_prebuilt_scene_cache_replaced_by_an_empty_cache(self):
+        plan = plan_in(self.tmp, "--fh1_scene_720p_native_hud=true", "--vulkan_store_pipeline_cache=true")
+        for store in shader_prebuild.vulkan_stores(plan):
+            local = store.parent.parent / "local"
+            local.mkdir(parents=True)
+            scene = local / VKPC_NAME
+            scene.write_bytes(VKPC)
+        result = {"driver_prefix": VKPC_PREFIX}
+        shader_prebuild.write_stamp(plan, result, {})
+        # A failed rerun leaves the previous stamp. The SDK can replace a damaged
+        # file with a valid zero-entry cache for the same device and UUID.
+        scene.unlink()
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        scene.write_bytes(VKPC_EMPTY)
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        scene.write_bytes(VKPC)
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+
+    def test_empty_driver_cache_needs_a_previous_nonempty_record(self):
+        plan = plan_in(self.tmp, "--vulkan_store_pipeline_cache=true")
+        local = shader_prebuild.cache_root(plan) / "shaders" / "local"
+        local.mkdir(parents=True)
+        path = local / VKPC_NAME
+        path.write_bytes(VKPC)
+        result = {"driver_prefix": VKPC_PREFIX}
+        shader_prebuild.write_stamp(plan, result, {})
+        stamp = shader_prebuild.read_stamp(plan)
+        stamp["driver_device"].pop("populated", None)  # a launcher that recorded only UUIDs
+        (shader_prebuild.prebuild_dir(plan) / shader_prebuild.STAMP_NAME).write_text(json.dumps(stamp))
+        path.write_bytes(VKPC_EMPTY)
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        shader_prebuild.write_stamp(plan, result, {})  # successful prebuild with no entries
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        path.write_bytes(VKPC_OTHER)
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
 
     def test_driver_uuid_requires_two_recognized_headers(self):
         plan = plan_in(self.tmp, "--vulkan_store_pipeline_cache=true")
